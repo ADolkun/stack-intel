@@ -54,6 +54,8 @@ class LimitationDict(TypedDict):
     line: int | None
     message: str
     fix: NotRequired[str]  # what removes the limitation, when one thing does
+    # unresolved_include: the full path prefix of the routes it would add; None when any part is not known
+    prefix: NotRequired[str | None]
 
 
 # ── Error bodies (presenters.error_body) ─────────────────────────────────

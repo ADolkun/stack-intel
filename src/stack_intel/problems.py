@@ -226,6 +226,8 @@ class Problem:
     # frontend_unavailable only: the cause code (a toolchain probe code,
     # ``helper_failed`` or ``frontend_not_found``).
     problem: str | None = None
+    # unresolved_include only: the full path prefix its routes would have, when every part of it is known.
+    prefix: str | None = None
 
     @property
     def is_diagnostic(self) -> bool:
@@ -244,6 +246,8 @@ class Problem:
         }
         if self.fix is not None:
             out["fix"] = self.fix
+        if self.kind == "unresolved_include":
+            out["prefix"] = self.prefix
         return out
 
     def as_diagnostic(self) -> DiagnosticDict:

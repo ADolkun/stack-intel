@@ -2468,3 +2468,33 @@ def test_an_unresolved_include_carries_a_fix_only_for_a_router_a_library_builds(
         },
     )
     assert [(p.kind, p.fix) for p in model.limitations] == [("unresolved_include", fix)]
+
+
+@pytest.mark.parametrize(
+    ("source", "prefix"),
+    [
+        ('app.include_router(lib.router, prefix="/auth")', "/auth"),
+        ("app.include_router(lib.router)", ""),
+        (
+            'api = APIRouter(prefix="/api")\napi.include_router(lib.router, prefix="/v1")\napp.include_router(api)',
+            "/api/v1",
+        ),
+        ('app.include_router(lib.router, prefix=f"/{NAME}")', None),
+        ("api = APIRouter(prefix=NAME)\napi.include_router(lib.router)\napp.include_router(api)", None),
+        ('api = APIRouter(prefix="/api")\napi.include_router(lib.router)', None),
+    ],
+)
+def test_an_unresolved_include_records_its_full_static_prefix(tmp_path: Path, source: str, prefix: str | None) -> None:
+    model = build(
+        tmp_path,
+        {
+            "pkg/main.py": f"""
+                from fastapi import APIRouter, FastAPI
+                import lib
+                NAME = make_name()
+                app = FastAPI()
+                {source.replace(chr(10), chr(10) + "                ")}
+                """,
+        },
+    )
+    assert [p.prefix for p in model.limitations if p.kind == "unresolved_include"] == [prefix]

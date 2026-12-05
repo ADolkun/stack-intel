@@ -42,6 +42,7 @@ from stack_intel import include_model as include_models
 from stack_intel import library_capture, library_view, py_escapes, router_bases
 from stack_intel.backend_model import (
     NO_INCLUDE_MODEL,
+    UNRESOLVED_PATH_PART,
     BackendModel,
     CallSite,
     CapturedEndpoint,
@@ -622,6 +623,10 @@ class _Builder:
         # Recursive calls cut while following escapes; a result reached past a cut is not memoized.
         self._escape_cuts = 0
         self._reported: set[tuple] = set()
+        # An include whose router did not resolve, by (call, frame key): the key of its limitation and the
+        # prefix the include itself gives. ``include_prefixes`` collects the full prefix each emission of it has.
+        self._unresolved_includes: dict[tuple, tuple[tuple, str | Unknown]] = {}
+        self.include_prefixes: dict[tuple, set[str | None]] = {}
         self._event_modules: dict[int, str] = {}
         self.prefilter = prefilter
 
@@ -1888,12 +1893,22 @@ class _Builder:
         why = value.reason if not part or part in (source, name) else f"{part}: {value.reason}"
         return f"{head} could not be evaluated ({why})"
 
-    def _limit(self, kind: str, file: str | None, line: int | None, message: str, fix: str | None = None) -> None:
+    def _limit(self, kind: str, file: str | None, line: int | None, message: str, fix: str | None = None) -> tuple:
         key = (kind, file, line, message)
-        if key in self._reported:
-            return
-        self._reported.add(key)
-        self.problems.append(limitation(kind, stage=STAGE, file=file, line=line, message=message, fix=fix))
+        if key not in self._reported:
+            self._reported.add(key)
+            self.problems.append(limitation(kind, stage=STAGE, file=file, line=line, message=message, fix=fix))
+        return key
+
+    def with_include_prefixes(self) -> list[Problem]:
+        """The problems, with the full prefix on each unresolved include that every emission of it agrees on."""
+        out = []
+        for problem in self.problems:
+            prefixes = self.include_prefixes.get((problem.kind, problem.file, problem.line, problem.message))
+            if prefixes is not None and len(prefixes) == 1 and None not in prefixes:
+                problem = replace(problem, prefix=next(iter(prefixes)))
+            out.append(problem)
+        return out
 
     # ── Assembly ─────────────────────────────────────────────────────────
 
@@ -2156,7 +2171,7 @@ class _Builder:
             reasons = self.why(module, router_bases.call_argument(event.call, 0, "router"), at, rest)
             ambiguous = " (it may be one of several routers)" if children else ""
             absent = self._not_captured(module, event) if not children else ""
-            self._limit(
+            key = self._limit(
                 "unresolved_include",
                 file,
                 line,
@@ -2164,16 +2179,13 @@ class _Builder:
                 f"({reasons}){ambiguous}, so its routes are missing here{absent}",
                 fix=None if children else self._capture_fix(module, event, at),
             )
+            own = self._include_prefix(event, module, at, self.lookup(module, event.context.deferred_in, frame), frame)
+            self._unresolved_includes[(id(event), frame.key if frame else None)] = (key, own[1])
             if not children or rest:
                 return []
         lookup = self.lookup(module, event.context.deferred_in, frame)
         at = self._at(module, event.call, event.context)
-        prefix_loc = self._keyword(event.call, "prefix", module, at, lookup, frame)
-        prefix: str | Unknown = ""
-        if isinstance(prefix_loc, Unknown):
-            prefix = prefix_loc
-        elif prefix_loc is not None:
-            prefix = self.ev.string(*prefix_loc)
+        prefix_loc, prefix = self._include_prefix(event, module, at, lookup, frame)
         if isinstance(prefix, Unknown):
             self._limit(
                 "unresolved_include_prefix",
@@ -2226,6 +2238,15 @@ class _Builder:
         if self.library.include(*key):
             return ""
         return self.library.absent(self.library.attempted_include(*key))
+
+    def _include_prefix(
+        self, event: IncludeCall, module: str, at: int | None, lookup: LocalLookup | None, frame: _Frame | None
+    ) -> tuple[tuple[Located, LocalLookup | None] | Unknown | None, str | Unknown]:
+        """The ``prefix=`` argument of an include (as `_keyword` finds it) and its value."""
+        prefix_loc = self._keyword(event.call, "prefix", module, at, lookup, frame)
+        if isinstance(prefix_loc, Unknown):
+            return prefix_loc, prefix_loc
+        return prefix_loc, "" if prefix_loc is None else self.ev.string(*prefix_loc)
 
     def _capture_fix(self, module: str, event: IncludeCall, at: int | None) -> str | None:
         """What fills an include whose router an installed library builds: the capture, unless it
@@ -2449,6 +2470,8 @@ class _Emitter:
             frame_key = edge.frame.key if edge.frame else None
             self.edges_by_event.setdefault((id(edge.event), frame_key, edge.parent.key), []).append(edge)
         self.routes: list[LiveRoute] = []
+        # False while emitting routers the app does not reach: their prefix above is unknown.
+        self.recording = True
         self._qualnames: dict[str, dict[int, str]] = {}
         self._reported_cycles: set[tuple] = set()
         # Mounts at a known path: (the route list, its length after the mounted
@@ -2505,6 +2528,7 @@ class _Emitter:
                 )
             elif isinstance(event, IncludeCall):
                 frame_key = frame.key if frame else None
+                self._record_include_prefix(event, frame_key, path_prefix + node_prefix)
                 for edge in self.edges_by_event.get((id(event), frame_key, node.key), []):
                     child = edge.child
                     if child.key in stack or child.key == node.key:
@@ -2571,6 +2595,18 @@ class _Emitter:
         if mount == "static":
             return ()
         return tuple(dict.fromkeys((*through, *self._event_sites(module, file, line, frame, why))))
+
+    def _record_include_prefix(self, event: IncludeCall, frame_key: tuple | None, above: str) -> None:
+        """Note the full prefix an unresolved include has on this emission: what the includes above it and its
+        router give, then its own. None when any part is not known, or the router is not reached from the app."""
+        pending = self.b._unresolved_includes.get((id(event), frame_key))
+        if pending is None:
+            return
+        key, own = pending
+        full = None if isinstance(own, Unknown) or not self.recording else above + own
+        self.b.include_prefixes.setdefault(key, set()).add(
+            None if full is None or UNRESOLVED_PATH_PART in full else full
+        )
 
     def _edge_sites(self, edge: _Edge) -> tuple[MountSite, ...]:
         module = self.b._event_modules[id(edge.event)]
@@ -3596,6 +3632,7 @@ def _build(
     emitter = _Emitter(builder, edges)
     routes = _app_routes(builder, emitter, root, rest, app)
     emitter.report_mount_shadows()
+    emitter.recording = False
     unmounted = _unmounted_routes(builder, emitter, edges, root, app)
     _check_escapes(builder, escapes)
     ordered = [_with_order(route, k) for k, route in enumerate(_without_repeated_deferred(routes))]
@@ -3614,7 +3651,7 @@ def _build(
     problems.extend(library.problems if library is not None else ())
     for analysis in builder._analyses.values():
         problems.extend(analysis.facts.problems)
-    problems.extend(builder.problems)
+    problems.extend(builder.with_include_prefixes())
     problems.extend(builder.dependencies.problems)
     diagnostics, limitations = partition(problems)
     limitations.sort(key=lambda p: (p.file or "", p.line or 0, p.kind, p.message))
