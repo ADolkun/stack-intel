@@ -149,6 +149,7 @@ def test_a_call_whose_hole_may_hold_a_slash_is_a_gap(repo: Path) -> None:
 
 def test_the_split_is_reused_until_a_searched_file_changes(repo: Path) -> None:
     rt = mcp_server.runtime
+    assert rt is not None
     routes = rt.get_routes()
     assert rt.get_routes() is routes
     write(repo / "docker-compose.yml", "services: {}\n")
