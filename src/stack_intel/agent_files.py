@@ -40,6 +40,8 @@ A glob that matches no git-visible path is still not reported when a reader
 may see files git does not list (``_Checkout.unproven``).
 
 Nested ``.claude/`` directories (a sub-project launched on its own) are not read.
+``instruction_files`` is the one list of the Markdown files agents load, which the
+docs check reads for references (``doc_refs``) whatever ``[docs]`` says.
 A finding is a ``doc_report.Finding`` (``path:line: message`` when printed),
 so the docs check reports it with the docs findings.
 """
@@ -82,6 +84,9 @@ AGENTS_DIR = ".claude/agents"
 INSTRUCTIONS_DIR = ".github/instructions"
 INSTRUCTIONS_SUFFIX = ".instructions.md"
 COPILOT_AGENTS_DIR = ".github/agents"
+COMMANDS_DIR = ".claude/commands"
+PROMPTS_DIR = ".github/prompts"
+PROMPTS_SUFFIX = ".prompt.md"
 
 _MAP_LINE = re.compile(r"^\s*[-*+]\s+`([^`]+)`\s*:(.*)$")
 _AGENT_FILE_NAME = re.compile(r"[A-Za-z0-9._-]+")
@@ -134,6 +139,40 @@ def _parents(rel: str) -> list[str]:
 def _files_under(directory: str, visible: Collection[str], suffix: str) -> list[str]:
     prefix = directory + "/"
     return sorted(rel for rel in visible if rel.startswith(prefix) and rel.endswith(suffix))
+
+
+def skill_roots(agents: AgentsConfig) -> tuple[str, ...]:
+    return (*agent_skills.CONVENTIONAL_ROOTS, *agents.skill_dirs)
+
+
+def instruction_files(visible: Collection[str], agents: AgentsConfig, imported: Iterable[str] = ()) -> tuple[str, ...]:
+    """The git-visible Markdown files agents load as instructions: ``AGENTS.md``
+    and ``CLAUDE.md`` at any depth, ``.claude/CLAUDE.md``, Copilot's
+    instructions file, the rules, subagents, commands, custom agents,
+    instructions and prompts, every ``.md`` inside a skill directory (a
+    directory with a ``SKILL.md`` under a skill root), and the ``imported``
+    Markdown targets of ``@path`` imports."""
+    found = {*agent_imports.import_files(visible), *imported}
+    for directory, suffix in (
+        (RULES_DIR, ".md"),
+        (AGENTS_DIR, ".md"),
+        (COPILOT_AGENTS_DIR, ".md"),
+        (INSTRUCTIONS_DIR, INSTRUCTIONS_SUFFIX),
+        (COMMANDS_DIR, ".md"),
+        (PROMPTS_DIR, PROMPTS_SUFFIX),
+    ):
+        found.update(_files_under(directory, visible, suffix))
+    for root in skill_roots(agents):
+        for skill in agent_skills.skill_files(root, visible):
+            found.update(_files_under(posixpath.dirname(skill), visible, ".md"))
+    return tuple(sorted(found))
+
+
+def instruction_scope(repo_root: Path, files: RepoFiles, agents: AgentsConfig) -> tuple[str, ...]:
+    """``instruction_files`` of a checkout, with the targets of its imports and the files
+    a symlinked ``.claude/rules`` leads to."""
+    rules = (file for _, file in _rule_files(_Checkout(repo_root, files)))
+    return instruction_files(files.files, agents, [*agent_imports.targets(repo_root, files), *rules])
 
 
 def _glob_items(meta: Frontmatter, key: str) -> list[tuple[GlobGroup, int]]:
@@ -379,17 +418,19 @@ def _check_copilot_agent(rel: str, text: str, findings: list[Finding]) -> None:
         findings.append(finding(rel, meta.line("target"), str(target), message))
 
 
-def _rule_files(checkout: _Checkout) -> list[str]:
-    """The ``.claude/rules`` Markdown files, through a symlinked directory
-    inside the repository as Claude Code follows it (git lists only the link)."""
+def _rule_files(checkout: _Checkout) -> list[tuple[str, str]]:
+    """The ``.claude/rules`` Markdown files as ``(rule, file)``: the rule's path under
+    ``.claude/rules`` and the git-visible file that holds it. They differ when
+    ``.claude/rules`` is a symlinked directory inside the repository, which Claude Code
+    follows (git lists only the link)."""
     link = checkout.repo_root / RULES_DIR
     if not link.is_symlink():
-        return _files_under(RULES_DIR, checkout.files.files, ".md")
+        return [(rel, rel) for rel in _files_under(RULES_DIR, checkout.files.files, ".md")]
     try:
         target = link.resolve().relative_to(checkout.repo_root.resolve()).as_posix()
     except OSError, ValueError:
         return []
-    return sorted(RULES_DIR + rel[len(target) :] for rel in _files_under(target, checkout.files.files, ".md"))
+    return sorted((RULES_DIR + rel[len(target) :], rel) for rel in _files_under(target, checkout.files.files, ".md"))
 
 
 # ── Instruction map ──────────────────────────────────────────────────────
@@ -461,8 +502,8 @@ def check(repo_root: Path, agents: AgentsConfig, files: RepoFiles) -> AgentRepor
     read: list[str] = []
 
     rule_paths: dict[str, tuple[str, ...] | None] = {}
-    for rel in _rule_files(checkout):
-        read.append(rel)
+    for rel, file in _rule_files(checkout):
+        read.append(file)
         text = read_text(repo_root, rel, findings)
         stem = rel[len(RULES_DIR) + 1 : -len(".md")]
         rule_paths[stem] = None if text is None else _check_rule(rel, text, checkout, agents.strict, findings)
@@ -501,15 +542,16 @@ def check(repo_root: Path, agents: AgentsConfig, files: RepoFiles) -> AgentRepor
             read.append(rel)
             if (text := read_text(repo_root, rel, findings)) is not None:
                 check_json(text, findings)
-    for rel in _files_under(agent_json.HOOKS_DIR, visible, ".json"):
-        if "/" not in rel[len(agent_json.HOOKS_DIR) + 1 :]:
-            read.append(rel)
-            if (text := read_text(repo_root, rel, findings)) is not None:
-                agent_json.check_hooks(rel, text, findings)
+    for rel in agent_json.hook_files(visible):
+        read.append(rel)
+        if (text := read_text(repo_root, rel, findings)) is not None:
+            agent_json.check_hooks(rel, text, findings)
 
-    read += agent_imports.check(repo_root, files, findings)
+    imports = agent_imports.check(repo_root, files, findings)
+    read += imports.read
 
     if agents.instruction_map is not None:
         _check_map(repo_root, agents.instruction_map, rule_paths, findings)
     findings.sort(key=lambda f: (f.file, f.line, f.kind, f.text))
+    read += instruction_files(visible, agents, imports.targets)
     return AgentReport(findings, tuple(sorted(set(read))))
