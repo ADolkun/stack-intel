@@ -222,6 +222,7 @@ MatchReason = Literal[
     "hole_on_literal",
     "mixed_segment",
     "trailing_hole",
+    "multi_segment_hole",
     "method_unknown",
     "redirect",
     "prop_flow",
