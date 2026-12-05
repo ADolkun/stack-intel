@@ -11,6 +11,7 @@ const { extractDecls } = require("./decl_facts.cjs");
 const FACTS_SCHEMA = 1;
 const DEFAULT_SNIPPET_MAX = 500;
 const DEFAULT_SIGNATURE_MAX = 200;
+const WINDOW = 32;
 
 function positiveInt(request, key, fallback) {
   if (!(key in request)) return fallback;
@@ -36,9 +37,9 @@ function errorText(err) {
   return text.split("\n", 1)[0];
 }
 
-// `session.api` is replaced when a request fails: a parser crash may take the
-// compiler process down, and the next file must not inherit that.
-function factsForFile(ts, session, filePath, ctx) {
+// Facts for one file. `parse_failed` may be the compiler's death and not this
+// file's fault (see factsForFiles).
+async function factsForFile(ts, session, filePath, ctx) {
   const out = {
     path: filePath,
     status: "ok",
@@ -58,7 +59,7 @@ function factsForFile(ts, session, filePath, ctx) {
   try {
     // UTF-16 text can hold a lone surrogate, which the compiler's JSON requests
     // reject; replacing it keeps every offset.
-    parsed = parseStandalone(ts, session.api, filePath, wellFormed(text), scriptKindFor(ts, filePath));
+    parsed = await parseStandalone(ts, await session.api(), filePath, wellFormed(text), scriptKindFor(ts, filePath));
     const diags = parsed.syntaxDiagnostics;
     out.syntax_errors = diags.length;
     if (diags.length > 0) {
@@ -72,7 +73,6 @@ function factsForFile(ts, session, filePath, ctx) {
     out.error = wellFormed(errorText(err));
     out.syntax_errors = 0;
     out.first_syntax_error = null;
-    session.restart();
     return out;
   }
   try {
@@ -90,32 +90,70 @@ function factsForFile(ts, session, filePath, ctx) {
     out.elements = [];
     out.decls = [];
   } finally {
-    parsed.dispose();
+    // The facts are complete; a release that fails (a neighbour in the window
+    // took the compiler down) loses nothing.
+    await parsed.dispose().catch(() => {});
   }
   return out;
 }
 
+// One compiler process at a time, started by the first file that needs it.
 class Session {
   constructor(ts) {
     this.ts = ts;
-    this.api = new ts.API({ cwd: process.cwd() });
+    this.opening = null;
   }
 
-  restart() {
-    this.close();
-    this.api = new this.ts.API({ cwd: process.cwd() });
+  api() {
+    if (this.opening === null) this.opening = this.ts.openApi({ cwd: process.cwd() });
+    return this.opening;
   }
 
-  close() {
+  // The next api() starts a fresh compiler.
+  async close() {
+    const opening = this.opening;
+    this.opening = null;
+    if (opening === null) return;
     try {
-      this.api.close();
+      await (await opening).close();
     } catch {
-      // the process may already be gone
+      // the process may already be gone, or never started
     }
   }
 }
 
-function run(ts, request) {
+// Facts for every file, in request order, with up to WINDOW files at the
+// compiler at once.
+//
+// A parser crash takes the compiler process down, and then every request in
+// flight fails with it, not only the one for the file that caused it. So the
+// first failure stops the window from sending more, the requests in flight
+// settle, and each file that failed is parsed again, alone, on a fresh
+// compiler: only a file that fails alone is `parse_failed`.
+async function factsForFiles(ts, session, files, ctx) {
+  const out = new Array(files.length);
+  let next = 0;
+  while (next < files.length) {
+    const failed = [];
+    const worker = async () => {
+      while (failed.length === 0 && next < files.length) {
+        const i = next;
+        next += 1;
+        out[i] = await factsForFile(ts, session, files[i], ctx);
+        if (out[i].status === "parse_failed") failed.push(i);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(WINDOW, files.length - next) }, worker));
+    for (const i of failed) {
+      await session.close();
+      out[i] = await factsForFile(ts, session, files[i], ctx);
+    }
+    if (failed.length > 0) await session.close();
+  }
+  return out;
+}
+
+async function run(ts, request) {
   const files = request.files;
   if (!Array.isArray(files) || !files.every((f) => typeof f === "string" && f !== "")) {
     throw new ProtocolError("files must be an array of non-empty path strings");
@@ -132,10 +170,10 @@ function run(ts, request) {
       mode: "facts",
       typescript_version: ts.version,
       facts_schema: FACTS_SCHEMA,
-      files: files.map((filePath) => factsForFile(ts, session, filePath, ctx)),
+      files: await factsForFiles(ts, session, files, ctx),
     };
   } finally {
-    session.close();
+    await session.close();
   }
 }
 
