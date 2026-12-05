@@ -24,6 +24,7 @@ import re
 from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 from stack_intel.agent_frontmatter import finding, read_text
 from stack_intel.code_paths import split_source_lines
@@ -93,15 +94,38 @@ def _imports(rel: str, text: str) -> list[_Import]:
     return found
 
 
-def check(repo_root: Path, files: RepoFiles, findings: list[Finding]) -> list[str]:
-    """Report each import whose target does not exist; returns the files read."""
+class Imports(NamedTuple):
+    read: list[str]  # the files whose imports were read
+    targets: list[str]  # the Markdown files they import, each a git-visible file
+
+
+def _markdown_target(files: RepoFiles, found: _Import) -> str | None:
+    return next((c for c in found.candidates if c in files.files and c.lower().endswith(".md")), None)
+
+
+def targets(repo_root: Path, files: RepoFiles) -> list[str]:
+    """The Markdown files the imports of ``import_files`` name that exist."""
+    found: set[str] = set()
+    for rel in import_files(files.files):
+        text = read_text(repo_root, rel, [])
+        for item in _imports(rel, text) if text is not None else ():
+            if (target := _markdown_target(files, item)) is not None:
+                found.add(target)
+    return sorted(found)
+
+
+def check(repo_root: Path, files: RepoFiles, findings: list[Finding]) -> Imports:
+    """Report each import whose target does not exist."""
     read = import_files(files.files)
     unresolved: list[_Import] = []
+    imported: set[str] = set()
     for rel in read:
         text = read_text(repo_root, rel, findings)
         if text is None:
             continue
         for found in _imports(rel, text):
+            if (target := _markdown_target(files, found)) is not None:
+                imported.add(target)
             if any(files.exists(c) or files.uninitialized_submodule_of(c) for c in found.candidates):
                 continue
             if any((repo_root / c).exists() for c in found.candidates):
@@ -113,4 +137,4 @@ def check(repo_root: Path, files: RepoFiles, findings: list[Finding]) -> list[st
             findings.append(
                 finding(found.rel, found.line, found.token, f"{found.token} imports a file that does not exist")
             )
-    return read
+    return Imports(read, sorted(imported))

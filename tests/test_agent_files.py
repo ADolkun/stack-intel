@@ -145,7 +145,7 @@ def test_other_files_at_the_locations_are_not_agent_files(tmp_path: Path) -> Non
     put(tmp_path, ".claude/settings.json", "{")
     put(tmp_path, ".github/copilot/settings.json", "{")
     report = agent_files.check(tmp_path, DEFAULT, repo_files_on_disk(tmp_path))
-    assert (report.findings, report.files) == ([], ())
+    assert (report.findings, report.files) == ([], (".claude/commands/x.md", ".github/prompts/x.prompt.md"))
 
 
 def test_nested_claude_directories_are_not_read(tmp_path: Path) -> None:

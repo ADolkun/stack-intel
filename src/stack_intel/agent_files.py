@@ -40,6 +40,8 @@ A glob that matches no git-visible path is still not reported when a reader
 may see files git does not list (``_Checkout.unproven``).
 
 Nested ``.claude/`` directories (a sub-project launched on its own) are not read.
+``instruction_files`` is the one list of the Markdown files agents load, which the
+docs check reads for references (``doc_refs``) whatever ``[docs]`` says.
 A finding is a ``doc_report.Finding`` (``path:line: message`` when printed),
 so the docs check reports it with the docs findings.
 """
@@ -82,6 +84,9 @@ AGENTS_DIR = ".claude/agents"
 INSTRUCTIONS_DIR = ".github/instructions"
 INSTRUCTIONS_SUFFIX = ".instructions.md"
 COPILOT_AGENTS_DIR = ".github/agents"
+COMMANDS_DIR = ".claude/commands"
+PROMPTS_DIR = ".github/prompts"
+PROMPTS_SUFFIX = ".prompt.md"
 
 _MAP_LINE = re.compile(r"^\s*[-*+]\s+`([^`]+)`\s*:(.*)$")
 _AGENT_FILE_NAME = re.compile(r"[A-Za-z0-9._-]+")
@@ -134,6 +139,38 @@ def _parents(rel: str) -> list[str]:
 def _files_under(directory: str, visible: Collection[str], suffix: str) -> list[str]:
     prefix = directory + "/"
     return sorted(rel for rel in visible if rel.startswith(prefix) and rel.endswith(suffix))
+
+
+def skill_roots(agents: AgentsConfig) -> tuple[str, ...]:
+    return (*agent_skills.CONVENTIONAL_ROOTS, *agents.skill_dirs)
+
+
+def instruction_files(visible: Collection[str], agents: AgentsConfig, imported: Iterable[str] = ()) -> tuple[str, ...]:
+    """The git-visible Markdown files agents load as instructions: ``AGENTS.md``
+    and ``CLAUDE.md`` at any depth, ``.claude/CLAUDE.md``, Copilot's
+    instructions file, the rules, subagents, commands, custom agents,
+    instructions and prompts, every ``.md`` inside a skill directory (a
+    directory with a ``SKILL.md`` under a skill root), and the ``imported``
+    Markdown targets of ``@path`` imports."""
+    found = {*agent_imports.import_files(visible), *imported}
+    for directory, suffix in (
+        (RULES_DIR, ".md"),
+        (AGENTS_DIR, ".md"),
+        (COPILOT_AGENTS_DIR, ".md"),
+        (INSTRUCTIONS_DIR, INSTRUCTIONS_SUFFIX),
+        (COMMANDS_DIR, ".md"),
+        (PROMPTS_DIR, PROMPTS_SUFFIX),
+    ):
+        found.update(_files_under(directory, visible, suffix))
+    for root in skill_roots(agents):
+        for skill in agent_skills.skill_files(root, visible):
+            found.update(_files_under(posixpath.dirname(skill), visible, ".md"))
+    return tuple(sorted(found))
+
+
+def instruction_scope(repo_root: Path, files: RepoFiles, agents: AgentsConfig) -> tuple[str, ...]:
+    """``instruction_files`` of a checkout, with the targets of its imports."""
+    return instruction_files(files.files, agents, agent_imports.targets(repo_root, files))
 
 
 def _glob_items(meta: Frontmatter, key: str) -> list[tuple[GlobGroup, int]]:
@@ -507,9 +544,11 @@ def check(repo_root: Path, agents: AgentsConfig, files: RepoFiles) -> AgentRepor
             if (text := read_text(repo_root, rel, findings)) is not None:
                 agent_json.check_hooks(rel, text, findings)
 
-    read += agent_imports.check(repo_root, files, findings)
+    imports = agent_imports.check(repo_root, files, findings)
+    read += imports.read
 
     if agents.instruction_map is not None:
         _check_map(repo_root, agents.instruction_map, rule_paths, findings)
     findings.sort(key=lambda f: (f.file, f.line, f.kind, f.text))
+    read += instruction_files(visible, agents, imports.targets)
     return AgentReport(findings, tuple(sorted(set(read))))
