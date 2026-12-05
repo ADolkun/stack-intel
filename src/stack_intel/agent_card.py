@@ -33,6 +33,7 @@ Form = Literal["session", "subagent"]
 ROUTING_KIND = "agents"
 CARD_SESSION = ".stack-intel/agent-card.md"
 CARD_SUBAGENT = ".stack-intel/agent-card-subagent.json"
+CARD_FILES = (CARD_SESSION, CARD_SUBAGENT)
 
 # Characters. The routing block counts its marker lines, a card its text
 # (for the subagent card, the `additionalContext` string), the instructions
