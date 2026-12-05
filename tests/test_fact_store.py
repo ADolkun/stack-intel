@@ -723,6 +723,51 @@ def test_the_store_is_one_file_in_the_cache_directory(tmp_path: Path, monkeypatc
     assert fact_store.default_path() == cache / fact_store.FILE_NAME
 
 
+@pytest.mark.parametrize("suffix", ["", "-wal", "-shm"])
+def test_a_store_file_that_is_a_symlink_is_not_opened(tmp_path: Path, path: Path, suffix: str) -> None:
+    written(path)
+    victim = tmp_path / "victim"
+    victim.write_bytes(b"someone else's file")
+    linked = path.with_name(path.name + suffix)
+    linked.unlink(missing_ok=True)
+    linked.symlink_to(victim)
+    store = open_store(path)
+    store.put("x", "new", {"b": 2})
+    assert store.get("x", CONTENT) is None
+    store.close()
+    assert store.state == "off"
+    assert store.reason == f"{linked} is a symlink"
+    assert victim.read_bytes() == b"someone else's file"
+    assert linked.is_symlink()
+
+
+def test_a_cache_directory_inside_the_repository_is_not_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".cache").mkdir(parents=True)
+    (tmp_path / "repo-cache").mkdir()
+    (tmp_path / "link").symlink_to(repo / ".cache", target_is_directory=True)
+
+    def store_for(cache: Path) -> FactStore:
+        monkeypatch.setattr(fact_store, "default_path", lambda: cache / fact_store.FILE_NAME)
+        return fact_store.shared(repo)
+
+    for cache in (repo / ".cache", repo, tmp_path / "link"):
+        store = store_for(cache)
+        store.put("x", CONTENT, {"a": 1})
+        assert store.get("x", CONTENT) is None
+        store.close()
+        assert store.stats()["state"] == "off"
+        assert "is inside the repository" in store.stats()["reason"]
+        assert ts_bridge.CACHE_ENV in store.stats()["reason"]
+    assert list((repo / ".cache").iterdir()) == []
+    assert [entry.name for entry in repo.iterdir()] == [".cache"]
+    outside = store_for(tmp_path / "repo-cache")
+    outside.put("x", CONTENT, {"a": 1})
+    assert outside.get("x", CONTENT) == {"a": 1}
+    assert outside is store_for(tmp_path / "repo-cache")
+    assert fact_store.shared().state != "off"
+
+
 def test_no_key_can_name_a_file_outside_the_cache_directory(tmp_path: Path) -> None:
     """Keys are column values, never path parts: whatever a repository's file
     names and bytes are, the only files written are the database's own."""

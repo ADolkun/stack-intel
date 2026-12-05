@@ -245,11 +245,11 @@ The tool itself requires Python 3.14 or newer, so this refusal applies when the 
 
 ### The fact store
 
-The caches above live in one process. What a file's parse produced is also kept between processes, so the command line, the hooks and a newly started server do not parse an unchanged file again. It is one SQLite file, `facts-v1.sqlite`, in the cache directory (`~/.cache/stack-intel`, or `STACK_INTEL_CACHE_DIR`), never in the repository, and every checkout and worktree of the user shares it.
+The caches above live in one process. What a file's parse produced is also kept between processes, so the command line, the hooks and a newly started server do not parse an unchanged file again. It is one SQLite file, `facts-v1.sqlite`, in the cache directory (`~/.cache/stack-intel`, or `STACK_INTEL_CACHE_DIR`), and every checkout and worktree of the user shares it. It is never in the repository being analyzed: when the cache directory resolves to a place inside that repository, the store is off for the run, because its files would be the repository's own untracked files. A store file that is a symlink is not opened either. `status` gives the reason in both cases (`cache.fact_store.reason`).
 
 A row is the result of one reader on one file's bytes. Its key is:
 
-- the reader's name, with everything else its result depends on: the Markdown parser's version for doc facts; for TypeScript facts the runtime's kind and version, the TypeScript version, a digest of the helper scripts, the snippet and signature lengths, the configured tags and the file's suffix. Python and other files have separate word readers, so the same bytes under `.py` and under `.ts` are two rows;
+- the reader's name, with everything else its result depends on: the Markdown parser's version for doc facts; for TypeScript facts the runtime's kind and version, the TypeScript version, a digest of the helper scripts, the snippet and signature lengths, the configured tags, and the part of the file's name the helper reads: its extension, or everything from `.d.` on for a declaration file (`a.d.ts` is read as declarations, where a function without a body is a definition, so `mod.ts` and `mod.d.ts` never share a row). Python and other files have separate word readers, so the same bytes under `.py` and under `.ts` are two rows;
 - a digest of every module of the installed stack-intel package and of its version, so any release or local edit starts from nothing;
 - the full Python version, because the parser differs between versions;
 - the SHA-256 of the file's bytes.
@@ -264,14 +264,14 @@ No path is in the key or in the value: the same bytes at two paths, in two workt
 | JSX elements and declarations of each frontend file | the TypeScript helper's `facts` mode, only with the pinned TypeScript of the cache install |
 | The routes the docs check reads from the backend model | the backend build |
 
-The last row is not per file. Its key is a digest of the `[backend]` table and of every git-visible `.py` file of the package with its path, tracked or not, plus the lock, the version file, the package's `pyproject.toml` and the library capture: adding an untracked router file, renaming one or editing any of them is another key. The per-module router facts of the backend model are not stored, so after a backend edit the model is built again; only the docs check's rows of an unchanged backend are reused.
+The last row is not per file. Its key is a digest of the `[backend]` table and of every git-visible `.py` file of the package with its path, tracked or not, plus the lock, the version file, the package's `pyproject.toml` and the library capture, each as the backend build reads it (its content, or that it is absent, unreadable or refused, as a symlink out of the repository is): adding an untracked router file, renaming one or editing any of them is another key. The per-module router facts of the backend model are not stored, so after a backend edit the model is built again; only the docs check's rows of an unchanged backend are reused.
 
 What is never stored: a result that carries a problem (it names its file, and the failure may clear), TypeScript facts of a file that changed in the last two seconds or while the helper ran, facts from a TypeScript named by `STACK_INTEL_TYPESCRIPT_DIR`, and routes with a diagnostic, routes that name the checkout's absolute path, or routes built while a source file was changing.
 
 The store cannot change an answer or fail a run:
 
 - A row is written in one transaction and carries a checksum over its key and value. A reader gets a whole row written under exactly its key, or nothing: a truncated file, a damaged row and a row copied under another key are all misses.
-- Two processes may use it at once. A busy or locked database is a miss for the reader, and a writer keeps its rows for its next batch; neither waits more than 50 ms, and neither resets anything.
+- Two processes may use it at once. A busy or locked database is a miss for the reader, and a writer keeps its rows for its next batch; neither resets anything. One try waits at most 50 ms; after a busy answer the process leaves the database alone for a quarter of a second, twice as long each time it is busy again (up to 8 s), so a lock held through a whole run costs a few such waits. Rows stay queued meanwhile, and a database that is locked on five opens in a row is not used by that process. The daily clean-up deletes in transactions of at most 500 rows.
 - A file SQLite reports as corrupt, on open or in a `PRAGMA quick_check` run at most once a day, is renamed to `facts-v1.sqlite.corrupt` and started again. `status` says so (`cache.fact_store.resets`).
 - A server whose package files changed after it started stops using the store: no digest describes the code it is running.
 - Any other error turns the store off for that process, and everything is computed as before.

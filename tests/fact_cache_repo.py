@@ -197,7 +197,7 @@ class Checkout:
             [],
             find_toolchain=lambda root: toolchain(root, available=False),
             analyzers=analyzers,
-            store=fact_store.shared() if store else fact_store.NO_STORE,
+            store=fact_store.shared(self.root) if store else fact_store.NO_STORE,
         )
 
     @contextmanager
@@ -205,7 +205,7 @@ class Checkout:
         """One process's runtime; with ``store=False``, one that keeps nothing between processes."""
         with self.monkeypatch.context() as patch:
             if not store:
-                patch.setattr(fact_store, "shared", lambda: fact_store.NO_STORE)
+                patch.setattr(fact_store, "shared", lambda repo_root=None: fact_store.NO_STORE)
             yield self.runtime(store=store)
         fact_store.close_shared()
 

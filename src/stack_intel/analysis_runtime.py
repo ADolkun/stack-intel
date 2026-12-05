@@ -259,7 +259,7 @@ def _real_build_routes(model: Any, scan: Any) -> dict:
 def _real_facts_cache(repo_root: Path, toolchain: Callable[[], Toolchain], clock: Callable[[], int]) -> Any:
     from stack_intel import ts_facts
 
-    return ts_facts.FactsCache(repo_root, toolchain, clock=clock, store=fact_store.shared())
+    return ts_facts.FactsCache(repo_root, toolchain, clock=clock, store=fact_store.shared(repo_root))
 
 
 def _real_find_jsx_usage(component: str, root: Path, **kwargs: Any) -> list:
@@ -275,7 +275,7 @@ def _real_symbol_index(repo_root: Path, facts: Any, config: Config, clock: Calla
     from stack_intel import symbol_resolve
 
     layout = symbol_resolve.SymbolLayout.from_config(config)
-    return symbol_resolve.SymbolIndex(repo_root, facts, layout, clock=clock, store=fact_store.shared())
+    return symbol_resolve.SymbolIndex(repo_root, facts, layout, clock=clock, store=fact_store.shared(repo_root))
 
 
 def _real_list_repo_files(repo_root: Path) -> RepoFiles:
@@ -287,7 +287,7 @@ def _real_list_repo_files(repo_root: Path) -> RepoFiles:
 def _real_doc_index(repo_root: Path, clock: Callable[[], int]) -> Any:
     from stack_intel import doc_refs
 
-    return doc_refs.DocIndex(repo_root, clock=clock, store=fact_store.shared())
+    return doc_refs.DocIndex(repo_root, clock=clock, store=fact_store.shared(repo_root))
 
 
 def _real_page_provider(
@@ -295,7 +295,7 @@ def _real_page_provider(
 ) -> doc_rules.PageProvider:
     from stack_intel import pages
 
-    return pages.page_provider(repo_root, config, toolchain, clock, store=fact_store.shared())
+    return pages.page_provider(repo_root, config, toolchain, clock, store=fact_store.shared(repo_root))
 
 
 @dataclass(frozen=True)
@@ -1073,7 +1073,7 @@ class AnalysisRuntime:
 
     @property
     def _store(self) -> fact_store.FactStore:
-        return self._given_store if self._given_store is not None else fact_store.shared()
+        return self._given_store if self._given_store is not None else fact_store.shared(self.repo_root)
 
     def _config_digest(self) -> str:
         """The digest of the config `config()` last read; call `config()` first."""

@@ -623,3 +623,26 @@ def test_one_check_asks_git_for_the_file_list_once(checkout: Checkout, monkeypat
         runtime.get_doc_report()
         runtime.get_agent_report()
     assert len(listings) > 3, "outside one check every caller lists again"
+
+
+def test_a_cache_directory_inside_the_checkout_leaves_it_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from stack_intel import presenters
+
+    hermetic_git(monkeypatch, tmp_path / "home")
+    checkout = make_checkout(tmp_path / "repo", monkeypatch, layout=BACKEND_LAYOUT)
+    git(checkout.root, "commit", "-q", "-m", "all")
+    reference = checkout.uncached()
+    monkeypatch.setattr(fact_store, "default_path", lambda: checkout.root / ".cache" / fact_store.FILE_NAME)
+    before = working_tree(checkout.root)
+    with checkout.process() as runtime:
+        assert run_check(runtime).out == reference.out
+        first = runtime.get_doc_report()
+        assert runtime.get_doc_report() is first, "nothing was written, so the kept report holds"
+        status = runtime.status()
+    assert working_tree(checkout.root) == before
+    block = status.cache["fact_store"]
+    assert (block["state"], block["written"]) == ("off", 0)
+    assert "is inside the repository" in block["reason"]
+    assert "Fact store:     off for this process (the cache directory" in presenters.status(status).text

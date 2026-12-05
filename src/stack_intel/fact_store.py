@@ -262,6 +262,10 @@ class FactStore:
     def _connect(self) -> sqlite3.Connection:
         assert self.path is not None
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # SQLite would follow a link to whatever file it names and write there.
+        for name in (self.path.name, self.path.name + "-wal", self.path.name + "-shm"):
+            if self.path.with_name(name).is_symlink():
+                raise _Refused(f"{self.path.with_name(name)} is a symlink")
         # Created here so that it is private from the start; SQLite gives its
         # -wal and -shm files the database's mode.
         with contextlib.suppress(FileExistsError):
@@ -291,6 +295,9 @@ class FactStore:
                     self._move_aside()
                     continue
                 self._failed(exc)
+                return
+            except _Refused as exc:
+                self._turn_off(str(exc))
                 return
             except OSError as exc:
                 self._turn_off(f"{type(exc).__name__}: {exc}")
@@ -525,6 +532,10 @@ def _is_text(*parts: str) -> bool:
     return True
 
 
+class _Refused(Exception):
+    """The store's files are not ones this process may write through."""
+
+
 class _FailedCheck(sqlite3.DatabaseError):
     sqlite_errorcode = sqlite3.SQLITE_CORRUPT
 
@@ -541,7 +552,7 @@ def _is_corrupt(exc: sqlite3.Error) -> bool:
 
 NO_STORE = FactStore(None)
 
-_shared: dict[Path, FactStore] = {}
+_shared: dict[tuple[Path, bool], FactStore] = {}
 _shared_lock = threading.Lock()
 
 
@@ -549,16 +560,34 @@ def default_path() -> Path:
     return ts_bridge.cache_dir() / FILE_NAME
 
 
-def shared() -> FactStore:
-    """The process's store in the cache directory, flushed at exit."""
+def shared(repo_root: Path | None = None) -> FactStore:
+    """The process's store in the cache directory, flushed at exit.
+
+    For an analysis of ``repo_root`` it is off when the cache directory is
+    inside that repository: the store's files would be the repository's own
+    untracked files (a checkout could plant them, and writing them changes
+    what git lists), so nothing there is read or written."""
     path = default_path()
+    inside = repo_root is not None and _is_inside(path, repo_root)
     with _shared_lock:
-        store = _shared.get(path)
+        store = _shared.get((path, inside))
         if store is None:
             if not _shared:
                 atexit.register(close_shared)
-            store = _shared[path] = FactStore(path)
+            store = _shared[(path, inside)] = FactStore(path)
+            if inside:
+                store._turn_off(
+                    f"the cache directory {path.parent} is inside the repository; "
+                    f"set {ts_bridge.CACHE_ENV} to a directory outside it"
+                )
         return store
+
+
+def _is_inside(path: Path, root: Path) -> bool:
+    try:
+        return Path(os.path.realpath(path.parent)).is_relative_to(os.path.realpath(root))
+    except OSError, ValueError:
+        return False
 
 
 def close_shared() -> None:
