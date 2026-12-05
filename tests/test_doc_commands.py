@@ -284,6 +284,18 @@ def _fence(text: str) -> list[tuple[int, str, str, str]]:
             "git clone https://example.com/tool && cd tool\nmake install",
             [(1, "install", "unproven", "make install")],
         ),
+        ("(cd web && npm ci)\nmake lint", [(1, "lint", "check", "make lint")]),
+        (
+            "(cd web; pushd x; popd) && make lint\nmake test",
+            [(0, "lint", "check", "make lint"), (1, "test", "check", "make test")],
+        ),
+        ("(cd web &&\nnpm ci)\nmake lint", [(2, "lint", "unproven", "make lint")]),
+        ("(cd web &&\nnpm run build)", [(1, "build", "unproven", "npm run build")]),
+        ("(cd a\nmake y", [(1, "y", "unproven", "make y")]),
+        ("(cd a && (cd b)\nmake y", [(1, "y", "unproven", "make y")]),
+        ("{ cd a; }\nmake y", [(1, "y", "unproven", "make y")]),
+        ("{ cd a; make x; }\nmake y", [(0, "x", "check", "make x"), (1, "y", "unproven", "make y")]),
+        ("{ make x; }", [(0, "x", "check", "make x")]),
         ("mkdir build && cd build\nmake", []),
         ("cd web\nnpm run build", [(1, "build", "unproven", "npm run build")]),
         ("pushd web\nmake lint\npopd", [(1, "lint", "unproven", "make lint")]),
@@ -296,6 +308,28 @@ def test_fence_command_mentions(text: str, expected: list[tuple[int, str, str, s
 def test_an_export_on_an_earlier_fence_line_sets_the_variable_for_make() -> None:
     ((_, mention),) = fence_command_mentions(["export PREFIX=x", "make x-build"])
     assert mention.overrides == frozenset({"PREFIX"})
+
+
+def test_an_export_in_a_subshell_left_open_stays_set_on_later_lines() -> None:
+    ((_, mention),) = fence_command_mentions(["(export PREFIX=x &&", "make x-build)"])
+    assert mention.overrides == frozenset({"PREFIX"})
+
+
+@pytest.mark.parametrize(
+    ("lines", "overridden"),
+    [
+        (["(export PREFIX=x)", "make x-build"], False),
+        (["(export PREFIX=x); make x-build"], False),
+        (["(export PREFIX=x && cd web); make x-build"], False),
+        (["(export PREFIX=x && make x-build)"], True),
+        (["export PREFIX=x", "(export OTHER=y)", "make x-build"], True),
+        (["export PREFIX=x", "(export PREFIX=y); make x-build"], True),
+    ],
+    ids=["later-line", "later-command", "with-cd", "inside", "before-and-after", "outer-survives"],
+)
+def test_an_export_inside_a_subshell_ends_with_it(lines: list[str], overridden: bool) -> None:
+    ((_, mention),) = fence_command_mentions(lines)
+    assert ("PREFIX" in mention.overrides) is overridden
 
 
 @pytest.mark.parametrize(

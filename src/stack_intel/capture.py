@@ -45,8 +45,10 @@ from typing import TYPE_CHECKING, Any
 
 from stack_intel import library_capture, library_view, problems, runner, toolchain_pins
 from stack_intel.config import BackendConfig, CaptureConfig
+from stack_intel.file_reads import read_regular_text
 from stack_intel.library_capture import CaptureFormatError, LibraryCapture
 from stack_intel.library_view import LibraryView
+from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
     from stack_intel.backend_model import BackendModel
@@ -300,7 +302,7 @@ def check_versions(capture: LibraryCapture, repo_root: Path, backend: BackendCon
         raise CaptureError("[backend] lock is not set: the installed versions cannot be checked against a lock")
     lock = repo_root / backend.lock
     try:
-        locked = toolchain_pins.locked_versions(lock, tuple(capture["distributions"]))
+        locked = toolchain_pins.locked_versions(lock, tuple(capture["distributions"]), repo_root)
     except toolchain_pins.PinError as exc:
         raise CaptureError(str(exc)) from exc
     drift = [
@@ -363,11 +365,12 @@ def make_capture(
     return capture, recorded.notes
 
 
-def compare(path: Path, capture: LibraryCapture) -> list[str]:
-    """What differs between the file at ``path`` and ``capture``; empty when they are equal."""
+def compare(path: Path, capture: LibraryCapture, root: Path) -> list[str]:
+    """What differs between the file at ``path``, in the repository ``root``,
+    and ``capture``; empty when they are equal."""
     expected = library_capture.dumps(capture)
     try:
-        committed = path.read_text(encoding="utf-8")
+        committed = read_regular_text(path, root)
     except FileNotFoundError:
         return [f"{path.name} does not exist"]
     except OSError as exc:
@@ -418,23 +421,23 @@ def run(args: argparse.Namespace, context: Context) -> int:
                 return 0
             print(f"capture: {capture_config.file} is stale, starting the app:", file=sys.stderr)
             for reason in reasons:
-                print(f"  {reason}", file=sys.stderr)
+                print(printable(f"  {reason}"), file=sys.stderr)
         python = runner.interpreter(args.python, capture_config, repo_root)
         capture, notes = make_capture(repo_root, backend, capture_config, python)
         path = repo_root / capture_config.file
-        different = compare(path, capture) if args.check else []
+        different = compare(path, capture, repo_root) if args.check else []
     except (CaptureError, runner.OracleRunError) as exc:
-        print(f"capture: {exc}", file=sys.stderr)
+        print(printable(f"capture: {exc}"), file=sys.stderr)
         return 2
     for note in notes:
-        print(f"capture: not captured, {note}", file=sys.stderr)
+        print(printable(f"capture: not captured, {note}"), file=sys.stderr)
     routes = sum(len(include["routes"]) for include in capture["includes"])
     summary = f"{len(capture['includes'])} includes ({routes} routes), {len(capture['dependencies'])} dependencies"
     if args.check:
         if different:
             print(f"capture: {capture_config.file} is out of date; run stack-intel capture", file=sys.stderr)
             for line in different:
-                print(f"  {line}")
+                print(printable(f"  {line}"))
             return 1
         print(f"capture: {capture_config.file} is up to date ({summary})")
         return 0

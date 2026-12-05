@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import io
 import os
+import signal
 import stat
 import sys
+import time
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
@@ -527,6 +529,76 @@ def test_the_app_is_imported_with_a_clean_environment(repo: Path, monkeypatch: p
     code, out, _ = run_cli(repo)
     assert code == 1
     assert "2 runtime routes, 3 analyzed" in out and "  ! GET /ambient" in out
+
+
+LEFTOVERS = """\
+import subprocess
+import tempfile
+import threading
+import time
+
+threading.Thread(target=time.sleep, args=(3600,)).start()
+CHILD = subprocess.Popen(["sleep", "3600"])
+SCRATCH = tempfile.TemporaryDirectory()
+with open({record!r}, "a") as record:
+    record.write(f"{{CHILD.pid}} {{SCRATCH.name}}\\n")
+"""
+
+
+def assert_left_nothing(record: Path) -> None:
+    """Every child the app started (one per run, as ``LEFTOVERS`` records) is gone, and so is the
+    temporary directory it never removed."""
+    runs = [line.split(" ", 1) for line in record.read_text(encoding="utf-8").splitlines()]
+    assert runs
+    for pid, scratch in runs:
+        assert not Path(scratch).exists(), f"{scratch} the app created outlived the run"
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(int(pid), 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            os.kill(int(pid), signal.SIGKILL)
+            pytest.fail(f"process {pid} the app started outlived the run")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the app starts a POSIX sleep")
+def test_a_thread_and_a_child_the_app_leaves_running_neither_delay_the_result_nor_outlive_it(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = tmp_path / "leftovers.txt"
+    main = repo / "backend" / "service_backend" / "main.py"
+    main.write_text(LEFTOVERS.format(record=str(record)) + MAIN, encoding="utf-8")
+    git(repo, "add", "-A")
+    monkeypatch.setattr(runner, "TIMEOUT_S", 120)
+    began = time.monotonic()
+    code, out, err = run_cli(repo)
+    assert time.monotonic() - began < 60
+    assert code == 0, out + err
+    assert "2 runtime routes, 2 analyzed" in out
+    assert_left_nothing(record)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the app starts a POSIX sleep")
+def test_an_app_that_fails_after_starting_a_thread_and_a_child_reports_its_error_at_once(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = tmp_path / "leftovers.txt"
+    main = repo / "backend" / "service_backend" / "main.py"
+    main.write_text(
+        LEFTOVERS.format(record=str(record)) + MAIN + '\nraise RuntimeError("settings missing")\n',
+        encoding="utf-8",
+    )
+    git(repo, "add", "-A")
+    monkeypatch.setattr(runner, "TIMEOUT_S", 120)
+    began = time.monotonic()
+    code, out, err = run_cli(repo)
+    assert time.monotonic() - began < 60
+    assert (code, out) == (2, "")
+    assert "did not import" in err and "settings missing" in err
+    assert_left_nothing(record)
 
 
 def test_without_a_backend_table_there_is_no_app_to_compare(tmp_path: Path) -> None:

@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from stack_intel.agent_frontmatter import finding, read_text
+from stack_intel.code_paths import split_source_lines
 from stack_intel.doc_report import Finding
 from stack_intel.markdown_facts import doc_facts_from_text
 from stack_intel.repo_files import RepoFiles
@@ -77,7 +78,7 @@ def _imports(rel: str, text: str) -> list[_Import]:
     if facts is None:
         return []
     found = []
-    source_lines = text.splitlines()
+    source_lines = split_source_lines(text)
     for run in facts.text_runs:
         if run.context == "table":
             continue

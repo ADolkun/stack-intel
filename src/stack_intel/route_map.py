@@ -51,6 +51,7 @@ from stack_intel.result_types import (
     library_row,
     route_where,
 )
+from stack_intel.terminal import printable
 
 STAGE = "frontend routes"
 WEBSOCKET_MARKER = "/ws/"
@@ -107,6 +108,28 @@ class FrontendScan:
     files_scanned: int
     typescript_version: str | None
     timings_ms: dict[str, int] = field(default_factory=dict)
+    # None when the helper could not record them (no host filesystem API).
+    config_reads: ConfigReads | None = None
+
+
+@dataclass(frozen=True)
+class ConfigReads:
+    """What the helper's config reader read: each file with the SHA-256 of the
+    bytes it got (None when it could not read it), and each existence probe
+    (``kind`` "file" or "directory") with its answer. Other answers to the same
+    reads would give other compiler options."""
+
+    files: tuple[tuple[Path, str | None], ...]
+    probes: tuple[tuple[Path, str, bool], ...]
+
+    @classmethod
+    def from_response(cls, raw: dict | None) -> ConfigReads | None:
+        if raw is None:
+            return None
+        return cls(
+            files=tuple((Path(f["path"]), f["sha256"]) for f in raw["files"]),
+            probes=tuple((Path(p["path"]), p["kind"], p["exists"]) for p in raw["probes"]),
+        )
 
 
 @dataclass(frozen=True)
@@ -264,6 +287,7 @@ def _scan_from_response(response: dict, repo_root: Path, files_scanned: int, pro
         files_scanned=files_scanned,
         typescript_version=response.get("typescript_version"),
         timings_ms=dict(response.get("timings_ms") or {}),
+        config_reads=ConfigReads.from_response(response.get("config_reads")),
     )
 
 
@@ -507,27 +531,31 @@ def print_report(result: RoutesResult, *, unmatched_only: bool = False, out: Any
     out = out or sys.stdout
 
     def w(text: str = "") -> None:
-        print(text, file=out)
+        print(printable(text), file=out)
 
     if result["diagnostics"]:
-        w(incomplete_banner(result["diagnostics"]))
+        print(incomplete_banner(result["diagnostics"]), file=out)
     if result["analysis_limitations"]:
-        w(limitations_banner(result["analysis_limitations"]))
+        print(limitations_banner(result["analysis_limitations"]), file=out)
     if not unmatched_only:
-        w(f"\nMatched ({result['summary']['match_rows']} rows)")
+        w()
+        w(f"Matched ({result['summary']['match_rows']} rows)")
         for m in result["matches"]:
             b, f = m["backend"], m["frontend"]
             tag = "" if m["confidence"] == "exact" else f"  (possible: {m['reason']})"
             w(f"  {b['method']:<7} {b['path']}  ←  {_fmt_front(f)}{tag}")
             w(f"          handler {b['handler']}()  [{route_where(b)}]")
-    w(f"\nBackend only ({len(result['backend_only'])})")
+    w()
+    w(f"Backend only ({len(result['backend_only'])})")
     for r in result["backend_only"]:
         w(f"  {r['method']:<7} {r['path']}  {r['handler']}()  [{r['file']}:{r['line']}]")
-    w(f"\nFrontend only ({len(result['frontend_only'])})")
+    w()
+    w(f"Frontend only ({len(result['frontend_only'])})")
     for c in result["frontend_only"]:
         w(f"  {c['method']:<7} {c['path']}  {_fmt_front(c)}")
     s = result["summary"]
-    w("\nSummary")
+    w()
+    w("Summary")
     w(f"  Backend routes:  {s['backend_routes']} ({s['matched_routes']} matched, {s['backend_only']} backend-only)")
     if s["library_routes"]:
         w(f"  Library routes:  {s['library_routes']} ({s['matched_library_routes']} matched)")
@@ -565,7 +593,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
     try:
         result = compute_routes(repo_root, context.config)
     except RepoFilesError as exc:
-        print(f"stack-intel: {exc}", file=sys.stderr)
+        print(printable(f"stack-intel: {exc}"), file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(result, indent=2))
@@ -576,6 +604,6 @@ def run(args: argparse.Namespace, context: Context) -> int:
         print(incomplete_banner(result["diagnostics"]), file=sys.stderr)
         for d in result["diagnostics"]:
             fix = f" Fix: {d['fix']}" if d.get("fix") else ""
-            print(f"  [{d['kind']}] {d['message']}{fix}", file=sys.stderr)
+            print(printable(f"  [{d['kind']}] {d['message']}{fix}"), file=sys.stderr)
         return 2
     return 0

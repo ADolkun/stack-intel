@@ -34,6 +34,15 @@ def test_lines_count_every_newline_style(newline: str) -> None:
     assert [(span.text, span.line) for span in doc.code_spans] == [("c", 6)]
 
 
+@pytest.mark.parametrize(
+    ("text", "count"),
+    [("", 0), ("a", 1), ("a\n", 1), ("a\n\n", 2), ("a\r\nb\rc", 3), ("a\u2028b\x0cc\x85d\n", 1)],
+    ids=["empty", "no-newline", "trailing-newline", "blank-last-line", "mixed-newlines", "other-separators"],
+)
+def test_line_count_is_the_number_of_source_lines(text: str, count: int) -> None:
+    assert mf.parse_markdown(text).line_count == count
+
+
 def test_bom_is_dropped_and_lines_stay_exact() -> None:
     doc, problem = mf.doc_facts_from_bytes("d.md", "﻿# Title\n\n[a](a.md)\n".encode())
     assert problem is None

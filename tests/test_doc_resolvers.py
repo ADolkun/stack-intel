@@ -73,8 +73,16 @@ def _context(
     )
 
 
-def _facts(anchors: set[str]) -> DocFacts:
-    return DocFacts(headings=(), anchors=frozenset(anchors), links=(), code_spans=(), fences=(), text_runs=())
+def _facts(anchors: set[str], line_count: int = 0) -> DocFacts:
+    return DocFacts(
+        headings=(),
+        anchors=frozenset(anchors),
+        links=(),
+        code_spans=(),
+        fences=(),
+        text_runs=(),
+        line_count=line_count,
+    )
 
 
 # ── Context ──────────────────────────────────────────────────────────────
@@ -589,6 +597,12 @@ def test_the_first_glob_match_skips_paths_that_cannot_match(tmp_path: Path, patt
     assert paths._first_match(pattern) == expected
 
 
+def test_a_glob_with_many_wildcards_is_matched_without_backtracking(tmp_path: Path) -> None:
+    paths = PathResolver(_context(tmp_path, ["src/" + "a" * 40 + ".txt", "src/" + "a" * 30 + ".py"]))
+    assert paths._first_match("src/" + "*a" * 14 + "*.py") == "src/" + "a" * 30 + ".py"
+    assert paths._first_match("src/" + "*a" * 14 + "*.rs") is None
+
+
 @pytest.mark.parametrize(
     ("glob", "resolved", "ended", "status"),
     [
@@ -615,6 +629,13 @@ def test_glob_alternatives_are_tried_lazily(
     draft = paths.path("docs/a.md", glob, "span", 1, "code")
     assert draft is not None
     assert (calls["resolve_in"], calls["_ending_with"], draft.status) == (resolved, ended, status)
+
+
+def test_a_glob_past_the_length_bound_is_not_checked(tmp_path: Path) -> None:
+    paths = PathResolver(_context(tmp_path, ["pkg/a.py"]))
+    draft = paths.path("docs/a.md", "pkg/" + "*a" * 200 + ".py", "span", 1, "code")
+    assert draft is not None
+    assert (draft.status, draft.detail) == ("not_checked", "a glob longer than 256 characters")
 
 
 # ── Symbols ──────────────────────────────────────────────────────────────

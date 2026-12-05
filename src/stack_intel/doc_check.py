@@ -25,7 +25,7 @@ Exit codes:
   can hide findings.
 
 No GitHub workflow commands (``::error``) are printed: messages quote doc
-text, which a pull request controls.
+text, which a pull request controls, so every line is ``terminal.printable``.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, TextIO
 from stack_intel import analysis_runtime, doc_presenters, doc_queries, presenters
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile, NotConfigured
+from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
     from stack_intel.cli import Context
@@ -85,12 +86,12 @@ def check(runtime: AnalysisRuntime, out: TextIO, err: TextIO, *, as_json: bool =
             print(f"{PROG}: {config_path} has no [docs] table and there are no agent files to check", file=err)
             return EXIT_CANNOT_RUN
     except analysis_runtime.AnalysisFailed as exc:
-        print(f"{PROG}: {exc.message}", file=err)
+        print(printable(f"{PROG}: {exc.message}"), file=err)
         return EXIT_CANNOT_RUN
     except Exception as exc:
         # Anything else is a bug in the check, not drift in the docs: name the
         # crash frame so it can be fixed, and fail rather than pass.
-        print(f"{PROG}: internal error: {type(exc).__name__}: {exc}", file=err)
+        print(printable(f"{PROG}: internal error: {type(exc).__name__}: {exc}"), file=err)
         traceback.print_exception(exc, file=err)
         return EXIT_CANNOT_RUN
 

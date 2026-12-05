@@ -21,6 +21,7 @@ import test_verify
 from fixture_repo import BACKEND_ONLY_CONFIG, FRONTEND_ONLY_CONFIG, hermetic_git
 from library_fixture import checkout, lock_text
 from mcp_fixtures import write
+from test_runtime_check import LEFTOVERS, assert_left_nothing
 
 from stack_intel import capture, cli, library_capture, runner, ts_bridge, verify
 from stack_intel import server as mcp_server
@@ -636,15 +637,22 @@ def test_the_app_is_imported_with_the_configured_variables_and_none_of_the_paren
     assert code == 0, err
 
 
-def test_the_clean_environment_keeps_only_the_inherited_names_and_the_configured_ones(
+def test_the_clean_environment_keeps_only_the_inherited_names_the_run_temp_dir_and_the_configured_ones(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    for name in runner.INHERITED_ENV:
+    for name in (*runner.INHERITED_ENV, *runner.TEMP_ENV):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("PATH", "/bin")
     monkeypatch.setenv("LANG", "C")
+    monkeypatch.setenv("TMPDIR", "/ambient-tmp")
     monkeypatch.setenv("TOKEN", "secret")
-    assert runner.clean_environment({"KEY": "v", "LANG": "en"}) == {"PATH": "/bin", "LANG": "en", "KEY": "v"}
+    temp = {"TMPDIR": "/run/tmp", "TMP": "/run/tmp", "TEMP": "/run/tmp"}
+    assert runner.clean_environment({"KEY": "v", "LANG": "en"}, Path("/run/tmp")) == {
+        "PATH": "/bin",
+        "LANG": "en",
+        **temp,
+        "KEY": "v",
+    }
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the fake interpreter is a shell script")
@@ -671,6 +679,23 @@ def test_a_timeout_kills_the_whole_process_group_so_a_child_holding_the_pipe_can
     else:
         os.kill(child, signal.SIGKILL)
         pytest.fail("the child that held the pipe outlived the timeout")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the app starts a POSIX sleep")
+def test_a_thread_and_a_child_the_app_leaves_running_neither_delay_the_capture_nor_outlive_it(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = tmp_path / "leftovers.txt"
+    main = repo / "backend" / "pkg" / "main.py"
+    main.write_text(LEFTOVERS.format(record=str(record)) + main.read_text(encoding="utf-8"), encoding="utf-8")
+    test_verify.git(repo, "add", "-A")
+    monkeypatch.setattr(runner, "TIMEOUT_S", 120)
+    began = time.monotonic()
+    code, out, err = run_capture(repo)
+    assert time.monotonic() - began < 60
+    assert code == 0, err
+    assert out == f"capture: wrote {CAPTURE_FILE}: 3 includes (5 routes), 3 dependencies\n"
+    assert_left_nothing(record)
 
 
 # ── Nothing else runs repository code ────────────────────────────────────
@@ -806,3 +831,16 @@ def test_without_a_capture_table_the_config_is_named_as_displayed(
 ) -> None:
     write(tmp_path / ".stack-intel" / "config.toml", BACKEND_ONLY_CONFIG)
     assert run_capture(tmp_path, *args) == (code, "", f"capture: .stack-intel/config.toml{message}\n")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_check_never_reads_a_capture_file_symlinked_out_of_the_repository(tmp_path: Path) -> None:
+    made = library_capture.from_json(
+        {"format": 1, "app": "pkg.main:app", "distributions": {}, "includes": [], "dependencies": [], "callables": {}}
+    )
+    write(tmp_path / "outside.json", library_capture.dumps(made))
+    repo = tmp_path / "repo"
+    (repo / ".stack-intel").mkdir(parents=True)
+    (repo / ".stack-intel" / "library-capture.json").symlink_to(tmp_path / "outside.json")
+    with pytest.raises(capture.CaptureError, match="symlink points outside the repository"):
+        capture.compare(repo / ".stack-intel" / "library-capture.json", made, repo)

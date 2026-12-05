@@ -160,7 +160,7 @@ def include_package_ids(include: CapturedInclude) -> set[str]:
 def read(repo_root: Path, file: str, *, app: str, lock: str | None) -> LibraryView:
     """The capture at ``<repo_root>/<file>`` for ``app``, with what its static checks found."""
     try:
-        capture = library_capture.read(repo_root / file)
+        capture = library_capture.read(repo_root / file, repo_root)
     except FileNotFoundError:
         return LibraryView(file, None, ())
     except (OSError, UnicodeDecodeError, CaptureFormatError) as exc:
@@ -187,7 +187,7 @@ def _version_problems(view: LibraryView, repo_root: Path, lock: str | None) -> t
     found: list[Problem] = []
     for name, captured in view.capture["distributions"].items():
         try:
-            locked = toolchain_pins.locked_versions(repo_root / lock, (name,))[name]
+            locked = toolchain_pins.locked_versions(repo_root / lock, (name,), repo_root)[name]
         except toolchain_pins.PinError as exc:
             found.append(view.stale(f"distribution {name} cannot be checked against the lock ({exc})"))
             continue

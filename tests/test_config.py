@@ -371,6 +371,37 @@ def test_config_check_finds_the_repo_root_from_git(
     assert capsys.readouterr().out.splitlines()[0] == f"ok: {(repo / '.stack-intel' / 'config.toml').resolve()}"
 
 
+def test_a_repo_root_whose_name_ends_in_a_space_is_found_from_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    repo = make_repo(tmp_path / "repo ")
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.chdir(repo)
+    assert cli.main(["config-check"]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == f"ok: {(repo / '.stack-intel' / 'config.toml').resolve()}"
+
+
+def test_control_characters_in_a_message_are_printed_escaped(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = tmp_path / "a\x1b[2Jb\r::error::x\u2028.toml"
+    assert cli.main(["config-check", "--repo-root", str(tmp_path), "--config", str(missing)]) == 1
+    err = capsys.readouterr().err
+    assert "a\\u001b[2Jb\\r::error::x\\u2028.toml" in err
+    assert not {"\x1b", "\r", "\u2028"} & set(err)
+
+
+def test_a_line_break_in_an_error_message_stays_on_one_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    missing = tmp_path / "a\n::error::x ##[add-mask]y.toml"
+    assert cli.main(["config-check", "--repo-root", str(tmp_path), "--config", str(missing)]) == 1
+    err = capsys.readouterr().err
+    assert len(err.splitlines()) == 1
+    assert "a\\n::error::x ##\\u005badd-mask]y.toml" in err
+
+
 def test_outside_a_git_work_tree_needs_a_repo_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -452,6 +483,24 @@ def test_a_command_module_gets_its_options_and_the_loaded_context(
     assert cli.main(["dump", "fake", "--repo-root", str(repo), "--flag", "x"]) == 7
     assert cli.main(["fake", "--repo-root", str(repo), "--flag", "y"]) == 7
     assert calls == [("x", repo.resolve(), "service_backend"), ("y", repo.resolve(), "service_backend")]
+
+
+def test_an_uncaught_exception_exits_2_with_its_traceback_escaped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_command(monkeypatch, "fake_crash", [])
+
+    def crash(args, context) -> int:
+        raise ValueError("x\n::error file=a::forged ##[warning]legacy")
+
+    monkeypatch.setattr(sys.modules["stack_intel.fake_crash"], "run", crash)
+    monkeypatch.setitem(cli.COMMANDS, "crash", ("fake_crash", "a crashing command"))
+    assert cli.main(["crash", "--repo-root", str(make_repo(tmp_path / "repo"))]) == 2
+    err = capsys.readouterr().err
+    assert "in crash" in err
+    assert "\\u003a:error file=a::forged ##\\u005bwarning]legacy" in err
+    assert "##[" not in err
+    assert not [line for line in err.splitlines() if line.lstrip().startswith("::")]
 
 
 def test_a_command_with_a_bad_config_exits_2(

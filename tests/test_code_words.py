@@ -10,6 +10,7 @@ import pytest
 from stack_intel.code_words import (
     BUILTIN_WORDS,
     IMPORT_ROOTS,
+    MAX_DOTTED_PARTS,
     BoundModule,
     TopLevel,
     bound_by_module,
@@ -342,3 +343,32 @@ def test_star_import_chains_resolve_in_linear_time() -> None:
     modules = _modules(files)
     assert time.perf_counter() - started < 2.0
     assert bound_by_module(["m000", f"N{count - 1}"], modules) == "p/m000.py"
+
+
+def test_a_long_dotted_chain_keeps_a_bounded_window_per_part() -> None:
+    parts = [f"a{i}" for i in range(1200)]
+    chain = ".".join(parts)
+    for words in (plain_words(chain), py(f"import {chain}\n"), py(f"value = {chain}\n")):
+        assert len(words.dotted) <= len(parts) * MAX_DOTTED_PARTS
+        assert ".".join(parts[600 : 600 + MAX_DOTTED_PARTS]) in words.dotted
+        assert ".".join(parts[600 : 600 + MAX_DOTTED_PARTS + 1]) not in words.dotted
+
+
+def test_a_module_level_elif_chain_is_scanned_without_recursion() -> None:
+    count = 3000
+    source = "if X == 0:\n    A0 = 0\n" + "".join(f"elif X == {i}:\n    A{i} = {i}\n" for i in range(1, count))
+    words, problems = python_words("backend/gen.py", source)
+    assert problems == []
+    assert words.top is not None
+    assert {"A0", f"A{count - 1}"} <= words.top.names
+
+
+def test_a_dotted_name_past_the_window_cap_is_found_by_its_windows() -> None:
+    name = ".".join(f"p{i}" for i in range(MAX_DOTTED_PARTS + 4))
+    words = plain_words(f"x = {name}")
+    assert words.has_dotted(name)
+    assert words.has_dotted(".".join(name.split(".")[2:]))
+    other = name.replace(f"p{MAX_DOTTED_PARTS + 2}", "q")
+    assert not words.has_dotted(other)
+    assert not words.has_dotted(f"{name}.more")
+    assert not plain_words(f"x = {other}").has_dotted(name)

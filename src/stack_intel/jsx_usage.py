@@ -36,6 +36,7 @@ from stack_intel.problems import Problem, diagnostic, partition
 from stack_intel.provision import find_toolchain
 from stack_intel.repo_files import RepoFilesError, list_repo_files
 from stack_intel.result_types import SCHEMA_VERSION
+from stack_intel.terminal import printable
 from stack_intel.ts_bridge import (
     HelperError,
     ToolchainProblem,
@@ -266,7 +267,10 @@ def _unavailable(problem: ToolchainProblem, *, as_json: bool) -> int:
         )
         print(_document([found], [], "elements", []))
     else:
-        print(f"stack-intel: frontend could not be analyzed: {problem.message}. Fix: {problem.fix}", file=sys.stderr)
+        print(
+            printable(f"stack-intel: frontend could not be analyzed: {problem.message}. Fix: {problem.fix}"),
+            file=sys.stderr,
+        )
     return 2
 
 
@@ -302,7 +306,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
     try:
         visible = list_repo_files(repo_root).files
     except RepoFilesError as exc:
-        print(f"stack-intel: {exc}", file=sys.stderr)
+        print(printable(f"stack-intel: {exc}"), file=sys.stderr)
         return 2
     try:
         if args.all:
@@ -328,7 +332,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
                 visible=visible,
             )
     except JsxRootError as exc:
-        print(f"stack-intel: {exc}", file=sys.stderr)
+        print(printable(f"stack-intel: {exc}"), file=sys.stderr)
         return 2
     except ToolchainUnavailable as exc:
         return _unavailable(exc.problem, as_json=args.json)
@@ -340,12 +344,14 @@ def run(args: argparse.Namespace, context: Context) -> int:
         print(_document(diagnostics, limitations, "elements" if args.all else "usages", rows))
     else:
         for problem in problems:
-            print(f"warning: {problem.message}", file=sys.stderr)
+            print(printable(f"warning: {problem.message}"), file=sys.stderr)
         for row in rows:
             if isinstance(row, JsxElementRow):
-                print(f"{row.file}:{row.line}:{row.column} <{row.tag}> {row.kind} in {row.parent or '-'}")
+                print(printable(f"{row.file}:{row.line}:{row.column} <{row.tag}> {row.kind} in {row.parent or '-'}"))
             else:
                 print(
-                    f"{row.file}:{row.line}:{row.column} {row.tag_kind} in {row.parent_function or '-'}: {row.snippet}"
+                    printable(
+                        f"{row.file}:{row.line}:{row.column} {row.tag_kind} in {row.parent_function or '-'}: {row.snippet}"
+                    )
                 )
     return 0

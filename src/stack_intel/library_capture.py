@@ -35,10 +35,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, NotRequired, TypedDict
 
+from stack_intel.file_reads import read_regular_text
+
 FORMAT = 1
 ROUTE_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "WS")
 Via = Literal["router", "route decorator"]
 VIAS: tuple[Via, ...] = ("router", "route decorator")
+# Every reader of a dependency tree recurses into ``sub``; a real one is a few
+# levels deep, and this bound keeps a crafted file far from the recursion limit.
+MAX_SUB_DEPTH = 100
 Kind = Literal["http", "websocket"]
 KINDS: tuple[Kind, ...] = ("http", "websocket")
 
@@ -204,7 +209,9 @@ def _location(value: object, where: str) -> Location:
     }
 
 
-def _node(value: object, where: str, required: tuple[str, ...] = ()) -> DepNode:
+def _node(value: object, where: str, required: tuple[str, ...] = (), depth: int = 0) -> DepNode:
+    if depth > MAX_SUB_DEPTH:
+        raise _fail(where, f"nests 'sub' more than {MAX_SUB_DEPTH} levels deep")
     data = _object(value, where, ("id", *required), ("param", "via", "sub"))
     node: DepNode = {"id": _text(data["id"], f"{where}.id")}
     if "param" in data:
@@ -218,7 +225,10 @@ def _node(value: object, where: str, required: tuple[str, ...] = ()) -> DepNode:
         else:
             raise _fail(f"{where}.via", f"must be one of {', '.join(VIAS)}")
     if "sub" in data:
-        node["sub"] = [_node(item, f"{where}.sub[{k}]") for k, item in enumerate(_items(data["sub"], f"{where}.sub"))]
+        node["sub"] = [
+            _node(item, f"{where}.sub[{k}]", depth=depth + 1)
+            for k, item in enumerate(_items(data["sub"], f"{where}.sub"))
+        ]
     return node
 
 
@@ -400,12 +410,16 @@ def loads(text: str) -> LibraryCapture:
         data = json.loads(text)
     except ValueError as exc:
         raise _fail("the capture", f"is not valid JSON ({exc})") from exc
+    except RecursionError as exc:
+        raise _fail("the capture", "is nested too deeply to parse") from exc
     return from_json(data)
 
 
-def read(path: Path) -> LibraryCapture:
-    """The capture in ``path``. Raises ``CaptureFormatError``, or ``OSError`` when it cannot be read."""
-    return loads(path.read_text(encoding="utf-8"))
+def read(path: Path, root: Path | None = None) -> LibraryCapture:
+    """The capture in ``path``, a file of the repository ``root``
+    (``file_reads.read_regular_file``). Raises ``CaptureFormatError``, or
+    ``OSError`` or ``UnicodeDecodeError`` when it cannot be read."""
+    return loads(read_regular_text(path, root))
 
 
 # ── Writing and comparing ────────────────────────────────────────────────

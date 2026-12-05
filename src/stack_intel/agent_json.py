@@ -243,13 +243,17 @@ def check_copilot_mcp(text: str, findings: list[Finding]) -> None:
 
 
 def _input_refs(value: object) -> list[str]:
-    if isinstance(value, str):
-        return _INPUT_REF.findall(value)
-    if isinstance(value, dict):
-        return [ref for item in value.values() for ref in _input_refs(item)]
-    if isinstance(value, list):
-        return [ref for item in value for ref in _input_refs(item)]
-    return []
+    refs: list[str] = []
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            refs.extend(_INPUT_REF.findall(item))
+        elif isinstance(item, dict):
+            pending.extend(reversed(item.values()))
+        elif isinstance(item, list):
+            pending.extend(reversed(item))
+    return refs
 
 
 def check_vscode_mcp(text: str, findings: list[Finding]) -> None:
