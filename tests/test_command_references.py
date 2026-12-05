@@ -460,6 +460,11 @@ def _runs(tmp_path: Path, files: Mapping[str, str | bytes], text: str) -> list[t
     return [(status, detail) for _, _, status, detail in _commands(tmp_path, {**files, "README.md": text + "\n"})]
 
 
+NO_WORKSPACES = (
+    "no package.json at or above the repository root declares workspaces, "
+    "and bun then runs every package.json below the directory"
+)
+
 WORKSPACE_CASES = [
     pytest.param(
         "bun run --workspaces build",
@@ -520,10 +525,59 @@ WORKSPACE_CASES = [
     ),
     pytest.param(
         "bun run --workspaces build",
+        {"package.json": _manifest("root", "build"), "web/package.json": _manifest("web", "build")},
+        "not_checked",
+        NO_WORKSPACES,
+        id="workspaces-run-every-package-below-a-root-without-a-workspaces-field",
+    ),
+    pytest.param(
+        "bun run --workspaces build",
+        {"frontend/package.json": _manifest("frontend", "build")},
+        "not_checked",
+        NO_WORKSPACES,
+        id="workspaces-run-the-packages-below-a-directory-without-a-package-json",
+    ),
+    pytest.param(
+        "bun run --workspaces build",
         {"package.json": _manifest("root", "build")},
-        "missing",
-        "no package.json at or above the repository root declares workspaces",
+        "not_checked",
+        NO_WORKSPACES,
         id="workspaces-without-a-workspace-root",
+    ),
+    pytest.param(
+        "bun run --filter web build",
+        {"package.json": _manifest("root", "build"), "web/package.json": _manifest("web", "lint")},
+        "not_checked",
+        NO_WORKSPACES,
+        id="filter-outside-a-declared-workspace",
+    ),
+    pytest.param(
+        "bun run --filter '*' build",
+        {"package.json": _manifest("root", "lint"), "web/package.json": _manifest("web", "lint")},
+        "not_checked",
+        NO_WORKSPACES,
+        id="filter-everything-outside-a-declared-workspace-includes-the-root",
+    ),
+    pytest.param(
+        "bun run --workspaces build",
+        _workspace(a=_manifest("@w/a", "build"), empty=_manifest("@w/empty"), none=json.dumps({"name": "@w/none"})),
+        "ok",
+        "defined in packages/a/package.json",
+        id="workspaces-skips-members-without-scripts",
+    ),
+    pytest.param(
+        "bun run --workspaces nope",
+        _workspace(a=_manifest("@w/a", "build"), empty=_manifest("@w/empty"), none=json.dumps({"name": "@w/none"})),
+        "missing",
+        "packages/a/package.json defines no script 'nope'; bun run --workspaces fails on the first package without it",
+        id="workspaces-still-needs-every-member-with-scripts",
+    ),
+    pytest.param(
+        "bun run --workspaces build",
+        _workspace(empty=_manifest("@w/empty"), none=json.dumps({"name": "@w/none"})),
+        "not_checked",
+        "no workspace package of the root has scripts",
+        id="workspaces-where-no-member-has-scripts",
     ),
     pytest.param(
         "bun run --workspaces build",
@@ -798,6 +852,27 @@ NODE_RUN = "node --run reads only the nearest package.json and has no fallback"
             "README.md",
             [("ok", "defined in package.json")],
             id="node-run-ok",
+        ),
+        pytest.param(
+            "```sh\nnpm create vite@latest my-app\ncd my-app && node --run dev\n```",
+            {"package.json": _manifest("p", "build")},
+            "README.md",
+            [("skipped", "no package.json in my-app")],
+            id="node-run-after-a-cd-into-a-directory-the-repository-lacks",
+        ),
+        pytest.param(
+            "`cd web && node --run dev`",
+            {"package.json": _manifest("p", "build")},
+            "README.md",
+            [("skipped", "no package.json in web")],
+            id="node-run-after-a-cd-into-a-directory-without-a-manifest-or-the-directory",
+        ),
+        pytest.param(
+            "`cd web/src && node --run dev`",
+            {"package.json": _manifest("p", "build"), "web/src/x.ts": ""},
+            "README.md",
+            [("missing", "package.json defines no script 'dev'")],
+            id="node-run-after-a-cd-reads-the-nearest-manifest-above-an-existing-directory",
         ),
         pytest.param(
             "`node --run dev`",

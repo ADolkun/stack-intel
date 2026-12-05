@@ -1640,8 +1640,9 @@ class CommandResolver:
         dirs = self.ctx.manifest_dirs
         if runner != "node":
             return [d for d in directories if d in dirs]
+        existing = (d for d in directories if d == "" or d in self.ctx.repo.dirs)
         nearest = (
-            next((d for d in (directory, *_parents(directory), "") if d in dirs), None) for directory in directories
+            next((d for d in (directory, *_parents(directory), "") if d in dirs), None) for directory in existing
         )
         return list(dict.fromkeys(d for d in nearest if d is not None))
 
@@ -1790,8 +1791,11 @@ class CommandResolver:
         or ``unknown``."""
         found = self._root(cwd)
         if found is None:
-            detail = f"no package.json at or above {_where(cwd)} declares workspaces"
-            return _Selection("fail" if mention.workspaces else "unknown", detail)
+            detail = (
+                f"no package.json at or above {_where(cwd)} declares workspaces, "
+                "and bun then runs every package.json below the directory"
+            )
+            return _Selection("unknown", detail)
         if isinstance(found, _Selection):
             return found
         name = mention.name
@@ -1801,10 +1805,13 @@ class CommandResolver:
                 return _Selection(
                     "unknown", f"{found.root or 'the root'} package.json lists no named workspace package"
                 )
-            if (lacking := next((m for m in named if name not in m.scripts), None)) is not None:
+            scripted = [m for m in named if m.scripts]
+            if (lacking := next((m for m in scripted if name not in m.scripts), None)) is not None:
                 missing = f"{lacking.manifest} defines no script {name!r}; bun run --workspaces fails on the first package without it"
                 return _Selection("fail", missing)
-            return _Selection("ok", named[0].manifest)
+            if not scripted:
+                return _Selection("unknown", f"no workspace package of {found.root or 'the root'} has scripts")
+            return _Selection("ok", scripted[0].manifest)
         selected: dict[str, _Member] = {}
         for pattern in mention.selection:
             matched = [m for m in found.members if _filter_matches(pattern, m, cwd)]
