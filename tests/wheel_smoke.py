@@ -137,7 +137,7 @@ def check_installed_package() -> None:
     check(package.is_relative_to(Path(sys.prefix).resolve()), f"stack_intel imported from {package}, not the venv")
     check(not package.is_relative_to(CHECKOUT), f"stack_intel imported from the checkout: {package}")
     files = resources.files("stack_intel")
-    for rel in ("ts/helper.cjs", "ts/package.json", "ts/package-lock.json"):
+    for rel in ("ts/helper.cjs", "ts/package.json", "ts/package-lock.json", "ts/bunfig-empty.toml", "ts/tsconfig.json"):
         check(files.joinpath(rel).is_file(), f"{rel} missing from the installed package")
     check(any(package.glob("ts/*.cjs")) and any(package.glob("oracles/*.cjs")), "no ts/*.cjs or oracles/*.cjs")
     leaked = [str(p) for p in package.rglob("node_modules")]
