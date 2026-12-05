@@ -31,10 +31,10 @@ The `dump` commands are for checking an analyzer by hand; their JSON is the same
 
 What it checks and how to fix a finding: [Docs check](docs-check.md).
 
-**Running the TypeScript helper by hand.** When a tool reports `helper_failed`, run the helper to see the full error. It reads one JSON request on standard input and writes one JSON document on standard output (the protocol is in `ts_bridge.py` and `result_types.py`). The path is `stack_intel.ts_bridge.HELPER`; the TypeScript directory is the one `status` reports:
+**Running the TypeScript helper by hand.** When a tool reports `helper_failed`, run the helper to see the full error. It reads one JSON request on standard input and writes one JSON document on standard output (the protocol is in `ts_bridge.py` and `result_types.py`). The path is `stack_intel.ts_bridge.HELPER`; the TypeScript directory is the one `status` reports. The helper runs under Node or Bun:
 
 ```sh
 echo '{"protocol": 1, "mode": "facts", "typescript_dir": "'"$TS_DIR"'",
        "files": ["'"$PWD"'/frontend/components/ItemList.tsx"], "snippet_max": 500, "signature_max": 200}' \
-  | node "$HELPER"
+  | node "$HELPER"   # or: bun "$HELPER"
 ```
