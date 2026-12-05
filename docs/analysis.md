@@ -140,14 +140,23 @@ A match row's `reason` is one of `literal`, `param`, `literal_on_param`, `hole_o
 
 ### Strings that name a route
 
-A route no call reaches may still be used: through `window.location.href`, an `<a href>` built by a URL helper, or a URL the backend hands the browser (`f"/api/assets/{id}/logo"`, an identity provider's redirect URI). Before `route_unmatched` or `route_match` calls a backend-only route unused, a raw-text search looks for strings that name it in the git-visible code files under the frontend root and the backend package. Test files are left out, and so are the strings that define routes: a route decorator's path, a `prefix=` argument and `add_api_route`. Comments count: a string there can only keep a route off the confirmed list.
+A route no call reaches may still be used: through `window.location.href`, an `<a href>` built by a URL helper, a URL the backend hands the browser (`f"/api/assets/{id}/logo"`, an identity provider's redirect URI), or a health check in a deployment file. Before `route_unmatched`, `route_match`, `dump routes` or `summary` call a backend-only route unused, a raw-text search looks for strings that name it:
 
-A string names a route in one of two ways, each also with a client's `base_path` or a `[docs] route_prefixes` entry left out:
+- in every git-visible text file under the frontend root and the backend package, in every way listed below;
+- in every other git-visible text file of the repository (deployment files, compose files, scripts), only as the route's whole path with nothing left out.
 
-- **The whole path:** a quote, backtick or `}` (a host hole before the path), the path with each parameter written as `${…}`, `{…}` or any run of characters other than `/`, quotes and whitespace, then a closing quote, backtick or `?`. `` `/api/invoices/${token}/pdf` `` names `/api/invoices/{token}/pdf`.
-- **A static prefix:** a quote, backtick or `}`, the path up to the segment holding its first parameter, then a closing quote, `${` or `{`. It names every route under it: `URL_PREFIX = "/api/plugins/logos/"` names `/api/plugins/logos/{sha256}`. The prefix must reach at least one segment past the base path, so `"/api/"` names nothing.
+Test files, lockfiles and binary files are left out, and so are the strings that define routes: a route decorator's path, a `prefix=` argument of `APIRouter` or `include_router`, and `add_api_route`. Comments count: a string there can only keep a route off the confirmed list. A route at an `<unresolved: …>` path is not searched for.
 
-A string carries no method, so it names every route at its path: a `POST /export/backup` call's string also names `GET /export/backup`. Such a route is listed as named by a string, with each string's file and line, and never as a confirmed orphan.
+A string names a route in one of these ways, each also with a client's `base_path` or a `[docs] route_prefixes` entry left out:
+
+- **The whole path.** It opens on a quote or backtick (the leading `/` may be missing when more than one segment follows), on `}` (a hole that holds the start of the URL, `` `${API}/auth/login` ``), on a host (`https://app.example.test/api/hooks/stripe`), or, for the path with nothing left out, unquoted after whitespace, `=`, `:`, `(`, `[`, `,`, `>` or a shell `$VAR`. Each parameter may be written as `${…}`, `{…}` or any run of characters other than `/`, quotes and whitespace. A trailing `/` is allowed, and the path must end there: a quote, `?`, `#`, whitespace, `)`, `,`, `;`, `]`, `<`, `>` or the end of the file. `` `/api/invoices/${token}/pdf` `` names `/api/invoices/{token}/pdf`.
+- **A tail after a hole.** After `}`, the end of the path from a literal segment on: `` `${EXPORT_BASE}/csv` `` names `/api/export/csv`.
+- **A static prefix.** A quote or `}`, the path up to the segment holding its first parameter, then a closing quote, or a hole that ends the string. It names every route under it: `URL_PREFIX = "/api/plugins/logos/"` and `LOGOS = "/api/plugins/logos"` name `/api/plugins/logos/{sha256}`, while `` `/assets/${id}/history` `` names no route under `/assets/{id}`. The prefix must reach at least one segment past the base path, so `"/api/"` names nothing, and with the base path left out it must end in `/`, so a collection's own call (`'/items'`) does not name `/items/{id}`.
+- **The handler's name.** `url_for("<handler>")` or `url_path_for("<handler>")` names the route whose handler it is.
+
+Before the search, a concatenation of strings is read as one string (`'/api/auth' + '/login'`), an expression between two strings as a hole (`'/api/files/' + name + '/download'`), and `['', 'api', 'auth', 'login'].join('/')` as the path it builds.
+
+A string carries no method, so it names every route at its path: a `POST /export/backup` call's string also names `GET /export/backup`. Such a route is listed as named by a string, with each string's file, line and kind, and never as a confirmed orphan. These findings keep the backend-only list from being confirmed: a file the search could not read (`string_search_unread`), a relative import of a file the routes scan does not read, such as a git-ignored generated client (`unscanned_import`; the search reads that file anyway), and a frontend-only call with a hole that may hold `/` (`unplaced_hole_call`).
 
 ## JSX usage
 
