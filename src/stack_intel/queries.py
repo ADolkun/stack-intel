@@ -16,11 +16,12 @@ from __future__ import annotations
 
 import difflib
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from stack_intel import problems, route_paths
+from stack_intel.route_strings import StringSite
 from stack_intel.symbol_resolve import file_hint_matches
 
 MATCH_MODES = ("exact", "suffix", "contains", "auto")
@@ -611,7 +612,8 @@ class OrphanGaps:
     """The findings after which a route figure may differ from the app's.
 
     An orphan list is confirmed when no finding can take an entry off it, and
-    complete when none can add one."""
+    complete when none can add one. A backend route some string names is never
+    on the confirmed list (`split_named`)."""
 
     found: tuple[Gap, ...] = ()
 
@@ -678,6 +680,28 @@ def orphan_gaps(data: Mapping) -> OrphanGaps:
     return OrphanGaps(tuple(found))
 
 
+# Finds the strings naming each of the given route paths (`route_strings.find`).
+StringFinder = Callable[[Iterable[str]], Mapping[str, Sequence[StringSite]]]
+
+
+def split_named(rows: Sequence[Mapping], strings: StringFinder | None) -> tuple[list[dict], list[dict]]:
+    """Backend-only rows split into those no string names and those some string
+    names, each of the latter with its ``strings`` (file, line, kind). Without
+    a finder nothing was searched and every row stays in the first list."""
+    if strings is None or not rows:
+        return [dict(r) for r in rows], []
+    found = strings([r["path"] for r in rows])
+    unnamed: list[dict] = []
+    named: list[dict] = []
+    for r in rows:
+        sites = found.get(r["path"])
+        if sites:
+            named.append({**r, "strings": [s.as_dict() for s in sites]})
+        else:
+            unnamed.append(dict(r))
+    return unnamed, named
+
+
 @dataclass(frozen=True)
 class RouteQuery:
     path: str | None
@@ -697,6 +721,8 @@ class RouteSummary:
     complete: bool
     frontend_problem: str | None
     gaps: OrphanGaps = field(default_factory=OrphanGaps)
+    # Backend-only routes some string names, counted apart from ``summary["backend_only"]``.
+    string_referenced: int | None = None
 
 
 @dataclass(frozen=True)
@@ -714,6 +740,7 @@ class RouteOrphans:
     backend: Page[dict]
     frontend: Page[dict]
     gaps: OrphanGaps = field(default_factory=OrphanGaps)
+    string_referenced: Page[dict] = field(default_factory=lambda: Page([], 0, 0))
 
 
 @dataclass(frozen=True)
@@ -768,16 +795,18 @@ def route_match(
     frontend_func: str | None,
     match: str,
     limit: int | None,
+    strings: StringFinder | None = None,
 ) -> RouteMatchResult:
     """Pairs that fit the query, else the orphans that fit it, else hints.
 
     Without an analyzed frontend there are no pairs and every backend route
     would look like an orphan, so the backend routes that fit are returned as
-    such and every frontend-derived count is None.
+    such and every frontend-derived count is None. Backend-only routes that
+    ``strings`` finds named are listed apart (`split_named`).
     """
     unavailable = frontend_unavailable_diagnostic(data)
     if not path and not handler and not frontend_func:
-        return _route_summary(data, unavailable)
+        return _route_summary(data, unavailable, None if unavailable else strings)
     query = RouteQuery(path=path, handler=handler, frontend_func=frontend_func, match=match)
     gaps = orphan_gaps(data)
     if unavailable is not None:
@@ -794,24 +823,31 @@ def route_match(
     backend_orphans = [r for r in data["backend_only"] if _orphan_matches_backend(r, query)]
     frontend_orphans = [c for c in data["frontend_only"] if _orphan_matches_frontend(c, query)]
     if backend_orphans or frontend_orphans:
+        unnamed, named = split_named(backend_orphans, strings)
         return RouteOrphans(
             query=query,
-            backend=page(backend_orphans, limit),
+            backend=page(unnamed, limit),
             frontend=page(frontend_orphans, limit),
             gaps=gaps,
+            string_referenced=page(named, limit),
         )
     return RouteNoMatch(query=query, hints=_route_no_match_hints(data, query), gaps=gaps)
 
 
-def _route_summary(data: Mapping, unavailable: Mapping | None) -> RouteSummary:
+def _route_summary(data: Mapping, unavailable: Mapping | None, strings: StringFinder | None) -> RouteSummary:
     summary = dict(data["summary"])
     if unavailable is not None:
         summary.update(dict.fromkeys(FRONTEND_SUMMARY_KEYS))
+    named = None
+    if strings is not None:
+        named = len(split_named(data["backend_only"], strings)[1])
+        summary["backend_only"] -= named
     return RouteSummary(
         summary=summary,
         complete=data["complete"],
         frontend_problem=frontend_problem_text(unavailable) if unavailable else None,
         gaps=orphan_gaps(data),
+        string_referenced=named,
     )
 
 
@@ -849,18 +885,27 @@ def _route_no_match_hints(data: Mapping, query: RouteQuery) -> list[str]:
 
 @dataclass(frozen=True)
 class UnmatchedRoutes:
-    """Orphans per requested side; a side that was not requested is None."""
+    """Orphans per requested side; a side that was not requested is None.
+    ``string_referenced`` holds the backend-only routes some string names."""
 
     side: str
     backend: Page[dict] | None
     frontend: Page[dict] | None
     gaps: OrphanGaps = field(default_factory=OrphanGaps)
+    string_referenced: Page[dict] | None = None
 
 
-def route_unmatched(data: Mapping, *, side: str, limit: int | None) -> UnmatchedRoutes:
-    backend = page(list(data["backend_only"]), limit) if side in ("backend", "both") else None
+def route_unmatched(
+    data: Mapping, *, side: str, limit: int | None, strings: StringFinder | None = None
+) -> UnmatchedRoutes:
+    backend = named = None
+    if side in ("backend", "both"):
+        unnamed, named_rows = split_named(data["backend_only"], strings)
+        backend, named = page(unnamed, limit), page(named_rows, limit)
     frontend = page(list(data["frontend_only"]), limit) if side in ("frontend", "both") else None
-    return UnmatchedRoutes(side=side, backend=backend, frontend=frontend, gaps=orphan_gaps(data))
+    return UnmatchedRoutes(
+        side=side, backend=backend, frontend=frontend, gaps=orphan_gaps(data), string_referenced=named
+    )
 
 
 # ── JSX usage ────────────────────────────────────────────────────────────
