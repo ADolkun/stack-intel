@@ -19,13 +19,14 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Documentation",
     "Topic :: Software Development :: Quality Assurance",
 ]
 dependencies = [
     "mcp>=2.3.0",
-    "markdown-it-py>=4.2.0",
-    "PyYAML>=6.0.3",
+    "markdown-it-py>=4.3.0",
+    "PyYAML>=6.0.4",
 ]
 
 [project.urls]
@@ -42,17 +43,17 @@ stack-intel = "stack_intel.cli:main"
 dev = [
     "pytest>=9.2.0",
     "pytest-xdist>=3.8.0",
-    "ruff>=0.17.3",
-    "pyrefly>=1.4.1",
-    "types-PyYAML>=6.0.12.20261103",
-    "zizmor>=1.32.0",
+    "ruff>=0.17.6",
+    "pyrefly>=1.5.0",
+    "types-PyYAML>=6.0.12.20261122",
+    "zizmor>=1.33.1",
     "twine>=7.0.0",
 ]
 # The oracle tests run the locked FastAPI of the repository under analysis; its
 # include_router model depends on the version (live from 0.137, copy before).
 # Exactly one of the two groups is installed.
 fastapi-live = [
-    "fastapi>=0.162.0",
+    "fastapi>=0.165.0",
     "starlette>=1.10.0",
 ]
 fastapi-copy = [
