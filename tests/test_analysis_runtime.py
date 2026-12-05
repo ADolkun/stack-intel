@@ -1029,6 +1029,20 @@ def test_scaling_check_counts_a_calibration_as_long_as_a_sample_as_the_first_rou
     assert seen.count("den") == 1 + 2, "with one quick side, the calibration is not a round: calibrated, then 2 rounds"
 
 
+@pytest.mark.parametrize(("repeats", "calls"), [(2, 3), (3, 3), (4, 4)])
+def test_scaling_check_keeps_two_warm_samples_beside_a_calibration_sample(repeats: int, calls: int) -> None:
+    import scaling_check
+
+    seen: list[None] = []
+
+    def slow(_: None) -> None:
+        seen.append(None)
+        _spin(scaling_check._MIN_MEASUREMENT_SECONDS)
+
+    scaling_check.best_time(slow, None, repeats=repeats)
+    assert len(seen) == calls, "from 3 repeats the calibration is one of them; below, all of them are fresh calls"
+
+
 def test_scaling_check_times_cpu_not_wall_clock() -> None:
     import scaling_check
 

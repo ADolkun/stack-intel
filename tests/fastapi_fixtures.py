@@ -8,13 +8,14 @@ inexact-case table applies; the two models are installed one at a time
 
 from __future__ import annotations
 
-import fcntl
 import importlib
 import importlib.metadata
 import json
 import os
 import subprocess
 import sys
+from collections.abc import Generator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -82,30 +83,66 @@ def _write_cases(root: Path, cases: dict[str, Case]) -> None:
             path.write_text(source, encoding="utf-8")
 
 
+class _OracleFailed(Exception):
+    pass
+
+
 def _run_oracle(python: str, root: Path, out: Path) -> None:
     partial = out.with_suffix(".partial")
-    proc = subprocess.run(
-        [
-            python,
-            str(ORACLES_DIR / "fastapi_oracle.py"),
-            "--cases",
-            str(root),
-            "--repo-root",
-            str(root),
-            "--out",
-            str(partial),
-        ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=ORACLE_TIMEOUT_S,
-        cwd=str(root),
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            [
+                python,
+                str(ORACLES_DIR / "fastapi_oracle.py"),
+                "--cases",
+                str(root),
+                "--repo-root",
+                str(root),
+                "--out",
+                str(partial),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=ORACLE_TIMEOUT_S,
+            cwd=str(root),
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise _OracleFailed(f"oracles/fastapi_oracle.py did not finish within {ORACLE_TIMEOUT_S} s") from exc
     if proc.returncode != 0:
         tail = "\n".join((proc.stderr or proc.stdout).strip().splitlines()[-20:])
-        pytest.fail(f"oracles/fastapi_oracle.py exited with code {proc.returncode}:\n{tail}", pytrace=False)
+        raise _OracleFailed(f"oracles/fastapi_oracle.py exited with code {proc.returncode}:\n{tail}")
     partial.replace(out)
+
+
+@contextmanager
+def _exclusive(path: Path) -> Generator[None]:
+    import fcntl
+
+    with path.open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _shared_oracle_results(root: Path, python: str, cases: dict[str, Case], *, shared: bool) -> dict:
+    """The oracle's results for ``cases`` under ``root``, run by whoever gets here first.
+
+    A failed run leaves its message in ``oracle_results.failed``, and every
+    later caller fails with it instead of running the oracle again.
+    """
+    out, failed = root / "oracle_results.json", root / "oracle_results.failed"
+    with _exclusive(root / "oracle.lock") if shared else nullcontext():
+        if failed.exists():
+            pytest.fail(failed.read_text(encoding="utf-8"), pytrace=False)
+        if not out.exists():
+            _write_cases(root, cases)
+            try:
+                _run_oracle(python, root, out)
+            except _OracleFailed as exc:
+                failed.write_text(str(exc), encoding="utf-8")
+                pytest.fail(str(exc), pytrace=False)
+    return json.loads(out.read_text(encoding="utf-8"))
 
 
 @pytest.fixture(scope="session")
@@ -120,15 +157,11 @@ def fastapi_oracle_results(fastapi_runtime: FastapiRuntime, tmp_path_factory: py
     Fails when two case modules define the same case id.
     """
     cases = _collect_cases()
-    if os.environ.get("PYTEST_XDIST_WORKER") is None:
-        root = tmp_path_factory.mktemp("fastapi_cases")
-    else:
+    shared = os.environ.get("PYTEST_XDIST_WORKER") is not None
+    if shared:
         root = tmp_path_factory.getbasetemp().parent / "fastapi_cases"
         root.mkdir(exist_ok=True)
-    out = root / "oracle_results.json"
-    with (root / "oracle.lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not out.exists():
-            _write_cases(root, cases)
-            _run_oracle(fastapi_runtime.python, root, out)
-    return OracleResults(root=root, cases=cases, results=json.loads(out.read_text(encoding="utf-8")))
+    else:
+        root = tmp_path_factory.mktemp("fastapi_cases")
+    results = _shared_oracle_results(root, fastapi_runtime.python, cases, shared=shared)
+    return OracleResults(root=root, cases=cases, results=results)
