@@ -93,15 +93,16 @@ def _summary(result: doc_queries.DocCheck) -> str:
 
 def repo_relative(paths: Sequence[str], repo_root: Path, cwd: Path) -> list[str]:
     """``--files`` values as repo-relative POSIX paths. A relative one is
-    taken from ``cwd``; one outside the repository stays as written (it names
-    no doc, and the check says so)."""
+    taken from ``cwd``; one outside the repository becomes its absolute path,
+    which names no doc (the check says so), whatever doc of the repository
+    its relative spelling would have named."""
     root = Path(os.path.realpath(repo_root))
     found: list[str] = []
     for raw in paths:
         path = Path(os.path.abspath(cwd / raw))
         # The directory is resolved, the name is not: a symlinked doc is checked under its own path.
         resolved = Path(os.path.realpath(path.parent)) / path.name
-        found.append(resolved.relative_to(root).as_posix() if resolved.is_relative_to(root) else raw)
+        found.append(resolved.relative_to(root).as_posix() if resolved.is_relative_to(root) else str(path))
     return list(dict.fromkeys(found))
 
 

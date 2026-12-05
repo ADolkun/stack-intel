@@ -428,7 +428,31 @@ def test_files_arguments_become_repository_paths(tmp_path: Path) -> None:
     ]
     assert relative(str(repo / "docs" / "a.md")) == ["docs/a.md"]
     assert relative("docs/a.md", cwd=tmp_path / "link") == ["docs/a.md"]
-    assert relative(str(outside), "../other.md") == [str(outside), "../other.md"]
+    assert relative(str(outside), "../other.md") == [str(outside)]
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "docs").mkdir(parents=True)
+    assert relative("docs/a.md", "AGENTS.md", cwd=elsewhere) == [
+        str(elsewhere / "docs" / "a.md"),
+        str(elsewhere / "AGENTS.md"),
+    ]
+
+
+def test_files_named_from_outside_the_repository_are_not_the_repositorys_own(
+    checkout: Checkout, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from stack_intel import cli
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    code = cli.main(["doc-check", "--repo-root", str(checkout.root), "--files", "docs/notes.md", "AGENTS.md"])
+    captured = capsys.readouterr()
+    assert (code, captured.out) == (0, "")
+    for name in ("docs/notes.md", "AGENTS.md"):
+        assert f"{elsewhere / name} is not a checked doc or agent file; skipped" in captured.err
+    code = cli.main(["doc-check", "--repo-root", str(checkout.root), "--files", str(checkout.root / "AGENTS.md")])
+    assert code == 1
+    assert "AGENTS.md:" in capsys.readouterr().out
 
 
 def working_tree(root: Path) -> list[str]:
