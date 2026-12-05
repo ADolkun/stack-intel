@@ -485,6 +485,24 @@ def test_a_command_module_gets_its_options_and_the_loaded_context(
     assert calls == [("x", repo.resolve(), "service_backend"), ("y", repo.resolve(), "service_backend")]
 
 
+def test_an_uncaught_exception_exits_2_with_its_traceback_escaped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_command(monkeypatch, "fake_crash", [])
+
+    def crash(args, context) -> int:
+        raise ValueError("x\n::error file=a::forged ##[warning]legacy")
+
+    monkeypatch.setattr(sys.modules["stack_intel.fake_crash"], "run", crash)
+    monkeypatch.setitem(cli.COMMANDS, "crash", ("fake_crash", "a crashing command"))
+    assert cli.main(["crash", "--repo-root", str(make_repo(tmp_path / "repo"))]) == 2
+    err = capsys.readouterr().err
+    assert "in crash" in err
+    assert "\\u003a:error file=a::forged ##\\u005bwarning]legacy" in err
+    assert "##[" not in err
+    assert not [line for line in err.splitlines() if line.lstrip().startswith("::")]
+
+
 def test_a_command_with_a_bad_config_exits_2(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

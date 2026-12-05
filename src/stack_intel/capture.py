@@ -428,7 +428,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
         print(printable(f"capture: {exc}"), file=sys.stderr)
         return 2
     for note in notes:
-        print(f"capture: not captured, {note}", file=sys.stderr)
+        print(printable(f"capture: not captured, {note}"), file=sys.stderr)
     routes = sum(len(include["routes"]) for include in capture["includes"])
     summary = f"{len(capture['includes'])} includes ({routes} routes), {len(capture['dependencies'])} dependencies"
     if args.check:

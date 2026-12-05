@@ -22,6 +22,7 @@ import importlib.metadata
 import importlib.util
 import subprocess
 import sys
+import traceback
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -138,6 +139,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     sys.stdout, sys.stderr = EscapingStream(stdout), EscapingStream(stderr)
     try:
         return _run(args)
+    except Exception:
+        # Printed here, not by sys.excepthook, which would run after the real
+        # streams are back and print the exception's text unescaped.
+        traceback.print_exc()
+        return 2
     finally:
         sys.stdout.flush()
         sys.stderr.flush()

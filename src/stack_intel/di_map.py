@@ -431,7 +431,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
         return 1
     package_dir = repo_root / backend.root / backend.package
     if not package_dir.is_dir():
-        print(f"Error: {package_dir}: backend package directory not found", file=sys.stderr)
+        print(printable(f"Error: {package_dir}: backend package directory not found"), file=sys.stderr)
         return 1
 
     from stack_intel.repo_files import RepoFilesError

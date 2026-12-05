@@ -267,7 +267,10 @@ def _unavailable(problem: ToolchainProblem, *, as_json: bool) -> int:
         )
         print(_document([found], [], "elements", []))
     else:
-        print(f"stack-intel: frontend could not be analyzed: {problem.message}. Fix: {problem.fix}", file=sys.stderr)
+        print(
+            printable(f"stack-intel: frontend could not be analyzed: {problem.message}. Fix: {problem.fix}"),
+            file=sys.stderr,
+        )
     return 2
 
 
@@ -341,7 +344,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
         print(_document(diagnostics, limitations, "elements" if args.all else "usages", rows))
     else:
         for problem in problems:
-            print(f"warning: {problem.message}", file=sys.stderr)
+            print(printable(f"warning: {problem.message}"), file=sys.stderr)
         for row in rows:
             if isinstance(row, JsxElementRow):
                 print(printable(f"{row.file}:{row.line}:{row.column} <{row.tag}> {row.kind} in {row.parent or '-'}"))

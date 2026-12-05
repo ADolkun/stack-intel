@@ -58,21 +58,43 @@ class EscapingStream(io.TextIOBase):
         # Whether the physical line written so far is only whitespace, so a
         # write that continues it can still put `::` where the runner reads it.
         self._line_blank = True
+        # A tail the next write could complete into `##[` or a line-start `::`
+        # (`print` writes the text and its line end apart; callers write pieces).
+        self._held = ""
 
     def write(self, text: str) -> int:
+        data = self._held + text
+        cut = len(data) - self._undecided(data)
+        self._held = data[cut:]
+        self._emit(data[:cut])
+        return len(text)
+
+    def flush(self) -> None:
+        held, self._held = self._held, ""
+        self._emit(held)
+        self._stream.flush()
+
+    def _undecided(self, data: str) -> int:
+        hashes = len(data) - len(data.rstrip("#"))
+        if hashes:
+            return min(hashes, 2)
+        line = data.rpartition("\n")[2]
+        if line.endswith(":") and not line[:-1].strip() and ("\n" in data or self._line_blank):
+            return 1
+        return 0
+
+    def _emit(self, text: str) -> None:
+        if not text:
+            return
         escaped = _STREAM_CONTROLS.sub(_escape, text).replace(_LEGACY_COMMAND, _LEGACY_COMMAND_ESCAPED)
         escaped = _COMMAND_START.sub(self._escape_command_start, escaped)
         self._stream.write(escaped)
         self._line_blank = ("\n" in escaped or self._line_blank) and not escaped.rpartition("\n")[2].strip()
-        return len(text)
 
     def _escape_command_start(self, match: re.Match[str]) -> str:
         if match.start() == 0 and not self._line_blank:
             return match.group()
         return _escape_colon(match)
-
-    def flush(self) -> None:
-        self._stream.flush()
 
     def writable(self) -> bool:
         return True

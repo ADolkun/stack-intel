@@ -77,3 +77,32 @@ def test_the_stream_keeps_a_json_document_equal() -> None:
     target = io.StringIO()
     EscapingStream(target).write(document)
     assert json.loads(target.getvalue()) == json.loads(document)
+
+
+@pytest.mark.parametrize(
+    ("pieces", "shown"),
+    [
+        (["#", "#[x]\n"], "##\\u005bx]\n"),
+        (["##", "[x]\n"], "##\\u005bx]\n"),
+        (["a #", "#", "[x]\n"], "a ##\\u005bx]\n"),
+        ([":", ":error::x\n"], "\\u003a:error::x\n"),
+        (["ok\n  :", ":error::x\n"], "ok\n  \\u003a:error::x\n"),
+        (["a:", ":kept\n"], "a::kept\n"),
+        (["#", "\n"], "#\n"),
+    ],
+)
+def test_the_stream_reads_a_command_split_across_writes(pieces: list[str], shown: str) -> None:
+    target = io.StringIO()
+    stream = EscapingStream(target)
+    for piece in pieces:
+        stream.write(piece)
+    assert target.getvalue() == shown
+
+
+def test_flush_writes_a_held_tail() -> None:
+    target = io.StringIO()
+    stream = EscapingStream(target)
+    stream.write("issue ##")
+    assert target.getvalue() == "issue "
+    stream.flush()
+    assert target.getvalue() == "issue ##"

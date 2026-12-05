@@ -1088,7 +1088,7 @@ def _cli_body(args: argparse.Namespace, index: SymbolIndex, config: Config) -> t
 
 def _print_text(body: dict, problems: list[Problem], *, dump: bool) -> None:
     for problem in problems:
-        print(f"warning: {problem.message}", file=sys.stderr)
+        print(printable(f"warning: {problem.message}"), file=sys.stderr)
     if dump:
         for kind, count in body["counts"].items():
             print(f"{kind}: {count}")
@@ -1118,7 +1118,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
         return 2
     except HelperError as exc:
         problem = exc.problem()
-        print(f"stack-intel: {problem.message}. Fix: {problem.fix}", file=sys.stderr)
+        print(printable(f"stack-intel: {problem.message}. Fix: {problem.fix}"), file=sys.stderr)
         return 2
     except RepoFilesError as exc:
         print(printable(f"stack-intel: {exc}"), file=sys.stderr)
