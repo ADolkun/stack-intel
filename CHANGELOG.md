@@ -30,6 +30,13 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
   - A pytest node id with a brace group (`::TestX.{test_a,test_b}` after a test file) names its file.
   - Braces in a glob (`web/**/*.{ts,tsx,mts}`) are alternatives: one match is enough, and the search stops at the first. Braces without a wildcard still need every file, also beside globbed alternatives (`web/src/{a.ts,b/*.ts}` needs `web/src/a.ts`).
 - `verify` no longer fails `docs-reference-lines` for a link whose text wraps onto a second line or a reference-style link (`[text][label]` with the definition elsewhere): doc-check reports both on the line the link opens, and the check now looks for the link there instead of its destination.
+- The agent-file check no longer hangs or exits 2 on hostile input:
+  - YAML aliases in frontmatter that loop (`paths: &a [*a]`) or expand to more than 1000 nodes in all (eight levels of ten-way aliases in a 1 KB rule held 4.7 GB) leave the frontmatter unread, as other YAML the library cannot load does, instead of exhausting memory or raising `RecursionError`.
+  - A `.vscode/mcp.json` server nested deeper than Python's call stack (`env` 2,000 levels deep) is walked without recursion.
+  - A line separator Markdown does not count (U+2028, form feed, `\x85`) before the instruction map's heading or an escaped `\@import` no longer shifts the lines: it reported a false "instruction map has no entry for ..." or a broken import.
+- `doc-check` reads GitHub's line links to Markdown files: with `?plain=1`, `#L3` and `#L3-L4` name lines, not headings, and are broken only past the end of the file (`README.md?plain=1#L14`).
+- `doc-check` no longer stops checking the rest of a fence after a `cd` inside a closed subshell (`(cd web && npm ci)` then `make build`): the later lines were `not_checked`.
+- `verify` no longer ends with a traceback when a backend module is too deeply nested to parse (a 100,000-term `+` chain): the check skips the module, as `summary` does. A check that crashes for any other reason is `ERROR` with the file, line and function of the crash.
 
 ## 0.2.3 - 2026-11-05
 
