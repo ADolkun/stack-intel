@@ -215,6 +215,25 @@ function walkNodes(ts, root, visit) {
   }
 }
 
+// walkNodes for a `visit` that may ask the compiler: a promise it returns is
+// awaited before the walk goes on, so nodes are still visited one at a time
+// and in the same order. A visitor that returns no promise for a node costs
+// that node no trip through the event loop, which matters at a million nodes.
+async function walkNodesAsync(ts, root, visit) {
+  const stack = [root];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    let descend = visit(node);
+    if (descend !== undefined && descend !== false && descend !== true) descend = await descend;
+    if (descend === false) continue;
+    const kids = [];
+    ts.forEachChild(node, (child) => {
+      kids.push(child);
+    });
+    for (let i = kids.length - 1; i >= 0; i -= 1) stack.push(kids[i]);
+  }
+}
+
 // For a UTF-8 lead byte: [continuation bytes, smallest code point it may
 // encode]; null for a byte that cannot start a sequence.
 function utf8Lead(b) {
@@ -312,6 +331,7 @@ module.exports = {
   lineColumn,
   lineText,
   walkNodes,
+  walkNodesAsync,
   readSourceText,
   utf8DecodeError,
   scriptKindFor,

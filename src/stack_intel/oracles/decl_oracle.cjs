@@ -27,7 +27,7 @@ async function loadTypeScript(dir) {
   const { pathToFileURL } = require("url");
   const requireFrom = createRequire(path.join(path.resolve(dir), "package.json"));
   const load = (specifier) => import(pathToFileURL(requireFrom.resolve(specifier)).href);
-  const [{ API }, ast] = await Promise.all([load("typescript/sync"), load("typescript/ast")]);
+  const [{ API }, ast] = await Promise.all([load("typescript/async"), load("typescript/ast")]);
   const K = ast.SyntaxKind;
   const functionLike = new Set(
     [
@@ -37,6 +37,15 @@ async function loadTypeScript(dir) {
     ].map((name) => K[name]),
   );
   const api = new API({ cwd: process.cwd() });
+  let closing = false;
+  // The client fails no request when the compiler process dies, so the run
+  // would wait forever (Bun) or end without a result (Node): end it here.
+  await api.client.connect();
+  api.client.process.once("exit", (code, signal) => {
+    if (closing) return;
+    process.stderr.write(`decl_oracle: the compiler process exited (${signal || `code ${code}`})\n`);
+    process.exit(1);
+  });
   return {
     version: requireFrom("typescript/package.json").version,
     SyntaxKind: K,
@@ -56,15 +65,18 @@ async function loadTypeScript(dir) {
       return (big ? body.swap16() : body).toString("utf16le");
     },
     // [source file, number of syntax errors]
-    parse: (file, text, scriptKind) => {
-      const sf = api.createSourceFile(file, text, { scriptKind }).sourceFile;
+    parse: async (file, text, scriptKind) => {
+      const sf = (await api.createSourceFile(file, text, { scriptKind })).sourceFile;
       // The transpiler fails on a declaration file but reports the same syntax errors under another name.
       const decl = /\.d(\.[^./\\]+)?\.([cm]?ts)$/i.exec(file);
       const asScript = decl ? `${path.dirname(file)}${path.sep}oracle-transpile.${decl[2]}` : file;
-      const diagnostics = api.transpileModule(text, { fileName: asScript, reportDiagnostics: true }).diagnostics || [];
-      return [sf, diagnostics.length];
+      const transpiled = await api.transpileModule(text, { fileName: asScript, reportDiagnostics: true });
+      return [sf, (transpiled.diagnostics || []).length];
     },
-    close: () => api.close(),
+    close: () => {
+      closing = true;
+      return api.close();
+    },
   };
 }
 
@@ -326,7 +338,7 @@ async function main() {
   const rows = [];
   let filesWithSyntaxErrors = 0;
   for (const f of files) {
-    const [sf, syntaxErrors] = ts.parse(f, ts.readFile(f), scriptKind(f));
+    const [sf, syntaxErrors] = await ts.parse(f, ts.readFile(f), scriptKind(f));
     if (syntaxErrors > 0) filesWithSyntaxErrors += 1;
     const rel = path.relative(repoRoot, f).split(path.sep).join("/");
     const isTest = testPath(rel);
@@ -392,8 +404,9 @@ async function main() {
     outPath,
     JSON.stringify({ typescript_version: ts.version, files: files.length, files_with_syntax_errors: filesWithSyntaxErrors, decls: rows }),
   );
-  process.stdout.write(`decl_oracle: ${files.length} files, ${rows.length} declarations\n`);
-  ts.close();
+  await ts.close();
+  // Exits once the line is written: the run is over, whatever the compiler process is still doing.
+  process.stdout.write(`decl_oracle: ${files.length} files, ${rows.length} declarations\n`, () => process.exit(0));
 }
 
 main().catch((err) => {

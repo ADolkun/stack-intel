@@ -492,10 +492,10 @@ def test_toolchain_is_cached_while_available_and_reprobed_while_not(repo: Path, 
     rt.toolchain()
     assert rt.toolchain_state["probes"] == 3
     ts_dir = repo / TS_DIR
-    write(ts_dir / "package.json", '{"name": "typescript", "exports": {"./sync": "./dist/api/sync/api.js"}}\n', 2000)
+    write(ts_dir / "package.json", '{"name": "typescript", "exports": {"./async": "./dist/api/async/api.js"}}\n', 2000)
     rt.toolchain()
     assert rt.toolchain_state["probes"] == 4, "a changed TypeScript package is re-probed"
-    entry = ts_dir / "dist" / "api" / "sync" / "api.js"
+    entry = ts_dir / "dist" / "api" / "async" / "api.js"
     write(entry, "export {};\n", 3000)
     rt.toolchain()
     assert rt.toolchain_state["probes"] == 5
