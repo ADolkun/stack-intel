@@ -8,7 +8,7 @@ stack-intel answers what grep and the language server (LSP) cannot: which Python
 
 | Text | Where | Read by | Budget |
 | --- | --- | --- | --- |
-| [Routing block](#the-routing-block) | the `agents` region of `AGENTS.md` | every session of an agent that reads `AGENTS.md` | 12 lines, 1,200 characters |
+| [Routing block](#the-routing-block) | the `agents` region of `AGENTS.md` | every session of an agent that reads `AGENTS.md` | 12 lines (blank lines not counted), 1,200 characters |
 | [Session card](#the-agent-cards) | `.stack-intel/agent-card.md` | a repository without the block, through a session hook | 700 characters |
 | [Subagent card](#the-agent-cards) | `.stack-intel/agent-card-subagent.json` | subagents that start without `AGENTS.md`, through a `SubagentStart` hook | 500 characters |
 | [MCP instructions](#mcp-server-instructions) | the server's `instructions` | an MCP client | 1,500 characters, the tool map in the first 512 |
@@ -28,16 +28,21 @@ For a repository with `[backend]`, `[frontend]` and `[docs]` the block is:
 
 ```markdown
 <!-- stack-intel:begin agents -->
+
 ## Which tool answers what
+
 - Which backend handler a frontend call hits, and orphaned routes: stack-intel `route_match`, `route_unmatched`.
 - Which guards a route has, and which routes a dependency guards: stack-intel `di_deps`, `di_reverse`.
 - Whether docs and agent files still match the code: `stack-intel doc-check`.
 - What a change touches in docs and agent files: `stack-intel doc-impact`.
-- Definitions of a Python or TypeScript name: stack-intel `symbol_resolve`. References, callers, rename impact, rename edits, types of expressions, errors while editing and every other language: LSP.
-- LSP needs the Claude Code code-intelligence plugins for Python and TypeScript; its first answer can be partial, so retry once.
+- Definitions of a Python or TypeScript name in repository files: stack-intel `symbol_resolve`. References, callers, rename impact, types of expressions, errors while editing, every other language and installed packages: LSP.
+- LSP needs the Claude Code code-intelligence plugins for Python and TypeScript; confirm a no-references answer with `rg`.
 - A known identifier or literal: `rg` with a path.
+
 <!-- stack-intel:end agents -->
 ```
+
+The block has a blank line around its heading and its list, the shape Prettier and markdownlint leave alone. `doc-check` ignores blank lines when it compares a region, so a formatter that spaces the block out never makes it `stale`.
 
 Claude Code reads `AGENTS.md` by itself only when there is no `CLAUDE.md`. With one, import it, so the block reaches every session:
 
@@ -52,7 +57,7 @@ The block is checked like any [generated region](docs-check.md#generated-regions
 `doc-sync` writes both cards under `.stack-intel/`, from the same rows, shorter:
 
 - `agent-card.md`: the session card, Markdown. A repository that has no block can print it at session start.
-- `agent-card-subagent.json`: the subagent card, already the JSON a `SubagentStart` hook prints (`hookSpecificOutput` with `additionalContext`), so the hook is a `cat` of the file. Claude Code's Explore and Plan subagents start without `CLAUDE.md` and `AGENTS.md`; this card is how they learn the tools.
+- `agent-card-subagent.json`: the subagent card, already the JSON a `SubagentStart` hook prints (`hookSpecificOutput` with `additionalContext`), so the hook is a `cat` of the file. A hook that prints it tells a subagent the tools without relying on `CLAUDE.md` or `AGENTS.md` reaching it.
 
 Commit them. `doc-check` compares each with what `doc-sync` would write and fails with `stale` when they differ.
 
@@ -62,7 +67,7 @@ Commit them. `doc-check` compares each with what `doc-sync` would write and fail
 
 ## Navigation
 
-References, callers, rename impact, rename edits, the type at a position and errors while editing are LSP's, for every language; so is everything in a language other than Python and TypeScript. stack-intel answers definitions of a name in repository files (`symbol_resolve`). Which provider answers which question is one table in the registry (`PROVIDES`): moving a question changes the generated lines and nothing else. The block tells the agent to install the Claude Code code-intelligence plugins for the languages the config has, and that the first answer can be partial.
+References, callers, rename impact, the type at a position and errors while editing are LSP's, for every language; so is everything in a language other than Python and TypeScript, and so is a definition inside an installed package. stack-intel answers definitions of a name in repository files (`symbol_resolve`). The texts do not route rename edits: Claude Code's LSP tool has none, so an agent renames by editing and checks the old name with `rg`. Which provider answers which question is one table in the registry (`PROVIDES`): moving a question changes the generated lines and nothing else. The block tells the agent to install the Claude Code code-intelligence plugins for the languages the config has, and to confirm a no-references answer with `rg`.
 
 ## Keeping it current
 
@@ -78,4 +83,4 @@ Run `doc-sync` after upgrading stack-intel: a new version can change the text, a
 
 ## Sizes
 
-The budgets above are tested in characters for every config shape (docs only, backend only, frontend only, both). A launcher longer than the default grows the texts; `doc-sync` writes them anyway and warns on standard error when one goes over its budget.
+The budgets above are tested in characters for every config shape (docs only, backend only, frontend only, both), for the launchers `stack-intel` and `uv run stack-intel`, and for each state of the provider table: navigation as it is today, references, callers and rename impact moved to stack-intel for Python, and moved for both languages. In every state the subagent card stays within 500 characters and every tool name stays within the first 512 characters of the instructions. The subagent card is the tightest: it lists only what stack-intel answers and sends everything else to LSP and `rg` in one line. A launcher much longer than `uv run stack-intel` grows the texts; `doc-sync` writes them anyway and warns on standard error when one goes over its budget.

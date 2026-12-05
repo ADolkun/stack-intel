@@ -53,8 +53,8 @@ def test_the_server_starts_with_the_instructions_of_a_repository_that_has_every_
 def test_the_first_lines_map_questions_to_tools_and_say_what_stays_with_lsp() -> None:
     text = mcp_server.mcp.instructions or ""
     assert text.splitlines()[0] == "Use these for questions grep and LSP cannot answer; call them by exact name."
-    assert "- Frontend call to backend handler, orphan routes: `route_match`, `route_unmatched`." in text
-    assert "References, callers, rename impact, rename edits, types, errors, other languages: LSP." in text
+    assert "- Frontend call to handler, orphan routes: `route_match`, `route_unmatched`." in text
+    assert "References, callers, rename impact, types, errors, other languages, installed packages: LSP." in text
 
 
 def test_set_instructions_replaces_what_the_client_receives(restore_instructions: None) -> None:

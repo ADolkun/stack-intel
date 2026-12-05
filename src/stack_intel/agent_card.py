@@ -35,7 +35,7 @@ CARD_SESSION = ".stack-intel/agent-card.md"
 CARD_SUBAGENT = ".stack-intel/agent-card-subagent.json"
 CARD_FILES = (CARD_SESSION, CARD_SUBAGENT)
 
-# Characters. The routing block counts its marker lines, a card its text
+# Characters. The routing block counts its marker lines but not its blank lines, a card its text
 # (for the subagent card, the `additionalContext` string), the instructions
 # their whole text; the first 512 of the instructions hold the tool map.
 ROUTING_MAX_LINES = 12
@@ -60,7 +60,8 @@ class Capability:
     ``tools``: the MCP tools, or CLI commands starting with ``{launcher}``, that
     answer it when stack-intel is the provider. ``brief``: the wording of the
     cards and the instructions. ``requires``: config tables, all needed.
-    ``languages``: the languages a navigation row covers."""
+    ``languages``: the languages a navigation row covers. ``surfaces``: where the
+    row is shown; none for a question no tool Claude Code has can answer."""
 
     key: str
     question: str
@@ -79,21 +80,21 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "routes.match",
         "Which backend handler a frontend call hits, and orphaned routes",
-        "Frontend call to backend handler, orphan routes",
+        "Frontend call to handler, orphan routes",
         ("route_match", "route_unmatched"),
         requires=("backend", "frontend"),
     ),
     Capability(
         "di.guards",
         "Which guards a route has, and which routes a dependency guards",
-        "Route guards, what a dependency guards",
+        "Route guards, routes a guard covers",
         ("di_deps", "di_reverse"),
         requires=("backend",),
     ),
     Capability(
         "docs.check",
         "Whether docs and agent files still match the code",
-        "Docs and agent files vs the code",
+        "Docs and agent files vs code",
         (f"{LAUNCHER} doc-check",),
     ),
     Capability(
@@ -107,6 +108,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         "Which docs name a file, route or symbol, and whether the mention still matches",
         "Docs naming a file, route or symbol",
         ("doc_refs",),
+        requires=("docs",),
         surfaces=("instructions",),
     ),
     Capability(
@@ -115,6 +117,13 @@ CAPABILITIES: tuple[Capability, ...] = (
         "Component render sites",
         ("jsx_usage",),
         requires=("frontend",),
+        surfaces=("instructions",),
+    ),
+    Capability(
+        "server.status",
+        "Server health, staleness and analysis limits; refresh rebuilds every cache, to troubleshoot only",
+        "Health and limits; refresh only to troubleshoot",
+        ("status", "refresh"),
         surfaces=("instructions",),
     ),
     Capability(
@@ -127,16 +136,9 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability("nav.references", "references", "references", ("symbol_refs",), languages=NAV_LANGUAGES),
     Capability("nav.callers", "callers", "callers", ("symbol_refs",), languages=NAV_LANGUAGES),
     Capability("nav.rename_impact", "rename impact", "rename impact", ("symbol_refs",), languages=NAV_LANGUAGES),
-    Capability("nav.rename_edits", "rename edits", "rename edits", (), languages=NAV_LANGUAGES),
+    Capability("nav.rename_edits", "rename edits", "rename edits", (), languages=NAV_LANGUAGES, surfaces=()),
     Capability("nav.type", "types of expressions", "types", (), languages=NAV_LANGUAGES),
     Capability("nav.diagnostics", "errors while editing", "errors", (), languages=NAV_LANGUAGES),
-    Capability(
-        "server.status",
-        "Server health, staleness and analysis limits; refresh rebuilds every cache, to troubleshoot only",
-        "Health and limits; refresh only to troubleshoot",
-        ("status", "refresh"),
-        surfaces=("instructions",),
-    ),
 )
 
 # key -> language -> provider; "*" is every language not listed, which stays
@@ -157,7 +159,9 @@ PROVIDES: Mapping[str, Mapping[str, Provider]] = {
 _RG = "A known identifier or literal: `rg` with a path."
 _RG_BRIEF = "Known identifier or literal: `rg`."
 _ROUTING_TITLE = "## Which tool answers what"
-_INSTALL_LSP = "LSP needs the Claude Code code-intelligence plugins for {languages}; its first answer can be partial, so retry once."
+_INSTALL_LSP = (
+    "LSP needs the Claude Code code-intelligence plugins for {languages}; confirm a no-references answer with `rg`."
+)
 _INSTRUCTIONS_LEAD = "Use these for questions grep and LSP cannot answer; call them by exact name."
 # (config tables needed, text)
 _INSTRUCTIONS_CAVEATS: tuple[tuple[tuple[str, ...], str], ...] = (
@@ -168,7 +172,8 @@ _INSTRUCTIONS_CAVEATS: tuple[tuple[tuple[str, ...], str], ...] = (
     ),
     ((), "Caches refresh themselves on file and config changes."),
 )
-_SUBAGENT_LEAD = "stack-intel answers what grep and LSP cannot:"
+_SUBAGENT_LEAD = "Use stack-intel:"
+_SUBAGENT_REST = "Else: LSP (other languages, installed packages); known names or strings: `rg`."
 
 
 def _tables(config: Config | None) -> frozenset[str]:
@@ -211,12 +216,13 @@ def _navigation(
     brief: bool,
     prefix: str,
     parts: Nav = "both",
+    files: bool = True,
 ) -> list[str]:
     """The navigation lines: languages that share their providers share a line.
     Each line names what stack-intel answers, then what stays with LSP; the last
     names every other language, which is LSP's. ``parts`` keeps one of the two."""
     languages = [language for language in NAV_LANGUAGES if LANGUAGE_TABLES[language] in tables]
-    rows = [row for row in CAPABILITIES if row.key.startswith("nav.")]
+    rows = [row for row in CAPABILITIES if row.key.startswith("nav.") and row.surfaces]
     groups: dict[tuple[Provider, ...], list[str]] = {}
     for language in languages:
         signature = tuple(_provider(provides, row.key, language) for row in rows)
@@ -228,15 +234,18 @@ def _navigation(
         mine = [row for row, provider in zip(rows, signature, strict=True) if provider == "stack-intel"]
         theirs = [row for row, provider in zip(rows, signature, strict=True) if provider == "lsp"]
         rest = [row.brief if brief else row.question for row in theirs]
-        other = "other languages" if brief else "every other language"
+        other = "other languages, installed packages" if brief else "every other language and installed packages"
         closes = index == len(groups) - 1
         if closes and len(groups) == 1:
-            rest.append(other)
+            rest.extend(
+                ["other languages", "installed packages"] if brief else ["every other language", "installed packages"]
+            )
         sentences: list[str] = []
         if mine and parts != "lsp":
             topics = join([row.brief if brief else row.question for row in mine])
             tools = ", ".join(f"`{tool}`" for tool in dict.fromkeys(tool for row in mine for tool in row.tools))
-            where = f"({names})" if brief else f"of a {names} name"
+            scope = ", repository files" if files else ""
+            where = f"({names}{scope})" if brief else f"of a {names} name in repository files"
             sentences.append(f"{_sentence_case(topics)} {where}: {prefix}{tools}.")
         if rest and parts != "stack-intel":
             who = "" if mine and len(groups) == 1 else f" ({names})" if brief else f" of a {names} name"
@@ -264,6 +273,7 @@ def _lines(
     prefix: str,
     cli: bool | None = None,
     nav: Nav = "both",
+    files: bool = True,
 ) -> list[str]:
     """The ``question: answer`` lines of ``surface`` in registry order, the
     navigation lines (``nav`` says which parts) where the first navigation row
@@ -275,7 +285,7 @@ def _lines(
     for row in CAPABILITIES:
         if row.key.startswith("nav."):
             if not navigated and cli is not True:
-                lines.extend(_navigation(tables, provides, brief=brief, prefix=prefix, parts=nav))
+                lines.extend(_navigation(tables, provides, brief=brief, prefix=prefix, parts=nav, files=files))
             navigated = True
         elif (
             surface in row.surfaces
@@ -303,7 +313,12 @@ def tool_names(config: Config | None, provides: Mapping[str, Mapping[str, Provid
 def routing_body(config: Config | None, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES) -> str:
     """The lines of the ``agents`` region."""
     lines = _lines(config, provides, "routing", brief=False, prefix="stack-intel ")
-    return "\n".join([_ROUTING_TITLE, *(f"- {line}" for line in (*lines, _RG))])
+    return "\n".join(["", _ROUTING_TITLE, "", *(f"- {line}" for line in (*lines, _RG)), ""])
+
+
+def content_lines(text: str) -> int:
+    """Lines that are not blank: what the line budget of the routing block counts."""
+    return sum(1 for line in text.split("\n") if line.strip())
 
 
 def render_routing(config: Config | None, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES) -> str:
@@ -312,10 +327,18 @@ def render_routing(config: Config | None, provides: Mapping[str, Mapping[str, Pr
 
 
 def card_text(config: Config | None, form: Form, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES) -> str:
-    """The text an agent reads from a card."""
-    lines = _lines(config, provides, "card", brief=True, prefix="")
-    body = "\n".join(f"- {line}" for line in (*lines, _RG_BRIEF))
-    return f"{_ROUTING_TITLE}\n{body}\n" if form == "session" else f"{_SUBAGENT_LEAD}\n{body}"
+    """The text an agent reads from a card. The subagent card names what stack-intel
+    answers and sends everything else to LSP and `rg` in one line."""
+    if form == "session":
+        lines = [*_lines(config, provides, "card", brief=True, prefix=""), _RG_BRIEF]
+        return "\n".join([_ROUTING_TITLE, "", *(f"- {line}" for line in lines), ""])
+    tables = _tables(config)
+    navigates = any(LANGUAGE_TABLES[language] in tables for language in NAV_LANGUAGES)
+    lines = [
+        *_lines(config, provides, "card", brief=True, prefix="", nav="stack-intel", files=False),
+        _SUBAGENT_REST if navigates else _RG_BRIEF,
+    ]
+    return "\n".join([_SUBAGENT_LEAD, *(f"- {line}" for line in lines)])
 
 
 def render_card(config: Config | None, form: Form, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES) -> str:
@@ -348,4 +371,5 @@ def generated(config: Config | None) -> Generated:
     return Generated(
         regions=((ROUTING_KIND, routing_body(config)),),
         files=((CARD_SESSION, render_card(config, "session")), (CARD_SUBAGENT, render_card(config, "subagent"))),
+        fix=f"run {launcher_of(config)} doc-sync",
     )
