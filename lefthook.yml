@@ -1,0 +1,9 @@
+output: [failure]
+pre-commit:
+  commands:
+    stack-intel-doc-impact:
+      run: uv run stack-intel doc-impact --staged --fail-on-broken
+pre-push:
+  commands:
+    stack-intel-doc-check:
+      run: uv run stack-intel doc-check

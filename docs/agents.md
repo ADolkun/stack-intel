@@ -81,6 +81,81 @@ Run `doc-sync` after upgrading stack-intel: a new version can change the text, a
 
 `[agents] launcher` sets the command prefix the texts show for the CLI (default `stack-intel`); see [Configuration](configuration.md#agents).
 
+## Git hooks (lefthook)
+
+A hook stops the break before it is committed, which an agent's reminder cannot. [lefthook](https://lefthook.dev) runs two commands:
+
+```yaml
+output: [failure]
+pre-commit:
+  commands:
+    stack-intel-doc-impact:
+      run: uv run --project tools/stack-intel --frozen stack-intel doc-impact --staged --fail-on-broken
+pre-push:
+  commands:
+    stack-intel-doc-check:
+      run: uv run --project tools/stack-intel --frozen stack-intel doc-check
+```
+
+Put it in `lefthook.yml` (merge the two hooks into one you already have). The launcher is the one you use everywhere else: `uv run --project tools/stack-intel --frozen` runs stack-intel from a small uv project that pins it (`package = false`, one dependency on stack-intel, and its `uv.lock`), and `--frozen` creates a missing environment from that lock instead of failing. Any launcher from [Install](install.md#install-and-launch) works in its place; so does `[agents] launcher`.
+
+- **Pre-commit** runs [`doc-impact --staged`](docs-check.md#docs-impact). It lists the docs and agent-file references the staged change touches, and fails only on `broken` ones: a reference that resolved before the change and no longer does, with the line `Fix:` that repairs it. A change that touches no doc ends after reading git (about 0.13 s).
+- **Pre-push** runs the full [`doc-check`](docs-check.md), which also catches what a commit did not touch.
+- **Silent when clean.** `output: [failure]` prints nothing for a command that passes.
+- **Unrelated work in progress cannot block a commit.** With unstaged or untracked changes under the docs or a code root, `--staged --fail-on-broken` still lists the impacts but does not fail: the work tree is not what the commit will hold, so the proof is not the commit's. A commit is blocked only on breakage the staged change proves.
+
+Budgets, with the time measured on this repository (14 docs) and on a large FastAPI and React repository (62 docs, about 1,700 tracked files), on an Apple M-series laptop, both including the `uv run` start:
+
+| Hook | Budget (warm) | This repository | Large repository |
+| --- | --- | --- | --- |
+| pre-commit, nothing staged that can matter | none: it reads git only | 0.13 s | 0.12 s |
+| pre-commit, a doc staged | 1.5 s | 1.3 s | about 7 s |
+| pre-push | 2.5 s | 1.3 s | about 7 s |
+
+Every run analyzes the repository again, because stack-intel keeps no analysis between runs yet. The two large-repository times are over budget until it does; the budgets are met on this repository.
+
+**Install** once per clone:
+
+```sh
+uv tool install lefthook    # or: brew install lefthook, npm install --save-dev lefthook
+lefthook install            # writes .git/hooks/pre-commit and pre-push
+```
+
+Install lefthook with `uv tool install`, not `uvx`: the hook needs a command that stays on disk. Three things to know:
+
+- **A hook that cannot find lefthook lets the commit through.** The script `lefthook install` writes looks for `lefthook` on `PATH`, then at the path of the binary that installed it. When both are gone (the tool was uninstalled, or an upgrade moved its environment), it prints `Can't find lefthook in PATH` and exits 0, so the hooks silently stop. Reinstall lefthook and run `lefthook install` again.
+- **Worktrees share the hooks.** `lefthook install` writes into the repository's common git directory, so every worktree of the clone runs the hooks. A worktree whose files have no `lefthook.yml` prints a "No config files" note and commits normally.
+- **`LEFTHOOK=0 git commit`** skips the hooks for one commit, and `lefthook run pre-commit` runs the hook by hand without installing anything.
+
+## CI
+
+CI is the layer nobody can skip. Check out the full history, gate on `doc-check`, and write the change's impacts to the job summary:
+
+```yaml
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@<full commit sha> # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@<full commit sha> # v10
+      - run: uv run --project tools/stack-intel --frozen stack-intel doc-check
+      - name: Doc impact
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: uv run --project tools/stack-intel --frozen stack-intel doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
+```
+
+- **`fetch-depth: 0`** gives the history that a removed-name proof, a rename fix and the base of `doc-impact` read. A shallow clone still works: every verdict that needs history keeps the status it has without it, and `doc-impact` reports `history_unavailable` and lists nothing.
+- **`doc-check` is the gate.** It fails the job on a finding, and each finding names its fix.
+- **The impact table is advisory.** Without `--fail-on-broken` the step exits 0, and `continue-on-error` keeps a failure of the step itself from blocking the pull request. It prints nothing when the change touches no doc, so most summaries stay empty. A pull request that renames a documented function shows the docs and agent-file lines that name it, `broken` first.
+- **The base name goes through `env`**, not into the command line: a branch name is attacker-controlled text, and `${{ }}` in a `run:` line would be pasted into the shell.
+- **Pin each action to a full commit SHA** with the version in a comment, as this repository's own [workflow](https://github.com/ADolkun/stack-intel/blob/main/.github/workflows/ci.yml) does.
+
 ## Sizes
 
 The budgets above are tested in characters for every config shape (docs only, backend only, frontend only, both), for the launchers `stack-intel` and `uv run stack-intel`, and for each state of the provider table: navigation as it is today, references, callers and rename impact moved to stack-intel for Python, and moved for both languages. In every state the subagent card stays within 500 characters and every tool name stays within the first 512 characters of the instructions. The subagent card is the tightest: it lists only what stack-intel answers and sends everything else to LSP and `rg` in one line. A launcher much longer than `uv run stack-intel` grows the texts; `doc-sync` writes them anyway and warns on standard error when one goes over its budget.
