@@ -230,6 +230,34 @@ def test_a_user_rule_without_paths_turns_the_script_check_off(tmp_path: Path) ->
     assert refs(root, SETTINGS) == []
 
 
+@pytest.mark.parametrize(
+    "variable",
+    [
+        "${CLAUDE_PROJECT_DIR:-.}",
+        "${CLAUDE_PROJECT_DIR-.}",
+        "${CLAUDE_PROJECT_DIR:-$PWD}",
+        "${CLAUDE_PROJECT_DIR:-}",
+        "${CLAUDE_PROJECT_DIR}",
+    ],
+)
+@pytest.mark.parametrize("quoted", [False, True])
+def test_a_project_variable_with_a_shell_default_names_the_project_root(variable: str, quoted: bool) -> None:
+    word = f'"{variable}"/x/run.sh' if quoted else f"{variable}/x/run.sh"
+    assert [path.token for path in agent_json.project_paths(SETTINGS, hooks(word))] == [f"{variable}/x/run.sh"]
+
+
+@pytest.mark.parametrize(
+    "variable", ["${CLAUDE_PROJECT_DIR:=.}", "${CLAUDE_PROJECT_DIR:-a/b}", "${CLAUDE_PROJECT_DIRS}"]
+)
+def test_other_expansions_are_no_project_variable(variable: str) -> None:
+    assert agent_json.project_paths(SETTINGS, hooks(f"{variable}/x/run.sh")) == []
+
+
+def test_a_missing_script_behind_a_variable_with_a_default_is_missing(tmp_path: Path) -> None:
+    root = repo(tmp_path, {SETTINGS: hooks('"${CLAUDE_PROJECT_DIR:-.}"/.claude/hooks/gone.sh')})
+    assert refs(root, SETTINGS) == [(9, "path", "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/gone.sh", "missing")]
+
+
 # ── Script paths: what a miss proves ─────────────────────────────────────
 
 Q = f'"{PROJECT}"'

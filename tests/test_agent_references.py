@@ -492,12 +492,20 @@ def test_copilot_agents_and_prompts_are_known_by_their_file_name(tmp_path: Path)
 
 def test_a_slash_command_that_the_repository_defines_is_ok(tmp_path: Path) -> None:
     files = {".claude/commands/deploy.md": "# Deploy\n", ".claude/commands/git/commit.md": "# Commit\n"}
-    root = names_repo(tmp_path, "Run `/deploy`, `/commit` or `/git:commit`; `/help` is built in.\n", files)
-    assert reference_statuses(root, "AGENTS.md") == {
-        "symbol:/deploy": "ok",
-        "symbol:/commit": "ok",
-        "symbol:/git:commit": "ok",
-    }
+    root = names_repo(tmp_path, "Run `/deploy` or `/git:commit`; `/help` is built in.\n", files)
+    assert reference_statuses(root, "AGENTS.md") == {"symbol:/deploy": "ok", "symbol:/git:commit": "ok"}
+
+
+def test_a_command_in_a_subdirectory_is_not_invoked_by_its_file_name(tmp_path: Path) -> None:
+    files = {".claude/commands/frontend/test.md": "# Test\n", ".claude/commands/a/b/run.md": "# Run\n"}
+    root = names_repo(tmp_path, "Run `/test`, `/run`, `/frontend:test` or `/a:b:run`.\n", files)
+    assert reference_statuses(root, "AGENTS.md") == {"symbol:/frontend:test": "ok", "symbol:/a:b:run": "ok"}
+
+
+def test_a_command_named_beside_the_word_command_follows_the_same_rule(tmp_path: Path) -> None:
+    files = {".claude/commands/frontend/test.md": "# Test\n"}
+    root = names_repo(tmp_path, "The `test` command, or the `frontend:test` command.\n", files)
+    assert reference_statuses(root, "AGENTS.md") == {"symbol:test": "unresolved", "symbol:frontend:test": "ok"}
 
 
 def test_a_slash_command_names_a_skill_too(tmp_path: Path) -> None:

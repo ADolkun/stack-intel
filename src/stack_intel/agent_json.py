@@ -42,8 +42,10 @@ _REMOTE_TYPES = frozenset({"http", "streamable-http", "sse", "ws"})
 _INPUT_REF = re.compile(r"\$\{input:([^}]*)\}")
 _HOOK_COMMAND_KEYS = frozenset({"command", "bash", "powershell"})
 # A project-directory variable that opens a shell word, in either quoting, then its path.
+# The braced form may carry a shell default (``${CLAUDE_PROJECT_DIR:-.}``), which never holds a slash.
 _PROJECT_REF = re.compile(
-    r'(?<![^\s])"?(\$CLAUDE_PROJECT_DIR|\$\{CLAUDE_PROJECT_DIR\}|\$\{workspaceFolder\})"?/([\w.@%+/-]*)'
+    r'(?<![^\s])"?(\$CLAUDE_PROJECT_DIR|\$\{CLAUDE_PROJECT_DIR(?::?-[^}/\s"\']*)?\}|\$\{workspaceFolder\})"?'
+    r"/([\w.@%+/-]*)"
 )
 _WORD_ENDS = frozenset(" \t\n\"';&|<>()")
 _COMMAND_STARTS = ("&&", "||", ";", "|", "&", "(")

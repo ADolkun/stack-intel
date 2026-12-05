@@ -64,9 +64,9 @@ def read_names(repo_root: Path, visible: Collection[str], skill_roots: Iterable[
                 skills.setdefault(name, rel)
     commands: dict[str, str] = {}
     for rel in _under(COMMANDS_DIR, visible, ".md"):
-        below = rel[len(COMMANDS_DIR) + 1 : -len(".md")]
-        commands.setdefault(posixpath.basename(below), rel)
-        commands.setdefault(below.replace("/", ":"), rel)
+        # https://code.claude.com/docs/en/skills: a file in a subdirectory of commands/ is
+        # /dir:name, never /name.
+        commands.setdefault(rel[len(COMMANDS_DIR) + 1 : -len(".md")].replace("/", ":"), rel)
     for rel in _under(PROMPTS_DIR, visible, PROMPTS_SUFFIX):
         commands.setdefault(posixpath.basename(rel).removesuffix(PROMPTS_SUFFIX), rel)
     return AgentNames(subagents, skills, commands)
