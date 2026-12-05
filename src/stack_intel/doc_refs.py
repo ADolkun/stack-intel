@@ -99,7 +99,13 @@ from stack_intel.git_history import HistoryReader, remote_slugs
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
 from stack_intel.markdown_facts import DocFacts, read_doc_facts
 from stack_intel.mise_tasks import MiseFile, mise_file_from_bytes
-from stack_intel.package_manifest import npmrc_sets_if_present, package_scripts_from_bytes
+from stack_intel.package_manifest import (
+    Workspaces,
+    npmrc_sets_if_present,
+    package_scripts_from_bytes,
+    pyproject_scripts_from_bytes,
+    workspaces_from_bytes,
+)
 from stack_intel.problems import Problem, diagnostic, limitation
 from stack_intel.repo_files import RepoFiles
 
@@ -165,6 +171,14 @@ def _load_scripts(path: Path, rel: str) -> tuple[Any, str | None, list[Problem],
     return _load_definition(path, rel, package_scripts_from_bytes)
 
 
+def _load_workspaces(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+    return _load_definition(path, rel, workspaces_from_bytes)
+
+
+def _load_pyproject(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+    return _load_definition(path, rel, pyproject_scripts_from_bytes)
+
+
 def _load_npmrc(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
     return _load_definition(path, rel, npmrc_sets_if_present)
 
@@ -211,6 +225,8 @@ class DocIndex:
         self._make_targets: dict[str, _Entry] = {}
         self._mise_files: dict[str, _Entry] = {}
         self._npmrc: dict[str, _Entry] = {}
+        self._workspaces: dict[str, _Entry] = {}
+        self._pyprojects: dict[str, _Entry] = {}
 
     def clear(self) -> None:
         with self._lock:
@@ -221,6 +237,8 @@ class DocIndex:
             self._make_targets.clear()
             self._mise_files.clear()
             self._npmrc.clear()
+            self._workspaces.clear()
+            self._pyprojects.clear()
 
     def doc_facts(self, rel: str, problems: list[Problem]) -> DocFacts | None:
         with self._lock:
@@ -250,6 +268,14 @@ class DocIndex:
         with self._lock:
             return self._definition(self._npmrc, rel, _load_npmrc)
 
+    def package_workspaces(self, rel: str) -> Workspaces | Unreadable:
+        with self._lock:
+            return self._definition(self._workspaces, rel, _load_workspaces)
+
+    def pyproject_scripts(self, rel: str) -> frozenset[str] | Unreadable:
+        with self._lock:
+            return self._definition(self._pyprojects, rel, _load_pyproject)
+
     def _definition(self, cache: dict[str, _Entry], rel: str, load: _Loader) -> Any:
         """A definition file's parsed value, or ``Unreadable`` when it cannot
         be read: a definition file is not a report problem."""
@@ -271,7 +297,14 @@ class DocIndex:
         ``definitions``: the package.json, .npmrc, makefile and mise files it read."""
         with self._lock:
             keep_definitions = set(definitions)
-            for cache in (self._scripts, self._make_targets, self._mise_files, self._npmrc):
+            for cache in (
+                self._scripts,
+                self._make_targets,
+                self._mise_files,
+                self._npmrc,
+                self._workspaces,
+                self._pyprojects,
+            ):
                 for key in [k for k in cache if k not in keep_definitions]:
                     del cache[key]
             keep_docs = set(docs)
@@ -434,7 +467,13 @@ class _Run:
         self.paths = PathResolver(self.ctx, self.remotes, self.known_path)
         self.symbols = SymbolResolver(self.ctx, self.words, self.modules)
         self.commands = CommandResolver(
-            self.ctx, self.package_scripts, self.make_targets, self.mise_file, self.npmrc_if_present
+            self.ctx,
+            self.package_scripts,
+            self.make_targets,
+            self.mise_file,
+            self.npmrc_if_present,
+            self.package_workspaces,
+            self.pyproject_scripts,
         )
 
     # Inputs ----------------------------------------------------------------
@@ -475,6 +514,12 @@ class _Run:
 
     def npmrc_if_present(self, directory: str) -> bool | Unreadable:
         return self._definition(posixpath.join(directory, ".npmrc"), self.index.npmrc_if_present)
+
+    def package_workspaces(self, rel: str) -> Workspaces | Unreadable:
+        return self._definition(rel, self.index.package_workspaces)
+
+    def pyproject_scripts(self, rel: str) -> frozenset[str] | Unreadable:
+        return self._definition(rel, self.index.pyproject_scripts)
 
     def make_targets(self, rel: str) -> MakeTargets | Unreadable:
         return self._definition(rel, self.index.make_targets)

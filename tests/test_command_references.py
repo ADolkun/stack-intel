@@ -4,6 +4,7 @@ scope, and the status (and where it matters, the reason) of each reference."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -436,3 +437,694 @@ def test_a_package_json_nested_too_deeply_to_parse_is_unreadable(monkeypatch: py
     assert package_manifest.package_scripts_from_bytes("package.json", b"[]") == Unreadable(
         "package.json", "nested too deeply to parse"
     )
+
+
+def _manifest(name: str | None, *scripts: str, workspaces: object = None) -> str:
+    body: dict[str, object] = {"scripts": {script: "true" for script in scripts}}
+    if name is not None:
+        body["name"] = name
+    if workspaces is not None:
+        body["workspaces"] = workspaces
+    return json.dumps(body)
+
+
+def _workspace(root_workspaces: object = None, **members: str | None) -> dict[str, str]:
+    """A bun workspace root with ``packages/<dir>`` members, each given as its manifest text."""
+    files = {"package.json": _manifest("root", "rootonly", workspaces=root_workspaces or ["packages/*"])}
+    files.update({f"packages/{directory}/package.json": text for directory, text in members.items() if text})
+    return files
+
+
+def _runs(tmp_path: Path, files: Mapping[str, str | bytes], text: str) -> list[tuple[str, str]]:
+    return [(status, detail) for _, _, status, detail in _commands(tmp_path, {**files, "README.md": text + "\n"})]
+
+
+WORKSPACE_CASES = [
+    pytest.param(
+        "bun run --workspaces build",
+        _workspace(a=_manifest("@w/a", "build"), b=_manifest("@w/b", "build"), c=_manifest("c", "lint")),
+        "missing",
+        "packages/c/package.json defines no script 'build'; bun run --workspaces fails on the first package without it",
+        id="bug4-workspaces-needs-every-member",
+    ),
+    pytest.param(
+        "bun run --workspaces build",
+        _workspace(a=_manifest("@w/a", "build"), b=_manifest("@w/b", "build")),
+        "ok",
+        "defined in packages/a/package.json",
+        id="workspaces-every-member-has-it",
+    ),
+    pytest.param(
+        "bun run --workspaces build",
+        _workspace({"packages": ["packages/*"]}, a=_manifest("@w/a", "build"), b=_manifest("@w/b", "build")),
+        "ok",
+        "defined in packages/a/package.json",
+        id="workspaces-object-form",
+    ),
+    pytest.param(
+        "bun run --workspaces build",
+        _workspace(["packages/*", "!packages/c"], a=_manifest("@w/a", "build"), c=_manifest("c", "lint")),
+        "ok",
+        "defined in packages/a/package.json",
+        id="workspaces-negated-glob-leaves-a-member-out",
+    ),
+    pytest.param(
+        "bun run --workspaces build",
+        _workspace(a=_manifest("@w/a", "build"), n=_manifest(None, "lint")),
+        "ok",
+        "defined in packages/a/package.json",
+        id="workspaces-skips-a-nameless-package",
+    ),
+    pytest.param(
+        "bun run --workspaces build",
+        _workspace(["packages/a", "packages/c"], a=_manifest("@w/a", "build"), b=_manifest("@w/b", "lint")),
+        "ok",
+        "defined in packages/a/package.json",
+        id="workspaces-literal-paths-leave-others-out",
+    ),
+    pytest.param(
+        "bun run --workspaces build",
+        _workspace(["packages/*", "libs/**"], a=_manifest("@w/a", "lint")),
+        "not_checked",
+        "the workspace pattern 'libs/**' in package.json is not one the docs check models",
+        id="workspaces-unmodelled-glob",
+    ),
+    pytest.param(
+        "bun run --workspaces build",
+        _workspace(a=_manifest("@w/a", "build"), b="{not json"),
+        "not_checked",
+        "packages/b/package.json could not be read: Expecting property name enclosed in double quotes: "
+        "line 1 column 2 (char 1)",
+        id="workspaces-unreadable-member",
+    ),
+    pytest.param(
+        "bun run --workspaces build",
+        {"package.json": _manifest("root", "build")},
+        "missing",
+        "no package.json at or above the repository root declares workspaces",
+        id="workspaces-without-a-workspace-root",
+    ),
+    pytest.param(
+        "bun run --workspaces build",
+        _workspace(a=_manifest("@w/a", "lint")) | {"web/package.json": _manifest("web", "build")},
+        "missing",
+        "packages/a/package.json defines no script 'build'; bun run --workspaces fails on the first package without it",
+        id="workspaces-a-script-in-a-package-outside-the-list",
+    ),
+    pytest.param(
+        "bun run --filter './packages/*' lint",
+        _workspace(a=_manifest("@w/a", "lint"), b=_manifest("@w/b", "build")),
+        "ok",
+        "defined in packages/a/package.json",
+        id="filter-dir-glob-one-member-has-it",
+    ),
+    pytest.param(
+        "bun run --filter './packages/*' nope",
+        _workspace(a=_manifest("@w/a", "lint"), b=_manifest("@w/b", "build")),
+        "missing",
+        "no package selected by './packages/*' defines script 'nope'",
+        id="filter-dir-glob-no-member-has-it",
+    ),
+    pytest.param(
+        "bun run --filter './packages/*' build",
+        _workspace(a=_manifest("@w/a", "lint"), n=_manifest(None, "build")),
+        "ok",
+        "defined in packages/n/package.json",
+        id="filter-dir-glob-takes-a-nameless-package",
+    ),
+    pytest.param(
+        "bun run --filter ./packages/a lint",
+        _workspace(a=_manifest("@w/a", "lint"), b=_manifest("@w/b", "build")),
+        "ok",
+        "defined in packages/a/package.json",
+        id="filter-dir",
+    ),
+    pytest.param(
+        "bun run --filter ./packages/a build",
+        _workspace(a=_manifest("@w/a", "lint"), b=_manifest("@w/b", "build")),
+        "missing",
+        "no package selected by './packages/a' defines script 'build'",
+        id="filter-dir-the-selected-member-lacks-it",
+    ),
+    pytest.param(
+        "bun run --filter '@w/*' test",
+        _workspace(a=_manifest("@w/a", "lint"), c=_manifest("c", "test")),
+        "missing",
+        "no package selected by '@w/*' defines script 'test'",
+        id="filter-scope-leaves-an-unscoped-package-out",
+    ),
+    pytest.param(
+        "bun run -F '@w/*' -F c test",
+        _workspace(a=_manifest("@w/a", "lint"), c=_manifest("c", "test")),
+        "ok",
+        "defined in packages/c/package.json",
+        id="filter-repeated",
+    ),
+    pytest.param(
+        "bun run --filter '*' build",
+        _workspace(a=_manifest("@w/a", "lint"), c=_manifest("c", "build")),
+        "ok",
+        "defined in packages/c/package.json",
+        id="filter-star",
+    ),
+    pytest.param(
+        "bun run --filter '*' rootonly",
+        _workspace(a=_manifest("@w/a", "lint")),
+        "missing",
+        "no package selected by '*' defines script 'rootonly'",
+        id="filter-star-does-not-select-the-root",
+    ),
+    pytest.param(
+        "bun run --filter root rootonly",
+        _workspace(a=_manifest("@w/a", "lint")),
+        "not_checked",
+        "the filter 'root' selects no workspace package when run from the repository root",
+        id="filter-the-root-name-selects-nothing",
+    ),
+    pytest.param(
+        "bun --filter @w/a lint",
+        _workspace(a=_manifest("@w/a", "lint")),
+        "ok",
+        "defined in packages/a/package.json",
+        id="filter-exact-name-without-run",
+    ),
+    pytest.param(
+        "bun run --filter packages/a build",
+        _workspace(a=_manifest("@w/a", "build")),
+        "not_checked",
+        "the filter pattern 'packages/a' is not one the docs check models",
+        id="filter-path-without-dot-slash",
+    ),
+    pytest.param(
+        "bun run --filter a build",
+        _workspace(a=_manifest("@w/a", "build")),
+        "not_checked",
+        "the filter 'a' selects no workspace package when run from the repository root",
+        id="filter-name-that-is-only-the-end-of-a-scoped-name",
+    ),
+    pytest.param(
+        "bun run --filter './a' build",
+        _workspace(a=_manifest("@w/a", "lint")),
+        "not_checked",
+        "the filter './a' selects no workspace package when run from the repository root",
+        id="filter-dir-relative-to-the-directory-it-runs-in",
+    ),
+    pytest.param(
+        "cd packages && bun run --filter './a' lint",
+        _workspace(a=_manifest("@w/a", "lint")),
+        "ok",
+        "defined in packages/a/package.json",
+        id="filter-dir-after-a-cd",
+    ),
+    pytest.param(
+        "bun run --filter '{a,b}' build",
+        _workspace(a=_manifest("@w/a", "build")),
+        "not_checked",
+        "the filter pattern '{a,b}' is not one the docs check models",
+        id="filter-braces",
+    ),
+    pytest.param(
+        "bun run --filter '@w/a...' build",
+        _workspace(a=_manifest("@w/a", "build")),
+        "not_checked",
+        "the filter pattern '@w/a...' is not one the docs check models",
+        id="filter-relation",
+    ),
+    pytest.param(
+        "bun run --filter '@w/*' --if-present nope",
+        _workspace(a=_manifest("@w/a", "lint")),
+        "not_checked",
+        "--parallel, --sequential, --if-present and a valued option are not modelled with a selection",
+        id="filter-if-present",
+    ),
+    pytest.param(
+        "bun --filter '@w/*' run lint",
+        _workspace(a=_manifest("@w/a", "lint")),
+        "not_checked",
+        "bun reads `run` as the script name when it follows --filter or --workspaces",
+        id="filter-before-run",
+    ),
+    pytest.param(
+        "bun run --filter '@w/*' <script>",
+        _workspace(a=_manifest("@w/a", "lint")),
+        "skipped",
+        "a placeholder or a wildcard, not a name",
+        id="filter-placeholder-name",
+    ),
+    pytest.param(
+        "bun run --filter '@w/*' lint",
+        _workspace(a=_manifest("@w/a", "lint")) | {"web/package.json": _manifest("web", "x", workspaces=["a/*"])},
+        "ok",
+        "defined in packages/a/package.json",
+        id="filter-from-the-root-with-a-second-workspace-root-elsewhere",
+    ),
+]
+
+
+@pytest.mark.parametrize(("text", "files", "status", "detail"), WORKSPACE_CASES)
+def test_bun_workspace_and_filter_runs(
+    tmp_path: Path, text: str, files: Mapping[str, str], status: str, detail: str
+) -> None:
+    assert _runs(tmp_path, files, f"`{text}`") == [(status, detail)]
+
+
+def test_a_filter_that_only_another_directory_selects_is_not_checked(tmp_path: Path) -> None:
+    files = _workspace(a=_manifest("@w/a", "lint"))
+    (row,) = _runs(tmp_path, files, "`bun run --filter ./ lint`")
+    assert row[0] == "not_checked"
+    (row,) = _runs(tmp_path / "second", files, "`bun run --filter ./packages/a lint`")
+    assert row == ("ok", "defined in packages/a/package.json")
+
+
+@pytest.mark.parametrize(
+    ("text", "files", "expected"),
+    [
+        pytest.param(
+            "`bun --env-file .env run dev`",
+            {"package.json": _manifest("p", "dev")},
+            [("ok", "defined in package.json")],
+            id="bug5-the-value-is-not-the-script",
+        ),
+        pytest.param(
+            "`bun --env-file .env run nope`",
+            {"package.json": _manifest("p", "dev")},
+            [
+                (
+                    "not_checked",
+                    "bun runs a script, then a source file (also X.ts or X/index.ts), then a package "
+                    "binary, then (for bun run) a system command",
+                )
+            ],
+            id="bug5-a-missing-script-is-still-not-proven",
+        ),
+        pytest.param(
+            "`bun --cwd web run dev`",
+            {"package.json": _manifest("p", "start"), "web/package.json": _manifest("w", "dev")},
+            [("ok", "defined in web/package.json")],
+            id="cwd-value-is-the-directory",
+        ),
+        pytest.param(
+            "`bun run --parallel lint dev`",
+            {"package.json": _manifest("p", "dev")},
+            [
+                (
+                    "not_checked",
+                    "bun runs a script, then a source file (also X.ts or X/index.ts), then a package "
+                    "binary, then (for bun run) a system command",
+                ),
+                ("ok", "defined in package.json"),
+            ],
+            id="parallel-names-are-unproven",
+        ),
+        pytest.param(
+            "`bun check` `bun fmt` `bun dedupe` `bun test`",
+            {"package.json": _manifest("p", "dev")},
+            [],
+            id="built-ins-are-not-scripts",
+        ),
+        pytest.param(
+            "`bun feedback`",
+            {"package.json": _manifest("p", "feedback")},
+            [("ok", "defined in package.json")],
+            id="feedback-is-a-script-again",
+        ),
+        pytest.param(
+            "`bunx vite` and `bun x vite`",
+            {"package.json": _manifest("p")},
+            [("not_checked", "bunx runs a local package binary, else installs the package from the registry")] * 2,
+            id="bunx",
+        ),
+        pytest.param(
+            "`bunx vite` and `uvx ruff`",
+            {"README.txt": "no manifest"},
+            [
+                ("not_checked", "bunx runs a local package binary, else installs the package from the registry"),
+                ("not_checked", "uvx runs an installed tool, else installs it from the package index"),
+            ],
+            id="bunx-and-uvx-need-no-definition-file",
+        ),
+    ],
+)
+def test_bun_forms(tmp_path: Path, text: str, files: Mapping[str, str], expected: list[tuple[str, str]]) -> None:
+    assert _runs(tmp_path, files, text) == expected
+
+
+def _py(*scripts: str, gui: tuple[str, ...] = ()) -> str:
+    body = '[project]\nname = "p"\nversion = "0"\n'
+    if scripts:
+        body += "[project.scripts]\n" + "".join(f'{name} = "p:main"\n' for name in scripts)
+    if gui:
+        body += "[project.gui-scripts]\n" + "".join(f'{name} = "p:main"\n' for name in gui)
+    return body
+
+
+NODE_RUN = "node --run reads only the nearest package.json and has no fallback"
+
+
+@pytest.mark.parametrize(
+    ("text", "files", "doc", "expected"),
+    [
+        pytest.param(
+            "`node --run nope`",
+            {"package.json": _manifest("p", "dev")},
+            "README.md",
+            [("missing", "package.json defines no script 'nope'")],
+            id="node-run-missing",
+        ),
+        pytest.param(
+            "`node --run dev`",
+            {"package.json": _manifest("p", "dev")},
+            "README.md",
+            [("ok", "defined in package.json")],
+            id="node-run-ok",
+        ),
+        pytest.param(
+            "`node --run dev`",
+            {"package.json": _manifest("p"), "web/package.json": _manifest("w", "dev")},
+            "README.md",
+            [("not_checked", "defined only in web/package.json; the doc names no directory")],
+            id="B4-node-run-defined-only-in-a-package-the-doc-does-not-name",
+        ),
+        pytest.param(
+            "`node --run dev`",
+            {"web/package.json": _manifest("w", "dev")},
+            "README.md",
+            [("not_checked", "defined only in web/package.json; the doc names no directory")],
+            id="B4-node-run-only-a-frontend-package-json-defines-it",
+        ),
+        pytest.param(
+            "`cd web && node --run dev`",
+            {"package.json": _manifest("p"), "web/package.json": _manifest("w", "dev")},
+            "README.md",
+            [("ok", "defined in web/package.json")],
+            id="node-run-after-a-cd",
+        ),
+        pytest.param(
+            "`cd web && node --run dev`",
+            {"package.json": _manifest("p", "dev"), "web/package.json": _manifest("w")},
+            "README.md",
+            [("missing", "web/package.json defines no script 'dev'")],
+            id="node-run-the-named-directory-lacks-it",
+        ),
+        pytest.param(
+            "`node --run dev`",
+            {"package.json": _manifest("p"), "web/package.json": _manifest("w", "dev")},
+            "web/README.md",
+            [("ok", "defined in web/package.json")],
+            id="node-run-from-the-docs-own-directory",
+        ),
+        pytest.param(
+            "`node --run dev`",
+            {"package.json": _manifest("p"), "web/package.json": _manifest("w", "dev"), "web/docs/x": ""},
+            "web/docs/README.md",
+            [("ok", "defined in web/package.json")],
+            id="node-run-reads-the-nearest-package-json-above-the-doc",
+        ),
+        pytest.param(
+            "`node --run dev`",
+            {"package.json": _manifest("p", "dev"), "web/package.json": _manifest("w")},
+            "web/README.md",
+            [("ok", "defined in package.json")],
+            id="node-run-the-docs-directory-lacks-it-but-the-root-has-it",
+        ),
+        pytest.param(
+            "`node --run prestart`",
+            {"package.json": _manifest("p", "start")},
+            "README.md",
+            [("missing", "package.json defines no script 'prestart'")],
+            id="node-run-has-no-lifecycle-scripts",
+        ),
+        pytest.param(
+            "`node --run start`",
+            {"package.json": _manifest("p"), "server.js": ""},
+            "README.md",
+            [("missing", "package.json defines no script 'start'")],
+            id="node-run-has-no-default-start",
+        ),
+        pytest.param(
+            "`node --watch --run nope` and `node --foo --run nope`",
+            {"package.json": _manifest("p", "dev")},
+            "README.md",
+            [
+                ("not_checked", "--foo before --run may change which package.json node reads or what it runs"),
+                ("not_checked", "--watch before --run may change which package.json node reads or what it runs"),
+            ],
+            id="node-run-after-another-flag",
+        ),
+        pytest.param(
+            "`node --env-file .env --run nope`",
+            {"package.json": _manifest("p", "dev")},
+            "README.md",
+            [("missing", "package.json defines no script 'nope'")],
+            id="node-run-env-file-does-not-change-the-lookup",
+        ),
+        pytest.param(
+            "`node --run <script>` `node --run build:*`",
+            {"package.json": _manifest("p")},
+            "README.md",
+            [("skipped", "a placeholder or a wildcard, not a name")] * 2,
+            id="node-run-placeholders",
+        ),
+    ],
+)
+def test_node_run(
+    tmp_path: Path, text: str, files: Mapping[str, str], doc: str, expected: list[tuple[str, str]]
+) -> None:
+    _write(tmp_path, {**files, doc: text + "\n"})
+    report = build_report(repo_files_on_disk(tmp_path), [], [], [], [], True, doc_config(ALL_DOCS))
+    rows = [(r.status, r.detail or "") for r in report.docs[doc].references if r.kind == "command"]
+    assert rows == expected
+
+
+_EXTENSIONS = {"node": ".js, .json, .node", "bun": ".ts, .tsx, .js, .mjs, .cjs, .jsx, .mts, .cts, .json", "uv": ""}
+
+
+def _none_found(name: str, runtime: str, where: str = "the repository") -> str:
+    exts = _EXTENSIONS[runtime]
+    also = f" (also with {exts}) and no directory of that name with an index file or package.json" if exts else ""
+    return f"no file {name}{also} in {where}"
+
+
+def _file_run(tmp_path: Path, files: Mapping[str, str], text: str, doc: str = "README.md") -> list[tuple[str, str]]:
+    _write(tmp_path, {**files, doc: text + "\n"})
+    report = build_report(repo_files_on_disk(tmp_path), [], [], [], [], True, doc_config(ALL_DOCS))
+    return [(r.status, r.detail or "") for r in report.docs[doc].references if r.kind == "command"]
+
+
+@pytest.mark.parametrize(
+    ("text", "files", "expected"),
+    [
+        pytest.param("`node app`", {"app.js": ""}, [("ok", "app.js exists")], id="S6-node-adds-js"),
+        pytest.param("`node ./app`", {"app.js": ""}, [("ok", "app.js exists")], id="S6-node-dot-slash"),
+        pytest.param("`node srv`", {"srv/index.js": ""}, [("ok", "srv exists")], id="S6-node-directory-index"),
+        pytest.param("`node app`", {"app.json": "{}"}, [("ok", "app.json exists")], id="node-adds-json"),
+        pytest.param("`node app`", {"app.node": ""}, [("ok", "app.node exists")], id="node-adds-node"),
+        pytest.param("`node srv`", {"srv/package.json": "{}"}, [("ok", "srv exists")], id="node-package-main"),
+        pytest.param("`node app.js`", {"app.js": ""}, [("ok", "app.js exists")], id="node-exact-file"),
+        pytest.param(
+            "`node app`",
+            {"app.mjs": ""},
+            [("missing", _none_found("app", "node"))],
+            id="node-does-not-add-mjs",
+        ),
+        pytest.param(
+            "`node app`",
+            {"app.ts": ""},
+            [("missing", _none_found("app", "node"))],
+            id="node-does-not-add-ts",
+        ),
+        pytest.param(
+            "`node srv`",
+            {"srv/index.mjs": "", "srv/main.js": ""},
+            [("missing", _none_found("srv", "node"))],
+            id="node-directory-needs-index-js",
+        ),
+        pytest.param(
+            "`node app.js`",
+            {"server/app.js": ""},
+            [("not_checked", "found only at server/app.js; the doc names no directory")],
+            id="B4-node-file-elsewhere",
+        ),
+        pytest.param(
+            "`cd server && node app`", {"server/app.js": ""}, [("ok", "server/app.js exists")], id="node-file-after-cd"
+        ),
+        pytest.param(
+            "`cd server && node app`",
+            {"app.js": "", "server/notes.txt": ""},
+            [("missing", _none_found("app", "node", "server"))],
+            id="node-file-after-cd-lacks-it",
+        ),
+        pytest.param(
+            "`node -r ./setup.js app`",
+            {"app.js": "", "setup.js": ""},
+            [("ok", "app.js exists")],
+            id="node-require-value-is-not-the-file",
+        ),
+        pytest.param(
+            "`node --foo app`",
+            {"app.js": ""},
+            [("not_checked", "--foo is an option the docs check does not know, so the name after it is not certain")],
+            id="node-unknown-option",
+        ),
+        pytest.param("`node src/app.js`", {}, [], id="node-with-a-directory-is-a-path-reference"),
+        pytest.param("`node --test`", {}, [], id="node-test"),
+        pytest.param("`node -e 1`", {}, [], id="node-eval"),
+        pytest.param(
+            "`node app`",
+            {"APP.js": ""},
+            [("missing", _none_found("app", "node"))],
+            id="node-case-sensitive",
+        ),
+        pytest.param("`bun ./x`", {"x.ts": ""}, [("ok", "x.ts exists")], id="bun-adds-ts"),
+        pytest.param("`bun x.ts`", {"x.ts": ""}, [("ok", "x.ts exists")], id="bun-exact-file"),
+        pytest.param("`bun run ./d`", {"d/index.tsx": ""}, [("ok", "d exists")], id="bun-directory-index"),
+        pytest.param("`bun ./x`", {"x.mjs": ""}, [("ok", "x.mjs exists")], id="bun-adds-mjs"),
+        pytest.param("`bun ./x`", {"x.cts": ""}, [("ok", "x.cts exists")], id="bun-adds-cts"),
+        pytest.param("`bun run ./d`", {"d/package.json": "{}"}, [("ok", "d exists")], id="bun-package-main"),
+        pytest.param(
+            "`bun x.ts`",
+            {"y.ts": ""},
+            [("missing", _none_found("x.ts", "bun"))],
+            id="bun-missing-file",
+        ),
+        pytest.param(
+            "`bun ./x`",
+            {"x.toml": ""},
+            [("missing", _none_found("x", "bun"))],
+            id="bun-does-not-add-toml",
+        ),
+        pytest.param("`uv run x.py`", {"x.py": ""}, [("ok", "x.py exists")], id="uv-file"),
+        pytest.param(
+            "`cd tools && uv run x.py`", {"tools/x.py": ""}, [("ok", "tools/x.py exists")], id="uv-file-after-cd"
+        ),
+        pytest.param("`uv run x.py`", {"x.pyw": ""}, [("missing", _none_found("x.py", "uv"))], id="uv-missing-file"),
+        pytest.param(
+            "`uv run x.py`",
+            {"tools/x.py": ""},
+            [("not_checked", "found only at tools/x.py; the doc names no directory")],
+            id="B4-uv-file-elsewhere",
+        ),
+        pytest.param(
+            "`uv run $SCRIPT.py`",
+            {},
+            [("skipped", "a placeholder or a wildcard, not a name")],
+            id="uv-placeholder-file",
+        ),
+    ],
+)
+def test_files_a_runner_runs_by_a_bare_name(
+    tmp_path: Path, text: str, files: Mapping[str, str], expected: list[tuple[str, str]]
+) -> None:
+    assert _file_run(tmp_path, files, text) == expected
+
+
+UV_ENVIRONMENT = "uv run also runs any command installed in the environment"
+
+
+@pytest.mark.parametrize(
+    ("text", "files", "expected"),
+    [
+        pytest.param(
+            "`uv run mytool`",
+            {"pyproject.toml": _py("mytool")},
+            [("ok", "defined in pyproject.toml")],
+            id="uv-project-script",
+        ),
+        pytest.param(
+            "`uv run gui`",
+            {"pyproject.toml": _py(gui=("gui",))},
+            [("ok", "defined in pyproject.toml")],
+            id="uv-gui-script",
+        ),
+        pytest.param(
+            "`uv run pytest`",
+            {"pyproject.toml": _py("mytool")},
+            [("not_checked", UV_ENVIRONMENT)],
+            id="uv-installed-command",
+        ),
+        pytest.param(
+            "`uv run pytest`",
+            {"package.json": "{}"},
+            [("not_checked", "the repository has no pyproject.toml")],
+            id="uv-without-a-pyproject",
+        ),
+        pytest.param(
+            "`uv run pytest`",
+            {"pyproject.toml": "[project"},
+            [("not_checked", UV_ENVIRONMENT)],
+            id="uv-unreadable-pyproject",
+        ),
+        pytest.param(
+            "`uv run mytool`",
+            {"tools/pyproject.toml": _py("mytool")},
+            [("not_checked", "defined only in tools/pyproject.toml; the doc names no directory")],
+            id="B4-uv-script-in-another-project",
+        ),
+        pytest.param(
+            "`cd tools && uv run mytool`",
+            {"tools/pyproject.toml": _py("mytool")},
+            [("ok", "defined in tools/pyproject.toml")],
+            id="uv-script-after-cd",
+        ),
+        pytest.param(
+            "`uv run --directory tools mytool`",
+            {"tools/pyproject.toml": _py("mytool")},
+            [("ok", "defined in tools/pyproject.toml")],
+            id="uv-directory-option",
+        ),
+        pytest.param(
+            "`cd tools && uv run mytool`",
+            {"pyproject.toml": _py("mytool"), "tools/pyproject.toml": _py()},
+            [("not_checked", UV_ENVIRONMENT)],
+            id="uv-script-of-another-project-after-cd",
+        ),
+        pytest.param(
+            "`uv run --with rich mytool`",
+            {"pyproject.toml": _py("mytool")},
+            [("not_checked", "--with changes the environment or project the command runs in")],
+            id="uv-with",
+        ),
+        pytest.param(
+            "`uv run --package api mytool`",
+            {"pyproject.toml": _py("mytool")},
+            [("not_checked", "--package changes the environment or project the command runs in")],
+            id="uv-package",
+        ),
+        pytest.param("`uv run -m pytest` `uv pip install x`", {"pyproject.toml": _py()}, [], id="uv-no-script"),
+    ],
+)
+def test_uv_run(tmp_path: Path, text: str, files: Mapping[str, str], expected: list[tuple[str, str]]) -> None:
+    assert _file_run(tmp_path, files, text) == expected
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        (b'{"name": "r", "workspaces": ["a/*", "!a/x"]}', package_manifest.Workspaces("r", ("a/*",), ("a/x",))),
+        (
+            b'{"name": "r", "workspaces": {"packages": ["a/*"], "catalog": {}}}',
+            package_manifest.Workspaces("r", ("a/*",), ()),
+        ),
+        (b'{"workspaces": ["a", 3, null]}', package_manifest.Workspaces(None, ("a",), ())),
+        (b'{"name": "r", "workspaces": "a/*"}', package_manifest.Workspaces("r", None, ())),
+        (b'{"name": "", "workspaces": []}', package_manifest.Workspaces(None, (), ())),
+        (b'{"name": 3}', package_manifest.Workspaces(None, None, ())),
+        (b"[]", package_manifest.Workspaces(None, None, ())),
+    ],
+)
+def test_workspaces_are_read_from_an_array_or_an_object(data: bytes, expected: package_manifest.Workspaces) -> None:
+    assert package_manifest.workspaces_from_bytes("package.json", data) == expected
+
+
+def test_a_package_json_that_is_not_json_has_no_workspaces() -> None:
+    result = package_manifest.workspaces_from_bytes("web/package.json", b"{")
+    assert isinstance(result, Unreadable)
+    assert result.file == "web/package.json"
+
+
+def test_a_pyproject_names_its_console_and_gui_scripts() -> None:
+    data = b'[project]\nname = "p"\n[project.scripts]\na = "p:a"\n[project.gui-scripts]\nb = "p:b"\n[tool.poetry.scripts]\nc = "p:c"\n'
+    assert package_manifest.pyproject_scripts_from_bytes("pyproject.toml", data) == frozenset({"a", "b"})
+    assert package_manifest.pyproject_scripts_from_bytes("pyproject.toml", b"[tool.x]\n") == frozenset()
+    assert isinstance(package_manifest.pyproject_scripts_from_bytes("pyproject.toml", b"[project"), Unreadable)
+    assert isinstance(package_manifest.pyproject_scripts_from_bytes("pyproject.toml", b"\xff"), Unreadable)

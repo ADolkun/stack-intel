@@ -1,9 +1,12 @@
-"""The script names a ``package.json`` defines, and whether an ``.npmrc`` sets
-``if-present``, for the docs check's package script references."""
+"""The script names a ``package.json`` defines, its workspace globs, the
+console scripts a ``pyproject.toml`` declares, and whether an ``.npmrc`` sets
+``if-present``, for the docs check's command references."""
 
 from __future__ import annotations
 
 import json
+import tomllib
+from dataclasses import dataclass
 
 from stack_intel.definition_files import Unreadable, unreadable
 
@@ -33,3 +36,53 @@ def npmrc_sets_if_present(rel: str, data: bytes) -> bool | Unreadable:
         if not equals or value.strip().strip("\"'").lower() not in ("false", "0"):
             return True
     return False
+
+
+@dataclass(frozen=True)
+class Workspaces:
+    """A ``package.json``'s ``name`` (None when it has none) and its workspace
+    globs: ``globs`` and ``negated`` (the ``!`` entries, without the ``!``), or
+    ``globs`` None when the manifest declares no workspaces."""
+
+    name: str | None
+    globs: tuple[str, ...] | None
+    negated: tuple[str, ...]
+
+
+def workspaces_from_bytes(rel: str, data: bytes) -> Workspaces | Unreadable:
+    """``"workspaces"`` as an array or as ``{"packages": [...]}``; an entry
+    that is not a string is dropped."""
+    try:
+        manifest = json.loads(data)
+    except (ValueError, RecursionError) as exc:
+        return unreadable(rel, exc)
+    if not isinstance(manifest, dict):
+        return Workspaces(None, None, ())
+    name = manifest.get("name")
+    declared = manifest.get("workspaces")
+    if isinstance(declared, dict):
+        declared = declared.get("packages")
+    if not isinstance(declared, list):
+        return Workspaces(name if isinstance(name, str) and name else None, None, ())
+    entries = [entry for entry in declared if isinstance(entry, str)]
+    return Workspaces(
+        name if isinstance(name, str) and name else None,
+        tuple(entry for entry in entries if not entry.startswith("!")),
+        tuple(entry[1:] for entry in entries if entry.startswith("!")),
+    )
+
+
+def pyproject_scripts_from_bytes(rel: str, data: bytes) -> frozenset[str] | Unreadable:
+    """The names under ``[project.scripts]`` and ``[project.gui-scripts]``."""
+    try:
+        project = tomllib.loads(data.decode("utf-8")).get("project")
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, RecursionError) as exc:
+        return unreadable(rel, exc)
+    if not isinstance(project, dict):
+        return frozenset()
+    names: set[str] = set()
+    for table in ("scripts", "gui-scripts"):
+        scripts = project.get(table)
+        if isinstance(scripts, dict):
+            names.update(scripts)
+    return frozenset(names)

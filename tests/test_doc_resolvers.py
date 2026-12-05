@@ -32,6 +32,7 @@ from stack_intel.doc_rules import DocRefsConfig, NextAppPages, PageSet, RouteMen
 from stack_intel.make_targets import MakeTargets
 from stack_intel.markdown_facts import DocFacts, Link
 from stack_intel.mise_tasks import MiseFile
+from stack_intel.package_manifest import Workspaces
 
 CONFIG = doc_config({"scope": ["docs/**/*.md"], "route_prefixes": []})
 
@@ -184,6 +185,8 @@ def _resolver(
     mise: Mapping[str, MiseFile | Unreadable] | None = None,
     read: list[str] | None = None,
     npmrc: Mapping[str, bool | Unreadable] | None = None,
+    workspaces: Mapping[str, Workspaces | Unreadable] | None = None,
+    pyproject: Mapping[str, frozenset[str] | Unreadable] | None = None,
 ) -> CommandResolver:
     def reader[T](table: Mapping[str, T] | None, default: T) -> Callable[[str], T]:
         def read_one(key: str) -> T:
@@ -199,6 +202,8 @@ def _resolver(
         reader(make, MakeTargets(frozenset())),
         reader(mise, MiseFile(frozenset())),
         reader(npmrc, False),
+        reader(workspaces, Workspaces(None, None, ())),
+        reader(pyproject, frozenset()),
     )
 
 
@@ -261,10 +266,22 @@ def test_unchecked_and_skipped_forms_are_not_looked_up(tmp_path: Path) -> None:
     assert read == []
 
 
-def test_a_runner_without_definition_files_gives_no_reference(tmp_path: Path) -> None:
-    resolver = _resolver(_context(tmp_path, ["package.json"]))
-    assert resolver.command("docs/a.md", CommandMention("make", "lint", None, "make lint"), 1, "code") is None
-    assert resolver.command("docs/a.md", CommandMention("mise", "lint", None, "mise run lint"), 1, "code") is None
+@pytest.mark.parametrize(
+    ("files", "mention", "detail"),
+    [
+        (["package.json"], CommandMention("make", "lint", None, "make lint"), "the repository has no makefile"),
+        (["package.json"], CommandMention("mise", "lint", None, "mise run lint"), "the repository has no mise config"),
+        (["Makefile"], CommandMention("npm", "lint", None, "npm run lint"), "the repository has no package.json"),
+        (["Makefile"], CommandMention("bun", "lint", None, "bun run lint"), "the repository has no package.json"),
+        (["Makefile"], CommandMention("node", "lint", None, "node --run lint"), "the repository has no package.json"),
+        (["Makefile"], CommandMention("uv", "lint", None, "uv run lint"), "the repository has no pyproject.toml"),
+    ],
+)
+def test_a_runner_without_definition_files_is_not_checked(
+    tmp_path: Path, files: list[str], mention: CommandMention, detail: str
+) -> None:
+    draft = _command(_resolver(_context(tmp_path, files)), mention)
+    assert (draft.status, draft.detail, draft.checked) == ("not_checked", detail, False)
 
 
 def test_a_make_target_absent_from_every_provable_makefile_is_missing(tmp_path: Path) -> None:
@@ -851,3 +868,66 @@ def test_an_npmrc_that_sets_if_present_leaves_a_missing_script_unproven(
     resolver = _resolver(ctx, scripts={"": frozenset({"lint"})}, npmrc={"": sets})
     assert _command(resolver, _first("npm run deploy")).status == status
     assert _command(resolver, _first("yarn deploy")).status == "not_checked"
+
+
+def _selection_resolver(tmp_path: Path) -> CommandResolver:
+    ctx = _context(
+        tmp_path, ["package.json", "packages/a/package.json", "packages/b/package.json", "tools/package.json"]
+    )
+    return _resolver(
+        ctx,
+        scripts={"packages/a": frozenset({"lint"}), "packages/b": frozenset({"build"}), "tools": frozenset({"lint"})},
+        workspaces={
+            "package.json": Workspaces("root", ("packages/*",), ()),
+            "packages/a/package.json": Workspaces("@w/a", None, ()),
+            "packages/b/package.json": Workspaces("@w/b", None, ()),
+            "tools/package.json": Workspaces("tools", None, ()),
+        },
+    )
+
+
+def test_a_workspaces_run_needs_the_script_in_every_named_member(tmp_path: Path) -> None:
+    resolver = _selection_resolver(tmp_path)
+    mention = CommandMention("bun", "lint", None, "bun run --workspaces lint", workspaces=True)
+    draft = _command(resolver, mention)
+    assert (draft.status, draft.detail) == (
+        "missing",
+        "packages/b/package.json defines no script 'lint'; bun run --workspaces fails on the first package without it",
+    )
+
+
+def test_a_filter_run_is_ok_when_one_selected_member_has_the_script(tmp_path: Path) -> None:
+    resolver = _selection_resolver(tmp_path)
+    mention = CommandMention("bun", "lint", None, "bun --filter '*' lint", selection=("*",))
+    draft = _command(resolver, mention)
+    assert (draft.status, draft.target) == ("ok", "packages/a/package.json")
+
+
+def test_a_filter_selects_only_workspace_members(tmp_path: Path) -> None:
+    resolver = _selection_resolver(tmp_path)
+    mention = CommandMention("bun", "lint", None, "bun --filter tools lint", selection=("tools",))
+    draft = _command(resolver, mention)
+    assert (draft.status, draft.detail) == (
+        "not_checked",
+        "the filter 'tools' selects no workspace package when run from the repository root",
+    )
+
+
+def test_an_unproven_selection_is_never_missing(tmp_path: Path) -> None:
+    resolver = _selection_resolver(tmp_path)
+    mention = CommandMention("bun", "nope", None, "bun --filter '*' nope", "unproven", "why", selection=("*",))
+    draft = _command(resolver, mention)
+    assert (draft.status, draft.detail) == ("not_checked", "why")
+
+
+def test_the_working_directories_are_the_named_one_or_the_root_the_doc_and_the_frontend(tmp_path: Path) -> None:
+    ctx = _context(tmp_path, ["package.json", "docs/a.md", "web/package.json", "web/src/x.ts"])
+    resolver = _resolver(ctx)
+    plain = CommandMention("node", "app", None, "node app", kind="file")
+    named = CommandMention("node", "app", "web", "node app", kind="file")
+    assert resolver._working_directories("docs/a.md", plain) == ("", "docs")
+    assert resolver._working_directories("docs/a.md", named) == ("web",)
+    ctx_frontend = dataclasses.replace(ctx, config=dataclasses.replace(ctx.config, frontend_root="web"))
+    assert _resolver(ctx_frontend)._working_directories("docs/a.md", plain) == ("", "docs", "web")
+    missing = CommandMention("node", "app", "nope", "node app", kind="file")
+    assert resolver._working_directories("docs/a.md", missing) == ()

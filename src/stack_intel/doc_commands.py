@@ -1,10 +1,12 @@
 """The commands a code span or a shell line runs: ``package.json`` scripts
-through npm, pnpm, yarn or bun, make targets and mise tasks.
+through npm, pnpm, yarn, bun or ``node --run``, files run by ``node``, ``bun``
+or ``uv run``, ``[project.scripts]`` entries through ``uv run``, make targets
+and mise tasks.
 
 Each runner's arguments are read the way that runner reads them (from its
-sources and documentation: npm 11, pnpm 10-12, yarn 1 and 4, bun 1.3+,
-GNU make 4.4, mise 2026.x) into ``CommandMention``s, one per script, target
-or task. A form that runs nothing the repository defines
+sources and documentation: npm 11, pnpm 10-12, yarn 1 and 4, bun 1.4.5,
+node 24 and 26, uv 0.13, GNU make 4.4, mise 2026.x) into ``CommandMention``s, one
+per script, file, target or task. A form that runs nothing the repository defines
 (``npm ci``, a bare ``make``) gives no mention. A form whose outcome the
 definition files cannot settle carries the reason, so it ends ``not_checked``
 and never ``missing``. ``doc_resolvers.CommandResolver`` resolves the mentions.
@@ -26,13 +28,14 @@ import posixpath
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import takewhile
 from typing import Literal
 
 from stack_intel.doc_rules import is_placeholder_path
 
 PACKAGE_MANIFEST = "package.json"
 
-Runner = Literal["npm", "pnpm", "yarn", "bun", "make", "mise"]
+Runner = Literal["npm", "pnpm", "yarn", "bun", "bunx", "node", "uv", "make", "mise"]
 PACKAGE_RUNNERS: tuple[Runner, ...] = ("npm", "pnpm", "yarn", "bun")
 
 # How a mention resolves: `check` is ok or missing; `unproven` is ok when the
@@ -51,7 +54,10 @@ class CommandMention:
     root), None when it names none or the name is not a repository path (``..``,
     ``~/x``, ``$APP``). ``overrides``: the variables a make command line sets.
     ``environments``: the mise environments the command selects (``-E`` or
-    ``MISE_ENV``).
+    ``MISE_ENV``). ``kind``: ``file`` when ``name`` is a file the runner runs
+    (``node app``, ``bun ./x``, ``uv run x.py``), without a directory part:
+    a path with one is the path check's. ``selection``: the ``--filter``
+    patterns of a bun run, and ``workspaces`` its ``--workspaces`` flag.
     """
 
     runner: Runner
@@ -62,6 +68,9 @@ class CommandMention:
     reason: str | None = None
     overrides: frozenset[str] = field(default=frozenset())
     environments: frozenset[str] = field(default=frozenset())
+    kind: Literal["script", "file"] = "script"
+    selection: tuple[str, ...] = ()
+    workspaces: bool = False
 
 
 _QUOTES = "\"'"
@@ -547,10 +556,13 @@ _YARN_COMMANDS = frozenset(
 )
 _YARN_REASON = "yarn runs a dependency's binary of that name too"
 _BUN_COMMANDS = frozenset(
-    """test x exec repl install i add a remove rm update outdated audit info why link unlink publish patch pm
-    build init create c upgrade help completions ci feedback""".split()
+    """test check fmt x exec repl install i add a remove rm update outdated audit dedupe prune link unlink publish
+    patch pm info why build init create c upgrade help completions ci getcompletes discord whoami login logout""".split()
 )
-_BUN_REASON = "bun runs a source file, a package binary or a system command of that name too"
+_BUN_REASON = (
+    "bun runs a script, then a source file (also X.ts or X/index.ts), then a package binary, "
+    "then (for bun run) a system command"
+)
 
 
 def _first_name(words: Sequence[str], start: int) -> str | None:
@@ -597,38 +609,332 @@ def _yarn(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMenti
     return [_named("yarn", name, directory, text, "unproven", _YARN_REASON)]
 
 
+# Options of `bun run --help` (1.4.5). A valued one reads the next word as its
+# value; `--name=value` never does.
+_BUN_VALUED = frozenset(
+    """--elide-lines --shell --watch-kill-signal --preload -r --require --import --install --port --conditions
+    --fetch-preconnect --max-http-header-size --dns-result-order --redirect-warnings --disable-warning --title
+    --unhandled-rejections --console-depth --user-agent --cron-title --cron-period --main-fields --extension-order
+    --tsconfig-override --define -d --drop --feature --loader -l --jsx-factory --jsx-fragment --jsx-import-source
+    --jsx-runtime --cpu-prof-name --cpu-prof-dir --cpu-prof-interval --heap-prof-name --heap-prof-dir
+    --heap-prof-interval --env-file --config -c""".split()
+)
+_BUN_FLAGS = frozenset(
+    """--silent --bun -b --no-orphans --no-exit-on-error --watch --hot --no-clear-screen --smol --no-install -i
+    --prefer-offline --prefer-latest --cpu-prof --cpu-prof-md --heap-prof --heap-prof-md --expose-gc
+    --no-deprecation --throw-deprecation --no-warnings --trace-warnings --trace-deprecation
+    --pending-deprecation --zero-fill-buffers --use-system-ca --use-openssl-ca --use-bundled-ca --no-addons
+    --no-ffi-cc --preserve-symlinks --preserve-symlinks-main --no-macros --jsx-side-effects
+    --ignore-dce-annotations --no-env-file --insecure-http-parser --experimental-http2-fetch
+    --experimental-http3-fetch --experimental-stream-iter --redis-preconnect --sql-preconnect --check
+    --tls-min-v1.0 --tls-min-v1.1 --tls-min-v1.2 --tls-min-v1.3 --tls-max-v1.2 --tls-max-v1.3""".split()
+)
+# `--inspect*` takes a value only as `--inspect=addr`.
+_BUN_OPTIONAL_VALUE = frozenset({"--inspect", "--inspect-wait", "--inspect-brk"})
+# Options after which no script runs: version, help, a REPL, an eval string.
+_BUN_NO_SCRIPT = frozenset({"-v", "--version", "--revision", "-h", "--help", "--interactive"})
+_BUN_EVAL = frozenset({"-e", "--eval", "-p", "--print"})
+# Bun reads a name with one of these as a file, not a script.
+_BUN_EXTENSIONS = (".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".mts", ".cts")
+_FILTER_NAME_RE = re.compile(r"(?:@[\w.-]+/)?(?!\.+$)[\w.-]+")
+_FILTER_SCOPE_RE = re.compile(r"@[\w.-]+/\*")
+_FILTER_DIR_RE = re.compile(r"[\w-][\w.-]*(?:/[\w-][\w.-]*)*")
+
+
+def _filter_supported(pattern: str) -> bool:
+    """The ``--filter`` forms checked against bun 1.4.5: an exact name, ``*``,
+    ``@scope/*``, ``./dir`` and ``./dir/*``. Everything else (``{dir}``,
+    ``...`` and ``^`` relations, ``!``, a partial glob, a path without ``./``)
+    selects in ways the checker does not model."""
+    if "..." in pattern:
+        return False
+    if pattern.startswith("./"):
+        rest = pattern[2:].rstrip("/")
+        return _FILTER_DIR_RE.fullmatch(rest.removesuffix("/*")) is not None
+    return (
+        pattern == "*"
+        or _FILTER_SCOPE_RE.fullmatch(pattern) is not None
+        or _FILTER_NAME_RE.fullmatch(pattern) is not None
+    )
+
+
+class _BunArgs:
+    """The options of a bun command: where it runs, what it selects
+    (``--filter``, ``--workspaces``), and the first option it does not know."""
+
+    def __init__(self, cwd: str | None) -> None:
+        self.directory = cwd
+        self.filters: list[str] = []
+        self.workspaces = False
+        self.parallel = False
+        self.if_present = False
+        self.spaced = False
+        self.no_script = False
+        self.unknown: str | None = None
+
+    @property
+    def selected(self) -> bool:
+        return self.workspaces or bool(self.filters)
+
+    def option_at(self, words: Sequence[str], index: int) -> int | None:
+        """The index after the option at ``index``, None when it is not an option."""
+        word = words[index]
+        if not word.startswith("-") or word == "-":
+            return None
+        flag = word.split("=", 1)[0]
+        written = "=" in word
+        if flag == "--cwd":
+            value, after = _option_value(words, index, flag)
+            if value is not None:
+                self.directory = _join_dir(self.directory, value)
+            self.spaced = self.spaced or not written
+            return after
+        if flag in ("--filter", "-F"):
+            value, after = _option_value(words, index, flag)
+            if value is None:
+                self.unknown = self.unknown or flag
+            else:
+                self.filters.append(value)
+            return after
+        if flag in _BUN_EVAL or flag in _BUN_NO_SCRIPT:
+            self.no_script = True
+            return index + (1 if written or flag in _BUN_NO_SCRIPT else 2)
+        if flag == "--workspaces":
+            self.workspaces = True
+        elif flag in ("--parallel", "--sequential"):
+            self.parallel = True
+        elif flag == "--if-present":
+            self.if_present = True
+        elif flag in _BUN_VALUED:
+            self.spaced = self.spaced or not written
+            return index + (1 if written else 2)
+        elif flag in _BUN_FLAGS or (flag in _BUN_OPTIONAL_VALUE and written):
+            pass
+        else:
+            self.unknown = self.unknown or flag
+        return index + 1
+
+    def scan(self, words: Sequence[str], index: int) -> int:
+        """The index of the first word that is not an option (or of ``--``)."""
+        while index < len(words) and words[index] != "--":
+            after = self.option_at(words, index)
+            if after is None:
+                break
+            index = after
+        return index
+
+
+def _bunx(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMention]:
+    name = _first_name(words, 0)
+    if name is None:
+        return []
+    reason = "bunx runs a local package binary, else installs the package from the registry"
+    return [_named("bunx", name, cwd, text, "unchecked", reason)]
+
+
 def _bun(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMention]:
-    directory = cwd
-    selected = False
+    args = _BunArgs(cwd)
+    index = args.scan(words, 0)
+    if index >= len(words) or words[index] == "--" or args.no_script:
+        return []
+    command = words[index]
+    if command == "x":
+        return _bunx(words[index + 1 :], args.directory, text)
+    if command in _BUN_COMMANDS:
+        return []
+    selected_before = args.selected
+    if command == "run":
+        index = args.scan(words, index + 1)
+        if index >= len(words) or words[index] == "--" or args.no_script:
+            return []
+    if args.parallel:
+        names = [word for word in takewhile(lambda word: word != "--", words[index:]) if not word.startswith("-")]
+    else:
+        names = [words[index]]
+    out: list[CommandMention] = []
+    for name in names:
+        mention = _bun_mention(args, name, text, command == "run" and selected_before)
+        if mention is not None:
+            out.append(mention)
+    return out
+
+
+def _bun_mention(args: _BunArgs, name: str, text: str, run_after_selection: bool) -> CommandMention | None:
+    bare = name.removeprefix("./")
+    if "/" in bare or (not name.startswith("./") and posixpath.splitext(name)[1] not in ("", *_BUN_EXTENSIONS)):
+        return None
+    is_file = name.startswith("./") or posixpath.splitext(name)[1] in _BUN_EXTENSIONS
+    directory = args.directory
+    if args.unknown is not None:
+        return _named("bun", bare, directory, text, "unchecked", _option_reason(args.unknown))
+    if is_file:
+        if args.selected:
+            return _named("bun", bare, directory, text, "unchecked", "--filter and --workspaces run scripts, not files")
+        return replace(_named("bun", bare, directory, text), kind="file")
+    if not args.selected:
+        return _named("bun", name, directory, text, "unproven", _BUN_REASON)
+    if run_after_selection:
+        return _named(
+            "bun",
+            name,
+            directory,
+            text,
+            "unchecked",
+            "bun reads `run` as the script name when it follows --filter or --workspaces",
+        )
+    if args.workspaces and args.filters:
+        return _named("bun", name, directory, text, "unchecked", "--workspaces with --filter is not modelled")
+    if args.parallel or args.if_present or args.spaced:
+        reason = "--parallel, --sequential, --if-present and a valued option are not modelled with a selection"
+        return _named("bun", name, directory, text, "unchecked", reason)
+    if (bad := next((p for p in args.filters if not _filter_supported(p)), None)) is not None:
+        return _named(
+            "bun", name, directory, text, "unchecked", f"the filter pattern {bad!r} is not one the docs check models"
+        )
+    mention = _named("bun", name, directory, text)
+    return replace(mention, selection=tuple(args.filters), workspaces=args.workspaces)
+
+
+_NODE_NO_SCRIPT = frozenset(
+    """-e --eval -p --print -pe --test --test-only -v --version -h --help -c --check -i --interactive
+    --completion-bash --v8-options""".split()
+)
+_NODE_VALUED = frozenset(
+    "-r --require --import --loader --experimental-loader --conditions -C --input-type --title --stack-trace-limit".split()
+)
+_NODE_ENV_FILE = frozenset({"--env-file", "--env-file-if-exists"})
+_NODE_FLAGS = frozenset(
+    """--watch --enable-source-maps --no-warnings --trace-warnings --trace-deprecation --no-deprecation
+    --throw-deprecation --experimental-strip-types --no-experimental-strip-types --experimental-transform-types
+    --experimental-vm-modules --expose-gc --preserve-symlinks --preserve-symlinks-main --inspect --inspect-brk
+    --abort-on-uncaught-exception --harmony""".split()
+)
+
+
+def _node(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMention]:
+    other: str | None = None
+    unknown: str | None = None
+    run = False
     index = 0
     while index < len(words):
         word = words[index]
         flag = word.split("=", 1)[0]
-        if flag == "--cwd":
-            value, index = _option_value(words, index, "--cwd")
-            if value is not None:
-                directory = _join_dir(cwd, value)
+        written = "=" in word
+        if word == "--":
+            index += 1
+            break
+        if not word.startswith("-") or word == "-":
+            break
+        if flag in _NODE_NO_SCRIPT:
+            return []
+        if word == "--run":
+            run = True
+            index += 1
+            break
+        if flag in _NODE_ENV_FILE:
+            index += 1 if written else 2
             continue
-        if flag in ("--filter", "-F"):
-            selected = True
-            index += 1 if "=" in word else 2
-            continue
+        other = other or flag
+        if flag in _NODE_VALUED:
+            index += 1 if written else 2
+        else:
+            unknown = unknown or (None if written or flag in _NODE_FLAGS else flag)
+            index += 1
+    if index >= len(words):
+        return []
+    name = words[index]
+    if run:
+        if other is not None or unknown is not None:
+            reason = f"{other} before --run may change which package.json node reads or what it runs"
+            return [_named("node", name, cwd, text, "unchecked", reason)]
+        return [_named("node", name, cwd, text)]
+    bare = name.removeprefix("./")
+    if "/" in bare or name in ("-", ".", "..", "inspect") or name.startswith("~"):
+        return []
+    if unknown is not None:
+        return [_named("node", bare, cwd, text, "unchecked", _option_reason(unknown))]
+    return [replace(_named("node", bare, cwd, text), kind="file")]
+
+
+# Options of `uv run --help` (uv 0.13) that read the next word as a value.
+_UV_VALUED = frozenset(
+    """--extra --group --no-group --only-group --no-extra --env-file --no-editable-package --python-platform --index
+    --default-index --index-url -i --extra-index-url --find-links -f --index-strategy --keyring-provider
+    --upgrade-package -P --upgrade-group --resolution --prerelease --prerelease-package --fork-strategy
+    --exclude-newer --exclude-newer-package --no-sources-package --reinstall-package --link-mode --config-setting -C
+    --config-settings-package --no-build-isolation-package --no-build-package --no-binary-package --cache-dir
+    --refresh-package --python -p --color --allow-insecure-host --config-file""".split()
+)
+_UV_FLAGS = frozenset(
+    """--all-extras --no-dev --only-dev --no-default-groups --all-groups --no-editable --exact --no-env-file --active
+    --no-sync --locked --frozen --no-index --upgrade -U --reinstall --compile-bytecode --no-build-isolation
+    --no-build --no-binary --require-build-hashes --no-require-build-hashes --no-cache -n --refresh
+    --managed-python --no-managed-python --no-python-downloads --quiet -q --verbose -v --system-certs --offline
+    --no-progress --no-config --no-sources""".split()
+)
+# Options that change the environment the command runs in, or which project it belongs to.
+_UV_ENVIRONMENT_VALUED = frozenset("--with -w --with-editable --with-requirements --from --package --project".split())
+_UV_ENVIRONMENT_FLAGS = frozenset("--script -s --isolated --gui-script --no-project --all-packages".split())
+_UV_NO_SCRIPT = frozenset({"-m", "--module", "-h", "--help", "-V", "--version"})
+
+
+def _uv(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMention]:
+    directory = cwd
+    environment: str | None = None
+    unknown: str | None = None
+    running = False
+    index = 0
+    while index < len(words):
+        word = words[index]
+        flag = word.split("=", 1)[0]
+        written = "=" in word
         if word == "--":
             return []
         if not word.startswith("-"):
-            break
+            if running:
+                break
+            if word != "run":
+                return []
+            running = True
+        elif flag in _UV_NO_SCRIPT:
+            return []
+        elif flag == "--directory":
+            value, index = _option_value(words, index, flag)
+            if value is not None:
+                directory = _join_dir(cwd, value)
+            continue
+        elif flag in _UV_ENVIRONMENT_VALUED or flag in _UV_ENVIRONMENT_FLAGS:
+            environment = environment or flag
+            index += 1 if written or flag in _UV_ENVIRONMENT_FLAGS else 2
+            continue
+        elif flag in _UV_VALUED:
+            index += 1 if written else 2
+            continue
+        elif flag not in _UV_FLAGS:
+            unknown = unknown or flag
         index += 1
-    else:
+    if not running or index >= len(words):
         return []
-    command = words[index]
-    if command in _BUN_COMMANDS:
+    name = words[index]
+    bare = name.removeprefix("./")
+    if "/" in bare:
         return []
-    name = _first_name(words, index + 1) if command == "run" else command
-    if name is None or "/" in name or posixpath.splitext(name)[1]:
+    if environment is not None:
+        reason = f"{environment} changes the environment or project the command runs in"
+        return [_named("uv", bare, directory, text, "unchecked", reason)]
+    if unknown is not None:
+        return [_named("uv", bare, directory, text, "unchecked", _option_reason(unknown))]
+    is_file = name.startswith("./") or name.endswith((".py", ".pyw"))
+    mention = _named("uv", bare, directory, text)
+    return [replace(mention, kind="file") if is_file else mention]
+
+
+def _uvx(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMention]:
+    name = _first_name(words, 0)
+    if name is None:
         return []
-    if selected:
-        return [_named("bun", name, directory, text, "unchecked", "runs in the selected workspace packages")]
-    return [_named("bun", name, directory, text, "unproven", _BUN_REASON)]
+    reason = "uvx runs an installed tool, else installs it from the package index"
+    return [_named("uv", name, cwd, text, "unchecked", reason)]
 
 
 _MAKE_FLAGS = frozenset("BdeiknpqrRsStwL")
@@ -863,6 +1169,10 @@ _PARSERS: dict[str, Callable[[Sequence[str], str | None, str], list[CommandMenti
     "pnpm": _pnpm,
     "yarn": _yarn,
     "bun": _bun,
+    "bunx": _bunx,
+    "node": _node,
+    "uv": _uv,
+    "uvx": _uvx,
     "make": _make,
     "gmake": _make,
     "mise": _mise,
@@ -890,7 +1200,9 @@ def _in_environment(mention: CommandMention, env: Mapping[str, str | None], list
                     mention, verdict="unchecked", reason="the command sets MISE_ENV to a value it cannot read"
                 )
             mention = replace(mention, environments=envs)
-    elif set_here := sorted(name for name in env if name.lower().startswith("npm_config_")):
+    elif mention.runner in PACKAGE_RUNNERS and (
+        set_here := sorted(name for name in env if name.lower().startswith("npm_config_"))
+    ):
         return replace(mention, verdict="unproven", reason=f"the command sets {set_here[0]}")
     if listing and mention.verdict == "check":
         reason = "an unprompted fence line naming several goals may be a listing, not a command"
