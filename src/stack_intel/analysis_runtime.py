@@ -1431,7 +1431,7 @@ class AnalysisRuntime:
         say nothing about whether a route exists.
         """
         with self._lock:
-            from stack_intel import agent_files, doc_refs
+            from stack_intel import agent_files, agent_json, doc_refs
 
             config = self.config("doc_refs")
             files = self._repo_files("doc_refs")
@@ -1439,7 +1439,7 @@ class AnalysisRuntime:
                 agents = config.agents or AgentsConfig()
                 instruction = frozenset(agent_files.instruction_scope(self.repo_root, files, agents))
                 roots = agent_files.skill_roots(agents)
-                if config.docs is None and not instruction:
+                if config.docs is None and not instruction and not agent_json.reference_files(files.files):
                     raise NotConfigured(("docs",), config.display)
                 build = (
                     doc_rules.DocRefsConfig.from_config

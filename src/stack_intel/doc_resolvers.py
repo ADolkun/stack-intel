@@ -504,6 +504,19 @@ class PathResolver:
                 out.append(draft)
         return out
 
+    def project_path(self, doc: str, token: str, line: int) -> Draft | None:
+        """A script named through a project-directory variable (``token`` is
+        ``$CLAUDE_PROJECT_DIR/tools/x.py`` as written): a repository path from
+        the root, so it exists or it is ``missing``. None when it leaves the
+        repository."""
+        path = _repo_path(token.partition("/")[2])
+        if not path:
+            return None
+        draft = Draft(doc, line, "path", token, "project", target=path)
+        if self.ctx.repo.exists(path):
+            return draft
+        return mark_missing(self.ctx, draft, [path], f"{path} does not exist")
+
     def _belongs_here(self, draft: Draft, token: str) -> bool:
         """The path is, or once was, a file or directory of this repository, so
         a sentence about another repository does not explain it away."""

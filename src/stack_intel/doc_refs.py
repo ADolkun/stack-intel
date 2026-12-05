@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from stack_intel import git_history
+from stack_intel import agent_json, git_history
 from stack_intel.code_paths import (
     FileStamp,
     bytes_digest,
@@ -94,7 +94,7 @@ from stack_intel.doc_rules import (
     method_route_mentions,
     symbol_mention,
 )
-from stack_intel.file_reads import NotRegularFile, regular_file_stat
+from stack_intel.file_reads import NotRegularFile, read_regular_text, regular_file_stat
 from stack_intel.git_history import HistoryReader, remote_slugs
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
 from stack_intel.markdown_facts import DocFacts, read_doc_facts
@@ -419,6 +419,8 @@ class _Run:
         bindings = {posixpath.dirname(rel): index.package_bindings(rel, self.problems) for rel in self.inits_read}
         self.ctx = ResolutionContext.build(repo, config, routes, unmounted, symbols, bindings, page_set)
         self.scope = sorted(rel for rel in repo.files if config.in_scope(rel))
+        in_scope = set(self.scope)
+        self.json_docs = [rel for rel in agent_json.reference_files(repo.files) if rel not in in_scope]
         self.checks_symbols = any("symbols" in config.checks_for(doc) for doc in self.scope)
         self.facts_read: set[str] = set()
         self.words_read: set[str] = set()
@@ -545,6 +547,11 @@ class _Run:
             facts = self.facts(doc)
             checks = self.config.checks_for(doc)
             drafts[doc] = self._doc_drafts(doc, facts, checks, routes) if facts is not None else []
+        json_docs = []
+        for doc in self.json_docs:
+            if json_drafts := self._json_drafts(doc, self.config.checks_for(doc)):
+                drafts[doc] = json_drafts
+                json_docs.append(doc)
         every = [d for items in drafts.values() for d in items]
         self._settle_pending(every)
         config_findings = self._apply_ignores(drafts)
@@ -563,6 +570,18 @@ class _Run:
                 headings=facts.headings if facts is not None else (),
                 references=tuple(refs),
                 default_rule=rule in DEFAULT_RULES,
+                agent=doc in self.config.agent_files,
+            )
+        for doc in json_docs:
+            rule = self.config.rule_for(doc)
+            refs = sorted((d.freeze() for d in drafts[doc]), key=lambda r: (r.line, r.kind, r.text))
+            docs[doc] = DocEntry(
+                doc=doc,
+                checks=rule.checks if rule is not None else self.config.checks_for(doc),
+                rule_reason=rule.reason if rule is not None else None,
+                headings=(),
+                references=tuple(refs),
+                agent=True,
             )
 
         inbound = self._inbound(scope)
@@ -684,6 +703,42 @@ class _Run:
             drafts = (self.commands.command(doc, mention, line, context) for mention, line, context in found)
             out.extend(draft for draft in drafts if draft is not None)
         return out
+
+    def _json_drafts(self, doc: str, checks: tuple[str, ...]) -> list[Draft]:
+        """The references of an agent JSON file (it is a doc of the report only
+        when it has some): the scripts it launches
+        through a project-directory variable (``paths``), and for
+        ``.claude/settings.json`` the commands it allows (``commands``)."""
+        try:
+            text = read_regular_text(
+                self.repo.repo_root / doc, self.repo.repo_root, encoding="utf-8-sig", errors="replace"
+            )
+        except OSError:
+            return []
+        out: list[Draft] = []
+        if "paths" in checks:
+            paths = (self.paths.project_path(doc, token, line) for line, token in agent_json.project_paths(doc, text))
+            out.extend(draft for draft in paths if draft is not None)
+        if "commands" in checks:
+            for line, allowed in agent_json.allowed_commands(doc, text):
+                command, prefix = agent_json.split_allowed(allowed)
+                mentions = command_mentions(command)
+                if len(mentions) != 1 or mentions[0].text != command:
+                    continue
+                draft = self.commands.command(doc, mentions[0], line, "allow")
+                if draft is not None:
+                    out.append(self._allowed(draft, mentions[0], prefix))
+        return out
+
+    def _allowed(self, draft: Draft, mention: CommandMention, prefix: bool) -> Draft:
+        """A prefix rule may allow longer names (``make lint:*`` and ``lint-all``), so a miss that
+        starts a defined name is not proven."""
+        if draft.status == "missing" and prefix:
+            names, _ = self.commands.definitions(draft.doc, mention)
+            longer = next((name for name in sorted(names) if name.startswith(mention.name)), None)
+            if longer is not None:
+                return draft.set("not_checked", f"the allowed prefix may match {longer!r}", checked=False)
+        return draft
 
     def _declared_roots(self, scope: Sequence[str]) -> frozenset[str]:
         """The roots the route-checked docs declare with an un-gated

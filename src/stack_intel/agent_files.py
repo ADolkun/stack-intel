@@ -538,11 +538,10 @@ def check(repo_root: Path, agents: AgentsConfig, files: RepoFiles) -> AgentRepor
             read.append(rel)
             if (text := read_text(repo_root, rel, findings)) is not None:
                 check_json(text, findings)
-    for rel in _files_under(agent_json.HOOKS_DIR, visible, ".json"):
-        if "/" not in rel[len(agent_json.HOOKS_DIR) + 1 :]:
-            read.append(rel)
-            if (text := read_text(repo_root, rel, findings)) is not None:
-                agent_json.check_hooks(rel, text, findings)
+    for rel in agent_json.hook_files(visible):
+        read.append(rel)
+        if (text := read_text(repo_root, rel, findings)) is not None:
+            agent_json.check_hooks(rel, text, findings)
 
     imports = agent_imports.check(repo_root, files, findings)
     read += imports.read
