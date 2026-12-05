@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import copy
 import fnmatch
 import functools
 import json
@@ -177,6 +178,8 @@ _CONTROL_FLOW: tuple[type, ...] = (
     ast.Match,
 )
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+_SIGNATURE_LIMIT = 300
+_VALUE_LIMIT = 80
 _INIT_METHODS = frozenset({"__init__", "__post_init__"})
 
 # Ranking (docs/analysis.md, "Symbols"): where a file lives, then how deep the definition sits.
@@ -388,20 +391,50 @@ def _control_flow_bodies(node: ast.stmt) -> list[list[ast.stmt]]:
     return bodies
 
 
+def _one_line(text: str, limit: int) -> str:
+    text = re.sub(r"\s*\n\s*", " ", text).strip()
+    return text if len(text) <= limit else f"{text[: limit - 2].rstrip()} …"
+
+
+def _header(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> str:
+    """The ``def``/``class`` line through its colon, from the AST: decorators, comments and the body are left out."""
+    bare = copy.copy(node)
+    bare.decorator_list = []
+    bare.body = [ast.Pass()]
+    return ast.unparse(bare).rpartition("\n")[0]
+
+
+def _declaration(node: ast.AST) -> str | None:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return _header(node)
+    if isinstance(node, ast.AnnAssign):
+        head = f"{ast.unparse(node.target)}: {ast.unparse(node.annotation)}"
+        return head if node.value is None else f"{head} = {_one_line(ast.unparse(node.value), _VALUE_LIMIT)}"
+    if isinstance(node, ast.Assign):
+        targets = " = ".join(ast.unparse(target) for target in node.targets)
+        return f"{targets} = {_one_line(ast.unparse(node.value), _VALUE_LIMIT)}"
+    if isinstance(node, ast.TypeAlias):
+        return ast.unparse(node)
+    return None
+
+
 def _python_signature(lines: list[str], node: ast.AST) -> str:
-    """The node's first source line from its column (the ``def``/``class`` line for decorated defs)."""
+    """The declaration header of a definition on one line (at most ``_SIGNATURE_LIMIT`` characters).
+
+    ``ast.unparse`` recurses once per operand, so a very long ``a + b + ...`` value
+    overflows it; the node's first source line stands in then.
+    """
+    try:
+        declared = _declaration(node)
+    except RecursionError:
+        declared = None
+    if declared is not None:
+        return _one_line(declared, _SIGNATURE_LIMIT)
     lineno = getattr(node, "lineno", 0)
     if 0 < lineno <= len(lines):
         line = lines[lineno - 1]
         end = getattr(node, "end_col_offset", None) if getattr(node, "end_lineno", None) == lineno else None
-        first = line[getattr(node, "col_offset", 0) : end].strip()
-        if first:
-            return first
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        prefix = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
-        return f"{prefix} {node.name}(...)"
-    if isinstance(node, ast.ClassDef):
-        return f"class {node.name}(...)"
+        return _one_line(line[getattr(node, "col_offset", 0) : end], _SIGNATURE_LIMIT)
     return ""
 
 
