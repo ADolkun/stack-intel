@@ -120,7 +120,7 @@ Frontend analysis runs the TypeScript 7.1 compiler (a native executable that the
 
 **WebSockets.** Every string expression in code (never in comments) whose evaluated text contains `/ws/` is a WebSocket call with method `WS`; the path is the part from `/ws/` on. Text containing whitespace is never a URL.
 
-**Known gaps.** A URL string that is never passed to a client call (a `const pdfUrl = "/pdf"` handed to an `<a href>` or an `<img src>`) is not a call: the route it names stays backend-only. A call through a client the config does not name is not found.
+**Known gaps.** A URL string that is never passed to a client call (a `const pdfUrl = "/pdf"` handed to an `<a href>` or an `<img src>`, or `window.location.href = "/api/login"`) is not a call: the route it names has no caller, and the orphan lists put it apart as named by a string (see [Strings that name a route](#strings-that-name-a-route)). A call through a client the config does not name is not found.
 
 ## Matching
 
@@ -128,6 +128,7 @@ Backend paths become Starlette's path regexes (`{name}`, `{name:path}`, `{name:i
 
 - A literal URL matches the first route whose regex and method match: `exact`.
 - A URL with holes is matched segment by segment. A literal segment matches a backend literal or parameter (`exact`). A `param` hole matches a backend parameter (`exact`) or a backend literal (`possible`, `hole_on_literal`). A mixed segment whose holes each start it or follow `/` (`${id}.csv`) matches a parameter (`exact`) or a literal that fits (`possible`).
+- A `param` hole that fills its segment may also hold `/` (a plugin id `owner/name`), so it may stand for two or more consecutive backend parameters, never for a literal segment. When such a reading reaches a route, every route the variant reaches is `possible` with reason `multi_segment_hole`: `/plugins/${id}/plan` matches both `/plugins/{owner}/{name}` and `/plugins/{owner}/{name}/plan`, while `/accounts/${id}` still matches only `/accounts/{id}`, exactly. A reading over several segments never shadows another route.
 - A hole glued to text or another hole inside a segment, or one that ends the URL, may be empty or hold `/`. Such a URL is matched character by character against the route's pattern, so convertors still apply. Every route that some value of its holes reaches is listed as `possible`, with reason `mixed_segment`, or `trailing_hole` when the URL ends in a hole, and none shadows another.
 - An exact match that fits every value the holes can take shadows every later route, because Starlette always dispatches there; a possible match never shadows.
 - `{name:path}` absorbs one or more segments, and the backend segments after it must match the end of the URL.
@@ -135,7 +136,18 @@ Backend paths become Starlette's path regexes (`{name}`, `{name:path}`, `{name:i
 - `WS` calls match only WebSocket routes, and HTTP calls never do.
 - Trailing slashes are significant when the app sets `redirect_slashes=False`. With `redirect_slashes=True` a slash-variant match is `possible` (`redirect`).
 
-A match row's `reason` is one of `literal`, `param`, `literal_on_param`, `hole_on_literal`, `mixed_segment`, `trailing_hole`, `method_unknown`, `redirect` or `prop_flow` (an otherwise exact match of a prop-flow variant). Duplicate calls are merged only when file, line, column, method and path are all equal.
+A match row's `reason` is one of `literal`, `param`, `literal_on_param`, `hole_on_literal`, `mixed_segment`, `trailing_hole`, `multi_segment_hole`, `method_unknown`, `redirect` or `prop_flow` (an otherwise exact match of a prop-flow variant). Duplicate calls are merged only when file, line, column, method and path are all equal.
+
+### Strings that name a route
+
+A route no call reaches may still be used: through `window.location.href`, an `<a href>` built by a URL helper, or a URL the backend hands the browser (`f"/api/assets/{id}/logo"`, an identity provider's redirect URI). Before `route_unmatched` or `route_match` calls a backend-only route unused, a raw-text search looks for strings that name it in the git-visible code files under the frontend root and the backend package. Test files are left out, and so are the strings that define routes: a route decorator's path, a `prefix=` argument and `add_api_route`. Comments count: a string there can only keep a route off the confirmed list.
+
+A string names a route in one of two ways, each also with a client's `base_path` or a `[docs] route_prefixes` entry left out:
+
+- **The whole path:** a quote, backtick or `}` (a host hole before the path), the path with each parameter written as `${…}`, `{…}` or any run of characters other than `/`, quotes and whitespace, then a closing quote, backtick or `?`. `` `/api/invoices/${token}/pdf` `` names `/api/invoices/{token}/pdf`.
+- **A static prefix:** a quote, backtick or `}`, the path up to the segment holding its first parameter, then a closing quote, `${` or `{`. It names every route under it: `URL_PREFIX = "/api/plugins/logos/"` names `/api/plugins/logos/{sha256}`. The prefix must reach at least one segment past the base path, so `"/api/"` names nothing.
+
+A string carries no method, so it names every route at its path: a `POST /export/backup` call's string also names `GET /export/backup`. Such a route is listed as named by a string, with each string's file and line, and never as a confirmed orphan.
 
 ## JSX usage
 
