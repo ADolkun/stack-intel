@@ -16,7 +16,6 @@ from __future__ import annotations
 import bisect
 import posixpath
 import re
-from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -25,7 +24,7 @@ from urllib.parse import unquote
 
 from stack_intel.agent_globs import MAX_GLOB_LENGTH, path_glob
 from stack_intel.agent_names import NO_NAMES, AgentNames
-from stack_intel.code_paths import is_test_path, is_under
+from stack_intel.code_paths import is_under
 from stack_intel.code_words import BUILTIN_WORDS, CodeWords, ModuleBindings, bound_by_module, open_module
 from stack_intel.definition_files import Unreadable
 from stack_intel.doc_commands import PACKAGE_MANIFEST, PACKAGE_RUNNERS, UNKNOWN_DIR, CommandMention, command_directories
@@ -181,45 +180,22 @@ class Draft:
 
 # ── Context ──────────────────────────────────────────────────────────────
 
-# Directories whose classes are not the repository's own API: a generic `Config`
-# there must not make a doc's `Config.DEBUG` (another library's) `missing`.
-_NON_PACKAGE_DIRS = frozenset({"tests", "test", "examples", "scripts", "vendor", "third_party"})
 
-
-def class_heads(rows: Sequence[SymbolRow], tracked: Collection[str], backend_prefix: str | None) -> frozenset[str]:
+def class_heads(rows: Sequence[SymbolRow], backend_prefix: str | None) -> frozenset[str]:
     """The class names whose ``Class.attr`` mentions are tier A, so one that
-    resolves nowhere is ``missing``.
-
-    With ``[backend]`` (``backend_prefix``: ``""`` is the whole repository)
-    every class under the backend root; a class elsewhere is never a head,
-    whatever the index holds. Without it, a class is a head only when its name
-    is bound nowhere else in indexed Python (no other class, variable or
-    member of that name), it is a module-level class of a package file (its
-    directory has an ``__init__.py``; none of its directories is a test,
-    example, script or vendor one or a ``SKIP_DIRS`` name; it is no test
-    file), and it is not ``opaque`` (a base, a class keyword, a decorator,
-    ``__slots__``, ``__getattr__``, a conditional definition, or a dynamic
-    attribute write that names it). Anything else stays tier B
-    (``unresolved``). Without ``[backend]`` a head's miss is ``missing`` only as far as
-    ``_unproven_attribute`` allows.
-    """
-    python = [row for row in rows if row.language == "python"]
-    classes = [row for row in python if row.kind in CLASS_KINDS]
-    if backend_prefix is not None:
-        return frozenset(row.name for row in classes if row.file.startswith(backend_prefix))
-    package_dirs = {posixpath.dirname(path) for path in tracked if posixpath.basename(path) == "__init__.py"}
-    defined = Counter(row.name for row in python)
-
-    def in_package(row: SymbolRow) -> bool:
-        return (
-            row.scope == "module"
-            and posixpath.dirname(row.file) in package_dirs
-            and not is_test_path(row.file)
-            and not has_skip_dir(row.file)
-            and _NON_PACKAGE_DIRS.isdisjoint(row.file.split("/")[:-1])
-        )
-
-    return frozenset(row.name for row in classes if defined[row.name] == 1 and not row.opaque and in_package(row))
+    resolves nowhere is ``missing``: with ``[backend]`` (``backend_prefix``:
+    ``""`` is the whole repository) every Python class under the backend root.
+    Without it there are none. The index does not see every way a class gets
+    attributes (``obj = cls(); obj.x = 1``, ``setattr``, ``__dict__`` writes,
+    ``exec``, argparse namespaces), so without a backend to vouch for a class a
+    miss is never proven."""
+    if backend_prefix is None:
+        return frozenset()
+    return frozenset(
+        row.name
+        for row in rows
+        if row.kind in CLASS_KINDS and row.language == "python" and row.file.startswith(backend_prefix)
+    )
 
 
 @dataclass(frozen=True)
@@ -250,6 +226,8 @@ class ResolutionContext:
     gate_roots: frozenset[str]
     by_name: Mapping[str, tuple[SymbolRow, ...]]
     python_classes: frozenset[str]
+    # Every class ``Class.attr`` may name a member of: the heads with ``[backend]``, every Python class without it.
+    member_classes: frozenset[str]
     # Package directory → the names its `__init__.py` binds (`qualifiers_match`).
     package_bindings: Mapping[str, frozenset[str]]
     # Directories holding a tracked package.json.
@@ -307,7 +285,12 @@ class ResolutionContext:
             (root.prefix for root in config.path_roots if root.name == "backend-rel"),
             "" if config.backend_configured else None,
         )
-        python_classes = class_heads(kept_symbols, repo.tracked, backend_prefix)
+        python_classes = class_heads(kept_symbols, backend_prefix)
+        member_classes = (
+            python_classes
+            if backend_prefix is not None
+            else frozenset(row.name for row in kept_symbols if row.kind in CLASS_KINDS and row.language == "python")
+        )
         definitions = _definition_files(repo)
         return cls(
             repo=repo,
@@ -330,6 +313,7 @@ class ResolutionContext:
             gate_roots=gate_roots,
             by_name=MappingProxyType({name: tuple(rows) for name, rows in by_name.items()}),
             python_classes=python_classes,
+            member_classes=member_classes,
             package_bindings=MappingProxyType(dict(package_bindings)),
             manifest_dirs=frozenset(
                 posixpath.dirname(path) for path in repo.tracked if posixpath.basename(path) == PACKAGE_MANIFEST
@@ -1364,10 +1348,9 @@ class SymbolResolver:
             return draft.set("ok", "the end of a name used in tracked code")
         if is_example_symbol(mention):
             return draft.set("skipped", "placeholder or example name", checked=False)
-        head = parts[0] in self.ctx.python_classes
-        if len(parts) == 2 and head and parts[1] in _EVERY_CLASS_HAS:
+        if len(parts) == 2 and parts[0] in self.ctx.member_classes and parts[1] in _EVERY_CLASS_HAS:
             return draft.set("ok", "a member every class has")
-        if len(parts) == 2 and head and is_dunder(parts[1]):
+        if len(parts) == 2 and parts[0] in self.ctx.python_classes and is_dunder(parts[1]):
             return draft.set("unresolved", "a dunder a class has only when something defines it", checked=False)
         if len(parts) > 1 and (module := open_module(parts, self.modules())) is not None:
             return draft.set(
@@ -1376,27 +1359,15 @@ class SymbolResolver:
             )
         if tier == "B":
             return draft.set("unresolved", "no definition in the symbol index and no use in tracked code")
-        if head and not self.ctx.config.backend_configured and (unproven := _unproven_attribute(parts, words)):
-            return draft.set("unresolved", unproven, checked=False)
+        if len(parts) > 1 and parts[0] in self.ctx.member_classes and parts[0] not in self.ctx.python_classes:
+            # `Class.Attr` is tier A by its CamelCase end, but only a head's attributes are proven.
+            return draft.set(
+                "unresolved", "an attribute of a class whose attributes the index does not all see", checked=False
+            )
         # No submodule exemption: backend code imports and names what it uses
         # from a submodule, so a name the docs share with it resolves through
         # tracked code whether or not the submodule is checked out.
         return draft.set("missing", "no definition in the symbol index and no use in tracked code")
-
-
-def _unproven_attribute(parts: Sequence[str], words: CodeWords) -> str | None:
-    """Why a ``Class.attr`` miss of a head is not proven without ``[backend]``,
-    where heads come from the index alone: past ``Class.attr`` the index
-    knows no types; any attribute name tracked code uses may be set through
-    a variable the analysis does not follow; and an attribute write by a
-    name nobody can read may set any attribute at all."""
-    if len(parts) > 2:
-        return "only Class.attr is checked: the index does not know the type of an attribute"
-    if parts[1] in words.words:
-        return f"tracked code uses the name {parts[1]}, so it may set it through a variable"
-    if words.unknowable_write is not None:
-        return f"{words.unknowable_write} may set an attribute of any name"
-    return None
 
 
 _NO_DIRECTORY = "the doc names no directory"

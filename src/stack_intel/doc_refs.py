@@ -509,7 +509,6 @@ class _Run:
             words: set[str] = set()
             dotted: set[str] = set()
             tops: dict[str, TopLevel] = {}
-            unknowable_write: str | None = None
             for rel in self.code_files():
                 self.words_read.add(rel)
                 found = self.index.code_words(rel, self.problems)
@@ -517,8 +516,7 @@ class _Run:
                 dotted.update(found.dotted)
                 if found.top is not None:
                     tops[rel] = found.top
-                unknowable_write = unknowable_write or found.unknowable_write
-            self._words = CodeWords(frozenset(words), frozenset(dotted), unknowable_write=unknowable_write)
+            self._words = CodeWords(frozenset(words), frozenset(dotted))
             self._modules = module_bindings(tops, self._import_roots())
         return self._words
 

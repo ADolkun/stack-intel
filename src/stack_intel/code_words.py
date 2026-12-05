@@ -24,7 +24,6 @@ filesystem, so the runtime can cache each file's words by its stamp.
 from __future__ import annotations
 
 import ast
-import bisect
 import builtins
 import io
 import os
@@ -94,15 +93,11 @@ MAX_DOTTED_PARTS = 10
 class CodeWords:
     """``words``: single identifiers. ``dotted``: dotted texts of two or more
     parts. ``top``: what a Python file binds at top level; None for a file
-    that is not Python or does not parse, and for a union of files.
-    ``unknowable_write``: ``file:line`` of the first attribute write whose name
-    the analysis cannot read (``unknowable_write_line``); for a union, the
-    first file's."""
+    that is not Python or does not parse, and for a union of files."""
 
     words: frozenset[str]
     dotted: frozenset[str]
     top: TopLevel | None = None
-    unknowable_write: str | None = None
 
     def has_dotted(self, name: str) -> bool:
         """Whether a dotted text is used as written. One of more than
@@ -244,123 +239,12 @@ def python_tree_words(tree: ast.AST) -> CodeWords:
     return CodeWords(frozenset(words), frozenset(dotted))
 
 
-def python_tree_facts(rel: str, text: str, tree: ast.Module) -> CodeWords:
-    """``python_tree_words`` plus what the module binds at top level and its
-    first unknowable attribute write: everything ``python_words`` returns for
-    source that parses, from a tree another reader already built of ``text``."""
+def python_tree_facts(tree: ast.Module) -> CodeWords:
+    """``python_tree_words`` plus what the module binds at top level: everything
+    ``python_words`` returns for source that parses, from a tree another reader
+    already built."""
     words = python_tree_words(tree)
-    used = _WRITE_NAMES & words.words
-    line = unknowable_write_line(tree, text, {_HINT_OF.get(name, name) for name in used}) if used else None
-    return CodeWords(words.words, words.dotted, top_level(tree), None if line is None else f"{rel}:{line}")
-
-
-# Where in a file an unknowable write may be: only the statements and expressions spanning one of
-# these words are walked. `str.find` keeps the scan cheap; a match in a comment or string costs a walk.
-_HINT_WORDS = ("setattr", "__dict__", "vars", "locals", "globals", "__bases__", "__class__")
-_NAMESPACE_CALLS = frozenset({"vars", "locals", "globals"})
-# Each is an identifier wherever code uses it, so only the hint words of a module's own words are searched for.
-_HINT_OF = {"__setattr__": "setattr"}
-_WRITE_NAMES = frozenset({*_HINT_WORDS, *_HINT_OF})
-_NAMESPACE_WRITES = frozenset({"update", "setdefault", "__setitem__"})
-_SWAPPED_ATTRIBUTES = frozenset({"__bases__", "__class__", "__dict__"})
-
-
-def _is_namespace(node: ast.expr) -> bool:
-    if isinstance(node, ast.Attribute):
-        return node.attr == "__dict__"
-    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _NAMESPACE_CALLS
-
-
-def _is_setattr(node: ast.AST) -> bool:
-    return (isinstance(node, ast.Name) and node.id == "setattr") or (
-        isinstance(node, ast.Attribute) and node.attr == "__setattr__"
-    )
-
-
-def _setattr_name(call: ast.Call) -> ast.expr | None:
-    """The argument naming the attribute: second for ``setattr(obj, name, v)``
-    and ``object.__setattr__(obj, name, v)``, first for ``obj.__setattr__(name, v)``."""
-    func = call.func
-    bound = isinstance(func, ast.Attribute) and not (
-        isinstance(func.value, ast.Name) and func.value.id in ("object", "type")
-    )
-    at = 0 if bound else 1
-    if any(isinstance(arg, ast.Starred) for arg in call.args[: at + 1]) or len(call.args) <= at:
-        return None
-    return call.args[at]
-
-
-def _is_hint(text: str, at: int, word: str) -> bool:
-    end = at + len(word)
-    before = text[at - 1] if at else " "
-    if word == "setattr" and text[max(0, at - 2) : at] == "__":
-        return True
-    if word in ("setattr", *_NAMESPACE_CALLS) and (before.isalnum() or before in "._"):
-        return False
-    if word in _NAMESPACE_CALLS:
-        return text[end : end + 40].lstrip().startswith("(")
-    if word == "__class__":
-        after = text[end : end + 40].lstrip()
-        return after.startswith("=") and not after.startswith("==")
-    return True
-
-
-def _hint_lines(text: str, words: Iterable[str]) -> list[int]:
-    found: list[int] = []
-    for word in words:
-        at = text.find(word)
-        while at != -1:
-            if _is_hint(text, at, word):
-                found.append(at)
-            at = text.find(word, at + len(word))
-    lines: list[int] = []
-    line, previous = 1, 0
-    for at in sorted(found):
-        line += text.count("\n", previous, at)
-        previous = at
-        lines.append(line)
-    return lines
-
-
-def unknowable_write_line(tree: ast.Module, text: str, hints: Iterable[str] = _HINT_WORDS) -> int | None:
-    """The first line that may set an attribute whose name no reader of the
-    source can know: a ``setattr`` or ``__setattr__`` whose name is not a
-    string literal (or that is passed around rather than called), a write
-    into a ``__dict__`` or a ``vars()``/``locals()``/``globals()`` namespace
-    (item assignment, ``update``, ``setdefault``), or an assignment to
-    ``__bases__``, ``__class__`` or ``__dict__``. Only the places in ``text``
-    holding one of the ``hints`` words are looked at."""
-    if not (lines_hinted := _hint_lines(text, hints)):
-        return None
-    # A parent is visited before its children, so a `setattr` not in `called` when reached is passed around.
-    called: set[int] = set()
-    lines: list[int] = []
-    stack: list[ast.AST] = [tree]
-    while stack:
-        node = stack.pop()
-        start = getattr(node, "lineno", None)
-        if start is not None:
-            at = bisect.bisect_left(lines_hinted, start)
-            if at == len(lines_hinted) or lines_hinted[at] > (getattr(node, "end_lineno", None) or start):
-                continue
-        if isinstance(node, ast.Call):
-            func = node.func
-            if _is_setattr(func):
-                called.add(id(func))
-                name = _setattr_name(node)
-                if not (isinstance(name, ast.Constant) and isinstance(name.value, str)):
-                    lines.append(node.lineno)
-            elif isinstance(func, ast.Attribute) and func.attr in _NAMESPACE_WRITES and _is_namespace(func.value):
-                lines.append(node.lineno)
-        elif isinstance(node, ast.Subscript):
-            if isinstance(node.ctx, ast.Store) and _is_namespace(node.value):
-                lines.append(node.lineno)
-        elif isinstance(node, (ast.Name, ast.Attribute)) and _is_setattr(node) and id(node) not in called:
-            lines.append(node.lineno)
-        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store) and node.attr in _SWAPPED_ATTRIBUTES:
-            lines.append(node.lineno)
-        stack.extend(ast.iter_child_nodes(node))
-    return min(lines, default=None)
+    return CodeWords(words.words, words.dotted, top_level(tree))
 
 
 def python_words(rel: str, text: str, *, stage: str = STAGE) -> tuple[CodeWords, list[Problem]]:
@@ -372,7 +256,7 @@ def python_words(rel: str, text: str, *, stage: str = STAGE) -> tuple[CodeWords,
         tree = ast.parse(text, filename=rel)
     except PARSE_ERRORS as exc:
         return plain_words(text), [diagnostic("parse_failed", stage=stage, step="parse file", file=rel, exc=exc)]
-    return python_tree_facts(rel, text, tree), []
+    return python_tree_facts(tree), []
 
 
 def code_words(rel: str, text: str, *, stage: str = STAGE) -> tuple[CodeWords, list[Problem]]:
