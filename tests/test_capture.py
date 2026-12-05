@@ -831,3 +831,16 @@ def test_without_a_capture_table_the_config_is_named_as_displayed(
 ) -> None:
     write(tmp_path / ".stack-intel" / "config.toml", BACKEND_ONLY_CONFIG)
     assert run_capture(tmp_path, *args) == (code, "", f"capture: .stack-intel/config.toml{message}\n")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_check_never_reads_a_capture_file_symlinked_out_of_the_repository(tmp_path: Path) -> None:
+    made = library_capture.from_json(
+        {"format": 1, "app": "pkg.main:app", "distributions": {}, "includes": [], "dependencies": [], "callables": {}}
+    )
+    write(tmp_path / "outside.json", library_capture.dumps(made))
+    repo = tmp_path / "repo"
+    (repo / ".stack-intel").mkdir(parents=True)
+    (repo / ".stack-intel" / "library-capture.json").symlink_to(tmp_path / "outside.json")
+    with pytest.raises(capture.CaptureError, match="symlink points outside the repository"):
+        capture.compare(repo / ".stack-intel" / "library-capture.json", made, repo)

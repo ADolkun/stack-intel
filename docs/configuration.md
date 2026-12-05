@@ -127,7 +127,7 @@ Optional ([Partial configs](#partial-configs)); without it there is no DI, route
 | `package` | yes | The Python package to analyze, without importing it. |
 | `app` | yes | The FastAPI app as `module:attribute`, or `module:factory()` for an app factory. A factory validates but is not analysed yet: it is reported as `unresolved_app`, and `runtime-check` can still import it. |
 | `lock` | no | A `uv.lock` (or any file in that format) whose locked `fastapi` version picks the [include model](analysis.md#how-the-backend-analysis-works). Without it the model is `unknown`. |
-| `python_version_file` | no | A `.python-version` file. Backend analysis is refused (`runtime_incompatible`) on an interpreter older than the version it names. |
+| `python_version_file` | no | A `.python-version` file. Backend analysis is refused (`runtime_incompatible`) on an interpreter older than the version it names. Its first line that is not a comment counts, in any form uv or pyenv writes (`3.15`, `3.15.2`, `3.15t`, `3.15+freethreaded`, `cpython@3.15`, `cpython-3.15`, `python3.15`, with or without a UTF-8 BOM); only the major and minor version matter. A missing or unparseable file leaves the floor at the tool's own 3.14, and one that exists but cannot be read (a symlink to a FIFO, a device or a file outside the repository, say) does too, with the reason in `status` (`runtime.python_version_file`). |
 
 ## `[backend.capture]`
 

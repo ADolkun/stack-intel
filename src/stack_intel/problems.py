@@ -9,6 +9,7 @@ a test can check that each emitted kind is documented in docs/tools.md
 
 from __future__ import annotations
 
+import re
 import sys
 import traceback
 from collections.abc import Iterable, Mapping, Sequence
@@ -16,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from stack_intel.file_reads import read_regular_text
 from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
@@ -416,33 +418,45 @@ def limitations_banner(limitations: Sequence[ProblemLike]) -> str:
 # ── Interpreter floor ─────────────────────────────────────────────────────
 
 
+# What uv and pyenv write: `3.15`, `3.15.1`, `3.15t`, `3.15+freethreaded`,
+# `cpython@3.15`, `cpython-3.15`, `python3.15`. Only the major and minor count.
+_PYTHON_VERSION_RE = re.compile(r"(?:c?python[-@]?)?(\d{1,4})\.(\d{1,4})(?!\d)", re.IGNORECASE)
+
+
 def _parse_min_python(text: str) -> tuple[int, int] | None:
     """Parse a ``.python-version`` body into ``(major, minor)``, or None."""
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        head = stripped.split()[0]
-        parts = head.split(".")
-        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
-            return (int(parts[0]), int(parts[1]))
-        return None
+        match = _PYTHON_VERSION_RE.match(stripped.split()[0])
+        return (int(match[1]), int(match[2])) if match else None
     return None
 
 
-def min_python_version(version_file: Path | None) -> tuple[int, int]:
-    """Minimum supported Python from the repo's ``.python-version`` file.
+def read_min_python(version_file: Path | None, root: Path | None = None) -> tuple[tuple[int, int], str | None]:
+    """Minimum supported Python from the repo's ``.python-version`` file, and
+    why the file was not used when it exists but cannot be read.
 
     Falls back to ``_FALLBACK_MIN_PYTHON`` when no file is configured or it is
-    missing or unparseable, so the guard never crashes on a stripped-down checkout.
+    missing, unreadable or unparseable, so the guard never crashes on a
+    stripped-down checkout. ``root`` is the repository the file belongs to
+    (``file_reads.read_regular_file``).
     """
     if version_file is None:
-        return _FALLBACK_MIN_PYTHON
+        return _FALLBACK_MIN_PYTHON, None
     try:
-        parsed = _parse_min_python(version_file.read_text(encoding="utf-8"))
-    except OSError, UnicodeDecodeError:
-        parsed = None
-    return parsed or _FALLBACK_MIN_PYTHON
+        parsed = _parse_min_python(read_regular_text(version_file, root, encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return _FALLBACK_MIN_PYTHON, None
+    except (OSError, UnicodeDecodeError) as exc:
+        return _FALLBACK_MIN_PYTHON, f"cannot read it ({type(exc).__name__}: {exc})"
+    return parsed or _FALLBACK_MIN_PYTHON, None
+
+
+def min_python_version(version_file: Path | None, root: Path | None = None) -> tuple[int, int]:
+    """``read_min_python``'s floor."""
+    return read_min_python(version_file, root)[0]
 
 
 def runtime_is_compatible(minimum: tuple[int, int], version_info: tuple[int, ...] | None = None) -> bool:
@@ -458,7 +472,7 @@ def runtime_is_compatible(minimum: tuple[int, int], version_info: tuple[int, ...
 def runtime_refusal(repo_root: Path, python_version_file: str | None) -> str | None:
     """The message for refusing to analyze when this interpreter is older than the repo's
     minimum Python (``python_version_file``, repo-relative), else None."""
-    minimum = min_python_version(repo_root / python_version_file if python_version_file else None)
+    minimum = min_python_version(repo_root / python_version_file if python_version_file else None, repo_root)
     if runtime_is_compatible(minimum):
         return None
     running = f"{sys.version_info[0]}.{sys.version_info[1]}"

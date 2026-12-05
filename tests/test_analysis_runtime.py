@@ -2007,6 +2007,26 @@ def test_a_pin_bump_after_start_marks_the_code_stale(tmp_path: Path) -> None:
     assert watch.state().changed == (missing,)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="FIFOs are POSIX")
+def test_a_pin_file_symlinked_to_a_fifo_is_watched_without_being_read(tmp_path: Path) -> None:
+    os.mkfifo(tmp_path / "pipe")
+    pin = tmp_path / ".stack-intel" / "requirements.txt"
+    pin.parent.mkdir()
+    pin.symlink_to("../pipe")
+    watch = analysis_runtime.CodeWatch([], pins=[pin], clock=Clock(), imported={})
+    assert watch.state() == analysis_runtime.CodeState()
+
+
+@pytest.mark.parametrize("text", ["3.15t\n", "cpython@3.15\n", "\ufeff3.15\n"])
+def test_every_python_version_form_is_refused_on_an_older_interpreter(
+    repo: Path, fakes: FakeAnalyzers, text: str
+) -> None:
+    write(repo / ".python-version", text, 2000)
+    rt = make_runtime(repo, fakes, version_info=(3, 14))
+    assert rt.runtime_compatible() is False
+    assert rt.runtime_versions() == ("3.14", "3.15")
+
+
 def test_the_runtime_watches_the_pin_file(repo: Path, fakes: FakeAnalyzers) -> None:
     pin = write(repo / ".stack-intel" / "requirements.txt", "stack-intel @ git+https://example.invalid/x@aaa\n")
     rt = make_runtime(repo, fakes, pin_files=[pin])

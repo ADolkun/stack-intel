@@ -8,6 +8,8 @@ import json
 import tomllib
 from pathlib import Path
 
+from stack_intel.file_reads import read_regular_file
+
 BACKEND_PINNED = ("fastapi", "starlette")
 HELPER_LOCK = Path(__file__).resolve().parent / "ts" / "package-lock.json"
 
@@ -21,11 +23,13 @@ def backend_pins(lock_path: Path) -> dict[str, str]:
     return locked_versions(lock_path, BACKEND_PINNED)
 
 
-def locked_versions(lock_path: Path, names: tuple[str, ...]) -> dict[str, str]:
-    """The one version a ``uv.lock`` locks for each of ``names``."""
+def locked_versions(lock_path: Path, names: tuple[str, ...], root: Path | None = None) -> dict[str, str]:
+    """The one version a ``uv.lock`` locks for each of ``names``; ``root`` is the
+    repository the lock belongs to (``file_reads.read_regular_file``)."""
     try:
-        with lock_path.open("rb") as fh:
-            lock = tomllib.load(fh)
+        lock = tomllib.loads(read_regular_file(lock_path, root).decode("utf-8"))
+    except RecursionError as exc:
+        raise PinError(f"{lock_path}: could not read lockfile (nested too deeply to parse)") from exc
     except (OSError, ValueError) as exc:
         raise PinError(f"{lock_path}: could not read lockfile ({type(exc).__name__}: {exc})") from exc
     versions: dict[str, set[str]] = {}
