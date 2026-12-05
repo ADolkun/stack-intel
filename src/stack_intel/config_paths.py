@@ -1,15 +1,22 @@
 """The repository paths a config names, for ``config-check``.
 
+Existence is decided by git, as everywhere else: a path git ignores, or that
+differs from a tracked one in letter case, is missing, as on a CI checkout.
+
 ``backend.capture.python`` is left out: a fresh clone has no virtual
 environment, and it need not exist until ``capture`` runs.
 """
 
 from __future__ import annotations
 
+import posixpath
 from collections.abc import Iterator
 from pathlib import Path
 
 from stack_intel.config import Config
+from stack_intel.repo_files import list_repo_files
+
+DIRECTORY_KEYS = frozenset({"backend.root", "frontend.root", "frontend.pages.public_dir", "agents.skill_dirs"})
 
 
 def configured_paths(config: Config) -> Iterator[tuple[str, str]]:
@@ -38,6 +45,22 @@ def configured_paths(config: Config) -> Iterator[tuple[str, str]]:
             yield "agents.instruction_map.file", agents.instruction_map.file
 
 
-def missing_paths(config: Config, repo_root: Path) -> list[tuple[str, str]]:
-    """``(key, path)`` for each configured path that does not exist under ``repo_root``."""
-    return [(key, path) for key, path in configured_paths(config) if not (repo_root / path).exists()]
+def missing_paths(config: Config, repo_root: Path) -> list[tuple[str, str, str]]:
+    """``(key, path, problem)`` for each configured path that is not the file or
+    directory its key needs among the git-visible paths of ``repo_root``.
+    Raises ``RepoFilesError``."""
+    configured = list(configured_paths(config))
+    if not configured:
+        return []
+    visible = list_repo_files(repo_root)
+    found: list[tuple[str, str, str]] = []
+    for key, path in configured:
+        normal = posixpath.normpath(path)
+        is_file, is_dir = normal in visible.files, normal == "." or normal in visible.dirs
+        if key in DIRECTORY_KEYS:
+            problem = None if is_dir else "is a file, not a directory" if is_file else "does not exist in this checkout"
+        else:
+            problem = None if is_file else "is a directory, not a file" if is_dir else "does not exist in this checkout"
+        if problem is not None:
+            found.append((key, path, problem))
+    return found

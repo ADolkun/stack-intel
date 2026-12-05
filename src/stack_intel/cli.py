@@ -31,7 +31,6 @@ from typing import Any, overload
 
 from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, GIT_TIMEOUT_S
 from stack_intel.config import Config, ConfigError, load_config
-from stack_intel.config_paths import missing_paths
 from stack_intel.terminal import EscapingStream, printable
 
 # Subcommand -> (module in this package, one-line help).
@@ -150,10 +149,18 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _config_check(context: Context) -> int:
-    if missing := missing_paths(context.config, context.repo_root):
-        for key, path in missing:
-            message = f'{context.config.display}: {key} = "{path}" does not exist in this checkout'
-            print(printable(f"stack-intel: {message}; fix the path in the config or add the file"), file=sys.stderr)
+    from stack_intel.config_paths import missing_paths
+    from stack_intel.repo_files import RepoFilesError
+
+    try:
+        missing = missing_paths(context.config, context.repo_root)
+    except RepoFilesError as exc:
+        print(printable(f"stack-intel: {exc}"), file=sys.stderr)
+        return 2
+    for key, path, problem in missing:
+        message = f'{context.config.display}: {key} = "{path}" {problem}'
+        print(printable(f"stack-intel: {message}; fix the path in the config or add the file"), file=sys.stderr)
+    if missing:
         return 1
     print(f"ok: {context.config.path}")
     print(f"tables: {', '.join(context.config.tables)}")

@@ -605,8 +605,8 @@ def run(args: argparse.Namespace, context: Context) -> int:
     if args.unmatched and not args.json and unavailable is not None:
         print(
             printable(
-                f"stack-intel: dump routes --unmatched: the frontend could not be analyzed ({unavailable['message']}); "
-                f"backend-only and frontend-only lists need both sides.{_fix_suffix(unavailable)}"
+                "stack-intel: dump routes --unmatched: the frontend could not be analyzed, and backend-only and "
+                f"frontend-only lists need both sides: {queries.frontend_problem_text(unavailable)}"
             ),
             file=sys.stderr,
         )

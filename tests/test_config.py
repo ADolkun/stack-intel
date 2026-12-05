@@ -18,8 +18,10 @@ from fixture_repo import (
     FRONTEND_ONLY_CONFIG,
     FULL_CONFIG,
     MINIMAL_CONFIG,
+    git_init,
     hermetic_git,
     make_repo,
+    write,
 )
 
 from stack_intel import cli, config, config_paths
@@ -330,20 +332,20 @@ def test_load_config_error_names_the_file_as_given(tmp_path: Path) -> None:
 
 # ── config-check ─────────────────────────────────────────────────────────
 
-_DIRECTORY_KEYS = {"backend.root", "frontend.root", "frontend.pages.public_dir", "agents.skill_dirs"}
-
 
 def create_configured_paths(repo: Path, text: str) -> None:
-    """Every path ``text`` names, as an empty file or directory, unless it exists."""
+    """A git work tree holding every path ``text`` names: a file, or a file inside a directory key."""
+    git_init(repo)
     for key, rel in config_paths.configured_paths(parse(text)):
         path = repo / rel
-        if path.exists():
+        if path.is_dir() and key in config_paths.DIRECTORY_KEYS:
+            path /= ".keep"
+        elif path.exists():
             continue
-        if key in _DIRECTORY_KEYS:
-            path.mkdir(parents=True)
-        else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch()
+        elif key in config_paths.DIRECTORY_KEYS:
+            path /= ".keep"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
 
 
 def test_config_check_accepts_a_valid_config(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -766,7 +768,7 @@ def test_config_check_names_a_configured_path_the_checkout_lacks(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     text = with_section("frontend", 'lockfile = "frontend/bun.lock"')
-    repo = make_repo(tmp_path / "repo", text)
+    repo = git_init(make_repo(tmp_path / "repo", text))
     assert cli.main(["config-check", "--repo-root", str(repo)]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -779,7 +781,7 @@ def test_config_check_names_a_configured_path_the_checkout_lacks(
 def test_config_check_names_every_missing_path_in_the_order_of_the_docs(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo = make_repo(tmp_path / "repo")
+    repo = git_init(make_repo(tmp_path / "repo"))
     assert cli.main(["config-check", "--repo-root", str(repo)]) == 1
     assert [line.split(" = ")[0].split(": ")[-1] for line in capsys.readouterr().err.splitlines()] == [
         "backend.lock",
@@ -792,11 +794,82 @@ def test_config_check_names_every_missing_path_in_the_order_of_the_docs(
     ]
 
 
+def config_check_errors(repo: Path, capsys: pytest.CaptureFixture[str]) -> list[str]:
+    code = cli.main(["config-check", "--repo-root", str(repo)])
+    err = capsys.readouterr().err.splitlines()
+    assert (code == 1) == bool(err)
+    return [line.removeprefix("stack-intel: .stack-intel/config.toml: ") for line in err]
+
+
+DOCS_READMES = (
+    '[docs]\nscope = ["docs/**/*.md"]\n\n[docs.reachability]\nroot = "docs/README.md"\ninclude = []\nexclude = []\n'
+)
+
+
+def test_config_check_matches_a_path_in_its_own_letter_case(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = git_init(tmp_path / "repo")
+    write(repo / ".stack-intel" / "config.toml", DOCS_READMES)
+    write(repo / "docs" / "readme.md", "# Docs\n")
+    assert config_check_errors(repo, capsys) == [
+        'docs.reachability.root = "docs/README.md" does not exist in this checkout; '
+        "fix the path in the config or add the file"
+    ]
+
+
+def test_config_check_treats_a_git_ignored_file_as_missing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = git_init(tmp_path / "repo")
+    write(repo / ".stack-intel" / "config.toml", DOCS_READMES)
+    write(repo / ".gitignore", "docs/README.md\n")
+    write(repo / "docs" / "README.md", "# Docs\n")
+    assert config_check_errors(repo, capsys) == [
+        'docs.reachability.root = "docs/README.md" does not exist in this checkout; '
+        "fix the path in the config or add the file"
+    ]
+
+
+def test_config_check_treats_an_empty_directory_as_missing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = git_init(tmp_path / "repo")
+    write(repo / ".stack-intel" / "config.toml", '[agents]\nskill_dirs = ["skills"]\n')
+    (repo / "skills").mkdir()
+    assert config_check_errors(repo, capsys) == [
+        'agents.skill_dirs = "skills" does not exist in this checkout; fix the path in the config or add the file'
+    ]
+
+
+def test_config_check_names_a_path_of_the_wrong_kind(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    text = MINIMAL_CONFIG.replace('tsconfig = "frontend/tsconfig.json"', 'tsconfig = "frontend/lib"').replace(
+        'root = "backend"', 'root = "backend/.python-version"', 1
+    )
+    repo = git_init(make_repo(tmp_path / "repo", text))
+    assert config_check_errors(repo, capsys) == [
+        'backend.root = "backend/.python-version" is a file, not a directory; fix the path in the config or add the file',
+        'frontend.tsconfig = "frontend/lib" is a directory, not a file; fix the path in the config or add the file',
+    ]
+
+
+def test_config_check_accepts_the_repository_root_as_the_backend_root(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = MINIMAL_CONFIG.replace('root = "backend"', 'root = "."')
+    repo = git_init(make_repo(tmp_path / "repo", text))
+    assert config_check_errors(repo, capsys) == []
+
+
+def test_config_check_names_a_checkout_git_cannot_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    repo = make_repo(tmp_path / "repo")
+    assert cli.main(["config-check", "--repo-root", str(repo)]) == 2
+    assert "git" in capsys.readouterr().err
+
+
 def test_config_check_does_not_need_the_capture_interpreter_to_exist(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     text = MINIMAL_CONFIG + '\n[backend.capture]\npython = ".venv/bin/python"\n'
-    repo = make_repo(tmp_path / "repo", text)
+    repo = git_init(make_repo(tmp_path / "repo", text))
     assert cli.main(["config-check", "--repo-root", str(repo)]) == 0
     assert "ok:" in capsys.readouterr().out
 

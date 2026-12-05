@@ -2067,8 +2067,8 @@ def test_cli_unmatched_refuses_to_list_orphans_when_the_frontend_was_not_analyze
     out, err = capsys.readouterr()
     assert out == ""
     assert err == (
-        "stack-intel: dump routes --unmatched: the frontend could not be analyzed (frontend/node_modules is missing); "
-        "backend-only and frontend-only lists need both sides. Fix: run `npm install` in frontend\n"
+        "stack-intel: dump routes --unmatched: the frontend could not be analyzed, and backend-only and frontend-only "
+        "lists need both sides: frontend/node_modules is missing. Fix: run `npm install` in frontend\n"
     )
 
 
