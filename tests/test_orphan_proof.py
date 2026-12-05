@@ -158,9 +158,9 @@ def test_only_unnamed_uncalled_routes_are_confirmed(server: None) -> None:
     assert named(data) == {
         "/api/auth/login": [("web/pages/login.tsx", 2)],
         "/api/invoices/{token}/pdf": [("web/lib/calls.ts", 5)],
-        # The backend hands the URL out. The `/assets/${id}` call spells its prefix,
-        # but a call's URL was matched already, so it is no evidence.
-        "/api/assets/{asset_id}/logo": [("api/app/main.py", 29)],
+        # The backend hands the URL out; the `GET /assets/${id}` call spells its prefix
+        # with a method that fits, so it names it too.
+        "/api/assets/{asset_id}/logo": [("api/app/main.py", 29), ("web/lib/calls.ts", 3)],
         "/api/logos/{sha256}": [("api/app/main.py", 4)],
     }
     assert data["backend_only_string_referenced_count"] == 4

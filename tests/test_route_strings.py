@@ -353,3 +353,26 @@ def test_strings_that_are_not_joined(tmp_path: Path, text: str) -> None:
 @pytest.mark.parametrize("rel", ["web/ab-test.ts", "web/test-utils.ts", "web/latest.ts", "api/app/contest.py"])
 def test_a_name_with_test_in_it_is_not_a_test_file(tmp_path: Path, rel: str) -> None:
     assert named(tmp_path, {rel: 'go("/api/auth/login")\n'}, "/api/auth/login")
+
+
+def test_a_hole_after_a_path_is_not_its_end(tmp_path: Path) -> None:
+    assert named(tmp_path, {"web/a.ts": "location.href = `/api/widgets/${id}`\n"}, "/api/widgets") == []
+    assert named(tmp_path, {"run.sh": "curl $HOST/api/widgets$SUFFIX\n"}, "/api/widgets")
+
+
+def test_a_regex_anchor_opens_a_path(tmp_path: Path) -> None:
+    conf = "location ~ ^/api/health$ {\n    return 200;\n}\n"
+    assert named(tmp_path, {"deploy/nginx.conf": conf}, "/api/health") == [("deploy/nginx.conf", 1, "path")]
+    assert named(tmp_path, {"deploy/x.conf": "location ~ ^/api/healthz$ {}\n"}, "/api/health") == []
+
+
+@pytest.mark.parametrize(
+    ("text", "path"),
+    [
+        ("fetch(`${API}/auth/login`)\n", "/api/auth/login"),
+        ('const LOGOS = "/api/logos/";\n', "/api/logos/{sha}"),
+        ("location.href = `/api/auth/${step}`\n", "/api/auth/login"),
+    ],
+)
+def test_outside_the_roots_holes_and_prefixes_count_too(tmp_path: Path, text: str, path: str) -> None:
+    assert named(tmp_path, {"mobile/api.ts": text}, path)

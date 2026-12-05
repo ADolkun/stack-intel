@@ -170,3 +170,29 @@ def test_a_call_s_url_is_no_prefix_evidence_but_a_link_is(repo: Path) -> None:
         "export const L = ({ id }: { id: string }) => <a href={`/api/orders/${id}`} />;\n",
     )
     assert named(orphans())["/api/orders/archive"] == [("web/lib/link.tsx", 1, "prefix")]
+
+
+def test_a_call_with_a_fitting_method_keeps_its_prefix_as_evidence(repo: Path) -> None:
+    """Matching reports `/budgets/{budget_id}` only, though the hole may hold
+    `copy-month`: the call's own prefix is the route's evidence."""
+    main = MAIN_PY + (
+        '\n\n@app.post("/api/budgets/copy-month")\ndef copy_month():\n    return None\n'
+        '\n\n@app.post("/api/budgets/{budget_id}")\ndef update_budget(budget_id: int):\n    return None\n'
+    )
+    write(repo / "api" / "app" / "main.py", main)
+    calls = CALLS_TS + "export const act = (action: string) => api.post(`/budgets/${action}`);\n"
+    write(repo / "web" / "lib" / "calls.ts", calls)
+    assert named(orphans())["/api/budgets/copy-month"] == [("web/lib/calls.ts", 3, "prefix")]
+
+
+def test_an_unrelated_call_on_the_line_does_not_hide_a_link(repo: Path) -> None:
+    main = MAIN_PY + '\n\n@app.get("/api/auth/google")\ndef google():\n    return None\n'
+    main += '\n\n@app.post("/api/track")\ndef track():\n    return None\n'
+    write(repo / "api" / "app" / "main.py", main)
+    link = (
+        'import { api } from "../lib/client";\n'
+        "export const S = ({ p }: { p: string }) => "
+        '<a href={`/api/auth/${p}`} onClick={() => api.post("/track")}>x</a>;\n'
+    )
+    write(repo / "web" / "pages" / "social.tsx", link)
+    assert named(orphans())["/api/auth/google"] == [("web/pages/social.tsx", 2, "prefix")]

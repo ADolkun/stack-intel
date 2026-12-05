@@ -2,49 +2,18 @@
 
 A route no frontend call reaches may still be used: through
 ``window.location.href = '/api/auth/login'``, an ``<a href>`` built by a URL
-helper, a URL the backend hands the browser (``f"/api/assets/{id}/logo"``,
-``request.url_for("callback")``), a health check in a deployment file, or a
-call in a generated file git ignores. `name_orphans` moves every backend-only
-route some string names to ``backend_only_string_referenced``, so only the rest
-can be a confirmed orphan, and records what the search could not see as
-limitations that keep the list unconfirmed.
+helper, a URL the backend hands the browser, a second client, a health check in
+a deployment file, or a call in a generated file git ignores. `name_orphans`
+moves every backend-only route some string names to
+``backend_only_string_referenced``, so only the rest can be a confirmed orphan,
+and records what the search could not see as limitations that keep the list
+unconfirmed. The forms a string may take, and their limits, are in
+docs/analysis.md ("Strings that name a route").
 
 The search reads raw text, so a string in a comment counts too: a slip there
-can only keep a route off the confirmed list, never put one on it. Test files,
-lockfiles, binary files and route-defining strings (a route decorator's path,
-``prefix=`` inside ``APIRouter(…)`` or ``include_router(…)``, ``add_api_route``)
-are left out.
-
-Under the frontend root and the backend package, a path is named, also with a
-client's ``base_path`` (or a ``[docs] route_prefixes`` entry) left out:
-
-- after a quote or backtick, with or without its leading ``/``
-  (``new URL("api/reports", origin)``), or after ``://host`` or ``host:port``: by the whole path,
-  each param written as ``${…}``, ``{…}`` or any run without ``/``, quotes or
-  whitespace, up to a closing quote, ``?``, ``#``, whitespace or an optional
-  trailing ``/``;
-- after ``}`` (a hole holding a base URL or path): by any tail of whole
-  segments that starts with a literal one (``${EXPORT_BASE}/csv``);
-- after a quote or ``}``: by a static prefix, the path up to the segment
-  holding its first param, closed by a quote or by a hole that ends the string.
-  It names every route under it (``URL_PREFIX = "/api/plugins/logos/"``), so it
-  must reach at least one segment past the base path; the written path may drop
-  the prefix's trailing ``/`` (``THUMBS = "/api/thumbs"``);
-- after a quote or ``}``: by a head past the base path, ``/`` and a hole that
-  ends the string (``/api/auth/${provider}``), which names every route under
-  the head; not on a client call's line, whose URL matching already weighed;
-- by ``url_for("<handler>")`` or ``url_path_for("<handler>")``.
-
-String literals joined with ``+`` (or, in Python, written side by side) are
-read as one string, an expression between them as a hole, and a URL assembled
-by ``.join('/')``, ``"/".join``, ``posixpath.join``, ``path.join`` or
-``urljoin`` as the path it builds. Every other git-visible text file is
-searched for the whole path as written, after a quote, ``}``, ``://host`` or
-``host:port``, a shell ``$VAR``, the start of a line, whitespace or one of
-``=:([,>`` (YAML, shell, compose and chart files), and in quotes for the path
-less a base path (a second client outside the frontend root).
-
-A string carries no method, so it names every route at its path.
+can only keep a route off the confirmed list, never put one on it. Every
+git-visible text file is searched; under the frontend root and the backend
+package it also collects relative imports and ``url_for`` names.
 """
 
 from __future__ import annotations
@@ -91,7 +60,7 @@ class StringSite:
 # Where a needle starts, by what comes before the path.
 _QUOTE, _RELATIVE, _BRACE, _AUTHORITY, _BARE = "quote", "relative", "brace", "authority", "bare"
 _QUOTES = "'\"`"
-_BARE_BEFORE = frozenset(" \t\n\r=:([,>")
+_BARE_BEFORE = frozenset(" \t\n\r=:([,>^")  # `^`: a regex anchor (nginx `location ~ ^/api/health$`)
 # `://host` or a schemeless `host:port` (`curl -f localhost:8000/api/health`).
 _AUTHORITY_RE = re.compile(
     r"(?:://[^/\s'\"`<>]*|(?<![\w.:/-])(?:[A-Za-z][\w-]*(?:\.[\w-]+)*|\d{1,3}(?:\.\d{1,3}){3}):\d{1,5})\Z"
@@ -104,7 +73,7 @@ _HOLE = r"(?:\$\{(?:[^{}\n]|\{[^{}\n]*\})*\}|\{(?:[^{}\n]|\{[^{}\n]*\})*\})"
 _PARAM = rf"(?:{_HOLE}|[^/'\"`\s?#{{}}]+)"
 # A path ends at a quote, a query or fragment, whitespace, punctuation, a shell
 # pipe or redirect, or a sentence-ending ".".
-_PATH_END = r"/?(?=['\"`?#\s),;\]<>|&*$\\]|\.(?:\s|\Z)|\Z)"
+_PATH_END = r"/?(?=['\"`?#\s),;\]<>|&*\\]|\$(?!\{)|\.(?:\s|\Z)|\Z)"
 _PREFIX_END = rf"(?:['\"`]|{_HOLE}['\"`])"
 _HOLE_END = rf"{_HOLE}(?=['\"`?#])"
 _URL_FOR_RE = re.compile(r"\burl(?:_path)?_for\(\s*(?:request\s*,\s*)?['\"]([\w.:-]+)['\"]")
@@ -276,21 +245,6 @@ def _inner_needles(paths: Iterable[str], base_paths: Sequence[str]) -> _Needles:
                     continue
                 for start in (_QUOTE, _BRACE):
                     needles.add(start, path, "prefix", _body(head) + "/", head[0], _HOLE_END)
-    return needles
-
-
-def _outer_needles(paths: Iterable[str], base_paths: Sequence[str]) -> _Needles:
-    """The whole path, and the path less a base path in quotes (a client outside
-    the frontend root, `c.post("/devices/register")`)."""
-    needles = _Needles()
-    for path in dict.fromkeys(paths):
-        full = _segments(path)
-        for start in (_QUOTE, _BRACE, _AUTHORITY, _BARE):
-            needles.add(start, path, "path", _body(full), _first(full), _PATH_END)
-        for stripped in _stripped(path, base_paths):
-            segs = _segments(stripped)
-            for start in (_QUOTE, _RELATIVE) if len(segs) > 1 else (_QUOTE,):
-                needles.add(start, path, "path", _body(segs), _first(segs), _PATH_END)
     return needles
 
 
@@ -537,8 +491,8 @@ def base_paths(config: Config) -> list[str]:
 
 
 def search_files(files: Iterable[str], roots: Iterable[str]) -> tuple[list[str], list[str]]:
-    """The files searched in full (under ``roots``: the frontend root and the
-    backend package) and those searched for whole paths only (the rest)."""
+    """The files under ``roots`` (the frontend root and the backend package),
+    also read for imports and ``url_for``, and the rest."""
     dirs = {posixpath.normpath(r) for r in roots}
     prefixes = tuple(f"{d}/" for d in dirs)
     everything = "." in dirs
@@ -604,13 +558,12 @@ def find(
     visible: AbstractSet[str] | None = None,
     frontend_root: str | None = None,
 ) -> Found:
-    """Search ``inner`` files with every needle and ``outer`` files for whole
-    paths; ``names`` are handlers ``url_for`` may name. With ``visible`` and
+    """Search ``inner`` and ``outer`` files for every form of each path;
+    ``names`` are handlers a ``url_for`` in an ``inner`` file may name. With ``visible`` and
     ``frontend_root``, a relative import in a frontend script of a file outside
     ``visible`` is reported and the file, when present, searched too."""
     paths = list(dict.fromkeys(paths))
     inner_needles = _inner_needles(paths, [b.rstrip("/") for b in base_paths if b.strip("/")])
-    outer_needles = _outer_needles(paths, [b.rstrip("/") for b in base_paths if b.strip("/")])
     found = Found()
     sites: dict[str, set[StringSite]] = {}
     scripts_root = frontend_root.rstrip("/") + "/" if frontend_root and visible is not None else None
@@ -651,7 +604,7 @@ def find(
     for rel in unscanned:
         search(rel, inner_needles, full=True)
     for rel in outer:
-        search(rel, outer_needles, full=False)
+        search(rel, inner_needles, full=False)
     found.sites = {key: sorted(hits, key=StringSite.sort_key) for key, hits in sites.items()}
     return found
 
@@ -676,10 +629,10 @@ def name_orphans(result: Mapping[str, Any], repo_root: Path, config: Config, vis
         visible=visible,
         frontend_root=config.frontend.root if config.frontend else None,
     )
-    # A client call's URL was already matched with its method and every value
-    # its holes can take, so the prefix it spells is no further evidence: `api.delete(`/budgets/${id}`)`
-    # does not name `POST /budgets/copy-month`.
-    calls = {(c["file"], c["line"]) for c in result["frontend_calls"]}
+    calls: dict[tuple[str, int], list[tuple[str, str]]] = {}
+    for c in result["frontend_calls"]:
+        if "{" in c["path"]:
+            calls.setdefault((c["file"], c["line"]), []).append((c["method"], c["path"][: c["path"].index("{")]))
     unnamed: list[dict[str, Any]] = []
     named: list[dict[str, Any]] = []
     for r in rows:
@@ -687,7 +640,7 @@ def name_orphans(result: Mapping[str, Any], repo_root: Path, config: Config, vis
             {
                 site
                 for site in (*found.sites.get(r["path"], ()), *found.sites.get(r["handler"], ()))
-                if site.kind != "prefix" or (site.file, site.line) not in calls
+                if not (site.kind == "prefix" and _other_method_call(calls.get((site.file, site.line), ()), r))
             },
             key=StringSite.sort_key,
         )
@@ -714,6 +667,19 @@ def name_orphans(result: Mapping[str, Any], repo_root: Path, config: Config, vis
         },
         tuple(dict.fromkeys(found.read)),
     )
+
+
+def _other_method_call(calls: Iterable[tuple[str, str]], route: Mapping[str, Any]) -> bool:
+    """Whether the prefix is a client call's URL whose method no request to
+    ``route`` can have: `api.delete(`/budgets/${id}`)` spells the head of
+    `POST /budgets/copy-month` but cannot reach it. A call whose method fits
+    keeps its prefix as evidence, since matching may report only the route its
+    hole reaches exactly (`/budgets/{budget_id}`) and not a literal one it may hold."""
+    return any(route["path"].startswith(head) and not _method_fits(method, route["method"]) for method, head in calls)
+
+
+def _method_fits(call: str, route: str) -> bool:
+    return call == route or "UNKNOWN" in (call, route) or route == "ANY" or (call, route) == ("HEAD", "GET")
 
 
 # String sites a text row names before summarizing the rest; the JSON lists all.
