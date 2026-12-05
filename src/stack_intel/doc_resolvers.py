@@ -51,6 +51,7 @@ from stack_intel.doc_rules import (
     has_known_extension,
     has_route_placeholder,
     has_skip_dir,
+    is_dunder,
     is_example_path,
     is_example_symbol,
     is_external_href,
@@ -185,6 +186,23 @@ class Draft:
 # ── Context ──────────────────────────────────────────────────────────────
 
 
+def class_heads(rows: Sequence[SymbolRow], backend_prefix: str | None) -> frozenset[str]:
+    """The class names whose ``Class.attr`` mentions are tier A, so one that
+    resolves nowhere is ``missing``: with ``[backend]`` (``backend_prefix``:
+    ``""`` is the whole repository) every Python class under the backend root.
+    Without it there are none. The index does not see every way a class gets
+    attributes (``obj = cls(); obj.x = 1``, ``setattr``, ``__dict__`` writes,
+    ``exec``, argparse namespaces), so without a backend to vouch for a class a
+    miss is never proven."""
+    if backend_prefix is None:
+        return frozenset()
+    return frozenset(
+        row.name
+        for row in rows
+        if row.kind in CLASS_KINDS and row.language == "python" and row.file.startswith(backend_prefix)
+    )
+
+
 @dataclass(frozen=True)
 class ResolutionContext:
     """One report's inputs and the indexes derived from them. Routes, pages
@@ -213,6 +231,8 @@ class ResolutionContext:
     gate_roots: frozenset[str]
     by_name: Mapping[str, tuple[SymbolRow, ...]]
     python_classes: frozenset[str]
+    # Every class ``Class.attr`` may name a member of: the heads with ``[backend]``, every Python class without it.
+    member_classes: frozenset[str]
     # Package directory → the names its `__init__.py` binds (`qualifiers_match`).
     package_bindings: Mapping[str, frozenset[str]]
     # Directories holding a tracked package.json.
@@ -268,8 +288,15 @@ class ResolutionContext:
         by_name: dict[str, list[SymbolRow]] = {}
         for row in kept_symbols:
             by_name.setdefault(row.name, []).append(row)
-        python_classes = frozenset(
-            row.name for row in kept_symbols if row.kind in CLASS_KINDS and row.language == "python"
+        backend_prefix = next(
+            (root.prefix for root in config.path_roots if root.name == "backend-rel"),
+            "" if config.backend_configured else None,
+        )
+        python_classes = class_heads(kept_symbols, backend_prefix)
+        member_classes = (
+            python_classes
+            if backend_prefix is not None
+            else frozenset(row.name for row in kept_symbols if row.kind in CLASS_KINDS and row.language == "python")
         )
         definitions = _definition_files(repo)
         return cls(
@@ -293,6 +320,7 @@ class ResolutionContext:
             gate_roots=gate_roots,
             by_name=MappingProxyType({name: tuple(rows) for name, rows in by_name.items()}),
             python_classes=python_classes,
+            member_classes=member_classes,
             package_bindings=MappingProxyType(dict(package_bindings)),
             manifest_dirs=frozenset(
                 posixpath.dirname(path) for path in repo.tracked if posixpath.basename(path) == PACKAGE_MANIFEST
@@ -1215,6 +1243,26 @@ class RouteResolver:
 # ── Symbols ──────────────────────────────────────────────────────────────
 
 
+# What every class has without defining it, the same on 3.13 to 3.15: the members of `type` and `object`
+# (`mro`, `__name__`, `__init__`) and what class creation adds to the class namespace.
+_EVERY_CLASS_HAS = frozenset(
+    {
+        *dir(type),
+        *dir(object),
+        "__annotate__",
+        "__annotations__",
+        "__dict__",
+        "__doc__",
+        "__firstlineno__",
+        "__module__",
+        "__qualname__",
+        "__static_attributes__",
+        "__type_params__",
+        "__weakref__",
+    }
+)
+
+
 class SymbolResolver:
     """Symbol mentions against the symbol index, then what tracked code binds
     and uses: the top-level names of each Python module (``modules``) and the
@@ -1269,6 +1317,9 @@ class SymbolResolver:
         draft = self._defined(draft, name, kinds)
         return draft if draft.status == "ok" else None
 
+    def _python_defined(self, name: str) -> bool:
+        return any(row.language == "python" for row in self.ctx.by_name.get(name, ()))
+
     def _defined(self, draft: Draft, name: str, kinds: tuple[str, ...]) -> Draft:
         found = self.agents().find(name, kinds)
         if found is None:
@@ -1314,6 +1365,10 @@ class SymbolResolver:
             return draft.set("ok", "the end of a name used in tracked code")
         if is_example_symbol(mention):
             return draft.set("skipped", "placeholder or example name", checked=False)
+        if len(parts) == 2 and parts[0] in self.ctx.member_classes and parts[1] in _EVERY_CLASS_HAS:
+            return draft.set("ok", "a member every class has")
+        if len(parts) == 2 and parts[0] in self.ctx.python_classes and is_dunder(parts[1]):
+            return draft.set("unresolved", "a dunder a class has only when something defines it", checked=False)
         if len(parts) > 1 and (module := open_module(parts, self.modules())) is not None:
             return draft.set(
                 "unresolved",
@@ -1321,6 +1376,12 @@ class SymbolResolver:
             )
         if tier == "B":
             return draft.set("unresolved", "no definition in the symbol index and no use in tracked code")
+        if not self.ctx.config.backend_configured and any(self._python_defined(part) for part in parts[:-1]):
+            # `Box.Attr`, `pkg.m.Box.Attr`, `Alias.Attr`: tier A by the CamelCase end, but without a
+            # backend no definition's attributes are proven, only a module's top-level bindings.
+            return draft.set(
+                "unresolved", "an attribute of a definition whose attributes the index does not all see", checked=False
+            )
         # No submodule exemption: backend code imports and names what it uses
         # from a submodule, so a name the docs share with it resolves through
         # tracked code whether or not the submodule is checked out.

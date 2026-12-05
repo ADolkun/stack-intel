@@ -108,18 +108,18 @@ scope = ["docs/**/*.md"]
 | `di_deps`, `di_reverse` | `not_configured` (`["backend"]`) | answers | answers |
 | `route_match`, `route_unmatched` | `not_configured`, naming each missing side | same | answers |
 | `jsx_usage` | answers | `not_configured` (`["frontend"]`), even with an explicit `root` | answers |
-| `symbol_resolve` | `side="backend"`: `not_configured`; `side="both"`: frontend candidates only, with a `not_configured` limitation | `side="frontend"`: `not_configured`; `side="both"`: backend candidates only, with a `not_configured` limitation and no `frontend_unavailable` | answers |
+| `symbol_resolve` | answers: `side="backend"` searches the Python of the whole repository, and `side="both"` searches both sides | `side="frontend"`: `not_configured`; `side="both"`: Python only, with a `not_configured` limitation and no `frontend_unavailable` | answers |
 | `doc_refs` | answers; route mentions are `not_checked` unless a frontend page matches; a `route` query has `definitions: null` and says `Routes not analyzed: no [backend] table in <config>.`; a `not_configured` limitation | answers; no frontend pages or TypeScript definitions; a `not_configured` limitation | `not_configured` (`["docs"]`) |
 | `status` | answers: the analyzers that need the table are `not_configured` | answers; `toolchain.state` is `not_configured` and nothing is probed | answers |
 | `refresh` | drops the caches; nothing to rebuild, so `complete` is `null` | rebuilds DI only; the routes counts are `null` | answers |
 
-Neither side configured: `symbol_resolve` is `not_configured` with `["backend", "frontend"]`, and a `doc_refs` `symbol` query has `definitions: null` (`Symbol index not built: …`). A `not_configured` answer describes the config, not the machine: it never sets `complete: false` and is not worth retrying. Every tool checks its arguments first, then its tables, then the interpreter floor.
+A `[backend]` added only to get Python symbols (with a placeholder `app`) can be deleted: Python definitions are indexed without it, and the placeholder caused `unresolved_app`. A `not_configured` answer describes the config, not the machine: it never sets `complete: false` and is not worth retrying. Every tool checks its arguments first, then its tables, then the interpreter floor.
 
 Without `[backend]` the interpreter floor is the tool's own (Python 3.14): docs that name Python files still have their code words parsed, and a file needing a newer Python is a `parse_failed` diagnostic.
 
 ## `[backend]`
 
-Optional ([Partial configs](#partial-configs)); without it there is no DI, route matching, Python symbol index or runtime check.
+Optional ([Partial configs](#partial-configs)); without it there is no DI, route matching or runtime check. The Python symbol index needs no table: it covers every tracked `.py` file, and `[backend] root` only decides the module names under it.
 
 | Key | Required | Meaning |
 | --- | --- | --- |

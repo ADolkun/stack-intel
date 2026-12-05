@@ -718,7 +718,7 @@ def check_python_index(s: Subject) -> Verdict:
     expected: set[tuple[str, str, int]] = set()
     walk: list[problems.Problem] = []
     for source in code_paths.iter_source_files(
-        s.backend_dir, code_paths.PY_SUFFIXES, s.repo_root, walk, visible=s.visible
+        s.repo_root, code_paths.PY_SUFFIXES, s.repo_root, walk, visible=s.visible
     ):
         text, problem = code_paths.read_python_source(source.path, source.rel)
         if problem is not None or text is None:
@@ -733,7 +733,7 @@ def check_python_index(s: Subject) -> Verdict:
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
         )
     if not expected:
-        return Verdict("the backend has no module-level definitions", ["no module-level definitions found"])
+        return Verdict("the repository has no module-level definitions", ["no module-level definitions found"])
     return Verdict(f"{len(expected)} module-level definitions", lost + unindexed_definitions(indexed, expected))
 
 
@@ -815,7 +815,7 @@ DOCS_AND_BACKEND = ("docs", "backend")
 CHECKS: tuple[Check, ...] = (
     Check("backend-content", check_backend_content, BACKEND),
     Check("handler-locations", check_handler_locations, BACKEND),
-    Check("python-index", check_python_index, BACKEND),
+    Check("python-index", check_python_index),
     Check("routes-content", check_routes_content, BOTH_SIDES),
     Check("di-matches-routes", check_di_matches_routes, BOTH_SIDES),
     Check("call-sites", check_call_sites, BOTH_SIDES),
