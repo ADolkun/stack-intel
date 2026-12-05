@@ -21,9 +21,9 @@ runs on every report.
 
 from __future__ import annotations
 
-import bisect
 import os
 import posixpath
+import re
 import threading
 import time
 from collections import deque
@@ -413,28 +413,27 @@ class DocIndex:
 # ── Report ───────────────────────────────────────────────────────────────
 
 
+_CREATING_LEAD_RE = re.compile(r"\b(?:creat|writ|sav|add|mak|generat|touch|scaffold|copy|download|new|nam|call)")
+
+
 def _command_mentions(facts: DocFacts) -> list[tuple[CommandMention, int, str]]:
     """Every command mention of a doc as ``(mention, line, context)``, read in
-    document order so each is told what the commands before it, in its own
-    section, may have created."""
-    created: dict[tuple[str, ...], Creations] = {}
-    reads: list[tuple[int, tuple[str, ...], CodeSpan | Fence]] = [
-        (span.line, span.headings, span) for span in facts.code_spans
-    ]
-    for fence in facts.fences:
-        if is_shell_fence(fence.info):
-            index = bisect.bisect_right(facts.sections, fence.line, key=lambda section: section.start_line) - 1
-            reads.append((fence.line, facts.sections[index].headings if index >= 0 else (), fence))
+    document order so each is told what the doc has created before it, in any
+    section: a tutorial's later step runs what an earlier one made."""
+    created = Creations()
+    reads: list[tuple[int, CodeSpan | Fence]] = [(span.line, span) for span in facts.code_spans]
+    reads.extend((fence.line, fence) for fence in facts.fences if is_shell_fence(fence.info))
     found: list[tuple[CommandMention, int, str]] = []
-    for _, headings, read in sorted(reads, key=lambda item: item[0]):
-        here = created.setdefault(headings, Creations())
+    for _, read in sorted(reads, key=lambda item: item[0]):
         if isinstance(read, Fence):
             found.extend(
                 (mention, read.content_line + offset, "fence")
-                for offset, mention in fence_command_mentions(read.lines, here)
+                for offset, mention in fence_command_mentions(read.lines, created)
             )
-        else:
-            found.extend((mention, read.line, read.context) for mention in command_mentions(read.text, here))
+            continue
+        found.extend((mention, read.line, read.context) for mention in command_mentions(read.text, created))
+        if " " not in read.text and _CREATING_LEAD_RE.search(read.lead):
+            created.add_path(read.text)
     return found
 
 

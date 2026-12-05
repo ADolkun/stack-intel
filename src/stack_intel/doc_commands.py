@@ -290,7 +290,7 @@ class Creations:
                 continue
             word = item[0]
             if redirected:
-                self._path(_unquote(word))
+                self.add_path(_unquote(word))
                 redirected = False
                 continue
             redirect = _OUTPUT_REDIRECT_RE.match(word)
@@ -301,9 +301,9 @@ class Creations:
             if not target:
                 redirected = True
             elif not target.startswith("&"):
-                self._path(_unquote(target))
+                self.add_path(_unquote(target))
 
-    def _path(self, path: str) -> None:
+    def add_path(self, path: str) -> None:
         self._paths.add(path.removeprefix("./"))
 
     def _command(self, words: list[str]) -> None:
@@ -331,16 +331,16 @@ class Creations:
             if arg.startswith("--"):
                 option, _, value = arg.partition("=")
                 if option == long:
-                    self._path(value or "".join(following))
+                    self.add_path(value or "".join(following))
             elif arg.startswith("-"):
                 flags = arg[1:]
                 if flags.endswith(short):
-                    self._path("".join(following))
+                    self.add_path("".join(following))
                 elif short in flags:
-                    self._path(flags.partition(short)[2])
+                    self.add_path(flags.partition(short)[2])
         for operand in operands:
             if "://" in operand:
-                self._path(posixpath.basename(operand.partition("?")[0].rstrip("/")))
+                self.add_path(posixpath.basename(operand.partition("?")[0].rstrip("/")))
 
 
 def _commands(line: str, state: _LineState) -> Iterator[_Command]:
@@ -865,7 +865,9 @@ def _bun_mention(
     if args.unknown is not None:
         return _named("bun", bare, directory, text, "unchecked", _option_reason(args.unknown))
     if spaced_before_run:
-        reason = "bun reads `run` as the script name after an option value written with a space; only `--option=value` works"
+        reason = (
+            "bun reads `run` as the script name after an option value written with a space; only `--option=value` works"
+        )
         return _named("bun", bare, directory, text, "unchecked", reason)
     if is_file:
         if args.selected:

@@ -1256,14 +1256,32 @@ def test_a_creation_in_a_span_covers_a_later_fence_of_the_same_section(tmp_path:
     assert _command_statuses(tmp_path, SERVER, text) == [("node app.js", "not_checked")]
 
 
-def test_a_creation_in_another_section_does_not_cover(tmp_path: Path) -> None:
-    text = "## Setup\n\n```sh\ntouch server/app.js\n```\n\n## Run\n\n`cd server && node app.js`\n"
-    assert _command_statuses(tmp_path, SERVER, text) == [("node app.js", "missing")]
+def test_a_creation_in_an_earlier_section_covers_a_later_one(tmp_path: Path) -> None:
+    text = (
+        "## 1. Write\n\n```sh\ncat > server/app.js <<'EOF2'\nrun()\nEOF2\n```\n\n"
+        "## 2. Run\n\n`cd server && node app`\n\n### 2a. Or\n\n```sh\ncd server && node app.js\n```\n"
+    )
+    assert _command_statuses(tmp_path, SERVER, text) == [("node app", "not_checked"), ("node app.js", "not_checked")]
 
 
-def test_a_creation_in_a_subsection_does_not_cover_its_parent(tmp_path: Path) -> None:
-    text = "## Run\n\n### Setup\n\n`touch server/app.js`\n\n### Go\n\n`cd server && node app.js`\n"
-    assert _command_statuses(tmp_path, SERVER, text) == [("node app.js", "missing")]
+def test_a_creation_in_a_subsection_covers_a_later_parent_section(tmp_path: Path) -> None:
+    text = "## Run\n\n### Setup\n\n`touch server/app.js`\n\n## Go\n\n`cd server && node app.js`\n"
+    assert _command_statuses(tmp_path, SERVER, text) == [("node app.js", "not_checked")]
+
+
+@pytest.mark.parametrize(
+    ("prose", "expected"),
+    [
+        pytest.param("Create `server/app.js` with the contents below:", "not_checked", id="create"),
+        pytest.param("Save it as `server/app.js`.", "not_checked", id="save"),
+        pytest.param("Add a new file `server/app.js`:", "not_checked", id="add-a-new-file"),
+        pytest.param("The entry point is `server/app.js`.", "missing", id="a-mention-is-not-a-creation"),
+        pytest.param("Create `server/other.js` first.", "missing", id="another-file"),
+    ],
+)
+def test_prose_that_creates_a_file_covers_a_later_run_of_it(tmp_path: Path, prose: str, expected: str) -> None:
+    text = f"## Write\n\n{prose}\n\n```js\nrun()\n```\n\n## Run\n\n```sh\ncd server && node app\n```\n"
+    assert _command_statuses(tmp_path, SERVER, text) == [("node app", expected)]
 
 
 def test_a_creation_after_the_mention_does_not_cover_it(tmp_path: Path) -> None:
