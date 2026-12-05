@@ -7,7 +7,10 @@ below that provides two functions:
   ``--config`` are already on the parser.
 - ``run(args, context) -> int``: the exit code. ``context`` is a ``Context``.
   A module with ``NEEDS_CONFIG = False`` (``setup``) is run without a
-  repository or config file, and ``context`` is ``None``.
+  repository or config file, and ``context`` is ``None``. A module with
+  ``CONFIG_OPTIONAL = True`` (``doc-impact``, which a hook runs in every
+  repository) exits 0 with a note when the default config file does not exist;
+  a ``--config`` that does not exist is still an error.
 
 The table lists the planned interface; ``--help`` shows only the commands whose
 module exists. A module is imported to register its options only when its
@@ -30,13 +33,15 @@ from pathlib import Path
 from typing import Any, overload
 
 from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, GIT_TIMEOUT_S
-from stack_intel.config import Config, ConfigError, load_config
+from stack_intel.config import CONFIG_REL, Config, ConfigError, ConfigFile, load_config
 from stack_intel.terminal import EscapingStream, printable
 
 # Subcommand -> (module in this package, one-line help).
 COMMANDS: dict[str, tuple[str, str]] = {
     "mcp": ("server", "serve the tools over stdio"),
     "doc-check": ("doc_check", "check the docs against the code"),
+    "doc-impact": ("doc_impact", "list the docs and agent files a change touches"),
+    "doc-sync": ("doc_sync", "write the generated doc regions and the agent cards"),
     "setup": ("setup", "install the TypeScript compiler the frontend analysis needs"),
     "dump di": ("di_map", "dependency-injection map of the backend routes"),
     "dump routes": ("route_map", "backend routes matched with frontend calls"),
@@ -187,12 +192,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout, sys.stderr = stdout, stderr
 
 
+def _no_default_config(repo_root: Path, config_path: Path | None) -> bool:
+    """Whether no ``--config`` was given and neither the default config file nor its pre-rename name exists."""
+    if config_path is not None:
+        return False
+    file = ConfigFile.locate(repo_root)
+    return not file.path.exists() and not (file.old_path is not None and file.old_path.exists())
+
+
 def _run(args: argparse.Namespace) -> int:
     handler = None if args.command == "config-check" else importlib.import_module(f"stack_intel.{args.handler}")
     if handler is not None and not getattr(handler, "NEEDS_CONFIG", True):
         return handler.run(args, None)
     try:
         repo_root = resolve_repo_root(args.repo_root)
+        if getattr(handler, "CONFIG_OPTIONAL", False) and _no_default_config(repo_root, args.config):
+            print(
+                f"stack-intel: {args.command}: {CONFIG_REL} does not exist, so there is nothing to check",
+                file=sys.stderr,
+            )
+            return 0
         config = load_config(repo_root, args.config)
     except UsageError as exc:
         print(printable(f"stack-intel: {exc}"), file=sys.stderr)

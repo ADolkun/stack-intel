@@ -1,0 +1,520 @@
+"""What a change did to code and to command definitions, read from the files it
+touched: the definitions each changed source file had at the base and has now,
+the route paths its text no longer holds, and the scripts, make targets and mise
+tasks its definition files no longer define.
+
+Definitions come from the extractors the symbol index uses (``ast`` for Python,
+the TypeScript helper for TypeScript), so a name here is one the index would
+list. A file that cannot be read or parsed is left out with a limitation, never
+guessed at. Nothing here decides a status: ``doc_impact`` weighs these facts
+against the head report.
+"""
+
+from __future__ import annotations
+
+import ast
+import io
+import os
+import posixpath
+import re
+import stat
+import tempfile
+import tokenize
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from stack_intel import git_history
+from stack_intel.code_paths import (
+    PY_SUFFIXES,
+    SKIP_DIRS,
+    TS_SUFFIXES,
+    FileStamp,
+    SourceFile,
+    is_test_path,
+    is_under,
+    read_file_bytes,
+    split_source_lines,
+)
+from stack_intel.definition_files import is_definition_file
+from stack_intel.git_history import FileChange
+
+if TYPE_CHECKING:
+    from stack_intel.config import BackendConfig, Config
+    from stack_intel.ts_facts import FactsCache
+
+# A quoted string that starts like a URL path: a route decorator's argument or an include prefix.
+_PATH_LITERAL_RE = re.compile(r"""["'`](/[^"'`\s]*)["'`]""")
+_HTTP_METHODS = frozenset({"get", "post", "put", "delete", "patch", "head", "options", "trace"})
+_ROUTE_DECORATORS = _HTTP_METHODS | {"route", "api_route", "websocket"}
+_PREFIX_CALLS = frozenset({"include_router", "APIRouter"})
+
+
+@dataclass(frozen=True)
+class Definition:
+    """A definition outside any function body. ``header``: the lines of its
+    declaration (decorators and signature, or a whole assignment), not its body.
+    ``paths``: the URL paths its header names. ``indexed``: the symbol index lists
+    definitions of its file, so a doc's name for it is resolved against them.
+    ``decorators``: the source of its decorators; ``routes``: the ``(method or None,
+    path)`` its route decorators declare."""
+
+    name: str
+    container: str | None
+    kind: str
+    file: str
+    line: int
+    header: range
+    scope: str = "module"
+    paths: tuple[str, ...] = ()
+    indexed: bool = True
+    decorators: str = ""
+    routes: tuple[tuple[str | None, str], ...] = ()
+
+    @property
+    def key(self) -> tuple[str | None, str]:
+        return self.container, self.name
+
+    @property
+    def qualified(self) -> str:
+        return f"{self.container}.{self.name}" if self.container else self.name
+
+
+@dataclass(frozen=True)
+class RemovedCommand:
+    """A script, make target or mise task a definition file defined at the base and no longer does.
+    ``runner``: ``script`` (package.json), ``make`` or ``mise``; ``directory``: where the file is."""
+
+    runner: str
+    name: str
+    file: str
+
+    @property
+    def directory(self) -> str:
+        return posixpath.dirname(self.file)
+
+
+@dataclass
+class CodeDelta:
+    """``base`` and ``head``: the definitions each parsed changed file had and has now,
+    by its current path. ``removed``: base definitions that no changed file defines now. ``fragments``: route path
+    strings (from non-test files) the base text held more of than the work tree.
+    ``commands``: the removed command definitions. ``limitations``: what could not be read."""
+
+    base: dict[str, tuple[Definition, ...]] = field(default_factory=dict)
+    head: dict[str, tuple[Definition, ...]] = field(default_factory=dict)
+    removed: list[Definition] = field(default_factory=list)
+    fragments: dict[str, str] = field(default_factory=dict)
+    commands: list[RemovedCommand] = field(default_factory=list)
+    limitations: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def names(self) -> set[str]:
+        """The bare names a doc may use for what was removed or defined by a changed file."""
+        return {d.name for d in self.removed} | {d.name for defs in self.head.values() for d in defs}
+
+
+def path_literals(text: str) -> Counter[str]:
+    return Counter(_PATH_LITERAL_RE.findall(text))
+
+
+def _string_argument(call: ast.Call, keyword: str | None = None) -> str | None:
+    value = call.args[0] if call.args and keyword is None else None
+    for item in call.keywords:
+        if item.arg == (keyword or "path"):
+            value = item.value
+    return value.value if isinstance(value, ast.Constant) and isinstance(value.value, str) else None
+
+
+def _decorator_routes(node: ast.AST) -> tuple[tuple[str | None, str], ...]:
+    out = []
+    for decorator in getattr(node, "decorator_list", ()):
+        if isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute):
+            name = decorator.func.attr
+            path = _string_argument(decorator)
+            if name in _ROUTE_DECORATORS and path is not None and path.startswith("/"):
+                out.append((name.upper() if name in _HTTP_METHODS else None, path))
+    return tuple(out)
+
+
+def route_paths(data: bytes) -> Counter[str]:
+    """The URL paths a Python source declares as routes (a route decorator's path, ``add_api_route``'s)
+    and as router prefixes (``APIRouter(prefix=...)``, ``include_router(..., prefix=...)``)."""
+    found: Counter[str] = Counter()
+    text = _decode_python(data)
+    if text is None:
+        return found
+    try:
+        tree = ast.parse(text)
+    except SyntaxError, ValueError, RecursionError:
+        return found
+    for node in ast.walk(tree):
+        found.update(path for _, path in _decorator_routes(node))
+        if isinstance(node, ast.Call):
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            path = (
+                _string_argument(node, "prefix")
+                if name in _PREFIX_CALLS
+                else _string_argument(node)
+                if name == "add_api_route"
+                else None
+            )
+            if path is not None and path.startswith("/"):
+                found[path] += 1
+    return found
+
+
+def _decode_python(data: bytes) -> str | None:
+    try:
+        encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+        return data.decode(encoding)
+    except SyntaxError, UnicodeError, LookupError:
+        return None
+
+
+def python_definitions(rel: str, data: bytes) -> list[Definition] | None:
+    """Every module- and class-level definition of a Python file, None when it does not parse."""
+    from stack_intel.symbol_resolve import index_python_module
+
+    text = _decode_python(data)
+    if text is None:
+        return None
+    try:
+        tree = ast.parse(text, filename=rel)
+    except SyntaxError, ValueError, RecursionError:
+        return None
+    nodes = {
+        (node.lineno, node.col_offset): node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    }
+    lines = split_source_lines(text)
+    out = []
+    for symbol in index_python_module(tree, text):
+        if symbol.scope == "local":
+            continue
+        node = nodes.get(symbol.node)
+        if node is not None:
+            start = min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)])
+            end = max(node.lineno, node.body[0].lineno - 1)
+        else:
+            start, end = symbol.line, symbol.end_line or symbol.line
+        header = range(start, end + 1)
+        paths = tuple(dict.fromkeys(path_literals("\n".join(lines[start - 1 : end]))))
+        decorators = "\n".join(lines[start - 1 : node.lineno - 1]) if node is not None else ""
+        routes = _decorator_routes(node) if node is not None else ()
+        out.append(
+            Definition(
+                symbol.name,
+                symbol.container,
+                symbol.kind,
+                rel,
+                symbol.line,
+                header,
+                symbol.scope,
+                paths,
+                decorators=decorators,
+                routes=routes,
+            )
+        )
+    return out
+
+
+def typescript_definitions(
+    cache: FactsCache, repo_root: Path, head: Sequence[str], base: Mapping[str, bytes]
+) -> tuple[dict[str, list[Definition]], dict[str, list[Definition]], list[str]]:
+    """``(head, base, unread)``: the definitions of the work-tree files ``head`` and
+    of the base contents ``base`` (by path), and the paths the helper could not
+    read, in one helper run. Raises what ``FactsCache.facts_for`` raises."""
+    with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch:
+        sources: list[SourceFile] = []
+        for path in head:
+            file = repo_root / path
+            sources.append(SourceFile(file, f"head:{path}", FileStamp.from_stat(file.stat())))
+        root = Path(scratch).resolve()
+        unwritten: list[str] = []
+        for index, (path, data) in enumerate(base.items()):
+            file = write_inside(root, f"{index}/{posixpath.basename(path)}", data)
+            if file is None:
+                unwritten.append(path)
+                continue
+            sources.append(SourceFile(file, f"base:{path}", FileStamp.from_stat(file.stat())))
+        facts = cache.facts_for(sources) if sources else {}
+    heads: dict[str, list[Definition]] = {}
+    bases: dict[str, list[Definition]] = {}
+    unread: list[str] = unwritten
+    for source in sources:
+        side, _, path = source.rel.partition(":")
+        found = facts[source.rel]
+        if found.status != "ok":
+            unread.append(path)
+            continue
+        defs = [
+            Definition(
+                decl.name,
+                decl.container,
+                decl.kind,
+                path,
+                decl.line,
+                range(decl.line, decl.line + decl.signature.count("\n") + 1),
+                decl.scope,
+            )
+            for decl in found.decls
+            if decl.scope != "local"
+        ]
+        (heads if side == "head" else bases)[path] = defs
+    return heads, bases, unread
+
+
+def _language(change: FileChange, config: Config) -> str | None:
+    """``python`` for any Python file; ``typescript`` for a script under ``frontend.root``,
+    the only place the TypeScript helper reads."""
+    for path in change.paths:
+        if path.endswith(PY_SUFFIXES):
+            return "python"
+        if config.frontend is not None and path.endswith(TS_SUFFIXES) and is_under(path, config.frontend.root):
+            return "typescript"
+    return None
+
+
+def limit(kind: str, message: str, file: str | None = None) -> dict[str, Any]:
+    return {"kind": kind, "file": file, "message": message}
+
+
+@dataclass(frozen=True)
+class _Contents:
+    change: FileChange
+    before: bytes | None
+    after: bytes | None
+
+
+def _read_contents(
+    repo_root: Path, base: str, changes: Iterable[FileChange], limitations: list[dict[str, Any]]
+) -> list[_Contents]:
+    out = []
+    for change in changes:
+        before = None if change.status == "A" else git_history.show(repo_root, base, change.old_path or change.path)
+        after = None
+        if change.status != "D":
+            try:
+                after = read_file_bytes(repo_root / change.path)
+            except OSError as exc:
+                limitations.append(
+                    limit("definitions_not_read", f"{change.path} could not be read ({exc})", change.path)
+                )
+                continue
+        out.append(_Contents(change, before, after))
+    return out
+
+
+def code_delta(
+    repo_root: Path,
+    config: Config,
+    changes: Sequence[FileChange],
+    base: str,
+    facts_cache: Callable[[], FactsCache],
+) -> CodeDelta:
+    """The delta of the changed Python files, the changed TypeScript files under
+    ``frontend.root`` and the changed command definition files. ``facts_cache``
+    is called only when a TypeScript file changed."""
+    delta = CodeDelta()
+    source = [c for c in changes if _language(c, config) is not None]
+    for contents in _read_contents(repo_root, base, source, delta.limitations):
+        if _language(contents.change, config) == "python":
+            _compare_python(delta, contents)
+    typescript = [c for c in source if _language(c, config) == "typescript"]
+    if typescript:
+        _compare_typescript(delta, repo_root, base, typescript, facts_cache)
+    _settle_removed(delta, source)
+    delta.fragments = _removed_fragments(repo_root, base, [c for c in source if not is_test_path(c.path)])
+    delta.commands = removed_commands(repo_root, base, changes, delta.limitations)
+    return delta
+
+
+def _compare_python(delta: CodeDelta, contents: _Contents) -> None:
+    change = contents.change
+    old = python_definitions(change.old_path or change.path, contents.before) if contents.before is not None else []
+    new = python_definitions(change.path, contents.after) if contents.after is not None else []
+    if old is None or new is None:
+        message = f"{change.path} does not parse, so its definitions were not compared"
+        delta.limitations.append(limit("definitions_not_read", message, change.path))
+        return
+    delta.base[change.path] = tuple(replace(d, indexed=python_indexed(d.file)) for d in old)
+    if contents.after is not None:
+        delta.head[change.path] = tuple(replace(d, indexed=python_indexed(d.file)) for d in new)
+
+
+def python_indexed(rel: str) -> bool:
+    """Whether the symbol index reads a tracked Python file: it walks every one, ``[backend]`` or not,
+    except under ``SKIP_DIRS`` and dot directories (``iter_source_files``)."""
+    return not any(part in SKIP_DIRS or part.startswith(".") for part in rel.split("/")[:-1])
+
+
+def _compare_typescript(
+    delta: CodeDelta, repo_root: Path, base: str, changes: Sequence[FileChange], facts_cache: Callable[[], FactsCache]
+) -> None:
+    from stack_intel.ts_bridge import HelperError, ToolchainUnavailable
+
+    contents = _read_contents(repo_root, base, changes, delta.limitations)
+    head = [c.change.path for c in contents if c.after is not None]
+    before = {c.change.path: c.before for c in contents if c.before is not None}
+    try:
+        heads, bases, unread = typescript_definitions(facts_cache(), repo_root, head, before)
+    except (HelperError, ToolchainUnavailable) as exc:
+        message = f"TypeScript definitions of {len(contents)} changed file(s) were not compared: {exc}"
+        delta.limitations.append(limit("frontend_unavailable", message))
+        return
+    for path in unread:
+        delta.limitations.append(limit("definitions_not_read", f"{path} could not be parsed", path))
+    for item in contents:
+        path = item.change.path
+        if path in unread:
+            continue
+        delta.base[path] = tuple(bases.get(path, ()))
+        if path in heads:
+            delta.head[path] = tuple(heads[path])
+
+
+def _settle_removed(delta: CodeDelta, changes: Iterable[FileChange]) -> None:
+    """A base definition is removed when its file defines nothing of that name and
+    container now and no other changed file does (a move is not a removal)."""
+    now_anywhere = {d.key for defs in delta.head.values() for d in defs}
+    for change in changes:
+        old = delta.base.get(change.path)
+        if old is None:
+            continue
+        here = {d.key for d in delta.head.get(change.path, ())}
+        delta.removed.extend(d for d in old if d.key not in here and d.key not in now_anywhere)
+
+
+def _removed_fragments(repo_root: Path, base: str, changes: Iterable[FileChange]) -> dict[str, str]:
+    before: Counter[str] = Counter()
+    after: Counter[str] = Counter()
+    first: dict[str, str] = {}
+    for change in changes:
+        if not change.path.endswith(PY_SUFFIXES):
+            continue
+        old = None if change.status == "A" else git_history.show(repo_root, base, change.old_path or change.path)
+        if old is not None:
+            found = route_paths(old)
+            before += found
+            for fragment in found:
+                first.setdefault(fragment, change.path)
+        if change.status != "D":
+            try:
+                after += route_paths(read_file_bytes(repo_root / change.path))
+            except OSError:
+                continue
+    return {fragment: first[fragment] for fragment in (before - after)}
+
+
+def _definition_names(name: str, data: bytes) -> tuple[str, frozenset[str], bool] | None:
+    """``(runner, names, complete)`` a command definition file defines, None for any other file.
+    ``complete`` is False when the file may define more than the reader sees."""
+    from stack_intel.definition_files import Unreadable
+    from stack_intel.make_targets import MAKEFILE_NAMES, make_targets_from_bytes
+    from stack_intel.mise_tasks import config_file, mise_file_from_bytes
+    from stack_intel.package_manifest import package_scripts_from_bytes
+
+    base = posixpath.basename(name)
+    if base == "package.json":
+        scripts = package_scripts_from_bytes(name, data)
+        return None if isinstance(scripts, Unreadable) else ("script", scripts, True)
+    if base in MAKEFILE_NAMES:
+        targets = make_targets_from_bytes(data)
+        return "make", targets.targets, targets.opaque is None
+    if config_file(name) is not None:
+        mise = mise_file_from_bytes(name, data)
+        return None if isinstance(mise, Unreadable) else ("mise", mise.tasks, mise.opaque is None)
+    return None
+
+
+def removed_commands(
+    repo_root: Path, base: str, changes: Iterable[FileChange], limitations: list[dict[str, Any]]
+) -> list[RemovedCommand]:
+    """The commands each changed definition file defined at the base and defines no more.
+    A file that may define more than the reader sees (an include, a pattern rule)
+    proves nothing missing, so it removes nothing."""
+    out: list[RemovedCommand] = []
+    for change in changes:
+        old = None if change.status == "A" else git_history.show(repo_root, base, change.old_path or change.path)
+        if old is None or not is_definition_file(change.path):
+            continue
+        before = _definition_names(change.old_path or change.path, old)
+        if before is None:
+            continue
+        now: frozenset[str] = frozenset()
+        if change.status != "D":
+            try:
+                data = read_file_bytes(repo_root / change.path)
+            except OSError:
+                continue
+            after = _definition_names(change.path, data)
+            if after is None or not after[2]:
+                continue
+            now = after[1]
+        out.extend(RemovedCommand(before[0], name, change.path) for name in sorted(before[1] - now))
+    return out
+
+
+def write_inside(root: Path, rel: str, data: bytes) -> Path | None:
+    """Write ``data`` to a new file at ``root/rel``, never outside ``root`` (a resolved directory) and
+    never through a symlink; None, writing nothing, when ``rel`` is not a ``safe_path``, a directory on
+    the way is a symlink or not a directory, or the file exists."""
+    if not git_history.safe_path(rel):
+        return None
+    *parents, name = rel.split("/")
+    directory = root
+    try:
+        for part in parents:
+            directory = directory / part
+            with suppress(FileExistsError):
+                directory.mkdir()
+            if not stat.S_ISDIR(directory.lstat().st_mode):
+                return None
+        file = directory / name
+        if not file.resolve().is_relative_to(root):
+            return None
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        descriptor = os.open(file, flags, 0o644)
+    except OSError:
+        return None
+    with os.fdopen(descriptor, "wb") as out:
+        out.write(data)
+    return file
+
+
+def base_routes(repo_root: Path, backend: BackendConfig, base: str) -> tuple[tuple[str, str], ...] | None:
+    """The ``(method, path)`` of every route the app mounted at ``base``: the backend package, its
+    lock, Python version file and library capture are written from the base to a scratch directory
+    and analyzed as the work tree is. None when the base cannot be read or analyzed."""
+    from stack_intel import router_graph
+
+    package_dir = posixpath.normpath(posixpath.join(backend.root, *backend.package.split(".")))
+    listed = git_history.tree_files(repo_root, base, [package_dir])
+    if not listed:
+        return None
+    capture = backend.capture.file if backend.capture is not None else None
+    extras = [posixpath.normpath(path) for path in (backend.lock, backend.python_version_file, capture) if path]
+    contents = git_history.blob_contents(repo_root, base, [*listed, *extras])
+    with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch:
+        root = Path(scratch).resolve()
+        if any(write_inside(root, path, data) is None for path, data in contents.items()):
+            return None
+        try:
+            model = router_graph.build_backend_model(
+                root / backend.root,
+                backend.package,
+                backend.app,
+                root,
+                lock=backend.lock,
+                library=capture,
+                visible=set(contents),
+                python_version_file=backend.python_version_file,
+            )
+        except Exception:  # noqa: BLE001 - the base routes only ever prove a break; without them nothing is proven
+            return None
+    return tuple((route.method, route.path) for route in model.routes)

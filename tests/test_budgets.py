@@ -101,14 +101,15 @@ def computed(counts: Counts) -> tuple[int, int, int, int, int]:
 
 def test_a_warm_check_computes_nothing_and_an_edit_costs_its_own_file(checkout: Checkout) -> None:
     cold = checkout.counted(checkout.check)
-    sources = MODULES + FRONTEND_FILES
-    assert cold.code_words >= sources and cold.python_indexes >= MODULES and cold.doc_facts >= DOCS
+    assert cold.python_indexes >= MODULES and cold.doc_facts >= DOCS
+    # A Python file's words come from the parse that indexed it: only the other files are read for words.
+    assert FRONTEND_FILES <= cold.code_words < FRONTEND_FILES + 20
     assert (cold.backend_models, cold.di_builds) == (1, 1)
 
     assert computed(checkout.counted(checkout.check)) == (0, 0, 0, 0, 0)
 
     checkout.write("backend/service_backend/records/record_7.py", module(7) + "\nEXTRA = 1\n")
-    assert computed(checkout.counted(checkout.check)) == (1, 0, 1, 1, 1)
+    assert computed(checkout.counted(checkout.check)) == (0, 0, 1, 1, 1)
 
     checkout.write("docs/pages/page_3.md", DOC.format(i=3, next=4) + "\nMore.\n")
     assert computed(checkout.counted(checkout.check)) == (0, 1, 0, 0, 0)

@@ -140,7 +140,8 @@ def check(
                 files=tuple(file for file in agents.files if file in named),
             )
             for name in files:
-                if name not in agents.files and (report is None or name not in report.docs):
+                generated = () if report is None else [reference.doc for reference in report.file_references]
+                if name not in agents.files and (report is None or name not in report.docs) and name not in generated:
                     print(printable(f"{PROG}: {name} is not a checked doc or agent file; skipped"), file=err)
         elif report is None and not agents.files:
             print(f"{PROG}: {config_path} has no [docs] table and there are no agent files to check", file=err)

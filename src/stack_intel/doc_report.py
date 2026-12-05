@@ -168,6 +168,8 @@ class DocReport:
     # used them, so the lookup qualifies dotted names the same way.
     package_bindings: Mapping[str, frozenset[str]] = NO_BINDINGS
     only: frozenset[str] | None = None
+    # References of the generated files (the agent cards), which are not docs of the report.
+    file_references: tuple[Reference, ...] = ()
 
     @property
     def diagnostics(self) -> list[Problem]:
@@ -184,6 +186,7 @@ class DocReport:
     def references(self) -> Iterator[Reference]:
         for entry in self.docs.values():
             yield from entry.references
+        yield from self.file_references
 
     def reference_counts(self) -> dict[str, dict[str, int]]:
         """``{kind: {status: count}}``."""
@@ -230,6 +233,8 @@ _MESSAGE_HEADS: Mapping[tuple[str, str], str] = {
     ("route", "unmounted"): "route not mounted",
     ("symbol", "missing"): "symbol not found",
     ("command", "missing"): "command not found",
+    ("region", "stale"): "stale generated text",
+    ("region", "invalid_region"): "invalid generated region",
 }
 
 
@@ -262,7 +267,9 @@ def route_rows(rows: Iterable[Mapping[str, Any]]) -> tuple[RouteRow, ...]:
 def symbol_rows(symbols: Iterable[Any]) -> tuple[SymbolRow, ...]:
     """Accepts ``{name, kind, container, file, line, language}`` mappings and
     the ``(rel, PySymbol)`` / ``(rel, TsDecl)`` pairs that
-    ``SymbolIndex.python_symbols`` and ``typescript_decls`` return."""
+    ``SymbolIndex.python_symbols`` and ``typescript_decls`` return. Each
+    attribute a class's methods assign on ``self`` is a row of its own: a doc
+    names ``Class.attr`` for it as for a class variable."""
     out: list[SymbolRow] = []
     for item in symbols:
         if isinstance(item, Mapping):
@@ -279,6 +286,7 @@ def symbol_rows(symbols: Iterable[Any]) -> tuple[SymbolRow, ...]:
             )
             continue
         rel, symbol = item
+        language = "python" if rel.endswith(".py") else "typescript"
         out.append(
             SymbolRow(
                 name=symbol.name,
@@ -286,8 +294,13 @@ def symbol_rows(symbols: Iterable[Any]) -> tuple[SymbolRow, ...]:
                 container=symbol.container,
                 file=rel,
                 line=symbol.line,
-                language="python" if rel.endswith(".py") else "typescript",
+                language=language,
                 scope=getattr(symbol, "scope", "module"),
             )
+        )
+        owner = f"{symbol.container}.{symbol.name}" if symbol.container else symbol.name
+        out.extend(
+            SymbolRow(attr, "variable", owner, rel, symbol.line, language, "class")
+            for attr in getattr(symbol, "instance_attrs", ())
         )
     return tuple(out)

@@ -7,7 +7,7 @@ a ranking score for each candidate.
   come from the TypeScript compiler through the helper's ``facts`` mode, cached
   per file by ``ts_facts.FactsCache``. Kinds, scopes and the component rule are
   documented in docs/analysis.md, "Symbols".
-- **Python** (the configured ``backend.root``): module-level definitions (including bodies of
+- **Python** (every tracked file; ``backend.root`` decides module names under it): module-level definitions (including bodies of
   ``if``/``try``/``with``/``for``/``while``/``match`` and module-level loop and
   walrus targets), class members, and functions and classes nested in functions.
   Function-local variables are not indexed: Python has no declaration keyword,
@@ -29,7 +29,7 @@ import copy
 import fnmatch
 import functools
 import json
-import os
+import posixpath
 import re
 import sys
 import threading
@@ -37,16 +37,18 @@ import time
 import typing
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from stack_intel.cli import Context
 from stack_intel.code_paths import (
     PARSE_ERRORS,
     PY_SUFFIXES,
     TS_SUFFIXES,
+    FileStamp,
     SourceFile,
     cache_key,
     content_digest,
@@ -57,6 +59,7 @@ from stack_intel.code_paths import (
     read_python_source_with_digest,
     split_source_lines,
 )
+from stack_intel.code_words import PARALLEL_WORKERS, PYTHON_WORDS, CodeWords, python_tree_facts
 from stack_intel.config import Config, NotConfigured
 from stack_intel.fact_store import NO_STORE, Fact, FactStore
 from stack_intel.problems import Problem, diagnostic, limitation, partition
@@ -181,7 +184,6 @@ _CONTROL_FLOW: tuple[type, ...] = (
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _SIGNATURE_LIMIT = 300
 _VALUE_LIMIT = 80
-_INIT_METHODS = frozenset({"__init__", "__post_init__"})
 
 # Ranking (docs/analysis.md, "Symbols"): where a file lives, then how deep the definition sits.
 _SCOPE_PENALTY = {"object": 0.2, "local": 0.1, "class": 0.1}
@@ -193,10 +195,13 @@ _SCOPE_RANK = {scope: rank for rank, scope in enumerate(SCOPES)}
 class SymbolLayout:
     """Where the two sides live and which paths rank first, as ``config`` has them.
 
+    Python is indexed in every tracked file, ``[backend]`` or not; the backend
+    root only decides the module names under it and which files rank second.
     ``primary_prefixes`` are repository-relative path prefixes; a file under the
-    backend or frontend root but under none of them ranks second. A backend
-    root of ``.`` is the whole repository. A root is None when the config has
-    no table for that side: the side has no symbols.
+    backend or frontend root but under none of them ranks second, and with no
+    backend root every file does. A backend root of ``.`` is the whole
+    repository. The frontend root is None without ``[frontend]``: there are no
+    TypeScript symbols.
     """
 
     backend_root: str | None
@@ -214,6 +219,8 @@ class SymbolLayout:
 
     @property
     def secondary_prefixes(self) -> tuple[str, ...]:
+        if self.backend_root is None:
+            return ("",)
         roots = (root for root in (self.frontend_root, self.backend_root) if root is not None)
         return tuple("" if root == "." else f"{root}/" for root in roots)
 
@@ -265,8 +272,7 @@ class PySymbol:
     # (line, byte column) of the defining statement: finds the node again to build its header.
     node: tuple[int, int]
     # Class symbols only: each base as a dotted name (``typing.Protocol[T]`` is
-    # ``typing.Protocol``), and the attributes assigned on ``self`` in
-    # ``__init__`` and ``__post_init__``.
+    # ``typing.Protocol``), and the attributes its methods assign on ``self``.
     bases: tuple[str, ...] = ()
     instance_attrs: tuple[str, ...] = ()
 
@@ -289,8 +295,14 @@ class _PyEntry:
     problem: Problem | None
     # Local name -> where it was imported from, for resolving class bases.
     imports: dict[str, _Import] = field(default_factory=dict)
-    # Built on the first Protocol lookup; lives and dies with the file's entry.
+    # Built on the first Protocol lookup; lives and dies with the file's entry,
+    # and is rebuilt when the module name changes (an ``__init__.py`` appeared or went).
     classes: list[ClassRec] | None = None
+    module: str = ""
+    # The docs check's code words of the file, from the tree the index parsed; built only when asked for.
+    # ``words_attempted`` is set when they were asked for, so a file that does not parse is not parsed again.
+    words: CodeWords | None = None
+    words_attempted: bool = False
     # Headers built for answers so far, by ``PySymbol.node``; they go with the entry.
     signatures: dict[tuple[int, int], str] = field(default_factory=dict)
 
@@ -496,34 +508,99 @@ def _column(lines: list[str], line: int, col_offset: int) -> int:
     return len(text.encode("utf-8", "surrogatepass")[:col_offset].decode("utf-8", "replace")) + 1
 
 
-def _instance_attributes(node: ast.ClassDef) -> tuple[str, ...]:
-    """Attributes assigned on ``self`` in ``__init__`` and ``__post_init__`` (not in nested defs)."""
+# `for self.x in …`: a comprehension can hold one inside an expression, which the statement walk does not enter.
+_LOOP_RECEIVERS = re.compile(r"for\s*\(?\s*(\w+)\.")
+# Line breaks as ``ast`` counts them (``split_source_lines``).
+_LINE_BREAK = re.compile(r"\r\n|\r|\n")
+_NESTED_STATEMENTS: dict[type[ast.AST], tuple[str, ...]] = {
+    ast.If: ("body", "orelse"),
+    ast.For: ("body", "orelse"),
+    ast.AsyncFor: ("body", "orelse"),
+    ast.While: ("body", "orelse"),
+    ast.With: ("body",),
+    ast.AsyncWith: ("body",),
+    ast.Try: ("body", "handlers", "orelse", "finalbody"),
+    ast.TryStar: ("body", "handlers", "orelse", "finalbody"),
+    ast.ExceptHandler: ("body",),
+    ast.Match: ("cases",),
+    ast.match_case: ("body",),
+    ast.FunctionDef: ("body",),
+    ast.AsyncFunctionDef: ("body",),
+    ast.ClassDef: ("body",),
+}
+
+
+def _stored_attributes(target: ast.AST, receiver: str, found: dict[str, None]) -> None:
+    if isinstance(target, ast.Attribute):
+        if isinstance(target.value, ast.Name) and target.value.id == receiver:
+            found[target.attr] = None
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for element in target.elts:
+            _stored_attributes(element, receiver, found)
+    elif isinstance(target, ast.Starred):
+        _stored_attributes(target.value, receiver, found)
+
+
+def _whole_stores(method: ast.AST, receiver: str, found: dict[str, None]) -> None:
+    for node in ast.walk(method):
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.ctx, ast.Store)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == receiver
+        ):
+            found[node.attr] = None
+
+
+def _instance_attributes(node: ast.ClassDef, loops: Iterable[tuple[int, str]]) -> tuple[str, ...]:
+    """What each method assigns on its first parameter (``self``, or ``cls`` in a classmethod), nested
+    functions included. Only assignment targets are searched, because that is where a store can be; the
+    one exception is a comprehension target: a method whose receiver a ``loop_receivers`` entry inside
+    the class names is walked whole."""
+    end = node.end_lineno or node.lineno
+    receivers = {name for line, name in loops if node.lineno <= line <= end}
     found: dict[str, None] = {}
     for method in node.body:
-        if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) or method.name not in _INIT_METHODS:
+        if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        if not method.args.args:
+        positional = [*method.args.posonlyargs, *method.args.args]
+        if not positional:
             continue
-        receiver = method.args.args[0].arg
-        stack: list[ast.AST] = [node for node in method.body if not isinstance(node, (ast.Lambda, *_DEFS))]
+        receiver = positional[0].arg
+        if receiver in receivers:
+            _whole_stores(method, receiver, found)
+            continue
+        stack: list[ast.AST] = list(method.body)
         while stack:
             current = stack.pop()
-            if (
-                isinstance(current, ast.Attribute)
-                and isinstance(current.ctx, ast.Store)
-                and isinstance(current.value, ast.Name)
-                and current.value.id == receiver
-            ):
-                found[current.attr] = None
-            stack.extend(
-                child for child in ast.iter_child_nodes(current) if not isinstance(child, (ast.Lambda, *_DEFS))
-            )
+            if isinstance(current, ast.Assign):
+                for target in current.targets:
+                    _stored_attributes(target, receiver, found)
+            elif isinstance(current, (ast.AnnAssign, ast.AugAssign, ast.For, ast.AsyncFor)):
+                _stored_attributes(current.target, receiver, found)
+            elif isinstance(current, (ast.With, ast.AsyncWith)):
+                for item in current.items:
+                    if item.optional_vars is not None:
+                        _stored_attributes(item.optional_vars, receiver, found)
+            for attribute in _NESTED_STATEMENTS.get(type(current), ()):
+                stack.extend(getattr(current, attribute))
     return tuple(found)
 
 
-def index_python_module(tree: ast.Module, lines: list[str]) -> list[PySymbol]:
-    """Every indexed Python definition in one module, in source order of discovery."""
-    indexer = _PyIndexer(lines)
+def loop_receivers(text: str) -> tuple[tuple[int, str], ...]:
+    """``(line, name)`` of each ``for name.attr`` in ``text``: a superset of the comprehension targets that store on a name."""
+    found: list[tuple[int, str]] = []
+    line, previous = 1, 0
+    for match in _LOOP_RECEIVERS.finditer(text):
+        line += len(_LINE_BREAK.findall(text, previous, match.start()))
+        previous = match.start()
+        found.append((line, match.group(1)))
+    return tuple(found)
+
+
+def index_python_module(tree: ast.Module, text: str) -> list[PySymbol]:
+    """Every indexed Python definition in one module (``tree`` parsed from ``text``), in source order of discovery."""
+    indexer = _PyIndexer(text)
     indexer.definitions(tree.body, "module", None)
     return indexer.out
 
@@ -531,8 +608,10 @@ def index_python_module(tree: ast.Module, lines: list[str]) -> list[PySymbol]:
 class _PyIndexer:
     """One module's definitions, collected by a walk that tracks scope."""
 
-    def __init__(self, lines: list[str]) -> None:
-        self.lines = lines
+    def __init__(self, text: str) -> None:
+        # Columns need the lines only where a byte offset and a code point differ.
+        self.lines = None if text.isascii() else split_source_lines(text)
+        self.loops = loop_receivers(text)
         self.out: list[PySymbol] = []
         # Enum classes seen so far, so a subclass of one is an enum too.
         self.enums: set[str] = set()
@@ -556,7 +635,11 @@ class _PyIndexer:
                 kind=kind,
                 line=line,
                 end_line=getattr(node, "end_lineno", None),
-                column=_column(self.lines, line, getattr(anchor, "col_offset", 0)),
+                column=(
+                    getattr(anchor, "col_offset", 0) + 1
+                    if self.lines is None
+                    else _column(self.lines, line, getattr(anchor, "col_offset", 0))
+                ),
                 scope=scope,
                 container=container,
                 node=(getattr(node, "lineno", 0), getattr(node, "col_offset", 0)),
@@ -582,7 +665,7 @@ class _PyIndexer:
             scope,
             container,
             bases=tuple(filter(None, (_dotted_name(base) for base in node.bases))),
-            instance_attrs=_instance_attributes(node),
+            instance_attrs=_instance_attributes(node, self.loops),
         )
         qualname = f"{container}.{node.name}" if scope == "class" and container else node.name
         self.definitions(node.body, "class", qualname)
@@ -703,36 +786,53 @@ class _PyFacts:
 PY_FACTS = Fact("symbol_resolve.index_python_file", _PyFacts)
 
 
+class _Indexed(NamedTuple):
+    by_name: dict[str, list[PySymbol]]
+    problem: Problem | None
+    content_hash: str | None
+    imports: dict[str, _Import]
+    words: CodeWords | None
+
+
 def _index_python_file(
-    source: SourceFile, *, digest: bool = False, store: FactStore = NO_STORE
-) -> tuple[dict[str, list[PySymbol]], Problem | None, str | None, dict[str, _Import]]:
-    """``(symbols by name, problem, digest, imports)``; with ``digest`` or a
-    ``store``, the SHA-256 of exactly the bytes indexed, from the same read
-    (None when the read failed). With a ``store``, the index of a file that
-    parsed is kept there under that digest and taken from it the next time."""
+    source: SourceFile, *, digest: bool = False, words: bool = False, store: FactStore = NO_STORE
+) -> _Indexed:
+    """The file's symbols by name, problem and imports; with ``digest`` or a
+    ``store``, the SHA-256 of exactly the bytes indexed, from the same read (None when the read failed). With
+    ``words``, the code words come from the same parse, so the docs check does not parse the file
+    again; they are None when the file did not parse or was not asked for.
+
+    With a ``store``, the index of a file that parsed is kept there under that
+    digest, and its words under the same digest in the row the docs check
+    reads (``code_words.PYTHON_WORDS``); a file whose rows are both there is
+    not parsed."""
     if digest or store is not NO_STORE:
         text, content_hash, problem = read_python_source_with_digest(source.path, source.rel, stage=STAGE)
     else:
         (text, problem), content_hash = read_python_source(source.path, source.rel, stage=STAGE), None
     if text is None:
-        return {}, problem, content_hash, {}
-    if store is not NO_STORE and content_hash is not None:
-        stored = PY_FACTS.load(store, content_hash)
-        if stored is not None:
-            return {name: list(symbols) for name, symbols in stored.symbols}, None, content_hash, dict(stored.imports)
+        return _Indexed({}, problem, content_hash, {}, None)
+    stored = PY_FACTS.load(store, content_hash) if content_hash is not None else None
+    stored_words = PYTHON_WORDS.load(store, content_hash) if words and content_hash is not None else None
+    if stored is not None and (stored_words is not None or not words):
+        by_name = {name: list(symbols) for name, symbols in stored.symbols}
+        return _Indexed(by_name, None, content_hash, dict(stored.imports), stored_words)
     try:
         tree = ast.parse(text, filename=source.rel)
     except PARSE_ERRORS as exc:
         problem = diagnostic("parse_failed", stage=STAGE, step="parse file", file=source.rel, exc=exc)
-        return {}, problem, content_hash, {}
+        return _Indexed({}, problem, content_hash, {}, None)
     by_name: dict[str, list[PySymbol]] = {}
-    for symbol in index_python_module(tree, split_source_lines(text)):
+    for symbol in index_python_module(tree, text):
         by_name.setdefault(symbol.name, []).append(symbol)
     imports = _module_imports(tree)
+    found_words = python_tree_facts(tree) if words else None
     if content_hash is not None:
         facts = _PyFacts(tuple((name, tuple(symbols)) for name, symbols in by_name.items()), tuple(imports.items()))
         PY_FACTS.save(store, content_hash, facts)
-    return by_name, None, content_hash, imports
+        if found_words is not None:
+            PYTHON_WORDS.save(store, content_hash, found_words)
+    return _Indexed(by_name, None, content_hash, imports, found_words)
 
 
 # ── Ranking ──────────────────────────────────────────────────────────────
@@ -789,32 +889,28 @@ def normalize_kind_filter(kind_filter: str | None) -> str | None:
 
 def configured_side(config: Config, side: str) -> tuple[str, Problem | None]:
     """The side a ``side`` search covers under ``config``, and the
-    `not_configured` limitation when ``both`` narrowed to the one side
-    configured. Raises `NotConfigured` when no side it names is configured."""
-    if side != "both":
-        config.require(side)
+    `not_configured` limitation when ``both`` narrowed to Python because the
+    config has no ``[frontend]``. Python needs no table; ``frontend`` without
+    one raises `NotConfigured`."""
+    if side == "frontend":
+        config.require("frontend")
+    if side != "both" or config.frontend is not None:
         return side, None
-    missing = config.missing("backend", "frontend")
-    if not missing:
-        return side, None
-    if len(missing) == 2:
-        raise NotConfigured(missing, config.display)
-    searched, what = ("frontend", "Python") if missing == ("backend",) else ("backend", "TypeScript")
     note = limitation(
         "not_configured",
         stage=STAGE,
         file=config.display,
         line=None,
-        message=f"no [{missing[0]}] table: {what} definitions were not searched",
+        message="no [frontend] table: TypeScript definitions were not searched",
     )
-    return searched, note
+    return "backend", note
 
 
 # ── Index ────────────────────────────────────────────────────────────────
 
 
 class SymbolIndex:
-    """Symbol lookup over the backend root (Python) and the frontend root (TS/JS).
+    """Symbol lookup over every Python file in the repository and the frontend root (TS/JS).
 
     Owns the per-file Python index; TypeScript declarations come from the shared
     ``FactsCache``. Each query walks its roots, so new and deleted files are seen
@@ -854,17 +950,29 @@ class SymbolIndex:
 
     # Python ----------------------------------------------------------------
 
-    def _python_entry(self, source: SourceFile) -> _PyEntry:
+    def _python_entry(self, source: SourceFile, *, words: bool = False) -> _PyEntry:
         key = cache_key(source.path)
         entry = self._py.get(key)
-        if entry is not None and self._entry_still_valid(entry, source):
+        if entry is not None and self._entry_still_valid(entry, source) and (entry.words_attempted or not words):
             return entry
         racy = is_racy(source.stamp, self._clock())
-        by_name, problem, content_hash, imports = _index_python_file(source, digest=racy, store=self._store)
-        entry = _PyEntry(source.stamp, racy, content_hash if racy else None, by_name, problem, imports)
+        indexed = _index_python_file(source, digest=racy, words=words, store=self._store)
+        content_hash = indexed.content_hash if racy else None
+        entry = _PyEntry(
+            source.stamp,
+            racy,
+            content_hash,
+            indexed.by_name,
+            indexed.problem,
+            indexed.imports,
+            words=indexed.words,
+            words_attempted=words,
+        )
         # A read failure can clear without a stamp change (permissions), and a
         # racy entry without a hash cannot be validated later.
-        if not (problem is not None and problem.step == "read file") and not (racy and content_hash is None):
+        if not (indexed.problem is not None and indexed.problem.step == "read file") and not (
+            racy and content_hash is None
+        ):
             self._py[key] = entry
         return entry
 
@@ -882,28 +990,57 @@ class SymbolIndex:
             entry.content_hash = None
         return True
 
-    def _python_files(self, problems: list[Problem]) -> list[tuple[SourceFile, _PyEntry]]:
-        root = self.backend_root
-        if root is None:
-            return []
+    def _module_name(self, source: SourceFile, package_dirs: AbstractSet[str]) -> str:
+        """The dotted name Python imports the file by.
+
+        Under the backend root that is its path from the root. Elsewhere the
+        import root is the first directory up the tree without an
+        ``__init__.py`` (``package_dirs`` holds those that have one), so
+        ``src/pkg/mod.py`` is ``pkg.mod`` and a loose script is its stem. A
+        path that is no module name falls back to the repository path.
+        """
+        backend_root = self.backend_root
+        if backend_root is not None and source.path.is_relative_to(backend_root):
+            import_root = backend_root
+        else:
+            directory = posixpath.dirname(source.rel)
+            while directory and directory in package_dirs:
+                directory = posixpath.dirname(directory)
+            import_root = self.repo_root / directory
+        return module_name_for(source.path, import_root) or source.rel
+
+    def _python_files(self, problems: list[Problem], *, words: bool = False) -> list[tuple[SourceFile, _PyEntry]]:
+        root = self.repo_root
         files = iter_source_files(
             root, PY_SUFFIXES, self.repo_root, problems, stage=STAGE, visible=self._visible_files()
         )
-        entries = []
-        for source in files:
+        package_dirs = {posixpath.dirname(f.rel) for f in files if f.path.name == "__init__.py"}
+
+        def build(source: SourceFile) -> _PyEntry | Problem:
             try:
-                entry = self._python_entry(source)
+                return self._python_entry(source, words=words)
             except Exception as exc:  # noqa: BLE001 - one file must not stop the index
-                problems.append(
-                    diagnostic("analysis_failed", stage=STAGE, step="index symbols", file=source.rel, exc=exc)
-                )
+                return diagnostic("analysis_failed", stage=STAGE, step="index symbols", file=source.rel, exc=exc)
+
+        # Threads only on a free-threaded Python: under the GIL the parse and walk are serial anyway.
+        if sys._is_gil_enabled():
+            built = list(map(build, files))
+        else:
+            with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
+                built = list(pool.map(build, files))
+        entries = []
+        for source, entry in zip(files, built, strict=True):
+            if isinstance(entry, Problem):
+                problems.append(entry)
                 continue
             if entry.problem is not None:
                 problems.append(entry.problem)
+            module = self._module_name(source, package_dirs)
+            if entry.module != module:
+                entry.module, entry.classes = module, None
             entries.append((source, entry))
         seen = {cache_key(source.path) for source in files}
-        prefix = cache_key(root) + os.sep
-        for key in [k for k in self._py if k.startswith(prefix) and k not in seen]:
+        for key in [k for k in self._py if k not in seen]:
             del self._py[key]
         return entries
 
@@ -915,8 +1052,7 @@ class SymbolIndex:
         function-local class shares it with a module-level one.
         """
         if entry.classes is None:
-            backend_root = self.backend_root
-            module = (module_name_for(source.path, backend_root) if backend_root is not None else None) or source.rel
+            module = entry.module
             is_package = source.path.name == "__init__.py"
             symbols = [symbol for group in entry.by_name.values() for symbol in group]
             classes = sorted(
@@ -1041,15 +1177,33 @@ class SymbolIndex:
         self._annotate_protocols(out, entries)
         return out
 
+    def python_index(
+        self, problems: list[Problem]
+    ) -> tuple[list[tuple[str, PySymbol]], list[tuple[str, FileStamp, CodeWords]]]:
+        """``python_symbols`` plus the code words of every indexed file that parses and whose stamp is
+        settled, as ``(rel, stamp, words)``: both come from one parse and one walk of the repository."""
+        with self._lock:
+            entries = self._python_files(problems, words=True)
+            words = [
+                (source.rel, source.stamp, entry.words)
+                for source, entry in entries
+                if entry.words is not None and not entry.racy
+            ]
+            return self._symbols(entries), words
+
     def python_symbols(self, problems: list[Problem]) -> list[tuple[str, PySymbol]]:
         """Every indexed Python symbol as ``(rel, symbol)``."""
         with self._lock:
-            return [
-                (source.rel, symbol)
-                for source, entry in self._python_files(problems)
-                for symbols in entry.by_name.values()
-                for symbol in symbols
-            ]
+            return self._symbols(self._python_files(problems))
+
+    @staticmethod
+    def _symbols(entries: list[tuple[SourceFile, _PyEntry]]) -> list[tuple[str, PySymbol]]:
+        return [
+            (source.rel, symbol)
+            for source, entry in entries
+            for symbols in entry.by_name.values()
+            for symbol in symbols
+        ]
 
     def python_symbol_signatures(self, problems: list[Problem]) -> list[tuple[str, PySymbol, str]]:
         """Every indexed Python symbol as ``(rel, symbol, signature)``: builds every header, for the dump."""
@@ -1213,7 +1367,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("name", nargs="?", help="exact symbol name")
     target.add_argument("--dump-ts", action="store_true", help="every TypeScript declaration under the frontend root")
-    target.add_argument("--dump-py", action="store_true", help="every Python symbol under the backend root")
+    target.add_argument("--dump-py", action="store_true", help="every Python symbol in the repository")
     parser.add_argument("--side", choices=SIDES, default="both")
     parser.add_argument("--kind", choices=(*SYMBOL_KINDS, "none"))
     parser.add_argument("--file-hint")
@@ -1240,7 +1394,6 @@ def _cli_body(args: argparse.Namespace, index: SymbolIndex, config: Config) -> t
         ]
         return _dump_body(problems, "decls", rows), problems
     if args.dump_py:
-        config.require_backend()
         rows = [
             {"file": rel, **_without_node(symbol), "signature": signature, "is_test": is_test_path(rel)}
             for rel, symbol, signature in index.python_symbol_signatures(problems)

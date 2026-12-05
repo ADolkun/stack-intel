@@ -26,6 +26,7 @@ from __future__ import annotations
 import ast
 import builtins
 import io
+import os
 import posixpath
 import re
 import tokenize
@@ -38,6 +39,9 @@ from stack_intel.code_paths import PARSE_ERRORS, bytes_digest
 from stack_intel.doc_rules import STAGE
 from stack_intel.fact_store import NO_STORE, Fact, FactStore
 from stack_intel.problems import Problem, diagnostic
+
+# More threads stopped helping at 4 on a 14-core Mac.
+PARALLEL_WORKERS = min(8, os.process_cpu_count() or 1)
 
 # Code files whose identifiers count. Lockfiles are left out: they list package
 # names, not code, and would make almost any word resolve.
@@ -236,6 +240,14 @@ def python_tree_words(tree: ast.AST) -> CodeWords:
     return CodeWords(frozenset(words), frozenset(dotted))
 
 
+def python_tree_facts(tree: ast.Module) -> CodeWords:
+    """``python_tree_words`` plus what the module binds at top level: everything
+    ``python_words`` returns for source that parses, from a tree another reader
+    already built."""
+    words = python_tree_words(tree)
+    return CodeWords(words.words, words.dotted, top_level(tree))
+
+
 def python_words(rel: str, text: str, *, stage: str = STAGE) -> tuple[CodeWords, list[Problem]]:
     """Words of Python source. A file that does not parse yields a
     ``parse_failed`` diagnostic and falls back to ``plain_words``, which also
@@ -245,8 +257,7 @@ def python_words(rel: str, text: str, *, stage: str = STAGE) -> tuple[CodeWords,
         tree = ast.parse(text, filename=rel)
     except PARSE_ERRORS as exc:
         return plain_words(text), [diagnostic("parse_failed", stage=stage, step="parse file", file=rel, exc=exc)]
-    words = python_tree_words(tree)
-    return CodeWords(words.words, words.dotted, top_level(tree)), []
+    return python_tree_facts(tree), []
 
 
 def code_words(rel: str, text: str, *, stage: str = STAGE) -> tuple[CodeWords, list[Problem]]:

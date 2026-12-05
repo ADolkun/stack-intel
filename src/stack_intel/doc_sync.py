@@ -1,0 +1,342 @@
+"""``stack-intel doc-sync [DOC...] [--check]``: write what stack-intel generates.
+
+This is the one command that writes docs. It rewrites the text between the
+markers of each generated region (``doc_regions``) and writes the two agent
+card files (``agent_card``), and nothing else: a byte outside a marked region
+or outside a card file is never touched, and a region that is already current
+is not rewritten, so a second run changes nothing.
+
+A DOC is a repository-relative path: a Markdown file whose regions to sync, or
+a card file. Without DOCs it syncs the card files and the regions of every doc
+in scope, the agent instruction files included.
+
+A target is refused, with the reason and the fix, when it is not a regular file
+inside the repository (a symlink out of it, a FIFO, a device), is not UTF-8, has
+line ends other than ``\\n`` and ``\\r\\n``, or holds an invalid region. A file
+keeps its mode, byte-order mark, line ends and final newline; a symlink that
+leads to another target inside the repository (``CLAUDE.md`` to ``AGENTS.md``)
+updates that target once. The new content is written to a temporary file in the
+same directory and moved over the target after checking that the target still
+holds what was read.
+
+Exit codes: 0 when everything is current or was written; 1 with ``--check``
+when something would change; 2 when a target was refused or the command could
+not run.
+"""
+
+from __future__ import annotations
+
+import argparse
+import codecs
+import contextlib
+import json
+import os
+import re
+import stat
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, TextIO
+
+from stack_intel import agent_card, agent_files, markdown_facts
+from stack_intel.config import AgentsConfig, Config
+from stack_intel.doc_regions import DEFAULT_STALE_FIX, MARKER_PREFIX, Generated, Region, same_file, same_lines
+from stack_intel.doc_rules import is_markdown, matches_any
+from stack_intel.file_reads import RefusedFile, read_regular_file
+from stack_intel.repo_files import RepoFiles, RepoFilesError, list_repo_files
+
+if TYPE_CHECKING:
+    from stack_intel.cli import Context
+
+EXIT_OK = 0
+EXIT_STALE = 1
+EXIT_REFUSED = 2
+
+PROG = "doc-sync"
+NEW_FILE_MODE = 0o644
+_BARE_CR = re.compile(r"\r(?!\n)")
+
+
+class Refused(Exception):
+    """A target doc-sync does not write. ``line`` is 1 unless a marker is at fault."""
+
+    def __init__(self, rel: str, reason: str, fix: str, line: int = 1) -> None:
+        self.rel, self.line, self.reason, self.fix = rel, line, reason, fix
+        super().__init__(f"{rel}:{line}: {reason}. Fix: {fix}")
+
+
+class ChangedUnderUs(Refused):
+    def __init__(self, rel: str, fix: str) -> None:
+        super().__init__(rel, "it changed while doc-sync was writing it, so it was left as it is", fix)
+
+
+@dataclass(frozen=True)
+class Plan:
+    """One file to write: ``before`` is None when it does not exist yet.
+    ``changes`` are the ``(line, what)`` that differ."""
+
+    rel: str
+    target: Path
+    before: bytes | None
+    after: bytes
+    mode: int
+    changes: tuple[tuple[int, str], ...]
+    fix: str = DEFAULT_STALE_FIX
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "docs",
+        nargs="*",
+        metavar="DOC",
+        help="a Markdown file whose regions to sync, or a card file (default: the card files and every doc in scope)",
+    )
+    parser.add_argument("--check", action="store_true", help="write nothing; exit 1 when something would change")
+
+
+def _locate(root: Path, rel: str) -> tuple[Path, bytes]:
+    """The resolved target of ``rel`` and its bytes, read as the checks read a repository file."""
+    path = root / rel
+    if not Path(os.path.realpath(path)).is_relative_to(os.path.realpath(root)):
+        what = "is a symlink that points outside the repository" if path.is_symlink() else "is outside the repository"
+        raise Refused(rel, what, "name a file inside the repository")
+    try:
+        data = read_regular_file(path, root)
+    except RefusedFile as exc:
+        raise Refused(
+            rel, f"cannot be synced: {exc}", "keep generated regions in regular files inside the repository"
+        ) from exc
+    except FileNotFoundError as exc:
+        raise Refused(rel, "does not exist", "name an existing file") from exc
+    except OSError as exc:
+        raise Refused(rel, f"cannot be read ({exc.strerror or exc})", "check the file's permissions") from exc
+    return Path(os.path.realpath(path)), data
+
+
+def _decode(rel: str, data: bytes) -> tuple[bool, str]:
+    bom = data.startswith(codecs.BOM_UTF8)
+    try:
+        text = data[len(codecs.BOM_UTF8) :].decode("utf-8") if bom else data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        line = data.count(b"\n", 0, exc.start) + 1
+        raise Refused(
+            rel,
+            "is not UTF-8 text, so doc-sync does not touch it",
+            "save it as UTF-8, or keep generated regions out of it",
+            line,
+        ) from exc
+    if _BARE_CR.search(text):
+        raise Refused(rel, "has line ends other than LF and CRLF", "convert the file to LF or CRLF line ends")
+    return bom, text
+
+
+@dataclass(frozen=True)
+class Doc:
+    """A Markdown file as read for syncing."""
+
+    rel: str
+    target: Path
+    data: bytes
+    bom: bool
+    text: str
+    regions: tuple[Region, ...]
+
+
+def read_doc(root: Path, rel: str) -> Doc:
+    """``rel`` read and parsed; ``Refused`` when doc-sync must not write it."""
+    target, data = _locate(root, rel)
+    bom, text = _decode(rel, data)
+    facts, _ = markdown_facts.doc_facts_from_text(rel, text)
+    if facts is None:
+        raise Refused(rel, "could not be parsed as Markdown", "fix the file, then run doc-sync again")
+    if facts.region_problems:
+        first = facts.region_problems[0]
+        raise Refused(rel, f"has an invalid generated region ({first.message})", first.fix, first.line)
+    return Doc(rel, target, data, bom, text, facts.regions)
+
+
+def plan_doc(doc: Doc, generated: Generated) -> Plan | None:
+    """The write that brings the regions of ``doc`` up to date, or None when they are current."""
+    lines = doc.text.split("\n")
+    changes: list[tuple[int, str]] = []
+    for region in sorted(doc.regions, key=lambda region: region.begin, reverse=True):
+        body = generated.body(region.kind)
+        if body is None or same_lines(body, region.body):
+            continue
+        lines[region.begin : region.end - 1] = _body_lines(lines[region.begin - 1], body)
+        changes.append((region.begin, f"{region.kind} region"))
+    if not changes:
+        return None
+    after = (codecs.BOM_UTF8 if doc.bom else b"") + "\n".join(lines).encode()
+    mode = stat.S_IMODE(os.stat(doc.target).st_mode)
+    return Plan(doc.rel, doc.target, doc.data, after, mode, tuple(sorted(changes)), generated.fix)
+
+
+def _body_lines(begin_line: str, body: str) -> list[str]:
+    """The lines of a body, ended as the begin marker's line is."""
+    end = "\r" if begin_line.endswith("\r") else ""
+    return [line + end for line in body.split("\n")] if body else []
+
+
+def plan_card(root: Path, rel: str, expected: str, fix: str = DEFAULT_STALE_FIX) -> Plan | None:
+    """The write of a card file, or None when it already holds ``expected`` (line ends aside)."""
+    after = expected.encode()
+    path = root / rel
+    if not os.path.lexists(path):
+        parent = Path(os.path.realpath(path.parent))
+        if not parent.is_relative_to(os.path.realpath(root)):
+            raise Refused(rel, "its directory leads outside the repository", "keep the card inside the repository")
+        return Plan(rel, parent / path.name, None, after, NEW_FILE_MODE, ((1, "file"),), fix)
+    target, data = _locate(root, rel)
+    if same_file(data, expected):
+        return None
+    return Plan(rel, target, data, after, stat.S_IMODE(os.stat(target).st_mode), ((1, "file"),), fix)
+
+
+def _current(target: Path) -> bytes | None:
+    try:
+        return target.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _discard(name: str | None) -> None:
+    if name is not None:
+        with contextlib.suppress(OSError):
+            os.unlink(name)
+
+
+def write(plan: Plan) -> None:
+    """Write ``plan.after`` over its target atomically. ``ChangedUnderUs`` when the target no longer
+    holds ``before``; ``Refused`` when the directory or the file cannot be written."""
+    name: str | None = None
+    try:
+        plan.target.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(dir=plan.target.parent, prefix=f".{plan.target.name}.", suffix=".tmp")
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(plan.after)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(name, plan.mode)
+        if _current(plan.target) != plan.before:
+            raise ChangedUnderUs(plan.rel, plan.fix)
+        os.replace(name, plan.target)
+    except OSError as exc:
+        _discard(name)
+        raise Refused(
+            plan.rel,
+            f"cannot be written ({exc.strerror or exc})",
+            "make the file and its directory writable, then run doc-sync again",
+        ) from exc
+    except BaseException:
+        _discard(name)
+        raise
+
+
+def _candidates(root: Path, files: RepoFiles, config: Config) -> list[str]:
+    """Every doc in scope and every agent instruction file, except the card files."""
+    scope = config.docs.scope if config.docs is not None else ()
+    instruction = agent_files.instruction_scope(root, files, config.agents or AgentsConfig())
+    found = {*instruction, *(rel for rel in files.files if is_markdown(rel) and matches_any(rel, scope))}
+    return sorted(found - set(agent_card.CARD_FILES))
+
+
+def _holds_markers(root: Path, rel: str) -> bool:
+    try:
+        return b"stack-intel:" in read_regular_file(root / rel, root)
+    except OSError:
+        return False
+
+
+def _plans(root: Path, config: Config, generated: Generated, docs: list[str]) -> tuple[list[Plan], list[Refused], bool]:
+    """``(plans, refusals, whether any doc holds an agents region)``."""
+    cards = dict(generated.files)
+    plans: dict[Path, Plan] = {}
+    refused: list[Refused] = []
+    if not docs:
+        files = list_repo_files(root)
+        docs = [*cards, *(rel for rel in _candidates(root, files, config) if _holds_markers(root, rel))]
+    has_agents_region = False
+    for rel in docs:
+        try:
+            if rel in cards:
+                plan = plan_card(root, rel, cards[rel], generated.fix)
+            else:
+                doc = read_doc(root, rel)
+                has_agents_region = has_agents_region or any(r.kind == agent_card.ROUTING_KIND for r in doc.regions)
+                plan = plan_doc(doc, generated)
+        except Refused as exc:
+            refused.append(exc)
+            continue
+        if plan is not None and plan.target not in plans:
+            plans[plan.target] = plan
+    return list(plans.values()), refused, has_agents_region
+
+
+def _normalize_docs(root: Path, docs: list[str]) -> list[str]:
+    """Repository-relative POSIX paths; a path outside the repository is refused later by name."""
+    resolved = os.path.realpath(root)
+    out: list[str] = []
+    for doc in docs:
+        path = Path(doc)
+        if path.is_absolute() and Path(os.path.realpath(path.parent)).is_relative_to(resolved):
+            doc = (Path(os.path.realpath(path.parent)) / path.name).relative_to(resolved).as_posix()
+        out.append(doc)
+    return out
+
+
+def _budget_warnings(config: Config) -> list[str]:
+    cards = agent_card.generated(config).files
+    out: list[str] = []
+    for rel, text in cards:
+        limit = agent_card.CARD_BUDGETS[rel]
+        size = len(json.loads(text)["hookSpecificOutput"]["additionalContext"]) if rel.endswith(".json") else len(text)
+        if size > limit:
+            out.append(f"{rel} is {size} characters, over its {limit} budget; shorten [agents] launcher")
+    block = agent_card.render_routing(config)
+    if len(block) > agent_card.ROUTING_MAX_CHARS or agent_card.content_lines(block) > agent_card.ROUTING_MAX_LINES:
+        out.append(
+            f"the agents region is {len(block)} characters, over its {agent_card.ROUTING_MAX_CHARS} budget; shorten [agents] launcher"
+        )
+    return out
+
+
+def sync(root: Path, config: Config, docs: list[str], *, check: bool, out: TextIO, err: TextIO) -> int:
+    generated = agent_card.generated(config)
+    try:
+        plans, refused, has_agents_region = _plans(root, config, generated, _normalize_docs(root, docs))
+    except RepoFilesError as exc:
+        print(f"{PROG}: {exc}", file=err)
+        return EXIT_REFUSED
+    for plan in plans:
+        if check:
+            for line, what in plan.changes:
+                print(f"{plan.rel}:{line}: stale generated {what}. Fix: {plan.fix}", file=out)
+            continue
+        try:
+            write(plan)
+        except Refused as exc:
+            refused.append(exc)
+        else:
+            print(f"{plan.rel}: updated {', '.join(what for _, what in plan.changes)}", file=out)
+    for exc in refused:
+        print(f"{exc.rel}:{exc.line}: {exc.reason}. Fix: {exc.fix}", file=err)
+    for warning in _budget_warnings(config):
+        print(f"{PROG}: {warning}", file=err)
+    if plans and not docs and not check and not has_agents_region and not refused:
+        root_doc = next((rel for rel in ("AGENTS.md", "CLAUDE.md") if (root / rel).is_file()), None)
+        if root_doc is not None:
+            begin, end = (f"<!-- {MARKER_PREFIX}{verb} {agent_card.ROUTING_KIND} -->" for verb in ("begin", "end"))
+            print(
+                f"{PROG}: {root_doc} has no agents region; add `{begin}` and `{end}` on lines of their own "
+                "where the routing block belongs, then run doc-sync again",
+                file=err,
+            )
+    if refused:
+        return EXIT_REFUSED
+    return EXIT_STALE if check and plans else EXIT_OK
+
+
+def run(args: argparse.Namespace, context: Context) -> int:
+    return sync(context.repo_root, context.config, list(args.docs), check=args.check, out=sys.stdout, err=sys.stderr)

@@ -21,7 +21,6 @@ runs on every report.
 
 from __future__ import annotations
 
-import os
 import posixpath
 import re
 import threading
@@ -33,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from stack_intel import agent_json, git_history
+from stack_intel import agent_json, doc_regions, git_history
 from stack_intel.agent_names import NO_NAMES, AgentNames, read_names
 from stack_intel.code_paths import (
     FileStamp,
@@ -48,6 +47,7 @@ from stack_intel.code_words import (
     EMPTY,
     IMPORT_ROOTS,
     NO_MODULES,
+    PARALLEL_WORKERS,
     CodeWords,
     ModuleBindings,
     TopLevel,
@@ -104,7 +104,7 @@ from stack_intel.doc_rules import (
     symbol_mention,
 )
 from stack_intel.fact_store import NO_STORE, FactStore
-from stack_intel.file_reads import NotRegularFile, read_regular_text, regular_file_stat
+from stack_intel.file_reads import NotRegularFile, read_regular_file, read_regular_text, regular_file_stat
 from stack_intel.git_history import HistoryReader, remote_slugs
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
 from stack_intel.markdown_facts import CodeSpan, DocFacts, Fence, read_doc_facts
@@ -124,9 +124,6 @@ from stack_intel.repo_files import RepoFiles
 FRONTEND_LIMITATION_KIND = "frontend_definitions_unavailable"
 
 _STAT_ERRORS: tuple[type[Exception], ...] = (OSError,)
-
-# More threads stopped helping at 4 on a 14-core Mac.
-_PREFETCH_WORKERS = min(8, os.process_cpu_count() or 1)
 
 
 # ── Cache ────────────────────────────────────────────────────────────────
@@ -340,6 +337,19 @@ class DocIndex:
                 for key in [k for k in self._words if k not in keep_words]:
                     del self._words[key]
 
+    def seed_words(self, rel: str, stamp: FileStamp, words: CodeWords) -> None:
+        """Code words another reader built from this stamp's content (the symbol
+        index, from the tree it parsed), unless a valid entry is there already.
+        A package's ``__init__.py`` gets its bindings from the same words."""
+        with self._lock:
+            entry = self._words.get(rel)
+            if entry is None or entry.stamp != stamp:
+                self._words[rel] = _Entry(stamp, False, None, words, ())
+            if words.top is not None and posixpath.basename(rel) == "__init__.py":
+                bound = self._bindings.get(rel)
+                if bound is None or bound.stamp != stamp:
+                    self._bindings[rel] = _Entry(stamp, False, None, words.top.names, ())
+
     def _prefetch(self, docs: Iterable[str], code: Iterable[str]) -> None:
         """Loads a report's docs and code words on threads, so its walk finds
         them cached; the walk still collects their problems from the cache.
@@ -347,7 +357,7 @@ class DocIndex:
         check uses one). The caller holds the lock for the whole report."""
         jobs = [(self._docs, rel, self._load_doc, None) for rel in docs]
         jobs += [(self._words, rel, self._load_words, EMPTY) for rel in code]
-        with ThreadPoolExecutor(max_workers=_PREFETCH_WORKERS) as pool:
+        with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
             for _ in pool.map(lambda job: self._cached(job[0], job[1], job[2], [], job[3]), jobs):
                 pass
 
@@ -696,6 +706,8 @@ class _Run:
             facts = self.facts(doc)
             checks = self.config.checks_for(doc)
             drafts[doc] = self._doc_drafts(doc, facts, checks, routes) if facts is not None else []
+            if facts is not None:
+                drafts[doc].extend(self._region_drafts(doc, facts))
             if self.config.describes_other_project(doc):
                 self._unproven_in_skill(doc, drafts[doc])
         json_docs = []
@@ -783,7 +795,72 @@ class _Run:
             config=self.config,
             package_bindings=self.ctx.package_bindings,
             only=None if self.only is None else frozenset(docs),
+            file_references=self._generated_files(),
         )
+
+    def _region_drafts(self, doc: str, facts: DocFacts) -> list[Draft]:
+        """One reference per generated region, ``ok`` or ``stale``, and one
+        ``invalid_region`` per marker problem. A kind nothing is generated for here is not compared."""
+        out: list[Draft] = []
+        for region in facts.regions:
+            status = doc_regions.state(region, self.config.generated)
+            if status is not None:
+                detail = "differs from what stack-intel generates for this repository" if status == "stale" else None
+                fix = self.config.generated.fix if status == "stale" else None
+                out.append(
+                    Draft(
+                        doc,
+                        region.begin,
+                        "region",
+                        f"{region.kind} region",
+                        "html",
+                        status=status,
+                        detail=detail,
+                        fix=fix,
+                    )
+                )
+        out.extend(
+            Draft(
+                doc,
+                problem.line,
+                "region",
+                "marker",
+                "html",
+                status="invalid_region",
+                detail=problem.message,
+                fix=problem.fix,
+            )
+            for problem in facts.region_problems
+        )
+        return out
+
+    def _generated_files(self) -> tuple[Reference, ...]:
+        """One reference per generated file that is in the checkout (the agent
+        cards): ``ok`` when it holds what is generated, else ``stale``."""
+        root = self.repo.repo_root
+        found: list[Reference] = []
+        for rel, expected in self.config.generated.files:
+            if rel not in self.repo.files or (self.only is not None and rel not in self.only):
+                continue
+            try:
+                same = doc_regions.same_file(read_regular_file(root / rel, root), expected)
+            except OSError:
+                continue
+            found.append(
+                Reference(
+                    doc=rel,
+                    line=1,
+                    kind="region",
+                    text=rel,
+                    context="html",
+                    target=None,
+                    status="ok" if same else "stale",
+                    detail=None if same else "differs from what stack-intel generates for this repository",
+                    checked=True,
+                    fix=None if same else self.config.generated.fix,
+                )
+            )
+        return tuple(found)
 
     def _not_configured(self, scope: Sequence[str]) -> list[Problem]:
         """One limitation per side the config lacks, when some doc in ``scope``
@@ -798,7 +875,7 @@ class _Run:
             notes.append(
                 (
                     "backend",
-                    "route references are not checked against backend routes, and Python definitions are not indexed",
+                    "route references are not checked against backend routes",
                 )
             )
         if config.frontend_root is None and checks & {"routes", "symbols"}:
@@ -899,7 +976,7 @@ class _Run:
         skill's own directory can fail."""
         skill = self.config.skill_dir(doc) or ""
         for draft in drafts:
-            if draft.status not in BROKEN_STATUSES:
+            if draft.status not in BROKEN_STATUSES or draft.kind == "region":
                 continue
             if draft.kind == "link" and draft.target is not None and is_under(draft.target, skill):
                 continue

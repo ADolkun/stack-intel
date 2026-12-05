@@ -150,7 +150,6 @@ def test_the_command_exits_1_when_a_section_failed(repo: Path, monkeypatch: pyte
                 "Backend routes and dependencies": "[backend]",
                 "Frontend calls and matching": "[backend] or [frontend]",
                 "JSX and TypeScript declarations": "[frontend]",
-                "Python symbols": "[backend]",
             },
         ),
     ],
