@@ -109,6 +109,31 @@ def test_a_changelog_keeps_its_default_rule_when_it_is_a_skill_file(tmp_path: Pa
     assert findings(repo(tmp_path, SKILLS + DOCS, files)) == []
 
 
+@pytest.mark.parametrize("root", [".claude/skills", ".agents/skills", ".github/skills"])
+def test_a_changelog_in_every_conventional_skill_root_keeps_its_default_rule(tmp_path: Path, root: str) -> None:
+    history = "# Changelog\n\nRemoved `scripts/old.py` and `LegacyThing`; dropped `make legacy`.\n"
+    files = {
+        f"{root}/x/SKILL.md": SKILL_X,
+        f"{root}/x/scripts/run.py": "x = 1\n",
+        f"{root}/x/CHANGELOG.md": history,
+        f"{root}/x/references/HISTORY.md": history,
+        "Makefile": MAKEFILE,
+    }
+    code, out, err = run(repo(tmp_path, NO_DOCS, files), as_json=True)
+    body = json.loads("\n".join(out))
+    assert (code, body["findings"]) == (0, []), err
+    assert sorted((row["doc"], row["default"]) for row in body["rule_docs"]) == [
+        (f"{root}/x/CHANGELOG.md", True),
+        (f"{root}/x/references/HISTORY.md", True),
+    ]
+
+
+def test_a_command_or_rule_file_named_like_a_changelog_is_still_checked(tmp_path: Path) -> None:
+    files = {".claude/commands/changes.md": "Edit `src/gone.py`.\n", ".claude/rules/NEWS.md": "Edit `src/gone.py`.\n"}
+    out = findings(repo(tmp_path, NO_DOCS, {"src/app.py": "x = 1\n", **files}))
+    assert [line.split(": ", 1)[0] for line in out] == [".claude/commands/changes.md:1", ".claude/rules/NEWS.md:1"]
+
+
 def test_a_changelog_keeps_its_default_rule_when_an_agent_file_imports_it(tmp_path: Path) -> None:
     files = {"CLAUDE.md": "See @CHANGELOG.md for what changed.\n", "CHANGELOG.md": REMOVED}
     assert findings(repo(tmp_path, NO_DOCS, files)) == []

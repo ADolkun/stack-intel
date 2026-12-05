@@ -60,15 +60,28 @@ _AGENT_DIRS = frozenset({".claude", ".agents", ".github"})
 _AGENT_FILES = frozenset({"skill.md", "agents.md", "claude.md", "copilot-instructions.md"})
 
 
+def _in_skill(parts: list[str]) -> bool:
+    """Whether the path lies inside a skill of a conventional skill root (``.claude/skills/<name>/...``)."""
+    return any(
+        part in _AGENT_DIRS and parts[index + 1 : index + 2] == ["skills"] and len(parts) > index + 3
+        for index, part in enumerate(parts)
+    )
+
+
 def default_rule_for(rel: str) -> DocRule | None:
     """The built-in rule for a doc: a changelog (its file name is exactly
     ``changelog``, ``changes``, ``releases`` or ``release-notes`` in any letter
     case, ``HISTORY`` or ``NEWS`` in capitals, each with an optional version
     or date suffix such as ``-2.1``, or it sits under a ``release-notes``
-    directory). Agent and instruction files never get one."""
+    directory). A file inside a skill gets one by its name like any doc; the other agent
+    and instruction files never do."""
     parts = rel.split("/")
     name = parts[-1]
-    if _AGENT_DIRS.intersection(parts) or name.lower() in _AGENT_FILES or name.lower().endswith(".instructions.md"):
+    if (
+        (_AGENT_DIRS.intersection(parts) and not _in_skill(parts))
+        or name.lower() in _AGENT_FILES
+        or name.lower().endswith(".instructions.md")
+    ):
         return None
     stem, dot, suffix = name.rpartition(".")
     if not dot or suffix.lower() != "md":
