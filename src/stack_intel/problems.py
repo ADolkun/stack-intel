@@ -156,6 +156,16 @@ LIMITATION_KINDS: Mapping[str, str] = {
     ),
 }
 
+# The limitations that explain a route's `mount` state, by the state: the
+# routes they concern carry it, so `queries.relevant_limitations` shows them
+# for a route in that state and not for a static one.
+MOUNT_STATE_KINDS: Mapping[str, str] = {
+    "conditional_router_mount": "conditional",
+    "conditional_import": "conditional",
+    "deferred_router_mount": "deferred",
+    "deferred_route_registration": "deferred",
+}
+
 # The backend findings that can hide, misplace or change a live route: the
 # keys of `queries.BACKEND_ROUTE_GAPS`, which says how each one does. They live
 # here so the runtime's docs check can read them without importing `queries`,
@@ -216,6 +226,8 @@ class Problem:
     # frontend_unavailable only: the cause code (a toolchain probe code,
     # ``helper_failed`` or ``frontend_not_found``).
     problem: str | None = None
+    # unresolved_include only: the full path prefix its routes would have, when every part of it is known.
+    prefix: str | None = None
 
     @property
     def is_diagnostic(self) -> bool:
@@ -225,13 +237,18 @@ class Problem:
         return self.as_limitation() if self.category is None else self.as_diagnostic()
 
     def as_limitation(self) -> LimitationDict:
-        return {
+        out: LimitationDict = {
             "kind": self.kind,
             "stage": self.stage,
             "file": self.file,
             "line": self.line,
             "message": self.message,
         }
+        if self.fix is not None:
+            out["fix"] = self.fix
+        if self.kind == "unresolved_include":
+            out["prefix"] = self.prefix
+        return out
 
     def as_diagnostic(self) -> DiagnosticDict:
         if self.category is None:
@@ -333,11 +350,13 @@ def diagnostic(
     )
 
 
-def limitation(kind: str, *, stage: str, file: str | None, line: int | None, message: str) -> Problem:
-    """Build a registered limitation."""
+def limitation(
+    kind: str, *, stage: str, file: str | None, line: int | None, message: str, fix: str | None = None
+) -> Problem:
+    """Build a registered limitation; ``fix`` is what removes it, when one thing does."""
     if kind not in LIMITATION_KINDS:
         raise ValueError(f"limitation kind {kind!r} is not registered in problems.LIMITATION_KINDS")
-    return Problem(kind=kind, category=None, stage=stage, step=None, file=file, line=line, message=message)
+    return Problem(kind=kind, category=None, stage=stage, step=None, file=file, line=line, message=message, fix=fix)
 
 
 def partition(problems: Iterable[Problem]) -> tuple[list[Problem], list[Problem]]:
@@ -416,14 +435,19 @@ def incomplete_banner(diagnostics: Sequence[ProblemLike]) -> str:
     return f"⚠ INCOMPLETE — {', '.join(parts) or 'no diagnostics recorded'}; {tail}."
 
 
-def limitations_banner(limitations: Sequence[ProblemLike]) -> str:
+def limitations_banner(limitations: Sequence[ProblemLike], *, total: int | None = None) -> str:
     """Multi-line banner for non-fatal limitations, one `printable` bullet per entry.
 
     Rendered before the result: a blind spot that is easy to skim past is the
-    failure this channel exists to prevent.
+    failure this channel exists to prevent. ``total`` is the number of
+    limitations the analysis found, when ``limitations`` holds only the ones that
+    can affect the result.
     """
+    count = (
+        f"{len(limitations)} of {total}" if total is not None and total > len(limitations) else str(len(limitations))
+    )
     lines = [
-        f"ⓘ {len(limitations)} analysis limitation(s) — informational, results stay "
+        f"ⓘ {count} analysis limitation(s) — informational, results stay "
         f"usable but may look more confident than they are:"
     ]
     for lim in limitations:

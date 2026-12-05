@@ -13,7 +13,7 @@ import ast
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 
 from stack_intel.code_paths import FileStamp
 from stack_intel.problems import Problem
@@ -329,6 +329,16 @@ def unresolved_path_part(text: str) -> str:
     return f"{UNRESOLVED_PATH_PART}{text}>"
 
 
+class MountSite(NamedTuple):
+    """A place in the source that decides whether a route runs: an include or
+    import under a branch, or the registration itself. ``why`` says why the code
+    there may run later or never, for a site that defers it."""
+
+    file: str
+    line: int
+    why: str | None = None
+
+
 @dataclass(frozen=True)
 class LiveRoute:
     method: str  # "GET", ..., "WS" or "ANY"
@@ -345,6 +355,9 @@ class LiveRoute:
     layers: tuple[DepLayer, ...]  # FastAPI order: app, includes and routers, decorator
     order: int  # global emission index = Starlette dispatch order
     endpoint: Located | CapturedEndpoint
+    # A route that is not static lists the places that decide whether it runs: its own registration and each
+    # include, along its chain, with the import of the module that holds it when that import is under a branch.
+    sites: tuple[MountSite, ...] = ()
 
     @property
     def library(self) -> Library | None:

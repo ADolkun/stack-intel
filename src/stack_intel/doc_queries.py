@@ -22,7 +22,7 @@ from typing import Any
 from stack_intel import doc_rules
 from stack_intel.code_paths import is_under
 from stack_intel.problems import limitation
-from stack_intel.queries import Page, page, problem_dicts
+from stack_intel.queries import DOC_ROUTE_KINDS, DOCS, AnswerScope, Page, Relevance, page, problem_dicts, relevance_of
 
 # ── Docs check ───────────────────────────────────────────────────────────
 
@@ -73,6 +73,13 @@ class DocCheck:
     @property
     def analysis(self) -> dict[str, Any]:
         return {"complete": self.complete, "diagnostics": self.diagnostics, "analysis_limitations": self.limitations}
+
+    @property
+    def relevance(self) -> Relevance:
+        """A route limitation can hide or flip only a route reference, so it belongs to a check that reported one."""
+        routes = bool(self.reference_counts.get("route"))
+        flags = tuple(routes or lim.get("kind") not in DOC_ROUTE_KINDS for lim in self.limitations)
+        return Relevance(tuple(self.limitations), flags)
 
 
 def _report_problems(report: Any, extra: Iterable[Any] = ()) -> tuple[list[dict], list[dict]]:
@@ -227,6 +234,11 @@ class DocRefs:
     @property
     def analysis(self) -> dict[str, Any]:
         return {"complete": self.complete, "diagnostics": self.diagnostics, "analysis_limitations": self.limitations}
+
+    @property
+    def relevance(self) -> Relevance:
+        defined = frozenset(d["file"] for d in (self.definitions.items if self.definitions else ()))
+        return relevance_of(AnswerScope(frozenset({DOCS}), files=defined), self.limitations)
 
     @property
     def query_text(self) -> str:
