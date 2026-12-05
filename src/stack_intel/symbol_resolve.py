@@ -865,7 +865,7 @@ class SymbolIndex:
             import_root = backend_root
         else:
             directory = posixpath.dirname(source.rel)
-            while directory in package_dirs:
+            while directory and directory in package_dirs:
                 directory = posixpath.dirname(directory)
             import_root = self.repo_root / directory
         return module_name_for(source.path, import_root) or source.rel

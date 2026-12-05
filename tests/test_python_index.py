@@ -258,6 +258,16 @@ def test_a_directory_without_an_init_file_is_its_own_import_root(tmp_path: Path)
     }
 
 
+def test_a_repository_that_is_itself_a_package_names_modules_from_its_root(tmp_path: Path) -> None:
+    repo = make_checkout(tmp_path / "repo", {"__init__.py": "", "mod.py": "", "sub/__init__.py": "", "sub/leaf.py": ""})
+    assert modules_of(index_over(repo)) == {
+        "__init__.py": "__init__.py",
+        "mod.py": "mod",
+        "sub/__init__.py": "sub",
+        "sub/leaf.py": "sub.leaf",
+    }
+
+
 def test_a_backend_root_wins_for_the_files_under_it(tmp_path: Path) -> None:
     files = {
         "backend/svc/__init__.py": "",
