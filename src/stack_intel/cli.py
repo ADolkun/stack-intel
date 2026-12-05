@@ -37,6 +37,7 @@ from stack_intel.terminal import EscapingStream, printable
 COMMANDS: dict[str, tuple[str, str]] = {
     "mcp": ("server", "serve the tools over stdio"),
     "doc-check": ("doc_check", "check the docs against the code"),
+    "doc-impact": ("doc_impact", "list the docs and agent files a change touches"),
     "setup": ("setup", "install the TypeScript compiler the frontend analysis needs"),
     "dump di": ("di_map", "dependency-injection map of the backend routes"),
     "dump routes": ("route_map", "backend routes matched with frontend calls"),
