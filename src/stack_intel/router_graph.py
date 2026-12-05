@@ -58,6 +58,7 @@ from stack_intel.backend_model import (
     Located,
     ModuleRef,
     MountCall,
+    MountSite,
     MountState,
     PyModule,
     RouterCtor,
@@ -371,6 +372,7 @@ class _Edge:
     line: int
     snapshot: tuple  # the include's execution key: it copies child events before it
     edge: IncludeEdge | None = None
+    why: str | None = None  # why the include is deferred (``where_text``), when it is
 
 
 # Calls that reach names they are not given literally. With a constant name,
@@ -1886,12 +1888,12 @@ class _Builder:
         why = value.reason if not part or part in (source, name) else f"{part}: {value.reason}"
         return f"{head} could not be evaluated ({why})"
 
-    def _limit(self, kind: str, file: str | None, line: int | None, message: str) -> None:
+    def _limit(self, kind: str, file: str | None, line: int | None, message: str, fix: str | None = None) -> None:
         key = (kind, file, line, message)
         if key in self._reported:
             return
         self._reported.add(key)
-        self.problems.append(limitation(kind, stage=STAGE, file=file, line=line, message=message))
+        self.problems.append(limitation(kind, stage=STAGE, file=file, line=line, message=message, fix=fix))
 
     # ── Assembly ─────────────────────────────────────────────────────────
 
@@ -2160,6 +2162,7 @@ class _Builder:
                 line,
                 f"{parent.id}.include_router({child_text}): the included router could not be resolved "
                 f"({reasons}){ambiguous}, so its routes are missing here{absent}",
+                fix=None if children else self._capture_fix(module, event, at),
             )
             if not children or rest:
                 return []
@@ -2186,8 +2189,10 @@ class _Builder:
             f"{parent.id}.include_router({child_text})",
         )
         mount = self.mount_state(module, event.context, frame, executed)
+        why = None
         if mount != "static":
-            self._mount_limit(module, file, line, parent, child_text, event.context, frame, mount)
+            where = self._mount_limit(module, file, line, parent, child_text, event.context, frame, mount)
+            why = where if mount == "deferred" else None
         return [
             _Edge(
                 parent=parent,
@@ -2200,6 +2205,7 @@ class _Builder:
                 file=file,
                 line=line,
                 snapshot=key,
+                why=why,
             )
             for child in children
         ]
@@ -2220,6 +2226,34 @@ class _Builder:
         if self.library.include(*key):
             return ""
         return self.library.absent(self.library.attempted_include(*key))
+
+    def _capture_fix(self, module: str, event: IncludeCall, at: int | None) -> str | None:
+        """What fills an include whose router an installed library builds: the capture, unless it
+        already tried this include. None for a router the library does not build."""
+        if not self._library_built(module, router_bases.call_argument(event.call, 0, "router"), at):
+            return None
+        if self.library is None:
+            return f"configure [backend.capture] and {library_view.FIX}"
+        located = self._library_site(module, event)
+        if located is not None and self.library.attempted_include(located[0], located[1].router, located[1].occurrence):
+            return None
+        return library_view.FIX
+
+    def _library_built(self, module: str, expr: ast.expr | None, at: int | None, depth: int = 0) -> bool:
+        """Whether ``expr`` is made by a call or attribute chain that starts at an installed library:
+        the library's own name, or an instance of one of its classes."""
+        root = expr
+        while isinstance(root, (ast.Call, ast.Attribute, ast.Subscript)):
+            root = root.func if isinstance(root, ast.Call) else root.value
+        if not isinstance(root, ast.Name):
+            return False
+        for target in self.ev.resolve_expr(Located(module, root, at)):
+            if isinstance(target, External):
+                return True
+            if depth < 3 and isinstance(target, Value) and isinstance(target.loc.node, ast.Call):
+                if self._library_built(target.loc.module, target.loc.node, target.loc.at, depth + 1):
+                    return True
+        return False
 
     def _library_child(self, module: str, event: IncludeCall, frame: _Frame | None) -> _LibraryNode | None:
         """The library router the capture has for an include whose child does not resolve, or None."""
@@ -2375,7 +2409,7 @@ class _Builder:
         ctx: ExecContext,
         frame: _Frame | None,
         mount: MountState,
-    ) -> None:
+    ) -> str:
         call = f"{parent.id}.include_router({child_text})"
         where = self.where_text(module, ctx, frame, mount)
         if mount == "conditional":
@@ -2392,6 +2426,16 @@ class _Builder:
                 line,
                 f"{call} {where}; its routes are reported as deferred",
             )
+        return where
+
+    def conditional_import_site(self, module: str, frame: _Frame | None) -> MountSite | None:
+        """Where the module whose import runs code is imported under a branch, when it is."""
+        found = self._conditional_imports.get(self._origin(module, frame))
+        if found is None:
+            return None
+        importer, run = found
+        mod = self.sources.module(importer)
+        return MountSite(mod.rel if mod else importer, run.line)
 
 
 # ── Route enumeration ────────────────────────────────────────────────────
@@ -2433,6 +2477,7 @@ class _Emitter:
         *,
         included: bool = False,
         include: _Edge | None = None,
+        sites: tuple[MountSite, ...] = (),
     ) -> None:
         """Routes of ``node`` in dispatch order. ``upto``: the key of the include
         (``include``) reaching them; under the ``copy`` model only events that
@@ -2456,6 +2501,7 @@ class _Emitter:
                     chain,
                     event_mount,
                     out,
+                    sites,
                 )
             elif isinstance(event, IncludeCall):
                 frame_key = frame.key if frame else None
@@ -2466,6 +2512,7 @@ class _Emitter:
                         continue
                     child.included = True
                     edge_label = f"{node.id} -> {child.id}"
+                    through = tuple(dict.fromkeys((*sites, *self._edge_sites(edge))))
                     if isinstance(child, _LibraryNode):
                         self._library_routes(
                             child,
@@ -2475,6 +2522,7 @@ class _Emitter:
                             chain + (child.id,),
                             _worst(event_mount, edge.mount),
                             out,
+                            through,
                         )
                         continue
                     self.emit(
@@ -2489,15 +2537,50 @@ class _Emitter:
                         stack + (node.key,),
                         included=True,
                         include=edge,
+                        sites=through,
                     )
             elif isinstance(event, MountCall) and not included:
                 self._mount(
-                    node, event, frame, executed, module, path_prefix + node_prefix, chain, event_mount, out, stack
+                    node,
+                    event,
+                    frame,
+                    executed,
+                    module,
+                    path_prefix + node_prefix,
+                    chain,
+                    event_mount,
+                    out,
+                    stack,
+                    sites,
                 )
             elif isinstance(event, MountCall) and include is not None:
                 self._included_mount(
-                    include, node, event, frame, executed, module, path_prefix, chain, event_mount, out, stack
+                    include, node, event, frame, executed, module, path_prefix, chain, event_mount, out, stack, sites
                 )
+
+    def _route_sites(
+        self,
+        mount: MountState,
+        through: tuple[MountSite, ...],
+        module: str,
+        file: str,
+        line: int,
+        frame: _Frame | None,
+        why: str | None,
+    ) -> tuple[MountSite, ...]:
+        if mount == "static":
+            return ()
+        return tuple(dict.fromkeys((*through, *self._event_sites(module, file, line, frame, why))))
+
+    def _edge_sites(self, edge: _Edge) -> tuple[MountSite, ...]:
+        module = self.b._event_modules[id(edge.event)]
+        return self._event_sites(module, edge.file, edge.line, edge.frame, edge.why)
+
+    def _event_sites(
+        self, module: str, file: str, line: int, frame: _Frame | None, why: str | None = None
+    ) -> tuple[MountSite, ...]:
+        imported = self.b.conditional_import_site(module, frame)
+        return (*((imported,) if imported else ()), MountSite(file, line, why))
 
     def _library_routes(
         self,
@@ -2508,6 +2591,7 @@ class _Emitter:
         chain: tuple[str, ...],
         mount: MountState,
         out: list[LiveRoute],
+        sites: tuple[MountSite, ...],
     ) -> None:
         """The captured routes of a library router, mounted at ``edge``'s include. A route's
         file and line are that include call: installed code has no place in the repository."""
@@ -2532,6 +2616,7 @@ class _Emitter:
                     ),
                     order=0,
                     endpoint=CapturedEndpoint(route.handler_id, route.library, route.params),
+                    sites=sites if mount != "static" else (),
                 )
             )
 
@@ -2638,6 +2723,7 @@ class _Emitter:
         mount: MountState,
         out: list[LiveRoute],
         stack: tuple[tuple, ...],
+        sites: tuple[MountSite, ...],
     ) -> None:
         """A mount on an included router: FastAPI up to 0.136 drops it, 0.137 and
         later serves it under the include's prefix (not the router's own, which
@@ -2648,7 +2734,7 @@ class _Emitter:
         if kind == "unknown":
             self._unknown_model(include, module, event)
             mount = "deferred"
-        self._mount(node, event, frame, executed, module, path_prefix, chain, mount, out, stack)
+        self._mount(node, event, frame, executed, module, path_prefix, chain, mount, out, stack, sites)
 
     def _may_run_before(self, include: _Edge, module: str, event: Event, frame: _Frame | None) -> bool:
         """Whether an event the call chains place after ``include`` may also run
@@ -2820,6 +2906,7 @@ class _Emitter:
         chain: tuple[str, ...],
         mount: MountState,
         out: list[LiveRoute],
+        sites: tuple[MountSite, ...],
     ) -> None:
         b = self.b
         mod = b.sources.module(module)
@@ -2850,6 +2937,7 @@ class _Emitter:
         route_layers = layers + (DepLayer("route decorator", f"{node.id}:{handler}", dec_deps),)
         own_state = b.mount_state(module, event.context, frame, executed)
         route_mount = _worst(mount, own_state)
+        where = None
         if own_state == "deferred":
             where = b.where_text(module, event.context, frame, own_state)
             b._limit(
@@ -2875,6 +2963,7 @@ class _Emitter:
                     layers=route_layers,
                     order=0,
                     endpoint=endpoint,
+                    sites=self._route_sites(route_mount, sites, module, file, event.call.lineno, frame, where),
                 )
             )
 
@@ -2962,6 +3051,7 @@ class _Emitter:
         mount: MountState,
         out: list[LiveRoute],
         stack: tuple[tuple, ...],
+        sites: tuple[MountSite, ...],
     ) -> None:
         b = self.b
         mod = b.sources.module(module)
@@ -2995,8 +3085,20 @@ class _Emitter:
         sub.included = True
         if sub.key in stack:
             return
-        mount_state = _worst(mount, b.mount_state(module, event.context, frame, executed))
-        self.emit(sub, prefix + path_text, (), chain + (sub.id,), mount_state, None, "app", out, stack + (node.key,))
+        own_state = b.mount_state(module, event.context, frame, executed)
+        why = b.where_text(module, event.context, frame, own_state) if own_state == "deferred" else None
+        self.emit(
+            sub,
+            prefix + path_text,
+            (),
+            chain + (sub.id,),
+            _worst(mount, own_state),
+            None,
+            "app",
+            out,
+            stack + (node.key,),
+            sites=(*sites, *self._event_sites(module, file, event.call.lineno, frame, why)),
+        )
         if not isinstance(path, Unknown):
             self.mounts.append((out, len(out), prefix + path_text, f"{node.id}.mount()", file, event.call.lineno))
 

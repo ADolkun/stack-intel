@@ -85,7 +85,12 @@ class LibraryView:
 
     def stale(self, message: str) -> Problem:
         return limitation(
-            "library_capture_stale", stage=STAGE, file=self.file, line=None, message=f"{self.file}: {message}; {FIX}"
+            "library_capture_stale",
+            stage=STAGE,
+            file=self.file,
+            line=None,
+            message=f"{self.file}: {message}; {FIX}",
+            fix=FIX,
         )
 
     def not_applied(self, entry: str, reason: str) -> Problem:

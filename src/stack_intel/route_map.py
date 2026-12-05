@@ -50,6 +50,7 @@ from stack_intel.result_types import (
     MatchRow,
     RoutesResult,
     library_row,
+    mount_site_rows,
     route_where,
 )
 from stack_intel.terminal import printable
@@ -305,6 +306,7 @@ def _backend_row(route: LiveRoute) -> BackendRouteRow:
         "file": route.file,
         "line": route.line,
         "mount": route.mount,
+        "mount_sites": mount_site_rows(route.sites),
         "order": route.order,
         "library": library_row(route.library),
     }

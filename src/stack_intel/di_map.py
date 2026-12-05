@@ -37,6 +37,7 @@ from stack_intel.result_types import (
     DiRouter,
     library_row,
     library_text,
+    mount_site_rows,
     route_where,
 )
 from stack_intel.terminal import printable, printable_lines
@@ -73,6 +74,7 @@ def _route_row(route: LiveRoute, uses: list[DepUse], closure: list[DepTarget]) -
         "file": route.file,
         "line": route.line,
         "mount": route.mount,
+        "mount_sites": mount_site_rows(route.sites),
         "order": route.order,
         "library": library_row(route.library),
         "chain": list(route.chain),

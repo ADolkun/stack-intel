@@ -235,13 +235,16 @@ class Problem:
         return self.as_limitation() if self.category is None else self.as_diagnostic()
 
     def as_limitation(self) -> LimitationDict:
-        return {
+        out: LimitationDict = {
             "kind": self.kind,
             "stage": self.stage,
             "file": self.file,
             "line": self.line,
             "message": self.message,
         }
+        if self.fix is not None:
+            out["fix"] = self.fix
+        return out
 
     def as_diagnostic(self) -> DiagnosticDict:
         if self.category is None:
@@ -343,11 +346,13 @@ def diagnostic(
     )
 
 
-def limitation(kind: str, *, stage: str, file: str | None, line: int | None, message: str) -> Problem:
-    """Build a registered limitation."""
+def limitation(
+    kind: str, *, stage: str, file: str | None, line: int | None, message: str, fix: str | None = None
+) -> Problem:
+    """Build a registered limitation; ``fix`` is what removes it, when one thing does."""
     if kind not in LIMITATION_KINDS:
         raise ValueError(f"limitation kind {kind!r} is not registered in problems.LIMITATION_KINDS")
-    return Problem(kind=kind, category=None, stage=stage, step=None, file=file, line=line, message=message)
+    return Problem(kind=kind, category=None, stage=stage, step=None, file=file, line=line, message=message, fix=fix)
 
 
 def partition(problems: Iterable[Problem]) -> tuple[list[Problem], list[Problem]]:
