@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fake_npm import bun_probe, node_probe
 
 from stack_intel import ts_bridge
 
@@ -60,9 +61,13 @@ class _FakeRun:
         return self._result
 
 
-NODE_PROBE = b'["24.21.0",null]\n'
-BUN_PROBE = b'["26.3.0","1.4.5"]\n'
-PROBE_ARGS = ["--print", "JSON.stringify([process.versions.node, process.versions.bun || null])"]
+NODE_PROBE = node_probe()
+BUN_PROBE = bun_probe()
+PROBE_ARGS = [
+    "--print",
+    "JSON.stringify([process.versions.node, process.versions.bun || null, "
+    "process.execPath, process.platform, process.arch])",
+]
 
 
 def _fake_run(
@@ -206,7 +211,9 @@ def test_find_toolchain_node_problems(tmp_path: Path) -> None:
         "runtime_not_found", "neither node nor bun found on PATH", "node or bun", ts_bridge.RUNTIME_FIX
     )
 
-    old = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_which(), run=_fake_run(stdout=b'["16.20.0",null]'))
+    old = ts_bridge.find_toolchain(
+        repo, env=_env(tmp_path), which=_which(), run=_fake_run(stdout=node_probe("16.20.0"))
+    )
     assert old.problem is not None and old.problem.code == "runtime_too_old"
     assert old.problem.message == "node 16.20.0 at /usr/local/bin/node is older than the 18 the helper needs"
     assert (old.runtime_kind, old.runtime_version) == ("node", "16.20.0")
@@ -232,7 +239,7 @@ def test_find_toolchain_node_problems(tmp_path: Path) -> None:
 def test_find_toolchain_needs_the_whole_runtime_version_to_be_a_release_version(tmp_path: Path, version: str) -> None:
     """A valid-looking prefix is not enough: the problem names the binary and what it reported."""
     repo = _fake_repo(tmp_path)
-    printed = json.dumps([version, None]).encode()
+    printed = node_probe(version)
     tc = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_which(), run=_fake_run(stdout=printed))
     assert not tc.available
     assert tc.problem is not None and tc.problem.code == "runtime_failed"
@@ -246,7 +253,7 @@ def test_find_toolchain_needs_the_whole_runtime_version_to_be_a_release_version(
 def test_find_toolchain_accepts_a_release_node_version_with_surrounding_whitespace(tmp_path: Path) -> None:
     repo = _fake_repo(tmp_path)
     tc = ts_bridge.find_toolchain(
-        repo, env=_env(tmp_path), which=_which(), run=_fake_run(stdout=b'  ["22.11.0",null]\r\n')
+        repo, env=_env(tmp_path), which=_which(), run=_fake_run(stdout=b"  " + node_probe("22.11.0").strip() + b"\r\n")
     )
     assert tc.available and tc.problem is None
     assert tc.runtime_version == "22.11.0"
@@ -373,7 +380,7 @@ def test_find_toolchain_node_override(tmp_path: Path) -> None:
         repo,
         env=_env(tmp_path, {ts_bridge.NODE_ENV: str(node)}),
         which=never,
-        run=_fake_run(stdout=b'["16.20.0",null]'),
+        run=_fake_run(stdout=node_probe("16.20.0")),
     )
     assert old.problem is not None and old.problem.code == "runtime_too_old"
     assert old.problem.message.startswith(f"node 16.20.0 at {ts_bridge.NODE_ENV}={node} is older than ")
@@ -381,7 +388,7 @@ def test_find_toolchain_node_override(tmp_path: Path) -> None:
         repo,
         env=_env(tmp_path, {ts_bridge.NODE_ENV: "bin/node"}),
         which=never,
-        run=_fake_run(stdout=b'["16.20.0",null]'),
+        run=_fake_run(stdout=node_probe("16.20.0")),
     )
     assert old_rel.problem is not None
     assert old_rel.problem.message.startswith(f"node 16.20.0 at {ts_bridge.NODE_ENV}=bin/node ({local.resolve()}) is ")
@@ -751,6 +758,15 @@ def _on_path(**found: str):
     return lambda name: found.get(name)
 
 
+def _items(*items: object) -> bytes:
+    return json.dumps(list(items), separators=(",", ":")).encode()
+
+
+def _printed(stdout: bytes) -> str:
+    """The cause a probe that printed ``stdout`` is reported with."""
+    return f"it printed {stdout.decode().strip()[:80]!r}"
+
+
 class TestRuntimeDiscovery:
     def test_the_order_is_the_override_then_node_then_bun(self, tmp_path: Path) -> None:
         repo = _fake_repo(tmp_path)
@@ -781,7 +797,21 @@ class TestRuntimeDiscovery:
             "/opt/bun/bin/bun"
         )
 
-    def test_the_probe_runs_in_the_tools_directory_not_the_callers_or_the_repository(
+    def test_the_probe_brings_the_binary_behind_the_name_and_the_compiler_s_platform(self, tmp_path: Path) -> None:
+        """A ``node`` that is a link or a wrapper script reports the Bun it runs."""
+        run = _fake_run(stdout=bun_probe(binary="/opt/bun/bin/bun"))
+        repo = _fake_repo(tmp_path)
+        tc = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_which(), run=run)
+        assert (tc.runtime, tc.runtime_kind, tc.runtime_binary, tc.runtime_platform) == (
+            "/usr/local/bin/node",
+            "bun",
+            "/opt/bun/bin/bun",
+            "linux-x64",
+        )
+        nothing = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_which(None), run=run)
+        assert (nothing.runtime_binary, nothing.runtime_platform) == (None, None)
+
+    def test_the_probe_runs_in_the_neutral_directory_not_the_callers_or_the_repository(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Bun would run a ``bunfig.toml`` preload, load ``.env`` and follow a
@@ -797,11 +827,11 @@ class TestRuntimeDiscovery:
     @pytest.mark.parametrize(
         "printed,kind,version",
         [
-            (b'["26.14.0",null]\n', "node", "26.14.0"),
-            (b'["26.3.0","1.4.5"]\n', "bun", "1.4.5"),
-            (b'["18.0.0",null]', "node", "18.0.0"),
-            (b'["26.3.0","1.4.6"]', "bun", "1.4.6"),
-            (b'["26.3.0","2.0.0"]', "bun", "2.0.0"),
+            (node_probe("26.14.0"), "node", "26.14.0"),
+            (bun_probe("1.4.5"), "bun", "1.4.5"),
+            (node_probe("18.0.0").strip(), "node", "18.0.0"),
+            (bun_probe("1.4.6").strip(), "bun", "1.4.6"),
+            (bun_probe("2.0.0"), "bun", "2.0.0"),
         ],
     )
     def test_the_probe_names_the_runtime_whatever_the_binary_is_called(
@@ -822,10 +852,25 @@ class TestRuntimeDiscovery:
         "run,cause",
         [
             (_fake_run(stdout=b"v1.4.5\n"), "it printed 'v1.4.5'"),
-            (_fake_run(stdout=b"PRELOAD\n" + BUN_PROBE), 'it printed \'PRELOAD\\n["26.3.0","1.4.5"]\''),
+            (_fake_run(stdout=b"PRELOAD\n" + BUN_PROBE), _printed(b"PRELOAD\n" + BUN_PROBE)),
             (_fake_run(stdout=b'["26.3.0"]'), "it printed '[\"26.3.0\"]'"),
-            (_fake_run(stdout=b'["26.3.0",145]'), "it printed '[\"26.3.0\",145]'"),
-            (_fake_run(stdout=b'[null,"1.4.5"]'), "it printed '[null,\"1.4.5\"]'"),
+            (_fake_run(stdout=b'["26.3.0","1.4.5"]'), 'it printed \'["26.3.0","1.4.5"]\''),
+            (
+                _fake_run(stdout=_items("26.3.0", 145, "/x/bun", "linux", "x64")),
+                _printed(_items("26.3.0", 145, "/x/bun", "linux", "x64")),
+            ),
+            (
+                _fake_run(stdout=_items(None, "1.4.5", "/x/bun", "linux", "x64")),
+                _printed(_items(None, "1.4.5", "/x/bun", "linux", "x64")),
+            ),
+            (
+                _fake_run(stdout=_items("26.3.0", None, "", "linux", "x64")),
+                _printed(_items("26.3.0", None, "", "linux", "x64")),
+            ),
+            (
+                _fake_run(stdout=_items("26.3.0", None, "/x/node", "linux", None)),
+                _printed(_items("26.3.0", None, "/x/node", "linux", None)),
+            ),
             (_fake_run(stdout=b'{"node":"26.3.0"}'), 'it printed \'{"node":"26.3.0"}\''),
             (_fake_run(stdout=b""), "it printed ''"),
             (
@@ -859,10 +904,10 @@ class TestRuntimeDiscovery:
     @pytest.mark.parametrize(
         "printed,message",
         [
-            (b'["26.3.0","1.4.3"]', "bun 1.4.3 at /x/bun is older than the 1.4.5 the helper needs"),
-            (b'["22.6.0","1.1.45"]', "bun 1.1.45 at /x/bun is older than the 1.4.5 the helper needs"),
-            (b'["26.3.0","1.3.99"]', "bun 1.3.99 at /x/bun is older than the 1.4.5 the helper needs"),
-            (b'["17.9.1",null]', "node 17.9.1 at /x/bun is older than the 18 the helper needs"),
+            (bun_probe("1.4.3"), "bun 1.4.3 at /x/bun is older than the 1.4.5 the helper needs"),
+            (bun_probe("1.1.45"), "bun 1.1.45 at /x/bun is older than the 1.4.5 the helper needs"),
+            (bun_probe("1.3.99"), "bun 1.3.99 at /x/bun is older than the 1.4.5 the helper needs"),
+            (node_probe("17.9.1"), "node 17.9.1 at /x/bun is older than the 18 the helper needs"),
         ],
     )
     def test_a_runtime_below_the_minimum_is_too_old(self, tmp_path: Path, printed: bytes, message: str) -> None:

@@ -131,24 +131,22 @@ def _find_installer(toolchain: ts_bridge.Toolchain, which: Callable[[str], str |
     node_on_path = kind == "node" if toolchain.runtime_source == "path" else which("node") is not None
     if node_on_path and (npm := which("npm")) is not None:
         return _Installer("npm", npm)
-    if runtime is not None and kind == "bun" and (named := _named_bun(runtime)) is not None:
+    if runtime is not None and kind == "bun" and (named := _named_bun(runtime, toolchain.runtime_binary)) is not None:
         return _Installer("bun", named)
     if (bun := which("bun")) is not None:
         return _Installer("bun", bun)
     return None
 
 
-def _named_bun(runtime: str) -> str | None:
+def _named_bun(runtime: str, binary: str | None) -> str | None:
     """A path that runs this Bun under the name ``bun``, or None.
 
-    Bun takes its role from the name it is started by: through a ``node`` link
-    it acts as Node for every argument, so ``install`` is a script to run and
-    ``--version`` is an error. The link's target is used then, when that is
-    named ``bun``."""
-    if Path(runtime).stem == "bun":
-        return runtime
-    real = os.path.realpath(runtime)
-    return real if Path(real).stem == "bun" else None
+    Bun takes its role from the name it is started by: as ``node``, a link or
+    a wrapper script, it acts as Node for every argument, so ``install`` is a
+    script to run and ``--version`` is an error. ``binary`` is the executable
+    the runtime says it is, which is the Bun behind such a name."""
+    candidates = [runtime, *([binary, os.path.realpath(binary)] if binary else [])]
+    return next((path for path in candidates if Path(path).stem == "bun"), None)
 
 
 def _installer_version(installer: _Installer, stage: Path, run: Callable[..., Any]) -> str:
@@ -277,7 +275,13 @@ def install(
         raise SetupError(f"{problem.message}. Fix: {problem.fix}")
     installer = _find_installer(toolchain, which)
     if installer is None:
-        raise SetupError("no package installer on PATH: neither npm (which also needs node there) nor bun")
+        # A Bun reached here has no path named `bun` (a copy called `node`).
+        renamed = (
+            f"; the Bun at {toolchain.runtime} installs only when it is started as bun"
+            if toolchain.runtime_kind == "bun"
+            else ""
+        )
+        raise SetupError(f"no package installer on PATH: neither npm (which also needs node there) nor bun{renamed}")
     target = ts_bridge.install_dir(env)
     with _exclusive(target.parent / f".{target.name}.lock"):
         toolchain = _toolchain(env, which, run)

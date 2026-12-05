@@ -77,6 +77,7 @@ def test_the_probe_names_bun_and_reads_nothing_from_the_repository(bun: str, tmp
     )
     assert (as_node.runtime, as_node.runtime_kind) == (str(link), "bun"), "Bun behind a node link is still Bun"
     assert as_node.runtime_version == toolchain.runtime_version
+    assert as_node.runtime_binary == toolchain.runtime_binary == os.path.realpath(bun)
     assert sprung(repo) == []
 
 
@@ -172,6 +173,19 @@ def test_a_home_bunfig_asking_for_linked_installs_still_gets_real_directories(
     assert _is_real_directory(toolchain.typescript_dir) and _is_real_directory(platform)
     assert not (modules / ".bun").exists() and not (modules.parent / ".bun-cache").exists()
     assert (toolchain.typescript_dir / "package.json").is_file()
+
+
+def test_bun_behind_a_wrapper_script_named_node_installs_as_the_binary_it_is(bun: str, tmp_path: Path) -> None:
+    """The script's own path leads to no Bun; the probe asks the runtime which binary runs."""
+    wrapper = tmp_path / "bin" / "node"
+    wrapper.parent.mkdir()
+    wrapper.write_text(f'#!/bin/sh\nexec "{bun}" "$@"\n')
+    wrapper.chmod(0o755)
+    which = {"node": str(wrapper)}.get
+    toolchain = ts_bridge.find_toolchain(tmp_path, env={ts_bridge.CACHE_ENV: str(tmp_path / "cache")}, which=which)
+    assert (toolchain.runtime, toolchain.runtime_kind) == (str(wrapper), "bun")
+    installer = setup._find_installer(toolchain, which)
+    assert installer is not None and (installer.name, installer.path) == ("bun", os.path.realpath(bun))
 
 
 # What a script sees of the traps that do not run code, and of a package that

@@ -506,7 +506,7 @@ def test_toolchain_is_cached_while_available_and_reprobed_while_not(repo: Path, 
 
 
 def _node_binary(path: Path, version: str) -> Path:
-    write(path, f"#!/bin/sh\necho '[\"{version}\",null]'\n")
+    write(path, f'#!/bin/sh\necho \'["{version}",null,"{path}","linux","x64"]\'\n')
     path.chmod(0o755)
     return path
 

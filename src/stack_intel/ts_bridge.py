@@ -97,7 +97,11 @@ _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 _IS_WINDOWS = os.name == "nt"
 # `--print`, not `-p`: Bun 1.1 reads `-p` as `--port`. `||`, not `??`,
 # so a Node too old for `??` is reported as too old, not as a failed probe.
-_PROBE_ARGS = ("--print", "JSON.stringify([process.versions.node, process.versions.bun || null])")
+_PROBE_ARGS = (
+    "--print",
+    "JSON.stringify([process.versions.node, process.versions.bun || null, "
+    "process.execPath, process.platform, process.arch])",
+)
 # Matched against the whole version: a release build reports exactly this, and
 # anything else (a pre-release suffix) is not a version the minimum check can trust.
 _RUNTIME_VERSION_RE = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)")
@@ -146,6 +150,18 @@ class InstallRecord:
 
 
 @dataclass(frozen=True)
+class RuntimeProbe:
+    """What a runtime binary says about itself."""
+
+    kind: RuntimeKind
+    version: str
+    # `process.execPath`: the binary that runs, behind a link or a wrapper script of another name.
+    binary: str
+    # "<process.platform>-<process.arch>", the suffix of the TypeScript package that holds its compiler.
+    platform: str
+
+
+@dataclass(frozen=True)
 class Toolchain:
     # Absolute path of the node or bun binary: $STACK_INTEL_NODE when set, else node, else bun, from PATH.
     runtime: str | None
@@ -169,6 +185,9 @@ class Toolchain:
     runtime_stamp: str | None = None
     # None for a `STACK_INTEL_TYPESCRIPT_DIR` package, and for a cache install made before records.
     install: InstallRecord | None = None
+    # `RuntimeProbe.binary` and `RuntimeProbe.platform`.
+    runtime_binary: str | None = None
+    runtime_platform: str | None = None
 
     @property
     def available(self) -> bool:
@@ -279,7 +298,7 @@ def frontend_not_found_problem(repo_root: Path, frontend_root: str) -> Toolchain
 # ── Discovery ────────────────────────────────────────────────────────────
 
 # (runtime path, stamp) -> (kind, version), so repeated probes do not respawn it.
-_runtime_probes: dict[tuple[str, FileStamp], tuple[RuntimeKind, str]] = {}
+_runtime_probes: dict[tuple[str, FileStamp], RuntimeProbe] = {}
 _runtime_probes_lock = threading.Lock()
 
 
@@ -307,10 +326,10 @@ def _runtime_probe_key(runtime: str) -> tuple[str, FileStamp] | None:
 
 def _probe_runtime(
     runtime: str | None, source: Literal["env", "path"] | None, raw: str, run: Callable[..., Any]
-) -> tuple[RuntimeKind | None, str | None, ToolchainProblem | None]:
-    """(kind, version, problem) for a found runtime; a problem names ``$STACK_INTEL_NODE`` when it chose the binary."""
+) -> tuple[RuntimeProbe | None, ToolchainProblem | None]:
+    """(probe, problem) for a found runtime; a problem names ``$STACK_INTEL_NODE`` when it chose the binary."""
     if runtime is None:
-        return None, None, None
+        return None, None
     where, fix = (_env_label(NODE_ENV, raw, runtime), RUNTIME_ENV_FIX) if source == "env" else (runtime, RUNTIME_FIX)
     # Only the real subprocess.run is cached, so injected fakes stay deterministic.
     key = _runtime_probe_key(runtime) if run is subprocess.run else None
@@ -318,17 +337,17 @@ def _probe_runtime(
         with _runtime_probes_lock:
             cached = _runtime_probes.get(key)
         if cached is not None:
-            return *cached, None
-    kind, version, problem = _run_runtime_probe(runtime, where, fix, run)
-    if problem is None and key is not None and kind is not None and version is not None:
+            return cached, None
+    probe, problem = _run_runtime_probe(runtime, where, fix, run)
+    if problem is None and key is not None and probe is not None:
         with _runtime_probes_lock:
-            _runtime_probes[key] = (kind, version)
-    return kind, version, problem
+            _runtime_probes[key] = probe
+    return probe, problem
 
 
 def _run_runtime_probe(
     runtime: str, where: str, fix: str, run: Callable[..., Any]
-) -> tuple[RuntimeKind | None, str | None, ToolchainProblem | None]:
+) -> tuple[RuntimeProbe | None, ToolchainProblem | None]:
     """Ask the binary which runtime and version it is, and check the minimum.
 
     One command that Node and Bun both accept, because which of them this is
@@ -337,9 +356,9 @@ def _run_runtime_probe(
     and follow a ``tsconfig.json`` from there, and the flags that stop it are
     ones Node rejects."""
 
-    def failed(cause: str) -> tuple[None, None, ToolchainProblem]:
+    def failed(cause: str) -> tuple[None, ToolchainProblem]:
         message = f"{where}: could not tell which JavaScript runtime it is ({cause}); expected Node.js or Bun"
-        return None, None, ToolchainProblem("runtime_failed", message, runtime, fix)
+        return None, ToolchainProblem("runtime_failed", message, runtime, fix)
 
     try:
         proc = run(
@@ -356,44 +375,44 @@ def _run_runtime_probe(
     if proc.returncode != 0:
         stderr = proc.stderr.decode("utf-8", "replace") if isinstance(proc.stderr, bytes) else str(proc.stderr or "")
         return failed(f"it exited with code {proc.returncode}: {_first_line(stderr) or '(no output)'}")
-    reported = _reported_runtime(stdout)
-    if reported is None:
+    probe = _reported_runtime(stdout)
+    if probe is None:
         return failed(f"it printed {stdout.strip()[:80]!r}")
-    kind, version = reported
-    match = _RUNTIME_VERSION_RE.fullmatch(version)
+    match = _RUNTIME_VERSION_RE.fullmatch(probe.version)
     if match is None:
-        return (
-            None,
-            None,
-            ToolchainProblem(
-                "runtime_failed",
-                f"{where}: {kind} reports version {version!r}, and the minimum is only checked against "
-                "a release version, exactly MAJOR.MINOR.PATCH",
-                runtime,
-                fix,
-            ),
+        return None, ToolchainProblem(
+            "runtime_failed",
+            f"{where}: {probe.kind} reports version {probe.version!r}, and the minimum is only checked against "
+            "a release version, exactly MAJOR.MINOR.PATCH",
+            runtime,
+            fix,
         )
-    needed = (MIN_NODE_MAJOR,) if kind == "node" else MIN_BUN
+    needed = (MIN_NODE_MAJOR,) if probe.kind == "node" else MIN_BUN
     if tuple(map(int, match.groups()))[: len(needed)] < needed:
-        message = f"{kind} {version} at {where} is older than the {'.'.join(map(str, needed))} the helper needs"
-        return kind, version, ToolchainProblem("runtime_too_old", message, runtime, fix)
-    return kind, version, None
+        message = (
+            f"{probe.kind} {probe.version} at {where} is older than the {'.'.join(map(str, needed))} the helper needs"
+        )
+        return probe, ToolchainProblem("runtime_too_old", message, runtime, fix)
+    return probe, None
 
 
-def _reported_runtime(output: str) -> tuple[RuntimeKind, str] | None:
-    """(kind, version) from the probe's output, which must be exactly
-    ``[node version, bun version or null]``: Bun reports a Node version too,
-    so the second item decides. None for anything else."""
+def _reported_runtime(output: str) -> RuntimeProbe | None:
+    """The probe's output, which must be exactly ``[node version, bun version
+    or null, executable, platform, arch]``: Bun reports a Node version too, so
+    the second item decides which runtime it is. None for anything else."""
     try:
         data = json.loads(output)
     except ValueError:
         return None
-    if not isinstance(data, list) or len(data) != 2:
+    if not isinstance(data, list) or len(data) != 5:
         return None
-    node, bun = data
-    if not isinstance(node, str) or not (bun is None or isinstance(bun, str)):
+    node, bun, binary, platform, arch = data
+    if not all(isinstance(item, str) and item for item in (node, binary, platform, arch)):
         return None
-    return ("node", node) if bun is None else ("bun", bun)
+    if not (bun is None or isinstance(bun, str)):
+        return None
+    kind: RuntimeKind = "node" if bun is None else "bun"
+    return RuntimeProbe(kind, node if bun is None else bun, binary, f"{platform}-{arch}")
 
 
 def _env_label(name: str, raw: str, resolved: str) -> str:
@@ -471,15 +490,15 @@ def find_toolchain(
     not a problem. When several things are wrong, ``problem`` reports the runtime first.
     """
     runtime, runtime_source, runtime_problem = _find_runtime(env, which, repo_root)
-    kind, runtime_version, probe_problem = _probe_runtime(runtime, runtime_source, env.get(NODE_ENV, ""), run)
+    probe, probe_problem = _probe_runtime(runtime, runtime_source, env.get(NODE_ENV, ""), run)
     ts_dir, source, raw = _typescript_dir(env, repo_root)
     typescript_version, ts_problem = _typescript_package(ts_dir, repo_root, source, raw)
     lockfile_version, warnings = _lockfile_warnings(repo_root, ts_dir, typescript_version)
     problems = [p for p in (runtime_problem, probe_problem, ts_problem) if p is not None]
     return Toolchain(
         runtime=runtime,
-        runtime_kind=kind,
-        runtime_version=runtime_version,
+        runtime_kind=probe.kind if probe else None,
+        runtime_version=probe.version if probe else None,
         runtime_source=runtime_source if runtime is not None else None,
         typescript_dir=ts_dir if typescript_version else None,
         typescript_version=typescript_version,
@@ -491,6 +510,8 @@ def find_toolchain(
         compiler_stamp=compiler_stamp(ts_dir) if typescript_version else None,
         runtime_stamp=runtime_stamp(runtime),
         install=InstallRecord.read(install_dir(env)) if typescript_version and source == "helper" else None,
+        runtime_binary=probe.binary if probe else None,
+        runtime_platform=probe.platform if probe else None,
     )
 
 

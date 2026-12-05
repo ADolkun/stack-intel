@@ -228,8 +228,13 @@ def test_the_command_needs_no_repository_or_config(tmp_path: Path, monkeypatch: 
 # ── Which installer ──────────────────────────────────────────────────────
 
 
-def _runtime(path: str | Path, kind: ts_bridge.RuntimeKind, source: Literal["env", "path"]) -> ts_bridge.Toolchain:
-    return ts_bridge.Toolchain(str(path), kind, "1.0.0", source, None, None, None, None, None, ())
+def _runtime(
+    path: str | Path, kind: ts_bridge.RuntimeKind, source: Literal["env", "path"], binary: str | Path | None = None
+) -> ts_bridge.Toolchain:
+    """A probed runtime; ``binary`` is the executable it reports, itself by default."""
+    return ts_bridge.Toolchain(
+        str(path), kind, "1.0.0", source, None, None, None, None, None, (), runtime_binary=str(binary or path)
+    )
 
 
 def _executable(path: Path) -> Path:
@@ -274,12 +279,17 @@ def test_bun_installs_as_itself_only_under_its_own_name(tmp_path: Path) -> None:
     shim.symlink_to(_executable(tmp_path / "opt" / "manager"))
     assert _chosen(_runtime(shim, "bun", "path"), {}) == ("bun", str(shim))
 
-    # `node install` under a `node` link runs Bun as Node, so the link's target installs;
+    # `node install` under a `node` link runs Bun as Node, so the binary it says it is installs;
     # an npm on PATH would be run by that same link, so it is not used.
     as_node = tmp_path / "shims" / "node"
     as_node.symlink_to(bun)
     on_path = {"node": str(as_node), "npm": NPM}
-    assert _chosen(_runtime(as_node, "bun", "path"), on_path) == ("bun", os.path.realpath(bun))
+    assert _chosen(_runtime(as_node, "bun", "path", bun), on_path) == ("bun", str(bun))
+    # The same behind a wrapper script named node, whose own path leads to no Bun.
+    wrapper = _executable(tmp_path / "wrap" / "node")
+    assert _chosen(_runtime(wrapper, "bun", "path", bun), {"node": str(wrapper)}) == ("bun", str(bun))
+    # A Bun that reports a link to itself is reached through the link.
+    assert _chosen(_runtime(wrapper, "bun", "path", as_node), {}) == ("bun", os.path.realpath(bun))
 
     # A copy of Bun named node has no bun name to run under: `bun` from PATH installs, or nothing does.
     copy = _executable(tmp_path / "copy" / "node")

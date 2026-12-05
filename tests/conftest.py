@@ -7,7 +7,6 @@ fastapi into a test failure instead of a skip. Any other value, or unset, skips.
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -36,17 +35,9 @@ def _pin_real_runtime() -> None:
     shim then refuses to run, failing every test that starts the helper. The
     binary the shim resolves to needs neither.
     """
-    runtime = ts_bridge.find_toolchain(Path(__file__).resolve().parent.parent).runtime
-    if runtime is None:
-        return
-    try:
-        proc = subprocess.run(
-            [runtime, "--print", "process.execPath"], capture_output=True, text=True, timeout=30, check=False
-        )
-    except OSError, subprocess.SubprocessError:
-        return
-    if proc.returncode == 0 and proc.stdout.strip():
-        os.environ[ts_bridge.NODE_ENV] = proc.stdout.strip()
+    binary = ts_bridge.find_toolchain(Path(__file__).resolve().parent.parent).runtime_binary
+    if binary is not None:
+        os.environ[ts_bridge.NODE_ENV] = binary
 
 
 def pytest_configure(config: pytest.Config) -> None:

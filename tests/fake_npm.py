@@ -15,6 +15,7 @@ NPM = "/usr/local/bin/npm"
 BUN = "/usr/local/bin/bun"
 NPM_VERSION = "11.6.2"
 BUN_VERSION = "1.4.5"
+PLATFORM = ("linux", "x64")
 PLATFORM_PACKAGE = "@typescript/typescript-linux-x64"
 
 
@@ -28,13 +29,13 @@ def which_bun(name: str) -> str | None:
     return {"bun": BUN}.get(name)
 
 
-def node_probe(version: str = "24.21.0") -> bytes:
-    return json.dumps([version, None]).encode() + b"\n"
+def node_probe(version: str = "24.21.0", binary: str = NODE) -> bytes:
+    return json.dumps([version, None, binary, *PLATFORM]).encode() + b"\n"
 
 
-def bun_probe(version: str = BUN_VERSION) -> bytes:
+def bun_probe(version: str = BUN_VERSION, binary: str = BUN) -> bytes:
     """Bun reports the Node.js version it is compatible with next to its own."""
-    return json.dumps(["26.3.0", version]).encode() + b"\n"
+    return json.dumps(["26.3.0", version, binary, *PLATFORM]).encode() + b"\n"
 
 
 def _package(directory: Path, name: str, version: str) -> None:
