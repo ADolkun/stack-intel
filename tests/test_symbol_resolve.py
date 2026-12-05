@@ -1579,10 +1579,10 @@ def test_python_index_failures_are_contained_per_file(python_repo: Repo, monkeyp
     """An unexpected exception while indexing one file names the file and step."""
     real = symbol_resolve.index_python_module
 
-    def flaky(tree, lines):
-        if any("after_ff" in line for line in lines):
+    def flaky(tree, text):
+        if "after_ff" in text:
             raise RuntimeError("boom")
-        return real(tree, lines)
+        return real(tree, text)
 
     monkeypatch.setattr(symbol_resolve, "index_python_module", flaky)
     result = python_repo.resolve("Appointment", side="backend")
@@ -2131,14 +2131,14 @@ def test_instance_attributes_include_nested_functions() -> None:
         "        key = lambda: setattr(self, 'q', 1)\n"
     )
     [cls] = [n for n in ast.parse(source).body if isinstance(n, ast.ClassDef)]
-    attrs = symbol_resolve._instance_attributes(cls, symbol_resolve.split_source_lines(source))
+    attrs = symbol_resolve._instance_attributes(cls, symbol_resolve.loop_receivers(source))
     assert sorted(attrs) == ["x", "y", "z"]
 
 
 def test_a_store_in_a_comprehension_target_is_still_an_instance_attribute() -> None:
     source = "class C:\n    def m(self, rows):\n        return [1 for self.last in rows]\n"
     [cls] = [n for n in ast.parse(source).body if isinstance(n, ast.ClassDef)]
-    assert symbol_resolve._instance_attributes(cls, symbol_resolve.split_source_lines(source)) == ("last",)
+    assert symbol_resolve._instance_attributes(cls, symbol_resolve.loop_receivers(source)) == ("last",)
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────

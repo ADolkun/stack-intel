@@ -509,6 +509,8 @@ def _column(lines: list[str], line: int, col_offset: int) -> int:
 
 # `for self.x in …`: a comprehension can hold one inside an expression, which the statement walk does not enter.
 _LOOP_RECEIVERS = re.compile(r"for\s*\(?\s*(\w+)\.")
+# Line breaks as ``ast`` counts them (``split_source_lines``).
+_LINE_BREAK = re.compile(r"\r\n|\r|\n")
 _NESTED_STATEMENTS: dict[type[ast.AST], tuple[str, ...]] = {
     ast.If: ("body", "orelse"),
     ast.For: ("body", "orelse"),
@@ -549,12 +551,13 @@ def _whole_stores(method: ast.AST, receiver: str, found: dict[str, None]) -> Non
             found[node.attr] = None
 
 
-def _instance_attributes(node: ast.ClassDef, lines: list[str]) -> tuple[str, ...]:
+def _instance_attributes(node: ast.ClassDef, loops: Iterable[tuple[int, str]]) -> tuple[str, ...]:
     """What each method assigns on its first parameter (``self``, or ``cls`` in a classmethod), nested
     functions included. Only assignment targets are searched, because that is where a store can be; the
-    one exception is a comprehension target, which a method that has the text of one is walked whole for."""
-    text = "\n".join(lines[node.lineno - 1 : node.end_lineno or node.lineno])
-    loops = set(_LOOP_RECEIVERS.findall(text))
+    one exception is a comprehension target: a method whose receiver a ``loop_receivers`` entry inside
+    the class names is walked whole."""
+    end = node.end_lineno or node.lineno
+    receivers = {name for line, name in loops if node.lineno <= line <= end}
     found: dict[str, None] = {}
     for method in node.body:
         if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -563,7 +566,7 @@ def _instance_attributes(node: ast.ClassDef, lines: list[str]) -> tuple[str, ...
         if not positional:
             continue
         receiver = positional[0].arg
-        if receiver in loops:
+        if receiver in receivers:
             _whole_stores(method, receiver, found)
             continue
         stack: list[ast.AST] = list(method.body)
@@ -583,9 +586,20 @@ def _instance_attributes(node: ast.ClassDef, lines: list[str]) -> tuple[str, ...
     return tuple(found)
 
 
-def index_python_module(tree: ast.Module, lines: list[str]) -> list[PySymbol]:
-    """Every indexed Python definition in one module, in source order of discovery."""
-    indexer = _PyIndexer(lines)
+def loop_receivers(text: str) -> tuple[tuple[int, str], ...]:
+    """``(line, name)`` of each ``for name.attr`` in ``text``: a superset of the comprehension targets that store on a name."""
+    found: list[tuple[int, str]] = []
+    line, previous = 1, 0
+    for match in _LOOP_RECEIVERS.finditer(text):
+        line += len(_LINE_BREAK.findall(text, previous, match.start()))
+        previous = match.start()
+        found.append((line, match.group(1)))
+    return tuple(found)
+
+
+def index_python_module(tree: ast.Module, text: str) -> list[PySymbol]:
+    """Every indexed Python definition in one module (``tree`` parsed from ``text``), in source order of discovery."""
+    indexer = _PyIndexer(text)
     indexer.definitions(tree.body, "module", None)
     return indexer.out
 
@@ -593,8 +607,10 @@ def index_python_module(tree: ast.Module, lines: list[str]) -> list[PySymbol]:
 class _PyIndexer:
     """One module's definitions, collected by a walk that tracks scope."""
 
-    def __init__(self, lines: list[str]) -> None:
-        self.lines = lines
+    def __init__(self, text: str) -> None:
+        # Columns need the lines only where a byte offset and a code point differ.
+        self.lines = None if text.isascii() else split_source_lines(text)
+        self.loops = loop_receivers(text)
         self.out: list[PySymbol] = []
         # Enum classes seen so far, so a subclass of one is an enum too.
         self.enums: set[str] = set()
@@ -618,7 +634,11 @@ class _PyIndexer:
                 kind=kind,
                 line=line,
                 end_line=getattr(node, "end_lineno", None),
-                column=_column(self.lines, line, getattr(anchor, "col_offset", 0)),
+                column=(
+                    getattr(anchor, "col_offset", 0) + 1
+                    if self.lines is None
+                    else _column(self.lines, line, getattr(anchor, "col_offset", 0))
+                ),
                 scope=scope,
                 container=container,
                 node=(getattr(node, "lineno", 0), getattr(node, "col_offset", 0)),
@@ -644,7 +664,7 @@ class _PyIndexer:
             scope,
             container,
             bases=tuple(filter(None, (_dotted_name(base) for base in node.bases))),
-            instance_attrs=_instance_attributes(node, self.lines),
+            instance_attrs=_instance_attributes(node, self.loops),
         )
         qualname = f"{container}.{node.name}" if scope == "class" and container else node.name
         self.definitions(node.body, "class", qualname)
@@ -778,7 +798,7 @@ def _index_python_file(source: SourceFile, *, digest: bool = False, words: bool 
         problem = diagnostic("parse_failed", stage=STAGE, step="parse file", file=source.rel, exc=exc)
         return _Indexed({}, problem, content_hash, {}, None)
     by_name: dict[str, list[PySymbol]] = {}
-    for symbol in index_python_module(tree, split_source_lines(text)):
+    for symbol in index_python_module(tree, text):
         by_name.setdefault(symbol.name, []).append(symbol)
     return _Indexed(
         by_name,
@@ -968,9 +988,12 @@ class SymbolIndex:
             except Exception as exc:  # noqa: BLE001 - one file must not stop the index
                 return diagnostic("analysis_failed", stage=STAGE, step="index symbols", file=source.rel, exc=exc)
 
-        # Parallel only on a free-threaded Python, as the docs check's own prefetch is.
-        with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
-            built = list(pool.map(build, files))
+        # Threads only on a free-threaded Python: under the GIL the parse and walk are serial anyway.
+        if sys._is_gil_enabled():
+            built = list(map(build, files))
+        else:
+            with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
+                built = list(pool.map(build, files))
         entries = []
         for source, entry in zip(files, built, strict=True):
             if isinstance(entry, Problem):
