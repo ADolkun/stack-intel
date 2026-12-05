@@ -80,6 +80,7 @@ from stack_intel.doc_report import (
 from stack_intel.doc_resolvers import (
     CommandResolver,
     Draft,
+    FileClaimResolver,
     LinkResolver,
     PathResolver,
     ResolutionContext,
@@ -508,11 +509,13 @@ class _Run:
         self._known: dict[str, bool] = {}
         self._modules: ModuleBindings = NO_MODULES
         self._definitions: dict[tuple[Callable[[str], Any], str], Any] = {}
+        self._texts: dict[str, str | None] = {}
         self.links = LinkResolver(self.ctx, self.facts)
         self.paths = PathResolver(self.ctx, self.remotes, self.known_path)
         self._agent_names: AgentNames = NO_NAMES
         self._agent_names_read = False
         self.symbols = SymbolResolver(self.ctx, self.words, self.modules, self.agent_names)
+        self.claims = FileClaimResolver(self.ctx, self.claimed_text, self.remotes)
         self.commands = CommandResolver(
             self.ctx,
             self.package_scripts,
@@ -537,6 +540,15 @@ class _Run:
         if path not in self._known:
             self._known[path] = self._full_history and git_history.path_in_history(self.repo.repo_root, path)
         return self._known[path]
+
+    def claimed_text(self, rel: str) -> str | None:
+        """A file a doc claims a name is in, read once per report; None when it is not UTF-8 text."""
+        if rel not in self._texts:
+            try:
+                self._texts[rel] = read_regular_text(self.repo.repo_root / rel, self.repo.repo_root)
+            except OSError, UnicodeDecodeError:
+                self._texts[rel] = None
+        return self._texts[rel]
 
     def facts(self, rel: str) -> DocFacts | None:
         if rel not in self._facts:
@@ -866,6 +878,8 @@ class _Run:
                     out.append(self.symbols.symbol(doc, mention, span.line, span.context, span.lead, span.trail))
                 elif index in named:
                     out.append(named[index])
+        if "paths" in checks and "symbols" in checks:
+            out.extend(self.claims.claim(doc, claim, facts.external_host_at(claim.line)) for claim in facts.file_claims)
         if "commands" in checks:
             found = _command_mentions(facts)
             drafts = (self.commands.command(doc, mention, line, context) for mention, line, context in found)

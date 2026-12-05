@@ -32,6 +32,7 @@ from itertools import takewhile
 from typing import Literal
 
 from stack_intel.doc_rules import is_placeholder_path
+from stack_intel.make_targets import MAKEFILE_NAMES
 
 PACKAGE_MANIFEST = "package.json"
 
@@ -58,6 +59,8 @@ class CommandMention:
     (``node app``, ``bun ./x``, ``uv run x.py``), without a directory part:
     a path with one is the path check's. ``selection``: the ``--filter``
     patterns of a bun run, and ``workspaces`` its ``--workspaces`` flag.
+    ``generates``: an earlier command of the doc may have made the makefile a
+    ``make`` mention runs (``./configure``, ``cmake``, a write to ``Makefile``).
     """
 
     runner: Runner
@@ -71,6 +74,7 @@ class CommandMention:
     kind: Literal["script", "file"] = "script"
     selection: tuple[str, ...] = ()
     workspaces: bool = False
+    generates: bool = False
 
 
 _QUOTES = "\"'"
@@ -259,6 +263,11 @@ _BUILDERS = frozenset(
     {"make", "gmake", "tsc", "esbuild", "webpack", "rollup", "tsup", "swc", "babel", "parcel"}
     | {"gcc", "cc", "g++", "clang", "cmake", "ninja", "tar", "unzip"}
 )
+# Programs that write the makefile `make` then reads.
+_MAKEFILE_WRITERS = frozenset(
+    {"configure", "configure.sh", "cmake", "ccmake", "qmake", "qmake6", "autoreconf", "autoconf", "automake"}
+    | {"autogen.sh", "bootstrap", "bootstrap.sh", "premake4", "premake5", "meson", "Makefile.PL", "extconf.rb"}
+)
 _PRODUCER_WORD_RE = re.compile(
     r"(?:build|compile|generate|gen|codegen|bundle|scaffold|create|init|new|setup|clone|startproject|startapp)(?:[-:_].*)?"
 )
@@ -274,10 +283,17 @@ class Creations:
     def __init__(self) -> None:
         self._paths: set[str] = set()
         self._anything = False
+        self._makefile = False
 
     def covers(self, name: str) -> bool:
         return self._anything or any(
             name in (part, posixpath.splitext(part)[0]) for path in self._paths for part in path.split("/")
+        )
+
+    def may_make_makefile(self) -> bool:
+        """An earlier command writes a makefile by name or runs a program that generates one."""
+        return self._makefile or any(
+            posixpath.basename(path) in MAKEFILE_NAMES or path.endswith(".mk") for path in self._paths
         )
 
     def add(self, line: str) -> None:
@@ -322,6 +338,10 @@ class Creations:
             self._download(*_DOWNLOADERS[head], args, operands)
         if head in _BUILDERS or any(_PRODUCER_WORD_RE.fullmatch(word) for word in words[index:]):
             self._anything = True
+        if head not in ("make", "gmake") and any(
+            posixpath.basename(word) in _MAKEFILE_WRITERS for word in words[index : index + 2]
+        ):
+            self._makefile = True
 
     def _download(self, short: str, long: str, args: list[str], operands: list[str]) -> None:
         """A download goes to the name the output option gives, else to the last
@@ -1352,9 +1372,13 @@ def _line_mentions(
 
 
 def _after_creation(mention: CommandMention, created: Creations | None) -> CommandMention:
-    if created is None or mention.kind != "file" or mention.verdict != "check" or not created.covers(mention.name):
+    if created is None or mention.verdict != "check":
         return mention
-    return replace(mention, verdict="unproven", reason="an earlier command of the doc may create it")
+    if mention.runner == "make" and created.may_make_makefile():
+        return replace(mention, generates=True)
+    if mention.kind == "file" and created.covers(mention.name):
+        return replace(mention, verdict="unproven", reason="an earlier command of the doc may create it")
+    return mention
 
 
 UNKNOWN_DIR = _LOST
