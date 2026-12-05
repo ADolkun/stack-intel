@@ -124,6 +124,9 @@ class InstructionMap:
     heading: str
 
 
+DEFAULT_LAUNCHER = "stack-intel"
+
+
 @dataclass(frozen=True)
 class AgentsConfig:
     """``[agents]``: extras and policy; the conventional locations are checked without it."""
@@ -131,6 +134,7 @@ class AgentsConfig:
     skill_dirs: tuple[str, ...] = ()  # more Agent Skills roots, each <dir>/<name>/SKILL.md
     strict: bool = False
     instruction_map: InstructionMap | None = None
+    launcher: str = DEFAULT_LAUNCHER  # the command prefix the generated cards and snippets show
 
 
 _TABLE_FIXES: Mapping[str, str] = {
@@ -547,13 +551,20 @@ def _parse_agents(table: _Table) -> AgentsConfig:
             f"'skill_dirs' in {table.where}: {conventional[0]} is checked automatically; remove it from the list"
         )
     strict = table.boolean("strict", False)
+    given = table.opt_text("launcher")
+    launcher = DEFAULT_LAUNCHER if given is None else given
+    if launcher != launcher.strip() or not launcher.isprintable() or "`" in launcher:
+        raise table.fail(
+            f"'launcher' in {table.where} must be one printable line with no backtick and no surrounding "
+            "space: the generated text shows it inside a code span"
+        )
     map_table = table.table("instruction_map")
     instruction_map = None
     if map_table is not None:
         instruction_map = InstructionMap(file=map_table.relpath("file"), heading=map_table.text("heading"))
         map_table.done()
     table.done()
-    return AgentsConfig(skill_dirs, strict, instruction_map)
+    return AgentsConfig(skill_dirs, strict, instruction_map, launcher)
 
 
 def _parse_symbols(table: _Table | None) -> SymbolsConfig:

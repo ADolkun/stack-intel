@@ -1,29 +1,35 @@
 """What git knows beyond which files exist: the repository's own remotes, a
-deleted path's rename and the commit that removed a definition.
+deleted path's rename, the commit that removed a definition, what a change
+touched (its files, the lines it wrote and the content a path had before it)
+and what a commit held (its files, their contents, the ones holding a text).
 
 One fixed command per question, no shell, a timeout, and no exception for a
-caller to handle: an answer git cannot give is an empty one. History only ever
-decides the text of a fix, never a status, so a shallow clone, a budget that ran
-out or a failing git costs a less exact fix and nothing else.
+caller to handle: an answer git cannot give is an empty one. In the docs check
+history only ever decides the text of a fix, never a status, so a shallow clone,
+a budget that ran out or a failing git costs a less exact fix and nothing else;
+``doc-impact`` reads the base to prove a break, so there an answer git cannot
+give costs a ``broken`` impact it cannot prove.
 """
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import os
+import posixpath
 import re
 import subprocess
 import threading
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, NamedTuple
 from urllib.parse import urlsplit
 
 from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS
-from stack_intel.ts_bridge import cache_dir
 
 _GIT_TIMEOUT_S = 10
 _REPOSITORY_HOSTS = frozenset({"github.com", "gitlab.com", "codeberg.org", "bitbucket.org"})
@@ -57,26 +63,39 @@ def _environment() -> dict[str, str]:
     return {**os.environ, "LC_ALL": "C"}
 
 
-def git(
-    repo_root: Path, *args: str, budget: Budget | None = None, timeout: float | None = None
-) -> tuple[int | None, str]:
-    """``(exit code, standard output)`` of one git command; the exit code is
-    None when it did not run, ran out of time or the budget is spent."""
+def git_bytes(
+    repo_root: Path,
+    *args: str,
+    budget: Budget | None = None,
+    timeout: float | None = None,
+    stdin: bytes | None = None,
+) -> tuple[int | None, bytes]:
+    """``git`` with the standard output undecoded (a ``-z`` listing keeps a path that is not UTF-8)."""
     limit = timeout if timeout is not None else _timeout(budget)
     if limit is not None and limit <= 0:
-        return None, ""
+        return None, b""
     try:
         out = subprocess.run(
             ["git", "-C", str(repo_root), *args],
             env=_environment(),
             capture_output=True,
+            input=stdin,
             timeout=limit,
             check=False,
             creationflags=GIT_CREATIONFLAGS,
         )
     except GIT_ERRORS:
-        return None, ""
-    return out.returncode, out.stdout.decode("utf-8", "replace")
+        return None, b""
+    return out.returncode, out.stdout
+
+
+def git(
+    repo_root: Path, *args: str, budget: Budget | None = None, timeout: float | None = None
+) -> tuple[int | None, str]:
+    """``(exit code, standard output)`` of one git command; the exit code is
+    None when it did not run, ran out of time or the budget is spent."""
+    code, out = git_bytes(repo_root, *args, budget=budget, timeout=timeout)
+    return code, out.decode("utf-8", "replace")
 
 
 def run_git(repo_root: Path, *args: str, budget: Budget | None = None) -> str | None:
@@ -409,6 +428,8 @@ def removed_definitions(
 
 def history_cache_dir() -> Path:
     """Where the per-name removal answers are kept: the user's cache, never the audited repository."""
+    from stack_intel.ts_bridge import cache_dir
+
     return cache_dir() / "history"
 
 
@@ -448,3 +469,374 @@ class HistoryReader:
 
     def removed(self, name: str) -> Change | None:
         return self._removed.get(name)
+
+
+# ── What a change touched ────────────────────────────────────────────────
+
+ScopeKind = Literal["base", "staged", "unstaged"]
+_MAX_PAIRED_CANDIDATES = 100_000
+_MAX_PAIRED_BYTES = 1 << 20
+_MIN_SIMILARITY = 50
+_GREP_NEEDLES = 100
+_REGULAR_MODES = frozenset({"100644", "100755"})
+_HUNK_RE = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_C_ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, '"': 34, "\\": 92}
+
+
+@dataclass(frozen=True)
+class Scope:
+    """What a change is measured over. ``base``: the commit the work tree
+    (``base``) or the index (``staged``) is compared with. ``unstaged`` is the
+    work tree against the index, plus untracked files."""
+
+    kind: ScopeKind
+    base: str | None = None
+
+
+class FileChange(NamedTuple):
+    """One path a change touched: ``A``dded, ``M``odified, ``D``eleted or ``R``enamed
+    (``old_path`` is where it was). ``similarity`` is git's percentage for a
+    rename; ``untracked``: the new path is not in the index. ``unpaired``: an untracked
+    new file that may be a moved file whose pairing was skipped (too many candidates)."""
+
+    status: Literal["A", "M", "D", "R"]
+    path: str
+    old_path: str | None = None
+    similarity: int = 100
+    untracked: bool = False
+    unpaired: bool = False
+
+    @property
+    def paths(self) -> tuple[str, ...]:
+        """Every path the change names: the old one too for a rename."""
+        return (self.path,) if self.old_path is None else (self.old_path, self.path)
+
+
+def resolve_base(repo_root: Path, rev: str, *, budget: Budget | None = None) -> str | None:
+    """The commit a branch at ``rev`` forked from ``HEAD`` (``rev`` itself for
+    ``HEAD``); None for an unknown revision, an unborn ``HEAD`` and a shallow
+    clone that lacks the common ancestor. ``rev`` must not start with ``-``."""
+    code, out = git(repo_root, "merge-base", rev, "HEAD", budget=budget)
+    sha = out.strip()
+    return sha if code == 0 and sha else None
+
+
+def head_commit(repo_root: Path, *, budget: Budget | None = None) -> str | None:
+    code, out = git(repo_root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", budget=budget)
+    sha = out.strip()
+    return sha if code == 0 and sha else None
+
+
+def _split_paths(data: bytes) -> list[str]:
+    return [item.decode("utf-8", "surrogateescape") for item in data.split(b"\0") if item]
+
+
+def safe_path(path: str) -> bool:
+    """Whether a path from a git tree stays under the directory it is joined to: relative, with no
+    empty, ``.`` or ``..`` component and no backslash or NUL. git stores such names when a tree is
+    written by hand (``git mktree``), and a fetch does not reject them unless ``transfer.fsckObjects`` is on."""
+    return (
+        bool(path)
+        and not path.startswith("/")
+        and "\\" not in path
+        and "\0" not in path
+        and all(part not in ("", ".", "..") for part in path.split("/"))
+    )
+
+
+def _name_status(listing: bytes) -> list[FileChange]:
+    """The changes of a ``diff --name-status -z`` listing; an entry naming a path ``safe_path`` rejects is left out."""
+    fields = iter(_split_paths(listing))
+    out: list[FileChange] = []
+    for status in fields:
+        if status[0] in "RC":
+            old, new = next(fields, ""), next(fields, "")
+            if status[0] == "R" and safe_path(old) and safe_path(new):
+                out.append(FileChange("R", new, old, int(status[1:] or 0)))
+            elif safe_path(new):
+                out.append(FileChange("A", new))
+            continue
+        path = next(fields, "")
+        if not safe_path(path):
+            continue
+        out.append(FileChange("D" if status[0] == "D" else "A" if status[0] == "A" else "M", path))
+    return out
+
+
+def blob_contents(repo_root: Path, rev: str, paths: Sequence[str], budget: Budget | None = None) -> dict[str, bytes]:
+    """What each of ``paths`` held at ``rev``, in one ``git cat-file --batch``; a path with no blob is absent."""
+    names = [path for path in paths if "\n" not in path]
+    request = "".join(f"{rev}:{path}\n" for path in names).encode("utf-8", "surrogateescape")
+    code, out = git_bytes(repo_root, "cat-file", "--batch", stdin=request, budget=budget)
+    contents: dict[str, bytes] = {}
+    if code != 0:
+        return contents
+    at = 0
+    for path in names:
+        end = out.find(b"\n", at)
+        if end < 0:
+            break
+        header = out[at:end].split()
+        at = end + 1
+        if len(header) == 3 and header[1] == b"blob":
+            size = int(header[2])
+            contents[path] = out[at : at + size]
+            at += size + 1
+    return contents
+
+
+def _read_regular(path: Path) -> bytes | None:
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > _MAX_PAIRED_BYTES:
+            return None
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def _similarity(old: bytes, new: bytes) -> int:
+    """The percentage of distinct lines the two contents share."""
+    before, after = set(old.splitlines()), set(new.splitlines())
+    union = len(before | after)
+    return 100 * len(before & after) // union if union else 0
+
+
+def _pair_moves(repo_root: Path, base: str, changes: list[FileChange], budget: Budget | None) -> list[FileChange]:
+    """Pair a deleted path with the untracked file it became, which is how an
+    unstaged ``mv`` looks: git sees a deletion and a new file. Identical content
+    pairs when the pair is the only one with that content; otherwise the most
+    similar contents pair, from ``_MIN_SIMILARITY`` percent of shared lines up."""
+    deleted = [change for change in changes if change.status == "D"]
+    suffixes = {posixpath.splitext(change.path)[1] for change in deleted}
+    created = [
+        change
+        for change in changes
+        if change.status == "A" and change.untracked and posixpath.splitext(change.path)[1] in suffixes
+    ]
+    if not deleted or not created:
+        return changes
+    if len(deleted) * len(created) > _MAX_PAIRED_CANDIDATES:
+        flagged = {change.path for change in created}
+        return [
+            change._replace(unpaired=True) if change.path in flagged and change.untracked else change
+            for change in changes
+        ]
+    before = blob_contents(repo_root, base, [change.path for change in deleted], budget)
+    after = {change.path: data for change in created if (data := _read_regular(repo_root / change.path)) is not None}
+    paired = _pairs(before, after)
+    gone = {old for old, _ in paired.values()}
+    return [
+        FileChange("R", change.path, paired[change.path][0], paired[change.path][1], True)
+        if change.path in paired and change.untracked
+        else change
+        for change in changes
+        if change.path not in gone or change.status != "D"
+    ]
+
+
+def _pairs(before: Mapping[str, bytes], after: Mapping[str, bytes]) -> dict[str, tuple[str, int]]:
+    """``{new path: (old path, similarity)}`` for each content that has a partner."""
+    old_by_content: dict[bytes, list[str]] = {}
+    for path, data in before.items():
+        old_by_content.setdefault(data, []).append(path)
+    new_by_content: dict[bytes, list[str]] = {}
+    for path, data in after.items():
+        new_by_content.setdefault(data, []).append(path)
+    paired: dict[str, tuple[str, int]] = {}
+    for data, olds in old_by_content.items():
+        news = new_by_content.get(data, ())
+        if len(olds) == 1 and len(news) == 1:
+            paired[news[0]] = (olds[0], IDENTICAL)
+    free_old = {path for path in before if path not in {old for old, _ in paired.values()}}
+    free_new = {path for path in after if path not in paired}
+    scores = sorted(
+        ((_similarity(before[old], after[new]), old, new) for old in free_old for new in free_new if before[old]),
+        key=lambda item: (-item[0], item[1], item[2]),
+    )
+    for score, old, new in scores:
+        if score < _MIN_SIMILARITY:
+            break
+        if old in free_old and new in free_new:
+            paired[new] = (old, score)
+            free_old.discard(old)
+            free_new.discard(new)
+    return paired
+
+
+def changed_files(repo_root: Path, scope: Scope, *, budget: Budget | None = None) -> list[FileChange] | None:
+    """The paths ``scope`` changed, sorted. A ``base`` scope compares the work
+    tree with ``scope.base`` (committed, staged, unstaged and untracked changes
+    alike) and pairs an unstaged move by content; ``staged`` is the index against
+    ``scope.base``. None when git cannot say."""
+    argv = ["diff", "--name-status", "-M", "-z", "--no-ext-diff"]
+    if scope.kind == "staged":
+        argv.append("--cached")
+    if scope.kind != "unstaged" and scope.base is not None:
+        argv.append(scope.base)
+    listing_untracked = scope.kind != "staged"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        others_job = (
+            pool.submit(git_bytes, repo_root, "ls-files", "-z", "--others", "--exclude-standard", budget=budget)
+            if listing_untracked
+            else None
+        )
+        code, listing = git_bytes(repo_root, *argv, budget=budget)
+        others = others_job.result() if others_job is not None else (0, b"")
+    if code != 0 or others[0] != 0:
+        return None
+    changes = _name_status(listing)
+    if listing_untracked:
+        changes += [FileChange("A", path, untracked=True) for path in _split_paths(others[1]) if not path.endswith("/")]
+        if scope.kind == "base" and scope.base is not None:
+            changes = _pair_moves(repo_root, scope.base, changes, budget)
+    return sorted(changes, key=lambda change: change.path)
+
+
+def _unquote(name: str) -> str:
+    """A path as ``git diff`` writes it: quoted with C escapes when it holds a quote, a backslash or a control character."""
+    if not (name.startswith('"') and name.endswith('"') and len(name) >= 2):
+        return name.removesuffix("\t")
+    raw = bytearray()
+    body = name[1:-1].encode("utf-8", "surrogateescape")
+    index = 0
+    while index < len(body):
+        char = chr(body[index])
+        if char != "\\" or index + 1 >= len(body):
+            raw.append(body[index])
+            index += 1
+            continue
+        following = chr(body[index + 1])
+        if following in _C_ESCAPES:
+            raw.append(_C_ESCAPES[following])
+            index += 2
+        elif following in "01234567":
+            digits = body[index + 1 : index + 4].decode("ascii", "ignore")
+            octal = re.match(r"[0-7]{1,3}", digits)
+            width = len(octal[0]) if octal else 1
+            raw.append(int(octal[0], 8) & 0xFF if octal else body[index + 1])
+            index += 1 + width
+        else:
+            raw.append(body[index + 1])
+            index += 2
+    return raw.decode("utf-8", "surrogateescape")
+
+
+def _lines_of(data: bytes) -> list[bytes]:
+    return data.splitlines()
+
+
+def _written_untracked(repo_root: Path, scope: Scope, change: FileChange) -> tuple[range, ...]:
+    """The lines of an untracked path that ``scope`` wrote: all of a new file, none of an
+    unchanged move, and of a move with edits those that differ from the content it moved from."""
+    try:
+        data = (repo_root / change.path).read_bytes()
+    except OSError:
+        return ()
+    lines = _lines_of(data)
+    if change.status == "A":
+        return (range(1, len(lines) + 1),) if lines else ()
+    if change.similarity >= IDENTICAL or scope.base is None or change.old_path is None:
+        return ()
+    old = show(repo_root, scope.base, change.old_path)
+    if old is None:
+        return ()
+    matcher = difflib.SequenceMatcher(None, _lines_of(old), lines, autojunk=False)
+    return tuple(
+        range(start + 1, end + 1) for tag, _, _, start, end in matcher.get_opcodes() if tag in ("replace", "insert")
+    )
+
+
+def changed_lines(
+    repo_root: Path, scope: Scope, changes: Iterable[FileChange], *, budget: Budget | None = None
+) -> dict[str, tuple[range, ...]]:
+    """The lines each changed path has now that ``scope`` wrote (``git diff -U0``,
+    head side), by path, in one git call; an untracked file is written whole unless it
+    is a move (see ``_pair_moves``), which wrote only what differs from its old content,
+    and a pure deletion or a rename with no edit writes none. A path git cannot
+    diff is absent."""
+    listed = list(changes)
+    tracked = [change for change in listed if change.status != "D" and not change.untracked]
+    out: dict[str, tuple[range, ...]] = {}
+    for change in listed:
+        if change.untracked and change.status != "D":
+            out[change.path] = _written_untracked(repo_root, scope, change)
+    if not tracked:
+        return out
+    argv = ["--literal-pathspecs", "-c", "core.quotepath=false", "diff", "-U0", "-M", "--no-color", "--no-ext-diff"]
+    argv += ["--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"]
+    if scope.kind == "staged":
+        argv.append("--cached")
+    if scope.kind != "unstaged" and scope.base is not None:
+        argv.append(scope.base)
+    argv += ["--", *dict.fromkeys(path for change in tracked for path in change.paths)]
+    code, text = git(repo_root, *argv, budget=budget)
+    if code != 0:
+        return out
+    ranges: dict[str, list[range]] = {}
+    current: str | None = None
+    for line in text.splitlines():
+        if line.startswith("+++ "):
+            name = line[4:]
+            current = None if name == "/dev/null" else _unquote(name)[2:]
+            if current is not None:
+                ranges.setdefault(current, [])
+        elif current is not None and (hunk := _HUNK_RE.match(line)) is not None:
+            start, count = int(hunk[1]), int(hunk[2]) if hunk[2] is not None else 1
+            if count:
+                ranges[current].append(range(start, start + count))
+    out.update({path: tuple(found) for path, found in ranges.items()})
+    return out
+
+
+def show(repo_root: Path, rev: str, path: str, *, budget: Budget | None = None) -> bytes | None:
+    """The bytes ``path`` had at ``rev`` (no filter or text conversion), None when it had none."""
+    code, data = git_bytes(repo_root, "cat-file", "blob", f"{rev}:{path}", budget=budget)
+    return data if code == 0 else None
+
+
+def exists_at(repo_root: Path, rev: str, path: str, *, budget: Budget | None = None) -> bool:
+    """Whether ``rev`` had a file or directory at ``path``."""
+    code, _ = git_bytes(repo_root, "cat-file", "-e", f"{rev}:{path}", budget=budget)
+    return code == 0
+
+
+def object_type(repo_root: Path, rev: str, path: str, *, budget: Budget | None = None) -> str | None:
+    """``blob`` or ``tree`` for what ``rev`` had at ``path`` (``""`` is the root), None when it had nothing."""
+    code, out = git_bytes(repo_root, "cat-file", "-t", f"{rev}:{path}", budget=budget)
+    kind = out.strip().decode("ascii", "replace")
+    return kind if code == 0 and kind in ("blob", "tree") else None
+
+
+def tree_files(
+    repo_root: Path, rev: str, paths: Sequence[str] = (), *, budget: Budget | None = None
+) -> list[str] | None:
+    """The regular files ``rev`` holds (under ``paths`` when given); symlinks and submodules are left
+    out. None when git cannot list them or one of them has a path ``safe_path`` rejects."""
+    code, out = git_bytes(repo_root, "ls-tree", "-r", "-z", rev, "--", *paths, budget=budget)
+    if code != 0:
+        return None
+    files: list[str] = []
+    for entry in _split_paths(out):
+        meta, _, path = entry.partition("\t")
+        if not safe_path(path):
+            return None
+        if meta.split(" ", 1)[0] in _REGULAR_MODES:
+            files.append(path)
+    return files
+
+
+def files_holding(
+    repo_root: Path, rev: str, needles: Sequence[str], *, budget: Budget | None = None
+) -> set[str] | None:
+    """The text files of ``rev`` that hold one of ``needles`` as a literal, None when git grep cannot say."""
+    found: set[str] = set()
+    prefix = f"{rev}:"
+    for start in range(0, len(needles), _GREP_NEEDLES):
+        argv = ["grep", "-l", "-z", "-F", "-I"]
+        for needle in needles[start : start + _GREP_NEEDLES]:
+            argv += ["-e", needle]
+        code, out = git_bytes(repo_root, *argv, rev, budget=budget)
+        if code not in (0, 1):
+            return None
+        found.update(path.removeprefix(prefix) for path in _split_paths(out))
+    return found

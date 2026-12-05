@@ -18,6 +18,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, Protocol
 
+from stack_intel import agent_card
 from stack_intel.agent_globs import path_glob
 from stack_intel.code_paths import SKIP_DIRS, rel_posix
 from stack_intel.config import (
@@ -29,6 +30,7 @@ from stack_intel.config import (
     DocsConfig,
     Reachability,
 )
+from stack_intel.doc_regions import Generated
 from stack_intel.file_reads import read_regular_text
 from stack_intel.problems import Problem
 from stack_intel.route_paths import PARAM_RE
@@ -39,7 +41,7 @@ STAGE = "doc refs"
 # A failing status fails the check; every other status passes. Orphans and
 # unused ignore entries are file-level findings, not reference statuses.
 BROKEN_STATUSES = frozenset(
-    {"missing", "anchor_missing", "method_differs", "weak_param", "unmounted", "ambiguous", "wrong_file"}
+    {"missing", "anchor_missing", "method_differs", "weak_param", "unmounted", "ambiguous", "wrong_file", "stale", "invalid_region"}
 )
 
 
@@ -128,6 +130,8 @@ class DocRefsConfig:
     ``skill_roots``: the skill roots, where a file inside a skill directory
     may name a path relative to it. ``docs_configured``: False for a config
     without ``[docs]`` or whose ``[docs]`` has no scope, which checks the agent files only.
+    ``generated``: what stack-intel generates for this config (``agent_card``), which
+    the regions and the card files are compared with.
     """
 
     scope: tuple[str, ...]
@@ -143,6 +147,7 @@ class DocRefsConfig:
     agent_files: frozenset[str] = frozenset()
     skill_roots: tuple[str, ...] = ()
     docs_configured: bool = True
+    generated: Generated = Generated()
 
     @classmethod
     def from_config(
@@ -203,6 +208,7 @@ class DocRefsConfig:
             agent_files=agent_files,
             skill_roots=skill_roots,
             docs_configured=docs is not None and bool(docs.scope),
+            generated=agent_card.generated(config),
         )
 
     def in_scope(self, rel: str) -> bool:
