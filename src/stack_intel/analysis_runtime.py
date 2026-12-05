@@ -20,6 +20,7 @@ fakes; `Analyzers.real()` binds this package's own modules.
 
 from __future__ import annotations
 
+import contextvars
 import dataclasses
 import hashlib
 import json
@@ -1870,7 +1871,9 @@ class AnalysisRuntime:
         unavailable: FrontendProblem | None = None
         rows: list[Any] = []
         with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(index.typescript_decls, frontend) if config.frontend is not None else None
+            # With this call's context, so the worker reads the report's own git listing (`one_listing`).
+            run = contextvars.copy_context().run
+            future = pool.submit(run, index.typescript_decls, frontend) if config.frontend is not None else None
             with self._step("doc_refs", STEP_INDEX_DOC_SYMBOLS):
                 doc_index = self._doc_index_cache()
                 symbols, code_words = index.python_index(backend)

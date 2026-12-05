@@ -19,6 +19,7 @@ no second, less deterministic mode.
 
 from __future__ import annotations
 
+import contextvars
 import dataclasses
 import os
 import posixpath
@@ -314,9 +315,13 @@ def _staged_recursive(repo_root: Path, top: list[tuple[str, str]]) -> list[tuple
     return _staged_by_hand(repo_root)
 
 
-_one_listing_lock = threading.Lock()
-_one_listing_users = 0
-_one_listing: dict[Path, RepoFiles] = {}
+@dataclass
+class _Listings:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    found: dict[Path, RepoFiles] = field(default_factory=dict)
+
+
+_one_listing: contextvars.ContextVar[_Listings | None] = contextvars.ContextVar("one_listing", default=None)
 
 
 @contextmanager
@@ -324,29 +329,31 @@ def one_listing() -> Generator[None]:
     """Inside the block, ``list_repo_files`` asks git once per repository and
     every caller gets that listing: one check reads the docs, the symbol index
     and the agent files from the same view of the checkout, and a listing is
-    four git processes. Blocks nest, and the listing is dropped when the
-    outermost one ends."""
-    global _one_listing_users
-    with _one_listing_lock:
-        _one_listing_users += 1
+    four git processes. It holds for the block's own call chain only (a
+    context variable): another thread's calls list for themselves, and a
+    worker thread shares the listing when it is started with a copy of the
+    context. Blocks nest; the listing ends with the outermost one."""
+    if _one_listing.get() is not None:
+        yield
+        return
+    token = _one_listing.set(_Listings())
     try:
         yield
     finally:
-        with _one_listing_lock:
-            _one_listing_users -= 1
-            if not _one_listing_users:
-                _one_listing.clear()
+        _one_listing.reset(token)
 
 
 def list_repo_files(repo_root: Path) -> RepoFiles:
     """List the checkout's git-visible paths. Raises ``RepoFilesError``."""
-    with _one_listing_lock:
-        if not _one_listing_users:
-            held = None
-        elif (held := _one_listing.get(repo_root)) is None:
-            # Listed under the lock, so a second thread waits for this listing instead of asking git again.
-            held = _one_listing[repo_root] = _list_repo_files(repo_root)
-    return held if held is not None else _list_repo_files(repo_root)
+    listings = _one_listing.get()
+    if listings is None:
+        return _list_repo_files(repo_root)
+    # Listed under the lock, so a worker thread waits for this listing instead of asking git again.
+    with listings.lock:
+        held = listings.found.get(repo_root)
+        if held is None:
+            held = listings.found[repo_root] = _list_repo_files(repo_root)
+        return held
 
 
 def _list_repo_files(repo_root: Path) -> RepoFiles:

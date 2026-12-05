@@ -4,12 +4,14 @@ the checkout. The scoped report gives each doc what the full report gives it."""
 
 from __future__ import annotations
 
+import contextvars
 import dataclasses
 import json
 import os
 import sqlite3
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -646,3 +648,33 @@ def test_a_cache_directory_inside_the_checkout_leaves_it_untouched(
     assert (block["state"], block["written"]) == ("off", 0)
     assert "is inside the repository" in block["reason"]
     assert "Fact store:     off for this process (the cache directory" in presenters.status(status).text
+
+
+def test_another_threads_listing_is_its_own(checkout: Checkout, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shared listing belongs to the check's own call chain: a thread that
+    lists meanwhile asks git itself, and so sees a file written since."""
+    listings: list[str] = []
+    real = repo_files._list_repo_files
+
+    def listing(root: Path) -> repo_files.RepoFiles:
+        listings.append(threading.current_thread().name)
+        return real(root)
+
+    monkeypatch.setattr(repo_files, "_list_repo_files", listing)
+    with repo_files.one_listing():
+        first = repo_files.list_repo_files(checkout.root)
+        (checkout.root / "new.txt").write_text("", encoding="utf-8")
+        assert repo_files.list_repo_files(checkout.root) is first
+        seen: list[repo_files.RepoFiles] = []
+        other = threading.Thread(target=lambda: seen.append(repo_files.list_repo_files(checkout.root)), name="other")
+        other.start()
+        other.join()
+        shared: list[repo_files.RepoFiles] = []
+        run = contextvars.copy_context().run
+        worker = threading.Thread(target=run, args=(lambda: shared.append(repo_files.list_repo_files(checkout.root)),))
+        worker.start()
+        worker.join()
+    assert "new.txt" in seen[0].files and "new.txt" not in first.files
+    assert shared[0] is first
+    assert listings == ["MainThread", "other"]
+    assert "new.txt" in repo_files.list_repo_files(checkout.root).files
