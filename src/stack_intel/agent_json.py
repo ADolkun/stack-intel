@@ -8,6 +8,10 @@
 - ``.github/hooks/*.json`` (Copilot CLI and cloud): ``version`` 1 and a
   ``hooks`` object of arrays; Copilot rejects the whole file otherwise.
 
+The scripts these files launch and the commands ``.claude/settings.json``
+allows are references the docs check resolves (``project_paths``,
+``allowed_commands``); that file gets no shape checks.
+
 A blank MCP file means no servers. Every server is an object; a typeless or ``stdio``/``local`` one needs a
 ``command``, a typeless one with only a ``url`` is read as stdio and skipped,
 a remote one needs a ``url``; ``args`` is a list of strings and ``env`` and
@@ -18,8 +22,11 @@ unknown ``type`` gets only the checks that do not depend on it.
 from __future__ import annotations
 
 import json
+import posixpath
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from stack_intel.agent_frontmatter import finding, is_blank
 from stack_intel.doc_report import Finding
@@ -28,10 +35,30 @@ CLAUDE_MCP = ".mcp.json"
 COPILOT_MCP = ".github/mcp.json"
 VSCODE_MCP = ".vscode/mcp.json"
 HOOKS_DIR = ".github/hooks"
+SETTINGS = ".claude/settings.json"
 
 _LOCAL_TYPES = frozenset({"stdio", "local"})
 _REMOTE_TYPES = frozenset({"http", "streamable-http", "sse", "ws"})
 _INPUT_REF = re.compile(r"\$\{input:([^}]*)\}")
+_HOOK_COMMAND_KEYS = frozenset({"command", "bash", "powershell"})
+# A project-directory variable that opens a shell word, in either quoting, then its path.
+# The braced form may carry a shell default (``${CLAUDE_PROJECT_DIR:-.}``), which never holds a slash.
+_PROJECT_REF = re.compile(
+    r'(?<![^\s])"?(\$CLAUDE_PROJECT_DIR|\$\{CLAUDE_PROJECT_DIR(?::?-[^}/\s"\']*)?\}|\$\{workspaceFolder\})"?'
+    r"/([\w.@%+/-]*)"
+)
+_WORD_ENDS = frozenset(" \t\n\"';&|<>()")
+_COMMAND_STARTS = ("&&", "||", ";", "|", "&", "(")
+_COMMAND_SPLIT = re.compile(r"&&|\|\||[;|&\n(]")
+_GUARD = re.compile(r"(?:^|[\s;&|(])(?:test|\[\[?)\s+(?:!\s+)?-[a-zA-Z]\s*$")
+_TOLERATED = re.compile(r"\|\|\s*(?::|true)(?![\w./-])")
+_COMMENT = "a shell comment"
+_COPIERS = frozenset({"cp", "mv", "ln", "install"})
+_OUTPUT_OPTIONS = {"curl": frozenset({"-o", "--output"}), "wget": frozenset({"-O", "--output-document"})}
+_SCRIPT_SUFFIXES = frozenset(
+    {".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs", ".ts", ".mts", ".rb", ".ps1", ".php", ".pl"}
+)
+_BASH_RULE = re.compile(r"Bash\((.*)\)", re.DOTALL)
 
 
 def strip_jsonc(text: str) -> str:
@@ -320,3 +347,233 @@ def check_hooks(rel: str, text: str, findings: list[Finding]) -> None:
         if not isinstance(entries, list):
             line = source.line("hooks", event)
             findings.append(finding(rel, line, event, f"hook event {event!r} must be an array{rejected}"))
+
+
+def hook_files(visible: Collection[str]) -> list[str]:
+    prefix = HOOKS_DIR + "/"
+    return sorted(
+        rel for rel in visible if rel.startswith(prefix) and rel.endswith(".json") and "/" not in rel[len(prefix) :]
+    )
+
+
+def reference_files(visible: Collection[str]) -> list[str]:
+    """The git-visible JSON files whose scripts and allowed commands are checked."""
+    return [rel for rel in (CLAUDE_MCP, COPILOT_MCP, VSCODE_MCP, SETTINGS) if rel in visible] + hook_files(visible)
+
+
+def _parsed(rel: str, text: str) -> tuple[object, _Source] | None:
+    return _load(rel, text, [], jsonc=rel == VSCODE_MCP, reader="", blank_ok=True)
+
+
+def _mcp_servers(rel: str, data: object) -> dict[str, object]:
+    if not isinstance(data, dict):
+        return {}
+    servers = {
+        CLAUDE_MCP: data.get("mcpServers"),
+        COPILOT_MCP: data.get("mcpServers", data),
+        VSCODE_MCP: data.get("servers"),
+    }
+    found = servers.get(rel)
+    return found if isinstance(found, dict) else {}
+
+
+def _hook_commands(node: object) -> list[str]:
+    """Every command string under a ``hooks`` value."""
+    if isinstance(node, dict):
+        found = [value for key, value in node.items() if key in _HOOK_COMMAND_KEYS and isinstance(value, str)]
+        return found + [command for value in node.values() for command in _hook_commands(value)]
+    if isinstance(node, list):
+        return [command for item in node for command in _hook_commands(item)]
+    return []
+
+
+class _Lines:
+    """The line a string value sits on: arrays keep no key lines, so each
+    value is looked for from the line of its container, one hit after the other."""
+
+    def __init__(self, text: str) -> None:
+        self.lines = text.split("\n")
+        self.seen: dict[str, int] = {}
+
+    def of(self, value: str, container: int) -> int:
+        needle = json.dumps(value, ensure_ascii=False)
+        first = max(self.seen.get(needle, 0) + 1, container) - 1
+        for index in range(first, len(self.lines)):
+            if needle in self.lines[index]:
+                self.seen[needle] = index + 1
+                return index + 1
+        return container
+
+
+class ProjectPath(NamedTuple):
+    """A script a server or hook launches through a project-directory variable.
+    ``unproven``: why its absence would prove nothing (None when it would)."""
+
+    line: int
+    token: str
+    unproven: str | None
+
+
+def _commented(command: str, offset: int) -> bool:
+    """Whether ``offset`` is inside a shell comment: a ``#`` that opens a word outside quotes
+    and no newline since."""
+    quote = ""
+    commented = False
+    i = 0
+    while i < offset:
+        char = command[i]
+        if commented:
+            commented = char != "\n"
+        elif quote:
+            if char == "\\" and quote == '"':
+                i += 1
+            elif char == quote:
+                quote = ""
+        elif char == "\\":
+            i += 1
+        elif char in "\"'":
+            quote = char
+        elif char == "#" and (i == 0 or command[i - 1] in " \t\n;&|()"):
+            commented = True
+        i += 1
+    return commented
+
+
+def _makes(command: str, start: int, end: int) -> bool:
+    """Whether the word at ``start:end`` is a file its own command creates: the target of a
+    redirect, of ``tee``, of ``cp``/``mv``/``ln``/``install`` (the last word) or of ``curl -o``."""
+    if command[:start].rstrip().endswith(">"):
+        return True
+    words = _COMMAND_SPLIT.split(command[:start])[-1].split()
+    if not words:
+        return False
+    first = words[0]
+    if first == "tee":
+        return True
+    if first in _COPIERS:
+        return not _COMMAND_SPLIT.split(command[end:])[0].strip(" \t\"'")
+    return words[-1] in _OUTPUT_OPTIONS.get(first, ())
+
+
+def _project_tokens(command: str, *, argument: bool) -> list[tuple[str, str | None]]:
+    """The ``$CLAUDE_PROJECT_DIR/path`` words of a command that name a script, each once with
+    why its absence would prove nothing (None when it would): the command itself, or a file
+    of a script type given to one. Not a word that is redirected from, ends inside a larger
+    word (``/x$NAME``) or is in single quotes, and not a data file or directory handed to a
+    program (a database it creates, a directory to scan).
+
+    A script is unproven when it is in a shell comment, is made by the command before
+    it runs, is tested for first (``test -x``, ``[ -f``), or may fail without notice
+    (``|| true``)."""
+    uses: list[tuple[str, int, str | None]] = []
+    guarded: set[str] = set()
+    made: dict[str, int] = {}
+    for match in _PROJECT_REF.finditer(command):
+        variable, path = match.groups()
+        start, end = match.start(), match.end()
+        if (end < len(command) and command[end] not in _WORD_ENDS) or not path.strip("/"):
+            continue
+        before = command[:start].rstrip()
+        if before.endswith("<"):
+            continue
+        token = f"{variable}/{path}"
+        if _makes(command, start, end):
+            made.setdefault(token, start)
+        is_command = not argument and (not before or before.endswith(_COMMAND_STARTS))
+        if before.endswith(">") or not (is_command or posixpath.splitext(path)[1].lower() in _SCRIPT_SUFFIXES):
+            continue
+        reason = None
+        if _commented(command, start):
+            reason = _COMMENT
+        elif _GUARD.search(before):
+            guarded.add(token)
+        elif _TOLERATED.search(re.split(r"[;\n]", command[end:], maxsplit=1)[0]):
+            reason = "the command carries on when it fails (|| true)"
+        uses.append((token, start, reason))
+    found: dict[str, str | None] = {}
+    for token, start, reason in uses:
+        if reason == _COMMENT:
+            found.setdefault(token, reason)
+            continue
+        if token in made and made[token] <= start:
+            reason = "the command makes it before it runs"
+        elif token in guarded:
+            reason = "the command tests that it exists first"
+        if found.get(token, _COMMENT) in (_COMMENT, None):
+            found[token] = reason
+    return list(found.items())
+
+
+def project_paths(rel: str, text: str) -> list[ProjectPath]:
+    """Every script a server or hook launches through a project-directory
+    variable (``$CLAUDE_PROJECT_DIR/x``, ``${workspaceFolder}/x``), once per command,
+    the path as written from the variable on. A relative command and a
+    command found on PATH name no repository path, so they give none.
+    ``text`` that is not JSON gives none."""
+    loaded = _parsed(rel, text)
+    if loaded is None:
+        return []
+    data, source = loaded
+    if not isinstance(data, dict):
+        return []
+    lines = _Lines(text)
+    out: list[ProjectPath] = []
+
+    def add(value: str, container: int, *, argument: bool) -> None:
+        tokens = _project_tokens(value, argument=argument)
+        if tokens:
+            line = lines.of(value, container)
+            out.extend(ProjectPath(line, token, unproven) for token, unproven in tokens)
+
+    if rel in (CLAUDE_MCP, COPILOT_MCP, VSCODE_MCP):
+        container = "servers" if rel == VSCODE_MCP else "mcpServers"
+        for name, server in _mcp_servers(rel, data).items():
+            if not isinstance(server, dict):
+                continue
+            line = source.line(name) if container not in data else source.line(container, name)
+            command, args = server.get("command"), server.get("args")
+            if isinstance(command, str):
+                add(command, line, argument=False)
+            for arg in args if isinstance(args, list) else ():
+                if isinstance(arg, str):
+                    add(arg, line, argument=True)
+    elif "hooks" in data:
+        line = source.line("hooks")
+        for command in _hook_commands(data["hooks"]):
+            add(command, line, argument=False)
+    return out
+
+
+def split_allowed(command: str) -> tuple[str, bool]:
+    """``make lint:*`` or ``make lint *`` → ``("make lint", True)``: a rule that allows the command
+    with any arguments; any other command is allowed as written."""
+    for suffix in (":*", " *"):
+        if command.endswith(suffix):
+            return command[: -len(suffix)].rstrip(), True
+    return command, False
+
+
+def allowed_commands(rel: str, text: str) -> list[tuple[int, str]]:
+    """``(line, command)`` of each ``permissions.allow`` entry ``Bash(command)``
+    of ``.claude/settings.json`` that names one fixed command, with a trailing
+    ``:*`` or `` *`` kept (``split_allowed``). A wildcard anywhere else gives
+    none; nor do ``deny`` and ``ask`` entries and other tools."""
+    loaded = _parsed(rel, text) if rel == SETTINGS else None
+    if loaded is None:
+        return []
+    data, source = loaded
+    if not isinstance(data, dict):
+        return []
+    permissions = data.get("permissions")
+    allow = permissions.get("allow") if isinstance(permissions, dict) else None
+    lines = _Lines(text)
+    out: list[tuple[int, str]] = []
+    for entry in allow if isinstance(allow, list) else ():
+        match = _BASH_RULE.fullmatch(entry) if isinstance(entry, str) else None
+        if match is None:
+            continue
+        command = match.group(1).strip()
+        body = split_allowed(command)[0]
+        if body and "*" not in body:
+            out.append((lines.of(entry, source.line("permissions", "allow")), command))
+    return out

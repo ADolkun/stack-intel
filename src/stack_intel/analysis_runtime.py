@@ -41,6 +41,7 @@ from stack_intel.code_paths import GIT_CREATIONFLAGS as _GIT_CREATIONFLAGS
 from stack_intel.code_paths import GIT_ERRORS as _GIT_ERRORS
 from stack_intel.code_paths import FileStamp, SourceFile
 from stack_intel.config import (
+    AgentsConfig,
     BackendConfig,
     Config,
     ConfigError,
@@ -1485,9 +1486,10 @@ class AnalysisRuntime:
 
         Shares the DI cache with the DI tools and the symbol index with symbol
         search; the per-file Markdown and code-word caches live in the doc
-        index. Resolution itself runs on every call. Raises `NotConfigured`
-        without ``[docs]``, and `AnalysisFailed` for a git failure and any
-        analyzer error. Without ``[backend]`` there are no routes and no Python
+        index. Resolution itself runs on every call. The agent instruction files
+        are always in scope; without ``[docs]`` they are all there is, and
+        `NotConfigured` is raised only when there are none. `AnalysisFailed`
+        for a git failure and any analyzer error. Without ``[backend]`` there are no routes and no Python
         definitions, and without ``[frontend]`` no pages and no TypeScript
         definitions; the report says so (`doc_refs`).
 
@@ -1508,13 +1510,23 @@ class AnalysisRuntime:
         say nothing about whether a route exists.
         """
         with self._lock:
-            from stack_intel import doc_refs
+            from stack_intel import agent_files, agent_json, doc_refs
 
             config = self.config("doc_refs")
-            with self._step("doc_refs", STEP_READ_DOC_CONFIG):
-                doc_config = doc_rules.DocRefsConfig.from_config(config, self.repo_root)
-            index = self._doc_index_cache()
             files = self._repo_files("doc_refs")
+            with self._step("doc_refs", STEP_READ_DOC_CONFIG):
+                agents = config.agents or AgentsConfig()
+                instruction = frozenset(agent_files.instruction_scope(self.repo_root, files, agents))
+                roots = agent_files.skill_roots(agents)
+                if config.docs is None and not instruction and not agent_json.reference_files(files.files):
+                    raise NotConfigured(("docs",), config.display)
+                build = (
+                    doc_rules.DocRefsConfig.from_config
+                    if config.docs is not None
+                    else doc_rules.DocRefsConfig.agents_only
+                )
+                doc_config = build(config, self.repo_root, instruction, roots)
+            index = self._doc_index_cache()
             di = self._get_di(files.files) if config.backend is not None else _NO_DI
             symbols, symbol_problems, frontend_problems, frontend_available = self._doc_symbols(config)
 
@@ -1566,7 +1578,6 @@ class AnalysisRuntime:
         ``[agents]`` table."""
         with self._lock:
             from stack_intel import agent_files
-            from stack_intel.config import AgentsConfig
 
             agents = self.config("agent_files").agents or AgentsConfig()
             files = self._repo_files("agent_files")

@@ -26,6 +26,7 @@ from stack_intel.config import (
     Config,
     DocIgnore,
     DocRule,
+    DocsConfig,
     Reachability,
 )
 from stack_intel.file_reads import read_regular_text
@@ -59,15 +60,28 @@ _AGENT_DIRS = frozenset({".claude", ".agents", ".github"})
 _AGENT_FILES = frozenset({"skill.md", "agents.md", "claude.md", "copilot-instructions.md"})
 
 
+def _in_skill(parts: list[str]) -> bool:
+    """Whether the path lies inside a skill of a conventional skill root (``.claude/skills/<name>/...``)."""
+    return any(
+        part in _AGENT_DIRS and parts[index + 1 : index + 2] == ["skills"] and len(parts) > index + 3
+        for index, part in enumerate(parts)
+    )
+
+
 def default_rule_for(rel: str) -> DocRule | None:
     """The built-in rule for a doc: a changelog (its file name is exactly
     ``changelog``, ``changes``, ``releases`` or ``release-notes`` in any letter
     case, ``HISTORY`` or ``NEWS`` in capitals, each with an optional version
     or date suffix such as ``-2.1``, or it sits under a ``release-notes``
-    directory). Agent and instruction files never get one."""
+    directory). A file inside a skill gets one by its name like any doc; the other agent
+    and instruction files never do."""
     parts = rel.split("/")
     name = parts[-1]
-    if _AGENT_DIRS.intersection(parts) or name.lower() in _AGENT_FILES or name.lower().endswith(".instructions.md"):
+    if (
+        (_AGENT_DIRS.intersection(parts) and not _in_skill(parts))
+        or name.lower() in _AGENT_FILES
+        or name.lower().endswith(".instructions.md")
+    ):
         return None
     stem, dot, suffix = name.rpartition(".")
     if not dot or suffix.lower() != "md":
@@ -106,6 +120,12 @@ class DocRefsConfig:
     npm script named without a directory is looked up, besides the repository
     root; None without ``[frontend]``. ``backend_configured``: False without
     ``[backend]``, so no route mention can fail on the backend's routes.
+    ``agent_files``: the agent instruction files (``agent_files.instruction_files``),
+    in scope whatever ``scope`` says; the files they import and the skill files
+    only join the scope, so a changelog among them keeps its default rule.
+    ``skill_roots``: the skill roots, where a file inside a skill directory
+    may name a path relative to it. ``docs_configured``: False for a config
+    without ``[docs]`` or whose ``[docs]`` has no scope, which checks the agent files only.
     """
 
     scope: tuple[str, ...]
@@ -118,12 +138,39 @@ class DocRefsConfig:
     path: str = CONFIG_REL
     frontend_root: str | None = "."
     backend_configured: bool = True
+    agent_files: frozenset[str] = frozenset()
+    skill_roots: tuple[str, ...] = ()
+    docs_configured: bool = True
 
     @classmethod
-    def from_config(cls, config: Config, repo_root: Path) -> DocRefsConfig:
+    def from_config(
+        cls,
+        config: Config,
+        repo_root: Path,
+        agent_files: frozenset[str] = frozenset(),
+        skill_roots: tuple[str, ...] = (),
+    ) -> DocRefsConfig:
         """The docs settings of a loaded config. Raises ``NotConfigured`` without a ``[docs]`` table."""
+        return cls._of(config, repo_root, config.require_docs(), agent_files, skill_roots)
+
+    @classmethod
+    def agents_only(
+        cls, config: Config, repo_root: Path, agent_files: frozenset[str], skill_roots: tuple[str, ...]
+    ) -> DocRefsConfig:
+        """The settings of a config without ``[docs]``: only ``agent_files``
+        are in scope, with every check, no route prefixes and no orphan check."""
+        return cls._of(config, repo_root, None, agent_files, skill_roots)
+
+    @classmethod
+    def _of(
+        cls,
+        config: Config,
+        repo_root: Path,
+        docs: DocsConfig | None,
+        agent_files: frozenset[str],
+        skill_roots: tuple[str, ...],
+    ) -> DocRefsConfig:
         path = rel_posix(config.path, repo_root)
-        docs = config.require_docs()
         backend, frontend = config.backend, config.frontend
         candidates: list[PathRoot] = []
         if backend is not None:
@@ -134,32 +181,52 @@ class DocRefsConfig:
             package = posixpath.join(backend.root, backend.package.replace(".", "/"))
             candidates.append(PathRoot(_directory_prefix(package), "pkg-rel"))
         roots = tuple(root for index, root in enumerate(candidates) if root.prefix and root not in candidates[:index])
-        try:
-            text = read_regular_text(config.path, encoding="utf-8-sig")
-        except OSError, UnicodeDecodeError:
-            text = ""
+        text = ""
+        if docs is not None:
+            try:
+                text = read_regular_text(config.path, encoding="utf-8-sig")
+            except OSError, UnicodeDecodeError:
+                pass
         return cls(
-            scope=docs.scope,
-            route_prefixes=docs.route_prefixes,
-            reachability=docs.reachability,
-            rules=docs.rules,
-            ignore=docs.ignore,
+            scope=docs.scope if docs is not None else (),
+            route_prefixes=docs.route_prefixes if docs is not None else (),
+            reachability=docs.reachability if docs is not None else None,
+            rules=docs.rules if docs is not None else (),
+            ignore=docs.ignore if docs is not None else (),
             path_roots=roots,
             ignore_lines=tuple(text.count("\n", 0, m.start()) + 1 for m in _IGNORE_HEADER_RE.finditer(text)),
             path=path,
             frontend_root=None if frontend is None else posixpath.normpath(frontend.root),
             backend_configured=backend is not None,
+            agent_files=agent_files,
+            skill_roots=skill_roots,
+            docs_configured=docs is not None and bool(docs.scope),
         )
 
     def in_scope(self, rel: str) -> bool:
-        return matches_any(rel, self.scope)
+        return rel in self.agent_files or matches_any(rel, self.scope)
 
     def rule_for(self, rel: str) -> DocRule | None:
-        """The first user rule that matches ``rel``, else a default rule; a user rule always wins."""
-        for rule in self.rules:
-            if matches_any(rel, rule.paths):
-                return rule
-        return default_rule_for(rel)
+        """The first user rule that matches ``rel``, else its default rule."""
+        return self.user_rule(rel) or default_rule_for(rel)
+
+    def user_rule(self, rel: str) -> DocRule | None:
+        return next((rule for rule in self.rules if matches_any(rel, rule.paths)), None)
+
+    def skill_dir(self, rel: str) -> str | None:
+        """The skill directory (``<root>/<name>``) an agent file lies in."""
+        if rel not in self.agent_files:
+            return None
+        for root in self.skill_roots:
+            below = rel.removeprefix(root + "/")
+            if below != rel and "/" in below:
+                return f"{root}/{below.split('/', 1)[0]}"
+        return None
+
+    def describes_other_project(self, rel: str) -> bool:
+        """Whether ``rel`` is a skill file no user rule covers: a skill is written
+        to be used in any project, so only its links and its own files are proven."""
+        return self.skill_dir(rel) is not None and self.user_rule(rel) is None
 
     def checks_for(self, rel: str) -> tuple[str, ...]:
         rule = self.rule_for(rel)
@@ -728,7 +795,7 @@ _REVERSED_PATH_SUFFIXES = tuple(
     )
 )
 _URL_PREFIXES: tuple[str, ...] = ("http:", "https:", "mailto:", "gs:", "s3:", "git@", "data:", "blob:", "file:")
-_PLACEHOLDER_RE = re.compile(r"<[^<>]*>|\{[^{},]*\}|\.\.\.|…|\$\{?[A-Za-z_]|YYYY|NNNN|XXX|Xxx")
+_PLACEHOLDER_RE = re.compile(r"<[^<>]*>|\{[^{},]*\}|\.\.\.|…|\$\{?[A-Za-z_]|YYYY|NNN|XXX|Xxx")
 _BRACES_RE = re.compile(r"\{([^{}]*,[^{}]*)\}")
 _QUOTES = "\"'`"
 _LEAD_OPENERS = "([{"
@@ -935,6 +1002,36 @@ def symbol_mention(span: str) -> SymbolMention | None:
     if "." in name and name.rsplit(".", 1)[-1].lower() in KNOWN_EXTENSIONS:
         return None
     return SymbolMention(text, name, call is not None, jsx)
+
+
+_AGENT_KIND_WORDS: Mapping[str, str] = MappingProxyType(
+    {
+        **dict.fromkeys(("agent", "agents", "subagent", "subagents", "sub-agent", "sub-agents"), "subagent"),
+        **dict.fromkeys(("skill", "skills"), "skill"),
+        **dict.fromkeys(("command", "commands", "prompt", "prompts"), "command"),
+    }
+)
+_PUNCTUATION = ".,;:!?()[]{}\"'*_`"
+_AGENT_NAME_RE = re.compile(r"[A-Za-z0-9][\w.:-]*")
+
+
+def agent_kinds(lead: str, trail: str) -> tuple[str, ...]:
+    """What the words around a code span say it names (``subagent``, ``skill``,
+    ``command``): the nouns in its ``lead`` and ``trail``."""
+    words = (word.strip(_PUNCTUATION) for word in f"{lead} {trail}".split())
+    return tuple(dict.fromkeys(kind for word in words if (kind := _AGENT_KIND_WORDS.get(word)) is not None))
+
+
+def agent_name(span: str) -> str | None:
+    """The name a code span is written as: one word of letters, digits, ``-``, ``_``, ``.`` and ``:``."""
+    text = span.strip()
+    return text if _AGENT_NAME_RE.fullmatch(text) else None
+
+
+def slash_command(span: str) -> str | None:
+    """``deploy`` for a code span that is entirely ``/deploy``."""
+    text = span.strip()
+    return agent_name(text[1:]) if text.startswith("/") else None
 
 
 def is_camel_case(word: str) -> bool:

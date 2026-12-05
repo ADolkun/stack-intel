@@ -60,7 +60,9 @@ class Reference:
 @dataclass(frozen=True)
 class DocEntry:
     """One scope doc: the checks its rule allows, its headings and references.
-    ``default_rule``: the rule is one of the built-in ``DEFAULT_RULES``."""
+    ``default_rule``: the rule is one of the built-in ``DEFAULT_RULES``.
+    ``agent``: an agent instruction file, or a JSON file an agent reads
+    (its references are the scripts and commands it names)."""
 
     doc: str
     checks: tuple[str, ...]
@@ -68,6 +70,7 @@ class DocEntry:
     headings: tuple[Heading, ...]
     references: tuple[Reference, ...]
     default_rule: bool = False
+    agent: bool = False
 
     @property
     def outbound(self) -> tuple[Reference, ...]:

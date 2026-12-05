@@ -184,19 +184,19 @@ URL builders are found in the modules of the configured clients: exported functi
 
 | Key | Meaning |
 | --- | --- |
-| `scope` | Required, non-empty. Globs of the Markdown files to check, if git sees them. |
+| `scope` | Required and non-empty, unless the table holds only `rules` and `ignore` entries (no `route_prefixes`, no `reachability`): then it is omitted and only the agent files are checked. Globs of the Markdown files to check, if git sees them. The [agent instruction files](docs-check.md#references-in-agent-files) are checked as well, whatever `scope` says. |
 | `route_prefixes` | Prefixes a mention may add or omit: with `["/api"]`, a doc may write `GET /items` for the route `/api/items`, or `GET /api/items` for an unprefixed one. Each starts with `/` and does not end with one. |
 | `reachability` | Optional table `root`, `include`, `exclude`. Docs matching `include` (and not `exclude`) must be reachable from `root` through links, else they are `orphaned doc` findings. Without the table there is no orphan check. |
-| `rules` | `[[docs.rules]]`: `paths` (globs), `checks` (a non-empty subset of `links`, `paths`, `routes`, `symbols`, `commands`; `scripts` was renamed `commands` in 0.3) and a required `reason`. A doc gets every check unless the first rule whose `paths` match it names fewer. A doc none matches that is a changelog (a file named exactly `CHANGELOG`, `CHANGES`, `RELEASES` or `RELEASE-NOTES` in any letter case, `HISTORY` or `NEWS` in capitals, with an optional version suffix, or under `release-notes/`; never an agent or instruction file) gets `links` only; a rule of your own that matches it replaces that default. |
+| `rules` | `[[docs.rules]]`: `paths` (globs), `checks` (a non-empty subset of `links`, `paths`, `routes`, `symbols`, `commands`; `scripts` was renamed `commands` in 0.3) and a required `reason`. A doc gets every check unless the first rule whose `paths` match it names fewer. A doc none matches that is a changelog (a file named exactly `CHANGELOG`, `CHANGES`, `RELEASES` or `RELEASE-NOTES` in any letter case, `HISTORY` or `NEWS` in capitals, with an optional version suffix, or under `release-notes/`; never an agent or instruction file) gets `links` only; a rule of your own that matches it replaces that default. A rule of your own applies to an agent instruction file too: `paths = ["vendor/**"]`, `checks = ["links"]` opts a vendored or nested `AGENTS.md` out of the other checks. |
 | `ignore` | `[[docs.ignore]]`: `file`, `kind` (`link`, `path`, `route`, `symbol` or `command`; `script` was renamed `command` in 0.3), `text` and a required `reason`. Suppresses the failing references of that kind in that file whose text, as written, equals `text`. An entry that suppresses nothing is itself a finding. |
 
 ## `[agents]`
 
-Optional. The agent instruction files at their conventional locations are checked without it; the table only adds to that. See [Agent instruction files](docs-check.md#agent-instruction-files).
+Optional. The agent instruction files at their conventional locations are checked without it, their references too, whether or not the config has `[docs]`; the table only adds to that. See [Agent instruction files](docs-check.md#agent-instruction-files).
 
 | Key | Meaning |
 | --- | --- |
-| `skill_dirs` | More Agent Skills roots, each holding `<name>/SKILL.md`, held to the Agent Skills rules. Repository-relative; a conventional root (`.claude/skills`, `.github/skills`, `.agents/skills`) or `.` is an error, and a directory listed twice counts once. |
+| `skill_dirs` | More Agent Skills roots, each holding `<name>/SKILL.md`, held to the Agent Skills rules; every `.md` inside such a skill directory is an agent instruction file. Repository-relative; a conventional root (`.claude/skills`, `.github/skills`, `.agents/skills`) or `.` is an error, and a directory listed twice counts once. |
 | `strict` | `true` adds this repository's policy to the checks: every `.claude/rules` file is scoped (frontmatter with `paths`, no `applyTo`), the Agent Skills rules apply to every skill root, every directory under a skill root holds a `SKILL.md`, and frontmatter that is not clean YAML and repeated keys are reported. Default `false`. |
 | `instruction_map` | `file` and `heading`: a section whose ``- `label`: `glob`, …`` lines must equal the `.claude/rules` files' stems and their `paths` exactly. |
 

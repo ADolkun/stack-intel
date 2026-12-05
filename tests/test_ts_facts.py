@@ -759,7 +759,7 @@ def test_helper_javascript_jsdoc_does_not_change_declarations(facts_helper) -> N
         ("K", "class", "class K"),
         ("hidden", "method", "hidden()"),
         ("#m", "method", "#m(x)"),
-        ("o", "const", "const o = { /** @type {Fn} */ run(x) { return x; } }"),
+        ("o", "const", "const o = { run(x) { return x; } }"),
         ("run", "function", "run(x)"),
     ]
     weird = run.by_rel["frontend/weird.d.d.ts"]

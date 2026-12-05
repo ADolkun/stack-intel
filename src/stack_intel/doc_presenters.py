@@ -63,6 +63,11 @@ def doc_check(result: doc_queries.DocCheck) -> Body:
         "doc_count": result.doc_count,
         "reference_counts": result.reference_counts,
         "rule_docs": result.rule_docs,
+        "agent_files": {
+            "files": result.agent_files.files,
+            "references": result.agent_files.references,
+            "findings": result.agent_files.findings,
+        },
     }
     return Body("\n".join(_finding_line(f) for f in result.findings), payload)
 

@@ -32,12 +32,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from stack_intel import git_history
+from stack_intel import agent_json, git_history
+from stack_intel.agent_names import NO_NAMES, AgentNames, read_names
 from stack_intel.code_paths import (
     FileStamp,
     bytes_digest,
     content_digest,
     is_racy,
+    is_under,
     read_bytes_with_digest,
     read_file_bytes,
 )
@@ -94,7 +96,7 @@ from stack_intel.doc_rules import (
     method_route_mentions,
     symbol_mention,
 )
-from stack_intel.file_reads import NotRegularFile, regular_file_stat
+from stack_intel.file_reads import NotRegularFile, read_regular_text, regular_file_stat
 from stack_intel.git_history import HistoryReader, remote_slugs
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
 from stack_intel.markdown_facts import DocFacts, read_doc_facts
@@ -419,6 +421,8 @@ class _Run:
         bindings = {posixpath.dirname(rel): index.package_bindings(rel, self.problems) for rel in self.inits_read}
         self.ctx = ResolutionContext.build(repo, config, routes, unmounted, symbols, bindings, page_set)
         self.scope = sorted(rel for rel in repo.files if config.in_scope(rel))
+        in_scope = set(self.scope)
+        self.json_docs = [rel for rel in agent_json.reference_files(repo.files) if rel not in in_scope]
         self.checks_symbols = any("symbols" in config.checks_for(doc) for doc in self.scope)
         self.facts_read: set[str] = set()
         self.words_read: set[str] = set()
@@ -432,7 +436,9 @@ class _Run:
         self._definitions: dict[tuple[Callable[[str], Any], str], Any] = {}
         self.links = LinkResolver(self.ctx, self.facts)
         self.paths = PathResolver(self.ctx, self.remotes, self.known_path)
-        self.symbols = SymbolResolver(self.ctx, self.words, self.modules)
+        self._agent_names: AgentNames = NO_NAMES
+        self._agent_names_read = False
+        self.symbols = SymbolResolver(self.ctx, self.words, self.modules, self.agent_names)
         self.commands = CommandResolver(
             self.ctx, self.package_scripts, self.make_targets, self.mise_file, self.npmrc_if_present
         )
@@ -520,6 +526,13 @@ class _Run:
             *(root for project in projects for root in (project, posixpath.join(project, "src"))),
         )
 
+    def agent_names(self) -> AgentNames:
+        """The subagents, skills and commands the repository defines, read on first use."""
+        if not self._agent_names_read:
+            self._agent_names = read_names(self.repo.repo_root, self.repo.files, self.config.skill_roots)
+            self._agent_names_read = True
+        return self._agent_names
+
     def modules(self) -> ModuleBindings:
         """The top-level names of the Python `code_files`, read with the words."""
         self.words()
@@ -545,6 +558,13 @@ class _Run:
             facts = self.facts(doc)
             checks = self.config.checks_for(doc)
             drafts[doc] = self._doc_drafts(doc, facts, checks, routes) if facts is not None else []
+            if self.config.describes_other_project(doc):
+                self._unproven_in_skill(doc, drafts[doc])
+        json_docs = []
+        for doc in self.json_docs:
+            if json_drafts := self._json_drafts(doc, self.config.checks_for(doc)):
+                drafts[doc] = json_drafts
+                json_docs.append(doc)
         every = [d for items in drafts.values() for d in items]
         self._settle_pending(every)
         config_findings = self._apply_ignores(drafts)
@@ -563,6 +583,18 @@ class _Run:
                 headings=facts.headings if facts is not None else (),
                 references=tuple(refs),
                 default_rule=rule in DEFAULT_RULES,
+                agent=doc in self.config.agent_files,
+            )
+        for doc in json_docs:
+            rule = self.config.rule_for(doc)
+            refs = sorted((d.freeze() for d in drafts[doc]), key=lambda r: (r.line, r.kind, r.text))
+            docs[doc] = DocEntry(
+                doc=doc,
+                checks=rule.checks if rule is not None else self.config.checks_for(doc),
+                rule_reason=rule.reason if rule is not None else None,
+                headings=(),
+                references=tuple(refs),
+                agent=True,
             )
 
         inbound = self._inbound(scope)
@@ -612,8 +644,11 @@ class _Run:
 
     def _not_configured(self, scope: Sequence[str]) -> list[Problem]:
         """One limitation per side the config lacks, when some doc in ``scope``
-        runs a check that side would feed."""
+        runs a check that side would feed. None for a config without ``[docs]``,
+        which asked for no docs to be checked."""
         config = self.config
+        if not config.docs_configured:
+            return []
         checks = {check for doc in scope for check in config.checks_for(doc)}
         notes: list[tuple[str, str]] = []
         if not config.backend_configured and "routes" in checks:
@@ -657,16 +692,27 @@ class _Run:
                 for offset, text in enumerate(fence.lines):
                     line = fence.content_line + offset
                     out.extend(self.paths.paths(doc, text, "fence", line, "fence", command=commands[offset]))
+        named: dict[int, Draft] = {}
+        if "symbols" in checks:
+            for index, span in enumerate(facts.code_spans):
+                if symbol_mention(span.text) is None:
+                    found_name = self.symbols.agent_name(doc, span.text, span.line, span.context, span.lead, span.trail)
+                    if found_name is not None:
+                        named[index] = found_name
+        slash_spans = {(draft.line, draft.text) for draft in named.values() if draft.text.startswith("/")}
         if "routes" in checks:
             out.extend(
                 routes.route(doc, mention, line, context, bare=bare, external_host=facts.external_host_at(line))
                 for mention, line, context, bare in _route_mentions(facts)
+                if not (bare and (line, mention.text) in slash_spans)
             )
         if "symbols" in checks:
-            for span in facts.code_spans:
+            for index, span in enumerate(facts.code_spans):
                 mention = symbol_mention(span.text)
                 if mention is not None:
-                    out.append(self.symbols.symbol(doc, mention, span.line, span.context))
+                    out.append(self.symbols.symbol(doc, mention, span.line, span.context, span.lead, span.trail))
+                elif index in named:
+                    out.append(named[index])
         if "commands" in checks:
             found: list[tuple[CommandMention, int, str]] = [
                 (mention, span.line, span.context)
@@ -682,6 +728,60 @@ class _Run:
             drafts = (self.commands.command(doc, mention, line, context) for mention, line, context in found)
             out.extend(draft for draft in drafts if draft is not None)
         return out
+
+    def _json_drafts(self, doc: str, checks: tuple[str, ...]) -> list[Draft]:
+        """The references of an agent JSON file (it is a doc of the report only
+        when it has some): the scripts it launches
+        through a project-directory variable (``paths``), and for
+        ``.claude/settings.json`` the commands it allows (``commands``)."""
+        try:
+            text = read_regular_text(
+                self.repo.repo_root / doc, self.repo.repo_root, encoding="utf-8-sig", errors="replace"
+            )
+        except OSError:
+            return []
+        out: list[Draft] = []
+        if "paths" in checks:
+            for line, token, unproven in agent_json.project_paths(doc, text):
+                draft = self.paths.project_path(doc, token, line)
+                if draft is None:
+                    continue
+                if unproven is not None and draft.status in BROKEN_STATUSES:
+                    draft.pending = ()
+                    draft.set("not_checked", unproven, checked=False)
+                out.append(draft)
+        if "commands" in checks:
+            for line, allowed in agent_json.allowed_commands(doc, text):
+                command, prefix = agent_json.split_allowed(allowed)
+                mentions = command_mentions(command)
+                if len(mentions) != 1 or mentions[0].text != command:
+                    continue
+                draft = self.commands.command(doc, mentions[0], line, "allow")
+                if draft is not None:
+                    out.append(self._allowed(draft, mentions[0], prefix))
+        return out
+
+    def _unproven_in_skill(self, doc: str, drafts: Sequence[Draft]) -> None:
+        """A skill may describe another project: of its references only a link into the
+        skill's own directory can fail."""
+        skill = self.config.skill_dir(doc) or ""
+        for draft in drafts:
+            if draft.status not in BROKEN_STATUSES:
+                continue
+            if draft.kind == "link" and draft.target is not None and is_under(draft.target, skill):
+                continue
+            draft.pending = ()
+            draft.set("not_checked", "a skill may describe another project", checked=False)
+
+    def _allowed(self, draft: Draft, mention: CommandMention, prefix: bool) -> Draft:
+        """A prefix rule may allow longer names (``make lint:*`` and ``lint-all``), so a miss that
+        starts a defined name is not proven."""
+        if draft.status == "missing" and prefix:
+            names, _ = self.commands.definitions(draft.doc, mention)
+            longer = next((name for name in sorted(names) if name.startswith(mention.name)), None)
+            if longer is not None:
+                return draft.set("not_checked", f"the allowed prefix may match {longer!r}", checked=False)
+        return draft
 
     def _declared_roots(self, scope: Sequence[str]) -> frozenset[str]:
         """The roots the route-checked docs declare with an un-gated
