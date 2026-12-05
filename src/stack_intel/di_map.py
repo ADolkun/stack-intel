@@ -308,12 +308,19 @@ def dep_label(row: DiDepRow) -> str:
     return f"{row['display']} [as {row['alias']}]" if row["alias"] else row["display"]
 
 
+def _relevant_limitations(result: DiResult) -> Sequence[Mapping]:
+    from stack_intel import queries
+
+    types = {queries.ROUTE_LIST, queries.DEPENDENCY, queries.REVERSE_DEPENDENCY}
+    return queries.report_limitations(result, types, result["routes"])
+
+
 def format_text(result: DiResult) -> str:
     banners: list[str] = []
     if result["diagnostics"]:
         banners.append(problems.incomplete_banner(result["diagnostics"]))
-    if result["analysis_limitations"]:
-        banners.append(problems.limitations_banner(result["analysis_limitations"]))
+    if shown := _relevant_limitations(result):
+        banners.append(problems.limitations_banner(shown, total=len(result["analysis_limitations"])))
     lines: list[str] = []
     funcs = result["dependency_functions"]
     names: dict[str, int] = {}

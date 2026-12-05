@@ -543,8 +543,11 @@ def print_report(result: RoutesResult, *, unmatched_only: bool = False, out: Any
 
     if result["diagnostics"]:
         print(incomplete_banner(result["diagnostics"]), file=out)
-    if result["analysis_limitations"]:
-        print(limitations_banner(result["analysis_limitations"]), file=out)
+    from stack_intel import queries
+
+    shown = queries.report_limitations(result, {queries.ROUTE_LIST}, result["backend_routes"])
+    if shown:
+        print(limitations_banner(shown, total=len(result["analysis_limitations"])), file=out)
     if not unmatched_only:
         w()
         w(f"Matched ({result['summary']['match_rows']} rows)")
