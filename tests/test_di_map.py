@@ -460,11 +460,28 @@ def test_cli_reports_diagnostics_by_their_own_message_on_stderr(monkeypatch, tmp
     )
     model, _ = _model(diagnostics=(read,))
     monkeypatch.setattr(di_map, "compute", lambda root, backend: di_map.build_di(model))
-    assert _dump_di("--repo-root", _repo(tmp_path)) == 2
+    assert _dump_di("--json", "--repo-root", _repo(tmp_path)) == 2
     err = capsys.readouterr().err
     assert "backend/service_backend/x.py: could not read file (PermissionError: denied)" in err
-    assert "1 file could not be read" in err
+    assert err.count("1 file could not be read") == 1
     assert "could not parse" not in err
+
+
+def test_cli_text_report_prints_the_incomplete_banner_once_on_stdout(monkeypatch, tmp_path, capsys) -> None:
+    read = problems.diagnostic(
+        "read_failed",
+        stage="load python sources",
+        step="read file",
+        file="backend/service_backend/x.py",
+        exc=PermissionError("denied"),
+    )
+    model, _ = _model(diagnostics=(read,))
+    monkeypatch.setattr(di_map, "compute", lambda root, backend: di_map.build_di(model))
+    assert _dump_di("--repo-root", _repo(tmp_path)) == 2
+    out, err = capsys.readouterr()
+    assert out.count("⚠ INCOMPLETE") == 1
+    assert "INCOMPLETE" not in err
+    assert "backend/service_backend/x.py: could not read file (PermissionError: denied)" in err
 
 
 def test_cli_refuses_a_too_old_interpreter(monkeypatch, tmp_path, capsys) -> None:
