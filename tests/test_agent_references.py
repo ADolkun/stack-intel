@@ -101,19 +101,24 @@ def test_an_imported_markdown_file_is_checked(tmp_path: Path) -> None:
 
 REMOVED = "# Changelog\n\nRemoved `LegacyWidget`.\n"
 SKILLS = '[agents]\nskill_dirs = ["skills"]\n'
+SKILL_X = SKILL.replace("deploy", "x")
 
 
-def test_the_changelog_rule_does_not_hide_a_stale_symbol_in_a_skill_file(tmp_path: Path) -> None:
-    files = {
-        "skills/x/SKILL.md": SKILL.replace("deploy", "x"),
-        "skills/x/references/CHANGELOG.md": REMOVED,
-        "CHANGELOG.md": REMOVED,
-        "docs/CHANGELOG.md": REMOVED,
-    }
-    config = SKILLS + '\n[docs]\nscope = ["CHANGELOG.md", "docs/**"]\n'
-    out = findings(repo(tmp_path, config, files))
-    assert [line.split(": ", 1)[0] for line in out] == ["skills/x/references/CHANGELOG.md:3"]
-    assert "symbol not found: LegacyWidget" in out[0]
+def test_a_changelog_keeps_its_default_rule_when_it_is_a_skill_file(tmp_path: Path) -> None:
+    files = {"skills/x/SKILL.md": SKILL_X, "skills/x/references/CHANGELOG.md": REMOVED, "docs/a.md": "# A\n"}
+    assert findings(repo(tmp_path, SKILLS + DOCS, files)) == []
+
+
+def test_a_changelog_keeps_its_default_rule_when_an_agent_file_imports_it(tmp_path: Path) -> None:
+    files = {"CLAUDE.md": "See @CHANGELOG.md for what changed.\n", "CHANGELOG.md": REMOVED}
+    assert findings(repo(tmp_path, NO_DOCS, files)) == []
+
+
+def test_a_user_rule_still_overrides_the_changelog_rule_of_an_imported_changelog(tmp_path: Path) -> None:
+    files = {"CLAUDE.md": "@CHANGELOG.md\n", "CHANGELOG.md": "Removed `src/legacy.py`.\n", "src/app.py": "x = 1\n"}
+    rule = '\n[[docs.rules]]\npaths = ["CHANGELOG.md"]\nchecks = ["paths"]\nreason = "kept current"\n'
+    out = findings(repo(tmp_path, DOCS + rule, files))
+    assert [line.split(": ", 1)[0] for line in out] == ["CHANGELOG.md:1"]
 
 
 def test_a_user_rule_narrows_a_vendored_agent_file(tmp_path: Path) -> None:
@@ -145,7 +150,6 @@ def test_a_default_rule_still_applies_to_a_doc_that_is_not_an_agent_file(tmp_pat
 # ── Skill-relative paths ─────────────────────────────────────────────────
 
 GUIDE = ".claude/skills/x/references/guide.md"
-SKILL_X = SKILL.replace("deploy", "x")
 
 
 def skill_repo(root: Path, guide: str, extra: Mapping[str, str] | None = None) -> Path:

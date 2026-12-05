@@ -108,7 +108,8 @@ class DocRefsConfig:
     root; None without ``[frontend]``. ``backend_configured``: False without
     ``[backend]``, so no route mention can fail on the backend's routes.
     ``agent_files``: the agent instruction files (``agent_files.instruction_files``),
-    in scope whatever ``scope`` says and never under a default rule.
+    in scope whatever ``scope`` says; the files they import and the skill files
+    only join the scope, so a changelog among them keeps its default rule.
     ``skill_roots``: the skill roots, where a file inside a skill directory
     may name a path relative to it. ``docs_configured``: False for a config
     without ``[docs]``, which checks the agent files only.
@@ -193,12 +194,11 @@ class DocRefsConfig:
         return rel in self.agent_files or matches_any(rel, self.scope)
 
     def rule_for(self, rel: str) -> DocRule | None:
-        """The first user rule that matches ``rel``, else a default rule except
-        for an agent file; a user rule always wins."""
-        for rule in self.rules:
-            if matches_any(rel, rule.paths):
-                return rule
-        return None if rel in self.agent_files else default_rule_for(rel)
+        """The first user rule that matches ``rel``, else its default rule."""
+        return self.user_rule(rel) or default_rule_for(rel)
+
+    def user_rule(self, rel: str) -> DocRule | None:
+        return next((rule for rule in self.rules if matches_any(rel, rule.paths)), None)
 
     def skill_dir(self, rel: str) -> str | None:
         """The skill directory (``<root>/<name>``) an agent file lies in."""
