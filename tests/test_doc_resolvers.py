@@ -589,6 +589,12 @@ def test_the_first_glob_match_skips_paths_that_cannot_match(tmp_path: Path, patt
     assert paths._first_match(pattern) == expected
 
 
+def test_a_glob_with_many_wildcards_is_matched_without_backtracking(tmp_path: Path) -> None:
+    paths = PathResolver(_context(tmp_path, ["src/" + "a" * 40 + ".txt", "src/" + "a" * 30 + ".py"]))
+    assert paths._first_match("src/" + "*a" * 14 + "*.py") == "src/" + "a" * 30 + ".py"
+    assert paths._first_match("src/" + "*a" * 14 + "*.rs") is None
+
+
 @pytest.mark.parametrize(
     ("glob", "resolved", "ended", "status"),
     [

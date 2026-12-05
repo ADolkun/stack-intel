@@ -9,7 +9,15 @@ import time
 
 import pytest
 
-from stack_intel.agent_globs import _matcher, glob_groups, glob_verdict, literal_directory, sample_paths, split_globs
+from stack_intel.agent_globs import (
+    _matcher,
+    glob_groups,
+    glob_verdict,
+    literal_directory,
+    path_glob,
+    sample_paths,
+    split_globs,
+)
 
 FILES = frozenset(
     {
@@ -231,3 +239,68 @@ def test_the_automaton_agrees_with_the_regex() -> None:
             assert fast.matches(path) == slow.matches(path), (pattern, path)
             compared += 1
     assert compared > 150_000
+
+
+@pytest.mark.parametrize(
+    ("pattern", "path", "expected"),
+    [
+        ("docs/**/*.md", "docs/a.md", True),
+        ("docs/**/*.md", "docs/x/y/a.md", True),
+        ("tools/*/README.md", "tools/a/b/README.md", False),
+        ("app/[id]/*.tsx", "app/[id]/page.tsx", True),
+        ("app/[id]/*.tsx", "app/i/page.tsx", False),
+        ("src/*.{ts,tsx}", "src/a.ts", False),
+        ("src/*.{ts,tsx}", "src/a.{ts,tsx}", True),
+        ("src/*.py", "src/A.PY", False),
+        ("*.md", ".hidden.md", True),
+        ("a/?", "a/", False),
+        ("a/?", "a//", False),
+    ],
+)
+def test_a_path_glob_is_case_sensitive_with_literal_brackets_and_braces(
+    pattern: str, path: str, expected: bool
+) -> None:
+    assert path_glob(pattern).matches(path) is expected
+
+
+def _reference_regex(pattern: str) -> re.Pattern[str]:
+    out: list[str] = []
+    i = 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("".join(out))
+
+
+def test_a_path_glob_agrees_with_the_regex_it_replaced() -> None:
+    rng = random.Random(20261204)
+    atoms = ["a", "b", "A", ".", "-", "/", "*", "**", "**/", "?", "[a]", "{a,b}", "[id]"]
+    chars = "abAB./-[]{},id"
+    for _ in range(3000):
+        pattern = "".join(rng.choice(atoms) for _ in range(rng.randint(1, 7)))
+        reference, matcher = _reference_regex(pattern), path_glob(pattern)
+        for _ in range(40):
+            path = "".join(rng.choice(chars) for _ in range(rng.randint(0, 12)))
+            assert matcher.matches(path) == (reference.fullmatch(path) is not None), (pattern, path)
+
+
+def test_a_path_glob_with_many_wildcards_does_not_backtrack() -> None:
+    """The regex it replaced runs for minutes on this pair."""
+    pattern = "src/" + "*a" * 14 + "*.py"
+    matcher = path_glob(pattern)
+    assert matcher.regex is None
+    assert not matcher.matches("src/" + "a" * 40 + ".txt")
+    assert matcher.matches("src/" + "a" * 40 + ".py")

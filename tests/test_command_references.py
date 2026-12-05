@@ -349,6 +349,17 @@ def test_a_mise_file_that_cannot_be_settled_says_why(tmp_path: Path, files: Mapp
     assert row[2:] == ("not_checked", detail)
 
 
+def test_an_includes_glob_with_many_wildcards_is_matched_without_backtracking(tmp_path: Path) -> None:
+    files = {
+        "mise.toml": '[task_config]\nincludes = ["tasks/' + "*a" * 14 + '*.sh"]\n',
+        "tasks/" + "a" * 40 + ".txt": "",
+        "tasks/" + "a" * 20 + ".sh": "#!/bin/sh\n",
+        "README.md": "`mise run " + "a" * 20 + ".sh`\n",
+    }
+    (row,) = _commands(tmp_path, files)
+    assert row[2] == "ok"
+
+
 def test_a_toml_1_1_mise_file_is_checked_where_tomllib_reads_it(tmp_path: Path) -> None:
     files = {"mise.toml": '[tasks]\nbuild = {\n  run = "echo b",\n  description = "x",\n}\n'}
     (row,) = _commands(tmp_path, {**files, "README.md": "`mise run build`\n"})

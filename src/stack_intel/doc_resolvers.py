@@ -22,6 +22,7 @@ from types import MappingProxyType
 from typing import NamedTuple
 from urllib.parse import unquote
 
+from stack_intel.agent_globs import path_glob
 from stack_intel.code_paths import is_under
 from stack_intel.code_words import BUILTIN_WORDS, CodeWords, ModuleBindings, bound_by_module, open_module
 from stack_intel.definition_files import Unreadable
@@ -41,7 +42,6 @@ from stack_intel.doc_rules import (
     SymbolMention,
     added_prefix_variants,
     expand_braces,
-    glob_regex,
     has_glob,
     has_known_extension,
     has_route_placeholder,
@@ -647,12 +647,12 @@ class PathResolver:
         paths = self.ctx.paths
         head = _GLOB_CHARS.split(pattern, 1)[0]
         piece = max((part.strip("/") for part in _GLOB_CHARS.split(pattern)), key=len)
-        regex = glob_regex(pattern)
+        matcher = path_glob(pattern)
         for index in range(bisect.bisect_left(paths, head), len(paths)):
             candidate = paths[index]
             if not candidate.startswith(head):
                 break
-            if piece in candidate and regex.fullmatch(candidate):
+            if piece in candidate and matcher.matches(candidate):
                 return candidate
         return None
 
@@ -1394,12 +1394,12 @@ class CommandResolver:
         }
         tracked = self.ctx.repo.tracked
         for pattern in sorted(patterns):
-            regex = glob_regex(pattern) if has_glob(pattern) else None
+            matcher = path_glob(pattern) if has_glob(pattern) else None
             for rel in sorted(tracked):
-                if regex is not None:
-                    if regex.fullmatch(rel):
+                if matcher is not None:
+                    if matcher.matches(rel):
                         self._task_file(tasks, rel, posixpath.basename(rel))
-                    elif (head := next((d for d in _parents(rel) if regex.fullmatch(d)), None)) is not None:
+                    elif (head := next((d for d in _parents(rel) if matcher.matches(d)), None)) is not None:
                         self._task_file(tasks, rel, rel[len(head) + 1 :])
                 elif rel == pattern:
                     self._task_file(tasks, rel, posixpath.basename(rel))
@@ -1441,7 +1441,7 @@ class CommandResolver:
             pattern = _repo_dir(pattern.strip("/"))
             if "**" in pattern:
                 continue
-            if pattern == path or (has_glob(pattern) and glob_regex(pattern).fullmatch(path)):
+            if pattern == path or (has_glob(pattern) and path_glob(pattern).matches(path)):
                 return True
         return False
 

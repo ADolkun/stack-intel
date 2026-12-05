@@ -16,7 +16,8 @@ Constructs whose reading is not modelled are ``unmodelled`` and skip the
 check: negation, extglobs, backslash escapes, POSIX classes, brace ranges, a
 comma inside braces or brackets of a comma-split value, and globs past the
 work bound (longer than 256 characters, more than 64 brace expansions).
-Matching never backtracks for long (``_Matcher``).
+Matching never backtracks for long (``GlobMatcher``), which ``doc_rules`` also
+uses, case-sensitively, for the globs a doc or config writes.
 """
 
 from __future__ import annotations
@@ -128,7 +129,6 @@ def _class_end(pattern: str, start: int) -> int | None:
 _Token = tuple[str, str]  # (kind, a regex for one character when kind is "one")
 _State = tuple[int, bool]  # (token index, inside a ``**/`` that has consumed characters)
 _Pending = frozenset[_State]
-_FLAGS = re.IGNORECASE | re.DOTALL
 _Engine = Literal["auto", "regex", "automaton"]
 _WILDCARDS = {"star": "[^/]*", "gstar": ".*", "gslash": "(?:.*/)?"}
 
@@ -154,22 +154,24 @@ def _class_regex(body: str) -> str:
     return f"[^{''.join(out)}/]" if negate else f"(?!/)[{''.join(out)}]"
 
 
-class _Matcher:
-    """A glob matched case-insensitively, one character at a time as ``re``
-    folds case (so a path is never lowered and lengths always line up).
+class GlobMatcher:
+    """A glob matched one character at a time, case-insensitively as ``re``
+    folds case (so a path is never lowered and lengths always line up) unless
+    ``fold_case`` is off.
 
     With at most two unbounded wildcards the glob runs as one regex, which
     backtracks at most quadratically. With more it runs as an NFA over the
     path once, each set of states' move on a character memoized, its
     single-character tests the same regexes: linear, never backtracking."""
 
-    def __init__(self, tokens: list[_Token], engine: _Engine) -> None:
+    def __init__(self, tokens: list[_Token], engine: _Engine, fold_case: bool) -> None:
         self.tokens = tokens
+        flags = re.DOTALL | (re.IGNORECASE if fold_case else 0)
         wildcards = sum(kind in _WILDCARDS for kind, _ in tokens)
         source = "".join(_WILDCARDS.get(kind, one) for kind, one in tokens)
         use_regex = engine == "regex" or (engine == "auto" and wildcards <= 2)
-        self.regex = re.compile(source, _FLAGS) if use_regex else None
-        self.ones = [re.compile(one, _FLAGS) if kind == "one" else None for kind, one in tokens]
+        self.regex = re.compile(source, flags) if use_regex else None
+        self.ones = [re.compile(one, flags) if kind == "one" else None for kind, one in tokens]
         self.end: _State = (len(tokens), False)
         self.moves: dict[tuple[_Pending, str], _Pending] = {}
         self.start = self._closure({(0, False)})
@@ -218,7 +220,7 @@ class _Matcher:
 
 
 @functools.lru_cache(maxsize=4096)
-def _matcher(pattern: str, classes: bool, engine: _Engine = "auto") -> _Matcher:
+def _matcher(pattern: str, classes: bool, engine: _Engine = "auto", fold_case: bool = True) -> GlobMatcher:
     """Raises ``re.error`` for a class that cannot compile (``[z-a]``).
     ``engine`` forces one engine, for testing them against each other."""
     tokens: list[_Token] = []
@@ -242,7 +244,14 @@ def _matcher(pattern: str, classes: bool, engine: _Engine = "auto") -> _Matcher:
         else:
             tokens.append(("one", re.escape(pattern[i])))
             i += 1
-    return _Matcher(tokens, engine)
+    return GlobMatcher(tokens, engine, fold_case)
+
+
+def path_glob(pattern: str) -> GlobMatcher:
+    """``pattern`` as a case-sensitive matcher for a whole path: ``*`` within
+    a segment, ``**`` across segments (``a/**/b`` also matches ``a/b``), ``?``
+    one character, brackets and braces literal."""
+    return _matcher(pattern, False, "auto", False)
 
 
 def _readings(alternative: str) -> list[str]:
@@ -270,7 +279,7 @@ def glob_verdict(glob: str, paths: Collection[str]) -> Verdict:
     expanded = _expand_braces(glob)
     if expanded is None:
         return "unmodelled"
-    matchers: list[_Matcher] = []
+    matchers: list[GlobMatcher] = []
     for form in dict.fromkeys(reading for alternative in expanded for reading in _readings(alternative)):
         for classes in (True, False):
             try:

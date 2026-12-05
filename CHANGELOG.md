@@ -30,6 +30,11 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
   - A pytest node id with a brace group (`::TestX.{test_a,test_b}` after a test file) names its file.
   - Braces in a glob (`web/**/*.{ts,tsx,mts}`) are alternatives: one match is enough, and the search stops at the first. Braces without a wildcard still need every file, also beside globbed alternatives (`web/src/{a.ts,b/*.ts}` needs `web/src/a.ts`).
 - `verify` no longer fails `docs-reference-lines` for a link whose text wraps onto a second line or a reference-style link (`[text][label]` with the definition elsewhere): doc-check reports both on the line the link opens, and the check now looks for the link there instead of its destination.
+- `doc-check` and `doc_refs` no longer stall or fail on repository content built to be slow:
+  - A glob in a doc or a mise `includes` entry with a dozen `*` between letters, matched against a long file name, took minutes, because it was compiled to a backtracking regex. It is matched in linear time, with the same meaning.
+  - A path token that ends in a long run of colons or digits (`:1:1:1` and so on, tens of thousands of characters) is cut of its `:line` or `::node` suffix in linear time instead of quadratic.
+  - A tracked code file holding a very long dotted chain (`a0.a1.a2` and so on, a thousand parts) used gigabytes of memory, since every window of the chain was kept. Windows of up to ten parts are kept, so memory grows with the file.
+  - A module with a chain of a thousand `elif` branches made `doc_refs` fail with `analysis_failed: RecursionError`; its top-level names are now read without recursion.
 
 ## 0.2.3 - 2026-11-05
 
