@@ -29,6 +29,14 @@ its holes reaches is listed, each as ``possible`` (``mixed_segment``, or
 A variant with any exact match reports only its exact matches; possible matches
 are reported only when nothing matches exactly, so a call to
 ``/squads/${id}`` lists ``/squads/{squad_id}`` and not every literal sibling.
+
+A hole that fills its segment may hold ``/`` unless it is marked ``slash_free``
+(``"owner/name"`` for ``${pluginId}``), so it may also stand for two or more
+consecutive param segments, never a literal one. When such a reading reaches a
+route, every route the variant reaches is ``possible`` with reason
+``multi_segment_hole``: ``/plugins/${id}/plan`` reaches both
+``/plugins/{owner}/{name}`` and ``/plugins/{owner}/{name}/plan``, while
+``/accounts/${id}`` still reaches only ``/accounts/{id}``, exactly.
 A variant that is itself only possible (a value from a prop flow) caps every
 match at ``possible``; an otherwise exact match then has reason ``prop_flow``.
 
@@ -80,6 +88,9 @@ class Hole:
     # or hold "/": the helper reads `/articles${suffix}` the same way when the
     # hole comes last.
     glued: bool = False
+    # Proven to hold no "/" (a number, or string literals without one), so it
+    # fills exactly one segment.
+    slash_free: bool = False
 
 
 Part = str | Hole
@@ -131,7 +142,7 @@ def prepare_url(parts: Sequence[dict], method: str, kind: str, confidence: Confi
         hole_kind = part.get("hole", "param")
         if hole_kind == "query":
             break
-        flat.append(Hole(hole_kind, part.get("expr", "")))
+        flat.append(Hole(hole_kind, part.get("expr", ""), slash_free=bool(part.get("slash_free"))))
     trailing: Hole | None = None
     last = flat[-1] if flat else None
     if isinstance(last, Hole) and last.kind == "unknown":
@@ -140,7 +151,7 @@ def prepare_url(parts: Sequence[dict], method: str, kind: str, confidence: Confi
     segments: list[list[Part]] = [[]]
     for item in flat:
         if isinstance(item, Hole):
-            segments[-1].append(Hole(item.kind, item.expr, glued=bool(segments[-1])))
+            segments[-1].append(Hole(item.kind, item.expr, glued=bool(segments[-1]), slash_free=item.slash_free))
             continue
         pieces = item.split("/")
         for i, piece in enumerate(pieces):
@@ -387,6 +398,35 @@ def _match_path_param(
     return out
 
 
+def _may_span(front: Sequence[Part]) -> bool:
+    """A segment that is one hole whose value may hold "/"."""
+    return len(front) == 1 and isinstance(front[0], Hole) and not front[0].slash_free
+
+
+def _spans(front: Sequence[Sequence[Part]], back: Sequence[BackendSegment], spanned: bool = False) -> bool:
+    """Whether some reading in which a hole stands for two or more consecutive
+    param segments matches the route. A ``{name:path}`` segment already absorbs
+    any number of segments, so a reading only counts once a hole has spanned
+    before it."""
+    if not back:
+        return spanned and not front
+    if not front:
+        return False
+    bseg = back[0]
+    if _is_path_param(bseg):
+        return spanned and _match_path_param(front, bseg, back[1:], []) is not None
+    if _match_segment(front[0], bseg) is not None and _spans(front[1:], back[1:], spanned):
+        return True
+    if not _may_span(front[0]) or bseg.kind != "param":
+        return False
+    end = 1
+    while end < len(back) and back[end].kind == "param":
+        end += 1
+        if _spans(front[1:], back[end:], True):
+            return True
+    return False
+
+
 def _combine(results: Sequence[_SegmentResult]) -> tuple[Confidence, MatchReason]:
     possible = [r.reason for r in results if r.confidence == POSSIBLE]
     if possible:
@@ -464,7 +504,35 @@ class CompiledRoutes:
                 break
         exact = [r for r in rows if r[1] == EXACT]
         kept = exact or rows
-        return [Match(c.route, conf, reason) for c, conf, reason, _ in kept]
+        spanned = self._spanned(url)
+        if not spanned:
+            return [Match(c.route, conf, reason) for c, conf, reason, _ in kept]
+        # An exact match is one reading among several now; a possible one keeps its reason.
+        reached = {
+            c.route.order: Match(c.route, POSSIBLE, "multi_segment_hole" if conf == EXACT else reason)
+            for c, conf, reason, _ in kept
+        }
+        for match in spanned:
+            reached.setdefault(match.route.order, match)
+        return [reached[order] for order in sorted(reached)]
+
+    def _spanned(self, url: FrontendUrl) -> list[Match]:
+        """The routes a reading with a hole over several param segments reaches,
+        all possible. None shadows another: each reading is a different request."""
+        if not any(_may_span(seg) for seg in url.segments):
+            return []
+        out = []
+        for c in self._candidates(url):
+            method_conf = self._method_fits(url, c.route)
+            if (
+                method_conf is not None
+                and (c.has_path_param or len(c.segments) > len(url.segments))
+                and _spans(url.segments, c.segments)
+            ):
+                out.append(
+                    Match(c.route, POSSIBLE, "method_unknown" if method_conf == POSSIBLE else "multi_segment_hole")
+                )
+        return out
 
     def _match_characters(self, url: FrontendUrl) -> list[Match]:
         """Every route that some value of the URL's holes reaches, all ``possible``.

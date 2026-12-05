@@ -138,6 +138,17 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "the config has no [backend] or no [frontend] table, so that side is not analyzed; "
         "the message names what is missing from the answer"
     ),
+    "string_search_unread": (
+        "a file the route string search covers could not be read, so a route a string in it names may be listed "
+        "as backend-only"
+    ),
+    "unscanned_import": (
+        "a frontend file imports a file the routes scan does not read (ignored, generated or missing), so a route "
+        "it calls may be listed as backend-only"
+    ),
+    "unplaced_hole_call": (
+        "a frontend call matches no route, but its hole may hold '/', so it may reach a route listed as backend-only"
+    ),
     "frontend_provisioning": (
         "TypeScript is being installed in the background (first use), so frontend results are n/a until it is ready"
     ),

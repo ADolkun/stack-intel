@@ -1282,7 +1282,7 @@ def test_build_routes_summary_separates_routes_calls_and_rows() -> None:
     s = result["summary"]
     assert (s["match_rows"], s["matched_routes"], s["matched_calls"], s["backend_only"]) == (2, 1, 2, 1)
     assert (s["frontend_calls"], s["frontend_only"], s["coverage_pct"]) == (2, 0, 50.0)
-    assert result["complete"] is True and result["schema_version"] == 2
+    assert result["complete"] is True and result["schema_version"] == 3
     assert [r["path"] for r in result["backend_only"]] == ["/b"]
     assert result["matches"][0]["backend"] == {
         "method": "GET",
@@ -2153,7 +2153,7 @@ def test_cli_matches_a_configured_repository_from_any_cwd(typescript_toolchain, 
     )
     assert proc.returncode == 0, proc.stderr
     payload = json.loads(proc.stdout)
-    assert payload["schema_version"] == 2 and payload["complete"] is True
+    assert payload["schema_version"] == 3 and payload["complete"] is True
     assert [(m["backend"]["path"], m["frontend"]["function"]) for m in payload["matches"]] == [("/a", "getA")]
     assert [r["path"] for r in payload["backend_only"]] == ["/unused"]
 
