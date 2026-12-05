@@ -110,7 +110,7 @@ FILES = {
     "docs/guide.md": GUIDE,
 }
 
-CLEAN_SUMMARY = "doc-check: 0 findings in 2 docs (5 references, 5 checked); 0 agent files"
+CLEAN_SUMMARY = "doc-check: 0 findings in 2 docs (5 references, 5 checked); 0 agent files (0 references, 0 findings)"
 ROUTE_NOT_FOUND = (
     "docs/guide.md:3: route not found: GET /api/items (not in the analyzed backend routes). "
     "Fix: remove the mention, or add the route"

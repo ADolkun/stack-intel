@@ -3,6 +3,11 @@
 // call to a configured API client, every call to a URL builder outside a client
 // URL, and every string expression naming a WebSocket path, and evaluates each
 // URL to path variants. Matching against backend routes happens in Python.
+//
+// Every question to the checker is a request to the compiler process, so
+// whatever may ask one is async and awaited where it is called: the analysis
+// runs one step at a time, in source order, and that order is the order of the
+// output. Only requests are grouped (CheckerView.prefetchSymbols), never steps.
 
 const path = require("path");
 const { openCompiler } = require("./tsapi.cjs");
@@ -16,6 +21,7 @@ const {
   utf8DecodeError,
   readSourceText,
   walkNodes,
+  walkNodesAsync,
   wellFormed,
   truncate,
 } = require("./common.cjs");
@@ -161,18 +167,18 @@ function errorText(err) {
 
 const isWellFormed = (s) => s === wellFormed(s);
 
-function run(ts, request) {
+async function run(ts, request) {
   const req = validate(request);
   const t0 = Date.now();
   const failures = [];
   // The compiler takes requests as JSON, which cannot carry a lone surrogate,
   // so such a path stays out of the program (collectSources reports it).
   const readable = req.files.filter((f) => isWellFormed(f.path));
-  const { compiler, configReads } = openCompiler(ts, { ...req, files: readable }, failures);
+  const { compiler, configReads } = await openCompiler(ts, { ...req, files: readable }, failures);
   try {
     const tProgram = Date.now();
     const analyzer = new RoutesAnalyzer(ts, compiler, req, failures);
-    analyzer.analyze();
+    await analyzer.analyze();
     const tExtract = Date.now();
     return {
       protocol: 1,
@@ -187,7 +193,7 @@ function run(ts, request) {
       timings_ms: { program: tProgram - t0, extract: tExtract - tProgram },
     };
   } finally {
-    compiler.close();
+    await compiler.close();
   }
 }
 
@@ -221,21 +227,31 @@ class RoutesAnalyzer {
 
   // ── setup ──
 
-  analyze() {
-    this.collectSources();
-    this.resolveClients();
-    this.resolveBuilders();
-    this.clientNames = this.aliasNames(this.clientNames);
-    this.builderNames = this.aliasNames(this.builderNames);
-    this.perFile((src) => this.walkClientCalls(src));
-    this.perFile((src) => this.walkClientReferences(src));
-    this.perFile((src) => this.walkBuilderCalls(src));
-    if (this.req.marker) this.walkWebSockets();
+  async analyze() {
+    await this.collectSources();
+    await this.resolveClients();
+    await this.resolveBuilders();
+    this.clientNames = await this.aliasNames(this.clientNames);
+    this.builderNames = await this.aliasNames(this.builderNames);
+    await this.perFile((src) => this.walkClientCalls(src));
+    await this.perFile((src) => this.walkClientReferences(src));
+    await this.perFile((src) => this.walkBuilderCalls(src));
+    if (this.req.marker) await this.walkWebSockets();
   }
 
-  collectSources() {
-    for (const file of this.req.files) {
-      const sf = isWellFormed(file.path) ? this.program.getSourceFile(file.path) : undefined;
+  // The files and their syntax errors are fetched together and read in request
+  // order, which is the order of `failures` and `sources`.
+  async collectSources() {
+    const files = this.req.files;
+    const sourceFiles = await Promise.all(
+      files.map((file) => (isWellFormed(file.path) ? this.program.getSourceFile(file.path) : undefined)),
+    );
+    const diagnostics = await Promise.all(
+      sourceFiles.map((sf) => (sf && !sf.isDeclarationFile ? this.program.getSyntacticDiagnostics(sf) : undefined)),
+    );
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i];
+      const sf = sourceFiles[i];
       if (!sf) {
         const reason = readSourceText(file.path).readError || "file not found";
         this.failures.push({ file: file.path, step: "read file", message: wellFormed(`${file.path}: could not read file (${reason})`) });
@@ -246,7 +262,7 @@ class RoutesAnalyzer {
       if (decodeError !== null) {
         this.failures.push({ file: file.path, step: "decode file", message: wellFormed(`${file.path}: ${decodeError}`) });
       }
-      const syntax = this.program.getSyntacticDiagnostics(sf);
+      const syntax = diagnostics[i];
       if (syntax.length > 0) {
         const [line, column] = lineColumn(sf, syntax[0].pos || 0);
         this.failures.push({
@@ -262,14 +278,14 @@ class RoutesAnalyzer {
     }
   }
 
-  perFile(fn) {
-    for (const src of this.sources) this.guarded(src, () => fn(src));
+  async perFile(fn) {
+    for (const src of this.sources) await this.guarded(src, () => fn(src));
   }
 
   // Runs `fn` for one file; an exception is that file's analysis_failed, once per file.
-  guarded(src, fn) {
+  async guarded(src, fn) {
     try {
-      return fn();
+      return await fn();
     } catch (err) {
       if (!this.failedFiles.has(src.path)) {
         this.failedFiles.add(src.path);
@@ -283,21 +299,21 @@ class RoutesAnalyzer {
     }
   }
 
-  moduleSymbol(relModule) {
-    const sf = this.program.getSourceFile(path.join(this.req.repoRoot, relModule));
+  async moduleSymbol(relModule) {
+    const sf = await this.program.getSourceFile(path.join(this.req.repoRoot, relModule));
     if (!sf) return { sf: null, symbol: null };
-    return { sf, symbol: this.checker.getSymbolAtLocation(sf) || null };
+    return { sf, symbol: (await this.checker.getSymbolAtLocation(sf)) || null };
   }
 
-  exportedSymbols(moduleSym) {
+  async exportedSymbols(moduleSym) {
     return moduleSym ? this.checker.getExportsOfModule(moduleSym) : [];
   }
 
-  resolveAlias(sym) {
+  async resolveAlias(sym) {
     if (sym && sym.flags & this.ts.SymbolFlags.Alias) {
       try {
-        const target = this.checker.getAliasedSymbol(sym);
-        if (target && target.declarations && target.declarations.length) return target;
+        const target = await this.checker.getAliasedSymbol(sym);
+        if (target && (await target.declarationNodes()).length) return target;
       } catch {
         return null;
       }
@@ -306,40 +322,40 @@ class RoutesAnalyzer {
     return sym;
   }
 
-  declsOf(node) {
+  async declsOf(node) {
     const parent = node.parent;
     // A shorthand `{ url }` names a property; its value is the variable `url`.
     const raw =
       parent && this.ts.isShorthandPropertyAssignment(parent) && parent.name === node
-        ? this.checker.getShorthandAssignmentValueSymbol(parent)
-        : this.checker.getSymbolAtLocation(node);
-    const sym = this.resolveAlias(raw);
-    return (sym && sym.declarations) || [];
+        ? await this.checker.getShorthandAssignmentValueSymbol(parent)
+        : await this.checker.getSymbolAtLocation(node);
+    const sym = await this.resolveAlias(raw);
+    return sym ? sym.declarationNodes() : [];
   }
 
-  resolveClients() {
+  async resolveClients() {
     for (const spec of this.req.clients) {
       if (spec.kind === "global") this.globalClients.set(spec.label, spec);
       else if (spec.package !== null) this.packageClients.push(spec);
-      else this.resolveClient(spec);
+      else await this.resolveClient(spec);
     }
   }
 
   // One configured client: its declarations and names, or the missing module
   // (`frontend/src/lib/api.ts`) or export (`frontend/src/lib/api.ts#apiJson`).
-  resolveClient(spec) {
-    const { sf, symbol } = this.moduleSymbol(spec.module);
+  async resolveClient(spec) {
+    const { sf, symbol } = await this.moduleSymbol(spec.module);
     if (!sf) {
       if (!this.missingClientModules.includes(spec.module)) this.missingClientModules.push(spec.module);
       return;
     }
-    const target = this.clientSymbol(sf, symbol, spec.export);
-    if (!target || !target.declarations) {
+    const target = await this.clientSymbol(sf, symbol, spec.export);
+    if (!target) {
       this.missingClientModules.push(`${spec.module}#${spec.export}`);
       return;
     }
     this.clientNames.add(spec.export);
-    for (const decl of target.declarations) {
+    for (const decl of await target.declarationNodes()) {
       this.clientByDecl.set(decl, spec);
       if (decl.name && this.ts.isIdentifier(decl.name)) this.clientNames.add(decl.name.text);
     }
@@ -347,8 +363,8 @@ class RoutesAnalyzer {
 
   // The module's export of that name, else its top-level declaration of that
   // name: a client may be module-private and still be called inside the module.
-  clientSymbol(sf, moduleSym, name) {
-    const exp = this.exportedSymbols(moduleSym).find((s) => s.name === name);
+  async clientSymbol(sf, moduleSym, name) {
+    const exp = (await this.exportedSymbols(moduleSym)).find((s) => s.name === name);
     if (exp) return this.resolveAlias(exp);
     const ts = this.ts;
     for (const stmt of sf.statements) {
@@ -358,29 +374,29 @@ class RoutesAnalyzer {
         const decl = stmt.declarationList.declarations.find((d) => ts.isIdentifier(d.name) && d.name.text === name);
         if (decl) nameNode = decl.name;
       }
-      if (nameNode) return this.checker.getSymbolAtLocation(nameNode) || null;
+      if (nameNode) return (await this.checker.getSymbolAtLocation(nameNode)) || null;
     }
     return null;
   }
 
-  resolveBuilders() {
+  async resolveBuilders() {
     for (const relModule of this.req.builderModules) {
-      const { symbol } = this.moduleSymbol(relModule);
-      for (const exp of this.exportedSymbols(symbol)) this.resolveBuilder(exp);
+      const { symbol } = await this.moduleSymbol(relModule);
+      for (const exp of await this.exportedSymbols(symbol)) await this.resolveBuilder(exp);
     }
   }
 
   // An export is a URL builder when it is a function with a body (not a
   // client or a builder already seen) whose every return is a path.
-  resolveBuilder(exp) {
-    const target = this.resolveAlias(exp);
-    const decls = (target && target.declarations) || [];
+  async resolveBuilder(exp) {
+    const target = await this.resolveAlias(exp);
+    const decls = target ? await target.declarationNodes() : [];
     if (decls.some((d) => this.clientByDecl.has(d) || this.builderByDecl.has(d))) return;
     const decl = decls.find((d) => {
       const fn = this.functionOfDecl(d);
       return fn && this.ts.bodyOf(fn);
     });
-    if (!decl || !this.returnsOnlyPaths(this.functionOfDecl(decl))) return;
+    if (!decl || !(await this.returnsOnlyPaths(this.functionOfDecl(decl)))) return;
     for (const d of decls) this.builderByDecl.set(d, exp.name);
     this.builderNames.add(exp.name);
     if (decl.name && this.ts.isIdentifier(decl.name)) this.builderNames.add(decl.name.text);
@@ -388,9 +404,9 @@ class RoutesAnalyzer {
 
   // Every return must be a path: a function that sometimes returns a base URL
   // or "" (apiBaseUrl) is not a route builder.
-  returnsOnlyPaths(fn) {
+  async returnsOnlyPaths(fn) {
     const ctx = this.newContext({ propFlow: false, record: false });
-    const variants = this.evalReturns(fn, new Map(), ctx, 0);
+    const variants = await this.evalReturns(fn, new Map(), ctx, 0);
     return Boolean(variants) && variants.length > 0 && variants.every((v) => startsWithPath(compress(v.parts)));
   }
 
@@ -400,8 +416,8 @@ class RoutesAnalyzer {
   // name only when that module's default is tracked. `wrapperCalls` also follows
   // `const X = hoc(Y)`. A text prefilter only; the checker decides. Without it
   // every identifier in the program would be resolved.
-  aliasNames(base, { wrapperCalls = false } = {}) {
-    if (this.renameEdges === null) this.renameEdges = this.collectRenameEdges();
+  async aliasNames(base, { wrapperCalls = false } = {}) {
+    if (this.renameEdges === null) this.renameEdges = await this.collectRenameEdges();
     const names = new Set(base);
     let grew = true;
     while (grew) {
@@ -417,34 +433,32 @@ class RoutesAnalyzer {
     return names;
   }
 
-  collectRenameEdges() {
+  async collectRenameEdges() {
     const edges = [];
     for (const src of this.sources) {
-      this.guarded(src, () =>
-        walkNodes(this.ts, src.sf, (node) => {
-          this.renameEdgesOf(node, src.sf, edges);
-        }),
-      );
+      await this.guarded(src, () => walkNodesAsync(this.ts, src.sf, (node) => this.renameEdgesOf(node, src.sf, edges)));
     }
     return edges;
   }
 
+  // Like declarationEdges and variableEdges below, returns a promise only for
+  // a node whose edges need the checker: nearly every node of a file has none,
+  // and walkNodesAsync then moves on without waiting.
   renameEdgesOf(node, sf, edges) {
     const ts = this.ts;
     const add = (from, to, wrapper = false) => {
       if (from !== null && to !== null) edges.push({ from, to, wrapper });
     };
-    if (ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) {
-      this.specifierEdge(node, sf, add);
-    } else if (ts.isImportClause(node) && node.name) {
-      const module = this.importedModuleFile(node.parent);
-      if (module) add(this.defaultKey(module), node.name.text);
-    } else if (ts.isExportAssignment(node)) {
-      // `export default X`, `export default memo(X)`: the default is a rename of X.
-      this.variableEdges(unwrap(ts, node.expression), this.defaultKey(sf.fileName), add);
-    } else {
-      this.declarationEdges(node, sf, add);
-    }
+    if (ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) return this.specifierEdge(node, sf, add);
+    if (ts.isImportClause(node) && node.name) return this.defaultImportEdge(node, add);
+    // `export default X`, `export default memo(X)`: the default is a rename of X.
+    if (ts.isExportAssignment(node)) return this.variableEdges(unwrap(ts, node.expression), this.defaultKey(sf.fileName), add);
+    return this.declarationEdges(node, sf, add);
+  }
+
+  async defaultImportEdge(clause, add) {
+    const module = await this.importedModuleFile(clause.parent);
+    if (module) add(this.defaultKey(module), clause.name.text);
   }
 
   // Renames made by a declaration: `export default function X`, a
@@ -456,8 +470,9 @@ class RoutesAnalyzer {
     } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && ts.isIdentifier(node.name)) {
       add(nameText(ts, node.propertyName || node.name), node.name.text);
     } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      this.variableEdges(unwrap(ts, node.initializer), node.name.text, add);
+      return this.variableEdges(unwrap(ts, node.initializer), node.name.text, add);
     }
+    return undefined;
   }
 
   // The rename-edge key of a module's default export.
@@ -467,7 +482,7 @@ class RoutesAnalyzer {
 
   // `export { x as default }` names this module's default; `{ default as x }`
   // reads the default of the module named in the declaration.
-  specifierEdge(node, sf, add) {
+  async specifierEdge(node, sf, add) {
     const ts = this.ts;
     const to = node.name.text === "default" && ts.isExportSpecifier(node) ? this.defaultKey(sf.fileName) : node.name.text;
     let from = nameText(ts, node.propertyName || node.name);
@@ -475,7 +490,7 @@ class RoutesAnalyzer {
       // ImportSpecifier -> NamedImports -> ImportClause -> ImportDeclaration;
       // ExportSpecifier -> NamedExports -> ExportDeclaration.
       const owner = ts.isImportSpecifier(node) ? node.parent.parent.parent : node.parent.parent;
-      const module = this.importedModuleFile(owner);
+      const module = await this.importedModuleFile(owner);
       from = module ? this.defaultKey(module) : null;
     }
     add(from, to);
@@ -486,19 +501,20 @@ class RoutesAnalyzer {
     if (ts.isIdentifier(init)) add(init.text, to);
     else if (ts.isPropertyAccessExpression(init)) add(init.name.text, to);
     else if (ts.isElementAccessExpression(init)) add(nameText(ts, unwrap(ts, init.argumentExpression)), to);
-    else if (ts.isCallExpression(init) && init.arguments.length > 0) this.wrapperEdges(init, to, add);
+    else if (ts.isCallExpression(init) && init.arguments.length > 0) return this.wrapperEdges(init, to, add);
+    return undefined;
   }
 
   // `const X = hoc(Y)`, through nested wrappers (`memo(forwardRef(Y))`) and
   // to a named inline function (`forwardRef(function Y(...) {...})`), and
   // `dynamic(() => import("m"))` or `lazy(...)` naming the export they load.
-  wrapperEdges(call, to, add) {
+  async wrapperEdges(call, to, add) {
     const ts = this.ts;
     const first = unwrap(ts, call.arguments[0]);
-    if (ts.isCallExpression(first) && first.arguments.length > 0) this.wrapperEdges(first, to, add);
+    if (ts.isCallExpression(first) && first.arguments.length > 0) await this.wrapperEdges(first, to, add);
     else add(inlineName(ts, first) || nameText(ts, first), to, true);
     for (const arg of call.arguments) {
-      const loaded = this.lazyLoadTarget(arg);
+      const loaded = await this.lazyLoadTarget(arg);
       if (!loaded || !loaded.moduleFile) continue;
       // An unreadable `.then` pick may load any export of the module.
       const members = loaded.member === null ? loaded.exportNames : [loaded.member];
@@ -519,7 +535,7 @@ class RoutesAnalyzer {
   // `member` is null when the `.then` callback picks the export in a way the
   // analysis cannot read; `moduleFile` and `decls` are null and [] when m is
   // outside the program. Null when `arg` is not such a loader.
-  lazyLoadTarget(arg) {
+  async lazyLoadTarget(arg) {
     const ts = this.ts;
     const fn = unwrap(ts, arg);
     if (!(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || !ts.bodyOf(fn)) return null;
@@ -535,15 +551,15 @@ class RoutesAnalyzer {
       load = inner;
     }
     if (!isImport(load)) return null;
-    const moduleSym = this.moduleOf(load, 0);
-    const file = moduleSym && moduleSym.declarations[0];
+    const moduleSym = await this.moduleOf(load, 0);
+    const file = moduleSym && (await moduleSym.declarationNodes())[0];
     if (!file) return { member, moduleFile: null, decls: [], exportNames: [] };
-    const exported = this.exportedSymbols(moduleSym);
+    const exported = await this.exportedSymbols(moduleSym);
     let decls = [];
     if (member !== null) {
       const exp = exported.find((s) => s.name === member);
-      const target = exp && this.resolveAlias(exp);
-      decls = (target && target.declarations) || [];
+      const target = exp && (await this.resolveAlias(exp));
+      decls = target ? await target.declarationNodes() : [];
     }
     return { member, moduleFile: file.fileName, decls, exportNames: exported.map((s) => s.name) };
   }
@@ -566,16 +582,16 @@ class RoutesAnalyzer {
   // True when `node`, or the object it is a member of, is imported from a
   // module outside the program (a package): it cannot be a frontend client or
   // component, whose modules are all in the program.
-  importsFromOutside(node) {
+  async importsFromOutside(node) {
     const ts = this.ts;
     const base = this.accessRoot(node);
     if (!ts.isIdentifier(base)) return false;
-    const sym = this.checker.getSymbolAtLocation(base);
-    const decl = sym && sym.flags & ts.SymbolFlags.Alias && sym.declarations && sym.declarations[0];
+    const sym = await this.checker.getSymbolAtLocation(base);
+    const decl = sym && sym.flags & ts.SymbolFlags.Alias ? (await sym.declarationNodes())[0] : null;
     let owner = decl || null;
     while (owner && !ts.isImportDeclaration(owner) && !ts.isImportEqualsDeclaration(owner)) owner = owner.parent;
     if (!owner || ts.isImportEqualsDeclaration(owner)) return false;
-    return this.importedModuleFile(owner) === null;
+    return (await this.importedModuleFile(owner)) === null;
   }
 
   // The object at the root of the member chain `node` is part of: `api` for the
@@ -594,11 +610,11 @@ class RoutesAnalyzer {
 
 
   // The file an import or export declaration's module specifier resolves to, or null.
-  importedModuleFile(decl) {
+  async importedModuleFile(decl) {
     const ts = this.ts;
     if (!decl || !(ts.isImportDeclaration(decl) || ts.isExportDeclaration(decl)) || !decl.moduleSpecifier) return null;
-    const sym = this.checker.getSymbolAtLocation(decl.moduleSpecifier);
-    const target = sym && sym.declarations && sym.declarations[0];
+    const sym = await this.checker.getSymbolAtLocation(decl.moduleSpecifier);
+    const target = sym && (await sym.declarationNodes())[0];
     return target && ts.isSourceFile(target) ? target.fileName : null;
   }
 
@@ -642,20 +658,20 @@ class RoutesAnalyzer {
   // namespaces (static, `await import()` or `require()`), destructuring and
   // `const f = client` aliases. UNRESOLVED when the name may denote a client
   // but no declaration can be found; null when it denotes something else.
-  clientOf(expr, depth = 0) {
+  async clientOf(expr, depth = 0) {
     const ts = this.ts;
     const nameNode = this.calleeName(expr);
     if (!nameNode || depth > 8 || !this.clientNames.has(nameNode.text)) return null;
-    const decls = this.declsOf(nameNode);
+    const decls = await this.declsOf(nameNode);
     const direct = this.clientOfDecls(decls);
     if (direct) return direct;
     const e = unwrap(ts, expr);
     if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
-      const moduleSym = this.moduleOf(e.expression, depth + 1);
+      const moduleSym = await this.moduleOf(e.expression, depth + 1);
       if (moduleSym) return this.clientExport(moduleSym, nameNode.text);
     }
     const d = decls[0];
-    if (!d) return this.importsFromOutside(nameNode) ? null : UNRESOLVED;
+    if (!d) return (await this.importsFromOutside(nameNode)) ? null : UNRESOLVED;
     if (ts.isBindingElement(d)) return this.clientOfBinding(d, depth + 1);
     if (this.isConstDeclaration(d) && d.initializer && ts.isIdentifier(d.name)) {
       return this.clientOf(d.initializer, depth + 1);
@@ -667,7 +683,7 @@ class RoutesAnalyzer {
   // `import()` or `require()` of a module in the program (awaited or not), or a
   // const holding one. The checker cannot type `await import()` without lib
   // files, so the call is resolved here.
-  moduleOf(expr, depth) {
+  async moduleOf(expr, depth) {
     const ts = this.ts;
     if (depth > 8) return null;
     let e = unwrap(ts, expr);
@@ -677,22 +693,25 @@ class RoutesAnalyzer {
   }
 
   // `import("m")` or `require("m")`, for a module in the program.
-  moduleOfLoad(call) {
+  async moduleOfLoad(call) {
     const ts = this.ts;
     const callee = call.expression;
     const loads = callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === "require");
     const arg = loads && call.arguments.length > 0 ? unwrap(ts, call.arguments[0]) : null;
     if (!arg || !ts.isStringLiteralLike(arg)) return null;
-    return this.asModule(this.checker.getSymbolAtLocation(arg)) || this.moduleNamed(arg.text, call.getSourceFile());
+    return (
+      (await this.asModule(await this.checker.getSymbolAtLocation(arg))) ||
+      (await this.moduleNamed(arg.text, call.getSourceFile()))
+    );
   }
 
   // A namespace import, or a const or `.then` parameter holding a module.
-  moduleOfName(name, depth) {
+  async moduleOfName(name, depth) {
     const ts = this.ts;
-    const sym = this.resolveAlias(this.checker.getSymbolAtLocation(name));
-    const module = this.asModule(sym);
+    const sym = await this.resolveAlias(await this.checker.getSymbolAtLocation(name));
+    const module = await this.asModule(sym);
     if (module) return module;
-    const d = sym && sym.declarations && sym.declarations[0];
+    const d = sym && (await sym.declarationNodes())[0];
     if (!d) return null;
     if (this.isConstDeclaration(d) && d.initializer && ts.isIdentifier(d.name)) return this.moduleOf(d.initializer, depth + 1);
     return ts.isParameter(d) ? this.moduleOfThenParameter(d, depth + 1) : null;
@@ -700,7 +719,7 @@ class RoutesAnalyzer {
 
   // The module a `.then` callback receives as its first parameter, for
   // `import("m").then((mod) => ...)`; null for any other parameter.
-  moduleOfThenParameter(param, depth) {
+  async moduleOfThenParameter(param, depth) {
     const ts = this.ts;
     const fn = param.parent;
     if (!fn || fn.parameters[0] !== param || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return null;
@@ -715,25 +734,25 @@ class RoutesAnalyzer {
   // A module specifier the checker did not resolve (`require()` in a .ts file
   // is not an import to TypeScript), resolved with the program's own options.
   // Only files in the program count, as for every other import.
-  moduleNamed(specifier, sf) {
-    const resolved = this.compiler.resolveFileName(specifier, sf.fileName);
-    const file = resolved && this.program.getSourceFile(resolved);
-    return file && !file.isDeclarationFile ? this.asModule(this.checker.getSymbolAtLocation(file)) : null;
+  async moduleNamed(specifier, sf) {
+    const resolved = await this.compiler.resolveFileName(specifier, sf.fileName);
+    const file = resolved && (await this.program.getSourceFile(resolved));
+    return file && !file.isDeclarationFile ? this.asModule(await this.checker.getSymbolAtLocation(file)) : null;
   }
 
-  asModule(sym) {
-    const d = sym && sym.declarations && sym.declarations[0];
+  async asModule(sym) {
+    const d = sym && (await sym.declarationNodes())[0];
     return d && this.ts.isSourceFile(d) ? sym : null;
   }
 
-  clientExport(moduleSym, name) {
-    return this.clientOfSymbol(this.exportedSymbols(moduleSym).find((s) => s.name === name));
+  async clientExport(moduleSym, name) {
+    return this.clientOfSymbol((await this.exportedSymbols(moduleSym)).find((s) => s.name === name));
   }
 
   // The client a symbol (through aliases) declares; null when none.
-  clientOfSymbol(sym) {
-    const target = sym && this.resolveAlias(sym);
-    return this.clientOfDecls((target && target.declarations) || []);
+  async clientOfSymbol(sym) {
+    const target = sym && (await this.resolveAlias(sym));
+    return this.clientOfDecls(target ? await target.declarationNodes() : []);
   }
 
   clientOfDecls(decls) {
@@ -746,7 +765,7 @@ class RoutesAnalyzer {
 
   // `const { apiJson } = api`, `const { apiJson: get } = await import(...)`
   // and `import(...).then(({ apiJson }) => ...)`.
-  clientOfBinding(element, depth) {
+  async clientOfBinding(element, depth) {
     const ts = this.ts;
     const pattern = element.parent;
     const holder = pattern && pattern.parent;
@@ -756,28 +775,28 @@ class RoutesAnalyzer {
     if (ts.isParameter(holder)) {
       // A destructured parameter: the module of a `.then` callback, else a
       // value the analysis cannot see, which may be the client.
-      const moduleSym = this.moduleOfThenParameter(holder, depth);
+      const moduleSym = await this.moduleOfThenParameter(holder, depth);
       return moduleSym ? this.clientExport(moduleSym, key.text) : UNRESOLVED;
     }
     if (!ts.isVariableDeclaration(holder) || !holder.initializer) return null;
-    const moduleSym = this.moduleOf(holder.initializer, depth);
+    const moduleSym = await this.moduleOf(holder.initializer, depth);
     return moduleSym ? this.clientExport(moduleSym, key.text) : this.clientOfProperty(holder.initializer, key.text);
   }
 
   // The client held in property `name` of a value, by its type. An unknown
   // type may hold the client.
-  clientOfProperty(value, name) {
+  async clientOfProperty(value, name) {
     const ts = this.ts;
-    const type = this.checker.getTypeAtLocation(value);
-    const prop = type && type.getProperty(name);
+    const type = await this.checker.getTypeAtLocation(value);
+    const prop = type && (await type.getProperty(name));
     if (prop) return this.clientOfSymbol(prop);
     return type && type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) ? UNRESOLVED : null;
   }
 
-  builderOf(expr) {
+  async builderOf(expr) {
     const nameNode = this.calleeName(expr);
     if (!nameNode || !this.builderNames.has(nameNode.text)) return null;
-    for (const d of this.declsOf(nameNode)) {
+    for (const d of await this.declsOf(nameNode)) {
       const name = this.builderByDecl.get(d);
       if (name !== undefined) return { name, decl: d };
     }
@@ -826,52 +845,90 @@ class RoutesAnalyzer {
 
   // ── client calls ──
 
-  walkClientCalls(src) {
+  async walkClientCalls(src) {
+    const calls = this.callsIn(src);
+    await this.checker.prefetchSymbols(this.clientCallQueries(calls));
+    for (const call of calls) await this.clientCallAt(call, src);
+  }
+
+  // The file's call expressions, in the order a walk of the file visits them.
+  callsIn(src) {
+    if (src.calls === undefined) {
+      const calls = [];
+      walkNodes(this.ts, src.sf, (node) => {
+        if (this.ts.isCallExpression(node)) calls.push(node);
+      });
+      src.calls = calls;
+    }
+    return src.calls;
+  }
+
+  // The names clientCallAt asks the checker about for these calls, to resolve
+  // in one request (CheckerView.prefetchSymbols): nearly all of the analysis's
+  // questions are a callee's name. It mirrors the checks that lead
+  // globalClientOf, instanceMemberOf, clientOf and packageClientOf to a
+  // symbol; a name it misses is still resolved, by a request of its own.
+  clientCallQueries(calls) {
     const ts = this.ts;
-    walkNodes(ts, src.sf, (node) => {
-      if (!ts.isCallExpression(node)) return;
-      const global = this.globalClientOf(node.expression);
-      if (global) {
-        this.clientCall(node, global, src);
-        return;
-      }
-      const member = this.instanceMemberOf(node.expression);
-      const spec = member ? member.spec : this.clientOf(node.expression) || this.packageClientOf(node.expression);
-      if (!spec) return;
-      const nameNode = member ? member.object : this.calleeName(node.expression);
-      this.handledRefs.add(nameNode);
-      if (this.insideDeclarations(node, this.clientByDecl)) return;
-      if (spec === UNRESOLVED) this.addUnresolved(src, node, nameNode.text, "client_not_resolved");
-      else if (spec.kind === "instance") this.instanceCall(node, spec, member ? member.name : INSTANCE_REQUEST, src);
-      else this.clientCall(node, spec, src);
-    });
+    const names = new Set();
+    const add = (expr, isCallee) => {
+      const name = this.calleeName(expr);
+      if (!name) return;
+      const anyIdentifier = this.packageClients.length > 0 || (isCallee && this.globalClients.has(name.text));
+      if (this.clientNames.has(name.text) || (anyIdentifier && ts.isIdentifier(unwrap(ts, expr)))) names.add(name);
+    };
+    for (const call of calls) {
+      add(call.expression, true);
+      const callee = unwrap(ts, call.expression);
+      if (!(ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee))) continue;
+      const member = this.calleeName(callee);
+      if (member && (INSTANCE_VERBS.has(member.text) || member.text === INSTANCE_REQUEST)) add(callee.expression, false);
+    }
+    return [...names];
+  }
+
+  async clientCallAt(node, src) {
+    const global = await this.globalClientOf(node.expression);
+    if (global) {
+      await this.clientCall(node, global, src);
+      return;
+    }
+    const member = await this.instanceMemberOf(node.expression);
+    const spec = member ? member.spec : (await this.clientOf(node.expression)) || (await this.packageClientOf(node.expression));
+    if (!spec) return;
+    const nameNode = member ? member.object : this.calleeName(node.expression);
+    this.handledRefs.add(nameNode);
+    if (this.insideDeclarations(node, this.clientByDecl)) return;
+    if (spec === UNRESOLVED) this.addUnresolved(src, node, nameNode.text, "client_not_resolved");
+    else if (spec.kind === "instance") await this.instanceCall(node, spec, member ? member.name : INSTANCE_REQUEST, src);
+    else await this.clientCall(node, spec, src);
   }
 
   // The configured global function a callee names (`fetch`), unless a local
   // binding or an import shadows it. The hermetic program has no lib files, so
   // a real global has no declaration at all.
-  globalClientOf(callee) {
+  async globalClientOf(callee) {
     const id = unwrap(this.ts, callee);
     if (!this.ts.isIdentifier(id)) return null;
     const spec = this.globalClients.get(id.text);
     if (!spec) return null;
-    const sym = this.checker.getSymbolAtLocation(id);
+    const sym = await this.checker.getSymbolAtLocation(id);
     if (!sym) return spec;
     if (sym.flags & this.ts.SymbolFlags.Alias) return null;
-    return (sym.declarations || []).every((d) => d.getSourceFile().isDeclarationFile) ? spec : null;
+    return (await sym.declarationNodes()).every((d) => d.getSourceFile().isDeclarationFile) ? spec : null;
   }
 
   // For `api.get(...)`, `api["post"](...)`: the instance, the node naming it and
   // the member called. Null when the callee is not a request member of a
   // configured instance; the spec is UNRESOLVED when `api` may be one.
-  instanceMemberOf(callee) {
+  async instanceMemberOf(callee) {
     const ts = this.ts;
     const e = unwrap(ts, callee);
     if (!(ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e))) return null;
     const member = this.calleeName(e);
     if (!member || !(INSTANCE_VERBS.has(member.text) || member.text === INSTANCE_REQUEST)) return null;
     const object = this.calleeName(e.expression);
-    const spec = object && (this.clientOf(e.expression) || this.packageClientOf(e.expression));
+    const spec = object && ((await this.clientOf(e.expression)) || (await this.packageClientOf(e.expression)));
     if (!spec || (spec !== UNRESOLVED && spec.kind !== "instance")) return null;
     return { spec, object, name: member.text };
   }
@@ -879,12 +936,12 @@ class RoutesAnalyzer {
   // The configured package instance an identifier is an import of
   // (`import axios from "axios"`, `import { http as h } from "ky"`), through the
   // import alone: the package is outside the program, so nothing resolves.
-  packageClientOf(expr) {
+  async packageClientOf(expr) {
     const ts = this.ts;
     const id = unwrap(ts, expr);
     if (this.packageClients.length === 0 || !ts.isIdentifier(id)) return null;
-    const sym = this.checker.getSymbolAtLocation(id);
-    const decl = sym && sym.flags & ts.SymbolFlags.Alias && sym.declarations && sym.declarations[0];
+    const sym = await this.checker.getSymbolAtLocation(id);
+    const decl = sym && sym.flags & ts.SymbolFlags.Alias ? (await sym.declarationNodes())[0] : null;
     if (!decl) return null;
     let exported;
     if (ts.isImportClause(decl)) exported = "default";
@@ -914,7 +971,7 @@ class RoutesAnalyzer {
 
   // `call` and `global` clients take the URL at `urlArg` and the method from
   // the init object at `initArg`; `options` clients take both from one object.
-  clientCall(call, spec, src) {
+  async clientCall(call, spec, src) {
     const ts = this.ts;
     const args = call.arguments;
     const needed = spec.kind === "options" ? spec.optionsArg : spec.urlArg;
@@ -932,10 +989,10 @@ class RoutesAnalyzer {
         this.addUnresolved(src, call, spec.label, "url_not_static");
         return;
       }
-      if (spec.initArg !== null) method = this.methodOf(args[spec.initArg], spec, src, call);
+      if (spec.initArg !== null) method = await this.methodOf(args[spec.initArg], spec, src, call);
     } else {
-      const options = args[spec.optionsArg] && this.objectLiteralOf(args[spec.optionsArg], new Map(), 0);
-      const prop = options && this.propertyValue(options.object, spec.urlProperty, options.env);
+      const options = args[spec.optionsArg] && await this.objectLiteralOf(args[spec.optionsArg], new Map(), 0);
+      const prop = options && await this.propertyValue(options.object, spec.urlProperty, options.env);
       if (!options || prop.value === null || prop.ambiguous) {
         this.addUnresolved(src, call, spec.label, "options_not_object");
         return;
@@ -943,13 +1000,13 @@ class RoutesAnalyzer {
       urlExpr = prop.value;
       urlEnv = options.env;
     }
-    this.emitClientCall(call, spec, urlExpr, urlEnv, method, src);
+    await this.emitClientCall(call, spec, urlExpr, urlEnv, method, src);
   }
 
   // A call on an `instance` client: `member` is a verb (its URL is the first
   // argument, its method the verb) or `request`, which reads `url` and `method`
   // from its config object. Calling the instance itself reads the same object.
-  instanceCall(call, spec, member, src) {
+  async instanceCall(call, spec, member, src) {
     const ts = this.ts;
     const args = call.arguments;
     if (args.length > 0 && ts.isSpreadElement(args[0])) {
@@ -960,15 +1017,15 @@ class RoutesAnalyzer {
     let urlEnv = new Map();
     let method = { method: member.toUpperCase(), source: "member" };
     if (member === INSTANCE_REQUEST) {
-      const options = args[0] && this.objectLiteralOf(args[0], new Map(), 0);
-      const prop = options && this.propertyValue(options.object, "url", options.env);
+      const options = args[0] && await this.objectLiteralOf(args[0], new Map(), 0);
+      const prop = options && await this.propertyValue(options.object, "url", options.env);
       if (!options || prop.value === null || prop.ambiguous) {
         this.addUnresolved(src, call, spec.label, "options_not_object");
         return;
       }
       urlExpr = prop.value;
       urlEnv = options.env;
-      method = this.methodOf(args[0], spec, src, call);
+      method = await this.methodOf(args[0], spec, src, call);
     } else {
       urlExpr = args[0];
       if (!urlExpr) {
@@ -976,12 +1033,12 @@ class RoutesAnalyzer {
         return;
       }
     }
-    this.emitClientCall(call, spec, urlExpr, urlEnv, method, src);
+    await this.emitClientCall(call, spec, urlExpr, urlEnv, method, src);
   }
 
-  emitClientCall(call, spec, urlExpr, urlEnv, method, src) {
+  async emitClientCall(call, spec, urlExpr, urlEnv, method, src) {
     const ctx = this.newContext({ propFlow: true, record: true, src });
-    const variants = this.finishVariants(this.evalExpr(urlExpr, urlEnv, ctx, 0), ctx, src, call);
+    const variants = await this.finishVariants(await this.evalExpr(urlExpr, urlEnv, ctx, 0), ctx, src, call);
     this.emitCall(src, call, urlExpr, variants, {
       kind: spec.kind,
       client: spec.label,
@@ -1030,7 +1087,7 @@ class RoutesAnalyzer {
     });
   }
 
-  methodOf(initExpr, spec, src, call) {
+  async methodOf(initExpr, spec, src, call) {
     const fallback = { method: spec.defaultMethod, source: "default" };
     if (!initExpr) return fallback;
     const bare = unwrap(this.ts, initExpr);
@@ -1044,13 +1101,13 @@ class RoutesAnalyzer {
       );
       return { method: "UNKNOWN", source: "unresolved" };
     };
-    const found = this.objectLiteralOf(initExpr, new Map(), 0);
+    const found = await this.objectLiteralOf(initExpr, new Map(), 0);
     if (!found) return unknown(`init argument \`${truncate(initExpr.getText(), 60)}\` is not an object literal`);
-    const prop = this.propertyValue(found.object, "method", found.env);
+    const prop = await this.propertyValue(found.object, "method", found.env);
     if (prop.ambiguous) return unknown(`a ${prop.cause} in the init object may set the method`);
     if (prop.value === null) return fallback;
     const ctx = this.newContext({ propFlow: false, record: false });
-    const variants = this.evalExpr(prop.value, found.env, ctx, 0).map((v) => compress(v.parts));
+    const variants = (await this.evalExpr(prop.value, found.env, ctx, 0)).map((v) => compress(v.parts));
     const texts = new Set();
     for (const parts of variants) {
       if (parts.length !== 1 || parts[0].text === undefined) return unknown(`method \`${truncate(prop.value.getText(), 60)}\` is not a string constant`);
@@ -1064,26 +1121,26 @@ class RoutesAnalyzer {
 
   // An expression that evaluates to an object literal: the literal itself or a
   // const (or bound parameter) whose value is one.
-  objectLiteralOf(expr, env, depth) {
+  async objectLiteralOf(expr, env, depth) {
     const ts = this.ts;
     const e = unwrap(ts, expr);
     if (depth > this.req.limits.max_eval_depth) return null;
     if (ts.isObjectLiteralExpression(e)) return { object: e, env };
     if (ts.isIdentifier(e)) {
-      const decl = this.declsOf(e)[0];
+      const decl = (await this.declsOf(e))[0];
       if (!decl) return null;
       if (ts.isParameter(decl) && env.has(decl)) {
         const bound = env.get(decl);
-        return bound.expr ? this.objectLiteralOf(bound.expr, bound.env, depth + 1) : null;
+        return bound.expr ? await this.objectLiteralOf(bound.expr, bound.env, depth + 1) : null;
       }
-      if (this.isConstDeclaration(decl) && decl.initializer) return this.objectLiteralOf(decl.initializer, env, depth + 1);
+      if (this.isConstDeclaration(decl) && decl.initializer) return await this.objectLiteralOf(decl.initializer, env, depth + 1);
     }
     return null;
   }
 
   // A property's name; a computed key is evaluated (`[K]` with a const K),
   // and UNKNOWN_KEY when it has no single string value.
-  propertyName(prop, env = new Map()) {
+  async propertyName(prop, env = new Map()) {
     const ts = this.ts;
     const name = prop.name;
     if (!name) return null;
@@ -1093,7 +1150,7 @@ class RoutesAnalyzer {
     if (!ts.isComputedPropertyName(name)) return null;
     const ctx = this.newContext({ propFlow: false, record: false });
     const texts = new Set();
-    for (const v of this.evalExpr(name.expression, env, ctx, 0)) {
+    for (const v of await this.evalExpr(name.expression, env, ctx, 0)) {
       const parts = compress(v.parts);
       if (parts.length > 1 || (parts.length === 1 && parts[0].text === undefined)) return UNKNOWN_KEY;
       texts.add(parts.length ? parts[0].text : "");
@@ -1104,25 +1161,25 @@ class RoutesAnalyzer {
   // The last top-level property called `name` (`value`, null when absent),
   // and whether a later spread or unreadable computed key may set it too
   // (`ambiguous`, with `cause` naming which).
-  propertyValue(object, name, env = new Map(), depth = 0) {
+  async propertyValue(object, name, env = new Map(), depth = 0) {
     const found = { value: null, ambiguous: false, cause: null };
-    for (const prop of object.properties) this.foldProperty(found, prop, name, env, depth);
+    for (const prop of object.properties) await this.foldProperty(found, prop, name, env, depth);
     return found;
   }
 
   // Updates `found` with one property, in source order: a later definition
   // of `name` replaces an earlier one, a spread that may define it or an
   // unreadable computed key makes it ambiguous.
-  foldProperty(found, prop, name, env, depth) {
+  async foldProperty(found, prop, name, env, depth) {
     const ts = this.ts;
     if (ts.isSpreadAssignment(prop)) {
-      if (!found.ambiguous && this.spreadMayDefine(prop.expression, name, env, depth + 1)) {
+      if (!found.ambiguous && await this.spreadMayDefine(prop.expression, name, env, depth + 1)) {
         found.ambiguous = true;
         found.cause = "spread";
       }
       return;
     }
-    const key = this.propertyName(prop, env);
+    const key = await this.propertyName(prop, env);
     if (key === UNKNOWN_KEY) {
       found.ambiguous = true;
       found.cause = "computed key";
@@ -1138,45 +1195,54 @@ class RoutesAnalyzer {
 
   // False only when every object the spread can produce lacks `name`, as in
   // `...(reason == null ? {} : { body })`.
-  spreadMayDefine(expr, name, env, depth) {
+  async spreadMayDefine(expr, name, env, depth) {
     const ts = this.ts;
     const e = unwrap(ts, expr);
     if (depth > this.req.limits.max_eval_depth) return true;
     if (ts.isConditionalExpression(e)) {
-      return this.spreadMayDefine(e.whenTrue, name, env, depth + 1) || this.spreadMayDefine(e.whenFalse, name, env, depth + 1);
+      return await this.spreadMayDefine(e.whenTrue, name, env, depth + 1) || await this.spreadMayDefine(e.whenFalse, name, env, depth + 1);
     }
     if (ts.isBinaryExpression(e)) {
       const op = e.operatorToken.kind;
-      if (op === ts.SyntaxKind.AmpersandAmpersandToken) return this.spreadMayDefine(e.right, name, env, depth + 1);
+      if (op === ts.SyntaxKind.AmpersandAmpersandToken) return await this.spreadMayDefine(e.right, name, env, depth + 1);
       if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken) {
-        return this.spreadMayDefine(e.left, name, env, depth + 1) || this.spreadMayDefine(e.right, name, env, depth + 1);
+        return await this.spreadMayDefine(e.left, name, env, depth + 1) || await this.spreadMayDefine(e.right, name, env, depth + 1);
       }
     }
-    const found = this.objectLiteralOf(e, env, depth + 1);
+    const found = await this.objectLiteralOf(e, env, depth + 1);
     if (!found) return true;
-    const prop = this.propertyValue(found.object, name, found.env, depth + 1);
+    const prop = await this.propertyValue(found.object, name, found.env, depth + 1);
     return prop.value !== null || prop.ambiguous;
   }
 
   // ── uncalled client references ──
 
-  walkClientReferences(src) {
+  async walkClientReferences(src) {
     if (src.isTest) return;
-    const ts = this.ts;
-    walkNodes(ts, src.sf, (node) => {
+    // Every client call has been read by now, so the references left to check
+    // are known before the first is resolved, and are resolved together.
+    const references = [];
+    walkNodes(this.ts, src.sf, (node) => {
       const name = this.referenceName(node);
       if (name === null || !this.clientNames.has(name.text) || this.handledRefs.has(name) || !this.isValueReference(node)) return;
-      // A member reference is resolved through its object, like a callee.
-      const target = node === name ? node : node.parent;
-      const spec = this.clientOf(target);
-      if (!spec || this.insideDeclarations(node, this.clientByDecl)) return;
-      // `const f = api.get` names a request member, not the instance, so `f`
-      // is not followed: the reference itself is what is reported.
-      const use = spec !== UNRESOLVED && spec.kind === "instance" ? this.instanceMemberUse(target) : null;
-      if (use === "setup" || (use === null && this.isAliasInitializer(node))) return;
-      if (spec === UNRESOLVED) this.addUnresolved(src, target, name.text, "client_not_resolved");
-      else this.addUnresolved(src, target, spec.label, "client_reference_not_called");
+      references.push(node);
     });
+    await this.checker.prefetchSymbols(references);
+    for (const node of references) await this.clientReferenceAt(node, src);
+  }
+
+  async clientReferenceAt(node, src) {
+    const name = this.referenceName(node);
+    // A member reference is resolved through its object, like a callee.
+    const target = node === name ? node : node.parent;
+    const spec = await this.clientOf(target);
+    if (!spec || this.insideDeclarations(node, this.clientByDecl)) return;
+    // `const f = api.get` names a request member, not the instance, so `f`
+    // is not followed: the reference itself is what is reported.
+    const use = spec !== UNRESOLVED && spec.kind === "instance" ? this.instanceMemberUse(target) : null;
+    if (use === "setup" || (use === null && this.isAliasInitializer(node))) return;
+    if (spec === UNRESOLVED) this.addUnresolved(src, target, name.text, "client_not_resolved");
+    else this.addUnresolved(src, target, spec.label, "client_reference_not_called");
   }
 
   // The name node when `node` is an identifier or the string key of `a["f"]`.
@@ -1220,15 +1286,18 @@ class RoutesAnalyzer {
 
   // ── builder calls ──
 
-  walkBuilderCalls(src) {
+  async walkBuilderCalls(src) {
     if (this.builderByDecl.size === 0) return;
-    const ts = this.ts;
-    walkNodes(ts, src.sf, (node) => {
-      if (!ts.isCallExpression(node) || this.consumed.has(node)) return;
-      const builder = this.builderOf(node.expression);
-      if (!builder || this.insideDeclarations(node, this.builderByDecl) || this.insideDeclarations(node, this.clientByDecl)) return;
+    const calls = this.callsIn(src);
+    const names = calls.map((call) => this.calleeName(call.expression));
+    await this.checker.prefetchSymbols(names.filter((name) => name && this.builderNames.has(name.text)));
+    for (const node of calls) {
+      // Evaluating one builder call consumes the builder calls inside it.
+      if (this.consumed.has(node)) continue;
+      const builder = await this.builderOf(node.expression);
+      if (!builder || this.insideDeclarations(node, this.builderByDecl) || this.insideDeclarations(node, this.clientByDecl)) continue;
       const ctx = this.newContext({ propFlow: true, record: true, src });
-      const variants = this.finishVariants(this.evalExpr(node, new Map(), ctx, 0), ctx, src, node);
+      const variants = await this.finishVariants(await this.evalExpr(node, new Map(), ctx, 0), ctx, src, node);
       // A builder only names a path; GET is the default, as for a client call without init.
       this.emitCall(src, node, node, variants, {
         kind: "builder",
@@ -1238,34 +1307,25 @@ class RoutesAnalyzer {
         unresolvedClient: builder.name,
         callee: this.calleeName(node.expression),
       });
-    });
+    }
   }
 
   // ── WebSocket strings ──
 
-  walkWebSockets() {
+  async walkWebSockets() {
     const marker = this.req.marker;
-    const markerConsts = this.markerConstNames(marker);
+    const markerConsts = await this.markerConstNames(marker);
     const candidates = [];
-    this.perFile((src) => {
-      walkNodes(this.ts, src.sf, (node) => {
+    await this.perFile((src) =>
+      walkNodesAsync(this.ts, src.sf, (node) => {
         if (!this.isStringLike(node)) return true;
         if (this.isOutermostString(node) && !this.consumed.has(node) && this.inValuePosition(node)) {
           const text = node.getText(src.sf);
-          if (text.includes(marker) || this.mentionsAny(node, markerConsts)) {
-            const ctx = this.newContext({ propFlow: false, record: false, src });
-            const variants = this.finishVariants(this.evalExpr(node, new Map(), ctx, 0), ctx, src, node);
-            // URLs hold no whitespace, so "could not reach /ws/x" is a message, not a URL.
-            const cut = variants
-              .filter((v) => !v.parts.some((p) => p.text !== undefined && WHITESPACE_RE.test(p.text)))
-              .map((v) => cutAtMarker(v, marker))
-              .filter((v) => v !== null);
-            if (cut.length) candidates.push({ src, node, variants: cut, used: ctx.usedDecls });
-          }
+          if (text.includes(marker) || this.mentionsAny(node, markerConsts)) return this.webSocketCandidate(node, src, candidates);
         }
         return false; // nested string parts belong to this expression
-      });
-    });
+      }),
+    );
     const usedElsewhere = new Set();
     for (const c of candidates) for (const d of c.used) usedElsewhere.add(d);
     for (const c of candidates) {
@@ -1291,11 +1351,26 @@ class RoutesAnalyzer {
     }
   }
 
-  markerConstNames(marker) {
+  // Evaluates a string that names the marker and keeps it when it can be a
+  // URL. False, for the walk: the string's own parts are not candidates.
+  async webSocketCandidate(node, src, candidates) {
+    const marker = this.req.marker;
+    const ctx = this.newContext({ propFlow: false, record: false, src });
+    const variants = await this.finishVariants(await this.evalExpr(node, new Map(), ctx, 0), ctx, src, node);
+    // URLs hold no whitespace, so "could not reach /ws/x" is a message, not a URL.
+    const cut = variants
+      .filter((v) => !v.parts.some((p) => p.text !== undefined && WHITESPACE_RE.test(p.text)))
+      .map((v) => cutAtMarker(v, marker))
+      .filter((v) => v !== null);
+    if (cut.length) candidates.push({ src, node, variants: cut, used: ctx.usedDecls });
+    return false;
+  }
+
+  async markerConstNames(marker) {
     const ts = this.ts;
     const names = new Set();
     for (const src of this.sources) {
-      this.guarded(src, () =>
+      await this.guarded(src, () =>
         walkNodes(ts, src.sf, (node) => {
           if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && this.isConstDeclaration(node)) {
             if (node.initializer.getText(src.sf).includes(marker)) names.add(node.name.text);
@@ -1360,9 +1435,9 @@ class RoutesAnalyzer {
     return { propFlow, record, src, truncated: false, usedDecls: new Set(), stack: new Set(), nonLiteralSites: [] };
   }
 
-  finishVariants(variants, ctx, src, node) {
+  async finishVariants(variants, ctx, src, node) {
     let out = variants;
-    if (ctx.propFlow) out = this.applyPropFlows(out, ctx, src);
+    if (ctx.propFlow) out = await this.applyPropFlows(out, ctx, src);
     if (out.length > this.req.limits.max_url_variants) {
       out = out.slice(0, this.req.limits.max_url_variants);
       ctx.truncated = true;
@@ -1416,99 +1491,99 @@ class RoutesAnalyzer {
     return out;
   }
 
-  evalExpr(expr, env, ctx, depth) {
+  async evalExpr(expr, env, ctx, depth) {
     const ts = this.ts;
     const e = unwrap(ts, expr);
     if (ctx.record) this.consumed.add(e);
     if (depth > this.req.limits.max_eval_depth) return this.hole(e);
     if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) return [makeVariant([{ text: e.text }], "literal")];
     if (ts.isNumericLiteral(e)) return [makeVariant([{ text: e.text }], "literal")];
-    if (ts.isTemplateExpression(e)) return this.evalTemplate(e, env, ctx, depth);
-    if (ts.isBinaryExpression(e)) return this.evalBinary(e, env, ctx, depth);
+    if (ts.isTemplateExpression(e)) return await this.evalTemplate(e, env, ctx, depth);
+    if (ts.isBinaryExpression(e)) return await this.evalBinary(e, env, ctx, depth);
     if (ts.isConditionalExpression(e)) {
-      return this.union([this.evalExpr(e.whenTrue, env, ctx, depth + 1), this.evalExpr(e.whenFalse, env, ctx, depth + 1)], ctx, "conditional");
+      return this.union([await this.evalExpr(e.whenTrue, env, ctx, depth + 1), await this.evalExpr(e.whenFalse, env, ctx, depth + 1)], ctx, "conditional");
     }
-    if (ts.isIdentifier(e)) return this.evalIdentifier(e, env, ctx, depth);
-    if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return this.evalMember(e, env, ctx, depth);
-    if (ts.isCallExpression(e)) return this.evalCall(e, env, ctx, depth);
+    if (ts.isIdentifier(e)) return await this.evalIdentifier(e, env, ctx, depth);
+    if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return await this.evalMember(e, env, ctx, depth);
+    if (ts.isCallExpression(e)) return await this.evalCall(e, env, ctx, depth);
     return this.hole(e);
   }
 
-  evalTemplate(e, env, ctx, depth) {
+  async evalTemplate(e, env, ctx, depth) {
     const lists = [[makeVariant([{ text: e.head.text }], "literal")]];
     for (const span of e.templateSpans) {
-      lists.push(this.evalExpr(span.expression, env, ctx, depth + 1));
+      lists.push(await this.evalExpr(span.expression, env, ctx, depth + 1));
       lists.push([makeVariant([{ text: span.literal.text }], "literal")]);
     }
     return this.product(lists, ctx);
   }
 
   // `a + b` concatenates; `a ?? b` and `a || b` give one variant per side.
-  evalBinary(e, env, ctx, depth) {
+  async evalBinary(e, env, ctx, depth) {
     const ts = this.ts;
     const op = e.operatorToken.kind;
     if (op === ts.SyntaxKind.PlusToken) {
-      return this.product([this.evalExpr(e.left, env, ctx, depth + 1), this.evalExpr(e.right, env, ctx, depth + 1)], ctx);
+      return this.product([await this.evalExpr(e.left, env, ctx, depth + 1), await this.evalExpr(e.right, env, ctx, depth + 1)], ctx);
     }
     if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken) {
-      return this.union([this.evalExpr(e.left, env, ctx, depth + 1), this.evalExpr(e.right, env, ctx, depth + 1)], ctx, "conditional");
+      return this.union([await this.evalExpr(e.left, env, ctx, depth + 1), await this.evalExpr(e.right, env, ctx, depth + 1)], ctx, "conditional");
     }
     return this.hole(e);
   }
 
   // Evaluates a declaration's value once per chain; a cycle becomes a hole.
-  evalDeclValue(decl, valueExpr, env, ctx, depth, origin, holeNode) {
+  async evalDeclValue(decl, valueExpr, env, ctx, depth, origin, holeNode) {
     if (ctx.stack.has(decl)) return this.hole(holeNode);
     ctx.stack.add(decl);
     ctx.usedDecls.add(decl);
     try {
-      const out = this.evalExpr(valueExpr, env, ctx, depth + 1);
+      const out = await this.evalExpr(valueExpr, env, ctx, depth + 1);
       return origin ? out.map((v) => withOrigin(v, origin)) : out;
     } finally {
       ctx.stack.delete(decl);
     }
   }
 
-  evalIdentifier(id, env, ctx, depth) {
+  async evalIdentifier(id, env, ctx, depth) {
     const ts = this.ts;
     if (id.text === "undefined") return this.hole(id);
-    const decl = this.declsOf(id)[0];
+    const decl = (await this.declsOf(id))[0];
     if (!decl) return this.hole(id);
-    if (ts.isParameter(decl)) return this.evalParam(decl, [], id, env, ctx, depth);
-    if (ts.isBindingElement(decl)) return this.evalBindingElement(decl, id, env, ctx, depth);
+    if (ts.isParameter(decl)) return await this.evalParam(decl, [], id, env, ctx, depth);
+    if (ts.isBindingElement(decl)) return await this.evalBindingElement(decl, id, env, ctx, depth);
     if (this.isConstDeclaration(decl) && decl.initializer && ts.isIdentifier(decl.name)) {
-      return this.evalDeclValue(decl, decl.initializer, env, ctx, depth, "const", id);
+      return await this.evalDeclValue(decl, decl.initializer, env, ctx, depth, "const", id);
     }
-    if (ts.isEnumMember(decl) && decl.initializer) return this.evalDeclValue(decl, decl.initializer, new Map(), ctx, depth, "const", id);
+    if (ts.isEnumMember(decl) && decl.initializer) return await this.evalDeclValue(decl, decl.initializer, new Map(), ctx, depth, "const", id);
     return this.hole(id);
   }
 
   // A parameter, optionally followed by property names (`p.a.b` or a
   // destructured `{ a: { b } }`). Bound parameters evaluate the argument;
   // unbound ones become holes that prop flow may fill later.
-  evalParam(param, propPath, holeNode, env, ctx, depth) {
+  async evalParam(param, propPath, holeNode, env, ctx, depth) {
     if (env.has(param)) {
       const bound = env.get(param);
       if (!bound.expr) return this.hole(holeNode);
-      if (propPath.length === 0) return this.evalExpr(bound.expr, bound.env, ctx, depth + 1);
-      const value = this.navigate(bound.expr, bound.env, propPath, depth);
-      return value ? this.evalExpr(value.expr, value.env, ctx, depth + 1) : this.hole(holeNode);
+      if (propPath.length === 0) return await this.evalExpr(bound.expr, bound.env, ctx, depth + 1);
+      const value = await this.navigate(bound.expr, bound.env, propPath, depth);
+      return value ? await this.evalExpr(value.expr, value.env, ctx, depth + 1) : this.hole(holeNode);
     }
     return this.hole(holeNode, { param, propPath });
   }
 
-  navigate(expr, env, propPath, depth) {
+  async navigate(expr, env, propPath, depth) {
     let cur = { expr, env };
     for (const name of propPath) {
-      const found = this.objectLiteralOf(cur.expr, cur.env, depth + 1);
-      const prop = found && this.propertyValue(found.object, name, found.env);
+      const found = await this.objectLiteralOf(cur.expr, cur.env, depth + 1);
+      const prop = found && await this.propertyValue(found.object, name, found.env);
       if (!prop || prop.value === null || prop.ambiguous) return null;
       cur = { expr: prop.value, env: found.env };
     }
     return cur;
   }
 
-  evalBindingElement(element, id, env, ctx, depth) {
+  async evalBindingElement(element, id, env, ctx, depth) {
     const ts = this.ts;
     const propPath = [];
     let node = element;
@@ -1519,22 +1594,22 @@ class RoutesAnalyzer {
       propPath.unshift(key.text);
       node = node.parent.parent;
     }
-    if (ts.isParameter(node)) return this.evalParam(node, propPath, id, env, ctx, depth);
+    if (ts.isParameter(node)) return await this.evalParam(node, propPath, id, env, ctx, depth);
     if (this.isConstDeclaration(node) && node.initializer) {
-      const value = this.navigate(node.initializer, env, propPath, depth);
-      if (value) return this.evalDeclValue(element, value.expr, value.env, ctx, depth, "const", id);
+      const value = await this.navigate(node.initializer, env, propPath, depth);
+      if (value) return await this.evalDeclValue(element, value.expr, value.env, ctx, depth, "const", id);
     }
     return this.hole(id);
   }
 
   // A property of a const object, an enum member, an imported const through a
   // namespace, or a property of a parameter.
-  evalMember(e, env, ctx, depth) {
+  async evalMember(e, env, ctx, depth) {
     const nameNode = this.memberNameNode(e);
     if (!nameNode) return this.hole(e);
-    const decl = this.declsOf(nameNode)[0];
-    const fromDecl = decl ? this.evalMemberDecl(decl, e, env, ctx, depth) : null;
-    return fromDecl || this.evalParamMember(e, env, ctx, depth);
+    const decl = (await this.declsOf(nameNode))[0];
+    const fromDecl = decl ? await this.evalMemberDecl(decl, e, env, ctx, depth) : null;
+    return fromDecl || await this.evalParamMember(e, env, ctx, depth);
   }
 
   // The name of `a.b`, or the literal key of `a["b"]`; null for a computed key.
@@ -1547,21 +1622,21 @@ class RoutesAnalyzer {
 
   // The value of a const object member, a const or an enum member; null for
   // any other declaration.
-  evalMemberDecl(decl, e, env, ctx, depth) {
+  async evalMemberDecl(decl, e, env, ctx, depth) {
     const ts = this.ts;
     if (ts.isPropertyAssignment(decl) && this.isConstObjectMember(decl)) {
-      return this.evalDeclValue(decl, decl.initializer, env, ctx, depth, "const", e);
+      return await this.evalDeclValue(decl, decl.initializer, env, ctx, depth, "const", e);
     }
     if (ts.isShorthandPropertyAssignment(decl) && this.isConstObjectMember(decl)) {
-      return this.evalDeclValue(decl, decl.name, env, ctx, depth, "const", e);
+      return await this.evalDeclValue(decl, decl.name, env, ctx, depth, "const", e);
     }
-    if (this.isConstDeclaration(decl) && decl.initializer) return this.evalDeclValue(decl, decl.initializer, env, ctx, depth, "const", e);
-    if (ts.isEnumMember(decl) && decl.initializer) return this.evalDeclValue(decl, decl.initializer, new Map(), ctx, depth, "const", e);
+    if (this.isConstDeclaration(decl) && decl.initializer) return await this.evalDeclValue(decl, decl.initializer, env, ctx, depth, "const", e);
+    if (ts.isEnumMember(decl) && decl.initializer) return await this.evalDeclValue(decl, decl.initializer, new Map(), ctx, depth, "const", e);
     return null;
   }
 
   // `config.exportPath` where `config` is a parameter.
-  evalParamMember(e, env, ctx, depth) {
+  async evalParamMember(e, env, ctx, depth) {
     const ts = this.ts;
     const chain = [];
     let base = e;
@@ -1570,8 +1645,8 @@ class RoutesAnalyzer {
       base = unwrap(ts, base.expression);
     }
     if (ts.isIdentifier(base)) {
-      const baseDecl = this.declsOf(base)[0];
-      if (baseDecl && ts.isParameter(baseDecl) && ts.isIdentifier(baseDecl.name)) return this.evalParam(baseDecl, chain, e, env, ctx, depth);
+      const baseDecl = (await this.declsOf(base))[0];
+      if (baseDecl && ts.isParameter(baseDecl) && ts.isIdentifier(baseDecl.name)) return await this.evalParam(baseDecl, chain, e, env, ctx, depth);
     }
     return this.hole(e);
   }
@@ -1611,19 +1686,21 @@ class RoutesAnalyzer {
     return out;
   }
 
-  evalReturns(fn, env, ctx, depth) {
+  async evalReturns(fn, env, ctx, depth) {
     const returns = this.returnsOf(fn);
     if (returns.length === 0) return null;
-    return this.union(returns.map((r) => this.evalExpr(r, env, ctx, depth + 1)), ctx, returns.length > 1 ? "conditional" : null);
+    const lists = [];
+    for (const r of returns) lists.push(await this.evalExpr(r, env, ctx, depth + 1));
+    return this.union(lists, ctx, returns.length > 1 ? "conditional" : null);
   }
 
   // A call to a function declared in the program: arguments are bound to its
   // parameters and its return expressions are evaluated (builders).
-  evalCall(call, env, ctx, depth) {
+  async evalCall(call, env, ctx, depth) {
     const ts = this.ts;
     const nameNode = this.calleeName(call.expression);
     if (!nameNode) return this.hole(call);
-    const decl = this.declsOf(nameNode).find((d) => {
+    const decl = (await this.declsOf(nameNode)).find((d) => {
       const f = this.functionOfDecl(d);
       return f && this.ts.bodyOf(f);
     });
@@ -1645,7 +1722,7 @@ class RoutesAnalyzer {
     ctx.stack.add(fn);
     let out;
     try {
-      out = this.evalReturns(fn, inner, ctx, depth);
+      out = await this.evalReturns(fn, inner, ctx, depth);
     } finally {
       ctx.stack.delete(fn);
     }
@@ -1656,13 +1733,13 @@ class RoutesAnalyzer {
 
   // ── prop flow ──
 
-  applyPropFlows(variants, ctx, src) {
+  async applyPropFlows(variants, ctx, src) {
     let out = variants;
     for (let guard = 0; guard < 8; guard++) {
       let changed = false;
       const next = [];
       for (const v of out) {
-        const expanded = this.expandPropFlow(v, src);
+        const expanded = await this.expandPropFlow(v, src);
         if (expanded === null) next.push(v);
         else {
           changed = true;
@@ -1678,11 +1755,11 @@ class RoutesAnalyzer {
   // The variants for the first parameter hole not yet expanded: one per
   // literal passed for it, plus the hole itself when some site passes a value
   // the evaluator cannot read. Null when no hole is left to expand.
-  expandPropFlow(v, src) {
+  async expandPropFlow(v, src) {
     const idx = v.parts.findIndex((p) => p.hole !== undefined && p.param && !p.propFlowDone);
     if (idx === -1) return null;
     const part = v.parts[idx];
-    const values = this.propValues(part.param, part.propPath, src);
+    const values = await this.propValues(part.param, part.propPath, src);
     const flagged = replacePart(v, idx, { ...part, propFlowDone: true });
     if (values === null || (values.literals.length === 0 && !values.nonLiteral)) return [flagged];
     const out = values.literals.map((text) =>
@@ -1696,7 +1773,7 @@ class RoutesAnalyzer {
   // Literal values passed for a component or hook parameter (or one of its
   // props) at every call and JSX site, with the parameter's default for sites
   // that omit it; null when the function is neither a component nor a hook.
-  propValues(param, propPath, src) {
+  async propValues(param, propPath, src) {
     const ts = this.ts;
     const fn = param.parent;
     if (!fn || !ts.isFunctionLike(fn)) return null;
@@ -1712,12 +1789,12 @@ class RoutesAnalyzer {
       this.addLimitation("unresolved_prop_value", where, node, `${name}: \`${label}\` feeds a URL but ${why}`);
     };
     let omitted = false;
-    for (const site of this.sitesOf(fn, key)) {
+    for (const site of await this.sitesOf(fn, key)) {
       if (site.src.isTest && !src.isTest) continue;
       // The parameter's default applies at a site that omits it.
-      if (this.collectSiteValue(site, index, propPath, name, acc, unreadable) === "omitted") omitted = true;
+      if (await this.collectSiteValue(site, index, propPath, name, acc, unreadable) === "omitted") omitted = true;
     }
-    if (omitted) this.collectDefault(param, propPath, acc, unreadable);
+    if (omitted) await this.collectDefault(param, propPath, acc, unreadable);
     return { literals: [...acc.literals], nonLiteral: acc.nonLiteral };
   }
 
@@ -1734,23 +1811,23 @@ class RoutesAnalyzer {
   }
 
   // Adds one site's literal values to `acc`; "omitted" when the site does not pass the value.
-  collectSiteValue(site, index, propPath, name, acc, unreadable) {
+  async collectSiteValue(site, index, propPath, name, acc, unreadable) {
     if (site.tie === "untied") {
       unreadable(site.src, site.node, `this site's \`${site.target}\` could not be traced to ${name}'s declaration`);
       return "read";
     }
-    const value = this.siteValue(site, index, propPath);
+    const value = await this.siteValue(site, index, propPath);
     if (value === undefined) return "omitted";
-    const texts = value === null ? null : this.literalTexts(value);
+    const texts = value === null ? null : await this.literalTexts(value);
     if (texts === null) unreadable(site.src, site.node, "this site passes a value that is not a string literal");
     else for (const t of texts) acc.literals.add(t);
     return "read";
   }
 
-  collectDefault(param, propPath, acc, unreadable) {
+  async collectDefault(param, propPath, acc, unreadable) {
     const fallback = this.defaultValue(param, propPath);
     if (!fallback) return;
-    const texts = this.literalTexts(fallback);
+    const texts = await this.literalTexts(fallback);
     if (texts !== null) {
       for (const t of texts) acc.literals.add(t);
       return;
@@ -1785,9 +1862,9 @@ class RoutesAnalyzer {
     return this.sources.find((s) => s.sf === sf) || null;
   }
 
-  literalTexts(value) {
+  async literalTexts(value) {
     const ctx = this.newContext({ propFlow: false, record: false });
-    const variants = this.evalExpr(value.expr, value.env, ctx, 0);
+    const variants = await this.evalExpr(value.expr, value.env, ctx, 0);
     const texts = [];
     for (const v of variants) {
       const parts = compress(v.parts);
@@ -1798,22 +1875,22 @@ class RoutesAnalyzer {
   }
 
   // undefined: not passed; null: passed but unreadable; else {expr, env}.
-  siteValue(site, index, propPath) {
-    if (site.kind === "call") return this.callSiteValue(site.node.arguments, index, propPath);
+  async siteValue(site, index, propPath) {
+    if (site.kind === "call") return await this.callSiteValue(site.node.arguments, index, propPath);
     if (index !== 0 || propPath.length === 0) return null;
     const attrValue = this.jsxAttributeValue(site.node.attributes.properties, propPath[0]);
     if (!attrValue || propPath.length === 1) return attrValue;
-    const found = this.objectLiteralOf(attrValue.expr, attrValue.env, 0);
-    return found ? this.navigateSite(found, propPath.slice(1)) : null;
+    const found = await this.objectLiteralOf(attrValue.expr, attrValue.env, 0);
+    return found ? await this.navigateSite(found, propPath.slice(1)) : null;
   }
 
-  callSiteValue(args, index, propPath) {
+  async callSiteValue(args, index, propPath) {
     if (args.slice(0, index + 1).some((a) => this.ts.isSpreadElement(a))) return null;
     const arg = args[index];
     if (!arg) return undefined;
     if (propPath.length === 0) return { expr: arg, env: new Map() };
-    const found = this.objectLiteralOf(arg, new Map(), 0);
-    return found ? this.navigateSite(found, propPath) : null;
+    const found = await this.objectLiteralOf(arg, new Map(), 0);
+    return found ? await this.navigateSite(found, propPath) : null;
   }
 
   // The last value given for JSX attribute `name`: a spread after it may
@@ -1841,14 +1918,14 @@ class RoutesAnalyzer {
     return null;
   }
 
-  navigateSite(found, propPath) {
+  async navigateSite(found, propPath) {
     let cur = found;
     for (let i = 0; i < propPath.length; i++) {
-      const prop = this.propertyValue(cur.object, propPath[i], cur.env);
+      const prop = await this.propertyValue(cur.object, propPath[i], cur.env);
       if (prop.ambiguous) return null;
       if (prop.value === null) return undefined;
       if (i === propPath.length - 1) return { expr: prop.value, env: cur.env };
-      const next = this.objectLiteralOf(prop.value, cur.env, 0);
+      const next = await this.objectLiteralOf(prop.value, cur.env, 0);
       if (!next) return null;
       cur = next;
     }
@@ -1858,14 +1935,14 @@ class RoutesAnalyzer {
   // Call and JSX sites whose name may denote `fn`: each is tied to `fn`
   // through the checker (`tie: "fn"`), or could not be traced (`tie:
   // "untied"`, its value then unknown). Sites of other declarations are dropped.
-  sitesOf(fn, name) {
+  async sitesOf(fn, name) {
     if (this.callSites.has(fn)) return this.callSites.get(fn);
     const ts = this.ts;
-    const names = this.aliasNames(new Set([name]), { wrapperCalls: true });
+    const names = await this.aliasNames(new Set([name]), { wrapperCalls: true });
     const sites = [];
     for (const src of this.sources) {
-      this.guarded(src, () =>
-        walkNodes(ts, src.sf, (node) => {
+      await this.guarded(src, () =>
+        walkNodesAsync(ts, src.sf, (node) => {
           let target = null;
           let kind = null;
           if (ts.isCallExpression(node)) {
@@ -1875,10 +1952,8 @@ class RoutesAnalyzer {
             target = ts.isIdentifier(node.tagName) ? node.tagName : ts.isPropertyAccessExpression(node.tagName) ? node.tagName.name : null;
             kind = "jsx";
           }
-          if (!target || !names.has(target.text)) return;
-          const decls = this.declsOf(target);
-          const tie = decls.length === 0 && this.importsFromOutside(target) ? "other" : this.tieDecls(decls, fn, 0);
-          if (tie !== "other") sites.push({ kind, node, src, tie, target: target.text });
+          if (!target || !names.has(target.text)) return undefined;
+          return this.addSite(sites, { kind, node, src, target }, fn);
         }),
       );
     }
@@ -1886,29 +1961,36 @@ class RoutesAnalyzer {
     return sites;
   }
 
+  async addSite(sites, { kind, node, src, target }, fn) {
+    const decls = await this.declsOf(target);
+    const outside = decls.length === 0 && (await this.importsFromOutside(target));
+    const tie = outside ? "other" : await this.tieDecls(decls, fn, 0);
+    if (tie !== "other") sites.push({ kind, node, src, tie, target: target.text });
+  }
+
   // "fn" when the declarations denote `fn` (directly, through `const X = Y`,
   // through memo/forwardRef, or loaded by dynamic/lazy), "other" when they
   // denote another declaration, "untied" when they may denote `fn` but the
   // chain cannot be followed.
-  tieDecls(decls, fn, depth) {
+  async tieDecls(decls, fn, depth) {
     if (decls.length === 0 || depth > 8) return "untied";
     let result = "other";
     for (const d of decls) {
-      const tie = d === fn || this.functionOfDecl(d) === fn ? "fn" : this.tieDecl(d, fn, depth);
+      const tie = d === fn || this.functionOfDecl(d) === fn ? "fn" : await this.tieDecl(d, fn, depth);
       if (tie === "fn") return "fn";
       if (tie === "untied") result = "untied";
     }
     return result;
   }
 
-  tieDecl(decl, fn, depth) {
+  async tieDecl(decl, fn, depth) {
     const ts = this.ts;
     if (ts.isParameter(decl) || ts.isBindingElement(decl)) return "untied"; // a component passed in as a value
     // A default import of `export default memo(X)` denotes the exported value.
-    if (ts.isExportAssignment(decl)) return this.tieExpr(decl.expression, fn, depth + 1);
+    if (ts.isExportAssignment(decl)) return await this.tieExpr(decl.expression, fn, depth + 1);
     if (!ts.isVariableDeclaration(decl)) return "other";
     if (!decl.initializer) return "untied"; // assigned later, to anything
-    const tie = this.tieExpr(decl.initializer, fn, depth + 1);
+    const tie = await this.tieExpr(decl.initializer, fn, depth + 1);
     // A `let` that starts out as `fn` may be reassigned before the site runs.
     return tie === "fn" && !this.isConstDeclaration(decl) ? "untied" : tie;
   }
@@ -1916,32 +1998,32 @@ class RoutesAnalyzer {
   // An initializer ties to `fn` only through a name, a member, or a call one
   // of whose arguments ties back (or loads `fn`); any other value
   // (`styled.button\`\``, an object, a literal) is some other component.
-  tieExpr(expr, fn, depth) {
+  async tieExpr(expr, fn, depth) {
     const ts = this.ts;
     const e = unwrap(ts, expr);
     if (e === fn) return "fn";
     if (depth > 8) return "untied";
-    if (ts.isIdentifier(e)) return this.tieDecls(this.declsOf(e), fn, depth + 1);
-    if (ts.isPropertyAccessExpression(e)) return this.tieDecls(this.declsOf(e.name), fn, depth + 1);
+    if (ts.isIdentifier(e)) return await this.tieDecls(await this.declsOf(e), fn, depth + 1);
+    if (ts.isPropertyAccessExpression(e)) return await this.tieDecls(await this.declsOf(e.name), fn, depth + 1);
     if (!ts.isCallExpression(e)) return "other";
     const callee = this.calleeName(e.expression);
     const passesProps = !!callee && COMPONENT_WRAPPERS.has(callee.text);
     for (const arg of e.arguments) {
-      const tie = this.tieArgument(arg, fn, depth, passesProps);
+      const tie = await this.tieArgument(arg, fn, depth, passesProps);
       if (tie !== "other") return tie;
     }
     return "other";
   }
 
-  tieArgument(arg, fn, depth, passesProps) {
-    const loaded = this.lazyLoadTarget(arg);
+  async tieArgument(arg, fn, depth, passesProps) {
+    const loaded = await this.lazyLoadTarget(arg);
     if (loaded) {
       // A loader renders the export it loads with the props it is given.
       if (loaded.member === null && loaded.moduleFile !== null) return "untied";
-      return this.tieDecls(loaded.decls, fn, depth + 1) === "fn" ? "fn" : "other";
+      return await this.tieDecls(loaded.decls, fn, depth + 1) === "fn" ? "fn" : "other";
     }
     // Another wrapper may change the props on the way to `fn`.
-    if (this.tieExpr(arg, fn, depth + 1) !== "fn") return "other";
+    if (await this.tieExpr(arg, fn, depth + 1) !== "fn") return "other";
     return passesProps ? "fn" : "untied";
   }
 }

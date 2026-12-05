@@ -98,7 +98,10 @@ def repo(tmp_path: Path) -> Path:
 def test_a_clean_checkout_exits_0_with_nothing_on_stdout(repo: Path) -> None:
     code, out, err = check(repo, fixture_fakes())
     assert (code, out) == (0, "")
-    assert err.splitlines()[-1] == "doc-check: 0 findings in 3 docs (5 references, 5 checked); 0 agent files"
+    assert (
+        err.splitlines()[-1]
+        == "doc-check: 0 findings in 3 docs (5 references, 5 checked); 0 agent files (0 references, 0 findings)"
+    )
 
 
 def append(path: Path, text: str) -> None:
@@ -269,7 +272,7 @@ def test_json_output_carries_findings_counts_and_the_analysis(repo: Path) -> Non
     assert body["reference_counts"]["route"] == {"ok": 1}
     assert body["reference_counts"]["link"] == {"ok": 3}
     assert (body["complete"], body["diagnostics"], body["analysis_limitations"]) == (True, [], [])
-    assert body["schema_version"] == 2
+    assert body["schema_version"] == 3
 
 
 def test_a_git_failure_exits_2_with_gits_message_and_the_fix(repo: Path) -> None:
@@ -357,10 +360,10 @@ def test_the_summary_counts_the_agent_files(tmp_path: Path) -> None:
     write(root / ".claude" / "skills" / "deploy" / "SKILL.md", "---\nname: deploy\ndescription: Ship.\n---\n")
     code, _, err = check(root, fixture_fakes())
     assert code == 0
-    assert err.splitlines()[-1].endswith("; 3 agent files")
+    assert err.splitlines()[-1].endswith("; 3 agent files (2 references, 0 findings)")
     write(root / ".claude" / "skills" / "deploy" / "SKILL.md", "# Deploy\n")
     write(root / ".claude" / "rules" / "api.md", "# API\n")
-    assert check(root, fixture_fakes())[2].splitlines()[-1].endswith("; 3 agent files")
+    assert check(root, fixture_fakes())[2].splitlines()[-1].endswith("; 3 agent files (2 references, 2 findings)")
 
 
 def test_agent_files_are_checked_without_an_agents_table(repo: Path) -> None:
@@ -373,7 +376,10 @@ def test_agent_files_are_checked_without_an_agents_table(repo: Path) -> None:
             'it (add "type": "http")'
         ],
     )
-    assert err.splitlines()[-1] == "doc-check: 1 finding in 3 docs (5 references, 5 checked); 1 agent file"
+    assert (
+        err.splitlines()[-1]
+        == "doc-check: 1 finding in 3 docs (5 references, 5 checked); 1 agent file (0 references, 1 finding)"
+    )
 
 
 def test_agent_findings_are_in_the_json_findings_and_counts(tmp_path: Path) -> None:
@@ -597,7 +603,11 @@ def test_end_to_end_a_rule_glob_matching_nothing_fails(tmp_path: Path) -> None:
     code, out, err = run_cli(repo)
     assert (code, out.splitlines()) == (
         1,
-        [".claude/rules/api.md:3: paths glob 'backend/old/**' matches no git-visible file"],
+        [
+            ".claude/rules/api.md:3: paths glob 'backend/old/**' matches no git-visible file",
+            "AGENTS.md:7: stale path: backend/old/** (the pattern matches no file). "
+            "Fix: remove the mention, or add a file that matches backend/old/**",
+        ],
     ), err
 
 
@@ -770,7 +780,7 @@ def test_an_agents_only_config_checks_the_agent_files(tmp_path: Path) -> None:
     code, out, err = check(root, FakeAnalyzers())
     assert (code, out) == (0, ""), err
     assert err.splitlines()[-1] == (
-        "doc-check: 0 findings in 0 docs (0 references, 0 checked); 2 agent files; docs not configured"
+        "doc-check: 0 findings in 2 agent files (2 references, 1 checked); docs not configured"
     )
     write(root / ".claude" / "rules" / "api.md", API_RULE.replace("backend/**", "backend/gone/**"))
     code, out, _ = check(root, FakeAnalyzers())
@@ -786,7 +796,9 @@ def test_without_docs_the_agent_files_found_without_a_table_decide_the_exit_code
     write(repo / ".mcp.json", '{"mcpServers": {"docs": {"command": "uv"}}}')
     code, out, err = check(repo, fixture_fakes())
     assert (code, out) == (0, ""), err
-    assert err.splitlines()[-1].endswith("; 1 agent file; docs not configured")
+    assert (
+        err.splitlines()[-1] == "doc-check: 0 findings in 1 agent file (0 references, 0 checked); docs not configured"
+    )
     write(repo / ".mcp.json", '{"mcpServers": {"docs": {"url": "https://example.com/mcp"}}}')
     code, out, _ = check(repo, fixture_fakes())
     assert (code, out.splitlines()) == (
@@ -863,7 +875,7 @@ def test_an_agents_only_json_report_says_the_docs_were_not_checked(tmp_path: Pat
         (
             "not_configured",
             ".stack-intel/config.toml",
-            "no [docs] table: no docs were checked, only the agent files",
+            "no [docs] scope: no docs were checked, only the agent files",
         )
     ]
 
@@ -893,7 +905,7 @@ def test_a_changelog_is_links_only_and_the_summary_counts_it(repo: Path) -> None
     _add_changelog(repo)
     code, out, err = check(repo, fixture_fakes())
     assert (code, out) == (0, "")
-    assert err.splitlines()[-1].endswith("; 0 agent files; 1 docs under default rules")
+    assert err.splitlines()[-1].endswith("; 0 agent files (0 references, 0 findings); 1 docs under default rules")
 
 
 def test_the_json_names_the_rule_and_its_reason_per_doc(repo: Path) -> None:

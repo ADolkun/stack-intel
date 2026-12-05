@@ -132,6 +132,7 @@ def routes_section(runtime: AnalysisRuntime) -> Rows:
         ),
         ("Confidence", by_kind(Counter(m["confidence"] for m in routes["matches"]))),
         ("Backend-only", bounded("backend_only")),
+        ("Backend-only, named by a string", s["backend_only_string_referenced"]),
         ("Frontend-only", bounded("frontend_only")),
         ("Coverage", coverage),
         ("Diagnostics", problem_kinds(routes["diagnostics"])),

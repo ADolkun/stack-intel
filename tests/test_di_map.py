@@ -328,7 +328,7 @@ def test_build_di_reverse_index_counts_only_live_routes() -> None:
 def test_build_di_routers_summary_and_app() -> None:
     model, _ = _model()
     data = di_map.build_di(model)
-    assert data["schema_version"] == 2
+    assert data["schema_version"] == 3
     assert data["app"] == {
         "id": "pkg.main:app",
         "redirect_slashes": False,

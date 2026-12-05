@@ -7,7 +7,8 @@ checkout), or the directory named by ``STACK_INTEL_TYPESCRIPT_DIR``.
 The helper (``ts/helper.cjs``) is one-shot: each batch spawns one ``node``
 process, writes one JSON request to stdin and reads one JSON document from
 stdout. File lists travel over stdin, so no command line ever approaches the
-Windows 32k limit.
+Windows 32k limit. The helper reaches the compiler through TypeScript's async
+API (``typescript/async``), the one that runs under Node and Bun alike.
 """
 
 from __future__ import annotations
@@ -376,14 +377,14 @@ def node_identity(
 
 
 def typescript_entry(ts_dir: Path) -> Path:
-    """The file the helper loads for the compiler API: the ``./sync`` entry of
+    """The file the helper loads for the compiler API: the ``./async`` entry of
     package.json "exports", else package.json itself (the package has no "main")."""
     package_json = ts_dir / "package.json"
     try:
         exports = json.loads(package_json.read_text(encoding="utf-8")).get("exports")
     except _JSON_READ_ERRORS:
         exports = None
-    entry = exports.get("./sync") if isinstance(exports, dict) else None
+    entry = exports.get("./async") if isinstance(exports, dict) else None
     return ts_dir / entry if isinstance(entry, str) and entry else package_json
 
 

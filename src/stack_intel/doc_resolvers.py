@@ -23,6 +23,7 @@ from typing import NamedTuple
 from urllib.parse import unquote
 
 from stack_intel.agent_globs import MAX_GLOB_LENGTH, path_glob
+from stack_intel.agent_names import NO_NAMES, AgentNames
 from stack_intel.code_paths import is_test_path, is_under
 from stack_intel.code_words import BUILTIN_WORDS, CodeWords, ModuleBindings, bound_by_module, open_module
 from stack_intel.definition_files import Unreadable
@@ -43,6 +44,8 @@ from stack_intel.doc_rules import (
     RouteMention,
     SymbolMention,
     added_prefix_variants,
+    agent_kinds,
+    agent_name,
     expand_braces,
     has_glob,
     has_known_extension,
@@ -66,6 +69,7 @@ from stack_intel.doc_rules import (
     qualifiers_match,
     route_root,
     route_tail,
+    slash_command,
     split_path_token,
     strict_prefix,
     strict_suffix,
@@ -88,6 +92,7 @@ _EXISTS_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError)
 FactsReader = Callable[[str], "DocFacts | None"]
 WordsReader = Callable[[], CodeWords]
 ModulesReader = Callable[[], ModuleBindings]
+AgentNamesReader = Callable[[], AgentNames]
 ScriptsReader = Callable[[str], "frozenset[str] | Unreadable"]
 MakeReader = Callable[[str], "MakeTargets | Unreadable"]
 MiseReader = Callable[[str], "MiseFile | Unreadable"]
@@ -506,9 +511,14 @@ class LinkResolver:
 # ── Paths ────────────────────────────────────────────────────────────────
 
 
+# An instruction file quotes sample comments (`// Lock order: ...`) as examples of its advice.
+_COMMENT_SPAN = re.compile(r"\s*(?://|#)\s")
+
+
 class PathResolver:
     """Repository paths in a code span, a span with spaces (a command) or a
-    fence line."""
+    fence line. A file inside a skill directory may also name a path relative
+    to that directory (``scripts/run.py``), as the Agent Skills format reads it."""
 
     def __init__(
         self, ctx: ResolutionContext, remotes: RemotesReader = frozenset, known: KnownPathReader = lambda path: False
@@ -532,6 +542,8 @@ class PathResolver:
         that the path is another repository's) or one line of a fence.
         ``command``: ``text``'s first word is a command that runs where the
         doc's reader is (``command_lines``)."""
+        if span is not None and doc in self.ctx.config.agent_files and _COMMENT_SPAN.match(text):
+            return []
         elsewhere = span is not None and other_repository(span.lead, span.links_before, self.remotes)
         out: list[Draft] = []
         for part, cwd in self._parts(text, form):
@@ -545,6 +557,19 @@ class PathResolver:
                     draft.set("not_checked", "the sentence places it in another repository", checked=False)
                 out.append(draft)
         return out
+
+    def project_path(self, doc: str, token: str, line: int) -> Draft | None:
+        """A script named through a project-directory variable (``token`` is
+        ``$CLAUDE_PROJECT_DIR/tools/x.py`` as written): a repository path from
+        the root, so it exists or it is ``missing``. None when it leaves the
+        repository."""
+        path = _repo_path(token.partition("/")[2])
+        if not path:
+            return None
+        draft = Draft(doc, line, "path", token, "project", target=path)
+        if self.ctx.repo.exists(path):
+            return draft
+        return mark_missing(self.ctx, draft, [path], f"{path} does not exist")
 
     def _belongs_here(self, draft: Draft, token: str) -> bool:
         """The path is, or once was, a file or directory of this repository, so
@@ -701,6 +726,8 @@ class PathResolver:
             cls = "cd-rel"
         if cls == "unknown":
             return draft.set("skipped", "its first directory is not in the repository", checked=False)
+        if cwd is None and cls != "shell-rel" and (skill := self.ctx.config.skill_dir(doc)) is not None:
+            bases = list(dict.fromkeys([skill, *bases]))
         expansions = expand_braces(path)
         if expansions is None:
             return draft.set("skipped", "a brace pattern with too many alternatives", checked=False)
@@ -1221,14 +1248,65 @@ class SymbolResolver:
     """Symbol mentions against the symbol index, then what tracked code binds
     and uses: the top-level names of each Python module (``modules``) and the
     identifier words of every code file (``words``), both read only when the
-    index has no answer."""
+    index has no answer. In an agent file, a name that sits beside the word
+    ``agent``, ``skill``, ``command`` or ``prompt``, or is written ``/name``,
+    also resolves to the subagent, skill or command of that name the
+    repository defines (``agents``); that only ever turns ``unresolved`` or
+    ``missing`` into ``ok``."""
 
-    def __init__(self, ctx: ResolutionContext, words: WordsReader, modules: ModulesReader) -> None:
+    def __init__(
+        self,
+        ctx: ResolutionContext,
+        words: WordsReader,
+        modules: ModulesReader,
+        agents: AgentNamesReader = lambda: NO_NAMES,
+    ) -> None:
         self.ctx = ctx
         self.words = words
         self.modules = modules
+        self.agents = agents
 
-    def symbol(self, doc: str, mention: SymbolMention, line: int, context: str) -> Draft:
+    def symbol(
+        self, doc: str, mention: SymbolMention, line: int, context: str, lead: str = "", trail: str = ""
+    ) -> Draft:
+        draft = self._lookup(doc, mention, line, context)
+        if draft.status in ("unresolved", "missing") and doc in self.ctx.config.agent_files:
+            if kinds := agent_kinds(lead, trail):
+                draft = self._defined(draft, mention.name, kinds)
+            if draft.status == "missing" and not (
+                len(mention.parts) > 1 and mention.parts[0] in self.ctx.python_classes
+            ):
+                # Outside `Class.attr` of a project class, an instruction file names the tools and
+                # hooks of its harness and the APIs of other projects (`WebFetch`, `Intl.NumberFormat`).
+                return draft.set(
+                    "unresolved", "no definition in the symbol index and no use in tracked code", checked=False
+                )
+        return draft
+
+    def agent_name(self, doc: str, text: str, line: int, context: str, lead: str = "", trail: str = "") -> Draft | None:
+        """A span no symbol mention takes (``/deploy``, ``code-review``): a reference
+        only when it names a subagent, skill or command of the repository."""
+        if doc not in self.ctx.config.agent_files:
+            return None
+        if (name := slash_command(text)) is not None:
+            kinds: tuple[str, ...] = ("command", "skill")
+        elif (name := agent_name(text)) is not None:
+            kinds = agent_kinds(lead, trail)
+        else:
+            return None
+        draft = Draft(doc, line, "symbol", text.strip(), context, target=name, status="missing")
+        draft = self._defined(draft, name, kinds)
+        return draft if draft.status == "ok" else None
+
+    def _defined(self, draft: Draft, name: str, kinds: tuple[str, ...]) -> Draft:
+        found = self.agents().find(name, kinds)
+        if found is None:
+            return draft
+        kind, rel = found
+        draft.defined_in = (f"{rel}:1",)
+        return draft.set("ok", f"the {kind} defined in {rel}", checked=True)
+
+    def _lookup(self, doc: str, mention: SymbolMention, line: int, context: str) -> Draft:
         tier = symbol_tier(mention, self.ctx.python_classes)
         draft = Draft(doc, line, "symbol", mention.text, context, target=mention.name, checked=tier == "A")
         parts = mention.parts

@@ -35,12 +35,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from stack_intel import code_paths, doc_rules, library_view, loaded_code, problems, provision, ts_bridge
+from stack_intel import code_paths, doc_rules, library_view, loaded_code, problems, provision, route_strings, ts_bridge
 from stack_intel import include_model as include_models
 from stack_intel.code_paths import GIT_CREATIONFLAGS as _GIT_CREATIONFLAGS
 from stack_intel.code_paths import GIT_ERRORS as _GIT_ERRORS
 from stack_intel.code_paths import FileStamp, SourceFile
 from stack_intel.config import (
+    AgentsConfig,
     BackendConfig,
     Config,
     ConfigError,
@@ -73,6 +74,7 @@ STEP_WALK_FRONTEND = "walk frontend sources"
 STEP_FACTS_HELPER = "run typescript helper (facts mode)"
 STEP_ROUTES_HELPER = "run typescript helper (routes mode)"
 STEP_MATCH_ROUTES = "match routes"
+STEP_SEARCH_ROUTE_STRINGS = "search route strings"
 STEP_RESOLVE_SYMBOL = "resolve symbol"
 STEP_READ_DOC_CONFIG = "read docs config"
 STEP_INDEX_DOC_SYMBOLS = "index symbols"
@@ -623,6 +625,27 @@ def settled(built: _Fingerprint, current: _Fingerprint) -> bool:
     return content_digest(built.racy_paths) == built.racy_digest
 
 
+def _unchanged(built: _Fingerprint, current: _Fingerprint) -> bool:
+    """Equal stamps, and for files racy at build time, equal content. Unlike
+    `settled`, a racy window that has not passed yet does not force a rebuild:
+    the search is cheap to confirm by content and has no later stage to protect."""
+    if built.digest != current.digest:
+        return False
+    return not built.racy or content_digest(built.racy_paths) == built.racy_digest
+
+
+@dataclass(frozen=True)
+class _NamedRoutes:
+    """A routes result split by `route_strings.name_orphans`, and what it was built from."""
+
+    source: dict
+    config_digest: str
+    searched: tuple[str, ...]
+    stamps: tuple[_Fingerprint, ...]  # the searched files, then any other file the search read
+    extra: tuple[str, ...]
+    result: dict
+
+
 def _file_digest(path: Path) -> str | None:
     try:
         return code_paths.bytes_digest(code_paths.read_file_bytes(path))
@@ -839,6 +862,10 @@ class AnalysisRuntime:
         # object without changing the sources DI describes.
         self._di_digest: str | None = None
         self._routes: dict | None = None
+        # The cached routes result with its string-named routes split off; its
+        # own stamps cover the text files the search reads, which the routes
+        # fingerprints do not (`.json`, `.yml`, `.env`, files outside the roots).
+        self._named: _NamedRoutes | None = None
         self._routes_key: tuple | None = None
         # The (backend, frontend) fingerprints the cached routes were built under.
         self._routes_built: tuple[_Fingerprint, _Fingerprint] | None = None
@@ -1227,7 +1254,7 @@ class AnalysisRuntime:
         return model, scan, True
 
     def get_routes(self) -> dict:
-        """Routes JSON v2. The TypeScript helper runs in a worker thread while this
+        """Routes JSON v3. The TypeScript helper runs in a worker thread while this
         thread builds (or reuses) the backend model, so a cold call costs about
         the slower of the two plus matching. After a backend-only edit the
         cached frontend scan is reused, so only the model and matching rerun."""
@@ -1247,10 +1274,11 @@ class AnalysisRuntime:
                     and self._routes_settled(backend, frontend)
                     and not self._routes_helper_crashed()
                 ):
-                    return self._routes
+                    return self._named_routes(self._routes, config, visible)
                 model, scan, scanned = self._frontend_scan(config, backend, frontend, toolchain, visible)
                 with self._step("route_map", STEP_MATCH_ROUTES):
                     result = self.analyzers.build_routes(model, scan)
+                named = self._named_routes(result, config, visible)
             except NotConfigured:
                 raise
             except Exception as exc:
@@ -1274,7 +1302,53 @@ class AnalysisRuntime:
             elif scanned and self._routes_frontend is None and toolchain.available:
                 self._helper_failures.pop(ROUTES_MODE, None)
             self._record_success("route_map", started, complete=bool(result.get("complete")))
+            return named
+
+    def _named_routes(self, result: dict, config: Config, visible: AbstractSet[str]) -> dict:
+        """``result`` split by `route_strings.name_orphans`, reused while the
+        result, the config and every file the search read are unchanged."""
+        if any(d.get("kind") == "frontend_unavailable" for d in result["diagnostics"]):
             return result
+        inner, outer = route_strings.search_files(visible, route_strings.search_roots(config))
+        searched = (*inner, *outer)
+        memo = self._named
+        if (
+            memo is not None
+            and memo.source is result
+            and memo.config_digest == self._config_digest()
+            and memo.searched == searched
+            and all(
+                _unchanged(built, self._stamps(rels))
+                for built, rels in zip(memo.stamps, (searched, memo.extra), strict=True)
+            )
+        ):
+            return memo.result
+        before = self._stamps(searched)
+        with self._step("route_map", STEP_SEARCH_ROUTE_STRINGS):
+            naming = route_strings.name_orphans(result, self.repo_root, config, visible)
+        extra = tuple(rel for rel in naming.read if rel not in set(searched))
+        self._named = _NamedRoutes(
+            result, self._config_digest(), searched, (before, self._stamps(extra)), extra, naming.result
+        )
+        return naming.result
+
+    def _stamps(self, rels: Sequence[str]) -> _Fingerprint:
+        """The stamps of ``rels``, with git's racy-clean check as `_fingerprint` makes it."""
+        now = self._clock()
+        digest = hashlib.sha256(usedforsecurity=False)
+        racy: list[Path] = []
+        for rel in rels:
+            path = self.repo_root / rel
+            stamp = _path_stamp(path)
+            digest.update(f"{rel}\0{stamp}\n".encode("utf-8", "surrogateescape"))
+            if stamp is not None and code_paths.is_racy(stamp, now):
+                racy.append(path)
+        return _Fingerprint(
+            digest.hexdigest(),
+            bool(racy),
+            racy_paths=tuple(racy),
+            racy_digest=content_digest(racy) if racy else None,
+        )
 
     def _routes_helper_crashed(self) -> bool:
         return self._routes_frontend is not None and self._routes_frontend.code == HELPER_FAILED
@@ -1406,11 +1480,13 @@ class AnalysisRuntime:
 
         Shares the DI cache with the DI tools and the symbol index with symbol
         search; the per-file Markdown and code-word caches live in the doc
-        index. Resolution itself runs on every call. Raises `NotConfigured`
-        without ``[docs]``, and `AnalysisFailed` for a git failure and any
-        analyzer error. Without ``[backend]`` there are no routes, and without
-        ``[frontend]`` no pages and no TypeScript definitions; the report says
-        so (`doc_refs`). Python definitions are always indexed.
+        index. Resolution itself runs on every call. The agent instruction files
+        are always in scope; without ``[docs]`` they are all there is, and
+        `NotConfigured` is raised only when there are none. `AnalysisFailed`
+        for a git failure and any analyzer error. Without ``[backend]`` there
+        are no routes, and without ``[frontend]`` no pages and no TypeScript
+        definitions; the report says so (`doc_refs`). Python definitions are
+        always indexed.
 
         Frontend definitions only add definition locations (a frontend name
         still resolves through tracked code words), so a missing toolchain or
@@ -1429,13 +1505,23 @@ class AnalysisRuntime:
         say nothing about whether a route exists.
         """
         with self._lock:
-            from stack_intel import doc_refs
+            from stack_intel import agent_files, agent_json, doc_refs
 
             config = self.config("doc_refs")
-            with self._step("doc_refs", STEP_READ_DOC_CONFIG):
-                doc_config = doc_rules.DocRefsConfig.from_config(config, self.repo_root)
-            index = self._doc_index_cache()
             files = self._repo_files("doc_refs")
+            with self._step("doc_refs", STEP_READ_DOC_CONFIG):
+                agents = config.agents or AgentsConfig()
+                instruction = frozenset(agent_files.instruction_scope(self.repo_root, files, agents))
+                roots = agent_files.skill_roots(agents)
+                if config.docs is None and not instruction and not agent_json.reference_files(files.files):
+                    raise NotConfigured(("docs",), config.display)
+                build = (
+                    doc_rules.DocRefsConfig.from_config
+                    if config.docs is not None
+                    else doc_rules.DocRefsConfig.agents_only
+                )
+                doc_config = build(config, self.repo_root, instruction, roots)
+            index = self._doc_index_cache()
             di = self._get_di(files.files) if config.backend is not None else _NO_DI
             symbols, symbol_problems, frontend_problems, frontend_available = self._doc_symbols(config)
 
@@ -1487,7 +1573,6 @@ class AnalysisRuntime:
         ``[agents]`` table."""
         with self._lock:
             from stack_intel import agent_files
-            from stack_intel.config import AgentsConfig
 
             agents = self.config("agent_files").agents or AgentsConfig()
             files = self._repo_files("agent_files")
@@ -1554,6 +1639,7 @@ class AnalysisRuntime:
             self._di = self._di_model = self._di_digest = None
             self._routes = self._routes_key = None
             self._routes_built = None
+            self._named = None
             self._scan = self._scan_key = None
             self._scan_built = None
             self._scan_configs = None
