@@ -4,6 +4,7 @@ scope, and the status (and where it matters, the reason) of each reference."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Mapping
 from pathlib import Path
@@ -1128,3 +1129,15 @@ def test_a_pyproject_names_its_console_and_gui_scripts() -> None:
     assert package_manifest.pyproject_scripts_from_bytes("pyproject.toml", b"[tool.x]\n") == frozenset()
     assert isinstance(package_manifest.pyproject_scripts_from_bytes("pyproject.toml", b"[project"), Unreadable)
     assert isinstance(package_manifest.pyproject_scripts_from_bytes("pyproject.toml", b"\xff"), Unreadable)
+
+
+def test_a_file_a_runner_runs_that_git_ignores_is_local_only(tmp_path: Path) -> None:
+    files = {
+        "README.md": "```sh\nnpm run build\nnode server.js\nnode other.js\n```\n",
+        "package.json": _manifest("p", "build"),
+    }
+    _write(tmp_path, files)
+    repo = dataclasses.replace(repo_files_on_disk(tmp_path), ignored_paths=frozenset({"server.js"}))
+    report = build_report(repo, [], [], [], [], True, doc_config(ALL_DOCS))
+    rows = [(r.text, r.status) for r in report.docs["README.md"].references if r.kind == "command"]
+    assert rows == [("npm run build", "ok"), ("node server.js", "local_only"), ("node other.js", "missing")]

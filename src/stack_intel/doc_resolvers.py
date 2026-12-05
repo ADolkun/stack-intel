@@ -1626,7 +1626,13 @@ class CommandResolver:
             tried += (
                 f" (also with {', '.join(extensions)}) and no directory of that name with an index file or package.json"
             )
-        return self._unproven(draft, mention, mention.name, f"{tried} in {where}")
+        missed = self._unproven(draft, mention, mention.name, f"{tried} in {where}")
+        if missed.status != "missing":
+            return missed
+        spellings = (mention.name, *(mention.name + e for e in extensions))
+        return mark_missing(
+            self.ctx, missed, [posixpath.join(d, name) for d in places for name in spellings], missed.detail or ""
+        )
 
     def _file_sites(self, name: str, extensions: Sequence[str]) -> dict[str, str]:
         """Directory → the path of a file ``name`` may run as there: the name
