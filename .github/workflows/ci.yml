@@ -21,8 +21,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # Full history: the docs check's removed-name and rename proofs and doc-impact's base read it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       # No version: installs the newest uv that satisfies `required-version` in pyproject.toml.
@@ -52,6 +54,14 @@ jobs:
       - run: uv run --no-sync pyrefly check --min-severity warn
 
       - run: uv run --no-sync stack-intel doc-check
+
+      # Advisory: a failure of the step itself must not block the pull request.
+      - name: Doc impact
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: uv run --no-sync stack-intel doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
 
       # `xargs -r` is GNU-only, which keeps this job on Linux.
       - name: Syntax-check the JavaScript
