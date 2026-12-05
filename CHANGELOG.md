@@ -47,6 +47,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `doc-check` no longer carries an `export` made inside a subshell (`(export PREFIX=x)`) to later commands and fence lines: it ends with the subshell, as a `cd` does.
 - `doc-check` reads a `cd` in a `{ ...; }` group, which runs in the current shell, like a `cd` outside a group; the group's first command was not read at all.
 - `verify` no longer ends with a traceback when a backend module is too deeply nested to parse (a 100,000-term `+` chain): the check skips the module, as `summary` does. A check that crashes for any other reason is `ERROR` with the file, line and function of the crash.
+- `doc-check` and the other commands print control characters in repository text as escapes (`\n`, `\u001b`). A doc link to `gone%0A::error::x` printed a line of its own starting `::error::x`, which GitHub Actions reads as a workflow command (a forged annotation, `::add-mask::`, `::stop-commands::`); a file name with a line break or a terminal escape did the same. The legacy `##[error]` syntax, which the runner reads anywhere in a line, is printed as `##\u005b`, and `::` at the start of a line as `\u003a:`, also when a command writes it in pieces. An internal error exits 2 with its traceback printed the same way. JSON output is unchanged in meaning; the MCP server's text replies escape the analysis limitations too.
+- The repository root is found when the checkout directory's name ends in a space (it exited 2), and the `git` call that finds it has the same timeout as the other `git` calls.
 
 ## 0.2.3 - 2026-11-05
 

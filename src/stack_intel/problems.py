@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from stack_intel.terminal import printable
+
 if TYPE_CHECKING:
     from stack_intel.result_types import DiagnosticDict, LimitationDict
 
@@ -393,7 +395,7 @@ def incomplete_banner(diagnostics: Sequence[ProblemLike]) -> str:
 
 
 def limitations_banner(limitations: Sequence[ProblemLike]) -> str:
-    """Multi-line banner for non-fatal limitations, one bullet per entry.
+    """Multi-line banner for non-fatal limitations, one `printable` bullet per entry.
 
     Rendered before the result: a blind spot that is easy to skim past is the
     failure this channel exists to prevent.
@@ -407,7 +409,7 @@ def limitations_banner(limitations: Sequence[ProblemLike]) -> str:
         line = _field(lim, "line")
         if line:
             loc = f"{loc}:{line}"
-        lines.append(f"  • [{_field(lim, 'kind') or '?'}] {loc}: {_field(lim, 'message') or ''}")
+        lines.append(printable(f"  • [{_field(lim, 'kind') or '?'}] {loc}: {_field(lim, 'message') or ''}"))
     return "\n".join(lines)
 
 

@@ -26,11 +26,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, is_under
+from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, GIT_TIMEOUT_S, is_under
 from stack_intel.doc_rules import STAGE
 from stack_intel.problems import Problem, limitation
 
-GIT_TIMEOUT_S = 30
 _GITLINK_MODE = "160000"
 # git 2.34 (Ubuntu 22.04, the CI runners) refuses `ls-files -s --recurse-submodules` with this.
 _RECURSE_STAGED_UNSUPPORTED = "unsupported mode"

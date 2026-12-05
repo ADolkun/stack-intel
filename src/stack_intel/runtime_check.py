@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, Any
 from stack_intel import problems, runner
 from stack_intel.config import BackendConfig
 from stack_intel.oracles import fastapi_oracle
+from stack_intel.terminal import printable, printable_lines
 
 if TYPE_CHECKING:
     from stack_intel.cli import Context
@@ -269,7 +270,7 @@ def render(classified: Sequence[Classified]) -> str:
     total = len(classified)
     open_count = len(unexplained(classified))
     lines.append(f"runtime-check: {total} differences, {total - open_count} explained, {open_count} unexplained")
-    return "\n".join(lines)
+    return printable_lines(lines)
 
 
 def version_note(runtime: Mapping[str, Any], di: Mapping[str, Any]) -> str | None:
@@ -337,7 +338,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
             dict(backend.capture.env) if backend.capture is not None else {},
         )
     except (runner.OracleRunError, RepoFilesError) as exc:
-        print(f"runtime-check: {exc}", file=sys.stderr)
+        print(printable(f"runtime-check: {exc}"), file=sys.stderr)
         return 2
     classified = classify(runtime, di)
     print(

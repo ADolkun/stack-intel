@@ -40,6 +40,7 @@ RACY_WINDOW_NS = 2_000_000_000
 # What a `git` subprocess can raise before it returns: OSError (git missing,
 # cwd gone) or SubprocessError (a timeout).
 GIT_ERRORS: tuple[type[Exception], ...] = (OSError, subprocess.SubprocessError)
+GIT_TIMEOUT_S = 30
 # What `ast.parse` raises for source it cannot turn into a tree: bad syntax, a
 # null byte, or nesting deeper than the parser or the C stack allow.
 PARSE_ERRORS: tuple[type[BaseException], ...] = (SyntaxError, ValueError, RecursionError, MemoryError)
