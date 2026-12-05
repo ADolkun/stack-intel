@@ -10,6 +10,7 @@ a test can check that each emitted kind is documented in docs/tools.md
 from __future__ import annotations
 
 import sys
+import traceback
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -241,6 +242,15 @@ def failure_message(file: str | None, step: str, exc: BaseException) -> str:
     """``"<file>: could not <step> (<ExceptionType>: <text>)"``."""
     subject = f"{file}: " if file else ""
     return f"{subject}could not {step} ({type(exc).__name__}: {exc})"
+
+
+def crash_site(exc: BaseException) -> str:
+    """``file:line in function`` of the frame that raised, so the reply is debuggable without the log."""
+    frames = traceback.extract_tb(exc.__traceback__)
+    if not frames:
+        return "unknown frame"
+    last = frames[-1]
+    return f"{Path(last.filename).name}:{last.lineno} in {last.name}"
 
 
 def strip_fix(message: str, fix: str | None) -> str:

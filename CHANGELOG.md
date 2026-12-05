@@ -37,6 +37,15 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
   - A path token that ends in a long run of colons or digits (`:1:1:1` and so on, tens of thousands of characters) is cut of its `:line` or `::node` suffix in linear time instead of quadratic.
   - A tracked code file holding a very long dotted chain (`a0.a1.a2` and so on, a thousand parts) used gigabytes of memory, since every window of the chain was kept. Windows of up to ten parts are kept, so memory grows with the file, and a longer name counts as used when each of its ten-part windows is.
   - A module with a chain of a thousand `elif` branches made `doc_refs` fail with `analysis_failed: RecursionError`; its top-level names are now read without recursion.
+- The agent-file check no longer hangs or exits 2 on hostile input:
+  - YAML aliases in frontmatter that loop (`paths: &a [*a]`) or expand to more than 1000 nodes in all (eight levels of ten-way aliases in a 1 KB rule held 4.7 GB) leave the frontmatter unread, as other YAML the library cannot load does, instead of exhausting memory or raising `RecursionError`.
+  - A `.vscode/mcp.json` server nested deeper than Python's call stack (`env` 2,000 levels deep) is walked without recursion.
+  - A line separator Markdown does not count (U+2028, form feed, `\x85`) before the instruction map's heading or an escaped `\@import` no longer shifts the lines: it reported a false "instruction map has no entry for ..." or a broken import.
+- `doc-check` reads GitHub's line links to Markdown files: with `?plain=1`, `#L3`, `#L3-L4` and column forms (`#L3C2-L4C5`) name lines, not headings, and are broken only past the end of the file (`README.md?plain=1#L14`).
+- `doc-check` no longer stops checking the rest of a fence after a `cd` inside a closed subshell (`(cd web && npm ci)` then `make build`): the later lines were `not_checked`.
+- `doc-check` no longer carries an `export` made inside a subshell (`(export PREFIX=x)`) to later commands and fence lines: it ends with the subshell, as a `cd` does.
+- `doc-check` reads a `cd` in a `{ ...; }` group, which runs in the current shell, like a `cd` outside a group; the group's first command was not read at all.
+- `verify` no longer ends with a traceback when a backend module is too deeply nested to parse (a 100,000-term `+` chain): the check skips the module, as `summary` does. A check that crashes for any other reason is `ERROR` with the file, line and function of the crash.
 
 ## 0.2.3 - 2026-11-05
 

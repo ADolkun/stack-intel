@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import NamedTuple
 
+from stack_intel.code_paths import PARSE_ERRORS
 from stack_intel.doc_rules import STAGE
 from stack_intel.problems import Problem, diagnostic
 
@@ -68,9 +69,6 @@ BUILTIN_WORDS: frozenset[str] = frozenset(dir(builtins))
 
 _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _DOTTED_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
-# ast.parse raises RecursionError or MemoryError on deeply nested expressions
-# as well as SyntaxError (ValueError for NUL bytes).
-_PARSE_ERRORS: tuple[type[BaseException], ...] = (SyntaxError, ValueError, RecursionError, MemoryError)
 # A bad or unknown coding cookie raises SyntaxError from detect_encoding,
 # LookupError for an unknown codec, UnicodeDecodeError for rejected bytes.
 _DECODE_ERRORS: tuple[type[Exception], ...] = (SyntaxError, LookupError, UnicodeDecodeError)
@@ -244,7 +242,7 @@ def python_words(rel: str, text: str, *, stage: str = STAGE) -> tuple[CodeWords,
     file; the diagnostic marks the check incomplete."""
     try:
         tree = ast.parse(text, filename=rel)
-    except _PARSE_ERRORS as exc:
+    except PARSE_ERRORS as exc:
         return plain_words(text), [diagnostic("parse_failed", stage=stage, step="parse file", file=rel, exc=exc)]
     words = python_tree_words(tree)
     return CodeWords(words.words, words.dotted, top_level(tree)), []
@@ -383,7 +381,7 @@ def package_bindings_from_bytes(rel: str, data: bytes, *, stage: str = STAGE) ->
         return frozenset(), [diagnostic("decode_failed", stage=stage, step="decode file", file=rel, exc=exc)]
     try:
         tree = ast.parse(text, filename=rel)
-    except _PARSE_ERRORS as exc:
+    except PARSE_ERRORS as exc:
         return frozenset(), [diagnostic("parse_failed", stage=stage, step="parse file", file=rel, exc=exc)]
     return top_level(tree).names, []
 

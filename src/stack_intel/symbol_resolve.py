@@ -43,6 +43,7 @@ from typing import Literal
 
 from stack_intel.cli import Context
 from stack_intel.code_paths import (
+    PARSE_ERRORS,
     PY_SUFFIXES,
     TS_SUFFIXES,
     SourceFile,
@@ -86,9 +87,6 @@ SIDES: tuple[str, ...] = typing.get_args(Side)
 
 STAGE = "symbol resolve"
 
-# ast.parse raises RecursionError or MemoryError on deeply nested expressions
-# as well as SyntaxError (ValueError for NUL bytes).
-_PARSE_ERRORS: tuple[type[BaseException], ...] = (SyntaxError, ValueError, RecursionError, MemoryError)
 _HASH_ERRORS: tuple[type[Exception], ...] = (OSError,)
 
 
@@ -624,7 +622,7 @@ def _index_python_file(
         return {}, problem, content_hash, {}
     try:
         tree = ast.parse(text, filename=source.rel)
-    except _PARSE_ERRORS as exc:
+    except PARSE_ERRORS as exc:
         problem = diagnostic("parse_failed", stage=STAGE, step="parse file", file=source.rel, exc=exc)
         return {}, problem, content_hash, {}
     by_name: dict[str, list[PySymbol]] = {}

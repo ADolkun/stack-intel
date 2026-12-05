@@ -69,6 +69,14 @@ def test_a_missing_import_is_reported_at_its_line(repo: Path) -> None:
     ]
 
 
+def test_line_separators_that_markdown_does_not_count_do_not_shift_the_raw_line(repo: Path) -> None:
+    write(
+        repo / "CLAUDE.md",
+        "# C\n\nPasted\u2028text\u2028with\x0cseparators.\n\nWrite \\@notes.md to import a file.\n\nRead @docs/gone.md\n",
+    )
+    assert lines(repo) == ["CLAUDE.md:7: @docs/gone.md imports a file that does not exist"]
+
+
 @pytest.mark.parametrize(
     "rel",
     [
