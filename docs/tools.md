@@ -125,7 +125,7 @@ Found 2 JSX usages of <Row> across 1 file(s) (test files excluded):
 
 ## `symbol_resolve`
 
-Returns ranked candidates with `name`, `file`, `line`, `end_line`, `kind`, `scope`, `container`, `exported`, `is_test`, `signature` (the declaration header on one line, at most 300 characters, cut with ` …`: for Python the `def`, `async def` or `class` line with parameters, defaults, annotations, type parameters, the return annotation and the bases, without decorators; for an assignment `NAME: annotation = value` with the value cut at 80 characters), `language`, `score` and `file_hint_match`, `protocol_method` and `protocols` (Python methods; see [Calls through a Protocol](analysis.md#calls-through-a-protocol)). `kind` filters by kind (`none` means any); `file_hint` is a substring or glob of the path, and a matching candidate scores 1.0. `side` selects `backend`, `frontend` or `both`. See [Symbols](configuration.md#symbols).
+Returns ranked candidates with `name`, `file`, `line`, `end_line`, `kind`, `scope`, `container`, `exported`, `is_test`, `signature` (the declaration header on one line, at most 300 characters, cut with ` …`: for Python the `def`, `async def` or `class` line with parameters, defaults, annotations, type parameters, the return annotation and the bases, without decorators; for an assignment `NAME: annotation = value` with the value cut at 80 characters; for TypeScript a function's header, a class's through its type parameters, `extends` and `implements`, and a variable's through its type annotation, or through the parameters and return type up to `=>` or the body when the value is an arrow function or function expression, or else `const NAME: type = value` with the value cut at 80 characters, with no decorators or comments), `language`, `score` and `file_hint_match`, `protocol_method` and `protocols` (Python methods; see [Calls through a Protocol](analysis.md#calls-through-a-protocol)). `kind` filters by kind (`none` means any); `file_hint` is a substring or glob of the path, and a matching candidate scores 1.0. `side` selects `backend`, `frontend` or `both`. See [Symbols](configuration.md#symbols).
 
 ```json
 {
@@ -145,7 +145,7 @@ Returns ranked candidates with `name`, `file`, `line`, `end_line`, `kind`, `scop
       "protocols": [],
       "scope": "module",
       "score": 0.4,
-      "signature": "function Row(props: { onLoad: () => unknown })"
+      "signature": "const Row = (props: { onLoad: () => unknown }): JSX.Element =>"
     }
   ],
   "candidate_count": 1,
