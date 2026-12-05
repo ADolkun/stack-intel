@@ -468,17 +468,17 @@ FRONTEND_CALL_GAPS: Mapping[str, frozenset[str]] = {
 # (`opaque_router_call`) is taken to use FastAPI's registration API, which only
 # adds routes. An unresolved path part keeps the route under a placeholder
 # that matches no call. Changing a router in place, a router class that
-# overrides registration, a call chain the analysis stops following and a
-# change from a module nothing imports (it may still be imported another way)
-# and an import that may or may not be lazy can move or remove routes it counted. A mount catches every request under
-# its path, so one the analysis misses (any finding that may hide code, an
-# ASGI app, `host`, `routes=`) or misplaces may take the calls of routes
-# registered after it and answer 404; `mount_shadows_route` names a route a
-# modeled mount takes. Not listed: routes the analysis judges
-# not live (`unmounted_router`, `deferred_*`), routes it keeps although they
-# may not run (`conditional_*`), findings that widen matching
-# (`unresolved_route_methods` is ANY, `unresolved_redirect_slashes` is True)
-# and DI-only findings.
+# overrides registration, a call chain the analysis stops following, a change
+# from a module nothing imports (it may still be imported another way) and an
+# import that may or may not be lazy can move or remove routes it counted. A
+# mount catches every request under its path, so one the analysis misses (any
+# finding that may hide code, an ASGI app, `host`, `routes=`) or misplaces
+# may take the calls of routes registered after it and answer 404;
+# `mount_shadows_route` names a route a modeled mount takes. Not listed:
+# routes the analysis judges not live (`unmounted_router`, `deferred_*`),
+# routes it keeps although they may not run (`conditional_*`), findings that
+# widen matching (`unresolved_route_methods` is ANY,
+# `unresolved_redirect_slashes` is True) and DI-only findings.
 BACKEND_ROUTE_GAPS: Mapping[str, frozenset[str]] = {
     **dict.fromkeys(("unresolved_route_router", "router_include_cycle"), frozenset({ROUTES_MISSED})),
     **dict.fromkeys(

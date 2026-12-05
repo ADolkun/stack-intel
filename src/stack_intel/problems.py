@@ -424,19 +424,24 @@ def _parse_min_python(text: str) -> tuple[int, int] | None:
     return None
 
 
+def declared_python_version(version_file: Path | None) -> tuple[int, int] | None:
+    """The ``(major, minor)`` a ``.python-version`` file names; None when there is
+    no file, or it cannot be read or parsed."""
+    if version_file is None:
+        return None
+    try:
+        return _parse_min_python(version_file.read_text(encoding="utf-8"))
+    except OSError, UnicodeDecodeError:
+        return None
+
+
 def min_python_version(version_file: Path | None) -> tuple[int, int]:
     """Minimum supported Python from the repo's ``.python-version`` file.
 
     Falls back to ``_FALLBACK_MIN_PYTHON`` when no file is configured or it is
     missing or unparseable, so the guard never crashes on a stripped-down checkout.
     """
-    if version_file is None:
-        return _FALLBACK_MIN_PYTHON
-    try:
-        parsed = _parse_min_python(version_file.read_text(encoding="utf-8"))
-    except OSError, UnicodeDecodeError:
-        parsed = None
-    return parsed or _FALLBACK_MIN_PYTHON
+    return declared_python_version(version_file) or _FALLBACK_MIN_PYTHON
 
 
 def runtime_is_compatible(minimum: tuple[int, int], version_info: tuple[int, ...] | None = None) -> bool:

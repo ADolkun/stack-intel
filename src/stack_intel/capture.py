@@ -95,6 +95,7 @@ def _analyze(repo_root: Path, backend: BackendConfig, library: LibraryView | Non
         lock=backend.lock,
         library=library,
         visible=visible,
+        python_version_file=backend.python_version_file,
     )
     di = di_map.build_di(model)
     if di["diagnostics"]:

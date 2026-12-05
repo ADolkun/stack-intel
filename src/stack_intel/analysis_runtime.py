@@ -212,6 +212,7 @@ def _real_backend_builder() -> Callable[[Path, BackendConfig, Any, AbstractSet[s
                 repo_root,
                 lock=backend.lock,
                 library=backend.capture.file if backend.capture is not None else None,
+                python_version_file=backend.python_version_file,
             )
             builders.clear()
             builders[key] = builder

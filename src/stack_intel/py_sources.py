@@ -25,7 +25,7 @@ import re
 import time
 from collections.abc import Callable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
@@ -362,10 +362,17 @@ LazyHow = Literal["keyword", "listed", "unknown"]
 
 @dataclass(frozen=True)
 class ImportRun:
-    """Modules an import statement runs, and where: before top-level statement
-    ``index``. A lazy import runs them at the first use of the name it binds in
-    code that runs at import (``use_line``); ``index`` is None when nothing
-    there uses it, so they run later or never. ``line`` is the import's own."""
+    """Modules an import statement runs, and where: in top-level statement
+    ``index``, at source position ``pos`` (the import's own, or the read that
+    runs a lazy import). A lazy import runs them at the first use of the name it
+    binds in code that runs at import (``use_line``); ``index`` is None when
+    nothing there uses it, so they run later or never, unless another module
+    reads the name first. ``line`` is the import's own.
+
+    ``source`` and ``names`` are the module and names of a from-import (``*`` for
+    a star import): reading a name another module binds lazily runs that lazy
+    import too. ``binds`` is the name a lazy import binds, which such a read of
+    this module reaches."""
 
     index: int | None
     modules: tuple[str, ...]
@@ -373,6 +380,23 @@ class ImportRun:
     line: int
     lazy: LazyHow | None = None
     use_line: int | None = None
+    pos: tuple[int, int] = (0, 0)
+    source: str | None = None
+    names: tuple[str, ...] = ()
+    binds: str | None = None
+
+
+@dataclass(frozen=True)
+class AttributeRead:
+    """An attribute read at import on a name an import binds (``routers.users``
+    after ``from . import routers``): ``modules`` are what the name may hold."""
+
+    index: int
+    pos: tuple[int, int]
+    conditional: bool
+    line: int
+    modules: tuple[str, ...]
+    attrs: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -429,7 +453,8 @@ class ModuleScope:
         }
         self._mutations: _Mutations | None = None
         self._escapes: py_escapes.Escapes | None = None
-        self._loads: list[_Load] | None = None
+        self._loads: dict[str, list[_Load]] | None = None
+        self._global_names: frozenset[str] | None = None
         for bound_list in self._by_name.values():
             bound_list.sort(key=lambda b: b.end)
         self._stars.sort(key=lambda b: b.end)
@@ -653,7 +678,7 @@ class ModuleScope:
         found.sort(key=lambda b: b.end, reverse=True)
         return [b.binding for b in found]
 
-    def import_targets(self) -> list[ImportRun]:
+    def import_targets(self, *, lazy_modules: bool = True) -> list[ImportRun]:
         """The modules each import that runs at import runs, in source order.
         ``import a.b`` lists ``a`` then ``a.b``; ``from p import x`` lists ``p``
         then ``p.x`` (which is a module only when ``x`` is a submodule). Relative
@@ -663,21 +688,22 @@ class ModuleScope:
         A lazy import (PEP 810) runs nothing where it stands: ``lazy import a.b``
         runs ``a`` at the first use of ``a`` and ``a.b`` at the first use of
         ``a.b``; ``lazy import a.b as c`` and ``lazy from p import x`` run all of
-        their modules at the first use of the name they bind."""
+        their modules at the first use of the name they bind. ``lazy_modules``
+        False ignores ``__lazy_modules__``, as Python before 3.15 does."""
         out: list[ImportRun] = []
         for exec_stmt in self._stmts:
             stmt = exec_stmt.node
             if isinstance(stmt, ast.Import):
-                self._import_runs(exec_stmt, stmt, out)
+                self._import_runs(exec_stmt, stmt, lazy_modules, out)
             elif isinstance(stmt, ast.ImportFrom):
-                self._from_import_runs(exec_stmt, stmt, out)
+                self._from_import_runs(exec_stmt, stmt, lazy_modules, out)
         return out
 
-    def _import_runs(self, exec_stmt: _ExecStmt, stmt: ast.Import, out: list[ImportRun]) -> None:
+    def _import_runs(self, exec_stmt: _ExecStmt, stmt: ast.Import, lazy_modules: bool, out: list[ImportRun]) -> None:
         eager: list[str] = []
         for alias in stmt.names:
             chain = _module_and_parents(alias.name)
-            how = self._lazy_how(exec_stmt, alias.name)
+            how = self._lazy_how(exec_stmt, alias.name, lazy_modules)
             if how is None:
                 eager += chain
             elif alias.asname:
@@ -688,30 +714,43 @@ class ModuleScope:
                     run = self._lazy_run(exec_stmt, how, parts[0], tuple(parts[1 : depth + 1]), (module,), package=True)
                     out.append(run)
         if eager:
-            out.append(ImportRun(exec_stmt.index, tuple(eager), any(exec_stmt.conditional), stmt.lineno))
+            out.append(
+                ImportRun(exec_stmt.index, tuple(eager), any(exec_stmt.conditional), stmt.lineno, pos=_stmt_start(stmt))
+            )
 
-    def _from_import_runs(self, exec_stmt: _ExecStmt, stmt: ast.ImportFrom, out: list[ImportRun]) -> None:
+    def _from_import_runs(
+        self, exec_stmt: _ExecStmt, stmt: ast.ImportFrom, lazy_modules: bool, out: list[ImportRun]
+    ) -> None:
         source = self._resolve_import(stmt.level or 0, stmt.module)
         if source is None:
             return
         chain = tuple(_module_and_parents(source))
         names = [alias for alias in stmt.names if alias.name != "*"]
-        how = self._lazy_how(exec_stmt, source) if len(names) == len(stmt.names) else None
+        how = self._lazy_how(exec_stmt, source, lazy_modules) if len(names) == len(stmt.names) else None
         if how is None:
             submodules = tuple(f"{source}.{alias.name}" for alias in names)
-            out.append(ImportRun(exec_stmt.index, (*chain, *submodules), any(exec_stmt.conditional), stmt.lineno))
+            out.append(
+                ImportRun(
+                    exec_stmt.index,
+                    (*chain, *submodules),
+                    any(exec_stmt.conditional),
+                    stmt.lineno,
+                    pos=_stmt_start(stmt),
+                    source=source,
+                    names=tuple(alias.name for alias in stmt.names),
+                )
+            )
             return
         for alias in names:
-            out.append(
-                self._lazy_run(exec_stmt, how, alias.asname or alias.name, (), (*chain, f"{source}.{alias.name}"))
-            )
+            run = self._lazy_run(exec_stmt, how, alias.asname or alias.name, (), (*chain, f"{source}.{alias.name}"))
+            out.append(replace(run, source=source, names=(alias.name,)))
 
-    def _lazy_how(self, exec_stmt: _ExecStmt, module: str) -> LazyHow | None:
+    def _lazy_how(self, exec_stmt: _ExecStmt, module: str, lazy_modules: bool) -> LazyHow | None:
         """How an import of ``module`` is lazy, or None when it runs where it stands."""
         stmt = exec_stmt.node
         if getattr(stmt, "is_lazy", 0):
             return "keyword"
-        if (isinstance(stmt, ast.ImportFrom) and stmt.module == "__future__") or _in_try(exec_stmt):
+        if not lazy_modules or (isinstance(stmt, ast.ImportFrom) and stmt.module == "__future__") or _in_try(exec_stmt):
             return None
         listed = self._lazy_modules(exec_stmt)
         if listed is None or listed == "unknown":
@@ -754,47 +793,87 @@ class ModuleScope:
         followed by ``attrs`` that the import's binding reaches. With ``package``,
         ``name`` is the top package of ``import a.b``: a lazily imported submodule
         is an attribute of the package, so a read through any ``import a`` binding
-        runs it too."""
-        binding = next(b.binding for b in self._by_name.get(name, ()) if b.binding.node is exec_stmt.node)
-        end = _end(exec_stmt.node)
+        runs it too. A name a function may rebind through ``global`` may hold
+        something else by then, so a read of it only maybe runs the import."""
+        stmt = exec_stmt.node
+        end = _end(stmt)
+        rebound = name in self._global_names_bound()
         first: _Load | None = None
         conditional = True
-        for load in self._import_time_loads():
+        for load in self._import_time_loads().get(name, ()):
             if first is not None and load.stmt.index != first.stmt.index:
                 break
-            if (
-                load.name.id != name
-                or load.attrs[: len(attrs)] != attrs
-                or (load.name.lineno, load.name.col_offset) <= end
-            ):
+            if load.attrs[: len(attrs)] != attrs or (load.name.lineno, load.name.col_offset) <= end:
                 continue
             reaching = self.reaching(name, load.stmt.index, load.name)
             refers = [
-                b for b in reaching if b is binding or (package and b.kind == "import" and b.imported_from == name)
+                b for b in reaching if b.node is stmt or (package and b.kind == "import" and b.imported_from == name)
             ]
             if not refers:
                 continue
             first = first or load
             maybe = (
-                load.conditional
+                rebound
+                or load.conditional
                 or any(load.stmt.conditional)
                 or len(refers) != len(reaching)
                 or all(b.conditional for b in refers)
             )
             conditional = conditional and maybe
-        line = exec_stmt.node.lineno
+        binds = name if not attrs else None
+        line = stmt.lineno
         if first is None:
-            return ImportRun(None, modules, True, line, how)
-        return ImportRun(first.stmt.index, modules, conditional, line, how, first.name.lineno)
+            return ImportRun(None, modules, True, line, how, binds=binds)
+        pos = (first.name.lineno, first.name.col_offset)
+        return ImportRun(first.stmt.index, modules, conditional, line, how, first.name.lineno, pos, binds=binds)
 
-    def _import_time_loads(self) -> list[_Load]:
-        """Reads of module names in the code that runs at import, in source order.
-        Function, lambda and class bodies, generator expressions, annotations and
-        ``match`` patterns are left out: they may run later, or never."""
+    def _global_names_bound(self) -> frozenset[str]:
+        """Module names a function or class body rebinds through ``global``."""
+        if self._global_names is None:
+            names: set[str] = set()
+            for node in ast.walk(self.module.tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    for bound in _global_bindings(node):
+                        if isinstance(bound, (ast.Import, ast.ImportFrom)):
+                            names.update((a.asname or a.name).split(".")[0] for a in bound.names)
+                        elif (found := bound_name(bound)) is not None:
+                            names.add(found)
+            self._global_names = frozenset(names)
+        return self._global_names
+
+    def attribute_reads(self) -> list[AttributeRead]:
+        """Attribute reads at import on names an import binds, in source order:
+        another module's lazy binding they reach runs there."""
+        out: list[AttributeRead] = []
+        for name, loads in self._import_time_loads().items():
+            imports = [b for b in self._by_name.get(name, ()) if b.binding.kind in ("import", "from_import")]
+            if not imports:
+                continue
+            longest: dict[int, _Load] = {}
+            for load in loads:
+                known = longest.get(id(load.name))
+                if load.attrs and (known is None or len(load.attrs) > len(known.attrs)):
+                    longest[id(load.name)] = load
+            for load in longest.values():
+                reaching = self.reaching(name, load.stmt.index, load.name)
+                modules = tuple(dict.fromkeys(m for b in reaching if (m := _bound_module(b)) is not None))
+                if not modules:
+                    continue
+                maybe = load.conditional or any(load.stmt.conditional) or len(modules) != len(reaching)
+                pos = (load.name.lineno, load.name.col_offset)
+                out.append(AttributeRead(load.stmt.index, pos, maybe, load.name.lineno, modules, load.attrs))
+        out.sort(key=lambda read: read.pos)
+        return out
+
+    def _import_time_loads(self) -> dict[str, list[_Load]]:
+        """Reads of module names in the code that runs at import, by name, in
+        source order: also class bodies and ``match`` patterns, but not function
+        and lambda bodies, generator expressions or annotations, which may run
+        later or never."""
         if self._loads is None:
-            loads: list[_Load] = []
+            loads: dict[str, list[_Load]] = {}
             for exec_stmt in self._stmts:
-                todo = [(root, ExprCtx()) for root in _own_expressions(exec_stmt.node)]
+                todo = _import_time_roots(exec_stmt.node, ExprCtx())
                 while todo:
                     node, ctx = todo.pop()
                     if ctx.lazy:
@@ -806,9 +885,11 @@ class ModuleScope:
                             attrs.append(base.attr)
                             base = base.value
                         if isinstance(base, ast.Name) and base.id not in ctx.shadow:
-                            loads.append(_Load(exec_stmt, base, tuple(reversed(attrs)), ctx.conditional))
+                            load = _Load(exec_stmt, base, tuple(reversed(attrs)), ctx.conditional)
+                            loads.setdefault(base.id, []).append(load)
                     todo.extend(evaluated_children(node, ctx))
-            loads.sort(key=lambda load: (load.name.lineno, load.name.col_offset))
+            for found in loads.values():
+                found.sort(key=lambda load: (load.name.lineno, load.name.col_offset))
             self._loads = loads
         return self._loads
 
@@ -967,6 +1048,79 @@ def _own_expressions(stmt: ast.stmt) -> list[ast.AST]:
         elif isinstance(value, list):
             roots.extend(v for v in value if isinstance(v, ast.AST))
     return roots
+
+
+def may_import_lazily(mod: PyModule) -> bool:
+    """Whether a module may have a lazy import: the ``lazy`` keyword, which only a
+    module-level statement (or one in its blocks) may carry, or ``__lazy_modules__``."""
+    if "__lazy_modules__" in mod.text:
+        return True
+    todo: list[ast.stmt] = list(mod.tree.body)
+    while todo:
+        stmt = todo.pop()
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)) and getattr(stmt, "is_lazy", 0):
+            return True
+        todo.extend(child for _label, body, _skip in _child_blocks(stmt) for child in body)
+    return False
+
+
+def _import_time_roots(stmt: ast.stmt, ctx: ExprCtx) -> list[tuple[ast.AST, ExprCtx]]:
+    """The expressions ``stmt`` evaluates itself, with those of its ``match``
+    patterns and, for a class, of its body (in the class's own scope: a name the
+    body binds is not the module's there)."""
+    out = [(root, ctx) for root in _own_expressions(stmt)]
+    if isinstance(stmt, ast.Match):
+        for k, case in enumerate(stmt.cases):
+            pattern = case.pattern
+            always = k == 0 and isinstance(pattern, (ast.MatchValue, ast.MatchClass))
+            first = pattern.value if isinstance(pattern, ast.MatchValue) else getattr(pattern, "cls", None)
+            maybe = ExprCtx(True, ctx.lazy, ctx.shadow)
+            for node in ast.walk(pattern):
+                if isinstance(node, ast.MatchValue):
+                    out.append((node.value, ctx if always and node.value is first else maybe))
+                elif isinstance(node, ast.MatchClass):
+                    out.append((node.cls, ctx if always and node.cls is first else maybe))
+                elif isinstance(node, ast.MatchMapping):
+                    out.extend((key, maybe) for key in node.keys)
+            if case.guard is not None:
+                out.append((case.guard, maybe))
+    elif isinstance(stmt, ast.ClassDef):
+        inner = ExprCtx(ctx.conditional, ctx.lazy, ctx.shadow | _class_names(stmt.body))
+        todo: list[tuple[ast.stmt, ExprCtx]] = [(child, inner) for child in stmt.body]
+        while todo:
+            child, child_ctx = todo.pop()
+            out += _import_time_roots(child, child_ctx)
+            for _label, body, may_skip in _child_blocks(child):
+                block_ctx = ExprCtx(child_ctx.conditional or may_skip, child_ctx.lazy, child_ctx.shadow)
+                todo.extend((nested, block_ctx) for nested in body)
+    return out
+
+
+def _class_names(body: list[ast.stmt]) -> frozenset[str]:
+    """Names a class body binds in its own scope, wherever they are bound in it."""
+    names: set[str] = set()
+    todo: list[ast.AST] = list(body)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update((a.asname or a.name).split(".")[0] for a in node.names if a.name != "*")
+        elif (found := bound_name(node)) is not None:
+            names.add(found)
+        if isinstance(node, _SCOPES):
+            todo.extend(_module_scope_children(node))
+        else:
+            todo.extend(ast.iter_child_nodes(node))
+    return frozenset(names)
+
+
+def _bound_module(binding: Binding) -> str | None:
+    """The module an import binding may hold: ``import a.b`` binds ``a``, ``import
+    a.b as c`` binds ``a.b``, and ``from p import x`` binds ``p.x`` when it is one."""
+    if binding.kind == "import":
+        return binding.imported_from
+    if binding.kind == "from_import" and binding.imported_from and binding.imported_name:
+        return f"{binding.imported_from}.{binding.imported_name}"
+    return None
 
 
 def _executed_walrus(stmt: ast.stmt) -> Iterator[ast.NamedExpr]:

@@ -3713,6 +3713,120 @@ if sys.version_info >= (3, 15):
     )
     _LAZY_INEXACT["g133"] = frozenset({"unresolved_lazy_modules", "deferred_route_registration"})
 
+    # g134: a package re-exports routers lazily; reading them from another
+    # module (a from-import, an attribute read, a name ``__lazy_modules__`` makes
+    # lazy) runs their modules there, so every include serves them.
+    CASES["g134"] = _case(
+        "g134",
+        {
+            "routers/__init__.py": """
+                __lazy_modules__ = ["APP_PKG.routers.orders"]
+                lazy from .users import router as users_router
+                lazy from . import items
+                from .orders import router as orders_router
+                """,
+            "routers/users.py": """
+                from fastapi import APIRouter
+                router = APIRouter()
+                @router.get("/users")
+                def users(): return 1
+                """,
+            "routers/items.py": """
+                from fastapi import APIRouter
+                router = APIRouter()
+                @router.get("/items")
+                def items(): return 1
+                """,
+            "routers/orders.py": """
+                from fastapi import APIRouter
+                router = APIRouter()
+                @router.get("/orders")
+                def orders(): return 1
+                """,
+            "main.py": """
+                from fastapi import FastAPI
+                from . import routers
+                from .routers import users_router, orders_router
+                app = FastAPI()
+                app.include_router(users_router)
+                app.include_router(orders_router)
+                app.include_router(routers.items.router)
+                """,
+        },
+    )
+
+    # g135: a class body and the first ``match`` case's value pattern run at
+    # import, so the lazy imports they read run there.
+    CASES["g135"] = _case(
+        "g135",
+        {
+            "shared.py": """
+                from fastapi import APIRouter
+                api = APIRouter()
+                """,
+            "admin.py": """
+                from .shared import api
+                @api.get("/admin")
+                def admin(): return 1
+                X = 1
+                """,
+            "other.py": """
+                from .shared import api
+                @api.get("/other")
+                def other(): return 1
+                Y = 2
+                """,
+            "main.py": """
+                from fastapi import FastAPI
+                from .shared import api
+                lazy from . import admin, other
+                class Settings:
+                    flag = admin.X
+                match 2:
+                    case other.Y:
+                        pass
+                app = FastAPI()
+                app.include_router(api)
+                """,
+        },
+    )
+
+    # g136: an import, or a lazy read, inside a statement after an include in
+    # it: FastAPI before 0.137 copied the router before the module ran.
+    CASES["g136"] = _case(
+        "g136",
+        {
+            "shared.py": """
+                from fastapi import APIRouter
+                api = APIRouter()
+                @api.get("/api")
+                def own(): return 1
+                """,
+            "admin.py": """
+                from .shared import api
+                @api.get("/admin")
+                def admin(): return 1
+                X = 1
+                """,
+            "extra.py": """
+                from .shared import api
+                @api.get("/extra")
+                def extra(): return 1
+                """,
+            "main.py": """
+                import contextlib
+                from fastapi import FastAPI
+                from .shared import api
+                lazy from . import admin
+                app = FastAPI()
+                with contextlib.nullcontext():
+                    app.include_router(api)
+                    admin.X
+                    from . import extra
+                """,
+        },
+    )
+
 # Cases where FastAPI builds what the analysis cannot read from source (a
 # constructor override, routes=, a method bound to a name, a value changed in
 # place or handed on, a loop, recursion, a call past the call chain budget,

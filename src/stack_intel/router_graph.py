@@ -71,8 +71,8 @@ from stack_intel.backend_model import (
 )
 from stack_intel.dependency_resolver import DependencyResolver
 from stack_intel.library_view import LibraryRoute, LibraryView
-from stack_intel.problems import Problem, diagnostic, limitation, partition
-from stack_intel.py_sources import ImportRun, PySources
+from stack_intel.problems import Problem, declared_python_version, diagnostic, limitation, partition
+from stack_intel.py_sources import ImportRun, PySources, may_import_lazily
 from stack_intel.py_values import LocalFound, LocalLookup, ValueEvaluator, lambda_qualname, opaque_decorator
 from stack_intel.router_bases import ModuleAnalysis
 
@@ -197,6 +197,31 @@ def _passes_parameter(event: Event) -> bool:
     return isinstance(event, RouterEscape) and event.router[0] == "param"
 
 
+class _Reify(NamedTuple):
+    """A read of ``name`` from ``module`` (``*``: a star import), made by ``run``."""
+
+    module: str
+    name: str
+    run: ImportRun
+
+
+_ImportItem = tuple[str, ImportRun | None] | _Reify
+
+
+@dataclass
+class _ImportFrame:
+    """A module being run by ``import_order``: what its statement ``index`` runs
+    next (``steps``: a part of the statement, or the imports inside it), and
+    what is ``pending`` before that."""
+
+    module: str | None
+    count: int
+    by_index: dict[int, dict[tuple[int, int], list[_ImportItem]]]
+    index: int = 0
+    pending: list[_ImportItem] = field(default_factory=list)
+    steps: list[tuple[int, tuple[int, int], list[_ImportItem]]] = field(default_factory=list)
+
+
 def _lazy_text(run: ImportRun, place: str) -> str:
     """The lazy import at ``place``, named by what makes it lazy, for messages."""
     if run.lazy == "listed":
@@ -204,6 +229,10 @@ def _lazy_text(run: ImportRun, place: str) -> str:
     if run.lazy == "unknown":
         return f"the import at {place}, which a __lazy_modules__ the analysis cannot read may make lazy,"
     return f"the lazy import at {place}"
+
+
+# The first Python that applies `__lazy_modules__` (PEP 810).
+_LAZY_IMPORTS_PYTHON = (3, 15)
 
 
 def _module_chain(dotted: str) -> list[str]:
@@ -529,6 +558,7 @@ class _Builder:
         prefilter_facts: Callable[[PyModule], router_bases.PrefilterFacts] = router_bases.prefilter_facts,
         include_model: IncludeModel = NO_INCLUDE_MODEL,
         library: LibraryView | None = None,
+        lazy_modules: bool = True,
     ) -> None:
         self._prefilter = prefilter_facts
         self.sources = sources
@@ -572,12 +602,18 @@ class _Builder:
         self._calls_by_owner: dict[tuple[str, str | None], list[CallSite]] = {}
         self._escapes_by_call: dict[int, list[tuple[str, RouterEscape, ast.expr]]] = {}
         self._callable_names: frozenset[str] = frozenset()
-        self._order: dict[tuple[str, int], int] = {}
+        # (module, top-level index) -> (source position, order) of each part of the statement.
+        self._order: dict[tuple[str, int], list[tuple[tuple[int, int], int]]] = {}
         self._imported: set[str] = set()
         # Module -> (importing module, import) of the import that may not run.
         self._conditional_imports: dict[str, tuple[str, ImportRun]] = {}
         # Module -> (importing module, import, module it imports) of the lazy import that runs it later or never.
         self._lazy_imports: dict[str, tuple[str, ImportRun, str]] = {}
+        # Module -> name -> the lazy import that binds it there.
+        self._lazy_bindings: dict[str, dict[str, ImportRun]] = {}
+        self._reified: set[tuple[str, str]] = set()
+        self._any_lazy = False
+        self._lazy_modules_apply = lazy_modules
         self._ranks: dict[tuple, float] = {}
         self._escape_memo: dict[tuple, _Effect | None] = {}
         # Recursive calls cut while following escapes; a result reached past a cut is not memoized.
@@ -853,21 +889,29 @@ class _Builder:
 
     def import_order(self, app_module: str) -> None:
         """Run the imports of ``app_module`` depth first: every top-level
-        statement of every module imported on import gets its position.
+        statement of every module imported on import gets its position, split
+        where an import inside it runs another module.
 
         A module runs at its first import. When that import may be skipped
         (under a branch, loop or handler), or sits in a module that itself may
         not run there, the module may run at that point, later, or never: what
         it changes is conditional (``_conditional_imports``). A lazy import
-        (PEP 810) runs its modules at the first use of the name it binds; one
-        that nothing uses at import runs them later or never, so once every
-        other import has run they are walked without a position, and what they
-        and the modules they import first change is deferred (``_lazy_imports``)."""
+        (PEP 810) runs its modules at the first read of the name it binds, in its
+        own module or in one that imports the name from it or reads it as an
+        attribute; one that nothing reads at import runs them later or never, so
+        once every other import has run they are walked without a position, and
+        what they and the modules they import first change is deferred
+        (``_lazy_imports``)."""
         started: set[str] = set()
+        self._order = {}
         self._conditional_imports = {}
         self._lazy_imports = {}
+        self._lazy_bindings = {}
+        self._reified = set()
+        self._any_lazy = any(may_import_lazily(mod) for mod in self.sources.modules.values())
         unused: list[tuple[str, str, ImportRun]] = []
-        counter = self._walk_imports(None, [(t, None) for t in _module_chain(app_module)], started, unused, 0)
+        app_chain: list[_ImportItem] = [(t, None) for t in _module_chain(app_module)]
+        counter = self._walk_imports(None, app_chain, started, unused, 0)
         while unused:
             importer, target, run = unused.pop(0)
             self._walk_imports(importer, [(target, run)], started, unused, counter, ordered=False)
@@ -876,38 +920,65 @@ class _Builder:
     def _walk_imports(
         self,
         importer: str | None,
-        pending: list[tuple[str, ImportRun | None]],
+        pending: list[_ImportItem],
         started: set[str],
         unused: list[tuple[str, str, ImportRun]],
         counter: int,
         *,
         ordered: bool = True,
     ) -> int:
-        # Each frame: [module, statement index, pending (target, import), statement count, imports by index]
-        stack: list[list] = [[importer, 0, pending, 0, {}]]
+        stack = [_ImportFrame(importer, 0, {}, pending=pending)]
         while stack:
             top = stack[-1]
-            if top[2]:
-                target, run = top[2].pop(0)
+            if top.pending:
+                item = top.pending.pop(0)
+                if isinstance(item, _Reify):
+                    top.pending[:0] = self._reify(item)
+                    continue
+                target, run = item
                 mod = self.sources.module(target)
                 if mod is not None and target not in started:
                     started.add(target)
-                    self._first_import(top[0], target, run)
-                    stack.append([target, 0, [], len(mod.tree.body), self._imports_by_index(target, unused)])
+                    self._first_import(top.module, target, run)
+                    stack.append(_ImportFrame(target, len(mod.tree.body), self._imports_by_index(target, unused)))
                 continue
-            module = top[0]
-            if module is None or top[1] >= top[3]:
+            if top.steps:
+                index, pos, items = top.steps.pop(0)
+                if items:
+                    top.pending = items
+                elif ordered and top.module is not None:
+                    self._order.setdefault((top.module, index), []).append((pos, counter))
+                    counter += 1
+                continue
+            if top.module is None or top.index >= top.count:
                 stack.pop()
                 continue
-            index = top[1]
-            if index in top[4]:
-                top[2] = top[4].pop(index)
-                continue
-            if ordered:
-                self._order[(module, index)] = counter
-                counter += 1
-            top[1] += 1
+            # The statement's own code before each import that runs inside it, then after it.
+            top.steps = [(top.index, (0, 0), [])]
+            for pos, items in sorted(top.by_index.pop(top.index, {}).items()):
+                top.steps += [(top.index, pos, items), (top.index, pos, [])]
+            top.index += 1
         return counter
+
+    def _reify(self, item: _Reify) -> list[_ImportItem]:
+        """What reading a name ``item.module`` binds runs, when it binds it lazily:
+        the lazy import's modules, and the lazy bindings its own from-import reads."""
+        bindings = self._lazy_bindings.get(item.module, {})
+        if item.name == "*":
+            exports = self.sources.scope(item.module).exports() if self.sources.has_module(item.module) else None
+            names = [n for n in bindings if (n in exports if exports is not None else not n.startswith("_"))]
+        else:
+            names = [item.name] if item.name in bindings else []
+        out: list[_ImportItem] = []
+        for name in names:
+            if (item.module, name) in self._reified:
+                continue
+            self._reified.add((item.module, name))
+            run = bindings[name]
+            out += [(t, item.run) for dotted in run.modules for t in _module_chain(dotted)]
+            if run.source is not None:
+                out += [_Reify(run.source, n, item.run) for n in run.names]
+        return out
 
     def _first_import(self, importer: str | None, module: str, run: ImportRun | None) -> None:
         """Record whether ``module``'s first import may not run there, or runs it later or never."""
@@ -924,19 +995,39 @@ class _Builder:
 
     def _imports_by_index(
         self, module: str, unused: list[tuple[str, str, ImportRun]]
-    ) -> dict[int, list[tuple[str, ImportRun]]]:
-        """``(module imported, import)`` by the top-level statement index where
-        it runs, each dotted import preceded by its parent packages. A lazy
-        import nothing uses at import goes to ``unused`` instead."""
-        by_index: dict[int, list[tuple[str, ImportRun]]] = {}
-        for run in self.sources.scope(module).import_targets():
+    ) -> dict[int, dict[tuple[int, int], list[_ImportItem]]]:
+        """What runs inside each top-level statement, by the source position it
+        runs at: the modules an import runs, each dotted import preceded by its
+        parent packages, and the lazy bindings of other modules a from-import or
+        an attribute read reaches. A lazy import nothing in its module reads at
+        import goes to ``unused``."""
+        by_index: dict[int, dict[tuple[int, int], list[_ImportItem]]] = {}
+        scope = self.sources.scope(module)
+        for run in scope.import_targets(lazy_modules=self._lazy_modules_apply):
             targets = [t for dotted in run.modules for t in _module_chain(dotted)]
             if run.lazy == "unknown" and any(self.sources.module(t) is not None for t in targets):
                 self._unknown_lazy_modules(module, run)
+            if run.lazy is not None and run.binds is not None:
+                self._lazy_bindings.setdefault(module, {})[run.binds] = run
             if run.index is None:
                 unused.extend((module, t, run) for t in targets)
-            else:
-                by_index.setdefault(run.index, []).extend((t, run) for t in targets)
+                continue
+            items: list[_ImportItem] = [(t, run) for t in targets]
+            if run.source is not None:
+                items += [_Reify(run.source, name, run) for name in run.names]
+            by_index.setdefault(run.index, {}).setdefault(run.pos, []).extend(items)
+        if self._any_lazy:
+            for read in scope.attribute_reads():
+                trigger = ImportRun(read.index, (), read.conditional, read.line, pos=read.pos)
+                items = []
+                for root in read.modules:
+                    current = root
+                    for attr in read.attrs:
+                        items.append(_Reify(current, attr, trigger))
+                        current = f"{current}.{attr}"
+                        if not self.sources.has_module(current):
+                            break
+                by_index.setdefault(read.index, {}).setdefault(read.pos, []).extend(items)
         return by_index
 
     def _unknown_lazy_modules(self, module: str, run: ImportRun) -> None:
@@ -950,10 +1041,13 @@ class _Builder:
             "imports run at the first use of the name it binds",
         )
 
-    def _level(self, module: str, at: int | None) -> tuple:
-        """Execution key of top-level statement ``at`` of ``module``."""
-        if at is not None and (module, at) in self._order:
-            return (self._order[(module, at)],)
+    def _level(self, module: str, at: int | None, pos: tuple[int, int]) -> tuple:
+        """Execution key of code at source position ``pos`` in top-level statement
+        ``at`` of ``module``: the part of the statement before or after each
+        import that runs inside it."""
+        segments = self._order.get((module, at)) if at is not None else None
+        if segments:
+            return (next(order for start, order in reversed(segments) if start <= pos),)
         return (INF, 0, module, at if at is not None else INF)
 
     @staticmethod
@@ -985,7 +1079,7 @@ class _Builder:
         if found is None:
             site = frame.site
             if frame.parent is None:
-                base = self._level(site.module, self._at(site.module, site.node))
+                base = self._level(site.module, self._at(site.module, site.node), _end_pos(site.node))
                 rank = self._rank(site.module, None, site.node)
             else:
                 base = self._frame_key(frame.parent)
@@ -999,7 +1093,7 @@ class _Builder:
         if not executed or event.context.lazy or self._origin(module, frame) in self._lazy_imports:
             return (INF, 1, module, event.seq)
         if frame is None:
-            return (*self._level(module, self._at(module, event.call)), event.seq)
+            return (*self._level(module, self._at(module, event.call), self._effect_pos(event)), event.seq)
         return (*self._frame_key(frame), event.seq)
 
     @staticmethod
@@ -3275,13 +3369,15 @@ class BackendBuilder:
         include_model: IncludeModel | None = None,
         lock: str | None = None,
         library: str | LibraryView | None = None,
+        python_version_file: str | None = None,
     ) -> None:
         """``include_model``: how ``include_router`` treats routes added later;
         by default the one for the FastAPI version ``<repo_root>/<lock>``
         locks, read on every build. ``library``: the repo-relative library
         capture file (``library_view``), read on every build, or a view to
         apply instead; its entries fill the routers and dependencies installed
-        code builds."""
+        code builds. ``python_version_file``: the backend's ``.python-version``,
+        read on every build; below 3.15 ``__lazy_modules__`` makes nothing lazy."""
         self.sources = sources or PySources(import_root, package, repo_root, clock=clock)
         self.app = app
         self.prefilter = prefilter
@@ -3289,6 +3385,7 @@ class BackendBuilder:
         self.include_model = include_model
         self.lock = lock
         self.library = library
+        self.python_version_file = python_version_file
         self._cache: dict[str, tuple[PyModule, ModuleAnalysis]] = {}
         self._prefilter_cache: dict[str, tuple[PyModule, router_bases.PrefilterFacts]] = {}
 
@@ -3318,6 +3415,8 @@ class BackendBuilder:
             if isinstance(self.library, str)
             else self.library
         )
+        version_file = self.repo_root / self.python_version_file if self.python_version_file else None
+        declared = declared_python_version(version_file)
         return _build(
             sources,
             self.app,
@@ -3326,6 +3425,7 @@ class BackendBuilder:
             prefilter=self.prefilter,
             include_model=model,
             library=view,
+            lazy_modules=declared is None or declared >= _LAZY_IMPORTS_PYTHON,
         )
 
 
@@ -3341,6 +3441,7 @@ def build_backend_model(
     lock: str | None = None,
     library: str | LibraryView | None = None,
     visible: AbstractSet[str] | None = None,
+    python_version_file: str | None = None,
 ) -> BackendModel:
     """The router graph and live routes of ``app`` (``"pkg.main:app"``) in
     ``<import_root>/<package>``; file paths are relative to ``repo_root``.
@@ -3357,6 +3458,7 @@ def build_backend_model(
         include_model=include_model,
         lock=lock,
         library=library,
+        python_version_file=python_version_file,
     ).build(visible)
 
 
@@ -3369,6 +3471,7 @@ def _build(
     prefilter: bool,
     include_model: IncludeModel,
     library: LibraryView | None = None,
+    lazy_modules: bool = True,
 ) -> BackendModel:
     builder = _Builder(
         sources,
@@ -3379,6 +3482,7 @@ def _build(
         prefilter_facts=prefilter_facts,
         include_model=include_model,
         library=library,
+        lazy_modules=lazy_modules,
     )
     builder.load_facts()
     app_module, _, app_name = app.partition(":")

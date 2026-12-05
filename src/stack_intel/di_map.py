@@ -407,6 +407,7 @@ def compute(repo_root: Path, backend: BackendConfig) -> DiResult:
         lock=backend.lock,
         library=backend.capture.file if backend.capture is not None else None,
         visible=list_repo_files(repo_root).files,
+        python_version_file=backend.python_version_file,
     )
     return build_di(model)
 
