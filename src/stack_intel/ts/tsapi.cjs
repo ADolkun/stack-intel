@@ -109,10 +109,11 @@ function requireClientInternals(resolved, version, API) {
   }
 }
 
-// Compiler processes this helper started that have not exited yet.
 const liveCompilers = new Set();
 // How the compiler process of an API ended, once it has.
 const exitStatus = new WeakMap();
+// The client's code for a request it could not write.
+const MESSAGE_WRITE_ERROR = -32099;
 
 // A connected API whose requests fail when its compiler process dies.
 //
@@ -138,10 +139,26 @@ async function openApi(API, options) {
 }
 
 // Why a request to `api` failed. After the compiler's death the client's own
-// error only says that its connection was disposed.
+// error only says that its connection was disposed, or, when the request was
+// written before the exit was reported, that the write failed.
 function requestFailure(api, err) {
   const status = exitStatus.get(api);
-  return status === undefined ? err : new Error(`the compiler process exited (${status})`);
+  if (status !== undefined) return new Error(`the compiler process exited (${status})`);
+  if (err && err.code === MESSAGE_WRITE_ERROR) return new Error(`the compiler process is gone (${err.message})`);
+  return err;
+}
+
+// What a write to a compiler's stdin fails with once the compiler has died
+// (EPIPE, then a destroyed stream) or has been closed with a message still
+// queued behind a slow write.
+const PIPE_WRITE_ERRORS = new Set(["EPIPE", "ERR_STREAM_DESTROYED", "ERR_STREAM_WRITE_AFTER_END"]);
+
+// A request that cannot be written fails twice: the client rejects the
+// request, and its connection also rethrows the stream's error inside a
+// promise that nobody holds. True for that second, stray error: the request
+// has its rejection already, so it reports nothing new.
+function isCompilerWriteError(err) {
+  return Boolean(err) && PIPE_WRITE_ERRORS.has(err.code);
 }
 
 // Closing an API only closes the compiler's stdin, which a compiler busy with
@@ -606,6 +623,7 @@ async function parseStandalone(ts, api, fileName, text, scriptKind) {
 module.exports = {
   LoadError,
   loadTypeScript,
+  isCompilerWriteError,
   killCompilers,
   openCompiler,
   parseStandalone,
