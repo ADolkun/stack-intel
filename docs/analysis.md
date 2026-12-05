@@ -214,7 +214,7 @@ When the interpreter is older than the backend's (`backend.python_version_file`)
 - `status` keeps working and names the interpreter; with `load_counts=true` it runs nothing and returns `counts: null` with `counts_error`;
 - `jsx_usage` and `symbol_resolve` with `side="frontend"` keep working.
 
-The tool itself requires Python 3.14, so this refusal applies when the backend's version file names a newer interpreter. `doc-check`, `verify`, `summary`, `runtime-check` and the `dump` commands refuse the same way. Without `[backend]` the floor is the tool's own 3.14, so nothing is refused; a tool that needs `[backend]` answers `not_configured` before the interpreter is considered.
+The tool itself requires Python 3.14 or newer, so this refusal applies when the backend's version file names a newer interpreter than the one running the tool: a backend on 3.15 needs the launcher's `--python 3.15`. `doc-check`, `verify`, `summary`, `runtime-check` and the `dump` commands refuse the same way. Without `[backend]` the floor is the tool's own 3.14, so nothing is refused; a tool that needs `[backend]` answers `not_configured` before the interpreter is considered.
 
 ## Performance
 

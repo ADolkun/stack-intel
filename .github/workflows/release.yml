@@ -25,6 +25,7 @@ jobs:
 
       # A release builds with a known uv and its bundled uv_build, never the newest uv. The pinned
       # uv must be one whose checksum this setup-uv bundles: require-checksums fails the job otherwise.
+      # Dependabot never moves it; ci.yml's wheel job pins the same uv.
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.9"
