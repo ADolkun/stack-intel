@@ -36,10 +36,6 @@ from stack_intel.problems import Problem, diagnostic
 
 STAGE = "load backend sources"
 
-# What `ast.parse` raises for source it cannot turn into a tree: bad syntax, a
-# null byte, or nesting deeper than the parser or the C stack allow.
-_PARSE_ERRORS: tuple[type[BaseException], ...] = (SyntaxError, ValueError, RecursionError, MemoryError)
-
 _SEGMENT_ERRORS: tuple[type[Exception], ...] = (TypeError, ValueError, IndexError, UnicodeError)
 _UNPARSE_ERRORS: tuple[type[BaseException], ...] = (RecursionError, ValueError, AttributeError, TypeError)
 
@@ -1154,7 +1150,7 @@ class PySources:
         assert text is not None
         try:
             tree = ast.parse(text, filename=file.rel)
-        except _PARSE_ERRORS as exc:
+        except code_paths.PARSE_ERRORS as exc:
             problems.append(diagnostic("parse_failed", stage=STAGE, step="parse file", file=file.rel, exc=exc))
             return None
         module = PyModule(

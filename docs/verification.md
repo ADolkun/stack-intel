@@ -4,7 +4,7 @@ Three commands check the analyses on the repository they run in. They assert rel
 
 ## `verify`
 
-Runs sixteen checks, one line each (`PASS`, `FAIL`, `ERROR` for a check that could not run, `SKIPPED`), and lists up to 20 offending rows under a failing one. Name checks on the command line to run only those.
+Runs sixteen checks, one line each (`PASS`, `FAIL`, `ERROR` for a check that could not run, which includes one that crashed (its line names the file, line and function of the crash), `SKIPPED`), and lists up to 20 offending rows under a failing one. Name checks on the command line to run only those.
 
 | Check | The relation |
 | --- | --- |

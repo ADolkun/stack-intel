@@ -28,7 +28,6 @@ import functools
 import logging
 import os
 import posixpath
-import traceback
 import typing
 from collections.abc import Callable
 from pathlib import Path
@@ -46,6 +45,7 @@ from stack_intel import (
     doc_rules,
     loaded_code,
     presenters,
+    problems,
     provision,
     queries,
 )
@@ -210,15 +210,6 @@ def _frontend_unavailable(problem: FrontendProblem, output_format: str) -> str:
     return _respond(presenters.frontend_unavailable(**problem.fields()), output_format)
 
 
-def _crash_site(exc: BaseException) -> str:
-    """``file:line in function`` of the frame that raised, so the reply is debuggable without the log."""
-    frames = traceback.extract_tb(exc.__traceback__)
-    if not frames:
-        return "unknown frame"
-    last = frames[-1]
-    return f"{Path(last.filename).name}:{last.lineno} in {last.name}"
-
-
 def _run(tool: str, output_format: str, body: Callable[[], str]) -> str:
     """Run a tool body, mapping every failure to an error body in the envelope."""
     if output_format not in presenters.OUTPUT_FORMATS:
@@ -245,7 +236,7 @@ def _run(tool: str, output_format: str, body: Callable[[], str]) -> str:
         # Every tool answers with an error body instead of raising into the
         # transport; the traceback goes to the server log (stderr on stdio).
         _log.exception("%s failed unexpectedly", tool)
-        message = f"{tool} failed unexpectedly at {_crash_site(exc)}: {type(exc).__name__}: {exc}"
+        message = f"{tool} failed unexpectedly at {problems.crash_site(exc)}: {type(exc).__name__}: {exc}"
         return _respond(presenters.error_body("internal_error", message, tool=tool), output_format)
 
 

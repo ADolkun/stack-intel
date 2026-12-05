@@ -126,7 +126,7 @@ def find_definition(backend_dir: Path, module: str, qualname: str, repo_root: Pa
         return None
     try:
         body: list[ast.stmt] = ast.parse(path.read_bytes()).body
-    except OSError, SyntaxError, ValueError:
+    except (OSError, *code_paths.PARSE_ERRORS):
         return None
     found: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None = None
     for part in qualname.split("."):
@@ -711,7 +711,7 @@ def check_python_index(s: Subject) -> Verdict:
             continue
         try:
             tree = ast.parse(text)
-        except SyntaxError:
+        except code_paths.PARSE_ERRORS:
             continue
         expected.update(
             (source.rel, node.name, node.lineno)
@@ -833,6 +833,9 @@ def run_check(check: Check, subject: Subject) -> Outcome:
         return Outcome(check.name, "error", exc.message)
     except (InvalidRoot, OSError, UnicodeDecodeError) as exc:
         return Outcome(check.name, "error", f"{type(exc).__name__}: {exc}")
+    except Exception as exc:
+        detail = f"failed unexpectedly at {problems.crash_site(exc)}: {type(exc).__name__}: {exc}"
+        return Outcome(check.name, "error", detail)
     return Outcome(check.name, "fail" if verdict.rows else "pass", verdict.detail, tuple(verdict.rows))
 
 

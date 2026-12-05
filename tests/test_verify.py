@@ -105,6 +105,20 @@ def test_find_definition_follows_locals_and_instances(tmp_path: Path) -> None:
     assert verify.find_definition(backend, "pkg.missing", "x", tmp_path) is None
 
 
+TOO_DEEP_TO_PARSE = "X = " + " + ".join(["1"] * 100_000) + "\n"
+
+
+def test_find_definition_skips_a_module_too_deep_to_parse(tmp_path: Path) -> None:
+    write(tmp_path / "backend" / "pkg" / "gen.py", TOO_DEEP_TO_PARSE)
+    assert verify.find_definition(tmp_path / "backend", "pkg.gen", "f", tmp_path) is None
+
+
+def test_the_python_index_check_skips_a_module_too_deep_to_parse(tmp_path: Path) -> None:
+    subject = subject_for(tmp_path, docs=True)
+    write(subject.repo_root / "backend" / "service_backend" / "gen.py", TOO_DEEP_TO_PARSE)
+    assert verify.run_check(verify.Check("python-index", verify.check_python_index), subject).status != "error"
+
+
 def test_route_sets_that_differ_are_reported_both_ways() -> None:
     di = [route(), route(handler="gone", handler_id="pkg.api:gone", path="/gone")]
     scan = [route(), route(handler="new", handler_id="pkg.api:new", path="/new")]
@@ -462,6 +476,18 @@ def test_a_check_that_raises_cannot_run_is_an_error_not_a_failure(tmp_path: Path
 
     result = verify.run_check(verify.Check("needs-node", cannot), subject_for(tmp_path, docs=True))
     assert (result.status, result.detail) == ("error", "the frontend toolchain is unavailable. Fix: stack-intel setup")
+
+
+def test_a_check_that_crashes_is_an_error_naming_the_crash_site(tmp_path: Path) -> None:
+    def crash(subject: verify.Subject) -> verify.Verdict:
+        raise KeyError("missing")
+
+    result = verify.run_check(verify.Check("crashing", crash), subject_for(tmp_path, docs=True))
+    assert result.status == "error"
+    assert (
+        result.detail
+        == f"failed unexpectedly at test_verify.py:{crash.__code__.co_firstlineno + 1} in crash: KeyError: 'missing'"
+    )
 
 
 def test_a_docs_check_is_skipped_without_a_docs_table(tmp_path: Path) -> None:
