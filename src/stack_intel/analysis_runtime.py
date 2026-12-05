@@ -62,7 +62,7 @@ from stack_intel.config import (
     NotConfigured,
     PagesConfig,
 )
-from stack_intel.file_reads import read_regular_file
+from stack_intel.file_reads import RefusedFile, read_regular_file
 from stack_intel.repo_files import ProbeLog, RepoFiles, RepoFilesError, one_listing
 from stack_intel.ts_bridge import Toolchain, ToolchainProblem, ToolchainUnavailable
 
@@ -666,6 +666,22 @@ def _file_digest(path: Path) -> str | None:
         return code_paths.bytes_digest(code_paths.read_file_bytes(path))
     except OSError:
         return None
+
+
+def _extra_state(repo_root: Path, rel: str) -> str:
+    """What the backend model gets when it reads ``rel``, one of the files
+    beside its sources: the digest of the bytes, or why there are none. Read
+    as the model reads it (``read_regular_file`` with the repository as the
+    root), so a file it refuses (a symlink out of the repository, a FIFO, one
+    too large) is not the file's content, and not an absent file either."""
+    try:
+        return "content " + code_paths.bytes_digest(read_regular_file(repo_root / rel, repo_root))
+    except FileNotFoundError:
+        return "absent"
+    except RefusedFile as exc:
+        return f"refused {type(exc).__name__}: {exc}"
+    except OSError as exc:
+        return f"unreadable {type(exc).__name__} {exc.errno}"
 
 
 def _path_stamp(path: Path) -> FileStamp | None:
@@ -1769,8 +1785,7 @@ class AnalysisRuntime:
         """A digest of everything the backend model is built from, by content:
         the ``[backend]`` table and, with its path, every source file of the
         package (``key.files``: the git-visible ones, tracked or not) and
-        every file of `_backend_extras`, where a file that is absent counts
-        as absent. A new router file, a rename or an edit changes it. None
+        every file of `_backend_extras` as the model reads it (`_extra_state`). A new router file, a rename or an edit changes it. None
         when the walk failed or a source cannot be read: then nothing is known
         to describe the result."""
         if key.walk_failed:
@@ -1783,7 +1798,7 @@ class AnalysisRuntime:
                 return None
             digest.update(f"\0{file.rel}\0{content}".encode("utf-8", "surrogateescape"))
         for rel in _backend_extras(backend):
-            digest.update(f"\0\0{rel}\0{_file_digest(self.repo_root / rel)}".encode("utf-8", "surrogateescape"))
+            digest.update(f"\0\0{rel}\0{_extra_state(self.repo_root, rel)}".encode("utf-8", "surrogateescape"))
         return digest.hexdigest()
 
     def _report_inputs(self, config: Config, files: RepoFiles) -> _ReportInputs:

@@ -292,6 +292,63 @@ def test_the_route_digest_ignores_what_the_backend_model_does_not_read(checkout:
     assert route_digest(checkout) == before
 
 
+LOCK = 'version = 1\n\n[[package]]\nname = "fastapi"\nversion = "0.115.0"\n'
+
+
+def with_lock(checkout: Checkout) -> Path:
+    config = (checkout.root / CONFIG_FILE).read_text(encoding="utf-8")
+    checkout.write(
+        CONFIG_FILE, config.replace('package = "service_backend"', 'package = "service_backend"\nlock = "uv.lock"')
+    )
+    return checkout.root / "uv.lock"
+
+
+def test_the_route_digest_reads_the_lock_as_the_model_does(checkout: Checkout, tmp_path: Path) -> None:
+    """A lock the model refuses (a symlink out of the repository) or cannot
+    read is neither the file's content nor an absent file."""
+    lock = with_lock(checkout)
+    outside = tmp_path / "outside.lock"
+    outside.write_text(LOCK, encoding="utf-8")
+    states = {"absent": route_digest(checkout)}
+    lock.symlink_to(outside)
+    states["a symlink out of the repository"] = route_digest(checkout)
+    lock.unlink()
+    lock.symlink_to(checkout.root / "nowhere")
+    states["a dangling symlink"] = route_digest(checkout)
+    lock.unlink()
+    checkout.write("uv.lock", LOCK)
+    states["a regular file"] = route_digest(checkout)
+    lock.chmod(0)
+    try:
+        states["unreadable"] = route_digest(checkout)
+    finally:
+        lock.chmod(0o644)
+    lock.unlink()
+    lock.mkdir()
+    states["a directory"] = route_digest(checkout)
+    assert None not in states.values()
+    assert len(set(states.values())) == len(states), states
+
+
+def test_a_lock_symlinked_out_of_the_repository_then_made_a_file_is_read_again(
+    checkout: Checkout, tmp_path: Path
+) -> None:
+    lock = with_lock(checkout)
+    outside = tmp_path / "outside.lock"
+    outside.write_text(LOCK, encoding="utf-8")
+    lock.symlink_to(outside)
+    git(checkout.root, "add", "-A")
+    linked = checkout.check()
+    assert linked.out == checkout.uncached().out
+    assert checkout.check().out == linked.out
+    lock.unlink()
+    checkout.write("uv.lock", LOCK)
+    git(checkout.root, "add", "-A")
+    builds = checkout.counted(checkout.check)
+    assert builds.di_builds == 1
+    assert checkout.check().out == checkout.uncached().out
+
+
 def test_di_rows_with_a_diagnostic_are_not_stored(checkout: Checkout) -> None:
     checkout.write(ITEMS_FILE, "def broken(:\n")
     first = checkout.counted(checkout.check)
