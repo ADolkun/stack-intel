@@ -111,7 +111,7 @@ class DocIgnore:
 
 @dataclass(frozen=True)
 class DocsConfig:
-    scope: tuple[str, ...]
+    scope: tuple[str, ...]  # empty: only the agent files are checked
     route_prefixes: tuple[str, ...]  # a mention may add or omit any of these
     reachability: Reachability | None  # without it there is no orphan check
     rules: tuple[DocRule, ...]
@@ -495,7 +495,9 @@ def _parse_ignore(table: _Table) -> DocIgnore:
 
 
 def _parse_docs(table: _Table) -> DocsConfig:
-    scope = table.strings("scope", required=True, relative=True)
+    # Rules and ignore entries alone leave the docs unchecked and tune the agent files.
+    only_tuning = all(table.peek(key) is None for key in ("scope", "route_prefixes", "reachability"))
+    scope = () if only_tuning else table.strings("scope", required=True, relative=True)
     prefixes = table.strings("route_prefixes")
     if bad := [p for p in prefixes if not p.startswith("/") or (len(p) > 1 and p.endswith("/"))]:
         raise table.fail(f"'route_prefixes' in {table.where}: {bad[0]!r} must start with '/' and not end with '/'")
