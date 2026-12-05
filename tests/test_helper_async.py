@@ -15,19 +15,23 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import pickle
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from stack_intel import ts_bridge
+from stack_intel import ts_bridge, verify
 
 BUN_ENV = "STACK_INTEL_TEST_BUN"
 PIDS_ENV = "STACK_INTEL_TEST_COMPILER_PIDS"
 EXIT_WITHIN_S = 5.0
+# The scripts look for their parent twice a second.
+ORPHAN_GONE_WITHIN_S = 2.0
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="needs POSIX signals and process ids")
 
@@ -126,7 +130,10 @@ def _wrapped_typescript(tmp_path: Path, real: Path, api_body: str | None, *, mod
             {
                 "name": "typescript",
                 "version": package["version"],
-                "exports": {specifier: f"./{name}" for specifier, name in modules.items()},
+                "exports": {
+                    **{specifier: f"./{name}" for specifier, name in modules.items()},
+                    "./package.json": "./package.json",
+                },
             }
         ),
         encoding="utf-8",
@@ -331,6 +338,113 @@ def test_a_helper_killed_at_the_timeout_leaves_no_idle_compiler(
         ts_bridge.run_helper(toolchain, "facts", {"files": [str(f) for f in files]}, timeout_s=3)
     assert info.value.step == "timeout"
     _assert_compilers_gone(pid_file, started=1)
+
+
+def _toolchain_under(runtime: str, toolchain: ts_bridge.Toolchain, typescript_dir: Path) -> ts_bridge.Toolchain:
+    """``toolchain`` with the ``runtime`` fixture's binary, so that its command is the one the bridge runs."""
+    kind: ts_bridge.RuntimeKind = "bun" if runtime == os.environ.get(BUN_ENV) else "node"
+    return dataclasses.replace(toolchain, runtime=runtime, runtime_kind=kind, typescript_dir=typescript_dir)
+
+
+@posix_only
+def test_an_oracle_killed_at_the_timeout_leaves_no_busy_compiler(
+    runtime: str,
+    typescript_toolchain: ts_bridge.Toolchain,
+    real_typescript: Path,
+    tmp_path: Path,
+    pid_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``verify`` kills an oracle that does not finish. Its compiler, stopped
+    here as one busy with a request is, does not see its stdin close: only the
+    kill of the oracle's whole process group ends it."""
+    source = tmp_path / "src"
+    source.mkdir()
+    _numbered_sources(source, 1)
+    fake = _wrapped_typescript(tmp_path, real_typescript, _NEVER_ANSWERS_AND_STAYS_BUSY)
+    monkeypatch.setenv(PIDS_ENV, str(pid_file))
+    monkeypatch.setattr(verify, "ORACLE_TIMEOUT_S", 3)
+    toolchain = _toolchain_under(runtime, typescript_toolchain, fake)
+    with pytest.raises(verify.CannotRun, match="TimeoutExpired"):
+        verify.run_oracle(
+            toolchain.runtime_argv(),
+            verify.ORACLES_DIR / "decl_oracle.cjs",
+            [str(fake), str(source), str(tmp_path / "out.json")],
+        )
+    _assert_compilers_gone(pid_file, started=1)
+
+
+# The Python process that starts a script the way the tool does, and waits for it.
+_BRIDGE = """
+import pickle, sys
+from stack_intel import ts_bridge, verify
+
+with open(sys.argv[1], "rb") as stream:
+    toolchain, oracle, arguments = pickle.load(stream)
+if oracle is None:
+    ts_bridge.run_helper(toolchain, "facts", arguments, timeout_s=120)
+else:
+    verify.run_oracle(toolchain.runtime_argv(), verify.ORACLES_DIR / oracle, arguments)
+"""
+
+
+def _parent(pid: int) -> int:
+    return int(subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, check=True).stdout)
+
+
+@posix_only
+@pytest.mark.parametrize("script", ["helper.cjs", "decl_oracle.cjs", "jsx_oracle.cjs"])
+def test_a_script_ends_with_its_compiler_when_the_python_process_that_started_it_is_killed(
+    script: str,
+    runtime: str,
+    typescript_toolchain: ts_bridge.Toolchain,
+    real_typescript: Path,
+    tmp_path: Path,
+    pid_file: Path,
+) -> None:
+    """A script leads a session of its own, so the kill of the Python process's
+    group (a client ending its MCP server) reaches neither the script nor its
+    compiler, and a killed process can pass nothing on. The script waits here
+    on a request that is never answered, and its compiler is stopped, so
+    neither would end by itself."""
+    source = tmp_path / "src"
+    source.mkdir()
+    files = [str(f) for f in _numbered_sources(source, 1)]
+    fake = _wrapped_typescript(tmp_path, real_typescript, _NEVER_ANSWERS_AND_STAYS_BUSY)
+    out = str(tmp_path / "out.json")
+    arguments = {
+        "helper.cjs": {"files": files},
+        "decl_oracle.cjs": [str(fake), str(source), out],
+        "jsx_oracle.cjs": [str(fake), str(tmp_path), "src", str(source), out],
+    }[script]
+    call = tmp_path / "call.pickle"
+    toolchain = _toolchain_under(runtime, typescript_toolchain, fake)
+    call.write_bytes(pickle.dumps((toolchain, None if script == "helper.cjs" else script, arguments)))
+    errors = tmp_path / "bridge-stderr.txt"
+    with errors.open("wb") as stderr:
+        bridge = subprocess.Popen(
+            [sys.executable, "-c", _BRIDGE, str(call)],
+            env={**os.environ, PIDS_ENV: str(pid_file)},
+            stdout=subprocess.DEVNULL,
+            stderr=stderr,
+            start_new_session=True,
+        )
+    try:
+        deadline = time.monotonic() + 30
+        while not _compiler_pids(pid_file) and bridge.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert bridge.poll() is None, errors.read_text(encoding="utf-8")
+        (compiler,) = _compiler_pids(pid_file)
+        client = _parent(compiler)
+        assert _parent(client) == bridge.pid
+        assert os.getsid(client) != os.getsid(bridge.pid), "the group kill below does not reach the script"
+    finally:
+        os.killpg(bridge.pid, signal.SIGKILL)
+        bridge.wait()
+    killed = time.monotonic()
+    while (_alive(client) or _alive(compiler)) and time.monotonic() - killed < ORPHAN_GONE_WITHIN_S:
+        time.sleep(0.02)
+    assert (_alive(client), _alive(compiler)) == (False, False), f"{script} or its compiler outlived the Python process"
 
 
 def test_facts_come_back_in_request_order_when_answers_do_not(

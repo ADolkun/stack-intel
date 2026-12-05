@@ -56,7 +56,13 @@ from stack_intel.config import Config, ConfigFile, NotConfigured, table_names
 from stack_intel.file_reads import read_regular_file, read_regular_text
 from stack_intel.oracles import compare_facts
 from stack_intel.terminal import printable_lines
-from stack_intel.ts_bridge import HelperError, Toolchain, ToolchainUnavailable, incomplete_toolchain_problem
+from stack_intel.ts_bridge import (
+    HelperError,
+    Toolchain,
+    ToolchainUnavailable,
+    incomplete_toolchain_problem,
+    run_in_own_session,
+)
 
 if TYPE_CHECKING:
     from stack_intel.cli import Context
@@ -598,20 +604,16 @@ def check_library_capture(s: Subject) -> Verdict:
 
 
 def run_oracle(runtime: Sequence[str], script: Path, args: Sequence[str]) -> None:
-    """Run an oracle script; ``runtime`` is `Toolchain.runtime_argv`."""
+    """Run an oracle script; ``runtime`` is `Toolchain.runtime_argv`.
+
+    An oracle runs the TypeScript compiler as a child, so it gets a session of
+    its own and a timeout kills both."""
     try:
-        proc = subprocess.run(
-            [*runtime, str(script), *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=ORACLE_TIMEOUT_S,
-            check=False,
-        )
+        proc = run_in_own_session([*runtime, str(script), *args], timeout=ORACLE_TIMEOUT_S)
     except (OSError, subprocess.SubprocessError) as exc:
         raise CannotRun(f"{script.name} could not run ({type(exc).__name__}: {exc})") from exc
     if proc.returncode != 0:
-        tail = (proc.stderr or proc.stdout).strip()[-1500:]
+        tail = (proc.stderr or proc.stdout).decode("utf-8", errors="replace").strip()[-1500:]
         raise CannotRun(f"{script.name} exited with code {proc.returncode}: {tail}")
 
 

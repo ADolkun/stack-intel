@@ -46,6 +46,16 @@ async function loadTypeScript(dir) {
     process.stderr.write(`decl_oracle: the compiler process exited (${signal || `code ${code}`})\n`);
     process.exit(1);
   });
+  // `verify` runs the oracle in a session of its own and can be killed without
+  // a chance to end it; a parent id that changed is the sign that it was. The
+  // compiler is killed, not left to see its stdin close: one busy with a
+  // request would not notice.
+  const parent = process.ppid;
+  setInterval(() => {
+    if (process.ppid === parent) return;
+    api.client.process.kill("SIGKILL");
+    process.exit(1);
+  }, 500).unref();
   return {
     version: requireFrom("typescript/package.json").version,
     SyntaxKind: K,

@@ -1,11 +1,12 @@
-"""Find Node and the helper's TypeScript, and run the TypeScript helper.
+"""Find the JavaScript runtime (Node.js or Bun) and the helper's TypeScript, and
+run the TypeScript helper.
 
 TypeScript is the helper's own pinned install (``stack-intel setup``, or the
 first use of a command or tool, puts it in the user cache shared by every
 checkout), or the directory named by ``STACK_INTEL_TYPESCRIPT_DIR``.
 
-The helper (``ts/helper.cjs``) is one-shot: each batch spawns one ``node``
-process, writes one JSON request to stdin and reads one JSON document from
+The helper (``ts/helper.cjs``) is one-shot: each batch spawns one process of
+the runtime, writes one JSON request to stdin and reads one JSON document from
 stdout. File lists travel over stdin, so no command line ever approaches the
 Windows 32k limit. The helper reaches the compiler through TypeScript's async
 API (``typescript/async``), the one that runs under Node and Bun alike.
@@ -637,15 +638,20 @@ def helper_digest() -> str:
 # ── Running the helper ───────────────────────────────────────────────────
 
 
-def _run_in_own_session(
-    cmd: list[str], *, input: bytes, timeout: float, cwd: str, creationflags: int
+def run_in_own_session(
+    cmd: list[str], *, input: bytes | None = None, timeout: float, cwd: str | None = None, creationflags: int = 0
 ) -> subprocess.CompletedProcess[bytes]:
     """``subprocess.run`` with the output captured, for a process that starts
-    processes of its own: the helper runs the TypeScript compiler as a child.
+    processes of its own: the helper and the oracles run the TypeScript compiler
+    as a child.
 
     The child leads a new session, so when the wait ends early (a timeout, an
     interrupt) the whole process group is killed. ``subprocess.run`` kills only
-    the process it started, which leaves a busy compiler running with no reader."""
+    the process it started, which leaves a busy compiler running with no reader.
+
+    A signal sent to this process's group no longer reaches the child, and no
+    signal can be passed on when this process is killed outright; the scripts
+    watch for that themselves and end when their parent is gone."""
     with subprocess.Popen(
         cmd,
         stdin=subprocess.PIPE,
@@ -681,7 +687,7 @@ def run_helper(
     request: dict,
     *,
     timeout_s: float,
-    run: Callable[..., Any] = _run_in_own_session,
+    run: Callable[..., Any] = run_in_own_session,
 ) -> dict:
     """Run one helper batch and return its parsed response.
 

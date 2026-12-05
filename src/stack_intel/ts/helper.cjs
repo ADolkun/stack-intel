@@ -14,6 +14,7 @@ const { killCompilers } = require("./tsapi.cjs");
 
 const PROTOCOL = 1;
 const MODES = { facts: "facts.cjs", routes: "routes.cjs" };
+const PARENT_CHECK_MS = 500;
 
 // Writes `text` and exits with `code` once the stream has taken it. Every path
 // out of the helper ends here: a compiler process or a request still pending
@@ -30,6 +31,20 @@ function finish(code, stream, text) {
 
 function fail(err) {
   finish(1, process.stderr, `helper: request failed: ${(err && err.stack) || err}\n`);
+}
+
+// The bridge starts the helper in a session of its own, so a signal sent to
+// the bridge's process group does not arrive here, and a bridge that is
+// killed outright can pass nothing on. A parent id that changed is the one
+// sign a process gets that its parent is gone, and then nobody is left to
+// read the answer. The timer is unreferenced: it never keeps the helper alive.
+function exitWithParent() {
+  const parent = process.ppid;
+  setInterval(() => {
+    if (process.ppid === parent) return;
+    killCompilers();
+    process.exit(1);
+  }, PARENT_CHECK_MS).unref();
 }
 
 function loadMode(mode) {
@@ -61,6 +76,7 @@ async function handle(raw) {
 }
 
 function main() {
+  exitWithParent();
   // An error no request code awaits (a stream error, a stray rejection) leaves like any other failure.
   process.on("uncaughtException", fail);
   process.on("unhandledRejection", fail);
