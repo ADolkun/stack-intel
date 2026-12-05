@@ -741,8 +741,14 @@ class _Run:
             return []
         out: list[Draft] = []
         if "paths" in checks:
-            paths = (self.paths.project_path(doc, token, line) for line, token in agent_json.project_paths(doc, text))
-            out.extend(draft for draft in paths if draft is not None)
+            for line, token, unproven in agent_json.project_paths(doc, text):
+                draft = self.paths.project_path(doc, token, line)
+                if draft is None:
+                    continue
+                if unproven is not None and draft.status in BROKEN_STATUSES:
+                    draft.pending = ()
+                    draft.set("not_checked", unproven, checked=False)
+                out.append(draft)
         if "commands" in checks:
             for line, allowed in agent_json.allowed_commands(doc, text):
                 command, prefix = agent_json.split_allowed(allowed)

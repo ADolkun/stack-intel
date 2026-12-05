@@ -69,7 +69,7 @@ PROJECT = "$CLAUDE_PROJECT_DIR"
     ],
 )
 def test_a_script_named_through_a_project_variable_is_a_reference(command: str, tokens: list[str]) -> None:
-    assert [token for _, token in agent_json.project_paths(SETTINGS, hooks(command))] == tokens
+    assert [found.token for found in agent_json.project_paths(SETTINGS, hooks(command))] == tokens
 
 
 @pytest.mark.parametrize(
@@ -106,14 +106,14 @@ def test_other_commands_are_no_script_reference(command: str) -> None:
 def test_an_arguments_first_word_is_not_the_command() -> None:
     server = mcp("node", f"{PROJECT}/server/run", "${workspaceFolder}/server/index.js", "${workspaceFolder}/data/x.db")
     assert [
-        token for _, token in agent_json.project_paths(".vscode/mcp.json", server.replace("mcpServers", "servers"))
+        found.token for found in agent_json.project_paths(".vscode/mcp.json", server.replace("mcpServers", "servers"))
     ] == ["${workspaceFolder}/server/index.js"]
 
 
 def test_the_command_of_an_mcp_server_is_checked_in_each_mcp_file() -> None:
     for rel, key in ((".mcp.json", "mcpServers"), (".github/mcp.json", "mcpServers"), (".vscode/mcp.json", "servers")):
         found = agent_json.project_paths(rel, mcp("${workspaceFolder}/tools/mcp.py", key=key))
-        assert [token for _, token in found] == ["${workspaceFolder}/tools/mcp.py"], rel
+        assert [path.token for path in found] == ["${workspaceFolder}/tools/mcp.py"], rel
 
 
 def test_a_bare_copilot_server_map_is_read() -> None:
@@ -130,7 +130,7 @@ def test_copilot_hooks_are_read_by_bash_and_powershell() -> None:
             },
         }
     )
-    assert [token for _, token in agent_json.project_paths(".github/hooks/h.json", text)] == [
+    assert [found.token for found in agent_json.project_paths(".github/hooks/h.json", text)] == [
         f"{PROJECT}/a.sh",
         f"{PROJECT}/b.ps1",
     ]
@@ -154,8 +154,8 @@ def test_text_that_is_not_the_expected_shape_gives_no_reference(text: str) -> No
 def test_the_line_of_a_hook_is_the_line_of_its_command() -> None:
     text = hooks(f"{PROJECT}/a.sh", f"{PROJECT}/b.sh", f"{PROJECT}/a.sh")
     found = agent_json.project_paths(SETTINGS, text)
-    assert [line for line, _ in found] == [9, 13, 17]
-    assert [token for _, token in found] == [f"{PROJECT}/a.sh", f"{PROJECT}/b.sh", f"{PROJECT}/a.sh"]
+    assert [path.line for path in found] == [9, 13, 17]
+    assert [path.token for path in found] == [f"{PROJECT}/a.sh", f"{PROJECT}/b.sh", f"{PROJECT}/a.sh"]
 
 
 # ── Script paths: resolution ─────────────────────────────────────────────
@@ -228,6 +228,108 @@ def test_a_user_rule_without_paths_turns_the_script_check_off(tmp_path: Path) ->
     )
     root = repo(tmp_path, {SETTINGS: hooks(f"{PROJECT}/.claude/hooks/gone.sh"), "docs/a.md": "# A\n"}, config)
     assert refs(root, SETTINGS) == []
+
+
+# ── Script paths: what a miss proves ─────────────────────────────────────
+
+Q = f'"{PROJECT}"'
+
+
+def unproven(command: str) -> list[tuple[str, bool]]:
+    found = agent_json.project_paths(SETTINGS, hooks(command))
+    return [(path.token.removeprefix(f"{PROJECT}/"), path.unproven is not None) for path in found]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"test -x {Q}/hooks/x.sh && {Q}/hooks/x.sh || true",
+        f"[ -f {Q}/hooks/x.sh ] && {Q}/hooks/x.sh",
+        f"[[ -x {Q}/hooks/x.sh ]] && {Q}/hooks/x.sh",
+        f"! test -e {Q}/hooks/x.sh || {Q}/hooks/x.sh",
+        f"{Q}/hooks/x.sh || true",
+        f"{Q}/hooks/x.sh 2>/dev/null || :",
+        f"true # {Q}/hooks/x.sh",
+        f"echo x > {Q}/hooks/x.sh && {Q}/hooks/x.sh",
+        f"echo x >> {Q}/hooks/x.sh; {Q}/hooks/x.sh",
+        f"printf x | tee {Q}/hooks/x.sh && {Q}/hooks/x.sh",
+        f"cp /tmp/x.sh {Q}/hooks/x.sh && {Q}/hooks/x.sh",
+        f"mv /tmp/x.sh {Q}/hooks/x.sh && {Q}/hooks/x.sh",
+        f"ln -s /tmp/x.sh {Q}/hooks/x.sh && {Q}/hooks/x.sh",
+        f"curl -o {Q}/hooks/x.sh https://example.com/x.sh && chmod +x {Q}/hooks/x.sh && {Q}/hooks/x.sh",
+    ],
+)
+def test_a_script_that_the_command_guards_makes_or_tolerates_proves_nothing(command: str) -> None:
+    assert unproven(command) == [("hooks/x.sh", True)]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"{Q}/hooks/x.sh",
+        f"{Q}/hooks/x.sh && echo done",
+        f"{Q}/hooks/x.sh || echo failed",
+        f"{Q}/hooks/x.sh --flag true",
+        f'echo "#" && {Q}/hooks/x.sh',
+        f"echo a#b && {Q}/hooks/x.sh",
+        f"cp {Q}/hooks/x.sh /tmp/",
+        f"chmod +x {Q}/hooks/x.sh",
+        f"test -x /bin/sh && {Q}/hooks/x.sh",
+        f"echo x > {Q}/hooks/y.sh && {Q}/hooks/x.sh",
+        f"{Q}/hooks/x.sh; true",
+        f"true\n# {Q}/hooks/y.sh\n{Q}/hooks/x.sh",
+    ],
+)
+def test_a_plain_script_launch_still_proves_its_absence(command: str) -> None:
+    assert ("hooks/x.sh", False) in unproven(command)
+
+
+def test_only_the_statement_with_the_tolerated_failure_is_unproven() -> None:
+    assert unproven(f"{Q}/a.sh; {Q}/b.sh || true") == [("a.sh", False), ("b.sh", True)]
+
+
+def test_each_script_of_a_command_is_one_reference() -> None:
+    assert unproven(f"test -x {Q}/a.sh && {Q}/a.sh && {Q}/b.sh && {Q}/b.sh") == [("a.sh", True), ("b.sh", False)]
+
+
+def test_a_script_both_in_a_comment_and_run_is_judged_by_the_run() -> None:
+    assert unproven(f"{Q}/a.sh # {Q}/a.sh") == [("a.sh", False)]
+    assert unproven(f"true # {Q}/a.sh\n{Q}/a.sh") == [("a.sh", False)]
+
+
+def test_every_reference_of_a_command_is_on_the_commands_line() -> None:
+    text = hooks("true", f"{Q}/a.sh && {Q}/b.sh && {Q}/c.sh", f"{Q}/a.sh && {Q}/b.sh")
+    found = agent_json.project_paths(SETTINGS, text)
+    assert [(path.line, path.token.rsplit("/", 1)[1]) for path in found] == [
+        (13, "a.sh"),
+        (13, "b.sh"),
+        (13, "c.sh"),
+        (17, "a.sh"),
+        (17, "b.sh"),
+    ]
+
+
+def test_a_script_the_command_guards_is_not_checked(tmp_path: Path) -> None:
+    command = f"test -x {Q}/.claude/hooks/opt.sh && {Q}/.claude/hooks/opt.sh || true"
+    root = repo(tmp_path, {SETTINGS: hooks(command)})
+    assert refs(root, SETTINGS) == [(9, "path", f"{PROJECT}/.claude/hooks/opt.sh", "not_checked")]
+    out, err = io.StringIO(), io.StringIO()
+    assert doc_check.check(make_runtime(root, FakeAnalyzers(), code_files=[]), out, err) == 0
+
+
+def test_the_reason_a_script_is_not_checked_is_given(tmp_path: Path) -> None:
+    root = repo(tmp_path, {SETTINGS: hooks(f"true # {Q}/old.sh", f"echo x > {Q}/s.sh && {Q}/s.sh")})
+    report = make_runtime(root, FakeAnalyzers(), code_files=[]).get_doc_report().report
+    assert [(r.status, r.detail, r.checked) for r in report.docs[SETTINGS].references] == [
+        ("not_checked", "a shell comment", False),
+        ("not_checked", "the command makes it before it runs", False),
+    ]
+
+
+def test_a_script_that_exists_stays_ok_when_it_is_guarded(tmp_path: Path) -> None:
+    command = f"test -x {Q}/hooks/x.sh && {Q}/hooks/x.sh"
+    root = repo(tmp_path, {SETTINGS: hooks(command), "hooks/x.sh": "#!/bin/sh\n"})
+    assert [r[3] for r in refs(root, SETTINGS)] == ["ok"]
 
 
 # ── Allowed commands: extraction ─────────────────────────────────────────
