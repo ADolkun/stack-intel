@@ -544,10 +544,10 @@ COPY = include_model.for_version("0.135.2", source=None)
 FASTAPI = "from fastapi import APIRouter, FastAPI\n"
 
 
-def frontend_call(path: str, *, method: str = "GET") -> dict[str, Any]:
+def frontend_call(path: str, *, method: str = "GET", line: int = 1) -> dict[str, Any]:
     return {
         "file": "frontend/lib/api.ts",
-        "line": 1,
+        "line": line,
         "column": 10,
         "is_test": False,
         "kind": "call",
@@ -570,7 +570,10 @@ def real_app(server: SimpleNamespace, files: dict[str, str], *called: str) -> No
     model = build_backend_model(server.repo, "pkg", "pkg.main:app", server.repo, include_model=COPY)
     server.fakes.di = di_map.build_di(model)
     scan = route_map.FrontendScan(
-        calls=[frontend_call(path) for path in called], problems=[], files_scanned=1, typescript_version="6"
+        calls=[frontend_call(path, line=n) for n, path in enumerate(called, 1)],
+        problems=[],
+        files_scanned=1,
+        typescript_version="6",
     )
     server.fakes.routes = route_map.build_routes(model, scan)
 
@@ -819,3 +822,174 @@ def test_the_source_is_read_once_per_analysis(server: SimpleNamespace, monkeypat
         mcp_server.route_match(path=WIDGETS_PATH)
         mcp_server.di_deps(path=WIDGETS_PATH)
     assert len(reads) == 2, "once for the routes analysis and once for the DI analysis"
+
+
+# ── An unresolved include and the paths it can add routes at ─────────────
+
+PREFIXED = {
+    "pkg/main.py": FASTAPI
+    + """\
+import auth_lib
+from pkg.items import router as items_router
+from pkg.users import router as users_router
+
+app = FastAPI()
+app.include_router(auth_lib.router, prefix="/auth")
+app.include_router(items_router, prefix="/api")
+app.include_router(users_router)
+""",
+    "pkg/items.py": FASTAPI
+    + """\
+router = APIRouter()
+
+
+@router.get("/items")
+def items(): ...
+""",
+    "pkg/users.py": FASTAPI
+    + """\
+router = APIRouter()
+
+
+@router.get("/auth/me")
+def me(): ...
+
+
+@router.get("/authz/x")
+def authz(): ...
+""",
+}
+UNRESOLVED_LINE = "ⓘ may affect this answer: unresolved_include at pkg/main.py:"
+
+
+def test_a_path_under_the_prefix_of_an_unresolved_include_shows_it_and_others_do_not(server: SimpleNamespace) -> None:
+    real_app(server, PREFIXED, "/api/items", "/auth/me", "/authz/x")
+    assert "ⓘ" not in mcp_server.route_match(path="/api/items")
+    assert lead(mcp_server.route_match(path="/auth/me")).startswith(UNRESOLVED_LINE)
+    assert "ⓘ" not in mcp_server.route_match(path="/authz/x")
+    prefixes = {
+        x["line"]: x["prefix"]
+        for x in j(mcp_server.route_match(path="/authz/x", output_format="json"))["analysis_limitations"]
+        if x["kind"] == "unresolved_include"
+    }
+    assert prefixes == {7: "/auth"}
+
+
+def test_a_path_that_matches_nothing_names_the_include_only_when_it_is_under_the_prefix(
+    server: SimpleNamespace,
+) -> None:
+    real_app(server, PREFIXED)
+    under = mcp_server.route_match(path="/auth/none")
+    assert "1 include is unresolved (pkg/main.py:" in under
+    assert "1 include is unresolved" not in mcp_server.route_match(path="/authz/none")
+    assert "1 include is unresolved" not in mcp_server.route_match(path="/api/none")
+    loose = mcp_server.route_match(path="/none", match="suffix")
+    assert "1 include is unresolved" in loose, "a loose path may be under any prefix"
+
+
+def test_a_parameter_in_the_path_may_be_under_any_prefix(server: SimpleNamespace) -> None:
+    real_app(server, PREFIXED)
+    assert "1 include is unresolved" in mcp_server.route_match(path="/{part}/none")
+
+
+def test_questions_that_are_not_about_a_path_keep_the_include(server: SimpleNamespace) -> None:
+    real_app(server, PREFIXED, "/api/items")
+    assert lead(mcp_server.route_match()).startswith(UNRESOLVED_LINE)
+    assert lead(mcp_server.route_match(handler="items")).startswith(UNRESOLVED_LINE)
+    assert lead(mcp_server.di_deps(path="/api/items")).startswith(UNRESOLVED_LINE)
+    assert lead(mcp_server.di_deps()).startswith(UNRESOLVED_LINE)
+    assert lead(mcp_server.di_reverse("items")).startswith(UNRESOLVED_LINE) or "ⓘ" not in mcp_server.di_reverse("items")
+
+
+def test_an_include_under_a_router_with_a_dynamic_prefix_is_kept_for_every_path(server: SimpleNamespace) -> None:
+    files = {
+        "pkg/main.py": FASTAPI
+        + """\
+from pkg.items import router as items_router
+
+app = FastAPI()
+app.include_router(items_router, prefix="/api")
+""",
+        "pkg/items.py": FASTAPI
+        + """\
+import auth_lib
+import settings
+
+router = APIRouter(prefix=settings.PREFIX)
+router.include_router(auth_lib.router, prefix="/auth")
+
+
+@router.get("/items")
+def items(): ...
+""",
+    }
+    real_app(server, files, "/api/x/items")
+    payload = j(mcp_server.route_match(path="/api/x/items", output_format="json"))
+    assert [x["prefix"] for x in payload["analysis_limitations"] if x["kind"] == "unresolved_include"] == [None]
+    assert lead(mcp_server.route_match(path="/api/x/items")).startswith("ⓘ may affect this answer: unresolved_include")
+    assert "1 include is unresolved" in mcp_server.route_match(path="/somewhere/else")
+
+
+NESTED_PREFIX = {
+    "pkg/main.py": FASTAPI
+    + """\
+from pkg.api import router as api_router
+
+app = FastAPI()
+app.include_router(api_router, prefix="/api")
+""",
+    "pkg/api.py": FASTAPI
+    + """\
+import lib
+
+router = APIRouter()
+router.include_router(lib.make(), prefix="/v1")
+
+
+@router.get("/v1/x")
+def one(): ...
+
+
+@router.get("/v2/x")
+def two(): ...
+""",
+}
+
+
+def test_the_prefix_of_a_nested_include_is_every_prefix_above_it_and_its_own(server: SimpleNamespace) -> None:
+    real_app(server, NESTED_PREFIX, "/api/v1/x", "/api/v2/x")
+    assert lead(mcp_server.route_match(path="/api/v1/x")).startswith("ⓘ may affect this answer: unresolved_include")
+    assert "ⓘ" not in mcp_server.route_match(path="/api/v2/x")
+    payload = j(mcp_server.route_match(path="/api/v2/x", output_format="json"))
+    assert [x["prefix"] for x in payload["analysis_limitations"] if x["kind"] == "unresolved_include"] == ["/api/v1"]
+
+
+def test_unmatched_calls_outside_the_prefix_do_not_show_the_include(server: SimpleNamespace) -> None:
+    real_app(server, PREFIXED, "/other/b")
+    assert UNRESOLVED_LINE not in mcp_server.route_unmatched(side="frontend")
+
+
+def test_an_unmatched_call_under_the_prefix_shows_the_include_on_the_frontend_side_only(
+    server: SimpleNamespace,
+) -> None:
+    real_app(server, PREFIXED, "/other/b", "/auth/a")
+    assert UNRESOLVED_LINE in mcp_server.route_unmatched(side="frontend")
+    assert UNRESOLVED_LINE not in mcp_server.route_unmatched(side="backend")
+
+
+@pytest.mark.parametrize(
+    ("path", "prefix", "expected"),
+    [
+        ("/auth", "/auth", True),
+        ("/auth/x", "/auth", True),
+        ("/auth/", "/auth", True),
+        ("/authz", "/auth", False),
+        ("/auth", "/auth/v1", False),
+        ("/api/v1/x", "/api/{version}", True),
+        ("/{part}/x", "/auth", True),
+        ("/anything", "", True),
+        ("/api/<unresolved: x>/y", "/auth", True),
+    ],
+)
+def test_a_path_is_under_a_prefix_by_whole_segments(path: str, prefix: str, expected: bool) -> None:
+    assert queries.path_under_prefix(path, prefix) is expected

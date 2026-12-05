@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from stack_intel import problems, route_paths, route_strings
+from stack_intel.backend_model import UNRESOLVED_PATH_PART
 from stack_intel.limitation_sites import Conditions
 from stack_intel.symbol_resolve import file_hint_matches
 from stack_intel.terminal import printable
@@ -195,7 +196,10 @@ class AnswerScope:
     ``route_lines`` the `def` line of every live route by file, which bounds
     where a route's decorators can start. ``routers`` maps a router id to the
     file and line that define it. ``claimed`` is every place any route of the
-    analysis lists as deciding whether it runs (``mount_sites``).
+    analysis lists as deciding whether it runs (``mount_sites``). ``paths`` are
+    the route paths a path-specific answer is about (None: the answer is not
+    about a path), which an unresolved include with a known prefix is checked
+    against.
     """
 
     types: frozenset[str]
@@ -204,6 +208,7 @@ class AnswerScope:
     route_lines: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
     routers: Mapping[str, tuple[str, int]] = field(default_factory=dict)
     claimed: frozenset[tuple[str, int]] = frozenset()
+    paths: tuple[str, ...] | None = None
 
     def on_chain(self, lim: Mapping) -> bool:
         file, line = lim.get("file"), lim.get("line")
@@ -275,7 +280,7 @@ def relevance_of(scope: AnswerScope, limitations: Sequence[Mapping], conditions:
         kind = lim.get("kind")
         types = RELEVANT_KINDS.get(kind) if isinstance(kind, str) else None
         if types is None or types & scope.types:
-            flags[i] = True
+            flags[i] = scope.paths is None or _could_add_route(lim, scope.paths)
         elif kind in problems.MOUNT_STATE_KINDS:
             mount_state[i] = problems.MOUNT_STATE_KINDS[kind]
         elif scope.on_chain(lim):
@@ -303,6 +308,24 @@ def relevance_of(scope: AnswerScope, limitations: Sequence[Mapping], conditions:
         if flags[i] and (c := conditions.get(_place(limitations[i]) or ("", 0)))
     }
     return Relevance(tuple(limitations), tuple(flags), mounts, phrases)
+
+
+def path_under_prefix(path: str, prefix: str) -> bool:
+    """Whether a route at ``path`` could come from an include mounted at ``prefix``: the path equals the
+    prefix or continues it after a ``/``. A parameter on either side matches any segment, and a path with a
+    part the analysis could not evaluate may be anywhere."""
+    if not prefix or UNRESOLVED_PATH_PART in path:
+        return True
+    wanted, found = route_paths.split_segments(prefix), route_paths.split_segments(path)
+    return len(found) >= len(wanted) and all(
+        a == b or "{" in a or "{" in b for a, b in zip(found, wanted, strict=False)
+    )
+
+
+def _could_add_route(lim: Mapping, paths: Sequence[str]) -> bool:
+    """Whether an unresolved include may add a route at one of ``paths``; any other limitation may."""
+    prefix = lim.get("prefix") if lim.get("kind") == "unresolved_include" else None
+    return prefix is None or any(path_under_prefix(path, prefix) for path in paths)
 
 
 def mount_phrase(state: str, sites: Sequence[Mapping], conditions: Conditions) -> str:
@@ -345,7 +368,13 @@ def report_limitations(data: Mapping, types: Iterable[str], rows: Iterable[Mappi
     return relevance_of(route_scope(data, types, rows), data["analysis_limitations"]).relevant
 
 
-def route_scope(data: Mapping, types: Iterable[str], rows: Iterable[Mapping], files: Iterable[str] = ()) -> AnswerScope:
+def route_scope(
+    data: Mapping,
+    types: Iterable[str],
+    rows: Iterable[Mapping],
+    files: Iterable[str] = (),
+    paths: Iterable[str] | None = None,
+) -> AnswerScope:
     """An `AnswerScope` over ``rows``, with the route and router positions ``data`` (DI or routes JSON) holds."""
     lines: dict[str, list[int]] = {}
     for r in [*data.get("routes", ()), *data.get("backend_routes", ()), *data.get("library_routes", ())]:
@@ -357,6 +386,7 @@ def route_scope(data: Mapping, types: Iterable[str], rows: Iterable[Mapping], fi
         route_lines={f: tuple(sorted(set(n))) for f, n in lines.items()},
         routers={r["id"]: (r["file"], r["line"]) for r in data.get("routers", ())},
         claimed=frozenset(key for r in every_route(data) for key in _site_keys(r)),
+        paths=None if paths is None else tuple(paths),
     )
 
 
@@ -1175,14 +1205,19 @@ def route_match(
             backend=shown,
             frontend_problem=frontend_problem_text(unavailable),
             gaps=gaps,
-            relevance=scoped(data, route_scope(data, kinds, shown.items), conditions),
+            relevance=scoped(
+                data,
+                route_scope(data, kinds, shown.items, paths=_asked(query, [r["path"] for r in backend])),
+                conditions,
+            ),
         )
     pairs = [m for m in data["matches"] if _pair_matches(m, query)]
     if pairs:
         shown = page(pairs, limit)
         rows = _backend_rows(data, (m["backend"] for m in shown.items))
         frontend_files = {m["frontend"]["file"] for m in shown.items}
-        found = scoped(data, route_scope(data, {ROUTE}, rows, frontend_files), conditions)
+        paths = _asked(query, [m["backend"]["path"] for m in pairs])
+        found = scoped(data, route_scope(data, {ROUTE}, rows, frontend_files, paths), conditions)
         return RouteMatches(query=query, matches=shown, gaps=gaps, relevance=found)
     backend_orphans = [r for r in data["backend_only"] if _orphan_matches_backend(r, query)]
     named_orphans = [r for r in data["backend_only_string_referenced"] if _orphan_matches_backend(r, query)]
@@ -1192,16 +1227,28 @@ def route_match(
         frontend_page = page(frontend_orphans, limit)
         rows = _backend_rows(data, [*backend_page.items, *named_page.items])
         files = {c["file"] for c in frontend_page.items}
+        paths = _asked(query, [r["path"] for r in (*backend_orphans, *named_orphans, *frontend_orphans)])
         return RouteOrphans(
             query=query,
             backend=backend_page,
             frontend=frontend_page,
             gaps=gaps,
             string_referenced=named_page,
-            relevance=scoped(data, route_scope(data, {ROUTE_LIST}, rows, files), conditions),
+            relevance=scoped(data, route_scope(data, {ROUTE_LIST}, rows, files, paths), conditions),
         )
-    missing = scoped(data, route_scope(data, {ROUTE_MISSING}, ()), conditions)
+    missing = scoped(data, route_scope(data, {ROUTE_MISSING}, (), paths=_asked(query, [])), conditions)
     return RouteNoMatch(query=query, hints=_route_no_match_hints(data, query), gaps=gaps, relevance=missing)
+
+
+def _asked(query: RouteQuery, found: Sequence[str]) -> list[str] | None:
+    """The paths a path query is about, for an unresolved include's prefix to be checked against: the paths
+    found, or the asked path itself when nothing was found and it is exact. None for a query that names no
+    path, and for a loose one, whose path may be any part of a route's."""
+    if query.path is None:
+        return None
+    if found:
+        return list(found)
+    return [query.path] if query.match == "exact" else None
 
 
 def _route_summary(data: Mapping, unavailable: Mapping | None, conditions: Conditions | None = None) -> RouteSummary:
@@ -1272,7 +1319,8 @@ def route_unmatched(
     frontend = page(list(data["frontend_only"]), limit) if side in ("frontend", "both") else None
     shown = [*(backend.items if backend else ()), *(named.items if named else ())]
     files = {c["file"] for c in frontend.items} if frontend else set()
-    scope = route_scope(data, {ROUTE_LIST}, _backend_rows(data, shown), files)
+    calls = [c["path"] for c in data["frontend_only"]] if side in ("frontend", "both") else []
+    scope = route_scope(data, {ROUTE_LIST}, _backend_rows(data, shown), files, calls)
     return UnmatchedRoutes(
         side=side,
         backend=backend,
