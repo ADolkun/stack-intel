@@ -20,6 +20,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - Requires markdown-it-py 4.3.0 or newer, which fixes quadratic-time parsing of crafted Markdown that could stall `doc-check`. It also follows CommonMark more closely (code spans in link text, HTML blocks in list items, lowercase `<!doctype>`), so `doc-check` may report a reference it used to miss, or stop reporting one. PyYAML 6.0.4 or newer, the release the tests run against.
 - The `not_configured` limitation message no longer repeats the config path, which is already its `file`: `no [backend] table: route references are not checked ...`.
 - The app is imported with `TMPDIR`, `TMP` and `TEMP` set to a directory removed after the run, instead of the inherited `TMPDIR`, so temporary files it leaves behind do not pile up. A value in `[backend.capture] env` still wins.
+- Each command imports only its own module: `stack-intel doc-check` no longer loads the MCP server and its dependencies (`doc-check --help` takes 0.13 s instead of 0.42 s), and `--help` loads none. Help text and error messages are unchanged.
+- The docs check lists the repository with one `git ls-files` fewer when it has no submodule, and no longer runs a call that git 2.34 refuses.
 
 ### Fixed
 

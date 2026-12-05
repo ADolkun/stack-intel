@@ -259,7 +259,10 @@ def _staged_by_hand(directory: Path, prefix: str = "") -> list[tuple[str, str]]:
     return entries
 
 
-def _staged_recursive(repo_root: Path) -> list[tuple[str, str]]:
+def _staged_recursive(repo_root: Path, top: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    # Without a gitlink there is nothing to recurse into: the listings are identical.
+    if not any(mode == _GITLINK_MODE for mode, _ in top):
+        return top
     try:
         return _staged(_run_git(repo_root, "ls_tracked_recursive"))
     except RepoFilesError as exc:
@@ -270,8 +273,8 @@ def _staged_recursive(repo_root: Path) -> list[tuple[str, str]]:
 
 def list_repo_files(repo_root: Path) -> RepoFiles:
     """List the checkout's git-visible paths. Raises ``RepoFilesError``."""
-    recursive = _staged_recursive(repo_root)
     top = _staged(_run_git(repo_root, "ls_tracked_top"))
+    recursive = _staged_recursive(repo_root, top)
     untracked = _split_z(_run_git(repo_root, "ls_untracked"))
     deleted = set(_split_z(_run_git(repo_root, "ls_deleted")))
     for sub in _initialized_submodules(repo_root, top, recursive):

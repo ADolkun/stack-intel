@@ -10,8 +10,9 @@ below that provides two functions:
   repository or config file, and ``context`` is ``None``.
 
 The table lists the planned interface; ``--help`` shows only the commands whose
-module exists. Modules are imported to register their options, so a heavy
-import belongs inside ``run``.
+module exists. A module is imported to register its options only when its
+command is parsed, so ``--help`` and the other commands never pay for it; a
+heavy import still belongs inside ``run``.
 """
 
 from __future__ import annotations
@@ -23,9 +24,10 @@ import importlib.util
 import subprocess
 import sys
 import traceback
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, overload
 
 from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, GIT_TIMEOUT_S
 from stack_intel.config import Config, ConfigError, load_config
@@ -104,13 +106,35 @@ class _VersionAction(argparse.Action):
         parser.exit()
 
 
+class _CommandParser(argparse.ArgumentParser):
+    """A subcommand parser that imports its module for the options only when it parses."""
+
+    def __init__(self, *, module: str | None = None, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._module = module
+
+    @overload
+    def parse_known_args(
+        self, args: Iterable[str] | None = None, namespace: None = None
+    ) -> tuple[argparse.Namespace, list[str]]: ...
+    @overload
+    def parse_known_args[N](self, args: Iterable[str] | None, namespace: N) -> tuple[N, list[str]]: ...
+    @overload
+    def parse_known_args[N](self, *, namespace: N) -> tuple[N, list[str]]: ...
+    def parse_known_args(self, args=None, namespace=None):
+        if self._module is not None:
+            importlib.import_module(f"stack_intel.{self._module}").add_arguments(self)
+            self._module = None
+        return super().parse_known_args(args, namespace)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    common = argparse.ArgumentParser(add_help=False)
+    common = _CommandParser(add_help=False)
     common.add_argument("--repo-root", type=Path, help="repository to analyze (default: the current git work tree)")
     common.add_argument("--config", type=Path, help="config file (default: <repo-root>/.stack-intel/config.toml)")
     parser = argparse.ArgumentParser(prog="stack-intel", description=__doc__.splitlines()[0])
     parser.add_argument("--version", action=_VersionAction)
-    commands = parser.add_subparsers(dest="command", required=True, metavar="command")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="command", parser_class=_CommandParser)
     commands.add_parser("config-check", parents=[common], help="validate the config file")
     groups: dict[str, argparse._SubParsersAction] = {}
     for name, (module, help_text) in _available().items():
@@ -119,8 +143,7 @@ def build_parser() -> argparse.ArgumentParser:
             groups[group] = commands.add_parser(group, help=f"{group} commands").add_subparsers(
                 dest="subcommand", required=True, metavar="subcommand"
             )
-        sub = (groups[group] if group else commands).add_parser(leaf, parents=[common], help=help_text)
-        importlib.import_module(f"stack_intel.{module}").add_arguments(sub)
+        sub = (groups[group] if group else commands).add_parser(leaf, parents=[common], help=help_text, module=module)
         sub.set_defaults(handler=module)
     return parser
 

@@ -352,6 +352,39 @@ def test_submodule_listings_use_fixed_argv_with_the_submodule_as_cwd(
     assert in_sub == {commands["ls_tracked_top"], commands["ls_deleted"], commands["ls_untracked"]}
 
 
+def _recorded_git_commands(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    calls: list[tuple[str, ...]] = []
+    real_run = subprocess.run
+
+    def recording_run(argv, **kwargs):
+        calls.append(tuple(argv))
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(repo_files.subprocess, "run", recording_run)
+    return calls
+
+
+def test_a_repository_without_submodules_is_listed_without_the_recursive_call(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _recorded_git_commands(monkeypatch)
+    files = list_repo_files(repo)
+    assert repo_files._GIT_COMMANDS["ls_tracked_recursive"] not in calls
+    assert len(calls) == 3
+    assert {"docs/guide.md", "backend/app/main.py"} <= files.tracked
+
+
+def test_a_repository_with_a_submodule_still_runs_the_recursive_call(
+    tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sub = committed_repo(tmp_path / "sub", {"a.md": "a\n"})
+    add_submodule(repo, sub, "ext")
+    calls = _recorded_git_commands(monkeypatch)
+    files = list_repo_files(repo)
+    assert calls.count(repo_files._GIT_COMMANDS["ls_tracked_recursive"]) == 1
+    assert "ext/a.md" in files.tracked
+
+
 def test_git_failure_inside_a_submodule_raises_with_stderr(
     tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
