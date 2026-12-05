@@ -352,7 +352,7 @@ def _repo_path(path: str) -> str | None:
 
 # ── Links ────────────────────────────────────────────────────────────────
 
-_LINE_FRAGMENT = re.compile(r"L(\d+)(?:-L(\d+))?")
+_LINE_FRAGMENT = re.compile(r"L(\d+)(?:C\d+)?(?:-L(\d+)(?:C\d+)?)?")
 
 
 def _is_plain_view(href_path: str) -> bool:

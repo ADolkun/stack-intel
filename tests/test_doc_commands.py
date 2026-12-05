@@ -289,6 +289,13 @@ def _fence(text: str) -> list[tuple[int, str, str, str]]:
             "(cd web; pushd x; popd) && make lint\nmake test",
             [(0, "lint", "check", "make lint"), (1, "test", "check", "make test")],
         ),
+        ("(cd web &&\nnpm ci)\nmake lint", [(2, "lint", "unproven", "make lint")]),
+        ("(cd web &&\nnpm run build)", [(1, "build", "unproven", "npm run build")]),
+        ("(cd a\nmake y", [(1, "y", "unproven", "make y")]),
+        ("(cd a && (cd b)\nmake y", [(1, "y", "unproven", "make y")]),
+        ("{ cd a; }\nmake y", [(1, "y", "unproven", "make y")]),
+        ("{ cd a; make x; }\nmake y", [(0, "x", "check", "make x"), (1, "y", "unproven", "make y")]),
+        ("{ make x; }", [(0, "x", "check", "make x")]),
         ("mkdir build && cd build\nmake", []),
         ("cd web\nnpm run build", [(1, "build", "unproven", "npm run build")]),
         ("pushd web\nmake lint\npopd", [(1, "lint", "unproven", "make lint")]),
@@ -300,6 +307,11 @@ def test_fence_command_mentions(text: str, expected: list[tuple[int, str, str, s
 
 def test_an_export_on_an_earlier_fence_line_sets_the_variable_for_make() -> None:
     ((_, mention),) = fence_command_mentions(["export PREFIX=x", "make x-build"])
+    assert mention.overrides == frozenset({"PREFIX"})
+
+
+def test_an_export_in_a_subshell_left_open_stays_set_on_later_lines() -> None:
+    ((_, mention),) = fence_command_mentions(["(export PREFIX=x &&", "make x-build)"])
     assert mention.overrides == frozenset({"PREFIX"})
 
 

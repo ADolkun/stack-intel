@@ -243,6 +243,7 @@ class _LineState:
 def _commands(line: str, state: _LineState) -> Iterator[_Command]:
     cwd = state.cwd
     stack: list[tuple[str | None, dict[str, str | None]]] = []
+    moved_in: list[bool] = []
     words: list[str] = []
     spans: list[tuple[int, int]] = []
     redirect_target = False
@@ -258,9 +259,14 @@ def _commands(line: str, state: _LineState) -> Iterator[_Command]:
                 spans.append((item[1], item[2]))
             continue
         redirect_target = False
+        while words and words[0] == "{":
+            del words[0], spans[0]
         if words and words[0] in ("cd", "pushd", "popd"):
             cwd = _join_dir(cwd, _unquote(words[1])) if len(words) == 2 and words[0] != "popd" else _LOST
-            state.moved = state.moved or not stack
+            if stack:
+                moved_in[-1] = True
+            else:
+                state.moved = True
         elif words and words[0] == "export":
             state.env.update(_assignment(word) for word in words[1:] if not word.startswith("-"))
         elif words:
@@ -268,10 +274,15 @@ def _commands(line: str, state: _LineState) -> Iterator[_Command]:
         words, spans = [], []
         if item == "(":
             stack.append((cwd, dict(state.env)))
+            moved_in.append(False)
         elif item == ")" and stack:
             cwd, env = stack.pop()
+            moved_in.pop()
             state.env.clear()
             state.env.update(env)
+    # A subshell still open at the end of the line (`(cd web &&`, the rest on
+    # the next line) leaves the later lines where they cannot be told.
+    state.moved = state.moved or any(moved_in)
 
 
 def _assignment(word: str) -> tuple[str, str | None]:
