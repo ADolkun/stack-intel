@@ -7,7 +7,7 @@
 | `route_match` | Frontend call to backend handler, or the reverse. With no arguments, a coverage summary. Falls back to the orphan lists when the handler, function or path exists but is unmatched. | 50 |
 | `route_unmatched` | Backend routes with no frontend caller, and frontend calls with no backend route. | 50 per side |
 | `jsx_usage` | Every JSX render site of a component. | 50 |
-| `symbol_resolve` | Ranked definitions of a same-name symbol across backend Python and frontend TypeScript/JavaScript. | 50 |
+| `symbol_resolve` | Ranked definitions of a same-name symbol across the repository's Python and frontend TypeScript/JavaScript. | 50 |
 | `doc_refs` | Docs that mention a file, route or symbol, each mention with its line and docs-check status; or, for a doc, its links, code references, the docs linking to it and whether the reachability root reaches it. | 50 per list |
 | `status` | Health: completeness, cache freshness, stale analyzer code, git SHA, Python, the config, the Node/TypeScript toolchain, diagnostics, limitations; `load_counts=true` adds DI and routes counts. | |
 | `refresh` | Drop every cache and rebuild DI and routes. Troubleshooting only: caches refresh themselves, and refresh does not reload analyzer code. | |
@@ -125,7 +125,7 @@ Found 2 JSX usages of <Row> across 1 file(s) (test files excluded):
 
 ## `symbol_resolve`
 
-Returns ranked candidates with `name`, `file`, `line`, `end_line`, `kind`, `scope`, `container`, `exported`, `is_test`, `signature` (the declaration header on one line, at most 300 characters, cut with ` …`: for Python the `def`, `async def` or `class` line with parameters, defaults, annotations, type parameters, the return annotation and the bases, without decorators; for an assignment `NAME: annotation = value` with the value cut at 80 characters), `language`, `score` and `file_hint_match`, `protocol_method` and `protocols` (Python methods; see [Calls through a Protocol](analysis.md#calls-through-a-protocol)). `kind` filters by kind (`none` means any); `file_hint` is a substring or glob of the path, and a matching candidate scores 1.0. `side` selects `backend`, `frontend` or `both`. See [Symbols](configuration.md#symbols).
+Returns ranked candidates with `name`, `file`, `line`, `end_line`, `kind`, `scope`, `container`, `exported`, `is_test`, `signature` (the declaration header on one line, at most 300 characters, cut with ` …`: for Python the `def`, `async def` or `class` line with parameters, defaults, annotations, type parameters, the return annotation and the bases, without decorators; for an assignment `NAME: annotation = value` with the value cut at 80 characters), `language`, `score` and `file_hint_match`, `protocol_method` and `protocols` (Python methods; see [Calls through a Protocol](analysis.md#calls-through-a-protocol)). `kind` filters by kind (`none` means any); `file_hint` is a substring or glob of the path, and a matching candidate scores 1.0. `side` selects `backend` (Python definitions anywhere in the repository, with or without `[backend]`), `frontend` (TypeScript under `[frontend] root`) or `both`. See [Symbols](configuration.md#symbols).
 
 ```json
 {
@@ -278,7 +278,7 @@ Rows use `file` and `line` (frontend rows add `def_line`); route matches nest `b
 | `submodule_missing` | a git submodule is not checked out (`git submodule update --init --recursive`), so documentation links and paths into it get status `not_checked`; the docs check still passes |
 | `frontend_definitions_unavailable` | Node or TypeScript is unavailable, so the docs check indexes no frontend definitions: frontend symbols named in docs carry no definition location, but their existence still resolves through tracked code, so no status and no exit code changes |
 | `frontend_pages_unavailable` | the frontend pages could not be read (Node or TypeScript is unavailable), so a bare path that only a page could satisfy is `not_checked` |
-| `not_configured` | the config has no `[backend]` or no `[frontend]` table, so that side is not analyzed; `file` is the config file and the message names what the answer lacks (in `doc_refs` and `doc-check`: route references not checked against backend routes, or no frontend pages and TypeScript definitions; in `symbol_resolve` with `side="both"`: the side that was not searched). It never changes `complete` |
+| `not_configured` | the config has no `[backend]` or no `[frontend]` table, so that side is not analyzed (Python definitions are indexed either way); `file` is the config file and the message names what the answer lacks (in `doc_refs` and `doc-check`: route references not checked against backend routes, or no frontend pages and TypeScript definitions; in `symbol_resolve` with `side="both"`: TypeScript, when there is no `[frontend]`). It never changes `complete` |
 | `frontend_provisioning` | the MCP server is installing TypeScript in the background (first use), so the frontend-derived parts of this answer are n/a; it is added to a reply whose `frontend_unavailable` diagnostic has `problem: "frontend_provisioning"`, and the next call after the install finishes answers in full |
 
 A test keeps these tables in sync with the registries in `problems.py`.

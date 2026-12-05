@@ -10,7 +10,7 @@ Runs sixteen checks, one line each (`PASS`, `FAIL`, `ERROR` for a check that cou
 | --- | --- |
 | `backend-content` | The backend model lost no content, and every limitation kind it reported is registered. |
 | `handler-locations` | Every live route's `file:line` holds its handler's `def` (a lambda endpoint's line holds the `lambda` its id names), and its `module:qualname` id resolves to that definition. For a route installed code defines, the line holds the `include_router` call that mounts it. |
-| `python-index` | Every module-level Python function and class is in the symbol index. |
+| `python-index` | Every module-level Python function and class of every tracked file is in the symbol index. |
 | `routes-content` | The routes scan lost no content. |
 | `di-matches-routes` | The dependency map and the routes scan (repository and library routes) list the same routes. |
 | `call-sites` | Every frontend call row points at a call of its kind: the callee is where `callee_line:callee_column` says (judged by position, so an aliased import, a callee on the next line and a concatenated URL pass), and a WebSocket row starts a URL expression. |
@@ -25,7 +25,7 @@ Runs sixteen checks, one line each (`PASS`, `FAIL`, `ERROR` for a check that cou
 | `docs-code-words` | The symbol check's two sources agree: a Python definition the index holds is also an identifier word of its file. |
 | `docs-lookups` | `doc_refs` finds a documented route, a documented symbol and a doc's inbound links the way the report holds them. |
 
-The two oracle checks compare only git-visible files. A check whose config tables are missing is `SKIPPED` with the reason (`the config has no [backend] table`), never run against an empty side: `backend-content`, `handler-locations` and `python-index` need `[backend]`; `routes-content`, `di-matches-routes`, `call-sites` and `matched-backends-are-live` need `[backend]` and `[frontend]`; `library-capture` needs `[backend.capture]`; the two oracle checks need `[frontend]`; the `docs-*` checks need `[docs]`, and `docs-routes-are-live` and `docs-code-words` also `[backend]`, because they compare the report with the backend analysis. Checks that need the frontend toolchain report `ERROR` with the `setup` fix when it is missing. Exit code: 0 when every check passed or was skipped, 1 when a check failed, 2 when a check could not run and none failed, or when every selected check was skipped (`verify: no check applies to this config`).
+The two oracle checks compare only git-visible files. A check whose config tables are missing is `SKIPPED` with the reason (`the config has no [backend] table`), never run against an empty side: `backend-content` and `handler-locations` need `[backend]`; `python-index` needs no table; `routes-content`, `di-matches-routes`, `call-sites` and `matched-backends-are-live` need `[backend]` and `[frontend]`; `library-capture` needs `[backend.capture]`; the two oracle checks need `[frontend]`; the `docs-*` checks need `[docs]`, and `docs-routes-are-live` and `docs-code-words` also `[backend]`, because they compare the report with the backend analysis. Checks that need the frontend toolchain report `ERROR` with the `setup` fix when it is missing. Exit code: 0 when every check passed or was skipped, 1 when a check failed, 2 when a check could not run and none failed, or when every selected check was skipped (`verify: no check applies to this config`).
 
 ## `summary`
 

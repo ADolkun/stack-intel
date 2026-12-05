@@ -14,6 +14,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Changed
 
+- Python definitions are indexed without `[backend]`: every tracked `.py` file is indexed, import roots follow `__init__.py` chains, and `symbol_resolve` with `side="backend"` and `dump symbols --dump-py` answer on any config. A docs-only config proves `Class.attr` names against classes of package files (never tests, examples, scripts or vendored code, and never a class that has a base, which may inherit the attribute); a `[backend]` added only for Python symbols can be deleted. The `python-index` check of `verify` needs no config table.
 - The docs check `scripts` is renamed `commands`, and the reference kind `script` is renamed `command`. A config that still uses the old names fails with an error naming the new one.
 - A `package.json` that cannot be read or parsed no longer adds a `parse_failed` diagnostic (which made the run incomplete): the script references that depend on it are `not_checked`, naming the file and the error. Makefiles, mise files and `.npmrc` files are treated the same way.
 - The README is now an overview with a quickstart; the full reference moved to `docs/`, unchanged.
