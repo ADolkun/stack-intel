@@ -1,6 +1,6 @@
 """Query semantics for the MCP tools: pure functions over analyzer data.
 
-Each function takes analyzer output (DI JSON v2, routes JSON v2, JSX usages or a
+Each function takes analyzer output (DI JSON v3, routes JSON v3, JSX usages or a
 symbol result) plus the tool's arguments and returns a typed result. Nothing here
 reads a cache, touches the filesystem or formats text. Rows pass through from the
 analyzers unchanged apart from the display labels added here.
@@ -20,7 +20,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from stack_intel import problems, route_paths
+from stack_intel import problems, route_paths, route_strings
 from stack_intel.symbol_resolve import file_hint_matches
 
 MATCH_MODES = ("exact", "suffix", "contains", "auto")
@@ -417,6 +417,7 @@ FRONTEND_SUMMARY_KEYS = (
     "matched_calls",
     "match_rows",
     "backend_only",
+    "backend_only_string_referenced",
     "frontend_only",
     "coverage_pct",
 )
@@ -436,6 +437,9 @@ ROUTES_MISSED = "routes_missed"  # a route is not in the model
 ROUTES_MISPLACED = "routes_misplaced"  # a route is, at a path with an unresolved part that matches no call
 ROUTES_CHANGED = "routes_changed"  # counted routes may also be moved or removed
 CALLS_CAUGHT = "calls_caught"  # a mount it misses may catch requests for routes after it
+CALLS_UNPLACED = "calls_unplaced"  # a frontend-only call's hole may hold "/" and reach a route
+STRINGS_UNREAD = "strings_unread"  # a file the route string search covers was not read
+NAMED_APART = "named_apart"  # routes some string names are listed apart, and some may be unused
 
 # Frontend findings by effect. Not listed: `unresolved_http_method` (an UNKNOWN
 # method matches any route) and `unresolved_prop_value` (a non-literal prop is
@@ -520,6 +524,13 @@ BACKEND_ROUTE_GAPS: Mapping[str, frozenset[str]] = {
 FRONTEND_CALL_GAP_KINDS = frozenset(FRONTEND_CALL_GAPS)
 # Kept in `problems`, which the runtime can import; a test pins it to the keys above.
 BACKEND_ROUTE_GAP_KINDS = problems.BACKEND_ROUTE_GAP_KINDS
+# Findings of the route string search (`route_strings.name_orphans`), by effect.
+# An import of a file the routes scan does not read hides that file's calls.
+ROUTE_STRING_GAPS: Mapping[str, frozenset[str]] = {
+    route_strings.UNREAD: frozenset({STRINGS_UNREAD}),
+    route_strings.UNSCANNED_IMPORT: frozenset({CALLS_MISSED}),
+    route_strings.UNPLACED_HOLE_CALL: frozenset({CALLS_UNPLACED}),
+}
 
 UP, DOWN = "up", "down"
 _RISES, _FALLS, _EITHER = frozenset({UP}), frozenset({DOWN}), frozenset({UP, DOWN})
@@ -574,6 +585,16 @@ FIGURE_MOVES: Mapping[str, Mapping[str, frozenset[str]]] = {
         "frontend_only": _RISES,
         "coverage_pct": _FALLS,
     },
+    CALLS_UNPLACED: {
+        "matched_routes": _RISES,
+        "matched_calls": _RISES,
+        "match_rows": _RISES,
+        "backend_only": _FALLS,
+        "frontend_only": _FALLS,
+        "coverage_pct": _RISES,
+    },
+    STRINGS_UNREAD: {"backend_only": _FALLS},
+    NAMED_APART: {"backend_only": _RISES},
 }
 
 SUMMARY_FIGURES = (
@@ -611,7 +632,8 @@ class OrphanGaps:
     """The findings after which a route figure may differ from the app's.
 
     An orphan list is confirmed when no finding can take an entry off it, and
-    complete when none can add one."""
+    complete when none can add one. A backend route some string names is never
+    on the backend-only list (`route_strings.name_orphans`)."""
 
     found: tuple[Gap, ...] = ()
 
@@ -667,14 +689,29 @@ def direction_bound(count: float | None, moves: frozenset[str] | set[str]) -> st
     return "at_least" if up else "at_most" if down else "exact"
 
 
+_GAPS_BY_STAGE: Mapping[str, Mapping[str, frozenset[str]]] = {
+    FRONTEND_ROUTES_STAGE: FRONTEND_CALL_GAPS,
+    route_strings.STAGE: ROUTE_STRING_GAPS,
+}
+
+
 def orphan_gaps(data: Mapping) -> OrphanGaps:
-    """`OrphanGaps` from a routes result's diagnostics and limitations."""
+    """`OrphanGaps` from a routes result's diagnostics and limitations, plus
+    one for the backend-only routes listed apart because a string names them."""
     found: list[Gap] = []
     for problem in [*data.get("diagnostics", []), *data.get("analysis_limitations", [])]:
         kind = problem.get("kind")
-        side = FRONTEND_CALL_GAPS if problem.get("stage") == FRONTEND_ROUTES_STAGE else BACKEND_ROUTE_GAPS
+        side = _GAPS_BY_STAGE.get(problem.get("stage") or "", BACKEND_ROUTE_GAPS)
         if kind in side:
             found.append(Gap(_gap_row(problem), side[kind]))
+    if named := len(data.get("backend_only_string_referenced") or ()):
+        row = {
+            "kind": "backend_only_string_referenced",
+            "file": None,
+            "line": None,
+            "message": f"{named} route(s) with no caller are listed apart because a string names them",
+        }
+        found.append(Gap(row, frozenset({NAMED_APART})))
     return OrphanGaps(tuple(found))
 
 
@@ -714,6 +751,7 @@ class RouteOrphans:
     backend: Page[dict]
     frontend: Page[dict]
     gaps: OrphanGaps = field(default_factory=OrphanGaps)
+    string_referenced: Page[dict] = field(default_factory=lambda: Page([], 0, 0))
 
 
 @dataclass(frozen=True)
@@ -792,13 +830,15 @@ def route_match(
     if pairs:
         return RouteMatches(query=query, matches=page(pairs, limit), gaps=gaps)
     backend_orphans = [r for r in data["backend_only"] if _orphan_matches_backend(r, query)]
+    named_orphans = [r for r in data["backend_only_string_referenced"] if _orphan_matches_backend(r, query)]
     frontend_orphans = [c for c in data["frontend_only"] if _orphan_matches_frontend(c, query)]
-    if backend_orphans or frontend_orphans:
+    if backend_orphans or named_orphans or frontend_orphans:
         return RouteOrphans(
             query=query,
             backend=page(backend_orphans, limit),
             frontend=page(frontend_orphans, limit),
             gaps=gaps,
+            string_referenced=page(named_orphans, limit),
         )
     return RouteNoMatch(query=query, hints=_route_no_match_hints(data, query), gaps=gaps)
 
@@ -849,18 +889,25 @@ def _route_no_match_hints(data: Mapping, query: RouteQuery) -> list[str]:
 
 @dataclass(frozen=True)
 class UnmatchedRoutes:
-    """Orphans per requested side; a side that was not requested is None."""
+    """Orphans per requested side; a side that was not requested is None.
+    ``string_referenced`` holds the backend-only routes some string names."""
 
     side: str
     backend: Page[dict] | None
     frontend: Page[dict] | None
     gaps: OrphanGaps = field(default_factory=OrphanGaps)
+    string_referenced: Page[dict] | None = None
 
 
 def route_unmatched(data: Mapping, *, side: str, limit: int | None) -> UnmatchedRoutes:
-    backend = page(list(data["backend_only"]), limit) if side in ("backend", "both") else None
+    backend = named = None
+    if side in ("backend", "both"):
+        backend = page(list(data["backend_only"]), limit)
+        named = page(list(data["backend_only_string_referenced"]), limit)
     frontend = page(list(data["frontend_only"]), limit) if side in ("frontend", "both") else None
-    return UnmatchedRoutes(side=side, backend=backend, frontend=frontend, gaps=orphan_gaps(data))
+    return UnmatchedRoutes(
+        side=side, backend=backend, frontend=frontend, gaps=orphan_gaps(data), string_referenced=named
+    )
 
 
 # ── JSX usage ────────────────────────────────────────────────────────────

@@ -592,14 +592,16 @@ _PARSER_FAILURE_PROBE = r"""
 const path = require("path");
 const facts = require(path.join(process.argv[2], "facts.cjs"));
 let apis = 0;
-class FakeAPI {
-  constructor() { apis += 1; }
-  createSourceFile(file) { throw new Error(`panic in ${path.basename(file)}\ngoroutine 1 [running]:\n\tparser.go:1`); }
-  close() {}
-}
-const ts = { version: "7.1.0-test", API: FakeAPI, ScriptKind: { TS: 3, TSX: 4, JS: 1, JSX: 2 } };
-const response = facts.run(ts, { files: [process.argv[3], process.argv[4], process.argv[5]] });
-process.stdout.write(JSON.stringify({ apis, files: response.files.map((f) => [f.status, f.error]) }));
+const api = {
+  async createSourceFile(file) { throw new Error(`panic in ${path.basename(file)}\ngoroutine 1 [running]:\n\tparser.go:1`); },
+  async transpileModule() { return { diagnostics: [] }; },
+  async close() {},
+};
+const openApi = async () => { apis += 1; return api; };
+const ts = { version: "7.1.0-test", openApi, ScriptKind: { TS: 3, TSX: 4, JS: 1, JSX: 2 } };
+facts.run(ts, { files: [process.argv[3], process.argv[4], process.argv[5]] }).then((response) => {
+  process.stdout.write(JSON.stringify({ apis, files: response.files.map((f) => [f.status, f.error]) }));
+});
 """
 
 
@@ -608,13 +610,14 @@ def test_helper_reports_a_parser_crash_as_one_parse_failed_file_and_carries_on(
 ) -> None:
     """The compiler process can die on a file (a Go stack overflow on absurd
     nesting): that file is parse_failed with the first line of the error, the
-    process is started again, and the rest of the batch is unaffected."""
+    process is started again, and the rest of the batch is unaffected. Every
+    file whose request failed is parsed again, alone, on a compiler of its own."""
     one = tmp_path / "one.ts"
     two = tmp_path / "two.ts"
     one.write_text("export const a = 1;\n", encoding="utf-8")
     two.write_text("export const b = 2;\n", encoding="utf-8")
     out = _run_probe(typescript_toolchain, tmp_path, _PARSER_FAILURE_PROBE, one, tmp_path / "gone.ts", two)
-    assert out["apis"] == 3, "one at the start, one after each parser failure"
+    assert out["apis"] == 3, "one at the start, one for each file parsed again"
     assert out["files"][0] == ["parse_failed", "Error: panic in one.ts"]
     assert out["files"][1][0] == "read_failed"
     assert out["files"][2] == ["parse_failed", "Error: panic in two.ts"]
@@ -625,18 +628,15 @@ const path = require("path");
 const { openCompiler } = require(path.join(process.argv[2], "tsapi.cjs"));
 let opened = 0;
 let closed = 0;
-class FakeAPI {
-  constructor() { opened += 1; }
-  createModuleResolver() { throw new Error("resolver failed"); }
-  close() { closed += 1; }
-}
-let error = null;
-try {
-  openCompiler({ API: FakeAPI }, { frontendRoot: process.cwd(), tsconfig: null, files: [] }, []);
-} catch (err) {
-  error = err.message;
-}
-process.stdout.write(JSON.stringify({ opened, closed, error }));
+const api = {
+  async createModuleResolver() { throw new Error("resolver failed"); },
+  async close() { closed += 1; },
+};
+const openApi = async () => { opened += 1; return api; };
+openCompiler({ openApi }, { frontendRoot: process.cwd(), tsconfig: null, files: [] }, []).then(
+  () => process.stdout.write(JSON.stringify({ opened, closed, error: null })),
+  (err) => process.stdout.write(JSON.stringify({ opened, closed, error: err.message })),
+);
 """
 
 

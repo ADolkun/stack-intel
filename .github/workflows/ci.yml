@@ -66,16 +66,25 @@ jobs:
         os: [ubuntu-latest, macos-latest]
         python: ["3.14"]
         fastapi: [live]
+        node: [26]
         variant: [""]
+        # An include that names no `node` would get none: it adds a job, it does not inherit the list above.
         include:
           - os: ubuntu-latest
             python: "3.15"
             fastapi: live
+            node: 26
             variant: ", Python 3.15"
           - os: ubuntu-latest
             python: "3.14"
             fastapi: copy
+            node: 26
             variant: ", FastAPI copy model"
+          - os: ubuntu-latest
+            python: "3.14"
+            fastapi: live
+            node: 24
+            variant: ", Node 24"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -95,7 +104,7 @@ jobs:
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 26
+          node-version: ${{ matrix.node }}
           package-manager-cache: false
 
       - run: uv sync --locked --no-default-groups --group dev --group "$FASTAPI_GROUP"

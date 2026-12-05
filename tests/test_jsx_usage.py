@@ -1233,7 +1233,7 @@ def test_jsx_usage_cli_all_json(typescript_toolchain, tmp_path: Path) -> None:
     done = _cli(repo, "--all", "--json", env=env)
     assert done.returncode == 0, done.stderr
     body = json.loads(done.stdout)
-    assert body["schema_version"] == 2 and body["complete"] is True
+    assert body["schema_version"] == 3 and body["complete"] is True
     assert [(e["file"], e["tag"], e["parent"], e["is_test"]) for e in body["elements"]] == [
         ("frontend/a.tsx", "X", "A", False)
     ]
