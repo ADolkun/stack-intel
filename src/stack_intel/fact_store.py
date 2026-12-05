@@ -12,8 +12,8 @@ all find it.
 - **extractor** names the function that ran and everything else its answer
   depends on (its options, a dependency's version), not the dispatcher above
   it: the same bytes read as Python and as TypeScript are two rows.
-- **code** is the digest of every module of this package (``CodeIdentity``),
-  because extractors call helpers. The store is used only while the modules
+- **code** is the digest of every module of this package and of its
+  installed version (``CodeIdentity``), because extractors call helpers. The store is used only while the modules
   this process loaded are the ones that digest was taken from.
 - **python** is the interpreter's full version: ``ast`` differs between
   versions and the cache directory outlives an upgrade.
@@ -42,6 +42,7 @@ import contextlib
 import dataclasses
 import functools
 import hashlib
+import importlib.metadata
 import json
 import math
 import os
@@ -114,6 +115,8 @@ class CodeIdentity:
     def of_package(cls, package_dir: Path = loaded_code.PACKAGE_DIR) -> CodeIdentity:
         files: dict[Path, str] = {}
         whole = hashlib.sha256(usedforsecurity=False)
+        # Not in any module file, and messages quote it.
+        whole.update(f"{_installed_version()}\n".encode())
         for path in sorted(package_dir.rglob("*.py")):
             try:
                 file_digest = loaded_code.digest(path.read_bytes())
@@ -125,6 +128,13 @@ class CodeIdentity:
 
     def describes(self, imported: Mapping[Path, str]) -> bool:
         return all(self.files.get(path) == digest for path, digest in list(imported.items()))
+
+
+def _installed_version() -> str:
+    try:
+        return importlib.metadata.version("stack-intel")
+    except importlib.metadata.PackageNotFoundError:
+        return ""
 
 
 def _checksum(extractor: str, code: str, python: str, content: str, value: str) -> bytes:

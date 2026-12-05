@@ -63,6 +63,20 @@ def ping() -> str:
     return "pong"
 """
 
+# Outside the backend package: indexed as every tracked Python file is.
+TOOL = """\
+class Report:
+    def __init__(self) -> None:
+        self.rows = []
+
+    def load(self) -> None:
+        self.loaded_at = 0
+
+
+def build_report() -> Report:
+    return Report()
+"""
+
 README = """\
 # Docs
 
@@ -79,6 +93,8 @@ Items are served by `backend/service_backend/api/items.py`, through `ItemStore.l
 List them with `GET /items` and remove one with `DELETE /items/{item_id}`.
 
 Check the service with `GET /extra/ping`. See [the part](b.md#the-part).
+
+Reports come from `build_report` in `tools/report.py`; `Report.loaded_at` says when.
 """
 
 B_MD = """\
@@ -111,6 +127,7 @@ FILES = {
     "backend/service_backend/api/items.py": ITEMS,
     "backend/service_backend/api/extra.py": EXTRA,
     "frontend/src/app.ts": "export const itemsUrl = '/items';\n",
+    "tools/report.py": TOOL,
     "docs/README.md": README,
     "docs/a.md": A_MD,
     "docs/b.md": B_MD,

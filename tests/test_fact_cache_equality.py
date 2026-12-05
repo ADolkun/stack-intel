@@ -4,19 +4,21 @@ the checkout. The scoped report gives each doc what the full report gives it."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
-from fact_cache_repo import BACKEND_LAYOUT, EXTRA, ITEMS, MAIN, Checkout, git, make_checkout, run_check
+from fact_cache_repo import BACKEND_LAYOUT, EXTRA, ITEMS, MAIN, TOOL, Checkout, git, make_checkout, run_check
 from fixture_repo import hermetic_git
 from mcp_fixtures import CONFIG_FILE
 
-from stack_intel import analysis_runtime, doc_check, fact_store, ts_bridge
+from stack_intel import agent_card, analysis_runtime, doc_check, doc_regions, fact_store, ts_bridge
 
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
 
@@ -134,6 +136,9 @@ def changes(checkout: Checkout) -> dict:
     def rename_symbol() -> None:
         checkout.write(ITEMS_FILE, ITEMS.replace("list_items", "all_items"))
 
+    def rename_attribute_outside_the_backend() -> None:
+        checkout.write("tools/report.py", TOOL.replace("loaded_at", "read_at"))
+
     def edit_doc() -> None:
         checkout.write("docs/b.md", "# Reference\n\n## Another part\n")
 
@@ -151,6 +156,7 @@ def changes(checkout: Checkout) -> dict:
         "move-router-and-import": (move_router_and_its_import, ("docs/a.md", "path")),
         "rename-route": (rename_route, ("docs/a.md", "route")),
         "rename-symbol": (rename_symbol, None),
+        "rename-attribute-outside-backend": (rename_attribute_outside_the_backend, None),
         "edit-doc": (edit_doc, ("docs/a.md", "link")),
         "change-backend-config": (change_backend_config, None),
     }
@@ -164,6 +170,7 @@ CHANGES = [
     "move-router-and-import",
     "rename-route",
     "rename-symbol",
+    "rename-attribute-outside-backend",
     "edit-doc",
     "change-backend-config",
 ]
@@ -412,3 +419,81 @@ def test_status_says_when_the_store_was_reset(checkout: Checkout) -> None:
         assert run_check(runtime).out == checkout.uncached().out
         assert runtime.status().cache["fact_store"]["resets"] == 1
         assert "was corrupt and was started again" in presenters.status(runtime.status()).text
+
+
+# ── Generated regions and agent cards ────────────────────────────────────
+
+
+def with_generated_text(checkout: Checkout) -> None:
+    """A routing region in ``AGENTS.md`` and the session card, both holding what is generated now."""
+    with checkout.process(store=False) as runtime:
+        generated = agent_card.generated(runtime.config("doc_refs"))
+    body = generated.body(agent_card.ROUTING_KIND)
+    card = generated.file(agent_card.CARD_SESSION)
+    assert body is not None and card is not None
+    agents = (checkout.root / "AGENTS.md").read_text(encoding="utf-8")
+    checkout.write("AGENTS.md", agents + "\n" + doc_regions.wrap(agent_card.ROUTING_KIND, body))
+    checkout.write(agent_card.CARD_SESSION, card)
+    git(checkout.root, "add", "-A")
+
+
+def change_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What a change to the capability registry does: other generated text for the same config."""
+    real = agent_card.generated
+
+    def generated(config: Any) -> doc_regions.Generated:
+        now = real(config)
+        return dataclasses.replace(
+            now,
+            regions=tuple((kind, body + "\n- another capability") for kind, body in now.regions),
+            files=tuple((rel, text + "\nanother capability\n") for rel, text in now.files),
+        )
+
+    monkeypatch.setattr(agent_card, "generated", generated)
+
+
+STALE = [("AGENTS.md", "region"), (agent_card.CARD_SESSION, "region")]
+
+
+def test_stored_facts_never_serve_generated_text_of_an_older_registry(
+    checkout: Checkout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with_generated_text(checkout)
+    cold = checkout.check()
+    assert findings(cold) == BASE_FINDINGS
+    assert checkout.check().out == cold.out == checkout.uncached().out
+    change_the_registry(monkeypatch)
+    warm = checkout.check()
+    assert warm.out == checkout.uncached().out
+    assert sorted(findings(warm)) == sorted(BASE_FINDINGS + STALE)
+    assert findings(checkout.check("AGENTS.md")) == [("AGENTS.md", "path"), ("AGENTS.md", "region")]
+    assert findings(checkout.check(agent_card.CARD_SESSION)) == [(agent_card.CARD_SESSION, "region")]
+    assert findings(checkout.check("docs/notes.md")) == [("docs/notes.md", "path")]
+
+
+def test_a_server_does_not_keep_a_report_of_an_older_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    checkout = make_checkout(tmp_path / "repo", monkeypatch, layout=BACKEND_LAYOUT)
+    with_generated_text(checkout)
+    git(checkout.root, "commit", "-q", "-m", "all")
+    with checkout.process() as runtime:
+        first = runtime.get_doc_report()
+        assert runtime.get_doc_report() is first
+        before = run_check(runtime)
+        change_the_registry(monkeypatch)
+        after = run_check(runtime)
+    assert findings(before) == BASE_FINDINGS
+    assert sorted(findings(after)) == sorted(BASE_FINDINGS + STALE)
+    assert after.out == checkout.uncached().out
+
+
+def test_a_marker_problem_is_read_from_the_store_as_it_was_computed(checkout: Checkout) -> None:
+    agents = (checkout.root / "AGENTS.md").read_text(encoding="utf-8")
+    checkout.write(
+        "AGENTS.md", agents + "\n<!-- stack-intel:begin nosuchkind -->\n<!-- stack-intel:end nosuchkind -->\n"
+    )
+    cold = checkout.check()
+    counts = checkout.counted(checkout.check)
+    assert counts.doc_facts == 0
+    assert ("AGENTS.md", "region") in findings(cold)
+    assert checkout.check().out == cold.out == checkout.uncached().out

@@ -5,6 +5,7 @@ of which may crash a reader or hand it a row that is not its own."""
 from __future__ import annotations
 
 import dataclasses
+import importlib.metadata
 import os
 import sqlite3
 import subprocess
@@ -89,6 +90,18 @@ def test_the_code_digest_covers_every_module_of_the_package(tmp_path: Path) -> N
     (package / "sub" / "helper.py").write_text("B = 1\n", encoding="utf-8")
     (package / "sub" / "helper.py").rename(package / "helper.py")
     assert CodeIdentity.of_package(package).digest != before.digest
+
+
+def test_the_code_digest_covers_the_installed_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Messages quote the version (an unknown region kind's fix), and a release can change nothing else."""
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "a.py").write_text("A = 1\n", encoding="utf-8")
+    before = CodeIdentity.of_package(package)
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "99.0.0")
+    after = CodeIdentity.of_package(package)
+    assert after.digest != before.digest
+    assert after.files == before.files
 
 
 def test_the_python_identity_is_the_full_version() -> None:

@@ -250,7 +250,7 @@ The caches above live in one process. What a file's parse produced is also kept 
 A row is the result of one reader on one file's bytes. Its key is:
 
 - the reader's name, with everything else its result depends on: the Markdown parser's version for doc facts; for TypeScript facts the runtime's kind and version, the TypeScript version, a digest of the helper scripts, the snippet and signature lengths, the configured tags and the file's suffix. Python and other files have separate word readers, so the same bytes under `.py` and under `.ts` are two rows;
-- a digest of every module of the installed stack-intel package, so any release or local edit starts from nothing;
+- a digest of every module of the installed stack-intel package and of its version, so any release or local edit starts from nothing;
 - the full Python version, because the parser differs between versions;
 - the SHA-256 of the file's bytes.
 
