@@ -774,7 +774,7 @@ def test_config_check_names_a_configured_path_the_checkout_lacks(
     assert captured.out == ""
     assert captured.err == (
         'stack-intel: .stack-intel/config.toml: frontend.lockfile = "frontend/bun.lock" does not exist in this '
-        "checkout; fix the path in the config or add the file\n"
+        "checkout; fix the path in the config or add it\n"
     )
 
 
@@ -812,7 +812,7 @@ def test_config_check_matches_a_path_in_its_own_letter_case(tmp_path: Path, caps
     write(repo / "docs" / "readme.md", "# Docs\n")
     assert config_check_errors(repo, capsys) == [
         'docs.reachability.root = "docs/README.md" does not exist in this checkout; '
-        "fix the path in the config or add the file"
+        "fix the path in the config or add it"
     ]
 
 
@@ -823,7 +823,7 @@ def test_config_check_treats_a_git_ignored_file_as_missing(tmp_path: Path, capsy
     write(repo / "docs" / "README.md", "# Docs\n")
     assert config_check_errors(repo, capsys) == [
         'docs.reachability.root = "docs/README.md" does not exist in this checkout; '
-        "fix the path in the config or add the file"
+        "fix the path in the config or add it"
     ]
 
 
@@ -832,7 +832,7 @@ def test_config_check_treats_an_empty_directory_as_missing(tmp_path: Path, capsy
     write(repo / ".stack-intel" / "config.toml", '[agents]\nskill_dirs = ["skills"]\n')
     (repo / "skills").mkdir()
     assert config_check_errors(repo, capsys) == [
-        'agents.skill_dirs = "skills" does not exist in this checkout; fix the path in the config or add the file'
+        'agents.skill_dirs = "skills" does not exist in this checkout; fix the path in the config or add it'
     ]
 
 
@@ -842,8 +842,8 @@ def test_config_check_names_a_path_of_the_wrong_kind(tmp_path: Path, capsys: pyt
     )
     repo = git_init(make_repo(tmp_path / "repo", text))
     assert config_check_errors(repo, capsys) == [
-        'backend.root = "backend/.python-version" is a file, not a directory; fix the path in the config or add the file',
-        'frontend.tsconfig = "frontend/lib" is a directory, not a file; fix the path in the config or add the file',
+        'backend.root = "backend/.python-version" is a file, not a directory; fix the path in the config',
+        'frontend.tsconfig = "frontend/lib" is a directory, not a file; fix the path in the config',
     ]
 
 

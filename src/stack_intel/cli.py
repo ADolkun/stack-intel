@@ -159,7 +159,8 @@ def _config_check(context: Context) -> int:
         return 2
     for key, path, problem in missing:
         message = f'{context.config.display}: {key} = "{path}" {problem}'
-        print(printable(f"stack-intel: {message}; fix the path in the config or add the file"), file=sys.stderr)
+        fix = "fix the path in the config" + (" or add it" if problem == "does not exist in this checkout" else "")
+        print(printable(f"stack-intel: {message}; {fix}"), file=sys.stderr)
     if missing:
         return 1
     print(f"ok: {context.config.path}")
