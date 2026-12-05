@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 from typing import Any, Literal
 
@@ -494,6 +495,78 @@ def test_an_exclusively_locked_database_is_a_miss(path: Path) -> None:
     assert open_store(path).get("x", CONTENT) == {"a": 1}
 
 
+def test_a_write_lock_held_for_a_whole_run_costs_a_few_waits_not_one_per_row(path: Path) -> None:
+    written(path)
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        store = open_store(path)
+        start = time.monotonic()
+        for i in range(1_000):
+            store.put("x", f"row-{i}", {"i": i})
+            assert store.get("x", CONTENT) == {"a": 1}, "a writer does not block a reader"
+        elapsed = time.monotonic() - start
+        assert 1 <= store.busy <= 3
+        assert elapsed < 0.5, f"{elapsed:.2f} s for 1,000 rows under a held lock"
+        assert (store.written, store.resets, store.state) == (0, 0, "ok")
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    store.close()
+    assert open_store(path).get("x", "row-999") == {"i": 999}
+
+
+def test_after_a_busy_flush_the_next_one_waits_longer_each_time(path: Path) -> None:
+    written(path)
+    now = Clock(1_000.0)
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        store = open_store(path, monotonic=now)
+        tried: list[float] = []
+        for step in range(400):
+            before = store.busy
+            store.put("x", f"row-{step}", {"i": step})
+            if store.busy != before:
+                tried.append(now.now)
+            now.now += 0.1
+        gaps = [round(later - earlier, 1) for earlier, later in zip(tried, tried[1:], strict=False)]
+        assert [round(gap) for gap in gaps[2:]] == [1, 2, 4, 8, 8, 8]
+        assert all(gap >= fact_store.BATCH_SECONDS for gap in gaps)
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    now.now += 10
+    store.put("x", "last", {"i": -1})
+    assert store.written > 0
+
+
+def test_a_database_that_stays_locked_on_open_is_not_used_by_the_process(path: Path) -> None:
+    written(path)
+    now = Clock(1_000.0)
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("PRAGMA locking_mode = EXCLUSIVE")
+    holder.execute("BEGIN EXCLUSIVE")
+    try:
+        store = open_store(path, monotonic=now)
+        for _ in range(50):
+            assert store.get("x", CONTENT) is None
+        assert (store.busy, store.state) == (1, "unopened")
+        for busy in range(2, fact_store.MAX_BUSY_OPENS):
+            now.now += 10
+            assert store.get("x", CONTENT) is None
+            assert (store.busy, store.state) == (busy, "unopened")
+        now.now += 10
+        assert store.get("x", CONTENT) is None
+        assert (store.busy, store.state) == (fact_store.MAX_BUSY_OPENS, "off")
+        assert "stayed locked" in (store.reason or "")
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    assert not path.with_name(path.name + ".corrupt").exists()
+    assert open_store(path).get("x", CONTENT) == {"a": 1}
+
+
 # ── Damage ───────────────────────────────────────────────────────────────
 
 
@@ -623,6 +696,21 @@ def test_beyond_the_size_cap_the_least_recently_read_rows_go_first(path: Path) -
     store.close()
     kept = [i for i in range(5) if store.get("x", f"row-{i}") is not None]
     assert kept == [0, 4]
+
+
+def test_collection_deletes_in_short_transactions(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fact_store, "COLLECT_ROWS", 3)
+    clock = Clock()
+    store = open_store(path, clock=clock, max_bytes=4_500)
+    for i in range(10):
+        store.put("x", f"old-{i}", {"pad": "p" * 1_000})
+    store.close()
+    clock.now += 40 * DAY
+    for i in range(10):
+        store.put("x", f"new-{i}", {"pad": "p" * 1_000})
+    store.close()
+    kept = sorted(content for _, content in rows(path))
+    assert kept == ["new-6", "new-7", "new-8", "new-9"]
 
 
 # ── Where it lives ───────────────────────────────────────────────────────

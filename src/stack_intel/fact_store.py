@@ -27,7 +27,8 @@ Nothing here can make an analysis fail or answer wrongly:
 - a row is written in one transaction and carries a checksum over its key and
   value, so a reader gets a whole row that belongs to its key or nothing;
 - a busy or locked database is a miss (reads) or a write tried again later,
-  never a wait and never a reset;
+  and never a reset: one try waits at most ``BUSY_TIMEOUT_S``, and the next
+  comes no sooner than ``BATCH_SECONDS`` later, twice as long each time;
 - a file SQLite calls corrupt is moved aside and started again;
 - any other error turns the store off for the process.
 
@@ -61,6 +62,12 @@ from stack_intel import loaded_code, ts_bridge
 FILE_NAME = "facts-v1.sqlite"
 
 BUSY_TIMEOUT_S = 0.05
+# After a busy answer the database is left alone for ``BATCH_SECONDS``, twice
+# as long each time it is busy again, up to this many doublings (8 s); a
+# database busy on this many opens in a row is not used by the process.
+MAX_BUSY_DOUBLINGS = 5
+MAX_BUSY_OPENS = 5
+COLLECT_ROWS = 500
 BATCH_ROWS = 200
 BATCH_SECONDS = 0.25
 # A batch that could not be written (the database was busy) waits for the next
@@ -181,6 +188,10 @@ class FactStore:
         self._pending: dict[tuple[str, str], str] = {}
         self._touched: set[tuple[str, str]] = set()
         self._pending_since: float | None = None
+        self._busy_until = 0.0
+        self._reads_busy_until = 0.0
+        self._busy_run = 0
+        self._busy_opens = 0
         self.hits = 0
         self.misses = 0
         self.written = 0
@@ -219,12 +230,34 @@ class FactStore:
         self._imported_checked = len(self._imported)
         return True
 
-    def _ready(self) -> sqlite3.Connection | None:
+    def _ready(self, use: Literal["read", "write"]) -> sqlite3.Connection | None:
+        """The open database, or None while it may not be used: the store is
+        off, or it was busy moments ago. A busy write leaves reads alone (in
+        WAL mode a writer does not block them), and a ``"write"`` is a flush,
+        which is only started when the wait is over or when it was asked for."""
         if self.state == "off" or not self._running_code_is_described():
             return None
+        now = self._monotonic()
         if self._db is None:
+            if now < self._busy_until:
+                return None
             self._open()
+        elif use == "read" and now < self._reads_busy_until:
+            return None
         return self._db
+
+    def _was_busy(self, *, read: bool = False) -> None:
+        """Each busy answer costs up to ``BUSY_TIMEOUT_S``, so the next try waits:
+        a lock held for a whole run costs a few such waits, not one per row."""
+        self.busy += 1
+        self._busy_until = self._monotonic() + BATCH_SECONDS * 2 ** min(self._busy_run, MAX_BUSY_DOUBLINGS)
+        self._busy_run += 1
+        if read:
+            self._reads_busy_until = self._busy_until
+        if self._db is None:
+            self._busy_opens += 1
+            if self._busy_opens >= MAX_BUSY_OPENS:
+                self._turn_off("the fact store stayed locked by another process")
 
     def _connect(self) -> sqlite3.Connection:
         assert self.path is not None
@@ -263,6 +296,7 @@ class FactStore:
                 self._turn_off(f"{type(exc).__name__}: {exc}")
                 return
             self._db, self.state = db, "ok"
+            self._busy_opens = 0
             return
 
     def _daily_check(self, db: sqlite3.Connection) -> None:
@@ -289,11 +323,11 @@ class FactStore:
             with contextlib.suppress(OSError):
                 os.unlink(self.path.with_name(self.path.name + suffix))
 
-    def _failed(self, exc: sqlite3.Error) -> None:
+    def _failed(self, exc: sqlite3.Error, *, read: bool = False) -> None:
         """Busy or locked is the caller's miss and nothing more; a corrupt file is
         moved aside for the next process; anything else ends the store's use here."""
         if _is_busy(exc):
-            self.busy += 1
+            self._was_busy(read=read)
             return
         if _is_corrupt(exc):
             self._turn_off("the fact store was corrupt and has been reset")
@@ -311,7 +345,7 @@ class FactStore:
             if pending is not None:
                 self.hits += 1
                 return json.loads(pending)
-            db = self._ready() if _is_text(extractor, content) else None
+            db = self._ready("read") if _is_text(extractor, content) else None
             if db is None:
                 self.misses += 1
                 return None
@@ -323,7 +357,7 @@ class FactStore:
                     (extractor, code, self.python, content),
                 ).fetchone()
             except sqlite3.Error as exc:
-                self._failed(exc)
+                self._failed(exc, read=True)
                 row = None
             if row is None:
                 self.misses += 1
@@ -353,7 +387,11 @@ class FactStore:
         except DECODE_ERRORS:
             return
         with self._lock:
-            if not _is_text(extractor, content) or self._ready() is None:
+            if not _is_text(extractor, content):
+                return
+            # Queued even while the database is busy (the batch is written when
+            # it answers), but not for a store that cannot be opened at all.
+            if self._ready("write") is None and self.state == "off":
                 return
             self._pending[(extractor, content)] = text
             while len(self._pending) > MAX_PENDING_ROWS:
@@ -364,6 +402,8 @@ class FactStore:
         now = self._monotonic()
         if self._pending_since is None:
             self._pending_since = now
+        if now < self._busy_until:
+            return
         if len(self._pending) >= BATCH_ROWS or now - self._pending_since >= BATCH_SECONDS:
             self.flush()
 
@@ -373,7 +413,8 @@ class FactStore:
             self._pending_since = None
             if not self._pending and not self._touched:
                 return
-            db = self._ready()
+            # A flush that was asked for (at exit) tries once more whatever happened before.
+            db = self._ready("write")
             if db is None:
                 return
             # A reload replaces a module without adding one, so the count
@@ -398,7 +439,6 @@ class FactStore:
                         f"UPDATE facts SET used = {today} WHERE extractor = ? AND code = ? AND python = ? AND content = ?",
                         [(extractor, code, self.python, content) for extractor, content in self._touched],
                     )
-                    self._collect(db, today)
                     db.execute("COMMIT")
                 except BaseException:
                     with contextlib.suppress(sqlite3.Error):
@@ -408,27 +448,48 @@ class FactStore:
                 self._failed(exc)
                 return
             self.written += len(rows)
+            self._busy_run = 0
             self._pending.clear()
             self._touched.clear()
+            try:
+                self._collect(db, today)
+            except sqlite3.Error as exc:
+                self._failed(exc)
 
     def _collect(self, db: sqlite3.Connection, today: int) -> None:
-        """Inside a write transaction, at most once a day: drop what was not
-        read for ``UNUSED_DAYS``, then the least recently read beyond the cap."""
+        """At most once a day: drop what was not read for ``UNUSED_DAYS``, then
+        the least recently read beyond the cap. Each step is its own short
+        transaction of at most ``COLLECT_ROWS`` rows, and the sizes are summed
+        outside any, so no other process finds the database locked for long."""
         row = db.execute("SELECT value FROM meta WHERE name = 'collected'").fetchone()
         if row is not None and row[0] == today:
             return
         db.execute("INSERT OR REPLACE INTO meta (name, value) VALUES ('collected', ?)", (today,))
-        db.execute("DELETE FROM facts WHERE used < ?", (today - UNUSED_DAYS,))
+        while True:
+            deleted = db.execute(
+                "DELETE FROM facts WHERE rowid IN (SELECT rowid FROM facts WHERE used < ? LIMIT ?)",
+                (today - UNUSED_DAYS, COLLECT_ROWS),
+            ).rowcount
+            if deleted < COLLECT_ROWS:
+                break
         total = db.execute("SELECT COALESCE(SUM(LENGTH(value)), 0) FROM facts").fetchone()[0]
         if total <= self._max_bytes:
             return
-        doomed: list[int] = []
+        doomed: list[tuple[int]] = []
         for rowid, size in db.execute("SELECT rowid, LENGTH(value) FROM facts ORDER BY used, rowid"):
-            doomed.append(rowid)
+            doomed.append((rowid,))
             total -= size
             if total <= self._max_bytes:
                 break
-        db.executemany("DELETE FROM facts WHERE rowid = ?", [(rowid,) for rowid in doomed])
+        for start in range(0, len(doomed), COLLECT_ROWS):
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.executemany("DELETE FROM facts WHERE rowid = ?", doomed[start : start + COLLECT_ROWS])
+                db.execute("COMMIT")
+            except BaseException:
+                with contextlib.suppress(sqlite3.Error):
+                    db.execute("ROLLBACK")
+                raise
 
     def close(self) -> None:
         with self._lock:
