@@ -16,14 +16,14 @@ from __future__ import annotations
 import bisect
 import posixpath
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import NamedTuple
 from urllib.parse import unquote
 
 from stack_intel.agent_globs import MAX_GLOB_LENGTH, path_glob
-from stack_intel.code_paths import is_under
+from stack_intel.code_paths import is_test_path, is_under
 from stack_intel.code_words import BUILTIN_WORDS, CodeWords, ModuleBindings, bound_by_module, open_module
 from stack_intel.definition_files import Unreadable
 from stack_intel.doc_commands import PACKAGE_MANIFEST, PACKAGE_RUNNERS, UNKNOWN_DIR, CommandMention, command_directories
@@ -161,6 +161,47 @@ class Draft:
 
 # ── Context ──────────────────────────────────────────────────────────────
 
+# Directories whose classes are not the repository's own API: a generic `Config`
+# there must not make a doc's `Config.DEBUG` (another library's) `missing`.
+_NON_PACKAGE_DIRS = frozenset({"tests", "test", "examples", "scripts", "vendor", "third_party"})
+_DYNAMIC_ATTRIBUTES = frozenset({"__getattr__", "__getattribute__"})
+
+
+def class_heads(rows: Sequence[SymbolRow], tracked: Collection[str], backend_prefix: str | None) -> frozenset[str]:
+    """The class names whose ``Class.attr`` mentions are tier A, so one that
+    resolves nowhere is ``missing``.
+
+    Every class under the backend root (``backend_prefix``: ``""`` is the
+    whole repository, None no ``[backend]``). Elsewhere a name needs a
+    module-level class in a package file (its directory has an
+    ``__init__.py``; none of its directories is a test, example, script or
+    vendor one or a ``SKIP_DIRS`` name), and no class of that name anywhere
+    may have a base or a ``__getattr__``: a base can hold the attribute, the
+    index does not follow bases, and ``__getattr__`` makes any name one.
+    Anything else stays tier B (``unresolved``), because only
+    some class of that name is the one the doc means.
+    """
+    classes = [row for row in rows if row.kind in CLASS_KINDS and row.language == "python"]
+    heads = {row.name for row in classes if backend_prefix is not None and row.file.startswith(backend_prefix)}
+    package_dirs = {posixpath.dirname(path) for path in tracked if posixpath.basename(path) == "__init__.py"}
+    open_classes = {row.name for row in classes if row.inherits}
+    open_classes.update(
+        row.container.rsplit(".", 1)[-1] for row in rows if row.name in _DYNAMIC_ATTRIBUTES and row.container
+    )
+
+    def in_package(row: SymbolRow) -> bool:
+        directories = row.file.split("/")[:-1]
+        return (
+            row.scope == "module"
+            and posixpath.dirname(row.file) in package_dirs
+            and not is_test_path(row.file)
+            and not has_skip_dir(row.file)
+            and _NON_PACKAGE_DIRS.isdisjoint(directories)
+        )
+
+    heads.update(row.name for row in classes if in_package(row) and row.name not in open_classes)
+    return frozenset(heads)
+
 
 @dataclass(frozen=True)
 class ResolutionContext:
@@ -243,9 +284,11 @@ class ResolutionContext:
         by_name: dict[str, list[SymbolRow]] = {}
         for row in kept_symbols:
             by_name.setdefault(row.name, []).append(row)
-        python_classes = frozenset(
-            row.name for row in kept_symbols if row.kind in CLASS_KINDS and row.language == "python"
+        backend_prefix = next(
+            (root.prefix for root in config.path_roots if root.name == "backend-rel"),
+            "" if config.backend_configured else None,
         )
+        python_classes = class_heads(kept_symbols, repo.tracked, backend_prefix)
         definitions = _definition_files(repo)
         return cls(
             repo=repo,
