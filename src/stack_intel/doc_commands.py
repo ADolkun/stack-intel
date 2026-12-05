@@ -711,7 +711,7 @@ _BUN_VALUED = frozenset(
     --unhandled-rejections --console-depth --user-agent --cron-title --cron-period --main-fields --extension-order
     --tsconfig-override --define -d --drop --feature --loader -l --jsx-factory --jsx-fragment --jsx-import-source
     --jsx-runtime --cpu-prof-name --cpu-prof-dir --cpu-prof-interval --heap-prof-name --heap-prof-dir
-    --heap-prof-interval --env-file --config -c""".split()
+    --heap-prof-interval --env-file""".split()
 )
 _BUN_FLAGS = frozenset(
     """--silent --bun -b --no-orphans --no-exit-on-error --watch --hot --no-clear-screen --smol --no-install -i
@@ -837,6 +837,7 @@ def _bun(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMentio
     if command in _BUN_COMMANDS:
         return []
     selected_before = args.selected
+    spaced_before_run = command == "run" and args.spaced
     if command == "run":
         index = args.scan(words, index + 1)
         if index >= len(words) or words[index] == "--" or args.no_script:
@@ -847,13 +848,15 @@ def _bun(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMentio
         names = [words[index]]
     out: list[CommandMention] = []
     for name in names:
-        mention = _bun_mention(args, name, text, command == "run" and selected_before)
+        mention = _bun_mention(args, name, text, command == "run" and selected_before, spaced_before_run)
         if mention is not None:
             out.append(mention)
     return out
 
 
-def _bun_mention(args: _BunArgs, name: str, text: str, run_after_selection: bool) -> CommandMention | None:
+def _bun_mention(
+    args: _BunArgs, name: str, text: str, run_after_selection: bool, spaced_before_run: bool
+) -> CommandMention | None:
     bare = name.removeprefix("./")
     if "/" in bare or (not name.startswith("./") and posixpath.splitext(name)[1] not in ("", *_BUN_EXTENSIONS)):
         return None
@@ -861,6 +864,9 @@ def _bun_mention(args: _BunArgs, name: str, text: str, run_after_selection: bool
     directory = args.directory
     if args.unknown is not None:
         return _named("bun", bare, directory, text, "unchecked", _option_reason(args.unknown))
+    if spaced_before_run:
+        reason = "bun reads `run` as the script name after an option value written with a space; only `--option=value` works"
+        return _named("bun", bare, directory, text, "unchecked", reason)
     if is_file:
         if args.selected:
             return _named("bun", bare, directory, text, "unchecked", "--filter and --workspaces run scripts, not files")

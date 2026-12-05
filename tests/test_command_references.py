@@ -755,28 +755,50 @@ def test_a_filter_that_only_another_directory_selects_is_not_checked(tmp_path: P
     ("text", "files", "expected"),
     [
         pytest.param(
-            "`bun --env-file .env run dev`",
+            "`bun --env-file=.env run dev`",
             {"package.json": _manifest("p", "dev")},
             [("ok", "defined in package.json")],
-            id="bug5-the-value-is-not-the-script",
+            id="bug5-an-equals-value-is-not-the-script",
         ),
         pytest.param(
-            "`bun --env-file .env run nope`",
+            "`bun --env-file .env run dev`",
             {"package.json": _manifest("p", "dev")},
             [
                 (
                     "not_checked",
-                    "bun runs a script, then a source file (also X.ts or X/index.ts), then a package "
-                    "binary, then (for bun run) a system command",
+                    "bun reads `run` as the script name after an option value written with a space; only `--option=value` works",
                 )
             ],
-            id="bug5-a-missing-script-is-still-not-proven",
+            id="bug5-a-spaced-value-before-run-makes-run-the-script",
+        ),
+        pytest.param(
+            "`bun --env-file .env dev`",
+            {"package.json": _manifest("p", "dev")},
+            [("ok", "defined in package.json")],
+            id="bug5-a-spaced-value-without-run-is-fine",
+        ),
+        pytest.param(
+            "`bun --cwd=web run dev`",
+            {"package.json": _manifest("p", "start"), "web/package.json": _manifest("w", "dev")},
+            [("ok", "defined in web/package.json")],
+            id="cwd-value-is-the-directory",
         ),
         pytest.param(
             "`bun --cwd web run dev`",
             {"package.json": _manifest("p", "start"), "web/package.json": _manifest("w", "dev")},
+            [
+                (
+                    "not_checked",
+                    "bun reads `run` as the script name after an option value written with a space; only `--option=value` works",
+                )
+            ],
+            id="cwd-spaced-before-run-is-not-checked",
+        ),
+        pytest.param(
+            "`bun --cwd web dev`",
+            {"package.json": _manifest("p", "start"), "web/package.json": _manifest("w", "dev")},
             [("ok", "defined in web/package.json")],
-            id="cwd-value-is-the-directory",
+            id="cwd-spaced-without-run-is-the-directory",
         ),
         pytest.param(
             "`bun run --parallel lint dev`",
