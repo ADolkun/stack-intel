@@ -221,7 +221,7 @@ SECTION_TABLES: Mapping[str, tuple[str, ...]] = {
     "di_map": ("backend",),
     "route_map": ("backend", "frontend"),
     "ts_facts": ("frontend",),
-    "symbol_resolve": ("backend",),
+    "symbol_resolve": (),
     "doc_refs": ("docs",),
 }
 

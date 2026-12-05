@@ -2490,15 +2490,13 @@ def test_doc_refs_a_route_query_without_a_backend_claims_no_missing_route(
     assert "No live route matches" not in text
 
 
-def test_doc_refs_a_symbol_query_without_either_side_says_there_is_no_index(
+def test_doc_refs_a_symbol_query_without_either_side_still_searches_python(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _partial_server(tmp_path, monkeypatch, "docs-only")
     payload = j(mcp_server.doc_refs(symbol="Page", output_format="json"))
-    assert (payload["definitions"], payload["ambiguous"]) == (None, None)
-    text = mcp_server.doc_refs(symbol="Page")
-    assert "Symbol index not built: no [backend] or [frontend] table in .stack-intel/config.toml." in text
-    assert "in the symbol index" not in text
+    assert (payload["definitions"], payload["ambiguous"]) == ([], False)
+    assert "Symbol index not built" not in mcp_server.doc_refs(symbol="Page")
 
 
 def test_status_text_says_not_configured_rather_than_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

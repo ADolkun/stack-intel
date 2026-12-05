@@ -404,11 +404,8 @@ def doc_refs_lookup(
     else:
         assert symbol is not None
         value = symbol
-        if config.backend_configured or config.frontend_root is not None:
-            definitions = _symbol_definitions(report.symbols, symbol, report.package_bindings)
-            owners = _definition_owners(definitions)
-        else:
-            not_analyzed = f"Symbol index not built: no [backend] or [frontend] table in {config.path}."
+        definitions = _symbol_definitions(report.symbols, symbol, report.package_bindings)
+        owners = _definition_owners(definitions)
         locations = frozenset(f"{d['file']}:{d['line']}" for d in definitions or ())
         rows = [
             _ref_row(ref, reference_message)
