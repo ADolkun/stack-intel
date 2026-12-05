@@ -20,7 +20,6 @@ import pytest
 from fixture_repo import (
     BACKEND_ONLY_CONFIG,
     DOCS_ONLY_CONFIG,
-    FRONTEND_ONLY_CONFIG,
     FULL_CONFIG,
     MINIMAL_CONFIG,
     git_init,
@@ -2199,14 +2198,19 @@ def test_a_backend_at_the_repository_root_ranks_every_file_at_least_second() -> 
     assert _scored(layout, "scripts/tool.py") == 0.4
 
 
-def test_layout_roots_decide_where_symbols_are_looked_up(typescript_toolchain, tmp_path: Path) -> None:
+def test_layout_roots_decide_ranking_and_the_frontend_lookup(typescript_toolchain, tmp_path: Path) -> None:
     _write_tree(tmp_path / "web" / "src", {"lib/util.ts": "export const current = 1;\n"})
     _write_tree(tmp_path / "api", {"core/ctx.py": "def current(): ...\n", "legacy/current.py": "def current(): ...\n"})
     _write_tree(tmp_path / "backend", {"stray.py": "def current(): ...\n"})
     layout = symbol_resolve.SymbolLayout("api", "web", ("api/core/",))
     index = _index(tmp_path, ts_facts.FactsCache(tmp_path, lambda: typescript_toolchain), layout)
     ranked = [(c.file, c.score) for c in index.resolve("current").candidates]
-    assert ranked == [("api/core/ctx.py", 0.5), ("api/legacy/current.py", 0.4), ("web/src/lib/util.ts", 0.4)]
+    assert ranked == [
+        ("api/core/ctx.py", 0.5),
+        ("api/legacy/current.py", 0.4),
+        ("web/src/lib/util.ts", 0.4),
+        ("backend/stray.py", 0.1),
+    ]
 
 
 def test_only_git_visible_files_are_indexed(typescript_toolchain, tmp_path: Path) -> None:
@@ -2267,7 +2271,7 @@ def _partial_repo(root: Path, config: str) -> Path:
     return root
 
 
-def test_a_layout_root_of_none_has_no_symbols(tmp_path: Path) -> None:
+def test_a_layout_without_a_frontend_root_has_no_typescript_symbols_and_never_probes(tmp_path: Path) -> None:
     root = _partial_repo(tmp_path, DOCS_ONLY_CONFIG)
     probes: list[int] = []
 
@@ -2276,9 +2280,10 @@ def test_a_layout_root_of_none_has_no_symbols(tmp_path: Path) -> None:
         return _unavailable_toolchain()
 
     layout = symbol_resolve.SymbolLayout.from_config(parse_config(DOCS_ONLY_CONFIG))
-    assert (layout.backend_root, layout.frontend_root, layout.secondary_prefixes) == (None, None, ())
+    assert (layout.backend_root, layout.frontend_root, layout.secondary_prefixes) == (None, None, ("",))
     index = symbol_resolve.SymbolIndex(root, ts_facts.FactsCache(root, toolchain), layout)
-    assert (index.python_symbols([]), index.typescript_decls([])) == ([], [])
+    assert [rel for rel, _ in index.python_symbols([])] == ["backend/service_backend/items.py"]
+    assert index.typescript_decls([]) == []
     assert probes == []
 
 
@@ -2296,8 +2301,7 @@ def test_cli_both_sides_search_the_configured_one(tmp_path: Path, capsys: pytest
     [
         (BACKEND_ONLY_CONFIG, ["X", "--side", "frontend"], "[frontend] table"),
         (BACKEND_ONLY_CONFIG, ["--dump-ts"], "[frontend] table"),
-        (FRONTEND_ONLY_CONFIG, ["--dump-py"], "[backend] table"),
-        (DOCS_ONLY_CONFIG, ["X"], "[backend] and [frontend] tables"),
+        (DOCS_ONLY_CONFIG, ["X", "--side", "frontend"], "[frontend] table"),
     ],
 )
 def test_cli_an_unconfigured_side_exits_2(

@@ -7,7 +7,7 @@ a ranking score for each candidate.
   come from the TypeScript compiler through the helper's ``facts`` mode, cached
   per file by ``ts_facts.FactsCache``. Kinds, scopes and the component rule are
   documented in docs/analysis.md, "Symbols".
-- **Python** (the configured ``backend.root``): module-level definitions (including bodies of
+- **Python** (every tracked file; ``backend.root`` decides module names under it): module-level definitions (including bodies of
   ``if``/``try``/``with``/``for``/``while``/``match`` and module-level loop and
   walrus targets), class members, and functions and classes nested in functions.
   Function-local variables are not indexed: Python has no declaration keyword,
@@ -29,7 +29,7 @@ import copy
 import fnmatch
 import functools
 import json
-import os
+import posixpath
 import re
 import sys
 import threading
@@ -37,6 +37,7 @@ import time
 import typing
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -180,7 +181,6 @@ _CONTROL_FLOW: tuple[type, ...] = (
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _SIGNATURE_LIMIT = 300
 _VALUE_LIMIT = 80
-_INIT_METHODS = frozenset({"__init__", "__post_init__"})
 
 # Ranking (docs/analysis.md, "Symbols"): where a file lives, then how deep the definition sits.
 _SCOPE_PENALTY = {"object": 0.2, "local": 0.1, "class": 0.1}
@@ -192,10 +192,13 @@ _SCOPE_RANK = {scope: rank for rank, scope in enumerate(SCOPES)}
 class SymbolLayout:
     """Where the two sides live and which paths rank first, as ``config`` has them.
 
+    Python is indexed in every tracked file, ``[backend]`` or not; the backend
+    root only decides the module names under it and which files rank second.
     ``primary_prefixes`` are repository-relative path prefixes; a file under the
-    backend or frontend root but under none of them ranks second. A backend
-    root of ``.`` is the whole repository. A root is None when the config has
-    no table for that side: the side has no symbols.
+    backend or frontend root but under none of them ranks second, and with no
+    backend root every file does. A backend root of ``.`` is the whole
+    repository. The frontend root is None without ``[frontend]``: there are no
+    TypeScript symbols.
     """
 
     backend_root: str | None
@@ -213,6 +216,8 @@ class SymbolLayout:
 
     @property
     def secondary_prefixes(self) -> tuple[str, ...]:
+        if self.backend_root is None:
+            return ("",)
         roots = (root for root in (self.frontend_root, self.backend_root) if root is not None)
         return tuple("" if root == "." else f"{root}/" for root in roots)
 
@@ -264,8 +269,7 @@ class PySymbol:
     # (line, byte column) of the defining statement: finds the node again to build its header.
     node: tuple[int, int]
     # Class symbols only: each base as a dotted name (``typing.Protocol[T]`` is
-    # ``typing.Protocol``), and the attributes assigned on ``self`` in
-    # ``__init__`` and ``__post_init__``.
+    # ``typing.Protocol``), and the attributes its methods assign on ``self``.
     bases: tuple[str, ...] = ()
     instance_attrs: tuple[str, ...] = ()
 
@@ -288,8 +292,10 @@ class _PyEntry:
     problem: Problem | None
     # Local name -> where it was imported from, for resolving class bases.
     imports: dict[str, _Import] = field(default_factory=dict)
-    # Built on the first Protocol lookup; lives and dies with the file's entry.
+    # Built on the first Protocol lookup; lives and dies with the file's entry,
+    # and is rebuilt when the module name changes (an ``__init__.py`` appeared or went).
     classes: list[ClassRec] | None = None
+    module: str = ""
     # Headers built for answers so far, by ``PySymbol.node``; they go with the entry.
     signatures: dict[tuple[int, int], str] = field(default_factory=dict)
 
@@ -496,12 +502,10 @@ def _column(lines: list[str], line: int, col_offset: int) -> int:
 
 
 def _instance_attributes(node: ast.ClassDef) -> tuple[str, ...]:
-    """Attributes assigned on ``self`` in ``__init__`` and ``__post_init__`` (not in nested defs)."""
+    """Attributes a method assigns on its first parameter (``self``, or ``cls`` in a classmethod), not in nested defs."""
     found: dict[str, None] = {}
     for method in node.body:
-        if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) or method.name not in _INIT_METHODS:
-            continue
-        if not method.args.args:
+        if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) or not method.args.args:
             continue
         receiver = method.args.args[0].arg
         stack: list[ast.AST] = [node for node in method.body if not isinstance(node, (ast.Lambda, *_DEFS))]
@@ -766,32 +770,28 @@ def normalize_kind_filter(kind_filter: str | None) -> str | None:
 
 def configured_side(config: Config, side: str) -> tuple[str, Problem | None]:
     """The side a ``side`` search covers under ``config``, and the
-    `not_configured` limitation when ``both`` narrowed to the one side
-    configured. Raises `NotConfigured` when no side it names is configured."""
-    if side != "both":
-        config.require(side)
+    `not_configured` limitation when ``both`` narrowed to Python because the
+    config has no ``[frontend]``. Python needs no table; ``frontend`` without
+    one raises `NotConfigured`."""
+    if side == "frontend":
+        config.require("frontend")
+    if side != "both" or config.frontend is not None:
         return side, None
-    missing = config.missing("backend", "frontend")
-    if not missing:
-        return side, None
-    if len(missing) == 2:
-        raise NotConfigured(missing, config.display)
-    searched, what = ("frontend", "Python") if missing == ("backend",) else ("backend", "TypeScript")
     note = limitation(
         "not_configured",
         stage=STAGE,
         file=config.display,
         line=None,
-        message=f"no [{missing[0]}] table: {what} definitions were not searched",
+        message="no [frontend] table: TypeScript definitions were not searched",
     )
-    return searched, note
+    return "backend", note
 
 
 # ── Index ────────────────────────────────────────────────────────────────
 
 
 class SymbolIndex:
-    """Symbol lookup over the backend root (Python) and the frontend root (TS/JS).
+    """Symbol lookup over every Python file in the repository and the frontend root (TS/JS).
 
     Owns the per-file Python index; TypeScript declarations come from the shared
     ``FactsCache``. Each query walks its roots, so new and deleted files are seen
@@ -851,13 +851,31 @@ class SymbolIndex:
             entry.content_hash = None
         return True
 
+    def _module_name(self, source: SourceFile, package_dirs: AbstractSet[str]) -> str:
+        """The dotted name Python imports the file by.
+
+        Under the backend root that is its path from the root. Elsewhere the
+        import root is the first directory up the tree without an
+        ``__init__.py`` (``package_dirs`` holds those that have one), so
+        ``src/pkg/mod.py`` is ``pkg.mod`` and a loose script is its stem. A
+        path that is no module name falls back to the repository path.
+        """
+        backend_root = self.backend_root
+        if backend_root is not None and source.path.is_relative_to(backend_root):
+            import_root = backend_root
+        else:
+            directory = posixpath.dirname(source.rel)
+            while directory in package_dirs:
+                directory = posixpath.dirname(directory)
+            import_root = self.repo_root / directory
+        return module_name_for(source.path, import_root) or source.rel
+
     def _python_files(self, problems: list[Problem]) -> list[tuple[SourceFile, _PyEntry]]:
-        root = self.backend_root
-        if root is None:
-            return []
+        root = self.repo_root
         files = iter_source_files(
             root, PY_SUFFIXES, self.repo_root, problems, stage=STAGE, visible=self._visible_files()
         )
+        package_dirs = {posixpath.dirname(f.rel) for f in files if f.path.name == "__init__.py"}
         entries = []
         for source in files:
             try:
@@ -869,10 +887,12 @@ class SymbolIndex:
                 continue
             if entry.problem is not None:
                 problems.append(entry.problem)
+            module = self._module_name(source, package_dirs)
+            if entry.module != module:
+                entry.module, entry.classes = module, None
             entries.append((source, entry))
         seen = {cache_key(source.path) for source in files}
-        prefix = cache_key(root) + os.sep
-        for key in [k for k in self._py if k.startswith(prefix) and k not in seen]:
+        for key in [k for k in self._py if k not in seen]:
             del self._py[key]
         return entries
 
@@ -884,8 +904,7 @@ class SymbolIndex:
         function-local class shares it with a module-level one.
         """
         if entry.classes is None:
-            backend_root = self.backend_root
-            module = (module_name_for(source.path, backend_root) if backend_root is not None else None) or source.rel
+            module = entry.module
             is_package = source.path.name == "__init__.py"
             symbols = [symbol for group in entry.by_name.values() for symbol in group]
             classes = sorted(
@@ -1182,7 +1201,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("name", nargs="?", help="exact symbol name")
     target.add_argument("--dump-ts", action="store_true", help="every TypeScript declaration under the frontend root")
-    target.add_argument("--dump-py", action="store_true", help="every Python symbol under the backend root")
+    target.add_argument("--dump-py", action="store_true", help="every Python symbol in the repository")
     parser.add_argument("--side", choices=SIDES, default="both")
     parser.add_argument("--kind", choices=(*SYMBOL_KINDS, "none"))
     parser.add_argument("--file-hint")
@@ -1209,7 +1228,6 @@ def _cli_body(args: argparse.Namespace, index: SymbolIndex, config: Config) -> t
         ]
         return _dump_body(problems, "decls", rows), problems
     if args.dump_py:
-        config.require_backend()
         rows = [
             {"file": rel, **_without_node(symbol), "signature": signature, "is_test": is_test_path(rel)}
             for rel, symbol, signature in index.python_symbol_signatures(problems)

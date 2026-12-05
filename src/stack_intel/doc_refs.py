@@ -595,7 +595,7 @@ class _Run:
             notes.append(
                 (
                     "backend",
-                    "route references are not checked against backend routes, and Python definitions are not indexed",
+                    "route references are not checked against backend routes",
                 )
             )
         if config.frontend_root is None and checks & {"routes", "symbols"}:

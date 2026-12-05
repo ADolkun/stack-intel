@@ -2214,8 +2214,10 @@ def test_each_analysis_names_the_tables_it_lacks(
     ("config", "side", "searched", "missing"),
     [
         (BACKEND_ONLY_CONFIG, "both", "backend", "frontend"),
-        (FRONTEND_ONLY_CONFIG, "both", "frontend", "backend"),
+        (FRONTEND_ONLY_CONFIG, "both", "both", None),
+        (DOCS_ONLY_CONFIG, "both", "backend", "frontend"),
         (BACKEND_ONLY_CONFIG, "backend", "backend", None),
+        (FRONTEND_ONLY_CONFIG, "backend", "backend", None),
         (FRONTEND_ONLY_CONFIG, "frontend", "frontend", None),
     ],
 )
@@ -2238,8 +2240,7 @@ def test_symbol_search_covers_the_configured_side(
     ("config", "side", "tables"),
     [
         (BACKEND_ONLY_CONFIG, "frontend", ("frontend",)),
-        (FRONTEND_ONLY_CONFIG, "backend", ("backend",)),
-        (DOCS_ONLY_CONFIG, "both", ("backend", "frontend")),
+        (DOCS_ONLY_CONFIG, "frontend", ("frontend",)),
     ],
 )
 def test_symbol_search_of_an_unconfigured_side_is_not_configured(
@@ -2254,8 +2255,8 @@ def test_symbol_search_of_an_unconfigured_side_is_not_configured(
     ("config", "sides", "skipped"),
     [
         (BACKEND_ONLY_CONFIG, ["frontend"], {"typescript_decls", "make_pages"}),
-        (FRONTEND_ONLY_CONFIG, ["backend"], {"build_di", "python_symbols"}),
-        (DOCS_ONLY_CONFIG, ["backend", "frontend"], {"build_di", "python_symbols", "typescript_decls", "make_pages"}),
+        (FRONTEND_ONLY_CONFIG, ["backend"], {"build_di"}),
+        (DOCS_ONLY_CONFIG, ["backend", "frontend"], {"build_di", "typescript_decls", "make_pages"}),
     ],
     ids=["backend-only", "frontend-only", "docs-only"],
 )

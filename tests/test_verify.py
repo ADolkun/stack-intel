@@ -684,7 +684,6 @@ def test_the_command_is_listed_by_the_cli() -> None:
 NEEDS = {
     "backend-content": "[backend]",
     "handler-locations": "[backend]",
-    "python-index": "[backend]",
     "routes-content": "[backend] or [frontend]",
     "di-matches-routes": "[backend] or [frontend]",
     "call-sites": "[backend] or [frontend]",
@@ -706,8 +705,11 @@ def test_a_check_whose_tables_are_missing_is_skipped_and_never_runs(tmp_path: Pa
     assert {name: o.detail for name, o in outcomes.items() if o.status == "skipped"} == {
         name: f"the config has no {tables} table" for name, tables in NEEDS.items()
     }
-    assert {o.status for name, o in outcomes.items() if name not in NEEDS} == {"pass"}
-    assert not {"build_backend_model", "scan_frontend", "python_symbols"} & set(fakes.calls)
+    assert {o.status for name, o in outcomes.items() if name not in NEEDS | {"python-index": ""}} == {"pass"}
+    # It runs on any config; the fake index holds no symbols, so it cannot pass against the repository's files.
+    assert outcomes["python-index"].status != "skipped"
+    assert not {"build_backend_model", "scan_frontend"} & set(fakes.calls)
+    assert "python_symbols" in fakes.calls
     assert runtime.toolchain_state["probes"] == 0
 
 
@@ -727,7 +729,7 @@ def test_every_check_skipped_exits_2() -> None:
 def test_the_command_says_when_no_check_applies(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (tmp_path / ".stack-intel").mkdir()
     (tmp_path / ".stack-intel" / "config.toml").write_text(DOCS_ONLY_CONFIG, encoding="utf-8")
-    assert cli.main(["verify", "jsx-oracle", "python-index", "--repo-root", str(tmp_path)]) == 2
+    assert cli.main(["verify", "jsx-oracle", "declaration-oracle", "--repo-root", str(tmp_path)]) == 2
     out, err = capsys.readouterr()
     assert out.splitlines()[-1] == "verify: 2 checks, 0 passed, 0 failed, 0 could not run, 2 skipped"
     assert err == "verify: no check applies to this config\n"

@@ -2993,8 +2993,7 @@ def test_without_a_backend_only_a_page_match_resolves_a_route(tmp_path: Path) ->
     }
     assert ref_findings(report) == []
     assert not_configured_notes(report) == [
-        "no [backend] table: route references are not checked against backend "
-        "routes, and Python definitions are not indexed"
+        "no [backend] table: route references are not checked against backend routes"
     ]
 
 
