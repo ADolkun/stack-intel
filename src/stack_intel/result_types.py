@@ -1,6 +1,6 @@
 """JSON shapes shared by producers and consumers.
 
-- DI JSON v2 (``di_map.build_di``) and routes JSON v2 (``route_map.build_routes``);
+- DI JSON v3 (``di_map.build_di``) and routes JSON v3 (``route_map.build_routes``);
 - the error codes and fields of the body every MCP tool returns on failure;
 - the TypeScript helper's ``facts`` and ``routes`` protocol messages;
 - ``ClientSpec``, one entry of the config's ``frontend.clients``.
@@ -14,7 +14,7 @@ from typing import Any, Literal, NotRequired, TypedDict
 
 from stack_intel.backend_model import DepKind, DepMarker, DepVia, IncludeModelKind, Library, MountState, RouteKind
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 FACTS_SCHEMA = 1
 
 # ── Problems ─────────────────────────────────────────────────────────────
@@ -71,7 +71,7 @@ ERROR_FIELDS: dict[ErrorCode, tuple[str, ...]] = {
 }
 
 
-# ── DI JSON v2 ───────────────────────────────────────────────────────────
+# ── DI JSON v3 ───────────────────────────────────────────────────────────
 
 
 class DiApp(TypedDict):
@@ -195,7 +195,7 @@ class DiLibrary(TypedDict):
 
 
 class DiResult(TypedDict):
-    schema_version: Literal[2]
+    schema_version: Literal[3]
     complete: bool
     diagnostics: list[DiagnosticDict]
     analysis_limitations: list[LimitationDict]
@@ -209,7 +209,7 @@ class DiResult(TypedDict):
     summary: DiSummary
 
 
-# ── Routes JSON v2 ───────────────────────────────────────────────────────
+# ── Routes JSON v3 ───────────────────────────────────────────────────────
 
 FrontendCallKind = Literal["call", "options", "instance", "global", "websocket", "builder"]
 FrontendMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "WS", "UNKNOWN"]
@@ -222,6 +222,7 @@ MatchReason = Literal[
     "hole_on_literal",
     "mixed_segment",
     "trailing_hole",
+    "multi_segment_hole",
     "method_unknown",
     "redirect",
     "prop_flow",
@@ -295,6 +296,18 @@ BackendOnlyRow = MatchBackendSide
 FrontendOnlyRow = MatchFrontendSide
 
 
+class StringSiteDict(TypedDict):
+    file: str
+    line: int
+    kind: Literal["path", "prefix", "name"]  # whole path, static prefix, or url_for(<handler>)
+
+
+class StringReferencedRow(MatchBackendSide):
+    """A backend-only route some string names (`route_strings`): a candidate, never a confirmed orphan."""
+
+    strings: list[StringSiteDict]
+
+
 class RoutesSummary(TypedDict):
     # Routes the repository defines; the ones installed code adds are counted apart
     # (``library_routes``), and neither coverage nor ``backend_only`` involves them.
@@ -305,14 +318,15 @@ class RoutesSummary(TypedDict):
     matched_routes: int
     matched_calls: int
     match_rows: int
-    backend_only: int
+    backend_only: int  # no caller and no string naming it
+    backend_only_string_referenced: int
     frontend_only: int
     test_calls_skipped: int
     coverage_pct: float | None  # None whenever complete is False
 
 
 class RoutesResult(TypedDict):
-    schema_version: Literal[2]
+    schema_version: Literal[3]
     complete: bool
     app: DiApp
     diagnostics: list[DiagnosticDict]
@@ -322,6 +336,7 @@ class RoutesResult(TypedDict):
     frontend_calls: list[FrontendCallRow]
     matches: list[MatchRow]
     backend_only: list[BackendOnlyRow]
+    backend_only_string_referenced: list[StringReferencedRow]
     frontend_only: list[FrontendOnlyRow]
     unmounted_routes: list[BackendRouteRow]
     summary: RoutesSummary
