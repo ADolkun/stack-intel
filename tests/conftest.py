@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import time
+import tomllib
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,6 +19,18 @@ import pytest
 from stack_intel import code_paths, provision, ts_bridge
 
 REQUIRE_TOOLCHAIN_ENV = "STACK_INTEL_REQUIRE_TOOLCHAIN"
+
+
+def _tomllib_reads_toml_1_1() -> bool:
+    try:
+        tomllib.loads("a = {\n}\n")
+    except tomllib.TOMLDecodeError:
+        return False
+    return True
+
+
+# Python 3.15's tomllib reads TOML 1.1 (multi-line inline tables); 3.14's rejects it.
+TOMLLIB_READS_TOML_1_1 = _tomllib_reads_toml_1_1()
 
 pytest_plugins = ["fastapi_fixtures"]
 
