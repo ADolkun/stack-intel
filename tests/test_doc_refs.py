@@ -23,7 +23,7 @@ from stack_intel import code_paths, doc_presenters, doc_queries, doc_refs
 from stack_intel.code_paths import FileStamp
 from stack_intel.config import CONFIG_REL, NotConfigured, load_config, parse_config
 from stack_intel.doc_refs import DocIndex, Reference
-from stack_intel.doc_report import symbol_rows
+from stack_intel.doc_report import route_rows, symbol_rows
 from stack_intel.doc_rules import (
     CATCH,
     CATCH_OPT,
@@ -38,6 +38,7 @@ from stack_intel.doc_rules import (
     expand_braces,
     glob_match,
     is_camel_case,
+    is_root_catch_all,
     match_segments,
     mention_segments,
     parse_route_text,
@@ -3307,3 +3308,255 @@ def test_adrs_decision_logs_and_archives_are_fully_checked(tmp_path: Path, name:
 def test_a_changelog_still_fails_a_broken_link(tmp_path: Path) -> None:
     report = build(tmp_path, {"docs/CHANGELOG.md": "# C\n\nSee [x](gone.md).\n"})
     assert [(f.kind, f.text) for f in ref_findings(report)] == [("link", "gone.md")]
+
+
+# ── Root catch-all routes ────────────────────────────────────────────────
+
+CATCH_ALL_ROUTES: list[dict[str, Any]] = [
+    {"kind": "http", "file": "backend/app.py", **row}
+    for row in (
+        {"method": "GET", "path": "/{full_path:path}", "handler": "spa", "line": 90},
+        {"method": "POST", "path": "/api/v1/printers/test", "handler": "test_printer", "line": 10},
+        {"method": "GET", "path": "/api/v1/printers", "handler": "list_printers", "line": 20},
+        {"method": "GET", "path": "/files/{p:path}", "handler": "files", "line": 30},
+        {"method": "GET", "path": "/health", "handler": "health", "line": 40},
+    )
+]
+SPA = "GET /{full_path:path}"
+PREFIXED = doc_config(route_prefixes=["/api/v1"])
+
+
+def catch_all_route(tmp_path: Path, mention: str, **kw: Any) -> Reference:
+    docs = {"docs/a.md": f"{mention}\n"}
+    kw.setdefault("routes", CATCH_ALL_ROUTES)
+    kw.setdefault("cfg", PREFIXED)
+    return one(build(tmp_path, docs, **kw), "route")
+
+
+@pytest.mark.parametrize(
+    ("mention", "status", "target", "detail"),
+    [
+        ("`POST /printers/test`", "ok", "POST /api/v1/printers/test", None),
+        ("`POST /api/v1/printers/test`", "ok", "POST /api/v1/printers/test", None),
+        ("`GET /printers`", "ok", "GET /api/v1/printers", None),
+        ("`GET /files/a/b`", "ok", "GET /files/{p:path}", None),
+        ("`GET /health`", "ok", "GET /health", None),
+        ("`HEAD /health`", "ok", "GET /health", None),
+        (
+            "`GET /settings`",
+            "not_checked",
+            None,
+            f"served only by the catch-all {SPA}, which serves any path",
+        ),
+        (
+            "`HEAD /settings`",
+            "not_checked",
+            None,
+            f"served only by the catch-all {SPA}, which serves any path",
+        ),
+        (
+            "`PUT /settings`",
+            "missing",
+            None,
+            f"no route but the catch-all {SPA} takes this path, and it serves only GET",
+        ),
+        (
+            "`POST /printers/gone`",
+            "missing",
+            None,
+            f"no route but the catch-all {SPA} takes this path, and it serves only GET",
+        ),
+        (
+            "`WS /ws/socket`",
+            "missing",
+            None,
+            f"no route but the catch-all {SPA} takes this path, and it serves only GET",
+        ),
+    ],
+)
+def test_a_root_catch_all_is_the_last_resort_for_a_route_mention(
+    tmp_path: Path, mention: str, status: str, target: str | None, detail: str | None
+) -> None:
+    found = catch_all_route(tmp_path, mention)
+    assert (found.status, found.target, found.detail) == (status, target, detail)
+    assert found.checked is (status not in ("not_checked",))
+
+
+@pytest.mark.parametrize(
+    ("mention", "status", "target", "detail"),
+    [
+        ("`POST .../test`", "suffix", "POST /api/v1/printers/test", "the end of a live route"),
+        ("`GET .../gone`", "not_checked", None, f"served only by the catch-all {SPA}, which serves any path"),
+        (
+            "`POST .../gone`",
+            "missing",
+            None,
+            f"no route but the catch-all {SPA} takes this path, and it serves only GET",
+        ),
+    ],
+)
+def test_a_root_catch_all_is_the_last_resort_for_a_route_tail(
+    tmp_path: Path, mention: str, status: str, target: str | None, detail: str | None
+) -> None:
+    routes = [row for row in CATCH_ALL_ROUTES if not str(row["path"]).startswith("/files")]
+    found = catch_all_route(tmp_path, mention, routes=routes)
+    assert (found.status, found.target, found.detail) == (status, target, detail)
+
+
+def test_a_catch_all_mention_that_no_route_but_the_catch_all_takes_keeps_its_page_verdict(tmp_path: Path) -> None:
+    found = catch_all_route(tmp_path, "`/settings`")
+    assert (found.status, found.target) == ("frontend", "/settings")
+
+
+def test_a_catch_all_after_a_configured_prefix_is_a_root_catch_all(tmp_path: Path) -> None:
+    routes = [
+        {"kind": "http", "file": "backend/app.py", "handler": "rest", "line": 1, **row}
+        for row in (
+            {"method": "GET", "path": "/api/v1/{rest:path}"},
+            {"method": "GET", "path": "/api/v1/printers"},
+        )
+    ]
+    get = catch_all_route(tmp_path, "`GET /nope`", routes=routes)
+    assert (get.status, get.detail) == (
+        "not_checked",
+        "served only by the catch-all GET /api/v1/{rest:path}, which serves any path",
+    )
+    assert catch_all_route(tmp_path, "`GET /printers`", routes=routes).status == "ok"
+    assert catch_all_route(tmp_path, "`DELETE /nope`", routes=routes).status == "missing"
+
+
+def test_a_parameter_then_a_catch_all_is_a_root_catch_all(tmp_path: Path) -> None:
+    routes = [
+        {"kind": "http", "file": "backend/app.py", "handler": "page", "line": 1, **row}
+        for row in (
+            {"method": "GET", "path": "/{lang}/{rest:path}"},
+            {"method": "GET", "path": "/health"},
+        )
+    ]
+    found = catch_all_route(tmp_path, "`POST /en/pages/new`", routes=routes, cfg=doc_config())
+    assert (found.status, found.detail) == (
+        "missing",
+        "no route but the catch-all GET /{lang}/{rest:path} takes this path, and it serves only GET",
+    )
+
+
+def test_a_literal_before_the_catch_all_keeps_every_stage(tmp_path: Path) -> None:
+    routes = [
+        {
+            "kind": "http",
+            "file": "backend/app.py",
+            "handler": "files",
+            "line": 1,
+            "method": "GET",
+            "path": "/files/{p:path}",
+        }
+    ]
+    report = build(
+        tmp_path,
+        {"docs/a.md": "`GET /files/a/b` `POST /files/a/b` `GET /files` `POST .../raw`\n"},
+        routes=routes,
+        cfg=PREFIXED,
+    )
+    assert {r.text: r.status for r in refs(report, kind="route")} == {
+        "GET /files/a/b": "ok",
+        "POST /files/a/b": "method_differs",
+        "GET /files": "missing",
+        "POST .../raw": "method_differs",
+    }
+
+
+def test_without_a_root_catch_all_nothing_changes(tmp_path: Path) -> None:
+    found = one(build(tmp_path, {"docs/a.md": "`PUT /settings`\n"}), "route")
+    assert (found.status, str(found.detail).startswith("not in the analyzed")) == ("missing", True)
+
+
+def test_a_root_catch_all_never_decides_a_bare_path(tmp_path: Path) -> None:
+    report = build(tmp_path, {"docs/a.md": "`/unknown/thing`\n"}, routes=CATCH_ALL_ROUTES, cfg=PREFIXED)
+    assert one(report, "route").status == "skipped"
+
+
+CATCH_ALL_EXTERNAL = """\
+# Vendor API
+
+## Authentication
+
+```http
+Host: api.example.org
+```
+
+## API Operations
+
+```http
+POST /v1/iot-service/api/setting
+```
+
+`PUT /v1/iot-service/api/setting/{id}` and `POST /printers/test`.
+
+# This project
+
+`PUT /v1/iot-service/api/setting/{id}`
+"""
+
+
+def test_a_section_for_another_host_is_not_checked_even_with_a_root_catch_all(tmp_path: Path) -> None:
+    report = build(tmp_path, {"docs/a.md": CATCH_ALL_EXTERNAL}, routes=CATCH_ALL_ROUTES, cfg=PREFIXED)
+    assert [(r.line, r.status) for r in refs(report, kind="route")] == [
+        (12, "not_checked"),
+        (15, "not_checked"),
+        (15, "not_checked"),
+        (19, "missing"),
+    ]
+
+
+def test_segment_matching_with_a_catch_all_that_starts_the_route() -> None:
+    assert match_segments(("a", "b"), (CATCH,)) == "catch_all"
+    assert match_segments(("a",), (CATCH,)) == "catch_all"
+    assert match_segments(("a", "b"), (CATCH, "b")) == "catch_all"
+    assert match_segments(("a", "42"), (CATCH, PARAM)) == "catch_all"
+    # No literal absorbed: as before.
+    assert match_segments((PARAM, PARAM), (CATCH,)) == "exact"
+    assert match_segments(("",), (CATCH,)) == "exact"
+    assert match_segments(("a",), (CATCH_OPT, "a")) == "exact"
+    # A catch-all after a literal, or at the end of a slice of a longer route, is not the route's first.
+    assert match_segments(("files", "a", "b"), ("files", CATCH)) == "exact"
+    assert match_segments(("a", "b"), (CATCH,), root=False) == "exact"
+    assert match_segments(("x", "y"), ("lang", CATCH)) is None
+    assert match_segments(("a", "b"), (PARAM, CATCH)) == "weak"
+
+
+@pytest.mark.parametrize(
+    ("path", "prefixes", "expected"),
+    [
+        ("/{full_path:path}", (), True),
+        ("/{lang}/{rest:path}", (), True),
+        ("/{a}/{b}/{rest:path}", (), False),
+        ("/{id}", (), False),
+        ("/files/{p:path}", (), False),
+        ("/api/v1/{rest:path}", (), False),
+        ("/api/v1/{rest:path}", ("/api/v1",), True),
+        ("/api/v1/{rest:path}", ("/api",), False),
+        ("/api/v1/printers", ("/api/v1",), False),
+        ("/api/v1", ("/api/v1",), False),
+        ("/", (), False),
+    ],
+)
+def test_is_root_catch_all(path: str, prefixes: tuple[str, ...], expected: bool) -> None:
+    assert is_root_catch_all(backend_route_segments(path), prefixes) is expected
+
+
+def test_a_route_row_knows_it_starts_with_a_catch_all() -> None:
+    rows = {row.path: row.root_catch_all for row in route_rows(CATCH_ALL_ROUTES)}
+    assert rows == {
+        "/{full_path:path}": True,
+        "/api/v1/printers/test": False,
+        "/api/v1/printers": False,
+        "/files/{p:path}": False,
+        "/health": False,
+    }
+
+
+def test_the_lookup_does_not_list_a_root_catch_all_as_a_definition(tmp_path: Path) -> None:
+    report = build(tmp_path, {"docs/a.md": "`POST /printers/test`\n"}, routes=CATCH_ALL_ROUTES, cfg=PREFIXED)
+    definitions = lookup(report, route="POST /printers/test").definitions.items
+    assert [(row["method"], row["path"]) for row in definitions] == [("POST", "/api/v1/printers/test")]
+    assert lookup(report, route="GET /settings").definitions.items == []

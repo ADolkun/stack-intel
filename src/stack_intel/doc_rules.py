@@ -520,17 +520,21 @@ def route_root(segments: Sequence[str], prefixes: Iterable[str] = ()) -> str | N
     return head if head and not head.startswith("\0") else None
 
 
-MatchKind = Literal["exact", "weak"]
+MatchKind = Literal["exact", "weak", "catch_all"]
 
 
-def match_segments(mention: Sequence[str], route: Sequence[str]) -> MatchKind | None:
+def match_segments(mention: Sequence[str], route: Sequence[str], *, root: bool = True) -> MatchKind | None:
     """How a mention's segments fit a route's: ``exact`` when every literal
     equals a literal or fills a parameter with a value that contains a digit
     (``/articles/42``), ``weak`` when a parameter can only be filled with a
-    word (``/articles/camo-types`` against ``/articles/{article_id}``), None
-    otherwise. A mention parameter never matches a route literal. Catch-alls on
-    either side absorb segments; a mention wildcard never matches here (it is
-    a prefix, decided separately)."""
+    word (``/articles/camo-types`` against ``/articles/{article_id}``),
+    ``catch_all`` when a catch-all that starts the route (``/{path:path}``)
+    absorbs one or more literal segments, so the route would take almost any
+    path and proves nothing about this one; None otherwise. A mention
+    parameter never matches a route literal. Catch-alls on either side absorb
+    segments; a mention wildcard never matches here (it is a prefix, decided
+    separately). ``root=False`` says ``route`` is the end of a longer route,
+    so a catch-all at its start is not the route's first segment."""
     if WILD in mention:
         return None
     if not any(seg in _CATCHES for seg in mention) and not any(seg in _CATCHES for seg in route):
@@ -555,7 +559,10 @@ def match_segments(mention: Sequence[str], route: Sequence[str]) -> MatchKind | 
         if j < len(route) and route[j] in (CATCH, CATCH_OPT):
             start = i if route[j] == CATCH_OPT else i + 1
             for end in range(start, len(mention) + 1):
-                found = _better(found, go(end, j + 1, weak))
+                fit = go(end, j + 1, weak)
+                if fit is not None and root and j == 0 and any(_is_literal(seg) for seg in mention[i:end]):
+                    fit = "catch_all"
+                found = _better(found, fit)
             return found
         if i < len(mention) and mention[i] in (CATCH, CATCH_OPT):
             start = j if mention[i] == CATCH_OPT else j + 1
@@ -576,10 +583,31 @@ def match_segments(mention: Sequence[str], route: Sequence[str]) -> MatchKind | 
     return best
 
 
+def _is_literal(segment: str) -> bool:
+    return segment != "" and not segment.startswith("\0")
+
+
+_FIT_RANK = {"exact": 3, "weak": 2, "catch_all": 1, None: 0}
+
+
 def _better(a: MatchKind | None, b: MatchKind | None) -> MatchKind | None:
-    if a == "exact" or b == "exact":
-        return "exact"
-    return a or b
+    return a if _FIT_RANK[a] >= _FIT_RANK[b] else b
+
+
+def is_root_catch_all(segments: Sequence[str], prefixes: Iterable[str] = ()) -> bool:
+    """Whether a backend route takes almost any path: after one optional
+    configured prefix (the longest that fits, as ``route_root`` reads it) its
+    first segment is a catch-all, or a parameter followed only by catch-alls.
+    A literal before the catch-all (``/files/{p:path}``) is not."""
+    rest = tuple(segments)
+    for prefix in sorted(prefixes, key=len, reverse=True):
+        parts = tuple(prefix.strip("/").split("/"))
+        if len(rest) > len(parts) and rest[: len(parts)] == parts:
+            rest = rest[len(parts) :]
+            break
+    if not rest:
+        return False
+    return rest[0] in _CATCHES or (rest[0] == PARAM and len(rest) > 1 and all(seg in _CATCHES for seg in rest[1:]))
 
 
 def strict_prefix(mention: Sequence[str], route: Sequence[str]) -> bool:
@@ -610,7 +638,7 @@ def match_suffix(tail: Sequence[str], route: Sequence[str]) -> MatchKind | None:
     for the ``/api`` prefix a doc leaves out."""
     best: MatchKind | None = None
     for start in range(len(route)):
-        best = _better(best, match_segments(tail, route[start:]))
+        best = _better(best, match_segments(tail, route[start:], root=start == 0))
         if best == "exact":
             break
     return best

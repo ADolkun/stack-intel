@@ -53,6 +53,7 @@ from stack_intel.doc_rules import (
     is_external_href,
     is_markdown,
     is_placeholder_path,
+    is_root_catch_all,
     is_upper_fragment,
     match_segments,
     match_suffix,
@@ -884,6 +885,9 @@ class RouteResolver:
         self.ctx = ctx
         self.hint = hint
         self.gate_roots = ctx.gate_roots | declared_roots
+        prefixes = ctx.config.route_prefixes
+        self.live_routes = tuple(row for row in ctx.routes if not is_root_catch_all(row.segments, prefixes))
+        self.catch_alls = tuple(row for row in ctx.routes if is_root_catch_all(row.segments, prefixes))
 
     def _root(self, path: str) -> str | None:
         return route_root(mention_segments(path), self.ctx.config.route_prefixes)
@@ -934,6 +938,29 @@ class RouteResolver:
             return None
         return route_root(mention_segments(mention.path), prefixes)
 
+    def _catch_all(self, draft: Draft, method: str | None, variants: Sequence[tuple[str, ...]]) -> Draft | None:
+        """The last stage, when no other route fits: a route that starts with a
+        catch-all takes the path, so the server answers it, but no route proves
+        what the doc says. With a compatible method it is ``not_checked``; with
+        another one the server answers 405, which is ``missing``."""
+        rows = [
+            row
+            for row in self.catch_alls
+            if any(match_segments(variant, row.segments) is not None for variant in variants)
+        ]
+        if not rows:
+            return None
+        ordered = sorted(rows, key=lambda r: (r.path, r.method, r.file, r.line))
+        compatible = [row for row in ordered if methods_compatible(method, row.method)]
+        if compatible:
+            named = compatible[0].display
+            return draft.set(
+                "not_checked", f"served only by the catch-all {named}, which serves any path", checked=False
+            )
+        served = ", ".join(sorted({row.method for row in ordered}))
+        named = ordered[0].display
+        return draft.set("missing", f"no route but the catch-all {named} takes this path, and it serves only {served}")
+
     def match(self, draft: Draft, method: str | None, path: str) -> Draft:
         ctx = self.ctx
         segments = mention_segments(path)
@@ -957,8 +984,8 @@ class RouteResolver:
         # so explicitly, also with a method (`GET /appointments/*`).
         wild = bool(segments) and segments[-1] == WILD
         exact_stages = (
-            _RouteStage(True, ctx.routes, fits, "ok", lambda rows: None),
-            _RouteStage(method is not None, ctx.routes, any_method, "method_differs", _served),
+            _RouteStage(True, self.live_routes, fits, "ok", lambda rows: None),
+            _RouteStage(method is not None, self.live_routes, any_method, "method_differs", _served),
         )
         found = _route_stages(draft, written, exact_stages)
         if found is not None:
@@ -985,14 +1012,14 @@ class RouteResolver:
             (
                 _RouteStage(
                     True,
-                    ctx.routes,
+                    self.live_routes,
                     weak,
                     "weak_param",
                     lambda rows: f"only {' or '.join(sorted({r.path for r in rows}))} fits, by a word in a parameter",
                 ),
                 _RouteStage(True, ctx.unmounted, fits, "unmounted", _unmounted),
                 _RouteStage(
-                    method is None or wild, ctx.routes, prefix, "prefix", lambda rows: "the start of a live route"
+                    method is None or wild, self.live_routes, prefix, "prefix", lambda rows: "the start of a live route"
                 ),
             ),
         )
@@ -1000,7 +1027,9 @@ class RouteResolver:
             return found
         if route_root(segments, prefixes) not in ctx.backend_roots:
             rows = [
-                r for r in ctx.routes if methods_compatible(method, r.method) and strict_suffix(segments, r.segments)
+                r
+                for r in self.live_routes
+                if methods_compatible(method, r.method) and strict_suffix(segments, r.segments)
             ]
             if rows:
                 return _route_hit(draft, rows, "suffix", "the end of a live route")
@@ -1014,6 +1043,9 @@ class RouteResolver:
             if pages:
                 displays = " or ".join(sorted({p.display for p in pages}))
                 return _page_hit(draft, pages, "weak_param", f"only the page {displays} fits, by a word in a parameter")
+        found = self._catch_all(draft, method, variants)
+        if found is not None:
+            return found
         return self._missing(draft, method, "not in the analyzed backend routes" + self.hint)
 
     def match_tail(self, draft: Draft, method: str | None, tail: str) -> Draft:
@@ -1035,7 +1067,7 @@ class RouteResolver:
 
         # A tail names one route only while one path ends with it: once two
         # do (`.../approve`), it would keep passing after either is removed.
-        rows = [row for row in ctx.routes if fits(segments, row)]
+        rows = [row for row in self.live_routes if fits(segments, row)]
         if len({row.path for row in rows}) > 1:
             ordered = sorted(rows, key=lambda r: (r.path, r.method, r.file, r.line))
             names = list(dict.fromkeys(r.display for r in ordered))
@@ -1045,7 +1077,7 @@ class RouteResolver:
         found = _route_stages(
             draft,
             [segments],
-            (_RouteStage(method is not None, ctx.routes, any_method, "method_differs", _served),),
+            (_RouteStage(method is not None, self.live_routes, any_method, "method_differs", _served),),
         )
         if found is not None:
             return found
@@ -1063,7 +1095,7 @@ class RouteResolver:
             (
                 _RouteStage(
                     True,
-                    ctx.routes,
+                    self.live_routes,
                     weak,
                     "weak_param",
                     lambda rows: (
@@ -1082,6 +1114,9 @@ class RouteResolver:
                 return _page_hit(
                     draft, pages, "weak_param", f"only the page {displays} ends that way, by a word in a parameter"
                 )
+        found = self._catch_all(draft, method, [segments])
+        if found is not None:
+            return found
         return self._missing(draft, method, f"no live route ends with {tail}" + self.hint)
 
 

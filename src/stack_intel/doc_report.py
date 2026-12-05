@@ -12,7 +12,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from stack_intel.doc_rules import BROKEN_STATUSES, NO_BINDINGS, DocRefsConfig, backend_route_segments
+from stack_intel.doc_rules import BROKEN_STATUSES, NO_BINDINGS, DocRefsConfig, backend_route_segments, is_root_catch_all
 from stack_intel.markdown_facts import Heading
 from stack_intel.problems import Problem, partition
 from stack_intel.result_types import library_text
@@ -104,6 +104,14 @@ class RouteRow:
     @property
     def display(self) -> str:
         return f"{self.method} {self.path}"
+
+    @property
+    def root_catch_all(self) -> bool:
+        """The route starts with a catch-all (``/{full_path:path}``, or a
+        parameter then catch-alls), so it serves almost any path. A route
+        whose catch-all follows a configured prefix is found with
+        ``is_root_catch_all(segments, prefixes)``."""
+        return is_root_catch_all(self.segments)
 
 
 @dataclass(frozen=True)
