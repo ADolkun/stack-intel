@@ -444,11 +444,12 @@ def run(args: argparse.Namespace, context: Context) -> int:
         return 2
     if args.json:
         print(json.dumps(result, indent=2))
+        if result["diagnostics"]:
+            print(problems.incomplete_banner(result["diagnostics"]), file=sys.stderr)
     else:
         print(format_text(result))
+    for diagnostic in result["diagnostics"]:
+        print(printable(f"  [{diagnostic['kind']}] {diagnostic['message']}"), file=sys.stderr)
     if result["diagnostics"]:
-        print(problems.incomplete_banner(result["diagnostics"]), file=sys.stderr)
-        for diagnostic in result["diagnostics"]:
-            print(printable(f"  [{diagnostic['kind']}] {diagnostic['message']}"), file=sys.stderr)
         return 2
     return 0

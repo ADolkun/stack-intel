@@ -352,6 +352,7 @@ _STEP_PHRASES: Mapping[str, tuple[str, str]] = {
     "analyze module": ("module could not be analyzed", "modules could not be analyzed"),
     "extract facts": ("file could not be analyzed", "files could not be analyzed"),
     "index symbols": ("file could not be analyzed", "files could not be analyzed"),
+    "read signatures": ("file changed while it was read", "files changed while they were read"),
     "extract calls": ("file could not be analyzed", "files could not be analyzed"),
     "read tsconfig": ("tsconfig could not be read", "tsconfigs could not be read"),
     "run typescript helper (facts mode)": (

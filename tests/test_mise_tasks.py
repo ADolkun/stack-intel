@@ -25,6 +25,8 @@ from stack_intel.mise_tasks import (
     task_dir_entry,
 )
 
+TOML_1_1_HINT = "" if TOMLLIB_READS_TOML_1_1 else "; if the file uses TOML 1.1 syntax, run stack-intel with Python 3.15"
+
 
 @pytest.mark.parametrize(
     ("rel", "owner"),
@@ -179,7 +181,7 @@ def test_opaque_reasons(text: str, reason: str) -> None:
 @pytest.mark.parametrize(
     ("data", "error"),
     [
-        (b"[tasks\n", "Expected ']' at the end of a table declaration (at line 1, column 7)"),
+        (b"[tasks\n", "Expected ']' at the end of a table declaration (at line 1, column 7)" + TOML_1_1_HINT),
         (b"\xff = 1\n", "not UTF-8 (byte 0xff at offset 0)"),
         (b"a = " + b"[" * 5000 + b"]" * 5000, "nested too deeply to parse"),
     ],
@@ -197,7 +199,22 @@ def test_a_toml_1_1_config_is_read_as_far_as_tomllib_reads_it() -> None:
     if TOMLLIB_READS_TOML_1_1:
         assert isinstance(parsed, MiseFile) and "build" in parsed.tasks
     else:
-        assert parsed == Unreadable("mise.toml", "Invalid initial character for a key part (at line 2, column 10)")
+        assert parsed == Unreadable(
+            "mise.toml", "Invalid initial character for a key part (at line 2, column 10)" + TOML_1_1_HINT
+        )
+
+
+@pytest.mark.skipif(TOMLLIB_READS_TOML_1_1, reason="tomllib reads TOML 1.1 from Python 3.15")
+def test_a_toml_1_1_config_failing_on_an_older_python_says_to_run_python_3_15() -> None:
+    parsed = mise_file_from_bytes("mise.toml", TOML_1_1_TASKS)
+    assert isinstance(parsed, Unreadable)
+    assert parsed.reason.endswith("; if the file uses TOML 1.1 syntax, run stack-intel with Python 3.15")
+
+
+@pytest.mark.skipif(not TOMLLIB_READS_TOML_1_1, reason="Python 3.14's tomllib does not read TOML 1.1")
+def test_a_config_failing_on_python_3_15_does_not_suggest_python_3_15() -> None:
+    parsed = mise_file_from_bytes("mise.toml", b"[tasks\n")
+    assert isinstance(parsed, Unreadable) and "Python 3.15" not in parsed.reason
 
 
 def test_a_file_task_header_nested_too_deeply_is_unreadable() -> None:
@@ -345,7 +362,8 @@ def test_a_config_that_does_not_parse_leaves_its_tasks_unknown(tmp_path: Path) -
         (
             "mise run build",
             "not_checked",
-            "mise.toml could not be read: Expected ']' at the end of a table declaration (at line 1, column 7)",
+            "mise.toml could not be read: Expected ']' at the end of a table declaration (at line 1, column 7)"
+            + TOML_1_1_HINT,
         )
     ]
 

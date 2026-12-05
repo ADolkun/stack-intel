@@ -375,7 +375,10 @@ def test_a_toml_1_1_mise_file_is_checked_where_tomllib_reads_it(tmp_path: Path) 
     if TOMLLIB_READS_TOML_1_1:
         assert row[2:] == ("ok", "defined in mise.toml")
     else:
-        detail = "mise.toml could not be read: Invalid initial character for a key part (at line 2, column 10)"
+        detail = (
+            "mise.toml could not be read: Invalid initial character for a key part (at line 2, column 10);"
+            " if the file uses TOML 1.1 syntax, run stack-intel with Python 3.15"
+        )
         assert row[2:] == ("not_checked", detail)
 
 

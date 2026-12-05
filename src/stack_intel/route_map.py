@@ -43,6 +43,7 @@ from stack_intel.repo_files import RepoFilesError, list_repo_files
 from stack_intel.result_types import (
     SCHEMA_VERSION,
     BackendRouteRow,
+    DiagnosticDict,
     FrontendCallRow,
     MatchBackendSide,
     MatchFrontendSide,
@@ -580,6 +581,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--unmatched", action="store_true", help="text output: only unmatched routes and calls")
 
 
+def _fix_suffix(d: DiagnosticDict) -> str:
+    return f" Fix: {d['fix']}" if d.get("fix") else ""
+
+
 def run(args: argparse.Namespace, context: Context) -> int:
     repo_root, config = context.repo_root, context.config
     try:
@@ -596,15 +601,24 @@ def run(args: argparse.Namespace, context: Context) -> int:
     except RepoFilesError as exc:
         print(printable(f"stack-intel: {exc}"), file=sys.stderr)
         return 2
+    unavailable = next((d for d in result["diagnostics"] if d["kind"] == "frontend_unavailable"), None)
+    if args.unmatched and not args.json and unavailable is not None:
+        print(
+            printable(
+                "stack-intel: dump routes --unmatched: the frontend could not be analyzed, and backend-only and "
+                f"frontend-only lists need both sides: {queries.frontend_problem_text(unavailable)}"
+            ),
+            file=sys.stderr,
+        )
+        return 2
     if args.json:
         print(json.dumps(result, indent=2))
+        if result["diagnostics"]:
+            print(incomplete_banner(result["diagnostics"]), file=sys.stderr)
     else:
         print_report(result, unmatched_only=args.unmatched)
+    for d in result["diagnostics"]:
+        print(printable(f"  [{d['kind']}] {d['message']}{_fix_suffix(d)}"), file=sys.stderr)
     if result["diagnostics"]:
-        # stdout stays machine-readable; each lost piece is named on stderr.
-        print(incomplete_banner(result["diagnostics"]), file=sys.stderr)
-        for d in result["diagnostics"]:
-            fix = f" Fix: {d['fix']}" if d.get("fix") else ""
-            print(printable(f"  [{d['kind']}] {d['message']}{fix}"), file=sys.stderr)
         return 2
     return 0
