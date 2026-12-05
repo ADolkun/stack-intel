@@ -86,25 +86,26 @@ Run `doc-sync` after upgrading stack-intel: a new version can change the text, a
 A hook stops the break before it is committed, which an agent's reminder cannot. [lefthook](https://lefthook.dev) runs two commands:
 
 ```yaml
-output: [failure]
+output: [failure, execution_out]
 pre-commit:
   commands:
     stack-intel-doc-impact:
-      run: uv run --project tools/stack-intel --frozen stack-intel doc-impact --staged --fail-on-broken
+      run: uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel doc-impact --staged --fail-on-broken
 pre-push:
   commands:
     stack-intel-doc-check:
-      run: uv run --project tools/stack-intel --frozen stack-intel doc-check
+      run: out=$(uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel doc-check 2>&1) || { printf '%s\n' "$out"; exit 1; }
 ```
 
-Put it in `lefthook.yml` (merge the two hooks into one you already have). The launcher is the one you use everywhere else: `uv run --project tools/stack-intel --frozen` runs stack-intel from a small uv project that pins it (`package = false`, one dependency on stack-intel, and its `uv.lock`), and `--frozen` creates a missing environment from that lock instead of failing. Any launcher from [Install](install.md#install-and-launch) works in its place; so does `[agents] launcher`.
+Put it in `lefthook.yml` (merge the two hooks into one you already have). The launcher is the one [Install](install.md#install-and-launch) gives for hooks and CI, which runs the version your repository pins; any launcher from that page works in its place, and so does the one `[agents] launcher` names.
 
 - **Pre-commit** runs [`doc-impact --staged`](docs-check.md#docs-impact). It lists the docs and agent-file references the staged change touches, and fails only on `broken` ones: a reference that resolved before the change and no longer does, with the line `Fix:` that repairs it. A change that touches no doc ends after reading git (about 0.13 s).
 - **Pre-push** runs the full [`doc-check`](docs-check.md), which also catches what a commit did not touch.
-- **Silent when clean.** `output: [failure]` prints nothing for a command that passes.
-- **Unrelated work in progress cannot block a commit.** With unstaged or untracked changes under the docs or a code root, `--staged --fail-on-broken` still lists the impacts but does not fail: the work tree is not what the commit will hold, so the proof is not the commit's. A commit is blocked only on breakage the staged change proves.
+- **Silent when clean.** `output: [failure, execution_out]` prints a command's output, and nothing else, so a run that finds nothing prints nothing. `doc-impact` prints only what it found, so a commit that passes with impacts (a `changed` line, or `broken` lines it did not fail on) shows them, at most 20 lines. `doc-check` prints a summary even when clean, so the pre-push command holds its output back and prints it only when the check fails.
+- **Unrelated work in progress cannot block a commit.** When the work tree holds a change the index lacks (unstaged or untracked) to a doc or agent file, a Python file, a frontend script, a command definition file (`package.json`, a makefile, a mise file), or a deleted or renamed path, `--staged --fail-on-broken` lists the `broken` impacts but does not fail, and says `unstaged_changes_present` on standard error: the work tree is not what the commit will hold, so the docs `doc-impact` reads are not the commit's. A commit is blocked only on breakage the staged change proves. The pre-push `doc-check` still checks what is committed.
+- **Partly staged files** are fine: lefthook hides the unstaged hunks of a partly staged file while the pre-commit commands run and restores them afterwards, so `doc-impact` reads the staged content. Untracked files stay visible.
 
-Budgets, with the time measured on this repository (14 docs) and on a large FastAPI and React repository (62 docs, about 1,700 tracked files), on an Apple M-series laptop, both including the `uv run` start:
+Budgets, with the time measured on this repository (14 docs) and on a large FastAPI and React repository (62 docs, about 1,700 tracked files), on an Apple M-series laptop, through `uv run stack-intel` from an environment that was already synced (the `uv run` start is included, about 0.04 s):
 
 | Hook | Budget (warm) | This repository | Large repository |
 | --- | --- | --- | --- |
@@ -123,15 +124,23 @@ lefthook install            # writes .git/hooks/pre-commit and pre-push
 
 Install lefthook with `uv tool install`, not `uvx`: the hook needs a command that stays on disk. Three things to know:
 
-- **A hook that cannot find lefthook lets the commit through.** The script `lefthook install` writes looks for `lefthook` on `PATH`, then at the path of the binary that installed it. When both are gone (the tool was uninstalled, or an upgrade moved its environment), it prints `Can't find lefthook in PATH` and exits 0, so the hooks silently stop. Reinstall lefthook and run `lefthook install` again.
+- **A hook that cannot find lefthook lets the commit through.** The script `lefthook install` writes looks for `lefthook` on `PATH`, then at the path of the binary that installed it, then in the package managers it knows (`node_modules`, `go tool`, `bundle`, `yarn`, `pnpm`, `uv run`, `mise`, `devbox`, and others). When no lefthook is found (the tool was uninstalled, or an upgrade moved its environment), it prints `Can't find lefthook in PATH` and exits 0, so the hooks silently stop. Reinstall lefthook and run `lefthook install` again.
 - **Worktrees share the hooks.** `lefthook install` writes into the repository's common git directory, so every worktree of the clone runs the hooks. A worktree whose files have no `lefthook.yml` prints a "No config files" note and commits normally.
-- **`LEFTHOOK=0 git commit`** skips the hooks for one commit, and `lefthook run pre-commit` runs the hook by hand without installing anything.
+- **`LEFTHOOK=0 git commit`** skips the hooks for one commit, and `lefthook run pre-commit --no-auto-install` runs the hook by hand. Without `--no-auto-install`, `lefthook run` also writes the git hooks and `.git/info/lefthook.checksum`, which in a worktree turns them on for every worktree.
 
 ## CI
 
 CI is the layer nobody can skip. Check out the full history, gate on `doc-check`, and write the change's impacts to the job summary:
 
 ```yaml
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
 jobs:
   docs:
     runs-on: ubuntu-latest
@@ -141,18 +150,19 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: astral-sh/setup-uv@<full commit sha> # v10
-      - run: uv run --project tools/stack-intel --frozen stack-intel doc-check
+      - run: uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel doc-check
       - name: Doc impact
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         continue-on-error: true
+        timeout-minutes: 2
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: uv run --project tools/stack-intel --frozen stack-intel doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
+        run: uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
 ```
 
 - **`fetch-depth: 0`** gives the history that a removed-name proof, a rename fix and the base of `doc-impact` read. A shallow clone still works: every verdict that needs history keeps the status it has without it, and `doc-impact` reports `history_unavailable` and lists nothing.
 - **`doc-check` is the gate.** It fails the job on a finding, and each finding names its fix.
-- **The impact table is advisory.** Without `--fail-on-broken` the step exits 0, and `continue-on-error` keeps a failure of the step itself from blocking the pull request. It prints nothing when the change touches no doc, so most summaries stay empty. A pull request that renames a documented function shows the docs and agent-file lines that name it, `broken` first.
+- **The impact table is advisory.** Without `--fail-on-broken` the step exits 0, `continue-on-error` keeps a failure of the step itself from blocking the pull request, and `timeout-minutes` stops a hang from failing the job through its own timeout. `!cancelled()` makes the step run after a failed check too, which is when a pull request most needs the list of what it broke; a bare `if:` carries an implicit `success() &&` and would skip it. It prints nothing when the change touches no doc, so most summaries stay empty. A pull request that renames a documented function shows the docs and agent-file lines that name it, `broken` first.
 - **The base name goes through `env`**, not into the command line: a branch name is attacker-controlled text, and `${{ }}` in a `run:` line would be pasted into the shell.
 - **Pin each action to a full commit SHA** with the version in a comment, as this repository's own [workflow](https://github.com/ADolkun/stack-intel/blob/main/.github/workflows/ci.yml) does.
 

@@ -55,10 +55,12 @@ jobs:
 
       - run: uv run --no-sync stack-intel doc-check
 
-      # Advisory: a failure of the step itself must not block the pull request.
+      # Advisory: a failure of the step itself must not block the pull request. It runs after a failed check too,
+      # because that is when a pull request most needs the list of what it broke.
       - name: Doc impact
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         continue-on-error: true
+        timeout-minutes: 2
         env:
           BASE_REF: ${{ github.base_ref }}
         run: uv run --no-sync stack-intel doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
