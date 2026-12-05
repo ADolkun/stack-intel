@@ -144,6 +144,7 @@ class Draft:
     raw_text: str | None = None
     # Paths to ask `git check-ignore` about before a `missing` verdict stands.
     pending: tuple[str, ...] = field(default=())
+    fix: str | None = None
 
     def set(self, status: str, detail: str | None = None, *, checked: bool | None = None) -> Draft:
         self.status = status
@@ -165,6 +166,7 @@ class Draft:
             checked=self.checked,
             defined_in=self.defined_in,
             route=self.route,
+            fix=self.fix,
         )
 
 
@@ -938,19 +940,38 @@ class RouteResolver:
             return None
         return route_root(mention_segments(mention.path), prefixes)
 
-    def _catch_all(self, draft: Draft, method: str | None, variants: Sequence[tuple[str, ...]]) -> Draft | None:
-        """The last stage, when no other route fits: a route that starts with a
-        catch-all takes the path, so the server answers it, but no route proves
-        what the doc says. With a compatible method it is ``not_checked``; with
-        another one the server answers 405, which is ``missing``."""
+    def _variants(self, path: str) -> tuple[list[tuple[str, ...]], list[tuple[str, ...]]]:
+        """``path`` as written and without a configured prefix it starts with,
+        then under the prefixes it lacks, as segments."""
+        prefixes = self.ctx.config.route_prefixes
+        written = [mention_segments(variant) for variant in (path, *omitted_prefix_variants(path, prefixes))]
+        added = [mention_segments(variant) for variant in added_prefix_variants(path, prefixes)]
+        return written, added
+
+    def _catching(self, variants: Sequence[tuple[str, ...]]) -> list[RouteRow]:
         rows = [
             row
             for row in self.catch_alls
             if any(match_segments(variant, row.segments) is not None for variant in variants)
         ]
-        if not rows:
+        return sorted(rows, key=lambda r: (r.path, r.method, r.file, r.line))
+
+    def catching(self, path: str) -> list[RouteRow]:
+        """The root catch-all routes that take a mention's path."""
+        tail = route_tail(path)
+        if tail is not None:
+            return self._catching([mention_segments(tail)])
+        written, added = self._variants(path)
+        return self._catching([*written, *added])
+
+    def _catch_all(self, draft: Draft, method: str | None, variants: Sequence[tuple[str, ...]]) -> Draft | None:
+        """The last stage, when no other route fits: a route that starts with a
+        catch-all takes the path, so the server answers it, but no route proves
+        what the doc says. With a compatible method it is ``not_checked``; with
+        another one the server answers 405, which is ``missing``."""
+        ordered = self._catching(variants)
+        if not ordered:
             return None
-        ordered = sorted(rows, key=lambda r: (r.path, r.method, r.file, r.line))
         compatible = [row for row in ordered if methods_compatible(method, row.method)]
         if compatible:
             named = compatible[0].display
@@ -965,8 +986,7 @@ class RouteResolver:
         ctx = self.ctx
         segments = mention_segments(path)
         prefixes = ctx.config.route_prefixes
-        written = [mention_segments(variant) for variant in (path, *omitted_prefix_variants(path, prefixes))]
-        added = [mention_segments(variant) for variant in added_prefix_variants(path, prefixes)]
+        written, added = self._variants(path)
 
         def fits(variant: tuple[str, ...], row: RouteRow) -> bool:
             return methods_compatible(method, row.method) and match_segments(variant, row.segments) == "exact"
@@ -1308,6 +1328,35 @@ class CommandResolver:
         if mention.runner == "make":
             return self._target(draft, mention)
         return self._task(draft, mention)
+
+    def definitions(self, doc: str, mention: CommandMention) -> tuple[dict[str, str], str | None]:
+        """Every name the mention's runner defines in a readable tracked file
+        (name → file), and the file a new one would go in: the nearest
+        definition file to where the doc runs the command."""
+        ctx = self.ctx
+        near = self._named_dirs(doc, mention.directory) if mention.directory is not None else self._near(doc)
+        names: dict[str, str] = {}
+        place: str | None = None
+        if mention.runner in PACKAGE_RUNNERS:
+            for directory in sorted(ctx.manifest_dirs):
+                scripts = self.scripts(directory)
+                if not isinstance(scripts, Unreadable):
+                    for script in sorted(scripts):
+                        names.setdefault(script, posixpath.join(directory, PACKAGE_MANIFEST))
+            place = next((posixpath.join(d, PACKAGE_MANIFEST) for d in near if d in ctx.manifest_dirs), None)
+        elif mention.runner == "make":
+            for rel in (ctx.makefiles[d] for d in sorted(ctx.makefiles)):
+                targets = self.make(rel)
+                if not isinstance(targets, Unreadable):
+                    for target in sorted(targets.targets):
+                        names.setdefault(target, rel)
+            place = next((ctx.makefiles[d] for d in near if d in ctx.makefiles), None)
+        elif mention.runner == "mise":
+            for owner in sorted({*ctx.mise_configs, *ctx.mise_task_files}):
+                for task, rel in self._owner_tasks(owner, mention.environments).names.items():
+                    names.setdefault(task, rel)
+            place = next((ctx.mise_configs[d][0] for d in near if ctx.mise_configs.get(d)), None)
+        return names, place
 
     def _near(self, doc: str) -> list[str]:
         """Where an unqualified command may run: the repository root and the doc's directory."""

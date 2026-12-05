@@ -38,21 +38,29 @@ Two file-level findings complete the list: `orphaned doc` for a doc matching the
 
 **Ignore entries.** An ignore entry suppresses the failing references of one kind in one file whose text, as written, equals `text`, and needs a `reason`. A link's text is its target percent-decoded, and the entry may give it either way. An entry that suppresses nothing is itself a finding (`unused ignore entry`), so entries go away with the drift they covered. An entry for a reference that cannot be checked locally still counts as used.
 
-**Fixing a finding.** The line names the doc, the line and the reason:
+**Fixing a finding.** Each line ends with the change that makes it pass, `Fix: …`; `--json` carries it as `findings[].fix` (and the `doc_refs` tool as `mentions[].fix`, null for a reference that passes). A fix is built from what the check proved (a file that exists, a name the index defines, a live route) or from what git recorded. A hint that is a guess says so.
 
-- `broken link` / `broken anchor`: point the link at the file or heading as it is now.
-- `stale path`: write the current path. An illustration that is not a real file gets a placeholder (`<path>`) or an example name.
-- `route not found`, `route method differs`, `route not mounted`: take the route's URL and method from `route_match`, never from the decorator, which omits mount prefixes.
-- `symbol not found`: use the current name. A name that was deliberately removed and that the doc still mentions goes in plain text, not a code span.
-- `command not found`: run a script, target or task the repository defines (the detail names the files read), or add it. A command that is deliberately not this repository's gets an ignore entry with `kind = "command"`.
-- `orphaned doc`: link it from the reachability root or from a page reachable from it.
-- `unused ignore entry`: delete the entry.
+| Finding | Fix |
+| --- | --- |
+| `broken link`, `stale path` | `renamed to <new> in <sha>; point the mention at <new>` when the commit that deleted the file moved it with identical content; `possibly renamed to <new> in <sha> (<n>% similar); check, then point the mention there` below that; `the only tracked <name> is <path>; point the mention there` when exactly one tracked file has the name; else `remove the mention, or restore <path>` |
+| `broken anchor` | `the target has #<slug> (heading "<text>")` for the closest heading, else `the target's headings are: #a, #b, ...` (the first five) |
+| `route not found` | `live route: <route>` (up to three that end with the mention's segments), `only the catch-all <route> takes it`, else `remove the mention, or add the route` |
+| `route method differs` | `served with <methods>; write <method> <path>` |
+| `route fits only by a word in a parameter` | `only <route> fits, by filling <param> with a word; write a value or the template` |
+| `route not mounted` | `<route> is defined but its router is not mounted (<file>:<line>); mount it or drop the mention` |
+| `route not specific` | `qualify it: <the routes or pages that end that way>` |
+| `symbol not found` | `removed in <sha>, which added <name>; check whether the mention should name <name>` (a close name is a hint, not a proven rename), `removed in <sha> (<date>); remove the mention`, `did you mean <a> or <b>?`, else `remove the mention, or ignore it with a reason in [[docs.ignore]]` |
+| `command not found` | `did you mean make lint?` for the closest name the runner defines, else `define <name> in <file>, or remove the mention` |
+| `orphaned doc` | `link <doc> from <root> or from a page reachable from it` |
+| `unused ignore entry` | `delete the [[docs.ignore]] entry #<n>` |
 
-Add an ignore entry only when the doc is right and the check cannot see it, and say why in `reason`.
+Git only ever changes the text of a fix, never whether a reference fails. A rename is read from the commit that deleted the path, and a rename chain or a deletion inside a merge commit gives no git fix. A removed definition is the latest commit that removed a `def`, `class`, `function`, `const` or similar line of the name (or a constant assigned at the start of a line) in a code file without defining it again. All names go through one `git log` pass per language group (Python, TypeScript, Rust and Go, then JavaScript, whose committed bundles can be slow), and the answer is kept per name in `~/.cache/stack-intel/history` (or under `$STACK_INTEL_CACHE_DIR`, never in the repository) and extended by the new commits only. Git calls run only for failing references, share a 10 s budget, and are skipped in a shallow clone: the fix then falls back to the line without git.
+
+An illustration that is not a real file gets a placeholder (`<path>`) or an example name. A name that was deliberately removed and that the doc still mentions goes in plain text, not a code span. A command that is deliberately not this repository's gets an ignore entry with `kind = "command"`. Add an ignore entry only when the doc is right and the check cannot see it, and say why in `reason`.
 
 ```
 $ stack-intel doc-check
-docs/items.md:7: route not found: POST /items/import (only /api/items/{item_id} fits, by a word in a parameter)
+docs/items.md:7: route not found: POST /items/import (only /api/items/{item_id} fits, by a word in a parameter). Fix: only /api/items/{item_id} fits, by filling {item_id} with a word; write a value or the template
 doc-check: 1 finding in 2 docs (7 references, 6 checked); 0 agent files
 ```
 

@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from stack_intel import git_history
 from stack_intel.code_paths import (
     FileStamp,
     bytes_digest,
@@ -54,6 +55,7 @@ from stack_intel.code_words import (
 )
 from stack_intel.definition_files import Unreadable, unreadable
 from stack_intel.doc_commands import PACKAGE_MANIFEST, CommandMention, command_mentions, fence_command_mentions
+from stack_intel.doc_fixes import FixBuilder
 from stack_intel.doc_report import (
     ConfigFinding,
     DocEntry,
@@ -93,7 +95,7 @@ from stack_intel.doc_rules import (
     symbol_mention,
 )
 from stack_intel.file_reads import NotRegularFile, regular_file_stat
-from stack_intel.git_history import remote_slugs
+from stack_intel.git_history import HistoryReader, remote_slugs
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
 from stack_intel.markdown_facts import DocFacts, read_doc_facts
 from stack_intel.mise_tasks import MiseFile, mise_file_from_bytes
@@ -533,8 +535,11 @@ class _Run:
             facts = self.facts(doc)
             checks = self.config.checks_for(doc)
             drafts[doc] = self._doc_drafts(doc, facts, checks, routes) if facts is not None else []
-        self._settle_pending([d for items in drafts.values() for d in items])
+        every = [d for items in drafts.values() for d in items]
+        self._settle_pending(every)
         config_findings = self._apply_ignores(drafts)
+        history = HistoryReader(self.repo.repo_root, cache_dir=git_history.history_cache_dir())
+        FixBuilder(self.ctx, routes, self.commands, self.facts, self.words, history).apply(every)
 
         docs: dict[str, DocEntry] = {}
         for doc in scope:
@@ -754,6 +759,7 @@ class _Run:
                             f"unused ignore entry: {entry.kind} {entry.text!r} in {entry.file} "
                             "(no failing reference matches it)"
                         ),
+                        fix=f"delete the [[docs.ignore]] entry #{index + 1}",
                     )
                 )
         return findings

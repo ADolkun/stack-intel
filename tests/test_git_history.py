@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -60,3 +62,296 @@ def test_a_repository_without_remotes_or_a_directory_without_git_has_none(
 def test_a_missing_git_binary_is_an_empty_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PATH", str(tmp_path))
     assert git_history.run_git(tmp_path, "status") is None
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _commit(repo: Path, message: str = "c") -> str:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message)
+    return _git(repo, "log", "-1", "--format=%h")
+
+
+def _put(repo: Path, rel: str, text: str) -> None:
+    path = repo / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    return git_init(tmp_path / "repo")
+
+
+GUIDE = "".join(f"line {n} of the install guide\n" for n in range(1, 11))
+
+
+def test_a_moved_file_is_found_from_the_commit_that_deleted_it(repo: Path) -> None:
+    _put(repo, "docs/install.md", GUIDE)
+    _commit(repo)
+    (repo / "docs" / "setup").mkdir()
+    _git(repo, "mv", "docs/install.md", "docs/setup/install.md")
+    sha = _commit(repo, "move")
+    found = git_history.renamed_path(repo, "docs/install.md")
+    assert found == git_history.Rename("docs/install.md", "docs/setup/install.md", sha, 100)
+
+
+def test_a_move_that_changed_the_content_is_below_a_hundred_percent(repo: Path) -> None:
+    _put(repo, "docs/install.md", GUIDE)
+    _commit(repo)
+    (repo / "docs" / "setup").mkdir()
+    _git(repo, "mv", "docs/install.md", "docs/setup/install.md")
+    _put(repo, "docs/setup/install.md", GUIDE.replace("line 9", "changed 9").replace("line 10", "changed 10"))
+    _commit(repo, "move and edit")
+    found = git_history.renamed_path(repo, "docs/install.md")
+    assert found is not None
+    assert found.new == "docs/setup/install.md"
+    assert 50 <= found.similarity < 100
+
+
+def test_a_path_is_read_literally_not_as_a_pattern(repo: Path) -> None:
+    _put(repo, "app/[id]/page.tsx", GUIDE)
+    _put(repo, "app/i/page.tsx", "unrelated\n" * 5)
+    _commit(repo)
+    _git(repo, "rm", "-q", "app/i/page.tsx")
+    _commit(repo, "delete the other")
+    (repo / "app" / "[slug]").mkdir()
+    _git(repo, "mv", "app/[id]/page.tsx", "app/[slug]/page.tsx")
+    sha = _commit(repo, "move")
+    assert git_history.renamed_path(repo, "app/[id]/page.tsx") == git_history.Rename(
+        "app/[id]/page.tsx", "app/[slug]/page.tsx", sha, 100
+    )
+
+
+def test_a_deleted_file_with_no_pair_and_a_path_never_tracked_have_no_rename(repo: Path) -> None:
+    _put(repo, "docs/old.md", GUIDE)
+    _put(repo, "docs/keep.md", "unrelated\n" * 5)
+    _commit(repo)
+    _git(repo, "rm", "-q", "docs/old.md")
+    _commit(repo, "delete")
+    assert git_history.renamed_path(repo, "docs/old.md") is None
+    assert git_history.renamed_path(repo, "docs/never.md") is None
+
+
+def test_a_rename_chain_finds_only_the_last_hop(repo: Path) -> None:
+    _put(repo, "a.md", GUIDE)
+    _commit(repo)
+    _git(repo, "mv", "a.md", "b.md")
+    _commit(repo, "a to b")
+    _git(repo, "mv", "b.md", "c.md")
+    _commit(repo, "b to c")
+    assert git_history.renamed_path(repo, "a.md") == git_history.Rename(
+        "a.md", "b.md", _git(repo, "log", "--diff-filter=D", "-n1", "--format=%h", "--", "a.md"), 100
+    )
+    assert git_history.renamed_path(repo, "b.md") is not None
+
+
+def _removed(repo: Path, *names: str, pathspecs: tuple[str, ...] = ("*.py", "*.js"), **kw) -> dict:
+    return git_history.removed_definitions(repo, names, pathspecs, **kw)
+
+
+def test_a_removed_function_is_found_with_the_names_its_commit_added(repo: Path) -> None:
+    _put(repo, "backend/a.py", "def old_name():\n    return 1\n\n\ndef keep():\n    return 2\n")
+    _commit(repo)
+    _put(repo, "backend/a.py", "def new_name():\n    return 1\n\n\ndef keep():\n    return 2\n")
+    sha = _commit(repo, "rename")
+    found = _removed(repo, "old_name", "keep", "never_there")
+    assert set(found) == {"old_name"}
+    assert (found["old_name"].sha, found["old_name"].added) == (sha, ("new_name",))
+    assert found["old_name"].date == _git(repo, "log", "-1", "--format=%cs")
+
+
+def test_several_names_are_found_in_one_git_pass(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _put(repo, "a.py", "def first():\n    pass\n\n\nclass Second:\n    pass\n\n\nTHIRD = 3\n")
+    _commit(repo)
+    _put(repo, "a.py", "")
+    sha = _commit(repo, "empty")
+    runs: list[list[str]] = []
+    real = subprocess.Popen
+
+    def spy(argv, *args, **kwargs):
+        if "-G" in argv:
+            runs.append(argv)
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(git_history.subprocess, "Popen", spy)
+    found = _removed(repo, "first", "Second", "THIRD")
+    assert {name: change.sha for name, change in found.items()} == {"first": sha, "Second": sha, "THIRD": sha}
+    assert len(runs) == 1
+
+
+def test_a_name_with_a_dollar_sign_is_found(repo: Path) -> None:
+    _put(repo, "web/a.js", "const $scope = 1;\nexport function $apply() {}\n")
+    _commit(repo)
+    _put(repo, "web/a.js", "")
+    sha = _commit(repo, "drop")
+    found = _removed(repo, "$scope", "$apply")
+    assert {name: change.sha for name, change in found.items()} == {"$scope": sha, "$apply": sha}
+
+
+def test_a_definition_kept_in_its_commit_or_only_mentioned_is_not_a_removal(repo: Path) -> None:
+    _put(repo, "a.py", "def kept(a):\n    x = kept_helper\n    return a\n")
+    _put(repo, "docs/notes.md", "```python\ndef documented():\n    pass\n```\n")
+    _commit(repo)
+    _put(repo, "a.py", "def kept(a, b):\n    return a\n")
+    _put(repo, "docs/notes.md", "")
+    _commit(repo, "edit")
+    assert _removed(repo, "kept", "kept_helper", "documented") == {}
+    assert _removed(repo, "documented", pathspecs=("*",)) != {}
+
+
+def test_the_latest_removal_wins_and_a_name_matches_whole_words_only(repo: Path) -> None:
+    _put(repo, "a.py", "def run():\n    pass\n\n\ndef run_all():\n    pass\n")
+    _commit(repo)
+    _put(repo, "a.py", "def run_all():\n    pass\n")
+    sha = _commit(repo, "drop run")
+    _put(repo, "a.py", "def run():\n    pass\n")
+    _commit(repo, "bring back")
+    _put(repo, "a.py", "")
+    last = _commit(repo, "drop again")
+    found = _removed(repo, "run")
+    assert found["run"].sha == last != sha
+
+
+def test_the_answer_is_kept_and_only_new_commits_are_read_again(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "cache"
+    _put(repo, "a.py", "def early():\n    pass\n\n\ndef later():\n    pass\n")
+    base = _commit(repo)
+    _put(repo, "a.py", "def later():\n    pass\n")
+    early = _commit(repo, "drop early")
+    runs: list[list[str]] = []
+    real = subprocess.Popen
+
+    def spy(argv, *args, **kwargs):
+        if "-G" in argv:
+            runs.append(argv)
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(git_history.subprocess, "Popen", spy)
+    first = _removed(repo, "early", "later", cache_dir=cache)
+    assert set(first) == {"early"} and first["early"].sha == early
+    assert len(runs) == 1 and f"{base}..HEAD" not in runs[0]
+
+    _put(repo, "a.py", "")
+    later = _commit(repo, "drop later")
+    runs.clear()
+    second = _removed(repo, "early", "later", cache_dir=cache)
+    assert {name: change.sha for name, change in second.items()} == {"early": early, "later": later}
+    assert len(runs) == 1
+    assert any(arg.endswith("..HEAD") for arg in runs[0])
+
+    runs.clear()
+    assert _removed(repo, "early", "later", cache_dir=cache) == second
+    assert runs == []
+
+
+def test_a_cache_from_another_history_is_searched_again(repo: Path, tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    _put(repo, "a.py", "def gone():\n    pass\n")
+    _commit(repo)
+    _put(repo, "a.py", "")
+    sha = _commit(repo, "drop")
+    assert _removed(repo, "gone", cache_dir=cache)["gone"].sha == sha
+    (file,) = cache.glob("removed-*.json")
+    file.write_text(file.read_text().replace(_git(repo, "rev-parse", "HEAD"), "0" * 40), encoding="utf-8")
+    assert _removed(repo, "gone", cache_dir=cache)["gone"].sha == sha
+    file.write_text("not json", encoding="utf-8")
+    assert _removed(repo, "gone", cache_dir=cache)["gone"].sha == sha
+
+
+def test_a_shallow_clone_gives_no_history(repo: Path, tmp_path: Path) -> None:
+    _put(repo, "a.py", "def gone():\n    pass\n")
+    _commit(repo)
+    _put(repo, "a.py", "")
+    _commit(repo, "drop")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", "--depth", "1", f"file://{repo}", str(clone))
+    assert git_history.history_state(repo) == "full"
+    assert git_history.history_state(clone) == "shallow"
+    reader = git_history.HistoryReader(clone)
+    assert reader.renamed_path("a.py") is None
+    reader.find_removed(["gone"], [["*.py"]])
+    assert reader.removed("gone") is None
+
+
+def test_a_spent_budget_runs_no_git(repo: Path) -> None:
+    _put(repo, "a.py", "def gone():\n    pass\n")
+    _commit(repo)
+    _git(repo, "rm", "-q", "a.py")
+    _commit(repo, "drop")
+    spent = git_history.Budget(0)
+    assert spent.expired
+    assert git_history.renamed_path(repo, "a.py", budget=spent) is None
+    assert _removed(repo, "gone", budget=spent) == {}
+    assert git_history.git(repo, "status", budget=spent) == (None, "")
+    assert git_history.renamed_path(repo, "a.py", budget=git_history.Budget(None)) is None
+    assert _removed(repo, "gone", budget=git_history.Budget(None)) != {}
+
+
+def test_a_budget_follows_its_clock() -> None:
+    now = [100.0]
+    budget = git_history.Budget(5, clock=lambda: now[0])
+    assert (budget.remaining(), budget.expired) == (5, False)
+    now[0] = 103.0
+    assert budget.remaining() == 2.0
+    now[0] = 110.0
+    assert (budget.remaining(), budget.expired) == (0.0, True)
+    assert git_history.Budget(None).remaining() is None
+
+
+def test_a_name_that_is_not_an_identifier_is_not_searched(repo: Path) -> None:
+    _put(repo, "a.py", "def gone():\n    pass\n")
+    _commit(repo)
+    assert _removed(repo, "a.b", "x y", "", "(", ".*") == {}
+
+
+def test_a_git_pass_that_outlives_the_budget_is_killed_and_answers_nothing(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(repo, "a.py", "def gone():\n    pass\n")
+    _commit(repo)
+    _put(repo, "a.py", "")
+    _commit(repo, "drop")
+    real = subprocess.Popen
+
+    def stalled(argv, *args, **kwargs):
+        if "-G" in argv:
+            argv = [sys.executable, "-c", "import time; time.sleep(60)"]
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(git_history.subprocess, "Popen", stalled)
+    started = time.monotonic()
+    assert _removed(repo, "gone", cache_dir=tmp_path / "cache", budget=git_history.Budget(0.5)) == {}
+    assert time.monotonic() - started < 30
+    assert not list((tmp_path / "cache").glob("removed-*.json"))
+
+
+def test_each_language_group_is_searched_in_turn_for_the_names_still_unfound(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(repo, "a.py", "def in_python():\n    pass\n")
+    _put(repo, "b.js", "function inScript() {}\n")
+    _commit(repo)
+    _put(repo, "a.py", "")
+    _put(repo, "b.js", "")
+    _commit(repo, "drop both")
+    runs: list[list[str]] = []
+    real = subprocess.Popen
+
+    def spy(argv, *args, **kwargs):
+        if "-G" in argv:
+            runs.append(argv)
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(git_history.subprocess, "Popen", spy)
+    groups = [["*.py"], ["*.js"], ["*.ts"]]
+    reader = git_history.HistoryReader(repo)
+    reader.find_removed(["in_python", "inScript"], groups)
+    assert (reader.removed("in_python") is not None, reader.removed("inScript") is not None) == (True, True)
+    assert len(runs) == 2
+    assert "*.ts" not in sum(runs, [])

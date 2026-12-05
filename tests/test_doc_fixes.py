@@ -1,0 +1,436 @@
+"""``doc_fixes``: the one change that makes each failing reference pass, over the
+fixture repository of ``test_doc_refs`` with a fake git reader, and over a real
+git repository for the renames."""
+
+from __future__ import annotations
+
+import subprocess
+from collections.abc import Callable, Collection, Iterable, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+from doc_config import doc_config
+from fixture_repo import hermetic_git
+from test_doc_refs import PAGES, ROUTES, UNMOUNTED, build, disk_config, ref_findings, refs
+
+from stack_intel import doc_queries, doc_refs, git_history
+from stack_intel.doc_fixes import CODE_PATHSPEC_GROUPS, FixBuilder
+from stack_intel.doc_refs import DocIndex
+from stack_intel.doc_rules import BROKEN_STATUSES
+from stack_intel.git_history import Change, Rename
+from stack_intel.repo_files import list_repo_files
+
+MAKEFILE = ".PHONY: lint format\nlint:\n\techo lint\nformat:\n\techo format\n"
+
+
+class FakeHistory:
+    """The git reader a report asks, answering from fixed tables and recording what it was asked."""
+
+    def __init__(self, renames: dict[str, Rename] | None = None, removals: dict[str, Change] | None = None) -> None:
+        self.renames = renames or {}
+        self.removals = removals or {}
+        self.paths: list[str] = []
+        self.searched: list[tuple[set[str], tuple[tuple[str, ...], ...]]] = []
+
+    def renamed_path(self, path: str) -> Rename | None:
+        self.paths.append(path)
+        return self.renames.get(path)
+
+    def find_removed(self, names: Iterable[str], groups: Sequence[Collection[str]]) -> None:
+        self.searched.append((set(names), tuple(map(tuple, groups))))
+
+    def removed(self, name: str) -> Change | None:
+        return self.removals.get(name)
+
+
+@pytest.fixture
+def history(monkeypatch: pytest.MonkeyPatch) -> Callable[..., FakeHistory]:
+    def install(**tables: Any) -> FakeHistory:
+        fake = FakeHistory(**tables)
+        monkeypatch.setattr(doc_refs, "HistoryReader", lambda *args, **kwargs: fake)
+        return fake
+
+    install()
+    return install
+
+
+def fixes(tmp_path: Path, markdown: str, **kw: Any) -> dict[str, str | None]:
+    """The fix of each failing reference of ``docs/a.md``, by its text."""
+    docs = {"docs/a.md": markdown, **kw.pop("docs", {})}
+    report = build(tmp_path, docs, **kw)
+    return {f.text: f.fix for f in ref_findings(report) if f.file == "docs/a.md"}
+
+
+def test_a_path_the_commit_moved_unchanged_is_renamed(tmp_path: Path, history: Callable[..., FakeHistory]) -> None:
+    fake = history(renames={"backend/gone.py": Rename("backend/gone.py", "backend/util.py", "4f2a9c1", 100)})
+    assert fixes(tmp_path, "`backend/gone.py`\n") == {
+        "backend/gone.py": "renamed to backend/util.py in 4f2a9c1; point the mention at backend/util.py"
+    }
+    assert fake.paths == ["backend/gone.py"]
+
+
+def test_a_move_below_a_hundred_percent_is_only_possibly_a_rename(
+    tmp_path: Path, history: Callable[..., FakeHistory]
+) -> None:
+    history(renames={"backend/gone.py": Rename("backend/gone.py", "backend/util.py", "4f2a9c1", 80)})
+    assert fixes(tmp_path, "`backend/gone.py`\n") == {
+        "backend/gone.py": "possibly renamed to backend/util.py in 4f2a9c1 (80% similar); check, then point the mention there"
+    }
+
+
+def test_a_rename_to_a_file_that_is_gone_again_is_ignored(tmp_path: Path, history: Callable[..., FakeHistory]) -> None:
+    history(renames={"backend/gone.py": Rename("backend/gone.py", "backend/later_gone.py", "4f2a9c1", 100)})
+    assert fixes(tmp_path, "`backend/gone.py`\n") == {
+        "backend/gone.py": "remove the mention, or restore backend/gone.py"
+    }
+
+
+def test_the_only_tracked_file_with_that_name_is_offered(tmp_path: Path, history: Callable[..., FakeHistory]) -> None:
+    assert fixes(tmp_path, "`backend/old/util.py`\n") == {
+        "backend/old/util.py": "the only tracked util.py is backend/util.py; point the mention there"
+    }
+
+
+def test_several_files_with_that_name_offer_nothing(tmp_path: Path, history: Callable[..., FakeHistory]) -> None:
+    assert fixes(tmp_path, "`backend/old/page.tsx`\n") == {
+        "backend/old/page.tsx": "remove the mention, or restore backend/old/page.tsx"
+    }
+
+
+def test_a_pattern_is_never_looked_up_in_git(tmp_path: Path, history: Callable[..., FakeHistory]) -> None:
+    fake = history()
+    assert fixes(tmp_path, "`backend/*.rs`\n") == {
+        "backend/*.rs": "remove the mention, or add a file that matches backend/*.rs"
+    }
+    assert fake.paths == []
+
+
+def test_a_link_is_fixed_like_a_path(tmp_path: Path, history: Callable[..., FakeHistory]) -> None:
+    history(renames={"docs/old.md": Rename("docs/old.md", "docs/b.md", "4f2a9c1", 100)})
+    assert fixes(tmp_path, "[x](old.md) [y](missing.md) [z](../../outside.md)\n") == {
+        "old.md": "renamed to docs/b.md in 4f2a9c1; point the mention at docs/b.md",
+        "missing.md": "remove the mention, or restore docs/missing.md",
+        "../../outside.md": "point the link at a file inside the repository, or remove it",
+    }
+
+
+@pytest.mark.parametrize(
+    ("markdown", "fix"),
+    [
+        ("[x](b.md#sectoin)", 'the target has #section (heading "Section")'),
+        ("[x](b.md#zzzzzzzzzzzz)", "the target's headings are: #b-title, #section"),
+        ("[x](#titel)\n\n# Title", 'the target has #title (heading "Title")'),
+        ("[x](plain.md#nope)", "the target has no headings; drop the fragment"),
+        ("[x](b.md#)", "drop the trailing #, or write the slug of a heading of the target after it"),
+        ("[x](b.md?plain=1#L99)", "docs/b.md has 5 lines; point the fragment at one of them, or drop it"),
+        ("[x](guide/#guid-home)", 'the target has #guide-home (heading "Guide Home")'),
+    ],
+)
+def test_a_broken_anchor_names_the_closest_heading_or_the_headings(tmp_path: Path, markdown: str, fix: str) -> None:
+    docs = {"docs/plain.md": "No headings here.\n", "docs/guide/README.md": "# Guide Home\n"}
+    found = fixes(tmp_path, markdown + "\n", docs=docs)
+    assert list(found.values()) == [fix]
+
+
+@pytest.mark.parametrize(
+    ("mention", "fix"),
+    [
+        (
+            "POST /v1/appointments/{id}/checkout",
+            "live route: POST /appointments/{appointment_id}/checkout",
+        ),
+        ("GET /nothing/here", "remove the mention, or add the route"),
+        (
+            "DELETE /appointments/{appointment_id}/checkout",
+            "served with POST; write POST /appointments/{appointment_id}/checkout",
+        ),
+        (
+            "DELETE /appointments/{appointment_id}/drive-report",
+            "served with GET, POST; write one of them before /appointments/{appointment_id}/drive-report",
+        ),
+        (
+            "POST /appointments/checkout",
+            "only /appointments/{appointment_id} fits, by filling {appointment_id} with a word; "
+            "write a value or the template",
+        ),
+        (
+            "GET /legacy/thing",
+            "GET /legacy/thing is defined but its router is not mounted (backend/util.py:1); mount it or drop the mention",
+        ),
+    ],
+)
+def test_a_failing_route_names_the_live_route_or_what_to_change(tmp_path: Path, mention: str, fix: str) -> None:
+    found = fixes(tmp_path, f"`{mention}`\n")
+    assert list(found.values()) == [fix]
+
+
+def test_a_root_catch_all_is_named_as_the_only_route_that_takes_the_path(tmp_path: Path) -> None:
+    catch_all = {"kind": "http", "file": "backend/app.py", "method": "GET", "path": "/{full_path:path}", "line": 5}
+    assert fixes(tmp_path, "`POST /widgets/1`\n", routes=[catch_all]) == {
+        "POST /widgets/1": "only the catch-all GET /{full_path:path} takes it"
+    }
+
+
+def test_a_tail_several_routes_end_with_asks_for_the_full_path(tmp_path: Path) -> None:
+    routes = [
+        {"kind": "http", "file": "backend/app.py", "method": "POST", "path": "/orders/{id}/ship", "line": 5},
+        {"kind": "http", "file": "backend/app.py", "method": "POST", "path": "/parcels/{id}/ship", "line": 9},
+    ]
+    assert fixes(tmp_path, "`POST .../ship`\n", routes=routes) == {
+        "POST .../ship": "qualify it: POST /orders/{id}/ship, POST /parcels/{id}/ship"
+    }
+
+
+def test_a_page_that_a_word_fills_names_its_parameter(tmp_path: Path) -> None:
+    found = fixes(tmp_path, "`/articles/compare-x`\n", routes=[])
+    assert list(found.values()) == [
+        "only the page /articles/[id] fits, by filling [id] with a word; write a value or the template"
+    ]
+
+
+def test_a_removed_symbol_names_its_commit_and_a_close_name_the_commit_added(
+    tmp_path: Path, history: Callable[..., FakeHistory]
+) -> None:
+    fake = history(removals={"fetch_user": Change("4f2a9c1", "2026-01-02", ("fetch_account", "unrelated"))})
+    assert fixes(tmp_path, "`fetch_user()`\n") == {
+        "fetch_user()": "removed in 4f2a9c1, which added fetch_account; check whether the mention should name fetch_account"
+    }
+    assert fake.searched == [({"fetch_user"}, CODE_PATHSPEC_GROUPS)]
+
+
+def test_a_removed_symbol_without_a_close_addition_says_when_it_went(
+    tmp_path: Path, history: Callable[..., FakeHistory]
+) -> None:
+    history(removals={"fetch_user": Change("4f2a9c1", "2026-01-02", ("unrelated",))})
+    assert fixes(tmp_path, "`fetch_user()`\n") == {
+        "fetch_user()": "removed in 4f2a9c1 (2026-01-02); remove the mention"
+    }
+
+
+def test_a_symbol_git_knows_nothing_about_gets_a_close_name_or_the_ignore_hint(
+    tmp_path: Path, history: Callable[..., FakeHistory]
+) -> None:
+    assert fixes(tmp_path, "`_helpr()` `zzzzqqqq()`\n") == {
+        "_helpr()": "did you mean _helper?",
+        "zzzzqqqq()": "remove the mention, or ignore it with a reason in [[docs.ignore]]",
+    }
+
+
+def test_a_dotted_symbol_is_searched_by_its_last_part(tmp_path: Path, history: Callable[..., FakeHistory]) -> None:
+    fake = history()
+    fixes(tmp_path, "`AppointmentService.cancel()`\n")
+    assert fake.searched == [({"cancel"}, CODE_PATHSPEC_GROUPS)]
+
+
+def test_a_misspelled_target_script_or_task_names_the_close_one(tmp_path: Path) -> None:
+    docs = {"Makefile": MAKEFILE, "package.json": '{"scripts": {"lint": "x", "build": "y"}}\n'}
+    assert fixes(tmp_path, "`make lnt` `npm run biuld`\n", docs=docs) == {
+        "make lnt": "did you mean make lint?",
+        "npm run biuld": "did you mean npm run build?",
+    }
+
+
+def test_an_unknown_command_names_the_file_to_define_it_in(tmp_path: Path) -> None:
+    docs = {"Makefile": MAKEFILE, "package.json": '{"scripts": {"lint": "x"}}\n'}
+    assert fixes(tmp_path, "`make deploy-everything` `pnpm run ship-it`\n", docs=docs) == {
+        "make deploy-everything": "define deploy-everything in Makefile, or remove the mention",
+        "pnpm run ship-it": "define ship-it in package.json, or remove the mention",
+    }
+
+
+def test_an_unused_ignore_entry_is_fixed_by_deleting_it(tmp_path: Path) -> None:
+    cfg = disk_config(
+        tmp_path / "repo",
+        ignore=[
+            {"file": "docs/a.md", "kind": "route", "text": "GET /gone", "reason": "illustrative"},
+            {"file": "docs/a.md", "kind": "symbol", "text": "_never()", "reason": "no such mention"},
+        ],
+    )
+    report = build(tmp_path, {"docs/a.md": "`GET /gone`\n"}, cfg=cfg)
+    assert [f.fix for f in ref_findings(report)] == ["delete the [[docs.ignore]] entry #2"]
+
+
+def test_an_orphan_is_fixed_by_linking_it(tmp_path: Path) -> None:
+    report = build(tmp_path, {"docs/orphan.md": "# Orphan\n"})
+    (orphan,) = [f for f in report.findings() if f.file == "docs/orphan.md"]
+    assert orphan.fix == "link docs/orphan.md from docs/README.md or from a page reachable from it"
+
+
+def test_every_broken_status_has_a_fix_row() -> None:
+    unused: Any = None
+    builder = FixBuilder(unused, unused, unused, unused, unused, unused)
+    assert {status for _, status in builder.rows} >= BROKEN_STATUSES
+
+
+MIXED = """\
+[a](missing.md) [b](b.md#nope) [c](../../outside.md)
+
+`backend/gone.py` `backend/*.rs`
+
+`GET /gone` `DELETE /appointments/{appointment_id}/checkout` `POST /appointments/checkout` `GET /legacy/thing`
+
+`fetch_user()` `AppointmentService.cancel()`
+
+`make nothing` `npm run nothing`
+"""
+
+
+def test_every_failing_reference_of_every_kind_carries_a_fix(
+    tmp_path: Path, history: Callable[..., FakeHistory]
+) -> None:
+    docs = {"Makefile": MAKEFILE, "package.json": '{"scripts": {"lint": "x"}}\n'}
+    report = build(tmp_path, {"docs/a.md": MIXED, **docs})
+    broken = [ref for ref in refs(report) if ref.status in BROKEN_STATUSES]
+    assert {ref.kind for ref in broken} == {"link", "path", "route", "symbol", "command"}
+    assert [ref.text for ref in broken if not ref.fix] == []
+    assert all(ref.fix is None for ref in refs(report) if ref.status not in BROKEN_STATUSES)
+    assert all(finding.fix for finding in report.findings())
+
+
+def statuses(report: doc_refs.DocReport) -> list[tuple[str, str, str]]:
+    return [(ref.doc, ref.text, ref.status) for entry in report.docs.values() for ref in entry.references]
+
+
+def test_what_git_says_changes_the_fix_and_never_a_status(tmp_path: Path, history: Callable[..., FakeHistory]) -> None:
+    docs = {"docs/a.md": MIXED, "Makefile": MAKEFILE}
+    history()
+    plain = build(tmp_path / "plain", docs)
+    history(
+        renames={"docs/missing.md": Rename("docs/missing.md", "docs/b.md", "4f2a9c1", 100)},
+        removals={"fetch_user": Change("4f2a9c1", "2026-01-02", ())},
+    )
+    informed = build(tmp_path / "informed", docs)
+    assert statuses(plain) == statuses(informed)
+    assert [r.fix for r in refs(plain)] != [r.fix for r in refs(informed)]
+
+
+def _commit(root: Path, message: str) -> str:
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", message], cwd=root, check=True)
+    return subprocess.run(
+        ["git", "log", "-1", "--format=%h"], cwd=root, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+GUIDE = "".join(f"line {n} of the install guide\n" for n in range(1, 11))
+
+
+def _real_report(root: Path) -> doc_refs.DocReport:
+    return DocIndex(root).report(
+        list_repo_files(root), ROUTES, UNMOUNTED, [], [], True, doc_config({"reachability": None}), pages=PAGES
+    )
+
+
+@pytest.fixture
+def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = tmp_path / "git"
+    (root / "docs").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    (root / "docs" / "install.md").write_text(GUIDE, encoding="utf-8")
+    (root / "docs" / "a.md").write_text("See `docs/install.md` and [setup](install.md).\n", encoding="utf-8")
+    _commit(root, "docs")
+    return root
+
+
+def _fix_texts(report: doc_refs.DocReport) -> list[str | None]:
+    return [f.fix for f in report.findings() if f.file == "docs/a.md"]
+
+
+def test_a_real_move_is_found_and_offered_at_a_hundred_percent(checkout: Path) -> None:
+    (checkout / "docs" / "setup").mkdir()
+    subprocess.run(["git", "mv", "docs/install.md", "docs/setup/install.md"], cwd=checkout, check=True)
+    sha = _commit(checkout, "move")
+    expected = f"renamed to docs/setup/install.md in {sha}; point the mention at docs/setup/install.md"
+    assert _fix_texts(_real_report(checkout)) == [expected, expected]
+
+
+def test_a_real_move_with_edits_is_only_possibly_a_rename(checkout: Path) -> None:
+    (checkout / "docs" / "setup").mkdir()
+    subprocess.run(["git", "mv", "docs/install.md", "docs/setup/install.md"], cwd=checkout, check=True)
+    (checkout / "docs" / "setup" / "install.md").write_text(
+        GUIDE.replace("line 9", "changed 9").replace("line 10", "changed 10"), encoding="utf-8"
+    )
+    _commit(checkout, "move and edit")
+    texts = _fix_texts(_real_report(checkout))
+    assert len(texts) == 2
+    assert all(t is not None and t.startswith("possibly renamed to docs/setup/install.md in ") for t in texts)
+    assert all("% similar); check, then point the mention there" in str(t) for t in texts)
+
+
+def test_a_real_deletion_is_not_a_rename(checkout: Path) -> None:
+    subprocess.run(["git", "rm", "-q", "docs/install.md"], cwd=checkout, check=True)
+    _commit(checkout, "delete")
+    assert _fix_texts(_real_report(checkout)) == [
+        "remove the mention, or restore docs/install.md",
+        "remove the mention, or restore docs/install.md",
+    ]
+
+
+def test_a_shallow_clone_and_a_spent_budget_keep_every_status_and_lose_only_the_git_fix(
+    checkout: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (checkout / "docs" / "setup").mkdir()
+    subprocess.run(["git", "mv", "docs/install.md", "docs/setup/install.md"], cwd=checkout, check=True)
+    sha = _commit(checkout, "move")
+    full = _real_report(checkout)
+    assert (
+        _fix_texts(full)[0] == f"renamed to docs/setup/install.md in {sha}; point the mention at docs/setup/install.md"
+    )
+
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{checkout}", str(clone)], check=True)
+    (clone / "docs" / "a.md").write_text("See `docs/install.md` and [setup](install.md).\n", encoding="utf-8")
+    shallow = _real_report(clone)
+    weaker = "the only tracked install.md is docs/setup/install.md; point the mention there"
+    assert _fix_texts(shallow) == [weaker, weaker]
+    assert statuses(full) == statuses(shallow)
+
+    real = git_history.HistoryReader
+    monkeypatch.setattr(doc_refs, "HistoryReader", lambda root, **kw: real(root, budget=git_history.Budget(0)))
+    spent = _real_report(checkout)
+    assert _fix_texts(spent) == [weaker, weaker]
+    assert statuses(full) == statuses(spent)
+
+
+def test_the_history_cache_lives_outside_the_repository(
+    checkout: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "elsewhere"
+    monkeypatch.setattr(git_history, "history_cache_dir", lambda: cache)
+    (checkout / "docs" / "a.md").write_text("`fetch_user()`\n", encoding="utf-8")
+    (checkout / "docs" / "code.py").write_text("def fetch_user():\n    pass\n", encoding="utf-8")
+    _commit(checkout, "add")
+    (checkout / "docs" / "code.py").write_text("", encoding="utf-8")
+    sha = _commit(checkout, "drop")
+    report = _real_report(checkout)
+    assert _fix_texts(report) == [f"removed in {sha} ({_today(checkout)}); remove the mention"]
+    assert list(cache.glob("removed-*.json"))
+    assert not list((checkout / ".git").glob("removed-*"))
+
+
+def _today(root: Path) -> str:
+    return subprocess.run(
+        ["git", "log", "-1", "--format=%cs"], cwd=root, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def test_a_lookup_row_carries_the_fix_of_a_failing_mention_only(tmp_path: Path) -> None:
+    report = build(tmp_path, {"docs/a.md": "`backend/gone.py` `backend/app.py`\n"})
+    lookup = doc_queries.doc_refs_lookup(report, limit=None, file="backend/app.py")
+    gone = doc_queries.doc_refs_lookup(report, limit=None, doc="docs/a.md")
+    assert gone.references is not None
+    rows = {row["text"]: row["fix"] for row in gone.references.items if row["kind"] == "path"}
+    assert rows == {"backend/gone.py": "remove the mention, or restore backend/gone.py", "backend/app.py": None}
+    assert lookup.mentions is not None
+    assert [row["fix"] for row in lookup.mentions.items] == [None]
+
+
+def test_a_removed_config_key_is_not_a_removed_definition(checkout: Path) -> None:
+    (checkout / "docs" / "a.md").write_text("`fetch_user()`\n", encoding="utf-8")
+    (checkout / "settings.toml").write_text("fetch_user = 1\n", encoding="utf-8")
+    _commit(checkout, "add")
+    (checkout / "settings.toml").write_text("", encoding="utf-8")
+    _commit(checkout, "drop")
+    assert _fix_texts(_real_report(checkout)) == ["remove the mention, or ignore it with a reason in [[docs.ignore]]"]

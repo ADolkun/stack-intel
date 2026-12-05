@@ -35,6 +35,8 @@ class Reference:
     definitions it resolved to: owner-matched symbol-index entries for
     symbols, handlers for routes, the page file for frontend routes.
     ``route``: ``(canonical method or None, path as written)`` for routes.
+    ``fix``: for a failing reference, the one change that makes it pass, built
+    from facts the check proved (``doc_fixes``); None otherwise.
     """
 
     doc: str
@@ -48,6 +50,7 @@ class Reference:
     checked: bool
     defined_in: tuple[str, ...] = ()
     route: tuple[str | None, str] | None = None
+    fix: str | None = None
 
     @property
     def broken(self) -> bool:
@@ -79,6 +82,7 @@ class ConfigFinding:
     kind: str
     text: str
     message: str
+    fix: str | None = None
 
 
 class Finding(NamedTuple):
@@ -88,6 +92,7 @@ class Finding(NamedTuple):
     status: str
     text: str
     message: str
+    fix: str | None = None
 
 
 @dataclass(frozen=True)
@@ -178,20 +183,28 @@ class DocReport:
         return counts
 
     def findings(self) -> list[Finding]:
-        """Every failure as ``(file, line, kind, status, text, message)``,
+        """Every failure as ``(file, line, kind, status, text, message, fix)``,
         sorted by file, line, kind and text."""
         out = [
-            Finding(ref.doc, ref.line, ref.kind, ref.status, ref.text, reference_message(ref))
+            Finding(ref.doc, ref.line, ref.kind, ref.status, ref.text, reference_message(ref), ref.fix)
             for ref in self.references()
             if ref.broken
         ]
         if self.config.reachability is not None:
             root = self.config.reachability.root
             out.extend(
-                Finding(doc, 1, "orphan", "orphaned", doc, f"orphaned doc: not reachable from {root}")
+                Finding(
+                    doc,
+                    1,
+                    "orphan",
+                    "orphaned",
+                    doc,
+                    f"orphaned doc: not reachable from {root}",
+                    f"link {doc} from {root} or from a page reachable from it",
+                )
                 for doc in self.orphans
             )
-        out.extend(Finding(f.file, f.line, f.kind, "unused", f.text, f.message) for f in self.config_findings)
+        out.extend(Finding(f.file, f.line, f.kind, "unused", f.text, f.message, f.fix) for f in self.config_findings)
         return sorted(out, key=lambda f: (f.file, f.line, f.kind, f.text))
 
 

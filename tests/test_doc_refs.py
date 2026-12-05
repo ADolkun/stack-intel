@@ -1092,6 +1092,7 @@ def test_symbol_findings_message(tmp_path: Path) -> None:
             "missing",
             "_gone()",
             "symbol not found: _gone() (no definition in the symbol index and no use in tracked code)",
+            "remove the mention, or ignore it with a reason in [[docs.ignore]]",
         )
     ]
 
@@ -2440,7 +2441,15 @@ def test_orphans_and_reachability(tmp_path: Path) -> None:
     assert report.inbound["docs/lonely.md"] == (("docs/plans/old.md", 1),)
     orphan = [f for f in report.findings() if f.file == "docs/orphan.md"]
     assert orphan == [
-        ("docs/orphan.md", 1, "orphan", "orphaned", "docs/orphan.md", "orphaned doc: not reachable from docs/README.md")
+        (
+            "docs/orphan.md",
+            1,
+            "orphan",
+            "orphaned",
+            "docs/orphan.md",
+            "orphaned doc: not reachable from docs/README.md",
+            "link docs/orphan.md from docs/README.md or from a page reachable from it",
+        )
     ]
 
 
