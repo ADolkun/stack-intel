@@ -107,3 +107,16 @@ def test_a_spanning_reading_still_needs_the_method() -> None:
     assert found(PLUGINS, template("/api/plugins/", hole("pluginId"), "/apply")) == [
         ("GET", "/api/plugins/{owner}/{name}", "exact", "literal_on_param")
     ]
+
+
+def test_a_possible_reading_keeps_its_reason() -> None:
+    routes = compiled(("GET", "/api/plugins/catalog/{name}"), ("GET", "/api/plugins/{owner}/{name}/plan"))
+    assert found(routes, template("/api/plugins/", hole("pluginId"), "/plan")) == [
+        ("GET", "/api/plugins/catalog/{name}", "possible", "hole_on_literal"),
+        ("GET", "/api/plugins/{owner}/{name}/plan", "possible", "multi_segment_hole"),
+    ]
+    unknown = template("/api/plugins/", hole("pluginId"), "/plan", method="UNKNOWN")
+    assert found(PLUGINS, unknown) == [
+        ("GET", "/api/plugins/{owner}/{name}", "possible", "method_unknown"),
+        ("GET", "/api/plugins/{owner}/{name}/plan", "possible", "method_unknown"),
+    ]

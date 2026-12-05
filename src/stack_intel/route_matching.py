@@ -505,23 +505,34 @@ class CompiledRoutes:
         exact = [r for r in rows if r[1] == EXACT]
         kept = exact or rows
         spanned = self._spanned(url)
-        if spanned:
-            reached = {c.route.order: c.route for c, *_ in kept} | {r.order: r for r in spanned}
-            return [Match(reached[order], POSSIBLE, "multi_segment_hole") for order in sorted(reached)]
-        return [Match(c.route, conf, reason) for c, conf, reason, _ in kept]
+        if not spanned:
+            return [Match(c.route, conf, reason) for c, conf, reason, _ in kept]
+        # An exact match is one reading among several now; a possible one keeps its reason.
+        reached = {
+            c.route.order: Match(c.route, POSSIBLE, "multi_segment_hole" if conf == EXACT else reason)
+            for c, conf, reason, _ in kept
+        }
+        for match in spanned:
+            reached.setdefault(match.route.order, match)
+        return [reached[order] for order in sorted(reached)]
 
-    def _spanned(self, url: FrontendUrl) -> list[LiveRoute]:
-        """The routes a reading with a hole over several param segments reaches.
-        None shadows another: each reading is a different request."""
+    def _spanned(self, url: FrontendUrl) -> list[Match]:
+        """The routes a reading with a hole over several param segments reaches,
+        all possible. None shadows another: each reading is a different request."""
         if not any(_may_span(seg) for seg in url.segments):
             return []
-        return [
-            c.route
-            for c in self._candidates(url)
-            if (c.has_path_param or len(c.segments) > len(url.segments))
-            and self._method_fits(url, c.route) is not None
-            and _spans(url.segments, c.segments)
-        ]
+        out = []
+        for c in self._candidates(url):
+            method_conf = self._method_fits(url, c.route)
+            if (
+                method_conf is not None
+                and (c.has_path_param or len(c.segments) > len(url.segments))
+                and _spans(url.segments, c.segments)
+            ):
+                out.append(
+                    Match(c.route, POSSIBLE, "method_unknown" if method_conf == POSSIBLE else "multi_segment_hole")
+                )
+        return out
 
     def _match_characters(self, url: FrontendUrl) -> list[Match]:
         """Every route that some value of the URL's holes reaches, all ``possible``.
