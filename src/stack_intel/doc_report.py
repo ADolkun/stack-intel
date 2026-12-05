@@ -56,13 +56,15 @@ class Reference:
 
 @dataclass(frozen=True)
 class DocEntry:
-    """One scope doc: the checks its rule allows, its headings and references."""
+    """One scope doc: the checks its rule allows, its headings and references.
+    ``default_rule``: the rule is one of the built-in ``DEFAULT_RULES``."""
 
     doc: str
     checks: tuple[str, ...]
     rule_reason: str | None
     headings: tuple[Heading, ...]
     references: tuple[Reference, ...]
+    default_rule: bool = False
 
     @property
     def outbound(self) -> tuple[Reference, ...]:

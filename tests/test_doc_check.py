@@ -841,3 +841,36 @@ def test_a_missing_table_other_than_docs_is_not_taken_for_one(repo: Path, monkey
     code, out, err = check(repo, fixture_fakes())
     assert (code, out) == (2, "")
     assert "internal error: NotConfigured: .stack-intel/config.toml has no [backend] table" in err
+
+
+# ── Default rules ────────────────────────────────────────────────────────
+
+
+def _add_changelog(repo: Path) -> None:
+    append(repo / "docs" / "README.md", "- [Changes](CHANGELOG.md)\n")
+    write(repo / "docs" / "CHANGELOG.md", "# Changes\n\nRenamed `GhostService`; see `docs/gone.md`.\n", 2000)
+
+
+def test_a_changelog_is_links_only_and_the_summary_counts_it(repo: Path) -> None:
+    _add_changelog(repo)
+    code, out, err = check(repo, fixture_fakes())
+    assert (code, out) == (0, "")
+    assert err.splitlines()[-1].endswith("; 0 agent files; 1 docs under default rules")
+
+
+def test_the_json_names_the_rule_and_its_reason_per_doc(repo: Path) -> None:
+    _add_changelog(repo)
+    _, out, _ = check(repo, fixture_fakes(), as_json=True)
+    assert json.loads(out)["rule_docs"] == [
+        {
+            "doc": "docs/CHANGELOG.md",
+            "checks": ["links"],
+            "reason": "a changelog describes past releases; the names in it need not exist now",
+            "default": True,
+        }
+    ]
+
+
+def test_the_summary_is_silent_without_a_default_rule(repo: Path) -> None:
+    _, _, err = check(repo, fixture_fakes())
+    assert "default rules" not in err

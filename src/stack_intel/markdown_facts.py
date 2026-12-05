@@ -10,6 +10,7 @@ block's source (see ``_child_lines``). HTML attributes come from the stdlib
 
 from __future__ import annotations
 
+import bisect
 import re
 import threading
 import unicodedata
@@ -17,13 +18,14 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 from urllib.parse import unquote
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
 from stack_intel.code_paths import read_bytes_with_digest, split_source_lines
+from stack_intel.doc_context import fence_hosts, is_local_host, prose_hosts_before_method, span_host_before_method
 from stack_intel.doc_rules import STAGE
 from stack_intel.problems import Problem, diagnostic
 
@@ -76,9 +78,22 @@ class Link:
 
 @dataclass(frozen=True)
 class CodeSpan:
+    """``lead``/``trail``: up to three words of prose right before and after
+    the span in its inline block, lower case, cut at sentence punctuation and
+    at any other code span, image or HTML. ``sentence``: the sentence holding
+    the span (other code spans in backticks), at most ``SENTENCE_LIMIT``
+    characters around it. ``links_before``: destinations of the links earlier
+    in that sentence, and of those earlier in the same table row.
+    ``headings``: the texts of the enclosing headings, outermost first."""
+
     text: str
     line: int
     context: Context
+    lead: str = ""
+    trail: str = ""
+    sentence: str = ""
+    headings: tuple[str, ...] = ()
+    links_before: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -106,10 +121,24 @@ class TextRun:
 
 
 @dataclass(frozen=True)
+class Section:
+    """The lines from one heading to the next heading of any level, with the
+    heading path (outermost first). ``external_host`` is the host of another
+    service the doc is showing requests to here (``Host:`` header, ``curl``
+    URL, an absolute URL before a ``METHOD /path``). It holds from the cue to
+    the end of the top-level section holding it, unless a local host ends it."""
+
+    headings: tuple[str, ...]
+    start_line: int
+    end_line: int
+    external_host: str | None
+
+
+@dataclass(frozen=True)
 class DocFacts:
     """``anchors`` holds every heading slug plus every HTML ``id``/``name``.
     ``line_count`` is the number of source lines, as GitHub's plain view
-    numbers them."""
+    numbers them. ``sections`` has one entry per heading, in order."""
 
     headings: tuple[Heading, ...]
     anchors: frozenset[str]
@@ -118,6 +147,11 @@ class DocFacts:
     fences: tuple[Fence, ...]
     text_runs: tuple[TextRun, ...]
     line_count: int
+    sections: tuple[Section, ...] = ()
+
+    def external_host_at(self, line: int) -> str | None:
+        index = bisect.bisect_right(self.sections, line, key=lambda section: section.start_line) - 1
+        return self.sections[index].external_host if index >= 0 else None
 
 
 # ── GitHub slugs ─────────────────────────────────────────────────────────
@@ -244,6 +278,112 @@ def _child_lines(block: Token, children: Sequence[Token]) -> list[int]:
     return lines
 
 
+# ── Prose around a code span ─────────────────────────────────────────────
+
+SENTENCE_LIMIT = 300
+_CONTEXT_WORDS = 3
+_SENTENCE_END_RE = re.compile(r"[.!?](?=\s|$)")
+_WORD_EDGES = "\"',;:()[]"
+
+
+class _Piece(NamedTuple):
+    kind: Literal["text", "code", "link", "stop"]
+    text: str
+
+
+class _SpanContext(NamedTuple):
+    lead: str
+    trail: str
+    sentence: str
+    links_before: tuple[str, ...]
+
+
+def _flow(children: Sequence[Token]) -> list[tuple[int, _Piece]]:
+    """The inline children that carry prose, as ``(child index, piece)``: text
+    (a break counts as a space), code spans, link destinations (zero width)
+    and the images and HTML that end a run. Emphasis and link markers drop out."""
+    out: list[tuple[int, _Piece]] = []
+    for index, child in enumerate(children):
+        kind = child.type
+        if kind == "text":
+            out.append((index, _Piece("text", child.content)))
+        elif kind in _BREAKS:
+            out.append((index, _Piece("text", " ")))
+        elif kind == "code_inline":
+            out.append((index, _Piece("code", child.content)))
+        elif kind == "link_open":
+            out.append((index, _Piece("link", str(child.attrGet("href") or ""))))
+        elif kind in ("image", "html_inline"):
+            out.append((index, _Piece("stop", "")))
+    return out
+
+
+def _words(text: str) -> list[str]:
+    return [word for raw in text.split() if (word := raw.strip(_WORD_EDGES))]
+
+
+def _sentence_window(sentence: str, start: int, end: int) -> str:
+    if len(sentence) <= SENTENCE_LIMIT:
+        return sentence
+    first = min(max(0, (start + end - SENTENCE_LIMIT) // 2), len(sentence) - SENTENCE_LIMIT)
+    return sentence[first : first + SENTENCE_LIMIT]
+
+
+def _span_contexts(children: Sequence[Token]) -> dict[int, _SpanContext]:
+    """The prose around each code span of one inline block, by child index."""
+    flow = _flow(children)
+    rendered = [
+        f"`{piece.text}`" if piece.kind == "code" else piece.text if piece.kind == "text" else "" for _, piece in flow
+    ]
+    offsets = [0]
+    for text in rendered:
+        offsets.append(offsets[-1] + len(text))
+    full = "".join(rendered)
+    ends = [match.end() for match in _SENTENCE_END_RE.finditer(full)]
+    out: dict[int, _SpanContext] = {}
+    for position, (index, piece) in enumerate(flow):
+        if piece.kind != "code":
+            continue
+        start, end = offsets[position], offsets[position + 1]
+        before = bisect.bisect_right(ends, start)
+        after = bisect.bisect_left(ends, end + 1)
+        first = ends[before - 1] if before else 0
+        last = ends[after] if after < len(ends) else len(full)
+        sentence = _sentence_window(full[first:last].strip(), start - first, end - first)
+        links = tuple(
+            other.text for at, (_, other) in enumerate(flow) if other.kind == "link" and first <= offsets[at] < start
+        )
+        out[index] = _SpanContext(
+            lead=_edge_words(flow, position, -1),
+            trail=_edge_words(flow, position, 1),
+            sentence=sentence,
+            links_before=links,
+        )
+    return out
+
+
+def _edge_words(flow: Sequence[tuple[int, _Piece]], position: int, step: int) -> str:
+    """The up-to-three words of adjacent text before (``step`` -1) or after (1)
+    the code span at ``position``, up to sentence punctuation."""
+    pieces: list[str] = []
+    at = position + step
+    while 0 <= at < len(flow):
+        piece = flow[at][1]
+        if piece.kind in ("code", "stop"):
+            break
+        if piece.kind == "text":
+            pieces.append(piece.text)
+        at += step
+    text = "".join(pieces if step > 0 else reversed(pieces))
+    if step > 0:
+        end = _SENTENCE_END_RE.search(text)
+        words = _words(text[: end.start()] if end else text)[:_CONTEXT_WORDS]
+    else:
+        ends = list(_SENTENCE_END_RE.finditer(text))
+        words = _words(text[ends[-1].end() :] if ends else text)[-_CONTEXT_WORDS:]
+    return " ".join(words).lower()
+
+
 # ── Extraction ───────────────────────────────────────────────────────────
 
 
@@ -256,6 +396,12 @@ class _Collector:
         self.fences: list[Fence] = []
         self.text_runs: list[TextRun] = []
         self.slugger = Slugger()
+        self.path: tuple[str, ...] = ()
+        self._levels: list[tuple[int, str]] = []
+        self.section_paths: list[tuple[str, ...]] = []
+        self.section_tops: list[int] = []
+        self.host_cues: list[tuple[int, str]] = []
+        self.row_links: list[str] = []
 
     def html(self, snippet: str, first_line: int) -> None:
         scan = _scan_html(snippet)
@@ -266,15 +412,19 @@ class _Collector:
     def inline(self, block: Token, context: Context) -> None:
         children = block.children or []
         lines = _child_lines(block, children)
+        contexts = _span_contexts(children)
+        row_links = tuple(self.row_links) if context == "table" else ()
         run: list[str] = []
         run_line = 0
 
         def flush() -> None:
             if run and "".join(run).strip():
-                self.text_runs.append(TextRun("".join(run), run_line, context))
+                text = "".join(run)
+                self.text_runs.append(TextRun(text, run_line, context))
+                self.host_cues.extend((run_line, host) for host in prose_hosts_before_method(text))
             run.clear()
 
-        for child, line in zip(children, lines, strict=True):
+        for index, (child, line) in enumerate(zip(children, lines, strict=True)):
             kind = child.type
             if kind == "text":
                 if run and line != run_line:
@@ -286,11 +436,27 @@ class _Collector:
             if kind in ("link_open", "link_close", "strong_open", "strong_close", "em_open", "em_close"):
                 if kind == "link_open":
                     link_kind: LinkKind = "autolink" if child.markup == "autolink" else "link"
-                    self.links.append(Link(str(child.attrGet("href") or ""), link_kind, line, context))
+                    href = str(child.attrGet("href") or "")
+                    self.links.append(Link(href, link_kind, line, context))
+                    if context == "table":
+                        self.row_links.append(href)
                 continue
             flush()
             if kind == "code_inline":
-                self.code_spans.append(CodeSpan(child.content, line, context))
+                around = contexts[index]
+                self.code_spans.append(
+                    CodeSpan(
+                        child.content,
+                        line,
+                        context,
+                        lead=around.lead,
+                        trail=around.trail,
+                        sentence=around.sentence,
+                        headings=self.path,
+                        links_before=(*row_links, *around.links_before),
+                    )
+                )
+                self.host_cues.extend((line, host) for host in span_host_before_method(around.lead, child.content))
             elif kind == "image":
                 self.links.append(Link(str(child.attrGet("src") or ""), "image", line, context))
             elif kind == "html_inline":
@@ -312,6 +478,35 @@ class _Collector:
         slug = self.slugger.slug(text)
         self.headings.append(Heading(level, text.strip(), slug, line))
         self.anchors.add(slug)
+        self._levels = [(other, name) for other, name in self._levels if other < level]
+        self._levels.append((level, text.strip()))
+        self.path = tuple(name for _, name in self._levels)
+        self.section_paths.append(self.path)
+        self.section_tops.append(self._levels[0][0])
+
+    def fence_cues(self, info: str, lines: Sequence[str], line: int) -> None:
+        self.host_cues.extend((line, host) for host in fence_hosts(info, lines))
+
+    def sections(self, line_count: int) -> tuple[Section, ...]:
+        starts = [heading.line for heading in self.headings]
+        hosts: list[list[str]] = [[] for _ in starts]
+        for line, host in self.host_cues:
+            index = bisect.bisect_right(starts, line) - 1
+            if index >= 0:
+                hosts[index].append(host)
+        out: list[Section] = []
+        active: tuple[int, str] | None = None
+        for index, heading in enumerate(self.headings):
+            if active is not None and heading.level <= active[0]:
+                active = None
+            external = next((host for host in hosts[index] if not is_local_host(host)), None)
+            if external is not None:
+                active = (self.section_tops[index], external)
+            elif hosts[index]:
+                active = None
+            end = starts[index + 1] - 1 if index + 1 < len(starts) else line_count
+            out.append(Section(self.section_paths[index], heading.line, end, active[1] if active is not None else None))
+        return tuple(out)
 
     def facts(self, line_count: int) -> DocFacts:
         return DocFacts(
@@ -322,6 +517,7 @@ class _Collector:
             fences=tuple(self.fences),
             text_runs=tuple(self.text_runs),
             line_count=line_count,
+            sections=self.sections(line_count),
         )
 
 
@@ -345,6 +541,8 @@ def parse_markdown(text: str) -> DocFacts:
             heading_level = int(token.tag[1:])
         elif kind == "heading_close":
             heading_level = None
+        elif kind == "tr_open":
+            collector.row_links.clear()
         elif kind in ("th_open", "td_open"):
             in_cell = True
         elif kind in ("th_close", "td_close"):
@@ -360,15 +558,15 @@ def parse_markdown(text: str) -> DocFacts:
         elif kind in ("fence", "code_block") and token.map:
             fenced = kind == "fence"
             start = token.map[0] + 1
-            collector.fences.append(
-                Fence(
-                    info=token.info.strip() if fenced else "",
-                    line=start,
-                    content_line=start + 1 if fenced else start,
-                    lines=_content_lines(token.content),
-                    indented=not fenced,
-                )
+            fence = Fence(
+                info=token.info.strip() if fenced else "",
+                line=start,
+                content_line=start + 1 if fenced else start,
+                lines=_content_lines(token.content),
+                indented=not fenced,
             )
+            collector.fences.append(fence)
+            collector.fence_cues(fence.info, fence.lines, start)
         elif kind == "html_block" and token.map:
             collector.html(token.content, token.map[0] + 1)
     lines = split_source_lines(text)

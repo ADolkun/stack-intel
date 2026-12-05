@@ -78,6 +78,7 @@ from stack_intel.doc_resolvers import (
 )
 from stack_intel.doc_rules import (
     BROKEN_STATUSES,
+    DEFAULT_RULES,
     STAGE,
     DocRefsConfig,
     NoPages,
@@ -92,6 +93,7 @@ from stack_intel.doc_rules import (
     symbol_mention,
 )
 from stack_intel.file_reads import NotRegularFile, regular_file_stat
+from stack_intel.git_history import remote_slugs
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
 from stack_intel.markdown_facts import DocFacts, read_doc_facts
 from stack_intel.mise_tasks import MiseFile, mise_file_from_bytes
@@ -421,16 +423,22 @@ class _Run:
         self.definitions_read: set[str] = set()
         self._facts: dict[str, DocFacts | None] = {}
         self._words: CodeWords | None = None
+        self._remotes: frozenset[str] | None = None
         self._modules: ModuleBindings = NO_MODULES
         self._definitions: dict[tuple[Callable[[str], Any], str], Any] = {}
         self.links = LinkResolver(self.ctx, self.facts)
-        self.paths = PathResolver(self.ctx)
+        self.paths = PathResolver(self.ctx, self.remotes)
         self.symbols = SymbolResolver(self.ctx, self.words, self.modules)
         self.commands = CommandResolver(
             self.ctx, self.package_scripts, self.make_targets, self.mise_file, self.npmrc_if_present
         )
 
     # Inputs ----------------------------------------------------------------
+
+    def remotes(self) -> frozenset[str]:
+        if self._remotes is None:
+            self._remotes = remote_slugs(self.repo.repo_root)
+        return self._remotes
 
     def facts(self, rel: str) -> DocFacts | None:
         if rel not in self._facts:
@@ -539,6 +547,7 @@ class _Run:
                 rule_reason=rule.reason if rule is not None else None,
                 headings=facts.headings if facts is not None else (),
                 references=tuple(refs),
+                default_rule=rule in DEFAULT_RULES,
             )
 
         inbound = self._inbound(scope)
@@ -624,13 +633,17 @@ class _Run:
         if "paths" in checks:
             for span in facts.code_spans:
                 form: PathForm = "command" if any(ch.isspace() for ch in span.text.strip()) else "span"
-                out.extend(self.paths.paths(doc, span.text, form, span.line, span.context))
+                out.extend(self.paths.paths(doc, span.text, form, span.line, span.context, span))
             for fence in facts.fences:
+                commands = (
+                    self.paths.command_lines(fence.lines) if is_shell_fence(fence.info) else [False] * len(fence.lines)
+                )
                 for offset, text in enumerate(fence.lines):
-                    out.extend(self.paths.paths(doc, text, "fence", fence.content_line + offset, "fence"))
+                    line = fence.content_line + offset
+                    out.extend(self.paths.paths(doc, text, "fence", line, "fence", command=commands[offset]))
         if "routes" in checks:
             out.extend(
-                routes.route(doc, mention, line, context, bare=bare)
+                routes.route(doc, mention, line, context, bare=bare, external_host=facts.external_host_at(line))
                 for mention, line, context, bare in _route_mentions(facts)
             )
         if "symbols" in checks:

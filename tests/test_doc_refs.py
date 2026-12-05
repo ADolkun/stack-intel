@@ -406,7 +406,7 @@ def test_missing_path_messages_name_the_roots_tried(tmp_path: Path) -> None:
     assert messages == [
         "stale path: api/routes/users.py (not found under backend/service_backend/ or docs/)",
         "stale path: backend/gone.py (not found under the repository root)",
-        "stale path: ./nope.md (docs/nope.md does not exist)",
+        "stale path: ./nope.md (not found under docs/ or the repository root)",
     ]
 
 
@@ -3067,3 +3067,243 @@ def test_a_path_with_too_many_brace_alternatives_is_skipped(tmp_path: Path) -> N
     path = "backend/" + "{a,b}" * 22 + ".py"
     (ref,) = [r for r in refs(build(tmp_path, {"docs/a.md": f"See `{path}`.\n"}), kind="path") if r.text == path]
     assert (ref.status, ref.detail) == ("skipped", "a brace pattern with too many alternatives")
+
+
+# ── Doc context: command-form paths, other repositories, external hosts, default rules ──
+
+
+ROOT_SCRIPT = {"test_all.sh": "echo test\n"}
+
+
+@pytest.mark.parametrize(
+    ("markdown", "status"),
+    [
+        ("`./test_all.sh`", "ok"),
+        ("`./test_all.sh --fast`", "ok"),
+        ("`./gone.sh`", "missing"),
+        ("`./gone.sh --fast`", "missing"),
+        ("```bash\n./test_all.sh\n```", "ok"),
+        ("```bash\n$ ./test_all.sh\n```", "ok"),
+        ("```bash\nCI=1 ./test_all.sh\n```", "ok"),
+        ("```sh\n./gone.sh\n```", "missing"),
+        ("```bash\ncd backend && ./util.py\n```", "ok"),
+        ("```bash\ncd backend && ./gone.sh\n```", "missing"),
+        ("`cd backend && ./util.py`", "ok"),
+        # Not the command word, a comment, another language: no verdict.
+        ("```bash\nbash ./gone.sh\n```", None),
+        ("```bash\n# ./gone.sh\n```", None),
+        ("```python\n./gone.sh\n```", None),
+        ("```bash\ncat ./gone.sh\n```", None),
+        ("```bash\n./gone\n```", None),
+        ("```bash\n./<script>.sh\n```", "skipped"),
+        # Where the line runs is not known: after a cd on an earlier line,
+        # in a heredoc, in the output below a prompt, on a continued line.
+        ("```bash\ncd backend\n./gone.sh\n```", None),
+        ("```bash\ncd ..\n./gone.sh\n```", None),
+        ("```bash\npushd backend\n./gone.sh\n```", None),
+        ("```bash\ncat > run.sh <<EOF\n./gone.sh\nEOF\n```", None),
+        ("```bash\n$ make\n./gone.sh built\n```", None),
+        ("```bash\nmake \\\n  ./gone.sh\n```", None),
+        ("```bash\ncd ../..\n./gone.sh\n```", None),
+    ],
+)
+def test_a_command_word_dot_slash_path_resolves_from_the_doc_the_cd_directory_or_the_root(
+    tmp_path: Path, markdown: str, status: str | None
+) -> None:
+    report = build(tmp_path, {"docs/a.md": f"{markdown}\n", **ROOT_SCRIPT})
+    found = [r.status for r in refs(report, kind="path") if r.text.endswith((".sh", ".py", "gone"))]
+    found = [status for status in found if status != "ok" or "gone" not in markdown]
+    assert found == ([] if status is None else [status])
+
+
+def test_a_dot_slash_script_missing_everywhere_names_every_base_tried(tmp_path: Path) -> None:
+    report = build(tmp_path, {"docs/a.md": "`./gone.sh`\n"})
+    assert [f.message for f in ref_findings(report)] == [
+        "stale path: ./gone.sh (not found under docs/ or the repository root)"
+    ]
+
+
+def other_repository_status(tmp_path: Path, markdown: str, **kw: Any) -> tuple[str, str | None]:
+    report = build(tmp_path, {"docs/a.md": f"{markdown}\n"}, **kw)
+    found = one(report, "path")
+    return found.status, found.detail
+
+
+ELSEWHERE = "the sentence places it in another repository"
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "Follow the upstream project's `docs/install.md` to set it up.",
+        "See [the guide](https://github.com/other/tool) and its `docs/install.md`.",
+        "See [the guide](https://gitlab.com/other/tool/-/tree/main) and `docs/install.md`.",
+        "Per tool's repo `docs/install.md` explains it.",
+        "Per the other-tool's repository `docs/install.md` explains it.",
+        "| [Tool](https://github.com/other/tool) | per `docs/install.md` |\n|---|---|\n| a | b |",
+        "| a | b |\n|---|---|\n| [Tool](https://github.com/other/tool) | per `docs/install.md` |",
+    ],
+)
+def test_a_path_in_a_sentence_that_places_it_in_another_repository_is_not_checked(
+    tmp_path: Path, markdown: str
+) -> None:
+    assert other_repository_status(tmp_path, markdown) == ("not_checked", ELSEWHERE)
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "In this project's `docs/install.md` we explain it.",
+        "In our repo `docs/install.md` we explain it.",
+        "Run `docs/install.md` to set it up.",
+        "See [the issue](https://example.com/other/tool) and `docs/install.md`.",
+        "[x](https://github.com/other/tool) is nice. Read `docs/install.md`.",
+        "See [home](https://github.com/me/this/blob/main/README.md) and `docs/install.md`.",
+        "See [home](https://github.com/ME/This.git) and `docs/install.md`.",
+        "A downstream `docs/install.md`.",
+    ],
+)
+def test_other_sentences_keep_checking_the_path(tmp_path: Path, markdown: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(doc_refs, "remote_slugs", lambda root: frozenset({"github.com/me/this"}))
+    status, detail = other_repository_status(tmp_path, markdown)
+    assert status == "missing"
+
+
+def test_an_existing_path_in_another_repositorys_sentence_stays_ok(tmp_path: Path) -> None:
+    report = build(tmp_path, {"docs/a.md": "The upstream project's `backend/app.py` is the entry.\n"})
+    found = one(report, "path")
+    assert (found.status, found.target) == ("ok", "backend/app.py")
+
+
+def test_the_own_remote_is_read_only_when_a_link_names_a_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[Path] = []
+    monkeypatch.setattr(doc_refs, "remote_slugs", lambda root: calls.append(root) or frozenset())
+    build(tmp_path, {"docs/a.md": "Read `docs/gone.md` and `docs/also-gone.md`.\n"})
+    assert calls == []
+    build(
+        tmp_path,
+        {
+            "docs/a.md": "See [x](https://github.com/o/n) and `docs/gone.md` and [y](https://github.com/o/m) `docs/g2.md`.\n"
+        },
+    )
+    assert len(calls) == 1
+
+
+EXTERNAL_API = """\
+# Vendor API
+
+## Authentication
+
+### Required Headers
+
+```http
+Host: {host}
+Authorization: Bearer <token>
+```
+
+## API Operations
+
+### Create Preset
+
+```http
+POST /v1/iot-service/api/slicer/setting
+```
+
+Use `PUT /v1/iot-service/api/slicer/setting/{{id}}` and `GET /health` too.
+"""
+
+
+def route_statuses(report: doc_refs.DocReport) -> dict[str, str]:
+    return {r.text: r.status for r in refs(report, kind="route")}
+
+
+def test_methods_in_a_section_that_shows_another_hosts_requests_are_not_checked(tmp_path: Path) -> None:
+    report = build(tmp_path, {"docs/a.md": EXTERNAL_API.format(host="api.example.org")})
+    assert route_statuses(report) == {
+        "POST /v1/iot-service/api/slicer/setting": "not_checked",
+        "PUT /v1/iot-service/api/slicer/setting/{id}": "not_checked",
+        "GET /health": "not_checked",
+    }
+    assert refs(report, kind="route")[0].detail == "this section documents the API of api.example.org"
+    assert ref_findings(report) == []
+
+
+@pytest.mark.parametrize("host", ["localhost:8000", "127.0.0.1:8000", "app.local", "<your-host>", "${HOST}"])
+def test_a_local_or_placeholder_host_keeps_the_routes_checked(tmp_path: Path, host: str) -> None:
+    report = build(tmp_path, {"docs/a.md": EXTERNAL_API.format(host=host)})
+    assert route_statuses(report) == {
+        "POST /v1/iot-service/api/slicer/setting": "missing",
+        "PUT /v1/iot-service/api/slicer/setting/{id}": "missing",
+        "GET /health": "ok",
+    }
+
+
+def test_another_top_level_section_is_checked_again(tmp_path: Path) -> None:
+    docs = EXTERNAL_API.format(host="api.example.org") + "\n# This project\n\n`GET /health` and `GET /nope`.\n"
+    statuses = [(r.text, r.status) for r in refs(build(tmp_path, {"docs/a.md": docs}), kind="route")]
+    assert statuses[-2:] == [("GET /health", "ok"), ("GET /nope", "missing")]
+
+
+def test_a_curl_to_another_host_and_a_prose_url_mark_their_sections(tmp_path: Path) -> None:
+    docs = (
+        "# Curl\n\n```bash\ncurl https://api.example.org/v1/x\n```\n\n`POST /v1/x`\n\n"
+        "# Prose\n\nSend to https://api.example.org POST /v1/y now.\n\n"
+        "# Own\n\n```bash\ncurl http://localhost:8000/health\n```\n\n`GET /nope`\n"
+    )
+    assert route_statuses(build(tmp_path, {"docs/a.md": docs})) == {
+        "POST /v1/x": "not_checked",
+        "POST /v1/y": "not_checked",
+        "GET /nope": "missing",
+    }
+
+
+def test_a_bare_path_in_an_external_section_keeps_its_own_verdict(tmp_path: Path) -> None:
+    report = build(tmp_path, {"docs/a.md": EXTERNAL_API.format(host="api.example.org") + "\n`/health`\n"})
+    assert route_statuses(report)["/health"] == "ok"
+
+
+CHANGELOG_BODY = "# Changes\n\nRenamed `GhostService`; see `docs/gone.md`.\n"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["docs/CHANGELOG.md", "docs/changelog.md", "docs/Changelog-2.md", "docs/HISTORY.md", "docs/release-notes/v1.md"],
+)
+def test_a_changelog_is_checked_for_links_only_by_default(tmp_path: Path, name: str) -> None:
+    report = build(tmp_path, {name: CHANGELOG_BODY})
+    assert ref_findings(report) == []
+    entry = report.docs[name]
+    assert (entry.checks, entry.default_rule) == (("links",), True)
+    assert entry.rule_reason == "a changelog describes past releases; the names in it need not exist now"
+
+
+def test_a_user_rule_wins_over_the_default_rule(tmp_path: Path) -> None:
+    cfg = doc_config(rules=[{"paths": ["docs/CHANGELOG.md"], "checks": ["symbols"], "reason": "kept current"}])
+    report = build(tmp_path, {"docs/CHANGELOG.md": CHANGELOG_BODY}, cfg=cfg)
+    assert [f.text for f in ref_findings(report)] == ["GhostService"]
+    assert report.docs["docs/CHANGELOG.md"].default_rule is False
+
+
+def test_a_user_rule_with_the_default_checks_is_not_counted_as_a_default(tmp_path: Path) -> None:
+    cfg = doc_config(rules=[{"paths": ["docs/changelog.md"], "checks": ["links"], "reason": "mine"}])
+    report = build(tmp_path, {"docs/changelog.md": CHANGELOG_BODY}, cfg=cfg)
+    assert (report.docs["docs/changelog.md"].rule_reason, report.docs["docs/changelog.md"].default_rule) == (
+        "mine",
+        False,
+    )
+
+
+@pytest.mark.parametrize(
+    "name", ["docs/adr/0001.md", "docs/decisions.md", "docs/archive/old.md", "docs/notes/changelog-ideas/x.md"]
+)
+def test_adrs_decision_logs_and_archives_are_fully_checked(tmp_path: Path, name: str) -> None:
+    report = build(tmp_path, {name: CHANGELOG_BODY})
+    assert sorted(f.text for f in ref_findings(report)) == ["GhostService", "docs/gone.md"]
+    assert report.docs[name].rule_reason is None
+
+
+def test_a_changelog_still_fails_a_broken_link(tmp_path: Path) -> None:
+    report = build(tmp_path, {"docs/CHANGELOG.md": "# C\n\nSee [x](gone.md).\n"})
+    assert [(f.kind, f.text) for f in ref_findings(report)] == [("link", "gone.md")]

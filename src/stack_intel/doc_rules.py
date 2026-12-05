@@ -42,6 +42,24 @@ BROKEN_STATUSES = frozenset({"missing", "anchor_missing", "method_differs", "wea
 
 # ── Config ───────────────────────────────────────────────────────────────
 
+# Rules for docs no user rule covers. ADRs and decision logs get none: they
+# are checked in full.
+DEFAULT_RULES: tuple[DocRule, ...] = (
+    DocRule(
+        paths=(
+            "**/CHANGELOG*.md",
+            "**/CHANGES*.md",
+            "**/HISTORY*.md",
+            "**/NEWS*.md",
+            "**/RELEASES*.md",
+            "**/RELEASE-NOTES*.md",
+            "**/release-notes/**/*.md",
+        ),
+        checks=("links",),
+        reason="a changelog describes past releases; the names in it need not exist now",
+    ),
+)
+
 _IGNORE_HEADER_RE = re.compile(r"^[ \t]*\[\[[ \t]*docs\.ignore[ \t]*\]\]", re.MULTILINE)
 
 
@@ -120,10 +138,11 @@ class DocRefsConfig:
         return matches_any(rel, self.scope)
 
     def rule_for(self, rel: str) -> DocRule | None:
+        """The first user rule that matches ``rel``, else a default rule; a user rule always wins."""
         for rule in self.rules:
             if matches_any(rel, rule.paths):
                 return rule
-        return None
+        return next((rule for rule in DEFAULT_RULES if matches_any_folded(rel, rule.paths)), None)
 
     def checks_for(self, rel: str) -> tuple[str, ...]:
         rule = self.rule_for(rel)
@@ -158,6 +177,12 @@ def glob_match(path: str, pattern: str) -> bool:
 
 def matches_any(path: str, patterns: Iterable[str]) -> bool:
     return any(glob_match(path, pattern) for pattern in patterns)
+
+
+def matches_any_folded(path: str, patterns: Iterable[str]) -> bool:
+    """``matches_any`` ignoring letter case, for the default rules (``changelog.md``)."""
+    folded = path.lower()
+    return any(glob_match(folded, pattern.lower()) for pattern in patterns)
 
 
 def has_glob(path: str) -> bool:
