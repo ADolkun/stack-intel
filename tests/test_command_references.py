@@ -846,8 +846,8 @@ def test_bun_forms(tmp_path: Path, text: str, files: Mapping[str, str], expected
     assert _runs(tmp_path, files, text) == expected
 
 
-def _py(*scripts: str, gui: tuple[str, ...] = ()) -> str:
-    body = '[project]\nname = "p"\nversion = "0"\n'
+def _py(*scripts: str, gui: tuple[str, ...] = (), packaging: str = '[build-system]\nrequires = ["hatchling"]\n') -> str:
+    body = '[project]\nname = "p"\nversion = "0"\n' + packaging
     if scripts:
         body += "[project.scripts]\n" + "".join(f'{name} = "p:main"\n' for name in scripts)
     if gui:
@@ -1307,6 +1307,18 @@ UV_ENVIRONMENT = "uv run also runs any command installed in the environment"
             id="uv-project-script",
         ),
         pytest.param(
+            "`uv run mytool`",
+            {"pyproject.toml": _py("mytool", packaging="")},
+            [("not_checked", UV_ENVIRONMENT)],
+            id="uv-script-of-a-project-without-a-build-system",
+        ),
+        pytest.param(
+            "`uv run mytool`",
+            {"pyproject.toml": _py("mytool", packaging="[tool.uv]\npackage = true\n")},
+            [("ok", "defined in pyproject.toml")],
+            id="uv-script-of-a-project-marked-as-a-package",
+        ),
+        pytest.param(
             "`uv run gui`",
             {"pyproject.toml": _py(gui=("gui",))},
             [("ok", "defined in pyproject.toml")],
@@ -1398,9 +1410,27 @@ def test_a_package_json_that_is_not_json_has_no_workspaces() -> None:
     assert result.file == "web/package.json"
 
 
-def test_a_pyproject_names_its_console_and_gui_scripts() -> None:
-    data = b'[project]\nname = "p"\n[project.scripts]\na = "p:a"\n[project.gui-scripts]\nb = "p:b"\n[tool.poetry.scripts]\nc = "p:c"\n'
-    assert package_manifest.pyproject_scripts_from_bytes("pyproject.toml", data) == frozenset({"a", "b"})
+_SCRIPTS = b'[project]\nname = "p"\n[project.scripts]\na = "p:a"\n[project.gui-scripts]\nb = "p:b"\n[tool.poetry.scripts]\nc = "p:c"\n'
+
+
+@pytest.mark.parametrize(
+    ("packaging", "expected"),
+    [
+        pytest.param(b'[build-system]\nrequires = ["hatchling"]\n', {"a", "b"}, id="a-build-system"),
+        pytest.param(b"[tool.uv]\npackage = true\n", {"a", "b"}, id="uv-package-true"),
+        pytest.param(b'[build-system]\nrequires = ["x"]\n[tool.uv]\npackage = false\n', set(), id="uv-package-false"),
+        pytest.param(b"", set(), id="no-build-system"),
+        pytest.param(b"[tool.uv]\ndev-dependencies = []\n", set(), id="uv-table-without-package"),
+    ],
+)
+def test_a_pyproject_names_its_console_and_gui_scripts_only_when_it_is_packaged(
+    packaging: bytes, expected: set[str]
+) -> None:
+    data = _SCRIPTS + packaging
+    assert package_manifest.pyproject_scripts_from_bytes("pyproject.toml", data) == frozenset(expected)
+
+
+def test_a_pyproject_without_a_project_table_names_nothing() -> None:
     assert package_manifest.pyproject_scripts_from_bytes("pyproject.toml", b"[tool.x]\n") == frozenset()
     assert isinstance(package_manifest.pyproject_scripts_from_bytes("pyproject.toml", b"[project"), Unreadable)
     assert isinstance(package_manifest.pyproject_scripts_from_bytes("pyproject.toml", b"\xff"), Unreadable)

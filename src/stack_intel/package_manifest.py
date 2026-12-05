@@ -73,12 +73,19 @@ def workspaces_from_bytes(rel: str, data: bytes) -> Workspaces | Unreadable:
 
 
 def pyproject_scripts_from_bytes(rel: str, data: bytes) -> frozenset[str] | Unreadable:
-    """The names under ``[project.scripts]`` and ``[project.gui-scripts]``."""
+    """The names under ``[project.scripts]`` and ``[project.gui-scripts]`` that
+    ``uv run`` finds installed: none unless the project is packaged, which uv
+    decides from ``tool.uv.package`` and else from a ``[build-system]`` table."""
     try:
-        project = tomllib.loads(data.decode("utf-8")).get("project")
+        document = tomllib.loads(data.decode("utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, RecursionError) as exc:
         return unreadable(rel, exc)
-    if not isinstance(project, dict):
+    project = document.get("project")
+    tool = document.get("tool")
+    uv = tool.get("uv") if isinstance(tool, dict) else None
+    package = uv.get("package") if isinstance(uv, dict) else None
+    packaged = package if isinstance(package, bool) else "build-system" in document
+    if not isinstance(project, dict) or not packaged:
         return frozenset()
     names: set[str] = set()
     for table in ("scripts", "gui-scripts"):
