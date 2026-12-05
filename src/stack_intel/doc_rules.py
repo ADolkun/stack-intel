@@ -42,23 +42,40 @@ BROKEN_STATUSES = frozenset({"missing", "anchor_missing", "method_differs", "wea
 
 # ── Config ───────────────────────────────────────────────────────────────
 
-# Rules for docs no user rule covers. ADRs and decision logs get none: they
-# are checked in full.
-DEFAULT_RULES: tuple[DocRule, ...] = (
-    DocRule(
-        paths=(
-            "**/CHANGELOG*.md",
-            "**/CHANGES*.md",
-            "**/HISTORY*.md",
-            "**/NEWS*.md",
-            "**/RELEASES*.md",
-            "**/RELEASE-NOTES*.md",
-            "**/release-notes/**/*.md",
-        ),
-        checks=("links",),
-        reason="a changelog describes past releases; the names in it need not exist now",
-    ),
+# Rules for docs no user rule covers; ``default_rule_for`` says which doc gets
+# which. ADRs and decision logs get none: they are checked in full.
+CHANGELOG_RULE = DocRule(
+    paths=(),
+    checks=("links",),
+    reason="a changelog describes past releases; the names in it need not exist now",
 )
+DEFAULT_RULES: tuple[DocRule, ...] = (CHANGELOG_RULE,)
+
+_CHANGELOG_STEM_RE = re.compile(r"(?:changelog|changes|releases|release-?notes)(?:[-_.]v?\d[\w.-]*)?", re.IGNORECASE)
+# The older names are plain words, so only their upper-case convention counts.
+_NEWS_STEM_RE = re.compile(r"(?:HISTORY|NEWS)(?:[-_.]v?\d[\w.-]*)?")
+_CHANGELOG_DIRS = frozenset({"release-notes", "releasenotes"})
+_AGENT_DIRS = frozenset({".claude", ".agents", ".github"})
+_AGENT_FILES = frozenset({"skill.md", "agents.md", "claude.md", "copilot-instructions.md"})
+
+
+def default_rule_for(rel: str) -> DocRule | None:
+    """The built-in rule for a doc: a changelog (its file name is exactly
+    ``changelog``, ``changes``, ``releases`` or ``release-notes`` in any letter
+    case, ``HISTORY`` or ``NEWS`` in capitals, each with an optional version
+    or date suffix such as ``-2.1``, or it sits under a ``release-notes``
+    directory). Agent and instruction files never get one."""
+    parts = rel.split("/")
+    name = parts[-1]
+    if _AGENT_DIRS.intersection(parts) or name.lower() in _AGENT_FILES or name.lower().endswith(".instructions.md"):
+        return None
+    stem, dot, suffix = name.rpartition(".")
+    if not dot or suffix.lower() != "md":
+        return None
+    if _CHANGELOG_STEM_RE.fullmatch(stem) or _NEWS_STEM_RE.fullmatch(stem):
+        return CHANGELOG_RULE
+    return CHANGELOG_RULE if _CHANGELOG_DIRS.intersection(part.lower() for part in parts[:-1]) else None
+
 
 _IGNORE_HEADER_RE = re.compile(r"^[ \t]*\[\[[ \t]*docs\.ignore[ \t]*\]\]", re.MULTILINE)
 
@@ -142,7 +159,7 @@ class DocRefsConfig:
         for rule in self.rules:
             if matches_any(rel, rule.paths):
                 return rule
-        return next((rule for rule in DEFAULT_RULES if matches_any_folded(rel, rule.paths)), None)
+        return default_rule_for(rel)
 
     def checks_for(self, rel: str) -> tuple[str, ...]:
         rule = self.rule_for(rel)
@@ -177,12 +194,6 @@ def glob_match(path: str, pattern: str) -> bool:
 
 def matches_any(path: str, patterns: Iterable[str]) -> bool:
     return any(glob_match(path, pattern) for pattern in patterns)
-
-
-def matches_any_folded(path: str, patterns: Iterable[str]) -> bool:
-    """``matches_any`` ignoring letter case, for the default rules (``changelog.md``)."""
-    folded = path.lower()
-    return any(glob_match(folded, pattern.lower()) for pattern in patterns)
 
 
 def has_glob(path: str) -> bool:

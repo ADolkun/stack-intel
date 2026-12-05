@@ -35,6 +35,7 @@ from stack_intel.doc_rules import (
     PageProvider,
     PageSet,
     backend_route_segments,
+    default_rule_for,
     expand_braces,
     glob_match,
     is_camel_case,
@@ -3327,12 +3328,55 @@ def test_a_user_rule_with_the_default_checks_is_not_counted_as_a_default(tmp_pat
 
 
 @pytest.mark.parametrize(
-    "name", ["docs/adr/0001.md", "docs/decisions.md", "docs/archive/old.md", "docs/notes/changelog-ideas/x.md"]
+    "name",
+    [
+        "docs/adr/0001.md",
+        "docs/decisions.md",
+        "docs/archive/old.md",
+        "docs/notes/changelog-ideas/x.md",
+        "docs/newsletter.md",
+        "docs/news-feed.md",
+        "docs/history.md",
+        "docs/changes-api.md",
+        "docs/changelog-format.md",
+        "docs/releases-process.md",
+        ".claude/skills/release-notes/SKILL.md",
+    ],
 )
 def test_adrs_decision_logs_and_archives_are_fully_checked(tmp_path: Path, name: str) -> None:
     report = build(tmp_path, {name: CHANGELOG_BODY})
     assert sorted(f.text for f in ref_findings(report)) == ["GhostService", "docs/gone.md"]
     assert report.docs[name].rule_reason is None
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        ".claude/rules/changelog.md",
+        ".github/instructions/changelog.instructions.md",
+        ".claude/skills/release-notes/SKILL.md",
+        "skills/changelog/SKILL.md",
+        "AGENTS.md",
+        "docs/changelog.instructions.md",
+    ],
+)
+def test_agent_and_instruction_files_never_get_a_default_rule(rel: str) -> None:
+    assert default_rule_for(rel) is None
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "CHANGELOG.md",
+        "docs/changelog-2.1.md",
+        "docs/Changelog_2025.md",
+        "docs/NEWS.md",
+        "docs/releases.md",
+        "docs/RELEASE-NOTES.md",
+    ],
+)
+def test_a_changelog_name_gets_the_default_rule(rel: str) -> None:
+    assert default_rule_for(rel) is not None
 
 
 def test_a_changelog_still_fails_a_broken_link(tmp_path: Path) -> None:
