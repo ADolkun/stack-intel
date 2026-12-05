@@ -653,7 +653,7 @@ def test_route_frontend_missing_bounds_the_routes_it_lists() -> None:
 
 def test_omitted_note_can_name_a_shared_limit() -> None:
     assert presenters.omitted_note(0, 1, "routes", limit_for_all=5) == (
-        "… 1 more routes; pass limit=5 (or null) to see all"
+        "… 1 more route; pass limit=5 (or null) to see all"
     )
 
 

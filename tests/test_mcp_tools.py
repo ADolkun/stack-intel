@@ -1456,7 +1456,7 @@ def test_di_reverse_omitted_note_suggests_the_limit_that_shows_every_group(serve
         ],
     )
     text = mcp_server.di_reverse("_get_heartbeat_manager", limit=1)
-    assert "… 1 more routes; pass limit=2 (or null) to see all" in text
+    assert "… 1 more route; pass limit=2 (or null) to see all" in text
     assert "pass limit=1 " not in text
 
 

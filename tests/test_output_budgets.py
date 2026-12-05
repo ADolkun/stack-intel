@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from mcp.types import CallToolResult, TextContent
 from mcp_fixtures import (
     DOC_LOOKUP_SYMBOLS,
     FakeAnalyzers,
@@ -35,7 +37,7 @@ from stack_intel import server as mcp_server
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
 
 GUARD = "service_backend.core.auth:require_user"
-MID = "service_backend.core.auth:require_workspace"
+MID = "service_backend.core.auth:require_org"
 ROUTES = 200
 # A long snippet and long names, so that fifty rows are well past every budget.
 LONG = "x" * 90
@@ -60,7 +62,7 @@ def _guarded_app(server: SimpleNamespace, count: int = ROUTES) -> None:
     """``count`` routes under ten routers: half declare the guard, half reach it through another dependency."""
     rows = []
     for i in range(count):
-        via = use(GUARD, "require_user", "direct") if i % 2 else use(MID, "require_workspace", "direct")
+        via = use(GUARD, "require_user", "direct") if i % 2 else use(MID, "require_org", "direct")
         row = di_route(f"handler_{i}", f"/api/area{i % 10}/items/{i}", deps=[via], line=10 + i)
         row["chain"] = ["service_backend.main:app", f"service_backend.area{i % 10}:router"]
         row["all_deps"] = [GUARD] if i % 2 else [MID, GUARD]
@@ -213,7 +215,7 @@ def test_di_reverse_rows_are_compact_and_grouped_by_router(server: SimpleNamespa
     _guarded_app(server, 20)
     lines = mcp_server.di_reverse("require_user").splitlines()
     assert "      GET /api/area1/items/1  ← direct" in lines
-    assert "      GET /api/area0/items/0  ← via require_workspace" in lines
+    assert "      GET /api/area0/items/0  ← via require_org" in lines
     assert "    /api/area0/items  (2)" in lines, "a router's routes share a header with their common prefix"
     assert not any("handler_1()" in line for line in lines), "handlers are in the detail view"
 
@@ -239,7 +241,7 @@ def test_di_reverse_json_rows_say_which_dependencies_a_transitive_use_goes_throu
     _guarded_app(server, 4)
     rows = j(mcp_server.di_reverse("require_user", output_format="json"))["groups"][0]["routes"]
     by_path = {r["path"]: r for r in rows}
-    assert by_path["/api/area0/items/0"]["via_path"] == ["require_workspace"]
+    assert by_path["/api/area0/items/0"]["via_path"] == ["require_org"]
     assert by_path["/api/area1/items/1"]["via_path"] == []
 
 
@@ -278,3 +280,46 @@ def test_a_budget_never_cuts_below_one_row() -> None:
     assert presenters.fit_rows(rows, 1_000) == rows[:1]
     assert presenters.fit_rows(rows, None) == rows
     assert presenters.fit_rows([], 10) == []
+
+
+# ── An explicit limit is never the default ───────────────────────────────
+
+
+@pytest.mark.parametrize("tool", ["route_match", "di_deps", "jsx_usage", "symbol_resolve"])
+def test_a_limit_equal_to_the_default_is_explicit_and_gets_every_row_it_asks_for(
+    server: SimpleNamespace, tool: str
+) -> None:
+    fill, call = REPLIES[tool]
+    fill(server)
+    asked = int(mcp_server.DEFAULT_LIMITS[tool])
+    rows = {"route_match": "matches", "di_deps": "matches", "jsx_usage": "usages", "symbol_resolve": "candidates"}[tool]
+    assert len(j(call(limit=asked, output_format="json"))[rows]) == asked
+    explicit = call(limit=asked)
+    assert len(explicit) > mcp_server.TEXT_BUDGETS[tool], "the budget applies only to a limit nobody gave"
+    assert len(explicit) > len(call())
+
+
+def test_a_limit_a_client_sends_is_explicit_even_when_it_is_the_default(server: SimpleNamespace) -> None:
+    _usages(server)
+
+    def reply(**arguments: object) -> str:
+        result = asyncio.run(mcp_server.mcp.call_tool("jsx_usage", {"component_name": "Widget", **arguments}))
+        assert isinstance(result, CallToolResult)
+        return "".join(part.text for part in result.content if isinstance(part, TextContent))
+
+    assert reply().count("<Widget title") < 50
+    assert reply(limit=50).count("<Widget title") == 50
+    assert reply(limit=None).count("<Widget title") == 120
+
+
+def test_the_cut_note_asks_for_a_limit_that_returns_the_rest(server: SimpleNamespace) -> None:
+    _usages(server)
+    note = next(line for line in mcp_server.jsx_usage("Widget").splitlines() if "pass limit=" in line)
+    asked = int(note.partition("pass limit=")[2].split()[0])
+    assert mcp_server.jsx_usage("Widget", limit=asked).count("<Widget title") == asked
+
+
+def test_the_cut_note_counts_in_the_singular_for_one_row() -> None:
+    assert presenters.omitted_note(4, 5, "routes") == "… 1 more route; pass limit=5 (or null) to see all"
+    assert presenters.omitted_note(4, 5, "matches", "  ").endswith("1 more match; pass limit=5 (or null) to see all")
+    assert presenters.omitted_note(3, 5, "candidates").startswith("… 2 more candidates;")

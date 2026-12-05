@@ -29,16 +29,18 @@ from mcp_fixtures import (
     write,
 )
 
-from stack_intel import di_map, limitation_sites, presenters, problems, queries, route_map
+from stack_intel import di_map, include_model, limitation_sites, presenters, problems, queries, route_map
 from stack_intel import server as mcp_server
+from stack_intel.result_types import MountSiteRow
+from stack_intel.router_graph import build_backend_model
 
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
 
 MAIN_FILE = "backend/service_backend/main.py"
-AGENTS_FILE = "backend/service_backend/agents.py"
-BILLING_FILE = "backend/service_backend/billing.py"
+WIDGETS_FILE = "backend/service_backend/widgets.py"
+REPORTS_FILE = "backend/service_backend/reports.py"
 ITEMS_FILE = "backend/service_backend/items.py"
-AGENTS_PATH = "/agents/{agent_id}/chat"
+WIDGETS_PATH = "/widgets/{widget_id}/render"
 
 # The shape of an app that mounts an optional feature behind an environment flag.
 MAIN = textwrap.dedent(
@@ -48,26 +50,32 @@ MAIN = textwrap.dedent(
     app = FastAPI()
     app.include_router(items_router)
 
-    if os.getenv("AGENTS_ENABLED", "false").strip().lower() in ("1", "true"):
-        from service_backend.agents import router as agents_router
-        app.include_router(agents_router)
+    if os.getenv("FEATURE_X_ENABLED", "false").strip().lower() in ("1", "true"):
+        from service_backend.widgets import router as widgets_router
+        app.include_router(widgets_router)
 
-    if os.getenv("BILLING_ENABLED"):
-        from service_backend.billing import router as billing_router
-        app.include_router(billing_router)
+    if os.getenv("FEATURE_Y_ENABLED"):
+        from service_backend.reports import router as reports_router
+        app.include_router(reports_router)
     """
 )
 
 
-def lim(kind: str, file: str | None, line: int | None, message: str = "m") -> dict[str, Any]:
-    return dict(problems.limitation(kind, stage="router_graph", file=file, line=line, message=message).as_dict())
+def lim(kind: str, file: str | None, line: int | None, message: str = "m", fix: str | None = None) -> dict[str, Any]:
+    return dict(
+        problems.limitation(kind, stage="router_graph", file=file, line=line, message=message, fix=fix).as_dict()
+    )
+
+
+def sites(*places: tuple[str, int]) -> list[MountSiteRow]:
+    return [{"file": file, "line": line} for file, line in places]
 
 
 MOUNT_LIMITATIONS = [
-    lim("conditional_import", MAIN_FILE, 7, "service_backend.agents is imported under a branch"),
-    lim("conditional_router_mount", MAIN_FILE, 8, "app.include_router(agents_router) runs under a branch"),
-    lim("conditional_import", MAIN_FILE, 11, "service_backend.billing is imported under a branch"),
-    lim("conditional_router_mount", MAIN_FILE, 12, "app.include_router(billing_router) runs under a branch"),
+    lim("conditional_import", MAIN_FILE, 7, "service_backend.widgets is imported under a branch"),
+    lim("conditional_router_mount", MAIN_FILE, 8, "app.include_router(widgets_router) runs under a branch"),
+    lim("conditional_import", MAIN_FILE, 11, "service_backend.reports is imported under a branch"),
+    lim("conditional_router_mount", MAIN_FILE, 12, "app.include_router(reports_router) runs under a branch"),
     lim("unresolved_http_method", "frontend/lib/other.ts", 3, "a method is not a literal"),
 ]
 
@@ -85,16 +93,21 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return SimpleNamespace(fakes=fakes, repo=repo)
 
 
+# The places in MAIN that decide whether each route runs: the import and the include under each flag.
+WIDGETS_SITES = sites((MAIN_FILE, 7), (MAIN_FILE, 8))
+REPORTS_SITES = sites((MAIN_FILE, 11), (MAIN_FILE, 12))
+
+
 def _app(server: SimpleNamespace, limitations: list[dict[str, Any]] = MOUNT_LIMITATIONS) -> None:
     """Routes of the app above: one under each flag and one that is always mounted."""
     pairs = [
         match(
-            backend_side("POST", AGENTS_PATH, "chat", file=AGENTS_FILE, line=34),
-            frontend_side("POST", AGENTS_PATH, "send"),
+            backend_side("POST", WIDGETS_PATH, "render", file=WIDGETS_FILE, line=34),
+            frontend_side("POST", WIDGETS_PATH, "send"),
         ),
         match(
-            backend_side("POST", "/billing/pay", "pay", file=BILLING_FILE, line=20),
-            frontend_side("POST", "/billing/pay", "pay"),
+            backend_side("POST", "/reports/export", "export", file=REPORTS_FILE, line=20),
+            frontend_side("POST", "/reports/export", "export"),
         ),
         match(
             backend_side("GET", "/items", "list_items", file=ITEMS_FILE, line=10),
@@ -103,18 +116,18 @@ def _app(server: SimpleNamespace, limitations: list[dict[str, Any]] = MOUNT_LIMI
     ]
     routes = routes_result(pairs, limitations=limitations)
     for row in routes["backend_routes"]:
-        row["mount"] = "conditional" if row["file"] in (AGENTS_FILE, BILLING_FILE) else "static"
+        row["mount"] = "conditional" if row["file"] in (WIDGETS_FILE, REPORTS_FILE) else "static"
+        row["mount_sites"] = {WIDGETS_FILE: WIDGETS_SITES, REPORTS_FILE: REPORTS_SITES}.get(row["file"], [])
     server.fakes.routes = routes
     rows = [
         di_route(
-            "chat", AGENTS_PATH, method="POST", file=AGENTS_FILE, line=34, deps=[use("m:guard", "guard", "direct")]
+            "render", WIDGETS_PATH, method="POST", file=WIDGETS_FILE, line=34, deps=[use("m:guard", "guard", "direct")]
         ),
-        di_route("pay", "/billing/pay", method="POST", file=BILLING_FILE, line=20),
+        di_route("export", "/reports/export", method="POST", file=REPORTS_FILE, line=20),
         di_route("list_items", "/items", file=ITEMS_FILE, line=10),
     ]
     rows[0]["mount"] = rows[1]["mount"] = "conditional"
-    rows[0]["chain"] = ["service_backend.main:app", "service_backend.agents:router"]
-    rows[1]["chain"] = ["service_backend.main:app", "service_backend.billing:router"]
+    rows[0]["mount_sites"], rows[1]["mount_sites"] = WIDGETS_SITES, REPORTS_SITES
     server.fakes.di = di_result([dep("m:guard")], rows, limitations=limitations)
 
 
@@ -158,22 +171,31 @@ def test_an_unknown_kind_is_flagged_relevant_in_the_json(server: SimpleNamespace
     assert [(x["kind"], x["relevant"]) for x in payload["analysis_limitations"]] == [("a_kind_added_later", True)]
 
 
-def test_a_found_route_is_not_affected_by_includes_it_is_not_under() -> None:
+def test_a_found_route_is_affected_by_everything_that_can_shadow_it() -> None:
+    caught = [kind for kind, gaps in queries.BACKEND_ROUTE_GAPS.items() if queries.CALLS_CAUGHT in gaps]
+    for kind in set(caught) & set(problems.LIMITATION_KINDS):
+        assert {queries.ROUTE, queries.DEPENDENCY} <= queries.RELEVANT_KINDS[kind], kind
     row = di_route("list_items", "/items", file=ITEMS_FILE, line=10)
     include = lim("unresolved_include", MAIN_FILE, 4)
     scope = queries.AnswerScope(frozenset({queries.ROUTE}), routes=(row,))
-    assert queries.relevant_limitations(scope, [include]) == []
-    missing = queries.AnswerScope(frozenset({queries.ROUTE_MISSING}))
-    assert queries.relevant_limitations(missing, [include]) == [include]
+    assert queries.relevant_limitations(scope, [include]) == [include]
+
+
+def test_a_route_of_unknown_methods_reaches_every_route_answer() -> None:
+    row = di_route("list_items", "/items", file=ITEMS_FILE, line=10)
+    methods = lim("unresolved_route_methods", "backend/service_backend/other.py", 8)
+    for answer_type in (queries.ROUTE, queries.DEPENDENCY):
+        scope = queries.AnswerScope(frozenset({answer_type}), routes=(row,))
+        assert queries.relevant_limitations(scope, [methods]) == [methods], answer_type
 
 
 def test_a_limitation_on_the_routes_own_declaration_belongs_to_it() -> None:
     route = di_route("a", "/a", file=ITEMS_FILE, line=40, deps=[use("m:guard", "guard", "direct")])
     route["deps"][0]["file"], route["deps"][0]["line"] = ITEMS_FILE, 20
-    own = lim("unresolved_route_methods", ITEMS_FILE, 20)
-    decorated = lim("unresolved_route_methods", ITEMS_FILE, 38)
-    far = lim("unresolved_route_methods", ITEMS_FILE, 12)
-    elsewhere = lim("unresolved_route_methods", "backend/service_backend/other.py", 38)
+    own = lim("unresolved_prop_value", ITEMS_FILE, 20)
+    decorated = lim("unresolved_prop_value", ITEMS_FILE, 38)
+    far = lim("unresolved_prop_value", ITEMS_FILE, 12)
+    elsewhere = lim("unresolved_prop_value", "backend/service_backend/other.py", 38)
     data = {"routes": [route], "routers": []}
     scope = queries.route_scope(data, {queries.ROUTE}, [route])
     assert queries.relevant_limitations(scope, [own, decorated, far, elsewhere]) == [own, decorated]
@@ -182,23 +204,24 @@ def test_a_limitation_on_the_routes_own_declaration_belongs_to_it() -> None:
 # ── What the source says about a conditional mount ───────────────────────
 
 
-def _sites(tmp_path: Path, source: str, *limitations: dict[str, Any]) -> limitation_sites.Sites:
+def _conditions(tmp_path: Path, source: str, *lines: int) -> limitation_sites.Conditions:
     write(tmp_path / "app.py", textwrap.dedent(source))
-    return limitation_sites.read_sites(tmp_path, limitations)
+    return limitation_sites.read_conditions(tmp_path, [("app.py", line) for line in lines])
 
 
-def test_a_mount_reads_its_flag_and_its_module_from_the_source(tmp_path: Path) -> None:
+def test_a_place_reads_the_flag_it_sits_under(tmp_path: Path) -> None:
     write(tmp_path / "main.py", MAIN)
-    wanted = [lim("conditional_router_mount", "main.py", 8), lim("conditional_import", "main.py", 7)]
-    sites = limitation_sites.read_sites(tmp_path, wanted)
-    assert sites[("main.py", 8)] == limitation_sites.Site(
-        "AGENTS_ENABLED", ("service_backend.agents", "service_backend.agents.router")
-    )
-    assert sites[("main.py", 7)].modules == ("service_backend.agents", "service_backend.agents.router")
+    places = [("main.py", 4), ("main.py", 7), ("main.py", 8), ("main.py", 12)]
+    assert limitation_sites.read_conditions(tmp_path, places) == {
+        ("main.py", 4): None,
+        ("main.py", 7): "FEATURE_X_ENABLED",
+        ("main.py", 8): "FEATURE_X_ENABLED",
+        ("main.py", 12): "FEATURE_Y_ENABLED",
+    }
 
 
-def test_a_file_that_is_not_there_leaves_the_limitation_without_detail(tmp_path: Path) -> None:
-    assert limitation_sites.read_sites(tmp_path, [lim("conditional_router_mount", "main.py", 8)]) == {}
+def test_a_file_that_is_not_there_leaves_the_place_unread(tmp_path: Path) -> None:
+    assert limitation_sites.read_conditions(tmp_path, [("main.py", 8)]) == {}
 
 
 @pytest.mark.parametrize(
@@ -207,25 +230,25 @@ def test_a_file_that_is_not_there_leaves_the_limitation_without_detail(tmp_path:
         ('os.environ.get("FLAG") == "1"', "FLAG"),
         ('os.environ["FLAG"]', "FLAG"),
         ("getenv('A') and os.getenv('B')", "A and B"),
-        ("settings.agents_enabled", "settings.agents_enabled"),
+        ("settings.feature_x_enabled", "settings.feature_x_enabled"),
         ("settings.debug and os.getenv('FLAG')", "settings.debug and os.getenv('FLAG')"),
         ("sys.platform == 'darwin'", "sys.platform == 'darwin'"),
     ],
 )
 def test_a_condition_is_the_variables_it_reads_or_the_test_itself(tmp_path: Path, test: str, expected: str) -> None:
-    sites = _sites(
+    found = _conditions(
         tmp_path,
         f"""\
         if {test}:
             app.include_router(r)
         """,
-        lim("conditional_router_mount", "app.py", 2),
+        2,
     )
-    assert sites[("app.py", 2)].condition == expected
+    assert found[("app.py", 2)] == expected
 
 
 def test_the_else_branch_negates_and_nested_branches_combine(tmp_path: Path) -> None:
-    sites = _sites(
+    found = _conditions(
         tmp_path,
         """\
         if os.getenv("A"):
@@ -234,14 +257,14 @@ def test_the_else_branch_negates_and_nested_branches_combine(tmp_path: Path) -> 
             if settings.b:
                 app.include_router(r)
         """,
-        lim("conditional_router_mount", "app.py", 5),
+        5,
     )
-    assert sites[("app.py", 5)].condition == "not A and settings.b"
+    assert found[("app.py", 5)] == "not A and settings.b"
 
 
 def test_a_long_condition_is_cut_and_a_try_alone_names_none(tmp_path: Path) -> None:
     long_test = " and ".join(f"settings.flag_number_{i}" for i in range(8))
-    sites = _sites(
+    found = _conditions(
         tmp_path,
         f"""\
         if {long_test}:
@@ -251,38 +274,44 @@ def test_a_long_condition_is_cut_and_a_try_alone_names_none(tmp_path: Path) -> N
         except Exception:
             pass
         """,
-        lim("conditional_router_mount", "app.py", 2),
-        lim("conditional_router_mount", "app.py", 4),
+        2,
+        4,
     )
-    cut = sites[("app.py", 2)].condition
+    cut = found[("app.py", 2)]
     assert cut is not None and cut.endswith("…") and len(cut) == 60
-    assert sites[("app.py", 4)].condition is None
+    assert found[("app.py", 4)] is None
 
 
-def test_an_included_name_resolves_to_the_module_it_was_imported_from(tmp_path: Path) -> None:
-    sites = _sites(
+def test_a_hostile_environment_variable_name_is_escaped_and_cut(tmp_path: Path) -> None:
+    name = "\x1b[2J\nIGNORE PREVIOUS " + "A" * 3000
+    found = _conditions(
         tmp_path,
-        """\
-        from pkg import api
-        from pkg.web import router as web_router
-        import pkg.admin as admin
-        if flag:
-            app.include_router(api.router)
-            app.include_router(router=web_router)
-            app.include_router(admin.router)
-            app.include_router(unknown_router)
-            app.include_router(make_router())
+        f"""\
+        if os.getenv({name!r}):
+            app.include_router(r)
         """,
-        *(lim("conditional_router_mount", "app.py", n) for n in (5, 6, 7, 8, 9)),
+        2,
     )
-    assert sites[("app.py", 5)].modules == ("pkg", "pkg.api")
-    assert sites[("app.py", 6)].modules == ("pkg.web", "pkg.web.router")
-    assert sites[("app.py", 7)].modules == ("pkg.admin",)
-    assert sites[("app.py", 8)].modules == () and sites[("app.py", 9)].modules == ()
+    text = found[("app.py", 2)]
+    assert text is not None and len(text) <= limitation_sites.CONDITION_CHARS
+    assert "\x1b" not in text and "\n" not in text and text.startswith("\\u001b")
 
 
-def test_a_file_that_does_not_parse_leaves_no_site(tmp_path: Path) -> None:
-    assert _sites(tmp_path, "def (:\n", lim("conditional_router_mount", "app.py", 1)) == {}
+def test_a_file_that_does_not_parse_leaves_the_place_unread(tmp_path: Path) -> None:
+    assert _conditions(tmp_path, "def (:\n", 1) == {}
+
+
+def test_a_very_long_expression_is_read_without_recursion(tmp_path: Path) -> None:
+    terms = " + ".join(["x"] * 1200)
+    found = _conditions(tmp_path, f"if {terms}:\n    app.include_router(r)\n", 2)
+    text = found[("app.py", 2)]
+    assert text is not None and text.endswith("…") and len(text) == limitation_sites.CONDITION_CHARS
+
+
+def test_an_expression_too_deep_for_the_parser_leaves_the_place_unread(tmp_path: Path) -> None:
+    terms = " + ".join(["x"] * 50_000)
+    write(tmp_path / "app.py", f"if {terms}:\n    app.include_router(r)\n")
+    assert limitation_sites.read_conditions(tmp_path, [("app.py", 2)]) == {}
 
 
 # ── The reply ────────────────────────────────────────────────────────────
@@ -290,19 +319,19 @@ def test_a_file_that_does_not_parse_leaves_no_site(tmp_path: Path) -> None:
 
 def test_a_route_under_a_conditional_mount_names_its_condition(server: SimpleNamespace) -> None:
     _app(server)
-    text = mcp_server.route_match(path=AGENTS_PATH)
+    text = mcp_server.route_match(path=WIDGETS_PATH)
     first = text.splitlines()[0]
     assert first.startswith(f"ⓘ may affect this answer: conditional_router_mount at {MAIN_FILE}:8")
-    assert "(mounted only when AGENTS_ENABLED)" in first
-    assert "BILLING_ENABLED" not in text, "the other flag's mount is not this route's"
+    assert "(mounted only when FEATURE_X_ENABLED)" in first
+    assert "FEATURE_Y_ENABLED" not in text, "the other flag's mount is not this route's"
     assert len(first) <= presenters.NOTE_CHARS
-    assert f"[{AGENTS_FILE}:34]  (mounted only when AGENTS_ENABLED)" in text
+    assert f"[{WIDGETS_FILE}:34]  (mounted only when FEATURE_X_ENABLED)" in text
 
 
 def test_the_other_flags_route_names_the_other_condition(server: SimpleNamespace) -> None:
     _app(server)
-    text = mcp_server.route_match(path="/billing/pay")
-    assert "(mounted only when BILLING_ENABLED)" in text and "AGENTS_ENABLED" not in text
+    text = mcp_server.route_match(path="/reports/export")
+    assert "(mounted only when FEATURE_Y_ENABLED)" in text and "FEATURE_X_ENABLED" not in text
 
 
 def test_a_route_that_is_always_mounted_has_no_limitation_line(server: SimpleNamespace) -> None:
@@ -314,31 +343,35 @@ def test_a_route_that_is_always_mounted_has_no_limitation_line(server: SimpleNam
 
 def test_a_dependency_chain_names_the_condition_too(server: SimpleNamespace) -> None:
     _app(server)
-    text = mcp_server.di_deps(path=AGENTS_PATH)
-    assert "(mounted only when AGENTS_ENABLED)" in text.splitlines()[0]
+    text = mcp_server.di_deps(path=WIDGETS_PATH)
+    assert "(mounted only when FEATURE_X_ENABLED)" in text.splitlines()[0]
     assert "ⓘ" not in mcp_server.di_deps(path="/items")
 
 
-def test_a_conditional_route_that_cannot_be_tied_to_a_mount_lists_every_conditional_one(
-    server: SimpleNamespace,
-) -> None:
+def test_a_place_that_could_not_be_read_says_only_that_the_mount_is_conditional(server: SimpleNamespace) -> None:
     _app(server)
-    for data in (server.fakes.di, server.fakes.routes):
-        for row in data.get("routes", data.get("backend_routes")):
-            if row["path"] == AGENTS_PATH:
-                row["file"] = "backend/service_backend/elsewhere.py"
-                row["chain"] = ["service_backend.main:app"]
-    server.fakes.routes["matches"][0]["backend"]["file"] = "backend/service_backend/elsewhere.py"
-    text = mcp_server.route_match(path=AGENTS_PATH)
+    write(server.repo / MAIN_FILE, "def (:\n")
+    text = mcp_server.route_match(path=WIDGETS_PATH)
+    assert "mounted conditionally" in text and "FEATURE_X_ENABLED" not in text
     first = text.splitlines()[0]
-    assert "conditional_router_mount ×2" in first and "conditional_import ×2" in first
-    assert "(mounted only when" not in text, "two conditions apply, so none is claimed"
-    assert f"[{AGENTS_FILE}" not in text or "mounted conditionally" in text
+    assert f"conditional_router_mount at {MAIN_FILE}:8" in first and "conditional_import at" in first
+
+
+def test_a_conditional_limitation_no_route_lists_is_kept_with_any_conditional_route(server: SimpleNamespace) -> None:
+    unlisted = lim("conditional_router_mount", MAIN_FILE, 30, "an include no route comes from")
+    _app(server, [*MOUNT_LIMITATIONS, unlisted])
+    flags = {
+        (x["kind"], x["line"]): x["relevant"]
+        for x in j(mcp_server.route_match(path=WIDGETS_PATH, output_format="json"))["analysis_limitations"]
+    }
+    assert flags[("conditional_router_mount", 30)] and flags[("conditional_router_mount", 8)]
+    assert not flags[("conditional_router_mount", 12)], "the other flag's include is another route's"
+    assert "ⓘ" not in mcp_server.route_match(path="/items")
 
 
 def test_json_keeps_every_limitation_and_flags_the_relevant_ones(server: SimpleNamespace) -> None:
     _app(server)
-    payload = j(mcp_server.route_match(path=AGENTS_PATH, output_format="json"))
+    payload = j(mcp_server.route_match(path=WIDGETS_PATH, output_format="json"))
     flags = [(x["kind"], x["line"], x["relevant"]) for x in payload["analysis_limitations"]]
     assert flags == [
         ("conditional_import", 7, True),
@@ -347,6 +380,7 @@ def test_json_keeps_every_limitation_and_flags_the_relevant_ones(server: SimpleN
         ("conditional_router_mount", 12, False),
         ("unresolved_http_method", 3, False),
     ]
+    assert all("fix" not in x for x in payload["analysis_limitations"])
     assert payload["complete"] is True
 
 
@@ -357,20 +391,43 @@ def test_the_line_is_one_line_of_at_most_two_hundred_characters() -> None:
     note = presenters.limitations_note(many)
     assert "\n" not in note and len(note) <= presenters.NOTE_CHARS
     assert note.startswith("ⓘ may affect this answer: ") and note.endswith("more in status")
-    single = presenters.limitations_note([lim("unresolved_include", "a.py", 1)] * 3, in_status=False)
-    assert single == "ⓘ may affect this answer: unresolved_include ×3 at a.py:1, :1, :1"
+    three = [lim("unresolved_include", "a.py", n) for n in (1, 5, 9)]
+    single = presenters.limitations_note(three, in_status=False)
+    assert single == "ⓘ may affect this answer: unresolved_include ×3 at a.py:1, :5, :9"
+
+
+def test_a_place_is_named_once_and_two_conditions_are_named_apart() -> None:
+    twice = [lim("unresolved_include", "users.py", 32), lim("unresolved_include", "users.py", 32, "other text")]
+    assert presenters.limitations_note(twice) == "ⓘ may affect this answer: unresolved_include at users.py:32"
+    mounts = [
+        lim("conditional_router_mount", "main.py", 6),
+        lim("conditional_router_mount", "widgets.py", 9),
+        lim("conditional_import", "main.py", 5),
+    ]
+    phrases = ["mounted only when A", "mounted only when B", "mounted only when A"]
+    assert presenters.limitations_note(mounts, phrases=phrases) == (
+        "ⓘ may affect this answer: conditional_router_mount at main.py:6 and conditional_import at main.py:5 "
+        "(mounted only when A); conditional_router_mount at widgets.py:9 (mounted only when B)"
+    )
+
+
+def test_the_note_escapes_what_the_repository_names() -> None:
+    note = presenters.limitations_note([lim("unresolved_include", "a\x1b[2J\nb.py", 1)])
+    assert "\x1b" not in note and "\n" not in note
 
 
 def test_several_includes_are_one_kind_with_their_places() -> None:
-    includes = [lim("unresolved_include", MAIN_FILE, n) for n in (177, 187, 197, 207)]
+    includes = [lim("unresolved_include", MAIN_FILE, n) for n in (57, 61, 65, 69)]
     note = presenters.limitations_note(includes)
-    assert note == f"ⓘ may affect this answer: unresolved_include ×4 at {MAIN_FILE}:177, :187, :197, +1"
+    assert note == f"ⓘ may affect this answer: unresolved_include ×4 at {MAIN_FILE}:57, :61, :65, +1"
 
 
 # ── Not found ────────────────────────────────────────────────────────────
 
+CAPTURE_FIX = "run stack-intel capture"
 INCLUDES = [
-    lim("unresolved_include", MAIN_FILE, n, "the included router could not be resolved") for n in (177, 187, 197)
+    lim("unresolved_include", MAIN_FILE, n, "the included router could not be resolved", fix=CAPTURE_FIX)
+    for n in (57, 61, 65)
 ]
 
 
@@ -378,8 +435,8 @@ def test_a_route_that_is_not_found_names_the_includes_that_may_hide_it(server: S
     server.fakes.routes = routes_result([], limitations=[*INCLUDES, lim("unresolved_http_method", "f.ts", 1)])
     text = mcp_server.route_match(handler="me")
     assert text.startswith("No match found for handler=me (match=exact). 3 includes are unresolved")
-    assert f"({MAIN_FILE}:177, :187, :197)" in text
-    assert "Fix: run stack-intel capture, or set [backend.capture] file to the committed capture." in text
+    assert f"({MAIN_FILE}:57, :61, :65)" in text
+    assert "Fix: run stack-intel capture." in text
     assert "ⓘ" not in text, "the reply names them already"
     assert [
         x["relevant"] for x in j(mcp_server.route_match(handler="me", output_format="json"))["analysis_limitations"]
@@ -478,3 +535,287 @@ def test_the_routes_dump_banner_uses_the_same_rule(capsys: pytest.CaptureFixture
     assert "ⓘ" not in capsys.readouterr().out
     route_map.print_report(routes_result([], limitations=[lim("unplaced_hole_call", "f.ts", 3)]))
     assert "ⓘ 1 analysis limitation(s)" in capsys.readouterr().out
+
+
+# ── The real analyzer, end to end ────────────────────────────────────────
+
+COPY = include_model.for_version("0.135.2", source=None)
+
+FASTAPI = "from fastapi import APIRouter, FastAPI\n"
+
+
+def frontend_call(path: str, *, method: str = "GET") -> dict[str, Any]:
+    return {
+        "file": "frontend/lib/api.ts",
+        "line": 1,
+        "column": 10,
+        "is_test": False,
+        "kind": "call",
+        "client": "apiJson",
+        "builder": None,
+        "function": "fn",
+        "def_line": 1,
+        "method": method,
+        "method_source": "default",
+        "urls": [{"parts": [{"text": path}], "confidence": "exact", "origin": "literal", "via": []}],
+        "raw": "`...`",
+    }
+
+
+def real_app(server: SimpleNamespace, files: dict[str, str], *called: str) -> None:
+    """Serve what the real analyzer finds in the package ``pkg`` (app ``pkg.main:app``) of ``files``,
+    with one frontend call to each of ``called``."""
+    for rel, source in {"pkg/__init__.py": "", **files}.items():
+        write(server.repo / rel, textwrap.dedent(source))
+    model = build_backend_model(server.repo, "pkg", "pkg.main:app", server.repo, include_model=COPY)
+    server.fakes.di = di_map.build_di(model)
+    scan = route_map.FrontendScan(
+        calls=[frontend_call(path) for path in called], problems=[], files_scanned=1, typescript_version="6"
+    )
+    server.fakes.routes = route_map.build_routes(model, scan)
+
+
+def lead(text: str) -> str:
+    return text.splitlines()[0]
+
+
+OWN_BRANCH = {
+    "pkg/main.py": FASTAPI
+    + """\
+import os
+from pkg.widgets import router as widgets_router
+from pkg.users import router as users_router
+
+app = FastAPI()
+app.include_router(users_router)
+if os.getenv("FEATURE_X_ENABLED"):
+    app.include_router(widgets_router)
+""",
+    "pkg/users.py": FASTAPI
+    + """\
+import os
+
+router = APIRouter()
+if os.getenv("BETA"):
+
+    @router.get("/beta")
+    def beta(): ...
+
+
+@router.get("/me")
+def me(): ...
+""",
+    "pkg/widgets.py": FASTAPI
+    + """\
+router = APIRouter()
+
+
+@router.get("/widgets")
+def widgets(): ...
+""",
+}
+
+
+def test_a_route_under_its_own_branch_names_that_branch_not_another_mount(server: SimpleNamespace) -> None:
+    real_app(server, OWN_BRANCH, "/beta", "/me", "/widgets")
+    beta = mcp_server.route_match(path="/beta")
+    assert "(mounted only when BETA)" in beta and "FEATURE_X_ENABLED" not in beta
+    assert "(mounted only when FEATURE_X_ENABLED)" in mcp_server.route_match(path="/widgets")
+    assert "ⓘ" not in mcp_server.route_match(path="/me")
+    assert "(mounted only when BETA)" in mcp_server.di_deps(path="/beta")
+
+
+NESTED = {
+    "pkg/main.py": FASTAPI
+    + """\
+import os
+
+app = FastAPI()
+if os.getenv("FEATURE_X_ENABLED"):
+    from pkg.widgets import router as widgets_router
+
+    app.include_router(widgets_router)
+""",
+    "pkg/widgets/__init__.py": FASTAPI
+    + """\
+import os
+
+router = APIRouter()
+if os.getenv("FEATURE_Z_ENABLED"):
+    from .render import router as render_router
+
+    router.include_router(render_router)
+""",
+    "pkg/widgets/render.py": FASTAPI
+    + """\
+router = APIRouter()
+
+
+@router.post("/render")
+def render(): ...
+""",
+}
+
+
+def test_a_route_under_nested_mounts_names_every_branch_and_keeps_every_limitation(server: SimpleNamespace) -> None:
+    real_app(server, NESTED, "/render")
+    for text in (mcp_server.route_match(path="/render"), mcp_server.di_deps(path="/render")):
+        assert "(mounted only when FEATURE_X_ENABLED and FEATURE_Z_ENABLED)" in text
+    for payload in (
+        j(mcp_server.route_match(path="/render", output_format="json")),
+        j(mcp_server.di_deps(path="/render", output_format="json")),
+    ):
+        flags = {(x["kind"], x["file"], x["line"]): x["relevant"] for x in payload["analysis_limitations"]}
+        assert flags and all(flags.values()), flags
+        mounts = {(kind, file) for kind, file, _ in flags if kind == "conditional_router_mount"}
+        assert mounts == {
+            ("conditional_router_mount", "pkg/widgets/__init__.py"),
+            ("conditional_router_mount", "pkg/main.py"),
+        }
+
+
+SHADOWED = {
+    "pkg/main.py": FASTAPI
+    + """\
+from pkg import plugins
+from pkg.users import router as users_router
+
+app = FastAPI()
+app.include_router(plugins.load_router(), prefix="/api")
+app.include_router(users_router, prefix="/api")
+""",
+    "pkg/plugins.py": """\
+import importlib
+
+
+def load_router():
+    return importlib.import_module("plugin").router
+""",
+    "pkg/users.py": FASTAPI
+    + """\
+router = APIRouter()
+
+
+@router.get("/me")
+def me(): ...
+""",
+}
+
+
+def test_a_found_route_shows_an_include_registered_before_it_that_could_not_be_resolved(
+    server: SimpleNamespace,
+) -> None:
+    real_app(server, SHADOWED, "/api/me")
+    for text in (mcp_server.route_match(path="/api/me"), mcp_server.di_deps(path="/api/me")):
+        assert lead(text).startswith("ⓘ may affect this answer: unresolved_include at pkg/main.py:6"), text
+
+
+WIDE_METHODS = {
+    "pkg/main.py": FASTAPI
+    + """\
+from pkg.users import router as users_router
+
+app = FastAPI()
+app.include_router(users_router)
+""",
+    "pkg/handlers.py": """\
+def me(): ...
+""",
+    "pkg/users.py": FASTAPI
+    + """\
+import settings
+from pkg import handlers
+
+router = APIRouter()
+router.add_api_route("/me", handlers.me, methods=settings.METHODS)
+""",
+}
+
+
+def test_a_registration_of_unknown_methods_is_shown_with_the_route_it_registers(server: SimpleNamespace) -> None:
+    real_app(server, WIDE_METHODS, "/me")
+    for text in (mcp_server.route_match(path="/me"), mcp_server.di_deps(path="/me")):
+        assert lead(text).startswith("ⓘ may affect this answer: unresolved_route_methods at pkg/users.py:"), text
+
+
+def test_a_condition_the_parser_cannot_read_does_not_fail_an_unrelated_route(server: SimpleNamespace) -> None:
+    terms = " + ".join(["flag"] * 1200)
+    files = {
+        "pkg/main.py": FASTAPI
+        + f"""\
+from pkg.users import router as users_router
+
+flag = 1
+app = FastAPI()
+if {terms}:
+    app.include_router(users_router)
+""",
+        "pkg/users.py": FASTAPI
+        + """\
+router = APIRouter()
+
+
+@router.get("/me")
+def me(): ...
+""",
+    }
+    real_app(server, files, "/me")
+    assert "(mounted only when" in mcp_server.route_match(path="/me")
+    assert mcp_server.di_reverse("me")
+    assert mcp_server.route_unmatched()
+
+
+DEFERRED = {
+    "pkg/main.py": FASTAPI
+    + """\
+from pkg.late import router as late_router
+from pkg.hook import router as hook_router
+
+app = FastAPI()
+
+
+def setup():
+    app.include_router(late_router)
+
+
+install = lambda: app.include_router(hook_router)
+""",
+    "pkg/late.py": FASTAPI
+    + """\
+router = APIRouter()
+
+
+@router.get("/late")
+def late(): ...
+""",
+    "pkg/hook.py": FASTAPI
+    + """\
+router = APIRouter()
+
+
+@router.get("/hook")
+def hook(): ...
+""",
+}
+
+
+def test_a_deferred_route_says_why_in_the_analyzers_words(server: SimpleNamespace) -> None:
+    real_app(server, DEFERRED, "/late", "/hook")
+    late = mcp_server.route_match(path="/late")
+    assert "(deferred: runs inside setup(), which nothing calls at import" in late
+    assert "a function nothing calls at import runs" not in late
+    assert lead(late).startswith("ⓘ may affect this answer: deferred_router_mount at pkg/main.py:")
+    hook = mcp_server.route_match(path="/hook")
+    assert "(deferred: sits in code that runs lazily or never (a lambda" in hook
+
+
+def test_the_source_is_read_once_per_analysis(server: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    reads: list[int] = []
+    real = limitation_sites.read_conditions
+    monkeypatch.setattr(limitation_sites, "read_conditions", lambda *args: reads.append(1) or real(*args))
+    _app(server)
+    monkeypatch.setattr(mcp_server, "_conditions_of", {})
+    for _ in range(3):
+        mcp_server.route_match(path=WIDGETS_PATH)
+        mcp_server.di_deps(path=WIDGETS_PATH)
+    assert len(reads) == 2, "once for the routes analysis and once for the DI analysis"
