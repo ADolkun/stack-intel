@@ -777,7 +777,7 @@ _REVERSED_PATH_SUFFIXES = tuple(
     )
 )
 _URL_PREFIXES: tuple[str, ...] = ("http:", "https:", "mailto:", "gs:", "s3:", "git@", "data:", "blob:", "file:")
-_PLACEHOLDER_RE = re.compile(r"<[^<>]*>|\{[^{},]*\}|\.\.\.|…|\$\{?[A-Za-z_]|YYYY|NNNN|XXX|Xxx")
+_PLACEHOLDER_RE = re.compile(r"<[^<>]*>|\{[^{},]*\}|\.\.\.|…|\$\{?[A-Za-z_]|YYYY|NNN|XXX|Xxx")
 _BRACES_RE = re.compile(r"\{([^{}]*,[^{}]*)\}")
 _QUOTES = "\"'`"
 _LEAD_OPENERS = "([{"

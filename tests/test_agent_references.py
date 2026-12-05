@@ -193,10 +193,14 @@ def test_the_skill_directory_is_not_a_base_for_a_doc_outside_it(tmp_path: Path) 
 IMPLEMENTER = "---\nname: implementer\ndescription: Builds.\n---\n\n# Implementer\n"
 
 
-def reference_statuses(root: Path, doc: str) -> dict[str, str]:
+def reference_statuses_of(root: Path, doc: str, kind: str) -> dict[str, str]:
     report = make_runtime(root, FakeAnalyzers(), code_files=[]).get_doc_report().report
     entry = report.docs.get(doc)
-    return {} if entry is None else {f"{r.kind}:{r.text}": r.status for r in entry.references if r.kind == "symbol"}
+    return {} if entry is None else {f"{r.kind}:{r.text}": r.status for r in entry.references if r.kind == kind}
+
+
+def reference_statuses(root: Path, doc: str) -> dict[str, str]:
+    return reference_statuses_of(root, doc, "symbol")
 
 
 def names_repo(root: Path, text: str, files: Mapping[str, str] | None = None) -> Path:
@@ -386,3 +390,12 @@ def test_a_repository_without_agent_files_reports_none(tmp_path: Path) -> None:
     root = repo(tmp_path, DOCS, {"docs/a.md": "# A\n"})
     body = json.loads("\n".join(run(root, as_json=True)[1]))
     assert body["agent_files"] == {"files": 0, "references": 0, "findings": 0}
+
+
+@pytest.mark.parametrize(
+    "pattern", ["alembic/versions/NNN_name.py", "alembic/versions/NNNN_name.py", "db/YYYY_name.sql"]
+)
+def test_a_numbered_file_pattern_is_a_placeholder_not_a_stale_path(tmp_path: Path, pattern: str) -> None:
+    root = names_repo(tmp_path, f"Migrations: `{pattern}`.\n", {"alembic/versions/0001_init.py": "x = 1\n"})
+    assert findings(root) == []
+    assert reference_statuses_of(root, "AGENTS.md", "path") == {f"path:{pattern}": "skipped"}
