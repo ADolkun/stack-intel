@@ -296,7 +296,7 @@ def test_deep_nesting_does_not_crash_the_check(tmp_path: Path, rel: str, text: s
 
 
 def test_input_references_are_found_in_json_nested_past_the_recursion_limit() -> None:
-    value: object = ["${input:deep}"]
+    value: list[object] = ["${input:deep}"]
     for _ in range(100_000):
         value = [value, {"k": "${input:next}"}]
     refs = _input_refs({"env": value})

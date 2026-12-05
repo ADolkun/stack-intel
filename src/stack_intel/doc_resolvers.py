@@ -352,6 +352,14 @@ def _repo_path(path: str) -> str | None:
 
 # ── Links ────────────────────────────────────────────────────────────────
 
+_LINE_FRAGMENT = re.compile(r"L(\d+)(?:-L(\d+))?")
+
+
+def _is_plain_view(href_path: str) -> bool:
+    """Whether the link's query asks GitHub for the source view of a Markdown
+    file (``?plain=1``), where ``#L3`` and ``#L3-L4`` are line links."""
+    return "plain=1" in href_path.partition("?")[2].split("&")
+
 
 class LinkResolver:
     """Links and anchors, and the Markdown file a link reaches (for
@@ -386,7 +394,7 @@ class LinkResolver:
             # `#heading` or `?plain=1`: the page itself, which exists; only a
             # fragment, if written, needs checking.
             draft.target = doc
-            return self.anchor(draft, doc, fragment) if has_fragment else draft
+            return self.anchor(draft, doc, fragment, plain=_is_plain_view(raw_path)) if has_fragment else draft
         target = self._resolve_href(doc, path_part)
         if target is None:
             return draft.set("missing", "points outside the repository")
@@ -402,15 +410,20 @@ class LinkResolver:
                 return draft.set("not_checked", "no README.md or index.md to check the anchor against", checked=False)
             return self.anchor(draft, landing, fragment)
         if has_fragment and is_markdown(target):
-            return self.anchor(draft, target, fragment)
+            return self.anchor(draft, target, fragment, plain=_is_plain_view(raw_path))
         return draft
 
-    def anchor(self, draft: Draft, target: str, fragment: str) -> Draft:
+    def anchor(self, draft: Draft, target: str, fragment: str, *, plain: bool = False) -> Draft:
         if not fragment:
             return draft.set("anchor_missing", "empty anchor")
         facts = self.facts(target)
         if facts is None:
             return draft.set("not_checked", f"{target} could not be read", checked=False)
+        if plain and (lines := _LINE_FRAGMENT.fullmatch(fragment)) is not None:
+            first, last = sorted(int(n) for n in (lines[1], lines[2] or lines[1]))
+            if first < 1 or last > facts.line_count:
+                return draft.set("anchor_missing", f"{target} has no line {first if first < 1 else last}")
+            return draft
         if not match_anchor(fragment, facts.anchors):
             return draft.set("anchor_missing", f"no heading or id in {target}")
         return draft

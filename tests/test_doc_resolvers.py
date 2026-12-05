@@ -73,8 +73,16 @@ def _context(
     )
 
 
-def _facts(anchors: set[str]) -> DocFacts:
-    return DocFacts(headings=(), anchors=frozenset(anchors), links=(), code_spans=(), fences=(), text_runs=())
+def _facts(anchors: set[str], line_count: int = 0) -> DocFacts:
+    return DocFacts(
+        headings=(),
+        anchors=frozenset(anchors),
+        links=(),
+        code_spans=(),
+        fences=(),
+        text_runs=(),
+        line_count=line_count,
+    )
 
 
 # ── Context ──────────────────────────────────────────────────────────────
