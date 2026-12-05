@@ -426,10 +426,12 @@ class _Run:
         self._facts: dict[str, DocFacts | None] = {}
         self._words: CodeWords | None = None
         self._remotes: frozenset[str] | None = None
+        self._full_history: bool | None = None
+        self._known: dict[str, bool] = {}
         self._modules: ModuleBindings = NO_MODULES
         self._definitions: dict[tuple[Callable[[str], Any], str], Any] = {}
         self.links = LinkResolver(self.ctx, self.facts)
-        self.paths = PathResolver(self.ctx, self.remotes)
+        self.paths = PathResolver(self.ctx, self.remotes, self.known_path)
         self.symbols = SymbolResolver(self.ctx, self.words, self.modules)
         self.commands = CommandResolver(
             self.ctx, self.package_scripts, self.make_targets, self.mise_file, self.npmrc_if_present
@@ -441,6 +443,14 @@ class _Run:
         if self._remotes is None:
             self._remotes = remote_slugs(self.repo.repo_root)
         return self._remotes
+
+    def known_path(self, path: str) -> bool:
+        """Git has had ``path`` in this repository. A shallow clone cannot say, and then nothing is known."""
+        if self._full_history is None:
+            self._full_history = git_history.history_state(self.repo.repo_root) == "full"
+        if path not in self._known:
+            self._known[path] = self._full_history and git_history.path_in_history(self.repo.repo_root, path)
+        return self._known[path]
 
     def facts(self, rel: str) -> DocFacts | None:
         if rel not in self._facts:

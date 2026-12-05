@@ -434,3 +434,31 @@ def test_a_removed_config_key_is_not_a_removed_definition(checkout: Path) -> Non
     (checkout / "settings.toml").write_text("", encoding="utf-8")
     _commit(checkout, "drop")
     assert _fix_texts(_real_report(checkout)) == ["remove the mention, or ignore it with a reason in [[docs.ignore]]"]
+
+
+def _path_statuses(report: doc_refs.DocReport) -> dict[str, tuple[str, str | None]]:
+    return {r.text: (r.status, r.detail) for r in report.docs["docs/a.md"].references if r.kind == "path"}
+
+
+def test_a_sentence_about_another_repository_never_hides_a_path_this_repository_had(checkout: Path) -> None:
+    subprocess.run(["git", "rm", "-q", "docs/install.md"], cwd=checkout, check=True)
+    _commit(checkout, "delete")
+    (checkout / "docs" / "a.md").write_text(
+        "The upstream project's `docs/install.md`.\n\nThe upstream project's `docs/never.md`.\n", encoding="utf-8"
+    )
+    _commit(checkout, "doc")
+    found = _path_statuses(_real_report(checkout))
+    assert found["docs/install.md"][0] == "missing"
+    assert found["docs/never.md"] == ("not_checked", "the sentence places it in another repository")
+
+
+def test_a_shallow_clone_cannot_tell_so_the_sentence_still_explains_the_path_away(
+    checkout: Path, tmp_path: Path
+) -> None:
+    subprocess.run(["git", "rm", "-q", "docs/install.md"], cwd=checkout, check=True)
+    (checkout / "docs" / "a.md").write_text("The upstream project's `docs/install.md`.\n", encoding="utf-8")
+    _commit(checkout, "delete")
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{checkout}", str(clone)], check=True)
+    assert _path_statuses(_real_report(clone))["docs/install.md"][0] == "not_checked"
+    assert _path_statuses(_real_report(checkout))["docs/install.md"][0] == "missing"

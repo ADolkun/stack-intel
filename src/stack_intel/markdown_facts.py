@@ -88,8 +88,9 @@ class CodeSpan:
     the span in its inline block, lower case, cut at sentence punctuation and
     at any other code span, image or HTML. ``sentence``: the sentence holding
     the span (other code spans in backticks), at most ``SENTENCE_LIMIT``
-    characters around it. ``links_before``: destinations of the links earlier
-    in that sentence, and of those earlier in the same table row.
+    characters around it. ``links_before``: the destination of the link the
+    span directly follows (only spaces and light punctuation between), and the
+    last link of an earlier cell of the same table row.
     ``headings``: the texts of the enclosing headings, outermost first."""
 
     text: str
@@ -294,7 +295,7 @@ _WORD_EDGES = "\"',;:()[]"
 
 
 class _Piece(NamedTuple):
-    kind: Literal["text", "code", "link", "stop"]
+    kind: Literal["text", "code", "link", "link_end", "stop"]
     text: str
 
 
@@ -307,8 +308,8 @@ class _SpanContext(NamedTuple):
 
 def _flow(children: Sequence[Token]) -> list[tuple[int, _Piece]]:
     """The inline children that carry prose, as ``(child index, piece)``: text
-    (a break counts as a space), code spans, link destinations (zero width)
-    and the images and HTML that end a run. Emphasis and link markers drop out."""
+    (a break counts as a space), code spans, link destinations and ends (zero
+    width) and the images and HTML that end a run. Emphasis and link markers drop out."""
     out: list[tuple[int, _Piece]] = []
     for index, child in enumerate(children):
         kind = child.type
@@ -320,6 +321,8 @@ def _flow(children: Sequence[Token]) -> list[tuple[int, _Piece]]:
             out.append((index, _Piece("code", child.content)))
         elif kind == "link_open":
             out.append((index, _Piece("link", str(child.attrGet("href") or ""))))
+        elif kind == "link_close":
+            out.append((index, _Piece("link_end", "")))
         elif kind in ("image", "html_inline"):
             out.append((index, _Piece("stop", "")))
     return out
@@ -357,9 +360,7 @@ def _span_contexts(children: Sequence[Token]) -> dict[int, _SpanContext]:
         first = ends[before - 1] if before else 0
         last = ends[after] if after < len(ends) else len(full)
         sentence = _sentence_window(full[first:last].strip(), start - first, end - first)
-        links = tuple(
-            other.text for at, (_, other) in enumerate(flow) if other.kind == "link" and first <= offsets[at] < start
-        )
+        links = _link_just_before(flow, position)
         out[index] = _SpanContext(
             lead=_edge_words(flow, position, -1),
             trail=_edge_words(flow, position, 1),
@@ -367,6 +368,23 @@ def _span_contexts(children: Sequence[Token]) -> dict[int, _SpanContext]:
             links_before=links,
         )
     return out
+
+
+_JOINING = " \t:,-–—("
+
+
+def _link_just_before(flow: Sequence[tuple[int, _Piece]], position: int) -> tuple[str, ...]:
+    """The destination of the link the code span at ``position`` follows
+    directly: nothing but spaces and a colon, comma, dash or parenthesis
+    stands between the link's text and the span."""
+    at = position - 1
+    while at >= 0 and flow[at][1].kind == "text" and not flow[at][1].text.strip(_JOINING):
+        at -= 1
+    if at < 0 or flow[at][1].kind != "link_end":
+        return ()
+    while at >= 0 and flow[at][1].kind != "link":
+        at -= 1
+    return (flow[at][1].text,) if at >= 0 else ()
 
 
 def _edge_words(flow: Sequence[tuple[int, _Piece]], position: int, step: int) -> str:
@@ -460,7 +478,7 @@ class _Collector:
                         trail=around.trail,
                         sentence=around.sentence,
                         headings=self.path,
-                        links_before=(*row_links, *around.links_before),
+                        links_before=(*row_links[-1:], *around.links_before),
                     )
                 )
                 self.host_cues.extend(

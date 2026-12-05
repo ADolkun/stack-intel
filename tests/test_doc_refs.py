@@ -3167,8 +3167,8 @@ ELSEWHERE = "the sentence places it in another repository"
     "markdown",
     [
         "Follow the upstream project's `docs/install.md` to set it up.",
-        "See [the guide](https://github.com/other/tool) and its `docs/install.md`.",
-        "See [the guide](https://gitlab.com/other/tool/-/tree/main) and `docs/install.md`.",
+        "See [the guide](https://github.com/other/tool): `docs/install.md`.",
+        "See [the guide](https://gitlab.com/other/tool/-/tree/main) `docs/install.md`.",
         "Per tool's repo `docs/install.md` explains it.",
         "Per the other-tool's repository `docs/install.md` explains it.",
         "| [Tool](https://github.com/other/tool) | per `docs/install.md` |\n|---|---|\n| a | b |",

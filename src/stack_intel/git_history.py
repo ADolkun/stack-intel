@@ -118,6 +118,12 @@ def history_state(repo_root: Path) -> Literal["full", "shallow"]:
     return "full" if run_git(repo_root, "rev-parse", "--is-shallow-repository") == "false\n" else "shallow"
 
 
+def path_in_history(repo_root: Path, path: str) -> bool:
+    """Whether some commit reachable from HEAD touched ``path`` (read literally)."""
+    out = run_git(repo_root, "--literal-pathspecs", "log", "-n", "1", "--format=%h", "--", path)
+    return bool(out and out.strip())
+
+
 IDENTICAL = 100
 
 

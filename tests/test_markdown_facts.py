@@ -363,10 +363,17 @@ def test_a_version_number_or_a_dotted_name_does_not_end_the_sentence() -> None:
 
 
 def test_context_crosses_emphasis_and_link_text_and_line_breaks() -> None:
-    text = "See **the [upstream\nrepo](https://github.com/a/b)** and `x/y.md` there.\n"
+    text = "See **the [upstream\nrepo](https://github.com/a/b)**: `x/y.md` there.\n"
     span = span_context(text, "x/y.md")
-    assert span.lead == "upstream repo and"
+    assert span.lead == "the upstream repo"
     assert span.links_before == ("https://github.com/a/b",)
+
+
+def test_only_the_link_a_span_directly_follows_counts() -> None:
+    text = "See [a](https://github.com/a/b) and [c](https://github.com/c/d), `x.md` and `y.md` here.\n"
+    assert span_context(text, "x.md").links_before == ("https://github.com/c/d",)
+    assert span_context(text, "y.md").links_before == ()
+    assert span_context("[a](https://github.com/a/b) is where `x.md` lives.\n", "x.md").links_before == ()
 
 
 def test_links_before_stops_at_the_sentence_start() -> None:

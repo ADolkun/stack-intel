@@ -95,6 +95,8 @@ MiseReader = Callable[[str], "MiseFile | Unreadable"]
 NpmrcReader = Callable[[str], "bool | Unreadable"]
 # The slugs of the repository's own remotes (`git_history.remote_slugs`).
 RemotesReader = Callable[[], Collection[str]]
+# Whether git has ever had a repository path in this repository (full history only).
+KnownPathReader = Callable[[str], bool]
 
 
 def untracked_path(repo: RepoFiles, file: str | None) -> bool:
@@ -465,9 +467,12 @@ class PathResolver:
     """Repository paths in a code span, a span with spaces (a command) or a
     fence line."""
 
-    def __init__(self, ctx: ResolutionContext, remotes: RemotesReader = frozenset) -> None:
+    def __init__(
+        self, ctx: ResolutionContext, remotes: RemotesReader = frozenset, known: KnownPathReader = lambda path: False
+    ) -> None:
         self.ctx = ctx
         self.remotes = remotes
+        self.known = known
 
     def paths(
         self,
@@ -492,11 +497,19 @@ class PathResolver:
                 draft = self.path(doc, token, form, line, context, cwd, command_word=token == head)
                 if draft is None:
                     continue
-                if elsewhere and draft.status in BROKEN_STATUSES:
+                if elsewhere and draft.status in BROKEN_STATUSES and not self._belongs_here(draft, token):
                     draft.pending = ()
                     draft.set("not_checked", "the sentence places it in another repository", checked=False)
                 out.append(draft)
         return out
+
+    def _belongs_here(self, draft: Draft, token: str) -> bool:
+        """The path is, or once was, a file or directory of this repository, so
+        a sentence about another repository does not explain it away."""
+        parsed = split_path_token(token)
+        written = posixpath.normpath(parsed.path) if parsed is not None else None
+        candidates = {path for path in (draft.target, written) if path and not has_glob(path)}
+        return any(self.ctx.repo.exists(path) or self.known(path) for path in candidates)
 
     @staticmethod
     def command_lines(lines: Sequence[str]) -> list[bool]:
