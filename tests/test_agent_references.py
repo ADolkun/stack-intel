@@ -216,7 +216,13 @@ def test_a_rule_with_no_checks_is_still_invalid(tmp_path: Path) -> None:
 GUIDE = ".claude/skills/x/references/guide.md"
 
 
-def skill_repo(root: Path, guide: str, extra: Mapping[str, str] | None = None) -> Path:
+SKILL_RULE = (
+    '\n[docs]\n\n[[docs.rules]]\npaths = [".claude/skills/**"]\n'
+    'checks = ["paths", "symbols", "links", "commands", "routes"]\nreason = "first-party skills"\n'
+)
+
+
+def skill_repo(root: Path, guide: str, extra: Mapping[str, str] | None = None, config: str = NO_DOCS) -> Path:
     files = {
         ".claude/skills/x/SKILL.md": SKILL_X,
         ".claude/skills/x/scripts/run.py": "x = 1\n",
@@ -226,7 +232,7 @@ def skill_repo(root: Path, guide: str, extra: Mapping[str, str] | None = None) -
         GUIDE: guide,
         **(extra or {}),
     }
-    return repo(root, NO_DOCS, files)
+    return repo(root, config, files)
 
 
 def test_a_skill_reference_resolves_a_dot_slash_path_from_its_skill_directory(tmp_path: Path) -> None:
@@ -238,7 +244,9 @@ def test_a_skill_reference_resolves_a_plain_path_from_its_skill_directory(tmp_pa
 
 
 def test_a_skill_path_missing_from_every_base_is_still_missing(tmp_path: Path) -> None:
-    out = findings(skill_repo(tmp_path, "Run `./scripts/gone.py`, or `scripts/gone.py`.\n"))
+    out = findings(
+        skill_repo(tmp_path, "Run `./scripts/gone.py`, or `scripts/gone.py`.\n", config=NO_DOCS + SKILL_RULE)
+    )
     assert out == [
         f"{GUIDE}:1: stale path: ./scripts/gone.py (not found under .claude/skills/x/, "
         ".claude/skills/x/references/ or the repository root). "
@@ -331,9 +339,15 @@ def test_a_skill_reason_for_an_unchecked_reference_is_given(tmp_path: Path) -> N
     assert [(r.status, r.detail, r.checked) for r in refs] == [("not_checked", FOREIGN, False)]
 
 
-def test_a_skill_path_whose_first_directory_is_in_the_skill_is_checked(tmp_path: Path) -> None:
-    out = findings(skill_repo(tmp_path, "Run `scripts/gone.py` or `./scripts/gone.py`.\n"))
-    assert [line.split(": ", 1)[0] for line in out] == [f"{GUIDE}:1", f"{GUIDE}:1"]
+def test_a_skill_path_the_skill_lacks_is_not_checked_even_beside_its_own_directory(tmp_path: Path) -> None:
+    root = skill_repo(tmp_path, "In your project run `scripts/test.sh` then `scripts/run.py`.\n")
+    assert findings(root) == []
+    assert statuses(root, GUIDE) == {"path:scripts/test.sh": "not_checked", "path:scripts/run.py": "ok"}
+
+
+def test_a_skill_path_the_skill_lacks_is_missing_under_a_user_rule(tmp_path: Path) -> None:
+    root = skill_repo(tmp_path, "Run `scripts/test.sh`.\n", config=NO_DOCS + SKILL_RULE)
+    assert [line.split(": ", 1)[0] for line in findings(root)] == [f"{GUIDE}:1"]
 
 
 def test_a_skill_path_whose_first_directory_is_not_in_the_skill_is_not_checked(tmp_path: Path) -> None:

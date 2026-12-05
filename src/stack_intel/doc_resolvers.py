@@ -515,22 +515,6 @@ class PathResolver:
                 out.append(draft)
         return out
 
-    def in_skill(self, doc: str, text: str) -> bool:
-        """Whether the path ``text`` is relative to the skill a file belongs to: it
-        resolves under the skill directory (or the file's own directory), or its
-        first directory is there."""
-        skill = self.ctx.config.skill_dir(doc)
-        parsed = split_path_token(text)
-        if skill is None or parsed is None:
-            return False
-        path = parsed.path.removeprefix("./")
-        repo = self.ctx.repo
-        if path.startswith("../"):
-            full = _repo_path(posixpath.join(posixpath.dirname(doc), path))
-            return full is not None and is_under(full, skill) and posixpath.dirname(full) in repo.dirs
-        first = path.split("/", 1)[0]
-        return any(repo.exists(posixpath.join(base, first)) for base in {skill, posixpath.dirname(doc)})
-
     def project_path(self, doc: str, token: str, line: int) -> Draft | None:
         """A script named through a project-directory variable (``token`` is
         ``$CLAUDE_PROJECT_DIR/tools/x.py`` as written): a repository path from
