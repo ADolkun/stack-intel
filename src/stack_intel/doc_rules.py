@@ -112,7 +112,7 @@ class DocRefsConfig:
     only join the scope, so a changelog among them keeps its default rule.
     ``skill_roots``: the skill roots, where a file inside a skill directory
     may name a path relative to it. ``docs_configured``: False for a config
-    without ``[docs]``, which checks the agent files only.
+    without ``[docs]`` or whose ``[docs]`` has no scope, which checks the agent files only.
     """
 
     scope: tuple[str, ...]
@@ -187,7 +187,7 @@ class DocRefsConfig:
             backend_configured=backend is not None,
             agent_files=agent_files,
             skill_roots=skill_roots,
-            docs_configured=docs is not None,
+            docs_configured=docs is not None and bool(docs.scope),
         )
 
     def in_scope(self, rel: str) -> bool:

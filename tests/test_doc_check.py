@@ -782,7 +782,7 @@ def test_an_agents_only_config_checks_the_agent_files(tmp_path: Path) -> None:
     code, out, err = check(root, FakeAnalyzers())
     assert (code, out) == (0, ""), err
     assert err.splitlines()[-1] == (
-        "doc-check: 0 findings in 2 docs (2 references, 1 checked); 2 agent files (2 references, 0 findings); docs not configured"
+        "doc-check: 0 findings in 2 agent files (2 references, 1 checked); docs not configured"
     )
     write(root / ".claude" / "rules" / "api.md", API_RULE.replace("backend/**", "backend/gone/**"))
     code, out, _ = check(root, FakeAnalyzers())
@@ -798,7 +798,9 @@ def test_without_docs_the_agent_files_found_without_a_table_decide_the_exit_code
     write(repo / ".mcp.json", '{"mcpServers": {"docs": {"command": "uv"}}}')
     code, out, err = check(repo, fixture_fakes())
     assert (code, out) == (0, ""), err
-    assert err.splitlines()[-1].endswith("; 1 agent file (0 references, 0 findings); docs not configured")
+    assert (
+        err.splitlines()[-1] == "doc-check: 0 findings in 1 agent file (0 references, 0 checked); docs not configured"
+    )
     write(repo / ".mcp.json", '{"mcpServers": {"docs": {"url": "https://example.com/mcp"}}}')
     code, out, _ = check(repo, fixture_fakes())
     assert (code, out.splitlines()) == (
@@ -875,7 +877,7 @@ def test_an_agents_only_json_report_says_the_docs_were_not_checked(tmp_path: Pat
         (
             "not_configured",
             ".stack-intel/config.toml",
-            "no [docs] table: no docs were checked, only the agent files",
+            "no [docs] scope: no docs were checked, only the agent files",
         )
     ]
 

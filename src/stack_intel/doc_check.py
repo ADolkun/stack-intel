@@ -63,17 +63,16 @@ def _summary(result: doc_queries.DocCheck) -> str:
     noun = "finding" if len(result.findings) == 1 else "findings"
     references = f"{result.reference_count} references, {result.checked_count} checked"
     covered = result.agent_files
+    state = "" if result.complete else "; INCOMPLETE"
+    defaults = f"; {result.default_rule_docs} docs under default rules" if result.default_rule_docs else ""
+    if not result.docs_configured:
+        files = _count(covered.files, "agent file")
+        return f"{PROG}: {len(result.findings)} {noun} in {files} ({references}){defaults}{state}; docs not configured"
     agents = (
         f"{_count(covered.files, 'agent file')} "
         f"({_count(covered.references, 'reference')}, {_count(covered.findings, 'finding')})"
     )
-    state = "" if result.complete else "; INCOMPLETE"
-    docs = "" if result.docs_configured else "; docs not configured"
-    defaults = f"; {result.default_rule_docs} docs under default rules" if result.default_rule_docs else ""
-    return (
-        f"{PROG}: {len(result.findings)} {noun} in {result.doc_count} docs ({references}); "
-        f"{agents}{defaults}{state}{docs}"
-    )
+    return f"{PROG}: {len(result.findings)} {noun} in {result.doc_count} docs ({references}); {agents}{defaults}{state}"
 
 
 def check(runtime: AnalysisRuntime, out: TextIO, err: TextIO, *, as_json: bool = False) -> int:

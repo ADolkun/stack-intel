@@ -584,6 +584,20 @@ def test_the_summary_line_counts_the_agent_references_and_findings(tmp_path: Pat
     assert [line.split(": ", 1)[0] for line in out] == [".claude/settings.json:1", "AGENTS.md:1", "docs/a.md:1"]
 
 
+def test_without_docs_the_summary_counts_agent_files_not_docs(tmp_path: Path) -> None:
+    files = {"src/app.py": "x = 1\n", "AGENTS.md": STALE, "CLAUDE.md": "See @AGENTS.md\n"}
+    err = run(repo(tmp_path, NO_DOCS, files))[2]
+    assert (
+        err.splitlines()[-1] == "doc-check: 1 finding in 2 agent files (1 references, 1 checked); docs not configured"
+    )
+
+
+def test_a_docs_table_without_scope_counts_agent_files_not_docs(tmp_path: Path) -> None:
+    err = run(repo(tmp_path, "[docs]" + VENDOR_RULE, TUNED_FILES))[2]
+    assert err.splitlines()[-1].startswith("doc-check: 1 finding in 2 agent files (")
+    assert err.splitlines()[-1].endswith("; docs not configured")
+
+
 def test_the_json_report_counts_the_agent_files(tmp_path: Path) -> None:
     code, out, err = run(report_repo(tmp_path), as_json=True)
     body = json.loads("\n".join(out))

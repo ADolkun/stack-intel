@@ -49,7 +49,7 @@ class DocCheck:
     are the report's own plus the DI route gaps the runtime passed in
     (`queries.BACKEND_ROUTE_GAP_KINDS`): a "route not found" finding may be a
     route the analysis cannot see. ``docs_configured`` is False when the
-    config has no ``[docs]`` table: only the agent files were checked.
+    config has no ``[docs]`` table or it has no scope: only the agent files were checked.
     ``rule_docs`` lists each doc a rule narrowed (``doc``, ``checks``,
     ``reason``, ``default``: a built-in rule, not the config's).
     ``agent_files``: the part of the above that lies in agent files."""
@@ -96,7 +96,7 @@ def _docs_not_configured(config_path: str | None) -> dict:
         stage=doc_rules.STAGE,
         file=config_path,
         line=None,
-        message="no [docs] table: no docs were checked, only the agent files",
+        message="no [docs] scope: no docs were checked, only the agent files",
     )
     return problem_dicts([note])[0]
 
