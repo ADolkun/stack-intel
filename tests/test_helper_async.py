@@ -24,6 +24,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from processes import alive
 
 from stack_intel import ts_bridge, verify
 
@@ -250,30 +251,13 @@ def _compiler_pids(pid_file: Path) -> list[int]:
     return [int(line) for line in pid_file.read_text(encoding="utf-8").split()] if pid_file.exists() else []
 
 
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    # A dead process stays signalable until its parent reaps it, and an orphan
-    # in a container whose first process reaps nothing stays so for good.
-    # Linux shows that state (Z); elsewhere the orphan is reaped soon enough.
-    try:
-        state = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace").rpartition(") ")[2][:1]
-    except OSError:
-        return True
-    return state != "Z"
-
-
 def _assert_compilers_gone(pid_file: Path, *, started: int) -> None:
     """Every compiler the helper started is gone; a killed one may take a moment to be reaped."""
     pids = _compiler_pids(pid_file)
     deadline = time.monotonic() + EXIT_WITHIN_S
-    while any(_alive(pid) for pid in pids) and time.monotonic() < deadline:
+    while any(alive(pid) for pid in pids) and time.monotonic() < deadline:
         time.sleep(0.02)
-    assert (len(pids), [pid for pid in pids if _alive(pid)]) == (started, [])
+    assert (len(pids), [pid for pid in pids if alive(pid)]) == (started, [])
 
 
 def _numbered_sources(root: Path, count: int) -> list[Path]:
@@ -537,9 +521,9 @@ def test_a_script_ends_with_its_compiler_when_the_python_process_that_started_it
         os.killpg(bridge.pid, signal.SIGKILL)
         bridge.wait()
     killed = time.monotonic()
-    while (_alive(client) or _alive(compiler)) and time.monotonic() - killed < ORPHAN_GONE_WITHIN_S:
+    while (alive(client) or alive(compiler)) and time.monotonic() - killed < ORPHAN_GONE_WITHIN_S:
         time.sleep(0.02)
-    assert (_alive(client), _alive(compiler)) == (False, False), f"{script} or its compiler outlived the Python process"
+    assert (alive(client), alive(compiler)) == (False, False), f"{script} or its compiler outlived the Python process"
 
 
 @posix_only

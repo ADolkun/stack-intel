@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 from fake_npm import bun_probe, node_probe
+from processes import alive
 
 from stack_intel import ts_bridge
 
@@ -984,14 +985,6 @@ time.sleep(120)
 """
 
 
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
 @pytest.mark.skipif(os.name == "nt", reason="process groups are POSIX")
 class TestHelperSession:
     def _toolchain(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> ts_bridge.Toolchain:
@@ -1011,9 +1004,9 @@ class TestHelperSession:
         assert info.value.step == "timeout"
         child = int(pid_file.read_text())
         deadline = time.monotonic() + 5
-        while _alive(child) and time.monotonic() < deadline:
+        while alive(child) and time.monotonic() < deadline:
             time.sleep(0.02)
-        assert not _alive(child), "the helper's child outlived the timeout"
+        assert not alive(child), "the helper's child outlived the timeout"
 
     def test_a_helper_that_answers_takes_what_it_started_with_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1030,9 +1023,9 @@ class TestHelperSession:
         ts_bridge.run_helper(self._toolchain(tmp_path, monkeypatch, script), "facts", {}, timeout_s=30)
         child = int(pid_file.read_text())
         deadline = time.monotonic() + 5
-        while _alive(child) and time.monotonic() < deadline:
+        while alive(child) and time.monotonic() < deadline:
             time.sleep(0.02)
-        assert not _alive(child), "the helper's child outlived the answered run"
+        assert not alive(child), "the helper's child outlived the answered run"
 
     def test_the_helper_is_told_which_process_started_it(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         script = (
