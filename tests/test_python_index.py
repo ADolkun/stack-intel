@@ -68,6 +68,12 @@ def symbol_statuses(repo: Path) -> dict[str, str]:
     return {ref.text: ref.status for ref in report.docs[DOC].references if ref.kind == "symbol"}
 
 
+def symbol_details(repo: Path) -> dict[str, tuple[str, str | None]]:
+    """``symbol_statuses`` with each mention's detail."""
+    report = runtime_for(repo).get_doc_report().report
+    return {ref.text: (ref.status, ref.detail) for ref in report.docs[DOC].references if ref.kind == "symbol"}
+
+
 def index_over(repo: Path, layout: symbol_resolve.SymbolLayout | None = None) -> symbol_resolve.SymbolIndex:
     config = parse_config((repo / ".stack-intel" / "config.toml").read_text(encoding="utf-8"))
     facts = ts_facts.FactsCache(repo, lambda: find_toolchain(repo))
@@ -646,16 +652,17 @@ def test_no_shape_that_adds_attributes_out_of_sight_is_ever_missing(tmp_path: Pa
     assert {mention for mention, status in statuses.items() if status == "missing"} == set()
 
 
-def test_what_the_index_can_see_in_those_shapes_is_still_defined_and_a_real_miss_still_fails(tmp_path: Path) -> None:
+def test_what_the_index_can_see_in_those_shapes_is_still_defined(tmp_path: Path) -> None:
     doc = "`Plain.x` `Nested.inner_set` `PosOnly.posonly_attr` `Unpack.loop_var` `Props.size` and `Props.nope`."
-    statuses = symbol_statuses(make_checkout(tmp_path / "repo", ADVERSARIAL_FILES, doc=doc))
-    assert statuses == {
-        "Plain.x": "ok",
-        "Nested.inner_set": "ok",
-        "PosOnly.posonly_attr": "ok",
-        "Unpack.loop_var": "ok",
-        "Props.size": "ok",
-        "Props.nope": "missing",
+    repo = make_checkout(tmp_path / "repo", ADVERSARIAL_FILES, doc=doc)
+    assert symbol_details(repo) == {
+        "Plain.x": ("ok", "defined in the symbol index"),
+        "Nested.inner_set": ("ok", "defined in the symbol index"),
+        "PosOnly.posonly_attr": ("ok", "defined in the symbol index"),
+        "Unpack.loop_var": ("ok", "defined in the symbol index"),
+        "Props.size": ("ok", "defined in the symbol index"),
+        # `SetattrLoop` sets attributes by names only known at run time.
+        "Props.nope": ("unresolved", "pkg/shapes.py:57 may set an attribute of any name"),
     }
 
 
@@ -706,3 +713,213 @@ def test_a_file_that_does_not_parse_is_read_once_until_it_changes(
         index.python_index([])
         index.python_symbols([])
     assert builds.count("tools/broken.py") == 1
+
+
+# ── Attributes set out of the index's sight ─────────────────────────────
+
+OUT_OF_SIGHT = """\
+class Factory:
+    @classmethod
+    def create(cls):
+        obj = cls()
+        obj.made = 1
+        return obj
+
+
+class Single:
+    def __new__(cls):
+        inst = super().__new__(cls)
+        inst.in_new = 1
+        return inst
+
+
+def add_registry(target):
+    target.registry = {}
+    return target
+
+
+class Wrapped:
+    pass
+
+
+Wrapped = add_registry(Wrapped)
+
+
+class Bag:
+    pass
+
+
+def from_dict(data):
+    bag = Bag()
+    for key, value in data.items():
+        setattr(bag, key, value)
+    return bag
+
+
+class DbConfig:
+    def __init__(self):
+        self.url = "x"
+
+
+class Settings:
+    def __init__(self):
+        self.db = DbConfig()
+
+
+class Outer:
+    class Inner(dict):
+        pass
+
+    def run(self):
+        return 1
+
+
+class Aliased:
+    def __init__(self):
+        s = self
+        s.via_alias = 1
+
+
+class ClassLocals:
+    locals()["from_locals"] = 1
+
+
+class External:
+    pass
+
+
+def configure(target: External):
+    target.extra = 1
+
+
+class Mixed:
+    pass
+
+
+Mixed.__bases__ = (dict,)
+
+
+class Typed:
+    pass
+"""
+
+OUT_OF_SIGHT_FILES = {
+    "pkg/__init__.py": "",
+    "pkg/a.py": OUT_OF_SIGHT,
+    "pkg/b.py": 'import pkg.a as mod\n\nsetattr(mod.Typed, "via_module", 1)\n',
+}
+
+OUT_OF_SIGHT_MENTIONS = [
+    "Factory.made", "Single.in_new", "Wrapped.registry", "Bag.anything", "Settings.db.url", "Settings.db",
+    "Outer.Inner.keys", "Outer.Inner.__name__", "Outer.run.__doc__", "Aliased.via_alias", "ClassLocals.from_locals",
+    "External.extra", "Mixed.keys", "Typed.via_module",
+]  # fmt: skip
+
+
+def test_no_attribute_set_through_a_variable_a_rebinding_or_a_dynamic_write_is_missing(tmp_path: Path) -> None:
+    doc = "\n".join(f"- `{mention}`" for mention in OUT_OF_SIGHT_MENTIONS)
+    statuses = symbol_statuses(make_checkout(tmp_path / "repo", OUT_OF_SIGHT_FILES, doc=doc))
+    assert statuses == dict.fromkeys(OUT_OF_SIGHT_MENTIONS, "unresolved") | {"Settings.db": "ok"}
+
+
+@pytest.mark.parametrize(
+    ("mention", "source"),
+    [
+        (
+            "Head.made",
+            "class Head:\n    @classmethod\n    def create(cls):\n        obj = cls()\n        obj.made = 1\n",
+        ),
+        (
+            "Head.in_new",
+            "class Head:\n    def __new__(cls):\n        inst = object.__new__(cls)\n        inst.in_new = 1\n",
+        ),
+        ("Head.via_alias", "class Head:\n    def __init__(self):\n        s = self\n        s.via_alias = 1\n"),
+        ("Head.extra", "class Head:\n    pass\n\n\ndef configure(target):\n    target.extra = 1\n"),
+        ("Head.from_text", "class Head:\n    pass\n\n\nKEY = 'from_text'\n"),
+        ("Head.registry", "class Head:\n    pass\n\n\ndef wrap(c):\n    return c\n\n\nHead = wrap(Head)\n"),
+        ("Head.PRESENT.real", "class Head:\n    PRESENT = 1\n"),
+    ],
+)
+def test_each_way_out_of_sight_alone_leaves_the_mention_unresolved(tmp_path: Path, mention: str, source: str) -> None:
+    files = {**PACKAGE_WITHOUT_CONFIG, "src/plainpkg/head.py": source}
+    assert symbol_statuses(make_checkout(tmp_path / "repo", files, doc=f"`{mention}`")) == {mention: "unresolved"}
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        "setattr(obj, key, 1)",
+        "object.__setattr__(obj, key, 1)",
+        "type.__setattr__(obj, key, 1)",
+        "obj.__setattr__(key, 1)",
+        "setattr(obj, *pair)",
+        "list(map(setattr, [obj], [key], [1]))",
+        "obj.__dict__[key] = 1",
+        "obj.__dict__.update(data)",
+        "obj.__dict__.setdefault(key, 1)",
+        "vars(obj)[key] = 1",
+        "vars(obj).update(data)",
+        "locals()[key] = 1",
+        "globals()[key] = 1",
+        "obj.__dict__ = data",
+        "obj.__class__ = Other",
+        "Other.__bases__ = (dict,)",
+    ],
+)
+def test_an_attribute_write_by_an_unknowable_name_anywhere_leaves_every_head_miss_unresolved(
+    tmp_path: Path, write: str
+) -> None:
+    files = {**PACKAGE, "tools/loader.py": f"def load(obj, key, data, pair, Other):\n    {write}\n"}
+    repo = make_checkout(tmp_path / "repo", files, doc="`Config.never_written`")
+    assert symbol_details(repo) == {
+        "Config.never_written": ("unresolved", "tools/loader.py:2 may set an attribute of any name")
+    }
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "setattr(obj, 'named', 1)\n",
+        "object.__setattr__(obj, 'named', 1)\n",
+        "obj.__setattr__('named', 1)\n",
+        "value = obj.__dict__[key]\n",
+        "items = vars(obj).items()\n",
+        "name = obj.__class__.__name__\n",
+        "# setattr(obj, key, 1) in a comment\n",
+    ],
+)
+def test_a_literal_name_or_a_read_is_no_unknowable_write(source: str) -> None:
+    assert code_words.unknowable_write_line(ast.parse(source), source) is None
+
+
+def test_an_attribute_no_code_uses_any_longer_is_still_missing(tmp_path: Path) -> None:
+    files = {
+        **PACKAGE_WITHOUT_CONFIG,
+        "src/plainpkg/core.py": (
+            "class Engine:\n"
+            "    def __init__(self):\n"
+            "        self.new_name = 1\n"
+            "\n"
+            "\n"
+            "def tune(engine):\n"
+            "    setattr(engine, 'new_name', 2)\n"
+            "    engine.__dict__['tuned'] = True\n"
+        ),
+    }
+    repo = make_checkout(tmp_path / "repo", files, doc="`Engine.new_name` and `Engine.old_name`.")
+    assert symbol_statuses(repo) == {"Engine.new_name": "ok", "Engine.old_name": "unresolved"}
+    core = repo / "src/plainpkg/core.py"
+    write(core, core.read_text(encoding="utf-8").replace("engine.__dict__['tuned'] = True", "engine.__dict__.get(1)"))
+    assert symbol_statuses(repo) == {"Engine.new_name": "ok", "Engine.old_name": "missing"}
+
+
+def test_a_backend_head_miss_stays_missing_whatever_the_code_writes(tmp_path: Path) -> None:
+    files = {**BACKEND_FILES, "backend/service_backend/loader.py": "def load(obj, key):\n    setattr(obj, key, 1)\n"}
+    repo = make_checkout(
+        tmp_path / "repo", files, config=BACKEND_CONFIG, doc="`Settings.MISSING`, `Settings.key` and `Settings.a.b`."
+    )
+    assert symbol_statuses(repo) == {
+        "Settings.MISSING": "missing",
+        "Settings.key": "missing",
+        "Settings.a.b": "missing",
+    }

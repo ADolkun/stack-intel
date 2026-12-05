@@ -192,20 +192,23 @@ def class_heads(rows: Sequence[SymbolRow], tracked: Collection[str], backend_pre
 
     With ``[backend]`` (``backend_prefix``: ``""`` is the whole repository)
     every class under the backend root; a class elsewhere is never a head,
-    whatever the index holds. Without it, a class is a head only when the
-    analysis can see every way it gets attributes: it is the only class of its
-    name, a module-level class of a package file (its directory has an
-    ``__init__.py``; none of its directories is a test, example, script or
-    vendor one or a ``SKIP_DIRS`` name; it is no test file), and it is not
-    ``opaque`` (a base, a class keyword, a decorator, ``__slots__``,
-    ``__getattr__``, a conditional definition, or a dynamic attribute write
-    that names it). Anything else stays tier B (``unresolved``).
+    whatever the index holds. Without it, a class is a head only when its name
+    is bound nowhere else in indexed Python (no other class, variable or
+    member of that name), it is a module-level class of a package file (its
+    directory has an ``__init__.py``; none of its directories is a test,
+    example, script or vendor one or a ``SKIP_DIRS`` name; it is no test
+    file), and it is not ``opaque`` (a base, a class keyword, a decorator,
+    ``__slots__``, ``__getattr__``, a conditional definition, or a dynamic
+    attribute write that names it). Anything else stays tier B
+    (``unresolved``). Without ``[backend]`` a head's miss is ``missing`` only as far as
+    ``_unproven_attribute`` allows.
     """
-    classes = [row for row in rows if row.kind in CLASS_KINDS and row.language == "python"]
+    python = [row for row in rows if row.language == "python"]
+    classes = [row for row in python if row.kind in CLASS_KINDS]
     if backend_prefix is not None:
         return frozenset(row.name for row in classes if row.file.startswith(backend_prefix))
     package_dirs = {posixpath.dirname(path) for path in tracked if posixpath.basename(path) == "__init__.py"}
-    defined = Counter(row.name for row in classes)
+    defined = Counter(row.name for row in python)
 
     def in_package(row: SymbolRow) -> bool:
         return (
@@ -1373,10 +1376,27 @@ class SymbolResolver:
             )
         if tier == "B":
             return draft.set("unresolved", "no definition in the symbol index and no use in tracked code")
+        if head and not self.ctx.config.backend_configured and (unproven := _unproven_attribute(parts, words)):
+            return draft.set("unresolved", unproven, checked=False)
         # No submodule exemption: backend code imports and names what it uses
         # from a submodule, so a name the docs share with it resolves through
         # tracked code whether or not the submodule is checked out.
         return draft.set("missing", "no definition in the symbol index and no use in tracked code")
+
+
+def _unproven_attribute(parts: Sequence[str], words: CodeWords) -> str | None:
+    """Why a ``Class.attr`` miss of a head is not proven without ``[backend]``,
+    where heads come from the index alone: past ``Class.attr`` the index
+    knows no types; any attribute name tracked code uses may be set through
+    a variable the analysis does not follow; and an attribute write by a
+    name nobody can read may set any attribute at all."""
+    if len(parts) > 2:
+        return "only Class.attr is checked: the index does not know the type of an attribute"
+    if parts[1] in words.words:
+        return f"tracked code uses the name {parts[1]}, so it may set it through a variable"
+    if words.unknowable_write is not None:
+        return f"{words.unknowable_write} may set an attribute of any name"
+    return None
 
 
 _NO_DIRECTORY = "the doc names no directory"

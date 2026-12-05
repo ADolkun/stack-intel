@@ -851,7 +851,7 @@ def _index_python_file(source: SourceFile, *, digest: bool = False, words: bool 
         None,
         content_hash,
         _module_imports(tree),
-        python_tree_facts(tree) if words else None,
+        python_tree_facts(source.rel, text, tree) if words else None,
         _dynamic_write_targets(text),
     )
 
