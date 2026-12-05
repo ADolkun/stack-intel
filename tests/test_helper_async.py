@@ -59,14 +59,17 @@ __BODY__
 """
 
 # The compiler dies holding the request for crash.ts and whatever else is in
-# flight. Stopped first, it cannot answer before it is killed, so the request
-# is written, unanswered and left pending by the client, as after a crash in
-# the parser.
+# flight. The client is cut off from its answers first, so it gets none
+# between the request and the death, nor from what the runtime drains out of
+# the pipe once the process is gone: the request is written and left pending,
+# as after a crash in the parser. Stopping the process instead (SIGSTOP)
+# leaves that to chance: a stop takes effect when a thread of the process
+# handles the signal, and on a busy Linux machine the compiler answers first.
 _DIES_ON_ONE_FILE = r"""
   async createSourceFile(file, ...rest) {
     if (base(file) !== "crash.ts") return super.createSourceFile(file, ...rest);
     const child = this.client.process;
-    process.kill(child.pid, "SIGSTOP");
+    child.stdout.removeAllListeners("data");
     const request = super.createSourceFile(file, ...rest);
     setTimeout(() => child.kill("SIGKILL"), 25);
     return request;
@@ -245,7 +248,14 @@ def _alive(pid: int) -> bool:
         return False
     except PermissionError:
         return True
-    return True
+    # A dead process stays signalable until its parent reaps it, and an orphan
+    # in a container whose first process reaps nothing stays so for good.
+    # Linux shows that state (Z); elsewhere the orphan is reaped soon enough.
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace").rpartition(") ")[2][:1]
+    except OSError:
+        return True
+    return state != "Z"
 
 
 def _assert_compilers_gone(pid_file: Path, *, started: int) -> None:
