@@ -76,6 +76,13 @@ jobs:
             python: "3.14"
             fastapi: copy
             variant: ", FastAPI copy model"
+          # No Node.js and no npm: Bun runs the helper and installs its TypeScript.
+          - os: ubuntu-latest
+            python: "3.14"
+            fastapi: live
+            js: bun
+            node: none
+            variant: ", Bun 1.4.5 without Node"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -94,15 +101,25 @@ jobs:
           save-cache: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.js != 'bun'
         with:
           node-version: 26
           package-manager-cache: false
+
+      - uses: $/.github/actions/bun-only
+        id: bun
+        if: matrix.js == 'bun'
+        with:
+          bun-version: 1.4.5
 
       - run: uv sync --locked --no-default-groups --group dev --group "$FASTAPI_GROUP"
 
       - run: uv run --no-sync stack-intel setup
 
+      # Empty without Bun, and the tests that need a real Bun skip.
       - run: uv run --no-sync pytest -n auto --dist worksteal
+        env:
+          STACK_INTEL_TEST_BUN: ${{ steps.bun.outputs.bun }}
 
   wheel:
     strategy:
