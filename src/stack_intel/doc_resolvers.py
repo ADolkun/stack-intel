@@ -16,7 +16,7 @@ from __future__ import annotations
 import bisect
 import posixpath
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import NamedTuple
@@ -27,8 +27,10 @@ from stack_intel.code_paths import is_under
 from stack_intel.code_words import BUILTIN_WORDS, CodeWords, ModuleBindings, bound_by_module, open_module
 from stack_intel.definition_files import Unreadable
 from stack_intel.doc_commands import PACKAGE_MANIFEST, PACKAGE_RUNNERS, UNKNOWN_DIR, CommandMention, command_directories
+from stack_intel.doc_context import other_repository
 from stack_intel.doc_report import Reference, RouteRow, SymbolRow
 from stack_intel.doc_rules import (
+    BROKEN_STATUSES,
     CLASS_KINDS,
     FRAMEWORK_PATHS,
     NO_BINDINGS,
@@ -51,6 +53,7 @@ from stack_intel.doc_rules import (
     is_external_href,
     is_markdown,
     is_placeholder_path,
+    is_root_catch_all,
     is_upper_fragment,
     match_segments,
     match_suffix,
@@ -69,12 +72,16 @@ from stack_intel.doc_rules import (
     symbol_tier,
 )
 from stack_intel.make_targets import MAKEFILE_NAMES, MakeTargets, strip_dot_slash
-from stack_intel.markdown_facts import DocFacts, Link, match_anchor
+from stack_intel.markdown_facts import CodeSpan, DocFacts, Link, match_anchor
 from stack_intel.mise_tasks import MiseFile, config_file, config_owner, file_task_names, task_dir_entry
 from stack_intel.repo_files import RepoFiles
 
 _INDEX_NAMES: tuple[str, ...] = ("readme.md", "index.md")
 _GLOB_CHARS = re.compile(r"[*?]")
+_ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*=\S*")
+_PROMPT_LINE_RE = re.compile(r"\s*[$%]\s")
+_HEREDOC_LINE_RE = re.compile(r"(?<!<)<<(?!<)")
+_CD_LINE_RE = re.compile(r"(?<![\w./-])(?:cd|pushd|popd)(?![\w./-])")
 # `Path.exists` raises ValueError for a NUL byte in the name.
 _EXISTS_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError)
 
@@ -86,6 +93,10 @@ MakeReader = Callable[[str], "MakeTargets | Unreadable"]
 MiseReader = Callable[[str], "MiseFile | Unreadable"]
 # Whether a directory's tracked .npmrc sets if-present.
 NpmrcReader = Callable[[str], "bool | Unreadable"]
+# The slugs of the repository's own remotes (`git_history.remote_slugs`).
+RemotesReader = Callable[[], Collection[str]]
+# Whether git has ever had a repository path in this repository (full history only).
+KnownPathReader = Callable[[str], bool]
 
 
 def untracked_path(repo: RepoFiles, file: str | None) -> bool:
@@ -135,6 +146,7 @@ class Draft:
     raw_text: str | None = None
     # Paths to ask `git check-ignore` about before a `missing` verdict stands.
     pending: tuple[str, ...] = field(default=())
+    fix: str | None = None
 
     def set(self, status: str, detail: str | None = None, *, checked: bool | None = None) -> Draft:
         self.status = status
@@ -156,6 +168,7 @@ class Draft:
             checked=self.checked,
             defined_in=self.defined_in,
             route=self.route,
+            fix=self.fix,
         )
 
 
@@ -454,17 +467,75 @@ class PathResolver:
     """Repository paths in a code span, a span with spaces (a command) or a
     fence line."""
 
-    def __init__(self, ctx: ResolutionContext) -> None:
+    def __init__(
+        self, ctx: ResolutionContext, remotes: RemotesReader = frozenset, known: KnownPathReader = lambda path: False
+    ) -> None:
         self.ctx = ctx
+        self.remotes = remotes
+        self.known = known
 
-    def paths(self, doc: str, text: str, form: PathForm, line: int, context: str) -> list[Draft]:
+    def paths(
+        self,
+        doc: str,
+        text: str,
+        form: PathForm,
+        line: int,
+        context: str,
+        span: CodeSpan | None = None,
+        *,
+        command: bool = True,
+    ) -> list[Draft]:
+        """The paths in ``text``: a code ``span`` (its prose is read for a cue
+        that the path is another repository's) or one line of a fence.
+        ``command``: ``text``'s first word is a command that runs where the
+        doc's reader is (``command_lines``)."""
+        elsewhere = span is not None and other_repository(span.lead, span.links_before, self.remotes)
         out: list[Draft] = []
         for part, cwd in self._parts(text, form):
+            head = self._command_word(part) if command else None
             for token in path_tokens(part, form):
-                draft = self.path(doc, token, form, line, context, cwd)
-                if draft is not None:
-                    out.append(draft)
+                draft = self.path(doc, token, form, line, context, cwd, command_word=token == head)
+                if draft is None:
+                    continue
+                if elsewhere and draft.status in BROKEN_STATUSES and not self._belongs_here(draft, token):
+                    draft.pending = ()
+                    draft.set("not_checked", "the sentence places it in another repository", checked=False)
+                out.append(draft)
         return out
+
+    def _belongs_here(self, draft: Draft, token: str) -> bool:
+        """The path is, or once was, a file or directory of this repository, so
+        a sentence about another repository does not explain it away."""
+        parsed = split_path_token(token)
+        written = posixpath.normpath(parsed.path) if parsed is not None else None
+        candidates = {path for path in (draft.target, written) if path and not has_glob(path)}
+        return any(self.ctx.repo.exists(path) or self.known(path) for path in candidates)
+
+    @staticmethod
+    def command_lines(lines: Sequence[str]) -> list[bool]:
+        """Which lines of a shell fence start a command that runs where the
+        reader is: not output below a ``$`` prompt, not the body of a heredoc,
+        not a continuation line, and not anything after a line that changed
+        directory (the reader cannot tell where it runs)."""
+        prompted = any(_PROMPT_LINE_RE.match(line) for line in lines)
+        out: list[bool] = []
+        moved = heredoc = continued = False
+        for line in lines:
+            command = not (moved or heredoc or continued or (prompted and not _PROMPT_LINE_RE.match(line)))
+            out.append(command)
+            heredoc = heredoc or _HEREDOC_LINE_RE.search(line) is not None
+            continued = line.rstrip().endswith("\\")
+            moved = moved or _CD_LINE_RE.search(line) is not None
+        return out
+
+    @staticmethod
+    def _command_word(part: str) -> str | None:
+        """The first word of a command line, past a prompt and ``NAME=value`` assignments."""
+        for word in part.split():
+            if word in ("$", "%") or _ASSIGNMENT_RE.fullmatch(word):
+                continue
+            return None if word.startswith("#") else word
+        return None
 
     @staticmethod
     def _parts(text: str, form: PathForm) -> list[tuple[str, str | None]]:
@@ -523,6 +594,18 @@ class PathResolver:
             return None, []
         return ("other" if first in self.ctx.dir_names else "unknown"), [doc_dir]
 
+    @staticmethod
+    def _script_bases(doc: str, path: str, cls: str | None, bases: list[str]) -> tuple[str | None, list[str]]:
+        """``./x`` as a command's first word runs from a directory the doc
+        does not name: its own, a ``cd`` target, or the repository root
+        (commands are usually run from there). A class other than a
+        doc-relative one keeps its bases."""
+        if cls not in (None, "doc-rel"):
+            return cls, bases
+        if cls is None and "/" in path:
+            return None, []
+        return "doc-rel", list(dict.fromkeys([*(bases or [posixpath.dirname(doc)]), ""]))
+
     def _cd_dirs(self, doc: str, cwd: str) -> list[str]:
         """The repository directories a ``cd`` may have reached, taken from
         the repository root and from the doc's directory, as the command
@@ -534,15 +617,27 @@ class PathResolver:
         return [d for d in dict.fromkeys(found) if d == "" or d in self.ctx.repo.dirs]
 
     def path(
-        self, doc: str, token: str, form: PathForm, line: int, context: str, cwd: str | None = None
+        self,
+        doc: str,
+        token: str,
+        form: PathForm,
+        line: int,
+        context: str,
+        cwd: str | None = None,
+        *,
+        command_word: bool = False,
     ) -> Draft | None:
         # In a command, `./x` is relative to the shell's directory, not the doc.
         relative = form == "span" and token.lstrip("\"'`([").startswith("./")
+        script = command_word and token.startswith("./")
         parsed = split_path_token(token)
         if parsed is None:
             return None
         path = parsed.path
         cls, bases = self.classify(doc, path, relative, form)
+        unchecked_before = script and cls is None
+        if script:
+            cls, bases = self._script_bases(doc, path, cls, bases)
         if cls is None:
             return None
         draft = Draft(doc, line, "path", parsed.text, context, target=path)
@@ -552,11 +647,14 @@ class PathResolver:
             dirs = self._cd_dirs(doc, cwd)
             if not dirs:
                 return draft.set("not_checked", "runs after a cd the docs check cannot follow", checked=False)
-            bases = self._anchored(dirs, path)
-            if not bases:
-                return draft.set(
-                    "skipped", "its first directory is not in the directory the command runs in", checked=False
-                )
+            if script:
+                bases = list(dict.fromkeys([*dirs, *bases]))
+            else:
+                bases = self._anchored(dirs, path)
+                if not bases:
+                    return draft.set(
+                        "skipped", "its first directory is not in the directory the command runs in", checked=False
+                    )
             cls = "cd-rel"
         if cls == "unknown":
             return draft.set("skipped", "its first directory is not in the repository", checked=False)
@@ -574,7 +672,9 @@ class PathResolver:
             found, tries = self._find(cls, bases, group)
             if found is None:
                 expansion = group[0] if len(group) == 1 else path
-                return self._miss(draft, cls, bases, path, expansion, tries)
+                missed = self._miss(draft, cls, bases, path, expansion, tries)
+                # An earlier command may have made the file (a download, a build output).
+                return None if unchecked_before and missed.status == "missing" else missed
             if draft.target == path:
                 draft.target = found
         return draft
@@ -803,6 +903,9 @@ class RouteResolver:
         self.ctx = ctx
         self.hint = hint
         self.gate_roots = ctx.gate_roots | declared_roots
+        prefixes = ctx.config.route_prefixes
+        self.live_routes = tuple(row for row in ctx.routes if not is_root_catch_all(row.segments, prefixes))
+        self.catch_alls = tuple(row for row in ctx.routes if is_root_catch_all(row.segments, prefixes))
 
     def _root(self, path: str) -> str | None:
         return route_root(mention_segments(path), self.ctx.config.route_prefixes)
@@ -814,7 +917,18 @@ class RouteResolver:
             return draft.set("not_checked", "frontend pages could not be read", checked=False)
         return draft.set("missing", detail)
 
-    def route(self, doc: str, mention: RouteMention, line: int, context: str, *, bare: bool) -> Draft:
+    def route(
+        self,
+        doc: str,
+        mention: RouteMention,
+        line: int,
+        context: str,
+        *,
+        bare: bool,
+        external_host: str | None = None,
+    ) -> Draft:
+        """``external_host``: the host of another service the mention's section
+        shows requests to; a ``METHOD /path`` there is that service's route."""
         draft = Draft(doc, line, "route", mention.text, context, route=(mention.method, mention.path))
         tail = route_tail(mention.path)
         if has_route_placeholder(mention.path if tail is None else tail):
@@ -822,10 +936,13 @@ class RouteResolver:
         # A tail has no route root, so a gated one never passes the gate.
         if (bare or mention.gated) and (tail is not None or self._root(mention.path) not in self.gate_roots):
             return draft.set("skipped", "not under a backend or frontend route root", checked=False)
+        if external_host is not None and mention.method is not None:
+            return draft.set("not_checked", f"this section documents the API of {external_host}", checked=False)
         if tail is not None:
             draft = self.match_tail(draft, mention.method, tail)
         else:
             draft = self.match(draft, mention.method, mention.path)
+        draft = self._defer_to_catch_all(draft, mention.method, mention.path)
         if not self.ctx.config.backend_configured and draft.status != "frontend":
             draft.target, draft.defined_in = None, ()
             return draft.set("not_checked", "no [backend] table", checked=False)
@@ -840,12 +957,67 @@ class RouteResolver:
             return None
         return route_root(mention_segments(mention.path), prefixes)
 
+    def _variants(self, path: str) -> tuple[list[tuple[str, ...]], list[tuple[str, ...]]]:
+        """``path`` as written and without a configured prefix it starts with,
+        then under the prefixes it lacks, as segments."""
+        prefixes = self.ctx.config.route_prefixes
+        written = [mention_segments(variant) for variant in (path, *omitted_prefix_variants(path, prefixes))]
+        added = [mention_segments(variant) for variant in added_prefix_variants(path, prefixes)]
+        return written, added
+
+    def _catching(self, variants: Sequence[tuple[str, ...]]) -> list[RouteRow]:
+        rows = [
+            row
+            for row in self.catch_alls
+            if any(match_segments(variant, row.segments) is not None for variant in variants)
+        ]
+        return sorted(rows, key=lambda r: (r.path, r.method, r.file, r.line))
+
+    def catching(self, path: str) -> list[RouteRow]:
+        """The root catch-all routes that take a mention's path."""
+        tail = route_tail(path)
+        if tail is not None:
+            return self._catching([mention_segments(tail)])
+        written, added = self._variants(path)
+        return self._catching([*written, *added])
+
+    def _defer_to_catch_all(self, draft: Draft, method: str | None, path: str) -> Draft:
+        """A route that fits only with another method or a word in a parameter
+        is no failure when a catch-all with the mention's method takes the
+        path: the server answers it, and the doc may mean that."""
+        if draft.status not in ("method_differs", "weak_param"):
+            return draft
+        compatible = [row for row in self.catching(path) if methods_compatible(method, row.method)]
+        if not compatible:
+            return draft
+        draft.target, draft.defined_in = None, ()
+        return draft.set(
+            "not_checked", f"served by the catch-all {compatible[0].display}, which serves any path", checked=False
+        )
+
+    def _catch_all(self, draft: Draft, method: str | None, variants: Sequence[tuple[str, ...]]) -> Draft | None:
+        """The last stage, when no other route fits: a route that starts with a
+        catch-all takes the path, so the server answers it, but no route proves
+        what the doc says. With a compatible method it is ``not_checked``; with
+        another one the server answers 405, which is ``missing``."""
+        ordered = self._catching(variants)
+        if not ordered:
+            return None
+        compatible = [row for row in ordered if methods_compatible(method, row.method)]
+        if compatible:
+            named = compatible[0].display
+            return draft.set(
+                "not_checked", f"served only by the catch-all {named}, which serves any path", checked=False
+            )
+        served = ", ".join(sorted({row.method for row in ordered}))
+        named = ordered[0].display
+        return draft.set("missing", f"no route but the catch-all {named} takes this path, and it serves only {served}")
+
     def match(self, draft: Draft, method: str | None, path: str) -> Draft:
         ctx = self.ctx
         segments = mention_segments(path)
         prefixes = ctx.config.route_prefixes
-        written = [mention_segments(variant) for variant in (path, *omitted_prefix_variants(path, prefixes))]
-        added = [mention_segments(variant) for variant in added_prefix_variants(path, prefixes)]
+        written, added = self._variants(path)
 
         def fits(variant: tuple[str, ...], row: RouteRow) -> bool:
             return methods_compatible(method, row.method) and match_segments(variant, row.segments) == "exact"
@@ -863,8 +1035,8 @@ class RouteResolver:
         # so explicitly, also with a method (`GET /appointments/*`).
         wild = bool(segments) and segments[-1] == WILD
         exact_stages = (
-            _RouteStage(True, ctx.routes, fits, "ok", lambda rows: None),
-            _RouteStage(method is not None, ctx.routes, any_method, "method_differs", _served),
+            _RouteStage(True, self.live_routes, fits, "ok", lambda rows: None),
+            _RouteStage(method is not None, self.live_routes, any_method, "method_differs", _served),
         )
         found = _route_stages(draft, written, exact_stages)
         if found is not None:
@@ -891,14 +1063,14 @@ class RouteResolver:
             (
                 _RouteStage(
                     True,
-                    ctx.routes,
+                    self.live_routes,
                     weak,
                     "weak_param",
                     lambda rows: f"only {' or '.join(sorted({r.path for r in rows}))} fits, by a word in a parameter",
                 ),
                 _RouteStage(True, ctx.unmounted, fits, "unmounted", _unmounted),
                 _RouteStage(
-                    method is None or wild, ctx.routes, prefix, "prefix", lambda rows: "the start of a live route"
+                    method is None or wild, self.live_routes, prefix, "prefix", lambda rows: "the start of a live route"
                 ),
             ),
         )
@@ -906,7 +1078,9 @@ class RouteResolver:
             return found
         if route_root(segments, prefixes) not in ctx.backend_roots:
             rows = [
-                r for r in ctx.routes if methods_compatible(method, r.method) and strict_suffix(segments, r.segments)
+                r
+                for r in self.live_routes
+                if methods_compatible(method, r.method) and strict_suffix(segments, r.segments)
             ]
             if rows:
                 return _route_hit(draft, rows, "suffix", "the end of a live route")
@@ -920,6 +1094,9 @@ class RouteResolver:
             if pages:
                 displays = " or ".join(sorted({p.display for p in pages}))
                 return _page_hit(draft, pages, "weak_param", f"only the page {displays} fits, by a word in a parameter")
+        found = self._catch_all(draft, method, variants)
+        if found is not None:
+            return found
         return self._missing(draft, method, "not in the analyzed backend routes" + self.hint)
 
     def match_tail(self, draft: Draft, method: str | None, tail: str) -> Draft:
@@ -941,7 +1118,7 @@ class RouteResolver:
 
         # A tail names one route only while one path ends with it: once two
         # do (`.../approve`), it would keep passing after either is removed.
-        rows = [row for row in ctx.routes if fits(segments, row)]
+        rows = [row for row in self.live_routes if fits(segments, row)]
         if len({row.path for row in rows}) > 1:
             ordered = sorted(rows, key=lambda r: (r.path, r.method, r.file, r.line))
             names = list(dict.fromkeys(r.display for r in ordered))
@@ -951,7 +1128,7 @@ class RouteResolver:
         found = _route_stages(
             draft,
             [segments],
-            (_RouteStage(method is not None, ctx.routes, any_method, "method_differs", _served),),
+            (_RouteStage(method is not None, self.live_routes, any_method, "method_differs", _served),),
         )
         if found is not None:
             return found
@@ -969,7 +1146,7 @@ class RouteResolver:
             (
                 _RouteStage(
                     True,
-                    ctx.routes,
+                    self.live_routes,
                     weak,
                     "weak_param",
                     lambda rows: (
@@ -988,6 +1165,9 @@ class RouteResolver:
                 return _page_hit(
                     draft, pages, "weak_param", f"only the page {displays} ends that way, by a word in a parameter"
                 )
+        found = self._catch_all(draft, method, [segments])
+        if found is not None:
+            return found
         return self._missing(draft, method, f"no live route ends with {tail}" + self.hint)
 
 
@@ -1179,6 +1359,35 @@ class CommandResolver:
         if mention.runner == "make":
             return self._target(draft, mention)
         return self._task(draft, mention)
+
+    def definitions(self, doc: str, mention: CommandMention) -> tuple[dict[str, str], str | None]:
+        """Every name the mention's runner defines in a readable tracked file
+        (name → file), and the file a new one would go in: the nearest
+        definition file to where the doc runs the command."""
+        ctx = self.ctx
+        near = self._named_dirs(doc, mention.directory) if mention.directory is not None else self._near(doc)
+        names: dict[str, str] = {}
+        place: str | None = None
+        if mention.runner in PACKAGE_RUNNERS:
+            for directory in sorted(ctx.manifest_dirs):
+                scripts = self.scripts(directory)
+                if not isinstance(scripts, Unreadable):
+                    for script in sorted(scripts):
+                        names.setdefault(script, posixpath.join(directory, PACKAGE_MANIFEST))
+            place = next((posixpath.join(d, PACKAGE_MANIFEST) for d in near if d in ctx.manifest_dirs), None)
+        elif mention.runner == "make":
+            for rel in (ctx.makefiles[d] for d in sorted(ctx.makefiles)):
+                targets = self.make(rel)
+                if not isinstance(targets, Unreadable):
+                    for target in sorted(targets.targets):
+                        names.setdefault(target, rel)
+            place = next((ctx.makefiles[d] for d in near if d in ctx.makefiles), None)
+        elif mention.runner == "mise":
+            for owner in sorted({*ctx.mise_configs, *ctx.mise_task_files}):
+                for task, rel in self._owner_tasks(owner, mention.environments).names.items():
+                    names.setdefault(task, rel)
+            place = next((ctx.mise_configs[d][0] for d in near if ctx.mise_configs.get(d)), None)
+        return names, place
 
     def _near(self, doc: str) -> list[str]:
         """Where an unqualified command may run: the repository root and the doc's directory."""

@@ -19,7 +19,8 @@ from stack_intel.terminal import printable
 
 
 def _finding_line(finding: Any) -> str:
-    return f"{finding.file}:{finding.line}: {finding.message}"
+    fix = f". Fix: {finding.fix}" if finding.fix else ""
+    return f"{finding.file}:{finding.line}: {finding.message}{fix}"
 
 
 def doc_check_lines(result: doc_queries.DocCheck) -> tuple[list[str], list[str]]:
@@ -47,12 +48,21 @@ def doc_check(result: doc_queries.DocCheck) -> Body:
     adds the banners, and the CLI's text output comes from `doc_check_lines`."""
     payload = {
         "findings": [
-            {"file": f.file, "line": f.line, "kind": f.kind, "status": f.status, "text": f.text, "message": f.message}
+            {
+                "file": f.file,
+                "line": f.line,
+                "kind": f.kind,
+                "status": f.status,
+                "text": f.text,
+                "message": f.message,
+                "fix": f.fix,
+            }
             for f in result.findings
         ],
         "finding_count": len(result.findings),
         "doc_count": result.doc_count,
         "reference_counts": result.reference_counts,
+        "rule_docs": result.rule_docs,
     }
     return Body("\n".join(_finding_line(f) for f in result.findings), payload)
 

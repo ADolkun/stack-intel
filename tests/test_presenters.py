@@ -878,6 +878,7 @@ def test_doc_refs_payload_keys_are_the_same_for_every_query_kind(doc_report) -> 
         "status",
         "detail",
         "message",
+        "fix",
         "checked",
         "defined_in",
         "ambiguous",

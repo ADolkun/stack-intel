@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from stack_intel import git_history
 from stack_intel.code_paths import (
     FileStamp,
     bytes_digest,
@@ -54,6 +55,7 @@ from stack_intel.code_words import (
 )
 from stack_intel.definition_files import Unreadable, unreadable
 from stack_intel.doc_commands import PACKAGE_MANIFEST, CommandMention, command_mentions, fence_command_mentions
+from stack_intel.doc_fixes import FixBuilder
 from stack_intel.doc_report import (
     ConfigFinding,
     DocEntry,
@@ -78,6 +80,7 @@ from stack_intel.doc_resolvers import (
 )
 from stack_intel.doc_rules import (
     BROKEN_STATUSES,
+    DEFAULT_RULES,
     STAGE,
     DocRefsConfig,
     NoPages,
@@ -92,6 +95,7 @@ from stack_intel.doc_rules import (
     symbol_mention,
 )
 from stack_intel.file_reads import NotRegularFile, regular_file_stat
+from stack_intel.git_history import HistoryReader, remote_slugs
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
 from stack_intel.markdown_facts import DocFacts, read_doc_facts
 from stack_intel.mise_tasks import MiseFile, mise_file_from_bytes
@@ -421,16 +425,32 @@ class _Run:
         self.definitions_read: set[str] = set()
         self._facts: dict[str, DocFacts | None] = {}
         self._words: CodeWords | None = None
+        self._remotes: frozenset[str] | None = None
+        self._full_history: bool | None = None
+        self._known: dict[str, bool] = {}
         self._modules: ModuleBindings = NO_MODULES
         self._definitions: dict[tuple[Callable[[str], Any], str], Any] = {}
         self.links = LinkResolver(self.ctx, self.facts)
-        self.paths = PathResolver(self.ctx)
+        self.paths = PathResolver(self.ctx, self.remotes, self.known_path)
         self.symbols = SymbolResolver(self.ctx, self.words, self.modules)
         self.commands = CommandResolver(
             self.ctx, self.package_scripts, self.make_targets, self.mise_file, self.npmrc_if_present
         )
 
     # Inputs ----------------------------------------------------------------
+
+    def remotes(self) -> frozenset[str]:
+        if self._remotes is None:
+            self._remotes = remote_slugs(self.repo.repo_root)
+        return self._remotes
+
+    def known_path(self, path: str) -> bool:
+        """Git has had ``path`` in this repository. A shallow clone cannot say, and then nothing is known."""
+        if self._full_history is None:
+            self._full_history = git_history.history_state(self.repo.repo_root) == "full"
+        if path not in self._known:
+            self._known[path] = self._full_history and git_history.path_in_history(self.repo.repo_root, path)
+        return self._known[path]
 
     def facts(self, rel: str) -> DocFacts | None:
         if rel not in self._facts:
@@ -525,8 +545,11 @@ class _Run:
             facts = self.facts(doc)
             checks = self.config.checks_for(doc)
             drafts[doc] = self._doc_drafts(doc, facts, checks, routes) if facts is not None else []
-        self._settle_pending([d for items in drafts.values() for d in items])
+        every = [d for items in drafts.values() for d in items]
+        self._settle_pending(every)
         config_findings = self._apply_ignores(drafts)
+        history = HistoryReader(self.repo.repo_root, cache_dir=git_history.history_cache_dir())
+        FixBuilder(self.ctx, routes, self.commands, self.facts, self.words, history).apply(every)
 
         docs: dict[str, DocEntry] = {}
         for doc in scope:
@@ -539,6 +562,7 @@ class _Run:
                 rule_reason=rule.reason if rule is not None else None,
                 headings=facts.headings if facts is not None else (),
                 references=tuple(refs),
+                default_rule=rule in DEFAULT_RULES,
             )
 
         inbound = self._inbound(scope)
@@ -624,13 +648,17 @@ class _Run:
         if "paths" in checks:
             for span in facts.code_spans:
                 form: PathForm = "command" if any(ch.isspace() for ch in span.text.strip()) else "span"
-                out.extend(self.paths.paths(doc, span.text, form, span.line, span.context))
+                out.extend(self.paths.paths(doc, span.text, form, span.line, span.context, span))
             for fence in facts.fences:
+                commands = (
+                    self.paths.command_lines(fence.lines) if is_shell_fence(fence.info) else [False] * len(fence.lines)
+                )
                 for offset, text in enumerate(fence.lines):
-                    out.extend(self.paths.paths(doc, text, "fence", fence.content_line + offset, "fence"))
+                    line = fence.content_line + offset
+                    out.extend(self.paths.paths(doc, text, "fence", line, "fence", command=commands[offset]))
         if "routes" in checks:
             out.extend(
-                routes.route(doc, mention, line, context, bare=bare)
+                routes.route(doc, mention, line, context, bare=bare, external_host=facts.external_host_at(line))
                 for mention, line, context, bare in _route_mentions(facts)
             )
         if "symbols" in checks:
@@ -741,6 +769,7 @@ class _Run:
                             f"unused ignore entry: {entry.kind} {entry.text!r} in {entry.file} "
                             "(no failing reference matches it)"
                         ),
+                        fix=f"delete the [[docs.ignore]] entry #{index + 1}",
                     )
                 )
         return findings

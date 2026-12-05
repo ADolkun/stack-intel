@@ -12,7 +12,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from stack_intel.doc_rules import BROKEN_STATUSES, NO_BINDINGS, DocRefsConfig, backend_route_segments
+from stack_intel.doc_rules import BROKEN_STATUSES, NO_BINDINGS, DocRefsConfig, backend_route_segments, is_root_catch_all
 from stack_intel.markdown_facts import Heading
 from stack_intel.problems import Problem, partition
 from stack_intel.result_types import library_text
@@ -35,6 +35,8 @@ class Reference:
     definitions it resolved to: owner-matched symbol-index entries for
     symbols, handlers for routes, the page file for frontend routes.
     ``route``: ``(canonical method or None, path as written)`` for routes.
+    ``fix``: for a failing reference, the one change that makes it pass, built
+    from facts the check proved (``doc_fixes``); None otherwise.
     """
 
     doc: str
@@ -48,6 +50,7 @@ class Reference:
     checked: bool
     defined_in: tuple[str, ...] = ()
     route: tuple[str | None, str] | None = None
+    fix: str | None = None
 
     @property
     def broken(self) -> bool:
@@ -56,13 +59,15 @@ class Reference:
 
 @dataclass(frozen=True)
 class DocEntry:
-    """One scope doc: the checks its rule allows, its headings and references."""
+    """One scope doc: the checks its rule allows, its headings and references.
+    ``default_rule``: the rule is one of the built-in ``DEFAULT_RULES``."""
 
     doc: str
     checks: tuple[str, ...]
     rule_reason: str | None
     headings: tuple[Heading, ...]
     references: tuple[Reference, ...]
+    default_rule: bool = False
 
     @property
     def outbound(self) -> tuple[Reference, ...]:
@@ -77,6 +82,7 @@ class ConfigFinding:
     kind: str
     text: str
     message: str
+    fix: str | None = None
 
 
 class Finding(NamedTuple):
@@ -86,6 +92,7 @@ class Finding(NamedTuple):
     status: str
     text: str
     message: str
+    fix: str | None = None
 
 
 @dataclass(frozen=True)
@@ -102,6 +109,14 @@ class RouteRow:
     @property
     def display(self) -> str:
         return f"{self.method} {self.path}"
+
+    @property
+    def root_catch_all(self) -> bool:
+        """The route starts with a catch-all (``/{full_path:path}``, or a
+        parameter then catch-alls), so it serves almost any path. A route
+        whose catch-all follows a configured prefix is found with
+        ``is_root_catch_all(segments, prefixes)``."""
+        return is_root_catch_all(self.segments)
 
 
 @dataclass(frozen=True)
@@ -168,20 +183,28 @@ class DocReport:
         return counts
 
     def findings(self) -> list[Finding]:
-        """Every failure as ``(file, line, kind, status, text, message)``,
+        """Every failure as ``(file, line, kind, status, text, message, fix)``,
         sorted by file, line, kind and text."""
         out = [
-            Finding(ref.doc, ref.line, ref.kind, ref.status, ref.text, reference_message(ref))
+            Finding(ref.doc, ref.line, ref.kind, ref.status, ref.text, reference_message(ref), ref.fix)
             for ref in self.references()
             if ref.broken
         ]
         if self.config.reachability is not None:
             root = self.config.reachability.root
             out.extend(
-                Finding(doc, 1, "orphan", "orphaned", doc, f"orphaned doc: not reachable from {root}")
+                Finding(
+                    doc,
+                    1,
+                    "orphan",
+                    "orphaned",
+                    doc,
+                    f"orphaned doc: not reachable from {root}",
+                    f"link {doc} from {root} or from a page reachable from it",
+                )
                 for doc in self.orphans
             )
-        out.extend(Finding(f.file, f.line, f.kind, "unused", f.text, f.message) for f in self.config_findings)
+        out.extend(Finding(f.file, f.line, f.kind, "unused", f.text, f.message, f.fix) for f in self.config_findings)
         return sorted(out, key=lambda f: (f.file, f.line, f.kind, f.text))
 
 
