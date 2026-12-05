@@ -60,6 +60,10 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `status` no longer fails with `internal_error`, and `di_deps` with `analysis_failed`, on a library capture or `uv.lock` nested too deeply to parse: the capture is a `parse_failed` diagnostic (so is a `sub` tree more than 100 levels deep) and the lock gives the `unknown` include model. A config nested too deeply is a config error.
 - The interpreter guard reads every `.python-version` form uv and pyenv write: `3.15t`, `3.15+freethreaded`, `cpython@3.15`, `cpython-3.15`, `python3.15` and a file with a UTF-8 BOM used to fall back to 3.14, so a 3.14 server analyzed a 3.15 backend instead of refusing with `runtime_incompatible`. A version file that exists but cannot be read is named in `status` (`runtime.python_version_file`).
 - Analyzing a FastAPI app whose import-time calls fan out into thousands of call chains (a function calling the next one twice, ten levels deep) no longer takes time that grows with the routes times the call depth: 2,048 routes took about 10 s and now take under 0.1 s. The result is unchanged.
+- `dump routes --unmatched` no longer lists every route as backend-only when the frontend could not be analyzed: it exits 2 and says why, as the MCP `route_unmatched` tool does. Plain `dump routes` still lists the backend routes.
+- `dump routes` prints the `INCOMPLETE` banner once in text mode (on stdout); stderr no longer repeats it.
+- `config-check` now fails (exit 1, naming the key) when a path the config names does not exist in the checkout, such as a misspelled `[frontend] lockfile`. Before, only the keys were checked. `backend.capture.python` need not exist.
+- A mise config that does not parse on Python 3.14 now says to run stack-intel with Python 3.15 in case the file uses TOML 1.1 syntax.
 
 ## 0.2.3 - 2026-11-05
 
