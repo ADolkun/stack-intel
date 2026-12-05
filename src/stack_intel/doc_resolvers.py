@@ -51,7 +51,6 @@ from stack_intel.doc_rules import (
     has_known_extension,
     has_route_placeholder,
     has_skip_dir,
-    is_camel_case,
     is_example_path,
     is_example_symbol,
     is_external_href,
@@ -1218,12 +1217,6 @@ class RouteResolver:
 # ── Symbols ──────────────────────────────────────────────────────────────
 
 
-def _is_bare_name(mention: SymbolMention) -> bool:
-    """A single CamelCase name with no call, dot or JSX. An agent file names harness tools
-    and hooks this way (``WebFetch``, ``PreToolUse``), which no index of the project holds."""
-    return len(mention.parts) == 1 and not mention.call and not mention.jsx and is_camel_case(mention.name)
-
-
 class SymbolResolver:
     """Symbol mentions against the symbol index, then what tracked code binds
     and uses: the top-level names of each Python module (``modules``) and the
@@ -1253,7 +1246,11 @@ class SymbolResolver:
         if draft.status in ("unresolved", "missing") and doc in self.ctx.config.agent_files:
             if kinds := agent_kinds(lead, trail):
                 draft = self._defined(draft, mention.name, kinds)
-            if draft.status == "missing" and _is_bare_name(mention):
+            if draft.status == "missing" and not (
+                len(mention.parts) > 1 and mention.parts[0] in self.ctx.python_classes
+            ):
+                # Outside `Class.attr` of a project class, an instruction file names the tools and
+                # hooks of its harness and the APIs of other projects (`WebFetch`, `Intl.NumberFormat`).
                 return draft.set(
                     "unresolved", "no definition in the symbol index and no use in tracked code", checked=False
                 )

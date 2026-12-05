@@ -314,7 +314,6 @@ def test_a_skill_reference_to_another_project_is_not_checked(tmp_path: Path) -> 
     assert {text: status for text, status in statuses(root, GUIDE).items() if status == "not_checked"} == {
         "path:src/errors.ts": "not_checked",
         "path:docs/adr/": "not_checked",
-        "symbol:ErrorFactory()": "not_checked",
         "command:make lnt": "not_checked",
         "command:npm run typecheck": "not_checked",
         "route:GET /api/users": "not_checked",
@@ -397,10 +396,42 @@ def test_a_bare_camel_case_name_that_is_defined_is_ok_in_an_agent_file(tmp_path:
     assert reference_statuses(root, "AGENTS.md") == {"symbol:WebFetch": "ok"}
 
 
-@pytest.mark.parametrize("span", ["WebFetch()", "_WebFetch()", "tools.WebFetch", "Tools.WebFetch", "<WebFetch />"])
-def test_a_call_a_qualified_name_and_jsx_keep_their_status_in_an_agent_file(tmp_path: Path, span: str) -> None:
+@pytest.mark.parametrize(
+    "span",
+    [
+        "WebFetch()",
+        "_WebFetch()",
+        "tools.WebFetch",
+        "Tools.WebFetch",
+        "Intl.NumberFormat",
+        "BaseModel.model_validate",
+        "React.useState()",
+        "useSonner()",
+        "<Toaster />",
+        "app.missing_fn()",
+    ],
+)
+def test_any_other_symbol_the_index_lacks_is_unresolved_in_an_agent_file(tmp_path: Path, span: str) -> None:
     root = names_repo(tmp_path, f"Use `{span}`.\n", {"src/app.py": "x = 1\n"})
-    assert set(reference_statuses(root, "AGENTS.md").values()) == {"missing"}
+    assert findings(root) == []
+    assert set(reference_statuses(root, "AGENTS.md").values()) == {"unresolved"}
+
+
+def test_a_missing_member_of_a_project_class_still_fails_in_an_agent_file(tmp_path: Path) -> None:
+    config = '[agents]\n\n[backend]\nroot = "backend"\npackage = "service_backend"\napp = "service_backend.main:app"\n'
+    files = {
+        "AGENTS.md": "Use `Model.run` and `Model.gone` and `Other.gone`.\n",
+        "backend/service_backend/main.py": "class Model:\n    def run(self): ...\n",
+    }
+    root = repo(tmp_path, config, files)
+    fakes = FakeAnalyzers()
+    fakes.py_symbols = [
+        {"name": "Model", "kind": "class", "container": None, "file": "backend/service_backend/main.py", "line": 1},
+        {"name": "run", "kind": "method", "container": "Model", "file": "backend/service_backend/main.py", "line": 2},
+    ]
+    report = make_runtime(root, fakes, code_files=[]).get_doc_report().report
+    statuses_ = {r.text: r.status for r in report.docs["AGENTS.md"].references if r.kind == "symbol"}
+    assert statuses_ == {"Model.run": "ok", "Model.gone": "missing", "Other.gone": "unresolved"}
 
 
 def test_a_bare_camel_case_name_the_index_lacks_still_fails_in_a_doc(tmp_path: Path) -> None:
