@@ -38,6 +38,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
+from urllib.parse import unquote
 
 from stack_intel import git_history
 from stack_intel.agent_globs import path_glob
@@ -403,10 +404,12 @@ class _Classifier:
     delta: CodeDelta
     changed: Sequence[Definition]
     gone: dict[str, str | None] = field(init=False)
+    moved_docs: dict[str, str] = field(init=False)
     touched_files: set[str] = field(init=False)
 
     def __post_init__(self) -> None:
         self.gone = {}
+        self.moved_docs = {}
         self.touched_files = set()
         for change in self.analysis.changes:
             self.touched_files.update(change.paths)
@@ -414,6 +417,8 @@ class _Classifier:
                 self.gone[change.path] = None
             elif change.status == "R" and change.old_path:
                 self.gone[change.old_path] = change.path
+                if self.analysis.relevance.is_doc(change.path):
+                    self.moved_docs[change.path] = change.old_path
 
     def impacts(self) -> list[Impact]:
         report = self.result.report
@@ -459,7 +464,12 @@ class _Classifier:
         return any(line in span for span in self.lines.get(doc, ()))
 
     def _impact(self, ref: Any, removed: Sequence[Definition], by_name: dict[str, list[Any]]) -> Impact | None:
-        why = self._removal(ref, removed, by_name) or self._vanished_path(ref) or self._removed_command(ref)
+        why = (
+            self._removal(ref, removed, by_name)
+            or self._vanished_path(ref)
+            or self._removed_command(ref)
+            or self._link_of_moved_doc(ref)
+        )
         broken = ref.broken
         cause: str | None = None
         fix = ref.fix
@@ -533,6 +543,29 @@ class _Classifier:
         if inside and not (self.analysis.repo_root / target).exists():
             return f"{target} was deleted", None
         return None
+
+    def _link_of_moved_doc(self, ref: Any) -> tuple[str, str | None] | None:
+        """A relative link that resolved from the doc's old directory at the base and no longer
+        resolves from its new one: moving the doc broke it."""
+        old_doc = self.moved_docs.get(ref.doc)
+        if old_doc is None or ref.kind != "link" or not ref.broken or ref.text.startswith(("/", "#")):
+            return None
+        written = unquote(ref.text.partition("#")[0].partition("?")[0])
+        if not written or "://" in written or ":" in written.partition("/")[0]:
+            return None
+        old_target = posixpath.normpath(posixpath.join(posixpath.dirname(old_doc), written))
+        base = self.analysis.scope.base
+        if (
+            old_target.startswith("..")
+            or base is None
+            or not git_history.exists_at(self.analysis.repo_root, base, old_target)
+        ):
+            return None
+        cause = f"{ref.doc} was moved from {old_doc}, where {written} resolved"
+        if old_target in self.gone or not (self.analysis.repo_root / old_target).exists():
+            return cause, None
+        fixed = posixpath.relpath(old_target, posixpath.dirname(ref.doc) or ".")
+        return cause, f"point the link at {fixed}"
 
     def _removed_command(self, ref: Any) -> tuple[str, str | None] | None:
         if ref.kind != "command" or not self.delta.commands or ref.status == "ok":

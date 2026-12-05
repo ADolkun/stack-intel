@@ -688,3 +688,9 @@ def show(repo_root: Path, rev: str, path: str, *, budget: Budget | None = None) 
     """The bytes ``path`` had at ``rev`` (no filter or text conversion), None when it had none."""
     code, data = git_bytes(repo_root, "cat-file", "blob", f"{rev}:{path}", budget=budget)
     return data if code == 0 else None
+
+
+def exists_at(repo_root: Path, rev: str, path: str, *, budget: Budget | None = None) -> bool:
+    """Whether ``rev`` had a file or directory at ``path``."""
+    code, _ = git_bytes(repo_root, "cat-file", "-e", f"{rev}:{path}", budget=budget)
+    return code == 0

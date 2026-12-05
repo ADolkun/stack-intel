@@ -250,6 +250,19 @@ def test_a_committed_removal_is_found_against_an_earlier_base(repo: Path, run: R
     assert "render_page" in out
 
 
+def test_a_relative_link_that_a_doc_move_broke_is_broken_and_an_old_broken_link_is_not(repo: Path, run: Run) -> None:
+    _put(repo, "docs/guide.md", "# Guide\n\nSee [other](other.md) and [gone](gone.md).\n")
+    _commit(repo, "guide")
+    (repo / "docs/sub").mkdir()
+    _git(repo, "mv", "docs/guide.md", "docs/sub/guide.md")
+    code, out, _ = run()
+    assert code == 0
+    assert _lines(out) == [
+        "docs/sub/guide.md:3: broken: other.md (docs/sub/guide.md was moved from docs/guide.md, where other.md resolved). "
+        "Fix: point the link at ../other.md"
+    ]
+
+
 def test_a_removed_script_with_a_bun_mention_is_changed_not_broken(repo: Path, run: Run) -> None:
     _put(repo, "package.json", json.dumps({"scripts": {"dev": "vite", "build": "vite build"}}))
     _put(repo, "README.md", "Run `bun run dev` or `bun run build`.\n")
