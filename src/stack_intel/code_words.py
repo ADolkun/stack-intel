@@ -9,8 +9,8 @@ import paths). Other code files have no parser here and contribute every
 identifier-shaped word.
 
 Dotted texts (``HeartbeatConfig.pg_max_retry_seconds``) are kept as wholes,
-every contiguous window of two or more parts of each attribute chain, so a
-dotted mention can match as written instead of part by part.
+every contiguous window of two to ``MAX_DOTTED_PARTS`` parts of each attribute
+chain, so a dotted mention can match as written instead of part by part.
 
 The other side of a dotted mention is what a Python module binds at top
 level: each file's ``CodeWords.top``, joined across files (star imports
@@ -82,6 +82,11 @@ _IDENTIFIER_FIELDS: tuple[str, ...] = ("id", "attr", "arg", "name", "asname", "m
 _DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
 
+# Every window is stored, so without a cap a chain of n parts takes cubic
+# memory; qualified names are far shorter.
+MAX_DOTTED_PARTS = 10
+
+
 @dataclass(frozen=True)
 class CodeWords:
     """``words``: single identifiers. ``dotted``: dotted texts of two or more
@@ -91,6 +96,19 @@ class CodeWords:
     words: frozenset[str]
     dotted: frozenset[str]
     top: TopLevel | None = None
+
+    def has_dotted(self, name: str) -> bool:
+        """Whether a dotted text is used as written. One of more than
+        ``MAX_DOTTED_PARTS`` parts is stored only as windows, so it counts when
+        each of its windows of that length is stored; one window absent means
+        the whole chain is in no file."""
+        parts = name.split(".")
+        if len(parts) <= MAX_DOTTED_PARTS:
+            return name in self.dotted
+        return all(
+            ".".join(parts[start : start + MAX_DOTTED_PARTS]) in self.dotted
+            for start in range(len(parts) - MAX_DOTTED_PARTS + 1)
+        )
 
 
 EMPTY = CodeWords(frozenset(), frozenset())
@@ -109,9 +127,9 @@ def is_python_file(rel: str) -> bool:
 
 
 def _windows(parts: Sequence[str]) -> Iterable[str]:
-    """Every contiguous run of two or more parts, joined by dots."""
+    """Every contiguous run of two to ``MAX_DOTTED_PARTS`` parts, joined by dots."""
     for start in range(len(parts) - 1):
-        for end in range(start + 2, len(parts) + 1):
+        for end in range(start + 2, min(start + MAX_DOTTED_PARTS, len(parts)) + 1):
             yield ".".join(parts[start:end])
 
 
@@ -307,7 +325,9 @@ def _is_all(target: ast.expr) -> bool:
 
 def _scan(body: Sequence[ast.stmt], scan: _Scan) -> None:
     names = scan.names
-    for node in body:
+    pending = list(reversed(body))
+    while pending:
+        node = pending.pop()
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             if any(_is_all(target) for target in targets) and node.value is not None:
@@ -331,11 +351,10 @@ def _scan(body: Sequence[ast.stmt], scan: _Scan) -> None:
             if isinstance(call.func, ast.Attribute) and _is_all(call.func.value):
                 scan.all_dynamic = True
         elif isinstance(node, ast.If):
-            _scan(node.body, scan)
-            _scan(node.orelse, scan)
+            pending.extend(reversed([*node.body, *node.orelse]))
         elif isinstance(node, (ast.Try, ast.TryStar)):
-            for part in (node.body, *(handler.body for handler in node.handlers), node.orelse, node.finalbody):
-                _scan(part, scan)
+            inner = [*node.body, *(stmt for handler in node.handlers for stmt in handler.body)]
+            pending.extend(reversed([*inner, *node.orelse, *node.finalbody]))
 
 
 def top_level(tree: ast.Module) -> TopLevel:

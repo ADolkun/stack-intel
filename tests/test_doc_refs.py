@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import textwrap
+import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -548,9 +549,31 @@ def test_split_path_token_strips_suffixes() -> None:
     assert path_of("backend/app.py:12:4") == "backend/app.py"
     assert path_of("backend/app.py#symbol") == "backend/app.py"
     assert path_of("tests/test_x.py::TestA::test_b[x-1]") == "tests/test_x.py"
+    assert path_of("a/b.py:1-2:3,4") == "a/b.py"
+    assert path_of("a/b.py#L12-L30") == "a/b.py"
+    assert path_of("a/b.py#L12-30") == "a/b.py"
+    assert path_of("a/b.py::x::Y.{p,q}") == "a/b.py"
+    assert path_of("a/b.py:12x") == "a/b.py:12x"
     assert split_path_token("--flag") is None
     assert split_path_token("plain") is None
     assert expand_braces("a/{b,c}/{d,e}.py") == ["a/b/d.py", "a/b/e.py", "a/c/d.py", "a/c/e.py"]
+
+
+@pytest.mark.parametrize(
+    ("token", "path"),
+    [
+        ("a/b.py" + ":1" * 25_000 + "x", "a/b.py" + ":1" * 25_000 + "x"),
+        ("a/b.py" + ":" * 50_000 + "!", "a/b.py" + ":" * 50_000 + "!"),
+        ("a/b.py" + ":1" * 25_000, "a/b.py"),
+        ("a/b.py" + "::a" * 25_000, "a/b.py"),
+    ],
+)
+def test_a_long_token_of_suffix_characters_is_split_in_linear_time(token: str, path: str) -> None:
+    started = time.perf_counter()
+    parsed = split_path_token(token)
+    assert time.perf_counter() - started < 1.0
+    assert parsed is not None
+    assert parsed.path == path
 
 
 # ── Routes ───────────────────────────────────────────────────────────────

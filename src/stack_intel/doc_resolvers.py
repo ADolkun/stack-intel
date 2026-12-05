@@ -22,6 +22,7 @@ from types import MappingProxyType
 from typing import NamedTuple
 from urllib.parse import unquote
 
+from stack_intel.agent_globs import MAX_GLOB_LENGTH, path_glob
 from stack_intel.code_paths import is_under
 from stack_intel.code_words import BUILTIN_WORDS, CodeWords, ModuleBindings, bound_by_module, open_module
 from stack_intel.definition_files import Unreadable
@@ -41,7 +42,6 @@ from stack_intel.doc_rules import (
     SymbolMention,
     added_prefix_variants,
     expand_braces,
-    glob_regex,
     has_glob,
     has_known_extension,
     has_route_placeholder,
@@ -550,6 +550,8 @@ class PathResolver:
         expansions = expand_braces(path)
         if expansions is None:
             return draft.set("skipped", "a brace pattern with too many alternatives", checked=False)
+        if any(has_glob(expansion) and len(expansion) > MAX_GLOB_LENGTH for expansion in expansions):
+            return draft.set("not_checked", f"a glob longer than {MAX_GLOB_LENGTH} characters", checked=False)
         # Braces enumerate files (`src/{a,b}.py`), each of which must exist;
         # the alternatives with a wildcard are one glob, which one match satisfies.
         literal = [expansion for expansion in expansions if not has_glob(expansion)]
@@ -647,12 +649,12 @@ class PathResolver:
         paths = self.ctx.paths
         head = _GLOB_CHARS.split(pattern, 1)[0]
         piece = max((part.strip("/") for part in _GLOB_CHARS.split(pattern)), key=len)
-        regex = glob_regex(pattern)
+        matcher = path_glob(pattern)
         for index in range(bisect.bisect_left(paths, head), len(paths)):
             candidate = paths[index]
             if not candidate.startswith(head):
                 break
-            if piece in candidate and regex.fullmatch(candidate):
+            if piece in candidate and matcher.matches(candidate):
                 return candidate
         return None
 
@@ -1019,7 +1021,7 @@ class SymbolResolver:
         used = (
             mention.name in words.words or mention.name in BUILTIN_WORDS
             if len(parts) == 1
-            else mention.name in words.dotted
+            else words.has_dotted(mention.name)
         )
         if used:
             return draft.set("ok", "used in tracked code")
@@ -1387,6 +1389,11 @@ class CommandResolver:
         if expansions is None:
             tasks.opaque.append(f"{config} includes {entry!r}, which expands to too many paths")
             return
+        if any(has_glob(expanded) and len(expanded) > MAX_GLOB_LENGTH for expanded in expansions):
+            tasks.opaque.append(
+                f"{config} includes a glob longer than {MAX_GLOB_LENGTH} characters, which the docs check does not expand"
+            )
+            return
         patterns = {
             posixpath.normpath(posixpath.join(base, expanded))
             for base in (owner, posixpath.dirname(config))
@@ -1394,12 +1401,12 @@ class CommandResolver:
         }
         tracked = self.ctx.repo.tracked
         for pattern in sorted(patterns):
-            regex = glob_regex(pattern) if has_glob(pattern) else None
+            matcher = path_glob(pattern) if has_glob(pattern) else None
             for rel in sorted(tracked):
-                if regex is not None:
-                    if regex.fullmatch(rel):
+                if matcher is not None:
+                    if matcher.matches(rel):
                         self._task_file(tasks, rel, posixpath.basename(rel))
-                    elif (head := next((d for d in _parents(rel) if regex.fullmatch(d)), None)) is not None:
+                    elif (head := next((d for d in _parents(rel) if matcher.matches(d)), None)) is not None:
                         self._task_file(tasks, rel, rel[len(head) + 1 :])
                 elif rel == pattern:
                     self._task_file(tasks, rel, posixpath.basename(rel))
@@ -1441,7 +1448,7 @@ class CommandResolver:
             pattern = _repo_dir(pattern.strip("/"))
             if "**" in pattern:
                 continue
-            if pattern == path or (has_glob(pattern) and glob_regex(pattern).fullmatch(path)):
+            if pattern == path or (has_glob(pattern) and path_glob(pattern).matches(path)):
                 return True
         return False
 
