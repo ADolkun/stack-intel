@@ -14,7 +14,7 @@ import bisect
 import re
 import threading
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
@@ -31,6 +31,14 @@ from stack_intel.doc_context import (
     is_local_host,
     prose_hosts_before_method,
     span_host_before_method,
+)
+from stack_intel.doc_regions import (
+    Marker,
+    Region,
+    RegionProblem,
+    find_regions,
+    marker_from_html,
+    misplaced_marker_lines,
 )
 from stack_intel.doc_rules import STAGE
 from stack_intel.problems import Problem, diagnostic
@@ -146,7 +154,11 @@ class Section:
 class DocFacts:
     """``anchors`` holds every heading slug plus every HTML ``id``/``name``.
     ``line_count`` is the number of source lines, as GitHub's plain view
-    numbers them. ``sections`` has one entry per heading, in order."""
+    numbers them. ``sections`` has one entry per heading, in order.
+    ``regions`` are the valid generated regions (``doc_regions``) and
+    ``region_problems`` the marker problems; the links, code spans, fences and
+    text runs inside a region are not collected, since the region's text is
+    compared as a whole."""
 
     headings: tuple[Heading, ...]
     anchors: frozenset[str]
@@ -156,6 +168,8 @@ class DocFacts:
     text_runs: tuple[TextRun, ...]
     line_count: int
     sections: tuple[Section, ...] = ()
+    regions: tuple[Region, ...] = ()
+    region_problems: tuple[RegionProblem, ...] = ()
 
     def external_host_at(self, line: int) -> str | None:
         index = bisect.bisect_right(self.sections, line, key=lambda section: section.start_line) - 1
@@ -427,6 +441,8 @@ class _Collector:
         self.section_tops: list[int] = []
         self.host_cues: list[tuple[int, HostCue]] = []
         self.row_links: list[str] = []
+        self.markers: list[Marker] = []
+        self.misplaced: list[int] = []
 
     def html(self, snippet: str, first_line: int) -> None:
         scan = _scan_html(snippet)
@@ -537,16 +553,25 @@ class _Collector:
             out.append(Section(self.section_paths[index], heading.line, end, active[1] if active is not None else None))
         return tuple(out)
 
-    def facts(self, line_count: int) -> DocFacts:
+    def facts(self, line_count: int, lines: Sequence[str]) -> DocFacts:
+        regions, region_problems = find_regions(self.markers, lines, self.misplaced)
+
+        def outside[T](items: Iterable[T], line: Callable[[T], int]) -> tuple[T, ...]:
+            return tuple(
+                item for item in items if not any(region.begin < line(item) < region.end for region in regions)
+            )
+
         return DocFacts(
             headings=tuple(self.headings),
             anchors=frozenset(self.anchors),
-            links=tuple(self.links),
-            code_spans=tuple(self.code_spans),
-            fences=tuple(self.fences),
-            text_runs=tuple(self.text_runs),
+            links=outside(self.links, lambda link: link.line),
+            code_spans=outside(self.code_spans, lambda span: span.line),
+            fences=outside(self.fences, lambda fence: fence.line),
+            text_runs=outside(self.text_runs, lambda run: run.line),
             line_count=line_count,
             sections=self.sections(line_count),
+            regions=regions,
+            region_problems=region_problems,
         )
 
 
@@ -597,9 +622,14 @@ def parse_markdown(text: str) -> DocFacts:
             collector.fences.append(fence)
             collector.fence_cues(fence.info, fence.lines, start)
         elif kind == "html_block" and token.map:
-            collector.html(token.content, token.map[0] + 1)
+            line = token.map[0] + 1
+            if (marker := marker_from_html(token.content, line, level=token.level)) is not None:
+                collector.markers.append(marker)
+            else:
+                collector.misplaced.extend(misplaced_marker_lines(token.content, line))
+                collector.html(token.content, line)
     lines = split_source_lines(text)
-    return collector.facts(len(lines) - (lines[-1] == ""))
+    return collector.facts(len(lines) - (lines[-1] == ""), lines)
 
 
 def decode_markdown(rel: str, data: bytes, *, stage: str = STAGE) -> tuple[str | None, Problem | None]:

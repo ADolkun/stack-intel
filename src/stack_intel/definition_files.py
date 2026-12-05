@@ -1,12 +1,14 @@
-"""A definition file (``package.json``, ``.npmrc``, makefile or mise file) the
+"""Command definition files (``package.json``, ``.npmrc``, makefile or mise
+file): which paths define the commands docs run, and ``Unreadable``, one the
 docs check could not read, decode or parse.
 
-It is not a run-level diagnostic: only the command mentions that depend on the
-file become ``not_checked``, with ``Unreadable.reason`` as the reason.
+``Unreadable`` is not a run-level diagnostic: only the command mentions that
+depend on the file become ``not_checked``, with ``Unreadable.reason`` as the reason.
 """
 
 from __future__ import annotations
 
+import posixpath
 from dataclasses import dataclass
 
 
@@ -28,3 +30,16 @@ def unreadable(rel: str, exc: BaseException) -> Unreadable:
     if isinstance(exc, OSError):
         return Unreadable(rel, exc.strerror or type(exc).__name__)
     return Unreadable(rel, str(exc) or type(exc).__name__)
+
+
+def is_definition_file(path: str) -> bool:
+    """A file that defines commands docs run: a package.json, a makefile or a mise config."""
+    from stack_intel.make_targets import MAKEFILE_NAMES
+
+    if posixpath.basename(path) in ("package.json", *MAKEFILE_NAMES):
+        return True
+    if "mise" not in path:
+        return False
+    from stack_intel.mise_tasks import config_file
+
+    return config_file(path) is not None

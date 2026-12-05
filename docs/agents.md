@@ -1,0 +1,171 @@
+# Agents
+
+An agent uses the tools its context names. A tool that is only installed is rarely called, so stack-intel generates the few lines that map a question to a tool: a block for `AGENTS.md`, two cards, and the MCP server instructions. All four come from one registry of questions and tools (`src/stack_intel/agent_card.py`), so they agree, and `doc-sync` keeps the files in step with the code.
+
+stack-intel answers what grep and the language server (LSP) cannot: which Python route a frontend call hits, which guards a route has, which routes a dependency guards, and whether docs and agent files still match the code. Navigation stays with LSP where LSP is better, and the texts say so.
+
+## What is generated
+
+| Text | Where | Read by | Budget |
+| --- | --- | --- | --- |
+| [Routing block](#the-routing-block) | the `agents` region of `AGENTS.md` | every session of an agent that reads `AGENTS.md` | 12 lines (blank lines not counted), 1,200 characters |
+| [Session card](#the-agent-cards) | `.stack-intel/agent-card.md` | a repository without the block, through a session hook | 700 characters |
+| [Subagent card](#the-agent-cards) | `.stack-intel/agent-card-subagent.json` | subagents that start without `AGENTS.md`, through a `SubagentStart` hook | 500 characters |
+| [MCP instructions](#mcp-server-instructions) | the server's `instructions` | an MCP client | 1,500 characters, the tool map in the first 512 |
+
+A row is rendered only when the config can serve it: a docs-only repository gets no route lines, and a repository without `[frontend]` no TypeScript.
+
+## The routing block
+
+Put two marker lines in `AGENTS.md` where the block belongs, then run `stack-intel doc-sync`:
+
+```markdown
+<!-- stack-intel:begin agents -->
+<!-- stack-intel:end agents -->
+```
+
+For a repository with `[backend]`, `[frontend]` and `[docs]` the block is:
+
+```markdown
+<!-- stack-intel:begin agents -->
+
+## Which tool answers what
+
+- Which backend handler a frontend call hits, and orphaned routes: stack-intel `route_match`, `route_unmatched`.
+- Which guards a route has, and which routes a dependency guards: stack-intel `di_deps`, `di_reverse`.
+- Whether docs and agent files still match the code: `stack-intel doc-check`.
+- What a change touches in docs and agent files: `stack-intel doc-impact`.
+- Definitions of a Python or TypeScript name in repository files: stack-intel `symbol_resolve`. References, callers, rename impact, types of expressions, errors while editing, every other language and installed packages: LSP.
+- LSP needs the Claude Code code-intelligence plugins for Python and TypeScript; confirm a no-references answer with `rg`.
+- A known identifier or literal: `rg` with a path.
+
+<!-- stack-intel:end agents -->
+```
+
+The block has a blank line around its heading and its list, the shape Prettier and markdownlint leave alone. `doc-check` ignores blank lines and trailing whitespace when it compares a region, so a formatter that spaces the block out or trims it never makes it `stale`.
+
+Claude Code reads `AGENTS.md` by itself only when there is no `CLAUDE.md`. With one, import it, so the block reaches every session:
+
+```markdown
+@AGENTS.md
+```
+
+The block is checked like any [generated region](docs-check.md#generated-regions): a hand edit inside it makes `doc-check` fail with `stale`, and `doc-sync` restores it. A symlinked `CLAUDE.md` that points to `AGENTS.md` works too.
+
+## The agent cards
+
+`doc-sync` writes both cards under `.stack-intel/`, from the same rows, shorter:
+
+- `agent-card.md`: the session card, Markdown. A repository that has no block can print it at session start.
+- `agent-card-subagent.json`: the subagent card, already the JSON a `SubagentStart` hook prints (`hookSpecificOutput` with `additionalContext`), so the hook is a `cat` of the file. A hook that prints it tells a subagent the tools without relying on `CLAUDE.md` or `AGENTS.md` reaching it.
+
+Commit them. `doc-check` compares each with what `doc-sync` would write and fails with `stale` when they differ.
+
+## MCP server instructions
+
+`stack-intel mcp` sends instructions built for the repository's config. The first 512 characters map each question to a tool by its exact name, because Codex documents that the first 512 characters of server instructions matter, and a client that defers its tools leans on the start of the instructions to decide what to search for; a tool the agent never saw named is not used. The rest says what stays with LSP and warns that an orphan marked `confirmed` is evidence, not proof: check a candidate with `rg` for strings and non-call references. Each tool's description opens with the question it answers.
+
+## Navigation
+
+References, callers, rename impact, the type at a position and errors while editing are LSP's, for every language; so is everything in a language other than Python and TypeScript, and so is a definition inside an installed package. stack-intel answers definitions of a name in repository files (`symbol_resolve`). The texts do not route rename edits: Claude Code's LSP tool has none, so an agent renames by editing and checks the old name with `rg`. Which provider answers which question is one table in the registry (`PROVIDES`): moving a question changes the generated lines and nothing else. The block tells the agent to install the Claude Code code-intelligence plugins for the languages the config has, and to confirm a no-references answer with `rg`.
+
+## Keeping it current
+
+```sh
+stack-intel doc-sync            # write the card files and every region
+stack-intel doc-sync --check    # fail when something would change
+stack-intel doc-check           # also reports a stale region or card as `stale`
+```
+
+Run `doc-sync` after upgrading stack-intel: a new version can change the text, and the check then says `stale` with that fix. The output is deterministic, so a second run changes nothing. See [`doc-sync`](commands.md#doc-sync) for what it writes and refuses.
+
+`[agents] launcher` sets the command prefix the texts show for the CLI (default `stack-intel`); see [Configuration](configuration.md#agents).
+
+## Git hooks (lefthook)
+
+A hook stops the break before it is committed, which an agent's reminder cannot. [lefthook](https://lefthook.dev) runs two commands:
+
+```yaml
+output: [failure, execution_out]
+pre-commit:
+  commands:
+    stack-intel-doc-impact:
+      run: uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel doc-impact --staged --fail-on-broken
+pre-push:
+  commands:
+    stack-intel-doc-check:
+      run: out=$(uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel doc-check 2>&1) || { printf '%s\n' "$out"; exit 1; }
+```
+
+Put it in `lefthook.yml` (merge the two hooks into one you already have). The launcher is the one [Install](install.md#install-and-launch) gives for hooks and CI, which runs the version your repository pins; any launcher from that page works in its place, and so does the one `[agents] launcher` names.
+
+- **Pre-commit** runs [`doc-impact --staged`](docs-check.md#docs-impact). It lists the docs and agent-file references the staged change touches, and fails only on `broken` ones: a reference that resolved before the change and no longer does, with the line `Fix:` that repairs it. A change that touches no doc ends after reading git (about 0.13 s).
+- **Pre-push** runs the full [`doc-check`](docs-check.md), which also catches what a commit did not touch.
+- **Silent when clean.** `output: [failure, execution_out]` prints a command's output, and nothing else, so a run that finds nothing prints nothing. `doc-impact` prints only what it found, so a commit that passes with impacts (a `changed` line, or `broken` lines it did not fail on) shows them, at most 20 lines. `doc-check` prints a summary even when clean, so the pre-push command holds its output back and prints it only when the check fails.
+- **Unrelated work in progress cannot block a commit.** When the work tree holds a change the index lacks (unstaged or untracked) to a doc or agent file, a Python file, a frontend script, a command definition file (`package.json`, a makefile, a mise file), or a deleted or renamed path, `--staged --fail-on-broken` lists the impacts but does not fail, and says `unstaged_changes_present` on standard error: the work tree is not what the commit will hold, so the docs `doc-impact` reads are not the commit's. A commit is blocked only on breakage the staged change proves. The pre-push `doc-check` still checks what is committed.
+- **Partly staged files** are fine: lefthook hides the unstaged hunks of a partly staged file while the pre-commit commands run and restores them afterwards, so `doc-impact` reads the staged content. Untracked files stay visible.
+
+Budgets, with the time measured on this repository (14 docs) and on a large FastAPI and React repository (62 docs, about 1,700 tracked files), on an Apple M-series laptop, through `uv run stack-intel` from an environment that was already synced (the `uv run` start is included, about 0.04 s):
+
+| Hook | Budget (warm) | This repository | Large repository |
+| --- | --- | --- | --- |
+| pre-commit, nothing staged that can matter | none: it reads git only | 0.13 s | 0.12 s |
+| pre-commit, a doc staged | 1.5 s | 1.3 s | about 7 s |
+| pre-push | 2.5 s | 1.3 s | about 7 s |
+
+Every run analyzes the repository again, because stack-intel keeps no analysis between runs yet. The two large-repository times are over budget until it does; the budgets are met on this repository.
+
+**Install** once per clone:
+
+```sh
+uv tool install lefthook    # or: brew install lefthook, npm install --save-dev lefthook
+lefthook install            # writes .git/hooks/pre-commit and pre-push
+```
+
+Install lefthook with `uv tool install`, not `uvx`: the hook needs a command that stays on disk. Three things to know:
+
+- **A hook that cannot find lefthook lets the commit through.** The script `lefthook install` writes looks for `lefthook` on `PATH`, then at the path of the binary that installed it, then in the package managers it knows (`node_modules`, `go tool`, `bundle`, `yarn`, `pnpm`, `uv run`, `mise`, `devbox`, and others). When no lefthook is found (the tool was uninstalled, or an upgrade moved its environment), it prints `Can't find lefthook in PATH` and exits 0, so the hooks silently stop. Reinstall lefthook and run `lefthook install` again.
+- **Worktrees share the hooks.** `lefthook install` writes into the repository's common git directory, so every worktree of the clone runs the hooks. A worktree whose files have no `lefthook.yml` prints a "No config files" note and commits normally.
+- **`LEFTHOOK=0 git commit`** skips the hooks for one commit, and `lefthook run pre-commit --no-auto-install` runs the hook by hand. Without `--no-auto-install`, `lefthook run` also writes the git hooks and `.git/info/lefthook.checksum`, which in a worktree turns them on for every worktree.
+
+## CI
+
+CI is the layer nobody can skip. Check out the full history, gate on `doc-check`, and write the change's impacts to the job summary:
+
+```yaml
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@<full commit sha> # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@<full commit sha> # v10
+      - run: uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel doc-check
+      - name: Doc impact
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
+```
+
+- **`fetch-depth: 0`** gives the history that a removed-name proof, a rename fix and the base of `doc-impact` read. A shallow clone still works: every verdict that needs history keeps the status it has without it, and `doc-impact` reports `history_unavailable` and lists nothing.
+- **`doc-check` is the gate.** It fails the job on a finding, and each finding names its fix.
+- **The impact table is advisory.** Without `--fail-on-broken` the step exits 0, `continue-on-error` keeps a failure of the step itself from blocking the pull request, and `timeout-minutes` stops a hang from failing the job through its own timeout. `!cancelled()` makes the step run after a failed check too, which is when a pull request most needs the list of what it broke; a bare `if:` carries an implicit `success() &&` and would skip it. It prints nothing when the change touches no doc, so most summaries stay empty. A pull request that renames a documented function shows the docs and agent-file lines that name it, `broken` first.
+- **The base name goes through `env`**, not into the command line: a branch name is attacker-controlled text, and `${{ }}` in a `run:` line would be pasted into the shell.
+- **Pin each action to a full commit SHA** with the version in a comment, as this repository's own [workflow](https://github.com/ADolkun/stack-intel/blob/main/.github/workflows/ci.yml) does.
+
+## Sizes
+
+The budgets above are tested in characters for every config shape (docs only, backend only, frontend only, both), for the launchers `stack-intel` and `uv run stack-intel`, and for each state of the provider table: navigation as it is today, references, callers and rename impact moved to stack-intel for Python, and moved for both languages. In every state the subagent card stays within 500 characters and every tool name stays within the first 512 characters of the instructions. The subagent card is the tightest: it lists only what stack-intel answers and sends everything else to LSP and `rg` in one line. A launcher much longer than `uv run stack-intel` grows the texts; `doc-sync` writes them anyway and warns on standard error when one goes over its budget.

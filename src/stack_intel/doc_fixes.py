@@ -19,6 +19,7 @@ from urllib.parse import quote, unquote
 
 from stack_intel.code_words import CodeWords
 from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
+from stack_intel.doc_regions import DEFAULT_STALE_FIX
 from stack_intel.doc_resolvers import CommandResolver, Draft, ResolutionContext, RouteResolver
 from stack_intel.doc_rules import (
     BROKEN_STATUSES,
@@ -109,6 +110,8 @@ class FixBuilder:
             ("route", "ambiguous"): self._ambiguous,
             ("symbol", "missing"): self._symbol,
             ("command", "missing"): self._command,
+            ("region", "stale"): lambda draft: draft.fix or DEFAULT_STALE_FIX,
+            ("region", "invalid_region"): lambda draft: draft.fix or "fix or delete the marker",
         }
 
     def apply(self, drafts: Iterable[Draft]) -> None:
