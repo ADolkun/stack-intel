@@ -45,7 +45,7 @@ def test_envelope_stacks_banners_and_stamps_the_payload() -> None:
     parts = text.split("\n\n")
     assert parts[0] == presenters.STALE_CODE_WARNING
     assert parts[1] == "⚠ INCOMPLETE — 1 file could not be read; counts may be undercounts."
-    assert parts[2].startswith("ⓘ 1 analysis limitation(s) (opaque_router_call)")
+    assert parts[2].startswith("ⓘ may affect this answer: opaque_router_call at ")
     assert parts[3] == "BODY"
 
     payload = json.loads(presenters.envelope(body, "json", stale=True, analysis=analysis))
@@ -54,7 +54,7 @@ def test_envelope_stacks_banners_and_stamps_the_payload() -> None:
         "schema_version": 3,
         "complete": False,
         "diagnostics": [diag],
-        "analysis_limitations": [lim],
+        "analysis_limitations": [{**lim, "relevant": True}],
         "analyzer_code_stale": True,
         "analyzer_code_unconfirmed": [],
     }
@@ -239,7 +239,7 @@ def test_di_reverse_text_shows_alias_and_name_match_note() -> None:
     result = queries.di_reverse(_di(), "_require_list_access", limit=None)
     body = presenters.di_reverse(result)
     assert body.text.startswith("Matched on alias '_require_list_access'")
-    assert "(route decorator: require_any_permission(…) [as _require_list_access])" in body.text
+    assert "← route decorator: require_any_permission(…) [as _require_list_access]" in body.text
     assert body.payload["groups"][0]["dependency"]["id"] == PERM
     assert body.payload["route_count"] == 1
 
@@ -653,7 +653,7 @@ def test_route_frontend_missing_bounds_the_routes_it_lists() -> None:
 
 def test_omitted_note_can_name_a_shared_limit() -> None:
     assert presenters.omitted_note(0, 1, "routes", limit_for_all=5) == (
-        "... showing 0 of 1 routes; pass limit=5 (or null) to see all"
+        "… 1 more routes; pass limit=5 (or null) to see all"
     )
 
 
@@ -847,9 +847,10 @@ def test_doc_refs_doc_text_has_links_references_and_inbound_blocks(doc_report) -
         "Links (3):",
     ]
     assert "  docs/a.md:9  link  nope.md  missing (docs/nope.md does not exist)" not in lines, "limited to 1"
-    assert "  ... showing 1 of 3 links; pass limit=3 (or null) to see all" in lines
+    assert any(line.startswith("  … 2 more links; pass limit=3 (or null) to see all") for line in lines)
     assert "References (9):" in lines and "Linked from (3):" in lines
-    assert lines[-2:] == ["  docs/README.md:3", "  ... showing 1 of 3 links; pass limit=3 (or null) to see all"]
+    assert lines[-1].startswith("  … 2 more links; pass limit=3 (or null) to see all")
+    assert lines[-2] == "  docs/README.md:3"
     plan = _doc_refs(doc_report, doc="docs/plans/p.md").text
     assert "Reachability: outside the orphan check." in plan
     missing = _doc_refs(doc_report, doc="docs/nope.md").text
@@ -899,12 +900,19 @@ def test_a_doc_reply_points_its_limitations_at_the_json_only(tmp_path: Path) -> 
     reply does not send the reader there; other replies still do."""
     report = doc_lookup_report(tmp_path / "repo", route_limitations=[limitation()])
     result = doc_queries.doc_refs_lookup(report, route="/items/{id}/checkout", limit=None)
+    many = [
+        limitation(kind) for kind in ("opaque_router_call", "asgi_mount", "router_include_cycle", "unresolved_include")
+    ]
+    many = [{**lim, "file": "backend/service_backend/" + "d" * 40 + ".py"} for lim in many]
     text = presenters.envelope(doc_presenters.doc_refs(result), "text", stale=False, analysis=result.analysis)
-    assert text.splitlines()[0] == "ⓘ 1 analysis limitation(s) (opaque_router_call); details: output_format='json'"
-    other = presenters.envelope(
-        presenters.Body("x", {}), "text", stale=False, analysis={"analysis_limitations": [limitation()]}
+    assert text.splitlines()[0].startswith("ⓘ may affect this answer: opaque_router_call at ")
+    crowded = presenters.envelope(
+        presenters.Body("x", {}), "text", stale=False, analysis={"analysis_limitations": many}
     )
-    assert other.splitlines()[0].endswith("details: status or output_format='json'")
+    assert crowded.splitlines()[0].endswith("more in status")
+    docs_reply = presenters.Body("x", {}, limitations_in_status=False)
+    docs_crowded = presenters.envelope(docs_reply, "text", stale=False, analysis={"analysis_limitations": many})
+    assert docs_crowded.splitlines()[0].endswith("more in output_format='json'")
 
 
 def test_the_doc_check_body_text_is_its_finding_lines_only(tmp_path: Path) -> None:
