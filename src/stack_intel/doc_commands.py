@@ -260,7 +260,7 @@ def _commands(line: str, state: _LineState) -> Iterator[_Command]:
         redirect_target = False
         if words and words[0] in ("cd", "pushd", "popd"):
             cwd = _join_dir(cwd, _unquote(words[1])) if len(words) == 2 and words[0] != "popd" else _LOST
-            state.moved = True
+            state.moved = state.moved or not stack
         elif words and words[0] == "export":
             state.env.update(_assignment(word) for word in words[1:] if not word.startswith("-"))
         elif words:

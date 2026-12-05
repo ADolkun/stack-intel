@@ -284,6 +284,11 @@ def _fence(text: str) -> list[tuple[int, str, str, str]]:
             "git clone https://example.com/tool && cd tool\nmake install",
             [(1, "install", "unproven", "make install")],
         ),
+        ("(cd web && npm ci)\nmake lint", [(1, "lint", "check", "make lint")]),
+        (
+            "(cd web; pushd x; popd) && make lint\nmake test",
+            [(0, "lint", "check", "make lint"), (1, "test", "check", "make test")],
+        ),
         ("mkdir build && cd build\nmake", []),
         ("cd web\nnpm run build", [(1, "build", "unproven", "npm run build")]),
         ("pushd web\nmake lint\npopd", [(1, "lint", "unproven", "make lint")]),
