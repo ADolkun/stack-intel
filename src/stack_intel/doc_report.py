@@ -160,6 +160,8 @@ class DocReport:
     # Package directory → the names its `__init__.py` binds, as the check
     # used them, so the lookup qualifies dotted names the same way.
     package_bindings: Mapping[str, frozenset[str]] = NO_BINDINGS
+    # References of the generated files (the agent cards), which are not docs of the report.
+    file_references: tuple[Reference, ...] = ()
 
     @property
     def diagnostics(self) -> list[Problem]:
@@ -176,6 +178,7 @@ class DocReport:
     def references(self) -> Iterator[Reference]:
         for entry in self.docs.values():
             yield from entry.references
+        yield from self.file_references
 
     def reference_counts(self) -> dict[str, dict[str, int]]:
         """``{kind: {status: count}}``."""
@@ -222,6 +225,8 @@ _MESSAGE_HEADS: Mapping[tuple[str, str], str] = {
     ("route", "unmounted"): "route not mounted",
     ("symbol", "missing"): "symbol not found",
     ("command", "missing"): "command not found",
+    ("region", "stale"): "stale generated text",
+    ("region", "invalid_region"): "invalid generated region",
 }
 
 

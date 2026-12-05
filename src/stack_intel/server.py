@@ -39,6 +39,7 @@ from mcp.types import CallToolResult, InputRequiredResult, TextContent
 from pydantic import Field, ValidationError
 
 from stack_intel import (
+    agent_card,
     analysis_runtime,
     doc_presenters,
     doc_queries,
@@ -92,6 +93,10 @@ class _StrictServer(MCPServer):
     The raw arguments are only visible here, before that model runs, so both
     become the documented `invalid_argument` body."""
 
+    def set_instructions(self, text: str) -> None:
+        """Replace the instructions the client receives (``agent_card.render_instructions``)."""
+        self._lowlevel_server.instructions = text
+
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
@@ -136,26 +141,7 @@ def _argument_error(body: presenters.Body, arguments: dict[str, Any]) -> CallToo
     return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True)
 
 
-mcp = _StrictServer(
-    "stack-intel",
-    instructions=(
-        "Static analysis of this repository's FastAPI backend and TypeScript frontend; "
-        "caches refresh themselves on file and config changes.\n"
-        "- di_deps / di_reverse: FastAPI Depends chains for a route and the blast radius of a "
-        "dependency, including app, router, include_router and route-decorator guards, identified "
-        "by module:qualname.\n"
-        "- route_match / route_unmatched: frontend API call to backend handler, and orphans on "
-        "either side.\n"
-        "- jsx_usage: <Component> render sites.\n"
-        "- symbol_resolve: which definition a same-name symbol means, and the Protocol methods a "
-        "Python class's calls typed as a Protocol resolve to.\n"
-        "- doc_refs: docs that mention a file, route or symbol, and a doc's links and code "
-        "references with whether each still exists.\n"
-        "- status: health, staleness, toolchain, analysis limitations.\n"
-        "For general references, call hierarchy and text search, use the repository's other "
-        "code-navigation tools (see AGENTS.md)."
-    ),
-)
+mcp = _StrictServer("stack-intel", instructions=agent_card.render_instructions(None))
 
 # Set by `configure` (`stack-intel mcp`) before the server runs.
 runtime: AnalysisRuntime | None = None
@@ -346,9 +332,10 @@ def di_deps(
     limit: Limit = None,
     output_format: OutputFormat = "text",
 ) -> str:
-    """FastAPI dependency chain for a route: app, router and include guards,
-    route-decorator guards, handler parameters, and the transitive closure. With
-    no handler or path, lists every dependency target. Lines are `def` lines.
+    """Which guards and dependencies does a FastAPI route have? The dependency
+    chain of a route: app, router and include guards, route-decorator guards,
+    handler parameters, and the transitive closure. With no handler or path,
+    lists every dependency target. Lines are `def` lines.
 
     Args:
         handler: Handler short name ("create_item") or its module:qualname id.
@@ -388,8 +375,9 @@ def di_reverse(
     limit: Limit = DEFAULT_LIMIT,
     output_format: OutputFormat = "text",
 ) -> str:
-    """Blast radius: every route using a dependency, labelled direct, route
-    decorator, router, app or transitive, with each handler's `def` line.
+    """Which routes does a FastAPI dependency guard? The blast radius: every
+    route using it, labelled direct, route decorator, router, app or transitive,
+    with each handler's `def` line.
 
     Matches an exact module:qualname id, then an exact short name, then an exact
     alias. A name defined in several modules returns one group per definition.
@@ -428,7 +416,9 @@ def route_match(
     limit: Limit = DEFAULT_LIMIT,
     output_format: OutputFormat = "text",
 ) -> str:
-    """Match a frontend API call to its backend handler, or the reverse.
+    """Which backend handler does a frontend API call hit, and which frontend
+    calls reach a handler? Matches a frontend API call to its backend handler,
+    or the reverse.
 
     With no arguments, returns a coverage summary. A handler, function or path
     that exists but is unmatched falls back to the orphan lists. Backend lines
@@ -472,10 +462,11 @@ def route_unmatched(
     limit: Limit = DEFAULT_LIMIT,
     output_format: OutputFormat = "text",
 ) -> str:
-    """List orphaned routes: backend handlers with no frontend consumer, or
-    frontend calls pointing at no backend route. Needs Node.js or Bun, and
-    TypeScript, for every side, because without the frontend every route would
-    look unused.
+    """Which backend routes have no frontend consumer, and which frontend calls
+    point at no backend route? Lists the orphans of either side; treat them as
+    candidates, since a string or a non-call reference can still use a route.
+    Needs Node.js or Bun, and TypeScript, for every side, because without the
+    frontend every route would look unused.
 
     Args:
         side: "backend", "frontend", or "both" (default).
@@ -501,9 +492,10 @@ def route_unmatched(
 
 @_tool
 def status(load_counts: bool = False, output_format: OutputFormat = "text") -> str:
-    """Server health: completeness, cache freshness, stale analyzer code, git SHA,
-    Python, the config, the frontend toolchain (Node.js or Bun, and TypeScript),
-    diagnostics and analysis limitations.
+    """Is the server healthy and its analysis complete? Reports completeness,
+    cache freshness, stale analyzer code, git SHA, Python, the config, the
+    frontend toolchain (Node.js or Bun, and TypeScript), diagnostics and
+    analysis limitations.
 
     Args:
         load_counts: If true, run DI and routes to include their counts. Each
@@ -527,10 +519,11 @@ def jsx_usage(
     include_tests: bool = False,
     output_format: OutputFormat = "text",
 ) -> str:
-    """Every JSX render site of a component (`<Comp/>`, `<Comp>…</Comp>`) with
-    file:line:column, tag kind and parent function, from the TypeScript parser.
-    Scans .tsx, .jsx, .js, .mjs and .cjs files git sees. Needs Node.js or Bun, and
-    TypeScript.
+    """Where is a React component rendered? Every JSX render site of a component
+    (`<Comp/>`, `<Comp>…</Comp>`) with file:line:column, tag kind and parent
+    function, from the TypeScript parser.
+    Scans .tsx, .jsx, .js, .mjs and .cjs files git sees. Needs Node.js or Bun,
+    and TypeScript.
 
     Args:
         component_name: Exact tag name ("DataTable", "Ctx.Provider").
@@ -579,11 +572,13 @@ def symbol_resolve(
     limit: Limit = DEFAULT_LIMIT,
     output_format: OutputFormat = "text",
 ) -> str:
-    """Which definition a symbol name means: ranked candidates across the
-    repository's Python and frontend TypeScript/JavaScript (.ts, .tsx, .mts, .cts, .js, .jsx,
-    .mjs, .cjs) with file, line range, kind, scope, signature and score. A
-    Python method also names the Protocol methods that calls typed as a
-    Protocol resolve to (LSP files those calls there, not under the class).
+    """Where is a Python or TypeScript name defined, and which definition does
+    a same-name symbol mean? Ranked candidates across the repository's Python
+    and frontend TypeScript/JavaScript (.ts, .tsx, .mts, .cts, .js, .jsx, .mjs,
+    .cjs) with file, line range, kind, scope, signature and score. A Python
+    method also names the Protocol methods that calls typed as a Protocol
+    resolve to (LSP files those calls there, not under the class). Repository
+    files only: references and callers are the language server's.
 
     Args:
         name: Exact symbol name ("DataTable", "list_items").
@@ -625,9 +620,10 @@ def doc_refs(
     limit: Limit = DEFAULT_LIMIT,
     output_format: OutputFormat = "text",
 ) -> str:
-    """Docs that mention a file, route or symbol, with the line and whether
-    each mention still matches the code; or, for a doc, its links, code
-    references and the docs linking to it. Give exactly one argument.
+    """Which docs mention a file, route or symbol, and does each mention still
+    match the code? Lists the docs with the line and the status; or, for a doc,
+    its links, code references and the docs linking to it. Give exactly one
+    argument.
 
     Args:
         file: Repository path of a file or directory; need not exist, so the
@@ -698,8 +694,9 @@ def doc_refs(
 
 @_tool
 def refresh(output_format: OutputFormat = "text") -> str:
-    """Drop every cache and rebuild DI and routes. Troubleshooting only: caches
-    already refresh themselves on source and config changes. Does not reload
+    """Rebuild every cache, to troubleshoot a stale answer: drops every cache
+    and rebuilds DI and routes. Caches already refresh themselves on source and
+    config changes. Does not reload
     analyzer code (restart the server for that).
 
     Args:
@@ -724,5 +721,6 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace, context: CliContext) -> int:
     configure(context.repo_root, ConfigFile.locate(context.repo_root, args.config))
+    mcp.set_instructions(agent_card.render_instructions(context.config))
     mcp.run(transport="stdio")
     return 0
