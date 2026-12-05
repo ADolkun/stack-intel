@@ -783,6 +783,23 @@ def test_class_bodies_and_match_patterns_read_a_lazy_import_at_import(tmp_path: 
     ]
 
 
+@pytest.mark.parametrize(
+    ("body", "index", "conditional"),
+    [
+        ("    x = a\n    a = 1\n", 1, False),
+        ("    a = 1\n    x = a\n", None, True),
+        ("    if X:\n        a = 1\n    x = a\n", 1, True),
+    ],
+    ids=["read-before-binding", "read-after-binding", "binding-in-a-branch"],
+)
+def test_a_class_binding_hides_the_module_name_only_after_it(
+    tmp_path: Path, body: str, index: int | None, conditional: bool
+) -> None:
+    scope = lazy_scope(tmp_path, "from pkg import a\nclass C:\n" + body, {1})
+    (run,) = scope.import_targets()
+    assert (run.index, run.conditional) == (index, conditional)
+
+
 def test_a_lazy_name_a_function_may_rebind_through_global_only_maybe_runs_it(tmp_path: Path) -> None:
     scope = lazy_scope(tmp_path, "from pkg import a\ndef f():\n    global a\n    a = 1\nf()\na\n", {1})
     assert runs(scope) == [(3, ("pkg", "pkg.a"), True, 1, "keyword", 6)]

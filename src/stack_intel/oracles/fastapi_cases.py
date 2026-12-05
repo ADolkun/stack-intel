@@ -3559,6 +3559,35 @@ CASES["g129"] = _case(
     },
 )
 
+# g137: an import inside a loop body, after an include there. The next pass
+# runs the include again after the import, so FastAPI before 0.137 serves the
+# module's route through that second include.
+CASES["g137"] = _case(
+    "g137",
+    {
+        "shared.py": """
+            from fastapi import APIRouter
+            api = APIRouter()
+            """,
+        "admin.py": """
+            from .shared import api
+            @api.get("/admin/me")
+            def me(): return 1
+            """,
+        "main.py": """
+            from fastapi import FastAPI
+            from .shared import api
+            app = FastAPI()
+            passes = [1, 2]
+            while passes:
+                passes.pop()
+                app.include_router(api, prefix="/v")
+                from . import admin  # noqa
+            """,
+    },
+    allow=frozenset({"conditional_router_mount", "conditional_import"}),
+)
+
 # Lazy imports (PEP 810) need Python 3.15: the ``lazy`` keyword is a syntax
 # error before it, and older interpreters ignore ``__lazy_modules__``.
 _LAZY_INEXACT: dict[str, frozenset[str]] = {}
@@ -3827,6 +3856,42 @@ if sys.version_info >= (3, 15):
         },
     )
 
+    # g138: a ``def``'s defaults run before its decorator registers the route,
+    # so the lazily imported module's route comes first; a class reads the
+    # module's name before the class binds its own.
+    CASES["g138"] = _case(
+        "g138",
+        {
+            "shared.py": """
+                from fastapi import APIRouter
+                api = APIRouter()
+                """,
+            "admin.py": """
+                from .shared import api
+                @api.get("/admin/me")
+                def me(): return 1
+                def dep(): return 1
+                """,
+            "other.py": """
+                from .shared import api
+                @api.get("/other")
+                def other(): return 1
+                """,
+            "main.py": """
+                from fastapi import Depends, FastAPI
+                from .shared import api
+                lazy from . import admin, other
+                @api.get("/admin/{id}")
+                def by_id(id: str, d=Depends(admin.dep)): return 1
+                class Settings:
+                    seen = other
+                    other = None
+                app = FastAPI()
+                app.include_router(api)
+                """,
+        },
+    )
+
 # Cases where FastAPI builds what the analysis cannot read from source (a
 # constructor override, routes=, a method bound to a name, a value changed in
 # place or handed on, a loop, recursion, a call past the call chain budget,
@@ -3902,4 +3967,6 @@ INEXACT_LIVE: dict[str, frozenset[str]] = {
     "g117": frozenset({"deferred_route_registration"}),
     # go() runs later() a second time without a call the analysis follows.
     "g122": frozenset({"deferred_route_registration"}),
+    # The live include in the loop serves the route once per pass.
+    "g137": frozenset({"conditional_router_mount"}),
 }

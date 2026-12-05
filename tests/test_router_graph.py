@@ -1596,6 +1596,83 @@ def test_an_eager_import_inside_a_statement_after_an_include_is_not_copied(tmp_p
     assert limits(model) == []
 
 
+@pytest.mark.parametrize(
+    "loop",
+    [
+        "for prefix in ('/v1', '/v2'):\n",
+        "while os.environ.get('MORE'):\n",
+        "with contextlib.nullcontext():\n    for prefix in ('/v1', '/v2'):\n",
+    ],
+    ids=["for", "while", "for-in-with"],
+)
+def test_an_import_inside_a_loop_body_runs_before_the_loop(tmp_path: Path, loop: str) -> None:
+    """The next pass runs the code before the import again, after the import:
+    FastAPI before 0.137 copies the module's routes on that pass."""
+    indent = "        " if loop.startswith("with") else "    "
+    model = build(
+        tmp_path,
+        {
+            "pkg/api.py": "from fastapi import APIRouter\napi = APIRouter()\n",
+            "pkg/admin.py": "from .api import api\n@api.get('/admin/me')\ndef me(): ...\n",
+            "pkg/main.py": "import contextlib\nimport os\nfrom fastapi import FastAPI\nfrom .api import api\n"
+            "app = FastAPI()\n"
+            + loop
+            + indent
+            + "app.include_router(api, prefix='/v')\n"
+            + indent
+            + "from . import admin  # noqa\n",
+        },
+    )
+    assert [(r.path, r.mount) for r in model.routes] == [("/v/admin/me", "conditional")]
+
+
+def test_an_import_in_a_loop_else_runs_after_the_loop_body(tmp_path: Path) -> None:
+    """The else block runs once, after the last pass, so nothing before it runs again."""
+    model = build(
+        tmp_path,
+        {
+            "pkg/api.py": "from fastapi import APIRouter\napi = APIRouter()\n",
+            "pkg/admin.py": "from .api import api\n@api.get('/admin/me')\ndef me(): ...\n",
+            "pkg/main.py": "from fastapi import FastAPI\nfrom .api import api\napp = FastAPI()\n"
+            "for _ in range(2):\n    app.include_router(api, prefix='/v')\nelse:\n    from . import admin  # noqa\n",
+        },
+    )
+    assert [r.path for r in model.routes] == []
+
+
+def test_a_lazy_read_in_a_def_header_runs_before_its_decorator_registers(tmp_path: Path) -> None:
+    """Defaults and decorator expressions are evaluated before the decorator is
+    applied, so the lazily imported module registers first."""
+    model = build_lazy(
+        tmp_path,
+        {
+            "pkg/api.py": "from fastapi import APIRouter\napi = APIRouter()\n",
+            "pkg/admin.py": "from .api import api\n@api.get('/admin/me')\ndef me(): ...\ndef dep(): ...\n",
+            "pkg/main.py": "from fastapi import Depends, FastAPI\nfrom .api import api\nfrom . import admin\n"
+            "@api.get('/admin/{id}')\ndef f(id: str, d=Depends(admin.dep)): ...\n"
+            "app = FastAPI()\napp.include_router(api)\n",
+        },
+        {"pkg.main": {3}},
+        include_model=LIVE,
+    )
+    assert [r.path for r in model.routes] == ["/admin/me", "/admin/{id}"]
+
+
+def test_a_lazy_read_in_the_statement_of_an_include_runs_before_it(tmp_path: Path) -> None:
+    """Python may evaluate the read first (the test of a conditional expression)."""
+    model = build_lazy(
+        tmp_path,
+        {
+            "pkg/api.py": "from fastapi import APIRouter\napi = APIRouter()\n",
+            "pkg/admin.py": "from .api import api\n@api.get('/admin')\ndef admin(): ...\nX = 1\n",
+            "pkg/main.py": "from fastapi import FastAPI\nfrom .api import api\nfrom . import admin\napp = FastAPI()\n"
+            "r = app.include_router(api) if admin.X else None\n",
+        },
+        {"pkg.main": {3}},
+    )
+    assert [(r.path, r.mount) for r in model.routes] == [("/admin", "conditional")]
+
+
 def test_a_long_chain_of_re_exports_resolves_without_deep_recursion(tmp_path: Path) -> None:
     hops = 400
     files = {"pkg/__init__.py": "", "pkg/m0.py": "from fastapi import APIRouter\nrouter = APIRouter()\n"}
