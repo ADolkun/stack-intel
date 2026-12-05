@@ -929,6 +929,7 @@ class RouteResolver:
             draft = self.match_tail(draft, mention.method, tail)
         else:
             draft = self.match(draft, mention.method, mention.path)
+        draft = self._defer_to_catch_all(draft, mention.method, mention.path)
         if not self.ctx.config.backend_configured and draft.status != "frontend":
             draft.target, draft.defined_in = None, ()
             return draft.set("not_checked", "no [backend] table", checked=False)
@@ -966,6 +967,20 @@ class RouteResolver:
             return self._catching([mention_segments(tail)])
         written, added = self._variants(path)
         return self._catching([*written, *added])
+
+    def _defer_to_catch_all(self, draft: Draft, method: str | None, path: str) -> Draft:
+        """A route that fits only with another method or a word in a parameter
+        is no failure when a catch-all with the mention's method takes the
+        path: the server answers it, and the doc may mean that."""
+        if draft.status not in ("method_differs", "weak_param"):
+            return draft
+        compatible = [row for row in self.catching(path) if methods_compatible(method, row.method)]
+        if not compatible:
+            return draft
+        draft.target, draft.defined_in = None, ()
+        return draft.set(
+            "not_checked", f"served by the catch-all {compatible[0].display}, which serves any path", checked=False
+        )
 
     def _catch_all(self, draft: Draft, method: str | None, variants: Sequence[tuple[str, ...]]) -> Draft | None:
         """The last stage, when no other route fits: a route that starts with a

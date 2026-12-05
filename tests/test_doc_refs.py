@@ -3590,3 +3590,30 @@ def test_the_lookup_does_not_list_a_root_catch_all_as_a_definition(tmp_path: Pat
     definitions = lookup(report, route="POST /printers/test").definitions.items
     assert [(row["method"], row["path"]) for row in definitions] == [("POST", "/api/v1/printers/test")]
     assert lookup(report, route="GET /settings").definitions.items == []
+
+
+@pytest.mark.parametrize(
+    ("mention", "status"),
+    [
+        ("`GET /printers/42`", "not_checked"),
+        ("`GET /printers/new`", "not_checked"),
+        ("`GET /api/v1/printers/new`", "not_checked"),
+        ("`GET .../printers/new`", "not_checked"),
+        ("`DELETE /printers/42`", "method_differs"),
+    ],
+)
+def test_a_catch_all_with_the_mentions_method_takes_what_would_only_fit_another_method_or_a_word(
+    tmp_path: Path, mention: str, status: str
+) -> None:
+    routes = [
+        {"kind": "http", "file": "backend/app.py", "handler": "h", "line": line, **row}
+        for line, row in enumerate(
+            (
+                {"method": "GET", "path": "/{full_path:path}"},
+                {"method": "POST", "path": "/api/v1/printers/{printer_id}"},
+                {"method": "GET", "path": "/api/v1/printers"},
+            ),
+            start=1,
+        )
+    ]
+    assert catch_all_route(tmp_path, mention, routes=routes).status == status
