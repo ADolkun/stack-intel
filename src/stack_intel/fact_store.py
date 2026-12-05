@@ -1,0 +1,720 @@
+"""A content-addressed store of per-file facts, shared by every process of one user.
+
+Parsing is most of a cold run, and a file's facts depend only on its bytes and
+on the code that reads them. So each fact is kept under
+
+    (extractor, code, python, sha256 of the file's bytes)
+
+in one SQLite file in the cache directory (``ts_bridge.cache_dir``,
+``$STACK_INTEL_CACHE_DIR``), where the server, the hooks and the command line
+all find it.
+
+- **extractor** names the function that ran and everything else its answer
+  depends on (its options, a dependency's version), not the dispatcher above
+  it: the same bytes read as Python and as TypeScript are two rows.
+- **code** is the digest of every module of this package (``CodeIdentity``),
+  because extractors call helpers. The store is used only while the modules
+  this process loaded are the ones that digest was taken from.
+- **python** is the interpreter's full version: ``ast`` differs between
+  versions and the cache directory outlives an upgrade.
+
+A value is JSON and never holds a path: the same bytes at two paths share a
+row, and the reader attaches its own path. Results that carry a problem are
+not stored, since a problem names its file.
+
+Nothing here can make an analysis fail or answer wrongly:
+
+- a row is written in one transaction and carries a checksum over its key and
+  value, so a reader gets a whole row that belongs to its key or nothing;
+- a busy or locked database is a miss (reads) or a write tried again later,
+  never a wait and never a reset;
+- a file SQLite calls corrupt is moved aside and started again;
+- any other error turns the store off for the process.
+
+Rows not read for ``UNUSED_DAYS`` are deleted, and beyond ``MAX_BYTES`` of
+values the least recently read go first; both at most once a day.
+"""
+
+from __future__ import annotations
+
+import atexit
+import contextlib
+import dataclasses
+import functools
+import hashlib
+import json
+import math
+import os
+import sqlite3
+import sys
+import threading
+import time
+import types
+import typing
+from collections.abc import Callable, Iterator, Mapping
+from pathlib import Path
+from typing import Any, Literal
+
+from stack_intel import loaded_code, ts_bridge
+
+FILE_NAME = "facts-v1.sqlite"
+
+BUSY_TIMEOUT_S = 0.05
+BATCH_ROWS = 200
+BATCH_SECONDS = 0.25
+# A batch that could not be written (the database was busy) waits for the next
+# one; past this many rows the oldest are dropped.
+MAX_PENDING_ROWS = 5_000
+UNUSED_DAYS = 30
+MAX_BYTES = 200 * 1024 * 1024
+_DAY_S = 86_400
+
+State = Literal["unopened", "ok", "off"]
+
+_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS facts (
+        extractor TEXT NOT NULL,
+        code TEXT NOT NULL,
+        python TEXT NOT NULL,
+        content TEXT NOT NULL,
+        value TEXT NOT NULL,
+        checksum BLOB NOT NULL,
+        used INTEGER NOT NULL,
+        PRIMARY KEY (extractor, code, python, content)
+    )""",
+    "CREATE INDEX IF NOT EXISTS facts_used ON facts (used)",
+    "CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value INTEGER NOT NULL)",
+)
+_CORRUPT_CODES = frozenset({sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB})
+# A value that is not JSON, or is JSON of another shape than its reader expects.
+DECODE_ERRORS: tuple[type[Exception], ...] = (ValueError, TypeError, KeyError, IndexError, RecursionError)
+
+
+def python_identity() -> str:
+    version = sys.version_info
+    number = f"{version.major}.{version.minor}.{version.micro}"
+    return f"{sys.implementation.name}-{number}-{version.releaselevel}{version.serial}"
+
+
+@dataclasses.dataclass(frozen=True)
+class CodeIdentity:
+    """Which code computed a fact: ``digest`` over every module file of the
+    package as it is on disk, and each file's own digest (``files``).
+
+    The digest describes the running process only while every module it
+    loaded was compiled from those bytes (``describes``, against
+    ``loaded_code.IMPORTED``). After an edit a long-lived server still runs
+    what it loaded, and a module it imports later comes from the new bytes:
+    that mix has no digest, so the store is not used."""
+
+    digest: str
+    files: Mapping[Path, str]
+
+    @classmethod
+    def of_package(cls, package_dir: Path = loaded_code.PACKAGE_DIR) -> CodeIdentity:
+        files: dict[Path, str] = {}
+        whole = hashlib.sha256(usedforsecurity=False)
+        for path in sorted(package_dir.rglob("*.py")):
+            try:
+                file_digest = loaded_code.digest(path.read_bytes())
+            except OSError:
+                file_digest = "unreadable"
+            files[path.resolve()] = file_digest
+            whole.update(f"{path.relative_to(package_dir).as_posix()}\0{file_digest}\n".encode())
+        return cls(whole.hexdigest(), files)
+
+    def describes(self, imported: Mapping[Path, str]) -> bool:
+        return all(self.files.get(path) == digest for path, digest in list(imported.items()))
+
+
+def _checksum(extractor: str, code: str, python: str, content: str, value: str) -> bytes:
+    digest = hashlib.blake2b(digest_size=16)
+    for part in (extractor, code, python, content, value):
+        data = part.encode("utf-8")
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+    return digest.digest()
+
+
+class FactStore:
+    """One process's view of the store at ``path`` (``None``: no store, every
+    read misses and every write is dropped).
+
+    ``identity`` and ``imported`` say which code is running (``CodeIdentity``);
+    ``python`` which interpreter. The database is opened on first use.
+    Safe to share between threads."""
+
+    def __init__(
+        self,
+        path: Path | None,
+        *,
+        identity: CodeIdentity | None = None,
+        imported: Mapping[Path, str] | None = None,
+        python: str | None = None,
+        clock: Callable[[], float] = time.time,
+        monotonic: Callable[[], float] = time.monotonic,
+        max_bytes: int = MAX_BYTES,
+    ) -> None:
+        self.path = path
+        self._identity = identity
+        self._imported = loaded_code.IMPORTED if imported is None else imported
+        self.python = python if python is not None else python_identity()
+        self._clock = clock
+        self._monotonic = monotonic
+        self._max_bytes = max_bytes
+        self._lock = threading.RLock()
+        self._db: sqlite3.Connection | None = None
+        self.state: State = "unopened" if path is not None else "off"
+        # Why the store is off, when it is.
+        self.reason: str | None = None if path is not None else "no store"
+        self._imported_checked = -1
+        self._pending: dict[tuple[str, str], str] = {}
+        self._touched: set[tuple[str, str]] = set()
+        self._pending_since: float | None = None
+        self.hits = 0
+        self.misses = 0
+        self.written = 0
+        self.resets = 0
+        self.busy = 0
+
+    # Opening ---------------------------------------------------------------
+
+    @property
+    def code(self) -> str:
+        if self._identity is None:
+            self._identity = CodeIdentity.of_package()
+        return self._identity.digest
+
+    def _today(self) -> int:
+        return int(self._clock() // _DAY_S)
+
+    def _turn_off(self, reason: str) -> None:
+        self.state, self.reason = "off", reason
+        self._pending.clear()
+        self._touched.clear()
+        db, self._db = self._db, None
+        if db is not None:
+            with contextlib.suppress(sqlite3.Error):
+                db.close()
+
+    def _running_code_is_described(self) -> bool:
+        """Checked again whenever a module was imported since the last check."""
+        if len(self._imported) == self._imported_checked:
+            return True
+        if self._identity is None:
+            self._identity = CodeIdentity.of_package()
+        if not self._identity.describes(self._imported):
+            self._turn_off("the package's files changed while this process was running")
+            return False
+        self._imported_checked = len(self._imported)
+        return True
+
+    def _ready(self) -> sqlite3.Connection | None:
+        if self.state == "off" or not self._running_code_is_described():
+            return None
+        if self._db is None:
+            self._open()
+        return self._db
+
+    def _connect(self) -> sqlite3.Connection:
+        assert self.path is not None
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Created here so that it is private from the start; SQLite gives its
+        # -wal and -shm files the database's mode.
+        with contextlib.suppress(FileExistsError):
+            os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        db = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_S, isolation_level=None, check_same_thread=False)
+        try:
+            db.execute("PRAGMA journal_mode = WAL")
+            db.execute("PRAGMA synchronous = NORMAL")
+            for statement in _SCHEMA:
+                db.execute(statement)
+        except BaseException:
+            db.close()
+            raise
+        return db
+
+    def _open(self) -> None:
+        for attempt in (1, 2):
+            try:
+                db = self._connect()
+                try:
+                    self._daily_check(db)
+                except BaseException:
+                    db.close()
+                    raise
+            except sqlite3.Error as exc:
+                if _is_corrupt(exc) and attempt == 1:
+                    self._move_aside()
+                    continue
+                self._failed(exc)
+                return
+            except OSError as exc:
+                self._turn_off(f"{type(exc).__name__}: {exc}")
+                return
+            self._db, self.state = db, "ok"
+            return
+
+    def _daily_check(self, db: sqlite3.Connection) -> None:
+        """``PRAGMA quick_check`` at most once a day; a database that fails it is corrupt."""
+        today = self._today()
+        row = db.execute("SELECT value FROM meta WHERE name = 'checked'").fetchone()
+        if row is not None and row[0] == today:
+            return
+        result = db.execute("PRAGMA quick_check").fetchone()
+        if result is None or result[0] != "ok":
+            raise _FailedCheck("PRAGMA quick_check did not answer ok")
+        with contextlib.suppress(sqlite3.OperationalError):
+            db.execute("INSERT OR REPLACE INTO meta (name, value) VALUES ('checked', ?)", (today,))
+
+    def _move_aside(self) -> None:
+        """Start again without the corrupt file. Another process may have done
+        so already, so a file that is gone is not an error."""
+        assert self.path is not None
+        self.resets += 1
+        aside = self.path.with_name(self.path.name + ".corrupt")
+        with contextlib.suppress(OSError):
+            os.replace(self.path, aside)
+        for suffix in ("-wal", "-shm"):
+            with contextlib.suppress(OSError):
+                os.unlink(self.path.with_name(self.path.name + suffix))
+
+    def _failed(self, exc: sqlite3.Error) -> None:
+        """Busy or locked is the caller's miss and nothing more; a corrupt file is
+        moved aside for the next process; anything else ends the store's use here."""
+        if _is_busy(exc):
+            self.busy += 1
+            return
+        if _is_corrupt(exc):
+            self._turn_off("the fact store was corrupt and has been reset")
+            self._move_aside()
+            return
+        self._turn_off(f"{type(exc).__name__}: {exc}")
+
+    # Reading and writing ---------------------------------------------------
+
+    def get(self, extractor: str, content: str) -> Any | None:
+        """The stored value for ``content`` (the SHA-256 hex digest of a file's
+        bytes) under ``extractor``, or None. A value is never None."""
+        with self._lock:
+            pending = self._pending.get((extractor, content))
+            if pending is not None:
+                self.hits += 1
+                return json.loads(pending)
+            db = self._ready() if _is_text(extractor, content) else None
+            if db is None:
+                self.misses += 1
+                return None
+            code = self.code
+            try:
+                row = db.execute(
+                    "SELECT value, checksum, used FROM facts"
+                    " WHERE extractor = ? AND code = ? AND python = ? AND content = ?",
+                    (extractor, code, self.python, content),
+                ).fetchone()
+            except sqlite3.Error as exc:
+                self._failed(exc)
+                row = None
+            if row is None:
+                self.misses += 1
+                return None
+            text, checksum, used = row
+            try:
+                if not isinstance(text, str) or checksum != _checksum(extractor, code, self.python, content, text):
+                    raise ValueError("checksum mismatch")
+                value = json.loads(text)
+            except DECODE_ERRORS:
+                self.misses += 1
+                return None
+            if value is None:
+                self.misses += 1
+                return None
+            if used != self._today():
+                self._touched.add((extractor, content))
+                self._note_pending()
+            self.hits += 1
+            return value
+
+    def put(self, extractor: str, content: str, value: Any) -> None:
+        """Queue ``value`` (JSON types, not None) for the next batch; a value
+        JSON cannot hold is dropped."""
+        try:
+            text = json.dumps(value, separators=(",", ":"), allow_nan=False)
+        except DECODE_ERRORS:
+            return
+        with self._lock:
+            if not _is_text(extractor, content) or self._ready() is None:
+                return
+            self._pending[(extractor, content)] = text
+            while len(self._pending) > MAX_PENDING_ROWS:
+                del self._pending[next(iter(self._pending))]
+            self._note_pending()
+
+    def _note_pending(self) -> None:
+        now = self._monotonic()
+        if self._pending_since is None:
+            self._pending_since = now
+        if len(self._pending) >= BATCH_ROWS or now - self._pending_since >= BATCH_SECONDS:
+            self.flush()
+
+    def flush(self) -> None:
+        """Write the queued rows in one transaction. A busy database keeps them queued."""
+        with self._lock:
+            self._pending_since = None
+            if not self._pending and not self._touched:
+                return
+            db = self._ready()
+            if db is None:
+                return
+            # A reload replaces a module without adding one, so the count
+            # check alone would let its facts be written under the old digest.
+            self._imported_checked = -1
+            if not self._running_code_is_described():
+                return
+            code, today = self.code, self._today()
+            rows = [
+                (extractor, code, self.python, content, text, _checksum(extractor, code, self.python, content, text))
+                for (extractor, content), text in self._pending.items()
+            ]
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    db.executemany(
+                        "INSERT OR REPLACE INTO facts (extractor, code, python, content, value, checksum, used)"
+                        f" VALUES (?, ?, ?, ?, ?, ?, {today})",
+                        rows,
+                    )
+                    db.executemany(
+                        f"UPDATE facts SET used = {today} WHERE extractor = ? AND code = ? AND python = ? AND content = ?",
+                        [(extractor, code, self.python, content) for extractor, content in self._touched],
+                    )
+                    self._collect(db, today)
+                    db.execute("COMMIT")
+                except BaseException:
+                    with contextlib.suppress(sqlite3.Error):
+                        db.execute("ROLLBACK")
+                    raise
+            except sqlite3.Error as exc:
+                self._failed(exc)
+                return
+            self.written += len(rows)
+            self._pending.clear()
+            self._touched.clear()
+
+    def _collect(self, db: sqlite3.Connection, today: int) -> None:
+        """Inside a write transaction, at most once a day: drop what was not
+        read for ``UNUSED_DAYS``, then the least recently read beyond the cap."""
+        row = db.execute("SELECT value FROM meta WHERE name = 'collected'").fetchone()
+        if row is not None and row[0] == today:
+            return
+        db.execute("INSERT OR REPLACE INTO meta (name, value) VALUES ('collected', ?)", (today,))
+        db.execute("DELETE FROM facts WHERE used < ?", (today - UNUSED_DAYS,))
+        total = db.execute("SELECT COALESCE(SUM(LENGTH(value)), 0) FROM facts").fetchone()[0]
+        if total <= self._max_bytes:
+            return
+        doomed: list[int] = []
+        for rowid, size in db.execute("SELECT rowid, LENGTH(value) FROM facts ORDER BY used, rowid"):
+            doomed.append(rowid)
+            total -= size
+            if total <= self._max_bytes:
+                break
+        db.executemany("DELETE FROM facts WHERE rowid = ?", [(rowid,) for rowid in doomed])
+
+    def close(self) -> None:
+        with self._lock:
+            self.flush()
+            db, self._db = self._db, None
+            if db is not None:
+                with contextlib.suppress(sqlite3.Error):
+                    db.close()
+            if self.state == "ok":
+                self.state = "unopened"
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "path": str(self.path) if self.path is not None else None,
+                "state": self.state,
+                "reason": self.reason,
+                "hits": self.hits,
+                "misses": self.misses,
+                "written": self.written,
+                "busy": self.busy,
+                "resets": self.resets,
+            }
+
+
+def _is_text(*parts: str) -> bool:
+    """Whether SQLite can hold them: a lone surrogate has no UTF-8 form."""
+    try:
+        for part in parts:
+            part.encode("utf-8")
+    except UnicodeError:
+        return False
+    return True
+
+
+class _FailedCheck(sqlite3.DatabaseError):
+    sqlite_errorcode = sqlite3.SQLITE_CORRUPT
+
+
+def _is_busy(exc: sqlite3.Error) -> bool:
+    return getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or (
+        isinstance(exc, sqlite3.OperationalError) and "locked" in str(exc)
+    )
+
+
+def _is_corrupt(exc: sqlite3.Error) -> bool:
+    return getattr(exc, "sqlite_errorcode", None) in _CORRUPT_CODES
+
+
+NO_STORE = FactStore(None)
+
+_shared: dict[Path, FactStore] = {}
+_shared_lock = threading.Lock()
+
+
+def default_path() -> Path:
+    return ts_bridge.cache_dir() / FILE_NAME
+
+
+def shared() -> FactStore:
+    """The process's store in the cache directory, flushed at exit."""
+    path = default_path()
+    with _shared_lock:
+        store = _shared.get(path)
+        if store is None:
+            if not _shared:
+                atexit.register(close_shared)
+            store = _shared[path] = FactStore(path)
+        return store
+
+
+def close_shared() -> None:
+    with _shared_lock:
+        stores = list(_shared.values())
+        _shared.clear()
+    for store in stores:
+        store.close()
+
+
+# ── Values ───────────────────────────────────────────────────────────────
+#
+# Facts are frozen dataclasses of strings, numbers, tuples and frozensets.
+# ``encoder(tp)`` writes a ``tp`` as nested JSON lists, a dataclass as the list
+# of its fields in order, and ``decoder(tp)`` reads it back. Both check every
+# value against the declared type, exactly (a bool is not an int, a list is
+# not a tuple), which is what makes a row read back equal to what was
+# written: a value its type does not describe is not stored. A row is only
+# ever read by the code that wrote it (the key holds the package digest), so
+# the two cannot drift.
+
+
+Decoder = Callable[[Any], Any]
+Encoder = Callable[[Any], Any]
+
+
+def _expect(kind: type) -> Decoder:
+    def decode(data: Any) -> Any:
+        if type(data) is not kind:
+            raise TypeError(f"expected {kind.__name__}, got {type(data).__name__}")
+        return data
+
+    return decode
+
+
+def _decode_none(data: Any) -> None:
+    if data is not None:
+        raise TypeError(f"expected null, got {type(data).__name__}")
+    return None
+
+
+def _items(data: Any) -> Iterator[Any]:
+    if type(data) is not list:
+        raise TypeError(f"expected a list, got {type(data).__name__}")
+    return iter(data)
+
+
+def _strings(data: Any) -> list[str]:
+    if type(data) is not list or not all(type(item) is str for item in data):
+        raise TypeError("expected a list of strings")
+    return data
+
+
+def _json_dict(data: Any) -> dict:
+    """An untyped ``dict`` field: JSON values as they are."""
+    return {key: value for key, value in (_pair(item) for item in _items(data))}
+
+
+def _pair(data: Any) -> tuple[Any, Any]:
+    if type(data) is not list or len(data) != 2:
+        raise TypeError("expected a [key, value] pair")
+    return data[0], data[1]
+
+
+@functools.cache
+def decoder(tp: Any) -> Decoder:
+    """The function that turns ``encoder(tp)``'s output back into a ``tp``. Raises
+    ``TypeError`` for a type the store has no form for, when it is built."""
+    if tp is Any:
+        return lambda data: data
+    if tp is None or tp is type(None):
+        return _decode_none
+    if tp in (str, int, bool):
+        return _expect(tp)
+    if tp is dict:
+        return _json_dict
+    origin = typing.get_origin(tp)
+    args = typing.get_args(tp)
+    if origin is Literal:
+        allowed = frozenset(args)
+
+        def decode_literal(data: Any) -> Any:
+            if data not in allowed:
+                raise ValueError(f"{data!r} is not one of {sorted(map(repr, allowed))}")
+            return data
+
+        return decode_literal
+    if origin in (typing.Union, types.UnionType):
+        options = [decoder(arg) for arg in args if arg is not type(None)]
+        optional = type(None) in args
+        if len(options) != 1:
+            raise TypeError(f"{tp!r}: only `X | None` unions have a JSON form")
+        inner = options[0]
+        return (lambda data: None if data is None else inner(data)) if optional else inner
+    if origin is tuple and len(args) == 2 and args[1] is Ellipsis:
+        if args[0] is str:
+            return lambda data: tuple(_strings(data))
+        item = decoder(args[0])
+        return lambda data: tuple(item(entry) for entry in _items(data))
+    if origin is tuple:
+        parts = [decoder(arg) for arg in args]
+
+        def decode_fixed(data: Any) -> tuple:
+            entries = list(_items(data))
+            if len(entries) != len(parts):
+                raise ValueError(f"expected {len(parts)} items, got {len(entries)}")
+            return tuple(part(entry) for part, entry in zip(parts, entries, strict=True))
+
+        return decode_fixed
+    if origin in (frozenset, list) and len(args) == 1:
+        build = origin
+        if args[0] is str:
+            return lambda data: build(_strings(data))
+        item = decoder(args[0])
+        return lambda data: build(item(entry) for entry in _items(data))
+    if origin is dict and len(args) == 2:
+        key, value = decoder(args[0]), decoder(args[1])
+        return lambda data: {key(k): value(v) for k, v in (_pair(entry) for entry in _items(data))}
+    if dataclasses.is_dataclass(tp) and isinstance(tp, type):
+        hints = typing.get_type_hints(tp)
+        fields = [decoder(hints[field.name]) for field in dataclasses.fields(tp)]
+
+        def decode_dataclass(data: Any) -> Any:
+            entries = list(_items(data))
+            if len(entries) != len(fields):
+                raise ValueError(f"{tp.__name__}: expected {len(fields)} fields, got {len(entries)}")
+            return tp(*[field(entry) for field, entry in zip(fields, entries, strict=True)])
+
+        return decode_dataclass
+    raise TypeError(f"{tp!r} has no JSON form")
+
+
+def _json_value(value: Any) -> Any:
+    """``value`` when JSON gives it back as it is (an ``Any`` field)."""
+    kind = type(value)
+    if value is None or kind in (str, int, bool):
+        return value
+    if kind is float and math.isfinite(value):
+        return value
+    if kind is list:
+        return [_json_value(item) for item in value]
+    if kind is dict and all(type(key) is str for key in value):
+        return {key: _json_value(item) for key, item in value.items()}
+    raise TypeError(f"{kind.__name__} has no JSON form")
+
+
+def _typed(kind: type, value: Any) -> Any:
+    if type(value) is not kind:
+        raise TypeError(f"expected {kind.__name__}, got {type(value).__name__}")
+    return value
+
+
+@functools.cache
+def encoder(tp: Any) -> Encoder:
+    """The function that writes a ``tp`` in the form ``decoder(tp)`` reads,
+    or raises one of ``DECODE_ERRORS`` for a value that is not exactly a ``tp``."""
+    if tp is Any:
+        return _json_value
+    if tp is None or tp is type(None):
+        return _decode_none
+    if tp in (str, int, bool):
+        return _expect(tp)
+    if tp is dict:
+        return lambda value: [[_typed(str, key), _json_value(item)] for key, item in _typed(dict, value).items()]
+    origin = typing.get_origin(tp)
+    args = typing.get_args(tp)
+    if origin is Literal:
+        return decoder(tp)
+    if origin in (typing.Union, types.UnionType):
+        options = [encoder(arg) for arg in args if arg is not type(None)]
+        if len(options) != 1:
+            raise TypeError(f"{tp!r}: only `X | None` unions have a JSON form")
+        inner = options[0]
+        return (lambda value: None if value is None else inner(value)) if type(None) in args else inner
+    if origin is tuple and len(args) == 2 and args[1] is Ellipsis:
+        if args[0] is str:
+            return lambda value: _strings(list(_typed(tuple, value)))
+        item = encoder(args[0])
+        return lambda value: [item(entry) for entry in _typed(tuple, value)]
+    if origin is tuple:
+        parts = [encoder(arg) for arg in args]
+        return lambda value: [part(entry) for part, entry in zip(parts, _typed(tuple, value), strict=True)]
+    if origin is list and len(args) == 1:
+        item = encoder(args[0])
+        return lambda value: [item(entry) for entry in _typed(list, value)]
+    if origin is frozenset and len(args) == 1:
+        # Sorted, so that equal sets are equal rows.
+        if args[0] is str:
+            return lambda value: sorted(_strings(list(_typed(frozenset, value))))
+        item = encoder(args[0])
+        return lambda value: sorted(item(entry) for entry in _typed(frozenset, value))
+    if origin is dict and len(args) == 2:
+        key, item = encoder(args[0]), encoder(args[1])
+        return lambda value: [[key(k), item(v)] for k, v in _typed(dict, value).items()]
+    if dataclasses.is_dataclass(tp) and isinstance(tp, type):
+        if hasattr(tp, "__post_init__") or not all(field.init for field in dataclasses.fields(tp)):
+            raise TypeError(f"{tp.__name__} is not rebuilt from its fields alone")
+        hints = typing.get_type_hints(tp)
+        fields = [(field.name, encoder(hints[field.name])) for field in dataclasses.fields(tp)]
+        return lambda value: [encode(getattr(_typed(tp, value), name)) for name, encode in fields]
+    raise TypeError(f"{tp!r} has no JSON form")
+
+
+class Fact:
+    """One kind of stored fact: its ``extractor`` name and the type its values decode to."""
+
+    def __init__(self, extractor: str, tp: Any) -> None:
+        self.extractor = extractor
+        self._tp = tp
+
+    def load(self, store: FactStore, content: str) -> Any | None:
+        """The stored fact, or None for a miss or a row that does not decode."""
+        data = store.get(self.extractor, content)
+        if data is None:
+            return None
+        try:
+            return decoder(self._tp)(data)
+        except DECODE_ERRORS:
+            return None
+
+    def save(self, store: FactStore, content: str, value: Any) -> None:
+        """Stores ``value`` when it is exactly of this fact's type, so that a
+        stored row always reads back as what was computed (``encoder``)."""
+        if store is NO_STORE:
+            return
+        try:
+            data = encoder(self._tp)(value)
+        except DECODE_ERRORS:
+            return
+        store.put(self.extractor, content, data)

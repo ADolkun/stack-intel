@@ -1029,6 +1029,8 @@ def status(s: Any) -> Body:
         f"  Routes cache:   {_cache_text(s.cache['routes'])}",
         f"  {_toolchain_text(s.toolchain)}",
     ]
+    if (fact_store := _fact_store_text(s.cache.get("fact_store"))) is not None:
+        lines.append(f"  Fact store:     {fact_store}")
     if s.fastapi:
         lines.append(f"  Include model:  {s.fastapi['include_model']} ({s.fastapi['summary']})")
     if s.library_capture is not None:
@@ -1145,6 +1147,17 @@ def _cache_text(info: Mapping[str, Any]) -> str:
     if info["fresh"]:
         return "fresh"
     return "loaded; its sources changed moments ago, so the next call checks them again"
+
+
+def _fact_store_text(info: Mapping[str, Any] | None) -> str | None:
+    """A line only when the store was reset or turned itself off: either costs time, never an answer."""
+    if info is None or info["path"] is None:
+        return None
+    if info["state"] == "off":
+        return f"off for this process ({info['reason']}); facts are computed again. File: {info['path']}"
+    if info["resets"]:
+        return f"{info['path']} was corrupt and was started again; the old file is beside it, named .corrupt"
+    return None
 
 
 def _status_incomplete_banner(s: Any) -> str:

@@ -8,6 +8,9 @@ the stamp was "racy" at caching time (changed within two seconds of the
 snapshot, git's racy-clean rule), its content hash matches too. The whole cache
 is dropped when ``FACTS_SCHEMA`` or the toolchain stamp (node, TypeScript, the
 helper's own code) changes. A failed helper run caches nothing.
+
+With a fact store, a file's facts are also kept between processes, by the
+SHA-256 of its bytes (``FactsCache._stored`` and ``_store`` say when).
 """
 
 from __future__ import annotations
@@ -20,7 +23,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 from stack_intel import ts_bridge
-from stack_intel.code_paths import SourceFile, cache_key, content_digest, is_racy
+from stack_intel.code_paths import FileStamp, SourceFile, cache_key, content_digest, is_racy
+from stack_intel.fact_store import NO_STORE, Fact, FactStore
 from stack_intel.problems import Problem, diagnostic
 from stack_intel.result_types import FACTS_SCHEMA
 from stack_intel.ts_bridge import HelperError, Toolchain, ToolchainUnavailable
@@ -229,8 +233,11 @@ class FactsCache:
         snippet_max: int = SNIPPET_MAX,
         signature_max: int = SIGNATURE_MAX,
         attribute_tags: Sequence[str] = (),
+        store: FactStore | None = None,
     ) -> None:
+        """``store``: where facts are kept between processes (default: nowhere)."""
         self.repo_root = repo_root
+        self._store = store if store is not None else NO_STORE
         self._attribute_tags = sorted(set(attribute_tags))
         self._toolchain = toolchain
         self._clock = clock
@@ -310,12 +317,19 @@ class FactsCache:
         return facts if facts.rel == source.rel else replace(facts, rel=source.rel)
 
     def _fetch(self, toolchain: Toolchain, misses: list[SourceFile]) -> dict[str, FileFacts]:
+        reader = self._reader(toolchain)
+        digests = self._digests(misses) if reader is not None else {}
+        stored = self._stored(reader, misses, digests) if reader is not None else {}
+        misses = [source for source in misses if source.rel not in stored]
+        if not misses:
+            return stored
         # The snapshot time precedes the helper's reads, so a file edited during
         # the run is racy relative to it and gets hash-checked next time.
         # Racy files are hashed here, before the helper reads them, rather than
         # by the helper: any later edit can then only mismatch the stored hash
         # and force a re-read, and the facts protocol stays as it is.
-        racy_hashes = self._racy_hashes(misses, self._clock())
+        before = self._clock()
+        racy_hashes = self._racy_hashes(misses, before)
         started = time.perf_counter()
         response = self._run_helper(
             toolchain,
@@ -340,7 +354,63 @@ class FactsCache:
             if facts.status == "read_failed" or (racy and content_hash is None):
                 continue
             self._entries[cache_key(source.path)] = _Entry(source.stamp, racy, content_hash, facts)
-        return parsed
+            if reader is not None and not racy and source.rel in digests:
+                self._store_facts(reader, source, digests[source.rel], facts)
+        return {**stored, **parsed}
+
+    def _reader(self, toolchain: Toolchain) -> str | None:
+        """What read the facts, as the fact store names it: this cache's
+        options and ``toolchain``'s runtime, TypeScript and helper code. None
+        when facts are not kept: without a store, and for a TypeScript that
+        is not the helper's own pinned install, since only that one is
+        identified by its version."""
+        if self._store is NO_STORE or toolchain.typescript_source != "helper":
+            return None
+        if not toolchain.typescript_version or toolchain.typescript_version != toolchain.lockfile_typescript_version:
+            return None
+        options = f"snippet={self._snippet_max} signature={self._signature_max} tags={','.join(self._attribute_tags)}"
+        tools = (
+            f"runtime={toolchain.runtime_kind}-{toolchain.runtime_version} "
+            f"typescript={toolchain.typescript_version} helper={ts_bridge.helper_digest()}"
+        )
+        return f"ts_facts.file_facts schema={FACTS_SCHEMA} {options} {tools}"
+
+    @staticmethod
+    def _digests(misses: list[SourceFile]) -> dict[str, str]:
+        """The content digest of each file that can be read, taken before the helper reads it."""
+        out: dict[str, str] = {}
+        for source in misses:
+            try:
+                out[source.rel] = content_digest(source.path)
+            except _HASH_ERRORS:
+                continue
+        return out
+
+    def _stored(self, reader: str, misses: list[SourceFile], digests: Mapping[str, str]) -> dict[str, FileFacts]:
+        """The misses whose facts the store holds."""
+        found: dict[str, FileFacts] = {}
+        for source in misses:
+            digest = digests.get(source.rel)
+            if digest is None:
+                continue
+            facts = _fact(reader, source).load(self._store, digest)
+            if facts is not None and facts.status == "ok":
+                found[source.rel] = replace(facts, rel=source.rel)
+        return found
+
+    def _store_facts(self, reader: str, source: SourceFile, digest: str, facts: FileFacts) -> None:
+        """Keeps ``facts`` under ``digest`` when the helper provably read the
+        bytes that digest was taken from: the file was not racy before the
+        run, so any write since has changed its stamp, and its stamp now is
+        still the one it had. Only complete facts are kept."""
+        if facts.status != "ok":
+            return
+        try:
+            unchanged = FileStamp.from_stat(source.path.stat()) == source.stamp
+        except OSError:
+            return
+        if unchanged:
+            _fact(reader, source).save(self._store, digest, replace(facts, rel=""))
 
     @staticmethod
     def _racy_hashes(misses: list[SourceFile], now: int) -> dict[str, str | None]:
@@ -377,6 +447,11 @@ class FactsCache:
                 "helper_runs": self._helper_runs,
                 "last_helper_ms": self._last_helper_ms,
             }
+
+
+def _fact(reader: str, source: SourceFile) -> Fact:
+    """The helper parses a file by its suffix, so each suffix has its own rows."""
+    return Fact(f"{reader} suffix={source.path.suffix.lower()}", FileFacts)
 
 
 def _parse_response(response: dict, misses: list[SourceFile]) -> dict[str, FileFacts]:

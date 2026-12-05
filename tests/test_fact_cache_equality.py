@@ -1,0 +1,414 @@
+"""A report built from stored facts is the report built without them, byte for
+byte: cold, warm, after the store is lost, and after each kind of change to
+the checkout. The scoped report gives each doc what the full report gives it."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from fact_cache_repo import BACKEND_LAYOUT, EXTRA, ITEMS, MAIN, Checkout, git, make_checkout, run_check
+from fixture_repo import hermetic_git
+from mcp_fixtures import CONFIG_FILE
+
+from stack_intel import analysis_runtime, doc_check, fact_store, ts_bridge
+
+pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
+
+ITEMS_FILE = "backend/service_backend/api/items.py"
+EXTRA_FILE = "backend/service_backend/api/extra.py"
+BASE_FINDINGS = [("AGENTS.md", "path"), ("docs/notes.md", "path")]
+MORE_ROUTER = EXTRA.replace("/extra", "/more")
+MAIN_WITH_MORE = (
+    MAIN + "from service_backend.api.more import router as more_router\n\napp.include_router(more_router)\n"
+)
+SCOPED_DOCS = ["docs/a.md", "docs/b.md", "docs/notes.md", "docs/README.md", "AGENTS.md"]
+
+
+@pytest.fixture
+def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Checkout:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    return make_checkout(tmp_path / "repo", monkeypatch)
+
+
+def findings(result) -> list[tuple[str, str]]:
+    return [(row["file"], row["kind"]) for row in json.loads(result.out)["findings"]]
+
+
+def stored_extractors() -> set[str]:
+    fact_store.close_shared()
+    db = sqlite3.connect(fact_store.default_path())
+    try:
+        return {row[0].split(" ")[0] for row in db.execute("SELECT DISTINCT extractor FROM facts")}
+    finally:
+        db.close()
+
+
+def test_the_fixture_has_findings_of_each_kind_and_stores_every_fact(checkout: Checkout) -> None:
+    result = checkout.check()
+    assert result.code == 1, result.err
+    assert findings(result) == BASE_FINDINGS
+    assert stored_extractors() == {
+        "analysis_runtime.doc_di_rows",
+        "code_words.plain_words",
+        "code_words.python_words",
+        "markdown_facts.doc_facts",
+        "symbol_resolve.index_python_file",
+    }
+
+
+def test_cold_warm_and_uncached_reports_are_the_same_bytes(checkout: Checkout) -> None:
+    reference = checkout.uncached()
+    cold = checkout.check()
+    results: list = []
+    warm_counts = checkout.counted(lambda: results.append(checkout.check()))
+    assert (cold.code, cold.out, cold.err) == (reference.code, reference.out, reference.err)
+    assert (results[0].code, results[0].out, results[0].err) == (reference.code, reference.out, reference.err)
+    assert (warm_counts.extractors, warm_counts.backend_models, warm_counts.di_builds) == (0, 0, 0)
+
+
+def test_a_lost_store_changes_nothing(checkout: Checkout) -> None:
+    cold = checkout.check()
+    fact_store.default_path().unlink()
+    assert checkout.check().out == cold.out
+    assert checkout.check().out == cold.out
+
+
+def test_a_damaged_store_changes_nothing(checkout: Checkout) -> None:
+    cold = checkout.check()
+    path = fact_store.default_path()
+    for suffix in ("-wal", "-shm"):
+        path.with_name(path.name + suffix).unlink(missing_ok=True)
+    with path.open("r+b") as handle:
+        handle.truncate(path.stat().st_size // 2)
+    assert checkout.check().out == cold.out
+    assert checkout.check().out == cold.out
+
+
+def test_rows_swapped_between_files_change_nothing(checkout: Checkout) -> None:
+    """One file's stored facts under another file's key: the checksum covers the key, so both are misses."""
+    cold = checkout.check()
+    fact_store.close_shared()
+    db = sqlite3.connect(fact_store.default_path())
+    for (extractor,) in db.execute("SELECT DISTINCT extractor FROM facts").fetchall():
+        values = db.execute("SELECT content, value FROM facts WHERE extractor = ? ORDER BY content", (extractor,))
+        contents, texts = zip(*values.fetchall(), strict=True)
+        for content, text in zip(contents, texts[1:] + texts[:1], strict=True):
+            db.execute("UPDATE facts SET value = ? WHERE extractor = ? AND content = ?", (text, extractor, content))
+    db.commit()
+    db.close()
+    assert checkout.check().out == cold.out
+
+
+def changes(checkout: Checkout) -> dict:
+    """Each change with a finding it must cause (None: the report changes some other way)."""
+    root = checkout.root
+
+    def edit_router() -> None:
+        checkout.write(EXTRA_FILE, EXTRA.replace('"/ping"', '"/pong"'))
+
+    def delete_router() -> None:
+        (root / EXTRA_FILE).unlink()
+
+    def add_untracked_router() -> None:
+        # A route of a file git does not track is not a route of the checkout CI sees.
+        checkout.write("backend/service_backend/api/more.py", MORE_ROUTER)
+        checkout.write("backend/service_backend/main.py", MAIN_WITH_MORE)
+        checkout.write("docs/b.md", (root / "docs/b.md").read_text(encoding="utf-8") + "\nAlso `GET /more/ping`.\n")
+
+    def move_router() -> None:
+        git(root, "mv", ITEMS_FILE, "backend/service_backend/api/things.py")
+
+    def move_router_and_its_import() -> None:
+        git(root, "mv", ITEMS_FILE, "backend/service_backend/api/things.py")
+        checkout.write("backend/service_backend/main.py", MAIN.replace("api.items", "api.things"))
+
+    def rename_route() -> None:
+        checkout.write(ITEMS_FILE, ITEMS.replace('"/{item_id}"', '"/{item_id}/now"'))
+
+    def rename_symbol() -> None:
+        checkout.write(ITEMS_FILE, ITEMS.replace("list_items", "all_items"))
+
+    def edit_doc() -> None:
+        checkout.write("docs/b.md", "# Reference\n\n## Another part\n")
+
+    def change_backend_config() -> None:
+        config = (root / CONFIG_FILE).read_text(encoding="utf-8")
+        checkout.write(
+            CONFIG_FILE, config.replace('app = "service_backend.main:app"', 'app = "service_backend.main:nope"')
+        )
+
+    return {
+        "edit-router": (edit_router, ("docs/a.md", "route")),
+        "delete-router": (delete_router, ("docs/a.md", "route")),
+        "add-untracked-router": (add_untracked_router, ("docs/b.md", "route")),
+        "move-router": (move_router, ("docs/a.md", "path")),
+        "move-router-and-import": (move_router_and_its_import, ("docs/a.md", "path")),
+        "rename-route": (rename_route, ("docs/a.md", "route")),
+        "rename-symbol": (rename_symbol, None),
+        "edit-doc": (edit_doc, ("docs/a.md", "link")),
+        "change-backend-config": (change_backend_config, None),
+    }
+
+
+CHANGES = [
+    "edit-router",
+    "delete-router",
+    "add-untracked-router",
+    "move-router",
+    "move-router-and-import",
+    "rename-route",
+    "rename-symbol",
+    "edit-doc",
+    "change-backend-config",
+]
+
+
+@pytest.mark.parametrize("name", CHANGES)
+def test_after_a_change_the_warm_report_is_the_uncached_one(checkout: Checkout, name: str) -> None:
+    change, expected = changes(checkout)[name]
+    before = checkout.check()
+    assert checkout.check().out == before.out
+    change()
+    after = checkout.check()
+    reference = checkout.uncached()
+    assert (after.code, after.out) == (reference.code, reference.out), after.err
+    assert after.out != before.out
+    if expected is not None:
+        assert expected in findings(after)
+        assert expected not in findings(before)
+    assert checkout.check().out == reference.out
+
+
+@pytest.mark.parametrize("name", CHANGES)
+def test_a_server_sees_each_change_too(checkout: Checkout, name: str) -> None:
+    """One long-lived runtime, which also keeps the last full report in memory."""
+    change, _ = changes(checkout)[name]
+    with checkout.process() as runtime:
+        before = run_check(runtime)
+        assert run_check(runtime).out == before.out
+        change()
+        after = run_check(runtime)
+    assert after.out == checkout.uncached().out
+    assert after.out != before.out
+
+
+def test_tracking_an_untracked_router_adds_its_routes(checkout: Checkout) -> None:
+    """Nothing the backend model reads changes, only what git lists: the
+    stored DI rows are the same and the report is not."""
+    changes(checkout)["add-untracked-router"][0]()
+    with checkout.process() as server:
+        untracked = checkout.check()
+        assert run_check(server).out == untracked.out
+        assert ("docs/b.md", "route") in findings(untracked)
+        git(checkout.root, "add", "-A")
+        tracked: list = []
+        counts = checkout.counted(lambda: tracked.append(checkout.check()))
+        assert counts.di_builds == 0
+        assert findings(tracked[0]) == BASE_FINDINGS
+        assert tracked[0].out == checkout.uncached().out
+        assert run_check(server).out == tracked[0].out
+
+
+def test_a_server_returns_the_kept_report_while_nothing_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    checkout = make_checkout(tmp_path / "repo", monkeypatch, layout=BACKEND_LAYOUT)
+    git(checkout.root, "commit", "-q", "-m", "all")
+    with checkout.process() as runtime:
+        first = runtime.get_doc_report()
+        assert runtime.get_doc_report() is first
+        checkout.write("docs/notes.md", "# Notes\n")
+        second = runtime.get_doc_report()
+        assert second is not first
+        assert runtime.get_doc_report() is second
+        # History answers come from HEAD, so a commit ends the kept report though no file changed.
+        git(checkout.root, "commit", "-q", "-a", "-m", "notes")
+        third = runtime.get_doc_report()
+        assert third is not second
+        assert third.report == second.report
+
+
+def test_a_report_that_lacks_the_frontend_is_not_kept(checkout: Checkout) -> None:
+    with checkout.process() as runtime:
+        first = runtime.get_doc_report()
+        assert first.frontend_problems
+        assert runtime.get_doc_report() is not first
+
+
+# ── The route inputs digest ──────────────────────────────────────────────
+
+
+def route_digest(checkout: Checkout) -> str | None:
+    with checkout.process() as runtime:
+        config = runtime.config("doc_refs")
+        files = runtime._repo_files("doc_refs")
+        key = runtime._backend_fingerprint("di_map", config, files.files)
+        return runtime._route_inputs_digest(config.require_backend(), key)
+
+
+def test_the_route_digest_follows_untracked_files_renames_and_the_backend_table(checkout: Checkout) -> None:
+    seen = [route_digest(checkout)]
+    assert seen[0] is not None and route_digest(checkout) == seen[0]
+
+    def changed() -> bool:
+        seen.append(route_digest(checkout))
+        return seen[-1] is not None and seen[-1] not in seen[:-1]
+
+    checkout.write("backend/service_backend/api/new_untracked.py", "X = 1\n")
+    assert changed()
+    git(checkout.root, "mv", ITEMS_FILE, "backend/service_backend/api/things.py")
+    assert changed()
+    checkout.write("backend/pyproject.toml", "[project]\nname = 'service-backend'\n")
+    assert changed()
+    config = (checkout.root / CONFIG_FILE).read_text(encoding="utf-8")
+    checkout.write(
+        CONFIG_FILE, config.replace('package = "service_backend"', 'package = "service_backend"\nlock = "uv.lock"')
+    )
+    assert changed()
+    checkout.write("uv.lock", "version = 1\n")
+    assert changed()
+
+
+def test_the_route_digest_ignores_what_the_backend_model_does_not_read(checkout: Checkout) -> None:
+    before = route_digest(checkout)
+    checkout.write("docs/a.md", "# Guide\n")
+    checkout.write("frontend/src/app.ts", "export {};\n")
+    checkout.write(".gitignore", "ignored/\n")
+    checkout.write("backend/service_backend/ignored/mod.py", "X = 1\n")
+    assert route_digest(checkout) == before
+
+
+def test_di_rows_with_a_diagnostic_are_not_stored(checkout: Checkout) -> None:
+    checkout.write(ITEMS_FILE, "def broken(:\n")
+    first = checkout.counted(checkout.check)
+    second = checkout.counted(checkout.check)
+    assert (first.di_builds, second.di_builds) == (1, 1)
+
+
+def doc_di(runtime: analysis_runtime.AnalysisRuntime) -> tuple[dict, dict]:
+    """The rows the docs check gets, and the DI result they are taken from."""
+    config = runtime.config("doc_refs")
+    visible = runtime._repo_files("doc_refs").files
+    return dict(runtime._doc_di(config, visible)), runtime._get_di(visible)
+
+
+def test_stored_di_rows_are_what_the_build_returned(checkout: Checkout) -> None:
+    with checkout.process(store=False) as runtime:
+        rows, raw = doc_di(runtime)
+    assert rows == {name: raw[name] for name in analysis_runtime._NO_DI}
+    assert rows["routes"]
+    with checkout.process() as runtime:
+        assert doc_di(runtime)[0] == rows
+    with checkout.process() as runtime:
+        config = runtime.config("doc_refs")
+        visible = runtime._repo_files("doc_refs").files
+        stored: list = []
+        counts = checkout.counted(lambda: stored.append(runtime._doc_di(config, visible)))
+    assert (counts.backend_models, counts.di_builds) == (0, 0)
+    assert stored == [rows]
+
+
+# ── The scoped report ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("docs", [[doc] for doc in SCOPED_DOCS] + [SCOPED_DOCS[:2], SCOPED_DOCS], ids=str)
+def test_a_scoped_report_gives_each_doc_what_the_full_report_gives_it(checkout: Checkout, docs: list[str]) -> None:
+    with checkout.process(store=False) as runtime:
+        full = runtime.get_doc_report().report
+    for store in (False, True, True):
+        with checkout.process(store=store) as runtime:
+            scoped = runtime.get_doc_report(docs).report
+        assert scoped.only == frozenset(docs)
+        assert set(scoped.docs) == set(docs) & set(full.docs)
+        for doc in scoped.docs:
+            assert scoped.docs[doc] == full.docs[doc]
+        assert scoped.config == full.config
+
+
+def test_a_scoped_check_prints_the_full_checks_findings_for_those_files(checkout: Checkout) -> None:
+    full = json.loads(checkout.check().out)["findings"]
+    assert {row["file"] for row in full} == {"AGENTS.md", "docs/notes.md"}
+    for docs in ([doc] for doc in SCOPED_DOCS):
+        scoped = checkout.check(*docs)
+        assert json.loads(scoped.out)["findings"] == [row for row in full if row["file"] in docs]
+        assert scoped.code == (1 if any(row["file"] in docs for row in full) else 0)
+
+
+def test_a_scoped_check_names_a_file_that_is_not_checked(checkout: Checkout) -> None:
+    result = checkout.check("backend/service_backend/main.py", "docs/notes.md")
+    assert "backend/service_backend/main.py is not a checked doc or agent file; skipped" in result.err
+    assert findings(result) == [("docs/notes.md", "path")]
+
+
+def test_files_arguments_become_repository_paths(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "docs" / "deep").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(repo, target_is_directory=True)
+    outside = tmp_path / "other.md"
+
+    def relative(*paths: str, cwd: Path = repo) -> list[str]:
+        return doc_check.repo_relative(paths, repo, cwd)
+
+    assert relative("docs/a.md", "./AGENTS.md", "docs/a.md") == ["docs/a.md", "AGENTS.md"]
+    assert relative("a.md", "../README.md", "deep/x.md", cwd=repo / "docs") == [
+        "docs/a.md",
+        "README.md",
+        "docs/deep/x.md",
+    ]
+    assert relative(str(repo / "docs" / "a.md")) == ["docs/a.md"]
+    assert relative("docs/a.md", cwd=tmp_path / "link") == ["docs/a.md"]
+    assert relative(str(outside), "../other.md") == [str(outside), "../other.md"]
+
+
+def working_tree(root: Path) -> list[str]:
+    return sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if ".git" not in path.parts)
+
+
+def test_the_command_line_takes_files_from_the_working_directory(checkout: Checkout) -> None:
+    def run_cli(*args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+        env = {k: v for k, v in os.environ.items() if k != ts_bridge.TS_DIR_ENV}
+        env[ts_bridge.CACHE_ENV] = str(checkout.root.parent / "cache")
+        command = [sys.executable, "-c", "from stack_intel.cli import main; raise SystemExit(main())", "doc-check"]
+        return subprocess.run(
+            [*command, *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=120, env=env
+        )
+
+    before = working_tree(checkout.root)
+    full = run_cli("--json", cwd=checkout.root)
+    assert full.returncode == 1, full.stderr
+    rows = json.loads(full.stdout)["findings"]
+    scoped = run_cli(
+        "--json", "--files", "notes.md", "a.md", "../backend/service_backend/main.py", cwd=checkout.root / "docs"
+    )
+    assert scoped.returncode == 1, scoped.stderr
+    assert json.loads(scoped.stdout)["findings"] == [row for row in rows if row["file"] == "docs/notes.md"]
+    assert "backend/service_backend/main.py is not a checked doc or agent file; skipped" in scoped.stderr
+    clean = run_cli("--files", "docs/a.md", cwd=checkout.root)
+    assert (clean.returncode, clean.stdout) == (0, ""), clean.stderr
+    # The cache directory, and nothing in the checkout, holds what the runs kept.
+    assert (checkout.root.parent / "cache" / fact_store.FILE_NAME).is_file()
+    assert working_tree(checkout.root) == before
+
+
+def test_status_says_when_the_store_was_reset(checkout: Checkout) -> None:
+    from stack_intel import presenters
+
+    checkout.check()
+    with checkout.process() as runtime:
+        run_check(runtime)
+        block = runtime.status().cache["fact_store"]
+        assert (block["state"], block["resets"], block["path"]) == ("ok", 0, str(fact_store.default_path()))
+        assert block["hits"] > 0
+        assert "Fact store" not in presenters.status(runtime.status()).text
+    fact_store.default_path().write_bytes(b"not a database" * 100)
+    with checkout.process() as runtime:
+        assert run_check(runtime).out == checkout.uncached().out
+        assert runtime.status().cache["fact_store"]["resets"] == 1
+        assert "was corrupt and was started again" in presenters.status(runtime.status()).text

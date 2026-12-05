@@ -22,6 +22,7 @@ from typing import Literal, NamedTuple
 from urllib.parse import unquote
 
 from markdown_it import MarkdownIt
+from markdown_it import __version__ as markdown_it_version
 from markdown_it.token import Token
 
 from stack_intel.code_paths import read_bytes_with_digest, split_source_lines
@@ -33,6 +34,7 @@ from stack_intel.doc_context import (
     span_host_before_method,
 )
 from stack_intel.doc_rules import STAGE
+from stack_intel.fact_store import NO_STORE, Fact, FactStore
 from stack_intel.problems import Problem, diagnostic
 
 Context = Literal["prose", "heading", "table", "code", "fence", "html"]
@@ -630,13 +632,29 @@ def doc_facts_from_bytes(rel: str, data: bytes, *, stage: str = STAGE) -> tuple[
     return doc_facts_from_text(rel, text, stage=stage)
 
 
-def read_doc_facts(path: Path, rel: str, *, stage: str = STAGE) -> tuple[DocFacts | None, str | None, Problem | None]:
+# What `read_doc_facts` keeps in a fact store. markdown-it-py is not part of
+# this package's digest, so its version is part of the name.
+DOC_FACTS = Fact(f"markdown_facts.doc_facts markdown-it-py={markdown_it_version}", DocFacts)
+
+
+def read_doc_facts(
+    path: Path, rel: str, *, stage: str = STAGE, store: FactStore = NO_STORE
+) -> tuple[DocFacts | None, str | None, Problem | None]:
     """``(facts, SHA-256 of the bytes read, None)`` or ``(None, digest-or-None,
     problem)``. The digest comes from the same read as the facts, so a cache
     can store them together; it is None only when the read failed
-    (``read_failed``), which a caller must not cache."""
+    (``read_failed``), which a caller must not cache.
+
+    With a ``store``, facts read without a problem are kept there under that
+    digest and taken from it the next time."""
     data, digest, problem = read_bytes_with_digest(path, rel, stage=stage)
-    if data is None:
+    if data is None or digest is None:
         return None, None, problem
+    if store is not NO_STORE:
+        stored = DOC_FACTS.load(store, digest)
+        if stored is not None:
+            return stored, digest, None
     facts, problem = doc_facts_from_bytes(rel, data, stage=stage)
+    if facts is not None and problem is None:
+        DOC_FACTS.save(store, digest, facts)
     return facts, digest, problem

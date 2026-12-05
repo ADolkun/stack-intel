@@ -58,6 +58,7 @@ from stack_intel.code_paths import (
     split_source_lines,
 )
 from stack_intel.config import Config, NotConfigured
+from stack_intel.fact_store import NO_STORE, Fact, FactStore
 from stack_intel.problems import Problem, diagnostic, limitation, partition
 from stack_intel.protocol_match import BaseRef, ClassRec, ClassTable, MemberRec, ProtocolMatch
 from stack_intel.provision import find_toolchain
@@ -690,17 +691,35 @@ def _resolve_base(path: str, module: str, is_package: bool, entry: _PyEntry) -> 
     return BaseRef(path, f"{'.'.join([source_module, imported.attr, *rest[:-1]])}:{rest[-1]}", source_module)
 
 
+@dataclass(frozen=True)
+class _PyFacts:
+    """What ``_index_python_file`` keeps in a fact store for a file that parsed:
+    its symbols by name and its imports, both in the order they were found."""
+
+    symbols: tuple[tuple[str, tuple[PySymbol, ...]], ...]
+    imports: tuple[tuple[str, _Import], ...]
+
+
+PY_FACTS = Fact("symbol_resolve.index_python_file", _PyFacts)
+
+
 def _index_python_file(
-    source: SourceFile, *, digest: bool = False
+    source: SourceFile, *, digest: bool = False, store: FactStore = NO_STORE
 ) -> tuple[dict[str, list[PySymbol]], Problem | None, str | None, dict[str, _Import]]:
-    """``(symbols by name, problem, digest, imports)``; with ``digest``, the SHA-256 of
-    exactly the bytes indexed, from the same read (None when the read failed)."""
-    if digest:
+    """``(symbols by name, problem, digest, imports)``; with ``digest`` or a
+    ``store``, the SHA-256 of exactly the bytes indexed, from the same read
+    (None when the read failed). With a ``store``, the index of a file that
+    parsed is kept there under that digest and taken from it the next time."""
+    if digest or store is not NO_STORE:
         text, content_hash, problem = read_python_source_with_digest(source.path, source.rel, stage=STAGE)
     else:
         (text, problem), content_hash = read_python_source(source.path, source.rel, stage=STAGE), None
     if text is None:
         return {}, problem, content_hash, {}
+    if store is not NO_STORE and content_hash is not None:
+        stored = PY_FACTS.load(store, content_hash)
+        if stored is not None:
+            return {name: list(symbols) for name, symbols in stored.symbols}, None, content_hash, dict(stored.imports)
     try:
         tree = ast.parse(text, filename=source.rel)
     except PARSE_ERRORS as exc:
@@ -709,7 +728,11 @@ def _index_python_file(
     by_name: dict[str, list[PySymbol]] = {}
     for symbol in index_python_module(tree, split_source_lines(text)):
         by_name.setdefault(symbol.name, []).append(symbol)
-    return by_name, None, content_hash, _module_imports(tree)
+    imports = _module_imports(tree)
+    if content_hash is not None:
+        facts = _PyFacts(tuple((name, tuple(symbols)) for name, symbols in by_name.items()), tuple(imports.items()))
+        PY_FACTS.save(store, content_hash, facts)
+    return by_name, None, content_hash, imports
 
 
 # ── Ranking ──────────────────────────────────────────────────────────────
@@ -799,12 +822,20 @@ class SymbolIndex:
     """
 
     def __init__(
-        self, repo_root: Path, facts: FactsCache, layout: SymbolLayout, *, clock: Callable[[], int] = time.time_ns
+        self,
+        repo_root: Path,
+        facts: FactsCache,
+        layout: SymbolLayout,
+        *,
+        clock: Callable[[], int] = time.time_ns,
+        store: FactStore | None = None,
     ) -> None:
+        """``store``: where each Python file's index is kept between processes (default: nowhere)."""
         self.repo_root = repo_root.resolve()
         self.facts = facts
         self.layout = layout
         self._clock = clock
+        self._store = store if store is not None else NO_STORE
         self._lock = threading.RLock()
         self._py: dict[str, _PyEntry] = {}
 
@@ -829,8 +860,8 @@ class SymbolIndex:
         if entry is not None and self._entry_still_valid(entry, source):
             return entry
         racy = is_racy(source.stamp, self._clock())
-        by_name, problem, content_hash, imports = _index_python_file(source, digest=racy)
-        entry = _PyEntry(source.stamp, racy, content_hash, by_name, problem, imports)
+        by_name, problem, content_hash, imports = _index_python_file(source, digest=racy, store=self._store)
+        entry = _PyEntry(source.stamp, racy, content_hash if racy else None, by_name, problem, imports)
         # A read failure can clear without a stamp change (permissions), and a
         # racy entry without a hash cannot be validated later.
         if not (problem is not None and problem.step == "read file") and not (racy and content_hash is None):

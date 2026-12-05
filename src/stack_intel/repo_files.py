@@ -19,6 +19,7 @@ no second, less deterministic mode.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import posixpath
 import subprocess
@@ -116,6 +117,26 @@ def _parents(path: str) -> Iterable[str]:
         parent = posixpath.dirname(parent)
 
 
+@dataclass
+class ProbeLog:
+    """What a ``RepoFiles`` was asked about paths its listing does not settle,
+    and what it answered: whether git ignores a path, and whether a path is
+    on disk. Neither shows in the listing or in any listed file's stamp, so a
+    result kept for later is still good only while each question gets the
+    same answer (``still_hold``)."""
+
+    ignored: dict[str, bool] = field(default_factory=dict)
+    on_disk: dict[str, bool] = field(default_factory=dict)
+
+    def still_hold(self, files: RepoFiles) -> bool:
+        """Whether ``files`` (another listing of the same checkout) answers every question the same way.
+        Raises ``RepoFilesError``."""
+        asked = dataclasses.replace(files, probes=None)
+        if any(asked.on_disk(path) != answer for path, answer in self.on_disk.items()):
+            return False
+        return asked.ignored(self.ignored) == {path for path, answer in self.ignored.items() if answer}
+
+
 @dataclass(frozen=True)
 class RepoFiles:
     """The git-visible paths of one checkout.
@@ -129,6 +150,7 @@ class RepoFiles:
     submodule path and every untracked directory git lists as a unit (a nested
     repository). ``submodules``: top-level and uninitialized nested gitlink
     paths; ``uninitialized_submodules``: those with no file checked out.
+    ``probes``: where ``ignored`` and ``on_disk`` note what they were asked.
     """
 
     repo_root: Path
@@ -137,6 +159,15 @@ class RepoFiles:
     dirs: frozenset[str]
     submodules: frozenset[str] = field(default_factory=frozenset)
     uninitialized_submodules: frozenset[str] = field(default_factory=frozenset)
+    probes: ProbeLog | None = field(default=None, compare=False, repr=False)
+
+    def on_disk(self, path: str) -> bool:
+        """Something is at ``path`` in the work tree, whether git lists it or not. Raises ``OSError`` or ``ValueError``
+        as ``Path.exists`` does."""
+        found = (self.repo_root / path).exists()
+        if self.probes is not None:
+            self.probes.on_disk[path] = found
+        return found
 
     def exists(self, path: str) -> bool:
         """``path`` (repo-relative POSIX, no trailing slash) is a git-visible file or directory."""
@@ -164,6 +195,13 @@ class RepoFiles:
         beyond a symlink. Paths are normalized first, so a ``.`` or ``..``
         component can't hide a symlink (``./.env/``, ``.env/.``).
         """
+        paths = list(paths)
+        found = self._ignored(paths)
+        if self.probes is not None:
+            self.probes.ignored.update((path, path in found) for path in paths)
+        return found
+
+    def _ignored(self, paths: Iterable[str]) -> frozenset[str]:
         query = {p: self._query_for(p) for p in paths if self._askable(p)}
         asked = sorted(set(query.values()))
         if not asked:
