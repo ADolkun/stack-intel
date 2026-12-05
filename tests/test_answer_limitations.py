@@ -308,9 +308,15 @@ def test_a_very_long_expression_is_read_without_recursion(tmp_path: Path) -> Non
     assert text is not None and text.endswith("…") and len(text) == limitation_sites.CONDITION_CHARS
 
 
-def test_an_expression_too_deep_for_the_parser_leaves_the_place_unread(tmp_path: Path) -> None:
-    terms = " + ".join(["x"] * 50_000)
-    write(tmp_path / "app.py", f"if {terms}:\n    app.include_router(r)\n")
+def test_an_expression_too_deep_for_the_parser_leaves_the_place_unread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # How deep an expression the parser rejects depends on the platform's C stack, so the failure is forced.
+    def too_deep(source: str) -> None:
+        raise RecursionError("maximum recursion depth exceeded during compilation")
+
+    monkeypatch.setattr(limitation_sites.ast, "parse", too_deep)
+    write(tmp_path / "app.py", "if FEATURE_X_ENABLED:\n    app.include_router(r)\n")
     assert limitation_sites.read_conditions(tmp_path, [("app.py", 2)]) == {}
 
 
