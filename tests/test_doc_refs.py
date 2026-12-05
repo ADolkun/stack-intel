@@ -3091,13 +3091,13 @@ ROOT_SCRIPT = {"test_all.sh": "echo test\n"}
         ("`./test_all.sh`", "ok"),
         ("`./test_all.sh --fast`", "ok"),
         ("`./gone.sh`", "missing"),
-        ("`./gone.sh --fast`", "missing"),
+        ("`./gone.sh --fast`", None),
         ("```bash\n./test_all.sh\n```", "ok"),
         ("```bash\n$ ./test_all.sh\n```", "ok"),
         ("```bash\nCI=1 ./test_all.sh\n```", "ok"),
-        ("```sh\n./gone.sh\n```", "missing"),
+        ("```sh\n./gone.sh\n```", None),
         ("```bash\ncd backend && ./util.py\n```", "ok"),
-        ("```bash\ncd backend && ./gone.sh\n```", "missing"),
+        ("```bash\ncd backend && ./gone.sh\n```", None),
         ("`cd backend && ./util.py`", "ok"),
         # Not the command word, a comment, another language: no verdict.
         ("```bash\nbash ./gone.sh\n```", None),
@@ -3124,6 +3124,27 @@ def test_a_command_word_dot_slash_path_resolves_from_the_doc_the_cd_directory_or
     found = [r.status for r in refs(report, kind="path") if r.text.endswith((".sh", ".py", "gone"))]
     found = [status for status in found if status != "ok" or "gone" not in markdown]
     assert found == ([] if status is None else [status])
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "```sh\ncurl -fsSL https://example.com/get-tool.sh -o get-tool.sh\n./get-tool.sh\n```",
+        "```sh\ncc -o a.out main.c\n./a.out\n```",
+        "```sh\nmake build\n./build-output.sh --fast\n```",
+        "```sh\npython gen.py > run.sh && chmod +x run.sh\n./run.sh\n```",
+        "`./get-tool.sh --help`",
+    ],
+)
+def test_a_command_word_script_the_doc_creates_is_never_missing(tmp_path: Path, markdown: str) -> None:
+    report = build(tmp_path, {"docs/a.md": f"{markdown}\n"})
+    assert [r for r in refs(report, kind="path") if r.status == "missing"] == []
+    assert ref_findings(report) == []
+
+
+def test_a_command_word_script_that_exists_in_a_base_still_resolves(tmp_path: Path) -> None:
+    report = build(tmp_path, {"docs/a.md": "```sh\n./test_all.sh\n```\n", **ROOT_SCRIPT})
+    assert [(r.text, r.status) for r in refs(report, kind="path")] == [("./test_all.sh", "ok")]
 
 
 def test_a_dot_slash_script_missing_everywhere_names_every_base_tried(tmp_path: Path) -> None:

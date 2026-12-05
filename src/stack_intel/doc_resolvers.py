@@ -585,8 +585,8 @@ class PathResolver:
     def _script_bases(doc: str, path: str, cls: str | None, bases: list[str]) -> tuple[str | None, list[str]]:
         """``./x`` as a command's first word runs from a directory the doc
         does not name: its own, a ``cd`` target, or the repository root
-        (commands are usually run from there). It is missing only when none
-        has it. A class other than a doc-relative one keeps its bases."""
+        (commands are usually run from there). A class other than a
+        doc-relative one keeps its bases."""
         if cls not in (None, "doc-rel"):
             return cls, bases
         if cls is None and "/" in path:
@@ -622,6 +622,7 @@ class PathResolver:
             return None
         path = parsed.path
         cls, bases = self.classify(doc, path, relative, form)
+        unchecked_before = script and cls is None
         if script:
             cls, bases = self._script_bases(doc, path, cls, bases)
         if cls is None:
@@ -658,7 +659,9 @@ class PathResolver:
             found, tries = self._find(cls, bases, group)
             if found is None:
                 expansion = group[0] if len(group) == 1 else path
-                return self._miss(draft, cls, bases, path, expansion, tries)
+                missed = self._miss(draft, cls, bases, path, expansion, tries)
+                # An earlier command may have made the file (a download, a build output).
+                return None if unchecked_before and missed.status == "missing" else missed
             if draft.target == path:
                 draft.target = found
         return draft
