@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import importlib.machinery
 import importlib.metadata
+import subprocess
 import sys
 import types
 from collections.abc import Callable
@@ -444,6 +445,28 @@ def test_only_commands_with_a_module_are_offered(
     assert caught.value.code == 0
     out = capsys.readouterr().out
     assert "config-check" in out and "ghost" not in out
+
+
+@pytest.mark.parametrize(
+    ("argv", "loaded", "not_loaded"),
+    [
+        (["--help"], [], ["doc_check", "server", "summary"]),
+        (["doc-check", "--help"], ["doc_check"], ["server", "summary", "verify"]),
+        (["dump", "routes", "--help"], ["route_map"], ["server", "doc_check", "jsx_usage"]),
+    ],
+)
+def test_only_the_chosen_command_module_is_imported(argv: list[str], loaded: list[str], not_loaded: list[str]) -> None:
+    code = (
+        "import sys\n"
+        "from stack_intel import cli\n"
+        f"try: cli.main({argv!r})\n"
+        "except SystemExit: pass\n"
+        "print(*sorted(m for m in sys.modules if m.startswith('stack_intel.')))"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    modules = set(proc.stdout.rsplit("\n", 2)[-2].split())
+    assert {f"stack_intel.{m}" for m in loaded} <= modules
+    assert not {f"stack_intel.{m}" for m in not_loaded} & modules
 
 
 def test_version_prints_the_distribution_version(capsys: pytest.CaptureFixture[str]) -> None:

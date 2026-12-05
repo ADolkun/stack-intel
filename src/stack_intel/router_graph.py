@@ -32,7 +32,7 @@ from __future__ import annotations
 import ast
 import re
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -536,6 +536,7 @@ class _Builder:
         self._ids: set[str] = set()
         self._sites: dict[tuple[str, str], dict[tuple, _Frame]] = {}
         self._frames: dict[tuple, _Frame] = {}
+        self._calls_run: dict[int, set[tuple[str, str]]] = {}
         self._refused_sites: dict[tuple, str] = {}
         # Functions called through a call the analysis does not follow (too deep,
         # past the budget, recursive): when their code runs is unknown.
@@ -1083,12 +1084,9 @@ class _Builder:
         kinds = self.ev.resolve_expr(Located(ctor.module, ctor.node.func, ctor.at))
         return len(kinds) == 1 and isinstance(kinds[0], External) and kinds[0].dotted in _FASTAPI_CTORS
 
-    def _resolved_calls(self) -> dict[int, set[tuple[str, str]]]:
+    def _resolved_calls(self) -> Mapping[int, AbstractSet[tuple[str, str]]]:
         """id(call) -> the functions the analysis runs from that call."""
-        out: dict[int, set[tuple[str, str]]] = {}
-        for frame in self._frames.values():
-            out.setdefault(id(frame.site.node), set()).add((frame.module, frame.qualname))
-        return out
+        return self._calls_run
 
     def _uses(self) -> _NameUses:
         if self._name_uses is None:
@@ -1347,6 +1345,7 @@ class _Builder:
         state = self._site_state(call, owner, parent)
         site = _Frame(target.module, target.qualname, loc, parent, state, key)
         self._frames[key] = site
+        self._calls_run.setdefault(id(call), set()).add((target.module, target.qualname))
         self._unplaced_functions = None
         self._escapes = {}
         self._sites.setdefault((target.module, target.qualname), {})[key] = site

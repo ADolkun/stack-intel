@@ -1000,6 +1000,69 @@ def test_scaling_check_times_both_sides_of_a_ratio_in_alternation() -> None:
     assert runs == ["num", "den"] + ["num", "den"] * 3, "each side is calibrated, then timed in alternating rounds"
 
 
+def _spin(seconds: float) -> None:
+    end = time.thread_time() + seconds
+    while time.thread_time() < end:
+        pass
+
+
+def test_scaling_check_counts_a_calibration_as_long_as_a_sample_as_the_first_round() -> None:
+    from itertools import groupby
+
+    import scaling_check
+
+    seen: list[str] = []
+
+    def slow(side: str) -> None:
+        seen.append(side)
+        _spin(scaling_check._MIN_MEASUREMENT_SECONDS)
+
+    scaling_check.best_ratio(slow, "num", "den", repeats=3)
+    assert [side for side, _ in groupby(seen)] == ["num", "den"] * 3, "the calibrations are one of the 3 rounds"
+
+    def quick(side: str) -> None:
+        seen.append(side)
+        _spin(0.001)
+
+    seen.clear()
+    scaling_check.best_ratio(lambda side: (quick if side == "num" else slow)(side), "num", "den", repeats=2)
+    assert seen.count("den") == 1 + 2, "with one quick side, the calibration is not a round: calibrated, then 2 rounds"
+
+
+@pytest.mark.parametrize(("repeats", "calls"), [(2, 3), (3, 3), (4, 4)])
+def test_scaling_check_keeps_two_warm_samples_beside_a_calibration_sample(repeats: int, calls: int) -> None:
+    import scaling_check
+
+    seen: list[None] = []
+
+    def slow(_: None) -> None:
+        seen.append(None)
+        _spin(scaling_check._MIN_MEASUREMENT_SECONDS)
+
+    scaling_check.best_time(slow, None, repeats=repeats)
+    assert len(seen) == calls, "from 3 repeats the calibration is one of them; below, all of them are fresh calls"
+
+
+def test_scaling_check_times_cpu_not_wall_clock() -> None:
+    import scaling_check
+
+    def run(_: None) -> None:
+        _spin(0.005)
+        time.sleep(0.005)
+
+    per_call = scaling_check.best_time(run, None, repeats=2)
+    assert 0.004 < per_call < 0.0095, "the sleep is not part of a sample"
+
+
+def test_scaling_check_rejects_work_that_leaves_the_calling_thread() -> None:
+    import scaling_check
+
+    with pytest.raises(AssertionError, match="ran in another thread or process, or waited"):
+        scaling_check.best_time(lambda _: time.sleep(0.03), None, repeats=2)
+    with pytest.raises(AssertionError, match="ran in another thread or process, or waited"):
+        scaling_check.best_ratio(lambda _: time.sleep(0.03), 1, 2, repeats=2)
+
+
 def test_scaling_check_measures_an_over_bound_ratio_once_more_before_failing() -> None:
     import scaling_check
 
