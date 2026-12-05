@@ -405,6 +405,32 @@ def test_a_scoped_check_prints_the_full_checks_findings_for_those_files(checkout
         assert scoped.code == (1 if any(row["file"] in docs for row in full) else 0)
 
 
+PLAIN_DOCS = {
+    "docs/plain.md": "# Plain\n\nNo code is named here. See [the guide](a.md) and [nothing](gone.md).\n",
+    "docs/empty.md": "",
+    "docs/paths.md": "# Paths\n\nOnly files: `backend/service_backend/main.py` and `backend/gone/file.py`.\n",
+}
+
+
+@pytest.mark.parametrize("doc", sorted(PLAIN_DOCS))
+def test_a_doc_without_a_symbol_span_is_checked_without_the_symbol_table(checkout: Checkout, doc: str) -> None:
+    for rel, text in PLAIN_DOCS.items():
+        checkout.write(rel, text)
+    git(checkout.root, "add", "-A")
+    with checkout.process(store=False) as runtime:
+        full = runtime.get_doc_report().report
+    assert "symbols" in full.docs[doc].checks
+    with checkout.process(store=False) as runtime:
+        loaded: list = []
+        counts = checkout.counted(lambda: loaded.append(runtime.get_doc_report([doc]).report))
+    assert loaded[0].docs[doc] == full.docs[doc]
+    assert (counts.python_indexes, counts.code_words, counts.backend_models) == (0, 0, 0)
+    assert loaded[0].symbols == ()
+    with checkout.process(store=False) as runtime:
+        counts = checkout.counted(lambda: runtime.get_doc_report(["docs/b.md"]))
+    assert counts.python_indexes > 0
+
+
 def test_a_scoped_check_names_a_file_that_is_not_checked(checkout: Checkout) -> None:
     result = checkout.check("backend/service_backend/main.py", "docs/notes.md")
     assert "backend/service_backend/main.py is not a checked doc or agent file; skipped" in result.err

@@ -97,10 +97,12 @@ from stack_intel.doc_rules import (
     PageSet,
     PathForm,
     RouteMention,
+    agent_name,
     bare_route_mention,
     is_markdown,
     is_shell_fence,
     method_route_mentions,
+    slash_command,
     symbol_mention,
 )
 from stack_intel.fact_store import NO_STORE, FactStore
@@ -460,17 +462,20 @@ class DocIndex:
     def needs(self, repo: RepoFiles, config: DocRefsConfig, only: Collection[str]) -> tuple[bool, bool]:
         """``(routes, symbols)``: whether a report limited to ``only`` reads
         the routes and pages (one of its docs names a route under the routes
-        check) and the symbol table (one of them runs the symbols check)."""
+        check) and the symbol table with the code words (one of them holds a
+        span the symbols check resolves, `_names_symbol`)."""
         with self._lock:
             routes = symbols = False
             for doc in sorted(only):
                 if doc not in repo.files or not config.in_scope(doc):
                     continue
                 checks = config.checks_for(doc)
-                symbols = symbols or "symbols" in checks
+                facts = self.doc_facts(doc, [])
+                if facts is None:
+                    continue
+                symbols = symbols or ("symbols" in checks and _names_symbol(facts, doc in config.agent_files))
                 if not routes and "routes" in checks:
-                    facts = self.doc_facts(doc, [])
-                    routes = facts is not None and next(iter(_route_mentions(facts)), None) is not None
+                    routes = next(iter(_route_mentions(facts)), None) is not None
             return routes, symbols
 
 
@@ -499,6 +504,18 @@ def _command_mentions(facts: DocFacts) -> list[tuple[CommandMention, int, str]]:
         if " " not in read.text and _CREATING_LEAD_RE.search(read.lead):
             created.add_path(read.text)
     return found
+
+
+def _names_symbol(facts: DocFacts, agent_file: bool) -> bool:
+    """Whether the symbols check finds a span to resolve in the doc: one shaped
+    like a symbol or, in an agent file, like the name of a subagent, skill or
+    command. Only those spans read the symbol table and the code words, so a
+    doc without one needs neither."""
+    return any(
+        symbol_mention(span.text) is not None
+        or (agent_file and (slash_command(span.text) is not None or agent_name(span.text) is not None))
+        for span in facts.code_spans
+    )
 
 
 def _route_mentions(facts: DocFacts) -> Iterator[tuple[RouteMention, int, str, bool]]:
@@ -559,11 +576,19 @@ class _Run:
             for rel in agent_json.reference_files(repo.files)
             if rel not in in_scope and (only is None or rel in only)
         ]
-        self.checks_symbols = any("symbols" in config.checks_for(doc) for doc in self.checked)
         self.facts_read: set[str] = set()
         self.words_read: set[str] = set()
         self.definitions_read: set[str] = set()
         self._facts: dict[str, DocFacts | None] = {}
+        symbol_docs = [doc for doc in self.checked if "symbols" in config.checks_for(doc)]
+        # Whether to load every code file's words ahead of the walk. A scoped report asks its docs.
+        self.checks_symbols = bool(symbol_docs) and (
+            only is None
+            or any(
+                (facts := self.facts(doc)) is not None and _names_symbol(facts, doc in config.agent_files)
+                for doc in symbol_docs
+            )
+        )
         self._words: CodeWords | None = None
         self._remotes: frozenset[str] | None = None
         self._full_history: bool | None = None
