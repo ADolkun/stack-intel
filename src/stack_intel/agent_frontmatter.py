@@ -30,6 +30,7 @@ from stack_intel.doc_report import Finding
 KIND = "agent"
 STATUS = "invalid"
 
+_MAX_ALIAS_NODES = 1000
 _BOOL = "tag:yaml.org,2002:bool"
 _TIMESTAMP = "tag:yaml.org,2002:timestamp"
 _RETRY_LINE = re.compile(r"^([a-zA-Z_-]+):\s+(\S.*)$")
@@ -40,8 +41,48 @@ _KEY_LINE = re.compile(r"^[A-Za-z_][\w.-]*\s*:(?:\s|$)", re.MULTILINE)
 _KEY_PREFIX = re.compile(r"^([A-Za-z_][\w.-]*)\s*:")
 
 
-class _Loader(yaml.SafeLoader):
+class _Unreadable(Exception):
     pass
+
+
+class _Loader(yaml.SafeLoader):
+    """Refuses aliases that loop or expand to more than ``_MAX_ALIAS_NODES``
+    nodes in all: a few lines of nested aliases hold billions of nodes, and a
+    self-alias holds infinitely many."""
+
+    def __init__(self, stream: str) -> None:
+        super().__init__(stream)
+        self._open: set[str] = set()
+        self._sizes: dict[yaml.Node, int] = {}
+        self._alias_nodes = 0
+
+    def compose_node(self, parent: yaml.Node | None, index: int) -> yaml.Node | None:
+        event = self.peek_event()
+        anchor = event.anchor
+        if isinstance(event, yaml.AliasEvent):
+            if anchor in self._open:
+                raise _Unreadable("recursive alias")
+            node = super().compose_node(parent, index)
+            assert node is not None
+            self._alias_nodes += self._sizes[node]
+            if self._alias_nodes > _MAX_ALIAS_NODES:
+                raise _Unreadable(f"aliases expand to more than {_MAX_ALIAS_NODES} nodes")
+            return node
+        if anchor is not None:
+            self._open.add(anchor)
+        node = super().compose_node(parent, index)
+        assert node is not None
+        self._open.discard(anchor)
+        self._sizes[node] = 1 + sum(self._sizes[child] for child in _children(node))
+        return node
+
+
+def _children(node: yaml.Node) -> list[yaml.Node]:
+    if isinstance(node, yaml.SequenceNode):
+        return node.value
+    if isinstance(node, yaml.MappingNode):
+        return [child for pair in node.value for child in pair]
+    return []
 
 
 _Loader.yaml_implicit_resolvers = {
@@ -180,18 +221,14 @@ def _culprit(body: str, line: int) -> Culprit | None:
     return Culprit(match.group(1), line, reason, match.group(2))
 
 
-class _Unreadable(Exception):
-    pass
-
-
 def _parse(body: str) -> Frontmatter:
     """Raises ``yaml.YAMLError`` for invalid YAML and ``_Unreadable`` when the
     library fails for another reason (an out-of-range date, a huge integer,
-    deep nesting)."""
+    deep nesting, aliases that loop or expand too far)."""
     try:
         root = yaml.compose(body, Loader=_Loader)
         data = yaml.load(body, Loader=_Loader)
-    except yaml.YAMLError:
+    except yaml.YAMLError, _Unreadable:
         raise
     except Exception as exc:  # noqa: BLE001 - PyYAML raises ValueError, OverflowError, RecursionError
         raise _Unreadable(f"{type(exc).__name__}: {str(exc)[:80]}") from exc
