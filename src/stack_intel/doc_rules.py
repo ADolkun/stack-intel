@@ -986,6 +986,36 @@ def symbol_mention(span: str) -> SymbolMention | None:
     return SymbolMention(text, name, call is not None, jsx)
 
 
+_AGENT_KIND_WORDS: Mapping[str, str] = MappingProxyType(
+    {
+        **dict.fromkeys(("agent", "agents", "subagent", "subagents", "sub-agent", "sub-agents"), "subagent"),
+        **dict.fromkeys(("skill", "skills"), "skill"),
+        **dict.fromkeys(("command", "commands", "prompt", "prompts"), "command"),
+    }
+)
+_PUNCTUATION = ".,;:!?()[]{}\"'*_`"
+_AGENT_NAME_RE = re.compile(r"[A-Za-z0-9][\w.:-]*")
+
+
+def agent_kinds(lead: str, trail: str) -> tuple[str, ...]:
+    """What the words around a code span say it names (``subagent``, ``skill``,
+    ``command``): the nouns in its ``lead`` and ``trail``."""
+    words = (word.strip(_PUNCTUATION) for word in f"{lead} {trail}".split())
+    return tuple(dict.fromkeys(kind for word in words if (kind := _AGENT_KIND_WORDS.get(word)) is not None))
+
+
+def agent_name(span: str) -> str | None:
+    """The name a code span is written as: one word of letters, digits, ``-``, ``_``, ``.`` and ``:``."""
+    text = span.strip()
+    return text if _AGENT_NAME_RE.fullmatch(text) else None
+
+
+def slash_command(span: str) -> str | None:
+    """``deploy`` for a code span that is entirely ``/deploy``."""
+    text = span.strip()
+    return agent_name(text[1:]) if text.startswith("/") else None
+
+
 def is_camel_case(word: str) -> bool:
     """Two or more humps (``AppointmentStatus``, ``HTTPException``); a single
     capitalized word, an acronym or UPPER_SNAKE is not."""

@@ -13,6 +13,7 @@ from fixture_repo import write
 from mcp_fixtures import CONFIG_FILE, FakeAnalyzers, make_runtime
 
 from stack_intel import doc_check
+from stack_intel.doc_rules import agent_kinds, slash_command
 
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
 
@@ -184,3 +185,157 @@ def test_the_skill_directory_is_not_a_base_for_a_doc_outside_it(tmp_path: Path) 
     write(root / CONFIG_FILE, DOCS)
     out = findings(root)
     assert [line.split(": ", 1)[0] for line in out] == [".claude/skills/y/notes.md:1", "docs/guide.md:1"]
+
+
+# ── Agent, skill and command names ───────────────────────────────────────
+
+IMPLEMENTER = "---\nname: implementer\ndescription: Builds.\n---\n\n# Implementer\n"
+
+
+def reference_statuses(root: Path, doc: str) -> dict[str, str]:
+    report = make_runtime(root, FakeAnalyzers(), code_files=[]).get_doc_report().report
+    entry = report.docs.get(doc)
+    return {} if entry is None else {f"{r.kind}:{r.text}": r.status for r in entry.references if r.kind == "symbol"}
+
+
+def names_repo(root: Path, text: str, files: dict[str, str] | None = None) -> Path:
+    return repo(root, NO_DOCS, {"AGENTS.md": text, **(files or {})})
+
+
+def test_a_subagent_named_beside_the_word_subagent_is_ok(tmp_path: Path) -> None:
+    root = names_repo(
+        tmp_path, "Hand it to the `implementer` subagent.\n", {".claude/agents/implementer.md": IMPLEMENTER}
+    )
+    assert reference_statuses(root, "AGENTS.md") == {"symbol:implementer": "ok"}
+
+
+def test_a_subagent_that_the_repository_does_not_define_keeps_its_status(tmp_path: Path) -> None:
+    root = names_repo(tmp_path, "Hand it to the `implementer` subagent.\n")
+    assert reference_statuses(root, "AGENTS.md") == {"symbol:implementer": "unresolved"}
+
+
+def test_a_camel_case_agent_name_that_is_defined_is_not_a_finding_and_one_that_is_not_still_is(tmp_path: Path) -> None:
+    defined = "---\nname: CodeReviewer\ndescription: Reviews.\n---\n"
+    text = "Ask the `CodeReviewer` agent, not the `LegacyReviewer` agent.\n"
+    root = names_repo(tmp_path, text, {".claude/agents/reviewer.md": defined})
+    assert reference_statuses(root, "AGENTS.md") == {"symbol:CodeReviewer": "ok", "symbol:LegacyReviewer": "missing"}
+
+
+def test_the_noun_may_come_before_the_name_and_in_the_plural(tmp_path: Path) -> None:
+    text = "The subagent `implementer` and the skills `lint`.\n"
+    files = {
+        ".claude/agents/implementer.md": IMPLEMENTER,
+        ".claude/skills/lint/SKILL.md": SKILL.replace("deploy", "lint"),
+    }
+    assert reference_statuses(names_repo(tmp_path, text, files), "AGENTS.md") == {
+        "symbol:implementer": "ok",
+        "symbol:lint": "ok",
+    }
+
+
+def test_a_name_without_the_noun_keeps_its_status(tmp_path: Path) -> None:
+    root = names_repo(tmp_path, "Use `implementer` here.\n", {".claude/agents/implementer.md": IMPLEMENTER})
+    assert reference_statuses(root, "AGENTS.md") == {"symbol:implementer": "unresolved"}
+
+
+def test_a_name_of_the_wrong_kind_keeps_its_status(tmp_path: Path) -> None:
+    files = {".claude/skills/implementer/SKILL.md": SKILL.replace("deploy", "implementer")}
+    root = names_repo(tmp_path, "Hand it to the `implementer` subagent.\n", files)
+    assert reference_statuses(root, "AGENTS.md") == {"symbol:implementer": "unresolved"}
+
+
+def test_a_doc_that_is_not_an_agent_file_keeps_its_status(tmp_path: Path) -> None:
+    root = repo(
+        tmp_path,
+        DOCS,
+        {"docs/guide.md": "Hand it to the `implementer` subagent.\n", ".claude/agents/implementer.md": IMPLEMENTER},
+    )
+    assert reference_statuses(root, "docs/guide.md") == {"symbol:implementer": "unresolved"}
+
+
+def test_a_hyphenated_skill_name_is_a_reference_only_when_it_is_defined(tmp_path: Path) -> None:
+    files = {".claude/skills/code-review/SKILL.md": SKILL.replace("deploy", "code-review")}
+    root = names_repo(tmp_path, "Run the `code-review` skill, then the `cleanup-all` skill.\n", files)
+    assert reference_statuses(root, "AGENTS.md") == {"symbol:code-review": "ok"}
+
+
+def test_a_skill_is_known_by_its_frontmatter_name_too(tmp_path: Path) -> None:
+    files = {".claude/skills/dir-name/SKILL.md": SKILL.replace("deploy", "shown-name")}
+    root = names_repo(tmp_path, "Run the `dir-name` skill or the `shown-name` skill.\n", files)
+    assert reference_statuses(root, "AGENTS.md") == {"symbol:dir-name": "ok", "symbol:shown-name": "ok"}
+
+
+def test_a_skill_under_a_configured_root_is_known(tmp_path: Path) -> None:
+    files = {"skills/lint/SKILL.md": SKILL.replace("deploy", "lint")}
+    root = repo(tmp_path, SKILLS, {"AGENTS.md": "Run the `lint` skill.\n", **files})
+    assert reference_statuses(root, "AGENTS.md") == {"symbol:lint": "ok"}
+
+
+def test_copilot_agents_and_prompts_are_known_by_their_file_name(tmp_path: Path) -> None:
+    files = {
+        ".github/agents/helper.agent.md": "---\ndescription: Helps.\n---\n",
+        ".github/prompts/plan.prompt.md": "# Plan\n",
+    }
+    root = names_repo(tmp_path, "Ask the `helper` agent to run the `plan` prompt.\n", files)
+    assert reference_statuses(root, "AGENTS.md") == {"symbol:helper": "ok", "symbol:plan": "ok"}
+
+
+def test_a_slash_command_that_the_repository_defines_is_ok(tmp_path: Path) -> None:
+    files = {".claude/commands/deploy.md": "# Deploy\n", ".claude/commands/git/commit.md": "# Commit\n"}
+    root = names_repo(tmp_path, "Run `/deploy`, `/commit` or `/git:commit`; `/help` is built in.\n", files)
+    assert reference_statuses(root, "AGENTS.md") == {
+        "symbol:/deploy": "ok",
+        "symbol:/commit": "ok",
+        "symbol:/git:commit": "ok",
+    }
+
+
+def test_a_slash_command_names_a_skill_too(tmp_path: Path) -> None:
+    files = {".claude/skills/deploy/SKILL.md": SKILL}
+    assert reference_statuses(names_repo(tmp_path, "Run `/deploy`.\n", files), "AGENTS.md") == {"symbol:/deploy": "ok"}
+
+
+def test_a_slash_name_that_is_not_defined_is_no_reference(tmp_path: Path) -> None:
+    assert reference_statuses(names_repo(tmp_path, "Run `/deploy`.\n"), "AGENTS.md") == {}
+
+
+def test_a_slash_command_is_not_judged_as_a_route(tmp_path: Path) -> None:
+    from mcp_fixtures import di_result, di_route, make_repo, write_doc_config
+
+    root = make_repo(tmp_path)
+    write_doc_config(root)
+    write(root / "AGENTS.md", "Run `/deploy`.\n")
+    fakes = FakeAnalyzers()
+    fakes.di = di_result(routes=[di_route("status", "/deploy/status", file="backend/service_backend/main.py", line=1)])
+
+    def routes() -> list[str]:
+        report = make_runtime(root, fakes, code_files=[]).get_doc_report().report
+        return [f"{r.kind}:{r.text}:{r.status}" for r in report.docs["AGENTS.md"].references]
+
+    assert routes() == ["route:/deploy:prefix"]
+    write(root / ".claude/commands/deploy.md", "# Deploy\n")
+    assert routes() == ["symbol:/deploy:ok"]
+
+
+@pytest.mark.parametrize(
+    ("lead", "trail", "kinds"),
+    [
+        ("the", "subagent for", ("subagent",)),
+        ("spawn the sub-agent", "", ("subagent",)),
+        ("", "skill, then", ("skill",)),
+        ("run the", "command or prompt", ("command",)),
+        ("the", "agent skill", ("subagent", "skill")),
+        ("the", "agentic loop", ()),
+        ("use the", "tool", ()),
+    ],
+)
+def test_the_words_around_a_span_say_what_it_names(lead: str, trail: str, kinds: tuple[str, ...]) -> None:
+    assert agent_kinds(lead, trail) == kinds
+
+
+@pytest.mark.parametrize(
+    ("span", "name"),
+    [("/deploy", "deploy"), (" /git:commit ", "git:commit"), ("/", None), ("/a/b", None), ("deploy", None)],
+)
+def test_a_slash_command_span(span: str, name: str | None) -> None:
+    assert slash_command(span) == name

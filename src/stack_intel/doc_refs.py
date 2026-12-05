@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from stack_intel import agent_json, git_history
+from stack_intel.agent_names import NO_NAMES, AgentNames, read_names
 from stack_intel.code_paths import (
     FileStamp,
     bytes_digest,
@@ -434,7 +435,9 @@ class _Run:
         self._definitions: dict[tuple[Callable[[str], Any], str], Any] = {}
         self.links = LinkResolver(self.ctx, self.facts)
         self.paths = PathResolver(self.ctx, self.remotes, self.known_path)
-        self.symbols = SymbolResolver(self.ctx, self.words, self.modules)
+        self._agent_names: AgentNames = NO_NAMES
+        self._agent_names_read = False
+        self.symbols = SymbolResolver(self.ctx, self.words, self.modules, self.agent_names)
         self.commands = CommandResolver(
             self.ctx, self.package_scripts, self.make_targets, self.mise_file, self.npmrc_if_present
         )
@@ -521,6 +524,13 @@ class _Run:
             *backend,
             *(root for project in projects for root in (project, posixpath.join(project, "src"))),
         )
+
+    def agent_names(self) -> AgentNames:
+        """The subagents, skills and commands the repository defines, read on first use."""
+        if not self._agent_names_read:
+            self._agent_names = read_names(self.repo.repo_root, self.repo.files, self.config.skill_roots)
+            self._agent_names_read = True
+        return self._agent_names
 
     def modules(self) -> ModuleBindings:
         """The top-level names of the Python `code_files`, read with the words."""
@@ -678,16 +688,27 @@ class _Run:
                 for offset, text in enumerate(fence.lines):
                     line = fence.content_line + offset
                     out.extend(self.paths.paths(doc, text, "fence", line, "fence", command=commands[offset]))
+        named: dict[int, Draft] = {}
+        if "symbols" in checks:
+            for index, span in enumerate(facts.code_spans):
+                if symbol_mention(span.text) is None:
+                    found_name = self.symbols.agent_name(doc, span.text, span.line, span.context, span.lead, span.trail)
+                    if found_name is not None:
+                        named[index] = found_name
+        slash_spans = {(draft.line, draft.text) for draft in named.values() if draft.text.startswith("/")}
         if "routes" in checks:
             out.extend(
                 routes.route(doc, mention, line, context, bare=bare, external_host=facts.external_host_at(line))
                 for mention, line, context, bare in _route_mentions(facts)
+                if not (bare and (line, mention.text) in slash_spans)
             )
         if "symbols" in checks:
-            for span in facts.code_spans:
+            for index, span in enumerate(facts.code_spans):
                 mention = symbol_mention(span.text)
                 if mention is not None:
-                    out.append(self.symbols.symbol(doc, mention, span.line, span.context))
+                    out.append(self.symbols.symbol(doc, mention, span.line, span.context, span.lead, span.trail))
+                elif index in named:
+                    out.append(named[index])
         if "commands" in checks:
             found: list[tuple[CommandMention, int, str]] = [
                 (mention, span.line, span.context)
