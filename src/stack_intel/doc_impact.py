@@ -22,8 +22,9 @@ is given and an impact is ``broken``: then 1, except that ``--staged`` does not
 fail while unstaged or untracked changes under the docs or code roots exist,
 because the work tree is then not what the commit will hold. 2 is a usage error.
 
-When no changed file is a doc, an agent file, a source file under a configured
-root or a command definition file, nothing else is loaded or analyzed. The docs
+When no changed file is a doc, an agent file, a Python file, a script under
+``frontend.root``, a command definition file or a path that was deleted or
+renamed, nothing else is loaded or analyzed. The docs
 that go through the analysis are the changed ones and the ones whose text holds
 a name, path or route path the change touched (one ``git grep``).
 """
@@ -147,15 +148,17 @@ class Relevance:
         return self.config.docs is not None and (is_agent_file(path) or any(g.matches(path) for g in self._scope))
 
     def is_code(self, path: str) -> bool:
-        backend, frontend = self.config.backend, self.config.frontend
-        return (backend is not None and path.endswith(PY_SUFFIXES) and is_under(path, backend.root)) or (
+        frontend = self.config.frontend
+        return path.endswith(PY_SUFFIXES) or (
             frontend is not None and path.endswith(TS_SUFFIXES) and is_under(path, frontend.root)
         )
 
     def relevant(self, change: FileChange) -> bool:
         from stack_intel.doc_impact_facts import is_definition_file
 
-        return any(self.is_doc(p) or self.is_code(p) or is_definition_file(p) for p in change.paths)
+        if change.status in ("D", "R"):
+            return True
+        return self.is_doc(change.path) or self.is_code(change.path) or is_definition_file(change.path)
 
 
 # ── Command line ─────────────────────────────────────────────────────────
@@ -439,8 +442,10 @@ class _Classifier:
         return out
 
     def _confirmed_removals(self, by_name: dict[str, list[Any]]) -> list[Definition]:
-        """Removed definitions the symbol index at the work tree confirms: it has none with that name and
-        container. A language whose definitions were not indexed confirms nothing."""
+        """Removed definitions to match against references. The symbol index at the work tree confirms an
+        indexed one: it has none with that name and container; a TypeScript one needs the frontend
+        indexed. A definition of a file the index does not cover is matched only by a reference that
+        fails, which already proves the name is defined nowhere."""
         config = self.analysis.config
         typescript_indexed = config.frontend is not None and not self.result.frontend_problems
         out = []
@@ -449,7 +454,9 @@ class _Classifier:
             if definition.file.endswith(TS_SUFFIXES) and not typescript_indexed:
                 skipped = True
                 continue
-            if not any(row.container == definition.container for row in by_name.get(definition.name, ())):
+            if not definition.indexed or not any(
+                row.container == definition.container for row in by_name.get(definition.name, ())
+            ):
                 out.append(definition)
         if skipped:
             self.analysis.limitations.append(
@@ -498,7 +505,7 @@ class _Classifier:
         if ref.kind == "symbol" and ref.target and not ref.defined_in:
             parts = ref.target.split(".")
             for definition in removed:
-                if parts[-1] != definition.name:
+                if parts[-1] != definition.name or not (ref.broken or definition.indexed):
                     continue
                 if len(parts) == 1:
                     if by_name.get(definition.name):
@@ -533,6 +540,9 @@ class _Classifier:
         if ref.kind not in ("path", "link") or not ref.broken or not ref.target:
             return None
         target = ref.target
+        if target not in self.gone:
+            tail = "/" + target.removeprefix("./")
+            target = next((p for p in sorted(self.gone) if p.endswith(tail)), target)
         if target in self.gone:
             moved = self.gone[target]
             if moved is None:

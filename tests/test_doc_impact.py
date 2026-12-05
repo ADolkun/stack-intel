@@ -164,6 +164,24 @@ def test_an_unstaged_move_of_a_linked_file_is_broken_with_the_rename_as_the_fix(
     ]
 
 
+def test_a_path_written_from_a_package_directory_is_matched_to_the_deleted_file(repo: Path, run: Run) -> None:
+    _put(repo, "docs/api.md", DOC + "\nSee `svc/util.py`.\n")
+    _commit(repo, "short path")
+    (repo / "backend/svc/util.py").unlink()
+    _, out, _ = run()
+    assert any("`svc/util.py` (backend/svc/util.py was deleted)" in line for line in _lines(out))
+
+
+def test_a_function_removed_from_a_python_file_outside_the_backend_root_is_broken(repo: Path, run: Run) -> None:
+    _put(repo, "scripts/tools.py", "def build_report():\n    return 1\n\n\ndef keep():\n    return 2\n")
+    _put(repo, "docs/api.md", DOC + "\nRun `build_report()` and `keep()`.\n")
+    _commit(repo, "tools")
+    _put(repo, "scripts/tools.py", "def keep():\n    return 2\n")
+    _, out, _ = run()
+    assert [line.split(": ")[1] for line in _lines(out)] == ["broken"]
+    assert "`build_report()` (build_report was removed from scripts/tools.py)" in out
+
+
 def test_a_deleted_linked_file_is_broken_and_a_deleted_agent_link_target_too(repo: Path, run: Run) -> None:
     (repo / "docs/api.md").unlink()
     _, out, _ = run()

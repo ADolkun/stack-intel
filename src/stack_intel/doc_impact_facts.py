@@ -20,7 +20,7 @@ import tempfile
 import tokenize
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -48,7 +48,9 @@ _PATH_LITERAL_RE = re.compile(r"""["'`](/[^"'`\s]*)["'`]""")
 @dataclass(frozen=True)
 class Definition:
     """A definition outside any function body. ``header``: the lines of its
-    declaration (decorators and signature, or a whole assignment), not its body."""
+    declaration (decorators and signature, or a whole assignment), not its body.
+    ``paths``: the URL paths its header names. ``indexed``: the symbol index lists
+    definitions of its file, so a doc's name for it is resolved against them."""
 
     name: str
     container: str | None
@@ -58,6 +60,7 @@ class Definition:
     header: range
     scope: str = "module"
     paths: tuple[str, ...] = ()
+    indexed: bool = True
 
     @property
     def key(self) -> tuple[str | None, str]:
@@ -193,9 +196,10 @@ def typescript_definitions(
 
 
 def _language(change: FileChange, config: Config) -> str | None:
-    """``python`` or ``typescript`` for a source file under the root that language is indexed from."""
+    """``python`` for any Python file; ``typescript`` for a script under ``frontend.root``,
+    the only place the TypeScript helper reads."""
     for path in change.paths:
-        if config.backend is not None and path.endswith(PY_SUFFIXES) and is_under(path, config.backend.root):
+        if path.endswith(PY_SUFFIXES):
             return "python"
         if config.frontend is not None and path.endswith(TS_SUFFIXES) and is_under(path, config.frontend.root):
             return "typescript"
@@ -246,7 +250,7 @@ def code_delta(
     source = [c for c in changes if _language(c, config) is not None]
     for contents in _read_contents(repo_root, base, source, delta.limitations):
         if _language(contents.change, config) == "python":
-            _compare_python(delta, contents)
+            _compare_python(delta, contents, config)
     typescript = [c for c in source if _language(c, config) == "typescript"]
     if typescript:
         _compare_typescript(delta, repo_root, base, typescript, facts_cache)
@@ -256,7 +260,7 @@ def code_delta(
     return delta
 
 
-def _compare_python(delta: CodeDelta, contents: _Contents) -> None:
+def _compare_python(delta: CodeDelta, contents: _Contents, config: Config) -> None:
     change = contents.change
     old = python_definitions(change.old_path or change.path, contents.before) if contents.before is not None else []
     new = python_definitions(change.path, contents.after) if contents.after is not None else []
@@ -264,9 +268,10 @@ def _compare_python(delta: CodeDelta, contents: _Contents) -> None:
         message = f"{change.path} does not parse, so its definitions were not compared"
         delta.limitations.append(limit("definitions_not_read", message, change.path))
         return
-    delta.base[change.path] = tuple(old)
+    root = config.backend.root if config.backend is not None else None
+    delta.base[change.path] = tuple(replace(d, indexed=root is not None and is_under(d.file, root)) for d in old)
     if contents.after is not None:
-        delta.head[change.path] = tuple(new)
+        delta.head[change.path] = tuple(replace(d, indexed=root is not None and is_under(d.file, root)) for d in new)
 
 
 def _compare_typescript(
