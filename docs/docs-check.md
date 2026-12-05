@@ -64,6 +64,37 @@ docs/items.md:7: route not found: POST /items/import (only /api/items/{item_id} 
 doc-check: 1 finding in 2 docs (7 references, 6 checked); 0 agent files (0 references, 0 findings)
 ```
 
+## Docs impact
+
+`stack-intel doc-impact` lists the docs and agent-file references a change touches, so a pull request or a pre-commit hook sees the casualties of the change in front of it, not the whole repository's findings.
+
+```
+$ stack-intel doc-impact --base origin/main
+docs/items.md:7: broken: `ItemService.archive()` (ItemService.archive was removed from backend/app/items.py). Fix: removed in 3f2a9c1; remove the mention
+docs/guide.md:12: changed: `list_items()` (signature changed in backend/app/items.py:40)
+```
+
+The change is the work tree against the commit where the branch forked from `--base REV` (default `HEAD`, so staged, unstaged and untracked work count; `--base origin/main` takes the whole branch), or the index against `HEAD` (`--staged`). A reference is listed when the change touches it:
+
+| Class | Meaning |
+| --- | --- |
+| `broken` | The change broke a reference that resolved at the base, or wrote new reference text that fails. It fails in the work tree the way `doc-check` reports it, and the change wrote its line, deleted or renamed the file it names, removed the definition, route path or command it names, moved the doc that holds its relative link, removed the heading its anchor names, or changed the route declaration that served it. It carries the fix `doc-check` gives, or the rename git paired. |
+| `changed` | The reference does not fail, but the change wrote the declaration it names (a signature, a class header), or removed a name the docs check cannot prove missing (a script `bun run` may find elsewhere). A failing reference whose route declaration changed in a way that does not prove the break is `changed` too. Advisory. |
+
+A reference that already failed at the base is never `broken`, so it is not listed, whether its line was edited (a typo fix beside a stale path), its doc was moved or edited, or the code it points at was changed: `doc-check` owns what was already failing. Whether a reference resolved at the base is read from the base commit: the file or directory a link or path reaches existed there (and a fragment into a Markdown file named a heading there), the removed definition or command was one the docs check would have found, or a route the app served at the base fits the mention (the backend package is analyzed from the base commit for that, only when a removed route path or a changed declaration may explain a failing route mention). A failing reference the change touches but that cannot be shown to have resolved is `broken` only as new text: its line holds the text as written and no doc or agent file held that text at the base, so a paragraph moved, copied or swapped between docs brings no old failure with it. A moved doc is found by git, or by content when the move is unstaged: an untracked file pairs with a deleted one that has the same content when no other file does, and otherwise with the deleted file it shares the most distinct lines with, when at least half of the distinct lines of the two files are in both. Agent files are read with or without a `[docs]` table, as `doc-check` reads them. Standard output holds one line per impact, broken first, capped at 20 lines (`… N more (--json for all)`); `--json` lists them all (`schema_version` 1: `scope`, `base`, `impacts[]`, `limitations[]`) and `--format markdown` prints a table for a pull request comment. A change that touches nothing prints nothing. Notes go to standard error and to `limitations`:
+
+| Kind | Meaning |
+| --- | --- |
+| `history_unavailable` | git has no commit for the base (a shallow clone, an unknown revision). Nothing is listed; exit 0. |
+| `definitions_not_read` | A changed code file could not be read or parsed, so what it removed is unknown. |
+| `frontend_unavailable` | TypeScript is not installed, so removed frontend definitions are unknown. |
+| `analysis_unavailable` | The docs analysis could not run; the cause is in the message. |
+| `base_routes_unavailable` | The routes at the base could not be analyzed (git could not read the base, the app did not build, or the base tree names a path outside its directory, such as a `..` entry, which is never written), so a failing route mention is `broken` only as new text. |
+| `move_pairing_skipped` | So many files were deleted and added (more than 100,000 pairs) that an unstaged move could not be matched to its new path. A failing reference in a new doc is then not `broken`, since the doc may be a moved one. |
+| `unstaged_changes_present` | `--staged --fail-on-broken` found a broken impact while unstaged or untracked changes exist, so the work tree is not what the commit will hold. Not failed. |
+
+The docs are read from the work tree, also under `--staged`, so with unstaged edits to a doc the line numbers can differ from the index; `--staged --fail-on-broken` therefore does not fail while unstaged or untracked files under a docs or code root exist. In a repository without a `.stack-intel/config.toml` the command prints one note to standard error and exits 0, so a hook can run everywhere; a `--config` that does not exist is an error (exit 2). The exit code is 0 by default. With `--fail-on-broken` it is 1 when an impact is `broken` (a hook or a CI step); 2 is a usage error. When no changed file is a doc, an agent file, a Python file, a frontend script, a command definition file (`package.json`, a makefile, a mise file) or a deleted or renamed path, the command stops after reading git (about 0.13 s on a large repository).
+
 ## Agent instruction files
 
 The docs check also validates the instruction files Claude Code and GitHub Copilot load, with or without an `[agents]` table, and prints their findings as `path:line: message` beside the docs findings. The summary line ends with `; A agent files (R references, F findings)`, and `--json` has `agent_files` with `files`, `references` and `findings`: the agent files read (instruction files and the JSON files agents read), the references they name, and the findings in them, structural or reference. Only git-visible files at the repository root's conventional locations count; a nested `.claude/` directory (a sub-project launched on its own) is not read. Files are read as UTF-8, with undecodable bytes replaced as the agents replace them. A default finding states what goes wrong for a named reader (Claude Code, Copilot CLI or VS Code), and only where that reader's behavior is known; behavior that is not known is never a finding.
