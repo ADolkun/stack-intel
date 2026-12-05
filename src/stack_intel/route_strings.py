@@ -49,12 +49,16 @@ class StringSite:
     file: str
     line: int
     kind: SiteKind
+    at: int = 0  # the string's offset in its file, telling apart two strings on one line
 
     def sort_key(self) -> tuple[int, str, int]:
         return (_KIND_ORDER[self.kind], self.file, self.line)
 
     def as_dict(self) -> dict[str, Any]:
         return {"file": self.file, "line": self.line, "kind": self.kind}
+
+    def as_dict_key(self) -> tuple[str, int, str]:
+        return (self.file, self.line, self.kind)
 
 
 # Where a needle starts, by what comes before the path.
@@ -360,7 +364,15 @@ def _opener(text: str, slash: int) -> str | None:
 
 
 def _search_text(
-    rel: str, text: str, needles: _Needles, line_of: Any, hits: _FileHits, *, python: bool, joined: _Joined | None
+    rel: str,
+    text: str,
+    needles: _Needles,
+    line_of: Any,
+    hits: _FileHits,
+    *,
+    python: bool,
+    joined: _Joined | None,
+    base: int = 0,
 ) -> None:
     slash, quote = needles.scanners()
     starts = [(m.start(), m.end(), _opener(text, m.start())) for m in slash.finditer(text)]
@@ -382,7 +394,7 @@ def _search_text(
         if quote_at >= 0 and _defines_route(text, quote_at):
             continue
         where = joined.original(opening) if joined else opening
-        hits.sites.extend((n.route_path, StringSite(rel, line_of(where), n.kind)) for n in found)
+        hits.sites.extend((n.route_path, StringSite(rel, line_of(where), n.kind, base + where)) for n in found)
 
 
 def _search_file(rel: str, text: str, needles: _Needles, names: AbstractSet[str], *, scripts: bool) -> _FileHits:
@@ -398,7 +410,7 @@ def _search_file(rel: str, text: str, needles: _Needles, names: AbstractSet[str]
         parts = "/".join(_join_part(i) for i in _JOIN_SPLIT_RE.findall(items))
         snippet = "'" + _SLASHES_RE.sub("/", parts) + "'"
         line = line_of(at)
-        _search_text(rel, snippet, needles, lambda _pos, line=line: line, hits, python=False, joined=None)
+        _search_text(rel, snippet, needles, lambda _pos, line=line: line, hits, python=False, joined=None, base=at)
     if names and "_for(" in text:
         for m in _URL_FOR_RE.finditer(text):
             if m.group(1) in names:
@@ -629,23 +641,19 @@ def name_orphans(result: Mapping[str, Any], repo_root: Path, config: Config, vis
         visible=visible,
         frontend_root=config.frontend.root if config.frontend else None,
     )
-    calls: dict[tuple[str, int], list[tuple[str, str]]] = {}
+    calls: dict[tuple[str, int], set[tuple[int, str, str]]] = {}
     for c in result["frontend_calls"]:
         if "{" in c["path"]:
-            calls.setdefault((c["file"], c["line"]), []).append((c["method"], c["path"][: c["path"].index("{")]))
+            head = c["path"][: c["path"].index("{")]
+            calls.setdefault((c["file"], c["line"]), set()).add((c["column"], c["method"], head))
     unnamed: list[dict[str, Any]] = []
     named: list[dict[str, Any]] = []
     for r in rows:
-        sites = sorted(
-            {
-                site
-                for site in (*found.sites.get(r["path"], ()), *found.sites.get(r["handler"], ()))
-                if not (site.kind == "prefix" and _other_method_call(calls.get((site.file, site.line), ()), r))
-            },
-            key=StringSite.sort_key,
-        )
+        sites = {*found.sites.get(r["path"], ()), *found.sites.get(r["handler"], ())}
+        sites -= _other_method_prefixes(sites, calls, r)
         if sites:
-            named.append({**r, "strings": [site.as_dict() for site in sites]})
+            shown = dict.fromkeys(site.as_dict_key() for site in sorted(sites, key=StringSite.sort_key))
+            named.append({**r, "strings": [{"file": f, "line": n, "kind": k} for f, n, k in shown]})
         else:
             unnamed.append(dict(r))
     limitations = list(found.limitations)
@@ -669,13 +677,34 @@ def name_orphans(result: Mapping[str, Any], repo_root: Path, config: Config, vis
     )
 
 
-def _other_method_call(calls: Iterable[tuple[str, str]], route: Mapping[str, Any]) -> bool:
-    """Whether the prefix is a client call's URL whose method no request to
+def _other_method_prefixes(
+    sites: AbstractSet[StringSite],
+    calls: Mapping[tuple[str, int], AbstractSet[tuple[int, str, str]]],
+    route: Mapping[str, Any],
+) -> set[StringSite]:
+    """The prefix sites that are client calls' URLs whose method no request to
     ``route`` can have: `api.delete(`/budgets/${id}`)` spells the head of
-    `POST /budgets/copy-month` but cannot reach it. A call whose method fits
-    keeps its prefix as evidence, since matching may report only the route its
-    hole reaches exactly (`/budgets/{budget_id}`) and not a literal one it may hold."""
-    return any(route["path"].startswith(head) and not _method_fits(method, route["method"]) for method, head in calls)
+    `POST /budgets/copy-month` but cannot reach it. Calls carry a line, not the
+    string's span, so a line's sites go only when every holed call there under
+    the route's head has a method that cannot reach it, and those calls account
+    for every such string on the line (a link beside a call keeps its own). A
+    call whose method fits keeps its prefix as evidence, since matching may
+    report only the route its hole reaches exactly (`/budgets/{budget_id}`) and
+    not a literal segment the hole may hold."""
+    by_line: dict[tuple[str, int], set[StringSite]] = {}
+    for site in sites:
+        if site.kind == "prefix":
+            by_line.setdefault((site.file, site.line), set()).add(site)
+    dropped: set[StringSite] = set()
+    for key, line_sites in by_line.items():
+        under = [method for _col, method, head in calls.get(key, ()) if route["path"].startswith(head)]
+        if (
+            under
+            and not any(_method_fits(method, route["method"]) for method in under)
+            and len({site.at for site in line_sites}) <= len(under)
+        ):
+            dropped |= line_sites
+    return dropped
 
 
 def _method_fits(call: str, route: str) -> bool:

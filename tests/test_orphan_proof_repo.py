@@ -196,3 +196,42 @@ def test_an_unrelated_call_on_the_line_does_not_hide_a_link(repo: Path) -> None:
     )
     write(repo / "web" / "pages" / "social.tsx", link)
     assert named(orphans())["/api/auth/google"] == [("web/pages/social.tsx", 2, "prefix")]
+
+
+_BUDGET_ROUTES = (
+    '\n\n@app.post("/api/budgets/copy-month")\ndef copy_month():\n    return None\n'
+    '\n\n@app.put("/api/budgets/{budget_id}")\ndef put_budget(budget_id: int):\n    return None\n'
+    '\n\n@app.post("/api/budgets/{budget_id}")\ndef post_budget(budget_id: int):\n    return None\n'
+)
+
+
+def test_a_fitting_call_keeps_the_evidence_beside_one_that_does_not_fit(repo: Path) -> None:
+    write(repo / "api" / "app" / "main.py", MAIN_PY + _BUDGET_ROUTES)
+    save = (
+        "export const save = (id: string | null, action: string, d: unknown) => "
+        "id ? api.put(`/budgets/${id}`, d) : api.post(`/budgets/${action}`, d);\n"
+    )
+    write(repo / "web" / "lib" / "calls.ts", CALLS_TS + save)
+    assert named(orphans())["/api/budgets/copy-month"] == [("web/lib/calls.ts", 3, "prefix")]
+
+
+def test_a_link_beside_a_call_of_another_method_keeps_its_evidence(repo: Path) -> None:
+    routes = (
+        '\n\n@app.get("/api/reports/export")\ndef export():\n    return None\n'
+        '\n\n@app.delete("/api/reports/{report_id}")\ndef drop(report_id: str):\n    return None\n'
+    )
+    write(repo / "api" / "app" / "main.py", MAIN_PY + routes)
+    row = (
+        'import { api } from "../lib/client";\n'
+        "export const Row = ({ kind, id }: { kind: string; id: string }) => "
+        "<a href={`/api/reports/${kind}`} onClick={() => api.delete(`/reports/${id}`)}>open</a>;\n"
+    )
+    write(repo / "web" / "pages" / "row.tsx", row)
+    assert named(orphans())["/api/reports/export"] == [("web/pages/row.tsx", 2, "prefix")]
+
+
+def test_a_lone_call_of_another_method_is_no_evidence(repo: Path) -> None:
+    write(repo / "api" / "app" / "main.py", MAIN_PY + _BUDGET_ROUTES)
+    put = "export const put = (id: string, d: unknown) => api.put(`/budgets/${id}`, d);\n"
+    write(repo / "web" / "lib" / "calls.ts", CALLS_TS + put)
+    assert "/api/budgets/copy-month" in [r["path"] for r in orphans()["backend_only"]]
