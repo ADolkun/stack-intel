@@ -304,6 +304,23 @@ def test_an_export_on_an_earlier_fence_line_sets_the_variable_for_make() -> None
 
 
 @pytest.mark.parametrize(
+    ("lines", "overridden"),
+    [
+        (["(export PREFIX=x)", "make x-build"], False),
+        (["(export PREFIX=x); make x-build"], False),
+        (["(export PREFIX=x && cd web); make x-build"], False),
+        (["(export PREFIX=x && make x-build)"], True),
+        (["export PREFIX=x", "(export OTHER=y)", "make x-build"], True),
+        (["export PREFIX=x", "(export PREFIX=y); make x-build"], True),
+    ],
+    ids=["later-line", "later-command", "with-cd", "inside", "before-and-after", "outer-survives"],
+)
+def test_an_export_inside_a_subshell_ends_with_it(lines: list[str], overridden: bool) -> None:
+    ((_, mention),) = fence_command_mentions(lines)
+    assert ("PREFIX" in mention.overrides) is overridden
+
+
+@pytest.mark.parametrize(
     ("text", "overrides", "verdict"),
     [
         ("PREFIX=x make x-build", {"PREFIX"}, "check"),

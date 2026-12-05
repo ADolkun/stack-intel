@@ -10,8 +10,8 @@ definition files cannot settle carries the reason, so it ends ``not_checked``
 and never ``missing``. ``doc_resolvers.CommandResolver`` resolves the mentions.
 
 The line is split into commands at ``&&``, ``||``, ``;``, ``|``, ``&`` and the
-parentheses of a subshell. A ``cd <dir>`` applies to the commands after it until
-the subshell it is in closes. A fence is read as a whole
+parentheses of a subshell. A ``cd <dir>`` or an ``export`` applies to the commands
+after it until the subshell it is in closes. A fence is read as a whole
 (``fence_command_mentions``): continued lines are joined, heredoc bodies are
 skipped, a fence with prompts is read only on its prompt lines, and a ``cd`` or an
 ``export`` on one line leaves every later line unprovable for what it changes.
@@ -242,7 +242,7 @@ class _LineState:
 
 def _commands(line: str, state: _LineState) -> Iterator[_Command]:
     cwd = state.cwd
-    stack: list[str | None] = []
+    stack: list[tuple[str | None, dict[str, str | None]]] = []
     words: list[str] = []
     spans: list[tuple[int, int]] = []
     redirect_target = False
@@ -267,9 +267,11 @@ def _commands(line: str, state: _LineState) -> Iterator[_Command]:
             yield _Command(words, spans, line, cwd)
         words, spans = [], []
         if item == "(":
-            stack.append(cwd)
-        elif item == ")":
-            cwd = stack.pop() if stack else cwd
+            stack.append((cwd, dict(state.env)))
+        elif item == ")" and stack:
+            cwd, env = stack.pop()
+            state.env.clear()
+            state.env.update(env)
 
 
 def _assignment(word: str) -> tuple[str, str | None]:
