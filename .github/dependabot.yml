@@ -3,6 +3,7 @@ updates:
   - package-ecosystem: github-actions
     directories:
       - /
+      - /.github/actions/bun-only
       - /.github/actions/wheel-smoke
     schedule:
       interval: weekly

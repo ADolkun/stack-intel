@@ -756,12 +756,18 @@ def toolchain_status(
         state = "ok"
     return {
         "state": state,
-        "node": {"path": toolchain.node, "version": toolchain.node_version},
+        "runtime": {
+            "kind": toolchain.runtime_kind,
+            "path": toolchain.runtime,
+            "version": toolchain.runtime_version,
+            "source": toolchain.runtime_source,
+        },
         "typescript": {
             "dir": ts_dir,
             "version": toolchain.typescript_version,
             "source": toolchain.typescript_source,
             "lockfile_version": toolchain.lockfile_typescript_version,
+            "installer": toolchain.install.installer if toolchain.install is not None else None,
         },
         "problem": None if problem is None else problem.as_dict(),
         "helper_failures": {mode: failure.as_dict() for mode, failure in failures.items()},
@@ -774,8 +780,8 @@ def toolchain_not_configured() -> dict[str, Any]:
     """The `status` toolchain block without ``[frontend]``: nothing needs the toolchain, so it is never probed."""
     return {
         "state": "not_configured",
-        "node": {"path": None, "version": None},
-        "typescript": {"dir": None, "version": None, "source": None, "lockfile_version": None},
+        "runtime": {"kind": None, "path": None, "version": None, "source": None},
+        "typescript": {"dir": None, "version": None, "source": None, "lockfile_version": None, "installer": None},
         "problem": None,
         "helper_failures": {},
         "warnings": [],
@@ -981,9 +987,9 @@ class AnalysisRuntime:
 
     def toolchain(self) -> Toolchain:
         """The probed toolchain, re-probed on every call while unavailable and
-        whenever the node it would choose, the TypeScript package.json or the
+        whenever the runtime it would choose, the TypeScript package.json or the
         compiler file it loads changes, so a removed, replaced or newly
-        shadowing node, or a same-version reinstall, reaches the caches."""
+        shadowing node or bun, or a same-version reinstall, reaches the caches."""
         with self._toolchain_lock:
             cached = self._toolchain
             if cached is not None and cached.available and cached.typescript_dir is not None:
@@ -996,13 +1002,13 @@ class AnalysisRuntime:
 
     def _identity(self, ts_dir: Path) -> tuple[tuple[str | None, str | None], FileStamp | None, str | None]:
         """Stat-only facts that change when a probe would answer differently;
-        `node --version` itself is cached by the binary's stamp, so a re-probe
-        after a change runs node only when the binary is new."""
+        the runtime probe itself is cached by the binary's stamp, so a re-probe
+        after a change runs the binary only when it is new."""
         try:
             package = FileStamp.from_stat((ts_dir / "package.json").stat())
         except OSError:
             package = None
-        return ts_bridge.node_identity(self.repo_root), package, ts_bridge.compiler_stamp(ts_dir)
+        return ts_bridge.runtime_identity(self.repo_root), package, ts_bridge.compiler_stamp(ts_dir)
 
     def _toolchain_key(self, toolchain: Toolchain) -> tuple[str, ...]:
         if toolchain.available:

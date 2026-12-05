@@ -12,7 +12,7 @@ Architecture notes:
     pure filtering and suggestion logic; `presenters` (`doc_presenters`)
     renders text and JSON through one envelope.
   • Backend analysis runs in-process; frontend analysis runs the TypeScript
-    helper (`ts/helper.cjs`) with Node.
+    helper (`ts/helper.cjs`) with Node.js or Bun.
   • Each cache is keyed by a fingerprint of the files it reads and of the
     config file, so results refresh themselves on file and config changes.
     Package code is imported once, so an edit to it, or a bump of the
@@ -432,9 +432,9 @@ def route_match(
 
     With no arguments, returns a coverage summary. A handler, function or path
     that exists but is unmatched falls back to the orphan lists. Backend lines
-    are handler `def` lines; frontend rows show `def D · call C`. Without Node
-    or TypeScript, returns the backend routes that fit, marked incomplete, and
-    makes no claim about their frontend consumers.
+    are handler `def` lines; frontend rows show `def D · call C`. Without Node.js
+    or Bun, or without TypeScript, returns the backend routes that fit, marked
+    incomplete, and makes no claim about their frontend consumers.
 
     Args:
         path: Route path; parameter names are ignored ("/items/{id}").
@@ -473,8 +473,9 @@ def route_unmatched(
     output_format: OutputFormat = "text",
 ) -> str:
     """List orphaned routes: backend handlers with no frontend consumer, or
-    frontend calls pointing at no backend route. Needs Node and TypeScript for
-    every side, because without the frontend every route would look unused.
+    frontend calls pointing at no backend route. Needs Node.js or Bun, and
+    TypeScript, for every side, because without the frontend every route would
+    look unused.
 
     Args:
         side: "backend", "frontend", or "both" (default).
@@ -501,8 +502,8 @@ def route_unmatched(
 @_tool
 def status(load_counts: bool = False, output_format: OutputFormat = "text") -> str:
     """Server health: completeness, cache freshness, stale analyzer code, git SHA,
-    Python, the config, the Node/TypeScript toolchain, diagnostics and analysis
-    limitations.
+    Python, the config, the frontend toolchain (Node.js or Bun, and TypeScript),
+    diagnostics and analysis limitations.
 
     Args:
         load_counts: If true, run DI and routes to include their counts. Each
@@ -528,7 +529,8 @@ def jsx_usage(
 ) -> str:
     """Every JSX render site of a component (`<Comp/>`, `<Comp>…</Comp>`) with
     file:line:column, tag kind and parent function, from the TypeScript parser.
-    Scans .tsx, .jsx, .js, .mjs and .cjs files git sees. Needs Node and TypeScript.
+    Scans .tsx, .jsx, .js, .mjs and .cjs files git sees. Needs Node.js or Bun, and
+    TypeScript.
 
     Args:
         component_name: Exact tag name ("DataTable", "Ctx.Provider").

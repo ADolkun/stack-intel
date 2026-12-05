@@ -623,10 +623,10 @@ def test_jsx_fixtures_equal_the_typescript_oracle(jsx_tree: JsxTree, tmp_path: P
     the ported behaviour cases) equals oracles/jsx_oracle.cjs in file, tag, line,
     column, kind, parent and test flag."""
     out = tmp_path / "oracle.json"
-    assert jsx_tree.toolchain.node is not None
+    assert jsx_tree.toolchain.runtime is not None
     subprocess.run(
         [
-            jsx_tree.toolchain.node,
+            jsx_tree.toolchain.runtime,
             str(ORACLE),
             str(jsx_tree.toolchain.typescript_dir),
             str(jsx_tree.repo),
@@ -1097,7 +1097,9 @@ def test_find_jsx_usage_reports_unreadable_files_and_keeps_going(typescript_tool
 
 def test_find_jsx_usage_extract_failures_are_diagnostics(tmp_path: Path) -> None:
     """A file the helper could not analyze is reported by name and step; the rest still count."""
-    toolchain = ts_bridge.Toolchain("/node", "v24", Path("/ts"), "7.1.0-beta", "env", "7.1.0-beta", None, ())
+    toolchain = ts_bridge.Toolchain(
+        "/node", "node", "24.0.0", "path", Path("/ts"), "7.1.0-beta", "env", "7.1.0-beta", None, ()
+    )
 
     def helper(toolchain, mode, request, *, timeout_s):
         files = []
@@ -1187,7 +1189,7 @@ def test_find_jsx_usage_raises_when_the_toolchain_is_unavailable(tmp_path: Path)
         "cache/ts/node_modules/typescript/package.json",
         ts_bridge.FRONTEND_TS_FIX,
     )
-    toolchain = ts_bridge.Toolchain("/node", "v24", None, None, None, None, problem, ())
+    toolchain = ts_bridge.Toolchain("/node", "node", "24.0.0", "path", None, None, None, None, problem, ())
     _write_tree(tmp_path, {"a.tsx": "export const A = () => <X />;\n"})
     facts = ts_facts.FactsCache(tmp_path, lambda: toolchain)
     with pytest.raises(jsx_usage.ToolchainUnavailable) as info:

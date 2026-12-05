@@ -6,7 +6,7 @@ Every command takes `--repo-root PATH` (default: the git work tree containing th
 | --- | --- | --- |
 | `config-check` | Validate the config file and print `ok: <path>`, then `tables: <the configured tables>` (for example `tables: backend, docs`). Unknown keys, unknown client kinds and missing required keys are errors that name the key and the file, and so is a config that configures none of `[backend]`, `[frontend]`, `[docs]` and `[agents]`. It also checks that each path the config names is a git-visible file or directory of the kind the key needs, case-sensitively as on a CI checkout (an ignored file, an empty directory or a path in another letter case is missing) (`backend.root`, `lock` and `python_version_file`; `frontend.root`, `tsconfig`, `lockfile`, `pages.modules` and `pages.public_dir`; `docs.reachability.root`; `agents.skill_dirs` and `agents.instruction_map.file`) and prints one line per missing path, `<config>: frontend.lockfile = "frontend/bun.lock" does not exist in this checkout` (or `is a directory, not a file`, `is a file, not a directory`), with the fix. `backend.capture.python` is not checked: a fresh clone has no virtual environment. | 0 valid, 1 invalid or a configured path missing, 2 git could not list the checkout |
 | `mcp` | Serve the [tools](tools.md) over stdio. | |
-| `setup` | Install the [TypeScript](install.md#install-and-launch) the frontend analysis needs: an explicit prewarm, for CI. Other commands and the MCP server install it on first use. | 0, 1 failed |
+| `setup` | Install the [TypeScript](install.md#install-and-launch) the frontend analysis needs: an explicit prewarm, for CI, with npm where a Node.js can run it and with bun otherwise. Prints the install, its installer and the runtime the helper will use: `ok: typescript 7.1.0-beta installed at … with bun 1.4.5 (runtime: bun 1.4.5)`. Other commands and the MCP server install it on first use. | 0, 1 failed |
 | `doc-check [--json]` | Check the [docs](docs-check.md) and the agent instruction files against the code. Without `[docs]` it checks the agent files only. | 0 no findings, 1 findings, 2 could not run, incomplete, or nothing to check |
 | `verify [CHECK …]` | Check the analyzers against each other and against the source; see [Verification](verification.md). Its `library-capture` check starts the app. A check whose tables the config lacks is skipped. | 0 passed, 1 a check failed, 2 a check could not run, or every check was skipped |
 | `summary` | Markdown counts and coverage of the analysis, one table per analyzer. A section whose tables the config lacks prints `Skipped`. | 0, 1 a section failed |
@@ -25,7 +25,7 @@ The `dump` commands are for checking an analyzer by hand; their JSON is the same
 
 | Code | Meaning |
 | --- | --- |
-| 0 | No findings. Limitations (an uninitialized submodule, no Node or TypeScript, an unresolved include, a side the config does not configure) are printed and do not count. |
+| 0 | No findings. Limitations (an uninitialized submodule, no JavaScript runtime or TypeScript, an unresolved include, a side the config does not configure) are printed and do not count. |
 | 1 | Findings. |
 | 2 | The check could not run (an interpreter older than the backend's, a git failure, an invalid config, an analyzer error, with the traceback for an internal error), there is nothing to check (no `[docs]` and no agent files: `doc-check: .stack-intel/config.toml has no [docs] table and there are no agent files to check`), or the report is incomplete (a doc or code file could not be read, decoded or parsed, or the app did not resolve), with or without findings, because an incomplete report can hide findings. A diagnostic of an untracked or ignored file does not count, because CI's checkout has no such file. |
 
@@ -38,3 +38,5 @@ echo '{"protocol": 1, "mode": "facts", "typescript_dir": "'"$TS_DIR"'",
        "files": ["'"$PWD"'/frontend/components/ItemList.tsx"], "snippet_max": 500, "signature_max": 300}' \
   | node "$HELPER"   # or: bun "$HELPER"
 ```
+
+Bun reads settings from the directory it is started in (see [Which runtime](install.md#which-runtime)), so in a repository you do not trust, run it the way the tool does: from another directory, with `bun --no-env-file --no-install --config=<empty file> --tsconfig-override=<empty file> "$HELPER"`. The request's paths are absolute either way.

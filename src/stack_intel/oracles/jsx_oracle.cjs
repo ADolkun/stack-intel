@@ -25,6 +25,33 @@ if (!tsDir || !repoRoot || !frontendArg || !scanRoot || !outPath) {
   process.exit(2);
 }
 
+// Ends the oracle once the process that started it is gone: `verify` starts it
+// in a session of its own, where no signal sent to `verify` arrives, and names
+// itself in STACK_INTEL_PARENT_PID. A changed parent id is the other sign. The
+// compiler is killed, not left to see its stdin close: one busy with a request
+// would not notice.
+function exitWithParent(killCompiler) {
+  const parent = process.ppid;
+  const starter = Number(process.env.STACK_INTEL_PARENT_PID) || null;
+  const gone = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (err) {
+      // EPERM: the process is there and belongs to someone else.
+      return err.code !== "EPERM";
+    }
+  };
+  const check = () => {
+    if (process.ppid === parent && (starter === null || !gone(starter))) return;
+    killCompiler();
+    process.exit(1);
+  };
+  check();
+  // Unreferenced: the timer never keeps the script alive.
+  setInterval(check, 500).unref();
+}
+
 // The TypeScript 7 API, as far as this oracle needs it, loaded from the package
 // in `dir`. Written here, not shared with ts/tsapi.cjs, so the two cannot
 // agree by sharing a mistake.
@@ -44,6 +71,10 @@ async function loadTypeScript(dir) {
   );
   const api = new API({ cwd: process.cwd() });
   let closing = false;
+  // Watching starts before the compiler does.
+  exitWithParent(() => {
+    if (api.client.process) api.client.process.kill("SIGKILL");
+  });
   // The client fails no request when the compiler process dies, so the run
   // would wait forever (Bun) or end without a result (Node): end it here.
   await api.client.connect();

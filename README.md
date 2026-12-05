@@ -83,7 +83,7 @@ app = "app.main:app"
 scope = ["README.md", "docs/**/*.md"]
 ```
 
-Docs only, which needs neither Node nor TypeScript:
+Docs only, which needs neither a JavaScript runtime nor TypeScript:
 
 ```toml
 [docs]
@@ -134,9 +134,9 @@ The git alias starts the server from the top level of the work tree, wherever th
 - **macOS or Linux.** Windows is not supported.
 - **Python 3.14** and [uv](https://docs.astral.sh/uv/). The backend analysis needs an interpreter at least as new as the backend's.
 - **git** on `PATH`: only files git sees (tracked, or untracked and not ignored) count, so a local run gives CI's verdict.
-- **Node.js 18 or newer** and **TypeScript 7.1 or newer** for the frontend analysis only. TypeScript is installed on first use into a cache shared by every checkout. A config without `[frontend]` never needs either.
+- **Node.js 18 or newer, or Bun 1.4.5 or newer**, and **TypeScript 7.1 or newer** for the frontend analysis only. TypeScript is installed on first use, with npm or bun, into a cache shared by every checkout. A config without `[frontend]` never needs either.
 
-The details, and what keeps working without Node or TypeScript: [Requirements](https://github.com/ADolkun/stack-intel/blob/main/docs/install.md#requirements).
+The details, and what keeps working without a JavaScript runtime or TypeScript: [Requirements](https://github.com/ADolkun/stack-intel/blob/main/docs/install.md#requirements).
 
 ## Documentation
 

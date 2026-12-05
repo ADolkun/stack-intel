@@ -66,3 +66,35 @@ jobs:
         run: |
           uv sync --locked
           uv run --no-sync pytest -n auto --dist worksteal
+
+  # The newest Bun against the packaged lockfile and the pinned TypeScript: a
+  # release that reads the npm lockfile differently, or drops a flag the helper
+  # runs with, fails here before a user meets it.
+  bun:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      UV_LINK_MODE: copy
+      STACK_INTEL_REQUIRE_TOOLCHAIN: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          save-cache: false
+
+      - uses: $/.github/actions/bun-only
+        id: bun
+        with:
+          bun-version: latest
+
+      - run: uv sync --locked
+
+      - run: uv run --no-sync stack-intel setup
+
+      - run: uv run --no-sync pytest -n auto --dist worksteal
+        env:
+          STACK_INTEL_TEST_BUN: ${{ steps.bun.outputs.bun }}

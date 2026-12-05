@@ -1,13 +1,12 @@
 """Shared fixtures for the stack-intel tests.
 
-``STACK_INTEL_REQUIRE_TOOLCHAIN=1`` (CI) turns a missing node, TypeScript or
+``STACK_INTEL_REQUIRE_TOOLCHAIN=1`` (CI) turns a missing node or bun, TypeScript or
 fastapi into a test failure instead of a skip. Any other value, or unset, skips.
 """
 
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -28,23 +27,17 @@ TOMLLIB_READS_TOML_1_1 = sys.version_info >= (3, 15)
 pytest_plugins = ["fastapi_fixtures"]
 
 
-def _pin_real_node() -> None:
-    """Point ``STACK_INTEL_NODE`` at the node binary itself.
+def _pin_real_runtime() -> None:
+    """Point ``STACK_INTEL_NODE`` at the node or bun binary itself.
 
     A version manager's shim (mise, asdf) finds its configuration through
     ``HOME`` and the working directory. Hermetic git moves ``HOME``, and the
     shim then refuses to run, failing every test that starts the helper. The
     binary the shim resolves to needs neither.
     """
-    node = ts_bridge.find_toolchain(Path(__file__).resolve().parent.parent).node
-    if node is None:
-        return
-    try:
-        proc = subprocess.run([node, "-p", "process.execPath"], capture_output=True, text=True, timeout=30, check=False)
-    except OSError, subprocess.SubprocessError:
-        return
-    if proc.returncode == 0 and proc.stdout.strip():
-        os.environ[ts_bridge.NODE_ENV] = proc.stdout.strip()
+    binary = ts_bridge.find_toolchain(Path(__file__).resolve().parent.parent).runtime_binary
+    if binary is not None:
+        os.environ[ts_bridge.NODE_ENV] = binary
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -52,7 +45,7 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers", "real_ctime: keep the kernel's ctime in file stamps where ctime_follows_mtime applies"
     )
     if not hasattr(config, "workerinput"):  # xdist workers inherit the controller's environment
-        _pin_real_node()
+        _pin_real_runtime()
 
 
 @pytest.fixture(autouse=True)
@@ -144,7 +137,7 @@ def typescript_toolchain() -> ts_bridge.Toolchain:
         detail = (
             f"{problem.message}. Fix: {problem.fix}"
             if problem
-            else "ts_bridge.find_toolchain reported no problem, yet node or TypeScript is missing"
+            else "ts_bridge.find_toolchain reported no problem, yet the runtime or TypeScript is missing"
         )
         unavailable(f"TypeScript toolchain unavailable: {detail}")
     return toolchain
