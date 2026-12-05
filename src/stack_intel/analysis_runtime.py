@@ -27,7 +27,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -955,7 +955,7 @@ class AnalysisRuntime:
     # ── Steps and bookkeeping ────────────────────────────────────────────
 
     @contextmanager
-    def _step(self, analyzer: str, step: str) -> Iterator[None]:
+    def _step(self, analyzer: str, step: str) -> Generator[None]:
         try:
             yield
         except _PASSTHROUGH:

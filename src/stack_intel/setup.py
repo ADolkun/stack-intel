@@ -17,7 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -43,7 +43,7 @@ class SetupError(RuntimeError):
 if sys.platform == "win32":
 
     @contextmanager
-    def _exclusive(path: Path) -> Iterator[None]:
+    def _exclusive(path: Path) -> Generator[None]:
         # No flock here; the rename in `_build` still keeps the install whole.
         yield
 
@@ -51,7 +51,7 @@ else:
     import fcntl
 
     @contextmanager
-    def _exclusive(path: Path) -> Iterator[None]:
+    def _exclusive(path: Path) -> Generator[None]:
         """Hold an exclusive lock on ``path`` (created when missing) until the block ends or the process dies."""
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "a") as handle:

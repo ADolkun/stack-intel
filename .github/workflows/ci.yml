@@ -27,7 +27,7 @@ jobs:
 
       # No version: installs the newest uv that satisfies `required-version` in pyproject.toml.
       # Only main saves the cache: a pull request's cache would not be reused after it merges.
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           save-cache: ${{ github.ref == 'refs/heads/main' }}
@@ -49,7 +49,7 @@ jobs:
 
       - run: uv run --no-sync ruff format --check
 
-      - run: uv run --no-sync pyrefly check
+      - run: uv run --no-sync pyrefly check --min-severity warn
 
       - run: uv run --no-sync stack-intel doc-check
 
@@ -58,22 +58,39 @@ jobs:
         run: git ls-files '*.cjs' | xargs -r -n1 node --check
 
   test:
+    # The main ruleset requires "test (<os>)": the default variant keeps that name.
+    name: test (${{ matrix.os }}${{ matrix.variant }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+        python: ["3.14"]
+        fastapi: [live]
+        variant: [""]
+        include:
+          - os: ubuntu-latest
+            python: "3.15"
+            fastapi: live
+            variant: ", Python 3.15"
+          - os: ubuntu-latest
+            python: "3.14"
+            fastapi: copy
+            variant: ", FastAPI copy model"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
       STACK_INTEL_REQUIRE_TOOLCHAIN: "1"
+      UV_PYTHON: ${{ matrix.python }}
+      FASTAPI_GROUP: fastapi-${{ matrix.fastapi }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
+          cache-suffix: ${{ matrix.python }}-${{ matrix.fastapi }}
           save-cache: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -81,7 +98,7 @@ jobs:
           node-version: 26
           package-manager-cache: false
 
-      - run: uv sync --locked
+      - run: uv sync --locked --no-default-groups --group dev --group "$FASTAPI_GROUP"
 
       - run: uv run --no-sync stack-intel setup
 
@@ -99,7 +116,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           save-cache: ${{ github.ref == 'refs/heads/main' }}

@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, FRONTEND_ONLY_CONFIG, git_init, hermetic_git
@@ -81,6 +81,10 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
 def j(text: str) -> dict:
     return json.loads(text)
+
+
+def _raise_unexpected(*_args: object, **_kwargs: object) -> NoReturn:
+    raise ZeroDivisionError("division by zero")
 
 
 # ── Server wiring ────────────────────────────────────────────────────────
@@ -478,7 +482,7 @@ def test_analysis_failures_return_analysis_failed_with_the_stale_banner(
 
 
 def test_unexpected_exceptions_are_internal_errors_naming_the_tool(server: SimpleNamespace, monkeypatch) -> None:
-    monkeypatch.setattr(mcp_server.queries, "di_deps", lambda *a, **k: 1 / 0)
+    monkeypatch.setattr(mcp_server.queries, "di_deps", _raise_unexpected)
     payload = j(mcp_server.di_deps(output_format="json"))
     assert payload["error"] == "internal_error"
     assert payload["tool"] == "di_deps"
@@ -1404,11 +1408,11 @@ def test_a_nul_in_root_is_an_invalid_root(server: SimpleNamespace) -> None:
 
 
 def test_internal_errors_name_the_frame_that_raised(server: SimpleNamespace, monkeypatch, caplog) -> None:
-    monkeypatch.setattr(mcp_server.queries, "di_deps", lambda *a, **k: 1 / 0)
+    monkeypatch.setattr(mcp_server.queries, "di_deps", _raise_unexpected)
     with caplog.at_level("ERROR", logger="server"):
         payload = j(mcp_server.di_deps(output_format="json"))
     assert "failed unexpectedly at test_mcp_tools.py:" in payload["message"]
-    assert "in <lambda>" in payload["message"]
+    assert "in _raise_unexpected" in payload["message"]
     assert any(r.exc_info for r in caplog.records), "the traceback is logged"
 
 
@@ -2143,7 +2147,7 @@ def test_doc_refs_a_missing_config_is_an_analysis_failure(docs: SimpleNamespace)
 
 
 def test_doc_refs_internal_errors_name_the_tool_and_frame(docs: SimpleNamespace, monkeypatch, caplog) -> None:
-    monkeypatch.setattr(mcp_server.doc_queries, "doc_refs_lookup", lambda *a, **k: 1 / 0)
+    monkeypatch.setattr(mcp_server.doc_queries, "doc_refs_lookup", _raise_unexpected)
     with caplog.at_level("ERROR", logger="server"):
         payload = j(mcp_server.doc_refs(doc="docs/a.md", output_format="json"))
     assert (payload["error"], payload["tool"]) == ("internal_error", "doc_refs")
