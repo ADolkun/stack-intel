@@ -417,6 +417,18 @@ def test_the_text_output_is_capped_and_json_is_not(repo: Path, run: Run) -> None
     assert len([line for line in markdown if line.startswith("| ")]) == doc_impact.MAX_LINES + 2
 
 
+def test_the_markdown_cap_line_is_not_a_table_row(repo: Path, run: Run) -> None:
+    for number in range(25):
+        _put(repo, f"docs/extra/page-{number}.md", f"# Page {number}\n")
+    _put(repo, "docs/index.md", "".join(f"- [page {n}](extra/page-{n}.md)\n" for n in range(25)))
+    _commit(repo, "pages")
+    for number in range(25):
+        (repo / f"docs/extra/page-{number}.md").unlink()
+    lines = run("--format", "markdown")[1].splitlines()
+    assert lines[-2:] == ["", "… 5 more (--json for all)"]
+    assert lines[-3].startswith("| ")
+
+
 def test_control_characters_in_a_doc_never_reach_the_output(repo: Path, run: Run) -> None:
     _put(repo, "docs/api.md", DOC + "\n`docs/gone\x1b[31m.md`\n")
     _, out, _ = run()
