@@ -483,8 +483,10 @@ def test_a_prefix_entry_that_starts_a_defined_name_is_not_a_finding(tmp_path: Pa
     assert [(r[2], r[3]) for r in refs(root, SETTINGS)] == [("make lint", "not_checked"), ("make lint", "missing")]
 
 
-def test_an_allowed_command_in_a_repository_without_the_runner_has_no_reference(tmp_path: Path) -> None:
-    assert refs(repo(tmp_path, {SETTINGS: allow("Bash(make gone)")}), SETTINGS) == []
+def test_an_allowed_command_in_a_repository_without_the_runner_is_not_checked(tmp_path: Path) -> None:
+    assert refs(repo(tmp_path, {SETTINGS: allow("Bash(make gone)")}), SETTINGS) == [
+        (4, "command", "make gone", "not_checked")
+    ]
 
 
 def test_a_directory_option_selects_the_makefile(tmp_path: Path) -> None:

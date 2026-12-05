@@ -1,0 +1,40 @@
+name: Bun only
+description: Install Bun and delete Node.js and npm from the runner, so the steps that follow prove the tools work with Bun alone. Needs uv on PATH.
+
+inputs:
+  bun-version:
+    description: The Bun version to install
+    required: true
+
+outputs:
+  bun:
+    description: Path of the Bun binary, for STACK_INTEL_TEST_BUN
+    value: ${{ steps.remove.outputs.bun }}
+
+runs:
+  using: composite
+  steps:
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version: ${{ inputs.bun-version }}
+
+    # The runner image ships Node.js. Only the binaries are deleted, not the
+    # PATH directories that hold them: those can also hold git, sh or uv.
+    - name: Remove Node.js and npm
+      id: remove
+      shell: bash
+      run: |
+        for name in node npm npx corepack; do
+          { type -aP "$name" || true; } | while read -r path; do sudo rm -f "$path"; done
+        done
+        hash -r
+        if command -v node || command -v npm; then
+          echo "node or npm is still on PATH" >&2
+          exit 1
+        fi
+        echo "node and npm are not on PATH"
+        command -v git
+        command -v sh
+        command -v uv
+        command -v bun
+        echo "bun=$(command -v bun)" >> "$GITHUB_OUTPUT"

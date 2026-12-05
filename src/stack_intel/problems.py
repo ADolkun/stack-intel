@@ -47,7 +47,7 @@ DIAGNOSTIC_KINDS: Mapping[str, tuple[Category, str]] = {
     ),
     "frontend_unavailable": (
         "content_lost",
-        "the frontend could not be analyzed (missing frontend root, Node or TypeScript)",
+        "the frontend could not be analyzed (missing frontend root, JavaScript runtime or TypeScript)",
     ),
     "frontend_client_module_missing": (
         "content_lost",
@@ -123,7 +123,8 @@ LIMITATION_KINDS: Mapping[str, str] = {
     ),
     "submodule_missing": "a git submodule is not checked out, so documentation references into it are not checked",
     "frontend_definitions_unavailable": (
-        "Node or TypeScript is unavailable, so the docs check has no frontend definition locations; "
+        "the JavaScript runtime (Node.js or Bun) or TypeScript is unavailable, so the docs check has no frontend "
+        "definition locations; "
         "frontend symbols still resolve through tracked code"
     ),
     "library_capture_stale": (
@@ -131,7 +132,8 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "matches nothing the analysis finds; run stack-intel capture"
     ),
     "frontend_pages_unavailable": (
-        "the frontend pages could not be read (Node or TypeScript is unavailable), so a path that only a page "
+        "the frontend pages could not be read (the JavaScript runtime or TypeScript is unavailable), so a path "
+        "that only a page "
         "could satisfy is not checked"
     ),
     "not_configured": (

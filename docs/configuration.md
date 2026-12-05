@@ -141,7 +141,7 @@ Optional. Its presence turns on the [library capture](analysis.md#library-router
 
 ## `[frontend]`
 
-Optional ([Partial configs](#partial-configs)); without it there is no route matching, JSX usage, TypeScript symbol index or frontend pages, and Node and TypeScript are never needed.
+Optional ([Partial configs](#partial-configs)); without it there is no route matching, JSX usage, TypeScript symbol index or frontend pages, and a JavaScript runtime (Node.js or Bun) and TypeScript are never needed.
 
 | Key | Required | Meaning |
 | --- | --- | --- |
@@ -174,7 +174,7 @@ URL builders are found in the modules of the configured clients: exported functi
 | `modules` | Required for `react-router`, rejected otherwise: the files whose `<Route path="…">` elements define the pages. |
 | `public_dir` | Every file under it is served at its path below it, and counts as a page. |
 
-`next-app` reads pages and route handlers from the `app/` tree under `frontend.root` (`page.*` and `route.*` files with a `.ts`, `.tsx`, `.js` or `.jsx` suffix; `(group)` and `@slot` directories do not appear in the URL, a `_private` directory is not routable; `[id]` is a parameter, `[...rest]` and `[[...rest]]` catch the rest). `react-router` reads the string-literal `path` of every `<Route>` in `modules` through the TypeScript helper (so it needs Node and TypeScript), joins nested paths onto the nearest enclosing route's, and understands `:id`, optional `:id?` (the page with and without it) and a trailing `*`. See [React Router limits](analysis.md#react-router-limits).
+`next-app` reads pages and route handlers from the `app/` tree under `frontend.root` (`page.*` and `route.*` files with a `.ts`, `.tsx`, `.js` or `.jsx` suffix; `(group)` and `@slot` directories do not appear in the URL, a `_private` directory is not routable; `[id]` is a parameter, `[...rest]` and `[[...rest]]` catch the rest). `react-router` reads the string-literal `path` of every `<Route>` in `modules` through the TypeScript helper (so it needs Node.js or Bun, and TypeScript), joins nested paths onto the nearest enclosing route's, and understands `:id`, optional `:id?` (the page with and without it) and a trailing `*`. See [React Router limits](analysis.md#react-router-limits).
 
 ## `[symbols]`
 

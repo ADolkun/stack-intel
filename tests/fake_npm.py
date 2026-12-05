@@ -1,4 +1,5 @@
-"""A stand-in for ``subprocess.run`` that answers ``node --version`` and ``npm ci``."""
+"""A stand-in for ``subprocess.run`` that answers the runtime probe as Node.js or
+Bun, and ``npm ci`` or ``bun install`` with what the real installer would write."""
 
 from __future__ import annotations
 
@@ -7,50 +8,94 @@ from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
+from stack_intel import ts_bridge
+
 NODE = "/usr/local/bin/node"
 NPM = "/usr/local/bin/npm"
+BUN = "/usr/local/bin/bun"
+NPM_VERSION = "11.6.2"
+BUN_VERSION = "1.4.5"
+PLATFORM = ("linux", "x64")
+PLATFORM_PACKAGE = "@typescript/typescript-linux-x64"
 
 
 def which(name: str) -> str | None:
+    """A PATH with Node.js and npm."""
     return {"node": NODE, "npm": NPM}.get(name)
 
 
-class FakeNpm:
-    """``npm ci`` writes what the real one would: a TypeScript package under ``node_modules``, or, with
-    ``typescript``, a link to an existing one."""
+def which_bun(name: str) -> str | None:
+    """A PATH with Bun only."""
+    return {"bun": BUN}.get(name)
+
+
+def node_probe(version: str = "24.21.0", binary: str = NODE) -> bytes:
+    return json.dumps([version, None, binary, *PLATFORM]).encode() + b"\n"
+
+
+def bun_probe(version: str = BUN_VERSION, binary: str = BUN) -> bytes:
+    """Bun reports the Node.js version it is compatible with next to its own."""
+    return json.dumps(["26.3.0", version, binary, *PLATFORM]).encode() + b"\n"
+
+
+def _package(directory: Path, name: str, version: str) -> None:
+    directory.mkdir(parents=True)
+    (directory / "package.json").write_text(json.dumps({"name": name, "version": version}))
+
+
+class FakeInstaller:
+    """Answers three commands: the runtime probe (``probe_out``), ``--version``
+    of npm or bun, and the install, which is recorded in ``calls``.
+
+    ``npm ci`` writes a TypeScript package under ``node_modules``, or, with
+    ``typescript``, a link to an existing one. ``bun install`` also writes the
+    platform package and fills its cache directory; ``bun_layout`` changes what
+    it leaves, once the packages are there.
+    """
 
     def __init__(
         self,
         *,
-        npm_exit: int = 0,
+        exit_code: int = 0,
         version: str = "7.1.0-beta",
-        node_out: bytes = b"v24.21.0\n",
+        probe_out: bytes | None = None,
         typescript: Path | None = None,
-        node: str = NODE,
+        runtime: str = NODE,
     ) -> None:
-        self.npm_calls: list[dict] = []
-        self.npm_exit = npm_exit
+        self.calls: list[dict] = []
+        self.exit_code = exit_code
         self.version = version
-        self.node_out = node_out
+        self.probe_out = probe_out if probe_out is not None else node_probe()
         self.typescript = typescript
-        self.node = node
+        self.runtime = runtime
         self.before_exit: Callable[[Path], object] = lambda cwd: None
+        self.bun_layout: Callable[[Path], object] = lambda cwd: None
 
     def __call__(self, cmd, **kwargs):
-        if cmd[0] == self.node:
-            return SimpleNamespace(returncode=0, stdout=self.node_out, stderr=b"")
+        if cmd[0] == self.runtime and cmd[1] == "--print":
+            assert kwargs["cwd"] == str(ts_bridge.NEUTRAL_DIR), "the probe runs in no directory of the repository"
+            return SimpleNamespace(returncode=0, stdout=self.probe_out, stderr=b"")
+        bun = cmd[1] == "install" or (cmd[1] == "--version" and Path(cmd[0]).name != "npm")
+        if cmd[1] == "--version":
+            printed = BUN_VERSION if bun else NPM_VERSION
+            return SimpleNamespace(returncode=0, stdout=f"{printed}\n".encode(), stderr=b"")
         cwd = Path(kwargs["cwd"])
-        self.npm_calls.append(
+        self.calls.append(
             {"cmd": cmd, "cwd": cwd, "env": kwargs.get("env"), "files": sorted(p.name for p in cwd.iterdir())}
         )
         self.before_exit(cwd)
-        if self.npm_exit:
-            return SimpleNamespace(returncode=self.npm_exit, stdout=b"", stderr=b"npm error 404\nnpm error not found\n")
+        if self.exit_code:
+            return SimpleNamespace(
+                returncode=self.exit_code, stdout=b"", stderr=b"npm error 404\nnpm error not found\n"
+            )
         package = cwd / "node_modules" / "typescript"
         if self.typescript is not None:
             package.parent.mkdir(parents=True)
             package.symlink_to(self.typescript)
         else:
-            package.mkdir(parents=True)
-            (package / "package.json").write_text(json.dumps({"name": "typescript", "version": self.version}))
+            _package(package, "typescript", self.version)
+        if bun:
+            _package(cwd / "node_modules" / PLATFORM_PACKAGE, PLATFORM_PACKAGE, self.version)
+            (Path(kwargs["env"]["BUN_INSTALL_CACHE_DIR"]) / "typescript.tgz").write_bytes(b"cached")
+            self.bun_layout(cwd)
         return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")

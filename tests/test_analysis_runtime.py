@@ -506,7 +506,7 @@ def test_toolchain_is_cached_while_available_and_reprobed_while_not(repo: Path, 
 
 
 def _node_binary(path: Path, version: str) -> Path:
-    write(path, f"#!/bin/sh\necho {version}\n")
+    write(path, f'#!/bin/sh\necho \'["{version}",null,"{path}","linux","x64"]\'\n')
     path.chmod(0o755)
     return path
 
@@ -525,8 +525,8 @@ def test_a_vanished_or_replaced_node_is_rediscovered(
     first, second = tmp_path / "bin-a", tmp_path / "bin-b"
     monkeypatch.delenv(ts_bridge.NODE_ENV, raising=False)
     monkeypatch.setenv("PATH", f"{first}{os.pathsep}{second}")
-    _node_binary(second / "node", "v24.1.0")
-    old = _node_binary(first / "node", "v24.2.0")
+    _node_binary(second / "node", "24.1.0")
+    old = _node_binary(first / "node", "24.2.0")
     probes: list[str | None] = []
 
     def find(root: Path) -> ts_bridge.Toolchain:
@@ -534,30 +534,30 @@ def test_a_vanished_or_replaced_node_is_rediscovered(
             return subprocess.run(cmd, capture_output=True, check=False)
 
         tc = ts_bridge.find_toolchain(root, run=run)
-        probes.append(tc.node)
+        probes.append(tc.runtime)
         return tc
 
     rt = analysis_runtime.AnalysisRuntime(
         repo, ConfigFile.locate(repo), [], clock=Clock(), find_toolchain=find, analyzers=fakes.analyzers()
     )
-    assert rt.toolchain().node == str(old)
+    assert rt.toolchain().runtime == str(old)
     stamp = rt.toolchain().stamp()
     assert len(probes) == 1, "an unchanged node is not re-probed"
 
     old.unlink()
     recovered = rt.toolchain()
-    assert recovered.available and recovered.node == str(second / "node")
-    assert recovered.node_version == "v24.1.0" and recovered.stamp() != stamp
+    assert recovered.available and recovered.runtime == str(second / "node")
+    assert recovered.runtime_version == "24.1.0" and recovered.stamp() != stamp
 
-    _node_binary(first / "node", "v24.3.0")
+    _node_binary(first / "node", "24.3.0")
     shadowed = rt.toolchain()
-    assert shadowed.node == str(first / "node") and shadowed.node_version == "v24.3.0"
+    assert shadowed.runtime == str(first / "node") and shadowed.runtime_version == "24.3.0"
 
     (first / "node").unlink()
     # A real reinstall differs in size or time. A same-size rewrite within one
     # clock tick can reuse the inode on Linux and look identical to stat.
-    _node_binary(first / "node", "v24.10.0")
-    assert rt.toolchain().node_version == "v24.10.0", "a node replaced in place is re-probed"
+    _node_binary(first / "node", "24.10.0")
+    assert rt.toolchain().runtime_version == "24.10.0", "a node replaced in place is re-probed"
     rt.toolchain()
     assert len(probes) == 4
 
@@ -749,12 +749,13 @@ def test_status_toolchain_block(repo: Path, fakes: FakeAnalyzers) -> None:
     rt = make_runtime(repo, fakes)
     block = rt.status().toolchain
     assert block["state"] == "ok"
-    assert block["node"] == {"path": "/usr/bin/node", "version": "v24.21.0"}
+    assert block["runtime"] == {"kind": "node", "path": "/usr/bin/node", "version": "24.21.0", "source": "path"}
     assert block["typescript"] == {
         "dir": "ts-cache/node_modules/typescript",
         "version": "7.1.0-beta",
         "source": "helper",
         "lockfile_version": "7.1.0-beta",
+        "installer": None,
     }
     assert block["facts_cache"] is None, "the probe never runs the helper"
     rt.get_jsx_usage("W", repo / "frontend")
@@ -1490,8 +1491,10 @@ def test_git_sha_hides_the_console_window_on_windows(repo: Path, fakes: FakeAnal
 
 def test_an_unusable_toolchain_without_a_problem_names_the_missing_part(repo: Path) -> None:
     broken = ts_bridge.Toolchain(
-        node=None,
-        node_version=None,
+        runtime=None,
+        runtime_kind=None,
+        runtime_version=None,
+        runtime_source=None,
         typescript_dir=repo / "ts",
         typescript_version="7.1.0-beta",
         typescript_source="env",
@@ -1500,9 +1503,9 @@ def test_an_unusable_toolchain_without_a_problem_names_the_missing_part(repo: Pa
         warnings=(),
     )
     problem = ts_bridge.incomplete_toolchain_problem(broken)
-    assert (problem.code, problem.missing, problem.fix) == ("toolchain_incomplete", None, ts_bridge.NODE_FIX)
-    assert problem.message.startswith("toolchain incomplete: node not resolved")
-    assert "node=None" in problem.message and "typescript_dir=" in problem.message
+    assert (problem.code, problem.missing, problem.fix) == ("toolchain_incomplete", None, ts_bridge.RUNTIME_FIX)
+    assert problem.message.startswith("toolchain incomplete: JavaScript runtime not resolved")
+    assert "runtime=None" in problem.message and "typescript_dir=" in problem.message
     assert analysis_runtime.toolchain_status(broken, repo, None)["problem"]["code"] == "toolchain_incomplete"
 
 
@@ -1521,8 +1524,10 @@ def test_routes_frontend_problem_names_each_cause(repo: Path) -> None:
         "typescript_not_found",
         "ts-cache/node_modules/typescript/package.json",
     )
-    explicit = analysis_runtime.routes_frontend_problem({**diag, "problem": "node_too_old"}, ok, frontend_present=True)
-    assert explicit.code == "node_too_old", "an explicit code on the diagnostic wins"
+    explicit = analysis_runtime.routes_frontend_problem(
+        {**diag, "problem": "runtime_too_old"}, ok, frontend_present=True
+    )
+    assert explicit.code == "runtime_too_old", "an explicit code on the diagnostic wins"
 
 
 def _helper_crash_diagnostic() -> dict:

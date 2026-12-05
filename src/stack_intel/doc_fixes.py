@@ -327,12 +327,16 @@ class FixBuilder:
         mention = next(iter(command_mentions(draft.text)), None)
         if mention is None:
             return "define it, or remove the mention"
+        if mention.kind == "file":
+            return f"create {mention.name}, or remove the mention"
         name = strip_dot_slash(mention.name) if mention.runner == "make" else mention.name
         names, place = self.commands.definitions(draft.doc, mention)
         close = _close(name, names, count=1, cutoff=_CLOSE_NAME)
         if close:
             if mention.runner in PACKAGE_RUNNERS:
                 invocation = f"{mention.runner} run"
+            elif mention.runner == "node":
+                invocation = "node --run"
             else:
                 invocation = "make" if mention.runner == "make" else "mise run"
             return f"did you mean {invocation} {close[0]}?"

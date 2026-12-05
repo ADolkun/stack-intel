@@ -9,7 +9,7 @@
 | `jsx_usage` | Every JSX render site of a component. | 50 |
 | `symbol_resolve` | Ranked definitions of a same-name symbol across the repository's Python and frontend TypeScript/JavaScript. | 50 |
 | `doc_refs` | Docs that mention a file, route or symbol, each mention with its line and docs-check status; or, for a doc, its links, code references, the docs linking to it and whether the reachability root reaches it. | 50 per list |
-| `status` | Health: completeness, cache freshness, stale analyzer code, git SHA, Python, the config, the Node/TypeScript toolchain, diagnostics, limitations; `load_counts=true` adds DI and routes counts. | |
+| `status` | Health: completeness, cache freshness, stale analyzer code, git SHA, Python, the config, the frontend toolchain (the JavaScript runtime and TypeScript), diagnostics, limitations; `load_counts=true` adds DI and routes counts. | |
 | `refresh` | Drop every cache and rebuild DI and routes. Troubleshooting only: caches refresh themselves, and refresh does not reload analyzer code. | |
 
 Every tool returns text by default and accepts `output_format: "json"`. Tools are registered with `structured_output=False`, so clients get one text result, not a second `structuredContent` copy. An error body (see [Response contract](#response-contract)) is sent with the MCP result's `isError: true`; the text is the full error body in the requested format.
@@ -108,7 +108,7 @@ Without the frontend (see [Requirements](install.md#requirements)) the reply mak
 ```
 ⚠ INCOMPLETE — the frontend was not analyzed, so frontend-derived results are n/a.
 
-Frontend not analyzed: node not found on PATH. Fix: install Node.js 18 or newer and put node on PATH, or set STACK_INTEL_NODE to the node binary
+Frontend not analyzed: neither node nor bun found on PATH. Fix: install Node.js 18+ or Bun 1.4.5+ and put it on PATH, or set STACK_INTEL_NODE to its binary
 No frontend consumer can be confirmed or ruled out until the frontend is analyzed.
 
 Backend routes that fit the query (1):
@@ -194,9 +194,12 @@ Reports the FastAPI version `backend.lock` locks and the include model it gives 
 `complete` counts only the configured analyzers, and is `null` when none is configured. The toolchain state is `ok`, `unavailable` (the probe found a problem), `helper_failed` (the probe is fine, but the last TypeScript helper run in some mode crashed) or `not_configured` (no `[frontend]`: nothing needs the toolchain, so it is never probed or installed). `helper_failures` maps each helper mode whose last run crashed (`facts`, `routes`) to its problem; an entry clears when a run in that mode succeeds. The probe itself never runs the helper:
 
 ```
-Frontend toolchain: node v26.13.0, typescript 7.1.0-beta (~/.cache/stack-intel/ts/<digest>/node_modules/typescript): ok
+Frontend toolchain: node 26.13.0 (/usr/local/bin/node, from PATH), typescript 7.1.0-beta (~/.cache/stack-intel/ts/<digest>/node_modules/typescript): ok
+Frontend toolchain: bun 1.4.5 (/usr/local/bin/bun, from PATH; node not found), typescript 7.1.0-beta (~/.cache/stack-intel/ts/<digest>/node_modules/typescript): ok
 Frontend toolchain: unavailable: …/node_modules/typescript/package.json not found. Fix: run "stack-intel setup" (or set STACK_INTEL_TYPESCRIPT_DIR to a typescript package directory). DI tools are unaffected; JSX usage, frontend symbols and route matching need it.
 ```
+
+In JSON the `toolchain` block names the runtime that was found and how TypeScript got there: `runtime` is `{"kind", "path", "version", "source"}`, with `kind` `"node"` or `"bun"`, `version` without a leading `v` (Bun's own version, not the Node.js one it emulates) and `source` `"env"` (`STACK_INTEL_NODE`) or `"path"`; `typescript` is `{"dir", "version", "source", "lockfile_version", "installer"}`, where `installer` is `"npm"` or `"bun"` for the cache install and `null` for a TypeScript that `STACK_INTEL_TYPESCRIPT_DIR` names or an install made before the installer was recorded. See [Which runtime](install.md#which-runtime) for the order.
 
 `load_counts=true` runs DI and routes and adds `counts: {"di": {...}, "routes": {...}}`. Each analyzer runs on its own: one that fails leaves its counts `null` with the error under `counts_errors`, and routes counts are `null` with a `frontend_unavailable` error when the frontend could not be analyzed, or with the `not_configured` error body (text: `routes: not configured: …`) when the config lacks a table the analyzer reads. With no analyzer configured, `Complete` reads `n/a (no analyzer configured)`. On an old interpreter nothing runs: `counts` is `null` and `counts_error` names the refusal.
 
@@ -224,7 +227,7 @@ Rows use `file` and `line` (frontend rows add `def_line`); route matches nest `b
 | `not_configured` | `tables`, `config`, `fix` | the tool needs config tables the config lacks: `tables` lists them in the order the tool names them (`["backend"]`, `["backend", "frontend"]`), `config` is the config file, `fix` says what to add. It describes the config, not the machine, so it is not worth retrying. Text: `di_deps needs the [backend] table, and .stack-intel/config.toml has none. Fix: add [backend] with root, package and app.` |
 | `internal_error` | `tool` | an unexpected exception in the tool itself; the message names the file, line and function that raised, and the server log has the traceback |
 
-`frontend_unavailable` `problem` codes: `node_not_found`, `node_failed`, `node_too_old`, `typescript_not_found`, `typescript_unreadable`, `typescript_unsupported` (TypeScript older than 7.1) and `toolchain_incomplete` (the probe returned no problem, yet node or TypeScript is missing) from the toolchain probe; `frontend_provisioning` when the MCP server is installing TypeScript in the background and the answer will be possible shortly; `frontend_not_found` when the checkout has no frontend root; and `helper_failed` when Node and TypeScript are present but the helper crashed (its message names the helper mode and the failed step; the fix is to [run the helper by hand](commands.md)). `symbol_resolve` with `side="both"` keeps its backend candidates and carries the code in its diagnostic's `problem`.
+`frontend_unavailable` `problem` codes: `runtime_not_found` (neither `node` nor `bun` on `PATH`), `runtime_failed` (the binary could not be run, or is neither Node.js nor Bun), `runtime_too_old` (Node.js before 18, Bun before 1.4.5), `typescript_not_found`, `typescript_unreadable`, `typescript_unsupported` (TypeScript older than 7.1) and `toolchain_incomplete` (the probe returned no problem, yet the runtime or TypeScript is missing) from the toolchain probe; `frontend_provisioning` when the MCP server is installing TypeScript in the background and the answer will be possible shortly; `frontend_not_found` when the checkout has no frontend root; and `helper_failed` when the runtime and TypeScript are present but the helper crashed (its message names the helper mode and the failed step; the fix is to [run the helper by hand](commands.md)). `symbol_resolve` with `side="both"` keeps its backend candidates and carries the code in its diagnostic's `problem`.
 
 ### Diagnostic kinds
 
@@ -238,7 +241,7 @@ Rows use `file` and `line` (frontend rows add `def_line`); route matches nest `b
 | `analysis_failed` | content_lost | an unexpected error stopped the analysis of one file; the `step` says which (`analyze module`, `extract facts`, `extract calls`, `index symbols`) |
 | `unresolved_app` | resolver | the configured app (`module:attribute`) did not resolve to exactly one FastAPI app, so no route is live; also the result of an app written as `module:factory()`, which is not analysed yet |
 | `typescript_syntax_error` | content_lost | TypeScript reported syntax errors; results come from TypeScript's recovered tree |
-| `frontend_unavailable` | content_lost | the frontend could not be analyzed (missing frontend root, Node or TypeScript, or a crashed helper); `problem` names the cause with the codes above |
+| `frontend_unavailable` | content_lost | the frontend could not be analyzed (missing frontend root, JavaScript runtime or TypeScript, or a crashed helper); `problem` names the cause with the codes above |
 | `frontend_client_module_missing` | content_lost | a configured API client module does not exist, or no longer declares the export, so its calls were not found |
 | `unparsed_frontend_callsite` | resolver | a reference to an API client is not a call the analyzer can read (`const f = client` used indirectly, a spread argument), or a callee named like a client whose declaration cannot be found (`client_not_resolved`) |
 | `unresolved_frontend_path` | resolver | a frontend API call's URL does not evaluate to a path starting with `/` |
@@ -281,8 +284,8 @@ Rows use `file` and `line` (frontend rows add `def_line`); route matches nest `b
 | `url_variants_truncated` | a frontend URL has more variants than the evaluator keeps |
 | `unresolved_prop_value` | a component prop that feeds a URL receives a non-literal value at some call site |
 | `submodule_missing` | a git submodule is not checked out (`git submodule update --init --recursive`), so documentation links and paths into it get status `not_checked`; the docs check still passes |
-| `frontend_definitions_unavailable` | Node or TypeScript is unavailable, so the docs check indexes no frontend definitions: frontend symbols named in docs carry no definition location, but their existence still resolves through tracked code, so no status and no exit code changes |
-| `frontend_pages_unavailable` | the frontend pages could not be read (Node or TypeScript is unavailable), so a bare path that only a page could satisfy is `not_checked` |
+| `frontend_definitions_unavailable` | the JavaScript runtime (Node.js or Bun) or TypeScript is unavailable, so the docs check indexes no frontend definitions: frontend symbols named in docs carry no definition location, but their existence still resolves through tracked code, so no status and no exit code changes |
+| `frontend_pages_unavailable` | the frontend pages could not be read (the JavaScript runtime or TypeScript is unavailable), so a bare path that only a page could satisfy is `not_checked` |
 | `not_configured` | the config has no `[backend]` or no `[frontend]` table, so that side is not analyzed (Python definitions are indexed either way); `file` is the config file and the message names what the answer lacks (in `doc_refs` and `doc-check`: route references not checked against backend routes, or no frontend pages and TypeScript definitions; in `symbol_resolve` with `side="both"`: TypeScript, when there is no `[frontend]`). It never changes `complete` |
 | `string_search_unread` | a file the route string search covers could not be read, so a route a string in it names may be listed as backend-only |
 | `unscanned_import` | a frontend file imports a file the routes scan does not read (ignored, generated or missing), so a route it calls may be listed as backend-only; the string search reads the file anyway |

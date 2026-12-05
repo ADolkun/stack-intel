@@ -22,6 +22,7 @@ runs on every report.
 from __future__ import annotations
 
 import posixpath
+import re
 import threading
 import time
 from collections import deque
@@ -56,7 +57,13 @@ from stack_intel.code_words import (
     package_bindings_from_bytes,
 )
 from stack_intel.definition_files import Unreadable, unreadable
-from stack_intel.doc_commands import PACKAGE_MANIFEST, CommandMention, command_mentions, fence_command_mentions
+from stack_intel.doc_commands import (
+    PACKAGE_MANIFEST,
+    CommandMention,
+    Creations,
+    command_mentions,
+    fence_command_mentions,
+)
 from stack_intel.doc_fixes import FixBuilder
 from stack_intel.doc_report import (
     ConfigFinding,
@@ -99,9 +106,15 @@ from stack_intel.doc_rules import (
 from stack_intel.file_reads import NotRegularFile, read_regular_text, regular_file_stat
 from stack_intel.git_history import HistoryReader, remote_slugs
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
-from stack_intel.markdown_facts import DocFacts, read_doc_facts
+from stack_intel.markdown_facts import CodeSpan, DocFacts, Fence, read_doc_facts
 from stack_intel.mise_tasks import MiseFile, mise_file_from_bytes
-from stack_intel.package_manifest import npmrc_sets_if_present, package_scripts_from_bytes
+from stack_intel.package_manifest import (
+    Workspaces,
+    npmrc_sets_if_present,
+    package_scripts_from_bytes,
+    pyproject_scripts_from_bytes,
+    workspaces_from_bytes,
+)
 from stack_intel.problems import Problem, diagnostic, limitation
 from stack_intel.repo_files import RepoFiles
 
@@ -164,6 +177,14 @@ def _load_scripts(path: Path, rel: str) -> tuple[Any, str | None, list[Problem],
     return _load_definition(path, rel, package_scripts_from_bytes)
 
 
+def _load_workspaces(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+    return _load_definition(path, rel, workspaces_from_bytes)
+
+
+def _load_pyproject(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+    return _load_definition(path, rel, pyproject_scripts_from_bytes)
+
+
 def _load_npmrc(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
     return _load_definition(path, rel, npmrc_sets_if_present)
 
@@ -210,6 +231,8 @@ class DocIndex:
         self._make_targets: dict[str, _Entry] = {}
         self._mise_files: dict[str, _Entry] = {}
         self._npmrc: dict[str, _Entry] = {}
+        self._workspaces: dict[str, _Entry] = {}
+        self._pyprojects: dict[str, _Entry] = {}
 
     def clear(self) -> None:
         with self._lock:
@@ -220,6 +243,8 @@ class DocIndex:
             self._make_targets.clear()
             self._mise_files.clear()
             self._npmrc.clear()
+            self._workspaces.clear()
+            self._pyprojects.clear()
 
     def doc_facts(self, rel: str, problems: list[Problem]) -> DocFacts | None:
         with self._lock:
@@ -249,6 +274,14 @@ class DocIndex:
         with self._lock:
             return self._definition(self._npmrc, rel, _load_npmrc)
 
+    def package_workspaces(self, rel: str) -> Workspaces | Unreadable:
+        with self._lock:
+            return self._definition(self._workspaces, rel, _load_workspaces)
+
+    def pyproject_scripts(self, rel: str) -> frozenset[str] | Unreadable:
+        with self._lock:
+            return self._definition(self._pyprojects, rel, _load_pyproject)
+
     def _definition(self, cache: dict[str, _Entry], rel: str, load: _Loader) -> Any:
         """A definition file's parsed value, or ``Unreadable`` when it cannot
         be read: a definition file is not a report problem."""
@@ -270,7 +303,14 @@ class DocIndex:
         ``definitions``: the package.json, .npmrc, makefile and mise files it read."""
         with self._lock:
             keep_definitions = set(definitions)
-            for cache in (self._scripts, self._make_targets, self._mise_files, self._npmrc):
+            for cache in (
+                self._scripts,
+                self._make_targets,
+                self._mise_files,
+                self._npmrc,
+                self._workspaces,
+                self._pyprojects,
+            ):
                 for key in [k for k in cache if k not in keep_definitions]:
                     del cache[key]
             keep_docs = set(docs)
@@ -383,6 +423,30 @@ class DocIndex:
 # ── Report ───────────────────────────────────────────────────────────────
 
 
+_CREATING_LEAD_RE = re.compile(r"\b(?:creat|writ|sav|add|mak|generat|touch|scaffold|copy|download|new|nam|call)")
+
+
+def _command_mentions(facts: DocFacts) -> list[tuple[CommandMention, int, str]]:
+    """Every command mention of a doc as ``(mention, line, context)``, read in
+    document order so each is told what the doc has created before it, in any
+    section: a tutorial's later step runs what an earlier one made."""
+    created = Creations()
+    reads: list[tuple[int, CodeSpan | Fence]] = [(span.line, span) for span in facts.code_spans]
+    reads.extend((fence.line, fence) for fence in facts.fences if is_shell_fence(fence.info))
+    found: list[tuple[CommandMention, int, str]] = []
+    for _, read in sorted(reads, key=lambda item: item[0]):
+        if isinstance(read, Fence):
+            found.extend(
+                (mention, read.content_line + offset, "fence")
+                for offset, mention in fence_command_mentions(read.lines, created)
+            )
+            continue
+        found.extend((mention, read.line, read.context) for mention in command_mentions(read.text, created))
+        if " " not in read.text and _CREATING_LEAD_RE.search(read.lead):
+            created.add_path(read.text)
+    return found
+
+
 def _route_mentions(facts: DocFacts) -> Iterator[tuple[RouteMention, int, str, bool]]:
     """Every route mention of a doc as ``(mention, line, context, bare)``: a
     code span is a bare ``/path`` only when it names no ``METHOD /path``."""
@@ -450,7 +514,13 @@ class _Run:
         self._agent_names_read = False
         self.symbols = SymbolResolver(self.ctx, self.words, self.modules, self.agent_names)
         self.commands = CommandResolver(
-            self.ctx, self.package_scripts, self.make_targets, self.mise_file, self.npmrc_if_present
+            self.ctx,
+            self.package_scripts,
+            self.make_targets,
+            self.mise_file,
+            self.npmrc_if_present,
+            self.package_workspaces,
+            self.pyproject_scripts,
         )
 
     # Inputs ----------------------------------------------------------------
@@ -491,6 +561,12 @@ class _Run:
 
     def npmrc_if_present(self, directory: str) -> bool | Unreadable:
         return self._definition(posixpath.join(directory, ".npmrc"), self.index.npmrc_if_present)
+
+    def package_workspaces(self, rel: str) -> Workspaces | Unreadable:
+        return self._definition(rel, self.index.package_workspaces)
+
+    def pyproject_scripts(self, rel: str) -> frozenset[str] | Unreadable:
+        return self._definition(rel, self.index.pyproject_scripts)
 
     def make_targets(self, rel: str) -> MakeTargets | Unreadable:
         return self._definition(rel, self.index.make_targets)
@@ -632,7 +708,8 @@ class _Run:
                     file="frontend",
                     line=None,
                     message=(
-                        "frontend definitions were not indexed (Node or TypeScript unavailable), so frontend symbols "
+                        "frontend definitions were not indexed (JavaScript runtime or TypeScript unavailable), so frontend "
+                        "symbols "
                         "carry no definition location; their existence still resolves through tracked code"
                     ),
                 )
@@ -723,17 +800,7 @@ class _Run:
                 elif index in named:
                     out.append(named[index])
         if "commands" in checks:
-            found: list[tuple[CommandMention, int, str]] = [
-                (mention, span.line, span.context)
-                for span in facts.code_spans
-                for mention in command_mentions(span.text)
-            ]
-            for fence in facts.fences:
-                if is_shell_fence(fence.info):
-                    found.extend(
-                        (mention, fence.content_line + offset, "fence")
-                        for offset, mention in fence_command_mentions(fence.lines)
-                    )
+            found = _command_mentions(facts)
             drafts = (self.commands.command(doc, mention, line, context) for mention, line, context in found)
             out.extend(draft for draft in drafts if draft is not None)
         return out

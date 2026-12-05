@@ -9,7 +9,8 @@ Each process makes one attempt per install directory (which the packaged
 lockfile's digest names), so a failure is not retried in a loop; the failure
 becomes the toolchain problem, with ``stack-intel setup`` as the way to retry.
 An explicit ``STACK_INTEL_TYPESCRIPT_DIR``, or ``STACK_INTEL_NO_AUTO_SETUP=1``,
-leaves the toolchain as the probe found it; ``STACK_INTEL_NODE`` only picks node.
+leaves the toolchain as the probe found it; ``STACK_INTEL_NODE`` only picks the
+runtime (Node.js or Bun).
 """
 
 from __future__ import annotations
