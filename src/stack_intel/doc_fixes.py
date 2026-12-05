@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import difflib
 import posixpath
+import re
 from collections.abc import Callable, Collection, Iterable, Sequence
 from typing import Protocol
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from stack_intel.code_words import CodeWords
 from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
@@ -47,6 +48,7 @@ _CLOSE_HEADING = 0.6
 _SHOWN_ROUTES = 3
 _SHOWN_HEADINGS = 5
 _SHOWN_CANDIDATES = 5
+_NEEDS_ESCAPE_RE = re.compile(r"[ %#?<>\[\]()]")
 _REMOVE_OR_IGNORE = "remove the mention, or ignore it with a reason in [[docs.ignore]]"
 
 
@@ -92,7 +94,7 @@ class FixBuilder:
         self.facts = facts
         self.words = words
         self.history = history
-        self._moved: dict[str, str | None] = {}
+        self._moved: dict[str, Rename | None] = {}
         self.rows: dict[tuple[str, str], Callable[[Draft], str]] = {
             ("path", "missing"): self._gone,
             ("link", "missing"): self._gone,
@@ -128,29 +130,40 @@ class FixBuilder:
         if has_glob(path):
             return f"remove the mention, or add a file that matches {path}"
         if (moved := self._moved_to(path)) is not None:
-            return moved
+            return self._moved_text(draft, moved)
         base = posixpath.basename(path)
         same = [candidate for candidate in self.ctx.by_basename.get(base, ()) if candidate in self.ctx.repo.files]
         if len(same) == 1:
-            return f"the only tracked {base} is {same[0]}; point the mention there"
+            return f"the only tracked {base} is {self._written_path(draft, same[0])}; point the mention there"
         return f"remove the mention, or restore {path}"
 
-    def _moved_to(self, path: str) -> str | None:
+    def _moved_to(self, path: str) -> Rename | None:
         if path not in self._moved:
             rename = self.history.renamed_path(path)
-            self._moved[path] = (
-                self._moved_text(rename) if rename is not None and rename.new in self.ctx.repo.files else None
-            )
+            self._moved[path] = rename if rename is not None and rename.new in self.ctx.repo.files else None
         return self._moved[path]
 
-    @staticmethod
-    def _moved_text(rename: Rename) -> str:
+    def _moved_text(self, draft: Draft, rename: Rename) -> str:
+        new = self._written_path(draft, rename.new)
         if rename.similarity == IDENTICAL:
-            return f"renamed to {rename.new} in {rename.sha}; point the mention at {rename.new}"
-        return (
-            f"possibly renamed to {rename.new} in {rename.sha} ({rename.similarity}% similar); "
-            "check, then point the mention there"
-        )
+            return f"renamed to {new} in {rename.sha}; point the mention at {new}"
+        return f"possibly renamed to {new} in {rename.sha} ({rename.similarity}% similar); check, then point the mention there"
+
+    @staticmethod
+    def _written_path(draft: Draft, path: str) -> str:
+        """``path`` as the mention would write it: a link is relative to its doc
+        (or to the repository root when it started with ``/``) and encoded as the
+        link was."""
+        if draft.kind != "link":
+            return path
+        written = draft.raw_text or draft.text
+        if written.startswith("/"):
+            relative = "/" + path
+        else:
+            relative = posixpath.relpath(path, posixpath.dirname(draft.doc) or ".")
+        if draft.raw_text is not None:
+            return quote(relative, safe="/")
+        return _NEEDS_ESCAPE_RE.sub(lambda match: f"%{ord(match[0]):02X}", relative)
 
     def _anchor(self, draft: Draft) -> str:
         fragment = unquote(draft.text.partition("#")[2])

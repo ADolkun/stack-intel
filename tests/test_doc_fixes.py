@@ -109,10 +109,43 @@ def test_a_pattern_is_never_looked_up_in_git(tmp_path: Path, history: Callable[.
 def test_a_link_is_fixed_like_a_path(tmp_path: Path, history: Callable[..., FakeHistory]) -> None:
     history(renames={"docs/old.md": Rename("docs/old.md", "docs/b.md", "4f2a9c1", 100)})
     assert fixes(tmp_path, "[x](old.md) [y](missing.md) [z](../../outside.md)\n") == {
-        "old.md": "renamed to docs/b.md in 4f2a9c1; point the mention at docs/b.md",
+        "old.md": "renamed to b.md in 4f2a9c1; point the mention at b.md",
         "missing.md": "remove the mention, or restore docs/missing.md",
         "../../outside.md": "point the link at a file inside the repository, or remove it",
     }
+
+
+def test_a_moved_link_is_written_relative_to_its_doc_and_encoded_like_the_original(
+    tmp_path: Path, history: Callable[..., FakeHistory]
+) -> None:
+    history(
+        renames={
+            "docs/old guide.md": Rename("docs/old guide.md", "docs/sub dir/new guide.md", "4f2a9c1", 100),
+            "docs/plain.md": Rename("docs/plain.md", "docs/sub/plain.md", "4f2a9c1", 80),
+            "docs/rooted.md": Rename("docs/rooted.md", "docs/sub/rooted.md", "4f2a9c1", 100),
+            "docs/up.md": Rename("docs/up.md", "README.md", "4f2a9c1", 100),
+        }
+    )
+    docs = {
+        "docs/sub dir/new guide.md": "x\n",
+        "docs/sub/plain.md": "x\n",
+        "docs/sub/rooted.md": "x\n",
+        "README.md": "x\n",
+    }
+    found = fixes(tmp_path, "[a](old%20guide.md) [b](plain.md) [c](/docs/rooted.md) [d](up.md)\n", docs=docs)
+    assert found == {
+        "old guide.md": "renamed to sub%20dir/new%20guide.md in 4f2a9c1; point the mention at sub%20dir/new%20guide.md",
+        "plain.md": "possibly renamed to sub/plain.md in 4f2a9c1 (80% similar); check, then point the mention there",
+        "/docs/rooted.md": "renamed to /docs/sub/rooted.md in 4f2a9c1; point the mention at /docs/sub/rooted.md",
+        "up.md": "renamed to ../README.md in 4f2a9c1; point the mention at ../README.md",
+    }
+
+
+def test_a_link_to_the_only_other_file_with_that_name_is_written_relative_to_its_doc(
+    tmp_path: Path, history: Callable[..., FakeHistory]
+) -> None:
+    found = fixes(tmp_path, "[x](old/util.py)\n")
+    assert list(found.values()) == ["the only tracked util.py is ../backend/util.py; point the mention there"]
 
 
 @pytest.mark.parametrize(
@@ -348,8 +381,10 @@ def test_a_real_move_is_found_and_offered_at_a_hundred_percent(checkout: Path) -
     (checkout / "docs" / "setup").mkdir()
     subprocess.run(["git", "mv", "docs/install.md", "docs/setup/install.md"], cwd=checkout, check=True)
     sha = _commit(checkout, "move")
-    expected = f"renamed to docs/setup/install.md in {sha}; point the mention at docs/setup/install.md"
-    assert _fix_texts(_real_report(checkout)) == [expected, expected]
+    assert _fix_texts(_real_report(checkout)) == [
+        f"renamed to setup/install.md in {sha}; point the mention at setup/install.md",
+        f"renamed to docs/setup/install.md in {sha}; point the mention at docs/setup/install.md",
+    ]
 
 
 def test_a_real_move_with_edits_is_only_possibly_a_rename(checkout: Path) -> None:
@@ -361,7 +396,10 @@ def test_a_real_move_with_edits_is_only_possibly_a_rename(checkout: Path) -> Non
     _commit(checkout, "move and edit")
     texts = _fix_texts(_real_report(checkout))
     assert len(texts) == 2
-    assert all(t is not None and t.startswith("possibly renamed to docs/setup/install.md in ") for t in texts)
+    assert [t.split(" in ")[0] for t in map(str, texts)] == [
+        "possibly renamed to setup/install.md",
+        "possibly renamed to docs/setup/install.md",
+    ]
     assert all("% similar); check, then point the mention there" in str(t) for t in texts)
 
 
@@ -381,22 +419,24 @@ def test_a_shallow_clone_and_a_spent_budget_keep_every_status_and_lose_only_the_
     subprocess.run(["git", "mv", "docs/install.md", "docs/setup/install.md"], cwd=checkout, check=True)
     sha = _commit(checkout, "move")
     full = _real_report(checkout)
-    assert (
-        _fix_texts(full)[0] == f"renamed to docs/setup/install.md in {sha}; point the mention at docs/setup/install.md"
-    )
+    assert _fix_texts(full) == [
+        f"renamed to setup/install.md in {sha}; point the mention at setup/install.md",
+        f"renamed to docs/setup/install.md in {sha}; point the mention at docs/setup/install.md",
+    ]
 
     clone = tmp_path / "clone"
     subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{checkout}", str(clone)], check=True)
     (clone / "docs" / "a.md").write_text("See `docs/install.md` and [setup](install.md).\n", encoding="utf-8")
     shallow = _real_report(clone)
     weaker = "the only tracked install.md is docs/setup/install.md; point the mention there"
-    assert _fix_texts(shallow) == [weaker, weaker]
+    weaker_link = weaker.replace("docs/setup", "setup")
+    assert _fix_texts(shallow) == [weaker_link, weaker]
     assert statuses(full) == statuses(shallow)
 
     real = git_history.HistoryReader
     monkeypatch.setattr(doc_refs, "HistoryReader", lambda root, **kw: real(root, budget=git_history.Budget(0)))
     spent = _real_report(checkout)
-    assert _fix_texts(spent) == [weaker, weaker]
+    assert _fix_texts(spent) == [weaker_link, weaker]
     assert statuses(full) == statuses(spent)
 
 
