@@ -978,10 +978,12 @@ def text_lines(report: ImpactReport) -> list[str]:
     return _capped(lines)
 
 
-def _capped(lines: list[str]) -> list[str]:
+def _capped(lines: list[str], *, markdown: bool = False) -> list[str]:
     if len(lines) <= MAX_LINES:
         return lines
-    return [*lines[:MAX_LINES], f"… {len(lines) - MAX_LINES} more (--json for all)"]
+    more = f"… {len(lines) - MAX_LINES} more (--json for all)"
+    # A line right after a table would render as one more row.
+    return [*lines[:MAX_LINES], *([""] if markdown else []), more]
 
 
 def _cell(text: str) -> str:
@@ -998,7 +1000,7 @@ def markdown_lines(report: ImpactReport) -> list[str]:
         f"{_cell(impact.fix or '')} |"
         for impact in report.impacts
     ]
-    shown = _capped(rows)
+    shown = _capped(rows, markdown=True)
     heading = f"### Docs impact: {broken} broken, {len(report.impacts) - broken} changed"
     return [heading, "", "| Class | Where | Reference | Cause | Fix |", "| --- | --- | --- | --- | --- |", *shown]
 

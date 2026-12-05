@@ -1,0 +1,9 @@
+output: [failure, execution_out]
+pre-commit:
+  commands:
+    stack-intel-doc-impact:
+      run: uv run stack-intel doc-impact --staged --fail-on-broken
+pre-push:
+  commands:
+    stack-intel-doc-check:
+      run: out=$(uv run stack-intel doc-check 2>&1) || { printf '%s\n' "$out"; exit 1; }
