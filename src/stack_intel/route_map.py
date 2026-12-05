@@ -107,6 +107,9 @@ class FrontendScan:
     files_scanned: int
     typescript_version: str | None
     timings_ms: dict[str, int] = field(default_factory=dict)
+    # Every config file the helper read (absolute paths): the runtime stamps
+    # them, since an edit to any of them changes what the scan finds.
+    config_files: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -264,6 +267,7 @@ def _scan_from_response(response: dict, repo_root: Path, files_scanned: int, pro
         files_scanned=files_scanned,
         typescript_version=response.get("typescript_version"),
         timings_ms=dict(response.get("timings_ms") or {}),
+        config_files=tuple(Path(p) for p in response.get("config_files", [])),
     )
 
 

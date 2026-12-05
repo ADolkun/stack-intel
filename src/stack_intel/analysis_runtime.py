@@ -799,6 +799,10 @@ class AnalysisRuntime:
         self._scan: Any = None
         self._scan_key: tuple | None = None
         self._scan_built: _Fingerprint | None = None
+        # The config files the helper read for the cached scan (the tsconfig's
+        # `extends` chain is only known once it has run), and their stamps.
+        self._scan_config_paths: tuple[Path, ...] = ()
+        self._scan_configs: _Fingerprint | None = None
         # Why the cached routes result has no frontend, when it has none.
         self._routes_frontend: FrontendProblem | None = None
         # The last helper crash per helper mode (`ts_bridge.HelperMode`), until
@@ -1068,12 +1072,36 @@ class AnalysisRuntime:
             return self._fingerprint(
                 root,
                 code_paths.TS_SUFFIXES,
-                [rel for rel in (frontend.tsconfig, frontend.lockfile) if rel],
+                # package.json `imports` and `type` change module resolution.
+                [rel for rel in (frontend.tsconfig, frontend.lockfile) if rel]
+                + [posixpath.join(frontend.root, "package.json")],
                 "fingerprint frontend sources",
                 visible,
                 # The same walk the routes scan does, so build output is never scanned.
                 generated_parent=root,
             )
+
+    def _config_fingerprint(self, paths: tuple[Path, ...], now: int) -> _Fingerprint:
+        """The stamps of ``paths``. It never carries a content digest: the
+        content the helper read is unknown, so a config that was racy when the
+        scan started never confirms that scan, and the next call scans again."""
+        stamps: list[tuple[Path, FileStamp | None]] = []
+        for path in paths:
+            try:
+                stamps.append((path, FileStamp.from_stat(path.stat())))
+            except OSError:
+                stamps.append((path, None))
+        digest = hashlib.sha256(usedforsecurity=False)
+        digest.update("\n".join(f"{path}\0{stamp}" for path, stamp in stamps).encode("utf-8", "surrogateescape"))
+        racy_paths = tuple(path for path, stamp in stamps if stamp is not None and code_paths.is_racy(stamp, now))
+        return _Fingerprint(digest.hexdigest(), bool(racy_paths), racy_paths=racy_paths)
+
+    def _scan_configs_now(self) -> _Fingerprint:
+        return self._config_fingerprint(self._scan_config_paths, self._clock())
+
+    def _scan_configs_settled(self) -> bool:
+        built = self._scan_configs
+        return built is not None and settled(built, self._scan_configs_now())
 
     # ── Backend model and DI ─────────────────────────────────────────────
 
@@ -1146,8 +1174,17 @@ class AnalysisRuntime:
         cache, and `get_routes` drops a crashed-helper scan."""
         key = self._scan_cache_key(frontend, toolchain)
         built = self._scan_built
-        if self._scan is not None and self._scan_key == key and built is not None and settled(built, frontend):
+        if (
+            self._scan is not None
+            and self._scan_key == key
+            and built is not None
+            and settled(built, frontend)
+            and self._scan_configs_settled()
+        ):
             return self._backend_model("route_map", config, backend, visible), self._scan, False
+        # The config files are stamped after the scan, judged against its start:
+        # one changed since then may not be what the helper read.
+        started = self._clock()
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(
                 self.analyzers.scan_frontend, self.repo_root, config.require_frontend(), toolchain, list(frontend.files)
@@ -1156,6 +1193,8 @@ class AnalysisRuntime:
             with self._step("route_map", STEP_ROUTES_HELPER):
                 scan = future.result()
         self._scan, self._scan_key, self._scan_built = scan, key, frontend
+        self._scan_config_paths = tuple(getattr(scan, "config_files", ()))
+        self._scan_configs = self._config_fingerprint(self._scan_config_paths, started)
         return model, scan, True
 
     def get_routes(self) -> dict:
@@ -1213,7 +1252,12 @@ class AnalysisRuntime:
 
     def _routes_settled(self, backend: _Fingerprint, frontend: _Fingerprint) -> bool:
         built = self._routes_built
-        return built is not None and settled(built[0], backend) and settled(built[1], frontend)
+        return (
+            built is not None
+            and settled(built[0], backend)
+            and settled(built[1], frontend)
+            and self._scan_configs_settled()
+        )
 
     def routes_frontend_problem(self) -> FrontendProblem | None:
         """Why the last routes result has no frontend; None when it has one."""
@@ -1480,6 +1524,7 @@ class AnalysisRuntime:
             self._routes_built = None
             self._scan = self._scan_key = None
             self._scan_built = None
+            self._scan_config_paths, self._scan_configs = (), None
             self._routes_frontend = None
             self._helper_failures.clear()
             if self._facts is not None:
@@ -1601,7 +1646,10 @@ class AnalysisRuntime:
         if backend is not None and frontend is not None:
             if self._routes_cache_key(backend, frontend, self.toolchain()) == self._routes_key:
                 fresh = self._routes_settled(backend, frontend)
-                pending = not fresh and (backend.racy or frontend.racy)
+                configs = self._scan_configs_now()
+                built = self._scan_configs
+                configs_pending = configs.racy and built is not None and built.digest == configs.digest
+                pending = not fresh and (backend.racy or frontend.racy or configs_pending)
         if not (fresh or pending):
             self._routes = self._routes_key = self._routes_built = None
             self._routes_frontend = None

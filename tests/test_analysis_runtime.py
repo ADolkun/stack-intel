@@ -1102,6 +1102,118 @@ def test_jsx_edit_in_a_jsx_file_shows_up_on_the_next_call(tmp_path: Path, typesc
     assert [u.line for u in rt.get_jsx_usage("Widget", repo / "web").usages] == [3, 4]
 
 
+_WRONG_PATHS = '{"compilerOptions": {"paths": {"@c/*": ["./wrong/*"]}}}\n'
+_NO_OPTIONS = '{"compilerOptions": {}}\n'
+
+
+def _items_callers(routes: dict) -> list[str]:
+    return sorted(c["file"] for c in routes["frontend_calls"] if c["path"] == "/items" and not c["is_test"])
+
+
+def _write_items_caller(repo: Path, specifier: str) -> None:
+    """``frontend/lib/c.ts`` calls /items through a constant it imports by ``specifier``."""
+    write(repo / "frontend" / "lib" / "consts.ts", 'export const BASE = "/items";\n', 1000)
+    write(
+        repo / "frontend" / "lib" / "c.ts",
+        f'import {{ apiJson }} from "./api";\nimport {{ BASE }} from "{specifier}";\n'
+        "export const c = () => apiJson(BASE);\n",
+        1000,
+    )
+
+
+@pytest.mark.usefixtures("module_git")
+@pytest.mark.parametrize(
+    ("holder", "fixed"),
+    [
+        ("frontend/tsconfig.paths.json", '{"compilerOptions": {"paths": {"@c/*": ["./lib/*"]}}}\n'),
+        (
+            "frontend/node_modules/@acme/tsconfig/base.json",
+            '{"compilerOptions": {"paths": {"@c/*": ["../../../lib/*"]}}}\n',
+        ),
+    ],
+    ids=["relative-chain", "package"],
+)
+def test_an_edit_to_a_config_the_tsconfig_extends_shows_up_on_the_next_routes_call(
+    tmp_path: Path, typescript_toolchain, holder: str, fixed: str
+) -> None:
+    """The helper reports every config it read, so a file reached only through
+    `extends` (a chain, an array, a package in node_modules) is stamped too."""
+    repo = _e2e_repo(tmp_path / "repo")
+    _write_items_caller(repo, "@c/consts")
+    frontend = repo / "frontend"
+    write(frontend / "tsconfig.json", '{"extends": ["@acme/tsconfig/base.json", "./tsconfig.base.json"]}\n', 1000)
+    write(frontend / "tsconfig.base.json", '{"extends": "./tsconfig.paths.json"}\n', 1000)
+    write(frontend / "tsconfig.paths.json", _NO_OPTIONS, 1000)
+    package = frontend / "node_modules" / "@acme" / "tsconfig"
+    write(package / "package.json", '{"name": "@acme/tsconfig", "version": "1.0.0"}\n', 1000)
+    write(package / "base.json", _NO_OPTIONS, 1000)
+    write(repo / holder, _WRONG_PATHS, 1000)
+    rt = _e2e_runtime(repo, typescript_toolchain)
+    routes = rt.get_routes()
+    assert _items_callers(routes) == ["frontend/lib/a.ts", "frontend/lib/b.ts"]
+    assert rt.get_routes() is routes, "learning the config files does not cost a second scan"
+
+    write(repo / holder, fixed, 2000)
+    assert _items_callers(rt.get_routes()) == ["frontend/lib/a.ts", "frontend/lib/b.ts", "frontend/lib/c.ts"]
+
+
+@pytest.mark.usefixtures("module_git")
+def test_a_scan_whose_extended_config_was_racy_when_it_started_is_not_reused(
+    tmp_path: Path, typescript_toolchain
+) -> None:
+    """What the helper read from a config changed within the window is unknown,
+    so the scan is redone until one starts after the window has passed."""
+    repo = _e2e_repo(tmp_path / "repo")
+    write(repo / "frontend" / "tsconfig.json", '{"extends": "./tsconfig.base.json"}\n', 1000)
+    write(repo / "frontend" / "tsconfig.base.json", _NO_OPTIONS, 5000)
+    real = analysis_runtime.Analyzers.real()
+    scans = 0
+
+    def counting_scan(*args: Any) -> Any:
+        nonlocal scans
+        scans += 1
+        return real.scan_frontend(*args)
+
+    clock = Clock(5000 * 1_000_000_000 + 500_000_000)
+    rt = analysis_runtime.AnalysisRuntime(
+        repo,
+        ConfigFile.locate(repo),
+        [],
+        clock=clock,
+        find_toolchain=lambda root: _with_root(typescript_toolchain, root),
+        analyzers=dataclasses.replace(real, scan_frontend=counting_scan),
+    )
+    rt.get_routes()
+    assert rt.status().cache["routes"] == {"loaded": True, "fresh": False}
+    rt.get_routes()
+    assert scans == 2
+    clock.now += 5_000_000_000
+    rt.get_routes()
+    rt.get_routes()
+    assert scans == 3
+    assert rt.status().cache["routes"] == {"loaded": True, "fresh": True}
+
+
+@pytest.mark.usefixtures("module_git")
+def test_an_edit_to_the_frontend_package_json_shows_up_on_the_next_routes_call(
+    tmp_path: Path, typescript_toolchain
+) -> None:
+    """Its `imports` field is part of module resolution."""
+    repo = _e2e_repo(tmp_path / "repo")
+    _write_items_caller(repo, "#c/consts")
+    write(
+        repo / "frontend" / "tsconfig.json",
+        '{"compilerOptions": {"module": "esnext", "moduleResolution": "bundler"}}\n',
+        1000,
+    )
+    package_json = write(repo / "frontend" / "package.json", '{"imports": {"#c/*": "./wrong/*.ts"}}\n', 1000)
+    rt = _e2e_runtime(repo, typescript_toolchain)
+    assert _items_callers(rt.get_routes()) == ["frontend/lib/a.ts", "frontend/lib/b.ts"]
+
+    write(package_json, '{"imports": {"#c/*": "./lib/*.ts"}}\n', 2000)
+    assert _items_callers(rt.get_routes()) == ["frontend/lib/a.ts", "frontend/lib/b.ts", "frontend/lib/c.ts"]
+
+
 def _with_root(toolchain: ts_bridge.Toolchain, root: Path) -> ts_bridge.Toolchain:
     return dataclasses.replace(toolchain, repo_root=root)
 

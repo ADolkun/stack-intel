@@ -61,7 +61,7 @@ async function loadTypeScript(dir) {
     );
   }
   const requireFrom = createRequire(pkgPath);
-  const specifiers = ["typescript/sync", "typescript/ast", "typescript/ast/is"];
+  const specifiers = ["typescript/sync", "typescript/ast", "typescript/ast/is", "typescript/fs"];
   const modules = [];
   for (const specifier of specifiers) {
     let file;
@@ -80,9 +80,10 @@ async function loadTypeScript(dir) {
       throw new LoadError(`${resolved}: could not load ${specifier} (${reason})`);
     }
   }
-  const [sync, ast, is] = modules;
+  const [sync, ast, is, fsApi] = modules;
   if (typeof sync.API !== "function") throw new LoadError(`${resolved}: typescript/sync does not export API`);
-  return makeFacade(version, sync, ast, is);
+  if (!fsApi.serverFS) throw new LoadError(`${resolved}: typescript/fs does not export serverFS`);
+  return makeFacade(version, sync, ast, is, fsApi.serverFS);
 }
 
 // The body of a function, method or namespace, or undefined when it has none.
@@ -103,7 +104,7 @@ function bodyOf(ts, node) {
   return found;
 }
 
-function makeFacade(version, sync, ast, is) {
+function makeFacade(version, sync, ast, is, serverFS) {
   const { SyntaxKind } = ast;
   const functionLike = new Set(FUNCTION_LIKE_KINDS.map((name) => {
     if (SyntaxKind[name] === undefined) throw new LoadError(`typescript ${version}: SyntaxKind.${name} is missing`);
@@ -112,6 +113,7 @@ function makeFacade(version, sync, ast, is) {
   const facade = {
     version,
     API: sync.API,
+    serverFS,
     SyntaxKind,
     NodeFlags: ast.NodeFlags,
     ScriptKind: ast.ScriptKind,
@@ -292,10 +294,38 @@ function programOptions(ts, api, tsconfig, failures) {
   };
 }
 
+const FS_CALLBACKS = [
+  "directoryExists",
+  "fileExists",
+  "getAccessibleEntries",
+  "readFile",
+  "realpath",
+  "stat",
+  "writeFile",
+  "removeFile",
+];
+
+// Host callbacks that leave every operation to the compiler and record the
+// path of each file it reads, found or not.
+function recordingFS(serverFS, read) {
+  const callbacks = Object.fromEntries(FS_CALLBACKS.map((name) => [name, serverFS.useOS]));
+  callbacks.readFile = (fileName) => {
+    read.add(fileName);
+    return serverFS.useOS;
+  };
+  return callbacks;
+}
+
+// The compiler and `configFiles`, every file the config reader read: the
+// tsconfig, its `extends` chain and the package.json files a package-name
+// `extends` resolves through. The caller stamps them, since an edit to any of
+// them changes the options.
 function openCompiler(ts, req, failures) {
   // The config is read with a throwaway API: the options it yields go into the
-  // one the compiler owns.
-  const reader = new ts.API({ cwd: req.frontendRoot });
+  // one the compiler owns. Only this API records reads, so source files never
+  // pay for a callback.
+  const read = new Set();
+  const reader = new ts.API({ cwd: req.frontendRoot, fs: recordingFS(ts.serverFS, read) });
   let options;
   try {
     options = programOptions(ts, reader, req.tsconfig, failures);
@@ -304,7 +334,7 @@ function openCompiler(ts, req, failures) {
   }
   const compiler = new Compiler(ts, options, req.frontendRoot, req.files);
   try {
-    return compiler.build();
+    return { compiler: compiler.build(), configFiles: [...read] };
   } catch (err) {
     compiler.close();
     throw err;

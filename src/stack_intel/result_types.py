@@ -577,7 +577,9 @@ class RoutesResponse(TypedDict):
     module that is not in the program, or ``"<module>#<export>"`` when the
     module exists but does not declare that client (``"lib/api.ts#apiJson"``).
     Calls in files sent with ``is_test: true`` are returned with ``is_test``
-    set; the consumer leaves them out of matching.
+    set; the consumer leaves them out of matching. ``config_files`` holds the
+    absolute path of every file the compiler read to build the options (the
+    tsconfig, its ``extends`` chain, a package's ``package.json``), found or not.
     """
 
     protocol: Literal[1]
@@ -588,4 +590,5 @@ class RoutesResponse(TypedDict):
     limitations: list[RoutesLimitationJson]
     missing_client_modules: list[str]
     files_failed: list[RoutesFileFailedJson | RoutesParseFailedJson]
+    config_files: list[str]
     timings_ms: dict[str, int]
