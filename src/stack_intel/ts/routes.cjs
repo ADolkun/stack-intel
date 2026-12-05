@@ -168,7 +168,7 @@ function run(ts, request) {
   // The compiler takes requests as JSON, which cannot carry a lone surrogate,
   // so such a path stays out of the program (collectSources reports it).
   const readable = req.files.filter((f) => isWellFormed(f.path));
-  const { compiler, configFiles } = openCompiler(ts, { ...req, files: readable }, failures);
+  const { compiler, configReads } = openCompiler(ts, { ...req, files: readable }, failures);
   try {
     const tProgram = Date.now();
     const analyzer = new RoutesAnalyzer(ts, compiler, req, failures);
@@ -183,7 +183,7 @@ function run(ts, request) {
       limitations: analyzer.limitations,
       missing_client_modules: analyzer.missingClientModules,
       files_failed: failures,
-      config_files: configFiles,
+      config_reads: configReads,
       timings_ms: { program: tProgram - t0, extract: tExtract - tProgram },
     };
   } finally {

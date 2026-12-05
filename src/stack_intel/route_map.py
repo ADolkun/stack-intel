@@ -107,9 +107,28 @@ class FrontendScan:
     files_scanned: int
     typescript_version: str | None
     timings_ms: dict[str, int] = field(default_factory=dict)
-    # Every config file the helper read (absolute paths): the runtime stamps
-    # them, since an edit to any of them changes what the scan finds.
-    config_files: tuple[Path, ...] = ()
+    # None when the helper could not record them (no host filesystem API).
+    config_reads: ConfigReads | None = None
+
+
+@dataclass(frozen=True)
+class ConfigReads:
+    """What the helper's config reader read: each file with the SHA-256 of the
+    bytes it got (None when it could not read it), and each existence probe
+    (``kind`` "file" or "directory") with its answer. Other answers to the same
+    reads would give other compiler options."""
+
+    files: tuple[tuple[Path, str | None], ...]
+    probes: tuple[tuple[Path, str, bool], ...]
+
+    @classmethod
+    def from_response(cls, raw: dict | None) -> ConfigReads | None:
+        if raw is None:
+            return None
+        return cls(
+            files=tuple((Path(f["path"]), f["sha256"]) for f in raw["files"]),
+            probes=tuple((Path(p["path"]), p["kind"], p["exists"]) for p in raw["probes"]),
+        )
 
 
 @dataclass(frozen=True)
@@ -267,7 +286,7 @@ def _scan_from_response(response: dict, repo_root: Path, files_scanned: int, pro
         files_scanned=files_scanned,
         typescript_version=response.get("typescript_version"),
         timings_ms=dict(response.get("timings_ms") or {}),
-        config_files=tuple(Path(p) for p in response.get("config_files", [])),
+        config_reads=ConfigReads.from_response(response.get("config_reads")),
     )
 
 

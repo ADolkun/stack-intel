@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import types
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -1157,41 +1158,88 @@ def test_an_edit_to_a_config_the_tsconfig_extends_shows_up_on_the_next_routes_ca
     assert _items_callers(rt.get_routes()) == ["frontend/lib/a.ts", "frontend/lib/b.ts", "frontend/lib/c.ts"]
 
 
-@pytest.mark.usefixtures("module_git")
-def test_a_scan_whose_extended_config_was_racy_when_it_started_is_not_reused(
-    tmp_path: Path, typescript_toolchain
-) -> None:
-    """What the helper read from a config changed within the window is unknown,
-    so the scan is redone until one starts after the window has passed."""
-    repo = _e2e_repo(tmp_path / "repo")
-    write(repo / "frontend" / "tsconfig.json", '{"extends": "./tsconfig.base.json"}\n', 1000)
-    write(repo / "frontend" / "tsconfig.base.json", _NO_OPTIONS, 5000)
+def _counting_runtime(
+    repo: Path, typescript_toolchain, clock: Clock, after_scan: list[Callable[[], object]] | None = None
+) -> tuple[analysis_runtime.AnalysisRuntime, list[int]]:
+    """A runtime on the real analyzers that counts scans and, after the next
+    scans, runs the ``after_scan`` steps in order (one per scan)."""
     real = analysis_runtime.Analyzers.real()
-    scans = 0
+    scans = [0]
+    pending = list(after_scan or [])
 
-    def counting_scan(*args: Any) -> Any:
-        nonlocal scans
-        scans += 1
-        return real.scan_frontend(*args)
+    def scan(*args: Any) -> Any:
+        scans[0] += 1
+        result = real.scan_frontend(*args)
+        if pending:
+            pending.pop(0)()
+        return result
 
-    clock = Clock(5000 * 1_000_000_000 + 500_000_000)
     rt = analysis_runtime.AnalysisRuntime(
         repo,
         ConfigFile.locate(repo),
         [],
         clock=clock,
         find_toolchain=lambda root: _with_root(typescript_toolchain, root),
-        analyzers=dataclasses.replace(real, scan_frontend=counting_scan),
+        analyzers=dataclasses.replace(real, scan_frontend=scan),
     )
-    rt.get_routes()
-    assert rt.status().cache["routes"] == {"loaded": True, "fresh": False}
-    rt.get_routes()
-    assert scans == 2
-    clock.now += 5_000_000_000
-    rt.get_routes()
-    rt.get_routes()
-    assert scans == 3
+    return rt, scans
+
+
+@pytest.mark.usefixtures("module_git")
+def test_an_extended_config_inside_the_racy_window_is_confirmed_by_its_content(
+    tmp_path: Path, typescript_toolchain
+) -> None:
+    repo = _e2e_repo(tmp_path / "repo")
+    write(repo / "frontend" / "tsconfig.json", '{"extends": "./tsconfig.base.json"}\n', 1000)
+    base = write(repo / "frontend" / "tsconfig.base.json", _NO_OPTIONS, 5000)
+    rt, scans = _counting_runtime(repo, typescript_toolchain, Clock(5000 * 1_000_000_000 + 500_000_000))
+    routes = rt.get_routes()
     assert rt.status().cache["routes"] == {"loaded": True, "fresh": True}
+    assert rt.get_routes() is routes
+    write(base, '{"compilerOptions": {"strict": true}}\n', 5000)
+    rt.get_routes()
+    assert scans == [2], "an edit inside the window is caught by content"
+
+
+@pytest.mark.usefixtures("module_git")
+@pytest.mark.parametrize("change", ["edit", "delete"])
+def test_an_extended_config_changed_during_the_scan_is_rescanned(
+    tmp_path: Path, typescript_toolchain, change: str
+) -> None:
+    """The scan is checked against what the helper read, not against stamps
+    taken after it: a config edited or deleted while it ran is not trusted."""
+    repo = _e2e_repo(tmp_path / "repo")
+    _write_items_caller(repo, "@c/consts")
+    frontend = repo / "frontend"
+    write(frontend / "tsconfig.json", '{"extends": ["./tsconfig.paths.json", "./tsconfig.override.json"]}\n', 1000)
+    write(frontend / "tsconfig.paths.json", '{"compilerOptions": {"paths": {"@c/*": ["./lib/*"]}}}\n', 1000)
+    override = write(frontend / "tsconfig.override.json", _WRONG_PATHS, 1000)
+    mutate = (lambda: write(override, _NO_OPTIONS, 1000)) if change == "edit" else override.unlink
+    rt, _ = _counting_runtime(repo, typescript_toolchain, Clock(LATE_NS), [mutate])
+    assert _items_callers(rt.get_routes()) == ["frontend/lib/a.ts", "frontend/lib/b.ts"]
+    assert _items_callers(rt.get_routes()) == ["frontend/lib/a.ts", "frontend/lib/b.ts", "frontend/lib/c.ts"]
+
+
+@pytest.mark.usefixtures("module_git")
+def test_a_nearer_package_for_an_extended_config_shows_up_on_the_next_routes_call(
+    tmp_path: Path, typescript_toolchain
+) -> None:
+    """The node_modules lookups of a package-name `extends` are recorded, so a
+    package installed nearer the frontend counts without a lockfile change."""
+    repo = _e2e_repo(tmp_path / "repo")
+    _write_items_caller(repo, "@c/consts")
+    write(repo / "frontend" / "tsconfig.json", '{"extends": "@acme/tsconfig/base.json"}\n', 1000)
+    package_json = '{"name": "@acme/tsconfig", "version": "1.0.0"}\n'
+    outer = repo / "node_modules" / "@acme" / "tsconfig"
+    write(outer / "package.json", package_json, 1000)
+    write(outer / "base.json", _WRONG_PATHS, 1000)
+    rt, _ = _counting_runtime(repo, typescript_toolchain, Clock(LATE_NS))
+    assert _items_callers(rt.get_routes()) == ["frontend/lib/a.ts", "frontend/lib/b.ts"]
+
+    nearer = repo / "frontend" / "node_modules" / "@acme" / "tsconfig"
+    write(nearer / "package.json", package_json, 2000)
+    write(nearer / "base.json", '{"compilerOptions": {"paths": {"@c/*": ["../../../lib/*"]}}}\n', 2000)
+    assert _items_callers(rt.get_routes()) == ["frontend/lib/a.ts", "frontend/lib/b.ts", "frontend/lib/c.ts"]
 
 
 @pytest.mark.usefixtures("module_git")
@@ -1233,6 +1281,7 @@ def test_the_toolchain_probe_never_waits_on_the_runtime_lock(repo: Path, fakes: 
 
 _SEARCH_BOTH_SIDES = """
 import json, sys
+from collections.abc import Callable
 from pathlib import Path
 from stack_intel import analysis_runtime
 from stack_intel.config import ConfigFile

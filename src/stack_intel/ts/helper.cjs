@@ -43,7 +43,7 @@ async function handle(raw) {
   if (!Object.prototype.hasOwnProperty.call(MODES, request.mode)) {
     throw new ProtocolError(`unknown mode ${JSON.stringify(request.mode)}, expected "facts" or "routes"`);
   }
-  const ts = await loadTypeScript(request.typescript_dir);
+  const ts = await loadTypeScript(request.typescript_dir, { withFS: request.mode === "routes" });
   return loadMode(request.mode).run(ts, request);
 }
 

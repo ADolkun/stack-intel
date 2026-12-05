@@ -632,7 +632,7 @@ class FakeAPI {
 }
 let error = null;
 try {
-  openCompiler({ API: FakeAPI, serverFS: { useOS: Symbol("useOS") } }, { frontendRoot: process.cwd(), tsconfig: null, files: [] }, []);
+  openCompiler({ API: FakeAPI }, { frontendRoot: process.cwd(), tsconfig: null, files: [] }, []);
 } catch (err) {
   error = err.message;
 }
