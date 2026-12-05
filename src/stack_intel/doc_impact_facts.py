@@ -333,9 +333,14 @@ def _removed_fragments(repo_root: Path, base: str, changes: Iterable[FileChange]
 def is_definition_file(path: str) -> bool:
     """A file that defines commands docs run: a package.json, a makefile or a mise config."""
     from stack_intel.make_targets import MAKEFILE_NAMES
+
+    if posixpath.basename(path) in ("package.json", *MAKEFILE_NAMES):
+        return True
+    if "mise" not in path:
+        return False
     from stack_intel.mise_tasks import config_file
 
-    return posixpath.basename(path) in ("package.json", *MAKEFILE_NAMES) or config_file(path) is not None
+    return config_file(path) is not None
 
 
 def _definition_names(name: str, data: bytes) -> tuple[str, frozenset[str], bool] | None:

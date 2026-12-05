@@ -18,13 +18,13 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, NamedTuple
 from urllib.parse import urlsplit
 
 from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS
-from stack_intel.ts_bridge import cache_dir
 
 _GIT_TIMEOUT_S = 10
 _REPOSITORY_HOSTS = frozenset({"github.com", "gitlab.com", "codeberg.org", "bitbucket.org"})
@@ -418,6 +418,8 @@ def removed_definitions(
 
 def history_cache_dir() -> Path:
     """Where the per-name removal answers are kept: the user's cache, never the audited repository."""
+    from stack_intel.ts_bridge import cache_dir
+
     return cache_dir() / "history"
 
 
@@ -591,15 +593,20 @@ def changed_files(repo_root: Path, scope: Scope, *, budget: Budget | None = None
         argv.append("--cached")
     if scope.kind != "unstaged" and scope.base is not None:
         argv.append(scope.base)
-    code, listing = git_bytes(repo_root, *argv, budget=budget)
-    if code != 0:
+    listing_untracked = scope.kind != "staged"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        others_job = (
+            pool.submit(git_bytes, repo_root, "ls-files", "-z", "--others", "--exclude-standard", budget=budget)
+            if listing_untracked
+            else None
+        )
+        code, listing = git_bytes(repo_root, *argv, budget=budget)
+        others = others_job.result() if others_job is not None else (0, b"")
+    if code != 0 or others[0] != 0:
         return None
     changes = _name_status(listing)
-    if scope.kind != "staged":
-        code, others = git_bytes(repo_root, "ls-files", "-z", "--others", "--exclude-standard", budget=budget)
-        if code != 0:
-            return None
-        changes += [FileChange("A", path, untracked=True) for path in _split_paths(others)]
+    if listing_untracked:
+        changes += [FileChange("A", path, untracked=True) for path in _split_paths(others[1])]
         if scope.kind == "base" and scope.base is not None:
             changes = _pair_moves(repo_root, scope.base, changes, budget)
     return sorted(changes, key=lambda change: change.path)

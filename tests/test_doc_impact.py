@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import cli, doc_impact, git_history
+from stack_intel import cli, doc_impact, git_history, ts_bridge
 from stack_intel.analysis_runtime import AnalysisRuntime, DocReportResult
 from stack_intel.config import ConfigFile, load_config
 
@@ -466,3 +466,41 @@ def test_an_unrelated_change_costs_no_git_grep_and_no_report(repo: Path, monkeyp
     assert doc_impact.analyze(repo, config, "base", "HEAD", head).silent
     assert head.asked == []
     assert not any("grep" in call for call in calls)
+
+
+FRONTEND_CONFIG = (
+    CONFIG
+    + """
+[frontend]
+root = "web"
+tsconfig = "web/tsconfig.json"
+"""
+)
+
+
+def test_a_removed_and_a_changed_typescript_definition_are_found_through_the_helper(
+    repo: Path, run: Run, typescript_toolchain: ts_bridge.Toolchain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(typescript_toolchain.typescript_dir))
+    _put(repo, ".stack-intel/config.toml", FRONTEND_CONFIG)
+    _put(repo, "web/tsconfig.json", "{}\n")
+    _put(
+        repo,
+        "web/lib/price.ts",
+        "export function formatPrice(value: number): string {\n  return String(value)\n}\n\n"
+        "export function roundPrice(value: number): number {\n  return value\n}\n",
+    )
+    _put(repo, "docs/web.md", "Use `formatPrice()` and `roundPrice()`.\n")
+    _commit(repo, "web")
+    _put(
+        repo,
+        "web/lib/price.ts",
+        "export function roundPrice(value: number, digits: number): number {\n  return value\n}\n",
+    )
+    code, out, err = run()
+    assert code == 0
+    assert err == ""
+    lines = _lines(out)
+    assert len(lines) == 2
+    assert lines[0].startswith("docs/web.md:1: broken: `formatPrice()` (formatPrice was removed from web/lib/price.ts)")
+    assert lines[1] == "docs/web.md:1: changed: `roundPrice()` (signature changed in web/lib/price.ts:1)"

@@ -36,6 +36,7 @@ import json
 import posixpath
 import sys
 from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -239,6 +240,16 @@ def resolve_scope(repo_root: Path, kind: str, rev: str) -> tuple[Scope | None, d
     return None, _note("history_unavailable", message)
 
 
+def _head_scope(repo_root: Path, kind: str) -> tuple[Scope | None, dict[str, Any] | None, list[FileChange] | None]:
+    """The scope against ``HEAD`` (the base of an unqualified run and of ``--staged``), with its changes, read
+    while ``HEAD`` itself is resolved: the changes name ``HEAD`` and need not wait for its commit."""
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        job = pool.submit(git_history.changed_files, repo_root, Scope("staged" if kind == "staged" else "base", "HEAD"))
+        scope, missing = resolve_scope(repo_root, kind, "HEAD")
+        listed = job.result()
+    return scope, missing, listed
+
+
 def analyze(
     repo_root: Path,
     config: Config,
@@ -250,14 +261,20 @@ def analyze(
 ) -> ImpactReport:
     """The impacts of one change. ``changes`` replaces the files git lists (a
     caller that tracks a session filters them first)."""
-    scope, missing = resolve_scope(repo_root, kind, rev)
+    if changes is None and (kind == "staged" or rev == "HEAD"):
+        scope, missing, listed = _head_scope(repo_root, kind)
+    else:
+        scope, missing = resolve_scope(repo_root, kind, rev)
+        listed = None
     if scope is None or missing is not None:
         return ImpactReport(kind, None, limitations=(missing,) if missing else ())
-    listed = list(changes) if changes is not None else git_history.changed_files(repo_root, scope)
+    if changes is not None:
+        listed = list(changes)
+    elif listed is None:
+        listed = git_history.changed_files(repo_root, scope)
     if listed is None:
-        return ImpactReport(
-            kind, scope.base, limitations=(_note("history_unavailable", "git could not list the changes"),)
-        )
+        message = "git could not list the changes"
+        return ImpactReport(kind, scope.base, limitations=(_note("history_unavailable", message),))
     relevance = Relevance(config)
     relevant = [change for change in listed if relevance.relevant(change)]
     if not relevant or config.docs is None:
