@@ -119,6 +119,15 @@ _ANSWERS_OUT_OF_ORDER = r"""
   }
 """
 
+# A promise nobody awaits rejects with an error that looks like a failed write
+# to a pipe, but comes from elsewhere.
+_LOSES_A_REJECTION = r"""
+  createSourceFile(...args) {
+    Promise.reject(Object.assign(new Error("lost step"), { code: "__CODE__" }));
+    return super.createSourceFile(...args);
+  }
+"""
+
 # No compiler can be started, as when the package for the platform is missing.
 # Each attempt adds a line to the file ATTEMPTS_ENV names.
 _NO_COMPILER = r"""
@@ -410,6 +419,21 @@ def test_facts_come_back_in_request_order_when_answers_do_not(
     entries = json.loads(proc.stdout)["files"]
     assert [entry["path"] for entry in entries] == [str(f) for f in files]
     assert [[decl["name"] for decl in entry["decls"]] for entry in entries] == [[f"v{i}"] for i in range(100)]
+
+
+@pytest.mark.parametrize("code", ["EPIPE", "ERR_STREAM_DESTROYED", "ERR_STREAM_WRITE_AFTER_END"])
+def test_a_lost_rejection_with_a_pipe_error_code_still_fails_the_request(
+    runtime: str, real_typescript: Path, tmp_path: Path, code: str
+) -> None:
+    """The helper lets pass the errors the client raises a second time for a
+    write to a dead compiler. It knows them by identity: any other rejection
+    nobody handles is a lost step of the analysis, whatever code it carries,
+    and must fail the request instead of answering without that step."""
+    files = _numbered_sources(tmp_path, 3)
+    fake = _wrapped_typescript(tmp_path, real_typescript, _LOSES_A_REJECTION.replace("__CODE__", code))
+    proc = _run(runtime, _request("facts", fake, files=[str(f) for f in files]))
+    assert (proc.returncode, proc.stdout) == (1, b""), proc.stderr.decode()
+    assert proc.stderr.decode().startswith("helper: request failed: Error: lost step\n")
 
 
 def test_a_compiler_that_cannot_start_fails_the_request_once(

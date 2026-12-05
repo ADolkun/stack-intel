@@ -114,6 +114,8 @@ const liveCompilers = new Set();
 const exitStatus = new WeakMap();
 // The client's code for a request it could not write.
 const MESSAGE_WRITE_ERROR = -32099;
+// The errors that writes to a compiler's stdin failed with.
+const stdinWriteErrors = new WeakSet();
 
 // A connected API whose requests fail when its compiler process dies.
 //
@@ -135,7 +137,27 @@ async function openApi(API, options) {
     if (client.connection) client.connection.dispose();
   });
   child.stdin.on("error", () => {});
+  recordWriteErrors(child.stdin);
   return api;
+}
+
+// Keeps every error a write to `stdin` fails with, whether the stream hands
+// it to the write's callback or throws it (see isCompilerWriteError).
+function recordWriteErrors(stdin) {
+  const write = stdin.write.bind(stdin);
+  stdin.write = (chunk, encoding, callback) => {
+    const done = typeof encoding === "function" ? encoding : callback;
+    const recorded = (err) => {
+      if (err) stdinWriteErrors.add(err);
+      if (done) done(err);
+    };
+    try {
+      return typeof encoding === "string" ? write(chunk, encoding, recorded) : write(chunk, recorded);
+    } catch (err) {
+      stdinWriteErrors.add(err);
+      throw err;
+    }
+  };
 }
 
 // Why a request to `api` failed. After the compiler's death the client's own
@@ -148,17 +170,15 @@ function requestFailure(api, err) {
   return err;
 }
 
-// What a write to a compiler's stdin fails with once the compiler has died
-// (EPIPE, then a destroyed stream) or has been closed with a message still
-// queued behind a slow write.
-const PIPE_WRITE_ERRORS = new Set(["EPIPE", "ERR_STREAM_DESTROYED", "ERR_STREAM_WRITE_AFTER_END"]);
-
-// A request that cannot be written fails twice: the client rejects the
-// request, and its connection also rethrows the stream's error inside a
+// A request that cannot be written (the compiler has died, or was closed with
+// a message still queued behind a slow write) fails twice: the client rejects
+// the request, and its connection also rethrows the stream's error inside a
 // promise that nobody holds. True for that second, stray error: the request
-// has its rejection already, so it reports nothing new.
+// has its rejection already, so it reports nothing new. The error is known
+// by being the very one the write failed with, not by its code: an EPIPE
+// from anywhere else is a failure nobody has reported yet.
 function isCompilerWriteError(err) {
-  return Boolean(err) && PIPE_WRITE_ERRORS.has(err.code);
+  return stdinWriteErrors.has(err);
 }
 
 // Closing an API only closes the compiler's stdin, which a compiler busy with
