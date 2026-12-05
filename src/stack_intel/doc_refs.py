@@ -611,8 +611,11 @@ class _Run:
 
     def _not_configured(self, scope: Sequence[str]) -> list[Problem]:
         """One limitation per side the config lacks, when some doc in ``scope``
-        runs a check that side would feed."""
+        runs a check that side would feed. None for a config without ``[docs]``,
+        which asked for no docs to be checked."""
         config = self.config
+        if not config.docs_configured:
+            return []
         checks = {check for doc in scope for check in config.checks_for(doc)}
         notes: list[tuple[str, str]] = []
         if not config.backend_configured and "routes" in checks:

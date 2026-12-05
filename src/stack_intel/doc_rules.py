@@ -26,6 +26,7 @@ from stack_intel.config import (
     Config,
     DocIgnore,
     DocRule,
+    DocsConfig,
     Reachability,
 )
 from stack_intel.file_reads import read_regular_text
@@ -106,6 +107,11 @@ class DocRefsConfig:
     npm script named without a directory is looked up, besides the repository
     root; None without ``[frontend]``. ``backend_configured``: False without
     ``[backend]``, so no route mention can fail on the backend's routes.
+    ``agent_files``: the agent instruction files (``agent_files.instruction_files``),
+    in scope whatever ``scope`` says and never under a default rule.
+    ``skill_roots``: the skill roots, where a file inside a skill directory
+    may name a path relative to it. ``docs_configured``: False for a config
+    without ``[docs]``, which checks the agent files only.
     """
 
     scope: tuple[str, ...]
@@ -118,12 +124,39 @@ class DocRefsConfig:
     path: str = CONFIG_REL
     frontend_root: str | None = "."
     backend_configured: bool = True
+    agent_files: frozenset[str] = frozenset()
+    skill_roots: tuple[str, ...] = ()
+    docs_configured: bool = True
 
     @classmethod
-    def from_config(cls, config: Config, repo_root: Path) -> DocRefsConfig:
+    def from_config(
+        cls,
+        config: Config,
+        repo_root: Path,
+        agent_files: frozenset[str] = frozenset(),
+        skill_roots: tuple[str, ...] = (),
+    ) -> DocRefsConfig:
         """The docs settings of a loaded config. Raises ``NotConfigured`` without a ``[docs]`` table."""
+        return cls._of(config, repo_root, config.require_docs(), agent_files, skill_roots)
+
+    @classmethod
+    def agents_only(
+        cls, config: Config, repo_root: Path, agent_files: frozenset[str], skill_roots: tuple[str, ...]
+    ) -> DocRefsConfig:
+        """The settings of a config without ``[docs]``: only ``agent_files``
+        are in scope, with every check, no route prefixes and no orphan check."""
+        return cls._of(config, repo_root, None, agent_files, skill_roots)
+
+    @classmethod
+    def _of(
+        cls,
+        config: Config,
+        repo_root: Path,
+        docs: DocsConfig | None,
+        agent_files: frozenset[str],
+        skill_roots: tuple[str, ...],
+    ) -> DocRefsConfig:
         path = rel_posix(config.path, repo_root)
-        docs = config.require_docs()
         backend, frontend = config.backend, config.frontend
         candidates: list[PathRoot] = []
         if backend is not None:
@@ -134,32 +167,48 @@ class DocRefsConfig:
             package = posixpath.join(backend.root, backend.package.replace(".", "/"))
             candidates.append(PathRoot(_directory_prefix(package), "pkg-rel"))
         roots = tuple(root for index, root in enumerate(candidates) if root.prefix and root not in candidates[:index])
-        try:
-            text = read_regular_text(config.path, encoding="utf-8-sig")
-        except OSError, UnicodeDecodeError:
-            text = ""
+        text = ""
+        if docs is not None:
+            try:
+                text = read_regular_text(config.path, encoding="utf-8-sig")
+            except OSError, UnicodeDecodeError:
+                pass
         return cls(
-            scope=docs.scope,
-            route_prefixes=docs.route_prefixes,
-            reachability=docs.reachability,
-            rules=docs.rules,
-            ignore=docs.ignore,
+            scope=docs.scope if docs is not None else (),
+            route_prefixes=docs.route_prefixes if docs is not None else (),
+            reachability=docs.reachability if docs is not None else None,
+            rules=docs.rules if docs is not None else (),
+            ignore=docs.ignore if docs is not None else (),
             path_roots=roots,
             ignore_lines=tuple(text.count("\n", 0, m.start()) + 1 for m in _IGNORE_HEADER_RE.finditer(text)),
             path=path,
             frontend_root=None if frontend is None else posixpath.normpath(frontend.root),
             backend_configured=backend is not None,
+            agent_files=agent_files,
+            skill_roots=skill_roots,
+            docs_configured=docs is not None,
         )
 
     def in_scope(self, rel: str) -> bool:
-        return matches_any(rel, self.scope)
+        return rel in self.agent_files or matches_any(rel, self.scope)
 
     def rule_for(self, rel: str) -> DocRule | None:
-        """The first user rule that matches ``rel``, else a default rule; a user rule always wins."""
+        """The first user rule that matches ``rel``, else a default rule except
+        for an agent file; a user rule always wins."""
         for rule in self.rules:
             if matches_any(rel, rule.paths):
                 return rule
-        return default_rule_for(rel)
+        return None if rel in self.agent_files else default_rule_for(rel)
+
+    def skill_dir(self, rel: str) -> str | None:
+        """The skill directory (``<root>/<name>``) an agent file lies in."""
+        if rel not in self.agent_files:
+            return None
+        for root in self.skill_roots:
+            below = rel.removeprefix(root + "/")
+            if below != rel and "/" in below:
+                return f"{root}/{below.split('/', 1)[0]}"
+        return None
 
     def checks_for(self, rel: str) -> tuple[str, ...]:
         rule = self.rule_for(rel)

@@ -77,22 +77,29 @@ def _report_problems(report: Any, extra: Iterable[Any] = ()) -> tuple[list[dict]
     return diagnostics, limitations
 
 
+def _docs_not_configured(config_path: str | None) -> dict:
+    note = limitation(
+        "not_configured",
+        stage=doc_rules.STAGE,
+        file=config_path,
+        line=None,
+        message="no [docs] table: no docs were checked, only the agent files",
+    )
+    return problem_dicts([note])[0]
+
+
 def doc_check(report: Any, extra_findings: Iterable[Any] = (), *, config_path: str | None = None) -> DocCheck:
-    """``report`` is a `doc_refs.DocReport`, or None without ``[docs]`` (then
-    ``config_path`` names the config the limitation points at);
-    ``extra_findings`` (the agent files') are merged into its findings in the
-    same order."""
+    """``report`` is a `doc_refs.DocReport`, or None without ``[docs]`` and
+    without agent files to read (then ``config_path`` names the config the
+    limitation points at); ``extra_findings`` (the agent files') are merged into
+    its findings in the same order."""
     if report is None:
         findings = sorted(extra_findings, key=lambda f: (f.file, f.line, f.kind, f.text))
-        note = limitation(
-            "not_configured",
-            stage=doc_rules.STAGE,
-            file=config_path,
-            line=None,
-            message="no [docs] table: no docs were checked, only the agent files",
-        )
-        return DocCheck(findings, 0, {}, 0, 0, True, [], problem_dicts([note]), docs_configured=False)
+        return DocCheck(findings, 0, {}, 0, 0, True, [], [_docs_not_configured(config_path)], docs_configured=False)
     diagnostics, limitations = _report_problems(report)
+    docs_configured = report.config.docs_configured
+    if not docs_configured:
+        limitations = [*limitations, _docs_not_configured(report.config.path)]
     references = list(report.references())
     findings = sorted([*report.findings(), *extra_findings], key=lambda f: (f.file, f.line, f.kind, f.text))
     return DocCheck(
@@ -104,6 +111,7 @@ def doc_check(report: Any, extra_findings: Iterable[Any] = (), *, config_path: s
         complete=not diagnostics,
         diagnostics=diagnostics,
         limitations=limitations,
+        docs_configured=docs_configured,
         rule_docs=[
             {"doc": entry.doc, "checks": list(entry.checks), "reason": entry.rule_reason, "default": entry.default_rule}
             for entry in report.docs.values()

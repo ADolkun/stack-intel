@@ -597,7 +597,11 @@ def test_end_to_end_a_rule_glob_matching_nothing_fails(tmp_path: Path) -> None:
     code, out, err = run_cli(repo)
     assert (code, out.splitlines()) == (
         1,
-        [".claude/rules/api.md:3: paths glob 'backend/old/**' matches no git-visible file"],
+        [
+            ".claude/rules/api.md:3: paths glob 'backend/old/**' matches no git-visible file",
+            "AGENTS.md:7: stale path: backend/old/** (the pattern matches no file). "
+            "Fix: remove the mention, or add a file that matches backend/old/**",
+        ],
     ), err
 
 
@@ -772,7 +776,7 @@ def test_an_agents_only_config_checks_the_agent_files(tmp_path: Path) -> None:
     code, out, err = check(root, FakeAnalyzers())
     assert (code, out) == (0, ""), err
     assert err.splitlines()[-1] == (
-        "doc-check: 0 findings in 0 docs (0 references, 0 checked); 2 agent files; docs not configured"
+        "doc-check: 0 findings in 2 docs (2 references, 1 checked); 2 agent files; docs not configured"
     )
     write(root / ".claude" / "rules" / "api.md", API_RULE.replace("backend/**", "backend/gone/**"))
     code, out, _ = check(root, FakeAnalyzers())
