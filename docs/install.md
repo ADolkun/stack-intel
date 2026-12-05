@@ -43,7 +43,7 @@ Every caller (the MCP client, CI, a git hook) uses the same launcher from the re
 uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel <command>
 ```
 
-`--no-project` keeps the launch independent of whatever project the directory belongs to; `--python 3.14` is needed because `uv` only finds a repository's `.python-version` when it runs inside it.
+`--no-project` keeps the launch independent of whatever project the directory belongs to; `--python 3.14` is needed because `uv` only finds a repository's `.python-version` when it runs inside it; name the backend's version instead (`--python 3.15`) when it is newer, or the backend analysis is refused as `runtime_incompatible`.
 
 **TypeScript install, automatic on first use.** A command or tool that needs the frontend and finds no TypeScript installs it itself, the way `stack-intel setup` does: it copies the packaged `ts/package.json` and `ts/package-lock.json` to `${STACK_INTEL_CACHE_DIR:-~/.cache/stack-intel}/ts/<lock digest>/` and runs `npm ci --ignore-scripts` there (npm is the only code it runs). It needs Node.js with npm on `PATH` and network access to the npm registry, once.
 
