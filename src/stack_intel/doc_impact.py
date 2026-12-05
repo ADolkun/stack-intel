@@ -533,8 +533,8 @@ class _Classifier:
     def _confirmed_removals(self, by_name: dict[str, list[Any]]) -> list[Definition]:
         """Removed definitions to match against references. The symbol index at the work tree confirms an
         indexed one: it has none with that name and container; a TypeScript one needs the frontend
-        indexed. A definition of a file the index does not cover is matched only by a reference that
-        fails, which already proves the name is defined nowhere."""
+        indexed. A definition of a file the index does not cover (a Python file under a dot or skipped
+        directory) is matched only by a reference that fails, which already proves the name is defined nowhere."""
         config = self.analysis.config
         typescript_indexed = config.frontend is not None and not self.result.frontend_problems
         out = []

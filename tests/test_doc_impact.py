@@ -785,12 +785,13 @@ def test_a_deleted_file_does_not_break_a_path_the_base_never_resolved_to_it(
 def test_a_removed_method_does_not_break_a_qualified_name_the_base_could_not_resolve(
     repo: Path, run: Run, failing: Failing
 ) -> None:
+    # The symbol index skips dot directories, so `Tool.run` (a backend class head) failed at the base.
     _put(repo, "backend/svc/tool.py", "class Tool:\n    def keep(self):\n        return 2\n")
-    _put(repo, "scripts/tools.py", "class Tool:\n    def run(self):\n        return 1\n")
+    _put(repo, ".github/scripts/tools.py", "class Tool:\n    def run(self):\n        return 1\n")
     _put(repo, "docs/api.md", DOC + "\nCall `Tool.run` and `Tool.keep`.\n")
     _commit(repo, "tools")
     assert "Tool.run" in failing()
-    _put(repo, "scripts/tools.py", "class Tool:\n    pass\n")
+    _put(repo, ".github/scripts/tools.py", "class Tool:\n    pass\n")
     assert run("--fail-on-broken") == (0, "", "")
 
 

@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 from stack_intel import git_history
 from stack_intel.code_paths import (
     PY_SUFFIXES,
+    SKIP_DIRS,
     TS_SUFFIXES,
     FileStamp,
     SourceFile,
@@ -192,7 +193,7 @@ def python_definitions(rel: str, data: bytes) -> list[Definition] | None:
     }
     lines = split_source_lines(text)
     out = []
-    for symbol in index_python_module(tree, lines):
+    for symbol in index_python_module(tree, text):
         if symbol.scope == "local":
             continue
         node = nodes.get(symbol.node)
@@ -316,14 +317,14 @@ def code_delta(
     base: str,
     facts_cache: Callable[[], FactsCache],
 ) -> CodeDelta:
-    """The delta of the changed source files under ``backend.root`` and
-    ``frontend.root`` and of the changed command definition files. ``facts_cache``
+    """The delta of the changed Python files, the changed TypeScript files under
+    ``frontend.root`` and the changed command definition files. ``facts_cache``
     is called only when a TypeScript file changed."""
     delta = CodeDelta()
     source = [c for c in changes if _language(c, config) is not None]
     for contents in _read_contents(repo_root, base, source, delta.limitations):
         if _language(contents.change, config) == "python":
-            _compare_python(delta, contents, config)
+            _compare_python(delta, contents)
     typescript = [c for c in source if _language(c, config) == "typescript"]
     if typescript:
         _compare_typescript(delta, repo_root, base, typescript, facts_cache)
@@ -333,7 +334,7 @@ def code_delta(
     return delta
 
 
-def _compare_python(delta: CodeDelta, contents: _Contents, config: Config) -> None:
+def _compare_python(delta: CodeDelta, contents: _Contents) -> None:
     change = contents.change
     old = python_definitions(change.old_path or change.path, contents.before) if contents.before is not None else []
     new = python_definitions(change.path, contents.after) if contents.after is not None else []
@@ -341,10 +342,15 @@ def _compare_python(delta: CodeDelta, contents: _Contents, config: Config) -> No
         message = f"{change.path} does not parse, so its definitions were not compared"
         delta.limitations.append(limit("definitions_not_read", message, change.path))
         return
-    root = config.backend.root if config.backend is not None else None
-    delta.base[change.path] = tuple(replace(d, indexed=root is not None and is_under(d.file, root)) for d in old)
+    delta.base[change.path] = tuple(replace(d, indexed=python_indexed(d.file)) for d in old)
     if contents.after is not None:
-        delta.head[change.path] = tuple(replace(d, indexed=root is not None and is_under(d.file, root)) for d in new)
+        delta.head[change.path] = tuple(replace(d, indexed=python_indexed(d.file)) for d in new)
+
+
+def python_indexed(rel: str) -> bool:
+    """Whether the symbol index reads a tracked Python file: it walks every one, ``[backend]`` or not,
+    except under ``SKIP_DIRS`` and dot directories (``iter_source_files``)."""
+    return not any(part in SKIP_DIRS or part.startswith(".") for part in rel.split("/")[:-1])
 
 
 def _compare_typescript(
