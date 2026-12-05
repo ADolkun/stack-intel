@@ -906,6 +906,10 @@ def _none_found(name: str, runtime: str, where: str = "the repository") -> str:
     return f"no file {name}{also} in {where}"
 
 
+def _may_be_created(name: str, runtime: str) -> str:
+    return f"{_none_found(name, runtime)}; the doc may create it before it runs it"
+
+
 def _file_run(tmp_path: Path, files: Mapping[str, str], text: str, doc: str = "README.md") -> list[tuple[str, str]]:
     _write(tmp_path, {**files, doc: text + "\n"})
     report = build_report(repo_files_on_disk(tmp_path), [], [], [], [], True, doc_config(ALL_DOCS))
@@ -925,19 +929,19 @@ def _file_run(tmp_path: Path, files: Mapping[str, str], text: str, doc: str = "R
         pytest.param(
             "`node app`",
             {"app.mjs": ""},
-            [("missing", _none_found("app", "node"))],
+            [("not_checked", _may_be_created("app", "node"))],
             id="node-does-not-add-mjs",
         ),
         pytest.param(
             "`node app`",
             {"app.ts": ""},
-            [("missing", _none_found("app", "node"))],
+            [("not_checked", _may_be_created("app", "node"))],
             id="node-does-not-add-ts",
         ),
         pytest.param(
             "`node srv`",
             {"srv/index.mjs": "", "srv/main.js": ""},
-            [("missing", _none_found("srv", "node"))],
+            [("not_checked", _may_be_created("srv", "node"))],
             id="node-directory-needs-index-js",
         ),
         pytest.param(
@@ -973,7 +977,7 @@ def _file_run(tmp_path: Path, files: Mapping[str, str], text: str, doc: str = "R
         pytest.param(
             "`node app`",
             {"APP.js": ""},
-            [("missing", _none_found("app", "node"))],
+            [("not_checked", _may_be_created("app", "node"))],
             id="node-case-sensitive",
         ),
         pytest.param("`bun ./x`", {"x.ts": ""}, [("ok", "x.ts exists")], id="bun-adds-ts"),
@@ -985,20 +989,22 @@ def _file_run(tmp_path: Path, files: Mapping[str, str], text: str, doc: str = "R
         pytest.param(
             "`bun x.ts`",
             {"y.ts": ""},
-            [("missing", _none_found("x.ts", "bun"))],
+            [("not_checked", _may_be_created("x.ts", "bun"))],
             id="bun-missing-file",
         ),
         pytest.param(
             "`bun ./x`",
             {"x.toml": ""},
-            [("missing", _none_found("x", "bun"))],
+            [("not_checked", _may_be_created("x", "bun"))],
             id="bun-does-not-add-toml",
         ),
         pytest.param("`uv run x.py`", {"x.py": ""}, [("ok", "x.py exists")], id="uv-file"),
         pytest.param(
             "`cd tools && uv run x.py`", {"tools/x.py": ""}, [("ok", "tools/x.py exists")], id="uv-file-after-cd"
         ),
-        pytest.param("`uv run x.py`", {"x.pyw": ""}, [("missing", _none_found("x.py", "uv"))], id="uv-missing-file"),
+        pytest.param(
+            "`uv run x.py`", {"x.pyw": ""}, [("not_checked", _may_be_created("x.py", "uv"))], id="uv-missing-file"
+        ),
         pytest.param(
             "`uv run x.py`",
             {"tools/x.py": ""},
@@ -1017,6 +1023,160 @@ def test_files_a_runner_runs_by_a_bare_name(
     tmp_path: Path, text: str, files: Mapping[str, str], expected: list[tuple[str, str]]
 ) -> None:
     assert _file_run(tmp_path, files, text) == expected
+
+
+def _command_statuses(
+    tmp_path: Path, files: Mapping[str, str], text: str, kinds: tuple[str, ...] = ("command",)
+) -> list[tuple[str, str]]:
+    _write(tmp_path, {**files, "README.md": text + "\n"})
+    report = build_report(repo_files_on_disk(tmp_path), [], [], [], [], True, doc_config(ALL_DOCS))
+    return [(r.text, r.status) for r in report.docs["README.md"].references if r.kind in kinds]
+
+
+SERVER = {"server/notes.txt": ""}
+
+
+@pytest.mark.parametrize(
+    ("text", "files", "expected"),
+    [
+        pytest.param("`node app.js`", {}, "not_checked", id="node-bare-name"),
+        pytest.param("`node ./app.js`", {}, "not_checked", id="node-dot-slash-name"),
+        pytest.param("`node app`", {"app.mjs": ""}, "not_checked", id="node-bare-name-with-another-extension"),
+        pytest.param("`bun app.ts`", {}, "not_checked", id="bun-bare-name"),
+        pytest.param("`bun run ./app`", {}, "not_checked", id="bun-bare-name-without-extension"),
+        pytest.param("`uv run app.py`", {}, "not_checked", id="uv-bare-name"),
+        pytest.param("`cd server && node gone.js`", SERVER, "missing", id="node-in-a-named-directory"),
+        pytest.param("`cd server && bun gone.ts`", SERVER, "missing", id="bun-in-a-named-directory"),
+        pytest.param("`cd server && uv run gone.py`", SERVER, "missing", id="uv-in-a-named-directory"),
+        pytest.param("`cd . && node gone.js`", SERVER, "not_checked", id="node-in-the-root-directory"),
+        pytest.param("`node --cwd server gone.js`", SERVER, "not_checked", id="node-has-no-cwd-option"),
+        pytest.param("`bun --cwd server gone.ts`", SERVER, "missing", id="bun-cwd-names-a-directory"),
+    ],
+)
+def test_a_file_absent_everywhere_is_missing_only_in_a_named_directory(
+    tmp_path: Path, text: str, files: Mapping[str, str], expected: str
+) -> None:
+    assert [status for _, status in _command_statuses(tmp_path, files, text)] == [expected]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("`node scripts/gone.js`", [("scripts/gone.js", "missing")], id="a-path-in-a-tracked-directory"),
+        pytest.param("`node nowhere/gone.js`", [("nowhere/gone.js", "skipped")], id="a-path-in-an-absent-directory"),
+        pytest.param(
+            "`node ./nowhere/gone.js`", [("./nowhere/gone.js", "skipped")], id="a-dotted-path-in-an-absent-directory"
+        ),
+    ],
+)
+def test_a_path_run_by_a_runner_is_missing_only_when_its_directory_exists(
+    tmp_path: Path, text: str, expected: list[tuple[str, str]]
+) -> None:
+    rows = _command_statuses(tmp_path, {"scripts/keep.js": ""}, text, ("command", "path"))
+    assert rows == expected
+
+
+CREATORS = [
+    pytest.param('echo "run()" > app.js', id="redirect"),
+    pytest.param("echo 'run()' >> app.js", id="append"),
+    pytest.param("echo 'run()' >app.js", id="redirect-without-a-space"),
+    pytest.param("echo 'run()' 1> server/app.js", id="redirect-to-a-path"),
+    pytest.param("printf 'run()' | tee app.js", id="tee"),
+    pytest.param("echo 'run()' | tee -a app.js", id="tee-append"),
+    pytest.param("touch app.js", id="touch"),
+    pytest.param("touch -a server/app.js", id="touch-a-path"),
+    pytest.param("cp template.js app.js", id="cp"),
+    pytest.param("cp -r template server/app.js", id="cp-to-a-path"),
+    pytest.param("mv template.js app.js", id="mv"),
+    pytest.param("ln -s template.js app.js", id="ln"),
+    pytest.param("curl -o app.js https://example.com/app.js", id="curl-o"),
+    pytest.param("curl -fsSLo app.js https://example.com/app.js", id="curl-clustered-o"),
+    pytest.param("curl --output app.js https://example.com/app.js", id="curl-output"),
+    pytest.param("curl -O https://example.com/app.js", id="curl-remote-name"),
+    pytest.param("wget -O app.js https://example.com/app.js", id="wget-o"),
+    pytest.param("wget https://example.com/app.js", id="wget"),
+    pytest.param("cat <<EOF > app.js\nrun()\nEOF", id="heredoc"),
+    pytest.param("cat > app.js <<'EOF'\nrun()\nEOF", id="heredoc-after-the-redirect"),
+    pytest.param("npx create-vite@latest demo", id="npx-create"),
+    pytest.param("bun create vite demo", id="bun-create"),
+    pytest.param("npm init -y", id="npm-init"),
+    pytest.param("npm create vite@latest", id="npm-create"),
+    pytest.param("npm run build", id="npm-run-build"),
+    pytest.param("bun run build:prod", id="bun-run-build"),
+    pytest.param("bun build ./src/index.ts --outdir out", id="bun-build"),
+    pytest.param("make", id="make"),
+    pytest.param("tsc", id="tsc"),
+    pytest.param("cargo build --release", id="cargo-build"),
+    pytest.param("git clone https://example.com/demo.git", id="git-clone"),
+    pytest.param("unzip demo.zip", id="unzip"),
+]
+
+
+@pytest.mark.parametrize("creator", CREATORS)
+def test_a_file_an_earlier_line_of_the_fence_creates_is_not_checked(tmp_path: Path, creator: str) -> None:
+    text = f"```sh\n{creator}\ncd server && node app.js\n```"
+    rows = _command_statuses(tmp_path, SERVER, text)
+    assert rows[-1] == ("node app.js", "not_checked")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("```sh\ncd server && node app.js\ntouch app.js\n```", id="created-after-it"),
+        pytest.param("```sh\ntouch other.js\ncd server && node app.js\n```", id="another-file-created"),
+        pytest.param("```sh\necho app.js > notes.txt\ncd server && node app.js\n```", id="named-only-as-an-argument"),
+        pytest.param("```sh\nnpm install\ncd server && node app.js\n```", id="install"),
+        pytest.param("```sh\ncat app.js\ncd server && node app.js\n```", id="read-only"),
+    ],
+)
+def test_a_named_directory_file_nothing_earlier_creates_is_missing(tmp_path: Path, text: str) -> None:
+    rows = _command_statuses(tmp_path, SERVER, text)
+    assert [status for command, status in rows if command == "node app.js"] == ["missing"]
+
+
+@pytest.mark.parametrize(
+    ("runner", "creator"),
+    [("bun", "touch gone.ts"), ("uv run", "touch gone.py"), ("node", "touch gone.js")],
+)
+def test_each_runner_honours_an_earlier_creation(tmp_path: Path, runner: str, creator: str) -> None:
+    file = creator.split()[-1]
+    text = f"```sh\n{creator}\ncd server && {runner} {file}\n```"
+    assert _command_statuses(tmp_path, SERVER, text)[-1][1] == "not_checked"
+
+
+def test_a_creation_in_a_span_of_the_same_section_covers_a_later_span(tmp_path: Path) -> None:
+    text = "## Run\n\nCreate it with `touch server/app.js`.\n\nThen `cd server && node app.js`.\n"
+    assert _command_statuses(tmp_path, SERVER, text) == [("node app.js", "not_checked")]
+
+
+def test_a_creation_in_a_fence_of_the_same_section_covers_a_later_span(tmp_path: Path) -> None:
+    text = "## Run\n\n```sh\ntouch server/app.js\n```\n\nThen `cd server && node app.js`.\n"
+    assert _command_statuses(tmp_path, SERVER, text) == [("node app.js", "not_checked")]
+
+
+def test_a_creation_in_a_span_covers_a_later_fence_of_the_same_section(tmp_path: Path) -> None:
+    text = "## Run\n\nCreate `touch server/app.js`.\n\n```sh\ncd server && node app.js\n```\n"
+    assert _command_statuses(tmp_path, SERVER, text) == [("node app.js", "not_checked")]
+
+
+def test_a_creation_in_another_section_does_not_cover(tmp_path: Path) -> None:
+    text = "## Setup\n\n```sh\ntouch server/app.js\n```\n\n## Run\n\n`cd server && node app.js`\n"
+    assert _command_statuses(tmp_path, SERVER, text) == [("node app.js", "missing")]
+
+
+def test_a_creation_in_a_subsection_does_not_cover_its_parent(tmp_path: Path) -> None:
+    text = "## Run\n\n### Setup\n\n`touch server/app.js`\n\n### Go\n\n`cd server && node app.js`\n"
+    assert _command_statuses(tmp_path, SERVER, text) == [("node app.js", "missing")]
+
+
+def test_a_creation_after_the_mention_does_not_cover_it(tmp_path: Path) -> None:
+    text = "## Run\n\n`cd server && node app.js`\n\nIt is made by `touch server/app.js`.\n"
+    assert _command_statuses(tmp_path, SERVER, text) == [("node app.js", "missing")]
+
+
+def test_a_file_that_exists_stays_ok_after_a_creation(tmp_path: Path) -> None:
+    text = "```sh\ntouch app.js\ncd server && node app.js\n```"
+    assert _command_statuses(tmp_path, {"server/app.js": ""}, text)[-1] == ("node app.js", "ok")
 
 
 UV_ENVIRONMENT = "uv run also runs any command installed in the environment"
@@ -1133,11 +1293,11 @@ def test_a_pyproject_names_its_console_and_gui_scripts() -> None:
 
 def test_a_file_a_runner_runs_that_git_ignores_is_local_only(tmp_path: Path) -> None:
     files = {
-        "README.md": "```sh\nnpm run build\nnode server.js\nnode other.js\n```\n",
-        "package.json": _manifest("p", "build"),
+        "README.md": "```sh\nnpm run start\nnode server.js\nnode other.js\n```\n",
+        "package.json": _manifest("p", "start"),
     }
     _write(tmp_path, files)
     repo = dataclasses.replace(repo_files_on_disk(tmp_path), ignored_paths=frozenset({"server.js"}))
     report = build_report(repo, [], [], [], [], True, doc_config(ALL_DOCS))
     rows = [(r.text, r.status) for r in report.docs["README.md"].references if r.kind == "command"]
-    assert rows == [("npm run build", "ok"), ("node server.js", "local_only"), ("node other.js", "missing")]
+    assert rows == [("npm run start", "ok"), ("node server.js", "local_only"), ("node other.js", "not_checked")]

@@ -249,6 +249,100 @@ class _LineState:
     moved: bool = False
 
 
+_OUTPUT_REDIRECT_RE = re.compile(r"\d*(?:&>>?|>>?)")
+# Downloaders: the short and the long option that name the file written.
+_DOWNLOADERS = {"curl": ("o", "--output"), "wget": ("O", "--output-document")}
+_WRITERS = frozenset({"touch", "tee", "mkdir"})
+_COPIERS = frozenset({"cp", "mv", "ln", "install"})
+# Commands that write files their line does not name.
+_BUILDERS = frozenset(
+    {"make", "gmake", "tsc", "esbuild", "webpack", "rollup", "tsup", "swc", "babel", "parcel"}
+    | {"gcc", "cc", "g++", "clang", "cmake", "ninja", "tar", "unzip"}
+)
+_PRODUCER_WORD_RE = re.compile(
+    r"(?:build|compile|generate|gen|codegen|bundle|scaffold|create|init|new|setup|clone|startproject|startapp)(?:[-:_].*)?"
+)
+
+
+class Creations:
+    """What the commands read so far may have made: the paths they write to by
+    name, and whether one of them scaffolds, builds or extracts files it does not
+    name (``npm init``, ``bun create``, ``npm run build``, ``make``). A file
+    mention the doc could have made before running it is not certain to be
+    missing."""
+
+    def __init__(self) -> None:
+        self._paths: set[str] = set()
+        self._anything = False
+
+    def covers(self, name: str) -> bool:
+        return self._anything or any(
+            name in (part, posixpath.splitext(part)[0]) for path in self._paths for part in path.split("/")
+        )
+
+    def add(self, line: str) -> None:
+        words: list[str] = []
+        redirected = False
+        for item in [*_scan(line), ";"]:
+            if isinstance(item, str):
+                self._command(words)
+                words, redirected = [], False
+                continue
+            word = item[0]
+            if redirected:
+                self._path(_unquote(word))
+                redirected = False
+                continue
+            redirect = _OUTPUT_REDIRECT_RE.match(word)
+            if redirect is None:
+                words.append(_unquote(word))
+                continue
+            target = word[redirect.end() :]
+            if not target:
+                redirected = True
+            elif not target.startswith("&"):
+                self._path(_unquote(target))
+
+    def _path(self, path: str) -> None:
+        self._paths.add(path.removeprefix("./"))
+
+    def _command(self, words: list[str]) -> None:
+        index = 0
+        while index < len(words) and (_ASSIGNMENT_RE.match(words[index]) or words[index] in _WRAPPERS):
+            index += 1
+        if index >= len(words):
+            return
+        head, args = words[index], words[index + 1 :]
+        operands = [arg for arg in args if not arg.startswith("-")]
+        if head in _WRITERS:
+            self._paths.update(operands)
+        elif head in _COPIERS and len(operands) >= 2:
+            self._paths.add(operands[-1])
+        elif head in _DOWNLOADERS:
+            self._download(*_DOWNLOADERS[head], args, operands)
+        if head in _BUILDERS or any(_PRODUCER_WORD_RE.fullmatch(word) for word in words[index:]):
+            self._anything = True
+
+    def _download(self, short: str, long: str, args: list[str], operands: list[str]) -> None:
+        """A download goes to the name the output option gives, else to the last
+        part of its URL."""
+        for index, arg in enumerate(args):
+            following = args[index + 1 : index + 2]
+            if arg.startswith("--"):
+                option, _, value = arg.partition("=")
+                if option == long:
+                    self._path(value or "".join(following))
+            elif arg.startswith("-"):
+                flags = arg[1:]
+                if flags.endswith(short):
+                    self._path("".join(following))
+                elif short in flags:
+                    self._path(flags.partition(short)[2])
+        for operand in operands:
+            if "://" in operand:
+                self._path(posixpath.basename(operand.partition("?")[0].rstrip("/")))
+
+
 def _commands(line: str, state: _LineState) -> Iterator[_Command]:
     cwd = state.cwd
     stack: list[tuple[str | None, dict[str, str | None]]] = []
@@ -1210,8 +1304,12 @@ def _in_environment(mention: CommandMention, env: Mapping[str, str | None], list
     return mention
 
 
-def _line_mentions(line: str, state: _LineState, *, fence: bool) -> list[CommandMention]:
+def _line_mentions(
+    line: str, state: _LineState, *, fence: bool, created: Creations | None = None
+) -> list[CommandMention]:
     out: list[CommandMention] = []
+    if created is not None:
+        created.add(line)
     for command in _commands(line, state):
         found = _runner_at(command.words)
         if found is None:
@@ -1222,8 +1320,17 @@ def _line_mentions(line: str, state: _LineState, *, fence: bool) -> list[Command
         arguments = [_unquote(word) for word in command.words[index + 1 :]]
         mentions = parse(arguments, command.cwd, command.text_from(index))
         listing = fence and command.words[index] in ("make", "gmake") and len(mentions) > 1
-        out.extend(_in_environment(mention, {**state.env, **assigned}, listing) for mention in mentions)
+        out.extend(
+            _after_creation(_in_environment(mention, {**state.env, **assigned}, listing), created)
+            for mention in mentions
+        )
     return out
+
+
+def _after_creation(mention: CommandMention, created: Creations | None) -> CommandMention:
+    if created is None or mention.kind != "file" or mention.verdict != "check" or not created.covers(mention.name):
+        return mention
+    return replace(mention, verdict="unproven", reason="an earlier command of the doc may create it")
 
 
 UNKNOWN_DIR = _LOST
@@ -1237,9 +1344,10 @@ def command_directories(line: str) -> list[tuple[int, str | None]]:
     return [(command.spans[0][0], command.cwd) for command in _commands(_end_of_input(line), _LineState())]
 
 
-def command_mentions(text: str) -> list[CommandMention]:
-    """Every script, target or task a code span runs."""
-    return _line_mentions(_end_of_input(text), _LineState(), fence=False)
+def command_mentions(text: str, created: Creations | None = None) -> list[CommandMention]:
+    """Every script, target or task a code span runs. ``created`` holds what the
+    commands before it may have made, and takes what this one may make."""
+    return _line_mentions(_end_of_input(text), _LineState(), fence=False, created=created)
 
 
 def _joined(lines: Sequence[str]) -> Iterator[tuple[int, str]]:
@@ -1255,12 +1363,12 @@ def _joined(lines: Sequence[str]) -> Iterator[tuple[int, str]]:
         yield start, _end_of_input(line) if index == len(lines) else line
 
 
-def fence_command_mentions(lines: Sequence[str]) -> list[tuple[int, CommandMention]]:
+def fence_command_mentions(lines: Sequence[str], created: Creations | None = None) -> list[tuple[int, CommandMention]]:
     """Every script, target or task the lines of a shell fence run, as
     ``(line offset, mention)``. Where any line starts with a ``$`` or ``%``
     prompt, only the prompt lines are commands;
     the rest are output. A line after one that changed directory runs where
-    the reader cannot tell."""
+    the reader cannot tell. ``created`` is as for ``command_mentions``."""
     prompt = _PROMPT_RE
     joined = list(_joined(lines))
     prompted = any(prompt.match(line) for _, line in joined)
@@ -1280,6 +1388,6 @@ def fence_command_mentions(lines: Sequence[str]) -> list[tuple[int, CommandMenti
             line = line[match.end() :]
         heredocs = [match.group(2) for match in _HEREDOC_RE.finditer(line)]
         state = _LineState(cwd=_LOST if moved else None, env=env)
-        out.extend((offset, mention) for mention in _line_mentions(line, state, fence=not prompted))
+        out.extend((offset, mention) for mention in _line_mentions(line, state, fence=not prompted, created=created))
         moved = moved or state.moved
     return out

@@ -335,8 +335,9 @@ def test_an_unknown_command_names_the_file_to_define_it_in(tmp_path: Path) -> No
 
 
 def test_node_and_file_runs_name_what_to_run_or_create(tmp_path: Path) -> None:
-    docs = {"package.json": '{"scripts": {"lint": "x", "build": "y"}}\n'}
-    assert fixes(tmp_path, "`node --run biuld` `node --run deploy` `node server.js` `uv run tool.py`\n", docs=docs) == {
+    docs = {"package.json": '{"scripts": {"lint": "x", "build": "y"}}\n', "tools/notes.txt": ""}
+    text = "`node --run biuld` `node --run deploy` `cd tools && node server.js` `cd tools && uv run tool.py`\n"
+    assert fixes(tmp_path, text, docs=docs) == {
         "node --run biuld": "did you mean node --run build?",
         "node --run deploy": "define deploy in package.json, or remove the mention",
         "node server.js": "create server.js, or remove the mention",

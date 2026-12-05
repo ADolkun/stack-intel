@@ -1631,9 +1631,14 @@ class CommandResolver:
         if missed.status != "missing":
             return missed
         spellings = (mention.name, *(mention.name + e for e in extensions))
-        return mark_missing(
+        settled = mark_missing(
             self.ctx, missed, [posixpath.join(d, name) for d in places for name in spellings], missed.detail or ""
         )
+        if settled.status == "missing" and not mention.directory:
+            return settled.set(
+                "not_checked", f"{missed.detail}; the doc may create it before it runs it", checked=False
+            )
+        return settled
 
     def _file_sites(self, name: str, extensions: Sequence[str]) -> dict[str, str]:
         """Directory → the path of a file ``name`` may run as there: the name

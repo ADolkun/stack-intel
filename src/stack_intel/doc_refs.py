@@ -21,6 +21,7 @@ runs on every report.
 
 from __future__ import annotations
 
+import bisect
 import os
 import posixpath
 import threading
@@ -54,7 +55,13 @@ from stack_intel.code_words import (
     package_bindings_from_bytes,
 )
 from stack_intel.definition_files import Unreadable, unreadable
-from stack_intel.doc_commands import PACKAGE_MANIFEST, CommandMention, command_mentions, fence_command_mentions
+from stack_intel.doc_commands import (
+    PACKAGE_MANIFEST,
+    CommandMention,
+    Creations,
+    command_mentions,
+    fence_command_mentions,
+)
 from stack_intel.doc_fixes import FixBuilder
 from stack_intel.doc_report import (
     ConfigFinding,
@@ -97,7 +104,7 @@ from stack_intel.doc_rules import (
 from stack_intel.file_reads import NotRegularFile, regular_file_stat
 from stack_intel.git_history import HistoryReader, remote_slugs
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
-from stack_intel.markdown_facts import DocFacts, read_doc_facts
+from stack_intel.markdown_facts import CodeSpan, DocFacts, Fence, read_doc_facts
 from stack_intel.mise_tasks import MiseFile, mise_file_from_bytes
 from stack_intel.package_manifest import (
     Workspaces,
@@ -402,6 +409,31 @@ class DocIndex:
 
 
 # ── Report ───────────────────────────────────────────────────────────────
+
+
+def _command_mentions(facts: DocFacts) -> list[tuple[CommandMention, int, str]]:
+    """Every command mention of a doc as ``(mention, line, context)``, read in
+    document order so each is told what the commands before it, in its own
+    section, may have created."""
+    created: dict[tuple[str, ...], Creations] = {}
+    reads: list[tuple[int, tuple[str, ...], CodeSpan | Fence]] = [
+        (span.line, span.headings, span) for span in facts.code_spans
+    ]
+    for fence in facts.fences:
+        if is_shell_fence(fence.info):
+            index = bisect.bisect_right(facts.sections, fence.line, key=lambda section: section.start_line) - 1
+            reads.append((fence.line, facts.sections[index].headings if index >= 0 else (), fence))
+    found: list[tuple[CommandMention, int, str]] = []
+    for _, headings, read in sorted(reads, key=lambda item: item[0]):
+        here = created.setdefault(headings, Creations())
+        if isinstance(read, Fence):
+            found.extend(
+                (mention, read.content_line + offset, "fence")
+                for offset, mention in fence_command_mentions(read.lines, here)
+            )
+        else:
+            found.extend((mention, read.line, read.context) for mention in command_mentions(read.text, here))
+    return found
 
 
 def _route_mentions(facts: DocFacts) -> Iterator[tuple[RouteMention, int, str, bool]]:
@@ -712,17 +744,7 @@ class _Run:
                 if mention is not None:
                     out.append(self.symbols.symbol(doc, mention, span.line, span.context))
         if "commands" in checks:
-            found: list[tuple[CommandMention, int, str]] = [
-                (mention, span.line, span.context)
-                for span in facts.code_spans
-                for mention in command_mentions(span.text)
-            ]
-            for fence in facts.fences:
-                if is_shell_fence(fence.info):
-                    found.extend(
-                        (mention, fence.content_line + offset, "fence")
-                        for offset, mention in fence_command_mentions(fence.lines)
-                    )
+            found = _command_mentions(facts)
             drafts = (self.commands.command(doc, mention, line, context) for mention, line, context in found)
             out.extend(draft for draft in drafts if draft is not None)
         return out
