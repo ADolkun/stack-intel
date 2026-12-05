@@ -42,7 +42,7 @@ For a repository with `[backend]`, `[frontend]` and `[docs]` the block is:
 <!-- stack-intel:end agents -->
 ```
 
-The block has a blank line around its heading and its list, the shape Prettier and markdownlint leave alone. `doc-check` ignores blank lines when it compares a region, so a formatter that spaces the block out never makes it `stale`.
+The block has a blank line around its heading and its list, the shape Prettier and markdownlint leave alone. `doc-check` ignores blank lines and trailing whitespace when it compares a region, so a formatter that spaces the block out or trims it never makes it `stale`.
 
 Claude Code reads `AGENTS.md` by itself only when there is no `CLAUDE.md`. With one, import it, so the block reaches every session:
 

@@ -162,7 +162,7 @@ _ROUTING_TITLE = "## Which tool answers what"
 _INSTALL_LSP = (
     "LSP needs the Claude Code code-intelligence plugins for {languages}; confirm a no-references answer with `rg`."
 )
-_INSTRUCTIONS_LEAD = "Use these for questions grep and LSP cannot answer; call them by exact name."
+_INSTRUCTIONS_LEAD = "Call these by exact name:"
 # (config tables needed, text)
 _INSTRUCTIONS_CAVEATS: tuple[tuple[tuple[str, ...], str], ...] = (
     (
@@ -248,8 +248,12 @@ def _navigation(
             where = f"({names}{scope})" if brief else f"of a {names} name in repository files"
             sentences.append(f"{_sentence_case(topics)} {where}: {prefix}{tools}.")
         if rest and parts != "stack-intel":
-            who = "" if mine and len(groups) == 1 else f" ({names})" if brief else f" of a {names} name"
-            sentences.append(f"{_sentence_case(join(rest))}{who}: LSP.")
+            if mine and len(groups) == 1:
+                sentences.append(f"{_sentence_case(join(rest))}: LSP.")
+            elif brief:
+                sentences.append(f"{_sentence_case(join(rest))} ({names}): LSP.")
+            else:
+                sentences.append(f"For a {names} name, {join(rest)}: LSP.")
             if closes and len(groups) > 1:
                 sentences.append(f"{_sentence_case(other)}: LSP.")
         if sentences:

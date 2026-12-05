@@ -317,13 +317,25 @@ def test_moving_one_navigation_question_to_stack_intel_changes_only_the_navigati
         assert len(before.splitlines()) <= len(after.splitlines()) <= len(before.splitlines()) + 3, name
 
 
+def test_the_lsp_sentence_of_a_language_names_the_language_first_after_a_flip() -> None:
+    block = agent_card.render_routing(FULL, flipped("nav.references", "nav.callers", "nav.rename_impact"))
+    assert "For a Python name, types of expressions and errors while editing: LSP." in block
+    assert (
+        "For a TypeScript name, references, callers, rename impact, types of expressions and errors while editing: LSP."
+        in block
+    )
+    assert " of a Python name: LSP" not in block
+
+
 def test_python_and_typescript_render_on_separate_lines_between_the_two_flips() -> None:
     changed = flipped("nav.references", "nav.callers", "nav.rename_impact")
     block = agent_card.render_routing(FULL, changed)
     python = next(line for line in block.splitlines() if "Python name" in line)
     assert "symbol_refs" in python and "TypeScript" not in python
     assert "Every other language and installed packages: LSP." in block
-    assert "TypeScript name in repository files: stack-intel `symbol_resolve`. References" in block
+    assert (
+        "TypeScript name in repository files: stack-intel `symbol_resolve`. For a TypeScript name, references" in block
+    )
 
 
 def test_when_both_languages_move_the_navigation_is_one_line_with_both_tools() -> None:
