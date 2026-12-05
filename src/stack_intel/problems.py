@@ -409,7 +409,7 @@ def limitations_banner(limitations: Sequence[ProblemLike]) -> str:
 
 # What uv and pyenv write: `3.15`, `3.15.1`, `3.15t`, `3.15+freethreaded`,
 # `cpython@3.15`, `cpython-3.15`, `python3.15`. Only the major and minor count.
-_PYTHON_VERSION_RE = re.compile(r"(?:c?python[-@]?)?(\d+)\.(\d+)(?!\d)", re.IGNORECASE)
+_PYTHON_VERSION_RE = re.compile(r"(?:c?python[-@]?)?(\d{1,4})\.(\d{1,4})(?!\d)", re.IGNORECASE)
 
 
 def _parse_min_python(text: str) -> tuple[int, int] | None:

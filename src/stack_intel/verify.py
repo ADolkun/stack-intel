@@ -588,7 +588,7 @@ def check_library_capture(s: Subject) -> Verdict:
         ) from exc
     try:
         made, _ = capture.make_capture(s.repo_root, backend, configured, python)
-        different = capture.compare(s.repo_root / configured.file, made)
+        different = capture.compare(s.repo_root / configured.file, made, s.repo_root)
     except (capture.CaptureError, runner.OracleRunError) as exc:
         raise CannotRun(str(exc)) from exc
     routes = sum(len(include["routes"]) for include in made["includes"])

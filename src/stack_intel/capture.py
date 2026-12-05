@@ -364,11 +364,12 @@ def make_capture(
     return capture, recorded.notes
 
 
-def compare(path: Path, capture: LibraryCapture) -> list[str]:
-    """What differs between the file at ``path`` and ``capture``; empty when they are equal."""
+def compare(path: Path, capture: LibraryCapture, root: Path) -> list[str]:
+    """What differs between the file at ``path``, in the repository ``root``,
+    and ``capture``; empty when they are equal."""
     expected = library_capture.dumps(capture)
     try:
-        committed = read_regular_text(path)
+        committed = read_regular_text(path, root)
     except FileNotFoundError:
         return [f"{path.name} does not exist"]
     except OSError as exc:
@@ -423,7 +424,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
         python = runner.interpreter(args.python, capture_config, repo_root)
         capture, notes = make_capture(repo_root, backend, capture_config, python)
         path = repo_root / capture_config.file
-        different = compare(path, capture) if args.check else []
+        different = compare(path, capture, repo_root) if args.check else []
     except (CaptureError, runner.OracleRunError) as exc:
         print(f"capture: {exc}", file=sys.stderr)
         return 2

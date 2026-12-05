@@ -2,11 +2,16 @@
 
 A committed symlink can name a FIFO (the read blocks forever), a device
 (``/dev/zero`` never ends, ``/dev/stdin`` is the MCP protocol stream) or a
-file outside the checkout. Every read of a repository file goes through
-``read_regular_file``: it reads only a regular file, follows a symlink only to
-a regular file (inside ``root`` when one is given), opens without blocking and
-reads at most ``MAX_FILE_BYTES``. A refusal is an ``OSError``, so callers keep
-their existing "cannot read it" outcome.
+file outside the checkout. Every read of a repository file in this process
+goes through ``read_regular_file``: it reads only a regular file, follows a
+symlink only to a regular file (inside ``root`` when one is given, through a
+symlinked directory too), opens without blocking and reads at most
+``MAX_FILE_BYTES``. A refusal is an ``OSError``, so callers keep their existing
+"cannot read it" outcome.
+
+The TypeScript helper (``ts/*.cjs``) reads frontend sources and tsconfig files
+itself, with Node's ``fs.readFileSync``; those reads are bounded only by the
+helper's timeout.
 """
 
 from __future__ import annotations
@@ -20,7 +25,9 @@ from pathlib import Path
 # past it is generated data, not something to analyze.
 MAX_FILE_BYTES = 64 * 1024 * 1024
 
-_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+_OPEN_FLAGS = os.O_RDONLY
+for _flag in ("O_NONBLOCK", "O_NOFOLLOW", "O_NOCTTY", "O_BINARY"):
+    _OPEN_FLAGS |= getattr(os, _flag, 0)
 _DANGLING = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
 _CHUNK = 64 * 1024
 
@@ -60,13 +67,15 @@ def _kind(mode: int) -> str:
 
 
 def _regular(path: Path, root: Path | None) -> tuple[str, os.stat_result]:
-    """The path to open (the symlink's target, resolved) and its stat."""
+    """The path to open (resolved, with ``root`` or for a symlink) and its stat."""
     st = os.lstat(path)
-    target = os.fspath(path)
-    if stat.S_ISLNK(st.st_mode):
-        target = os.path.realpath(path)
-        if root is not None and not Path(target).is_relative_to(os.path.realpath(root)):
-            raise NotRegularFile("symlink points outside the repository")
+    link = stat.S_ISLNK(st.st_mode)
+    target = os.path.realpath(path) if link or root is not None else os.fspath(path)
+    if root is not None and not Path(target).is_relative_to(os.path.realpath(root)):
+        raise NotRegularFile(
+            "symlink points outside the repository" if link else "a symlinked directory leads outside the repository"
+        )
+    if link:
         try:
             st = os.stat(target)
         except OSError as exc:
@@ -85,8 +94,9 @@ def regular_file_stat(path: Path, root: Path | None = None) -> os.stat_result:
     without opening it. Raises ``NotRegularFile``, or ``OSError`` as ``os.lstat``
     does (a missing path is ``FileNotFoundError``).
 
-    ``root`` confines a symlink's target to that directory. Only the last
-    component is checked: git lists no path through a symlinked directory."""
+    With ``root``, the resolved path must lie inside it, whichever component
+    is the symlink: config paths and directories named in docs are joined to
+    the root, so a symlinked parent could otherwise lead out of it."""
     return _regular(path, root)[1]
 
 
@@ -97,12 +107,16 @@ def read_regular_file(path: Path, root: Path | None = None) -> bytes:
     if st.st_size > MAX_FILE_BYTES:
         raise FileTooLarge(st.st_size)
     # O_NONBLOCK and the fstat close the gap between the stat above and the
-    # open: a path swapped for a FIFO in between still neither blocks nor is read.
+    # open: a path swapped for a FIFO or another file in between neither
+    # blocks nor is read.
     fd = os.open(target, _OPEN_FLAGS)
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise NotRegularFile(f"is {_kind(st.st_mode)}")
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode):
+            raise NotRegularFile(f"is {_kind(opened.st_mode)}")
+        if (opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino):
+            raise RefusedFile(errno.EAGAIN, "the file was replaced while it was opened")
+        st = opened
         chunks: list[bytes] = []
         total = 0
         # The first read asks for one byte more than the stat's size, so a file

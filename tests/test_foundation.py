@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -273,6 +274,61 @@ def test_a_fifo_is_refused_without_blocking(tmp_path: Path) -> None:
     os.mkfifo(tmp_path / "pipe")
     with pytest.raises(file_reads.NotRegularFile, match="is a FIFO"):
         code_paths.read_file_bytes(tmp_path / "pipe")
+
+
+@posix_only
+def test_a_symlinked_parent_directory_cannot_lead_out_of_the_repository(tmp_path: Path) -> None:
+    _write(tmp_path / "outside" / "s.txt", "secret\n")
+    _write(tmp_path / "outside" / ".python-version", "3.99\n")
+    _write(tmp_path / "repo" / "real" / "s.txt", "inside\n")
+    (tmp_path / "repo" / "backend").symlink_to("../outside")
+    (tmp_path / "repo" / "alias").symlink_to("real")
+    repo = tmp_path / "repo"
+    with pytest.raises(file_reads.NotRegularFile, match="a symlinked directory leads outside the repository"):
+        file_reads.read_regular_file(repo / "backend" / "s.txt", repo)
+    with pytest.raises(file_reads.NotRegularFile):
+        file_reads.regular_file_stat(repo / "backend" / "s.txt", repo)
+    assert problems.read_min_python(repo / "backend" / ".python-version", repo) == (
+        problems._FALLBACK_MIN_PYTHON,
+        "cannot read it (NotRegularFile: a symlinked directory leads outside the repository)",
+    )
+    assert file_reads.read_regular_file(repo / "alias" / "s.txt", repo) == b"inside\n"
+
+
+@posix_only
+def test_the_open_itself_never_blocks_on_a_fifo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Past the checks before the open (a path swapped for a FIFO after its
+    stat), O_NONBLOCK keeps the open from waiting for a writer."""
+    regular = _write(tmp_path / "regular")
+    os.mkfifo(tmp_path / "pipe")
+    monkeypatch.setattr(file_reads, "_regular", lambda _path, _root: (str(tmp_path / "pipe"), os.stat(regular)))
+    outcome: list[BaseException | bytes] = []
+
+    def read() -> None:
+        try:
+            outcome.append(file_reads.read_regular_file(tmp_path / "pipe"))
+        except OSError as exc:
+            outcome.append(exc)
+
+    worker = threading.Thread(target=read, daemon=True)
+    worker.start()
+    worker.join(timeout=5)
+    if worker.is_alive():
+        with open(tmp_path / "pipe", "wb"):  # unblocks the reader so the thread can end
+            pass
+        pytest.fail("opening the FIFO blocked")
+    [result] = outcome
+    assert isinstance(result, file_reads.NotRegularFile) and str(result) == "is a FIFO"
+
+
+def test_a_file_replaced_between_its_stat_and_the_open_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _write(tmp_path / "first")
+    second = _write(tmp_path / "second")
+    monkeypatch.setattr(file_reads, "_regular", lambda _path, _root: (str(second), os.stat(first)))
+    with pytest.raises(file_reads.RefusedFile, match="replaced while it was opened"):
+        file_reads.read_regular_file(first)
 
 
 def test_a_file_over_the_read_limit_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -586,6 +642,14 @@ def test_every_python_version_form_uv_and_pyenv_write_sets_the_floor(tmp_path: P
     path = tmp_path / ".python-version"
     path.write_bytes(text.encode())
     assert problems.read_min_python(path, tmp_path) == ((3, 15), None)
+
+
+def test_a_version_too_long_to_be_one_falls_back(tmp_path: Path) -> None:
+    path = tmp_path / ".python-version"
+    path.write_text("3." + "1" * 5000 + "\n", encoding="utf-8")
+    assert problems.read_min_python(path, tmp_path) == (problems._FALLBACK_MIN_PYTHON, None)
+    path.write_text("1" * 5000 + ".15\n", encoding="utf-8")
+    assert problems.read_min_python(path, tmp_path) == (problems._FALLBACK_MIN_PYTHON, None)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="FIFOs are POSIX")
