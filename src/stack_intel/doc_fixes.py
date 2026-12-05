@@ -13,6 +13,7 @@ import difflib
 import posixpath
 import re
 from collections.abc import Callable, Collection, Iterable, Sequence
+from dataclasses import replace
 from typing import Protocol
 from urllib.parse import quote, unquote
 
@@ -28,6 +29,7 @@ from stack_intel.doc_rules import (
     methods_compatible,
     omitted_prefix_variants,
     route_tail,
+    split_path_token,
 )
 from stack_intel.git_history import IDENTICAL, Change, Rename
 from stack_intel.make_targets import strip_dot_slash
@@ -48,6 +50,7 @@ _CLOSE_HEADING = 0.6
 _SHOWN_ROUTES = 3
 _SHOWN_HEADINGS = 5
 _SHOWN_CANDIDATES = 5
+_RENAME_HOPS = 5
 _NEEDS_ESCAPE_RE = re.compile(r"[ %#?<>\[\]()]")
 _REMOVE_OR_IGNORE = "remove the mention, or ignore it with a reason in [[docs.ignore]]"
 
@@ -129,21 +132,54 @@ class FixBuilder:
             return "point the link at a file inside the repository, or remove it"
         if has_glob(path):
             return f"remove the mention, or add a file that matches {path}"
-        if (moved := self._moved_to(path)) is not None:
-            return self._moved_text(draft, moved)
+        for candidate in self._candidates(draft, path):
+            if (moved := self._moved_to(candidate)) is not None:
+                return self._written(draft, moved)
         base = posixpath.basename(path)
-        same = [candidate for candidate in self.ctx.by_basename.get(base, ()) if candidate in self.ctx.repo.files]
+        same = [
+            candidate
+            for candidate in self.ctx.by_basename.get(base, ())
+            if candidate in self.ctx.repo.files and candidate != draft.doc
+        ]
         if len(same) == 1:
-            return f"the only tracked {base} is {self._written_path(draft, same[0])}; point the mention there"
+            return (
+                f"the only tracked {base} is {self._written_path(draft, same[0])}; check, then point the mention there"
+            )
         return f"remove the mention, or restore {path}"
+
+    def _candidates(self, draft: Draft, path: str) -> list[str]:
+        """``path``, and for a ``./`` path every directory the check read it
+        from (the doc's own, then the repository root)."""
+        parsed = split_path_token(draft.text) if draft.kind == "path" else None
+        if parsed is None or not draft.text.lstrip("\"'`([").startswith("./"):
+            return [path]
+        written = posixpath.normpath(parsed.path)
+        doc_dir = posixpath.dirname(draft.doc)
+        return list(dict.fromkeys([path, posixpath.normpath(posixpath.join(doc_dir, written)), written]))
 
     def _moved_to(self, path: str) -> Rename | None:
         if path not in self._moved:
-            rename = self.history.renamed_path(path)
-            self._moved[path] = rename if rename is not None and rename.new in self.ctx.repo.files else None
+            self._moved[path] = self._follow(path)
         return self._moved[path]
 
-    def _moved_text(self, draft: Draft, rename: Rename) -> str:
+    def _follow(self, path: str) -> Rename | None:
+        """Where ``path`` went, following a chain of renames to a file that
+        exists; the chain is only as certain as its weakest step."""
+        similarity = IDENTICAL
+        seen = {path}
+        current = path
+        for _ in range(_RENAME_HOPS):
+            rename = self.history.renamed_path(current)
+            if rename is None or rename.new in seen:
+                return None
+            similarity = min(similarity, rename.similarity)
+            if rename.new in self.ctx.repo.files:
+                return replace(rename, old=path, similarity=similarity)
+            seen.add(rename.new)
+            current = rename.new
+        return None
+
+    def _written(self, draft: Draft, rename: Rename) -> str:
         new = self._written_path(draft, rename.new)
         if rename.similarity == IDENTICAL:
             return f"renamed to {new} in {rename.sha}; point the mention at {new}"

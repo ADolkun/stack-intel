@@ -88,7 +88,7 @@ def test_a_rename_to_a_file_that_is_gone_again_is_ignored(tmp_path: Path, histor
 
 def test_the_only_tracked_file_with_that_name_is_offered(tmp_path: Path, history: Callable[..., FakeHistory]) -> None:
     assert fixes(tmp_path, "`backend/old/util.py`\n") == {
-        "backend/old/util.py": "the only tracked util.py is backend/util.py; point the mention there"
+        "backend/old/util.py": "the only tracked util.py is backend/util.py; check, then point the mention there"
     }
 
 
@@ -145,7 +145,63 @@ def test_a_link_to_the_only_other_file_with_that_name_is_written_relative_to_its
     tmp_path: Path, history: Callable[..., FakeHistory]
 ) -> None:
     found = fixes(tmp_path, "[x](old/util.py)\n")
-    assert list(found.values()) == ["the only tracked util.py is ../backend/util.py; point the mention there"]
+    assert list(found.values()) == [
+        "the only tracked util.py is ../backend/util.py; check, then point the mention there"
+    ]
+
+
+def test_a_rename_chain_is_followed_to_the_file_that_exists_and_is_as_sure_as_its_weakest_step(
+    tmp_path: Path, history: Callable[..., FakeHistory]
+) -> None:
+    fake = history(
+        renames={
+            "backend/gone.py": Rename("backend/gone.py", "backend/mid.py", "1111111", 100),
+            "backend/mid.py": Rename("backend/mid.py", "backend/util.py", "2222222", 90),
+        }
+    )
+    assert fixes(tmp_path, "`backend/gone.py`\n") == {
+        "backend/gone.py": "possibly renamed to backend/util.py in 2222222 (90% similar); check, then point the mention there"
+    }
+    assert fake.paths == ["backend/gone.py", "backend/mid.py"]
+
+
+def test_a_rename_chain_stops_after_five_hops_and_at_a_loop(
+    tmp_path: Path, history: Callable[..., FakeHistory]
+) -> None:
+    hops = {f"backend/h{i}.py": Rename(f"backend/h{i}.py", f"backend/h{i + 1}.py", "1111111", 100) for i in range(8)}
+    hops["backend/gone.py"] = Rename("backend/gone.py", "backend/h0.py", "1111111", 100)
+    hops["backend/h7.py"] = Rename("backend/h7.py", "backend/util.py", "1111111", 100)
+    fake = history(renames=hops)
+    assert fixes(tmp_path, "`backend/gone.py`\n") == {
+        "backend/gone.py": "remove the mention, or restore backend/gone.py"
+    }
+    assert len(fake.paths) == 5
+
+    loop = {
+        "backend/gone.py": Rename("backend/gone.py", "backend/a.py", "1111111", 100),
+        "backend/a.py": Rename("backend/a.py", "backend/gone.py", "1111111", 100),
+    }
+    fake = history(renames=loop)
+    assert fixes(tmp_path, "`backend/gone.py`\n") == {
+        "backend/gone.py": "remove the mention, or restore backend/gone.py"
+    }
+    assert fake.paths == ["backend/gone.py", "backend/a.py"]
+
+
+def test_the_doc_itself_is_never_offered_as_the_only_file_with_its_name(
+    tmp_path: Path, history: Callable[..., FakeHistory]
+) -> None:
+    found = fixes(tmp_path, "`docs/old/a.md`\n")
+    assert list(found.values()) == ["remove the mention, or restore docs/old/a.md"]
+
+
+def test_a_dot_slash_path_is_looked_up_from_every_directory_it_was_read_from(
+    tmp_path: Path, history: Callable[..., FakeHistory]
+) -> None:
+    fake = history(renames={"backend/gone.py": Rename("backend/gone.py", "backend/moved.py", "4f2a9c1", 100)})
+    found = fixes(tmp_path, "`./backend/gone.py`\n", docs={"backend/moved.py": "x\n"})
+    assert fake.paths == ["docs/backend/gone.py", "backend/gone.py"]
+    assert list(found.values()) == ["renamed to backend/moved.py in 4f2a9c1; point the mention at backend/moved.py"]
 
 
 @pytest.mark.parametrize(
@@ -428,7 +484,7 @@ def test_a_shallow_clone_and_a_spent_budget_keep_every_status_and_lose_only_the_
     subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{checkout}", str(clone)], check=True)
     (clone / "docs" / "a.md").write_text("See `docs/install.md` and [setup](install.md).\n", encoding="utf-8")
     shallow = _real_report(clone)
-    weaker = "the only tracked install.md is docs/setup/install.md; point the mention there"
+    weaker = "the only tracked install.md is docs/setup/install.md; check, then point the mention there"
     weaker_link = weaker.replace("docs/setup", "setup")
     assert _fix_texts(shallow) == [weaker_link, weaker]
     assert statuses(full) == statuses(shallow)

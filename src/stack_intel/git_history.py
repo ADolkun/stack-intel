@@ -143,8 +143,8 @@ def renamed_path(repo_root: Path, path: str, *, budget: Budget | None = None) ->
 
     The deleting commit is found by the path alone (a log that also asked for
     renames would drop it), and its rename pairs are read from that commit. A
-    rename chain, or a deletion made inside a merge commit, finds nothing. The
-    caller checks that ``new`` still exists."""
+    deletion made inside a merge commit finds nothing. The caller checks that
+    ``new`` still exists and follows a chain."""
     code, out = git(
         repo_root, "--literal-pathspecs", "log", "--diff-filter=D", "-n", "1", "--format=%h", "--", path, budget=budget
     )
