@@ -140,6 +140,23 @@ export const v18 = wrap(() => {
 });
 export @dec2 class Dec2 {}
 """,
+    "frontend/cut.tsx": "export function emoji(\n"
+    + ",\n".join(f"  p{n}: '😀😀😀'" for n in range(40))
+    + "\n): void {}\n"
+    + 'export const emojiValue = [ "'
+    + "😀" * 75
+    + '", 1, 2 ];\n'
+    + "".join(
+        f"""export const jsx{n} = render(
+  <>
+    <Label htmlFor="payee{"x" * n}">Payee</Label>
+    <Input id="payee" />
+    <Input id="amount" />
+  </>,
+);
+"""
+        for n in range(8)
+    ),
     "frontend/window.ts": "export const w1 = [/*"
     + "c" * 3000
     + "*/ 1];\nexport const w2 = ["
@@ -319,3 +336,20 @@ def test_a_value_longer_than_the_read_window_ends_cleanly(signatures) -> None:
     assert window["w2"].startswith('export const w2 = ["')
     assert window["w2"].endswith(" …")
     assert "\ufffd" not in window["w2"]
+
+
+def test_a_header_cut_early_counts_code_points_and_ends_with_an_ellipsis(signatures) -> None:
+    cut = signatures["frontend/cut.tsx"]
+    header = cut["emoji"]
+    assert len(header) == SIGNATURE_MAX
+    assert header.endswith(" …")
+    value = cut["emojiValue"].partition(" = ")[2]
+    assert len(value) == 80
+    assert value.startswith('["😀😀') and value.endswith(" …")
+
+
+def test_a_jsx_value_cut_at_eighty_characters_ends_with_an_ellipsis(signatures) -> None:
+    """Whitespace text between elements lands at every offset, so one value ends on it."""
+    for n in range(8):
+        value = signatures["frontend/cut.tsx"][f"jsx{n}"].partition(" = ")[2]
+        assert 79 <= len(value) <= 80 and value.endswith(" …"), n

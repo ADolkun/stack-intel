@@ -306,7 +306,7 @@ function extractDecls(ts, sf, ctx) {
   // trailing commas and padding dropped, and a `;` where a newline alone separated
   // two members or statements. With `limited`, `to` is where reading stopped, not
   // the end of a construct: the text after the last token read is not used. It
-  // stops once the text is longer than `max`, which the caller cuts anyway.
+  // stops once the text has more than `max` code points, which the caller cuts anyway, and says so with " …".
   const plainText = (node, from, to, { limited = false, max = ctx.signatureMax } = {}) => {
     if (!limited && !UNTIDY_RE.test(text.slice(from, to))) return text.slice(from, to).trim();
     let out = "";
@@ -314,6 +314,7 @@ function extractDecls(ts, sf, ctx) {
     let separateAt = -1;
     let colon = false;
     let hole = false;
+    let stopped = false;
     const add = (piece) => {
       out += out.endsWith(" ") && piece.startsWith(" ") ? piece.slice(1) : piece;
     };
@@ -369,10 +370,14 @@ function extractDecls(ts, sf, ctx) {
       cursor = end;
       colon = false;
       hole = n.kind === ts.SyntaxKind.OmittedExpression;
-      if (out.length > max) break;
+      // A code point is at most two units, so more than twice `max` units are more than `max` code points.
+      if (out.length > 2 * max) {
+        stopped = true;
+        break;
+      }
     }
-    if (!limited && out.length <= max) gap(to);
-    return out.trim();
+    if (!limited && !stopped) gap(to);
+    return stopped ? `${out.trim()} …` : out.trim();
   };
   const headerTo = (node, end) => finish(plainText(node, headerStart(node), end));
   const headerFirstLine = (node) => collapse(lineFrom(headerStart(node), node.end));
