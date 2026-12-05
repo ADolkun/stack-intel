@@ -1,0 +1,62 @@
+"""What the command line prints, made inert for terminals and CI log readers.
+
+Output quotes repository text (doc links, file names, route paths, messages),
+which a pull request controls. A line break in it would start an output line
+of its own, which a CI runner reads as a command (GitHub's ``::error``,
+``::add-mask::``, ``::stop-commands::``), and other control characters move
+the cursor or rewrite what a terminal shows.
+
+``printable`` renders one output line: every C0 and C1 control character, DEL
+and the Unicode line and paragraph separators become JSON-style escapes
+(``\\n``, ``\\u001b``, ``\\u2028``), so the line stays one line. Each text
+renderer applies it to the lines it builds from repository text, before it
+joins them. ``EscapingStream`` wraps the command line's standard output and
+error and escapes the same characters except newline and tab, so text no
+renderer passed through ``printable`` (an error message, a traceback) is
+inert too. The escapes are JSON's own, so a JSON document keeps its meaning.
+"""
+
+from __future__ import annotations
+
+import io
+import re
+from collections.abc import Iterable
+from typing import TextIO
+
+_LINE_CONTROLS = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+_STREAM_CONTROLS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")
+_SHORT_ESCAPES = {"\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r"}
+
+
+def _escape(match: re.Match[str]) -> str:
+    char = match.group()
+    return _SHORT_ESCAPES.get(char) or f"\\u{ord(char):04x}"
+
+
+def printable(line: str) -> str:
+    return _LINE_CONTROLS.sub(_escape, line)
+
+
+def printable_lines(lines: Iterable[str]) -> str:
+    return "\n".join(printable(line) for line in lines)
+
+
+class EscapingStream(io.TextIOBase):
+    def __init__(self, stream: TextIO) -> None:
+        self._stream = stream
+
+    def write(self, text: str) -> int:
+        self._stream.write(_STREAM_CONTROLS.sub(_escape, text))
+        return len(text)
+
+    def flush(self) -> None:
+        self._stream.flush()
+
+    def writable(self) -> bool:
+        return True
+
+    def isatty(self) -> bool:
+        return self._stream.isatty()
+
+    def fileno(self) -> int:
+        return self._stream.fileno()

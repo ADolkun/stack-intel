@@ -612,6 +612,30 @@ def test_docs_only_a_broken_link_exits_1_with_its_line(tmp_path: Path) -> None:
     assert (code, out.splitlines()) == (1, ["docs/a.md:9: broken anchor: b.md#nope (no heading or id in docs/b.md)"])
 
 
+def test_a_line_break_in_a_link_target_cannot_start_a_workflow_command(tmp_path: Path) -> None:
+    repo = docs_only_repo(tmp_path / "repo")
+    append(repo / "docs" / "a.md", "\nSee [x](gone%0A::error%20file=README.md,line=1::Injected).\n")
+    code, out, err = check(repo, FakeAnalyzers())
+    assert (code, out.splitlines()) == (
+        1,
+        [
+            "docs/a.md:9: broken link: gone\\n::error file=README.md,line=1::Injected "
+            "(docs/gone\\n::error file=README.md,line=1::Injected does not exist)"
+        ],
+    )
+    assert not [line for line in (out + err).splitlines() if line.lstrip().startswith("::")]
+
+
+def test_control_characters_in_a_doc_name_are_printed_escaped(tmp_path: Path) -> None:
+    repo = docs_only_repo(tmp_path / "repo")
+    write(repo / "docs" / "c\x1b[31m\n::warning::x.md", "# C\n\nSee [x](b.md#nope).\n")
+    code, out, _ = check(repo, FakeAnalyzers())
+    assert (code, out.splitlines()) == (
+        1,
+        ["docs/c\\u001b[31m\\n::warning::x.md:3: broken anchor: b.md#nope (no heading or id in docs/b.md)"],
+    )
+
+
 def test_docs_only_a_route_is_not_checked_and_says_why(tmp_path: Path) -> None:
     repo = docs_only_repo(tmp_path / "repo")
     append(repo / "docs" / "a.md", NO_SUCH_ROUTE)

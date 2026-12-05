@@ -40,6 +40,7 @@ RACY_WINDOW_NS = 2_000_000_000
 # What a `git` subprocess can raise before it returns: OSError (git missing,
 # cwd gone) or SubprocessError (a timeout).
 GIT_ERRORS: tuple[type[Exception], ...] = (OSError, subprocess.SubprocessError)
+GIT_TIMEOUT_S = 30
 # Without CREATE_NO_WINDOW every `git` call flashes a console window on Windows;
 # the constant exists only there, and its value is fixed by the Win32 API.
 GIT_CREATIONFLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0

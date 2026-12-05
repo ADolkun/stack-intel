@@ -25,7 +25,7 @@ Exit codes:
   can hide findings.
 
 No GitHub workflow commands (``::error``) are printed: messages quote doc
-text, which a pull request controls.
+text, which a pull request controls, so every line is ``terminal.printable``.
 """
 
 from __future__ import annotations

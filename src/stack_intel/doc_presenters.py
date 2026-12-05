@@ -13,6 +13,7 @@ from typing import Any
 from stack_intel import doc_queries, problems
 from stack_intel.presenters import Body, incomplete_banner, omitted_note
 from stack_intel.queries import Page
+from stack_intel.terminal import printable
 
 # ── Docs check ───────────────────────────────────────────────────────────
 
@@ -22,11 +23,11 @@ def _finding_line(finding: Any) -> str:
 
 
 def doc_check_lines(result: doc_queries.DocCheck) -> tuple[list[str], list[str]]:
-    """(finding lines, note lines). A finding line is ``path:line: message``;
-    the notes are the incomplete banner with every diagnostic, then the
-    limitations banner with every limitation. The CLI prints the two apart,
-    so its standard output holds only findings."""
-    findings = [_finding_line(f) for f in result.findings]
+    """(finding lines, note lines). A finding line is ``path:line: message``,
+    `printable`; the notes are the incomplete banner with every diagnostic,
+    then the limitations banner with every limitation. The CLI prints the two
+    apart, so its standard output holds only findings."""
+    findings = [printable(_finding_line(f)) for f in result.findings]
     notes: list[str] = []
     if not result.complete:
         notes.append(incomplete_banner(result.diagnostics))
@@ -35,7 +36,7 @@ def doc_check_lines(result: doc_queries.DocCheck) -> tuple[list[str], list[str]]
             if p.get("line"):
                 loc = f"{loc}:{p['line']}"
             fix = f" Fix: {p['fix']}" if p.get("fix") else ""
-            notes.append(f"  [{p.get('kind')}] {loc}: {p.get('message')}{fix}")
+            notes.append(printable(f"  [{p.get('kind')}] {loc}: {p.get('message')}{fix}"))
     if result.limitations:
         notes.append(problems.limitations_banner(result.limitations))
     return findings, notes

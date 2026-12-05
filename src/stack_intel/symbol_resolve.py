@@ -62,6 +62,7 @@ from stack_intel.provision import find_toolchain
 from stack_intel.py_sources import module_name_for, resolve_relative
 from stack_intel.repo_files import RepoFilesError, list_repo_files
 from stack_intel.result_types import SCHEMA_VERSION
+from stack_intel.terminal import printable
 from stack_intel.ts_bridge import HelperError, ToolchainProblem, frontend_not_found_problem
 from stack_intel.ts_facts import FactsCache, ToolchainUnavailable, TsDecl, facts_problems
 
@@ -1095,7 +1096,11 @@ def _print_text(body: dict, problems: list[Problem], *, dump: bool) -> None:
         return
     for candidate in body["candidates"]:
         where = f"{candidate['file']}:{candidate['start_line']}-{candidate['end_line']}"
-        print(f"{candidate['score']:.2f} {candidate['kind']} ({candidate['scope']}) {where}  {candidate['signature']}")
+        print(
+            printable(
+                f"{candidate['score']:.2f} {candidate['kind']} ({candidate['scope']}) {where}  {candidate['signature']}"
+            )
+        )
 
 
 def run(args: argparse.Namespace, context: Context) -> int:

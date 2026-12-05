@@ -371,6 +371,29 @@ def test_config_check_finds_the_repo_root_from_git(
     assert capsys.readouterr().out.splitlines()[0] == f"ok: {(repo / '.stack-intel' / 'config.toml').resolve()}"
 
 
+def test_a_repo_root_whose_name_ends_in_a_space_is_found_from_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    repo = make_repo(tmp_path / "repo ")
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.chdir(repo)
+    assert cli.main(["config-check"]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == f"ok: {(repo / '.stack-intel' / 'config.toml').resolve()}"
+
+
+def test_control_characters_in_a_message_are_printed_escaped(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = tmp_path / "a\x1b[2Jb\r::error::x\u2028.toml"
+    assert cli.main(["config-check", "--repo-root", str(tmp_path), "--config", str(missing)]) == 1
+    err = capsys.readouterr().err
+    assert "a\\u001b[2Jb\\r::error::x\\u2028.toml" in err
+    assert not {"\x1b", "\r", "\u2028"} & set(err)
+
+
 def test_outside_a_git_work_tree_needs_a_repo_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

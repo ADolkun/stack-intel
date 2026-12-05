@@ -26,8 +26,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS
+from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, GIT_TIMEOUT_S
 from stack_intel.config import Config, ConfigError, load_config
+from stack_intel.terminal import EscapingStream
 
 # Subcommand -> (module in this package, one-line help).
 COMMANDS: dict[str, tuple[str, str]] = {
@@ -64,6 +65,7 @@ def resolve_repo_root(repo_root: Path | None) -> Path:
             ["git", "rev-parse", "--show-toplevel"],
             capture_output=True,
             text=True,
+            timeout=GIT_TIMEOUT_S,
             check=False,
             creationflags=GIT_CREATIONFLAGS,
         )
@@ -71,7 +73,8 @@ def resolve_repo_root(repo_root: Path | None) -> Path:
         raise UsageError(f"cannot find the repository root ({type(exc).__name__}: {exc}); pass --repo-root") from exc
     if proc.returncode != 0:
         raise UsageError("not inside a git work tree; pass --repo-root")
-    return Path(proc.stdout.strip()).resolve()
+    # Only git's line end: a work tree's name may itself end in whitespace.
+    return Path(proc.stdout.removesuffix("\n")).resolve()
 
 
 def _available() -> dict[str, tuple[str, str]]:
@@ -129,6 +132,19 @@ def _config_check(context: Context) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "mcp":
+        return _run(args)
+    stdout, stderr = sys.stdout, sys.stderr
+    sys.stdout, sys.stderr = EscapingStream(stdout), EscapingStream(stderr)
+    try:
+        return _run(args)
+    finally:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        sys.stdout, sys.stderr = stdout, stderr
+
+
+def _run(args: argparse.Namespace) -> int:
     handler = None if args.command == "config-check" else importlib.import_module(f"stack_intel.{args.handler}")
     if handler is not None and not getattr(handler, "NEEDS_CONFIG", True):
         return handler.run(args, None)

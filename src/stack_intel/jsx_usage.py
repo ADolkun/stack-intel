@@ -36,6 +36,7 @@ from stack_intel.problems import Problem, diagnostic, partition
 from stack_intel.provision import find_toolchain
 from stack_intel.repo_files import RepoFilesError, list_repo_files
 from stack_intel.result_types import SCHEMA_VERSION
+from stack_intel.terminal import printable
 from stack_intel.ts_bridge import (
     HelperError,
     ToolchainProblem,
@@ -343,9 +344,11 @@ def run(args: argparse.Namespace, context: Context) -> int:
             print(f"warning: {problem.message}", file=sys.stderr)
         for row in rows:
             if isinstance(row, JsxElementRow):
-                print(f"{row.file}:{row.line}:{row.column} <{row.tag}> {row.kind} in {row.parent or '-'}")
+                print(printable(f"{row.file}:{row.line}:{row.column} <{row.tag}> {row.kind} in {row.parent or '-'}"))
             else:
                 print(
-                    f"{row.file}:{row.line}:{row.column} {row.tag_kind} in {row.parent_function or '-'}: {row.snippet}"
+                    printable(
+                        f"{row.file}:{row.line}:{row.column} {row.tag_kind} in {row.parent_function or '-'}: {row.snippet}"
+                    )
                 )
     return 0

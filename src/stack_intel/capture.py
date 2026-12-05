@@ -47,6 +47,7 @@ from stack_intel import library_capture, library_view, problems, runner, toolcha
 from stack_intel.config import BackendConfig, CaptureConfig
 from stack_intel.library_capture import CaptureFormatError, LibraryCapture
 from stack_intel.library_view import LibraryView
+from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
     from stack_intel.backend_model import BackendModel
@@ -418,7 +419,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
                 return 0
             print(f"capture: {capture_config.file} is stale, starting the app:", file=sys.stderr)
             for reason in reasons:
-                print(f"  {reason}", file=sys.stderr)
+                print(printable(f"  {reason}"), file=sys.stderr)
         python = runner.interpreter(args.python, capture_config, repo_root)
         capture, notes = make_capture(repo_root, backend, capture_config, python)
         path = repo_root / capture_config.file
@@ -434,7 +435,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
         if different:
             print(f"capture: {capture_config.file} is out of date; run stack-intel capture", file=sys.stderr)
             for line in different:
-                print(f"  {line}")
+                print(printable(f"  {line}"))
             return 1
         print(f"capture: {capture_config.file} is up to date ({summary})")
         return 0

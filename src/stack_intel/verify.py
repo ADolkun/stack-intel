@@ -54,6 +54,7 @@ from stack_intel import code_paths, problems
 from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime, FrontendFailed, InvalidRoot
 from stack_intel.config import Config, ConfigFile, NotConfigured, table_names
 from stack_intel.oracles import compare_facts
+from stack_intel.terminal import printable_lines
 from stack_intel.ts_bridge import HelperError, Toolchain, ToolchainUnavailable, incomplete_toolchain_problem
 
 if TYPE_CHECKING:
@@ -860,7 +861,7 @@ def render(outcomes: Sequence[Outcome]) -> str:
         f"verify: {len(outcomes)} checks, {counts['pass']} passed, {counts['fail']} failed, "
         f"{counts['error']} could not run, {counts['skipped']} skipped"
     )
-    return "\n".join(lines)
+    return printable_lines(lines)
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
