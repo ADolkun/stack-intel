@@ -169,8 +169,10 @@ def instruction_files(visible: Collection[str], agents: AgentsConfig, imported: 
 
 
 def instruction_scope(repo_root: Path, files: RepoFiles, agents: AgentsConfig) -> tuple[str, ...]:
-    """``instruction_files`` of a checkout, with the targets of its imports."""
-    return instruction_files(files.files, agents, agent_imports.targets(repo_root, files))
+    """``instruction_files`` of a checkout, with the targets of its imports and the files
+    a symlinked ``.claude/rules`` leads to."""
+    rules = (file for _, file in _rule_files(_Checkout(repo_root, files)))
+    return instruction_files(files.files, agents, [*agent_imports.targets(repo_root, files), *rules])
 
 
 def _glob_items(meta: Frontmatter, key: str) -> list[tuple[GlobGroup, int]]:
@@ -416,17 +418,19 @@ def _check_copilot_agent(rel: str, text: str, findings: list[Finding]) -> None:
         findings.append(finding(rel, meta.line("target"), str(target), message))
 
 
-def _rule_files(checkout: _Checkout) -> list[str]:
-    """The ``.claude/rules`` Markdown files, through a symlinked directory
-    inside the repository as Claude Code follows it (git lists only the link)."""
+def _rule_files(checkout: _Checkout) -> list[tuple[str, str]]:
+    """The ``.claude/rules`` Markdown files as ``(rule, file)``: the rule's path under
+    ``.claude/rules`` and the git-visible file that holds it. They differ when
+    ``.claude/rules`` is a symlinked directory inside the repository, which Claude Code
+    follows (git lists only the link)."""
     link = checkout.repo_root / RULES_DIR
     if not link.is_symlink():
-        return _files_under(RULES_DIR, checkout.files.files, ".md")
+        return [(rel, rel) for rel in _files_under(RULES_DIR, checkout.files.files, ".md")]
     try:
         target = link.resolve().relative_to(checkout.repo_root.resolve()).as_posix()
     except OSError, ValueError:
         return []
-    return sorted(RULES_DIR + rel[len(target) :] for rel in _files_under(target, checkout.files.files, ".md"))
+    return sorted((RULES_DIR + rel[len(target) :], rel) for rel in _files_under(target, checkout.files.files, ".md"))
 
 
 # ── Instruction map ──────────────────────────────────────────────────────
@@ -498,8 +502,8 @@ def check(repo_root: Path, agents: AgentsConfig, files: RepoFiles) -> AgentRepor
     read: list[str] = []
 
     rule_paths: dict[str, tuple[str, ...] | None] = {}
-    for rel in _rule_files(checkout):
-        read.append(rel)
+    for rel, file in _rule_files(checkout):
+        read.append(file)
         text = read_text(repo_root, rel, findings)
         stem = rel[len(RULES_DIR) + 1 : -len(".md")]
         rule_paths[stem] = None if text is None else _check_rule(rel, text, checkout, agents.strict, findings)

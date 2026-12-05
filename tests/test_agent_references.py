@@ -233,6 +233,41 @@ def test_the_skill_directory_is_not_a_base_for_a_doc_outside_it(tmp_path: Path) 
     assert [line.split(": ", 1)[0] for line in out] == ["docs/guide.md:1"]
 
 
+# ── A symlinked .claude/rules ────────────────────────────────────────────
+
+
+def linked_rules(root: Path, files: Mapping[str, str]) -> Path:
+    repo(root, NO_DOCS, {"src/app.py": "x = 1\n", **files})
+    (root / ".claude").mkdir(exist_ok=True)
+    (root / ".claude/rules").symlink_to("../shared-rules", target_is_directory=True)
+    return root
+
+
+def test_a_rule_behind_a_symlinked_rules_directory_is_reference_checked(tmp_path: Path) -> None:
+    root = linked_rules(
+        tmp_path, {"shared-rules/style.md": "Edit `src/gone.py`.\n", "shared-rules/ok.md": "`src/app.py`\n"}
+    )
+    assert [line.split(": ", 1)[0] for line in findings(root)] == ["shared-rules/style.md:1"]
+
+
+def test_a_rule_that_is_also_imported_is_one_file(tmp_path: Path) -> None:
+    root = linked_rules(
+        tmp_path, {"shared-rules/style.md": "Edit `src/gone.py`.\n", "CLAUDE.md": "@shared-rules/style.md\n"}
+    )
+    assert [line.split(": ", 1)[0] for line in findings(root)] == ["shared-rules/style.md:1"]
+    _, out, _ = run(root, as_json=True)
+    assert json.loads("\n".join(out))["agent_files"] == {"files": 2, "references": 1, "findings": 1}
+
+
+def test_a_rules_symlink_that_leaves_the_repository_is_not_followed(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    write(outside / "style.md", "Edit `src/gone.py`.\n")
+    root = repo(tmp_path / "repo", NO_DOCS, {"src/app.py": "x = 1\n", "CLAUDE.md": "# R\n"})
+    (root / ".claude").mkdir()
+    (root / ".claude/rules").symlink_to(outside, target_is_directory=True)
+    assert findings(root) == []
+
+
 # ── A skill may describe another project ─────────────────────────────────
 
 FOREIGN = "a skill may describe another project"
