@@ -425,7 +425,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
         path = repo_root / capture_config.file
         different = compare(path, capture) if args.check else []
     except (CaptureError, runner.OracleRunError) as exc:
-        print(f"capture: {exc}", file=sys.stderr)
+        print(printable(f"capture: {exc}"), file=sys.stderr)
         return 2
     for note in notes:
         print(f"capture: not captured, {note}", file=sys.stderr)

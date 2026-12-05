@@ -28,7 +28,7 @@ from pathlib import Path
 
 from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, GIT_TIMEOUT_S
 from stack_intel.config import Config, ConfigError, load_config
-from stack_intel.terminal import EscapingStream
+from stack_intel.terminal import EscapingStream, printable
 
 # Subcommand -> (module in this package, one-line help).
 COMMANDS: dict[str, tuple[str, str]] = {
@@ -152,10 +152,10 @@ def _run(args: argparse.Namespace) -> int:
         repo_root = resolve_repo_root(args.repo_root)
         config = load_config(repo_root, args.config)
     except UsageError as exc:
-        print(f"stack-intel: {exc}", file=sys.stderr)
+        print(printable(f"stack-intel: {exc}"), file=sys.stderr)
         return 2
     except ConfigError as exc:
-        print(f"stack-intel: {exc}", file=sys.stderr)
+        print(printable(f"stack-intel: {exc}"), file=sys.stderr)
         return 1 if args.command == "config-check" else 2
     context = Context(repo_root, config)
     if handler is None:

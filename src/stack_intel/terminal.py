@@ -13,7 +13,10 @@ renderer applies it to the lines it builds from repository text, before it
 joins them. ``EscapingStream`` wraps the command line's standard output and
 error and escapes the same characters except newline and tab, so text no
 renderer passed through ``printable`` (an error message, a traceback) is
-inert too. The escapes are JSON's own, so a JSON document keeps its meaning.
+inert too. Both also break up the two command syntaxes GitHub's runner reads:
+``::`` at the start of a line, after any whitespace (the runner trims it), and
+the legacy ``##[``, which it finds anywhere in a line. The escapes are JSON's
+own, so a JSON document keeps its meaning.
 """
 
 from __future__ import annotations
@@ -26,6 +29,9 @@ from typing import TextIO
 _LINE_CONTROLS = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _STREAM_CONTROLS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")
 _SHORT_ESCAPES = {"\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r"}
+_COMMAND_START = re.compile(r"^([^\S\n]*):(?=:)", re.MULTILINE)
+_LEGACY_COMMAND = "##["
+_LEGACY_COMMAND_ESCAPED = "##\\u005b"
 
 
 def _escape(match: re.Match[str]) -> str:
@@ -33,8 +39,13 @@ def _escape(match: re.Match[str]) -> str:
     return _SHORT_ESCAPES.get(char) or f"\\u{ord(char):04x}"
 
 
+def _escape_colon(match: re.Match[str]) -> str:
+    return f"{match.group(1)}\\u003a"
+
+
 def printable(line: str) -> str:
-    return _LINE_CONTROLS.sub(_escape, line)
+    line = _LINE_CONTROLS.sub(_escape, line).replace(_LEGACY_COMMAND, _LEGACY_COMMAND_ESCAPED)
+    return _COMMAND_START.sub(_escape_colon, line)
 
 
 def printable_lines(lines: Iterable[str]) -> str:
@@ -44,10 +55,21 @@ def printable_lines(lines: Iterable[str]) -> str:
 class EscapingStream(io.TextIOBase):
     def __init__(self, stream: TextIO) -> None:
         self._stream = stream
+        # Whether the physical line written so far is only whitespace, so a
+        # write that continues it can still put `::` where the runner reads it.
+        self._line_blank = True
 
     def write(self, text: str) -> int:
-        self._stream.write(_STREAM_CONTROLS.sub(_escape, text))
+        escaped = _STREAM_CONTROLS.sub(_escape, text).replace(_LEGACY_COMMAND, _LEGACY_COMMAND_ESCAPED)
+        escaped = _COMMAND_START.sub(self._escape_command_start, escaped)
+        self._stream.write(escaped)
+        self._line_blank = ("\n" in escaped or self._line_blank) and not escaped.rpartition("\n")[2].strip()
         return len(text)
+
+    def _escape_command_start(self, match: re.Match[str]) -> str:
+        if match.start() == 0 and not self._line_blank:
+            return match.group()
+        return _escape_colon(match)
 
     def flush(self) -> None:
         self._stream.flush()

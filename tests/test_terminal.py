@@ -29,6 +29,20 @@ def test_printable_leaves_ordinary_text_alone() -> None:
     assert printable(text) == text
 
 
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [
+        ("see ##[error]x", "see ##\\u005berror]x"),
+        ("##[add-mask]y", "##\\u005badd-mask]y"),
+        ("::error::x", "\\u003a:error::x"),
+        (" \u00a0::warning::x", " \u00a0\\u003a:warning::x"),
+        ("docs/a.md:3: a::b ## [c]", "docs/a.md:3: a::b ## [c]"),
+    ],
+)
+def test_printable_breaks_up_workflow_command_syntax(raw: str, shown: str) -> None:
+    assert printable(raw) == shown
+
+
 def test_printable_lines_keeps_only_the_separators_it_adds() -> None:
     assert printable_lines(["a\nb", "c"]) == "a\\nb\nc"
 
@@ -40,8 +54,26 @@ def test_the_stream_keeps_newline_and_tab_and_escapes_the_rest() -> None:
     assert target.getvalue() == "a\tb\\r\\u001b\\u2028\n"
 
 
+def test_the_stream_breaks_up_workflow_commands_on_every_line() -> None:
+    target = io.StringIO()
+    stream = EscapingStream(target)
+    stream.write("error: gone\n::error::x\n  ::stop-commands::t ##[add-mask]y")
+    stream.write("\n")
+    assert target.getvalue() == "error: gone\n\\u003a:error::x\n  \\u003a:stop-commands::t ##\\u005badd-mask]y\n"
+
+
+def test_the_stream_reads_line_starts_across_writes() -> None:
+    target = io.StringIO()
+    stream = EscapingStream(target)
+    for text in ("a", "::kept", "\n", "  ", "::error::x", "\n"):
+        stream.write(text)
+    assert target.getvalue() == "a::kept\n  \\u003a:error::x\n"
+
+
 def test_the_stream_keeps_a_json_document_equal() -> None:
-    document = json.dumps({"text": "a\x85b\u2028c\x7f"}, ensure_ascii=False)
+    document = json.dumps(
+        {"text": "a\x85b\u2028c\x7f ##[error]x", "lines": ["::error::y"]}, ensure_ascii=False, indent=2
+    )
     target = io.StringIO()
     EscapingStream(target).write(document)
     assert json.loads(target.getvalue()) == json.loads(document)

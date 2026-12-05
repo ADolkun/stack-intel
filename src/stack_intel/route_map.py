@@ -570,7 +570,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
     try:
         result = compute_routes(repo_root, context.config)
     except RepoFilesError as exc:
-        print(f"stack-intel: {exc}", file=sys.stderr)
+        print(printable(f"stack-intel: {exc}"), file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(result, indent=2))

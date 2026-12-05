@@ -303,7 +303,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
     try:
         visible = list_repo_files(repo_root).files
     except RepoFilesError as exc:
-        print(f"stack-intel: {exc}", file=sys.stderr)
+        print(printable(f"stack-intel: {exc}"), file=sys.stderr)
         return 2
     try:
         if args.all:
@@ -329,7 +329,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
                 visible=visible,
             )
     except JsxRootError as exc:
-        print(f"stack-intel: {exc}", file=sys.stderr)
+        print(printable(f"stack-intel: {exc}"), file=sys.stderr)
         return 2
     except ToolchainUnavailable as exc:
         return _unavailable(exc.problem, as_json=args.json)

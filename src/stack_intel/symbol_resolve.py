@@ -1114,14 +1114,14 @@ def run(args: argparse.Namespace, context: Context) -> int:
         print(f"stack-intel: {exc.describe('dump symbols')}", file=sys.stderr)
         return 2
     except ToolchainUnavailable as exc:
-        print(f"stack-intel: frontend toolchain unavailable: {exc}", file=sys.stderr)
+        print(printable(f"stack-intel: frontend toolchain unavailable: {exc}"), file=sys.stderr)
         return 2
     except HelperError as exc:
         problem = exc.problem()
         print(f"stack-intel: {problem.message}. Fix: {problem.fix}", file=sys.stderr)
         return 2
     except RepoFilesError as exc:
-        print(f"stack-intel: {exc}", file=sys.stderr)
+        print(printable(f"stack-intel: {exc}"), file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(body, ensure_ascii=False))

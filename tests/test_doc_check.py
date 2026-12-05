@@ -626,6 +626,37 @@ def test_a_line_break_in_a_link_target_cannot_start_a_workflow_command(tmp_path:
     assert not [line for line in (out + err).splitlines() if line.lstrip().startswith("::")]
 
 
+LEGACY_COMMAND_LINKS = "\nSee [x](gone##[error]x) and [y](##[add-mask]y).\n"
+
+
+def test_a_legacy_workflow_command_in_a_finding_is_broken_up(tmp_path: Path) -> None:
+    repo = docs_only_repo(tmp_path / "repo")
+    append(repo / "docs" / "a.md", LEGACY_COMMAND_LINKS)
+    code, out, _ = check(repo, FakeAnalyzers())
+    assert code == 1
+    assert "##[" not in out
+    assert "##\\u005berror]x" in out and "##\\u005badd-mask]y" in out
+
+
+@pytest.mark.usefixtures("_hermetic_git")
+def test_the_cli_prints_no_workflow_command_from_doc_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from stack_intel.cli import main
+
+    repo = docs_only_repo(tmp_path / "repo")
+    append(repo / "docs" / "a.md", LEGACY_COMMAND_LINKS + "\nSee [z](gone%0A::error::z).\n")
+    git(repo, "init", "-q")
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "no-cache"))
+    assert main(["doc-check", "--repo-root", str(repo)]) == 1
+    captured = capsys.readouterr()
+    printed = captured.out + captured.err
+    assert "##[" not in printed
+    assert "##\\u005berror]x" in captured.out and "##\\u005badd-mask]y" in captured.out
+    assert "gone\\n::error::z" in captured.out
+    assert not [line for line in printed.splitlines() if line.lstrip().startswith("::")]
+
+
 def test_control_characters_in_a_doc_name_are_printed_escaped(tmp_path: Path) -> None:
     repo = docs_only_repo(tmp_path / "repo")
     write(repo / "docs" / "c\x1b[31m\n::warning::x.md", "# C\n\nSee [x](b.md#nope).\n")
