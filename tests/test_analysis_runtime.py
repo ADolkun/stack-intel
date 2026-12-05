@@ -1189,6 +1189,8 @@ def _counting_runtime(
 def test_an_extended_config_inside_the_racy_window_is_confirmed_by_its_content(
     tmp_path: Path, typescript_toolchain
 ) -> None:
+    """A racy stamp is never remembered as confirmed, so a rewrite that keeps
+    the stamp (same size, same mtime, same inode) is still caught."""
     repo = _e2e_repo(tmp_path / "repo")
     write(repo / "frontend" / "tsconfig.json", '{"extends": "./tsconfig.base.json"}\n', 1000)
     base = write(repo / "frontend" / "tsconfig.base.json", _NO_OPTIONS, 5000)
@@ -1196,9 +1198,36 @@ def test_an_extended_config_inside_the_racy_window_is_confirmed_by_its_content(
     routes = rt.get_routes()
     assert rt.status().cache["routes"] == {"loaded": True, "fresh": True}
     assert rt.get_routes() is routes
-    write(base, '{"compilerOptions": {"strict": true}}\n', 5000)
+    stamp = base.stat()
+    rewritten = '{"compilerOptions":\n{}}\n'
+    assert len(rewritten) == len(_NO_OPTIONS)
+    write(base, rewritten, 5000)
+    assert (base.stat().st_size, base.stat().st_mtime_ns, base.stat().st_ino) == (
+        stamp.st_size,
+        stamp.st_mtime_ns,
+        stamp.st_ino,
+    )
     rt.get_routes()
     assert scans == [2], "an edit inside the window is caught by content"
+
+
+@pytest.mark.usefixtures("module_git")
+@pytest.mark.parametrize(
+    ("encoding", "bom"),
+    [("utf-16-le", b"\xff\xfe"), ("utf-16-be", b"\xfe\xff"), ("utf-8", b"\xef\xbb\xbf")],
+    ids=["utf-16-le", "utf-16-be", "utf-8"],
+)
+def test_a_tsconfig_with_a_byte_order_mark_is_decoded_by_it(
+    tmp_path: Path, typescript_toolchain, encoding: str, bom: bytes
+) -> None:
+    repo = _e2e_repo(tmp_path / "repo")
+    _write_items_caller(repo, "@c/consts")
+    tsconfig = repo / "frontend" / "tsconfig.json"
+    tsconfig.write_bytes(bom + '{"compilerOptions": {"paths": {"@c/*": ["./lib/*"]}}}\n'.encode(encoding))
+    os.utime(tsconfig, (1000, 1000))
+    routes = _e2e_runtime(repo, typescript_toolchain).get_routes()
+    assert _items_callers(routes) == ["frontend/lib/a.ts", "frontend/lib/b.ts", "frontend/lib/c.ts"]
+    assert routes["diagnostics"] == []
 
 
 @pytest.mark.usefixtures("module_git")

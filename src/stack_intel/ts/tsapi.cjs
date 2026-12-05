@@ -316,6 +316,18 @@ const FS_CALLBACKS = [
   "removeFile",
 ];
 
+// The text of a file as the compiler decodes it when it reads the file itself:
+// UTF-16 by its byte order mark, otherwise UTF-8, without the mark.
+function decodeText(bytes) {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString("utf16le");
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+    const body = Buffer.from(bytes.subarray(2, 2 + ((bytes.length - 2) & ~1)));
+    return body.swap16().toString("utf16le");
+  }
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return bytes.subarray(3).toString("utf8");
+  return bytes.toString("utf8");
+}
+
 function statKind(fileName) {
   try {
     const stat = fs.statSync(fileName);
@@ -338,7 +350,7 @@ function recordingFS(serverFS, record) {
       // not found, or unreadable: the compiler sees it as missing
     }
     record.files.set(fileName, bytes && crypto.createHash("sha256").update(bytes).digest("hex"));
-    return bytes ? bytes.toString("utf8") : undefined;
+    return bytes ? decodeText(bytes) : undefined;
   };
   for (const [name, kind] of [["fileExists", "file"], ["directoryExists", "directory"]]) {
     callbacks[name] = (fileName) => {
