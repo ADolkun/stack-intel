@@ -29,7 +29,7 @@ import logging
 import os
 import posixpath
 import typing
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -43,6 +43,7 @@ from stack_intel import (
     doc_presenters,
     doc_queries,
     doc_rules,
+    limitation_sites,
     loaded_code,
     presenters,
     problems,
@@ -79,6 +80,31 @@ Name = Annotated[str, Field(min_length=1)]
 # Default row cap for list-heavy tools: an unbounded `get_db` reverse lookup or a
 # `<div>` usage scan runs to hundreds of KB, which buries the answer.
 DEFAULT_LIMIT = 50
+DEFAULT_LIMITS: Mapping[str, int] = {
+    "route_match": DEFAULT_LIMIT,
+    "route_unmatched": DEFAULT_LIMIT,
+    "di_deps": DEFAULT_LIMIT,
+    "di_reverse": DEFAULT_LIMIT,
+    "jsx_usage": DEFAULT_LIMIT,
+    "symbol_resolve": 20,
+    "doc_refs": DEFAULT_LIMIT,
+}
+# Characters a reply's text may take. It applies while `limit` is the tool's default; an explicit
+# `limit` gets exactly that many rows, and null gets every row.
+TEXT_BUDGETS: Mapping[str, int] = {
+    "route_match": 3_000,
+    "route_unmatched": 4_000,
+    "di_deps": 4_000,
+    "di_reverse": 6_000,
+    "jsx_usage": 3_000,
+    "symbol_resolve": 2_000,
+    "doc_refs": 5_000,
+    "status": 3_000,
+}
+
+
+def _budget(tool: str, limit: int | None) -> int | None:
+    return TEXT_BUDGETS[tool] if limit == DEFAULT_LIMITS[tool] else None
 
 
 class _StrictServer(MCPServer):
@@ -180,6 +206,11 @@ def _runtime() -> AnalysisRuntime:
     if runtime is None:
         raise RuntimeError("the server has no repository; start it with `stack-intel mcp`")
     return runtime
+
+
+def _sites(data: Mapping[str, Any]) -> limitation_sites.Sites:
+    """What the source says about the conditional mounts among ``data``'s limitations."""
+    return limitation_sites.read_sites(_runtime().repo_root, data.get("analysis_limitations") or ())
 
 
 # ── Responses, failures and argument validation ──────────────────────────
@@ -343,7 +374,7 @@ def di_deps(
     path: str | None = None,
     method: HttpMethod | None = None,
     match: MatchMode = "exact",
-    limit: Limit = None,
+    limit: Limit = DEFAULT_LIMITS["di_deps"],
     output_format: OutputFormat = "text",
 ) -> str:
     """FastAPI dependency chain for a route: app, router and include guards,
@@ -355,7 +386,7 @@ def di_deps(
         path: Route path ("/items"); parameter names are ignored.
         method: HTTP method (upper case); needs handler or path.
         match: "exact" (default), "suffix", "contains", or "auto".
-        limit: Max rows; default none (every row).
+        limit: Max rows; default 50, null for every row.
         output_format: "text" (default) or "json".
     """
 
@@ -376,8 +407,10 @@ def di_deps(
         if refusal := _refusal():
             return _respond(refusal, output_format)
         data = _runtime().get_di()
-        result = queries.di_deps(data, handler=handler, path=path, method=method, match=match, limit=limit)
-        return _respond(presenters.di_deps(result), output_format, data)
+        result = queries.di_deps(
+            data, handler=handler, path=path, method=method, match=match, limit=limit, sites=_sites(data)
+        )
+        return _respond(presenters.di_deps(result, budget=_budget("di_deps", limit)), output_format, data)
 
     return _run("di_deps", output_format, body)
 
@@ -385,11 +418,14 @@ def di_deps(
 @_tool
 def di_reverse(
     dep_function: Name,
-    limit: Limit = DEFAULT_LIMIT,
+    limit: Limit = DEFAULT_LIMITS["di_reverse"],
+    detail: bool = False,
     output_format: OutputFormat = "text",
 ) -> str:
     """Blast radius: every route using a dependency, labelled direct, route
-    decorator, router, app or transitive, with each handler's `def` line.
+    decorator, router, app or transitive. Compact rows by default, grouped by
+    router, each with the dependency path it goes through; `detail` adds each
+    handler's `def` line.
 
     Matches an exact module:qualname id, then an exact short name, then an exact
     alias. A name defined in several modules returns one group per definition.
@@ -399,6 +435,8 @@ def di_reverse(
             method), name or alias ("get_db"); a factory call such as
             "require_permission(X)" matches on the text before "(".
         limit: Max rows across all groups; default 50, null for every row.
+        detail: One full line per route (handler, file:line and how it reaches
+            the dependency) instead of compact rows.
         output_format: "text" (default) or "json".
     """
 
@@ -413,8 +451,10 @@ def di_reverse(
         if refusal := _refusal():
             return _respond(refusal, output_format)
         data = _runtime().get_di()
-        result = queries.di_reverse(data, dep_function, limit=limit)
-        return _respond(presenters.di_reverse(result), output_format, data)
+        result = queries.di_reverse(data, dep_function, limit=limit, sites=_sites(data))
+        return _respond(
+            presenters.di_reverse(result, detail=detail, budget=_budget("di_reverse", limit)), output_format, data
+        )
 
     return _run("di_reverse", output_format, body)
 
@@ -425,7 +465,7 @@ def route_match(
     handler: str | None = None,
     frontend_func: str | None = None,
     match: MatchMode = "exact",
-    limit: Limit = DEFAULT_LIMIT,
+    limit: Limit = DEFAULT_LIMITS["route_match"],
     output_format: OutputFormat = "text",
 ) -> str:
     """Match a frontend API call to its backend handler, or the reverse.
@@ -459,9 +499,9 @@ def route_match(
             return _respond(refusal, output_format)
         data = _runtime().get_routes()
         result = queries.route_match(
-            data, path=path, handler=handler, frontend_func=frontend_func, match=match, limit=limit
+            data, path=path, handler=handler, frontend_func=frontend_func, match=match, limit=limit, sites=_sites(data)
         )
-        return _respond(presenters.route_match(result), output_format, data)
+        return _respond(presenters.route_match(result, budget=_budget("route_match", limit)), output_format, data)
 
     return _run("route_match", output_format, body)
 
@@ -469,7 +509,7 @@ def route_match(
 @_tool
 def route_unmatched(
     side: Side = "both",
-    limit: Limit = DEFAULT_LIMIT,
+    limit: Limit = DEFAULT_LIMITS["route_unmatched"],
     output_format: OutputFormat = "text",
 ) -> str:
     """List orphaned routes: backend handlers with no frontend consumer, or
@@ -493,8 +533,10 @@ def route_unmatched(
         data = rt.get_routes()
         if (frontend_problem := rt.routes_frontend_problem()) is not None:
             return _frontend_unavailable(frontend_problem, output_format)
-        result = queries.route_unmatched(data, side=side, limit=limit)
-        return _respond(presenters.route_unmatched(result), output_format, data)
+        result = queries.route_unmatched(data, side=side, limit=limit, sites=_sites(data))
+        return _respond(
+            presenters.route_unmatched(result, budget=_budget("route_unmatched", limit)), output_format, data
+        )
 
     return _run("route_unmatched", output_format, body)
 
@@ -513,7 +555,8 @@ def status(load_counts: bool = False, output_format: OutputFormat = "text") -> s
 
     def body() -> str:
         snapshot = _runtime().status(load_counts=load_counts)
-        return _respond(presenters.status(snapshot), output_format, snapshot.analysis, banners=False)
+        reply = presenters.status(snapshot, budget=TEXT_BUDGETS["status"])
+        return _respond(reply, output_format, snapshot.analysis, banners=False)
 
     return _run("status", output_format, body)
 
@@ -522,7 +565,7 @@ def status(load_counts: bool = False, output_format: OutputFormat = "text") -> s
 def jsx_usage(
     component_name: Name,
     root: str | None = None,
-    limit: Limit = DEFAULT_LIMIT,
+    limit: Limit = DEFAULT_LIMITS["jsx_usage"],
     include_self_close: bool = True,
     include_tests: bool = False,
     output_format: OutputFormat = "text",
@@ -565,7 +608,9 @@ def jsx_usage(
             include_tests=include_tests,
             found_problems=found.problems,
         )
-        return _respond(presenters.jsx_usage(result), output_format, result.analysis)
+        return _respond(
+            presenters.jsx_usage(result, budget=_budget("jsx_usage", limit)), output_format, result.analysis
+        )
 
     return _run("jsx_usage", output_format, body)
 
@@ -576,7 +621,7 @@ def symbol_resolve(
     kind: SymbolKindArg | None = None,
     file_hint: str | None = None,
     side: Side = "both",
-    limit: Limit = DEFAULT_LIMIT,
+    limit: Limit = DEFAULT_LIMITS["symbol_resolve"],
     output_format: OutputFormat = "text",
 ) -> str:
     """Which definition a symbol name means: ranked candidates across backend
@@ -591,7 +636,7 @@ def symbol_resolve(
             variable, type_alias, interface, enum, namespace, or none (any).
         file_hint: Substring or glob of the path; matches score 1.0.
         side: "backend", "frontend", or "both" (default).
-        limit: Max rows; default 50, null for every row.
+        limit: Max rows; default 20, null for every row.
         output_format: "text" (default) or "json".
     """
 
@@ -609,7 +654,11 @@ def symbol_resolve(
         kind_filter = None if kind in (None, "none") else kind
         found = _runtime().resolve_symbol(name, side=side, kind=kind_filter, file_hint=file_hint)
         result = queries.symbol_resolution(name, found, side=side, kind=kind_filter, file_hint=file_hint, limit=limit)
-        return _respond(presenters.symbol_resolution(result), output_format, result.analysis)
+        return _respond(
+            presenters.symbol_resolution(result, budget=_budget("symbol_resolve", limit)),
+            output_format,
+            result.analysis,
+        )
 
     return _run("symbol_resolve", output_format, body)
 
@@ -620,7 +669,7 @@ def doc_refs(
     route: str | None = None,
     symbol: str | None = None,
     doc: str | None = None,
-    limit: Limit = DEFAULT_LIMIT,
+    limit: Limit = DEFAULT_LIMITS["doc_refs"],
     output_format: OutputFormat = "text",
 ) -> str:
     """Docs that mention a file, route or symbol, with the line and whether
@@ -689,7 +738,9 @@ def doc_refs(
             limit=limit,
             frontend_problems=found.frontend_problems if needs_frontend else (),
         )
-        return _respond(doc_presenters.doc_refs(result), output_format, result.analysis)
+        return _respond(
+            doc_presenters.doc_refs(result, budget=_budget("doc_refs", limit)), output_format, result.analysis
+        )
 
     return _run("doc_refs", output_format, body)
 
