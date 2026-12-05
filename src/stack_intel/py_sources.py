@@ -27,9 +27,10 @@ from collections.abc import Callable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from stack_intel import code_paths, py_escapes
-from stack_intel.ast_nodes import FunctionNode, body_nodes, literal_strings, start_position
+from stack_intel.ast_nodes import ExprCtx, FunctionNode, body_nodes, evaluated_children, literal_strings, start_position
 from stack_intel.backend_model import Binding, BindingKind, PyModule
 from stack_intel.code_paths import FileStamp, SourceFile
 from stack_intel.problems import Problem, diagnostic
@@ -354,6 +355,37 @@ class _ExecStmt:
     parent: _ExecStmt | None  # the compound statement whose block holds this one
 
 
+# How an import is lazy (PEP 810): the ``lazy`` keyword, its module listed in a
+# literal ``__lazy_modules__``, or a ``__lazy_modules__`` the analysis cannot read.
+LazyHow = Literal["keyword", "listed", "unknown"]
+
+
+@dataclass(frozen=True)
+class ImportRun:
+    """Modules an import statement runs, and where: before top-level statement
+    ``index``. A lazy import runs them at the first use of the name it binds in
+    code that runs at import (``use_line``); ``index`` is None when nothing
+    there uses it, so they run later or never. ``line`` is the import's own."""
+
+    index: int | None
+    modules: tuple[str, ...]
+    conditional: bool
+    line: int
+    lazy: LazyHow | None = None
+    use_line: int | None = None
+
+
+@dataclass(frozen=True)
+class _Load:
+    """A read of a module name in code that runs at import, with the attributes
+    read on it (``a.b.c`` reads ``("b", "c")`` on ``a``)."""
+
+    stmt: _ExecStmt
+    name: ast.Name
+    attrs: tuple[str, ...]
+    conditional: bool
+
+
 @dataclass(frozen=True)
 class _Bound:
     binding: Binding
@@ -397,6 +429,7 @@ class ModuleScope:
         }
         self._mutations: _Mutations | None = None
         self._escapes: py_escapes.Escapes | None = None
+        self._loads: list[_Load] | None = None
         for bound_list in self._by_name.values():
             bound_list.sort(key=lambda b: b.end)
         self._stars.sort(key=lambda b: b.end)
@@ -620,30 +653,164 @@ class ModuleScope:
         found.sort(key=lambda b: b.end, reverse=True)
         return [b.binding for b in found]
 
-    def import_targets(self) -> list[tuple[int, tuple[str, ...], bool, int]]:
-        """``(top-level index, modules, may be skipped, line)`` for each import that
-        runs at import, in source order. ``import a.b`` lists ``a`` then ``a.b``;
-        ``from p import x`` lists ``p`` then ``p.x`` (which is a module only when
-        ``x`` is a submodule). Relative imports are absolute here; ones that climb
-        above the package are left out. An import under a branch, loop or
-        handler may be skipped."""
-        out: list[tuple[int, tuple[str, ...], bool, int]] = []
+    def import_targets(self) -> list[ImportRun]:
+        """The modules each import that runs at import runs, in source order.
+        ``import a.b`` lists ``a`` then ``a.b``; ``from p import x`` lists ``p``
+        then ``p.x`` (which is a module only when ``x`` is a submodule). Relative
+        imports are absolute here; ones that climb above the package are left
+        out. An import under a branch, loop or handler may be skipped.
+
+        A lazy import (PEP 810) runs nothing where it stands: ``lazy import a.b``
+        runs ``a`` at the first use of ``a`` and ``a.b`` at the first use of
+        ``a.b``; ``lazy import a.b as c`` and ``lazy from p import x`` run all of
+        their modules at the first use of the name they bind."""
+        out: list[ImportRun] = []
         for exec_stmt in self._stmts:
-            targets = self._statement_imports(exec_stmt.node)
-            if targets:
-                out.append((exec_stmt.index, targets, any(exec_stmt.conditional), exec_stmt.node.lineno))
+            stmt = exec_stmt.node
+            if isinstance(stmt, ast.Import):
+                self._import_runs(exec_stmt, stmt, out)
+            elif isinstance(stmt, ast.ImportFrom):
+                self._from_import_runs(exec_stmt, stmt, out)
         return out
 
-    def _statement_imports(self, stmt: ast.stmt) -> tuple[str, ...]:
-        if isinstance(stmt, ast.Import):
-            return tuple(module for alias in stmt.names for module in _module_and_parents(alias.name))
-        if not isinstance(stmt, ast.ImportFrom):
-            return ()
+    def _import_runs(self, exec_stmt: _ExecStmt, stmt: ast.Import, out: list[ImportRun]) -> None:
+        eager: list[str] = []
+        for alias in stmt.names:
+            chain = _module_and_parents(alias.name)
+            how = self._lazy_how(exec_stmt, alias.name)
+            if how is None:
+                eager += chain
+            elif alias.asname:
+                out.append(self._lazy_run(exec_stmt, how, alias.asname, (), tuple(chain)))
+            else:
+                parts = alias.name.split(".")
+                for depth, module in enumerate(chain):
+                    run = self._lazy_run(exec_stmt, how, parts[0], tuple(parts[1 : depth + 1]), (module,), package=True)
+                    out.append(run)
+        if eager:
+            out.append(ImportRun(exec_stmt.index, tuple(eager), any(exec_stmt.conditional), stmt.lineno))
+
+    def _from_import_runs(self, exec_stmt: _ExecStmt, stmt: ast.ImportFrom, out: list[ImportRun]) -> None:
         source = self._resolve_import(stmt.level or 0, stmt.module)
         if source is None:
-            return ()
-        submodules = (f"{source}.{alias.name}" for alias in stmt.names if alias.name != "*")
-        return (*_module_and_parents(source), *submodules)
+            return
+        chain = tuple(_module_and_parents(source))
+        names = [alias for alias in stmt.names if alias.name != "*"]
+        how = self._lazy_how(exec_stmt, source) if len(names) == len(stmt.names) else None
+        if how is None:
+            submodules = tuple(f"{source}.{alias.name}" for alias in names)
+            out.append(ImportRun(exec_stmt.index, (*chain, *submodules), any(exec_stmt.conditional), stmt.lineno))
+            return
+        for alias in names:
+            out.append(
+                self._lazy_run(exec_stmt, how, alias.asname or alias.name, (), (*chain, f"{source}.{alias.name}"))
+            )
+
+    def _lazy_how(self, exec_stmt: _ExecStmt, module: str) -> LazyHow | None:
+        """How an import of ``module`` is lazy, or None when it runs where it stands."""
+        stmt = exec_stmt.node
+        if getattr(stmt, "is_lazy", 0):
+            return "keyword"
+        if (isinstance(stmt, ast.ImportFrom) and stmt.module == "__future__") or _in_try(exec_stmt):
+            return None
+        listed = self._lazy_modules(exec_stmt)
+        if listed is None or listed == "unknown":
+            return listed
+        return "listed" if module in listed else None
+
+    def _lazy_modules(self, exec_stmt: _ExecStmt) -> frozenset[str] | Literal["unknown"] | None:
+        """The ``__lazy_modules__`` an import statement sees: None when there is
+        none, "unknown" unless it is one unconditional literal list, tuple or set
+        of strings that nothing may have changed."""
+        name = "__lazy_modules__"
+        at, node = exec_stmt.index, exec_stmt.node
+        found = [b for b in self.reaching(name, at, node) if b.kind != "star_import"]
+        if not found:
+            return None
+        value = found[0].value
+        if (
+            len(found) != 1
+            or found[0].kind not in ("assign", "annotated_assign")
+            or found[0].conditional
+            or not isinstance(value, (ast.List, ast.Tuple, ast.Set))
+            or self.mutated(name, at, node)
+            or self.escaped(name, at, node)
+        ):
+            return "unknown"
+        names = literal_strings(value.elts)
+        return "unknown" if names is None else frozenset(names)
+
+    def _lazy_run(
+        self,
+        exec_stmt: _ExecStmt,
+        how: LazyHow,
+        name: str,
+        attrs: tuple[str, ...],
+        modules: tuple[str, ...],
+        *,
+        package: bool = False,
+    ) -> ImportRun:
+        """Where the modules of a lazy import run: at the first read of ``name``
+        followed by ``attrs`` that the import's binding reaches. With ``package``,
+        ``name`` is the top package of ``import a.b``: a lazily imported submodule
+        is an attribute of the package, so a read through any ``import a`` binding
+        runs it too."""
+        binding = next(b.binding for b in self._by_name.get(name, ()) if b.binding.node is exec_stmt.node)
+        end = _end(exec_stmt.node)
+        first: _Load | None = None
+        conditional = True
+        for load in self._import_time_loads():
+            if first is not None and load.stmt.index != first.stmt.index:
+                break
+            if (
+                load.name.id != name
+                or load.attrs[: len(attrs)] != attrs
+                or (load.name.lineno, load.name.col_offset) <= end
+            ):
+                continue
+            reaching = self.reaching(name, load.stmt.index, load.name)
+            refers = [
+                b for b in reaching if b is binding or (package and b.kind == "import" and b.imported_from == name)
+            ]
+            if not refers:
+                continue
+            first = first or load
+            maybe = (
+                load.conditional
+                or any(load.stmt.conditional)
+                or len(refers) != len(reaching)
+                or all(b.conditional for b in refers)
+            )
+            conditional = conditional and maybe
+        line = exec_stmt.node.lineno
+        if first is None:
+            return ImportRun(None, modules, True, line, how)
+        return ImportRun(first.stmt.index, modules, conditional, line, how, first.name.lineno)
+
+    def _import_time_loads(self) -> list[_Load]:
+        """Reads of module names in the code that runs at import, in source order.
+        Function, lambda and class bodies, generator expressions, annotations and
+        ``match`` patterns are left out: they may run later, or never."""
+        if self._loads is None:
+            loads: list[_Load] = []
+            for exec_stmt in self._stmts:
+                todo = [(root, ExprCtx()) for root in _own_expressions(exec_stmt.node)]
+                while todo:
+                    node, ctx = todo.pop()
+                    if ctx.lazy:
+                        continue
+                    if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
+                        attrs: list[str] = []
+                        base: ast.expr = node
+                        while isinstance(base, ast.Attribute):
+                            attrs.append(base.attr)
+                            base = base.value
+                        if isinstance(base, ast.Name) and base.id not in ctx.shadow:
+                            loads.append(_Load(exec_stmt, base, tuple(reversed(attrs)), ctx.conditional))
+                    todo.extend(evaluated_children(node, ctx))
+            loads.sort(key=lambda load: (load.name.lineno, load.name.col_offset))
+            self._loads = loads
+        return self._loads
 
     # ── Changes in place ─────────────────────────────────────────────────
 
@@ -779,30 +946,32 @@ def _match_captures(pattern: ast.AST) -> list[tuple[str, ast.AST]]:
     return out
 
 
-def _executed_walrus(stmt: ast.stmt) -> Iterator[ast.NamedExpr]:
-    """Walrus expressions in ``stmt``'s own expressions that bind a module name.
-
-    Nested statement bodies are separate statements; function, lambda and class
-    bodies run later or in their own namespace; annotations are evaluated lazily.
-    """
-    todo: list[ast.AST] = []
+def _own_expressions(stmt: ast.stmt) -> list[ast.AST]:
+    """The expressions a statement evaluates itself when it runs. Nested statement
+    bodies are separate statements; function and class bodies run later or in
+    their own namespace; annotations are evaluated lazily."""
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return [*stmt.decorator_list, *stmt.args.defaults, *(d for d in stmt.args.kw_defaults if d is not None)]
+    if isinstance(stmt, ast.ClassDef):
+        return [*stmt.decorator_list, *stmt.bases, *(k.value for k in stmt.keywords)]
+    if isinstance(stmt, ast.Match):
+        return [stmt.subject]
+    if isinstance(stmt, ast.TypeAlias):
+        return []
+    roots: list[ast.AST] = []
     for field_name, value in ast.iter_fields(stmt):
-        if field_name in ("body", "orelse", "finalbody", "handlers", "cases"):
-            continue
-        if field_name in ("annotation", "returns", "type_params"):
+        if field_name in ("body", "orelse", "finalbody", "handlers", "cases", "annotation", "returns", "type_params"):
             continue
         if isinstance(value, ast.AST):
-            todo.append(value)
+            roots.append(value)
         elif isinstance(value, list):
-            todo.extend(v for v in value if isinstance(v, ast.AST))
-    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        todo = [*stmt.decorator_list, *stmt.args.defaults, *(d for d in stmt.args.kw_defaults if d is not None)]
-    elif isinstance(stmt, ast.ClassDef):
-        todo = [*stmt.decorator_list, *stmt.bases, *(k.value for k in stmt.keywords)]
-    elif isinstance(stmt, ast.Match):
-        todo = [stmt.subject]
-    elif isinstance(stmt, ast.TypeAlias):
-        todo = []
+            roots.extend(v for v in value if isinstance(v, ast.AST))
+    return roots
+
+
+def _executed_walrus(stmt: ast.stmt) -> Iterator[ast.NamedExpr]:
+    """Walrus expressions in ``stmt``'s own expressions that bind a module name."""
+    todo = _own_expressions(stmt)
     while todo:
         node = todo.pop()
         if isinstance(node, ast.Lambda):
@@ -814,6 +983,18 @@ def _executed_walrus(stmt: ast.stmt) -> Iterator[ast.NamedExpr]:
         if isinstance(node, ast.arg):
             continue
         todo.extend(ast.iter_child_nodes(node))
+
+
+def _in_try(exec_stmt: _ExecStmt) -> bool:
+    """Whether a statement sits in a ``try`` body or an ``except`` handler, where
+    ``__lazy_modules__`` does not make an import lazy."""
+    child = exec_stmt
+    while child.parent is not None:
+        label = child.blocks[-1][1]
+        if isinstance(child.parent.node, (ast.Try, ast.TryStar)) and (label == "body" or label.startswith("handler")):
+            return True
+        child = child.parent
+    return False
 
 
 # ── Changes in place ─────────────────────────────────────────────────────

@@ -14,6 +14,7 @@ import pytest
 from stack_intel import include_model, router_bases, router_graph
 from stack_intel.backend_model import Located, Unknown
 from stack_intel.oracles.fastapi_cases import CASES
+from stack_intel.py_sources import PySources
 from stack_intel.router_graph import BackendBuilder, build_backend_model
 
 MAIN = "pkg.main:app"
@@ -1409,6 +1410,112 @@ def test_a_module_first_imported_under_a_branch_is_conditional(tmp_path: Path, i
     assert [(r.path, r.mount) for r in model.routes] == [("/a", "static"), ("/b", "conditional")]
     line = 5 if "\n    from" in imports else 4
     assert limits(model) == [("conditional_import", "pkg/main.py", line)]
+
+
+def build_lazy(tmp_path: Path, files: dict[str, str], lazy: dict[str, set[int]], **kwargs):
+    """``build`` with the imports on the given lines of each module marked lazy,
+    as Python 3.15 parses ``lazy import`` (PEP 810)."""
+    write(tmp_path, {"pkg/__init__.py": "", **files})
+    sources = PySources(tmp_path, "pkg", tmp_path).load()
+    for name, lines in lazy.items():
+        mod = sources.module(name)
+        assert mod is not None, name
+        for node in ast.walk(mod.tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)) and node.lineno in lines:
+                vars(node)["is_lazy"] = 1
+    kwargs.setdefault("include_model", COPY)
+    return build_backend_model(tmp_path, "pkg", MAIN, tmp_path, sources=sources, **kwargs)
+
+
+_LAZY_ROUTER = "from fastapi import APIRouter\nrouter = APIRouter()\n@router.get('/a')\ndef a(): ...\n"
+
+
+@pytest.mark.parametrize("model", [COPY, LIVE], ids=["copy", "live"])
+def test_a_lazy_import_nothing_uses_at_import_is_deferred(tmp_path: Path, model) -> None:
+    """The module, and what it imports first, runs at the first use of the name,
+    later or never: its routes are deferred, and the message names the import."""
+    built = build_lazy(
+        tmp_path,
+        {
+            "pkg/a.py": _LAZY_ROUTER,
+            "pkg/b.py": "from .a import router\nfrom . import c  # noqa\n@router.get('/b')\ndef b(): ...\n",
+            "pkg/c.py": "from .a import router\n@router.get('/c')\ndef c(): ...\n",
+            "pkg/main.py": "from fastapi import FastAPI\nfrom .a import router\nfrom . import b\n"
+            "app = FastAPI()\napp.include_router(router)\ndef later():\n    return b\n",
+        },
+        {"pkg.main": {3}},
+        include_model=model,
+    )
+    assert [(r.path, r.mount) for r in built.routes] == [("/a", "static"), ("/b", "deferred"), ("/c", "deferred")]
+    assert limits(built) == [
+        ("deferred_route_registration", "pkg/b.py", 3),
+        ("deferred_route_registration", "pkg/c.py", 2),
+    ]
+    messages = [p.message for p in built.limitations]
+    assert "the lazy import at pkg/main.py:3 imports it at the first use of the name it binds" in messages[0]
+    assert "the lazy import at pkg/main.py:3 imports pkg.b, which imports it, at the first use" in messages[1]
+
+
+def test_a_lazy_import_used_at_import_runs_its_module_there(tmp_path: Path) -> None:
+    """Used before the include, its routes are copied; used after it, FastAPI before
+    0.137 never copies them, and a live include serves them."""
+    files = {
+        "pkg/a.py": _LAZY_ROUTER,
+        "pkg/admin.py": "from fastapi import APIRouter\nrouter = APIRouter()\n@router.get('/panel')\ndef panel(): ...\n",
+        "pkg/late.py": "from .a import router\n@router.get('/late')\ndef late(): ...\n",
+        "pkg/main.py": "from fastapi import FastAPI\nfrom .a import router\nfrom . import admin, late\n"
+        "app = FastAPI()\napp.include_router(admin.router, prefix='/admin')\napp.include_router(router)\n"
+        "late.late\n",
+    }
+    copied = build_lazy(tmp_path, files, {"pkg.main": {3}})
+    assert [(r.path, r.mount) for r in copied.routes] == [("/admin/panel", "static"), ("/a", "static")]
+    assert limits(copied) == []
+    live = build_lazy(tmp_path, files, {"pkg.main": {3}}, include_model=LIVE)
+    assert [(r.path, r.mount) for r in live.routes] == [
+        ("/admin/panel", "static"),
+        ("/a", "static"),
+        ("/late", "static"),
+    ]
+
+
+def test_a_lazy_import_first_used_under_a_branch_is_conditional(tmp_path: Path) -> None:
+    model = build_lazy(
+        tmp_path,
+        {
+            "pkg/a.py": _LAZY_ROUTER,
+            "pkg/b.py": "from .a import router\n@router.get('/b')\ndef b(): ...\n",
+            "pkg/main.py": "import os\nfrom fastapi import FastAPI\nfrom .a import router\nfrom . import b\n"
+            "if os.environ.get('X'):\n    b.b\napp = FastAPI()\napp.include_router(router)\nb.b\n",
+        },
+        {"pkg.main": {4}},
+        include_model=LIVE,
+    )
+    assert [(r.path, r.mount) for r in model.routes] == [("/a", "static"), ("/b", "conditional")]
+    assert limits(model) == [("conditional_import", "pkg/main.py", 4)]
+    assert model.limitations[0].message.startswith(
+        "pkg.b is imported at the first use of the name the lazy import at pkg/main.py:4 binds, at "
+        "pkg/main.py:6, in code that may not run"
+    )
+
+
+def test_a_lazy_modules_the_analysis_cannot_read_is_reported_at_each_package_import(tmp_path: Path) -> None:
+    model = build(
+        tmp_path,
+        {
+            "pkg/a.py": _LAZY_ROUTER,
+            "pkg/b.py": "from .a import router\n@router.get('/b')\ndef b(): ...\n",
+            "pkg/main.py": "import os\n__lazy_modules__ = os.environ.get('LAZY', '').split()\n"
+            "from fastapi import FastAPI\nfrom .a import router\nimport pkg.b\n"
+            "app = FastAPI()\napp.include_router(router)\n",
+        },
+        include_model=LIVE,
+    )
+    assert [(r.path, r.mount) for r in model.routes] == [("/a", "static"), ("/b", "deferred")]
+    assert limits(model) == [
+        ("deferred_route_registration", "pkg/b.py", 2),
+        ("unresolved_lazy_modules", "pkg/main.py", 4),
+        ("unresolved_lazy_modules", "pkg/main.py", 5),
+    ]
 
 
 def test_a_long_chain_of_re_exports_resolves_without_deep_recursion(tmp_path: Path) -> None:

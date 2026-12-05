@@ -109,7 +109,12 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "a function called at import is too many calls deep, or past the call chains the analysis follows; it is not followed"
     ),
     "conditional_import": (
-        "a module is imported under a branch, loop or handler, so the route changes it makes may not happen at runtime"
+        "a module is imported under a branch, loop or handler, or first used through a lazy import in code that may "
+        "not run, so the route changes it makes may not happen at runtime"
+    ),
+    "unresolved_lazy_modules": (
+        "a module's __lazy_modules__ cannot be read, so its imports are read as lazy (they run at the first use of "
+        "the name they bind)"
     ),
     "submodule_missing": "a git submodule is not checked out, so documentation references into it are not checked",
     "frontend_definitions_unavailable": (
@@ -163,6 +168,7 @@ BACKEND_ROUTE_GAP_KINDS: frozenset[str] = frozenset(
         "recursive_router_call",
         "router_call_limit",
         "unimported_router_change",
+        "unresolved_lazy_modules",
         "library_capture_stale",
     }
 )

@@ -72,7 +72,7 @@ from stack_intel.backend_model import (
 from stack_intel.dependency_resolver import DependencyResolver
 from stack_intel.library_view import LibraryRoute, LibraryView
 from stack_intel.problems import Problem, diagnostic, limitation, partition
-from stack_intel.py_sources import PySources
+from stack_intel.py_sources import ImportRun, PySources
 from stack_intel.py_values import LocalFound, LocalLookup, ValueEvaluator, lambda_qualname, opaque_decorator
 from stack_intel.router_bases import ModuleAnalysis
 
@@ -195,6 +195,15 @@ def _passes_parameter(event: Event) -> bool:
     follows the callee's use of it, so it is not checked again, and it does not
     make the function one that changes routes."""
     return isinstance(event, RouterEscape) and event.router[0] == "param"
+
+
+def _lazy_text(run: ImportRun, place: str) -> str:
+    """The lazy import at ``place``, named by what makes it lazy, for messages."""
+    if run.lazy == "listed":
+        return f"the import at {place}, which __lazy_modules__ makes lazy,"
+    if run.lazy == "unknown":
+        return f"the import at {place}, which a __lazy_modules__ the analysis cannot read may make lazy,"
+    return f"the lazy import at {place}"
 
 
 def _module_chain(dotted: str) -> list[str]:
@@ -565,8 +574,10 @@ class _Builder:
         self._callable_names: frozenset[str] = frozenset()
         self._order: dict[tuple[str, int], int] = {}
         self._imported: set[str] = set()
-        # Module -> (importing module, line) of the import that may not run.
-        self._conditional_imports: dict[str, tuple[str, int | None]] = {}
+        # Module -> (importing module, import) of the import that may not run.
+        self._conditional_imports: dict[str, tuple[str, ImportRun]] = {}
+        # Module -> (importing module, import, module it imports) of the lazy import that runs it later or never.
+        self._lazy_imports: dict[str, tuple[str, ImportRun, str]] = {}
         self._ranks: dict[tuple, float] = {}
         self._escape_memo: dict[tuple, _Effect | None] = {}
         # Recursive calls cut while following escapes; a result reached past a cut is not memoized.
@@ -847,22 +858,42 @@ class _Builder:
         A module runs at its first import. When that import may be skipped
         (under a branch, loop or handler), or sits in a module that itself may
         not run there, the module may run at that point, later, or never: what
-        it changes is conditional (``_conditional_imports``)."""
-        counter = 0
+        it changes is conditional (``_conditional_imports``). A lazy import
+        (PEP 810) runs its modules at the first use of the name it binds; one
+        that nothing uses at import runs them later or never, so once every
+        other import has run they are walked without a position, and what they
+        and the modules they import first change is deferred (``_lazy_imports``)."""
         started: set[str] = set()
         self._conditional_imports = {}
-        # Each frame: [module or None, statement index, pending (target, may be skipped, line), statement count,
-        # imports by index]
-        stack: list[list] = [[None, 0, [(t, False, None) for t in _module_chain(app_module)], 0, {}]]
+        self._lazy_imports = {}
+        unused: list[tuple[str, str, ImportRun]] = []
+        counter = self._walk_imports(None, [(t, None) for t in _module_chain(app_module)], started, unused, 0)
+        while unused:
+            importer, target, run = unused.pop(0)
+            self._walk_imports(importer, [(target, run)], started, unused, counter, ordered=False)
+        self._imported = started
+
+    def _walk_imports(
+        self,
+        importer: str | None,
+        pending: list[tuple[str, ImportRun | None]],
+        started: set[str],
+        unused: list[tuple[str, str, ImportRun]],
+        counter: int,
+        *,
+        ordered: bool = True,
+    ) -> int:
+        # Each frame: [module, statement index, pending (target, import), statement count, imports by index]
+        stack: list[list] = [[importer, 0, pending, 0, {}]]
         while stack:
             top = stack[-1]
             if top[2]:
-                target, skippable, line = top[2].pop(0)
+                target, run = top[2].pop(0)
                 mod = self.sources.module(target)
                 if mod is not None and target not in started:
                     started.add(target)
-                    self._first_import(top[0], target, skippable, line)
-                    stack.append([target, 0, [], len(mod.tree.body), self._imports_by_index(target)])
+                    self._first_import(top[0], target, run)
+                    stack.append([target, 0, [], len(mod.tree.body), self._imports_by_index(target, unused)])
                 continue
             module = top[0]
             if module is None or top[1] >= top[3]:
@@ -872,29 +903,52 @@ class _Builder:
             if index in top[4]:
                 top[2] = top[4].pop(index)
                 continue
-            self._order[(module, index)] = counter
-            counter += 1
+            if ordered:
+                self._order[(module, index)] = counter
+                counter += 1
             top[1] += 1
-        self._imported = started
+        return counter
 
-    def _first_import(self, importer: str | None, module: str, skippable: bool, line: int | None) -> None:
-        """Record whether ``module``'s first import may not run there."""
-        if importer is None:
+    def _first_import(self, importer: str | None, module: str, run: ImportRun | None) -> None:
+        """Record whether ``module``'s first import may not run there, or runs it later or never."""
+        if importer is None or run is None:
             return
-        if importer in self._conditional_imports:
+        if importer in self._lazy_imports:
+            self._lazy_imports[module] = self._lazy_imports[importer]
+        elif run.index is None:
+            self._lazy_imports[module] = (importer, run, module)
+        elif importer in self._conditional_imports:
             self._conditional_imports[module] = self._conditional_imports[importer]
-        elif skippable:
-            self._conditional_imports[module] = (importer, line)
+        elif run.conditional:
+            self._conditional_imports[module] = (importer, run)
 
-    def _imports_by_index(self, module: str) -> dict[int, list[tuple[str, bool, int]]]:
-        """``(module imported, may be skipped, import line)`` by top-level
-        statement index, each dotted import preceded by its parent packages."""
-        by_index: dict[int, list[tuple[str, bool, int]]] = {}
-        for index, targets, conditional, line in self.sources.scope(module).import_targets():
-            by_index.setdefault(index, []).extend(
-                (t, conditional, line) for dotted in targets for t in _module_chain(dotted)
-            )
+    def _imports_by_index(
+        self, module: str, unused: list[tuple[str, str, ImportRun]]
+    ) -> dict[int, list[tuple[str, ImportRun]]]:
+        """``(module imported, import)`` by the top-level statement index where
+        it runs, each dotted import preceded by its parent packages. A lazy
+        import nothing uses at import goes to ``unused`` instead."""
+        by_index: dict[int, list[tuple[str, ImportRun]]] = {}
+        for run in self.sources.scope(module).import_targets():
+            targets = [t for dotted in run.modules for t in _module_chain(dotted)]
+            if run.lazy == "unknown" and any(self.sources.module(t) is not None for t in targets):
+                self._unknown_lazy_modules(module, run)
+            if run.index is None:
+                unused.extend((module, t, run) for t in targets)
+            else:
+                by_index.setdefault(run.index, []).extend((t, run) for t in targets)
         return by_index
+
+    def _unknown_lazy_modules(self, module: str, run: ImportRun) -> None:
+        mod = self.sources.module(module)
+        self._limit(
+            "unresolved_lazy_modules",
+            mod.rel if mod else module,
+            run.line,
+            f"__lazy_modules__ of {module} is not one literal list, tuple or set of strings that nothing changes, "
+            "so the analysis cannot tell whether this import is lazy; it is read as lazy, so the modules it "
+            "imports run at the first use of the name it binds",
+        )
 
     def _level(self, module: str, at: int | None) -> tuple:
         """Execution key of top-level statement ``at`` of ``module``."""
@@ -942,7 +996,7 @@ class _Builder:
 
     def key(self, module: str, event: Event, frame: _Frame | None, executed: bool) -> tuple:
         """Execution key of an event: keys compare in the order the events run."""
-        if not executed or event.context.lazy:
+        if not executed or event.context.lazy or self._origin(module, frame) in self._lazy_imports:
             return (INF, 1, module, event.seq)
         if frame is None:
             return (*self._level(module, self._at(module, event.call)), event.seq)
@@ -975,7 +1029,7 @@ class _Builder:
         (``escape``), no unfollowed call reaches it, and the event is not in lazy
         code. None when the event may run at import at a place the analysis does
         not know."""
-        if event.context.lazy:
+        if event.context.lazy or self._origin(module, frame) in self._lazy_imports:
             return None
         unplaced = self._unplaced()
         if frame is None:
@@ -1917,14 +1971,14 @@ class _Builder:
         origin = self._origin(module, frame)
         if origin not in self._conditional_imports or event.context.lazy:
             return
-        importer, line = self._conditional_imports[origin]
+        importer, run = self._conditional_imports[origin]
         mod = self.sources.module(importer)
         self._limit(
             "conditional_import",
             mod.rel if mod else importer,
-            line,
-            f"{origin} is imported under a branch, loop or handler at {self._import_text(origin)}, so the routes, "
-            "includes and mounts it makes may not happen at runtime; they are reported as conditional",
+            run.line,
+            f"{self._import_text(origin)}, so the routes, includes and mounts it makes may not happen at runtime; "
+            "they are reported as conditional",
         )
 
     def _event_label(self, module: str, event: Event) -> str:
@@ -2139,19 +2193,38 @@ class _Builder:
     def mount_state(self, module: str, ctx: ExecContext, frame: _Frame | None, executed: bool) -> MountState:
         """Whether code of ``module`` (run by ``frame``) runs for sure, maybe, or
         later or never: its own branch, its call chain, and whether the module
-        whose import runs it is imported under a branch."""
+        whose import runs it is imported under a branch or lazily."""
         state: MountState = "static"
-        if ctx.lazy or not executed:
+        origin = self._origin(module, frame)
+        if ctx.lazy or not executed or origin in self._lazy_imports:
             state = "deferred"
-        elif ctx.conditional or self._origin(module, frame) in self._conditional_imports:
+        elif ctx.conditional or origin in self._conditional_imports:
             state = "conditional"
         return _worst(state, frame.state) if frame is not None else state
 
+    def _file_line(self, module: str, line: int | None) -> str:
+        mod = self.sources.module(module)
+        return f"{mod.rel if mod else module}:{line if line is not None else '?'}"
+
     def _import_text(self, module: str) -> str:
-        """Where a module imported under a branch is imported, for messages."""
-        importer, line = self._conditional_imports[module]
-        mod = self.sources.module(importer)
-        return f"{mod.rel if mod else importer}:{line if line is not None else '?'}"
+        """How a module imported under a branch is imported, for messages."""
+        importer, run = self._conditional_imports[module]
+        if run.lazy is None:
+            return f"{module} is imported under a branch, loop or handler at {self._file_line(importer, run.line)}"
+        return (
+            f"{module} is imported at the first use of the name {_lazy_text(run, self._file_line(importer, run.line))} "
+            f"binds, at {self._file_line(importer, run.use_line)}, in code that may not run"
+        )
+
+    def _lazy_import_text(self, module: str) -> str:
+        """Why a module imported lazily runs later or never, for messages."""
+        importer, run, root = self._lazy_imports[module]
+        what = "it" if root == module else f"{root}, which imports it,"
+        return (
+            f"runs when {module} is imported: {_lazy_text(run, self._file_line(importer, run.line))} imports {what} "
+            "at the first use of the name it binds, and no code that runs at import uses that name, so it may run "
+            "later or never"
+        )
 
     def _site_text(self, frame: _Frame) -> str:
         mod = self.sources.module(frame.site.module)
@@ -2166,9 +2239,14 @@ class _Builder:
             and (frame is None or frame.state == "static")
             and origin in self._conditional_imports
         ):
-            return f"runs when {origin} is imported, which {self._import_text(origin)} does under a branch"
+            importer, run = self._conditional_imports[origin]
+            if run.lazy is not None:
+                return f"runs when {self._import_text(origin)}"
+            return f"runs when {origin} is imported, which {self._file_line(importer, run.line)} does under a branch"
         if ctx.lazy:
             return "sits in code that runs lazily or never (a lambda, a generator expression or an annotation)"
+        if origin in self._lazy_imports and frame is None and ctx.deferred_in is None:
+            return self._lazy_import_text(origin)
         if frame is not None and frame.state != "static" and (mount == "deferred" or not ctx.conditional):
             if frame.state == "deferred":
                 return (

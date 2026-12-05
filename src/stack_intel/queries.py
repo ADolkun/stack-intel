@@ -470,7 +470,7 @@ FRONTEND_CALL_GAPS: Mapping[str, frozenset[str]] = {
 # that matches no call. Changing a router in place, a router class that
 # overrides registration, a call chain the analysis stops following and a
 # change from a module nothing imports (it may still be imported another way)
-# can move or remove routes it counted. A mount catches every request under
+# and an import that may or may not be lazy can move or remove routes it counted. A mount catches every request under
 # its path, so one the analysis misses (any finding that may hide code, an
 # ASGI app, `host`, `routes=`) or misplaces may take the calls of routes
 # registered after it and answer 404; `mount_shadows_route` names a route a
@@ -511,6 +511,7 @@ BACKEND_ROUTE_GAPS: Mapping[str, frozenset[str]] = {
             "recursive_router_call",
             "router_call_limit",
             "unimported_router_change",
+            "unresolved_lazy_modules",
             "library_capture_stale",
         ),
         frozenset({ROUTES_CHANGED}),
