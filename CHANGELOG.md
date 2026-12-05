@@ -17,7 +17,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - The docs check `scripts` is renamed `commands`, and the reference kind `script` is renamed `command`. A config that still uses the old names fails with an error naming the new one.
 - A `package.json` that cannot be read or parsed no longer adds a `parse_failed` diagnostic (which made the run incomplete): the script references that depend on it are `not_checked`, naming the file and the error. Makefiles, mise files and `.npmrc` files are treated the same way.
 - The README is now an overview with a quickstart; the full reference moved to `docs/`, unchanged.
-- Requires markdown-it-py 4.3.0 or newer, which fixes quadratic-time parsing of crafted Markdown that could stall `doc-check`, and PyYAML 6.0.4 or newer.
+- Requires markdown-it-py 4.3.0 or newer, which fixes quadratic-time parsing of crafted Markdown that could stall `doc-check`. It also follows CommonMark more closely (code spans in link text, HTML blocks in list items, lowercase `<!doctype>`), so `doc-check` may report a reference it used to miss, or stop reporting one. PyYAML 6.0.4 or newer, the release the tests run against.
 - The `not_configured` limitation message no longer repeats the config path, which is already its `file`: `no [backend] table: route references are not checked ...`.
 
 ### Fixed
