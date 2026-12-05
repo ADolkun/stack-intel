@@ -1799,8 +1799,10 @@ def test_a_typescript_syntax_error_leaves_backend_only_routes_unconfirmed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
 ) -> None:
     """TypeScript's recovered tree can swallow the rest of a file: the unclosed
-    comment hides the `/orders` call, so `/orders` is not a confirmed orphan."""
-    broken = _CALLS_ITEMS + '/* unclosed\nexport const orders = () => apiJson("/orders");\n'
+    comment hides the `/orders` call, so `/orders` is not a confirmed orphan.
+    The URL is built so that no string names the route: that would also keep
+    it off the confirmed list."""
+    broken = _CALLS_ITEMS + '/* unclosed\nexport const orders = () => apiJson("/ord" + "ers");\n'
     _orphan_server(tmp_path, monkeypatch, typescript_toolchain, {"items.ts": broken})
     data = j(mcp_server.route_unmatched(side="both", output_format="json"))
     assert [d["kind"] for d in data["diagnostics"]] == ["typescript_syntax_error"]
