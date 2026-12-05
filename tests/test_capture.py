@@ -21,6 +21,7 @@ import test_verify
 from fixture_repo import BACKEND_ONLY_CONFIG, FRONTEND_ONLY_CONFIG, hermetic_git
 from library_fixture import checkout, lock_text
 from mcp_fixtures import write
+from test_runtime_check import LEFTOVERS, assert_gone
 
 from stack_intel import capture, cli, library_capture, runner, ts_bridge, verify
 from stack_intel import server as mcp_server
@@ -671,6 +672,23 @@ def test_a_timeout_kills_the_whole_process_group_so_a_child_holding_the_pipe_can
     else:
         os.kill(child, signal.SIGKILL)
         pytest.fail("the child that held the pipe outlived the timeout")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the app starts a POSIX sleep")
+def test_a_thread_and_a_child_the_app_leaves_running_neither_delay_the_capture_nor_outlive_it(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid_file = tmp_path / "child.pid"
+    main = repo / "backend" / "pkg" / "main.py"
+    main.write_text(LEFTOVERS.format(pid_file=str(pid_file)) + main.read_text(encoding="utf-8"), encoding="utf-8")
+    test_verify.git(repo, "add", "-A")
+    monkeypatch.setattr(runner, "TIMEOUT_S", 60)
+    began = time.monotonic()
+    code, out, err = run_capture(repo)
+    assert time.monotonic() - began < 10
+    assert code == 0, err
+    assert out == f"capture: wrote {CAPTURE_FILE}: 3 includes (5 routes), 3 dependencies\n"
+    assert_gone(int(pid_file.read_text(encoding="utf-8")))
 
 
 # ── Nothing else runs repository code ────────────────────────────────────

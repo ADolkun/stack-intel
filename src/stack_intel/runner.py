@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import BinaryIO
 
 from stack_intel.config import CaptureConfig
 from stack_intel.oracles import fastapi_oracle
@@ -56,26 +57,35 @@ def interpreter(option: Path | None, capture: CaptureConfig | None, repo_root: P
     return resolve_python(Path(capture.python), repo_root, label="[backend.capture] python", from_cwd=False)
 
 
-def _run(command: Sequence[str], cwd: str, env: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
-    """Runs ``command`` in a session of its own; on timeout the whole process group is killed, so a
-    child that inherited the output pipes cannot keep this call waiting."""
-    with subprocess.Popen(
-        command,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        cwd=cwd,
-        env=dict(env),
-        start_new_session=True,
-    ) as process:
+def _run(command: Sequence[str], cwd: Path, logs: Path, env: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
+    """Runs ``command`` in a session of its own, its output going to files in ``logs``, and waits for
+    that process alone, not for EOF on its output: a thread or child the app leaves running cannot keep
+    this call waiting. Once it exits or times out, the whole process group is killed, so no child the
+    app started outlives the run."""
+    with (logs / "stdout.txt").open("w+b") as stdout, (logs / "stderr.txt").open("w+b") as stderr:
+        process = subprocess.Popen(
+            command, stdout=stdout, stderr=stderr, cwd=cwd, env=dict(env), start_new_session=True
+        )
         try:
-            stdout, stderr = process.communicate(timeout=TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.communicate()
-            raise
-        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+            returncode = process.wait(timeout=TIMEOUT_S)
+        finally:
+            _kill_group(process.pid)
+            process.wait()
+        output = [_read(stream) for stream in (stdout, stderr)]
+    return subprocess.CompletedProcess(command, returncode, *output)
+
+
+def _kill_group(pgid: int) -> None:
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError, PermissionError:
+        # No process is left in the group; macOS reports EPERM instead when only zombies are.
+        pass
+
+
+def _read(stream: BinaryIO) -> str:
+    stream.seek(0)
+    return stream.read().decode("utf-8", errors="replace")
 
 
 def run_oracle(
@@ -89,8 +99,10 @@ def run_oracle(
             request_file = Path(tmp) / "request.json"
             request_file.write_text(json.dumps(request), encoding="utf-8")
             command += ["--capture", str(request_file)]
+        cwd = Path(tmp) / "cwd"
+        cwd.mkdir()
         try:
-            proc = _run(command, tmp, clean_environment(env))
+            proc = _run(command, cwd, Path(tmp), clean_environment(env))
         except (OSError, subprocess.SubprocessError) as exc:
             raise OracleRunError(f"could not run {python} ({type(exc).__name__}: {exc})") from exc
         if proc.returncode != 0:

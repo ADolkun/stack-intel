@@ -72,11 +72,13 @@ import json
 import os
 import re
 import sys
+import tempfile
+import traceback
 import typing
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, NoReturn
 
 ORACLES_DIR = Path(__file__).resolve().parent
 CASE_MODULES = (("fastapi_cases", "CASES"), ("fastapi_dependency_cases", "DEPENDENCY_CASES"))
@@ -972,9 +974,38 @@ def main(argv: list[str] | None = None) -> int:
 
     # The include model the analysis must use to compare with this run.
     result["fastapi_version"] = fastapi.__version__
-    args.out.write_text(json.dumps(result, indent=1, sort_keys=False) + "\n", encoding="utf-8")
+    write_atomically(args.out, json.dumps(result, indent=1, sort_keys=False) + "\n")
     return 0
 
 
+def write_atomically(path: Path, text: str) -> None:
+    """A reader sees no file or the whole of it, never a partial one."""
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False
+    ) as tmp:
+        tmp.write(text)
+    os.replace(tmp.name, path)
+
+
+def exit_without_joining_threads(run: Callable[[], int]) -> NoReturn:
+    """Exits with ``run``'s status the way ``raise SystemExit(run())`` would, but through ``os._exit``:
+    a normal exit joins non-daemon threads, so one the app started at import would keep the process
+    alive after the result is written. Exit handlers do not run."""
+    try:
+        code = run()
+    except SystemExit as exc:
+        if exc.code is None or isinstance(exc.code, int):
+            code = exc.code or 0
+        else:
+            print(exc.code, file=sys.stderr)
+            code = 1
+    except BaseException:
+        traceback.print_exc()
+        code = 1
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    exit_without_joining_threads(main)
