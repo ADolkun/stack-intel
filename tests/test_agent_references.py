@@ -147,6 +147,45 @@ def test_a_default_rule_still_applies_to_a_doc_that_is_not_an_agent_file(tmp_pat
     assert findings(repo(tmp_path, DOCS, files)) == []
 
 
+# ── A [docs] table with rules only ───────────────────────────────────────
+
+VENDOR_RULE = '\n[[docs.rules]]\npaths = ["vendor/**"]\nchecks = ["links"]\nreason = "vendored"\n'
+STALE = "Edit `src/gone.py`.\n"
+TUNED_FILES = {"src/app.py": "x = 1\n", "AGENTS.md": STALE, "vendor/lib/AGENTS.md": STALE, "docs/a.md": STALE}
+
+
+def test_a_docs_table_with_only_rules_checks_the_agent_files_and_applies_the_rules(tmp_path: Path) -> None:
+    code, out, err = run(repo(tmp_path, "[docs]" + VENDOR_RULE, TUNED_FILES))
+    assert [line.split(": ", 1)[0] for line in out] == ["AGENTS.md:1"]
+    assert code == 1, err
+
+
+def test_a_docs_table_with_only_ignore_entries_applies_them(tmp_path: Path) -> None:
+    ignore = '\n[[docs.ignore]]\nfile = "AGENTS.md"\nkind = "path"\ntext = "src/gone.py"\nreason = "kept"\n'
+    files = {"src/app.py": "x = 1\n", "AGENTS.md": STALE}
+    assert run(repo(tmp_path, "[docs]" + ignore, files))[:2] == (0, [])
+
+
+@pytest.mark.parametrize(
+    ("table", "message"),
+    [
+        ("route_prefixes = []", "missing required key 'scope' in [docs]"),
+        ("scope = []", "'scope' in [docs] must be a non-empty list"),
+    ],
+)
+def test_a_docs_table_with_other_keys_still_needs_a_scope(tmp_path: Path, table: str, message: str) -> None:
+    code, out, err = run(repo(tmp_path, f"[docs]\n{table}\n", TUNED_FILES))
+    assert (code, out) == (2, [])
+    assert message in err
+
+
+def test_a_rule_with_no_checks_is_still_invalid(tmp_path: Path) -> None:
+    rule = '\n[[docs.rules]]\npaths = ["vendor/**"]\nchecks = []\nreason = "vendored"\n'
+    code, _, err = run(repo(tmp_path, "[docs]" + rule, TUNED_FILES))
+    assert code == 2
+    assert "'checks' in [[docs.rules]] #1 must be a non-empty list" in err
+
+
 # ── Skill-relative paths ─────────────────────────────────────────────────
 
 GUIDE = ".claude/skills/x/references/guide.md"
