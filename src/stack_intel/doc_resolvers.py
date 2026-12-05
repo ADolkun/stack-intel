@@ -1396,6 +1396,12 @@ _FILE_EXTENSIONS: Mapping[str, tuple[str, ...]] = {
     "bun": (".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".mts", ".cts", ".json"),
     "uv": (),
 }
+# What makes a directory runnable as a name: how to say it, and its files besides `index` with an extension.
+_DIRECTORY_ENTRIES: Mapping[str, tuple[str, tuple[str, ...]]] = {
+    "node": ("an index file or package.json", (PACKAGE_MANIFEST,)),
+    "bun": ("an index file or package.json", (PACKAGE_MANIFEST,)),
+    "uv": ("a __main__.py", ("__main__.py",)),
+}
 _WORKSPACE_SEGMENT = r"[\w@.-]*[\w@-][\w@.-]*"
 # The workspace globs bun 1.4.5 was checked on: a path, `dir/*` or `*`.
 _WORKSPACE_GLOB_RE = re.compile(rf"\*|{_WORKSPACE_SEGMENT}(?:/{_WORKSPACE_SEGMENT})*(?:/\*)?")
@@ -1689,7 +1695,9 @@ class CommandResolver:
     def _file(self, draft: Draft, mention: CommandMention) -> Draft:
         runner = mention.runner
         extensions = _FILE_EXTENSIONS[runner]
-        sites = self._file_sites(mention.name, extensions)
+        entry_text, entry_files = _DIRECTORY_ENTRIES[runner]
+        entries = (*entry_files, *(f"index{e}" for e in extensions))
+        sites = self._file_sites(mention.name, extensions, entries)
         places = self._working_directories(draft.doc, mention)
         if mention.directory is not None and not places:
             return draft.set("skipped", f"no directory {mention.directory} in the repository", checked=False)
@@ -1702,10 +1710,9 @@ class CommandResolver:
             return draft.set("not_checked", f"found only at {found}; {_NO_DIRECTORY}", checked=False)
         where = "the repository" if mention.directory is None else _where(mention.directory)
         tried = f"no file {mention.name}"
-        if extensions:
-            tried += (
-                f" (also with {', '.join(extensions)}) and no directory of that name with an index file or package.json"
-            )
+        if extensions and not mention.name.endswith(extensions):
+            tried += f" (also with {', '.join(extensions)})"
+        tried += f" and no directory of that name with {entry_text}"
         missed = self._unproven(draft, mention, mention.name, f"{tried} in {where}")
         if missed.status != "missing":
             return missed
@@ -1719,22 +1726,19 @@ class CommandResolver:
             )
         return settled
 
-    def _file_sites(self, name: str, extensions: Sequence[str]) -> dict[str, str]:
+    def _file_sites(self, name: str, extensions: Sequence[str], entries: Sequence[str]) -> dict[str, str]:
         """Directory → the path of a file ``name`` may run as there: the name
         itself, the name with one of ``extensions``, or a directory of that name
-        holding a ``package.json`` or an ``index`` file (when the runtime has
-        extensions to try)."""
+        holding one of ``entries``."""
         repo = self.ctx.repo
         sites: dict[str, str] = {}
         for leaf in (name, *(name + e for e in extensions)):
             for path in self.ctx.by_basename.get(leaf, ()):
                 if path in repo.files:
                     sites.setdefault(posixpath.dirname(path), path)
-        if extensions:
-            entries = (PACKAGE_MANIFEST, *(f"index{e}" for e in extensions))
-            for path in self.ctx.by_basename.get(name, ()):
-                if path in repo.dirs and any(posixpath.join(path, entry) in repo.files for entry in entries):
-                    sites.setdefault(posixpath.dirname(path), path)
+        for path in self.ctx.by_basename.get(name, ()):
+            if path in repo.dirs and any(posixpath.join(path, entry) in repo.files for entry in entries):
+                sites.setdefault(posixpath.dirname(path), path)
         return sites
 
     def _uv_script(self, draft: Draft, mention: CommandMention) -> Draft:

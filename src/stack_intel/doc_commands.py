@@ -765,6 +765,7 @@ class _BunArgs:
         self.spaced = False
         self.no_script = False
         self.unknown: str | None = None
+        self.builtin_value: str | None = None
 
     @property
     def selected(self) -> bool:
@@ -772,6 +773,12 @@ class _BunArgs:
 
     def option_at(self, words: Sequence[str], index: int) -> int | None:
         """The index after the option at ``index``, None when it is not an option."""
+        after = self._option_at(words, index)
+        if after is not None and after - index == 2 and words[index + 1] in _BUN_COMMANDS:
+            self.builtin_value = self.builtin_value or words[index]
+        return after
+
+    def _option_at(self, words: Sequence[str], index: int) -> int | None:
         word = words[index]
         if not word.startswith("-") or word == "-":
             return None
@@ -839,7 +846,9 @@ def _bun(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMentio
     selected_before = args.selected
     spaced_before_run = command == "run" and args.spaced
     if command == "run":
+        builtin_before_run = args.builtin_value
         index = args.scan(words, index + 1)
+        args.builtin_value = builtin_before_run
         if index >= len(words) or words[index] == "--" or args.no_script:
             return []
     if args.parallel:
@@ -864,6 +873,9 @@ def _bun_mention(
     directory = args.directory
     if args.unknown is not None:
         return _named("bun", bare, directory, text, "unchecked", _option_reason(args.unknown))
+    if args.builtin_value is not None:
+        reason = f"bun reads the value of {args.builtin_value} as a built-in command when it names one"
+        return _named("bun", bare, directory, text, "unchecked", reason)
     if spaced_before_run:
         reason = (
             "bun reads `run` as the script name after an option value written with a space; only `--option=value` works"
@@ -872,6 +884,10 @@ def _bun_mention(
     if is_file:
         if args.selected:
             return _named("bun", bare, directory, text, "unchecked", "--filter and --workspaces run scripts, not files")
+        if args.if_present:
+            return _named(
+                "bun", bare, directory, text, "unchecked", "--if-present makes bun skip a file it does not find"
+            )
         return replace(_named("bun", bare, directory, text), kind="file")
     if not args.selected:
         return _named("bun", name, directory, text, "unproven", _BUN_REASON)

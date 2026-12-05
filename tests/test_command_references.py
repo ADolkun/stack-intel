@@ -999,8 +999,9 @@ _EXTENSIONS = {"node": ".js, .json, .node", "bun": ".ts, .tsx, .js, .mjs, .cjs, 
 
 def _none_found(name: str, runtime: str, where: str = "the repository") -> str:
     exts = _EXTENSIONS[runtime]
-    also = f" (also with {exts}) and no directory of that name with an index file or package.json" if exts else ""
-    return f"no file {name}{also} in {where}"
+    also = f" (also with {exts})" if exts and not name.endswith(tuple(exts.split(", "))) else ""
+    entry = "a __main__.py" if runtime == "uv" else "an index file or package.json"
+    return f"no file {name}{also} and no directory of that name with {entry} in {where}"
 
 
 def _may_be_created(name: str, runtime: str) -> str:
@@ -1094,6 +1095,40 @@ def _file_run(tmp_path: Path, files: Mapping[str, str], text: str, doc: str = "R
             {"x.toml": ""},
             [("not_checked", _may_be_created("x", "bun"))],
             id="bun-does-not-add-toml",
+        ),
+        pytest.param("`uv run ./pkg`", {"pkg/__main__.py": ""}, [("ok", "pkg exists")], id="uv-directory-with-main"),
+        pytest.param(
+            "`cd py && uv run ./pkg`", {"py/pkg/__main__.py": ""}, [("ok", "py/pkg exists")], id="uv-directory-after-cd"
+        ),
+        pytest.param(
+            "`uv run --directory py ./pkg`",
+            {"py/pkg/__main__.py": ""},
+            [("ok", "py/pkg exists")],
+            id="uv-directory-option",
+        ),
+        pytest.param(
+            "`cd py && uv run ./pkg`",
+            {"py/pkg/lib.py": ""},
+            [("missing", _none_found("pkg", "uv", "py"))],
+            id="uv-directory-without-main",
+        ),
+        pytest.param(
+            "`cd web && bun run --if-present ./nope`",
+            {"web/a.ts": ""},
+            [("not_checked", "--if-present makes bun skip a file it does not find")],
+            id="bun-if-present-file",
+        ),
+        pytest.param(
+            "`bun --cwd web --if-present ./nope`",
+            {"web/a.ts": ""},
+            [("not_checked", "--if-present makes bun skip a file it does not find")],
+            id="bun-if-present-file-in-a-cwd",
+        ),
+        pytest.param(
+            "`cd web && bun ./gone.ts`",
+            {"web/a.ts": ""},
+            [("missing", _none_found("gone.ts", "bun", "web"))],
+            id="the-detail-does-not-repeat-an-extension-the-name-has",
         ),
         pytest.param("`uv run x.py`", {"x.py": ""}, [("ok", "x.py exists")], id="uv-file"),
         pytest.param(
