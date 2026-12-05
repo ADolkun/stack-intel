@@ -225,10 +225,10 @@ def test_a_name_defined_again_with_a_base_elsewhere_is_not_a_head(tmp_path: Path
 
 
 def test_a_backend_root_keeps_every_class_under_it_a_head() -> None:
-    def row(name: str, file: str, *, inherits: bool = False) -> SymbolRow:
-        return SymbolRow(name, "class", None, file, 1, "python", inherits=inherits)
+    def row(name: str, file: str, *, opaque: bool = False) -> SymbolRow:
+        return SymbolRow(name, "class", None, file, 1, "python", opaque=opaque)
 
-    rows = [row("Helper", "backend/svc/tests/helpers.py", inherits=True), row("Loose", "tools/x.py")]
+    rows = [row("Helper", "backend/svc/tests/helpers.py", opaque=True), row("Loose", "tools/x.py")]
     tracked = {"backend/svc/__init__.py"}
     assert class_heads(rows, tracked, "backend/") == {"Helper"}
     assert class_heads(rows, tracked, "") == {"Helper", "Loose"}
@@ -434,7 +434,7 @@ BACKEND_FILES = {
 }
 
 
-def test_classes_under_the_backend_root_stay_heads_whatever_their_bases(tmp_path: Path) -> None:
+def test_with_a_backend_only_classes_under_its_root_are_heads(tmp_path: Path) -> None:
     repo = make_checkout(
         tmp_path / "repo",
         BACKEND_FILES,
@@ -448,5 +448,254 @@ def test_classes_under_the_backend_root_stay_heads_whatever_their_bases(tmp_path
         "Helper.MISSING": "missing",
         "Proxy.MISSING": "missing",
         "Job.MISSING": "unresolved",
-        "Plain.MISSING": "missing",
+        "Plain.MISSING": "unresolved",
     }
+
+
+def test_a_package_class_outside_the_backend_root_never_turns_unresolved_into_missing(tmp_path: Path) -> None:
+    files = {
+        **BACKEND_FILES,
+        "tools/helper/__init__.py": "",
+        "tools/helper/conf.py": "class Settings:\n    LOCAL = 1\n",
+    }
+    files["backend/service_backend/store.py"] = (
+        "class Store:\n    def __init__(self):\n        self.a = 1\n    def open(self):\n        self.conn = 2\n"
+    )
+    del files["backend/service_backend/settings.py"]
+    repo = make_checkout(
+        tmp_path / "repo",
+        files,
+        config=BACKEND_CONFIG,
+        doc="`Store.a`, `Store.conn`, `Store.nope`, `Settings.LOCAL`, `Settings.model_config`, `Settings.__name__`.",
+    )
+    assert symbol_statuses(repo) == {
+        "Store.a": "ok",
+        "Store.conn": "ok",
+        "Store.nope": "missing",
+        "Settings.LOCAL": "ok",
+        "Settings.model_config": "unresolved",
+        "Settings.__name__": "unresolved",
+    }
+
+
+# ── Classes whose attributes the index cannot list ───────────────────────
+
+ADVERSARIAL_SHAPES = """\
+import collections
+
+
+class Meta(type):
+    def __getattr__(cls, name):
+        return name
+
+
+class WithMeta(metaclass=Meta):
+    plain = 1
+
+
+class NamedBase(collections.namedtuple("NamedBase", "alpha beta")):
+    pass
+
+
+def make_base():
+    class B:
+        from_factory = 1
+    return B
+
+
+class FromFactory(make_base()):
+    pass
+
+
+def add_registry(cls):
+    cls.registry = {}
+    return cls
+
+
+@add_registry
+class Decorated:
+    pass
+
+
+def attach(cls):
+    setattr(cls, "attached", 1)
+    return cls
+
+
+@attach
+class Attached:
+    pass
+
+
+class Slotted:
+    __slots__ = ("slot_a", "slot_b")
+
+    def __init__(self, a):
+        object.__setattr__(self, "slot_a", a)
+
+
+class SetattrLoop:
+    def __init__(self, **kw):
+        for k, v in kw.items():
+            setattr(self, k, v)
+
+
+class Later:
+    pass
+
+
+Later.patched_module_level = 1
+setattr(Later, "patched_setattr", 2)
+
+
+class Nested:
+    def __init__(self):
+        def helper():
+            self.inner_set = 1
+        helper()
+
+
+class Plain:
+    def __init__(self):
+        self.x = 1
+
+
+class Props:
+    @property
+    def size(self):
+        return 1
+
+
+class PosOnly:
+    def __init__(self, /, v):
+        self.posonly_attr = v
+
+
+class DunderUser:
+    pass
+
+
+class Unpack:
+    def __init__(self):
+        (self.ua, self.ub) = (1, 2)
+        for self.loop_var in range(2):
+            pass
+
+
+class Outer:
+    class Inner:
+        def __init__(self):
+            self.deep = 1
+
+
+class Ann:
+    only_annotated: int
+
+
+class VarsUpdate:
+    def __init__(self, cfg):
+        self.__dict__.update(cfg)
+
+
+class DictWriter:
+    def fill(self, key):
+        self.__dict__[key] = 1
+
+
+class Getter:
+    def __getattribute__(self, name):
+        return name
+
+
+try:
+    from _speedups import Fast
+except ImportError:
+    class Fast:
+        pure = 1
+
+if True:
+    class Maybe:
+        pass
+"""
+
+ADVERSARIAL_MENTIONS = [
+    "WithMeta.injected", "WithMeta.anything_dynamic", "NamedBase.alpha", "FromFactory.from_factory",
+    "Decorated.registry", "Attached.attached", "Slotted.slot_a", "Slotted.slot_b", "SetattrLoop.foo",
+    "Later.patched_module_level", "Later.patched_setattr", "Nested.inner_set", "Plain.x", "Plain.shadow",
+    "Props.size", "PosOnly.posonly_attr", "DunderUser.__name__", "DunderUser.__init__", "DunderUser.__dict__",
+    "DunderUser.mro", "DunderUser.__module__", "Unpack.ua", "Unpack.loop_var", "Outer.Inner.deep", "Inner.deep",
+    "Ann.only_annotated", "VarsUpdate.anything", "DictWriter.anything", "Getter.anything", "Fast.speedup_only",
+    "Maybe.anything", "Public.reex", "Reexported.reex", "SrcThing.configured",
+]  # fmt: skip
+
+ADVERSARIAL_FILES = {
+    "pkg/__init__.py": "from .reexp import Reexported as Public\n",
+    "pkg/sub/__init__.py": "",
+    "src/srcpkg/__init__.py": "",
+    "pkg/shapes.py": ADVERSARIAL_SHAPES,
+    "pkg/reexp.py": "class Reexported:\n    def __init__(self):\n        self.reex = 1\n",
+    "src/srcpkg/mod.py": "class SrcThing:\n    def setup(self):\n        self.configured = True\n",
+    "tests/conftest.py": "class Plain:\n    shadow = 1\n",
+}
+
+
+def test_no_shape_that_adds_attributes_out_of_sight_is_ever_missing(tmp_path: Path) -> None:
+    doc = "\n".join(f"- `{mention}`" for mention in ADVERSARIAL_MENTIONS)
+    statuses = symbol_statuses(make_checkout(tmp_path / "repo", ADVERSARIAL_FILES, doc=doc))
+    assert set(statuses) == set(ADVERSARIAL_MENTIONS)
+    assert {mention for mention, status in statuses.items() if status == "missing"} == set()
+
+
+def test_what_the_index_can_see_in_those_shapes_is_still_defined_and_a_real_miss_still_fails(tmp_path: Path) -> None:
+    doc = "`Plain.x` `Nested.inner_set` `PosOnly.posonly_attr` `Unpack.loop_var` `Props.size` and `Props.nope`."
+    statuses = symbol_statuses(make_checkout(tmp_path / "repo", ADVERSARIAL_FILES, doc=doc))
+    assert statuses == {
+        "Plain.x": "ok",
+        "Nested.inner_set": "ok",
+        "PosOnly.posonly_attr": "ok",
+        "Unpack.loop_var": "ok",
+        "Props.size": "ok",
+        "Props.nope": "missing",
+    }
+
+
+def test_a_class_defined_twice_is_not_a_head(tmp_path: Path) -> None:
+    files = {
+        **PACKAGE_WITHOUT_CONFIG,
+        "src/plainpkg/a.py": "class Twice:\n    one = 1\n",
+        "src/plainpkg/b.py": "class Twice:\n    two = 2\n",
+    }
+    repo = make_checkout(tmp_path / "repo", files, doc="`Twice.one`, `Twice.two`, `Twice.three`.")
+    assert symbol_statuses(repo) == {"Twice.one": "ok", "Twice.two": "ok", "Twice.three": "unresolved"}
+
+
+def test_the_members_of_object_and_type_and_dunders_are_defined_for_a_head(tmp_path: Path) -> None:
+    repo = make_checkout(
+        tmp_path / "repo", PACKAGE, doc="`Config.__name__`, `Config.mro`, `Config.__enter__` and `Config.nope`."
+    )
+    assert symbol_statuses(repo) == {
+        "Config.__name__": "ok",
+        "Config.mro": "ok",
+        "Config.__enter__": "ok",
+        "Config.nope": "missing",
+    }
+
+
+def test_a_file_that_does_not_parse_is_read_once_until_it_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = make_checkout(tmp_path / "repo", {**PACKAGE, "tools/broken.py": "def (:\n"})
+    runtime = runtime_for(repo)
+    index = runtime.symbol_index()
+    builds: list[str] = []
+    real = symbol_resolve._index_python_file
+
+    def counting(source: symbol_resolve.SourceFile, **kwargs: bool) -> symbol_resolve._Indexed:
+        builds.append(source.rel)
+        return real(source, **kwargs)
+
+    monkeypatch.setattr(symbol_resolve, "_index_python_file", counting)
+    for _ in range(3):
+        index.python_code_words([])
+        index.python_symbols([])
+    assert builds.count("tools/broken.py") == 1

@@ -2119,7 +2119,7 @@ def test_an_edited_file_is_indexed_again_and_its_matches_change(protocol_repo: R
     assert reexported.protocols == [], "Solo lost `name`, so ReexportedBase no longer has every member"
 
 
-def test_instance_attributes_skip_nested_functions_at_every_depth() -> None:
+def test_instance_attributes_include_nested_functions_and_flag_dynamic_writes() -> None:
     tree = ast.parse(
         "class C:\n"
         "    def __init__(self):\n"
@@ -2131,7 +2131,8 @@ def test_instance_attributes_skip_nested_functions_at_every_depth() -> None:
         "        key = lambda: setattr(self, 'q', 1)\n"
     )
     [cls] = [n for n in tree.body if isinstance(n, ast.ClassDef)]
-    assert sorted(symbol_resolve._instance_attributes(cls)) == ["y", "z"]
+    attrs, dynamic = symbol_resolve._instance_attributes(cls)
+    assert (sorted(attrs), dynamic) == (["x", "y", "z"], True)
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────

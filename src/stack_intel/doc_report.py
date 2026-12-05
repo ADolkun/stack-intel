@@ -131,8 +131,8 @@ class SymbolRow:
     line: int
     language: str
     scope: str = "module"
-    # A Python class with a base other than ``object``: it may inherit members the index cannot see.
-    inherits: bool = False
+    # A Python class whose attributes the index cannot list (``symbol_resolve.PySymbol.opaque``).
+    opaque: bool = False
 
     @property
     def location(self) -> str:
@@ -271,7 +271,7 @@ def symbol_rows(symbols: Iterable[Any]) -> tuple[SymbolRow, ...]:
                     line=int(item.get("line") or 0),
                     language=str(item.get("language", "python" if str(item["file"]).endswith(".py") else "typescript")),
                     scope=str(item.get("scope", "module")),
-                    inherits=bool(item.get("inherits", False)),
+                    opaque=bool(item.get("opaque", False)),
                 )
             )
             continue
@@ -286,7 +286,7 @@ def symbol_rows(symbols: Iterable[Any]) -> tuple[SymbolRow, ...]:
                 line=symbol.line,
                 language=language,
                 scope=getattr(symbol, "scope", "module"),
-                inherits=any(base != "object" for base in getattr(symbol, "bases", ())),
+                opaque=getattr(symbol, "opaque", False),
             )
         )
         owner = f"{symbol.container}.{symbol.name}" if symbol.container else symbol.name
