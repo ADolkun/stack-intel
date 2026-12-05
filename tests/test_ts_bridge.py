@@ -1015,6 +1015,33 @@ class TestHelperSession:
             time.sleep(0.02)
         assert not _alive(child), "the helper's child outlived the timeout"
 
+    def test_a_helper_that_answers_takes_what_it_started_with_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A process the helper left running with its output closed does not hold the answer up, and still goes."""
+        pid_file = tmp_path / "child.pid"
+        script = (
+            "import json, subprocess, sys\n"
+            'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], '
+            "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            f'open({str(pid_file)!r}, "w").write(str(child.pid))\n'
+            'print(json.dumps({"protocol": 1, "mode": "facts"}))\n'
+        )
+        ts_bridge.run_helper(self._toolchain(tmp_path, monkeypatch, script), "facts", {}, timeout_s=30)
+        child = int(pid_file.read_text())
+        deadline = time.monotonic() + 5
+        while _alive(child) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not _alive(child), "the helper's child outlived the answered run"
+
+    def test_the_helper_is_told_which_process_started_it(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        script = (
+            "import json, os\n"
+            f'print(json.dumps({{"protocol": 1, "mode": "facts", "parent": os.environ[{ts_bridge.PARENT_PID_ENV!r}]}}))\n'
+        )
+        response = ts_bridge.run_helper(self._toolchain(tmp_path, monkeypatch, script), "facts", {}, timeout_s=30)
+        assert response["parent"] == str(os.getpid())
+
     def test_the_helper_leads_its_own_session(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         script = (
             "import json, os\n"

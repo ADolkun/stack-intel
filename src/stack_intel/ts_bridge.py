@@ -686,13 +686,16 @@ def run_in_own_session(
     processes of its own: the helper and the oracles run the TypeScript compiler
     as a child.
 
-    The child leads a new session, so when the wait ends early (a timeout, an
-    interrupt) the whole process group is killed. ``subprocess.run`` kills only
-    the process it started, which leaves a busy compiler running with no reader.
+    The child leads a new session, and its whole process group is killed when
+    the wait ends: early (a timeout, an interrupt), where ``subprocess.run``
+    kills only the process it started and leaves a busy compiler running with
+    no reader, and after a normal exit too, so nothing the child started
+    outlives it.
 
     A signal sent to this process's group no longer reaches the child, and no
     signal can be passed on when this process is killed outright; the scripts
-    watch for that themselves and end when their parent is gone."""
+    watch for that themselves, with ``PARENT_PID_ENV``, and end when this
+    process is gone."""
     with subprocess.Popen(
         cmd,
         stdin=subprocess.PIPE,
@@ -700,13 +703,15 @@ def run_in_own_session(
         stderr=subprocess.PIPE,
         cwd=cwd,
         creationflags=creationflags,
+        env={**os.environ, PARENT_PID_ENV: str(os.getpid())},
         start_new_session=True,
     ) as proc:
         try:
             stdout, stderr = proc.communicate(input, timeout=timeout)
-        except BaseException:
+        finally:
+            # After a normal exit the leader is reaped, but its id stays taken for as
+            # long as the group has a member, so this reaches that group or nothing.
             _kill_session(proc)
-            raise
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 

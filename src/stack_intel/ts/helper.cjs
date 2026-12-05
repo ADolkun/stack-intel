@@ -33,18 +33,37 @@ function fail(err) {
   finish(1, process.stderr, `helper: request failed: ${(err && err.stack) || err}\n`);
 }
 
+// Ends the helper once the process that started it is gone, when nobody is
+// left to read the answer.
+//
 // The bridge starts the helper in a session of its own, so a signal sent to
 // the bridge's process group does not arrive here, and a bridge that is
-// killed outright can pass nothing on. A parent id that changed is the one
-// sign a process gets that its parent is gone, and then nobody is left to
-// read the answer. The timer is unreferenced: it never keeps the helper alive.
-function exitWithParent() {
+// killed outright can pass nothing on. Two signs are left. The parent id
+// changes. And the process the bridge named in STACK_INTEL_PARENT_PID no
+// longer exists, which also holds for a bridge already gone when the helper
+// starts, and for a runtime behind a wrapper script, which stays the parent
+// after the bridge is gone. A parent id of 1 is no sign: in a container the
+// bridge can be process 1.
+function exitWithParent(killChildren) {
   const parent = process.ppid;
-  setInterval(() => {
-    if (process.ppid === parent) return;
-    killCompilers();
+  const starter = Number(process.env.STACK_INTEL_PARENT_PID) || null;
+  const gone = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (err) {
+      // EPERM: the process is there and belongs to someone else.
+      return err.code !== "EPERM";
+    }
+  };
+  const check = () => {
+    if (process.ppid === parent && (starter === null || !gone(starter))) return;
+    killChildren();
     process.exit(1);
-  }, PARENT_CHECK_MS).unref();
+  };
+  check();
+  // Unreferenced: the timer never keeps the script alive.
+  setInterval(check, PARENT_CHECK_MS).unref();
 }
 
 function loadMode(mode) {
@@ -76,7 +95,7 @@ async function handle(raw) {
 }
 
 function main() {
-  exitWithParent();
+  exitWithParent(killCompilers);
   // An error no request code awaits (a stream error, a stray rejection) leaves like any other failure.
   process.on("uncaughtException", fail);
   process.on("unhandledRejection", (err) => {

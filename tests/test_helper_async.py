@@ -477,7 +477,9 @@ def _parent(pid: int) -> int:
 
 @posix_only
 @pytest.mark.parametrize("script", ["helper.cjs", "decl_oracle.cjs", "jsx_oracle.cjs"])
+@pytest.mark.parametrize("wrapped", [False, True], ids=["started-directly", "behind-a-wrapper-that-stays-its-parent"])
 def test_a_script_ends_with_its_compiler_when_the_python_process_that_started_it_is_killed(
+    wrapped: bool,
     script: str,
     runtime: str,
     typescript_toolchain: ts_bridge.Toolchain,
@@ -489,7 +491,11 @@ def test_a_script_ends_with_its_compiler_when_the_python_process_that_started_it
     group (a client ending its MCP server) reaches neither the script nor its
     compiler, and a killed process can pass nothing on. The script waits here
     on a request that is never answered, and its compiler is stopped, so
-    neither would end by itself."""
+    neither would end by itself.
+
+    Behind a wrapper script that does not ``exec`` the runtime, the script's
+    parent is the wrapper, which lives on; what tells the script is that the
+    process named in ``STACK_INTEL_PARENT_PID`` is gone."""
     source = tmp_path / "src"
     source.mkdir()
     files = [str(f) for f in _numbered_sources(source, 1)]
@@ -502,6 +508,12 @@ def test_a_script_ends_with_its_compiler_when_the_python_process_that_started_it
     }[script]
     call = tmp_path / "call.pickle"
     toolchain = _toolchain_under(runtime, typescript_toolchain, fake)
+    if wrapped:
+        wrapper = tmp_path / "wrapper" / "runtime"
+        wrapper.parent.mkdir()
+        wrapper.write_text(f'#!/bin/sh\n"{runtime}" "$@"\nexit $?\n', encoding="utf-8")
+        wrapper.chmod(0o755)
+        toolchain = dataclasses.replace(toolchain, runtime=str(wrapper))
     call.write_bytes(pickle.dumps((toolchain, None if script == "helper.cjs" else script, arguments)))
     errors = tmp_path / "bridge-stderr.txt"
     with errors.open("wb") as stderr:
@@ -519,7 +531,7 @@ def test_a_script_ends_with_its_compiler_when_the_python_process_that_started_it
         assert bridge.poll() is None, errors.read_text(encoding="utf-8")
         (compiler,) = _compiler_pids(pid_file)
         client = _parent(compiler)
-        assert _parent(client) == bridge.pid
+        assert _parent(_parent(client) if wrapped else client) == bridge.pid
         assert os.getsid(client) != os.getsid(bridge.pid), "the group kill below does not reach the script"
     finally:
         os.killpg(bridge.pid, signal.SIGKILL)
@@ -528,6 +540,25 @@ def test_a_script_ends_with_its_compiler_when_the_python_process_that_started_it
     while (_alive(client) or _alive(compiler)) and time.monotonic() - killed < ORPHAN_GONE_WITHIN_S:
         time.sleep(0.02)
     assert (_alive(client), _alive(compiler)) == (False, False), f"{script} or its compiler outlived the Python process"
+
+
+@posix_only
+def test_a_helper_whose_starter_is_already_gone_does_no_work(
+    runtime: str, real_typescript: Path, tmp_path: Path
+) -> None:
+    """The process that started the helper can die before the helper has read
+    its parent's id, which then never changes."""
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    files = _numbered_sources(tmp_path, 1)
+    result = subprocess.run(
+        [runtime, str(ts_bridge.HELPER)],
+        input=_request("facts", real_typescript, files=[str(f) for f in files]),
+        capture_output=True,
+        timeout=EXIT_WITHIN_S,
+        env={**os.environ, ts_bridge.PARENT_PID_ENV: str(gone.pid)},
+    )
+    assert (result.returncode, result.stdout) == (1, b"")
 
 
 def test_facts_come_back_in_request_order_when_answers_do_not(
