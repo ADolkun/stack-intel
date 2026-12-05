@@ -33,7 +33,8 @@ _BRACES = re.compile(r"\{([^{}]*)\}")
 _EXTGLOB = re.compile(r"[@!+*?]\(")
 _REPEATED_GLOBSTAR = re.compile(r"(?:\*\*/)+")
 _MAX_EXPANSIONS = 64
-_MAX_LENGTH = 256
+MAX_GLOB_LENGTH = 256
+_MAX_MOVES = 100_000
 
 
 def split_globs(value: str) -> list[str]:
@@ -90,7 +91,7 @@ def _unmodelled(glob: str) -> bool:
         or _EXTGLOB.search(glob) is not None
         or "[[:" in glob
         or any(".." in match.group(1) for match in _BRACES.finditer(glob))
-        or len(glob) > _MAX_LENGTH
+        or len(glob) > MAX_GLOB_LENGTH
     )
 
 
@@ -162,7 +163,9 @@ class GlobMatcher:
     With at most two unbounded wildcards the glob runs as one regex, which
     backtracks at most quadratically. With more it runs as an NFA over the
     path once, each set of states' move on a character memoized, its
-    single-character tests the same regexes: linear, never backtracking."""
+    single-character tests the same regexes: linear, never backtracking. The
+    memo is dropped when it passes ``_MAX_MOVES`` entries, so memory stays bounded
+    however many paths a glob meets."""
 
     def __init__(self, tokens: list[_Token], engine: _Engine, fold_case: bool) -> None:
         self.tokens = tokens
@@ -212,6 +215,8 @@ class GlobMatcher:
             key = (states, char)
             moved = self.moves.get(key)
             if moved is None:
+                if len(self.moves) >= _MAX_MOVES:
+                    self.moves.clear()
                 moved = self.moves[key] = self._move(states, char)
             if not moved:
                 return False

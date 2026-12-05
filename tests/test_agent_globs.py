@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+from stack_intel import agent_globs
 from stack_intel.agent_globs import (
     _matcher,
     glob_groups,
@@ -304,3 +305,14 @@ def test_a_path_glob_with_many_wildcards_does_not_backtrack() -> None:
     assert matcher.regex is None
     assert not matcher.matches("src/" + "a" * 40 + ".txt")
     assert matcher.matches("src/" + "a" * 40 + ".py")
+
+
+def test_the_automaton_memo_stays_bounded_without_changing_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(agent_globs, "_MAX_MOVES", 500)
+    pattern = "*a" + "?" * 30 + "*b*c"
+    automaton, regex = _matcher(pattern, False, "automaton"), _matcher(pattern, False, "regex")
+    rng = random.Random(20261205)
+    for _ in range(60):
+        path = "".join(rng.choice("ab") for _ in range(120)) + rng.choice(["c", "x"])
+        assert automaton.matches(path) == regex.matches(path)
+        assert len(automaton.moves) <= 500

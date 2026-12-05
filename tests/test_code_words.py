@@ -361,3 +361,14 @@ def test_a_module_level_elif_chain_is_scanned_without_recursion() -> None:
     assert problems == []
     assert words.top is not None
     assert {"A0", f"A{count - 1}"} <= words.top.names
+
+
+def test_a_dotted_name_past_the_window_cap_is_found_by_its_windows() -> None:
+    name = ".".join(f"p{i}" for i in range(MAX_DOTTED_PARTS + 4))
+    words = plain_words(f"x = {name}")
+    assert words.has_dotted(name)
+    assert words.has_dotted(".".join(name.split(".")[2:]))
+    other = name.replace(f"p{MAX_DOTTED_PARTS + 2}", "q")
+    assert not words.has_dotted(other)
+    assert not words.has_dotted(f"{name}.more")
+    assert not plain_words(f"x = {other}").has_dotted(name)

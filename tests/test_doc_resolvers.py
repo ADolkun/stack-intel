@@ -623,6 +623,13 @@ def test_glob_alternatives_are_tried_lazily(
     assert (calls["resolve_in"], calls["_ending_with"], draft.status) == (resolved, ended, status)
 
 
+def test_a_glob_past_the_length_bound_is_not_checked(tmp_path: Path) -> None:
+    paths = PathResolver(_context(tmp_path, ["pkg/a.py"]))
+    draft = paths.path("docs/a.md", "pkg/" + "*a" * 200 + ".py", "span", 1, "code")
+    assert draft is not None
+    assert (draft.status, draft.detail) == ("not_checked", "a glob longer than 256 characters")
+
+
 # ── Symbols ──────────────────────────────────────────────────────────────
 
 

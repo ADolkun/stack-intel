@@ -360,6 +360,15 @@ def test_an_includes_glob_with_many_wildcards_is_matched_without_backtracking(tm
     assert row[2] == "ok"
 
 
+def test_an_includes_glob_past_the_length_bound_is_not_checked(tmp_path: Path) -> None:
+    files = {"mise.toml": '[task_config]\nincludes = ["tasks/' + "*a" * 200 + '*.sh"]\n', "README.md": "`mise run x`\n"}
+    (row,) = _commands(tmp_path, files)
+    assert row[2:] == (
+        "not_checked",
+        "mise.toml includes a glob longer than 256 characters, which the docs check does not expand, so its tasks are not all known",
+    )
+
+
 def test_a_toml_1_1_mise_file_is_checked_where_tomllib_reads_it(tmp_path: Path) -> None:
     files = {"mise.toml": '[tasks]\nbuild = {\n  run = "echo b",\n  description = "x",\n}\n'}
     (row,) = _commands(tmp_path, {**files, "README.md": "`mise run build`\n"})

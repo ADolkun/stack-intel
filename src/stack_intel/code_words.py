@@ -82,6 +82,11 @@ _IDENTIFIER_FIELDS: tuple[str, ...] = ("id", "attr", "arg", "name", "asname", "m
 _DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
 
+# Every window is stored, so without a cap a chain of n parts takes cubic
+# memory; qualified names are far shorter.
+MAX_DOTTED_PARTS = 10
+
+
 @dataclass(frozen=True)
 class CodeWords:
     """``words``: single identifiers. ``dotted``: dotted texts of two or more
@@ -91,6 +96,19 @@ class CodeWords:
     words: frozenset[str]
     dotted: frozenset[str]
     top: TopLevel | None = None
+
+    def has_dotted(self, name: str) -> bool:
+        """Whether a dotted text is used as written. One of more than
+        ``MAX_DOTTED_PARTS`` parts is stored only as windows, so it counts when
+        each of its windows of that length is stored; one window absent means
+        the whole chain is in no file."""
+        parts = name.split(".")
+        if len(parts) <= MAX_DOTTED_PARTS:
+            return name in self.dotted
+        return all(
+            ".".join(parts[start : start + MAX_DOTTED_PARTS]) in self.dotted
+            for start in range(len(parts) - MAX_DOTTED_PARTS + 1)
+        )
 
 
 EMPTY = CodeWords(frozenset(), frozenset())
@@ -106,11 +124,6 @@ def is_code_file(rel: str) -> bool:
 
 def is_python_file(rel: str) -> bool:
     return rel.endswith(".py")
-
-
-# Every window is stored, so without a cap a chain of n parts takes cubic
-# memory; qualified names are far shorter.
-MAX_DOTTED_PARTS = 10
 
 
 def _windows(parts: Sequence[str]) -> Iterable[str]:

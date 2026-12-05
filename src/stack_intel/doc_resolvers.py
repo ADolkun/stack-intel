@@ -22,7 +22,7 @@ from types import MappingProxyType
 from typing import NamedTuple
 from urllib.parse import unquote
 
-from stack_intel.agent_globs import path_glob
+from stack_intel.agent_globs import MAX_GLOB_LENGTH, path_glob
 from stack_intel.code_paths import is_under
 from stack_intel.code_words import BUILTIN_WORDS, CodeWords, ModuleBindings, bound_by_module, open_module
 from stack_intel.definition_files import Unreadable
@@ -550,6 +550,8 @@ class PathResolver:
         expansions = expand_braces(path)
         if expansions is None:
             return draft.set("skipped", "a brace pattern with too many alternatives", checked=False)
+        if any(has_glob(expansion) and len(expansion) > MAX_GLOB_LENGTH for expansion in expansions):
+            return draft.set("not_checked", f"a glob longer than {MAX_GLOB_LENGTH} characters", checked=False)
         # Braces enumerate files (`src/{a,b}.py`), each of which must exist;
         # the alternatives with a wildcard are one glob, which one match satisfies.
         literal = [expansion for expansion in expansions if not has_glob(expansion)]
@@ -1019,7 +1021,7 @@ class SymbolResolver:
         used = (
             mention.name in words.words or mention.name in BUILTIN_WORDS
             if len(parts) == 1
-            else mention.name in words.dotted
+            else words.has_dotted(mention.name)
         )
         if used:
             return draft.set("ok", "used in tracked code")
@@ -1386,6 +1388,11 @@ class CommandResolver:
         expansions = expand_braces(entry)
         if expansions is None:
             tasks.opaque.append(f"{config} includes {entry!r}, which expands to too many paths")
+            return
+        if any(has_glob(expanded) and len(expanded) > MAX_GLOB_LENGTH for expanded in expansions):
+            tasks.opaque.append(
+                f"{config} includes a glob longer than {MAX_GLOB_LENGTH} characters, which the docs check does not expand"
+            )
             return
         patterns = {
             posixpath.normpath(posixpath.join(base, expanded))
