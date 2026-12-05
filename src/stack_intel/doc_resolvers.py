@@ -1434,6 +1434,7 @@ class CommandResolver:
         self.workspaces = workspaces
         self.pyproject = pyproject
         self._roots: dict[str, _Root | _Selection | None] = {}
+        self._trees: dict[str, _Root | _Selection] = {}
         self._tasks: dict[tuple[str, frozenset[str]], _Tasks] = {}
         self._folded: dict[str, str] | None = None
 
@@ -1758,6 +1759,12 @@ class CommandResolver:
         if len(declaring) > 1:
             return _Selection("unknown", "several package.json files above the directory declare workspaces")
         root, declared = declaring[0]
+        if root not in self._trees:
+            self._trees[root] = self._members(root, declared)
+        return self._trees[root]
+
+    def _members(self, root: str, declared: Workspaces) -> _Root | _Selection:
+        dirs = self.ctx.manifest_dirs
         patterns = [*(declared.globs or ()), *declared.negated]
         if (
             bad := next(
