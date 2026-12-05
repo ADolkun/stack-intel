@@ -50,6 +50,9 @@ ATTEMPTS = 2
 # leaves a few percent at most. The bound sits between the two with a wide
 # margin on both sides.
 _MIN_CPU_SHARE = 0.05
+# The first call is the coldest (imports, caches), so it replaces a sample only
+# when at least this many others stay warm.
+_REPEATS_TO_COUNT_CALIBRATION = 3
 
 
 @contextmanager
@@ -118,7 +121,7 @@ def best_time[T](run: Callable[[T], object], arg: T, repeats: int = 3) -> float:
     """Best per-call CPU time over `repeats` measurements, with the collector paused."""
     with gc_paused():
         side = _Side(run, arg)
-        if side.calibration_is_a_sample:
+        if repeats >= _REPEATS_TO_COUNT_CALIBRATION and side.calibration_is_a_sample:
             side.keep_calibration()
             repeats -= 1
         for _ in range(repeats):
@@ -132,12 +135,12 @@ def best_ratio[T](run: Callable[[T], object], numerator: T, denominator: T, repe
 
     The sides are timed alternately for `repeats` rounds, so a change in
     machine load between rounds affects both. When both calibration calls are
-    already as long as a sample, they are the first round (they ran back to
-    back), and one fewer round follows.
+    already as long as a sample and `repeats` is at least 3, they are the first
+    round (they ran back to back), and one fewer round follows.
     """
     with gc_paused():
         num, den = _Side(run, numerator), _Side(run, denominator)
-        if num.calibration_is_a_sample and den.calibration_is_a_sample:
+        if repeats >= _REPEATS_TO_COUNT_CALIBRATION and num.calibration_is_a_sample and den.calibration_is_a_sample:
             num.keep_calibration()
             den.keep_calibration()
             repeats -= 1
