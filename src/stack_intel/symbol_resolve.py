@@ -544,8 +544,6 @@ _DYNAMIC_HINTS = ("setattr", "__dict__", "vars(")
 _DYNAMIC_WRITE = re.compile(r"(?:setattr|__setattr__|vars)\(|__dict__")
 # `for self.x in …`: a comprehension can hold one inside an expression, which the statement walk does not enter.
 _LOOP_RECEIVERS = re.compile(r"for\s*\(?\s*(\w+)\.")
-_SINGLE_TARGET = {ast.AnnAssign, ast.AugAssign, ast.For, ast.AsyncFor}
-_WITH = {ast.With, ast.AsyncWith}
 _NESTED_STATEMENTS: dict[type[ast.AST], tuple[str, ...]] = {
     ast.If: ("body", "orelse"),
     ast.For: ("body", "orelse"),
@@ -610,17 +608,16 @@ def _instance_attributes(node: ast.ClassDef, lines: list[str]) -> tuple[tuple[st
         stack: list[ast.AST] = list(method.body)
         while stack:
             current = stack.pop()
-            kind = type(current)
-            if kind is ast.Assign:
+            if isinstance(current, ast.Assign):
                 for target in current.targets:
                     _stored_attributes(target, receiver, found)
-            elif kind in _SINGLE_TARGET:
+            elif isinstance(current, (ast.AnnAssign, ast.AugAssign, ast.For, ast.AsyncFor)):
                 _stored_attributes(current.target, receiver, found)
-            elif kind in _WITH:
+            elif isinstance(current, (ast.With, ast.AsyncWith)):
                 for item in current.items:
                     if item.optional_vars is not None:
                         _stored_attributes(item.optional_vars, receiver, found)
-            for attribute in _NESTED_STATEMENTS.get(kind, ()):
+            for attribute in _NESTED_STATEMENTS.get(type(current), ()):
                 stack.extend(getattr(current, attribute))
     return tuple(found), dynamic
 

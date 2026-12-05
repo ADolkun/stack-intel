@@ -2131,14 +2131,14 @@ def test_instance_attributes_include_nested_functions_and_flag_dynamic_writes() 
         "        key = lambda: setattr(self, 'q', 1)\n"
     )
     [cls] = [n for n in ast.parse(source).body if isinstance(n, ast.ClassDef)]
-    attrs, dynamic = symbol_resolve._instance_attributes(cls, source.split("\n"))
+    attrs, dynamic = symbol_resolve._instance_attributes(cls, symbol_resolve.split_source_lines(source))
     assert (sorted(attrs), dynamic) == (["x", "y", "z"], True)
 
 
 def test_a_store_in_a_comprehension_target_is_still_an_instance_attribute() -> None:
     source = "class C:\n    def m(self, rows):\n        return [1 for self.last in rows]\n"
     [cls] = [n for n in ast.parse(source).body if isinstance(n, ast.ClassDef)]
-    assert symbol_resolve._instance_attributes(cls, source.split("\n")) == (("last",), False)
+    assert symbol_resolve._instance_attributes(cls, symbol_resolve.split_source_lines(source)) == (("last",), False)
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────
