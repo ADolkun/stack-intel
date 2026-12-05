@@ -369,9 +369,9 @@ def test_a_config_that_does_not_parse_leaves_its_tasks_unknown(tmp_path: Path) -
 
 
 def test_a_repository_without_mise_files_leaves_mise_commands_not_checked(tmp_path: Path) -> None:
-    assert _results(tmp_path, "README.md", "`mise run build` `mise backend:test`\n", {"x.txt": ""}) == [
-        ("mise run build", "not_checked", "the repository has no mise config"),
+    assert sorted(_results(tmp_path, "README.md", "`mise run build` `mise backend:test`\n", {"x.txt": ""})) == [
         ("mise backend:test", "not_checked", "the repository has no mise config"),
+        ("mise run build", "not_checked", "the repository has no mise config"),
     ]
 
 
