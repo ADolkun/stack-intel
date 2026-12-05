@@ -570,6 +570,22 @@ class RoutesParseFailedJson(RoutesFileFailedJson, total=False):
     kind: Literal["parse_failed"]
 
 
+class RoutesConfigFileJson(TypedDict):
+    path: str
+    sha256: str | None  # null: not found or unreadable
+
+
+class RoutesConfigProbeJson(TypedDict):
+    path: str
+    kind: Literal["file", "directory"]
+    exists: bool
+
+
+class RoutesConfigReadsJson(TypedDict):
+    files: list[RoutesConfigFileJson]
+    probes: list[RoutesConfigProbeJson]
+
+
 class RoutesResponse(TypedDict):
     """The ``routes`` response.
 
@@ -577,7 +593,10 @@ class RoutesResponse(TypedDict):
     module that is not in the program, or ``"<module>#<export>"`` when the
     module exists but does not declare that client (``"lib/api.ts#apiJson"``).
     Calls in files sent with ``is_test: true`` are returned with ``is_test``
-    set; the consumer leaves them out of matching.
+    set; the consumer leaves them out of matching. ``config_reads`` records what
+    the compiler read to build the options (the tsconfig, its ``extends``
+    chain, a package's ``package.json`` and node_modules lookups), or is null
+    when the TypeScript package has no host filesystem API.
     """
 
     protocol: Literal[1]
@@ -588,4 +607,5 @@ class RoutesResponse(TypedDict):
     limitations: list[RoutesLimitationJson]
     missing_client_modules: list[str]
     files_failed: list[RoutesFileFailedJson | RoutesParseFailedJson]
+    config_reads: RoutesConfigReadsJson | None
     timings_ms: dict[str, int]

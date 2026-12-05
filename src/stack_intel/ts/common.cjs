@@ -12,12 +12,12 @@ class ProtocolError extends Error {}
 // package.json first so a STACK_INTEL_TYPESCRIPT_DIR pointing at the wrong package
 // fails with a named error. This guards against mistakes, not against a hostile
 // directory: the package's own code runs.
-async function loadTypeScript(dir) {
+async function loadTypeScript(dir, options) {
   if (typeof dir !== "string" || dir === "") {
     throw new ProtocolError("typescript_dir must be a non-empty string");
   }
   try {
-    return await loadApi(dir);
+    return await loadApi(dir, options);
   } catch (err) {
     if (err instanceof LoadError) throw new ProtocolError(err.message);
     throw err;

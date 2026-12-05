@@ -8,6 +8,7 @@
 // (`typescript/sync`, `typescript/ast`, ...). The packages are ES modules, so
 // they are loaded with import() and everything after loading is synchronous.
 
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { createRequire } = require("module");
@@ -50,7 +51,9 @@ function readPackage(dir) {
 
 // Loads the API from the typescript package in `dir` and returns the `ts`
 // facade. Rejects a package that has no stable API with a message naming the fix.
-async function loadTypeScript(dir) {
+// With `withFS`, the facade's `serverFS` is the host filesystem API, or null
+// when the package has none.
+async function loadTypeScript(dir, { withFS = false } = {}) {
   const resolved = path.resolve(dir);
   const { pkgPath, version } = readPackage(resolved);
   const major = Number.parseInt(version, 10);
@@ -82,7 +85,16 @@ async function loadTypeScript(dir) {
   }
   const [sync, ast, is] = modules;
   if (typeof sync.API !== "function") throw new LoadError(`${resolved}: typescript/sync does not export API`);
-  return makeFacade(version, sync, ast, is);
+  return makeFacade(version, sync, ast, is, withFS ? await loadServerFS(requireFrom) : null);
+}
+
+async function loadServerFS(requireFrom) {
+  try {
+    const fsApi = await import(pathToFileURL(requireFrom.resolve("typescript/fs")).href);
+    return fsApi.serverFS || null;
+  } catch {
+    return null;
+  }
 }
 
 // The body of a function, method or namespace, or undefined when it has none.
@@ -103,7 +115,7 @@ function bodyOf(ts, node) {
   return found;
 }
 
-function makeFacade(version, sync, ast, is) {
+function makeFacade(version, sync, ast, is, serverFS) {
   const { SyntaxKind } = ast;
   const functionLike = new Set(FUNCTION_LIKE_KINDS.map((name) => {
     if (SyntaxKind[name] === undefined) throw new LoadError(`typescript ${version}: SyntaxKind.${name} is missing`);
@@ -112,6 +124,7 @@ function makeFacade(version, sync, ast, is) {
   const facade = {
     version,
     API: sync.API,
+    serverFS,
     SyntaxKind,
     NodeFlags: ast.NodeFlags,
     ScriptKind: ast.ScriptKind,
@@ -292,10 +305,77 @@ function programOptions(ts, api, tsconfig, failures) {
   };
 }
 
+const FS_CALLBACKS = [
+  "directoryExists",
+  "fileExists",
+  "getAccessibleEntries",
+  "readFile",
+  "realpath",
+  "stat",
+  "writeFile",
+  "removeFile",
+];
+
+// The text of a file as the compiler decodes it when it reads the file itself:
+// UTF-16 by its byte order mark, otherwise UTF-8, without the mark.
+function decodeText(bytes) {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString("utf16le");
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+    const body = Buffer.from(bytes.subarray(2, 2 + ((bytes.length - 2) & ~1)));
+    return body.swap16().toString("utf16le");
+  }
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return bytes.subarray(3).toString("utf8");
+  return bytes.toString("utf8");
+}
+
+function statKind(fileName) {
+  try {
+    const stat = fs.statSync(fileName);
+    return stat.isFile() ? "file" : stat.isDirectory() ? "directory" : "other";
+  } catch {
+    return null;
+  }
+}
+
+// Host callbacks that read files and answer existence probes here, recording
+// each: a file read with the SHA-256 of the bytes the compiler got (null when
+// it could not be read), a probe with its answer. The rest is the compiler's.
+function recordingFS(serverFS, record) {
+  const callbacks = Object.fromEntries(FS_CALLBACKS.map((name) => [name, serverFS.useOS]));
+  callbacks.readFile = (fileName) => {
+    let bytes = null;
+    try {
+      bytes = fs.readFileSync(fileName);
+    } catch {
+      // not found, or unreadable: the compiler sees it as missing
+    }
+    record.files.set(fileName, bytes && crypto.createHash("sha256").update(bytes).digest("hex"));
+    return bytes ? decodeText(bytes) : undefined;
+  };
+  for (const [name, kind] of [["fileExists", "file"], ["directoryExists", "directory"]]) {
+    callbacks[name] = (fileName) => {
+      const exists = statKind(fileName) === kind;
+      record.probes.set(`${kind}\0${fileName}`, { path: fileName, kind, exists });
+      return exists;
+    };
+  }
+  return callbacks;
+}
+
+// The compiler and `configReads`: every file the config reader read (the
+// tsconfig, its `extends` chain, the package.json files a package-name
+// `extends` resolves through) with the digest of what it got, and every
+// existence probe it made (the node_modules lookups of such an `extends`), so
+// the caller can tell when another read would give other options. Null when
+// the TypeScript package has no host filesystem API.
 function openCompiler(ts, req, failures) {
   // The config is read with a throwaway API: the options it yields go into the
-  // one the compiler owns.
-  const reader = new ts.API({ cwd: req.frontendRoot });
+  // one the compiler owns. Only this API records reads, so source files never
+  // pay for a callback.
+  const record = { files: new Map(), probes: new Map() };
+  const reader = new ts.API(
+    ts.serverFS ? { cwd: req.frontendRoot, fs: recordingFS(ts.serverFS, record) } : { cwd: req.frontendRoot },
+  );
   let options;
   try {
     options = programOptions(ts, reader, req.tsconfig, failures);
@@ -304,7 +384,13 @@ function openCompiler(ts, req, failures) {
   }
   const compiler = new Compiler(ts, options, req.frontendRoot, req.files);
   try {
-    return compiler.build();
+    const configReads = ts.serverFS
+      ? {
+          files: [...record.files].map(([file, sha256]) => ({ path: file, sha256 })),
+          probes: [...record.probes.values()],
+        }
+      : null;
+    return { compiler: compiler.build(), configReads };
   } catch (err) {
     compiler.close();
     throw err;
