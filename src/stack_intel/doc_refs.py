@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from stack_intel import agent_json, git_history
+from stack_intel import agent_json, doc_regions, git_history
 from stack_intel.agent_names import NO_NAMES, AgentNames, read_names
 from stack_intel.code_paths import (
     FileStamp,
@@ -57,7 +57,7 @@ from stack_intel.code_words import (
 )
 from stack_intel.definition_files import Unreadable, unreadable
 from stack_intel.doc_commands import PACKAGE_MANIFEST, CommandMention, command_mentions, fence_command_mentions
-from stack_intel.doc_fixes import FixBuilder
+from stack_intel.doc_fixes import STALE_FIX, FixBuilder
 from stack_intel.doc_report import (
     ConfigFinding,
     DocEntry,
@@ -558,6 +558,8 @@ class _Run:
             facts = self.facts(doc)
             checks = self.config.checks_for(doc)
             drafts[doc] = self._doc_drafts(doc, facts, checks, routes) if facts is not None else []
+            if facts is not None:
+                drafts[doc].extend(self._region_drafts(doc, facts))
             if self.config.describes_other_project(doc):
                 self._unproven_in_skill(doc, drafts[doc])
         json_docs = []
@@ -639,7 +641,64 @@ class _Run:
             problems=tuple(problems),
             config=self.config,
             package_bindings=self.ctx.package_bindings,
+            file_references=self._generated_files(),
         )
+
+    def _region_drafts(self, doc: str, facts: DocFacts) -> list[Draft]:
+        """One reference per generated region, ``ok`` or ``stale``, and one
+        ``invalid_region`` per marker problem. A kind nothing is generated for here is not compared."""
+        out: list[Draft] = []
+        for region in facts.regions:
+            status = doc_regions.state(region, self.config.generated)
+            if status is not None:
+                detail = "differs from what stack-intel generates for this repository" if status == "stale" else None
+                out.append(
+                    Draft(doc, region.begin, "region", f"{region.kind} region", "html", status=status, detail=detail)
+                )
+        out.extend(
+            Draft(
+                doc,
+                problem.line,
+                "region",
+                "marker",
+                "html",
+                status="invalid_region",
+                detail=problem.message,
+                fix=problem.fix,
+            )
+            for problem in facts.region_problems
+        )
+        return out
+
+    def _generated_files(self) -> tuple[Reference, ...]:
+        """One reference per generated file that is in the checkout (the agent
+        cards): ``ok`` when it holds what is generated, else ``stale``."""
+        root = self.repo.repo_root
+        found: list[Reference] = []
+        for rel, expected in self.config.generated.files:
+            if rel not in self.repo.files:
+                continue
+            try:
+                same = read_regular_text(root / rel, root) == expected
+            except UnicodeDecodeError:
+                same = False
+            except OSError:
+                continue
+            found.append(
+                Reference(
+                    doc=rel,
+                    line=1,
+                    kind="region",
+                    text=rel,
+                    context="html",
+                    target=None,
+                    status="ok" if same else "stale",
+                    detail=None if same else "differs from what stack-intel generates for this repository",
+                    checked=True,
+                    fix=None if same else STALE_FIX,
+                )
+            )
+        return tuple(found)
 
     def _not_configured(self, scope: Sequence[str]) -> list[Problem]:
         """One limitation per side the config lacks, when some doc in ``scope``
@@ -765,7 +824,7 @@ class _Run:
         skill's own directory can fail."""
         skill = self.config.skill_dir(doc) or ""
         for draft in drafts:
-            if draft.status not in BROKEN_STATUSES:
+            if draft.status not in BROKEN_STATUSES or draft.kind == "region":
                 continue
             if draft.kind == "link" and draft.target is not None and is_under(draft.target, skill):
                 continue

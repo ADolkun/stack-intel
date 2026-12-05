@@ -52,6 +52,7 @@ _SHOWN_HEADINGS = 5
 _SHOWN_CANDIDATES = 5
 _RENAME_HOPS = 5
 _NEEDS_ESCAPE_RE = re.compile(r"[ %#?<>\[\]()]")
+STALE_FIX = "run stack-intel doc-sync"
 _REMOVE_OR_IGNORE = "remove the mention, or ignore it with a reason in [[docs.ignore]]"
 
 
@@ -109,6 +110,8 @@ class FixBuilder:
             ("route", "ambiguous"): self._ambiguous,
             ("symbol", "missing"): self._symbol,
             ("command", "missing"): self._command,
+            ("region", "stale"): lambda draft: STALE_FIX,
+            ("region", "invalid_region"): lambda draft: draft.fix or "fix or delete the marker",
         }
 
     def apply(self, drafts: Iterable[Draft]) -> None:
