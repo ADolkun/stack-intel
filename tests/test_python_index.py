@@ -100,7 +100,8 @@ def test_doc_check_exits_1_on_a_planted_missing_attribute_without_a_backend(
     assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
     out, err = capsys.readouterr()
     assert out.splitlines() == [
-        "docs/guide.md:3: symbol not found: Config.MISSING_KEY (no definition in the symbol index and no use in tracked code)"
+        "docs/guide.md:3: symbol not found: Config.MISSING_KEY (no definition in the symbol index and no use in tracked code)."
+        " Fix: remove the mention, or ignore it with a reason in [[docs.ignore]]"
     ]
     assert "INCOMPLETE" not in err
 
