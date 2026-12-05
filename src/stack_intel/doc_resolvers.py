@@ -1317,6 +1317,9 @@ class SymbolResolver:
         draft = self._defined(draft, name, kinds)
         return draft if draft.status == "ok" else None
 
+    def _python_defined(self, name: str) -> bool:
+        return any(row.language == "python" for row in self.ctx.by_name.get(name, ()))
+
     def _defined(self, draft: Draft, name: str, kinds: tuple[str, ...]) -> Draft:
         found = self.agents().find(name, kinds)
         if found is None:
@@ -1373,10 +1376,11 @@ class SymbolResolver:
             )
         if tier == "B":
             return draft.set("unresolved", "no definition in the symbol index and no use in tracked code")
-        if len(parts) > 1 and parts[0] in self.ctx.member_classes and parts[0] not in self.ctx.python_classes:
-            # `Class.Attr` is tier A by its CamelCase end, but only a head's attributes are proven.
+        if not self.ctx.config.backend_configured and any(self._python_defined(part) for part in parts[:-1]):
+            # `Box.Attr`, `pkg.m.Box.Attr`, `Alias.Attr`: tier A by the CamelCase end, but without a
+            # backend no definition's attributes are proven, only a module's top-level bindings.
             return draft.set(
-                "unresolved", "an attribute of a class whose attributes the index does not all see", checked=False
+                "unresolved", "an attribute of a definition whose attributes the index does not all see", checked=False
             )
         # No submodule exemption: backend code imports and names what it uses
         # from a submodule, so a name the docs share with it resolves through

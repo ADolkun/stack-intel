@@ -805,3 +805,19 @@ def test_with_a_backend_a_planted_missing_attribute_fails(tmp_path: Path, capsys
     capsys.readouterr()
     assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
     assert "symbol not found: Config.MISSING_KEY" in capsys.readouterr().out
+
+
+def test_a_camelcase_attribute_of_any_python_definition_is_unresolved_but_a_module_still_proves_its_names(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "pkg/__init__.py": "",
+        "pkg/m.py": (
+            "class Box:\n    def __init__(self):\n        self.present = 1\n\n\n"
+            "class Outer:\n    class Inner:\n        pass\n\n\nAlias = Box\n"
+        ),
+    }
+    mentions = ["pkg.m.Box.RemovedThing", "m.Box.RemovedThing", "Alias.RemovedThing", "Outer.Inner.RemovedThing"]
+    doc = "\n".join(f"- `{mention}`" for mention in [*mentions, "pkg.m.Box", "pkg.m.GoneThing"])
+    statuses = symbol_statuses(make_checkout(tmp_path / "repo", files, doc=doc))
+    assert statuses == {**dict.fromkeys(mentions, "unresolved"), "pkg.m.Box": "ok", "pkg.m.GoneThing": "missing"}
