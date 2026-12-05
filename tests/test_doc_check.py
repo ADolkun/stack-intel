@@ -63,6 +63,8 @@ B_MD = """\
 ## The part
 """
 
+ORPHAN_FIX = ". Fix: link docs/orphan.md from docs/README.md or from a page reachable from it"
+
 
 def fixture_repo(root: Path) -> Path:
     make_repo(root)
@@ -113,21 +115,28 @@ def _plant_make_typo(repo: Path) -> None:
     [
         (
             lambda repo: append(repo / "docs" / "a.md", "\nOld code was in `backend/gone.py`.\n"),
-            "docs/a.md:9: stale path: backend/gone.py (not found under the repository root)",
+            "docs/a.md:9: stale path: backend/gone.py (not found under the repository root). "
+            "Fix: remove the mention, or restore backend/gone.py",
         ),
         (
             lambda repo: append(repo / "docs" / "a.md", "\nSee [x](b.md#nope).\n"),
-            "docs/a.md:9: broken anchor: b.md#nope (no heading or id in docs/b.md)",
+            "docs/a.md:9: broken anchor: b.md#nope (no heading or id in docs/b.md). "
+            "Fix: the target's headings are: #reference, #the-part",
         ),
         (
             lambda repo: append(repo / "docs" / "a.md", "\nRemove one with `DELETE /items/{item_id}`.\n"),
-            "docs/a.md:9: route not found: DELETE /items/{item_id} (not in the analyzed backend routes)",
+            "docs/a.md:9: route not found: DELETE /items/{item_id} (not in the analyzed backend routes). "
+            "Fix: remove the mention, or add the route",
         ),
         (
             lambda repo: write(repo / "docs" / "orphan.md", "# Orphan\n"),
-            "docs/orphan.md:1: orphaned doc: not reachable from docs/README.md",
+            "docs/orphan.md:1: orphaned doc: not reachable from docs/README.md. "
+            "Fix: link docs/orphan.md from docs/README.md or from a page reachable from it",
         ),
-        (_plant_make_typo, "docs/a.md:9: command not found: make lnt (Makefile defines no target 'lnt')"),
+        (
+            _plant_make_typo,
+            "docs/a.md:9: command not found: make lnt (Makefile defines no target 'lnt'). Fix: did you mean make lint?",
+        ),
     ],
     ids=["stale-path", "broken-anchor", "removed-route", "orphaned-doc", "missing-make-target"],
 )
@@ -179,7 +188,7 @@ def test_an_incomplete_report_with_findings_still_exits_2(repo: Path) -> None:
     fakes.di = di_result(complete=False, diagnostics=[read_failed(MAIN_FILE)])
     code, out, _ = check(repo, fakes)
     assert code == 2
-    assert "docs/orphan.md:1: orphaned doc: not reachable from docs/README.md" in out.splitlines()
+    assert f"docs/orphan.md:1: orphaned doc: not reachable from docs/README.md{ORPHAN_FIX}" in out.splitlines()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
@@ -213,7 +222,10 @@ def test_a_doc_symlinked_inside_the_repository_is_checked_under_its_own_name(rep
     code, out, err = check(repo, fixture_fakes())
     assert (code, out.splitlines()) == (
         1,
-        ["docs/shared.md:3: stale path: backend/gone.py (not found under the repository root)"],
+        [
+            "docs/shared.md:3: stale path: backend/gone.py (not found under the repository root). "
+            "Fix: remove the mention, or restore backend/gone.py"
+        ],
     ), err
 
 
@@ -250,6 +262,7 @@ def test_json_output_carries_findings_counts_and_the_analysis(repo: Path) -> Non
             "status": "orphaned",
             "text": "docs/orphan.md",
             "message": "orphaned doc: not reachable from docs/README.md",
+            "fix": "link docs/orphan.md from docs/README.md or from a page reachable from it",
         }
     ]
     assert (body["finding_count"], body["doc_count"]) == (1, 4)
@@ -334,7 +347,7 @@ def test_agent_findings_print_with_the_docs_findings_in_file_order(tmp_path: Pat
             ".claude/rules/api.md:3: paths glob 'backend/gone/**' matches no git-visible file",
             "AGENTS.md:7: instruction map globs for 'api' differ from the paths in .claude/rules/api.md "
             "(only in the map: backend/**; only in the rule: backend/gone/**)",
-            "docs/orphan.md:1: orphaned doc: not reachable from docs/README.md",
+            f"docs/orphan.md:1: orphaned doc: not reachable from docs/README.md{ORPHAN_FIX}",
         ],
     )
 
@@ -540,18 +553,29 @@ def test_end_to_end_a_clean_checkout_exits_0(tmp_path: Path) -> None:
     [
         (
             _delete_named_file,
-            "docs/a.md:3: stale path: backend/service_backend/items.py (not found under the repository root)",
+            "docs/a.md:3: stale path: backend/service_backend/items.py (not found under the repository root). "
+            "Fix: remove the mention, or restore backend/service_backend/items.py",
         ),
-        (_rename_linked_heading, "docs/a.md:7: broken anchor: b.md#the-part (no heading or id in docs/b.md)"),
+        (
+            _rename_linked_heading,
+            "docs/a.md:7: broken anchor: b.md#the-part (no heading or id in docs/b.md). "
+            "Fix: the target's headings are: #reference, #another-part",
+        ),
         (
             _delete_named_route,
-            "docs/a.md:5: route not found: DELETE /items/{item_id} (not in the analyzed backend routes)",
+            "docs/a.md:5: route not found: DELETE /items/{item_id} (not in the analyzed backend routes). "
+            "Fix: remove the mention, or add the route",
         ),
         (
             _rename_named_route,
-            "docs/a.md:5: route not found: DELETE /items/{item_id} (not in the analyzed backend routes)",
+            "docs/a.md:5: route not found: DELETE /items/{item_id} (not in the analyzed backend routes). "
+            "Fix: remove the mention, or add the route",
         ),
-        (_unlink_doc, "docs/c.md:1: orphaned doc: not reachable from docs/README.md"),
+        (
+            _unlink_doc,
+            "docs/c.md:1: orphaned doc: not reachable from docs/README.md. "
+            "Fix: link docs/c.md from docs/README.md or from a page reachable from it",
+        ),
     ],
     ids=["deleted-file", "renamed-heading", "deleted-route", "renamed-route", "unlinked-doc"],
 )
@@ -595,7 +619,10 @@ def test_end_to_end_react_router_pages_resolve_bare_paths(
     git(repo, "add", "-A")
     code, out, err = run_cli(repo, env)
     assert code == 1, err
-    assert out.splitlines() == ["docs/a.md:9: route not found: /groups/{id}/edit (not in the analyzed backend routes)"]
+    assert out.splitlines() == [
+        "docs/a.md:9: route not found: /groups/{id}/edit (not in the analyzed backend routes). "
+        "Fix: remove the mention, or add the route"
+    ]
 
 
 @pytest.mark.usefixtures("_hermetic_git")
@@ -642,7 +669,13 @@ def test_docs_only_a_broken_link_exits_1_with_its_line(tmp_path: Path) -> None:
     repo = docs_only_repo(tmp_path / "repo")
     append(repo / "docs" / "a.md", "\nSee [x](b.md#nope).\n")
     code, out, _ = check(repo, FakeAnalyzers())
-    assert (code, out.splitlines()) == (1, ["docs/a.md:9: broken anchor: b.md#nope (no heading or id in docs/b.md)"])
+    assert (code, out.splitlines()) == (
+        1,
+        [
+            "docs/a.md:9: broken anchor: b.md#nope (no heading or id in docs/b.md). "
+            "Fix: the target's headings are: #reference, #the-part"
+        ],
+    )
 
 
 def test_a_line_break_in_a_link_target_cannot_start_a_workflow_command(tmp_path: Path) -> None:
@@ -653,7 +686,8 @@ def test_a_line_break_in_a_link_target_cannot_start_a_workflow_command(tmp_path:
         1,
         [
             "docs/a.md:9: broken link: gone\\n::error file=README.md,line=1::Injected "
-            "(docs/gone\\n::error file=README.md,line=1::Injected does not exist)"
+            "(docs/gone\\n::error file=README.md,line=1::Injected does not exist). "
+            "Fix: remove the mention, or restore docs/gone\\n::error file=README.md,line=1::Injected"
         ],
     )
     assert not [line for line in (out + err).splitlines() if line.lstrip().startswith("::")]
@@ -696,7 +730,10 @@ def test_control_characters_in_a_doc_name_are_printed_escaped(tmp_path: Path) ->
     code, out, _ = check(repo, FakeAnalyzers())
     assert (code, out.splitlines()) == (
         1,
-        ["docs/c\\u001b[31m\\n::warning::x.md:3: broken anchor: b.md#nope (no heading or id in docs/b.md)"],
+        [
+            "docs/c\\u001b[31m\\n::warning::x.md:3: broken anchor: b.md#nope (no heading or id in docs/b.md). "
+            "Fix: the target's headings are: #reference, #the-part"
+        ],
     )
 
 
@@ -720,7 +757,10 @@ def test_a_full_config_fails_on_the_same_route(repo: Path) -> None:
     code, out, _ = check(repo, fixture_fakes())
     assert (code, out.splitlines()) == (
         1,
-        ["docs/a.md:9: route not found: GET /api/x (not in the analyzed backend routes)"],
+        [
+            "docs/a.md:9: route not found: GET /api/x (not in the analyzed backend routes). "
+            "Fix: remove the mention, or add the route"
+        ],
     )
 
 
@@ -839,3 +879,36 @@ def test_a_missing_table_other_than_docs_is_not_taken_for_one(repo: Path, monkey
     code, out, err = check(repo, fixture_fakes())
     assert (code, out) == (2, "")
     assert "internal error: NotConfigured: .stack-intel/config.toml has no [backend] table" in err
+
+
+# ── Default rules ────────────────────────────────────────────────────────
+
+
+def _add_changelog(repo: Path) -> None:
+    append(repo / "docs" / "README.md", "- [Changes](CHANGELOG.md)\n")
+    write(repo / "docs" / "CHANGELOG.md", "# Changes\n\nRenamed `GhostService`; see `docs/gone.md`.\n", 2000)
+
+
+def test_a_changelog_is_links_only_and_the_summary_counts_it(repo: Path) -> None:
+    _add_changelog(repo)
+    code, out, err = check(repo, fixture_fakes())
+    assert (code, out) == (0, "")
+    assert err.splitlines()[-1].endswith("; 0 agent files; 1 docs under default rules")
+
+
+def test_the_json_names_the_rule_and_its_reason_per_doc(repo: Path) -> None:
+    _add_changelog(repo)
+    _, out, _ = check(repo, fixture_fakes(), as_json=True)
+    assert json.loads(out)["rule_docs"] == [
+        {
+            "doc": "docs/CHANGELOG.md",
+            "checks": ["links"],
+            "reason": "a changelog describes past releases; the names in it need not exist now",
+            "default": True,
+        }
+    ]
+
+
+def test_the_summary_is_silent_without_a_default_rule(repo: Path) -> None:
+    _, _, err = check(repo, fixture_fakes())
+    assert "default rules" not in err

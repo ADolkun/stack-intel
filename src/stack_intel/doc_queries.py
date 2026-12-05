@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from stack_intel import doc_rules
@@ -38,7 +38,9 @@ class DocCheck:
     are the report's own plus the DI route gaps the runtime passed in
     (`queries.BACKEND_ROUTE_GAP_KINDS`): a "route not found" finding may be a
     route the analysis cannot see. ``docs_configured`` is False when the
-    config has no ``[docs]`` table: only the agent files were checked."""
+    config has no ``[docs]`` table: only the agent files were checked.
+    ``rule_docs`` lists each doc a rule narrowed (``doc``, ``checks``,
+    ``reason``, ``default``: a built-in rule, not the config's)."""
 
     findings: list[Any]
     doc_count: int
@@ -49,6 +51,11 @@ class DocCheck:
     diagnostics: list[dict]
     limitations: list[dict]
     docs_configured: bool = True
+    rule_docs: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def default_rule_docs(self) -> int:
+        return sum(1 for row in self.rule_docs if row["default"])
 
     @property
     def analysis(self) -> dict[str, Any]:
@@ -97,6 +104,11 @@ def doc_check(report: Any, extra_findings: Iterable[Any] = (), *, config_path: s
         complete=not diagnostics,
         diagnostics=diagnostics,
         limitations=limitations,
+        rule_docs=[
+            {"doc": entry.doc, "checks": list(entry.checks), "reason": entry.rule_reason, "default": entry.default_rule}
+            for entry in report.docs.values()
+            if entry.rule_reason is not None
+        ],
     )
 
 
@@ -188,6 +200,7 @@ def _ref_row(ref: Any, message: Any, ambiguous: bool | None = None) -> dict[str,
         "status": ref.status,
         "detail": ref.detail,
         "message": message(ref) if ref.status in doc_rules.BROKEN_STATUSES else None,
+        "fix": ref.fix if ref.status in doc_rules.BROKEN_STATUSES else None,
         "checked": ref.checked,
         "defined_in": list(ref.defined_in),
         "ambiguous": ambiguous,
