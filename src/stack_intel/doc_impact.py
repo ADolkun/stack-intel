@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from stack_intel.ts_facts import FactsCache
 
 PROG = "doc-impact"
+CONFIG_OPTIONAL = True
 EXIT_OK = 0
 EXIT_BROKEN = 1
 EXIT_USAGE = 2
@@ -63,11 +64,21 @@ SCHEMA_VERSION = 1
 MAX_LINES = 20
 _MAX_TERMS = 300
 _GREP_CHUNK = 100
+_PATH_CHUNK = 500
 _MIN_SEGMENT = 3
 
 AGENT_FILE_NAMES = frozenset({"AGENTS.md", "CLAUDE.md", "GEMINI.md"})
-AGENT_FILE_PREFIXES = (".claude/", ".cursor/", ".github/instructions/", ".github/agents/", ".github/prompts/")
-AGENT_FILES = frozenset({".github/copilot-instructions.md", ".mcp.json", ".vscode/mcp.json"})
+AGENT_FILE_PREFIXES = (
+    ".claude/",
+    ".cursor/",
+    ".agents/skills/",
+    ".github/instructions/",
+    ".github/agents/",
+    ".github/prompts/",
+    ".github/skills/",
+    ".github/hooks/",
+)
+AGENT_FILES = frozenset({".github/copilot-instructions.md", ".mcp.json", ".github/mcp.json", ".vscode/mcp.json"})
 
 
 def is_agent_file(path: str) -> bool:
@@ -128,8 +139,21 @@ class Head(Protocol):
 
 
 class RuntimeHead:
-    def __init__(self, runtime: Any) -> None:
-        self.runtime = runtime
+    """The head report from ``AnalysisRuntime``, imported and built when the first question needs it."""
+
+    def __init__(self, repo_root: Path, config_arg: Path | None) -> None:
+        self._repo_root = repo_root
+        self._config_arg = config_arg
+        self._runtime: Any = None
+
+    @property
+    def runtime(self) -> Any:
+        if self._runtime is None:
+            from stack_intel.analysis_runtime import AnalysisRuntime
+            from stack_intel.config import ConfigFile
+
+            self._runtime = AnalysisRuntime(self._repo_root, ConfigFile.locate(self._repo_root, self._config_arg), [])
+        return self._runtime
 
     def report(self, docs: Sequence[str]) -> DocReportResult:
         return self.runtime.get_doc_report()
@@ -144,9 +168,11 @@ class Relevance:
     def __init__(self, config: Config) -> None:
         self.config = config
         self._scope = tuple(path_glob(pattern) for pattern in config.docs.scope) if config.docs is not None else ()
+        skill_dirs = config.agents.skill_dirs if config.agents is not None else ()
+        self._skill_dirs = tuple(f"{posixpath.normpath(root)}/" for root in skill_dirs)
 
     def is_doc(self, path: str) -> bool:
-        return self.config.docs is not None and (is_agent_file(path) or any(g.matches(path) for g in self._scope))
+        return is_agent_file(path) or path.startswith(self._skill_dirs) or any(g.matches(path) for g in self._scope)
 
     def is_code(self, path: str) -> bool:
         frontend = self.config.frontend
@@ -186,11 +212,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
     if args.base.startswith("-"):
         print(f"{PROG}: --base {args.base!r} is not a revision", file=sys.stderr)
         return EXIT_USAGE
-    from stack_intel.analysis_runtime import AnalysisRuntime
-    from stack_intel.config import ConfigFile
-
-    runtime = AnalysisRuntime(context.repo_root, ConfigFile.locate(context.repo_root, args.config), [])
-    head = RuntimeHead(runtime)
+    head = RuntimeHead(context.repo_root, args.config)
     report = analyze(context.repo_root, context.config, "staged" if args.staged else "base", args.base, head)
     if args.staged and args.fail_on_broken and report.broken and unstaged_changes(context.repo_root, context.config):
         report = ImpactReport(
@@ -277,7 +299,7 @@ def analyze(
         return ImpactReport(kind, scope.base, limitations=(_note("history_unavailable", message),))
     relevance = Relevance(config)
     relevant = [change for change in listed if relevance.relevant(change)]
-    if not relevant or config.docs is None:
+    if not relevant:
         return ImpactReport(kind, scope.base)
     return _Analysis(repo_root, config, scope, head, relevance, relevant).run(kind)
 
@@ -386,10 +408,13 @@ class _Analysis:
             argv.append("-w")
         for term in terms:
             argv += ["-e", term]
-        code, out = git_history.git_bytes(self.repo_root, *argv, "--", *docs)
-        if code not in (0, 1):
-            return None
-        return {item.decode("utf-8", "surrogateescape") for item in out.split(b"\0") if item}
+        found: set[str] = set()
+        for start in range(0, len(docs), _PATH_CHUNK):
+            code, out = git_history.git_bytes(self.repo_root, *argv, "--", *docs[start : start + _PATH_CHUNK])
+            if code not in (0, 1):
+                return None
+            found.update(item.decode("utf-8", "surrogateescape") for item in out.split(b"\0") if item)
+        return found
 
     # Classification --------------------------------------------------------
 
@@ -425,18 +450,23 @@ class _Classifier:
     changed: Sequence[Definition]
     gone: dict[str, str | None] = field(init=False)
     moved_docs: dict[str, str] = field(init=False)
+    old_paths: dict[str, str] = field(init=False)
     touched_files: set[str] = field(init=False)
+    base_texts: dict[str, str] = field(init=False)
 
     def __post_init__(self) -> None:
         self.gone = {}
         self.moved_docs = {}
+        self.old_paths = {}
         self.touched_files = set()
+        self.base_texts = {}
         for change in self.analysis.changes:
             self.touched_files.update(change.paths)
             if change.status == "D":
                 self.gone[change.path] = None
             elif change.status == "R" and change.old_path:
                 self.gone[change.old_path] = change.path
+                self.old_paths[change.path] = change.old_path
                 if self.analysis.relevance.is_doc(change.path):
                     self.moved_docs[change.path] = change.old_path
 
@@ -487,6 +517,14 @@ class _Classifier:
     def _on_changed_line(self, doc: str, line: int) -> bool:
         return any(line in span for span in self.lines.get(doc, ()))
 
+    def _base_text(self, path: str) -> str:
+        """What ``path`` held at the base, under the path it had then ("" when it had no such file)."""
+        old = self.old_paths.get(path, path)
+        if old not in self.base_texts:
+            data = git_history.show(self.analysis.repo_root, self.analysis.scope.base or "", old)
+            self.base_texts[old] = "" if data is None else data.decode("utf-8", "replace")
+        return self.base_texts[old]
+
     def _impact(self, ref: Any, removed: Sequence[Definition], by_name: dict[str, list[Any]]) -> Impact | None:
         why = (
             self._removal(ref, removed, by_name)
@@ -494,21 +532,19 @@ class _Classifier:
             or self._removed_command(ref)
             or self._link_of_moved_doc(ref)
         )
-        broken = ref.broken
-        cause: str | None = None
-        fix = ref.fix
         if why is not None:
-            cause, fix_override = why
-            fix = fix_override or fix
-        elif broken and self._on_changed_line(ref.doc, ref.line):
-            cause = ref.detail or "the reference was written on a line this change edited"
-        elif broken and (where := self._edited_target(ref)) is not None:
-            cause = where
-        elif not broken and (moved := self._changed_definition(ref)) is not None:
-            return self._make(ref, "changed", moved, None)
-        if cause is None:
-            return None
-        return self._make(ref, "broken" if broken else "changed", cause, fix if broken else None)
+            cause, fix = why
+            if ref.broken:
+                return self._make(ref, "broken", cause, fix or ref.fix)
+            return self._make(ref, "changed", cause, None)
+        if not ref.broken:
+            moved = self._changed_definition(ref)
+            return self._make(ref, "changed", moved, None) if moved is not None else None
+        if self._on_changed_line(ref.doc, ref.line):
+            if ref.text in self._base_text(ref.doc):
+                return None
+            return self._make(ref, "broken", ref.detail or "the reference was written by this change", ref.fix)
+        return self._through_target(ref)
 
     @staticmethod
     def _make(ref: Any, cls: str, cause: str, fix: str | None) -> Impact:
@@ -633,13 +669,57 @@ class _Classifier:
             return f"{noun} `{command.name}` was removed from {command.file}", None
         return None
 
-    def _edited_target(self, ref: Any) -> str | None:
-        files = []
-        if ref.kind in ("path", "link") and ref.target:
-            files.append(ref.target)
-        files += [loc.rsplit(":", 1)[0] for loc in ref.defined_in]
-        edited = sorted({f for f in files if f in self.touched_files and f not in self.gone})
-        return f"{edited[0]} was changed" if edited else None
+    def _through_target(self, ref: Any) -> Impact | None:
+        """A failing reference on a line the change did not write: broken only when it resolved at the
+        base and the change edited what it points at, which is proven for an anchor (the base file had
+        the heading) and a route (a base route decorator served the mention). Other failures were there
+        before the change."""
+        if ref.kind == "link" and ref.status == "anchor_missing" and ref.target in self.touched_files:
+            fragment = ref.text.partition("#")[2]
+            if ref.target not in self.gone and self._had_anchor(ref.target, fragment):
+                return self._make(ref, "broken", f"{ref.target} was changed and has no #{fragment} now", ref.fix)
+        if ref.kind == "route" and ref.route is not None:
+            for loc in ref.defined_in:
+                file, _, number = loc.rpartition(":")
+                if not number.isdigit() or file not in self.delta.head:
+                    continue
+                definition = next((d for d in self.delta.head[file] if int(number) in d.header), None)
+                if definition is None:
+                    continue
+                before = next((d for d in self.delta.base.get(file, ()) if d.key == definition.key), None)
+                if before is not None and before.decorators == definition.decorators:
+                    continue
+                where = f"{file}:{definition.line}"
+                if ref.status == "method_differs":
+                    if before is not None and self._served(before, ref.route):
+                        cause = f"the route declaration at {where} no longer serves {ref.route[0]}"
+                        return self._make(ref, "broken", cause, ref.fix)
+                    continue
+                return self._make(ref, "changed", f"route declaration changed at {where}", None)
+        return None
+
+    def _had_anchor(self, target: str, fragment: str) -> bool:
+        from stack_intel.markdown_facts import doc_facts_from_text, match_anchor
+
+        text = self._base_text(target)
+        facts, _ = doc_facts_from_text(target, text) if text else (None, None)
+        return facts is not None and match_anchor(fragment, facts.anchors)
+
+    @staticmethod
+    def _served(definition: Definition, route: tuple[str | None, str]) -> bool:
+        """Whether a route decorator of ``definition`` served ``route``: the same method, and its path
+        ends the mention's path (a router prefix may come before it)."""
+        from stack_intel.doc_rules import PARAM, backend_route_segments, mention_segments, route_tail
+
+        method, path = route
+        tail = route_tail(path)
+        mention = mention_segments(path if tail is None else tail)
+        for served_method, served_path in definition.routes:
+            parsed = backend_route_segments(served_path)
+            start = len(mention) - len(parsed)
+            if served_method == method and start >= 0 and _fits(mention, parsed, start, PARAM):
+                return True
+        return False
 
     def _changed_definition(self, ref: Any) -> str | None:
         if ref.kind not in ("symbol", "route"):

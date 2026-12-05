@@ -10,9 +10,11 @@ out or a failing git costs a less exact fix and nothing else.
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import os
+import posixpath
 import re
 import subprocess
 import threading
@@ -59,7 +61,11 @@ def _environment() -> dict[str, str]:
 
 
 def git_bytes(
-    repo_root: Path, *args: str, budget: Budget | None = None, timeout: float | None = None
+    repo_root: Path,
+    *args: str,
+    budget: Budget | None = None,
+    timeout: float | None = None,
+    stdin: bytes | None = None,
 ) -> tuple[int | None, bytes]:
     """``git`` with the standard output undecoded (a ``-z`` listing keeps a path that is not UTF-8)."""
     limit = timeout if timeout is not None else _timeout(budget)
@@ -70,6 +76,7 @@ def git_bytes(
             ["git", "-C", str(repo_root), *args],
             env=_environment(),
             capture_output=True,
+            input=stdin,
             timeout=limit,
             check=False,
             creationflags=GIT_CREATIONFLAGS,
@@ -464,7 +471,9 @@ class HistoryReader:
 # ── What a change touched ────────────────────────────────────────────────
 
 ScopeKind = Literal["base", "staged", "unstaged"]
-_MAX_PAIRED_MOVES = 200
+_MAX_PAIRED_CANDIDATES = 100_000
+_MAX_PAIRED_BYTES = 1 << 20
+_MIN_SIMILARITY = 50
 _HUNK_RE = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 _C_ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, '"': 34, "\\": 92}
 
@@ -533,54 +542,98 @@ def _name_status(listing: bytes) -> list[FileChange]:
     return out
 
 
-def _blobs(repo_root: Path, rev: str, paths: Sequence[str], budget: Budget | None) -> dict[str, str]:
-    code, out = git_bytes(repo_root, "--literal-pathspecs", "ls-tree", "-z", rev, "--", *paths, budget=budget)
-    blobs: dict[str, str] = {}
+def _blob_contents(repo_root: Path, rev: str, paths: Sequence[str], budget: Budget | None) -> dict[str, bytes]:
+    """What each of ``paths`` held at ``rev``, in one ``git cat-file --batch``; a path with no blob is absent."""
+    names = [path for path in paths if "\n" not in path]
+    request = "".join(f"{rev}:{path}\n" for path in names).encode("utf-8", "surrogateescape")
+    code, out = git_bytes(repo_root, "cat-file", "--batch", stdin=request, budget=budget)
+    contents: dict[str, bytes] = {}
     if code != 0:
-        return blobs
-    for entry in _split_paths(out):
-        meta, _, path = entry.partition("\t")
-        parts = meta.split()
-        if len(parts) == 3 and parts[1] == "blob":
-            blobs[path] = parts[2]
-    return blobs
+        return contents
+    at = 0
+    for path in names:
+        end = out.find(b"\n", at)
+        if end < 0:
+            break
+        header = out[at:end].split()
+        at = end + 1
+        if len(header) == 3 and header[1] == b"blob":
+            size = int(header[2])
+            contents[path] = out[at : at + size]
+            at += size + 1
+    return contents
+
+
+def _read_regular(path: Path) -> bytes | None:
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > _MAX_PAIRED_BYTES:
+            return None
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def _similarity(old: bytes, new: bytes) -> int:
+    """The percentage of distinct lines the two contents share."""
+    before, after = set(old.splitlines()), set(new.splitlines())
+    union = len(before | after)
+    return 100 * len(before & after) // union if union else 0
 
 
 def _pair_moves(repo_root: Path, base: str, changes: list[FileChange], budget: Budget | None) -> list[FileChange]:
-    """Pair a deleted path with an untracked file of identical content, which
-    is how an unstaged ``mv`` looks: git sees a deletion and a new file."""
+    """Pair a deleted path with the untracked file it became, which is how an
+    unstaged ``mv`` looks: git sees a deletion and a new file. Identical content
+    pairs when the pair is the only one with that content; otherwise the most
+    similar contents pair, from ``_MIN_SIMILARITY`` percent of shared lines up."""
     deleted = [change for change in changes if change.status == "D"]
-    created = [change for change in changes if change.status == "A" and change.untracked]
-    if not deleted or not created or len(deleted) > _MAX_PAIRED_MOVES or len(created) > _MAX_PAIRED_MOVES:
+    suffixes = {posixpath.splitext(change.path)[1] for change in deleted}
+    created = [
+        change
+        for change in changes
+        if change.status == "A" and change.untracked and posixpath.splitext(change.path)[1] in suffixes
+    ]
+    if not deleted or not created or len(deleted) * len(created) > _MAX_PAIRED_CANDIDATES:
         return changes
-    old_blobs = _blobs(repo_root, base, [change.path for change in deleted], budget)
-    if not old_blobs:
-        return changes
-    code, out = git(repo_root, "--literal-pathspecs", "hash-object", "--", *[c.path for c in created], budget=budget)
-    hashes = out.split()
-    if code != 0 or len(hashes) != len(created):
-        return changes
-    deleted_by_hash: dict[str, list[str]] = {}
-    for change in deleted:
-        if change.path in old_blobs:
-            deleted_by_hash.setdefault(old_blobs[change.path], []).append(change.path)
-    created_by_hash: dict[str, list[str]] = {}
-    for change, digest in zip(created, hashes, strict=True):
-        created_by_hash.setdefault(digest, []).append(change.path)
-    # Several copies of one content (empty files) cannot be told apart, so they stay a deletion and a new file.
-    paired = {
-        created_by_hash[digest][0]: olds[0]
-        for digest, olds in deleted_by_hash.items()
-        if len(olds) == 1 and len(created_by_hash.get(digest, ())) == 1
-    }
-    gone = set(paired.values())
+    before = _blob_contents(repo_root, base, [change.path for change in deleted], budget)
+    after = {change.path: data for change in created if (data := _read_regular(repo_root / change.path)) is not None}
+    paired = _pairs(before, after)
+    gone = {old for old, _ in paired.values()}
     return [
-        FileChange("R", change.path, paired[change.path], IDENTICAL, True)
+        FileChange("R", change.path, paired[change.path][0], paired[change.path][1], True)
         if change.path in paired and change.untracked
         else change
         for change in changes
         if change.path not in gone or change.status != "D"
     ]
+
+
+def _pairs(before: Mapping[str, bytes], after: Mapping[str, bytes]) -> dict[str, tuple[str, int]]:
+    """``{new path: (old path, similarity)}`` for each content that has a partner."""
+    old_by_content: dict[bytes, list[str]] = {}
+    for path, data in before.items():
+        old_by_content.setdefault(data, []).append(path)
+    new_by_content: dict[bytes, list[str]] = {}
+    for path, data in after.items():
+        new_by_content.setdefault(data, []).append(path)
+    paired: dict[str, tuple[str, int]] = {}
+    for data, olds in old_by_content.items():
+        news = new_by_content.get(data, ())
+        if len(olds) == 1 and len(news) == 1:
+            paired[news[0]] = (olds[0], IDENTICAL)
+    free_old = {path for path in before if path not in {old for old, _ in paired.values()}}
+    free_new = {path for path in after if path not in paired}
+    scores = sorted(
+        ((_similarity(before[old], after[new]), old, new) for old in free_old for new in free_new if before[old]),
+        key=lambda item: (-item[0], item[1], item[2]),
+    )
+    for score, old, new in scores:
+        if score < _MIN_SIMILARITY:
+            break
+        if old in free_old and new in free_new:
+            paired[new] = (old, score)
+            free_old.discard(old)
+            free_new.discard(new)
+    return paired
 
 
 def changed_files(repo_root: Path, scope: Scope, *, budget: Budget | None = None) -> list[FileChange] | None:
@@ -606,7 +659,7 @@ def changed_files(repo_root: Path, scope: Scope, *, budget: Budget | None = None
         return None
     changes = _name_status(listing)
     if listing_untracked:
-        changes += [FileChange("A", path, untracked=True) for path in _split_paths(others[1])]
+        changes += [FileChange("A", path, untracked=True) for path in _split_paths(others[1]) if not path.endswith("/")]
         if scope.kind == "base" and scope.base is not None:
             changes = _pair_moves(repo_root, scope.base, changes, budget)
     return sorted(changes, key=lambda change: change.path)
@@ -641,19 +694,37 @@ def _unquote(name: str) -> str:
     return raw.decode("utf-8", "surrogateescape")
 
 
-def _line_count(path: Path) -> int:
+def _lines_of(data: bytes) -> list[bytes]:
+    return data.splitlines()
+
+
+def _written_untracked(repo_root: Path, scope: Scope, change: FileChange) -> tuple[range, ...]:
+    """The lines of an untracked path that ``scope`` wrote: all of a new file, none of an
+    unchanged move, and of a move with edits those that differ from the content it moved from."""
     try:
-        data = path.read_bytes()
+        data = (repo_root / change.path).read_bytes()
     except OSError:
-        return 0
-    return data.count(b"\n") + (0 if not data or data.endswith(b"\n") else 1)
+        return ()
+    lines = _lines_of(data)
+    if change.status == "A":
+        return (range(1, len(lines) + 1),) if lines else ()
+    if change.similarity >= IDENTICAL or scope.base is None or change.old_path is None:
+        return ()
+    old = show(repo_root, scope.base, change.old_path)
+    if old is None:
+        return ()
+    matcher = difflib.SequenceMatcher(None, _lines_of(old), lines, autojunk=False)
+    return tuple(
+        range(start + 1, end + 1) for tag, _, _, start, end in matcher.get_opcodes() if tag in ("replace", "insert")
+    )
 
 
 def changed_lines(
     repo_root: Path, scope: Scope, changes: Iterable[FileChange], *, budget: Budget | None = None
 ) -> dict[str, tuple[range, ...]]:
     """The lines each changed path has now that ``scope`` wrote (``git diff -U0``,
-    head side), by path, in one git call; an untracked file is written whole,
+    head side), by path, in one git call; an untracked file is written whole unless it
+    is a move (see ``_pair_moves``), which wrote only what differs from its old content,
     and a pure deletion or a rename with no edit writes none. A path git cannot
     diff is absent."""
     listed = list(changes)
@@ -661,8 +732,7 @@ def changed_lines(
     out: dict[str, tuple[range, ...]] = {}
     for change in listed:
         if change.untracked and change.status != "D":
-            whole = _line_count(repo_root / change.path) if change.status == "A" else 0
-            out[change.path] = (range(1, whole + 1),) if whole else ()
+            out[change.path] = _written_untracked(repo_root, scope, change)
     if not tracked:
         return out
     argv = ["--literal-pathspecs", "-c", "core.quotepath=false", "diff", "-U0", "-M", "--no-color", "--no-ext-diff"]

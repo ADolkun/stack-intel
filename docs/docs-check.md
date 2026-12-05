@@ -70,7 +70,7 @@ doc-check: 1 finding in 2 docs (7 references, 6 checked); 0 agent files (0 refer
 
 ```
 $ stack-intel doc-impact --base origin/main
-docs/items.md:7: broken: `ItemService.archive()` (archive was removed from backend/app/items.py). Fix: removed in 3f2a9c1; remove the mention
+docs/items.md:7: broken: `ItemService.archive()` (ItemService.archive was removed from backend/app/items.py). Fix: removed in 3f2a9c1; remove the mention
 docs/guide.md:12: changed: `list_items()` (signature changed in backend/app/items.py:40)
 ```
 
@@ -78,10 +78,10 @@ The change is the work tree against the commit where the branch forked from `--b
 
 | Class | Meaning |
 | --- | --- |
-| `broken` | The reference fails in the work tree, the way `doc-check` reports it, and the change caused it: its line was written by the change, it names a file the change deleted or renamed, a definition, route path or command the change removed, or a file the change edited. It carries the fix `doc-check` gives, or the rename git paired. |
-| `changed` | The reference does not fail, but the change wrote the declaration it names (a signature, a class header), or removed a name the docs check cannot prove missing (a script `bun run` may find elsewhere). Advisory. |
+| `broken` | The change broke a reference that resolved at the base, or wrote new reference text that fails. It fails in the work tree the way `doc-check` reports it, and the change wrote its line, deleted or renamed the file it names, removed the definition, route path or command it names, moved the doc that holds its relative link, removed the heading its anchor names, or changed the route declaration that served it. It carries the fix `doc-check` gives, or the rename git paired. |
+| `changed` | The reference does not fail, but the change wrote the declaration it names (a signature, a class header), or removed a name the docs check cannot prove missing (a script `bun run` may find elsewhere). A failing reference whose route declaration changed in a way that does not prove the break is `changed` too. Advisory. |
 
-A reference that already failed and sits on an untouched line is not listed. Standard output holds one line per impact, broken first, capped at 20 lines (`… N more (--json for all)`); `--json` lists them all (`schema_version` 1: `scope`, `base`, `impacts[]`, `limitations[]`) and `--format markdown` prints a table for a pull request comment. A change that touches nothing prints nothing. Notes go to standard error and to `limitations`:
+A reference that already failed at the base is never `broken`, so it is not listed, whether its line was edited (a typo fix beside a stale path), its doc was moved or edited, or the code it points at was changed: `doc-check` owns what was already failing. A moved doc is found by git, or by content when the move is unstaged (a file as similar as git's rename detection requires). Agent files are read with or without a `[docs]` table, as `doc-check` reads them. Standard output holds one line per impact, broken first, capped at 20 lines (`… N more (--json for all)`); `--json` lists them all (`schema_version` 1: `scope`, `base`, `impacts[]`, `limitations[]`) and `--format markdown` prints a table for a pull request comment. A change that touches nothing prints nothing. Notes go to standard error and to `limitations`:
 
 | Kind | Meaning |
 | --- | --- |
@@ -91,7 +91,7 @@ A reference that already failed and sits on an untouched line is not listed. Sta
 | `analysis_unavailable` | The docs analysis could not run; the cause is in the message. |
 | `unstaged_changes_present` | `--staged --fail-on-broken` found a broken impact while unstaged or untracked changes exist, so the work tree is not what the commit will hold. Not failed. |
 
-The exit code is 0 by default. With `--fail-on-broken` it is 1 when an impact is `broken` (a hook or a CI step); 2 is a usage error. When no changed file is a doc, an agent file, a Python file, a frontend script, a command definition file (`package.json`, a makefile, a mise file) or a deleted or renamed path, the command stops after reading git (about 0.13 s on a large repository).
+The docs are read from the work tree, also under `--staged`, so with unstaged edits to a doc the line numbers can differ from the index; `--staged --fail-on-broken` therefore does not fail while unstaged or untracked files under a docs or code root exist. In a repository without a `.stack-intel/config.toml` the command prints one note to standard error and exits 0, so a hook can run everywhere; a `--config` that does not exist is an error (exit 2). The exit code is 0 by default. With `--fail-on-broken` it is 1 when an impact is `broken` (a hook or a CI step); 2 is a usage error. When no changed file is a doc, an agent file, a Python file, a frontend script, a command definition file (`package.json`, a makefile, a mise file) or a deleted or renamed path, the command stops after reading git (about 0.13 s on a large repository).
 
 ## Agent instruction files
 

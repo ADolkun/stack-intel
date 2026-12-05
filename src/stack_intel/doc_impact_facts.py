@@ -43,6 +43,9 @@ if TYPE_CHECKING:
 
 # A quoted string that starts like a URL path: a route decorator's argument or an include prefix.
 _PATH_LITERAL_RE = re.compile(r"""["'`](/[^"'`\s]*)["'`]""")
+_HTTP_METHODS = frozenset({"get", "post", "put", "delete", "patch", "head", "options", "trace"})
+_ROUTE_DECORATORS = _HTTP_METHODS | {"route", "api_route", "websocket"}
+_PREFIX_CALLS = frozenset({"include_router", "APIRouter"})
 
 
 @dataclass(frozen=True)
@@ -50,7 +53,9 @@ class Definition:
     """A definition outside any function body. ``header``: the lines of its
     declaration (decorators and signature, or a whole assignment), not its body.
     ``paths``: the URL paths its header names. ``indexed``: the symbol index lists
-    definitions of its file, so a doc's name for it is resolved against them."""
+    definitions of its file, so a doc's name for it is resolved against them.
+    ``decorators``: the source of its decorators; ``routes``: the ``(method or None,
+    path)`` its route decorators declare."""
 
     name: str
     container: str | None
@@ -61,6 +66,8 @@ class Definition:
     scope: str = "module"
     paths: tuple[str, ...] = ()
     indexed: bool = True
+    decorators: str = ""
+    routes: tuple[tuple[str | None, str], ...] = ()
 
     @property
     def key(self) -> tuple[str | None, str]:
@@ -109,6 +116,52 @@ def path_literals(text: str) -> Counter[str]:
     return Counter(_PATH_LITERAL_RE.findall(text))
 
 
+def _string_argument(call: ast.Call, keyword: str | None = None) -> str | None:
+    value = call.args[0] if call.args and keyword is None else None
+    for item in call.keywords:
+        if item.arg == (keyword or "path"):
+            value = item.value
+    return value.value if isinstance(value, ast.Constant) and isinstance(value.value, str) else None
+
+
+def _decorator_routes(node: ast.AST) -> tuple[tuple[str | None, str], ...]:
+    out = []
+    for decorator in getattr(node, "decorator_list", ()):
+        if isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute):
+            name = decorator.func.attr
+            path = _string_argument(decorator)
+            if name in _ROUTE_DECORATORS and path is not None and path.startswith("/"):
+                out.append((name.upper() if name in _HTTP_METHODS else None, path))
+    return tuple(out)
+
+
+def route_paths(data: bytes) -> Counter[str]:
+    """The URL paths a Python source declares as routes (a route decorator's path, ``add_api_route``'s)
+    and as router prefixes (``APIRouter(prefix=...)``, ``include_router(..., prefix=...)``)."""
+    found: Counter[str] = Counter()
+    text = _decode_python(data)
+    if text is None:
+        return found
+    try:
+        tree = ast.parse(text)
+    except SyntaxError, ValueError, RecursionError:
+        return found
+    for node in ast.walk(tree):
+        found.update(path for _, path in _decorator_routes(node))
+        if isinstance(node, ast.Call):
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            path = (
+                _string_argument(node, "prefix")
+                if name in _PREFIX_CALLS
+                else _string_argument(node)
+                if name == "add_api_route"
+                else None
+            )
+            if path is not None and path.startswith("/"):
+                found[path] += 1
+    return found
+
+
 def _decode_python(data: bytes) -> str | None:
     try:
         encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
@@ -146,8 +199,21 @@ def python_definitions(rel: str, data: bytes) -> list[Definition] | None:
             start, end = symbol.line, symbol.end_line or symbol.line
         header = range(start, end + 1)
         paths = tuple(dict.fromkeys(path_literals("\n".join(lines[start - 1 : end]))))
+        decorators = "\n".join(lines[start - 1 : node.lineno - 1]) if node is not None else ""
+        routes = _decorator_routes(node) if node is not None else ()
         out.append(
-            Definition(symbol.name, symbol.container, symbol.kind, rel, symbol.line, header, symbol.scope, paths)
+            Definition(
+                symbol.name,
+                symbol.container,
+                symbol.kind,
+                rel,
+                symbol.line,
+                header,
+                symbol.scope,
+                paths,
+                decorators=decorators,
+                routes=routes,
+            )
         )
     return out
 
@@ -316,15 +382,17 @@ def _removed_fragments(repo_root: Path, base: str, changes: Iterable[FileChange]
     after: Counter[str] = Counter()
     first: dict[str, str] = {}
     for change in changes:
+        if not change.path.endswith(PY_SUFFIXES):
+            continue
         old = None if change.status == "A" else git_history.show(repo_root, base, change.old_path or change.path)
         if old is not None:
-            found = path_literals(old.decode("utf-8", "replace"))
+            found = route_paths(old)
             before += found
             for fragment in found:
                 first.setdefault(fragment, change.path)
         if change.status != "D":
             try:
-                after += path_literals(read_file_bytes(repo_root / change.path).decode("utf-8", "replace"))
+                after += route_paths(read_file_bytes(repo_root / change.path))
             except OSError:
                 continue
     return {fragment: first[fragment] for fragment in (before - after)}

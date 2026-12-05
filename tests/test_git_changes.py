@@ -104,12 +104,42 @@ def test_an_unstaged_move_is_paired_by_content(repo: Path) -> None:
     assert found == {"docs/manual.md": FileChange("R", "docs/manual.md", "docs/guide.md", 100, untracked=True)}
 
 
-def test_an_unstaged_move_that_also_edits_stays_a_deletion_and_a_new_file(repo: Path) -> None:
+def test_an_unstaged_move_that_also_edits_is_paired_by_similar_content(repo: Path) -> None:
     (repo / "docs" / "guide.md").unlink()
     _put(repo, "docs/manual.md", GUIDE + "edited\n")
+    base = git_history.head_commit(repo)
+    scope = Scope("base", base)
+    changes = git_history.changed_files(repo, scope) or []
+    assert changes == [FileChange("R", "docs/manual.md", "docs/guide.md", 90, untracked=True)]
+    assert git_history.changed_lines(repo, scope, changes) == {"docs/manual.md": (range(11, 12),)}
+
+
+def test_a_file_that_shares_little_with_a_deleted_one_is_a_new_file(repo: Path) -> None:
+    (repo / "docs" / "guide.md").unlink()
+    _put(repo, "docs/manual.md", "".join(f"another {n}\n" for n in range(10)))
     found = _by_path(git_history.changed_files(repo, Scope("base", git_history.head_commit(repo))))
     assert found["docs/guide.md"].status == "D"
     assert found["docs/manual.md"] == FileChange("A", "docs/manual.md", untracked=True)
+
+
+def test_a_nested_repository_does_not_stop_a_move_from_being_paired(repo: Path) -> None:
+    nested = repo / "scratchrepo"
+    nested.mkdir()
+    _git(nested, "init", "-q")
+    _put(repo, "scratchrepo/x.txt", "x\n")
+    (repo / "docs" / "guide.md").rename(repo / "docs" / "manual.md")
+    found = git_history.changed_files(repo, Scope("base", git_history.head_commit(repo)))
+    assert found == [FileChange("R", "docs/manual.md", "docs/guide.md", 100, untracked=True)]
+
+
+def test_a_move_is_paired_among_many_untracked_files(repo: Path) -> None:
+    for number in range(250):
+        _put(repo, f"scratch/note{number}.md", f"note {number}\n")
+    (repo / "docs" / "guide.md").rename(repo / "docs" / "manual.md")
+    changes = git_history.changed_files(repo, Scope("base", git_history.head_commit(repo))) or []
+    moved = [change for change in changes if change.status == "R"]
+    assert moved == [FileChange("R", "docs/manual.md", "docs/guide.md", 100, untracked=True)]
+    assert len(changes) == 251
 
 
 def test_several_copies_of_one_content_are_not_paired(repo: Path) -> None:
