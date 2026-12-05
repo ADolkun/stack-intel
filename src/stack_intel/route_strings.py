@@ -19,7 +19,7 @@ Under the frontend root and the backend package, a path is named, also with a
 client's ``base_path`` (or a ``[docs] route_prefixes`` entry) left out:
 
 - after a quote or backtick, with or without its leading ``/``
-  (``new URL("api/reports", origin)``), or after ``://host``: by the whole path,
+  (``new URL("api/reports", origin)``), or after ``://host`` or ``host:port``: by the whole path,
   each param written as ``${…}``, ``{…}`` or any run without ``/``, quotes or
   whitespace, up to a closing quote, ``?``, ``#``, whitespace or an optional
   trailing ``/``;
@@ -30,13 +30,19 @@ client's ``base_path`` (or a ``[docs] route_prefixes`` entry) left out:
   It names every route under it (``URL_PREFIX = "/api/plugins/logos/"``), so it
   must reach at least one segment past the base path; the written path may drop
   the prefix's trailing ``/`` (``THUMBS = "/api/thumbs"``);
+- after a quote or ``}``: by a head past the base path, ``/`` and a hole that
+  ends the string (``/api/auth/${provider}``), which names every route under
+  the head; not on a client call's line, whose URL matching already weighed;
 - by ``url_for("<handler>")`` or ``url_path_for("<handler>")``.
 
-Adjacent string literals joined with ``+`` are read as one string, an
-expression between them as a hole, and ``['', 'api', 'x'].join('/')`` as
-``'/api/x'``. Every other git-visible text file is searched for the whole path
-as written, after a quote, ``}``, ``://host``, a shell ``$VAR``, the start of a
-line, whitespace or one of ``=:([,>`` (YAML, shell, compose and chart files).
+String literals joined with ``+`` (or, in Python, written side by side) are
+read as one string, an expression between them as a hole, and a URL assembled
+by ``.join('/')``, ``"/".join``, ``posixpath.join``, ``path.join`` or
+``urljoin`` as the path it builds. Every other git-visible text file is
+searched for the whole path as written, after a quote, ``}``, ``://host`` or
+``host:port``, a shell ``$VAR``, the start of a line, whitespace or one of
+``=:([,>`` (YAML, shell, compose and chart files), and in quotes for the path
+less a base path (a second client outside the frontend root).
 
 A string carries no method, so it names every route at its path.
 """
@@ -86,15 +92,21 @@ class StringSite:
 _QUOTE, _RELATIVE, _BRACE, _AUTHORITY, _BARE = "quote", "relative", "brace", "authority", "bare"
 _QUOTES = "'\"`"
 _BARE_BEFORE = frozenset(" \t\n\r=:([,>")
-_AUTHORITY_RE = re.compile(r"://[^/\s'\"`<>]*\Z")
+# `://host` or a schemeless `host:port` (`curl -f localhost:8000/api/health`).
+_AUTHORITY_RE = re.compile(
+    r"(?:://[^/\s'\"`<>]*|(?<![\w.:/-])(?:[A-Za-z][\w-]*(?:\.[\w-]+)*|\d{1,3}(?:\.\d{1,3}){3}):\d{1,5})\Z"
+)
 _SHELL_VAR_RE = re.compile(r"\$\w+\Z")
-_FIRST_SEGMENT_RE = re.compile(r"[^/'\"`\s?#{}$]*")
+_FIRST_SEGMENT_RE = re.compile(r"[^/'\"`\s?#{}$|&*\\),;\]<>]*")
 _ANY_SEGMENT = ""
 
 _HOLE = r"(?:\$\{(?:[^{}\n]|\{[^{}\n]*\})*\}|\{(?:[^{}\n]|\{[^{}\n]*\})*\})"
 _PARAM = rf"(?:{_HOLE}|[^/'\"`\s?#{{}}]+)"
-_PATH_END = r"/?(?=['\"`?#\s),;\]<>]|\Z)"
+# A path ends at a quote, a query or fragment, whitespace, punctuation, a shell
+# pipe or redirect, or a sentence-ending ".".
+_PATH_END = r"/?(?=['\"`?#\s),;\]<>|&*$\\]|\.(?:\s|\Z)|\Z)"
 _PREFIX_END = rf"(?:['\"`]|{_HOLE}['\"`])"
+_HOLE_END = rf"{_HOLE}(?=['\"`?#])"
 _URL_FOR_RE = re.compile(r"\burl(?:_path)?_for\(\s*(?:request\s*,\s*)?['\"]([\w.:-]+)['\"]")
 
 # Route-defining strings in Python, read backwards from the opening quote.
@@ -110,12 +122,32 @@ _LOOKBEHIND = 600
 # `'a' + 'b'`, `'a' + expr + 'b'` and `'a' + expr` at the end of an expression.
 _EXPR = r"[\w$.]+(?:\((?:[^'\"`()\n]|\([^'\"`()\n]*\))*\))?"
 _CONCAT_RE = re.compile(rf"['\"`]\s*\+\s*(?:(['\"`])|({_EXPR})\s*(?:\+\s*(['\"`])|(?=[\s)\];,}}>]|\Z)))")
-_JOIN_ITEM = r"(?:'[^'\n]*'|\"[^\"\n]*\"|`[^`\n]*`|[\w$.]+)"
-_JOIN_RE = re.compile(rf"\[\s*({_JOIN_ITEM}(?:\s*,\s*{_JOIN_ITEM})*)\s*,?\s*\]\s*\.join\(\s*['\"`]/['\"`]\s*\)")
+_JOIN_ITEM = r"(?:[rRbBfFuU]{0,2}(?:'[^'\n]*'|\"[^\"\n]*\")|`[^`\n]*`|[\w$.]+(?:\(\))?)"
+_JOIN_ITEMS = rf"({_JOIN_ITEM}(?:\s*,\s*{_JOIN_ITEM})*)\s*,?\s*"
+_SLASH_ARG = r"['\"`]/['\"`]"
+# URLs assembled from parts: `[...].join('/')`, `"/".join([...])`, and the path
+# and URL join calls of Python and Node.
+_JOIN_RES = (
+    re.compile(rf"\[\s*{_JOIN_ITEMS}\]\s*\.join\(\s*{_SLASH_ARG}\s*\)"),
+    re.compile(rf"{_SLASH_ARG}\s*\.join\(\s*[\[(]\s*{_JOIN_ITEMS}[\])]\s*\)"),
+)
+# `posixpath.join(...)`, `os.path.join`, Node's `path.join` and `path.posix.join`,
+# and `urljoin`: the callee, read backwards from its "join(".
+_JOIN_CALLEE_RE = re.compile(
+    r"(?:(?<![\w.])(?:os\.)?path(?:\.posix)?\.|(?<![\w.])posixpath\.|(?<![\w])(?:urllib\.)?(?:parse\.)?url)\Z"
+)
+_JOIN_ARGS_RE = re.compile(rf"\s*{_JOIN_ITEMS}\)")
 _JOIN_SPLIT_RE = re.compile(_JOIN_ITEM)
+_SLASHES_RE = re.compile(r"/{2,}")
+# A comment, or a one-line Python string literal.
+_PY_LINE_TOKEN_RE = re.compile(
+    r"#[^\n]*|[rRbBfFuU]{0,2}(?:'[^'\\\n]*(?:\\.[^'\\\n]*)*'|\"[^\"\\\n]*(?:\\.[^\"\\\n]*)*\")"
+)
+# A closing quote, whitespace, then the next one-line literal's opening quote on the same or the next line.
+_ADJACENT_RE = re.compile(r"['\"](?:[ \t]+\n?|\n)[ \t]*[rRbBfFuU]{0,2}['\"](?!['\"])")
 
-# A file name that marks test data (`.test_durations`, `test-utils.ts`), beside `is_test_path`.
-_TEST_NAME_RE = re.compile(r"(?:^|[._-])tests?(?:[._-]|$)")
+# Test data outside `is_test_path`'s conventions: pytest-split's durations, keyed by test id.
+_TEST_DATA_NAMES = frozenset({".test_durations"})
 _SCRIPT_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte")
 _RELATIVE_SPEC_RE = re.compile(r"['\"](\.{1,2}/[^'\"\n]+)['\"]")
 _IMPORT_BEFORE_RE = re.compile(r"\b(?:from|import)\s*\(?\s*\Z")
@@ -150,7 +182,7 @@ class _Needles:
             return self._scanners
         slashed = {k for start, b in self.by_start.items() if start != _RELATIVE for k in b}
         relative = set(self.by_start.get(_RELATIVE, {}))
-        end = r"(?:[/'\"`\s?#{}$]|\Z)"
+        end = r"(?:[/'\"`\s?#{}$|&*\\),;\]<>.]|\Z)"
 
         def keys(found: set[str]) -> str:
             return "|".join(re.escape(k) for k in sorted(found, key=len, reverse=True))
@@ -235,15 +267,30 @@ def _inner_needles(paths: Iterable[str], base_paths: Sequence[str]) -> _Needles:
             body = re.escape("/".join(prefix)) + slash
             for start in (_QUOTE, _BRACE):
                 needles.add(start, path, "prefix", body, prefix[0], _PREFIX_END)
+        # A head and a hole that ends the string (`/api/auth/${provider}`): the
+        # hole may hold any segment, a literal one included, and more than one.
+        for segs in forms:
+            for k in range(1, len(segs)):
+                head = segs[:k]
+                if "{" in head[0] or not _past_base("/" + "/".join(head) + "/", base_paths):
+                    continue
+                for start in (_QUOTE, _BRACE):
+                    needles.add(start, path, "prefix", _body(head) + "/", head[0], _HOLE_END)
     return needles
 
 
-def _outer_needles(paths: Iterable[str]) -> _Needles:
+def _outer_needles(paths: Iterable[str], base_paths: Sequence[str]) -> _Needles:
+    """The whole path, and the path less a base path in quotes (a client outside
+    the frontend root, `c.post("/devices/register")`)."""
     needles = _Needles()
     for path in dict.fromkeys(paths):
         full = _segments(path)
         for start in (_QUOTE, _BRACE, _AUTHORITY, _BARE):
             needles.add(start, path, "path", _body(full), _first(full), _PATH_END)
+        for stripped in _stripped(path, base_paths):
+            segs = _segments(stripped)
+            for start in (_QUOTE, _RELATIVE) if len(segs) > 1 else (_QUOTE,):
+                needles.add(start, path, "path", _body(segs), _first(segs), _PATH_END)
     return needles
 
 
@@ -252,9 +299,21 @@ def _defines_route(text: str, quote: int) -> bool:
     before = text[max(0, quote - _LOOKBEHIND) : quote]
     before = _STRING_PREFIX_RE.sub("", before).rstrip()
     if _PREFIX_ARG_RE.search(before):
-        calls = list(_ROUTER_CALL_RE.finditer(before))
-        return bool(calls) and before.count("(", calls[-1].end()) >= before.count(")", calls[-1].end())
+        return any(_still_open(before, call.end()) for call in _ROUTER_CALL_RE.finditer(before))
     return bool(_DECORATOR_CALL_RE.search(before) or _REGISTER_CALL_RE.search(before))
+
+
+def _still_open(text: str, after: int) -> bool:
+    """Whether the call whose "(" ends just before ``after`` is still open at the end of ``text``."""
+    depth = 1
+    for ch in text[after:]:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return False
+    return True
 
 
 def _opening_quote(text: str, pos: int, start: str) -> int:
@@ -269,23 +328,30 @@ def _opening_quote(text: str, pos: int, start: str) -> int:
 class _Joined:
     """The text with concatenated string literals joined, and a map back to the original offsets."""
 
-    def __init__(self, text: str) -> None:
-        out: list[str] = []
-        self.anchors: list[tuple[int, int]] = [(0, 0)]  # (joined offset, original offset)
-        last = new = 0
+    def __init__(self, text: str, *, python: bool = False) -> None:
+        edits: list[tuple[int, int, str]] = []
         for m in _CONCAT_RE.finditer(text):
-            chunk = text[last : m.start()]
-            out.append(chunk)
-            new += len(chunk)
             if m.group(1):
                 replacement = ""
             elif m.group(3):
                 replacement = "{}"
             else:
                 replacement = "{}" + text[m.start()]
+            edits.append((m.start(), m.end(), replacement))
+        if python:
+            edits += _implicit_concatenations(text)
+        out: list[str] = []
+        self.anchors: list[tuple[int, int]] = [(0, 0)]  # (joined offset, original offset)
+        last = new = 0
+        for start, end, replacement in sorted(edits):
+            if start < last:
+                continue
+            chunk = text[last:start]
+            out.append(chunk)
+            new += len(chunk)
             out.append(replacement)
             new += len(replacement)
-            last = m.end()
+            last = end
             self.anchors.append((new, last))
         out.append(text[last:])
         self.text = "".join(out)
@@ -295,6 +361,27 @@ class _Joined:
         i = bisect.bisect_right(self._joined_offsets, pos) - 1
         joined, orig = self.anchors[i]
         return orig + (pos - joined)
+
+
+def _implicit_concatenations(text: str) -> list[tuple[int, int, str]]:
+    """Edits joining Python's adjacent one-line string literals (`"/api/" "devices"`):
+    each removes a closing quote, the whitespace and the next opening quote."""
+    edits: list[tuple[int, int, str]] = []
+    for m in _ADJACENT_RE.finditer(text):
+        if _closes_string(text, m.start()):
+            edits.append((m.start(), m.end(), ""))
+    return edits
+
+
+def _closes_string(text: str, quote: int) -> bool:
+    """Whether the quote at ``quote`` closes a one-line string literal outside a comment."""
+    line_start = text.rfind("\n", 0, quote) + 1
+    for token in _PY_LINE_TOKEN_RE.finditer(text, line_start, quote + 1):
+        if token.group(0).startswith("#"):
+            return False
+        if token.end() == quote + 1:
+            return True
+    return False
 
 
 @dataclass
@@ -329,7 +416,11 @@ def _search_text(
         if start is None or start not in needles.by_start:
             continue
         first = _FIRST_SEGMENT_RE.match(text, pos)
-        found = [n for n in needles.at(start, first.group(0) if first else "") if n.regex.match(text, pos)]
+        key = first.group(0) if first else ""
+        candidates = needles.at(start, key)
+        if key.endswith("."):
+            candidates = [*candidates, *needles.at(start, key.rstrip("."))]
+        found = [n for n in dict.fromkeys(candidates) if n.regex.match(text, pos)]
         if not found:
             continue
         opening = at - 1 if start == _QUOTE else at
@@ -347,11 +438,12 @@ def _search_file(rel: str, text: str, needles: _Needles, names: AbstractSet[str]
         return text.count("\n", 0, pos) + 1
 
     python = rel.endswith(".py")
-    joined = _Joined(text)
+    joined = _Joined(text, python=python)
     _search_text(rel, joined.text, needles, line_of, hits, python=python, joined=joined)
-    for m in _JOIN_RE.finditer(text) if ".join(" in text else ():
-        snippet = "'" + "/".join(_join_part(i) for i in _JOIN_SPLIT_RE.findall(m.group(1))) + "'"
-        line = line_of(m.start())
+    for at, items in _joins(text) if "join(" in text else ():
+        parts = "/".join(_join_part(i) for i in _JOIN_SPLIT_RE.findall(items))
+        snippet = "'" + _SLASHES_RE.sub("/", parts) + "'"
+        line = line_of(at)
         _search_text(rel, snippet, needles, lambda _pos, line=line: line, hits, python=False, joined=None)
     if names and "_for(" in text:
         for m in _URL_FOR_RE.finditer(text):
@@ -366,8 +458,23 @@ def _search_file(rel: str, text: str, needles: _Needles, names: AbstractSet[str]
     return hits
 
 
+def _joins(text: str) -> Iterable[tuple[int, str]]:
+    """(offset, parts) of every URL assembled from parts in ``text``."""
+    if ".join(" in text:
+        for regex in _JOIN_RES:
+            yield from ((m.start(), m.group(1)) for m in regex.finditer(text))
+    at = text.find("join(")
+    while at >= 0:
+        if _JOIN_CALLEE_RE.search(text, max(0, at - 24), at):
+            args = _JOIN_ARGS_RE.match(text, at + 5)
+            if args:
+                yield at, args.group(1)
+        at = text.find("join(", at + 5)
+
+
 def _join_part(item: str) -> str:
-    return item[1:-1] if item[0] in "'\"`" else "{}"
+    literal = item.lstrip("rRbBfFuU")
+    return literal[1:-1] if literal[:1] in ("'", '"', "`") else "{}"
 
 
 _BINARY_SUFFIXES = (
@@ -411,7 +518,7 @@ def _is_searched(rel: str) -> bool:
     name = posixpath.basename(rel)
     lower = name.lower()
     return not (
-        is_test_path(rel) or _TEST_NAME_RE.search(name) or name in LOCKFILE_NAMES or lower.endswith(_BINARY_SUFFIXES)
+        is_test_path(rel) or name in _TEST_DATA_NAMES or name in LOCKFILE_NAMES or lower.endswith(_BINARY_SUFFIXES)
     )
 
 
@@ -503,7 +610,7 @@ def find(
     ``visible`` is reported and the file, when present, searched too."""
     paths = list(dict.fromkeys(paths))
     inner_needles = _inner_needles(paths, [b.rstrip("/") for b in base_paths if b.strip("/")])
-    outer_needles = _outer_needles(paths)
+    outer_needles = _outer_needles(paths, [b.rstrip("/") for b in base_paths if b.strip("/")])
     found = Found()
     sites: dict[str, set[StringSite]] = {}
     scripts_root = frontend_root.rstrip("/") + "/" if frontend_root and visible is not None else None
@@ -569,10 +676,21 @@ def name_orphans(result: Mapping[str, Any], repo_root: Path, config: Config, vis
         visible=visible,
         frontend_root=config.frontend.root if config.frontend else None,
     )
+    # A client call's URL was already matched with its method and every value
+    # its holes can take, so the prefix it spells is no further evidence: `api.delete(`/budgets/${id}`)`
+    # does not name `POST /budgets/copy-month`.
+    calls = {(c["file"], c["line"]) for c in result["frontend_calls"]}
     unnamed: list[dict[str, Any]] = []
     named: list[dict[str, Any]] = []
     for r in rows:
-        sites = sorted({*found.sites.get(r["path"], ()), *found.sites.get(r["handler"], ())}, key=StringSite.sort_key)
+        sites = sorted(
+            {
+                site
+                for site in (*found.sites.get(r["path"], ()), *found.sites.get(r["handler"], ()))
+                if site.kind != "prefix" or (site.file, site.line) not in calls
+            },
+            key=StringSite.sort_key,
+        )
         if sites:
             named.append({**r, "strings": [site.as_dict() for site in sites]})
         else:

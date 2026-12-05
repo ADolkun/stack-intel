@@ -154,3 +154,19 @@ def test_the_split_is_reused_until_a_searched_file_changes(repo: Path) -> None:
     assert rt.get_routes() is routes
     write(repo / "docker-compose.yml", "services: {}\n")
     assert [r["path"] for r in orphans()["backend_only"]] == ["/api/orders", "/api/health", "/api/gen/thing"]
+
+
+def test_a_call_s_url_is_no_prefix_evidence_but_a_link_is(repo: Path) -> None:
+    write(
+        repo / "api" / "app" / "main.py",
+        MAIN_PY + '\n\n@app.post("/api/orders/archive")\ndef archive():\n    return None\n',
+    )
+    calls = CALLS_TS + "export const drop = (id: string) => api.delete(`/orders/${id}`);\n"
+    write(repo / "web" / "lib" / "calls.ts", calls)
+    data = orphans()
+    assert "/api/orders/archive" in [r["path"] for r in data["backend_only"]]
+    write(
+        repo / "web" / "lib" / "link.tsx",
+        "export const L = ({ id }: { id: string }) => <a href={`/api/orders/${id}`} />;\n",
+    )
+    assert named(orphans())["/api/orders/archive"] == [("web/lib/link.tsx", 1, "prefix")]

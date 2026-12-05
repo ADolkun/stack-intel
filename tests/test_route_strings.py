@@ -236,3 +236,120 @@ def test_site_labels_put_whole_paths_first() -> None:
 def test_one_segment_without_its_slash_names_nothing(tmp_path: Path) -> None:
     files = {"api/app/x.py": 'router = APIRouter(tags=["health"])\n', "api/app/c.json": '{"health": {}}\n'}
     assert named(tmp_path, files, "/api/health") == []
+
+
+# ── Holes over a literal segment, hosts, and assembled URLs ─────────────
+
+
+@pytest.mark.parametrize(
+    ("line", "path"),
+    [
+        ("<a href={`/api/auth/${provider}`}>Sign in</a>", "/api/auth/google"),
+        ("window.location.href = `/api/export/${format}`;", "/api/export/csv"),
+        ("location.href = `/api/export/${format}?inline=1`;", "/api/export/csv"),
+        ("location.href = `/api/export/${kind}`;", "/api/export/csv/all"),
+        ("location.href = `${API}/export/${format}`;", "/api/export/csv"),
+    ],
+)
+def test_a_hole_that_ends_the_string_names_every_route_under_its_head(tmp_path: Path, line: str, path: str) -> None:
+    assert named(tmp_path, {"web/a.tsx": line + "\n"}, path) == [("web/a.tsx", 1, "prefix")]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "location.href = `/api/export/${format}/raw`;",  # the hole is not the end
+        "location.href = `/api/${section}`;",  # the base path alone
+        "location.href = `/api/exports/${format}`;",
+    ],
+)
+def test_a_hole_that_ends_the_string_names_nothing_off_its_head(tmp_path: Path, line: str) -> None:
+    assert named(tmp_path, {"web/a.tsx": line + "\n"}, "/api/export/csv") == []
+
+
+@pytest.mark.parametrize(
+    ("rel", "text"),
+    [
+        ("Dockerfile", "HEALTHCHECK CMD curl -f localhost:8000/api/health || exit 1\n"),
+        ("Makefile", "smoke:\n\tcurl -sf 127.0.0.1:8000/api/health|grep ok\n"),
+        ("tools/a.sh", "curl -s app.internal:80/api/health&& echo up\n"),
+        ("docs/ops.md", "Probe it with GET /api/health.\n"),
+        ("tools/b.sh", "curl $HOST/api/health*\n"),
+    ],
+)
+def test_a_schemeless_host_and_shell_punctuation(tmp_path: Path, rel: str, text: str) -> None:
+    assert named(tmp_path, {rel: text}, "/api/health")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "curl -f localhost:8000/api/healthz\n",
+        "curl -f localhost:8000/api/health.json\n",
+        "ratio 3:2/api/health\n",  # no host before the port
+    ],
+)
+def test_a_host_s_other_paths_name_nothing(tmp_path: Path, text: str) -> None:
+    assert named(tmp_path, {"Dockerfile": text}, "/api/health") == []
+
+
+def test_a_prefix_argument_after_a_closed_router_call_counts(tmp_path: Path) -> None:
+    text = 'router = APIRouter()\nstore = Storage(prefix="/api/blobs/")\n'
+    assert named(tmp_path, {"api/app/main.py": text}, "/api/blobs/{key}") == [("api/app/main.py", 2, "prefix")]
+    opened = 'router = APIRouter(\n    tags=dict(a=1),\n    prefix="/api/blobs",\n)\n'
+    assert named(tmp_path, {"api/app/r.py": opened}, "/api/blobs/{key}") == []
+
+
+def test_a_base_relative_path_counts_outside_the_roots(tmp_path: Path) -> None:
+    files = {"mobile/api.ts": 'export const register = (c: any) => c.post("/devices/register");\n'}
+    assert named(tmp_path, files, "/api/devices/register") == [("mobile/api.ts", 1, "path")]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'c.post("/devices/register-v2")\n',
+        'c.post("/devices")\n',
+        "const k = 'register'\n",
+        "curl $HOST/devices/register\n",  # unquoted, only the whole path counts
+    ],
+)
+def test_outside_the_roots_a_base_relative_path_needs_its_quotes_and_its_end(tmp_path: Path, text: str) -> None:
+    assert named(tmp_path, {"mobile/api.ts": text}, "/api/devices/register") == []
+
+
+@pytest.mark.parametrize(
+    ("rel", "text"),
+    [
+        ("api/app/a.py", 'URL = (\n    "/api/"\n    "devices/register"\n)\n'),
+        ("api/app/a.py", 'u = f"/api/" f"devices/{action}"\n'),
+        ("api/app/a.py", 'u = "/".join(["", "api", "devices", "register"])\n'),
+        ("api/app/a.py", 'u = "/".join(("", "api", DEVICES, "register"))\n'),
+        ("api/app/a.py", 'u = posixpath.join("/api", "devices", "register")\n'),
+        ("api/app/a.py", 'u = os.path.join("/api/", "devices/", "register")\n'),
+        ("api/app/a.py", 'u = urljoin(settings.BASE_URL, "/api/devices/register")\n'),
+        ("web/a.ts", "const u = ['', 'api', 'devices', 'register'].join(\"/\");\n"),
+        ("web/a.ts", "const u = [API, 'devices', 'register'].join('/');\n"),
+        ("web/a.ts", "const u = path.posix.join('/api', 'devices', 'register');\n"),
+    ],
+)
+def test_assembled_urls_name_their_route(tmp_path: Path, rel: str, text: str) -> None:
+    assert named(tmp_path, {rel: text}, "/api/devices/{action}" if "action" in text else "/api/devices/register")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'parts = ("/api/devices", "/register")\n',  # a tuple, not one string
+        'u = " ".join(["api", "devices", "register"])\n',
+        'x = " "\ny = "devices/register-v2"\n',
+        '# "/api/" "devices"\nu = "register"\n',
+    ],
+)
+def test_strings_that_are_not_joined(tmp_path: Path, text: str) -> None:
+    assert named(tmp_path, {"api/app/a.py": text}, "/api/devices/register") == []
+
+
+@pytest.mark.parametrize("rel", ["web/ab-test.ts", "web/test-utils.ts", "web/latest.ts", "api/app/contest.py"])
+def test_a_name_with_test_in_it_is_not_a_test_file(tmp_path: Path, rel: str) -> None:
+    assert named(tmp_path, {rel: 'go("/api/auth/login")\n'}, "/api/auth/login")
