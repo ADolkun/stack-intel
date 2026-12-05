@@ -2,12 +2,12 @@
 
 | Tool | Use it for | Default `limit` |
 | --- | --- | --- |
-| `di_deps` | The dependency chain of a route: app, router and include guards, route-decorator guards, handler parameters and the transitive closure. With no `handler` or `path`, every dependency target. | none |
-| `di_reverse` | Blast radius of a dependency: every route using it, labelled `direct`, `route decorator`, `router`, `app` or `transitive`. | 50 (across groups) |
+| `di_deps` | The dependency chain of a route: app, router and include guards, route-decorator guards, handler parameters and the transitive closure. With no `handler` or `path`, every dependency target. | 50 |
+| `di_reverse` | Blast radius of a dependency: every route using it, labelled `direct`, `route decorator`, `router`, `app` or `transitive`, in compact rows grouped by router (`detail=true` gives a full line per route). | 50 (across groups) |
 | `route_match` | Frontend call to backend handler, or the reverse. With no arguments, a coverage summary. Falls back to the orphan lists when the handler, function or path exists but is unmatched. | 50 |
 | `route_unmatched` | Backend routes with no frontend caller, and frontend calls with no backend route. | 50 per side |
 | `jsx_usage` | Every JSX render site of a component. | 50 |
-| `symbol_resolve` | Ranked definitions of a same-name symbol across backend Python and frontend TypeScript/JavaScript. | 50 |
+| `symbol_resolve` | Ranked definitions of a same-name symbol across backend Python and frontend TypeScript/JavaScript. | 20 |
 | `doc_refs` | Docs that mention a file, route or symbol, each mention with its line and docs-check status; or, for a doc, its links, code references, the docs linking to it and whether the reachability root reaches it. | 50 per list |
 | `status` | Health: completeness, cache freshness, stale analyzer code, git SHA, Python, the config, the frontend toolchain (the JavaScript runtime and TypeScript), diagnostics, limitations; `load_counts=true` adds DI and routes counts. | |
 | `refresh` | Drop every cache and rebuild DI and routes. Troubleshooting only: caches refresh themselves, and refresh does not reload analyzer code. | |
@@ -22,7 +22,20 @@ Every tool returns text by default and accepts `output_format: "json"`. Tools ar
 
 **Files.** Walks use git-visible files only and skip `node_modules`, `__pycache__`, `.next`, `dist`, `.venv`, `venv`, every dot directory and symlinks at any depth. Build output (`coverage`, `out`, `build`, `playwright-report`, `test-results`, `storybook-static`) is skipped only directly under the frontend root, so a route segment like `app/build/` or a backend `coverage` package is still analyzed. Every file of the repository that is read must be a regular file of at most 64 MiB. A symlink is followed only to a regular file, and for docs, code files, the lock, the version file and the library capture only to one inside the repository, through a symlinked directory too (the config and the version pin the server watches may point anywhere), so one that is dangling or names a FIFO, a device or a file outside the repository is never opened and counts as unreadable, as a larger file does. The TypeScript helper reads frontend sources and tsconfig files itself, bounded only by its timeout.
 
-**Truncation** is always stated: `... showing 50 of 186 routes; pass limit=186 (or null) to see all`. Every JSON reply that lists rows carries `omitted` (0 when nothing was cut), and the full count of each list `X` sits beside it as `X_count` in the singular (`match_count`, `usage_count`, `candidate_count`, `dependency_function_count`, `backend_only_count`); `di_reverse` counts its routes across groups as `route_count`.
+**Truncation** is always stated, with the way to see the rest: `… 136 more routes; pass limit=186 (or null) to see all, or narrow with path, handler or frontend_func`. Every JSON reply that lists rows carries `omitted` (0 when nothing was cut), and the full count of each list `X` sits beside it as `X_count` in the singular (`match_count`, `usage_count`, `candidate_count`, `dependency_function_count`, `backend_only_count`); `di_reverse` counts its routes across groups as `route_count`.
+
+**Output budgets.** A reply that leaves a row out says so, and a default reply fits a text budget as well as the row limit. While `limit` is the tool's default, the text stops adding rows once it would pass its budget, and ends with the note above. An explicit `limit` returns exactly that many rows, and `limit=null` returns every row. The JSON is capped by `limit` only.
+
+| Tool | Default `limit` | Text budget (characters) |
+| --- | --- | --- |
+| `route_match` | 50 | 3,000 |
+| `route_unmatched` | 50 per list | 4,000, shared by the lists |
+| `di_deps` | 50 | 4,000 |
+| `di_reverse` | 50 | 6,000 |
+| `jsx_usage` | 50 | 3,000 |
+| `symbol_resolve` | 20 | 2,000 |
+| `doc_refs` | 50 per list | 5,000 |
+| `status` | | 3,000 |
 
 **JSON keys are stable per tool.** Every reply of a tool has the same keys whichever way it was answered; a key that is not part of the answer is `null` (or `[]` for a list such as `matches`, `hints` or `suggestions`). The exceptions are the modes a tool switches into when called without a query: `di_deps` with no `handler` or `path` lists dependency targets (`dependency_functions`, `dependency_function_count`), and `route_match` with no `path`, `handler` or `frontend_func` returns the coverage `summary`.
 
@@ -51,11 +64,14 @@ get_session  [backend/shop/deps.py:4]  shop.deps:get_session
   Sub-deps: (none)
   Transitive: (none)
   Routes using it (4: 3 direct, 1 transitive):
-    GET /api/items  →  list_items()  [backend/shop/main.py:10]  (direct)
-    GET /api/items/{item_id}  →  get_item()  [backend/shop/main.py:15]  (direct)
-    DELETE /api/items/{item_id}  →  delete_item()  [backend/shop/main.py:20]  (direct)
-    ... showing 3 of 4 routes; pass limit=4 (or null) to see all
+    /api/items  (4)
+      GET /api/items  ← direct
+      GET /api/items/{item_id}  ← direct
+      DELETE /api/items/{item_id}  ← via require_role
+    … 1 more routes; pass limit=4 (or null) to see all, or narrow with dep_function (an id, or a more specific name)
 ```
+
+The rows are compact: `METHOD /path  ← <how>`, under a line per router with the path prefix its routes share and their count. `<how>` is `direct`, `route decorator: <as declared>`, `router: …`, `app: …`, or, for a dependency a route reaches through another, `via a → b`: the dependencies from one the route declares to the one before the target (`via_path` in JSON, empty for a use the route declares itself, with `router`, the id of the router that registers the route). `detail=true` gives one line per route instead, with the handler and its `def` line: `GET /api/items  →  list_items()  [backend/shop/main.py:10]  (direct)`.
 
 ## `route_match` / `route_unmatched`
 
@@ -189,7 +205,7 @@ Without the frontend toolchain no frontend definitions are indexed, so a `symbol
 
 ## `status`
 
-Reports the FastAPI version `backend.lock` locks and the include model it gives (`fastapi`: `fastapi_version`, `include_model`, `include_model_reason`, `source`, `summary`), `complete`, per-analyzer state (`not_run`, `complete`, `incomplete` or `failed`, with the failed step and error, or `not_configured` when the config lacks a table the analyzer reads: `[backend]` for `di_map`, both sides for `route_map`), the configured tables (`config.tables`), cache freshness (`backend_model`, `di`, `routes`), the toolchain probe, the deduplicated diagnostics and limitations of the loaded analyses and, with `[backend.capture]`, the `library_capture` block (the file, its app and distributions, how many includes, routes and dependencies it holds and, once DI is built, how many were applied, and the stale findings; the status never builds anything or starts the app). `runtime.python_version_file` is `{"file", "error"}` when `backend.python_version_file` exists but cannot be read, else `null`. A cache whose sources were modified within the last two seconds stays loaded but is not `fresh` until the window has passed (see [Freshness](analysis.md#freshness-and-the-restart-rule)).
+Reports the FastAPI version `backend.lock` locks and the include model it gives (`fastapi`: `fastapi_version`, `include_model`, `include_model_reason`, `source`, `summary`), `complete`, per-analyzer state (`not_run`, `complete`, `incomplete` or `failed`, with the failed step and error, or `not_configured` when the config lacks a table the analyzer reads: `[backend]` for `di_map`, both sides for `route_map`), the configured tables (`config.tables`), cache freshness (`backend_model`, `di`, `routes`), the toolchain probe, the deduplicated diagnostics and limitations of the loaded analyses and, with `[backend.capture]`, the `library_capture` block (the file, its app and distributions, how many includes, routes and dependencies it holds and, once DI is built, how many were applied, and the stale findings; the status never builds anything or starts the app). The text lists every limitation, whether or not it can affect an answer, grouped by kind with the places each sits (as many as fit the status budget; the JSON has them all). `runtime.python_version_file` is `{"file", "error"}` when `backend.python_version_file` exists but cannot be read, else `null`. A cache whose sources were modified within the last two seconds stays loaded but is not `fresh` until the window has passed (see [Freshness](analysis.md#freshness-and-the-restart-rule)).
 
 `complete` counts only the configured analyzers, and is `null` when none is configured. The toolchain state is `ok`, `unavailable` (the probe found a problem), `helper_failed` (the probe is fine, but the last TypeScript helper run in some mode crashed) or `not_configured` (no `[frontend]`: nothing needs the toolchain, so it is never probed or installed). `helper_failures` maps each helper mode whose last run crashed (`facts`, `routes`) to its problem; an entry clears when a run in that mode succeeds. The probe itself never runs the helper:
 
@@ -211,7 +227,7 @@ Every JSON reply carries `schema_version: 3`, `analyzer_code_stale` (`true` when
 
 - `complete`: `true` when nothing was lost; `false` when any diagnostic was reported (or, in `status`, an analyzer failed); `null` in `status` while an analyzer has not run on the current sources.
 - `diagnostics`: lost content or a resolver failure. Each sets `complete: false`, and text output leads with one banner grouped by step, such as `⚠ INCOMPLETE — 2 files could not be read, 1 directory could not be listed; counts may be undercounts.` A `frontend_unavailable` diagnostic gets its own sentence, because its counts are not undercounts but n/a. Shape: `{"kind", "category": "content_lost" | "resolver", "stage", "step", "file", "line", "message", "exception"?, "likely_cause"?, "missing"?, "fix"?, "problem"?}`.
-- `analysis_limitations`: known blind spots that lose no data. They never change `complete`; text output shows one leading line (`ⓘ N analysis limitation(s) (kinds); details: status or output_format='json'`) and `status` lists them in full. Shape: `{"kind", "stage", "file", "line", "message"}`.
+- `analysis_limitations`: known blind spots that lose no data. They never change `complete`. The list is always complete, and each row says whether it can affect this answer: `{"kind", "stage", "file", "line", "message", "relevant"}`. Text output shows only the relevant ones, in one line of at most 200 characters (see [Which limitations a reply shows](#which-limitations-a-reply-shows)); `status` lists every limitation, by kind with its places.
 
 Rows use `file` and `line` (frontend rows add `def_line`); route matches nest `backend` and `frontend` objects.
 
@@ -228,6 +244,24 @@ Rows use `file` and `line` (frontend rows add `def_line`); route matches nest `b
 | `internal_error` | `tool` | an unexpected exception in the tool itself; the message names the file, line and function that raised, and the server log has the traceback |
 
 `frontend_unavailable` `problem` codes: `runtime_not_found` (neither `node` nor `bun` on `PATH`), `runtime_failed` (the binary could not be run, or is neither Node.js nor Bun), `runtime_too_old` (Node.js before 18, Bun before 1.4.5), `typescript_not_found`, `typescript_unreadable`, `typescript_unsupported` (TypeScript older than 7.1) and `toolchain_incomplete` (the probe returned no problem, yet the runtime or TypeScript is missing) from the toolchain probe; `frontend_provisioning` when the MCP server is installing TypeScript in the background and the answer will be possible shortly; `frontend_not_found` when the checkout has no frontend root; and `helper_failed` when the runtime and TypeScript are present but the helper crashed (its message names the helper mode and the failed step; the fix is to [run the helper by hand](commands.md)). `symbol_resolve` with `side="both"` keeps its backend candidates and carries the code in its diagnostic's `problem`.
+
+### Which limitations a reply shows
+
+A limitation is shown with an answer only when it can affect that answer, so a reply about a route that nothing doubts is silent. The reply leads with one line:
+
+```
+ⓘ may affect this answer: conditional_router_mount at backend/app/main.py:279 (mounted only when AGENTS_ENABLED); 2 more in status
+```
+
+It names each relevant kind once with its places (`unresolved_include ×3 at backend/app/main.py:177, :187, :197`), at most 200 characters, and counts the rest as `N more in status` (`in output_format='json'` for `doc_refs`, whose limitations `status` does not list). No relevant limitation, no line. A limitation is relevant to an answer when any of these holds:
+
+- Its kind can change an answer of that type. Each kind has a row in `queries.RELEVANT_KINDS`, which lists the types it changes: a found route, a route list (counts and orphan lists), a lookup that found nothing, a dependency chain, the routes that use a dependency, a symbol, a JSX usage, or a docs answer. A kind with no row is shown with every answer, so a new kind cannot make an answer look complete. A found route is changed only by what can move or remove routes in place (`opaque_router_change`, `custom_router_class`, `library_capture_stale` and the like), not by an include elsewhere that could not be resolved; that one can hide a route, so it belongs to the lists, the lookups that found nothing and the reverse lookups.
+- It sits on the answer's own routes: in the handler's `def` line or its decorators, at a `Depends` the route declares, at the definition of a router in its chain, or in a file the answer rests on (a dependency's definition, a symbol's or a JSX usage's file).
+- It makes a route conditional or deferred, and a route in the answer is. `conditional_router_mount` and `conditional_import` are tied to a route by the module they include or import (read from the source at the limitation's line); when none of them can be tied to the route, every one is shown. A route under such a mount carries the condition inline: `POST /api/agents/{agent_id}/chat  [backend/app/agents/api/chat.py:34]  (mounted only when AGENTS_ENABLED)`. The condition is the environment variable the `if` reads (`os.getenv("AGENTS_ENABLED")`), else the test as written, cut at 60 characters; where two conditions could apply it is not named.
+
+A reply that found no route and has a relevant limitation that can hide one names it, with its fix, in place of the line: `No match found for handler=me (match=exact). 3 includes are unresolved (backend/app/main.py:177, :187, :197), so their routes are missing. Fix: run stack-intel capture, or set [backend.capture] file to the committed capture.`
+
+`dump` and `doc-check` print their limitations banner by the same rule, with the count of those left out (`ⓘ 3 of 31 analysis limitation(s) …`). `doc-check` shows a route limitation only when it checked a route reference.
 
 ### Diagnostic kinds
 
