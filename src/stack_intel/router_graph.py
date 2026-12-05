@@ -69,6 +69,7 @@ from stack_intel.backend_model import (
     Value,
     unresolved_path_part,
 )
+from stack_intel.code_paths import PARSE_ERRORS
 from stack_intel.dependency_resolver import DependencyResolver
 from stack_intel.library_view import LibraryRoute, LibraryView
 from stack_intel.problems import Problem, diagnostic, limitation, partition
@@ -376,7 +377,6 @@ _NAME_PARTS = re.compile(r"[.:]")
 # A string annotation is evaluated (typing.get_type_hints, FastAPI reading a
 # signature), so a call written in one runs. Longer strings are prose.
 _EVALUATED_STRING_MAX = 300
-_STRING_PARSE_ERRORS: tuple[type[BaseException], ...] = (SyntaxError, ValueError, RecursionError, MemoryError)
 
 
 def _evaluated_names(text: str) -> set[str]:
@@ -386,7 +386,7 @@ def _evaluated_names(text: str) -> set[str]:
         return set()
     try:
         tree = ast.parse(text.strip(), mode="eval")
-    except _STRING_PARSE_ERRORS:
+    except PARSE_ERRORS:
         return set()
     return {
         n.id if isinstance(n, ast.Name) else n.attr for n in ast.walk(tree) if isinstance(n, (ast.Name, ast.Attribute))
