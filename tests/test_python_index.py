@@ -5,13 +5,15 @@ files are tier-A heads, so a generic class elsewhere never makes a doc's
 
 from __future__ import annotations
 
+import ast
+import collections
 import subprocess
 from pathlib import Path
 
 import pytest
 from fixture_repo import DOCS_ONLY_CONFIG, hermetic_git, write
 
-from stack_intel import cli, symbol_resolve, ts_facts, verify
+from stack_intel import cli, code_words, doc_queries, summary, symbol_resolve, ts_facts, verify
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile, NotConfigured, parse_config
 from stack_intel.doc_report import SymbolRow
@@ -344,3 +346,106 @@ def test_the_python_index_check_runs_with_a_docs_only_config(tmp_path: Path) -> 
     runtime = runtime_for(make_checkout(tmp_path / "repo", PACKAGE))
     outcome = next(o for o in verify.verify(runtime, [c for c in verify.CHECKS if c.name == "python-index"]))
     assert (outcome.status, outcome.detail) == ("pass", "2 module-level definitions")
+
+
+# ── One parse per file ───────────────────────────────────────────────────
+
+PARSE_ONCE_FILES = {
+    **PACKAGE,
+    "src/plainpkg/sub/__init__.py": "from .leaf import Leaf\n__all__ = ['Leaf']\n",
+    "src/plainpkg/sub/leaf.py": "class Leaf:\n    def go(self):\n        self.x = plainpkg.core.helper()\n",
+    "tools/cookie.py": "# -*- coding: latin-1 -*-\nNAME = 'caf\xe9'\n",
+    "tools/bom.py": "\ufeffBOM = 1\n",
+}
+
+
+@pytest.mark.usefixtures("ctime_follows_mtime")
+def test_the_index_and_the_docs_check_parse_each_file_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = make_checkout(tmp_path / "repo", PARSE_ONCE_FILES, doc="`Config.PRESENT` and `plainpkg.sub.Leaf`.")
+    parses: collections.Counter[str] = collections.Counter()
+    real = ast.parse
+
+    def counting(source: str, filename: str = "<unknown>") -> ast.Module:
+        parses[filename] += 1
+        return real(source, filename)
+
+    monkeypatch.setattr(ast, "parse", counting)
+    runtime_for(repo).get_doc_report()
+    assert {rel: n for rel, n in parses.items() if rel.endswith(".py")} == {rel: 1 for rel in PARSE_ONCE_FILES}
+
+
+@pytest.mark.usefixtures("ctime_follows_mtime")
+def test_the_words_the_index_hands_over_are_the_ones_the_docs_check_would_read(tmp_path: Path) -> None:
+    repo = make_checkout(tmp_path / "repo", PARSE_ONCE_FILES, doc="`Config.PRESENT`.")
+    runtime = runtime_for(repo)
+    runtime.get_doc_report()
+    doc_index = runtime._doc_index_cache()
+    for rel in PARSE_ONCE_FILES:
+        expected, _ = code_words.code_words_from_bytes(rel, (repo / rel).read_bytes())
+        assert doc_index._words[rel].value == expected, rel
+    init = "src/plainpkg/sub/__init__.py"
+    assert (
+        doc_index._bindings[init].value == code_words.package_bindings_from_bytes(init, (repo / init).read_bytes())[0]
+    )
+
+
+# ── The other readers of the index ───────────────────────────────────────
+
+
+def test_a_docs_only_doc_refs_symbol_query_finds_the_definition(tmp_path: Path) -> None:
+    repo = make_checkout(tmp_path / "repo", PACKAGE, doc="`Config.PRESENT`.")
+    report = runtime_for(repo).get_doc_report().report
+    found = doc_queries.doc_refs_lookup(report, symbol="Config.PRESENT", limit=None)
+    assert found.not_analyzed is None
+    assert found.definitions is not None
+    assert [(d["file"], d["line"]) for d in found.definitions.items] == [("src/plainpkg/core.py", 2)]
+
+
+def test_a_docs_only_summary_counts_the_python_symbols(tmp_path: Path) -> None:
+    text, failed = summary.summarize(runtime_for(make_checkout(tmp_path / "repo", PACKAGE, doc="`Config`.")))
+    assert not failed
+    assert "### Python symbols\n\n| Metric | Value |\n| --- | --- |\n| Python symbols | 4 (" in text
+
+
+# ── Heads under the backend root ─────────────────────────────────────────
+
+BACKEND_CONFIG = """\
+[backend]
+root = "backend"
+package = "service_backend"
+app = "service_backend.main:app"
+
+[docs]
+scope = ["docs/**/*.md"]
+"""
+
+BACKEND_FILES = {
+    "backend/service_backend/__init__.py": "",
+    "backend/service_backend/main.py": "from fastapi import FastAPI\n\napp = FastAPI()\n",
+    "backend/service_backend/settings.py": (
+        "from pydantic_settings import BaseSettings\n\n\n"
+        "class Settings(BaseSettings):\n    PRESENT: str = ''\n\n\n"
+        "class Proxy:\n    def __getattr__(self, name):\n        return name\n"
+    ),
+    "backend/service_backend/tests/helpers.py": "class Helper(dict):\n    pass\n",
+    "tools/pkg/__init__.py": "",
+    "tools/pkg/job.py": "class Job(dict):\n    pass\n\n\nclass Plain:\n    pass\n",
+}
+
+
+def test_classes_under_the_backend_root_stay_heads_whatever_their_bases(tmp_path: Path) -> None:
+    repo = make_checkout(
+        tmp_path / "repo",
+        BACKEND_FILES,
+        config=BACKEND_CONFIG,
+        doc="`Settings.PRESENT`, `Settings.MISSING`, `Helper.MISSING` and `Proxy.MISSING`; "
+        "outside it `Job.MISSING` and `Plain.MISSING`.",
+    )
+    assert symbol_statuses(repo) == {
+        "Settings.PRESENT": "ok",
+        "Settings.MISSING": "missing",
+        "Helper.MISSING": "missing",
+        "Proxy.MISSING": "missing",
+        "Job.MISSING": "unresolved",
+        "Plain.MISSING": "missing",
+    }
