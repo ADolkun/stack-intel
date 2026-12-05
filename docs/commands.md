@@ -35,6 +35,6 @@ What it checks and how to fix a finding: [Docs check](docs-check.md).
 
 ```sh
 echo '{"protocol": 1, "mode": "facts", "typescript_dir": "'"$TS_DIR"'",
-       "files": ["'"$PWD"'/frontend/components/ItemList.tsx"], "snippet_max": 500, "signature_max": 200}' \
+       "files": ["'"$PWD"'/frontend/components/ItemList.tsx"], "snippet_max": 500, "signature_max": 300}' \
   | node "$HELPER"   # or: bun "$HELPER"
 ```
