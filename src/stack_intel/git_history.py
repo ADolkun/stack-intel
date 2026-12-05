@@ -19,7 +19,7 @@ import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 from urllib.parse import urlsplit
 
 from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS
@@ -151,7 +151,7 @@ def renamed_path(repo_root: Path, path: str, *, budget: Budget | None = None) ->
     sha = out.strip()
     if code != 0 or not sha:
         return None
-    code, listing = git(repo_root, "show", "-M", "--name-status", "-z", "--format=", sha, budget=budget)
+    code, listing = git(repo_root, "show", "-M", "--relative", "--name-status", "-z", "--format=", sha, budget=budget)
     if code != 0:
         return None
     fields = iter(listing.split("\0"))
@@ -222,6 +222,7 @@ def _scan(
         "-U0",
         "--no-color",
         "--no-ext-diff",
+        "--no-textconv",
         f"--format={_HEADER}%h%x09%cs",
     ]
     if since is not None:
@@ -292,42 +293,51 @@ def _cache_path(cache_dir: Path, repo_root: Path, pathspecs: Collection[str]) ->
     return cache_dir / f"removed-{key}.json"
 
 
-def _load_cache(path: Path | None) -> dict[str, tuple[str, Change | None]]:
-    """name -> (the commit it was searched up to, the removal found, if any)."""
+class _Cached(NamedTuple):
+    """The commit a name was searched up to, the removal found (None: none),
+    and whether the search was cut short: then nothing is known beyond ``change``."""
+
+    sha: str
+    change: Change | None
+    partial: bool = False
+
+
+def _load_cache(path: Path | None) -> dict[str, _Cached]:
     if path is None:
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if data["version"] != _CACHE_VERSION:
             return {}
-        out: dict[str, tuple[str, Change | None]] = {}
+        out: dict[str, _Cached] = {}
         for name, entry in data["names"].items():
             change = entry["change"]
-            out[name] = (
-                entry["sha"],
-                None if change is None else Change(change["sha"], change["date"], tuple(change["added"])),
-            )
+            found = None if change is None else Change(change["sha"], change["date"], tuple(change["added"]))
+            out[name] = _Cached(entry["sha"], found, bool(entry["partial"]))
         return out
     except OSError, ValueError, KeyError, TypeError, AttributeError:
         return {}
 
 
-def _save_cache(path: Path | None, entries: Mapping[str, tuple[str, Change | None]]) -> None:
+def _save_cache(path: Path | None, entries: Mapping[str, _Cached]) -> None:
     if path is None:
         return
     data = {
         "version": _CACHE_VERSION,
         "names": {
             name: {
-                "sha": sha,
-                "change": None if change is None else {"sha": change.sha, "date": change.date, "added": change.added},
+                "sha": entry.sha,
+                "change": None
+                if entry.change is None
+                else {"sha": entry.change.sha, "date": entry.change.date, "added": entry.change.added},
+                "partial": entry.partial,
             }
-            for name, (sha, change) in sorted(entries.items())
+            for name, entry in sorted(entries.items())
         },
     }
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        temporary = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         temporary.write_text(json.dumps(data), encoding="utf-8")
         temporary.replace(path)
     except OSError:
@@ -353,7 +363,10 @@ def removed_definitions(
 
     The answer per name is kept in ``cache_dir`` with the commit it was
     searched up to: when ``HEAD`` descends from it, only the commits since are
-    read and merged, otherwise the name is searched again."""
+    read and merged, otherwise the name is searched again. Git lists the newest
+    commit first, so a removal found before the budget ran out is the latest one
+    and is kept. A name not found by then is marked as cut short at this ``HEAD``,
+    so the next run at the same ``HEAD`` does not pay for the same pass again."""
     wanted = sorted({name for name in names if _NAME_RE.fullmatch(name)})
     code, head_out = git(repo_root, "rev-parse", "HEAD", budget=budget)
     head = head_out.strip()
@@ -361,28 +374,37 @@ def removed_definitions(
         return {}
     cache_file = None if cache_dir is None else _cache_path(cache_dir, repo_root, pathspecs)
     cached = _load_cache(cache_file)
+    descends: dict[str, bool] = {}
     searched_from: dict[str | None, list[str]] = {}
-    answers: dict[str, tuple[str, Change | None]] = {}
+    answers: dict[str, Change | None] = {}
     for name in wanted:
-        sha, change = cached.get(name, (None, None))
-        if sha == head:
-            answers[name] = (sha, change)
-        elif sha is not None and git(repo_root, "merge-base", "--is-ancestor", sha, head, budget=budget)[0] == 0:
-            searched_from.setdefault(sha, []).append(name)
-        else:
-            searched_from.setdefault(None, []).append(name)
+        entry = cached.get(name)
+        if entry is not None and entry.sha == head:
+            answers[name] = entry.change
+            continue
+        if entry is not None and not entry.partial:
+            if entry.sha not in descends:
+                descends[entry.sha] = (
+                    git(repo_root, "merge-base", "--is-ancestor", entry.sha, head, budget=budget)[0] == 0
+                )
+            if descends[entry.sha]:
+                searched_from.setdefault(entry.sha, []).append(name)
+                continue
+        searched_from.setdefault(None, []).append(name)
     updated = dict(cached)
     for since, group in searched_from.items():
         found, complete = _scan(repo_root, group, since, pathspecs, budget)
         for name in group:
-            change = found.get(name) or (cached[name][1] if since is not None else None)
+            change = found.get(name) or (cached[name].change if since is not None else None)
             if complete or name in found:
-                answers[name] = (head, change)
-            if complete:
-                updated[name] = (head, change)
+                answers[name] = change
+                updated[name] = _Cached(head, change)
+            elif budget is not None and budget.expired:
+                answers[name] = change
+                updated[name] = _Cached(head, change, partial=True)
     if updated != cached:
         _save_cache(cache_file, updated)
-    return {name: change for name, (_, change) in answers.items() if change is not None}
+    return {name: change for name, change in answers.items() if change is not None}
 
 
 def history_cache_dir() -> Path:

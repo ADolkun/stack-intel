@@ -310,7 +310,7 @@ def test_a_name_that_is_not_an_identifier_is_not_searched(repo: Path) -> None:
     assert _removed(repo, "a.b", "x y", "", "(", ".*") == {}
 
 
-def test_a_git_pass_that_outlives_the_budget_is_killed_and_answers_nothing(
+def test_a_git_pass_that_outlives_the_budget_is_killed_and_leaves_only_a_partial_marker(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _put(repo, "a.py", "def gone():\n    pass\n")
@@ -328,7 +328,8 @@ def test_a_git_pass_that_outlives_the_budget_is_killed_and_answers_nothing(
     started = time.monotonic()
     assert _removed(repo, "gone", cache_dir=tmp_path / "cache", budget=git_history.Budget(0.5)) == {}
     assert time.monotonic() - started < 30
-    assert not list((tmp_path / "cache").glob("removed-*.json"))
+    [cached] = (tmp_path / "cache").glob("removed-*.json")
+    assert '"partial": true' in cached.read_text().replace('":true', '": true')
 
 
 def test_each_language_group_is_searched_in_turn_for_the_names_still_unfound(
@@ -355,3 +356,111 @@ def test_each_language_group_is_searched_in_turn_for_the_names_still_unfound(
     assert (reader.removed("in_python") is not None, reader.removed("inScript") is not None) == (True, True)
     assert len(runs) == 2
     assert "*.ts" not in sum(runs, [])
+
+
+STALLS_AFTER_ONE_COMMIT = (
+    "import sys, time\n"
+    "sys.stdout.write('\\x01abc1234\\t2026-01-01\\ndiff --git a/a.py b/a.py\\n@@ -1 +0,0 @@\\n-def early():\\n')\n"
+    "sys.stdout.flush()\n"
+    "time.sleep(60)\n"
+)
+
+
+def _stall(monkeypatch: pytest.MonkeyPatch, runs: list[list[str]]) -> None:
+    real = subprocess.Popen
+
+    def stalled(argv, *args, **kwargs):
+        if "-G" in argv:
+            runs.append(argv)
+            argv = [sys.executable, "-c", STALLS_AFTER_ONE_COMMIT]
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(git_history.subprocess, "Popen", stalled)
+
+
+def test_a_cut_short_pass_keeps_what_it_found_and_is_not_paid_for_again_at_the_same_head(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(repo, "a.py", "def early():\n    pass\n")
+    _commit(repo)
+    runs: list[list[str]] = []
+    _stall(monkeypatch, runs)
+    cache = tmp_path / "cache"
+    first = _removed(repo, "early", "other", cache_dir=cache, budget=git_history.Budget(0.5))
+    assert {name: change.sha for name, change in first.items()} == {"early": "abc1234"}
+    assert len(runs) == 1
+
+    second = _removed(repo, "early", "other", cache_dir=cache, budget=git_history.Budget(0.5))
+    assert second == first
+    assert len(runs) == 1
+
+    _put(repo, "a.py", "def early():\n    pass\n# more\n")
+    _commit(repo, "next head")
+    _removed(repo, "other", cache_dir=cache, budget=git_history.Budget(0.5))
+    assert len(runs) == 2
+
+
+def test_the_scan_never_runs_a_text_conversion_or_an_external_diff(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _put(repo, "a.py", "def x():\n    pass\n")
+    _commit(repo)
+    runs: list[list[str]] = []
+    real = subprocess.Popen
+
+    def spy(argv, *args, **kwargs):
+        if "-G" in argv:
+            runs.append(argv)
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(git_history.subprocess, "Popen", spy)
+    _removed(repo, "x")
+    assert {"--no-textconv", "--no-ext-diff"} <= set(runs[0])
+
+
+def test_a_rename_is_found_when_the_repository_root_is_a_subdirectory(repo: Path) -> None:
+    _put(repo, "sub/docs/install.md", GUIDE)
+    _put(repo, "other.txt", "x\n")
+    _commit(repo)
+    _git(repo, "mv", "sub/docs/install.md", "sub/docs/setup.md")
+    sha = _commit(repo, "move")
+    found = git_history.renamed_path(repo / "sub", "docs/install.md")
+    assert found == git_history.Rename("docs/install.md", "docs/setup.md", sha, 100)
+
+
+def test_concurrent_cache_writers_use_different_temporary_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    written: list[str] = []
+    real = Path.replace
+
+    def spy(self: Path, target):
+        written.append(self.name)
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", spy)
+    entry = {"n": git_history._Cached("abc", None)}
+    for ident in (1, 2):
+        monkeypatch.setattr(git_history.threading, "get_ident", lambda ident=ident: ident)
+        git_history._save_cache(tmp_path / "removed-x.json", entry)
+    assert len(set(written)) == 2
+
+
+def test_one_ancestry_check_serves_every_name_cached_at_the_same_commit(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "cache"
+    _put(repo, "a.py", "def a():\n    pass\n\n\ndef b():\n    pass\n")
+    _commit(repo)
+    _removed(repo, "a", "b", cache_dir=cache)
+    _put(repo, "a.py", "def a():\n    pass\n\n\ndef b():\n    pass\n# next\n")
+    _commit(repo, "next")
+    calls: list[tuple[str, ...]] = []
+    real = git_history.git
+
+    def spy(root, *args, **kwargs):
+        calls.append(args)
+        return real(root, *args, **kwargs)
+
+    monkeypatch.setattr(git_history, "git", spy)
+    _removed(repo, "a", "b", cache_dir=cache)
+    assert [c for c in calls if c[0] == "merge-base"] != []
+    assert len([c for c in calls if c[0] == "merge-base"]) == 1
