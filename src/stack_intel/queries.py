@@ -311,14 +311,19 @@ def relevance_of(scope: AnswerScope, limitations: Sequence[Mapping], conditions:
 
 
 def path_under_prefix(path: str, prefix: str) -> bool:
-    """Whether a route at ``path`` could come from an include mounted at ``prefix``: the path equals the
-    prefix or continues it after a ``/``. A parameter on either side matches any segment, and a path with a
-    part the analysis could not evaluate may be anywhere."""
+    """Whether a route at ``path`` could come from an include mounted at ``prefix``. FastAPI joins the
+    prefix and a route path as text, and accepts a route path with no leading ``/``, so the last prefix
+    segment only has to start the path segment (``/api`` and a route ``s/x`` serve ``/apis/x``); the segments
+    before it must match whole. A parameter on either side matches any segment, and a path with a part the
+    analysis could not evaluate may be anywhere."""
     if not prefix or UNRESOLVED_PATH_PART in path:
         return True
     wanted, found = route_paths.split_segments(prefix), route_paths.split_segments(path)
-    return len(found) >= len(wanted) and all(
-        a == b or "{" in a or "{" in b for a, b in zip(found, wanted, strict=False)
+    if len(found) < len(wanted):
+        return False
+    *whole, last = wanted
+    return all(a == b or "{" in a or "{" in b for a, b in zip(found, whole, strict=False)) and (
+        "{" in last or "{" in found[len(whole)] or found[len(whole)].startswith(last)
     )
 
 
@@ -1283,12 +1288,11 @@ def route_match(
 def _asked(query: RouteQuery, found: Sequence[str]) -> list[str] | None:
     """The paths a path query is about, for an unresolved include's prefix to be checked against: the paths
     found, or the asked path itself when nothing was found and it is exact. None for a query that names no
-    path, and for a loose one, whose path may be any part of a route's."""
-    if query.path is None:
+    path, and for a loose one, whose path may be any part of a route's, so that a route the analysis does not
+    see could fit the query whatever the routes found say."""
+    if query.path is None or query.match != "exact":
         return None
-    if found:
-        return list(found)
-    return [query.path] if query.match == "exact" else None
+    return list(found) or [query.path]
 
 
 def _route_summary(data: Mapping, unavailable: Mapping | None, conditions: Conditions | None = None) -> RouteSummary:
@@ -1360,7 +1364,7 @@ def route_unmatched(
     shown = [*(backend.items if backend else ()), *(named.items if named else ())]
     files = {c["file"] for c in frontend.items} if frontend else set()
     calls = [c["path"] for c in data["frontend_only"]] if side in ("frontend", "both") else []
-    scope = route_scope(data, {ROUTE_LIST}, _backend_rows(data, shown), files, calls)
+    scope = route_scope(data, {ROUTE_LIST}, _backend_rows(data, shown), files, calls if side == "frontend" else None)
     return UnmatchedRoutes(
         side=side,
         backend=backend,

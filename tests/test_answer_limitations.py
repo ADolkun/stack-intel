@@ -11,7 +11,7 @@ import json
 import textwrap
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from mcp_fixtures import (
@@ -855,21 +855,21 @@ router = APIRouter()
 def me(): ...
 
 
-@router.get("/authz/x")
-def authz(): ...
+@router.get("/other/x")
+def other(): ...
 """,
 }
 UNRESOLVED_LINE = "ⓘ may affect this answer: unresolved_include at pkg/main.py:"
 
 
 def test_a_path_under_the_prefix_of_an_unresolved_include_shows_it_and_others_do_not(server: SimpleNamespace) -> None:
-    real_app(server, PREFIXED, "/api/items", "/auth/me", "/authz/x")
+    real_app(server, PREFIXED, "/api/items", "/auth/me", "/other/x")
     assert "ⓘ" not in mcp_server.route_match(path="/api/items")
     assert lead(mcp_server.route_match(path="/auth/me")).startswith(UNRESOLVED_LINE)
-    assert "ⓘ" not in mcp_server.route_match(path="/authz/x")
+    assert "ⓘ" not in mcp_server.route_match(path="/other/x")
     prefixes = {
         x["line"]: x["prefix"]
-        for x in j(mcp_server.route_match(path="/authz/x", output_format="json"))["analysis_limitations"]
+        for x in j(mcp_server.route_match(path="/other/x", output_format="json"))["analysis_limitations"]
         if x["kind"] == "unresolved_include"
     }
     assert prefixes == {7: "/auth"}
@@ -881,7 +881,7 @@ def test_a_path_that_matches_nothing_names_the_include_only_when_it_is_under_the
     real_app(server, PREFIXED)
     under = mcp_server.route_match(path="/auth/none")
     assert "1 include is unresolved (pkg/main.py:" in under
-    assert "1 include is unresolved" not in mcp_server.route_match(path="/authz/none")
+    assert "1 include is unresolved" not in mcp_server.route_match(path="/other/none")
     assert "1 include is unresolved" not in mcp_server.route_match(path="/api/none")
     loose = mcp_server.route_match(path="/none", match="suffix")
     assert "1 include is unresolved" in loose, "a loose path may be under any prefix"
@@ -969,12 +969,12 @@ def test_unmatched_calls_outside_the_prefix_do_not_show_the_include(server: Simp
     assert UNRESOLVED_LINE not in mcp_server.route_unmatched(side="frontend")
 
 
-def test_an_unmatched_call_under_the_prefix_shows_the_include_on_the_frontend_side_only(
+def test_an_unmatched_call_under_the_prefix_shows_the_include_and_the_backend_list_always_does(
     server: SimpleNamespace,
 ) -> None:
     real_app(server, PREFIXED, "/other/b", "/auth/a")
     assert UNRESOLVED_LINE in mcp_server.route_unmatched(side="frontend")
-    assert UNRESOLVED_LINE not in mcp_server.route_unmatched(side="backend")
+    assert UNRESOLVED_LINE in mcp_server.route_unmatched(side="backend")
 
 
 def not_confirmed(line: int) -> str:
@@ -998,7 +998,7 @@ app.include_router(auth_lib.router, prefix=settings.PREFIX)
 def test_the_not_found_text_for_a_path_outside_the_prefix_does_not_name_the_include(server: SimpleNamespace) -> None:
     real_app(server, PREFIXED)
     assert "1 include is unresolved" in mcp_server.route_match(path="/auth/none")
-    assert "unresolved" not in mcp_server.route_match(path="/authz/none")
+    assert "unresolved" not in mcp_server.route_match(path="/other/none")
 
 
 def test_a_note_for_a_call_under_the_prefix_names_the_include(server: SimpleNamespace) -> None:
@@ -1036,13 +1036,84 @@ def test_an_include_with_no_known_prefix_is_named_for_every_call(server: SimpleN
     assert "1 include is unresolved" in mcp_server.route_match(path="/anything/none")
 
 
+PLUGINS = {
+    "pkg/main.py": FASTAPI
+    + """\
+import lib
+from pkg.users import router as users_router
+
+app = FastAPI()
+app.include_router(lib.load_router(), prefix="/api/plugins")
+app.include_router(users_router, prefix="/api")
+""",
+    "pkg/users.py": FASTAPI
+    + """\
+router = APIRouter()
+
+
+@router.get("/me")
+def me(): ...
+
+
+@router.get("s/x")
+def sx(): ...
+""",
+}
+
+
+@pytest.mark.parametrize(
+    "query",
+    [{"path": "me", "match": "contains"}, {"path": "/me", "match": "suffix"}],
+)
+def test_a_loose_query_keeps_the_include_whatever_routes_it_finds(server: SimpleNamespace, query: dict) -> None:
+    real_app(server, PLUGINS, "/api/plugins/me")
+    assert lead(mcp_server.route_match(**query)).startswith(UNRESOLVED_LINE)
+    limitations = j(mcp_server.route_match(**query, output_format="json"))["analysis_limitations"]
+    assert [x["relevant"] for x in limitations if x["kind"] == "unresolved_include"] == [True]
+
+
+def test_an_exact_query_that_finds_a_route_is_still_narrowed(server: SimpleNamespace) -> None:
+    real_app(server, PLUGINS, "/api/plugins/me")
+    assert "ⓘ" not in mcp_server.route_match(path="/api/me")
+
+
+@pytest.mark.parametrize("side", ["backend", "both"])
+def test_the_backend_list_marks_the_include_relevant_in_the_line_and_the_json(
+    server: SimpleNamespace, side: Literal["backend", "both"]
+) -> None:
+    real_app(server, PLUGINS, "/api/plugins/me")
+    assert UNRESOLVED_LINE in mcp_server.route_unmatched(side=side)
+    limitations = j(mcp_server.route_unmatched(side=side, output_format="json"))["analysis_limitations"]
+    assert [x["relevant"] for x in limitations if x["kind"] == "unresolved_include"] == [True]
+
+
+def test_a_route_path_without_a_leading_slash_can_leave_the_prefix_segment(server: SimpleNamespace) -> None:
+    files = {
+        **PLUGINS,
+        "pkg/main.py": PLUGINS["pkg/main.py"].replace('prefix="/api/plugins"', 'prefix="/api"'),
+    }
+    real_app(server, files)
+    assert [r["path"] for r in j(mcp_server.route_match(path="/apis/x", output_format="json"))["backend_only"]] == [
+        "/apis/x"
+    ]
+    assert "1 include is unresolved" in mcp_server.route_match(path="/apis/none")
+    assert "1 include is unresolved" not in mcp_server.route_match(path="/other/none")
+
+
 @pytest.mark.parametrize(
     ("path", "prefix", "expected"),
     [
         ("/auth", "/auth", True),
         ("/auth/x", "/auth", True),
         ("/auth/", "/auth", True),
-        ("/authz", "/auth", False),
+        ("/authz", "/auth", True),
+        ("/au", "/auth", False),
+        ("/other", "/auth", False),
+        ("/authz/x", "/auth/v1", False),
+        ("/api/vv/x", "/api/v1/x", False),
+        ("/api/v1x/y", "/api/v1/x", False),
+        ("/apis/x", "/api/{part}", False),
+        ("/api/s/x", "/api/{part}", True),
         ("/auth", "/auth/v1", False),
         ("/api/v1/x", "/api/{version}", True),
         ("/{part}/x", "/auth", True),
