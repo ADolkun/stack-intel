@@ -19,6 +19,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - The README is now an overview with a quickstart; the full reference moved to `docs/`, unchanged.
 - Requires markdown-it-py 4.3.0 or newer, which fixes quadratic-time parsing of crafted Markdown that could stall `doc-check`, and PyYAML 6.0.4 or newer.
 - The `not_configured` limitation message no longer repeats the config path, which is already its `file`: `no [backend] table: route references are not checked ...`.
+- The app is imported with `TMPDIR`, `TMP` and `TEMP` set to a directory removed after the run, instead of the inherited `TMPDIR`, so temporary files it leaves behind do not pile up. A value in `[backend.capture] env` still wins.
 
 ### Fixed
 
@@ -29,7 +30,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
   - A path that leaves the repository (`uv pip install -e ../sibling`, `../sibling/README.md` in the root README) is `not_checked`. A `..` in a command is read from the repository root and from the doc's directory, and is `missing` only when the directory it names right after the `..` is there (`../scripts/gone.sh` with `scripts/` present). After a `cd` earlier on the line, a command's paths are read from the `cd` directory and checked when their first directory is there (output the command writes is skipped), and are `not_checked` when the `cd` cannot be followed.
   - A pytest node id with a brace group (`::TestX.{test_a,test_b}` after a test file) names its file.
   - Braces in a glob (`web/**/*.{ts,tsx,mts}`) are alternatives: one match is enough, and the search stops at the first. Braces without a wildcard still need every file, also beside globbed alternatives (`web/src/{a.ts,b/*.ts}` needs `web/src/a.ts`).
-- `capture`, `runtime-check` and the `library-capture` check of `verify` no longer wait out the 300 s timeout and fail with `TimeoutExpired` when the app starts a non-daemon thread or a child process at import (a background client, a helper process). The oracle writes its result atomically and exits without joining threads; the command waits for the oracle process instead of the end of its output, then kills its process group, so no child the app started outlives the run.
+- `capture`, `runtime-check` and the `library-capture` check of `verify` no longer wait out the 300 s timeout and fail with `TimeoutExpired` when the app starts a non-daemon thread or a child process at import (a background client, a helper process). The oracle writes its result atomically and exits without joining threads or running the app's exit handlers (`atexit`); the command waits for the oracle process instead of the end of its output, then kills its process group, so a child the app started does not outlive the run unless it left the group (`setsid`, `setpgid`, a double fork).
 - `verify` no longer fails `docs-reference-lines` for a link whose text wraps onto a second line or a reference-style link (`[text][label]` with the definition elsewhere): doc-check reports both on the line the link opens, and the check now looks for the link there instead of its destination.
 
 ## 0.2.3 - 2026-11-05

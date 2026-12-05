@@ -1002,8 +1002,13 @@ def exit_without_joining_threads(run: Callable[[], int]) -> NoReturn:
     except BaseException:
         traceback.print_exc()
         code = 1
-    sys.stdout.flush()
-    sys.stderr.flush()
+    for stream in (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__):
+        try:
+            if stream is not None:
+                stream.flush()
+        except BaseException:
+            # The app may have closed or replaced the stream; exit regardless.
+            pass
     os._exit(code)
 
 

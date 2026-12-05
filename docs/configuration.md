@@ -137,7 +137,7 @@ Optional. Its presence turns on the [library capture](analysis.md#library-router
 | --- | --- | --- |
 | `python` | yes | An interpreter with the app's dependencies installed (a virtual environment's, for example). Repository-relative; it need not exist for `config-check`. |
 | `file` | no | The capture file. Default `.stack-intel/library-capture.json`. |
-| `env` | no | Environment variables the import sees besides `PATH`, `HOME`, `TMPDIR`, `LANG` and `LC_ALL`. Synthetic values only: the file is committed and shown in messages. |
+| `env` | no | Environment variables the import sees besides `PATH`, `HOME`, `LANG`, `LC_ALL` and the run's `TMPDIR`, `TMP` and `TEMP`; a value here wins. Synthetic values only: the file is committed and shown in messages. |
 
 ## `[frontend]`
 
