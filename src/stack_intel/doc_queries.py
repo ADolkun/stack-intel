@@ -15,7 +15,7 @@ the rest of the server.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -25,6 +25,17 @@ from stack_intel.problems import limitation
 from stack_intel.queries import Page, page, problem_dicts
 
 # ── Docs check ───────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class AgentFiles:
+    """What the check covered of the agent files: ``files`` read (instruction
+    files and the JSON files agents read), ``references`` they name and
+    ``findings`` in them (structure and references)."""
+
+    files: int = 0
+    references: int = 0
+    findings: int = 0
 
 
 @dataclass(frozen=True)
@@ -40,7 +51,8 @@ class DocCheck:
     route the analysis cannot see. ``docs_configured`` is False when the
     config has no ``[docs]`` table: only the agent files were checked.
     ``rule_docs`` lists each doc a rule narrowed (``doc``, ``checks``,
-    ``reason``, ``default``: a built-in rule, not the config's)."""
+    ``reason``, ``default``: a built-in rule, not the config's).
+    ``agent_files``: the part of the above that lies in agent files."""
 
     findings: list[Any]
     doc_count: int
@@ -52,6 +64,7 @@ class DocCheck:
     limitations: list[dict]
     docs_configured: bool = True
     rule_docs: list[dict[str, Any]] = field(default_factory=list)
+    agent_files: AgentFiles = AgentFiles()
 
     @property
     def default_rule_docs(self) -> int:
@@ -88,20 +101,41 @@ def _docs_not_configured(config_path: str | None) -> dict:
     return problem_dicts([note])[0]
 
 
-def doc_check(report: Any, extra_findings: Iterable[Any] = (), *, config_path: str | None = None) -> DocCheck:
+def doc_check(
+    report: Any,
+    extra_findings: Iterable[Any] = (),
+    *,
+    config_path: str | None = None,
+    agent_files: Collection[str] = (),
+) -> DocCheck:
     """``report`` is a `doc_refs.DocReport`, or None without ``[docs]`` and
     without agent files to read (then ``config_path`` names the config the
     limitation points at); ``extra_findings`` (the agent files') are merged into
-    its findings in the same order."""
+    its findings in the same order. ``agent_files``: the agent files the
+    structure check read."""
     if report is None:
         findings = sorted(extra_findings, key=lambda f: (f.file, f.line, f.kind, f.text))
-        return DocCheck(findings, 0, {}, 0, 0, True, [], [_docs_not_configured(config_path)], docs_configured=False)
+        agents = AgentFiles(len(set(agent_files)), 0, sum(1 for f in findings if f.file in set(agent_files)))
+        return DocCheck(
+            findings,
+            0,
+            {},
+            0,
+            0,
+            True,
+            [],
+            [_docs_not_configured(config_path)],
+            docs_configured=False,
+            agent_files=agents,
+        )
     diagnostics, limitations = _report_problems(report)
     docs_configured = report.config.docs_configured
     if not docs_configured:
         limitations = [*limitations, _docs_not_configured(report.config.path)]
     references = list(report.references())
     findings = sorted([*report.findings(), *extra_findings], key=lambda f: (f.file, f.line, f.kind, f.text))
+    agent_docs = {entry.doc for entry in report.docs.values() if entry.agent}
+    agent_paths = agent_docs | set(agent_files)
     return DocCheck(
         findings=findings,
         doc_count=len(report.docs),
@@ -112,6 +146,11 @@ def doc_check(report: Any, extra_findings: Iterable[Any] = (), *, config_path: s
         diagnostics=diagnostics,
         limitations=limitations,
         docs_configured=docs_configured,
+        agent_files=AgentFiles(
+            len(agent_paths),
+            sum(len(entry.references) for entry in report.docs.values() if entry.agent),
+            sum(1 for f in findings if f.file in agent_paths),
+        ),
         rule_docs=[
             {"doc": entry.doc, "checks": list(entry.checks), "reason": entry.rule_reason, "default": entry.default_rule}
             for entry in report.docs.values()

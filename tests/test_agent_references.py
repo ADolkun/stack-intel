@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 import json
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -30,7 +31,7 @@ def run(root: Path, *, as_json: bool = False) -> tuple[int, list[str], str]:
     return code, out.getvalue().splitlines(), err.getvalue()
 
 
-def repo(root: Path, config: str, files: dict[str, str]) -> Path:
+def repo(root: Path, config: str, files: Mapping[str, str]) -> Path:
     write(root / CONFIG_FILE, config)
     for rel, text in files.items():
         write(root / rel, text)
@@ -147,7 +148,7 @@ GUIDE = ".claude/skills/x/references/guide.md"
 SKILL_X = SKILL.replace("deploy", "x")
 
 
-def skill_repo(root: Path, guide: str, extra: dict[str, str] | None = None) -> Path:
+def skill_repo(root: Path, guide: str, extra: Mapping[str, str] | None = None) -> Path:
     files = {
         ".claude/skills/x/SKILL.md": SKILL_X,
         ".claude/skills/x/scripts/run.py": "x = 1\n",
@@ -198,7 +199,7 @@ def reference_statuses(root: Path, doc: str) -> dict[str, str]:
     return {} if entry is None else {f"{r.kind}:{r.text}": r.status for r in entry.references if r.kind == "symbol"}
 
 
-def names_repo(root: Path, text: str, files: dict[str, str] | None = None) -> Path:
+def names_repo(root: Path, text: str, files: Mapping[str, str] | None = None) -> Path:
     return repo(root, NO_DOCS, {"AGENTS.md": text, **(files or {})})
 
 
@@ -339,3 +340,49 @@ def test_the_words_around_a_span_say_what_it_names(lead: str, trail: str, kinds:
 )
 def test_a_slash_command_span(span: str, name: str | None) -> None:
     assert slash_command(span) == name
+
+
+# ── Report ───────────────────────────────────────────────────────────────
+
+
+def report_repo(root: Path) -> Path:
+    hook = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/hooks/gone.sh"}]}]}}
+    files = {
+        "src/app.py": "x = 1\n",
+        "AGENTS.md": "Edit `src/app.py`, not `src/gone.py`.\n",
+        ".claude/rules/a.md": "Edit `src/app.py`.\n",
+        ".claude/settings.json": json.dumps(hook),
+        ".mcp.json": '{"mcpServers": {"s": {"command": "uvx", "args": ["tool"]}}}',
+        "docs/a.md": "Edit `src/gone.py`.\n",
+    }
+    return repo(root, DOCS, files)
+
+
+def test_the_summary_line_counts_the_agent_references_and_findings(tmp_path: Path) -> None:
+    code, out, err = run(report_repo(tmp_path))
+    assert code == 1
+    assert err.splitlines()[-1] == (
+        "doc-check: 3 findings in 4 docs (5 references, 5 checked); 4 agent files (4 references, 2 findings)"
+    )
+    assert [line.split(": ", 1)[0] for line in out] == [".claude/settings.json:1", "AGENTS.md:1", "docs/a.md:1"]
+
+
+def test_the_json_report_counts_the_agent_files(tmp_path: Path) -> None:
+    code, out, err = run(report_repo(tmp_path), as_json=True)
+    body = json.loads("\n".join(out))
+    assert body["agent_files"] == {"files": 4, "references": 4, "findings": 2}
+    assert body["finding_count"] == 3
+    assert {f["file"] for f in body["findings"]} == {".claude/settings.json", "AGENTS.md", "docs/a.md"}
+    assert {f["kind"] for f in body["findings"]} == {"path"}
+
+
+def test_a_structure_finding_counts_as_an_agent_finding(tmp_path: Path) -> None:
+    root = repo(tmp_path, NO_DOCS, {".claude/rules/a.md": "---\npaths: [\n---\n", "src/x.py": "x = 1\n"})
+    body = json.loads("\n".join(run(root, as_json=True)[1]))
+    assert body["agent_files"] == {"files": 1, "references": 0, "findings": 1}
+
+
+def test_a_repository_without_agent_files_reports_none(tmp_path: Path) -> None:
+    root = repo(tmp_path, DOCS, {"docs/a.md": "# A\n"})
+    body = json.loads("\n".join(run(root, as_json=True)[1]))
+    assert body["agent_files"] == {"files": 0, "references": 0, "findings": 0}

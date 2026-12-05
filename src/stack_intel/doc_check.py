@@ -3,8 +3,9 @@
 Checks links, anchors, repository paths, backend routes, frontend pages, code
 symbols, npm scripts and orphaned docs in the config's ``[docs]`` scope, and the agent
 instruction files at their Claude Code and Copilot locations (``agent_files``).
-Without ``[docs]`` only the agent files are checked; with no ``[docs]`` and no
-agent file there is nothing to check, which is exit code 2 rather than a pass.
+The agent instruction files are always checked, whatever ``[docs]`` says (and
+without ``[docs]`` they are all that is); with no ``[docs]`` and no agent file
+there is nothing to check, which is exit code 2 rather than a pass.
 It needs only Python, git and markdown-it-py, plus Node and the
 shared TypeScript install (``stack-intel setup``) for react-router pages and
 frontend definition locations.
@@ -54,10 +55,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true", help="print the result as one JSON document")
 
 
-def _summary(result: doc_queries.DocCheck, agent_files: int) -> str:
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}" + ("" if number == 1 else "s")
+
+
+def _summary(result: doc_queries.DocCheck) -> str:
     noun = "finding" if len(result.findings) == 1 else "findings"
     references = f"{result.reference_count} references, {result.checked_count} checked"
-    agents = f"{agent_files} agent file" + ("" if agent_files == 1 else "s")
+    covered = result.agent_files
+    agents = (
+        f"{_count(covered.files, 'agent file')} "
+        f"({_count(covered.references, 'reference')}, {_count(covered.findings, 'finding')})"
+    )
     state = "" if result.complete else "; INCOMPLETE"
     docs = "" if result.docs_configured else "; docs not configured"
     defaults = f"; {result.default_rule_docs} docs under default rules" if result.default_rule_docs else ""
@@ -99,7 +108,7 @@ def check(runtime: AnalysisRuntime, out: TextIO, err: TextIO, *, as_json: bool =
         traceback.print_exception(exc, file=err)
         return EXIT_CANNOT_RUN
 
-    result = doc_queries.doc_check(report, agents.findings, config_path=config_path)
+    result = doc_queries.doc_check(report, agents.findings, config_path=config_path, agent_files=agents.files)
     if as_json:
         body = doc_presenters.doc_check(result)
         print(presenters.envelope(body, "json", stale=False, analysis=result.analysis), file=out)
@@ -109,7 +118,7 @@ def check(runtime: AnalysisRuntime, out: TextIO, err: TextIO, *, as_json: bool =
             print(line, file=out)
         for line in notes:
             print(line, file=err)
-    print(_summary(result, len(agents.files)), file=err)
+    print(_summary(result), file=err)
     if not result.complete:
         return EXIT_CANNOT_RUN
     return EXIT_FINDINGS if result.findings else EXIT_OK
