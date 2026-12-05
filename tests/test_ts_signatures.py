@@ -7,16 +7,13 @@ and a function it is the header (``signature_max`` characters at most, cut with
 
 from __future__ import annotations
 
-import os
-import subprocess
-from collections.abc import Callable
-from typing import Any
+import dataclasses
 
 import pytest
+from bun_env import bun_binary
 
 from stack_intel import ts_bridge, ts_facts
 
-BUN_ENV = "STACK_INTEL_TEST_BUN"
 SIGNATURE_MAX = ts_facts.SIGNATURE_MAX
 
 LONG_PARAMS = ", ".join(f"parameter{n}: Map<string, number>" for n in range(12))
@@ -165,36 +162,26 @@ export @dec2 class Dec2 {}
 }
 
 
-def _run_under(runtime: str | None) -> Callable[..., subprocess.CompletedProcess]:
-    """``subprocess.run`` with the helper's interpreter swapped for ``runtime`` (the toolchain's node when None)."""
-
-    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
-        return subprocess.run([runtime or argv[0], *argv[1:]], **kwargs)
-
-    return run
-
-
 @pytest.fixture(scope="module", params=["node", "bun"])
 def signatures(
     request: pytest.FixtureRequest,
     typescript_toolchain: ts_bridge.Toolchain,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> dict[str, dict[str, str]]:
-    runtime = None
-    if request.param == "bun":
-        runtime = os.environ.get(BUN_ENV)
-        if not runtime:
-            pytest.skip(f"{BUN_ENV} names no Bun binary")
+    toolchain = typescript_toolchain
+    if request.param != toolchain.runtime_kind:
+        if request.param == "node":
+            pytest.skip("this job has no Node.js")
+        toolchain = dataclasses.replace(toolchain, runtime=bun_binary(), runtime_kind="bun")
     root = tmp_path_factory.mktemp("signatures")
     for rel, source in SOURCES.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(source, encoding="utf-8", newline="")
     response = ts_bridge.run_helper(
-        typescript_toolchain,
+        toolchain,
         "facts",
         {"files": [str(root / rel) for rel in SOURCES], "snippet_max": 500, "signature_max": SIGNATURE_MAX},
         timeout_s=ts_bridge.FACTS_TIMEOUT_S,
-        run=_run_under(runtime),
     )
     entries = {entry["path"]: entry for entry in response["files"]}
     result: dict[str, dict[str, str]] = {}
