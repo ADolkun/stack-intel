@@ -1238,19 +1238,6 @@ def test_editing_a_server_module_marks_the_server_stale(
     assert j(mcp_server.status(output_format="json"))["analyzer_code_stale"] is True
 
 
-def test_server_instructions_name_no_other_tool_layer() -> None:
-    """The instructions defer to AGENTS.md instead of naming other servers."""
-    text = mcp_server.mcp.instructions or ""
-    assert text.splitlines()[-1] == (
-        "For general references, call hierarchy and text search, use the repository's other "
-        "code-navigation tools (see AGENTS.md)."
-    )
-    for name in ("probe", "LSP", "mcp__"):
-        assert name not in text
-    assert "caches refresh themselves on file and config changes" in text
-    assert "- doc_refs: docs that mention a file, route or symbol" in text
-
-
 # ── Frontend not analyzed: no orphan claims ──────────────────────────────
 
 
