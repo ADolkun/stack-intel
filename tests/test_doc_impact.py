@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import cli, doc_impact, git_history, ts_bridge
+from stack_intel import cli, doc_impact, doc_impact_facts, git_history, ts_bridge
 from stack_intel.analysis_runtime import DocReportResult
 from stack_intel.config import load_config
 
@@ -599,15 +599,15 @@ def test_a_missing_default_config_is_a_note_and_an_explicit_one_is_an_error(repo
     assert code == 2 and "elsewhere.toml" in err
 
 
-def test_the_silent_path_does_not_import_the_analysis(repo: Path) -> None:
+def test_the_silent_path_does_not_import_the_analysis_or_the_code_facts(repo: Path) -> None:
     _put(repo, "notes.txt", "x\n")
     probe = (
         "import sys\nfrom stack_intel import cli\n"
         f"code = cli.main(['doc-impact', '--repo-root', {str(repo)!r}])\n"
-        "print(code, 'stack_intel.analysis_runtime' in sys.modules)\n"
+        "print(code, [m for m in ('stack_intel.analysis_runtime', 'stack_intel.doc_impact_facts') if m in sys.modules])\n"
     )
     done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
-    assert done.stdout.strip() == "0 False"
+    assert done.stdout.strip() == "0 []"
 
 
 def test_the_candidate_docs_are_searched_in_chunks(repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -650,3 +650,199 @@ def test_failures_in_new_docs_are_not_broken_when_move_pairing_was_skipped(
     assert [note["kind"] for note in document["limitations"]] == ["move_pairing_skipped"]
     monkeypatch.undo()
     assert run("--fail-on-broken")[0] == 1
+
+
+Failing = Callable[[], set[str]]
+
+
+@pytest.fixture
+def failing(repo: Path, capsys: pytest.CaptureFixture[str]) -> Failing:
+    """The texts of the references ``doc-check`` reports failing now."""
+
+    def check() -> set[str]:
+        capsys.readouterr()
+        cli.main(["doc-check", "--repo-root", str(repo), "--json"])
+        return {finding["text"] for finding in json.loads(capsys.readouterr().out)["findings"]}
+
+    return check
+
+
+# Each test below holds a reference that already failed at the base and shows that the change
+# does not make it broken through one producer of `broken`.
+
+USERS_ROUTE = '\n\n@app.get("/api/users/{id}")\ndef get_user(id: int):\n    return id\n'
+
+
+def test_a_removed_route_does_not_break_mentions_the_base_never_served(repo: Path, run: Run, failing: Failing) -> None:
+    _put(repo, "backend/svc/main.py", MAIN + USERS_ROUTE)
+    _put(
+        repo,
+        "docs/api.md",
+        DOC
+        + "\n- `DELETE /api/users/{id}/avatar` drops the avatar.\n"
+        + "- `GET /api/v9/users/{id}` reads a user.\n"
+        + "- `POST /api/users/{id}` writes a user.\n"
+        + "- `GET /api/users/{id}` reads a user too.\n",
+    )
+    _commit(repo, "users")
+    assert {"DELETE /api/users/{id}/avatar", "GET /api/v9/users/{id}", "POST /api/users/{id}"} <= failing()
+    _put(repo, "backend/svc/main.py", MAIN)
+    code, out, _ = run("--fail-on-broken")
+    assert [line.split(" (")[0] for line in _lines(out)] == ["docs/api.md:11: broken: GET /api/users/{id}"]
+    assert code == 1
+
+
+def test_an_old_failure_moved_into_another_doc_is_not_new_text(repo: Path, run: Run, failing: Failing) -> None:
+    stale = "See `backend/svc/old.py` for the old flow.\n"
+    _put(repo, "docs/guide.md", "# Guide\n\nIntro.\n")
+    _put(repo, "docs/api.md", DOC + "\n" + stale)
+    _commit(repo, "stale paragraph")
+    assert "backend/svc/old.py" in failing()
+    _put(repo, "docs/api.md", DOC)
+    _put(repo, "docs/guide.md", "# Guide\n\nIntro.\n\n" + stale)
+    assert run("--fail-on-broken") == (0, "", "")
+
+
+def test_swapped_docs_do_not_make_their_old_failures_new(repo: Path, run: Run, failing: Failing) -> None:
+    first = "# First\n\nSee `backend/svc/old.py` here.\n"
+    second = "# Second\n\nA paragraph about nothing in particular, long enough to differ.\n"
+    _put(repo, "docs/first.md", first)
+    _put(repo, "docs/second.md", second)
+    _commit(repo, "two docs")
+    assert "backend/svc/old.py" in failing()
+    _put(repo, "docs/first.md", second)
+    _put(repo, "docs/second.md", first)
+    assert run("--fail-on-broken") == (0, "", "")
+
+
+def test_an_old_failure_copied_into_a_new_doc_is_not_new_text(repo: Path, run: Run, failing: Failing) -> None:
+    _put(repo, "docs/api.md", DOC + "\n- `backend/svc/old.py` holds the old flow.\n")
+    _commit(repo, "stale bullet")
+    assert "backend/svc/old.py" in failing()
+    _put(repo, "docs/notes.md", "# Notes\n\n- `backend/svc/old.py` holds the old flow.\n")
+    assert run("--fail-on-broken") == (0, "", "")
+
+
+def test_an_edited_line_with_an_old_encoded_link_is_not_broken(repo: Path, run: Run, failing: Failing) -> None:
+    _put(repo, "docs/api.md", DOC + "\nSee [the plan](the%20plan.md) for detials.\n")
+    _commit(repo, "encoded link")
+    assert "the plan.md" in failing()
+    _put(repo, "docs/api.md", DOC + "\nSee [the plan](the%20plan.md) for details.\n")
+    assert run("--fail-on-broken") == (0, "", "")
+
+
+def test_a_moved_doc_does_not_break_a_link_whose_anchor_already_failed(repo: Path, run: Run, failing: Failing) -> None:
+    _put(repo, "docs/guide.md", "# Guide\n\n## Setup\n\nText.\n")
+    _put(repo, "docs/links.md", "# Links\n\nSee [x](guide.md#no-such-heading) and [y](guide.md#setup).\n")
+    _commit(repo, "anchors")
+    assert "guide.md#no-such-heading" in failing()
+    (repo / "docs/ref").mkdir()
+    (repo / "docs/links.md").rename(repo / "docs/ref/links.md")
+    code, out, _ = run("--fail-on-broken")
+    assert [line.split(" (")[0] for line in _lines(out)] == ["docs/ref/links.md:3: broken: guide.md#setup"]
+    assert code == 1
+
+
+def test_a_moved_doc_whose_old_link_target_lacked_the_anchor_is_not_broken(
+    repo: Path, run: Run, failing: Failing
+) -> None:
+    _put(repo, "docs/guide.md", "# Guide\n\nNo setup here.\n")
+    _put(repo, "docs/sub/guide.md", "# Guide\n\n## Setup\n\nText.\n")
+    _put(repo, "docs/links.md", "# Links\n\nSee [x](guide.md#setup).\n")
+    _commit(repo, "two guides")
+    assert "guide.md#setup" in failing()
+    _git(repo, "mv", "docs/links.md", "docs/sub/links.md")
+    _put(repo, "docs/sub/guide.md", "# Guide\n\n## Install\n\nText.\n")
+    assert run("--fail-on-broken") == (0, "", "")
+
+
+def test_a_deleted_file_does_not_break_a_link_to_an_anchor_it_never_had(repo: Path, run: Run, failing: Failing) -> None:
+    _put(repo, "docs/util.md", "# Util\n\n## Usage\n\nText.\n")
+    _put(repo, "docs/api.md", DOC + "\nSee [x](util.md#no-such-heading) and [y](util.md#usage).\n")
+    _commit(repo, "util doc")
+    assert "util.md#no-such-heading" in failing()
+    (repo / "docs/util.md").unlink()
+    code, out, _ = run("--fail-on-broken")
+    assert [line.split(" (")[0] for line in _lines(out)] == ["docs/api.md:8: broken: util.md#usage"]
+    assert code == 1
+
+
+def test_a_deleted_file_does_not_break_a_path_the_base_never_resolved_to_it(
+    repo: Path, run: Run, failing: Failing
+) -> None:
+    _put(repo, "backend/extra/thing.py", "THING = 1\n")
+    _put(repo, "tools/extra/gone.py", "def gone():\n    return 1\n")
+    _put(repo, "tools/extra/other.py", "def other():\n    return 1\n")
+    _put(repo, "docs/api.md", DOC + "\nSee `extra/gone.py`.\n")
+    _commit(repo, "tool")
+    assert "extra/gone.py" in failing()
+    (repo / "backend/extra/thing.py").unlink()
+    (repo / "tools/extra/gone.py").unlink()
+    assert run("--fail-on-broken") == (0, "", "")
+
+
+def test_a_removed_method_does_not_break_a_qualified_name_the_base_could_not_resolve(
+    repo: Path, run: Run, failing: Failing
+) -> None:
+    _put(repo, "backend/svc/tool.py", "class Tool:\n    def keep(self):\n        return 2\n")
+    _put(repo, "scripts/tools.py", "class Tool:\n    def run(self):\n        return 1\n")
+    _put(repo, "docs/api.md", DOC + "\nCall `Tool.run` and `Tool.keep`.\n")
+    _commit(repo, "tools")
+    assert "Tool.run" in failing()
+    _put(repo, "scripts/tools.py", "class Tool:\n    pass\n")
+    assert run("--fail-on-broken") == (0, "", "")
+
+
+def test_a_removed_script_does_not_break_a_mention_of_another_name_that_ends_with_it(
+    repo: Path, run: Run, failing: Failing
+) -> None:
+    _put(repo, "package.json", json.dumps({"scripts": {"unit": "vitest", "lint": "eslint ."}}))
+    _put(repo, "README.md", "Run `npm run test:unit` or `npm run unit`.\n")
+    _commit(repo, "scripts")
+    assert "npm run test:unit" in failing()
+    _put(repo, "package.json", json.dumps({"scripts": {"lint": "eslint ."}}))
+    code, out, _ = run("--fail-on-broken")
+    assert [line.split(" (")[0] for line in _lines(out)] == ["README.md:1: broken: `npm run unit`"]
+    assert code == 1
+
+
+ROUTER_MAIN = """\
+from fastapi import APIRouter, FastAPI
+
+app = FastAPI()
+router = APIRouter(prefix="/api/v1")
+
+
+@router.post("/printers/{id}/test")
+def test_printer(id: int):
+    return id
+
+
+app.include_router(router)
+"""
+
+
+def test_a_changed_method_does_not_break_a_mention_whose_prefix_the_base_did_not_serve(
+    repo: Path, run: Run, failing: Failing
+) -> None:
+    _put(repo, "backend/svc/main.py", ROUTER_MAIN)
+    _put(repo, "docs/api.md", DOC + "\nAlso `POST /api/v2/printers/{id}/test`.\n")
+    _commit(repo, "router")
+    assert "POST /api/v2/printers/{id}/test" in failing()
+    _put(repo, "backend/svc/main.py", ROUTER_MAIN.replace("/api/v1", "/api/v2").replace("router.post(", "router.put("))
+    out = run("--fail-on-broken")[1]
+    assert "broken: POST /api/v2/printers/{id}/test" not in out
+
+
+def test_routes_the_base_cannot_analyze_break_only_a_mention_the_change_wrote(
+    repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(doc_impact_facts, "base_routes", lambda *_: None)
+    _put(repo, "backend/svc/main.py", MAIN.replace("/api/printers/{id}/test", "/api/printers/{id}/check"))
+    _put(repo, "docs/api.md", DOC + "\nRetry with `POST /api/printers/{id}/test?retry=1`.\n")
+    code, out, err = run("--fail-on-broken")
+    assert [line.split(" (")[0] for line in _lines(out)] == [
+        "docs/api.md:8: broken: POST /api/printers/{id}/test?retry=1"
+    ]
+    assert code == 1
+    assert "base_routes_unavailable" in err

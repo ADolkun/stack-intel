@@ -8,8 +8,9 @@ references in docs and agent files that the change touches:
 - ``broken``: a reference that fails at the work tree and is touched, because it
   sits on a line the change wrote, names a file the change deleted or renamed,
   names a definition, route path or script the change removed, or points into
-  a file the change edited. It carries the fix ``doc-check`` gives it, or the
-  rename git paired.
+  a file the change edited, and that either resolved at the base (read from the
+  base commit) or is text no doc or agent file held at the base. It carries the
+  fix ``doc-check`` gives it, or the rename git paired.
 - ``changed``: a reference that does not fail but names a definition whose
   declaration the change wrote, or one the change removed (a name docs do not
   check, or a script ``bun run`` may still find elsewhere). Advisory.
@@ -35,9 +36,10 @@ import argparse
 import json
 import posixpath
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import unquote
@@ -45,6 +47,7 @@ from urllib.parse import unquote
 from stack_intel import git_history
 from stack_intel.agent_globs import path_glob
 from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, is_under
+from stack_intel.definition_files import is_definition_file
 from stack_intel.git_history import FileChange, Scope
 from stack_intel.terminal import printable
 
@@ -181,8 +184,6 @@ class Relevance:
         )
 
     def relevant(self, change: FileChange) -> bool:
-        from stack_intel.doc_impact_facts import is_definition_file
-
         if change.status in ("D", "R"):
             return True
         return self.is_doc(change.path) or self.is_code(change.path) or is_definition_file(change.path)
@@ -343,7 +344,7 @@ class _Analysis:
         self.limitations: list[dict[str, Any]] = []
 
     def run(self, kind: str) -> ImpactReport:
-        from stack_intel.doc_impact_facts import code_delta, is_definition_file
+        from stack_intel.doc_impact_facts import code_delta
 
         changes = self.changes
         base = self.scope.base or ""
@@ -447,8 +448,26 @@ class _Analysis:
         return _Classifier(self, result, candidates, docs, lines, delta, changed).impacts()
 
 
+@dataclass(frozen=True)
+class _Cause:
+    """Why the change touches a reference. ``proof`` says whether the reference resolved at the base;
+    when it did not or cannot tell, a failing reference is broken only as new text."""
+
+    text: str
+    fix: str | None
+    proof: Callable[[], bool]
+
+
+def _settled(value: bool) -> Callable[[], bool]:
+    return lambda: value
+
+
 @dataclass
 class _Classifier:
+    """Every way a reference becomes ``broken`` proves one of the two cases the rule allows: the
+    reference resolved at the base (each ``_Cause.proof``, and ``_through_target``), or the change wrote
+    its text and no doc or agent file held that text at the base (``_new_text``)."""
+
     analysis: _Analysis
     result: DocReportResult
     candidates: Sequence[str]
@@ -459,21 +478,33 @@ class _Classifier:
     gone: dict[str, str | None] = field(init=False)
     moved_docs: dict[str, str] = field(init=False)
     old_paths: dict[str, str] = field(init=False)
+    added: set[str] = field(init=False)
     touched_files: set[str] = field(init=False)
     unpaired: set[str] = field(init=False)
-    base_texts: dict[str, str] = field(init=False)
+    pending: list[Impact] = field(init=False)
+    _blobs: dict[str, str | None] = field(init=False)
+    _doc_lines: dict[str, list[str] | None] = field(init=False)
+    _types: dict[str, str | None] = field(init=False)
+    _routes: tuple[tuple[str, tuple[str, ...], str], ...] | None = field(init=False)
 
     def __post_init__(self) -> None:
         self.gone = {}
         self.moved_docs = {}
         self.old_paths = {}
+        self.added = set()
         self.touched_files = set()
         self.unpaired = {change.path for change in self.analysis.changes if change.unpaired}
-        self.base_texts = {}
+        self.pending = []
+        self._blobs = {}
+        self._doc_lines = {}
+        self._types = {}
+        self._routes = None
         for change in self.analysis.changes:
             self.touched_files.update(change.paths)
             if change.status == "D":
                 self.gone[change.path] = None
+            elif change.status == "A":
+                self.added.add(change.path)
             elif change.status == "R" and change.old_path:
                 self.gone[change.old_path] = change.path
                 self.old_paths[change.path] = change.old_path
@@ -495,6 +526,7 @@ class _Classifier:
                 impact = self._impact(ref, removed, by_name)
                 if impact is not None:
                     out.append(impact)
+        out.extend(self._new_text(self.pending))
         out.sort(key=lambda i: (i.cls != "broken", i.doc, i.line, i.text))
         return out
 
@@ -527,42 +559,100 @@ class _Classifier:
     def _on_changed_line(self, doc: str, line: int) -> bool:
         return any(line in span for span in self.lines.get(doc, ()))
 
-    def _base_text(self, path: str) -> str:
-        """What ``path`` held at the base, under the path it had then ("" when it had no such file)."""
-        old = self.old_paths.get(path, path)
-        if old not in self.base_texts:
-            data = git_history.show(self.analysis.repo_root, self.analysis.scope.base or "", old)
-            self.base_texts[old] = "" if data is None else data.decode("utf-8", "replace")
-        return self.base_texts[old]
+    @property
+    def _base(self) -> str:
+        return self.analysis.scope.base or ""
+
+    def _blob(self, path: str) -> str | None:
+        """The text ``path`` held at the base (a path as it was then), None when it held no file."""
+        if path not in self._blobs:
+            data = git_history.show(self.analysis.repo_root, self._base, path)
+            self._blobs[path] = None if data is None else data.decode("utf-8", "replace")
+        return self._blobs[path]
+
+    def _type_at_base(self, path: str) -> str | None:
+        if path not in self._types:
+            self._types[path] = git_history.object_type(self.analysis.repo_root, self._base, path)
+        return self._types[path]
 
     def _impact(self, ref: Any, removed: Sequence[Definition], by_name: dict[str, list[Any]]) -> Impact | None:
-        why = (
-            self._removal(ref, removed, by_name)
-            or self._vanished_path(ref)
-            or self._removed_command(ref)
-            or self._link_of_moved_doc(ref)
+        producers = (
+            lambda: self._removal(ref, removed, by_name),
+            lambda: self._vanished_path(ref),
+            lambda: self._removed_command(ref),
+            lambda: self._link_of_moved_doc(ref),
         )
-        if why is not None:
-            cause, fix = why
-            if ref.broken:
-                return self._make(ref, "broken", cause, fix or ref.fix)
-            return self._make(ref, "changed", cause, None)
         if not ref.broken:
+            why = next((cause for produce in producers if (cause := produce()) is not None), None)
+            if why is not None:
+                return self._make(ref, "changed", why.text, None)
             moved = self._changed_definition(ref)
             return self._make(ref, "changed", moved, None) if moved is not None else None
+        unproven: _Cause | None = None
+        for produce in producers:
+            cause = produce()
+            if cause is None:
+                continue
+            if cause.proof():
+                return self._make(ref, "broken", cause.text, cause.fix or ref.fix)
+            unproven = unproven or cause
+        if unproven is not None:
+            self._pend(self._make(ref, "broken", unproven.text, unproven.fix or ref.fix))
+            return None
         if self._on_changed_line(ref.doc, ref.line):
-            if ref.doc in self.unpaired or ref.text in self._base_text(ref.doc):
-                return None
-            return self._make(ref, "broken", ref.detail or "the reference was written by this change", ref.fix)
+            self._pend(self._make(ref, "broken", ref.detail or "the reference was written by this change", ref.fix))
+            return None
         return self._through_target(ref)
+
+    def _pend(self, impact: Impact) -> None:
+        if impact.doc not in self.unpaired:
+            self.pending.append(impact)
 
     @staticmethod
     def _make(ref: Any, cls: str, cause: str, fix: str | None) -> Impact:
         return Impact(ref.doc, ref.line, ref.kind, ref.text, cls, cause, fix, is_agent_file(ref.doc))
 
-    def _removal(
-        self, ref: Any, removed: Sequence[Definition], by_name: dict[str, list[Any]]
-    ) -> tuple[str, str | None] | None:
+    def _line_of(self, doc: str, line: int) -> str | None:
+        if doc not in self._doc_lines:
+            try:
+                text = (self.analysis.repo_root / doc).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                self._doc_lines[doc] = None
+            else:
+                self._doc_lines[doc] = text.split("\n")
+        lines = self._doc_lines[doc]
+        return lines[line - 1] if lines is not None and 0 < line <= len(lines) else None
+
+    def _new_text(self, pending: Sequence[Impact]) -> list[Impact]:
+        """The impacts whose text the change wrote: their line holds the text as written (a link written
+        percent-encoded is not, so it is dropped), and no doc or agent file held it at the base, wherever
+        it sits now (a paragraph moved or copied between docs keeps its old failures)."""
+        written = [impact for impact in pending if impact.text in (self._line_of(impact.doc, impact.line) or "")]
+        if not written:
+            return []
+        held = self._held_at_base(sorted({impact.text for impact in written}))
+        if held is None:
+            return []
+        return [impact for impact in written if impact.text not in held]
+
+    def _held_at_base(self, texts: Sequence[str]) -> set[str] | None:
+        """Which of ``texts`` a doc or agent file held at the base, None when git cannot say."""
+        repo_root, base = self.analysis.repo_root, self.analysis.scope.base
+        if base is None:
+            return None
+        paths = git_history.files_holding(repo_root, base, texts)
+        if paths is None:
+            paths = git_history.tree_files(repo_root, base)
+            if paths is None:
+                return None
+        docs = sorted(path for path in paths if self.analysis.relevance.is_doc(path))
+        contents = git_history.blob_contents(repo_root, base, docs)
+        if len(contents) != len(docs):
+            return None
+        bodies = [data.decode("utf-8", "replace") for data in contents.values()]
+        return {text for text in texts if any(text in body for body in bodies)}
+
+    def _removal(self, ref: Any, removed: Sequence[Definition], by_name: dict[str, list[Any]]) -> _Cause | None:
         from stack_intel.doc_rules import PARAM, backend_route_segments, mention_segments, qualifiers_match, route_tail
 
         if ref.kind == "symbol" and ref.target and not ref.defined_in:
@@ -582,7 +672,10 @@ class _Classifier:
                     bindings=self.result.report.package_bindings,
                 ):
                     continue
-                return f"{definition.qualified} was removed from {definition.file}", None
+                # A bare name resolved at the base as a word of the code file that defined it; a
+                # qualified one only through the symbol index, which lists the definition when indexed.
+                cause = f"{definition.qualified} was removed from {definition.file}"
+                return _Cause(cause, None, _settled(len(parts) == 1 or definition.indexed))
         if ref.kind == "route" and ref.broken and ref.route is not None and self.delta.fragments:
             path = ref.route[1]
             tail = route_tail(path)
@@ -596,28 +689,32 @@ class _Classifier:
                 if not literals or (len(parsed) < 2 and len(literals[0]) < _MIN_SEGMENT + 1):
                     continue
                 if any(_fits(mention, parsed, start, PARAM) for start in range(len(mention) - len(parsed) + 1)):
-                    return f"the route path {fragment} was removed from {file}", None
+                    cause = f"the route path {fragment} was removed from {file}"
+                    return _Cause(cause, None, lambda: self._served_at_base(ref))
         return None
 
-    def _vanished_path(self, ref: Any) -> tuple[str, str | None] | None:
+    def _vanished_path(self, ref: Any) -> _Cause | None:
         if ref.kind not in ("path", "link") or not ref.broken or not ref.target:
             return None
         target = ref.target
         if target not in self.gone:
             tail = "/" + target.removeprefix("./")
             target = next((p for p in sorted(self.gone) if p.endswith(tail)), target)
+        proof = (lambda: self._link_at_base(ref)) if ref.kind == "link" else (lambda: self._path_at_base(ref, target))
         if target in self.gone:
             moved = self.gone[target]
             if moved is None:
-                return f"{target} was deleted", None
+                return _Cause(f"{target} was deleted", None, proof)
             written = posixpath.relpath(moved, posixpath.dirname(ref.doc) or ".") if ref.kind == "link" else moved
-            return f"{target} was renamed to {moved}", f"renamed to {written}; point the mention at {written}"
+            return _Cause(
+                f"{target} was renamed to {moved}", f"renamed to {written}; point the mention at {written}", proof
+            )
         inside = sorted(p for p in self.gone if is_under(p, target))
         if inside and not (self.analysis.repo_root / target).exists():
-            return f"{target} was deleted", None
+            return _Cause(f"{target} was deleted", None, proof)
         return None
 
-    def _link_of_moved_doc(self, ref: Any) -> tuple[str, str | None] | None:
+    def _link_of_moved_doc(self, ref: Any) -> _Cause | None:
         """A relative link that resolved from the doc's old directory at the base and no longer
         resolves from its new one: moving the doc broke it."""
         old_doc = self.moved_docs.get(ref.doc)
@@ -627,27 +724,27 @@ class _Classifier:
         if not written or "://" in written or ":" in written.partition("/")[0]:
             return None
         old_target = posixpath.normpath(posixpath.join(posixpath.dirname(old_doc), written))
-        base = self.analysis.scope.base
-        if (
-            old_target.startswith("..")
-            or base is None
-            or not git_history.exists_at(self.analysis.repo_root, base, old_target)
-        ):
+        if old_target.startswith("..") or not self._link_at_base(ref):
             return None
         cause = f"{ref.doc} was moved from {old_doc}, where {written} resolved"
         if old_target in self.gone or not (self.analysis.repo_root / old_target).exists():
-            return cause, None
+            return _Cause(cause, None, _settled(True))
         fixed = posixpath.relpath(old_target, posixpath.dirname(ref.doc) or ".")
-        return cause, f"point the link at {fixed}"
+        return _Cause(cause, f"point the link at {fixed}", _settled(True))
 
-    def _removed_command(self, ref: Any) -> tuple[str, str | None] | None:
+    def _removed_command(self, ref: Any) -> _Cause | None:
+        """A command whose definition the change removed. The name is looked up as the docs check looks
+        it up, which finds a definition in any file of the runner (``ok``, or ``not_checked`` when it is
+        not where the doc runs it), so the mention resolved at the base. Not proven: a mise task run in a
+        named directory (a monorepo looks only in the nearest config root), and a make target whose
+        directory had a makefile make reads first."""
         if ref.kind != "command" or not self.delta.commands or ref.status == "ok":
             return None
         from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
         from stack_intel.make_targets import strip_dot_slash
 
         mention = next(iter(command_mentions(ref.text)), None)
-        if mention is None:
+        if mention is None or mention.kind != "script" or mention.selection or mention.workspaces:
             return None
         doc_dir = posixpath.dirname(ref.doc)
         frontend = self.analysis.config.frontend
@@ -656,7 +753,7 @@ class _Classifier:
             if family != command.runner:
                 continue
             name = strip_dot_slash(mention.name) if family == "make" else mention.name
-            if name != command.name and name.rsplit(":", 1)[-1] != command.name:
+            if name != command.name:
                 continue
             if mention.directory is not None:
                 named = {
@@ -676,17 +773,138 @@ class _Classifier:
                 if command.directory not in near and not under_frontend:
                     continue
             noun = {"script": "script", "make": "make target", "mise": "mise task"}[family]
-            return f"{noun} `{command.name}` was removed from {command.file}", None
+            cause = f"{noun} `{command.name}` was removed from {command.file}"
+            if family == "mise":
+                return _Cause(cause, None, _settled(mention.directory is None))
+            if family == "make":
+                return _Cause(cause, None, partial(self._read_first, command.file))
+            return _Cause(cause, None, _settled(True))
         return None
+
+    def _read_first(self, makefile: str) -> bool:
+        """Whether make read ``makefile`` at the base: no makefile it prefers sat beside it."""
+        from stack_intel.make_targets import MAKEFILE_NAMES
+
+        directory, name = posixpath.split(makefile)
+        preferred = MAKEFILE_NAMES[: MAKEFILE_NAMES.index(name)] if name in MAKEFILE_NAMES else ()
+        return all(self._type_at_base(posixpath.join(directory, other)) is None for other in preferred)
+
+    def _doc_at_base(self, doc: str) -> str | None:
+        return None if doc in self.added else self.old_paths.get(doc, doc)
+
+    def _link_at_base(self, ref: Any) -> bool:
+        """Whether a link resolved at the base, read as the docs check reads it from where its doc was:
+        the path existed, and a fragment into a Markdown file named a heading or id there. A fragment
+        into a directory or a ``?plain=1`` line link is not proven."""
+        from stack_intel.doc_rules import is_markdown
+
+        doc = self._doc_at_base(ref.doc)
+        if doc is None or self.analysis.scope.base is None:
+            return False
+        raw_path, has_fragment, fragment = ref.text.partition("#")
+        path_part, _, query = raw_path.partition("?")
+        target = doc
+        if path_part:
+            joined = posixpath.join("" if path_part.startswith("/") else posixpath.dirname(doc), path_part.lstrip("/"))
+            target = posixpath.normpath(joined)
+            target = "" if target == "." else target
+            if target.startswith(("../", "/")) or target == "..":
+                return False
+            kind = self._type_at_base(target)
+            if kind is None or (kind == "blob" and path_part.endswith("/")):
+                return False
+            if not has_fragment:
+                return True
+            if kind == "tree":
+                return False
+            if not is_markdown(target):
+                return True
+        if "plain=1" in query.split("&"):
+            return False
+        return self._had_anchor(target, fragment)
+
+    def _had_anchor(self, path: str, fragment: str) -> bool:
+        from stack_intel.markdown_facts import doc_facts_from_text, match_anchor
+
+        text = self._blob(path)
+        facts, _ = doc_facts_from_text(path, text) if text else (None, None)
+        return bool(fragment) and facts is not None and match_anchor(fragment, facts.anchors)
+
+    def _path_at_base(self, ref: Any, target: str) -> bool:
+        """Whether a path mention found ``target`` at the base, read as the docs check reads it. A path it
+        tried first (``ref.target``) was found by the same lookup at the base, where ``target`` existed,
+        unless the doc moved, which changes the directories it tries; a path written from the repository
+        root or a code root is tried there wherever the doc is. A path only ``target``'s ending matches
+        was found when the docs check takes any path with that ending: its first directory was a
+        top-level entry, or none under a code root (so no code root claimed the path)."""
+        from stack_intel.doc_rules import split_path_token
+
+        doc = self._doc_at_base(ref.doc)
+        parsed = split_path_token(ref.text)
+        if doc is None or parsed is None:
+            return False
+        written = posixpath.normpath(parsed.path)
+        roots = [root.prefix for root in self.result.report.config.path_roots]
+        from_roots = {written, *(posixpath.normpath(posixpath.join(root, written)) for root in roots)}
+        if target == ref.target:
+            return posixpath.dirname(doc) == posixpath.dirname(ref.doc) or target in from_roots
+        if ref.target.removeprefix("./") != written or "/" not in written or written.startswith("../"):
+            return False
+        if target in from_roots or target == posixpath.normpath(posixpath.join(posixpath.dirname(doc), written)):
+            return True
+        first = written.split("/", 1)[0]
+        if self._type_at_base(first) is not None:
+            return True
+        return not any(self._type_at_base(posixpath.join(root, first)) == "tree" for root in roots)
+
+    def _base_route_table(self) -> tuple[tuple[str, tuple[str, ...], str], ...]:
+        """The routes the app served at the base, as ``(method, segments, path)``, root catch-alls left out
+        as the docs check leaves them out of its matching; empty with a limitation when they cannot be read."""
+        from stack_intel.doc_impact_facts import base_routes
+        from stack_intel.doc_rules import backend_route_segments, is_root_catch_all
+
+        if self._routes is None:
+            backend = self.analysis.config.backend
+            found = base_routes(self.analysis.repo_root, backend, self._base) if backend is not None else None
+            if found is None:
+                found = ()
+                message = "the routes at the base could not be analyzed, so a failing route mention is broken only as new text"
+                self.analysis.limitations.append(_note("base_routes_unavailable", message))
+            prefixes = self.result.report.config.route_prefixes
+            rows = ((method, backend_route_segments(path), path) for method, path in found)
+            self._routes = tuple(row for row in rows if not is_root_catch_all(row[1], prefixes))
+        return self._routes
+
+    def _served_at_base(self, ref: Any) -> bool:
+        """Whether a route mention resolved at the base: a base route with a method it allows fits its
+        whole path (as written, or with a configured prefix left out or added), or, for a ``.../tail``,
+        the routes it ends are one path."""
+        from stack_intel.doc_rules import (
+            match_segments,
+            match_suffix,
+            mention_segments,
+            methods_compatible,
+            route_path_variants,
+            route_tail,
+        )
+
+        method, path = ref.route
+        rows = [row for row in self._base_route_table() if methods_compatible(method, row[0])]
+        tail = route_tail(path)
+        if tail is not None:
+            segments = mention_segments(tail)
+            return len({row[2] for row in rows if match_suffix(segments, row[1]) == "exact"}) == 1
+        variants = [mention_segments(v) for v in route_path_variants(path, self.result.report.config.route_prefixes)]
+        return any(match_segments(variant, row[1]) == "exact" for variant in variants for row in rows)
 
     def _through_target(self, ref: Any) -> Impact | None:
         """A failing reference on a line the change did not write: broken only when it resolved at the
         base and the change edited what it points at, which is proven for an anchor (the base file had
-        the heading) and a route (a base route decorator served the mention). Other failures were there
-        before the change."""
+        the heading) and a route (a base route served the mention, and the declaration that serves its
+        path now changed). Other failures were there before the change."""
         if ref.kind == "link" and ref.status == "anchor_missing" and ref.target in self.touched_files:
             fragment = ref.text.partition("#")[2]
-            if ref.target not in self.gone and self._had_anchor(ref.target, fragment):
+            if ref.target not in self.gone and self._link_at_base(ref):
                 return self._make(ref, "broken", f"{ref.target} was changed and has no #{fragment} now", ref.fix)
         if ref.kind == "route" and ref.route is not None:
             for loc in ref.defined_in:
@@ -701,19 +919,12 @@ class _Classifier:
                     continue
                 where = f"{file}:{definition.line}"
                 if ref.status == "method_differs":
-                    if before is not None and self._served(before, ref.route):
+                    if before is not None and self._served(before, ref.route) and self._served_at_base(ref):
                         cause = f"the route declaration at {where} no longer serves {ref.route[0]}"
                         return self._make(ref, "broken", cause, ref.fix)
                     continue
                 return self._make(ref, "changed", f"route declaration changed at {where}", None)
         return None
-
-    def _had_anchor(self, target: str, fragment: str) -> bool:
-        from stack_intel.markdown_facts import doc_facts_from_text, match_anchor
-
-        text = self._base_text(target)
-        facts, _ = doc_facts_from_text(target, text) if text else (None, None)
-        return facts is not None and match_anchor(fragment, facts.anchors)
 
     @staticmethod
     def _served(definition: Definition, route: tuple[str | None, str]) -> bool:

@@ -35,10 +35,11 @@ from stack_intel.code_paths import (
     read_file_bytes,
     split_source_lines,
 )
+from stack_intel.definition_files import is_definition_file
 from stack_intel.git_history import FileChange
 
 if TYPE_CHECKING:
-    from stack_intel.config import Config
+    from stack_intel.config import BackendConfig, Config
     from stack_intel.ts_facts import FactsCache
 
 # A quoted string that starts like a URL path: a route decorator's argument or an include prefix.
@@ -398,19 +399,6 @@ def _removed_fragments(repo_root: Path, base: str, changes: Iterable[FileChange]
     return {fragment: first[fragment] for fragment in (before - after)}
 
 
-def is_definition_file(path: str) -> bool:
-    """A file that defines commands docs run: a package.json, a makefile or a mise config."""
-    from stack_intel.make_targets import MAKEFILE_NAMES
-
-    if posixpath.basename(path) in ("package.json", *MAKEFILE_NAMES):
-        return True
-    if "mise" not in path:
-        return False
-    from stack_intel.mise_tasks import config_file
-
-    return config_file(path) is not None
-
-
 def _definition_names(name: str, data: bytes) -> tuple[str, frozenset[str], bool] | None:
     """``(runner, names, complete)`` a command definition file defines, None for any other file.
     ``complete`` is False when the file may define more than the reader sees."""
@@ -458,3 +446,38 @@ def removed_commands(
             now = after[1]
         out.extend(RemovedCommand(before[0], name, change.path) for name in sorted(before[1] - now))
     return out
+
+
+def base_routes(repo_root: Path, backend: BackendConfig, base: str) -> tuple[tuple[str, str], ...] | None:
+    """The ``(method, path)`` of every route the app mounted at ``base``: the backend package, its
+    lock, Python version file and library capture are written from the base to a scratch directory
+    and analyzed as the work tree is. None when the base cannot be read or analyzed."""
+    from stack_intel import router_graph
+
+    package_dir = posixpath.normpath(posixpath.join(backend.root, *backend.package.split(".")))
+    listed = git_history.tree_files(repo_root, base, [package_dir])
+    if not listed:
+        return None
+    capture = backend.capture.file if backend.capture is not None else None
+    extras = [path for path in (backend.lock, backend.python_version_file, capture) if path]
+    contents = git_history.blob_contents(repo_root, base, [*listed, *extras])
+    with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch:
+        root = Path(scratch)
+        for path, data in contents.items():
+            file = root / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+        try:
+            model = router_graph.build_backend_model(
+                root / backend.root,
+                backend.package,
+                backend.app,
+                root,
+                lock=backend.lock,
+                library=capture,
+                visible=set(contents),
+                python_version_file=backend.python_version_file,
+            )
+        except Exception:  # noqa: BLE001 - the base routes only ever prove a break; without them nothing is proven
+            return None
+    return tuple((route.method, route.path) for route in model.routes)

@@ -1,11 +1,14 @@
 """What git knows beyond which files exist: the repository's own remotes, a
-deleted path's rename, the commit that removed a definition and what a change
-touched (its files, the lines it wrote and the content a path had before it).
+deleted path's rename, the commit that removed a definition, what a change
+touched (its files, the lines it wrote and the content a path had before it)
+and what a commit held (its files, their contents, the ones holding a text).
 
 One fixed command per question, no shell, a timeout, and no exception for a
-caller to handle: an answer git cannot give is an empty one. History only ever
-decides the text of a fix, never a status, so a shallow clone, a budget that ran
-out or a failing git costs a less exact fix and nothing else.
+caller to handle: an answer git cannot give is an empty one. In the docs check
+history only ever decides the text of a fix, never a status, so a shallow clone,
+a budget that ran out or a failing git costs a less exact fix and nothing else;
+``doc-impact`` reads the base to prove a break, so there an answer git cannot
+give costs a ``broken`` impact it cannot prove.
 """
 
 from __future__ import annotations
@@ -474,6 +477,7 @@ ScopeKind = Literal["base", "staged", "unstaged"]
 _MAX_PAIRED_CANDIDATES = 100_000
 _MAX_PAIRED_BYTES = 1 << 20
 _MIN_SIMILARITY = 50
+_GREP_NEEDLES = 100
 _HUNK_RE = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 _C_ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, '"': 34, "\\": 92}
 
@@ -544,7 +548,7 @@ def _name_status(listing: bytes) -> list[FileChange]:
     return out
 
 
-def _blob_contents(repo_root: Path, rev: str, paths: Sequence[str], budget: Budget | None) -> dict[str, bytes]:
+def blob_contents(repo_root: Path, rev: str, paths: Sequence[str], budget: Budget | None = None) -> dict[str, bytes]:
     """What each of ``paths`` held at ``rev``, in one ``git cat-file --batch``; a path with no blob is absent."""
     names = [path for path in paths if "\n" not in path]
     request = "".join(f"{rev}:{path}\n" for path in names).encode("utf-8", "surrogateescape")
@@ -602,7 +606,7 @@ def _pair_moves(repo_root: Path, base: str, changes: list[FileChange], budget: B
             change._replace(unpaired=True) if change.path in flagged and change.untracked else change
             for change in changes
         ]
-    before = _blob_contents(repo_root, base, [change.path for change in deleted], budget)
+    before = blob_contents(repo_root, base, [change.path for change in deleted], budget)
     after = {change.path: data for change in created if (data := _read_regular(repo_root / change.path)) is not None}
     paired = _pairs(before, after)
     gone = {old for old, _ in paired.values()}
@@ -779,3 +783,35 @@ def exists_at(repo_root: Path, rev: str, path: str, *, budget: Budget | None = N
     """Whether ``rev`` had a file or directory at ``path``."""
     code, _ = git_bytes(repo_root, "cat-file", "-e", f"{rev}:{path}", budget=budget)
     return code == 0
+
+
+def object_type(repo_root: Path, rev: str, path: str, *, budget: Budget | None = None) -> str | None:
+    """``blob`` or ``tree`` for what ``rev`` had at ``path`` (``""`` is the root), None when it had nothing."""
+    code, out = git_bytes(repo_root, "cat-file", "-t", f"{rev}:{path}", budget=budget)
+    kind = out.strip().decode("ascii", "replace")
+    return kind if code == 0 and kind in ("blob", "tree") else None
+
+
+def tree_files(
+    repo_root: Path, rev: str, paths: Sequence[str] = (), *, budget: Budget | None = None
+) -> list[str] | None:
+    """Every file path ``rev`` holds (under ``paths`` when given), None when git cannot list them."""
+    code, out = git_bytes(repo_root, "ls-tree", "-r", "-z", "--name-only", rev, "--", *paths, budget=budget)
+    return _split_paths(out) if code == 0 else None
+
+
+def files_holding(
+    repo_root: Path, rev: str, needles: Sequence[str], *, budget: Budget | None = None
+) -> set[str] | None:
+    """The text files of ``rev`` that hold one of ``needles`` as a literal, None when git grep cannot say."""
+    found: set[str] = set()
+    prefix = f"{rev}:"
+    for start in range(0, len(needles), _GREP_NEEDLES):
+        argv = ["grep", "-l", "-z", "-F", "-I"]
+        for needle in needles[start : start + _GREP_NEEDLES]:
+            argv += ["-e", needle]
+        code, out = git_bytes(repo_root, *argv, rev, budget=budget)
+        if code not in (0, 1):
+            return None
+        found.update(path.removeprefix(prefix) for path in _split_paths(out))
+    return found

@@ -286,3 +286,24 @@ def test_a_move_whose_pairing_was_skipped_is_flagged_unpaired(repo: Path, monkey
     assert found["docs/guide.md"].status == "D"
     assert found["docs/manual.md"] == FileChange("A", "docs/manual.md", untracked=True, unpaired=True)
     assert not found["notes.txt"].unpaired
+
+
+def test_what_a_commit_held_is_read_without_the_work_tree(repo: Path) -> None:
+    base = git_history.head_commit(repo)
+    assert base is not None
+    (repo / "docs/old.md").unlink()
+    _put(repo, "docs/new.md", "line 3 of the old\n")
+    assert git_history.tree_files(repo, base) == ["docs/guide.md", "docs/old.md", "src/app.py"]
+    assert git_history.tree_files(repo, base, ["docs"]) == ["docs/guide.md", "docs/old.md"]
+    assert git_history.files_holding(repo, base, ["line 3 of the old", "-e"]) == {"docs/old.md"}
+    assert git_history.files_holding(repo, base, ["nowhere"]) == set()
+    assert git_history.files_holding(repo, "no-such-rev", ["line"]) is None
+    assert git_history.blob_contents(repo, base, ["src/app.py", "docs/new.md"]) == {
+        "src/app.py": b"def a():\n    return 1\n"
+    }
+    assert [git_history.object_type(repo, base, path) for path in ("", "docs", "docs/old.md", "docs/new.md")] == [
+        "tree",
+        "tree",
+        "blob",
+        None,
+    ]
