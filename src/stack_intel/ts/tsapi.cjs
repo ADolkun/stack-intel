@@ -5,8 +5,9 @@
 //
 // TypeScript 7 is a native compiler; its JavaScript API is a client that talks
 // to it over a pipe, and only the 7.1 line exports it at stable paths
-// (`typescript/sync`, `typescript/ast`, ...). The packages are ES modules, so
-// they are loaded with import() and everything after loading is synchronous.
+// (`typescript/async`, `typescript/ast`, ...). The async client is the one that
+// runs on Node and Bun alike, so every request to the compiler is a promise;
+// reading a tree that has arrived stays synchronous.
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -64,7 +65,7 @@ async function loadTypeScript(dir, { withFS = false } = {}) {
     );
   }
   const requireFrom = createRequire(pkgPath);
-  const specifiers = ["typescript/sync", "typescript/ast", "typescript/ast/is"];
+  const specifiers = ["typescript/async", "typescript/ast", "typescript/ast/is"];
   const modules = [];
   for (const specifier of specifiers) {
     let file;
@@ -83,9 +84,108 @@ async function loadTypeScript(dir, { withFS = false } = {}) {
       throw new LoadError(`${resolved}: could not load ${specifier} (${reason})`);
     }
   }
-  const [sync, ast, is] = modules;
-  if (typeof sync.API !== "function") throw new LoadError(`${resolved}: typescript/sync does not export API`);
-  return makeFacade(version, sync, ast, is, withFS ? await loadServerFS(requireFrom) : null);
+  const [api, ast, is] = modules;
+  if (typeof api.API !== "function") throw new LoadError(`${resolved}: typescript/async does not export API`);
+  requireClientInternals(resolved, version, api.API);
+  return makeFacade(version, api, ast, is, withFS ? await loadServerFS(requireFrom) : null);
+}
+
+// openApi reads the client's `process` and `connection`, which the package
+// does not document. A package that lays its client out differently is
+// refused here, by name, instead of hanging on a dead compiler later.
+function requireClientInternals(resolved, version, API) {
+  let client;
+  try {
+    client = new API({}).client;
+  } catch {
+    client = undefined;
+  }
+  const usable = client && typeof client.connect === "function" && "process" in client && "connection" in client;
+  if (!usable) {
+    throw new LoadError(
+      `${resolved}: typescript ${version} has a typescript/async client without the connect(), process and ` +
+        'connection the helper relies on; run "stack-intel setup" to install the version the helper is pinned to',
+    );
+  }
+}
+
+const liveCompilers = new Set();
+// How the compiler process of an API ended, once it has.
+const exitStatus = new WeakMap();
+// The client's code for a request it could not write.
+const MESSAGE_WRITE_ERROR = -32099;
+// The errors that writes to a compiler's stdin failed with.
+const stdinWriteErrors = new WeakSet();
+
+// A connected API whose requests fail when its compiler process dies.
+//
+// The client rejects nothing when the process exits: pending requests stay
+// pending, so Bun waits forever and Node, left with nothing to do, exits 0
+// without a response. Disposing the connection on exit rejects them. A write
+// to the dead process raises EPIPE on its stdin, which nobody listens to
+// either, and an unhandled stream error would end the helper before the exit
+// event reports the death.
+async function openApi(API, options) {
+  const api = new API(options);
+  const client = api.client;
+  await client.connect();
+  const child = client.process;
+  liveCompilers.add(child);
+  child.once("exit", (code, signal) => {
+    liveCompilers.delete(child);
+    exitStatus.set(api, signal || `code ${code}`);
+    if (client.connection) client.connection.dispose();
+  });
+  child.stdin.on("error", () => {});
+  recordWriteErrors(child.stdin);
+  return api;
+}
+
+// Keeps every error a write to `stdin` fails with, whether the stream hands
+// it to the write's callback or throws it (see isCompilerWriteError).
+function recordWriteErrors(stdin) {
+  const write = stdin.write.bind(stdin);
+  stdin.write = (chunk, encoding, callback) => {
+    const done = typeof encoding === "function" ? encoding : callback;
+    const recorded = (err) => {
+      if (err) stdinWriteErrors.add(err);
+      if (done) done(err);
+    };
+    try {
+      return typeof encoding === "string" ? write(chunk, encoding, recorded) : write(chunk, recorded);
+    } catch (err) {
+      stdinWriteErrors.add(err);
+      throw err;
+    }
+  };
+}
+
+// Why a request to `api` failed. After the compiler's death the client's own
+// error only says that its connection was disposed, or, when the request was
+// written before the exit was reported, that the write failed.
+function requestFailure(api, err) {
+  const status = exitStatus.get(api);
+  if (status !== undefined) return new Error(`the compiler process exited (${status})`);
+  if (err && err.code === MESSAGE_WRITE_ERROR) return new Error(`the compiler process is gone (${err.message})`);
+  return err;
+}
+
+// A request that cannot be written (the compiler has died, or was closed with
+// a message still queued behind a slow write) fails twice: the client rejects
+// the request, and its connection also rethrows the stream's error inside a
+// promise that nobody holds. True for that second, stray error: the request
+// has its rejection already, so it reports nothing new. The error is known
+// by being the very one the write failed with, not by its code: an EPIPE
+// from anywhere else is a failure nobody has reported yet.
+function isCompilerWriteError(err) {
+  return stdinWriteErrors.has(err);
+}
+
+// Closing an API only closes the compiler's stdin, which a compiler busy with
+// a request does not notice until it is done; the helper's exit must not
+// leave one behind.
+function killCompilers() {
+  for (const child of liveCompilers) child.kill("SIGKILL");
 }
 
 async function loadServerFS(requireFrom) {
@@ -115,7 +215,7 @@ function bodyOf(ts, node) {
   return found;
 }
 
-function makeFacade(version, sync, ast, is, serverFS) {
+function makeFacade(version, api, ast, is, serverFS) {
   const { SyntaxKind } = ast;
   const functionLike = new Set(FUNCTION_LIKE_KINDS.map((name) => {
     if (SyntaxKind[name] === undefined) throw new LoadError(`typescript ${version}: SyntaxKind.${name} is missing`);
@@ -123,13 +223,13 @@ function makeFacade(version, sync, ast, is, serverFS) {
   }));
   const facade = {
     version,
-    API: sync.API,
+    openApi: (options) => openApi(api.API, options),
     serverFS,
     SyntaxKind,
     NodeFlags: ast.NodeFlags,
     ScriptKind: ast.ScriptKind,
-    SymbolFlags: sync.SymbolFlags,
-    TypeFlags: sync.TypeFlags,
+    SymbolFlags: api.SymbolFlags,
+    TypeFlags: api.TypeFlags,
     ...is,
     // TypeScript 6 names for guards TypeScript 7 spells differently.
     isParameter: is.isParameterDeclaration,
@@ -166,79 +266,101 @@ function hasNodeModulesSegment(fileName) {
 // that uses them is built, and files the table adds are scanned in turn until
 // no new file appears.
 class Compiler {
-  constructor(ts, options, frontendRoot, files) {
+  constructor(ts, api, options, files) {
     this.ts = ts;
-    this.api = new ts.API({ cwd: frontendRoot });
+    this.api = api;
     this.options = options;
     this.files = files;
     this.canonical = (f) => this.api.getCanonicalFileName(path.resolve(f));
-    try {
-      // Unrestricted: resolves what the program leaves unresolved. Creating it is
-      // also the first request, which the file-name methods need to have been made.
-      this.resolver = this.api.createModuleResolver(options);
-      this.rootPrefix = this.canonical(frontendRoot) + path.sep;
-    } catch (err) {
-      // An open API keeps the helper process alive until the bridge times out.
-      this.close();
-      throw err;
-    }
+    this.resolver = null;
+    this.rootPrefix = null;
     this.program = null;
     this.project = null;
     this.checker = null;
+  }
+
+  // A compiler over `files` with its program built. A failure closes the API:
+  // nothing else would, and the caller never sees the compiler.
+  static async open(ts, options, frontendRoot, files) {
+    const compiler = new Compiler(ts, await ts.openApi({ cwd: frontendRoot }), options, files);
+    try {
+      // Unrestricted: resolves what the program leaves unresolved. Creating it is
+      // also the first request, which the file-name methods need to have been made.
+      compiler.resolver = await compiler.api.createModuleResolver(options);
+      compiler.rootPrefix = compiler.canonical(frontendRoot) + path.sep;
+      await compiler.build();
+    } catch (err) {
+      await compiler.close();
+      throw err;
+    }
+    return compiler;
   }
 
   isInternal(fileName) {
     return this.canonical(fileName).startsWith(this.rootPrefix) && !hasNodeModulesSegment(fileName);
   }
 
-  // Builds the program, and returns it with its checker adapter.
-  build() {
+  async build() {
     const entries = new Map();
     const scanned = new Set();
-    let program = this.createProgram(entries);
+    let snapshot = await this.api.createSnapshot({ createPrograms: [await this.programParams(entries)] });
+    let program = snapshot.operation.createdPrograms[0];
     for (;;) {
-      let grew = false;
-      for (const name of program.getSourceFileNames()) {
+      const fresh = [];
+      for (const name of await program.getSourceFileNames()) {
         const key = this.canonical(name);
         if (scanned.has(key)) continue;
         scanned.add(key);
-        const sf = program.getSourceFile(name);
-        if (sf && this.addEntries(sf, entries)) grew = true;
+        fresh.push(name);
       }
-      if (!grew) break;
-      program.dispose();
-      program = this.createProgram(entries);
+      const sourceFiles = await Promise.all(fresh.map((name) => program.getSourceFile(name)));
+      if (!(await this.addEntries(sourceFiles.filter(Boolean), entries))) break;
+      // The same program with the larger table, not a new program: across an
+      // update the client keeps the trees it has fetched, and fetching a tree
+      // is the costliest request there is. A new program would send every
+      // file a second time.
+      const next = await snapshot.update({
+        reconfigurePrograms: [{ id: program.id, ...(await this.programParams(entries)) }],
+      });
+      if (next !== snapshot) await snapshot.dispose();
+      snapshot = next;
+      program = snapshot.getProgram(program.id);
     }
     this.program = program;
     this.project = program.getProject();
     this.checker = new CheckerView(this.ts, this.project.checker);
-    return this;
   }
 
-  createProgram(entries) {
-    const moduleResolver = this.api.createModuleResolver(this.options, {
+  async programParams(entries) {
+    const moduleResolver = await this.api.createModuleResolver(this.options, {
       moduleResolutions: { fallback: "unresolved", entries: [...entries.values()] },
     });
-    return this.api.createProgram(
-      this.files.map((f) => f.path),
-      this.options,
-      { moduleResolver },
-    );
+    return { rootFiles: this.files.map((f) => f.path), compilerOptions: this.options, options: { moduleResolver } };
   }
 
-  // Adds the resolutions of `sf`'s imports; true when one is new.
-  addEntries(sf, entries) {
-    const dir = path.dirname(sf.fileName);
-    let added = false;
-    for (const literal of [...sf.imports, ...sf.moduleAugmentations]) {
-      const name = literal.text;
-      const key = `${dir}\0${name}`;
-      if (entries.has(key)) continue;
-      const resolved = this.resolver.resolveModuleName(name, dir).resolvedModule;
-      if (!resolved || !this.isInternal(resolved.resolvedFileName)) continue;
-      entries.set(key, { moduleName: name, containingDirectory: dir, result: { resolvedFileName: resolved.resolvedFileName } });
-      added = true;
+  // Adds the resolutions of the files' imports; true when one is new. The
+  // names are resolved together, but entries are added in file and import
+  // order: the map's order is the order of the resolver table.
+  async addEntries(sourceFiles, entries) {
+    const wanted = new Map();
+    for (const sf of sourceFiles) {
+      const dir = path.dirname(sf.fileName);
+      for (const literal of [...sf.imports, ...sf.moduleAugmentations]) {
+        const key = `${dir}\0${literal.text}`;
+        if (!entries.has(key) && !wanted.has(key)) wanted.set(key, { moduleName: literal.text, containingDirectory: dir });
+      }
     }
+    const names = [...wanted];
+    const resolutions = await Promise.all(
+      names.map(([, name]) => this.resolver.resolveModuleName(name.moduleName, name.containingDirectory)),
+    );
+    let added = false;
+    names.forEach(([key, name], i) => {
+      const resolved = resolutions[i].resolvedModule;
+      if (!resolved || !this.isInternal(resolved.resolvedFileName)) return;
+      entries.set(key, { ...name, result: { resolvedFileName: resolved.resolvedFileName } });
+      added = true;
+    });
     return added;
   }
 
@@ -252,14 +374,14 @@ class Compiler {
 
   // The file `specifier` resolves to from `containingFile`, for a specifier the
   // checker did not resolve (`require()` in a .ts file). Null when none.
-  resolveFileName(specifier, containingFile) {
-    const resolved = this.resolver.resolveModuleName(specifier, path.dirname(containingFile)).resolvedModule;
-    return resolved ? resolved.resolvedFileName : null;
+  async resolveFileName(specifier, containingFile) {
+    const { resolvedModule } = await this.resolver.resolveModuleName(specifier, path.dirname(containingFile));
+    return resolvedModule ? resolvedModule.resolvedFileName : null;
   }
 
-  close() {
+  async close() {
     try {
-      this.api.close();
+      await this.api.close();
     } catch {
       // the server may already be gone
     }
@@ -269,17 +391,17 @@ class Compiler {
 // Compiler options for the hermetic program: the config's own, minus what
 // would reach outside the request's files. Config problems are added to
 // `failures`.
-function programOptions(ts, api, tsconfig, failures) {
+async function programOptions(ts, api, tsconfig, failures) {
   let options = {};
   if (tsconfig) {
-    const read = api.readConfigFile(tsconfig);
+    const read = await api.readConfigFile(tsconfig);
     if (read.error) {
       failures.push({ file: tsconfig, step: "read tsconfig", message: `${tsconfig}: ${read.error.text}` });
     } else {
       // The request carries the file list, so the config's own globs are not
       // expanded: that would only cost a second directory walk.
       const config = read.config && typeof read.config === "object" ? read.config : {};
-      const parsed = api.parseJsonConfigFileContent({ ...config, include: [], files: [] }, { configFileName: tsconfig });
+      const parsed = await api.parseJsonConfigFileContent({ ...config, include: [], files: [] }, { configFileName: tsconfig });
       for (const err of parsed.errors) {
         if (err.code === NO_INPUTS_FOUND || err.code === EMPTY_FILES_LIST) continue;
         failures.push({ file: tsconfig, step: "read tsconfig", message: `${tsconfig}: ${err.text}` });
@@ -368,39 +490,34 @@ function recordingFS(serverFS, record) {
 // existence probe it made (the node_modules lookups of such an `extends`), so
 // the caller can tell when another read would give other options. Null when
 // the TypeScript package has no host filesystem API.
-function openCompiler(ts, req, failures) {
+async function openCompiler(ts, req, failures) {
   // The config is read with a throwaway API: the options it yields go into the
   // one the compiler owns. Only this API records reads, so source files never
   // pay for a callback.
   const record = { files: new Map(), probes: new Map() };
-  const reader = new ts.API(
+  const reader = await ts.openApi(
     ts.serverFS ? { cwd: req.frontendRoot, fs: recordingFS(ts.serverFS, record) } : { cwd: req.frontendRoot },
   );
   let options;
   try {
-    options = programOptions(ts, reader, req.tsconfig, failures);
+    options = await programOptions(ts, reader, req.tsconfig, failures);
   } finally {
-    reader.close();
+    await reader.close();
   }
-  const compiler = new Compiler(ts, options, req.frontendRoot, req.files);
-  try {
-    const configReads = ts.serverFS
-      ? {
-          files: [...record.files].map(([file, sha256]) => ({ path: file, sha256 })),
-          probes: [...record.probes.values()],
-        }
-      : null;
-    return { compiler: compiler.build(), configReads };
-  } catch (err) {
-    compiler.close();
-    throw err;
-  }
+  const compiler = await Compiler.open(ts, options, req.frontendRoot, req.files);
+  const configReads = ts.serverFS
+    ? {
+        files: [...record.files].map(([file, sha256]) => ({ path: file, sha256 })),
+        probes: [...record.probes.values()],
+      }
+    : null;
+  return { compiler, configReads };
 }
 
 // ── Checker ──────────────────────────────────────────────────────────────
 
-// A symbol as the extractors read it: `name`, `flags` and `declarations` as
-// nodes (the API hands out handles that are resolved on first use).
+// A symbol as the extractors read it: `name`, `flags` and its declarations as
+// nodes (the API hands out handles, resolved on first use).
 class SymbolView {
   constructor(symbol) {
     this.symbol = symbol;
@@ -409,8 +526,18 @@ class SymbolView {
     this.resolved = null;
   }
 
+  // The declarations need a request, so they are read with declarationNodes().
+  // A synchronous read must fail: as a plain missing property it would be
+  // undefined, and every `sym.declarations || []` would quietly see no
+  // declarations at all.
   get declarations() {
-    if (this.resolved === null) this.resolved = this.symbol.declarations.map((handle) => handle.resolve());
+    throw new Error(`SymbolView.declarations of ${this.name}: await declarationNodes() instead`);
+  }
+
+  async declarationNodes() {
+    if (this.resolved === null) {
+      this.resolved = await Promise.all(this.symbol.declarations.map((handle) => handle.resolve()));
+    }
     return this.resolved;
   }
 }
@@ -420,6 +547,7 @@ class CheckerView {
     this.ts = ts;
     this.checker = checker;
     this.views = new WeakMap();
+    this.atLocation = new Map(); // node -> SymbolView or undefined
   }
 
   view(symbol) {
@@ -432,27 +560,46 @@ class CheckerView {
     return view;
   }
 
-  getSymbolAtLocation(node) {
-    return this.view(this.checker.getSymbolAtLocation(node));
+  // Resolves the symbols at `nodes` in one request, for getSymbolAtLocation to
+  // answer from. Only a cache: a node left out is asked for on its own, and a
+  // batch that fails caches nothing, so the failure surfaces at the node that
+  // is read, as without the batch.
+  async prefetchSymbols(nodes) {
+    const missing = nodes.filter((node) => !this.atLocation.has(node));
+    if (missing.length === 0) return;
+    let symbols;
+    try {
+      symbols = await this.checker.getSymbolAtLocation(missing);
+    } catch {
+      return;
+    }
+    missing.forEach((node, i) => this.atLocation.set(node, this.view(symbols[i])));
   }
 
-  getShorthandAssignmentValueSymbol(node) {
-    return this.view(this.checker.getShorthandAssignmentValueSymbol(node));
+  async getSymbolAtLocation(node) {
+    if (this.atLocation.has(node)) return this.atLocation.get(node);
+    const view = this.view(await this.checker.getSymbolAtLocation(node));
+    this.atLocation.set(node, view);
+    return view;
+  }
+
+  async getShorthandAssignmentValueSymbol(node) {
+    return this.view(await this.checker.getShorthandAssignmentValueSymbol(node));
   }
 
   // The target of an alias; the checker's unknown symbol has no declarations.
-  getAliasedSymbol(view) {
-    return this.view(this.checker.getAliasedSymbol(view.symbol));
+  async getAliasedSymbol(view) {
+    return this.view(await this.checker.getAliasedSymbol(view.symbol));
   }
 
-  getExportsOfModule(view) {
-    return this.checker.getExportsOfModule(view.symbol).map((symbol) => this.view(symbol));
+  async getExportsOfModule(view) {
+    return (await this.checker.getExportsOfModule(view.symbol)).map((symbol) => this.view(symbol));
   }
 
   // `{ flags, getProperty(name) }` for the type at `node`.
-  getTypeAtLocation(node) {
-    const type = this.checker.getTypeAtLocation(node);
-    return { flags: type.flags, getProperty: (name) => this.view(type.getProperty(name)) };
+  async getTypeAtLocation(node) {
+    const type = await this.checker.getTypeAtLocation(node);
+    return { flags: type.flags, getProperty: async (name) => this.view(await type.getProperty(name)) };
   }
 }
 
@@ -476,22 +623,28 @@ const JS_GRAMMAR_CODES = (code) => code >= 8000 && code < 9000;
 // Parses `text` as `fileName` with no program. `syntaxDiagnostics` are the
 // parser's own errors; a standalone source file does not carry them, so they
 // come from a transpile of the same text, which reports only syntax errors.
-function parseStandalone(ts, api, fileName, text, scriptKind) {
-  const retained = api.createSourceFile(fileName, text, { scriptKind });
-  let diagnostics;
-  try {
-    const result = api.transpileModule(text, { fileName: transpileName(fileName), reportDiagnostics: true });
-    diagnostics = (result.diagnostics || []).filter((d) => !JS_GRAMMAR_CODES(d.code));
-  } catch (err) {
-    retained.dispose();
-    throw err;
+// The two requests travel together.
+async function parseStandalone(ts, api, fileName, text, scriptKind) {
+  const [parsed, transpiled] = await Promise.allSettled([
+    api.createSourceFile(fileName, text, { scriptKind }),
+    api.transpileModule(text, { fileName: transpileName(fileName), reportDiagnostics: true }),
+  ]);
+  if (parsed.status === "rejected") throw requestFailure(api, parsed.reason);
+  const retained = parsed.value;
+  if (transpiled.status === "rejected") {
+    // The transpile's failure is the one to report, also when the release fails after it (a dead compiler).
+    await retained.dispose().catch(() => {});
+    throw requestFailure(api, transpiled.reason);
   }
+  const diagnostics = (transpiled.value.diagnostics || []).filter((d) => !JS_GRAMMAR_CODES(d.code));
   return { sf: retained.sourceFile, syntaxDiagnostics: diagnostics, dispose: () => retained.dispose() };
 }
 
 module.exports = {
   LoadError,
   loadTypeScript,
+  isCompilerWriteError,
+  killCompilers,
   openCompiler,
   parseStandalone,
 };
