@@ -2120,7 +2120,7 @@ def test_an_edited_file_is_indexed_again_and_its_matches_change(protocol_repo: R
 
 
 def test_instance_attributes_include_nested_functions_and_flag_dynamic_writes() -> None:
-    tree = ast.parse(
+    source = (
         "class C:\n"
         "    def __init__(self):\n"
         "        def helper():\n"
@@ -2130,9 +2130,15 @@ def test_instance_attributes_include_nested_functions_and_flag_dynamic_writes() 
         "            self.y: int = 2\n"
         "        key = lambda: setattr(self, 'q', 1)\n"
     )
-    [cls] = [n for n in tree.body if isinstance(n, ast.ClassDef)]
-    attrs, dynamic = symbol_resolve._instance_attributes(cls)
+    [cls] = [n for n in ast.parse(source).body if isinstance(n, ast.ClassDef)]
+    attrs, dynamic = symbol_resolve._instance_attributes(cls, source.split("\n"))
     assert (sorted(attrs), dynamic) == (["x", "y", "z"], True)
+
+
+def test_a_store_in_a_comprehension_target_is_still_an_instance_attribute() -> None:
+    source = "class C:\n    def m(self, rows):\n        return [1 for self.last in rows]\n"
+    [cls] = [n for n in ast.parse(source).body if isinstance(n, ast.ClassDef)]
+    assert symbol_resolve._instance_attributes(cls, source.split("\n")) == (("last",), False)
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────

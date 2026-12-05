@@ -1600,9 +1600,10 @@ class AnalysisRuntime:
             future = pool.submit(index.typescript_decls, frontend) if config.frontend is not None else None
             with self._step("doc_refs", STEP_INDEX_DOC_SYMBOLS):
                 doc_index = self._doc_index_cache()
-                for rel, stamp, words in index.python_code_words([]):
+                symbols, code_words = index.python_index(backend)
+                for rel, stamp, words in code_words:
                     doc_index.seed_words(rel, stamp, words)
-                rows.extend(index.python_symbols(backend))
+                rows.extend(symbols)
             if future is not None:
                 with self._step("doc_refs", STEP_FACTS_HELPER):
                     try:

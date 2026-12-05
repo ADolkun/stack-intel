@@ -26,6 +26,7 @@ from __future__ import annotations
 import ast
 import builtins
 import io
+import os
 import posixpath
 import re
 import tokenize
@@ -37,6 +38,9 @@ from typing import NamedTuple
 from stack_intel.code_paths import PARSE_ERRORS
 from stack_intel.doc_rules import STAGE
 from stack_intel.problems import Problem, diagnostic
+
+# More threads stopped helping at 4 on a 14-core Mac.
+PARALLEL_WORKERS = min(8, os.process_cpu_count() or 1)
 
 # Code files whose identifiers count. Lockfiles are left out: they list package
 # names, not code, and would make almost any word resolve.

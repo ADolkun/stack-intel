@@ -60,7 +60,7 @@ from stack_intel.code_paths import (
     read_python_source_with_digest,
     split_source_lines,
 )
-from stack_intel.code_words import CodeWords, python_tree_facts
+from stack_intel.code_words import PARALLEL_WORKERS, CodeWords, python_tree_facts
 from stack_intel.config import Config, NotConfigured
 from stack_intel.problems import Problem, diagnostic, limitation, partition
 from stack_intel.protocol_match import BaseRef, ClassRec, ClassTable, MemberRec, ProtocolMatch
@@ -539,13 +539,63 @@ def _class_is_opaque(node: ast.ClassDef) -> bool:
     return False
 
 
-def _instance_attributes(node: ast.ClassDef) -> tuple[tuple[str, ...], bool]:
-    """``(attributes, dynamic)``: what each method assigns on its first parameter (``self``,
-    or ``cls`` in a classmethod), nested functions and lambdas included, and whether some
-    method writes attributes the walk cannot name: ``setattr`` or ``vars`` on that parameter,
-    its ``__dict__``, or no positional parameter to name it by."""
+# A text test, so it needs no walk: it may match a comment or string, which only makes a class opaque.
+_DYNAMIC_HINTS = ("setattr", "__dict__", "vars(")
+_DYNAMIC_WRITE = re.compile(r"(?:setattr|__setattr__|vars)\(|__dict__")
+# `for self.x in …`: a comprehension can hold one inside an expression, which the statement walk does not enter.
+_LOOP_RECEIVERS = re.compile(r"for\s*\(?\s*(\w+)\.")
+_SINGLE_TARGET = {ast.AnnAssign, ast.AugAssign, ast.For, ast.AsyncFor}
+_WITH = {ast.With, ast.AsyncWith}
+_NESTED_STATEMENTS: dict[type[ast.AST], tuple[str, ...]] = {
+    ast.If: ("body", "orelse"),
+    ast.For: ("body", "orelse"),
+    ast.AsyncFor: ("body", "orelse"),
+    ast.While: ("body", "orelse"),
+    ast.With: ("body",),
+    ast.AsyncWith: ("body",),
+    ast.Try: ("body", "handlers", "orelse", "finalbody"),
+    ast.TryStar: ("body", "handlers", "orelse", "finalbody"),
+    ast.ExceptHandler: ("body",),
+    ast.Match: ("cases",),
+    ast.match_case: ("body",),
+    ast.FunctionDef: ("body",),
+    ast.AsyncFunctionDef: ("body",),
+    ast.ClassDef: ("body",),
+}
+
+
+def _stored_attributes(target: ast.AST, receiver: str, found: dict[str, None]) -> None:
+    if isinstance(target, ast.Attribute):
+        if isinstance(target.value, ast.Name) and target.value.id == receiver:
+            found[target.attr] = None
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for element in target.elts:
+            _stored_attributes(element, receiver, found)
+    elif isinstance(target, ast.Starred):
+        _stored_attributes(target.value, receiver, found)
+
+
+def _whole_stores(method: ast.AST, receiver: str, found: dict[str, None]) -> None:
+    for node in ast.walk(method):
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.ctx, ast.Store)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == receiver
+        ):
+            found[node.attr] = None
+
+
+def _instance_attributes(node: ast.ClassDef, lines: list[str]) -> tuple[tuple[str, ...], bool]:
+    """``(attributes, dynamic)``: what each method assigns on its first parameter (``self``, or ``cls`` in
+    a classmethod), nested functions included, and whether the class writes attributes by name at run
+    time (``setattr``, ``vars``, ``__dict__``) or a method has no positional parameter to name its
+    instance by. Only assignment targets are searched, because that is where a store can be; the
+    one exception is a comprehension target, which a method that has the text of one is walked whole for."""
+    text = "\n".join(lines[node.lineno - 1 : node.end_lineno or node.lineno])
+    dynamic = any(hint in text for hint in _DYNAMIC_HINTS) and _DYNAMIC_WRITE.search(text) is not None
+    loops = set(_LOOP_RECEIVERS.findall(text))
     found: dict[str, None] = {}
-    dynamic = False
     for method in node.body:
         if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -554,48 +604,43 @@ def _instance_attributes(node: ast.ClassDef) -> tuple[tuple[str, ...], bool]:
             dynamic = dynamic or method.args.vararg is not None or bool(method.args.kwonlyargs)
             continue
         receiver = positional[0].arg
+        if receiver in loops:
+            _whole_stores(method, receiver, found)
+            continue
         stack: list[ast.AST] = list(method.body)
         while stack:
             current = stack.pop()
-            if isinstance(current, ast.Attribute):
-                if isinstance(current.value, ast.Name) and current.value.id == receiver:
-                    if isinstance(current.ctx, ast.Store):
-                        found[current.attr] = None
-                    elif current.attr == "__dict__":
-                        dynamic = True
-            elif isinstance(current, ast.Call) and _dynamic_write_target(current) == receiver:
-                dynamic = True
-            stack.extend(ast.iter_child_nodes(current))
+            kind = type(current)
+            if kind is ast.Assign:
+                for target in current.targets:
+                    _stored_attributes(target, receiver, found)
+            elif kind in _SINGLE_TARGET:
+                _stored_attributes(current.target, receiver, found)
+            elif kind in _WITH:
+                for item in current.items:
+                    if item.optional_vars is not None:
+                        _stored_attributes(item.optional_vars, receiver, found)
+            for attribute in _NESTED_STATEMENTS.get(kind, ()):
+                stack.extend(getattr(current, attribute))
     return tuple(found), dynamic
 
 
-def _dynamic_write_target(call: ast.Call) -> str | None:
-    """The name ``setattr(name, …)``, ``object.__setattr__(name, …)`` or ``vars(name)`` is called on."""
-    func = call.func
-    named = (isinstance(func, ast.Name) and func.id in ("setattr", "vars")) or (
-        isinstance(func, ast.Attribute) and func.attr == "__setattr__"
-    )
-    if named and call.args and isinstance(call.args[0], ast.Name):
-        return call.args[0].id
-    return None
+_DYNAMIC_CALL_TARGET = re.compile(r"(?:setattr|__setattr__|vars)\(\s*(\w+)")
+_DICT_OWNER = re.compile(r"(\w+)\.$")
 
 
-_DYNAMIC_WRITE_HINTS = ("setattr", "__dict__", "vars(")
-
-
-def _dynamic_write_targets(text: str, tree: ast.Module) -> frozenset[str]:
-    """Names a ``setattr``, ``object.__setattr__`` or ``vars`` call, or a ``__dict__`` access, is on, anywhere
-    in the module: a class so named gets attributes the index cannot list."""
-    if not any(hint in text for hint in _DYNAMIC_WRITE_HINTS):
+def _dynamic_write_targets(text: str) -> frozenset[str]:
+    """Names a ``setattr``, ``__setattr__`` or ``vars`` call, or a ``__dict__`` access, is on, anywhere in
+    the module, read from the text: a class so named gets attributes the index cannot list."""
+    if not any(hint in text for hint in _DYNAMIC_HINTS):
         return frozenset()
-    found: set[str] = set()
-    for current in ast.walk(tree):
-        if isinstance(current, ast.Call):
-            if (target := _dynamic_write_target(current)) is not None:
-                found.add(target)
-        elif isinstance(current, ast.Attribute) and current.attr == "__dict__" and isinstance(current.value, ast.Name):
-            found.add(current.value.id)
-    return frozenset(found)
+    names = set(_DYNAMIC_CALL_TARGET.findall(text))
+    at = text.find("__dict__")
+    while at != -1:
+        if owner := _DICT_OWNER.search(text, max(0, at - 80), at):
+            names.add(owner.group(1))
+        at = text.find("__dict__", at + 1)
+    return frozenset(names)
 
 
 def index_python_module(tree: ast.Module, lines: list[str]) -> list[PySymbol]:
@@ -656,7 +701,7 @@ class _PyIndexer:
         return "class"
 
     def add_class(self, node: ast.ClassDef, scope: str, container: str | None) -> None:
-        instance_attrs, dynamic = _instance_attributes(node)
+        instance_attrs, dynamic = _instance_attributes(node, self.lines)
         self.add(
             node.name,
             node,
@@ -810,7 +855,7 @@ def _index_python_file(source: SourceFile, *, digest: bool = False, words: bool 
         content_hash,
         _module_imports(tree),
         python_tree_facts(tree) if words else None,
-        _dynamic_write_targets(text, tree),
+        _dynamic_write_targets(text),
     )
 
 
@@ -987,14 +1032,20 @@ class SymbolIndex:
             root, PY_SUFFIXES, self.repo_root, problems, stage=STAGE, visible=self._visible_files()
         )
         package_dirs = {posixpath.dirname(f.rel) for f in files if f.path.name == "__init__.py"}
-        entries = []
-        for source in files:
+
+        def build(source: SourceFile) -> _PyEntry | Problem:
             try:
-                entry = self._python_entry(source, words=words)
+                return self._python_entry(source, words=words)
             except Exception as exc:  # noqa: BLE001 - one file must not stop the index
-                problems.append(
-                    diagnostic("analysis_failed", stage=STAGE, step="index symbols", file=source.rel, exc=exc)
-                )
+                return diagnostic("analysis_failed", stage=STAGE, step="index symbols", file=source.rel, exc=exc)
+
+        # Parallel only on a free-threaded Python, as the docs check's own prefetch is.
+        with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
+            built = list(pool.map(build, files))
+        entries = []
+        for source, entry in zip(files, built, strict=True):
+            if isinstance(entry, Problem):
+                problems.append(entry)
                 continue
             if entry.problem is not None:
                 problems.append(entry.problem)
@@ -1140,33 +1191,39 @@ class SymbolIndex:
         self._annotate_protocols(out, entries)
         return out
 
-    def python_code_words(self, problems: list[Problem]) -> list[tuple[str, FileStamp, CodeWords]]:
-        """The code words of every indexed file that parses and whose stamp is settled, as
-        ``(rel, stamp, words)``: built with the index, so one parse serves both. Call it before
-        ``python_symbols``, which then finds every entry built."""
+    def python_index(
+        self, problems: list[Problem]
+    ) -> tuple[list[tuple[str, PySymbol]], list[tuple[str, FileStamp, CodeWords]]]:
+        """``python_symbols`` plus the code words of every indexed file that parses and whose stamp is
+        settled, as ``(rel, stamp, words)``: both come from one parse and one walk of the repository."""
         with self._lock:
-            return [
+            entries = self._python_files(problems, words=True)
+            words = [
                 (source.rel, source.stamp, entry.words)
-                for source, entry in self._python_files(problems, words=True)
+                for source, entry in entries
                 if entry.words is not None and not entry.racy
             ]
+            return self._symbols(entries), words
 
     def python_symbols(self, problems: list[Problem]) -> list[tuple[str, PySymbol]]:
         """Every indexed Python symbol as ``(rel, symbol)``; a class that a ``setattr`` or ``__dict__`` write names anywhere is ``opaque``."""
         with self._lock:
-            entries = self._python_files(problems)
-            dynamic = frozenset().union(*(entry.dynamic_targets for _, entry in entries))
-            return [
-                (
-                    source.rel,
-                    dataclasses.replace(symbol, opaque=True)
-                    if symbol.name in dynamic and symbol.kind in _CLASS_KINDS
-                    else symbol,
-                )
-                for source, entry in entries
-                for symbols in entry.by_name.values()
-                for symbol in symbols
-            ]
+            return self._symbols(self._python_files(problems))
+
+    @staticmethod
+    def _symbols(entries: list[tuple[SourceFile, _PyEntry]]) -> list[tuple[str, PySymbol]]:
+        dynamic = frozenset().union(*(entry.dynamic_targets for _, entry in entries))
+        return [
+            (
+                source.rel,
+                dataclasses.replace(symbol, opaque=True)
+                if symbol.name in dynamic and symbol.kind in _CLASS_KINDS
+                else symbol,
+            )
+            for source, entry in entries
+            for symbols in entry.by_name.values()
+            for symbol in symbols
+        ]
 
     def python_symbol_signatures(self, problems: list[Problem]) -> list[tuple[str, PySymbol, str]]:
         """Every indexed Python symbol as ``(rel, symbol, signature)``: builds every header, for the dump."""

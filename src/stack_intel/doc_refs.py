@@ -21,7 +21,6 @@ runs on every report.
 
 from __future__ import annotations
 
-import os
 import posixpath
 import threading
 import time
@@ -47,6 +46,7 @@ from stack_intel.code_words import (
     EMPTY,
     IMPORT_ROOTS,
     NO_MODULES,
+    PARALLEL_WORKERS,
     CodeWords,
     ModuleBindings,
     TopLevel,
@@ -110,9 +110,6 @@ from stack_intel.repo_files import RepoFiles
 FRONTEND_LIMITATION_KIND = "frontend_definitions_unavailable"
 
 _STAT_ERRORS: tuple[type[Exception], ...] = (OSError,)
-
-# More threads stopped helping at 4 on a 14-core Mac.
-_PREFETCH_WORKERS = min(8, os.process_cpu_count() or 1)
 
 
 # ── Cache ────────────────────────────────────────────────────────────────
@@ -307,7 +304,7 @@ class DocIndex:
         check uses one). The caller holds the lock for the whole report."""
         jobs = [(self._docs, rel, _load_doc, None) for rel in docs]
         jobs += [(self._words, rel, _load_words, EMPTY) for rel in code]
-        with ThreadPoolExecutor(max_workers=_PREFETCH_WORKERS) as pool:
+        with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
             for _ in pool.map(lambda job: self._cached(job[0], job[1], job[2], [], job[3]), jobs):
                 pass
 
