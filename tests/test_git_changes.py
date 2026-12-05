@@ -276,3 +276,13 @@ def test_a_missing_git_binary_has_no_answer_for_any_of_them(repo: Path, monkeypa
     assert git_history.head_commit(repo) is None
     assert git_history.changed_files(repo, Scope("unstaged")) is None
     assert git_history.show(repo, "HEAD", "src/app.py") is None
+
+
+def test_a_move_whose_pairing_was_skipped_is_flagged_unpaired(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(git_history, "_MAX_PAIRED_CANDIDATES", 0)
+    (repo / "docs" / "guide.md").rename(repo / "docs" / "manual.md")
+    _put(repo, "notes.txt", "x\n")
+    found = _by_path(git_history.changed_files(repo, Scope("base", git_history.head_commit(repo))))
+    assert found["docs/guide.md"].status == "D"
+    assert found["docs/manual.md"] == FileChange("A", "docs/manual.md", untracked=True, unpaired=True)
+    assert not found["notes.txt"].unpaired

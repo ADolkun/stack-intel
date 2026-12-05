@@ -491,13 +491,15 @@ class Scope:
 class FileChange(NamedTuple):
     """One path a change touched: ``A``dded, ``M``odified, ``D``eleted or ``R``enamed
     (``old_path`` is where it was). ``similarity`` is git's percentage for a
-    rename; ``untracked``: the new path is not in the index."""
+    rename; ``untracked``: the new path is not in the index. ``unpaired``: an untracked
+    new file that may be a moved file whose pairing was skipped (too many candidates)."""
 
     status: Literal["A", "M", "D", "R"]
     path: str
     old_path: str | None = None
     similarity: int = 100
     untracked: bool = False
+    unpaired: bool = False
 
     @property
     def paths(self) -> tuple[str, ...]:
@@ -592,8 +594,14 @@ def _pair_moves(repo_root: Path, base: str, changes: list[FileChange], budget: B
         for change in changes
         if change.status == "A" and change.untracked and posixpath.splitext(change.path)[1] in suffixes
     ]
-    if not deleted or not created or len(deleted) * len(created) > _MAX_PAIRED_CANDIDATES:
+    if not deleted or not created:
         return changes
+    if len(deleted) * len(created) > _MAX_PAIRED_CANDIDATES:
+        flagged = {change.path for change in created}
+        return [
+            change._replace(unpaired=True) if change.path in flagged and change.untracked else change
+            for change in changes
+        ]
     before = _blob_contents(repo_root, base, [change.path for change in deleted], budget)
     after = {change.path: data for change in created if (data := _read_regular(repo_root / change.path)) is not None}
     paired = _pairs(before, after)

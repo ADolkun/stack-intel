@@ -37,7 +37,7 @@ import posixpath
 import sys
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import unquote
@@ -301,7 +301,15 @@ def analyze(
     relevant = [change for change in listed if relevance.relevant(change)]
     if not relevant:
         return ImpactReport(kind, scope.base)
-    return _Analysis(repo_root, config, scope, head, relevance, relevant).run(kind)
+    report = _Analysis(repo_root, config, scope, head, relevance, relevant).run(kind)
+    skipped = sum(1 for change in listed if change.unpaired)
+    if not skipped:
+        return report
+    deleted = sum(1 for change in listed if change.status == "D")
+    message = (
+        f"move pairing skipped ({deleted} deleted × {skipped} new files); failures in new docs are not marked broken"
+    )
+    return replace(report, limitations=(*report.limitations, _note("move_pairing_skipped", message)))
 
 
 def _identifier_words(delta: CodeDelta, changed: Iterable[Definition]) -> set[str]:
@@ -452,6 +460,7 @@ class _Classifier:
     moved_docs: dict[str, str] = field(init=False)
     old_paths: dict[str, str] = field(init=False)
     touched_files: set[str] = field(init=False)
+    unpaired: set[str] = field(init=False)
     base_texts: dict[str, str] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -459,6 +468,7 @@ class _Classifier:
         self.moved_docs = {}
         self.old_paths = {}
         self.touched_files = set()
+        self.unpaired = {change.path for change in self.analysis.changes if change.unpaired}
         self.base_texts = {}
         for change in self.analysis.changes:
             self.touched_files.update(change.paths)
@@ -541,7 +551,7 @@ class _Classifier:
             moved = self._changed_definition(ref)
             return self._make(ref, "changed", moved, None) if moved is not None else None
         if self._on_changed_line(ref.doc, ref.line):
-            if ref.text in self._base_text(ref.doc):
+            if ref.doc in self.unpaired or ref.text in self._base_text(ref.doc):
                 return None
             return self._make(ref, "broken", ref.detail or "the reference was written by this change", ref.fix)
         return self._through_target(ref)

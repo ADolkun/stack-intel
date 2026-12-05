@@ -616,3 +616,37 @@ def test_the_candidate_docs_are_searched_in_chunks(repo: Path, run: Run, monkeyp
     _commit(repo, "second")
     _put(repo, "backend/svc/models.py", _models_without_render_page())
     assert sorted({line.split(":")[0] for line in _lines(run()[1])}) == ["docs/api.md", "docs/second.md"]
+
+
+def test_a_pure_move_beside_a_nested_repository_lists_nothing(repo: Path, run: Run) -> None:
+    _put(repo, "docs/api.md", DOC + "\nSee `backend/svc/old.py`.\n")
+    _commit(repo, "old broken")
+    nested = repo / "scratchrepo"
+    nested.mkdir()
+    _git(nested, "init", "-q")
+    (repo / "docs/ref").mkdir()
+    (repo / "docs/api.md").rename(repo / "docs/ref/api.md")
+    code, out, err = run("--fail-on-broken")
+    assert [line for line in _lines(out) if "old.py" in line] == []
+    assert "move pairing skipped" not in err
+
+
+def test_failures_in_new_docs_are_not_broken_when_move_pairing_was_skipped(
+    repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(repo, "docs/guide.md", "# Guide\n\nSee `backend/svc/old.py`.\n")
+    _commit(repo, "old broken")
+    monkeypatch.setattr(git_history, "_MAX_PAIRED_CANDIDATES", 0)
+    (repo / "docs/ref").mkdir()
+    (repo / "docs/guide.md").rename(repo / "docs/ref/guide.md")
+    _put(repo, "docs/ref/guide.md", "# Guide\n\nSee `backend/svc/old.py`.\n\nAlso `backend/svc/new.py`.\n")
+    code, out, err = run("--fail-on-broken")
+    assert (code, out) == (0, "")
+    assert (
+        "move_pairing_skipped: move pairing skipped (1 deleted × 1 new files); failures in new docs are not marked broken"
+        in err
+    )
+    document = json.loads(run("--json")[1])
+    assert [note["kind"] for note in document["limitations"]] == ["move_pairing_skipped"]
+    monkeypatch.undo()
+    assert run("--fail-on-broken")[0] == 1
