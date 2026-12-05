@@ -138,3 +138,49 @@ def test_the_rule_of_an_agent_file_is_in_the_json_rule_docs(tmp_path: Path) -> N
 def test_a_default_rule_still_applies_to_a_doc_that_is_not_an_agent_file(tmp_path: Path) -> None:
     files = {"docs/CHANGELOG.md": REMOVED, "docs/a.md": "# A\n"}
     assert findings(repo(tmp_path, DOCS, files)) == []
+
+
+# ── Skill-relative paths ─────────────────────────────────────────────────
+
+GUIDE = ".claude/skills/x/references/guide.md"
+SKILL_X = SKILL.replace("deploy", "x")
+
+
+def skill_repo(root: Path, guide: str, extra: dict[str, str] | None = None) -> Path:
+    files = {
+        ".claude/skills/x/SKILL.md": SKILL_X,
+        ".claude/skills/x/scripts/run.py": "x = 1\n",
+        "scripts/other.py": "x = 1\n",
+        GUIDE: guide,
+        **(extra or {}),
+    }
+    return repo(root, NO_DOCS, files)
+
+
+def test_a_skill_reference_resolves_a_dot_slash_path_from_its_skill_directory(tmp_path: Path) -> None:
+    assert findings(skill_repo(tmp_path, "Run `./scripts/run.py`.\n")) == []
+
+
+def test_a_skill_reference_resolves_a_plain_path_from_its_skill_directory(tmp_path: Path) -> None:
+    assert findings(skill_repo(tmp_path, "Run `scripts/run.py` as `python scripts/run.py`.\n")) == []
+
+
+def test_a_skill_path_missing_from_every_base_is_still_missing(tmp_path: Path) -> None:
+    out = findings(skill_repo(tmp_path, "Run `./scripts/gone.py`, or `scripts/gone.py`.\n"))
+    assert out == [
+        f"{GUIDE}:1: stale path: ./scripts/gone.py (not found under .claude/skills/x/, "
+        ".claude/skills/x/references/ or the repository root). "
+        "Fix: remove the mention, or restore .claude/skills/x/scripts/gone.py",
+        f"{GUIDE}:1: stale path: scripts/gone.py (not found under .claude/skills/x/ or the repository root). "
+        "Fix: remove the mention, or restore .claude/skills/x/scripts/gone.py",
+    ]
+
+
+def test_the_skill_directory_is_not_a_base_for_a_doc_outside_it(tmp_path: Path) -> None:
+    root = skill_repo(tmp_path, "# Guide\n")
+    write(root / ".claude/skills/y/SKILL.md", SKILL.replace("deploy", "y"))
+    write(root / ".claude/skills/y/notes.md", "Run `./scripts/run.py`.\n")
+    write(root / "docs/guide.md", "Run `./scripts/run.py`.\n")
+    write(root / CONFIG_FILE, DOCS)
+    out = findings(root)
+    assert [line.split(": ", 1)[0] for line in out] == [".claude/skills/y/notes.md:1", "docs/guide.md:1"]

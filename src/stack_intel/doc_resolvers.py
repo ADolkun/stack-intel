@@ -465,7 +465,8 @@ class LinkResolver:
 
 class PathResolver:
     """Repository paths in a code span, a span with spaces (a command) or a
-    fence line."""
+    fence line. A file inside a skill directory may also name a path relative
+    to that directory (``scripts/run.py``), as the Agent Skills format reads it."""
 
     def __init__(
         self, ctx: ResolutionContext, remotes: RemotesReader = frozenset, known: KnownPathReader = lambda path: False
@@ -658,6 +659,8 @@ class PathResolver:
             cls = "cd-rel"
         if cls == "unknown":
             return draft.set("skipped", "its first directory is not in the repository", checked=False)
+        if cwd is None and cls != "shell-rel" and (skill := self.ctx.config.skill_dir(doc)) is not None:
+            bases = list(dict.fromkeys([skill, *bases]))
         expansions = expand_braces(path)
         if expansions is None:
             return draft.set("skipped", "a brace pattern with too many alternatives", checked=False)
