@@ -8,7 +8,7 @@ written by ``doc-sync`` and compared by ``doc-check``.
 ```
 
 A marker is an HTML comment alone on its line, at the start of the line and
-outside lists and quotes; one inside a code fence is text. Regions do not nest.
+outside lists and quotes; one inside a code fence, a list or a quote is text. Regions do not nest.
 ``find_regions`` pairs the markers of a document and names every problem with
 the fix; ``Generated`` is what stack-intel generates for a repository, which a
 region body or a whole file is compared with.
@@ -39,14 +39,12 @@ KINDS: dict[str, Kind] = {"agents": Kind()}
 @dataclass(frozen=True)
 class Marker:
     """One marker comment. ``verb`` is the word after ``stack-intel:``, ``name``
-    the kind, ``args`` the rest. ``placed`` is False for a marker that is
-    indented or inside a list or quote."""
+    the kind, ``args`` the rest."""
 
     verb: str
     name: str
     args: tuple[str, ...]
     line: int
-    placed: bool = True
 
 
 @dataclass(frozen=True)
@@ -98,17 +96,19 @@ def state(region: Region, generated: Generated) -> RegionState | None:
 
 
 def marker_from_html(content: str, line: int, *, level: int) -> Marker | None:
-    """The marker an HTML block is, or None when the block is anything else (a
-    marker shares its block with nothing else). ``level`` is the block's nesting."""
+    """The marker an HTML block is, or None when the block is anything else: a
+    marker shares its block with nothing else, starts its line and sits outside
+    lists and quotes (``level`` is the block's nesting), and anything else that
+    looks like one is ordinary HTML."""
     text = content.strip()
-    if "\n" in text or not (text.startswith("<!--") and text.endswith("-->")):
+    if level or not content.startswith("<") or "\n" in text or not (text.startswith("<!--") and text.endswith("-->")):
         return None
     words = text[4:-3].split()
     if not words or not words[0].startswith(MARKER_PREFIX):
         return None
     verb = words[0].removeprefix(MARKER_PREFIX)
     name = words[1] if len(words) > 1 else ""
-    return Marker(verb, name, tuple(words[2:]), line, placed=level == 0 and content.startswith("<"))
+    return Marker(verb, name, tuple(words[2:]), line)
 
 
 def _version() -> str:
@@ -155,15 +155,7 @@ def find_regions(
         broken = True
 
     for marker in markers:
-        if not marker.placed:
-            problems.append(
-                RegionProblem(
-                    marker.line,
-                    f"the {marker.verb} marker is indented or inside a list or quote",
-                    "put the marker alone at the start of a line, outside lists and quotes",
-                )
-            )
-        elif marker.verb == "begin":
+        if marker.verb == "begin":
             if opened is None:
                 opened, depth, broken = marker, 1, False
                 if problem := _begin_problem(marker):

@@ -171,6 +171,7 @@ def test_without_an_agents_region_it_says_how_to_add_one(tmp_path: Path) -> None
     assert code == 0
     assert f"AGENTS.md has no agents region; add `{BEGIN}` and `{END}` on lines of their own" in err
     assert run(root, check=True)[2] == ""
+    assert run(root) == (0, "", "")
     root2 = make_repo(tmp_path / "two", {"AGENTS.md": STALE})
     assert run(root2)[2] == ""
 

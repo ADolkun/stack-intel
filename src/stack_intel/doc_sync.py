@@ -309,7 +309,7 @@ def sync(root: Path, config: Config, docs: list[str], *, check: bool, out: TextI
         print(f"{exc.rel}:{exc.line}: {exc.reason}. Fix: {exc.fix}", file=err)
     for warning in _budget_warnings(config):
         print(f"{PROG}: {warning}", file=err)
-    if not docs and not check and not has_agents_region and not refused:
+    if plans and not docs and not check and not has_agents_region and not refused:
         root_doc = next((rel for rel in ("AGENTS.md", "CLAUDE.md") if (root / rel).is_file()), None)
         if root_doc is not None:
             begin, end = (f"<!-- {MARKER_PREFIX}{verb} {agent_card.ROUTING_KIND} -->" for verb in ("begin", "end"))

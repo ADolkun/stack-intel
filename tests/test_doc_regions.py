@@ -149,9 +149,6 @@ def test_two_regions_and_a_broken_one_between_them() -> None:
             "end marker takes only the kind",
             "write `<!-- stack-intel:end agents -->`",
         ),
-        (f" {BEGIN}\n", 1, "indented or inside a list or quote", "alone at the start of a line"),
-        (f"- item\n\n  {BEGIN}\n", 3, "indented or inside a list or quote", "outside lists and quotes"),
-        (f"> {BEGIN}\n", 1, "indented or inside a list or quote", "outside lists and quotes"),
         ("<!-- stack-intel:start agents -->\n", 1, "unknown marker 'start'", "begin"),
     ],
 )
@@ -161,6 +158,16 @@ def test_every_invalid_form_is_reported_with_its_fix(text: str, line: int, messa
     assert found, facts.region_problems
     assert found[0][0] == line
     assert fix in found[0][2]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [f" {BEGIN}\n", f"- item\n\n  {BEGIN}\n", f"> {BEGIN}\n", f"text {BEGIN}\n", f"`{BEGIN}`\n"],
+    ids=["indented", "list", "quote", "inline", "code-span"],
+)
+def test_a_marker_that_is_not_alone_at_the_start_of_a_line_is_plain_text(text: str) -> None:
+    facts = parse_markdown(text)
+    assert (facts.regions, facts.region_problems) == ((), ())
 
 
 def test_an_unknown_kind_names_the_version_and_the_kinds_this_one_knows() -> None:
