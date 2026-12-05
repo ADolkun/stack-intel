@@ -5,9 +5,10 @@
 //
 //   node async_check.cjs <helper dir> <typescript dir> <file>...
 //
-// The files are read as one unit and matched by name: a function is async when
-// it is declared `async`, or returns the call of one that is. Prints the
-// findings as a JSON array of {file, line, what, source}.
+// The files are read as one unit and matched by name: a call makes a promise
+// when it is a request to the compiler, or calls a function that is declared
+// `async` or returns such a call. Prints the findings as a JSON array of
+// {file, line, what, source}.
 
 const fs = require("fs");
 const path = require("path");
@@ -28,9 +29,18 @@ const SYNC_CONSUMERS = new Set([
   "findIndex",
   "flatMap",
   "sort",
+  "from",
   "walkNodes",
   "forEachChild",
 ]);
+
+// The names the helper holds the compiler's client objects under. A method
+// called on one is a request, whatever its name, except the few that answer
+// from what the client already has.
+const CLIENT_RECEIVERS = new Set(["program", "api", "resolver", "snapshot", "project", "checker", "handle"]);
+const LOCAL_CLIENT_METHODS = new Set(["getCanonicalFileName", "getProgram", "getProject"]);
+// Built-ins whose methods share a name with a function of the helper (`JSON.parse`).
+const BUILTINS = new Set(["JSON", "Math", "Object", "Array", "Number", "String", "Buffer", "path", "fs"]);
 
 function analyze(ts, sources) {
   const isFunction = (n) =>
@@ -40,18 +50,22 @@ function analyze(ts, sources) {
     if (visit(node) === false) return;
     ts.forEachChild(node, (child) => walk(child, visit));
   };
-  // The name a function is called by: its own, or the variable or property it is the value of.
+  // The name a function is called by: its own, or the variable, property or class field it is the value of.
   const nameOf = (fn) => {
     if (fn.name && ts.isIdentifier(fn.name)) return fn.name.text;
     const parent = fn.parent;
-    const named = parent && (ts.isVariableDeclaration(parent) || ts.isPropertyAssignment(parent));
+    const named =
+      parent && (ts.isVariableDeclaration(parent) || ts.isPropertyAssignment(parent) || ts.isPropertyDeclaration(parent));
     return named && parent.initializer === fn && ts.isIdentifier(parent.name) ? parent.name.text : null;
   };
-  const calleeName = (call) => {
-    const callee = call.expression;
-    if (ts.isIdentifier(callee)) return callee.text;
-    return ts.isPropertyAccessExpression(callee) ? callee.name.text : null;
+  // The last name of `a`, `a.b` or `this.a.b`.
+  const lastName = (expr) => {
+    if (ts.isIdentifier(expr)) return expr.text;
+    return ts.isPropertyAccessExpression(expr) ? expr.name.text : null;
   };
+  const calleeName = (call) => lastName(call.expression);
+  const receiverName = (call) =>
+    ts.isPropertyAccessExpression(call.expression) ? lastName(call.expression.expression) : null;
 
   const functions = [];
   for (const { sf } of sources) {
@@ -61,7 +75,23 @@ function analyze(ts, sources) {
   }
   const asyncNames = new Set();
   for (const fn of functions) if (isAsync(fn) && nameOf(fn)) asyncNames.add(nameOf(fn));
-  const isAsyncCall = (n) => ts.isCallExpression(n) && asyncNames.has(calleeName(n));
+  const isAsyncCall = (n) => {
+    if (!ts.isCallExpression(n)) return false;
+    const name = calleeName(n);
+    const receiver = receiverName(n);
+    if (CLIENT_RECEIVERS.has(receiver)) return !LOCAL_CLIENT_METHODS.has(name);
+    if (BUILTINS.has(receiver)) return false;
+    // A node's own getSourceFile() takes no argument and reads the tree; the program's takes a file name.
+    if (name === "getSourceFile" && n.arguments.length === 0) return false;
+    return asyncNames.has(name);
+  };
+  // `f`, `this.f` or `this.f.bind(this)` where f is async: a callback handed over by reference.
+  const isAsyncReference = (expr) => {
+    if (ts.isCallExpression(expr)) {
+      return calleeName(expr) === "bind" && asyncNames.has(receiverName(expr));
+    }
+    return asyncNames.has(lastName(expr));
+  };
   const returnsAsyncCall = (fn) => {
     const body = ts.bodyOf(fn);
     if (!body) return false;
@@ -129,7 +159,8 @@ function analyze(ts, sources) {
       if (!ts.isCallExpression(n)) return true;
       if (SYNC_CONSUMERS.has(calleeName(n)) && !givenToPromise(n)) {
         for (const arg of n.arguments) {
-          if ((ts.isArrowFunction(arg) || ts.isFunctionExpression(arg)) && makesPromise(arg)) {
+          const inline = ts.isArrowFunction(arg) || ts.isFunctionExpression(arg);
+          if (inline ? makesPromise(arg) : isAsyncReference(arg)) {
             report(n, `the callback given to ${calleeName(n)} returns a promise that nothing awaits`);
           }
         }
