@@ -624,8 +624,8 @@ def symbol_resolve(
     limit: Limit = DEFAULT_LIMITS["symbol_resolve"],
     output_format: OutputFormat = "text",
 ) -> str:
-    """Which definition a symbol name means: ranked candidates across backend
-    Python and frontend TypeScript/JavaScript (.ts, .tsx, .mts, .cts, .js, .jsx,
+    """Which definition a symbol name means: ranked candidates across the
+    repository's Python and frontend TypeScript/JavaScript (.ts, .tsx, .mts, .cts, .js, .jsx,
     .mjs, .cjs) with file, line range, kind, scope, signature and score. A
     Python method also names the Protocol methods that calls typed as a
     Protocol resolve to (LSP files those calls there, not under the class).
@@ -635,7 +635,9 @@ def symbol_resolve(
         kind: Optional filter: function, class, component, method, const,
             variable, type_alias, interface, enum, namespace, or none (any).
         file_hint: Substring or glob of the path; matches score 1.0.
-        side: "backend", "frontend", or "both" (default).
+        side: "backend" (Python anywhere in the repository, with or without
+            [backend]), "frontend" (TypeScript under [frontend] root), or
+            "both" (default).
         limit: Max rows; default 20, null for every row.
         output_format: "text" (default) or "json".
     """

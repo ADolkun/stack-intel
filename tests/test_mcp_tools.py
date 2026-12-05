@@ -2280,9 +2280,8 @@ NOT_CONFIGURED_CELLS = [
     ("backend-only", "route_unmatched", {"side": "backend"}, ["frontend"]),
     ("backend-only", "jsx_usage", {"component_name": "Page"}, ["frontend"]),
     ("backend-only", "jsx_usage", {"component_name": "Page", "root": "backend"}, ["frontend"]),
-    ("frontend-only", "symbol_resolve", {"name": "X", "side": "backend"}, ["backend"]),
     ("backend-only", "symbol_resolve", {"name": "X", "side": "frontend"}, ["frontend"]),
-    ("docs-only", "symbol_resolve", {"name": "X"}, ["backend", "frontend"]),
+    ("docs-only", "symbol_resolve", {"name": "X", "side": "frontend"}, ["frontend"]),
     ("no-docs", "doc_refs", {"doc": "docs/a.md"}, ["docs"]),
 ]
 
@@ -2335,6 +2334,8 @@ def test_a_missing_table_comes_before_the_interpreter_refusal(tmp_path: Path, mo
         ("frontend-only", "jsx_usage", {"component_name": "Page"}),
         ("backend-only", "symbol_resolve", {"name": "X", "side": "backend"}),
         ("frontend-only", "symbol_resolve", {"name": "X", "side": "frontend"}),
+        ("frontend-only", "symbol_resolve", {"name": "X", "side": "backend"}),
+        ("docs-only", "symbol_resolve", {"name": "X", "side": "backend"}),
     ],
 )
 def test_a_tool_with_its_tables_is_unaffected(
@@ -2349,9 +2350,9 @@ def test_a_tool_with_its_tables_is_unaffected(
 
 @pytest.mark.parametrize(
     ("config", "searched", "missing"),
-    [("backend-only", "backend", "frontend"), ("frontend-only", "frontend", "backend")],
+    [("backend-only", "backend", "frontend"), ("docs-only", "backend", "frontend")],
 )
-def test_symbol_resolve_both_searches_the_configured_side(
+def test_symbol_resolve_both_without_a_frontend_searches_python(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str, searched: str, missing: str
 ) -> None:
     s = _partial_server(tmp_path, monkeypatch, config)
@@ -2364,6 +2365,16 @@ def test_symbol_resolve_both_searches_the_configured_side(
     text = mcp_server.symbol_resolve("X")
     assert "not_configured" in text and "frontend_unavailable" not in text
     assert _call_over_the_wire("symbol_resolve", {"name": "X"}).is_error is False
+
+
+def test_symbol_resolve_both_without_a_backend_searches_both_sides_and_says_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = _partial_server(tmp_path, monkeypatch, "frontend-only")
+    s.fakes.symbols = FakeSymbolResult([FakeCandidate("X", "x.py", 1, 2, "function", "def X()", "python")])
+    payload = j(mcp_server.symbol_resolve("X", output_format="json"))
+    assert s.fakes.symbol_calls[-1]["side"] == "both"
+    assert payload["complete"] is True and payload["analysis_limitations"] == []
 
 
 def test_doc_refs_without_a_backend_marks_route_mentions_not_checked(
@@ -2481,15 +2492,13 @@ def test_doc_refs_a_route_query_without_a_backend_claims_no_missing_route(
     assert "No live route matches" not in text
 
 
-def test_doc_refs_a_symbol_query_without_either_side_says_there_is_no_index(
+def test_doc_refs_a_symbol_query_without_either_side_still_searches_python(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _partial_server(tmp_path, monkeypatch, "docs-only")
     payload = j(mcp_server.doc_refs(symbol="Page", output_format="json"))
-    assert (payload["definitions"], payload["ambiguous"]) == (None, None)
-    text = mcp_server.doc_refs(symbol="Page")
-    assert "Symbol index not built: no [backend] or [frontend] table in .stack-intel/config.toml." in text
-    assert "in the symbol index" not in text
+    assert (payload["definitions"], payload["ambiguous"]) == ([], False)
+    assert "Symbol index not built" not in mcp_server.doc_refs(symbol="Page")
 
 
 def test_status_text_says_not_configured_rather_than_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

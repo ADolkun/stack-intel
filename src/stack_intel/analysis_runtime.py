@@ -1448,7 +1448,7 @@ class AnalysisRuntime:
     def resolve_symbol(self, name: str, *, side: str, kind: str | None, file_hint: str | None) -> Any:
         """`SymbolIndex.resolve`; ``side="frontend"`` raises `ToolchainUnavailable`
         without a toolchain, ``side="both"`` returns backend candidates marked
-        incomplete. ``both`` with one side unconfigured searches the other and
+        incomplete. ``both`` without ``[frontend]`` searches Python only and
         adds a `not_configured` limitation."""
         from stack_intel import symbol_resolve
 
@@ -1489,9 +1489,10 @@ class AnalysisRuntime:
         index. Resolution itself runs on every call. The agent instruction files
         are always in scope; without ``[docs]`` they are all there is, and
         `NotConfigured` is raised only when there are none. `AnalysisFailed`
-        for a git failure and any analyzer error. Without ``[backend]`` there are no routes and no Python
-        definitions, and without ``[frontend]`` no pages and no TypeScript
-        definitions; the report says so (`doc_refs`).
+        for a git failure and any analyzer error. Without ``[backend]`` there
+        are no routes, and without ``[frontend]`` no pages and no TypeScript
+        definitions; the report says so (`doc_refs`). Python definitions are
+        always indexed.
 
         Frontend definitions only add definition locations (a frontend name
         still resolves through tracked code words), so a missing toolchain or
@@ -1593,8 +1594,9 @@ class AnalysisRuntime:
         """(symbol rows, Python index problems, frontend problems, whether
         frontend definitions were indexed). The TypeScript helper runs in a
         worker thread while the Python index builds, as symbol search does
-        with ``side="both"``. A side without its table is not indexed, and
-        without ``[frontend]`` the toolchain is never probed."""
+        with ``side="both"``. Python is indexed whatever the config says;
+        without ``[frontend]`` TypeScript is not, and the toolchain is never
+        probed."""
         index = self._symbol_index(config)
         backend: list[problems.Problem] = []
         frontend: list[problems.Problem] = []
@@ -1602,9 +1604,12 @@ class AnalysisRuntime:
         rows: list[Any] = []
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(index.typescript_decls, frontend) if config.frontend is not None else None
-            if config.backend is not None:
-                with self._step("doc_refs", STEP_INDEX_DOC_SYMBOLS):
-                    rows.extend(index.python_symbols(backend))
+            with self._step("doc_refs", STEP_INDEX_DOC_SYMBOLS):
+                doc_index = self._doc_index_cache()
+                symbols, code_words = index.python_index(backend)
+                for rel, stamp, words in code_words:
+                    doc_index.seed_words(rel, stamp, words)
+                rows.extend(symbols)
             if future is not None:
                 with self._step("doc_refs", STEP_FACTS_HELPER):
                     try:

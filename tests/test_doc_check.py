@@ -672,9 +672,7 @@ def test_docs_only_a_clean_doc_exits_0_without_any_code_analysis(tmp_path: Path)
     assert doc_check.check(runtime, out, err) == 0, err.getvalue()
     assert out.getvalue() == ""
     assert runtime.toolchain_state["probes"] == 0
-    assert not {"build_backend_model", "build_di", "python_symbols", "typescript_decls", "make_pages"} & set(
-        fakes.calls
-    )
+    assert not {"build_backend_model", "build_di", "typescript_decls", "make_pages"} & set(fakes.calls)
 
 
 def test_docs_only_a_broken_link_exits_1_with_its_line(tmp_path: Path) -> None:
