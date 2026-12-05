@@ -15,6 +15,7 @@ Dependency-semantics cases (``c01``-``c05``, ``c10``, ``c14``, ``c16``, ``c17``,
 
 from __future__ import annotations
 
+import sys
 import textwrap
 
 from stack_intel.oracles import Case, case_package
@@ -3558,6 +3559,339 @@ CASES["g129"] = _case(
     },
 )
 
+# g137: an import inside a loop body, after an include there. The next pass
+# runs the include again after the import, so FastAPI before 0.137 serves the
+# module's route through that second include.
+CASES["g137"] = _case(
+    "g137",
+    {
+        "shared.py": """
+            from fastapi import APIRouter
+            api = APIRouter()
+            """,
+        "admin.py": """
+            from .shared import api
+            @api.get("/admin/me")
+            def me(): return 1
+            """,
+        "main.py": """
+            from fastapi import FastAPI
+            from .shared import api
+            app = FastAPI()
+            passes = [1, 2]
+            while passes:
+                passes.pop()
+                app.include_router(api, prefix="/v")
+                from . import admin  # noqa
+            """,
+    },
+    allow=frozenset({"conditional_router_mount", "conditional_import"}),
+)
+
+# Lazy imports (PEP 810) need Python 3.15: the ``lazy`` keyword is a syntax
+# error before it, and older interpreters ignore ``__lazy_modules__``.
+_LAZY_INEXACT: dict[str, frozenset[str]] = {}
+if sys.version_info >= (3, 15):
+    # g130: a lazy import runs its module at the first use of the name it binds.
+    # Nothing here uses ``unused``, nor ``APP_PKG.sub.deep`` (only ``APP_PKG.sub``),
+    # and ``__lazy_modules__`` makes the import of ``listed`` lazy, so FastAPI
+    # serves only /a; the analysis lists the others as deferred.
+    CASES["g130"] = _case(
+        "g130",
+        {
+            "a.py": """
+                from fastapi import APIRouter
+                router = APIRouter()
+                @router.get("/a")
+                def a(): return 1
+                """,
+            "unused.py": """
+                from .a import router
+                @router.get("/unused")
+                def unused(): return 1
+                """,
+            "listed.py": """
+                from .a import router
+                @router.get("/listed")
+                def listed(): return 1
+                """,
+            "sub/__init__.py": """
+                TAG = "sub"
+                """,
+            "sub/deep.py": """
+                from ..a import router
+                @router.get("/deep")
+                def deep(): return 1
+                """,
+            "main.py": """
+                __lazy_modules__ = ["APP_PKG.listed"]
+                from fastapi import FastAPI
+                from .a import router
+                lazy from . import unused
+                import APP_PKG.listed
+                lazy import APP_PKG.sub.deep
+                tag = APP_PKG.sub.TAG
+                app = FastAPI()
+                app.include_router(router)
+                """,
+        },
+        allow=frozenset({"deferred_route_registration"}),
+    )
+    _LAZY_INEXACT["g130"] = frozenset({"deferred_route_registration"})
+
+    # g131: lazy imports used at import run there: the includes of ``admin`` and
+    # ``APP_PKG.extra.routes`` see their routes, and ``late`` runs after the
+    # include of ``router``, which serves /late only when it keeps the router live.
+    CASES["g131"] = _case(
+        "g131",
+        {
+            "a.py": """
+                from fastapi import APIRouter
+                router = APIRouter()
+                @router.get("/a")
+                def a(): return 1
+                """,
+            "admin.py": """
+                from fastapi import APIRouter
+                router = APIRouter()
+                @router.get("/panel")
+                def panel(): return 1
+                """,
+            "extra/__init__.py": "",
+            "extra/routes.py": """
+                from fastapi import APIRouter
+                router = APIRouter()
+                @router.get("/x")
+                def x(): return 1
+                """,
+            "late.py": """
+                from .a import router
+                @router.get("/late")
+                def late(): return 1
+                """,
+            "main.py": """
+                from fastapi import FastAPI
+                from .a import router
+                lazy from . import admin, late
+                lazy import APP_PKG.extra.routes
+                app = FastAPI()
+                app.include_router(admin.router, prefix="/admin")
+                app.include_router(APP_PKG.extra.routes.router, prefix="/extra")
+                app.include_router(router)
+                late.late
+                """,
+        },
+    )
+
+    # g132: the first use of a lazy import is under a branch that does not run.
+    CASES["g132"] = _case(
+        "g132",
+        {
+            "a.py": """
+                from fastapi import APIRouter
+                router = APIRouter()
+                @router.get("/a")
+                def a(): return 1
+                """,
+            "b.py": """
+                from .a import router
+                @router.get("/b")
+                def b(): return 1
+                """,
+            "main.py": """
+                import os
+                from fastapi import FastAPI
+                from .a import router
+                lazy from . import b
+                if os.environ.get("CASE_G132_B"):
+                    b.b
+                app = FastAPI()
+                app.include_router(router)
+                """,
+        },
+        allow=frozenset({"conditional_import"}),
+    )
+    _LAZY_INEXACT["g132"] = frozenset({"conditional_import"})
+
+    # g133: a ``__lazy_modules__`` built at runtime: the analysis cannot tell
+    # which imports it makes lazy, so it reads them as lazy and reports it.
+    CASES["g133"] = _case(
+        "g133",
+        {
+            "a.py": """
+                from fastapi import APIRouter
+                router = APIRouter()
+                @router.get("/a")
+                def a(): return 1
+                """,
+            "b.py": """
+                from .a import router
+                @router.get("/b")
+                def b(): return 1
+                """,
+            "main.py": """
+                __lazy_modules__ = {f"APP_PKG.{name}" for name in ("b",)}
+                from fastapi import FastAPI
+                from .a import router
+                import APP_PKG.b
+                app = FastAPI()
+                app.include_router(router)
+                """,
+        },
+        allow=frozenset({"unresolved_lazy_modules", "deferred_route_registration"}),
+    )
+    _LAZY_INEXACT["g133"] = frozenset({"unresolved_lazy_modules", "deferred_route_registration"})
+
+    # g134: a package re-exports routers lazily; reading them from another
+    # module (a from-import, an attribute read, a name ``__lazy_modules__`` makes
+    # lazy) runs their modules there, so every include serves them.
+    CASES["g134"] = _case(
+        "g134",
+        {
+            "routers/__init__.py": """
+                __lazy_modules__ = ["APP_PKG.routers.orders"]
+                lazy from .users import router as users_router
+                lazy from . import items
+                from .orders import router as orders_router
+                """,
+            "routers/users.py": """
+                from fastapi import APIRouter
+                router = APIRouter()
+                @router.get("/users")
+                def users(): return 1
+                """,
+            "routers/items.py": """
+                from fastapi import APIRouter
+                router = APIRouter()
+                @router.get("/items")
+                def items(): return 1
+                """,
+            "routers/orders.py": """
+                from fastapi import APIRouter
+                router = APIRouter()
+                @router.get("/orders")
+                def orders(): return 1
+                """,
+            "main.py": """
+                from fastapi import FastAPI
+                from . import routers
+                from .routers import users_router, orders_router
+                app = FastAPI()
+                app.include_router(users_router)
+                app.include_router(orders_router)
+                app.include_router(routers.items.router)
+                """,
+        },
+    )
+
+    # g135: a class body and the first ``match`` case's value pattern run at
+    # import, so the lazy imports they read run there.
+    CASES["g135"] = _case(
+        "g135",
+        {
+            "shared.py": """
+                from fastapi import APIRouter
+                api = APIRouter()
+                """,
+            "admin.py": """
+                from .shared import api
+                @api.get("/admin")
+                def admin(): return 1
+                X = 1
+                """,
+            "other.py": """
+                from .shared import api
+                @api.get("/other")
+                def other(): return 1
+                Y = 2
+                """,
+            "main.py": """
+                from fastapi import FastAPI
+                from .shared import api
+                lazy from . import admin, other
+                class Settings:
+                    flag = admin.X
+                match 2:
+                    case other.Y:
+                        pass
+                app = FastAPI()
+                app.include_router(api)
+                """,
+        },
+    )
+
+    # g136: an import, or a lazy read, inside a statement after an include in
+    # it: FastAPI before 0.137 copied the router before the module ran.
+    CASES["g136"] = _case(
+        "g136",
+        {
+            "shared.py": """
+                from fastapi import APIRouter
+                api = APIRouter()
+                @api.get("/api")
+                def own(): return 1
+                """,
+            "admin.py": """
+                from .shared import api
+                @api.get("/admin")
+                def admin(): return 1
+                X = 1
+                """,
+            "extra.py": """
+                from .shared import api
+                @api.get("/extra")
+                def extra(): return 1
+                """,
+            "main.py": """
+                import contextlib
+                from fastapi import FastAPI
+                from .shared import api
+                lazy from . import admin
+                app = FastAPI()
+                with contextlib.nullcontext():
+                    app.include_router(api)
+                    admin.X
+                    from . import extra
+                """,
+        },
+    )
+
+    # g138: a ``def``'s defaults run before its decorator registers the route,
+    # so the lazily imported module's route comes first; a class reads the
+    # module's name before the class binds its own.
+    CASES["g138"] = _case(
+        "g138",
+        {
+            "shared.py": """
+                from fastapi import APIRouter
+                api = APIRouter()
+                """,
+            "admin.py": """
+                from .shared import api
+                @api.get("/admin/me")
+                def me(): return 1
+                def dep(): return 1
+                """,
+            "other.py": """
+                from .shared import api
+                @api.get("/other")
+                def other(): return 1
+                """,
+            "main.py": """
+                from fastapi import Depends, FastAPI
+                from .shared import api
+                lazy from . import admin, other
+                @api.get("/admin/{id}")
+                def by_id(id: str, d=Depends(admin.dep)): return 1
+                class Settings:
+                    seen = other
+                    other = None
+                app = FastAPI()
+                app.include_router(api)
+                """,
+        },
+    )
+
 # Cases where FastAPI builds what the analysis cannot read from source (a
 # constructor override, routes=, a method bound to a name, a value changed in
 # place or handed on, a loop, recursion, a call past the call chain budget,
@@ -3612,6 +3946,7 @@ INEXACT: dict[str, frozenset[str]] = {
     "g110": frozenset({"deferred_route_registration", "router_call_limit"}),
     "g118": frozenset({"deferred_route_registration"}),
     "g127": frozenset({"unresolved_route_methods"}),
+    **_LAZY_INEXACT,
 }
 
 # Cases the newest FastAPI releases refuse to import, with the error they give:
@@ -3632,4 +3967,6 @@ INEXACT_LIVE: dict[str, frozenset[str]] = {
     "g117": frozenset({"deferred_route_registration"}),
     # go() runs later() a second time without a call the analysis follows.
     "g122": frozenset({"deferred_route_registration"}),
+    # The live include in the loop serves the route once per pass.
+    "g137": frozenset({"conditional_router_mount"}),
 }

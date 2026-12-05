@@ -439,6 +439,7 @@ EXPECTED_LIMITATIONS = {
     "recursive_router_call",
     "router_call_limit",
     "conditional_import",
+    "unresolved_lazy_modules",
     "submodule_missing",
     "frontend_definitions_unavailable",
     "frontend_pages_unavailable",

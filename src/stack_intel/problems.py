@@ -114,7 +114,12 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "a function called at import is too many calls deep, or past the call chains the analysis follows; it is not followed"
     ),
     "conditional_import": (
-        "a module is imported under a branch, loop or handler, so the route changes it makes may not happen at runtime"
+        "a module is imported under a branch, loop or handler, or first used through a lazy import in code that may "
+        "not run, so the route changes it makes may not happen at runtime"
+    ),
+    "unresolved_lazy_modules": (
+        "a module's __lazy_modules__ cannot be read, so its imports are read as lazy (they run at the first use of "
+        "the name they bind)"
     ),
     "submodule_missing": "a git submodule is not checked out, so documentation references into it are not checked",
     "frontend_definitions_unavailable": (
@@ -168,6 +173,7 @@ BACKEND_ROUTE_GAP_KINDS: frozenset[str] = frozenset(
         "recursive_router_call",
         "router_call_limit",
         "unimported_router_change",
+        "unresolved_lazy_modules",
         "library_capture_stale",
     }
 )
@@ -432,6 +438,17 @@ def _parse_min_python(text: str) -> tuple[int, int] | None:
         match = _PYTHON_VERSION_RE.match(stripped.split()[0])
         return (int(match[1]), int(match[2])) if match else None
     return None
+
+
+def declared_python_version(version_file: Path | None, root: Path | None = None) -> tuple[int, int] | None:
+    """The ``(major, minor)`` a ``.python-version`` file names; None when there is
+    no file, or it cannot be read or parsed. ``root`` as in ``read_min_python``."""
+    if version_file is None:
+        return None
+    try:
+        return _parse_min_python(read_regular_text(version_file, root, encoding="utf-8-sig"))
+    except OSError, UnicodeDecodeError:
+        return None
 
 
 def read_min_python(version_file: Path | None, root: Path | None = None) -> tuple[tuple[int, int], str | None]:

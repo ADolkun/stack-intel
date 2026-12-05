@@ -37,7 +37,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
-from stack_intel.ast_nodes import literal_strings
+from stack_intel.ast_nodes import ExprCtx, evaluated_children, literal_strings
 from stack_intel.backend_model import (
     CallSite,
     Event,
@@ -345,74 +345,12 @@ def _enclosing_function_scope(scope: _Scope) -> _Scope | None:
     return f if f is not None and f.kind == "function" else None
 
 
-@dataclass(frozen=True)
-class _ExprCtx:
-    """Where an expression runs inside its statement: maybe skipped (``conditional``),
-    maybe never or later (``lazy``), and the names bound by enclosing lambdas and
-    comprehensions there (``shadow``), which hide the scope's own bindings."""
-
-    conditional: bool = False
-    lazy: bool = False
-    shadow: frozenset[str] = frozenset()
-
-
-def _target_names(target: ast.AST) -> set[str]:
-    return {n.id for n in ast.walk(target) if isinstance(n, ast.Name)}
-
-
-def _lambda_params(node: ast.Lambda) -> set[str]:
-    args = node.args
-    names = {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
-    if args.vararg:
-        names.add(args.vararg.arg)
-    if args.kwarg:
-        names.add(args.kwarg.arg)
-    return names
-
-
-def _children(node: ast.AST, ctx: _ExprCtx) -> list[tuple[ast.AST, _ExprCtx]]:
-    """The evaluated sub-expressions of ``node``, each with its context."""
-    if isinstance(node, ast.Lambda):
-        defaults = [*node.args.defaults, *(d for d in node.args.kw_defaults if d is not None)]
-        body_ctx = _ExprCtx(ctx.conditional, True, ctx.shadow | _lambda_params(node))
-        return [*((d, ctx) for d in defaults), (node.body, body_ctx)]
-    if isinstance(node, ast.IfExp):
-        branch = _ExprCtx(True, ctx.lazy, ctx.shadow)
-        return [(node.test, ctx), (node.body, branch), (node.orelse, branch)]
-    if isinstance(node, ast.BoolOp):
-        later = _ExprCtx(True, ctx.lazy, ctx.shadow)
-        return [(node.values[0], ctx), *((v, later) for v in node.values[1:])]
-    if isinstance(node, ast.Compare):
-        later = _ExprCtx(True, ctx.lazy, ctx.shadow)
-        first = node.comparators[:1]
-        return [(node.left, ctx), *((c, ctx) for c in first), *((c, later) for c in node.comparators[1:])]
-    if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-        deferred = isinstance(node, ast.GeneratorExp)
-        out: list[tuple[ast.AST, _ExprCtx]] = []
-        shadow = set(ctx.shadow)
-        for k, gen in enumerate(node.generators):
-            iter_ctx = (
-                ctx if k == 0 else _ExprCtx(not deferred or ctx.conditional, deferred or ctx.lazy, frozenset(shadow))
-            )
-            out.append((gen.iter, iter_ctx))
-            shadow |= _target_names(gen.target)
-            inner = _ExprCtx(not deferred or ctx.conditional, deferred or ctx.lazy, frozenset(shadow))
-            out.extend((cond, inner) for cond in gen.ifs)
-        inner = _ExprCtx(not deferred or ctx.conditional, deferred or ctx.lazy, frozenset(shadow))
-        if isinstance(node, ast.DictComp):
-            out += [(node.key, inner), (node.value, inner)]
-        else:
-            out.append((node.elt, inner))
-        return out
-    return [(child, ctx) for child in ast.iter_child_nodes(node) if not isinstance(child, (ast.stmt, ast.arg))]
-
-
-def _calls_in(roots: list[ast.AST], ctx: _ExprCtx) -> Iterator[tuple[ast.Call | ast.Attribute, _ExprCtx]]:
+def _calls_in(roots: list[ast.AST], ctx: ExprCtx) -> Iterator[tuple[ast.Call | ast.Attribute, ExprCtx]]:
     """Calls in ``roots`` in evaluation order (arguments before the call),
     iteratively; also router method references (``METHOD_REFERENCES``) that
     are not called where they are written."""
     called: set[int] = set()
-    stack: list[tuple[ast.AST, _ExprCtx, bool]] = [(root, ctx, False) for root in reversed(roots)]
+    stack: list[tuple[ast.AST, ExprCtx, bool]] = [(root, ctx, False) for root in reversed(roots)]
     while stack:
         node, node_ctx, expanded = stack.pop()
         if expanded:
@@ -429,7 +367,7 @@ def _calls_in(roots: list[ast.AST], ctx: _ExprCtx) -> Iterator[tuple[ast.Call | 
         if isinstance(node, ast.Call):
             called.add(id(node.func))
         stack.append((node, node_ctx, True))
-        for child, child_ctx in reversed(_children(node, node_ctx)):
+        for child, child_ctx in reversed(evaluated_children(node, node_ctx)):
             stack.append((child, child_ctx, False))
 
 
@@ -847,7 +785,7 @@ class RouterBases:
 
     # ── Events ───────────────────────────────────────────────────────────
 
-    def _context(self, scope: _Scope, expr_ctx: _ExprCtx | None = None) -> ExecContext:
+    def _context(self, scope: _Scope, expr_ctx: ExprCtx | None = None) -> ExecContext:
         function = scope.function()
         return ExecContext(
             deferred_in=function.qualname if function is not None else None,
@@ -908,13 +846,13 @@ class RouterBases:
             )
         )
 
-    def _on_method_reference(self, ref: ast.Attribute, scope: _Scope, expr_ctx: _ExprCtx) -> None:
+    def _on_method_reference(self, ref: ast.Attribute, scope: _Scope, expr_ctx: ExprCtx) -> None:
         """``router.get`` (or another router method) not called where written."""
         base = self._eval(ref.value, scope, expr_ctx.shadow)
         if base[0] in _ROUTER_KINDS or base[0] == "import":
             self.events.append(RouterEscape(base, ref, ref, self._context(scope, expr_ctx), self._next_seq()))
 
-    def _on_call(self, call: ast.Call, scope: _Scope, expr_ctx: _ExprCtx) -> None:
+    def _on_call(self, call: ast.Call, scope: _Scope, expr_ctx: ExprCtx) -> None:
         func = call.func
         ctx = self._context(scope, expr_ctx)
         shadow = expr_ctx.shadow
@@ -1032,8 +970,8 @@ class RouterBases:
                 self.escape_args[seq] = arg
                 self.events.append(RouterEscape(verdict, call, func, ctx, seq))
 
-    def _scan(self, roots: list[ast.AST], scope: _Scope, base_ctx: _ExprCtx | None = None) -> None:
-        for node, expr_ctx in _calls_in(roots, base_ctx or _ExprCtx()):
+    def _scan(self, roots: list[ast.AST], scope: _Scope, base_ctx: ExprCtx | None = None) -> None:
+        for node, expr_ctx in _calls_in(roots, base_ctx or ExprCtx()):
             if isinstance(node, ast.Call):
                 self._on_call(node, scope, expr_ctx)
             else:
@@ -1147,7 +1085,7 @@ class RouterBases:
         while True:
             parts = self._evaluated_parts(node.test, scope)
             # Tests after the first run only when the earlier ones were false.
-            self._scan(parts, scope, _ExprCtx(conditional=test_no > 0))
+            self._scan(parts, scope, ExprCtx(conditional=test_no > 0))
             for name in self._bind_walrus(parts, scope):
                 if name in fall:
                     tests, values = log.setdefault(name, ([], []))
@@ -1257,7 +1195,7 @@ class RouterBases:
         def handler(h: ast.ExceptHandler) -> Callable[[], None]:
             def run() -> None:
                 if h.type is not None:
-                    self._scan([h.type], scope, _ExprCtx(conditional=True))
+                    self._scan([h.type], scope, ExprCtx(conditional=True))
                 if h.name:
                     self._bind(h.name, _UNRESOLVED, scope)
                 self._run_conditional(h.body, scope)
@@ -1328,7 +1266,7 @@ class RouterBases:
             return
         roots = _statement_roots(stmt)
         self._scan(roots, scope)
-        self._scan(_lazy_roots(stmt), scope, _ExprCtx(lazy=True))
+        self._scan(_lazy_roots(stmt), scope, ExprCtx(lazy=True))
         self._bind_walrus(roots, scope)
         if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
             self._run_assignment(stmt, scope)
@@ -1448,7 +1386,7 @@ class RouterBases:
                 elif isinstance(node, ast.MatchMapping) and node.rest:
                     self._bind(node.rest, _UNRESOLVED, scope)
             if case.guard is not None:
-                self._scan([case.guard], scope, _ExprCtx(conditional=True))
+                self._scan([case.guard], scope, ExprCtx(conditional=True))
             self._run_conditional(case.body, scope)
 
         return run

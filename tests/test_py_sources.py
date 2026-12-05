@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import os
+import sys
 import textwrap
 from pathlib import Path
 
@@ -554,7 +555,7 @@ def test_type_checking_and_main_blocks_bind_nothing_at_import(tmp_path: Path) ->
     assert [(b.kind, b.conditional) for b in scope.reaching("Alias", index, node)] == [("assign", False)]
     assert [(b.kind, b.conditional) for b in scope.reaching("Other", index, node)] == [("assign", False)]
     assert scope.reaching("Main", None) == []
-    assert all(target != "pkg.a" for _, targets, _, _ in scope.import_targets() for target in targets)
+    assert all(target != "pkg.a" for run in scope.import_targets() for target in run.modules)
 
 
 _GUARDED = """
@@ -626,11 +627,230 @@ def test_import_targets_list_every_module_a_statement_runs(tmp_path: Path) -> No
                 """,
         },
     )
-    assert sources.scope("pkg.sub.m").import_targets() == [
-        (0, ("os", "os.path"), False, 1),
-        (1, ("pkg", "pkg.sub", "pkg.sub.sibling", "pkg.sub.other"), False, 2),
-        (2, ("pkg", "pkg.api", "pkg.api.routes", "pkg.api.routes.router"), False, 3),
-        (5, ("json",), True, 8),
+    assert runs(sources.scope("pkg.sub.m")) == [
+        (0, ("os", "os.path"), False, 1, None, None),
+        (1, ("pkg", "pkg.sub", "pkg.sub.sibling", "pkg.sub.other"), False, 2, None, None),
+        (2, ("pkg", "pkg.api", "pkg.api.routes", "pkg.api.routes.router"), False, 3, None, None),
+        (5, ("json",), True, 8, None, None),
+    ]
+
+
+def runs(scope: ModuleScope, **kwargs) -> list[tuple]:
+    """``import_targets`` as ``(index, modules, conditional, line, lazy, use_line)``."""
+    return [(r.index, r.modules, r.conditional, r.line, r.lazy, r.use_line) for r in scope.import_targets(**kwargs)]
+
+
+def mark_lazy(tree: ast.Module, lines: set[int]) -> None:
+    """Mark the imports on ``lines`` lazy, as Python 3.15 parses ``lazy import`` (PEP 810)."""
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)) and node.lineno in lines:
+            vars(node)["is_lazy"] = 1
+
+
+def lazy_scope(tmp_path: Path, source: str, lazy_lines: set[int]) -> ModuleScope:
+    sources = load(tmp_path, {"pkg/__init__.py": "", "pkg/m.py": source})
+    mark_lazy(module_of(sources, "pkg.m").tree, lazy_lines)
+    return sources.scope("pkg.m")
+
+
+def test_a_lazy_import_runs_its_modules_at_the_first_use_of_the_name_it_binds(tmp_path: Path) -> None:
+    """``import a.b`` runs ``a`` at the first use of ``a`` and ``a.b`` at the first use of
+    ``a.b``, through any import of ``a``; ``from p import x`` runs ``p`` and ``p.x`` at the
+    first use of ``x``. Uses in function and lambda bodies may run later or never."""
+    scope = lazy_scope(
+        tmp_path,
+        """
+        import os
+        import pkg.unused
+        from pkg import api, other as o
+        import pkg.sub.deep
+        def later():
+            return pkg.sub.deep, o
+        router = api.router
+        if os.environ.get("X"):
+            flag = pkg.sub.flag
+        hook = lambda: pkg.sub.deep
+        """,
+        {2, 3, 4},
+    )
+    assert runs(scope) == [
+        (0, ("os",), False, 1, None, None),
+        (6, ("pkg",), True, 2, "keyword", 9),
+        (None, ("pkg.unused",), True, 2, "keyword", None),
+        (5, ("pkg", "pkg.api"), False, 3, "keyword", 7),
+        (None, ("pkg", "pkg.other"), True, 3, "keyword", None),
+        (6, ("pkg",), True, 4, "keyword", 9),
+        (6, ("pkg.sub",), True, 4, "keyword", 9),
+        (None, ("pkg.sub.deep",), True, 4, "keyword", None),
+    ]
+
+
+def test_a_lazy_import_used_before_it_or_through_another_name_does_not_run(tmp_path: Path) -> None:
+    scope = lazy_scope(
+        tmp_path,
+        """
+        api = 1
+        print(api)
+        from pkg import api
+        api = 2
+        print(api)
+        """,
+        {3},
+    )
+    assert runs(scope) == [(None, ("pkg", "pkg.api"), True, 3, "keyword", None)]
+
+
+def test_lazy_modules_make_the_imports_of_the_modules_they_name_lazy(tmp_path: Path) -> None:
+    """A from-import is lazy when its module is listed (relative ones by their
+    absolute name), ``import a.b`` when ``a.b`` is (not when only ``a`` is); not
+    in a ``try`` body or an ``except`` handler, and not before ``__lazy_modules__``
+    is bound. Python 3.15 checked each of these."""
+    scope = scope_of(
+        tmp_path,
+        """
+        import pkg.early
+        __lazy_modules__ = ["pkg.listed", "pkg"]
+        import pkg.listed
+        from . import sibling
+        import pkg.other
+        try:
+            from pkg import tried
+        except ImportError:
+            from pkg import handled
+        else:
+            from pkg import otherwise
+        print(sibling)
+        """,
+    )
+    assert runs(scope) == [
+        (0, ("pkg", "pkg.early"), False, 1, None, None),
+        (None, ("pkg",), True, 3, "listed", None),
+        (None, ("pkg.listed",), True, 3, "listed", None),
+        (6, ("pkg", "pkg.sibling"), False, 4, "listed", 12),
+        (4, ("pkg", "pkg.other"), False, 5, None, None),
+        (5, ("pkg", "pkg.tried"), False, 7, None, None),
+        (5, ("pkg", "pkg.handled"), True, 9, None, None),
+        (None, ("pkg", "pkg.otherwise"), True, 11, "listed", None),
+    ]
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        "__lazy_modules__ = NAMES",
+        "__lazy_modules__ = ['pkg.a', NAME]",
+        "if os.environ.get('X'):\n    __lazy_modules__ = ['pkg.b']",
+        "__lazy_modules__ = ['pkg.b']\n__lazy_modules__.append('pkg.a')",
+        "from pkg.config import __lazy_modules__",
+    ],
+)
+def test_a_lazy_modules_the_analysis_cannot_read_makes_every_import_after_it_unknown(
+    tmp_path: Path, binding: str
+) -> None:
+    scope = scope_of(tmp_path, "import os\nNAME = NAMES = 'pkg.a'\n" + binding + "\nimport pkg.a\n")
+    assert [(run.modules, run.lazy) for run in scope.import_targets() if run.lazy] == [
+        (("pkg",), "unknown"),
+        (("pkg.a",), "unknown"),
+    ]
+
+
+def test_class_bodies_and_match_patterns_read_a_lazy_import_at_import(tmp_path: Path) -> None:
+    """A class body runs at import, in its own scope; the first case's value
+    pattern is always evaluated, a later one only maybe."""
+    scope = lazy_scope(
+        tmp_path,
+        """
+        from pkg import a, b, c, d
+        class C:
+            b = 1
+            x = a
+            y = b
+            def f(self):
+                return c
+        match 1:
+            case c.X:
+                pass
+            case d.Y:
+                pass
+        """,
+        {1},
+    )
+    assert [(run.modules[-1], run.index, run.conditional) for run in scope.import_targets()] == [
+        ("pkg.a", 1, False),
+        ("pkg.b", None, True),
+        ("pkg.c", 2, False),
+        ("pkg.d", 2, True),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("body", "index", "conditional"),
+    [
+        ("    x = a\n    a = 1\n", 1, False),
+        ("    a = 1\n    x = a\n", None, True),
+        ("    if X:\n        a = 1\n    x = a\n", 1, True),
+    ],
+    ids=["read-before-binding", "read-after-binding", "binding-in-a-branch"],
+)
+def test_a_class_binding_hides_the_module_name_only_after_it(
+    tmp_path: Path, body: str, index: int | None, conditional: bool
+) -> None:
+    scope = lazy_scope(tmp_path, "from pkg import a\nclass C:\n" + body, {1})
+    (run,) = scope.import_targets()
+    assert (run.index, run.conditional) == (index, conditional)
+
+
+def test_a_lazy_name_a_function_may_rebind_through_global_only_maybe_runs_it(tmp_path: Path) -> None:
+    scope = lazy_scope(tmp_path, "from pkg import a\ndef f():\n    global a\n    a = 1\nf()\na\n", {1})
+    assert runs(scope) == [(3, ("pkg", "pkg.a"), True, 1, "keyword", 6)]
+
+
+def test_the_last_binding_of_a_name_a_lazy_import_binds_twice_is_the_one_read(tmp_path: Path) -> None:
+    scope = lazy_scope(tmp_path, "from pkg import a, a\na\n", {1})
+    assert [(run.index, run.conditional) for run in scope.import_targets()] == [(1, False), (1, False)]
+
+
+def test_a_lazy_read_inside_a_statement_runs_the_import_at_its_own_position(tmp_path: Path) -> None:
+    scope = lazy_scope(tmp_path, "from pkg import a\nwith open('f'):\n    print(1)\n    a.x\n", {1})
+    (run,) = scope.import_targets()
+    assert (run.index, run.pos, run.binds, run.source, run.names) == (1, (4, 4), "a", "pkg", ("a",))
+
+
+def test_lazy_modules_are_ignored_when_the_interpreter_ignores_them(tmp_path: Path) -> None:
+    scope = scope_of(tmp_path, "__lazy_modules__ = ['pkg.a']\nimport pkg.a\n")
+    assert runs(scope, lazy_modules=False) == [(1, ("pkg", "pkg.a"), False, 2, None, None)]
+
+
+def test_attribute_reads_list_the_modules_an_import_binding_may_hold(tmp_path: Path) -> None:
+    scope = scope_of(
+        tmp_path,
+        """
+        import os
+        import pkg.routers
+        from . import api as A
+        from .api import router
+        if os.environ.get("X"):
+            pkg.routers.users
+        A.admin.router
+        router.prefix
+        def later():
+            return A.late
+        """,
+    )
+    assert [(r.index, r.conditional, r.modules, r.attrs) for r in scope.attribute_reads()] == [
+        (4, False, ("os",), ("environ", "get")),
+        (4, True, ("pkg",), ("routers", "users")),
+        (5, False, ("pkg.api",), ("admin", "router")),
+        (6, False, ("pkg.api.router",), ("prefix",)),
+    ]
+
+
+@pytest.mark.skipif(sys.version_info < (3, 15), reason="the lazy keyword needs Python 3.15 (PEP 810)")
+def test_the_lazy_keyword_is_read_from_the_parsed_source(tmp_path: Path) -> None:
+    scope = scope_of(tmp_path, "lazy from pkg import api\nimport pkg.b\nrouter = api.router\n")
+    assert runs(scope) == [
+        (2, ("pkg", "pkg.api"), False, 1, "keyword", 3),
+        (1, ("pkg", "pkg.b"), False, 2, None, None),
     ]
 
 
