@@ -50,7 +50,7 @@ from mcp_fixtures import (
     write_config,
 )
 
-from stack_intel import analysis_runtime, loaded_code, presenters, problems, ts_bridge
+from stack_intel import analysis_runtime, library_capture, loaded_code, presenters, problems, ts_bridge
 from stack_intel import server as mcp_server
 from stack_intel.config import ConfigFile
 from stack_intel.doc_rules import FrontendPage, PageSet
@@ -1068,7 +1068,9 @@ def test_status_reports_a_python_version_file_symlinked_to_a_fifo_without_readin
     ) in mcp_server.status()
 
 
-def test_status_renders_a_lock_and_a_capture_nested_past_the_parsers(server: SimpleNamespace) -> None:
+def test_status_renders_a_lock_and_a_capture_nested_past_the_parsers(
+    server: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
     write_config(server.repo, config_toml(LAYOUT + '[backend.capture]\npython = "python3"\n\n'))
     write(server.repo / "backend" / "uv.lock", "version = 1\nx = " + "[" * 1000 + "]" * 1000 + "\n")
     node: dict[str, Any] = {"id": "lib:x"}
@@ -1090,7 +1092,16 @@ def test_status_renders_a_lock_and_a_capture_nested_past_the_parsers(server: Sim
     )
     [problem] = payload["library_capture"]["problems"]
     assert "nests 'sub' more than 100 levels deep" in problem
+    # Whether json.loads overflows on this nesting depends on the platform's C stack (macOS
+    # raises RecursionError, Linux parses it), so the raise is forced; either way status renders.
     write(server.repo / ".stack-intel" / "library-capture.json", "[" * 100_000 + "]" * 100_000)
+    [problem] = j(mcp_server.status(output_format="json"))["library_capture"]["problems"]
+    assert problem.startswith(".stack-intel/library-capture.json: could not read library capture: the capture: ")
+
+    def overflow(*_args: object, **_kwargs: object) -> NoReturn:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(library_capture, "json", SimpleNamespace(loads=overflow, dumps=json.dumps))
     payload = j(mcp_server.status(output_format="json"))
     assert payload["library_capture"]["problems"] == [
         ".stack-intel/library-capture.json: could not read library capture: the capture: is nested too deeply "
