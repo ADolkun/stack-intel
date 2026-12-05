@@ -158,7 +158,7 @@ def test_incomplete_banner_groups_diagnostics_by_step() -> None:
         ("runtime_incompatible", {"running": "3.12", "required": "3.14"}),
         ("analysis_failed", {"analyzer": "di_map", "step": "build router graph"}),
         ("analysis_failed", {"analyzer": "di_map", "step": "build router graph", "missing": "backend/service_backend"}),
-        ("frontend_unavailable", {"missing": "node", "fix": "install node", "problem": "node_not_found"}),
+        ("frontend_unavailable", {"missing": "node", "fix": "install node", "problem": "runtime_not_found"}),
         ("internal_error", {"tool": "di_deps"}),
     ],
 )
@@ -486,12 +486,13 @@ def _snapshot(**overrides) -> StatusSnapshot:
         },
         toolchain={
             "state": "ok",
-            "node": {"path": "/usr/bin/node", "version": "v24.21.0"},
+            "runtime": {"kind": "node", "path": "/usr/bin/node", "version": "24.21.0", "source": "path"},
             "typescript": {
                 "dir": "ts-cache/node_modules/typescript",
                 "version": "7.1.0-beta",
                 "source": "helper",
                 "lockfile_version": "7.1.0-beta",
+                "installer": "npm",
             },
             "problem": None,
             "helper_failures": {},
@@ -515,7 +516,10 @@ def test_status_text_names_the_interpreter_only_when_incompatible() -> None:
 
 def test_status_text_toolchain_lines() -> None:
     ok = presenters.status(_snapshot()).text
-    assert "  Frontend toolchain: node v24.21.0, typescript 7.1.0-beta (ts-cache/node_modules/typescript): ok" in ok
+    assert (
+        "  Frontend toolchain: node 24.21.0 (/usr/bin/node, from PATH), typescript 7.1.0-beta "
+        "(ts-cache/node_modules/typescript): ok"
+    ) in ok
     problem = {
         "code": "typescript_not_found",
         "message": "ts-cache/node_modules/typescript/package.json not found",
@@ -546,7 +550,8 @@ def test_status_text_lists_each_outstanding_helper_failure_with_what_it_breaks()
     text = presenters.status(_snapshot(toolchain={**toolchain, "helper_failures": failures})).text
     line = next(line for line in text.splitlines() if "Frontend toolchain:" in line)
     assert line == (
-        "  Frontend toolchain: node v24.21.0, typescript 7.1.0-beta (ts-cache/node_modules/typescript), but "
+        "  Frontend toolchain: node 24.21.0 (/usr/bin/node, from PATH), typescript 7.1.0-beta "
+        "(ts-cache/node_modules/typescript), but "
         "the last TypeScript helper run in facts mode failed: helper.cjs: typescript helper (facts mode) "
         "failed at step 'exit': boom. Fix: run the helper by hand. JSX usage and frontend symbols fail until "
         "a facts-mode helper run succeeds. Also, the last TypeScript helper run in routes mode failed: "

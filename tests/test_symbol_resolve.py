@@ -688,7 +688,7 @@ def _unavailable_toolchain() -> ts_bridge.Toolchain:
         "tools/stack-intel/ts/node_modules/typescript/package.json",
         ts_bridge.FRONTEND_TS_FIX,
     )
-    return ts_bridge.Toolchain("/node", "v24", None, None, None, None, problem, ())
+    return ts_bridge.Toolchain("/node", "node", "24.0.0", "path", None, None, None, None, problem, ())
 
 
 @pytest.fixture
@@ -709,10 +709,10 @@ def test_ts_declarations_equal_the_declaration_oracle(symbols: Repo, tmp_path: P
     in name, line, column, kind, end line, scope, container, exported and test flag."""
     out = tmp_path / "decls.json"
     toolchain = symbols.toolchain
-    assert toolchain is not None and toolchain.node is not None
+    assert toolchain is not None and toolchain.runtime is not None
     subprocess.run(
         [
-            toolchain.node,
+            toolchain.runtime,
             str(DECL_ORACLE),
             str(toolchain.typescript_dir),
             str(symbols.root / "frontend"),
@@ -1313,7 +1313,9 @@ def test_edge_declarations_exports_namespaces_and_lines(symbols: Repo) -> None:
 def test_both_sides_keep_the_backend_when_the_helper_fails(tmp_path: Path) -> None:
     _write_tree(tmp_path / "backend", PY_FIXTURES)
     _write_tree(tmp_path / "frontend", {"a.ts": "export const Appointment = 1;\n"})
-    toolchain = ts_bridge.Toolchain("/node", "v24", Path("/ts"), "7.1.0-beta", "env", "7.1.0-beta", None, ())
+    toolchain = ts_bridge.Toolchain(
+        "/node", "node", "24.0.0", "path", Path("/ts"), "7.1.0-beta", "env", "7.1.0-beta", None, ()
+    )
 
     def crashed(*_args, **_kwargs):
         raise ts_bridge.HelperError("facts", "exit", "node exited with code 1: RangeError")
@@ -1351,7 +1353,9 @@ def test_a_checkout_without_frontend_reports_frontend_not_found(typescript_toolc
 
 def test_resolve_typescript_extract_failures_are_diagnostics(tmp_path: Path) -> None:
     """A file the helper could not analyze is a named diagnostic; others still resolve."""
-    toolchain = ts_bridge.Toolchain("/node", "v24", Path("/ts"), "7.1.0-beta", "env", "7.1.0-beta", None, ())
+    toolchain = ts_bridge.Toolchain(
+        "/node", "node", "24.0.0", "path", Path("/ts"), "7.1.0-beta", "env", "7.1.0-beta", None, ()
+    )
 
     def helper(toolchain, mode, request, *, timeout_s):
         files = []

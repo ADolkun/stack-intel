@@ -170,7 +170,11 @@ def frontend_facts_section(runtime: AnalysisRuntime) -> Rows:
         ("Files not analyzed", by_kind(failed)),
         ("Files with syntax errors", sum(1 for f in by_rel.values() if f.syntax_errors)),
         ("Walk problems", len(walk)),
-        ("Facts helper, cold", f"{elapsed} (typescript {toolchain.typescript_version}, node {toolchain.node_version})"),
+        (
+            "Facts helper, cold",
+            f"{elapsed} (typescript {toolchain.typescript_version}, "
+            f"{toolchain.runtime_kind} {toolchain.runtime_version})",
+        ),
     ]
 
 

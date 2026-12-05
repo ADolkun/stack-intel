@@ -12,11 +12,13 @@ Windows 32k limit.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import threading
 from collections.abc import Callable, Mapping
@@ -30,25 +32,31 @@ from stack_intel.code_paths import FileStamp, rel_posix
 TOOL_DIR = Path(__file__).resolve().parent
 HELPER_DIR = TOOL_DIR / "ts"
 HELPER = HELPER_DIR / "helper.cjs"
+# Bun reads `bunfig.toml` from the working directory, which for the helper is the
+# analyzed repository; `--config` with this empty file is how it is told not to.
+BUNFIG_EMPTY = HELPER_DIR / "bunfig-empty.toml"
 
 TS_DIR_ENV = "STACK_INTEL_TYPESCRIPT_DIR"  # optional override; a relative value is taken from the repo root
 CACHE_ENV = "STACK_INTEL_CACHE_DIR"
-# Optional node binary override: MCP clients launched from a GUI often get a
-# PATH without the node a version manager installs.
+# Optional runtime override, a Node.js or a Bun binary: MCP clients launched from
+# a GUI often get a PATH without the one a version manager installs.
 NODE_ENV = "STACK_INTEL_NODE"
 HELPER_PROTOCOL = 1
 MIN_NODE_MAJOR = 18
+# The Bun the helper, the sandbox flags and the frozen npm-lock install were verified on.
+MIN_BUN = (1, 4, 5)
 # The first TypeScript with a stable compiler API; 7.0 only has it under unstable paths.
 MIN_TYPESCRIPT = (7, 1)
-NODE_VERSION_TIMEOUT_S = 5.0
+RUNTIME_PROBE_TIMEOUT_S = 5.0
 FACTS_TIMEOUT_S = 120.0
 ROUTES_TIMEOUT_S = 180.0
 # The helper exits 2, with {"protocol_error": ...} on stdout, when it rejects a request.
 PROTOCOL_ERROR_EXIT = 2
 
 FRONTEND_TS_FIX = f'run "stack-intel setup" (or set {TS_DIR_ENV} to a typescript package directory)'
-NODE_FIX = f"install Node.js {MIN_NODE_MAJOR} or newer and put node on PATH, or set {NODE_ENV} to the node binary"
-NODE_ENV_FIX = f"set {NODE_ENV} to the path of a Node.js {MIN_NODE_MAJOR}+ binary, or unset it to use node from PATH"
+_RUNTIMES_NEEDED = f"Node.js {MIN_NODE_MAJOR}+ or Bun {'.'.join(map(str, MIN_BUN))}+"
+RUNTIME_FIX = f"install {_RUNTIMES_NEEDED} and put it on PATH, or set {NODE_ENV} to its binary"
+RUNTIME_ENV_FIX = f"set {NODE_ENV} to a {_RUNTIMES_NEEDED} binary, or unset it"
 PROVISIONING_MESSAGE = "TypeScript is not installed yet; it is being installed in the background (one-time, first use)"
 PROVISIONING_FIX = "retry in a minute: the frontend answers once the install finishes"
 HELPER_FIX = (
@@ -56,9 +64,9 @@ HELPER_FIX = (
 )
 
 ProblemCode = Literal[
-    "node_not_found",
-    "node_failed",
-    "node_too_old",
+    "runtime_not_found",
+    "runtime_failed",
+    "runtime_too_old",
     "typescript_not_found",
     "typescript_unreadable",
     "typescript_unsupported",
@@ -67,16 +75,22 @@ ProblemCode = Literal[
     "helper_failed",
     "frontend_not_found",
 ]
+RuntimeKind = Literal["node", "bun"]
+Installer = Literal["npm", "bun"]
 HelperMode = Literal["facts", "routes"]
 HelperStep = Literal["start", "write request", "timeout", "exit", "decode output", "protocol"]
 
 # subprocess.CREATE_NO_WINDOW exists only on Windows; the value is fixed by the Win32 API.
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 _IS_WINDOWS = os.name == "nt"
-# Matched against the whole stripped output: a release build prints exactly
-# this, and anything else (a pre-release suffix, a second line) is not a
-# version the minimum check can trust.
-_NODE_VERSION_RE = re.compile(r"v([0-9]+)\.([0-9]+)\.([0-9]+)")
+# `--print`, not `-p`: Bun 1.1 reads `-p` as `--port`. `||`, not `??`,
+# so a Node too old for `??` is reported as too old, not as a failed probe.
+_PROBE_ARGS = ("--print", "JSON.stringify([process.versions.node, process.versions.bun || null])")
+# Matched against the whole version: a release build reports exactly this, and
+# anything else (a pre-release suffix) is not a version the minimum check can trust.
+_RUNTIME_VERSION_RE = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)")
+# The name of the file `stack-intel setup` writes next to `node_modules`.
+INSTALL_RECORD = "install.json"
 # Starting or waiting on a process: OSError (missing binary, permissions) or a timeout.
 _RUN_ERRORS: tuple[type[Exception], ...] = (OSError, subprocess.SubprocessError)
 # Reading package.json: OSError, or ValueError for bad bytes and bad JSON.
@@ -94,9 +108,39 @@ class ToolchainProblem:
 
 
 @dataclass(frozen=True)
+class InstallRecord:
+    """What ``stack-intel setup`` recorded about the cache install (``install.json``)."""
+
+    installer: Installer
+    installer_version: str
+    lock_sha256: str
+
+    def write(self, directory: Path) -> None:
+        (directory / INSTALL_RECORD).write_text(json.dumps(dataclasses.asdict(self), indent=2) + "\n", encoding="utf-8")
+
+    @classmethod
+    def read(cls, directory: Path) -> InstallRecord | None:
+        """The record in ``directory``, or None without a readable one (an install made before records)."""
+        try:
+            data = json.loads((directory / INSTALL_RECORD).read_text(encoding="utf-8"))
+        except _JSON_READ_ERRORS:
+            return None
+        if not isinstance(data, dict):
+            return None
+        installer, version, lock = data.get("installer"), data.get("installer_version"), data.get("lock_sha256")
+        if installer not in ("npm", "bun") or not isinstance(version, str) or not isinstance(lock, str):
+            return None
+        return cls(installer, version, lock)
+
+
+@dataclass(frozen=True)
 class Toolchain:
-    node: str | None  # absolute path: $STACK_INTEL_NODE when set, else shutil.which("node")
-    node_version: str | None  # "v24.21.0"
+    # Absolute path of the node or bun binary: $STACK_INTEL_NODE when set, else node, else bun, from PATH.
+    runtime: str | None
+    # What the binary reports itself to be, whatever its name: a `node` that links to bun is "bun".
+    runtime_kind: RuntimeKind | None
+    runtime_version: str | None  # "26.14.0" or "1.4.5"
+    runtime_source: Literal["env", "path"] | None
     typescript_dir: Path | None
     typescript_version: str | None  # typescript_dir/package.json "version"
     typescript_source: Literal["env", "helper"] | None
@@ -105,24 +149,45 @@ class Toolchain:
     warnings: tuple[str, ...]
     # The helper runs with this as its working directory.
     repo_root: Path | None = None
-    node_source: Literal["env", "path"] | None = None
     # The compiler file the helper loads, as stat facts: a same-version
     # reinstall or a patched compiler changes it (`compiler_stamp`).
     compiler_stamp: str | None = None
-    # The node binary's stat facts (`node_stamp`): a reinstall or upgrade in
+    # The runtime binary's stat facts (`runtime_stamp`): a reinstall or upgrade in
     # place changes them even when the path and the version string do not.
-    node_stamp: str | None = None
+    runtime_stamp: str | None = None
+    # None for a `STACK_INTEL_TYPESCRIPT_DIR` package, and for a cache install made before records.
+    install: InstallRecord | None = None
 
     @property
     def available(self) -> bool:
-        return self.problem is None and self.node is not None and self.typescript_dir is not None
+        return (
+            self.problem is None
+            and self.runtime is not None
+            and self.runtime_kind is not None
+            and self.typescript_dir is not None
+        )
+
+    def runtime_argv(self) -> list[str]:
+        """The command that runs a script under the runtime, up to the script's path.
+
+        Bun, unlike Node, reads the working directory: it runs the ``preload``
+        of a ``bunfig.toml`` there, loads ``.env``, and downloads a package an
+        import does not find. The flags turn all three off, so the analyzed
+        repository's code and settings stay out of the run under either runtime.
+        Raises ``ToolchainUnavailable`` without a probed runtime."""
+        if self.runtime is None or self.runtime_kind is None:
+            raise ToolchainUnavailable(incomplete_toolchain_problem(self))
+        if self.runtime_kind == "bun":
+            return [self.runtime, "--no-env-file", "--no-install", f"--config={BUNFIG_EMPTY}"]
+        return [self.runtime]
 
     def stamp(self) -> tuple[str, ...]:
-        """Cache stamp: changes when node, the TypeScript package or compiler, or the helper code changes."""
+        """Cache stamp: changes when the runtime, the TypeScript package or compiler, or the helper code changes."""
         return (
-            self.node_version or "",
-            self.node or "",
-            self.node_stamp or "",
+            self.runtime_kind or "",
+            self.runtime_version or "",
+            self.runtime or "",
+            self.runtime_stamp or "",
             str(self.typescript_dir) if self.typescript_dir is not None else "",
             self.typescript_version or "",
             self.compiler_stamp or "",
@@ -158,18 +223,20 @@ def incomplete_toolchain_problem(toolchain: Toolchain) -> ToolchainProblem:
     problem, naming which piece is missing."""
     if toolchain.problem is not None:
         return toolchain.problem
+    runtime = toolchain.runtime if toolchain.runtime_kind is not None else None
     missing = [
         name
-        for name, value in (("node", toolchain.node), ("typescript directory", toolchain.typescript_dir))
+        for name, value in (("JavaScript runtime", runtime), ("typescript directory", toolchain.typescript_dir))
         if value is None
     ]
-    what = " and ".join(missing) or "node and typescript"
+    what = " and ".join(missing) or "JavaScript runtime and typescript"
     return ToolchainProblem(
         "toolchain_incomplete",
-        f"toolchain incomplete: {what} not resolved (node={toolchain.node}, typescript_dir={toolchain.typescript_dir})",
+        f"toolchain incomplete: {what} not resolved "
+        f"(runtime={toolchain.runtime}, kind={toolchain.runtime_kind}, typescript_dir={toolchain.typescript_dir})",
         None,
-        # Node is probed first, so its fix comes first when both are missing.
-        NODE_FIX if toolchain.node is None else FRONTEND_TS_FIX,
+        # The runtime is probed first, so its fix comes first when both are missing.
+        RUNTIME_FIX if runtime is None else FRONTEND_TS_FIX,
     )
 
 
@@ -189,9 +256,9 @@ def frontend_not_found_problem(repo_root: Path, frontend_root: str) -> Toolchain
 
 # ── Discovery ────────────────────────────────────────────────────────────
 
-# (node path, stamp) -> version, so repeated probes do not respawn node.
-_node_versions: dict[tuple[str, FileStamp], str] = {}
-_node_versions_lock = threading.Lock()
+# (runtime path, stamp) -> (kind, version), so repeated probes do not respawn it.
+_runtime_probes: dict[tuple[str, FileStamp], tuple[RuntimeKind, str]] = {}
+_runtime_probes_lock = threading.Lock()
 
 
 def _first_line(text: str) -> str:
@@ -206,68 +273,104 @@ def _creationflags() -> int:
     return _CREATE_NO_WINDOW if _IS_WINDOWS else 0
 
 
-def _node_version_key(node: str) -> tuple[str, FileStamp] | None:
-    """The version cache key: a binary replaced in place gets a new key, even
+def _runtime_probe_key(runtime: str) -> tuple[str, FileStamp] | None:
+    """The probe cache key: a binary replaced in place gets a new key, even
     one copied over with its modification time preserved (the stamp has ctime)."""
     try:
-        st = os.stat(node)
+        st = os.stat(runtime)
     except OSError:
         return None
-    return (node, FileStamp.from_stat(st))
+    return (runtime, FileStamp.from_stat(st))
 
 
-def _node_version(node: str, run: Callable[..., Any], cache: bool) -> tuple[str | None, ToolchainProblem | None]:
-    key = _node_version_key(node) if cache else None
+def _probe_runtime(
+    runtime: str | None, source: Literal["env", "path"] | None, raw: str, run: Callable[..., Any]
+) -> tuple[RuntimeKind | None, str | None, ToolchainProblem | None]:
+    """(kind, version, problem) for a found runtime; a problem names ``$STACK_INTEL_NODE`` when it chose the binary."""
+    if runtime is None:
+        return None, None, None
+    where, fix = (_env_label(NODE_ENV, raw, runtime), RUNTIME_ENV_FIX) if source == "env" else (runtime, RUNTIME_FIX)
+    # Only the real subprocess.run is cached, so injected fakes stay deterministic.
+    key = _runtime_probe_key(runtime) if run is subprocess.run else None
     if key is not None:
-        with _node_versions_lock:
-            cached = _node_versions.get(key)
+        with _runtime_probes_lock:
+            cached = _runtime_probes.get(key)
         if cached is not None:
-            return cached, None
-    version, problem = _run_node_version(node, run)
-    if problem is None and key is not None and version is not None:
-        with _node_versions_lock:
-            _node_versions[key] = version
-    return version, problem
+            return *cached, None
+    kind, version, problem = _run_runtime_probe(runtime, where, fix, run)
+    if problem is None and key is not None and kind is not None and version is not None:
+        with _runtime_probes_lock:
+            _runtime_probes[key] = (kind, version)
+    return kind, version, problem
 
 
-def _run_node_version(node: str, run: Callable[..., Any]) -> tuple[str | None, ToolchainProblem | None]:
-    """``node --version``, checked against the minimum major version."""
+def _run_runtime_probe(
+    runtime: str, where: str, fix: str, run: Callable[..., Any]
+) -> tuple[RuntimeKind | None, str | None, ToolchainProblem | None]:
+    """Ask the binary which runtime and version it is, and check the minimum.
+
+    One command that Node and Bun both accept, because which of them this is
+    is the question. It runs in the tool's own directory, never the caller's or
+    the repository's: Bun would run a ``bunfig.toml`` preload and load ``.env``
+    from there, and the flags that stop it are ones Node rejects."""
+
+    def failed(cause: str) -> tuple[None, None, ToolchainProblem]:
+        message = f"{where}: could not tell which JavaScript runtime it is ({cause}); expected Node.js or Bun"
+        return None, None, ToolchainProblem("runtime_failed", message, runtime, fix)
+
     try:
         proc = run(
-            [node, "--version"],
+            [runtime, *_PROBE_ARGS],
             capture_output=True,
-            timeout=NODE_VERSION_TIMEOUT_S,
+            timeout=RUNTIME_PROBE_TIMEOUT_S,
+            cwd=str(TOOL_DIR),
             check=False,
             creationflags=_creationflags(),
         )
     except _RUN_ERRORS as exc:
-        return None, ToolchainProblem(
-            "node_failed", f"{node}: could not run node --version ({type(exc).__name__}: {exc})", node, NODE_FIX
-        )
+        return failed(f"it could not be run: {type(exc).__name__}: {exc}")
     stdout = proc.stdout.decode("utf-8", "replace") if isinstance(proc.stdout, bytes) else str(proc.stdout or "")
     if proc.returncode != 0:
         stderr = proc.stderr.decode("utf-8", "replace") if isinstance(proc.stderr, bytes) else str(proc.stderr or "")
-        return None, ToolchainProblem(
-            "node_failed",
-            f"{node}: node --version exited with code {proc.returncode}: {_first_line(stderr) or '(no output)'}",
-            node,
-            NODE_FIX,
-        )
-    version = stdout.strip()
-    match = _NODE_VERSION_RE.fullmatch(version)
+        return failed(f"it exited with code {proc.returncode}: {_first_line(stderr) or '(no output)'}")
+    reported = _reported_runtime(stdout)
+    if reported is None:
+        return failed(f"it printed {stdout.strip()[:80]!r}")
+    kind, version = reported
+    match = _RUNTIME_VERSION_RE.fullmatch(version)
     if match is None:
-        return None, ToolchainProblem(
-            "node_failed",
-            f"{node}: reading the Node version failed: node --version printed {version!r}, "
-            "expected exactly vMAJOR.MINOR.PATCH",
-            node,
-            NODE_FIX,
+        return (
+            None,
+            None,
+            ToolchainProblem(
+                "runtime_failed",
+                f"{where}: {kind} reports version {version!r}, and the minimum is only checked against "
+                "a release version, exactly MAJOR.MINOR.PATCH",
+                runtime,
+                fix,
+            ),
         )
-    if int(match.group(1)) < MIN_NODE_MAJOR:
-        return version, ToolchainProblem(
-            "node_too_old", f"{node}: node {version} is older than the required {MIN_NODE_MAJOR}", node, NODE_FIX
-        )
-    return version, None
+    needed = (MIN_NODE_MAJOR,) if kind == "node" else MIN_BUN
+    if tuple(map(int, match.groups()))[: len(needed)] < needed:
+        message = f"{kind} {version} at {where} is older than the {'.'.join(map(str, needed))} the helper needs"
+        return kind, version, ToolchainProblem("runtime_too_old", message, runtime, fix)
+    return kind, version, None
+
+
+def _reported_runtime(output: str) -> tuple[RuntimeKind, str] | None:
+    """(kind, version) from the probe's output, which must be exactly
+    ``[node version, bun version or null]``: Bun reports a Node version too,
+    so the second item decides. None for anything else."""
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return None
+    if not isinstance(data, list) or len(data) != 2:
+        return None
+    node, bun = data
+    if not isinstance(node, str) or not (bun is None or isinstance(bun, str)):
+        return None
+    return ("node", node) if bun is None else ("bun", bun)
 
 
 def _env_label(name: str, raw: str, resolved: str) -> str:
@@ -333,25 +436,28 @@ def find_toolchain(
     which: Callable[[str], str | None] = shutil.which,
     run: Callable[..., Any] = subprocess.run,
 ) -> Toolchain:
-    """Probe node and TypeScript without running the helper.
+    """Probe the runtime and TypeScript without running the helper.
 
-    Node comes from ``$STACK_INTEL_NODE`` when it is set and non-empty (a path, or a
-    command name looked up on PATH), otherwise from ``node`` on PATH.
+    The runtime comes from ``$STACK_INTEL_NODE`` when it is set and non-empty (a
+    path, or a command name looked up on PATH; a Node.js or a Bun binary),
+    otherwise from ``node`` on PATH, otherwise from ``bun`` on PATH.
     TypeScript comes from ``$STACK_INTEL_TYPESCRIPT_DIR`` when it is set and
     non-empty (a relative value is taken relative to ``repo_root``), otherwise
     from the install ``stack-intel setup`` made in the cache (``install_dir``). A
     version that differs from the packaged ``ts/package-lock.json`` is a warning,
-    not a problem. When several things are wrong, ``problem`` reports node first.
+    not a problem. When several things are wrong, ``problem`` reports the runtime first.
     """
-    node, node_source, node_problem = _find_node(env, which, repo_root)
-    node_version, version_problem = _probe_node_version(node, node_source, env.get(NODE_ENV, ""), run)
+    runtime, runtime_source, runtime_problem = _find_runtime(env, which, repo_root)
+    kind, runtime_version, probe_problem = _probe_runtime(runtime, runtime_source, env.get(NODE_ENV, ""), run)
     ts_dir, source, raw = _typescript_dir(env, repo_root)
     typescript_version, ts_problem = _typescript_package(ts_dir, repo_root, source, raw)
     lockfile_version, warnings = _lockfile_warnings(repo_root, ts_dir, typescript_version)
-    problems = [p for p in (node_problem, version_problem, ts_problem) if p is not None]
+    problems = [p for p in (runtime_problem, probe_problem, ts_problem) if p is not None]
     return Toolchain(
-        node=node,
-        node_version=node_version,
+        runtime=runtime,
+        runtime_kind=kind,
+        runtime_version=runtime_version,
+        runtime_source=runtime_source if runtime is not None else None,
         typescript_dir=ts_dir if typescript_version else None,
         typescript_version=typescript_version,
         typescript_source=source if typescript_version else None,
@@ -359,20 +465,20 @@ def find_toolchain(
         problem=problems[0] if problems else None,
         warnings=warnings,
         repo_root=repo_root,
-        node_source=node_source if node is not None else None,
         compiler_stamp=compiler_stamp(ts_dir) if typescript_version else None,
-        node_stamp=node_stamp(node),
+        runtime_stamp=runtime_stamp(runtime),
+        install=InstallRecord.read(install_dir(env)) if typescript_version and source == "helper" else None,
     )
 
 
-def node_identity(
+def runtime_identity(
     repo_root: Path, *, env: Mapping[str, str] = os.environ, which: Callable[[str], str | None] = shutil.which
 ) -> tuple[str | None, str | None]:
-    """(the node path ``find_toolchain`` would choose now, its stat facts),
+    """(the runtime path ``find_toolchain`` would choose now, its stat facts),
     without running it: a stat per PATH entry, so callers can check a cached
-    toolchain's node on every call."""
-    node, _, _ = _find_node(env, which, repo_root)
-    return node, node_stamp(node)
+    toolchain's runtime on every call."""
+    runtime, _, _ = _find_runtime(env, which, repo_root)
+    return runtime, runtime_stamp(runtime)
 
 
 def typescript_entry(ts_dir: Path) -> Path:
@@ -392,11 +498,11 @@ def compiler_stamp(ts_dir: Path | None) -> str | None:
     return _stat_facts(typescript_entry(ts_dir)) if ts_dir is not None else None
 
 
-def node_stamp(node: str | None) -> str | None:
-    """The node binary's stat facts, or None when it is gone. Symlinks are
+def runtime_stamp(runtime: str | None) -> str | None:
+    """The runtime binary's stat facts, or None when it is gone. Symlinks are
     followed, so a version manager or package manager that repoints a stable
     path at another install changes it."""
-    return _stat_facts(Path(node)) if node is not None else None
+    return _stat_facts(Path(runtime)) if runtime is not None else None
 
 
 def _stat_facts(path: Path) -> str | None:
@@ -405,21 +511,6 @@ def _stat_facts(path: Path) -> str | None:
     except OSError:
         return None
     return f"{st.mtime_ns}:{st.size}:{st.ino}:{st.ctime_ns}"
-
-
-def _probe_node_version(
-    node: str | None, node_source: Literal["env", "path"] | None, raw: str, run: Callable[..., Any]
-) -> tuple[str | None, ToolchainProblem | None]:
-    """``node --version`` for a found node; a problem names ``$STACK_INTEL_NODE`` when it chose the binary."""
-    if node is None:
-        return None, None
-    # Only the real subprocess.run is cached, so injected fakes stay deterministic.
-    version, problem = _node_version(node, run, cache=run is subprocess.run)
-    if problem is None or node_source != "env":
-        return version, problem
-    return version, ToolchainProblem(
-        problem.code, problem.message.replace(node, _env_label(NODE_ENV, raw, node), 1), problem.missing, NODE_ENV_FIX
-    )
 
 
 def cache_dir(env: Mapping[str, str] = os.environ) -> Path:
@@ -463,20 +554,25 @@ def _lockfile_warnings(
     )
 
 
-def _find_node(
+def _find_runtime(
     env: Mapping[str, str], which: Callable[[str], str | None], repo_root: Path
 ) -> tuple[str | None, Literal["env", "path"] | None, ToolchainProblem | None]:
-    """(absolute node path, where it came from, problem). ``$STACK_INTEL_NODE``
+    """(absolute runtime path, where it came from, problem). ``$STACK_INTEL_NODE``
     must name an executable file, either as a path (a relative one is taken
     relative to ``repo_root``, like ``$STACK_INTEL_TYPESCRIPT_DIR``) or as a command
-    found on PATH. The path is absolute because the helper runs with
-    ``repo_root`` as its working directory, not the caller's."""
+    found on PATH. Without it, ``node`` on PATH is taken before ``bun``. The path
+    is absolute because the helper runs with ``repo_root`` as its working
+    directory, not the caller's."""
     override = env.get(NODE_ENV, "")
     if not override:
-        node = which("node")
-        if node is None:
-            return None, None, ToolchainProblem("node_not_found", "node not found on PATH", "node", NODE_FIX)
-        return os.path.abspath(node), "path", None
+        found = which("node") or which("bun")
+        if found is None:
+            return (
+                None,
+                None,
+                ToolchainProblem("runtime_not_found", "neither node nor bun found on PATH", "node or bun", RUNTIME_FIX),
+            )
+        return os.path.abspath(found), "path", None
     candidate = Path(override).expanduser()
     if os.sep in override or (os.altsep and os.altsep in override) or candidate.is_absolute():
         if not candidate.is_absolute():
@@ -484,12 +580,16 @@ def _find_node(
         resolved = os.path.abspath(candidate)
         where = _env_label(NODE_ENV, override, resolved)
         if not candidate.is_file():
-            return None, "env", ToolchainProblem("node_not_found", f"{where}: no such file", override, NODE_ENV_FIX)
+            return (
+                None,
+                "env",
+                ToolchainProblem("runtime_not_found", f"{where}: no such file", override, RUNTIME_ENV_FIX),
+            )
         if not os.access(resolved, os.X_OK):
             return (
                 None,
                 "env",
-                ToolchainProblem("node_not_found", f"{where}: file is not executable", override, NODE_ENV_FIX),
+                ToolchainProblem("runtime_not_found", f"{where}: file is not executable", override, RUNTIME_ENV_FIX),
             )
         return resolved, "env", None
     found = which(override)
@@ -498,7 +598,7 @@ def _find_node(
             None,
             "env",
             ToolchainProblem(
-                "node_not_found", f"{NODE_ENV}={override}: command not found on PATH", override, NODE_ENV_FIX
+                "runtime_not_found", f"{NODE_ENV}={override}: command not found on PATH", override, RUNTIME_ENV_FIX
             ),
         )
     return os.path.abspath(found), "env", None
@@ -536,13 +636,51 @@ def helper_digest() -> str:
 # ── Running the helper ───────────────────────────────────────────────────
 
 
+def _run_in_own_session(
+    cmd: list[str], *, input: bytes, timeout: float, cwd: str, creationflags: int
+) -> subprocess.CompletedProcess[bytes]:
+    """``subprocess.run`` with the output captured, for a process that starts
+    processes of its own: the helper runs the TypeScript compiler as a child.
+
+    The child leads a new session, so when the wait ends early (a timeout, an
+    interrupt) the whole process group is killed. ``subprocess.run`` kills only
+    the process it started, which leaves a busy compiler running with no reader."""
+    with subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=cwd,
+        creationflags=creationflags,
+        start_new_session=True,
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(input, timeout=timeout)
+        except BaseException:
+            _kill_session(proc)
+            raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+def _kill_session(proc: subprocess.Popen[bytes]) -> None:
+    """SIGKILL every process of the session ``proc`` leads."""
+    if _IS_WINDOWS:
+        proc.kill()
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError, PermissionError:
+        # Nothing is left to kill. macOS answers EPERM, not ESRCH, for a group of exited processes.
+        pass
+
+
 def run_helper(
     toolchain: Toolchain,
     mode: HelperMode,
     request: dict,
     *,
     timeout_s: float,
-    run: Callable[..., Any] = subprocess.run,
+    run: Callable[..., Any] = _run_in_own_session,
 ) -> dict:
     """Run one helper batch and return its parsed response.
 
@@ -550,7 +688,7 @@ def run_helper(
     arguments. Raises ``ToolchainUnavailable`` when the toolchain is not
     available and ``HelperError`` naming the failed step otherwise.
     """
-    if not toolchain.available or toolchain.node is None or toolchain.typescript_dir is None:
+    if not toolchain.available or toolchain.runtime_kind is None or toolchain.typescript_dir is None:
         raise ToolchainUnavailable(incomplete_toolchain_problem(toolchain))
     payload = {**request, "protocol": HELPER_PROTOCOL, "mode": mode, "typescript_dir": str(toolchain.typescript_dir)}
     try:
@@ -558,27 +696,27 @@ def run_helper(
         data = json.dumps(payload, ensure_ascii=True).encode("ascii")
     except _ENCODE_ERRORS as exc:
         raise HelperError(mode, "write request", f"{type(exc).__name__}: {exc}") from exc
+    # The helper's protocol needs the repository as the working directory;
+    # `runtime_argv` is what keeps Bun from reading settings and code there.
     cwd = toolchain.repo_root if toolchain.repo_root is not None else TOOL_DIR
     try:
         proc = run(
-            [toolchain.node, str(HELPER)],
+            [*toolchain.runtime_argv(), str(HELPER)],
             input=data,
-            capture_output=True,
             timeout=timeout_s,
             cwd=str(cwd),
-            check=False,
             creationflags=_creationflags(),
         )
     except subprocess.TimeoutExpired as exc:
         raise HelperError(mode, "timeout", f"no response within {timeout_s:g} s") from exc
     except _RUN_ERRORS as exc:
-        raise HelperError(mode, "start", f"{toolchain.node}: {type(exc).__name__}: {exc}") from exc
+        raise HelperError(mode, "start", f"{toolchain.runtime}: {type(exc).__name__}: {exc}") from exc
     stdout: bytes = proc.stdout or b""
-    _check_exit(mode, proc.returncode, stdout, proc.stderr or b"")
+    _check_exit(mode, toolchain.runtime_kind, proc.returncode, stdout, proc.stderr or b"")
     return _parse_response(mode, stdout)
 
 
-def _check_exit(mode: HelperMode, returncode: int, stdout: bytes, stderr: bytes) -> None:
+def _check_exit(mode: HelperMode, kind: RuntimeKind, returncode: int, stdout: bytes, stderr: bytes) -> None:
     """Raise ``HelperError`` for a non-zero exit, naming the protocol error
     the helper reported when it rejected the request."""
     if returncode == PROTOCOL_ERROR_EXIT:
@@ -587,7 +725,7 @@ def _check_exit(mode: HelperMode, returncode: int, stdout: bytes, stderr: bytes)
             raise HelperError(mode, "protocol", reason)
     if returncode != 0:
         first = _first_line(stderr.decode("utf-8", "replace"))
-        raise HelperError(mode, "exit", f"node exited with code {returncode}: {first or '(no stderr)'}")
+        raise HelperError(mode, "exit", f"{kind} exited with code {returncode}: {first or '(no stderr)'}")
 
 
 def _parse_response(mode: HelperMode, stdout: bytes) -> dict:

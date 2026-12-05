@@ -1862,7 +1862,7 @@ def test_unavailable_toolchain_names_the_missing_piece_and_the_fix(tmp_path: Pat
         "tools/stack-intel/ts/node_modules/typescript/package.json",
         ts_bridge.FRONTEND_TS_FIX,
     )
-    toolchain = ts_bridge.Toolchain(None, None, None, None, None, None, problem, (), tmp_path)
+    toolchain = ts_bridge.Toolchain(None, None, None, None, None, None, None, None, problem, (), tmp_path)
     scan = route_map.scan_frontend(tmp_path, FRONTEND, toolchain)
     assert isinstance(scan, route_map.FrontendUnavailable)
     diag = scan.diagnostic()
@@ -1969,7 +1969,7 @@ def test_a_per_file_extraction_failure_is_analysis_failed_and_keeps_the_other_fi
         }
 
     toolchain = ts_bridge.Toolchain(
-        "/node", "v24.0.0", Path("/ts"), "7.1.0-beta", "env", "7.1.0-beta", None, (), tmp_path
+        "/node", "node", "24.0.0", "path", Path("/ts"), "7.1.0-beta", "env", "7.1.0-beta", None, (), tmp_path
     )
     scan = route_map.scan_frontend(tmp_path, FRONTEND, toolchain, files, run_helper=helper)
     assert isinstance(scan, route_map.FrontendScan)

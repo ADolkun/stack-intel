@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import PurePath
 from typing import Any
 
 from stack_intel import problems, queries, ts_bridge
@@ -937,11 +938,21 @@ def _problem_detail(problem: Mapping[str, Any]) -> str:
     return f"{problems.strip_fix(str(problem.get('message')), problem.get('fix'))}. Fix: {problem.get('fix')}."
 
 
+def _runtime_text(runtime: Mapping[str, Any]) -> str:
+    """``bun 1.4.5 (/opt/bun/bin/bun, from PATH; node not found)``."""
+    source = f"from {ts_bridge.NODE_ENV}" if runtime["source"] == "env" else "from PATH"
+    # PATH is searched for node first, so a Bun found there under its own name means there was no node.
+    fallback = runtime["source"] == "path" and runtime["kind"] == "bun" and PurePath(runtime["path"]).stem != "node"
+    return (
+        f"{runtime['kind']} {runtime['version']} ({runtime['path']}, {source}{'; node not found' if fallback else ''})"
+    )
+
+
 def _toolchain_text(t: Mapping[str, Any]) -> str:
     if t["state"] == "not_configured":
         return "Frontend toolchain: not needed (no [frontend] table), so it is not probed"
     ts = t["typescript"]
-    found = f"node {t['node']['version']}, typescript {ts['version']} ({ts['dir']})"
+    found = f"{_runtime_text(t['runtime'])}, typescript {ts['version']} ({ts['dir']})"
     if t["state"] == "ok":
         return f"Frontend toolchain: {found}: ok"
     if t["state"] == "helper_failed":

@@ -49,7 +49,7 @@ def runtime(tmp_path: Path) -> AnalysisRuntime:
 
 
 def problem() -> ToolchainProblem:
-    return ToolchainProblem("node_not_found", "node not found", "node", "install node")
+    return ToolchainProblem("runtime_not_found", "node not found", "node", "install node")
 
 
 @pytest.mark.parametrize(
@@ -59,7 +59,7 @@ def problem() -> ToolchainProblem:
         (summary.Skipped("the config has no [docs] table"), ("Skipped", "the config has no [docs] table")),
         (ToolchainUnavailable(problem()), ("Unavailable", "node not found. Fix: install node")),
         (
-            FrontendFailed("route_map", FrontendProblem("node_not_found", "no node", None, "set it up")),
+            FrontendFailed("route_map", FrontendProblem("runtime_not_found", "no node", None, "set it up")),
             ("Unavailable", "no node. Fix: set it up"),
         ),
         (

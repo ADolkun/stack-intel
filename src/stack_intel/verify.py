@@ -597,16 +597,22 @@ def check_library_capture(s: Subject) -> Verdict:
     return Verdict(detail, different)
 
 
-def run_oracle(args: Sequence[str]) -> None:
+def run_oracle(runtime: Sequence[str], script: Path, args: Sequence[str]) -> None:
+    """Run an oracle script; ``runtime`` is `Toolchain.runtime_argv`."""
     try:
         proc = subprocess.run(
-            args, capture_output=True, text=True, encoding="utf-8", timeout=ORACLE_TIMEOUT_S, check=False
+            [*runtime, str(script), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=ORACLE_TIMEOUT_S,
+            check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        raise CannotRun(f"{Path(args[1]).name} could not run ({type(exc).__name__}: {exc})") from exc
+        raise CannotRun(f"{script.name} could not run ({type(exc).__name__}: {exc})") from exc
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout).strip()[-1500:]
-        raise CannotRun(f"{Path(args[1]).name} exited with code {proc.returncode}: {tail}")
+        raise CannotRun(f"{script.name} exited with code {proc.returncode}: {tail}")
 
 
 def _oracle_rows(path: Path, key: str) -> list[dict]:
@@ -643,15 +649,15 @@ def check_jsx_oracle(s: Subject) -> Verdict:
     with tempfile.TemporaryDirectory(prefix="stack-intel-verify-") as tmp:
         out = Path(tmp) / "jsx.json"
         run_oracle(
+            toolchain.runtime_argv(),
+            ORACLES_DIR / "jsx_oracle.cjs",
             [
-                str(toolchain.node),
-                str(ORACLES_DIR / "jsx_oracle.cjs"),
                 str(toolchain.typescript_dir),
                 str(s.repo_root),
                 frontend_root,
                 str(s.repo_root / frontend_root),
                 str(out),
-            ]
+            ],
         )
         oracle_rows = [compare_facts.jsx_row(r) for r in _oracle_rows(out, "elements") if r["file"] in s.visible]
     tool = [
@@ -682,14 +688,14 @@ def check_declaration_oracle(s: Subject) -> Verdict:
     with tempfile.TemporaryDirectory(prefix="stack-intel-verify-") as tmp:
         out = Path(tmp) / "decls.json"
         run_oracle(
+            toolchain.runtime_argv(),
+            ORACLES_DIR / "decl_oracle.cjs",
             [
-                str(toolchain.node),
-                str(ORACLES_DIR / "decl_oracle.cjs"),
                 str(toolchain.typescript_dir),
                 str(s.repo_root / frontend_root),
                 str(out),
                 str(s.repo_root),
-            ]
+            ],
         )
         oracle_rows = [compare_facts.decl_row(r) for r in _oracle_rows(out, "decls") if r["file"] in s.visible]
     result = compare_facts.compare(

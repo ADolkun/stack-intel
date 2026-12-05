@@ -522,10 +522,10 @@ def test_jsx_and_frontend_symbols_return_frontend_unavailable(no_toolchain: Simp
     jsx = j(mcp_server.jsx_usage("Widget", output_format="json"))
     assert jsx["error"] == "frontend_unavailable"
     no_toolchain.fakes.symbols = ts_bridge.ToolchainProblem(
-        "node_not_found", "node not found on PATH", "node", "install node"
+        "runtime_not_found", "node not found on PATH", "node", "install node"
     )
     sym = j(mcp_server.symbol_resolve("DataTable", side="frontend", output_format="json"))
-    assert (sym["error"], sym["missing"], sym["problem"]) == ("frontend_unavailable", "node", "node_not_found")
+    assert (sym["error"], sym["missing"], sym["problem"]) == ("frontend_unavailable", "node", "runtime_not_found")
 
 
 def test_symbol_resolve_both_keeps_backend_candidates_without_a_frontend(server: SimpleNamespace) -> None:
