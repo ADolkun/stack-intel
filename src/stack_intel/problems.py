@@ -156,6 +156,16 @@ LIMITATION_KINDS: Mapping[str, str] = {
     ),
 }
 
+# The limitations that explain a route's `mount` state, by the state: the
+# routes they concern carry it, so `queries.relevant_limitations` shows them
+# for a route in that state and not for a static one.
+MOUNT_STATE_KINDS: Mapping[str, str] = {
+    "conditional_router_mount": "conditional",
+    "conditional_import": "conditional",
+    "deferred_router_mount": "deferred",
+    "deferred_route_registration": "deferred",
+}
+
 # The backend findings that can hide, misplace or change a live route: the
 # keys of `queries.BACKEND_ROUTE_GAPS`, which says how each one does. They live
 # here so the runtime's docs check can read them without importing `queries`,
@@ -416,14 +426,19 @@ def incomplete_banner(diagnostics: Sequence[ProblemLike]) -> str:
     return f"⚠ INCOMPLETE — {', '.join(parts) or 'no diagnostics recorded'}; {tail}."
 
 
-def limitations_banner(limitations: Sequence[ProblemLike]) -> str:
+def limitations_banner(limitations: Sequence[ProblemLike], *, total: int | None = None) -> str:
     """Multi-line banner for non-fatal limitations, one `printable` bullet per entry.
 
     Rendered before the result: a blind spot that is easy to skim past is the
-    failure this channel exists to prevent.
+    failure this channel exists to prevent. ``total`` is the number of
+    limitations the analysis found, when ``limitations`` holds only the ones that
+    can affect the result.
     """
+    count = (
+        f"{len(limitations)} of {total}" if total is not None and total > len(limitations) else str(len(limitations))
+    )
     lines = [
-        f"ⓘ {len(limitations)} analysis limitation(s) — informational, results stay "
+        f"ⓘ {count} analysis limitation(s) — informational, results stay "
         f"usable but may look more confident than they are:"
     ]
     for lim in limitations:

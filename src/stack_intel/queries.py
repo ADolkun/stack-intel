@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from stack_intel import problems, route_paths, route_strings
+from stack_intel.limitation_sites import Sites, site_of
 from stack_intel.symbol_resolve import file_hint_matches
 
 MATCH_MODES = ("exact", "suffix", "contains", "auto")
@@ -93,6 +94,263 @@ def no_match_hints(path: str | None, match: str, unknown: list[str | None]) -> l
     return hints
 
 
+# ── Limitations that belong to an answer ─────────────────────────────────
+
+# What an answer is about. A limitation is shown with an answer when its kind
+# can change an answer of that type (`RELEVANT_KINDS`), when it sits on the
+# routes the answer shows (`AnswerScope.on_chain`), or, for a route that is
+# conditional or deferred, when it is the one that makes it so.
+ROUTE = "route"  # routes that were found: whether they are live, their path and their dependencies
+ROUTE_LIST = "route_list"  # counts and orphan lists: routes or calls may be missing or misplaced
+ROUTE_MISSING = "route_missing"  # a route lookup that found nothing
+DEPENDENCY = "dependency"  # one route's dependency chain
+REVERSE_DEPENDENCY = "reverse_dependency"  # the routes using a dependency, and the dependency index
+SYMBOL = "symbol"
+JSX_USAGE = "jsx_usage"
+DOCS = "docs"
+
+# Routes the analysis misses, so a list may lack them and a lookup may find nothing.
+_HIDING = frozenset({ROUTE_LIST, ROUTE_MISSING, REVERSE_DEPENDENCY, DOCS})
+# Routes the analysis counts may be moved or removed: any answer that shows one is affected.
+_ALTERING = frozenset({ROUTE, DEPENDENCY, *_HIDING})
+# A route sits at a placeholder path, so a lookup by path may miss it.
+_MISPLACING = frozenset({ROUTE_LIST, ROUTE_MISSING, DOCS})
+# Routes the analysis keeps out of the live set.
+_NOT_LIVE = frozenset({ROUTE_MISSING, DOCS})
+# A dependency's sub-dependencies are unknown, so a route using it may use any dependency.
+_DEPENDENCIES_UNKNOWN = frozenset({REVERSE_DEPENDENCY})
+_FRONTEND = frozenset({ROUTE, ROUTE_LIST, ROUTE_MISSING, SYMBOL, JSX_USAGE, DOCS})
+# Only the routes, calls or files the finding names are affected.
+_ON_CHAIN: frozenset[str] = frozenset()
+
+# Every limitation kind, with the answer types it can change wherever it is. A
+# kind with no type is shown only where it sits on the answer's own routes. The
+# order is the order a reply lists them in. A kind missing here is shown with
+# every answer, so a new or renamed kind cannot make an answer look complete.
+RELEVANT_KINDS: Mapping[str, frozenset[str]] = {
+    **dict.fromkeys(
+        (
+            "unresolved_include",
+            "unresolved_route_router",
+            "router_include_cycle",
+            "opaque_router_call",
+            "asgi_mount",
+            "unsupported_route_registration",
+            "unsupported_router_argument",
+            "unresolved_mount_path",
+        ),
+        _HIDING,
+    ),
+    **dict.fromkeys(
+        (
+            "opaque_router_change",
+            "custom_router_class",
+            "recursive_router_call",
+            "router_call_limit",
+            "unimported_router_change",
+            "unresolved_lazy_modules",
+            "library_capture_stale",
+        ),
+        _ALTERING,
+    ),
+    **dict.fromkeys(("unresolved_route_path", "unresolved_route_prefix", "unresolved_include_prefix"), _MISPLACING),
+    "mount_shadows_route": frozenset({ROUTE_LIST}),
+    "unresolved_redirect_slashes": frozenset({ROUTE_MISSING}),
+    **dict.fromkeys(("unmounted_router", "deferred_router_mount", "deferred_route_registration"), _NOT_LIVE),
+    **dict.fromkeys(("conditional_router_mount", "conditional_import"), _ON_CHAIN),
+    **dict.fromkeys(
+        ("unresolved_dependency", "unresolved_dependencies", "shared_dependency_id", "opaque_decorator"),
+        _DEPENDENCIES_UNKNOWN,
+    ),
+    **dict.fromkeys(("unresolved_route_methods", "unresolved_http_method", "unresolved_prop_value"), _ON_CHAIN),
+    **dict.fromkeys(
+        ("url_variants_truncated", "string_search_unread", "unscanned_import", "unplaced_hole_call"),
+        frozenset({ROUTE_LIST}),
+    ),
+    "not_configured": frozenset({ROUTE_LIST, ROUTE_MISSING, SYMBOL, DOCS}),
+    "frontend_provisioning": _FRONTEND,
+    **dict.fromkeys(
+        ("frontend_definitions_unavailable", "frontend_pages_unavailable", "submodule_missing"), frozenset({DOCS})
+    ),
+}
+
+# The limitations that can hide or flip a route a doc names; `not_configured` can hide any reference.
+DOC_ROUTE_KINDS = frozenset(k for k, types in RELEVANT_KINDS.items() if {DOCS, ROUTE_MISSING} <= types) - {
+    "not_configured"
+}
+
+# A limitation placed this far above a route's `def` line may be on its decorators.
+_DECORATOR_LINES = 15
+
+
+def _row_key(row: Mapping) -> tuple:
+    return (row.get("method"), row.get("path"), row.get("file"), row.get("line"))
+
+
+def _module_of(file: str) -> str:
+    return file.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+
+
+def _route_modules(row: Mapping) -> set[str]:
+    return {*(rid.partition(":")[0] for rid in row.get("chain", ())), _module_of(str(row.get("file", "")))}
+
+
+@dataclass(frozen=True)
+class AnswerScope:
+    """What an answer rests on: the types it has, and the routes and files it shows.
+
+    ``routes`` are the route rows shown (DI rows carry ``chain`` and ``deps``,
+    routes JSON rows do not), ``files`` the other files it rests on, and
+    ``route_lines`` the `def` line of every live route by file, which bounds
+    where a route's decorators can start. ``routers`` maps a router id to the
+    file and line that define it.
+    """
+
+    types: frozenset[str]
+    routes: tuple[Mapping, ...] = ()
+    files: frozenset[str] = frozenset()
+    route_lines: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
+    routers: Mapping[str, tuple[str, int]] = field(default_factory=dict)
+
+    def on_chain(self, lim: Mapping) -> bool:
+        file, line = lim.get("file"), lim.get("line")
+        if file is None:
+            return False
+        if file in self.files:
+            return True
+        for row in self.routes:
+            if file == row.get("file") and (line is None or self._decorated(row, line)):
+                return True
+            if any((d.get("file"), d.get("line")) == (file, line) for d in row.get("deps", ())):
+                return True
+            if any(self.routers.get(rid) == (file, line) for rid in row.get("chain", ())):
+                return True
+        return False
+
+    def _decorated(self, row: Mapping, line: int) -> bool:
+        before = max((n for n in self.route_lines.get(row["file"], ()) if n < row["line"]), default=0)
+        return max(before, row["line"] - _DECORATOR_LINES) < line <= row["line"]
+
+
+@dataclass(frozen=True)
+class Relevance:
+    """Which of an analysis's limitations an answer shows, and what its routes say about their mount.
+
+    ``flags`` is aligned with ``limitations``; an answer that was never scoped has
+    none, and every limitation then counts as relevant.
+    """
+
+    limitations: tuple[Mapping, ...] = ()
+    flags: tuple[bool, ...] = ()
+    mounts: Mapping[tuple, str] = field(default_factory=dict)
+    # By index into ``limitations``: what a mount-state limitation says about the branch it sits in.
+    phrases: Mapping[int, str] = field(default_factory=dict)
+
+    @property
+    def relevant(self) -> list[Mapping]:
+        if len(self.flags) != len(self.limitations):
+            return list(self.limitations)
+        return [lim for lim, flag in zip(self.limitations, self.flags, strict=True) if flag]
+
+    def mount_text(self, row: Mapping) -> str | None:
+        """``mounted only when AGENTS_ENABLED`` for a route on a conditional mount, else None."""
+        return self.mounts.get(_row_key(row))
+
+
+def _ties(row: Mapping, lim: Mapping, sites: Sites) -> bool:
+    """Whether a mount-state limitation includes or imports a module the route comes from."""
+    site = site_of(sites, lim)
+    if site is None:
+        return False
+    mine = _route_modules(row)
+    return any(m == s or m.endswith(f".{s}") for s in site.modules for m in mine)
+
+
+def _condition_at(lim: Mapping, sites: Sites) -> str | None:
+    site = site_of(sites, lim)
+    return site.condition if site else None
+
+
+def relevance_of(scope: AnswerScope, limitations: Sequence[Mapping], sites: Sites | None = None) -> Relevance:
+    """Which of ``limitations`` belong to the answer ``scope`` describes.
+
+    A conditional or deferred limitation belongs to a route in that state. When
+    some of them include or import a module the route comes from, those are the
+    route's; otherwise the route cannot be tied to one and all of them count.
+    """
+    sites = sites or {}
+    flags = [False] * len(limitations)
+    by_state: dict[str, list[int]] = {}
+    for i, lim in enumerate(limitations):
+        kind = lim.get("kind")
+        types = RELEVANT_KINDS.get(kind) if isinstance(kind, str) else None
+        if types is None or types & scope.types:
+            flags[i] = True
+        elif kind in problems.MOUNT_STATE_KINDS:
+            by_state.setdefault(problems.MOUNT_STATE_KINDS[kind], []).append(i)
+        elif scope.on_chain(lim):
+            flags[i] = True
+    mounts: dict[tuple, str] = {}
+    phrases: dict[int, str] = {}
+    for row in scope.routes:
+        state = row.get("mount")
+        indexes = by_state.get(state, []) if isinstance(state, str) else []
+        if not indexes:
+            continue
+        tied = [i for i in indexes if _ties(row, limitations[i], sites)] or indexes
+        for i in tied:
+            flags[i] = True
+        found = {_condition_at(limitations[i], sites) for i in tied}
+        condition = found.pop() if len(found) == 1 else None
+        mounts[_row_key(row)] = mount_phrase(str(state), condition)
+    for state, indexes in by_state.items():
+        for i in indexes:
+            if flags[i] and (site := site_of(sites, limitations[i])):
+                phrases[i] = mount_phrase(state, site.condition)
+    return Relevance(tuple(limitations), tuple(flags), mounts, phrases)
+
+
+def mount_phrase(state: str, condition: str | None) -> str:
+    if state == "deferred":
+        return "registered only when a function nothing calls at import runs"
+    return f"mounted only when {condition}" if condition else "mounted conditionally"
+
+
+def relevant_limitations(
+    scope: AnswerScope, limitations: Sequence[Mapping], sites: Sites | None = None
+) -> list[Mapping]:
+    return relevance_of(scope, limitations, sites).relevant
+
+
+def report_limitations(data: Mapping, types: Iterable[str], rows: Iterable[Mapping]) -> list[Mapping]:
+    """The limitations of a whole-map report (``dump``) that can affect it, given the routes it lists."""
+    return relevance_of(route_scope(data, types, rows), data["analysis_limitations"]).relevant
+
+
+def route_scope(data: Mapping, types: Iterable[str], rows: Iterable[Mapping], files: Iterable[str] = ()) -> AnswerScope:
+    """An `AnswerScope` over ``rows``, with the route and router positions ``data`` (DI or routes JSON) holds."""
+    lines: dict[str, list[int]] = {}
+    for r in [*data.get("routes", ()), *data.get("backend_routes", ()), *data.get("library_routes", ())]:
+        lines.setdefault(r["file"], []).append(r["line"])
+    return AnswerScope(
+        types=frozenset(types),
+        routes=tuple(rows),
+        files=frozenset(files),
+        route_lines={f: tuple(sorted(set(n))) for f, n in lines.items()},
+        routers={r["id"]: (r["file"], r["line"]) for r in data.get("routers", ())},
+    )
+
+
+def scoped(data: Mapping, scope: AnswerScope, sites: Sites | None) -> Relevance:
+    return relevance_of(scope, data.get("analysis_limitations") or (), sites)
+
+
+def _backend_rows(data: Mapping, sides: Iterable[Mapping]) -> list[Mapping]:
+    """The routes JSON rows (they carry ``mount``) behind the backend sides of pairs."""
+    known = {_row_key(r): r for r in _live_routes(data)}
+    return [known.get(_row_key(side), side) for side in sides]
+
+
 # ── Path matching ────────────────────────────────────────────────────────
 
 
@@ -157,6 +415,7 @@ class DependencyListing:
 
     functions: Page[dict]
     route_count: int
+    relevance: Relevance = field(default_factory=Relevance)
 
 
 @dataclass(frozen=True)
@@ -178,6 +437,7 @@ class DiRouteSelection:
     query: DiRouteQuery
     routes: Page[dict]
     hints: list[str]
+    relevance: Relevance = field(default_factory=Relevance)
 
 
 def _handler_matches(route: Mapping, handler: str) -> bool:
@@ -193,6 +453,7 @@ def di_deps(
     method: str | None,
     match: str,
     limit: int | None,
+    sites: Sites | None = None,
 ) -> DependencyListing | DiRouteSelection:
     routes = data["routes"]
     functions = data["dependency_functions"]
@@ -203,7 +464,8 @@ def di_deps(
             for dep_id, info in functions.items()
         ]
         rows.sort(key=lambda r: (r["name"], r["module"], r["id"]))
-        return DependencyListing(functions=page(rows, limit), route_count=len(routes))
+        found = relevance_of(route_scope(data, {REVERSE_DEPENDENCY}, ()), data["analysis_limitations"], sites)
+        return DependencyListing(functions=page(rows, limit), route_count=len(routes), relevance=found)
 
     query = DiRouteQuery(handler=handler, path=path, method=method, match=match)
     candidates = [
@@ -229,11 +491,14 @@ def di_deps(
                     slash_hint(path, match, (r["path"] for r in routes)),
                 ],
             )
-        return DiRouteSelection(query=query, routes=Page([], 0, 0), hints=hints)
+        missing = scoped(data, route_scope(data, {ROUTE_MISSING}, ()), sites)
+        return DiRouteSelection(query=query, routes=Page([], 0, 0), hints=hints, relevance=missing)
 
     visible, omitted = bounded(matches, limit)
     rows = [{**r, "all_dep_labels": _labels_for(r["all_deps"], labels)} for r in visible]
-    return DiRouteSelection(query=query, routes=Page(rows, len(matches), omitted), hints=[])
+    files = {functions[d]["file"] for r in visible for d in r["all_deps"] if functions.get(d, {}).get("file")}
+    found = scoped(data, route_scope(data, {DEPENDENCY}, visible, files), sites)
+    return DiRouteSelection(query=query, routes=Page(rows, len(matches), omitted), hints=[], relevance=found)
 
 
 # ── DI: di_reverse ───────────────────────────────────────────────
@@ -244,6 +509,7 @@ class UnknownDependency:
     dep_function: str
     suggestions: list[str]
     known_count: int
+    relevance: Relevance = field(default_factory=Relevance)
 
 
 @dataclass(frozen=True)
@@ -265,6 +531,7 @@ class DependencyUsage:
     query_name: str  # what was matched: the id, or the text before "("
     matched_on: str  # "id" | "name" | "alias"
     groups: list[DependencyGroup]
+    relevance: Relevance = field(default_factory=Relevance)
 
     @property
     def route_count(self) -> int:
@@ -328,7 +595,27 @@ def dep_via(route: Mapping, dep_id: str) -> tuple[str, Mapping | None]:
     return "transitive", None
 
 
-def di_reverse(data: Mapping, dep_function: str, *, limit: int | None) -> DependencyUsage | UnknownDependency:
+def dependency_path(functions: Mapping[str, Mapping], route: Mapping, dep_id: str) -> list[str]:
+    """The dependency ids from one a route declares to ``dep_id``, the target excluded: the way a
+    transitive use goes. Empty for a use the route declares itself."""
+    declared = [d["id"] for d in route["deps"]]
+    if dep_id in declared:
+        return []
+    paths: dict[str, list[str]] = {d: [d] for d in declared}
+    queue = list(declared)
+    for current in queue:
+        for sub in functions.get(current, {}).get("sub_deps", ()):
+            if sub == dep_id:
+                return paths[current]
+            if sub not in paths:
+                paths[sub] = [*paths[current], sub]
+                queue.append(sub)
+    return []
+
+
+def di_reverse(
+    data: Mapping, dep_function: str, *, limit: int | None, sites: Sites | None = None
+) -> DependencyUsage | UnknownDependency:
     functions = data["dependency_functions"]
     matched_on, query_name, ids = find_dependency_targets(functions, dep_function)
     if not ids:
@@ -341,48 +628,58 @@ def di_reverse(data: Mapping, dep_function: str, *, limit: int | None) -> Depend
             dep_function=dep_function,
             suggestions=close_names(query_name, known),
             known_count=len(functions),
+            relevance=scoped(data, route_scope(data, {REVERSE_DEPENDENCY}, ()), sites),
         )
 
     labels = dep_labels(functions)
     remaining = limit
     groups = []
+    shown: list[Mapping] = []
     for dep_id in ids:
-        using = []
+        using: list[tuple[Mapping, str, Mapping | None]] = []
         via_counts: dict[str, int] = {}
         for r in data["routes"]:
             if dep_id not in r["all_deps"]:
                 continue
             via, row = dep_via(r, dep_id)
             via_counts[via] = via_counts.get(via, 0) + 1
-            using.append(
-                {
-                    "method": r["method"],
-                    "path": r["path"],
-                    "handler": r["handler"],
-                    "handler_id": r["handler_id"],
-                    "file": r["file"],
-                    "line": r["line"],
-                    "via": via,
-                    "via_dep": row["display"] if row else None,
-                    "via_alias": row.get("alias") if row else None,
-                }
-            )
+            using.append((r, via, row))
         visible, omitted = bounded(using, remaining)
         if remaining is not None:
             remaining -= len(visible)
+        shown.extend(r for r, _via, _row in visible)
         info = functions[dep_id]
         groups.append(
             DependencyGroup(
                 target=dict(info),
                 sub_dep_labels=_labels_for(info["sub_deps"], labels),
                 transitive_labels=_labels_for(info["transitive_deps"], labels),
-                routes=visible,
+                routes=[
+                    {
+                        "method": r["method"],
+                        "path": r["path"],
+                        "handler": r["handler"],
+                        "handler_id": r["handler_id"],
+                        "file": r["file"],
+                        "line": r["line"],
+                        "via": via,
+                        "via_dep": row["display"] if row else None,
+                        "via_alias": row.get("alias") if row else None,
+                        "via_path": _labels_for(dependency_path(functions, r, dep_id), labels),
+                        "router": r["chain"][-1] if r["chain"] else None,
+                    }
+                    for r, via, row in visible
+                ],
                 route_count=len(using),
                 omitted=omitted,
                 via_counts=via_counts,
             )
         )
-    return DependencyUsage(dep_function=dep_function, query_name=query_name, matched_on=matched_on, groups=groups)
+    files = {functions[i]["file"] for i in ids if functions[i].get("file")}
+    found = scoped(data, route_scope(data, {REVERSE_DEPENDENCY}, shown, files), sites)
+    return DependencyUsage(
+        dep_function=dep_function, query_name=query_name, matched_on=matched_on, groups=groups, relevance=found
+    )
 
 
 # ── Routes: route_match ──────────────────────────────────────────
@@ -734,6 +1031,7 @@ class RouteSummary:
     complete: bool
     frontend_problem: str | None
     gaps: OrphanGaps = field(default_factory=OrphanGaps)
+    relevance: Relevance = field(default_factory=Relevance)
 
 
 @dataclass(frozen=True)
@@ -741,6 +1039,7 @@ class RouteMatches:
     query: RouteQuery
     matches: Page[dict]
     gaps: OrphanGaps = field(default_factory=OrphanGaps)
+    relevance: Relevance = field(default_factory=Relevance)
 
 
 @dataclass(frozen=True)
@@ -752,6 +1051,7 @@ class RouteOrphans:
     frontend: Page[dict]
     gaps: OrphanGaps = field(default_factory=OrphanGaps)
     string_referenced: Page[dict] = field(default_factory=lambda: Page([], 0, 0))
+    relevance: Relevance = field(default_factory=Relevance)
 
 
 @dataclass(frozen=True)
@@ -759,6 +1059,7 @@ class RouteNoMatch:
     query: RouteQuery
     hints: list[str]
     gaps: OrphanGaps = field(default_factory=OrphanGaps)
+    relevance: Relevance = field(default_factory=Relevance)
 
 
 @dataclass(frozen=True)
@@ -770,6 +1071,7 @@ class RouteFrontendMissing:
     backend: Page[dict]
     frontend_problem: str
     gaps: OrphanGaps = field(default_factory=OrphanGaps)
+    relevance: Relevance = field(default_factory=Relevance)
 
 
 def _frontend_paths(f: Mapping, match: str) -> tuple[str, ...]:
@@ -806,6 +1108,7 @@ def route_match(
     frontend_func: str | None,
     match: str,
     limit: int | None,
+    sites: Sites | None = None,
 ) -> RouteMatchResult:
     """Pairs that fit the query, else the orphans that fit it, else hints.
 
@@ -815,35 +1118,48 @@ def route_match(
     """
     unavailable = frontend_unavailable_diagnostic(data)
     if not path and not handler and not frontend_func:
-        return _route_summary(data, unavailable)
+        return _route_summary(data, unavailable, sites)
     query = RouteQuery(path=path, handler=handler, frontend_func=frontend_func, match=match)
     gaps = orphan_gaps(data)
     if unavailable is not None:
         backend = [r for r in _live_routes(data) if _orphan_matches_backend(r, query)]
+        shown = page(backend, limit)
+        kinds = {ROUTE_LIST} if shown.items else {ROUTE_LIST, ROUTE_MISSING}
         return RouteFrontendMissing(
             query=query,
-            backend=page(backend, limit),
+            backend=shown,
             frontend_problem=frontend_problem_text(unavailable),
             gaps=gaps,
+            relevance=scoped(data, route_scope(data, kinds, shown.items), sites),
         )
     pairs = [m for m in data["matches"] if _pair_matches(m, query)]
     if pairs:
-        return RouteMatches(query=query, matches=page(pairs, limit), gaps=gaps)
+        shown = page(pairs, limit)
+        rows = _backend_rows(data, (m["backend"] for m in shown.items))
+        frontend_files = {m["frontend"]["file"] for m in shown.items}
+        found = scoped(data, route_scope(data, {ROUTE}, rows, frontend_files), sites)
+        return RouteMatches(query=query, matches=shown, gaps=gaps, relevance=found)
     backend_orphans = [r for r in data["backend_only"] if _orphan_matches_backend(r, query)]
     named_orphans = [r for r in data["backend_only_string_referenced"] if _orphan_matches_backend(r, query)]
     frontend_orphans = [c for c in data["frontend_only"] if _orphan_matches_frontend(c, query)]
     if backend_orphans or named_orphans or frontend_orphans:
+        backend_page, named_page = page(backend_orphans, limit), page(named_orphans, limit)
+        frontend_page = page(frontend_orphans, limit)
+        rows = _backend_rows(data, [*backend_page.items, *named_page.items])
+        files = {c["file"] for c in frontend_page.items}
         return RouteOrphans(
             query=query,
-            backend=page(backend_orphans, limit),
-            frontend=page(frontend_orphans, limit),
+            backend=backend_page,
+            frontend=frontend_page,
             gaps=gaps,
-            string_referenced=page(named_orphans, limit),
+            string_referenced=named_page,
+            relevance=scoped(data, route_scope(data, {ROUTE_LIST}, rows, files), sites),
         )
-    return RouteNoMatch(query=query, hints=_route_no_match_hints(data, query), gaps=gaps)
+    missing = scoped(data, route_scope(data, {ROUTE_MISSING}, ()), sites)
+    return RouteNoMatch(query=query, hints=_route_no_match_hints(data, query), gaps=gaps, relevance=missing)
 
 
-def _route_summary(data: Mapping, unavailable: Mapping | None) -> RouteSummary:
+def _route_summary(data: Mapping, unavailable: Mapping | None, sites: Sites | None = None) -> RouteSummary:
     summary = dict(data["summary"])
     if unavailable is not None:
         summary.update(dict.fromkeys(FRONTEND_SUMMARY_KEYS))
@@ -852,6 +1168,7 @@ def _route_summary(data: Mapping, unavailable: Mapping | None) -> RouteSummary:
         complete=data["complete"],
         frontend_problem=frontend_problem_text(unavailable) if unavailable else None,
         gaps=orphan_gaps(data),
+        relevance=scoped(data, route_scope(data, {ROUTE_LIST}, ()), sites),
     )
 
 
@@ -897,16 +1214,25 @@ class UnmatchedRoutes:
     frontend: Page[dict] | None
     gaps: OrphanGaps = field(default_factory=OrphanGaps)
     string_referenced: Page[dict] | None = None
+    relevance: Relevance = field(default_factory=Relevance)
 
 
-def route_unmatched(data: Mapping, *, side: str, limit: int | None) -> UnmatchedRoutes:
+def route_unmatched(data: Mapping, *, side: str, limit: int | None, sites: Sites | None = None) -> UnmatchedRoutes:
     backend = named = None
     if side in ("backend", "both"):
         backend = page(list(data["backend_only"]), limit)
         named = page(list(data["backend_only_string_referenced"]), limit)
     frontend = page(list(data["frontend_only"]), limit) if side in ("frontend", "both") else None
+    shown = [*(backend.items if backend else ()), *(named.items if named else ())]
+    files = {c["file"] for c in frontend.items} if frontend else set()
+    scope = route_scope(data, {ROUTE_LIST}, _backend_rows(data, shown), files)
     return UnmatchedRoutes(
-        side=side, backend=backend, frontend=frontend, gaps=orphan_gaps(data), string_referenced=named
+        side=side,
+        backend=backend,
+        frontend=frontend,
+        gaps=orphan_gaps(data),
+        string_referenced=named,
+        relevance=scoped(data, scope, sites),
     )
 
 
@@ -929,6 +1255,11 @@ class JsxUsageResult:
         diagnostics = [p for p in self.problems if p.get("category")]
         limitations = [p for p in self.problems if not p.get("category")]
         return {"complete": self.complete, "diagnostics": diagnostics, "analysis_limitations": limitations}
+
+    @property
+    def relevance(self) -> Relevance:
+        scope = AnswerScope(frozenset({JSX_USAGE}), files=frozenset(u.file for u in self.usages.items))
+        return relevance_of(scope, self.analysis["analysis_limitations"])
 
 
 def problem_dicts(items: Iterable[Any]) -> list[dict[str, Any]]:
@@ -984,6 +1315,11 @@ class SymbolResolution:
         diagnostics = [p for p in self.problems if p.get("category")]
         limitations = [p for p in self.problems if not p.get("category")]
         return {"complete": self.complete, "diagnostics": diagnostics, "analysis_limitations": limitations}
+
+    @property
+    def relevance(self) -> Relevance:
+        scope = AnswerScope(frozenset({SYMBOL}), files=frozenset(row.candidate.file for row in self.candidates.items))
+        return relevance_of(scope, self.analysis["analysis_limitations"])
 
 
 def _problem_text(problem: Any) -> str | None:
