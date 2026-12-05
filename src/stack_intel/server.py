@@ -80,14 +80,21 @@ Name = Annotated[str, Field(min_length=1)]
 # Default row cap for list-heavy tools: an unbounded `get_db` reverse lookup or a
 # `<div>` usage scan runs to hundreds of KB, which buries the answer.
 DEFAULT_LIMIT = 50
-DEFAULT_LIMITS: Mapping[str, int] = {
-    "route_match": DEFAULT_LIMIT,
-    "route_unmatched": DEFAULT_LIMIT,
-    "di_deps": DEFAULT_LIMIT,
-    "di_reverse": DEFAULT_LIMIT,
-    "jsx_usage": DEFAULT_LIMIT,
-    "symbol_resolve": 20,
-    "doc_refs": DEFAULT_LIMIT,
+
+
+class DefaultLimit(int):
+    """A tool's default `limit`. It is the number a caller may also pass, but only this
+    object, which a caller who gave no `limit` is handed, gets the text budget."""
+
+
+DEFAULT_LIMITS: Mapping[str, DefaultLimit] = {
+    "route_match": DefaultLimit(DEFAULT_LIMIT),
+    "route_unmatched": DefaultLimit(DEFAULT_LIMIT),
+    "di_deps": DefaultLimit(DEFAULT_LIMIT),
+    "di_reverse": DefaultLimit(DEFAULT_LIMIT),
+    "jsx_usage": DefaultLimit(DEFAULT_LIMIT),
+    "symbol_resolve": DefaultLimit(20),
+    "doc_refs": DefaultLimit(DEFAULT_LIMIT),
 }
 # Characters a reply's text may take. It applies while `limit` is the tool's default; an explicit
 # `limit` gets exactly that many rows, and null gets every row.
@@ -104,7 +111,7 @@ TEXT_BUDGETS: Mapping[str, int] = {
 
 
 def _budget(tool: str, limit: int | None) -> int | None:
-    return TEXT_BUDGETS[tool] if limit == DEFAULT_LIMITS[tool] else None
+    return TEXT_BUDGETS[tool] if isinstance(limit, DefaultLimit) else None
 
 
 class _StrictServer(MCPServer):
@@ -208,9 +215,22 @@ def _runtime() -> AnalysisRuntime:
     return runtime
 
 
-def _sites(data: Mapping[str, Any]) -> limitation_sites.Sites:
-    """What the source says about the conditional mounts among ``data``'s limitations."""
-    return limitation_sites.read_sites(_runtime().repo_root, data.get("analysis_limitations") or ())
+# The conditions read for the DI and routes results last answered from, by the identity of the
+# result, which the entry keeps alive so no other result reuses it. A new analysis pushes out
+# the oldest entry.
+_conditions_of: dict[int, tuple[Mapping[str, Any], limitation_sites.Conditions]] = {}
+_CONDITIONS_KEPT = 2
+
+
+def _conditions(data: Mapping[str, Any]) -> limitation_sites.Conditions:
+    """The branches ``data``'s conditional routes and mount limitations sit under, read from the source once per analysis."""
+    found = _conditions_of.get(id(data))
+    if found is None:
+        found = (data, limitation_sites.read_conditions(_runtime().repo_root, queries.condition_places(data)))
+        _conditions_of[id(data)] = found
+        while len(_conditions_of) > _CONDITIONS_KEPT:
+            del _conditions_of[next(iter(_conditions_of))]
+    return found[1]
 
 
 # ── Responses, failures and argument validation ──────────────────────────
@@ -408,7 +428,7 @@ def di_deps(
             return _respond(refusal, output_format)
         data = _runtime().get_di()
         result = queries.di_deps(
-            data, handler=handler, path=path, method=method, match=match, limit=limit, sites=_sites(data)
+            data, handler=handler, path=path, method=method, match=match, limit=limit, conditions=_conditions(data)
         )
         return _respond(presenters.di_deps(result, budget=_budget("di_deps", limit)), output_format, data)
 
@@ -451,7 +471,7 @@ def di_reverse(
         if refusal := _refusal():
             return _respond(refusal, output_format)
         data = _runtime().get_di()
-        result = queries.di_reverse(data, dep_function, limit=limit, sites=_sites(data))
+        result = queries.di_reverse(data, dep_function, limit=limit, conditions=_conditions(data))
         return _respond(
             presenters.di_reverse(result, detail=detail, budget=_budget("di_reverse", limit)), output_format, data
         )
@@ -499,7 +519,13 @@ def route_match(
             return _respond(refusal, output_format)
         data = _runtime().get_routes()
         result = queries.route_match(
-            data, path=path, handler=handler, frontend_func=frontend_func, match=match, limit=limit, sites=_sites(data)
+            data,
+            path=path,
+            handler=handler,
+            frontend_func=frontend_func,
+            match=match,
+            limit=limit,
+            conditions=_conditions(data),
         )
         return _respond(presenters.route_match(result, budget=_budget("route_match", limit)), output_format, data)
 
@@ -533,7 +559,7 @@ def route_unmatched(
         data = rt.get_routes()
         if (frontend_problem := rt.routes_frontend_problem()) is not None:
             return _frontend_unavailable(frontend_problem, output_format)
-        result = queries.route_unmatched(data, side=side, limit=limit, sites=_sites(data))
+        result = queries.route_unmatched(data, side=side, limit=limit, conditions=_conditions(data))
         return _respond(
             presenters.route_unmatched(result, budget=_budget("route_unmatched", limit)), output_format, data
         )

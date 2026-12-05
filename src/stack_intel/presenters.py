@@ -139,11 +139,22 @@ def _location(lim: Mapping) -> str:
     return f"{file}:{line}" if file and line else str(file or "")
 
 
-def _group_label(kind: str, items: Sequence[tuple[Mapping, str | None]], *, phrased: bool = True) -> str:
-    """``kind at file:line (phrase)``, or ``kind ×3 at file:1, :5, other.py:2``."""
+def _distinct_places(items: Sequence[tuple[Mapping, str | None]]) -> list[tuple[Mapping, str | None]]:
+    seen: set[tuple] = set()
+    out = []
+    for lim, phrase in items:
+        key = (lim.get("kind"), lim.get("file"), lim.get("line"))
+        if key not in seen:
+            seen.add(key)
+            out.append((lim, phrase))
+    return out
+
+
+def _group_label(kind: str, items: Sequence[Mapping]) -> str:
+    """``kind at file:line``, or ``kind ×3 at file:1, :5, other.py:2``."""
     places: list[str] = []
     seen_file = None
-    for lim, _phrase in items[:_NOTE_LOCATIONS]:
+    for lim in items[:_NOTE_LOCATIONS]:
         file, line = lim.get("file"), lim.get("line")
         if file and line and file == seen_file:
             places.append(f":{line}")
@@ -153,48 +164,42 @@ def _group_label(kind: str, items: Sequence[tuple[Mapping, str | None]], *, phra
     more = f", +{len(items) - _NOTE_LOCATIONS}" if len(items) > _NOTE_LOCATIONS else ""
     count = f" ×{len(items)}" if len(items) > 1 else ""
     at = f" at {', '.join(places)}{more}" if places else ""
-    return f"{kind}{count}{at}{_phrase_suffix(items) if phrased else ''}"
-
-
-def _group_phrase(items: Sequence[tuple[Mapping, str | None]]) -> str | None:
-    phrases = {phrase for _lim, phrase in items if phrase}
-    return phrases.pop() if len(phrases) == 1 else None
-
-
-def _phrase_suffix(items: Sequence[tuple[Mapping, str | None]]) -> str:
-    phrase = _group_phrase(items)
-    return f" ({phrase})" if phrase else ""
+    return f"{kind}{count}{at}"
 
 
 def limitations_note(
     relevant: Sequence[Mapping], *, in_status: bool = True, phrases: Sequence[str | None] | None = None
 ) -> str:
     """One line, at most `NOTE_CHARS` long, naming the limitations that can affect the answer
-    (``phrases`` says more about one, by position); the rest of them are in `status`, and in the JSON."""
-    groups: dict[str, list[tuple[Mapping, str | None]]] = {}
+    (``phrases`` says more about one, by position); the rest of them are in `status`, and in the JSON.
+
+    Limitations of the same kind that a phrase tells apart are named apart, and kinds that share
+    a phrase share it: ``a at x:1 and b at x:2 (mounted only when F)``. Those a phrase says
+    something about, which belong to the route itself, come first."""
+    seen: set[tuple] = set()
+    groups: dict[tuple[str, str | None], list[Mapping]] = {}
     for lim, phrase in zip(relevant, phrases or [None] * len(relevant), strict=True):
-        groups.setdefault(str(lim.get("kind") or "?"), []).append((lim, phrase))
-    ordered = sorted(groups, key=lambda kind: _KIND_ORDER.get(kind, -1))
-    # Kinds that say the same thing about the branch they sit in share one phrase.
-    clusters: list[list[str]] = []
-    for kind in ordered:
-        phrase = _group_phrase(groups[kind])
-        if phrase and clusters and _group_phrase(groups[clusters[-1][0]]) == phrase:
-            clusters[-1].append(kind)
-        else:
-            clusters.append([kind])
+        place = (lim.get("kind"), lim.get("file"), lim.get("line"), phrase)
+        if place not in seen:
+            seen.add(place)
+            groups.setdefault((str(lim.get("kind") or "?"), phrase), []).append(lim)
+    ordered = sorted(groups, key=lambda key: (key[1] is None, _KIND_ORDER.get(key[0], -1)))
+    clusters: dict[str | tuple, list[tuple[str, str | None]]] = {}
+    for key in ordered:
+        clusters.setdefault(key[1] or key, []).append(key)
     labels = [
-        " and ".join(_group_label(kind, groups[kind], phrased=len(cluster) == 1) for kind in cluster)
-        + (_phrase_suffix(groups[cluster[0]]) if len(cluster) > 1 else "")
-        for cluster in clusters
+        " and ".join(_group_label(kind, groups[(kind, phrase)]) for kind, phrase in cluster)
+        + (f" ({cluster[0][1]})" if cluster[0][1] else "")
+        for cluster in clusters.values()
     ]
+    sizes = [sum(len(groups[key]) for key in cluster) for cluster in clusters.values()]
     where = "status" if in_status else "output_format='json'"
     kept = len(labels)
     while True:
-        hidden = sum(len(groups[kind]) for cluster in clusters[kept:] for kind in cluster)
+        hidden = sum(sizes[kept:])
         line = f"ⓘ may affect this answer: {'; '.join(labels[:kept])}{f'; {hidden} more in {where}' if hidden else ''}"
         if len(line) <= NOTE_CHARS or kept == 1:
-            return line if len(line) <= NOTE_CHARS else f"{line[: NOTE_CHARS - 1]}…"
+            return printable(line if len(line) <= NOTE_CHARS else f"{line[: NOTE_CHARS - 1]}…")
         kept -= 1
 
 
@@ -325,7 +330,12 @@ def omitted_note(
     """
     needed = total if limit_for_all is None else limit_for_all
     narrow = f", or narrow with {narrow_with}" if narrow_with else ""
-    return f"{indent}… {total - shown} more {noun}; pass limit={needed} (or null) to see all{narrow}"
+    left = total - shown
+    return f"{indent}… {left} more {noun if left != 1 else _singular(noun)}; pass limit={needed} (or null) to see all{narrow}"
+
+
+def _singular(noun: str) -> str:
+    return noun.removesuffix("es") if noun.endswith("ches") else noun.removesuffix("s")
 
 
 # What a reply reserves beyond its rows: the limitations line, a banner and the note that rows were left out.
@@ -390,17 +400,12 @@ def _with_alias(display: str, alias: str | None) -> str:
 
 
 def _mounted(relevance: queries.Relevance, row: Mapping[str, Any]) -> str:
-    """``  (mounted only when AGENTS_ENABLED)`` after a route on a conditional mount, else nothing."""
+    """``  (mounted only when FEATURE_X_ENABLED)`` after a route on a conditional mount, else nothing."""
     text = relevance.mount_text(row)
     return f"  ({text})" if text else ""
 
 
-# The fix for a limitation kind that can hide a route, when there is one, and how a reply
-# says that such limitations are why a lookup found nothing.
-_HIDING_FIXES = {
-    "unresolved_include": "run stack-intel capture, or set [backend.capture] file to the committed capture",
-    "library_capture_stale": "run stack-intel capture",
-}
+# How a reply says that limitations of a kind are why a lookup found nothing.
 _HIDING_SENTENCES = {
     "unresolved_include": (
         "{n} include is unresolved{where}, so its routes are missing",
@@ -419,16 +424,19 @@ def _hiding_sentence(relevance: queries.Relevance) -> tuple[str, frozenset[str]]
     if not groups:
         return "", frozenset()
     parts = []
-    for kind, items in groups.items():
-        where = _group_label(kind, [(lim, None) for lim in items]).partition(" at ")[2]
+    for kind, found in groups.items():
+        items = [lim for lim, _ in _distinct_places([(lim, None) for lim in found])]
+        where = _group_label(kind, items).partition(" at ")[2]
         singular, plural = _HIDING_SENTENCES.get(
             kind, (f"{{n}} {kind} limitation may hide it{{where}}", f"{{n}} {kind} limitations may hide it{{where}}")
         )
         parts.append(
             (singular if len(items) == 1 else plural).format(n=len(items), where=f" ({where})" if where else "")
         )
-    fixes = list(dict.fromkeys(fix for kind in groups if (fix := _HIDING_FIXES.get(kind))))
-    fix = f" Fix: {'; '.join(fixes)}." if fixes else ""
+    every = [lim for items in groups.values() for lim in items]
+    fixes = list(dict.fromkeys(printable(str(fix)) for lim in every if (fix := lim.get("fix"))))
+    only = "" if all(lim.get("fix") for lim in every) else " for the ones it applies to"
+    fix = f" Fix{only}: {'; '.join(fixes)}." if fixes else ""
     return f"{'; '.join(parts)}.{fix}", frozenset(groups)
 
 

@@ -1,134 +1,84 @@
-"""What the source says about the places conditional and deferred limitations point at.
+"""The branch a conditional route's mount sits under, read from the source.
 
-A `conditional_router_mount` or `conditional_import` limitation names a file
-and line but not the branch that makes the include conditional, nor which
-module it brings in. This reads those two facts from the source, so a reply
-can say "mounted only when AGENTS_ENABLED" and show a route the limitation
-that concerns it. Anything it cannot read is simply absent, and the reply then
-shows the limitation without the detail.
+The analysis lists the places that decide whether a route runs (an include or
+an import under a branch, the registration itself) by file and line, but not
+the `if` they sit under. This reads that test, so a reply can say "mounted only
+when FEATURE_X_ENABLED". A place it cannot read is absent from the result, and
+the reply then says only that the route is mounted conditionally.
 """
 
 from __future__ import annotations
 
 import ast
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
 from pathlib import Path
 
-from stack_intel import problems
 from stack_intel.file_reads import read_regular_text
+from stack_intel.terminal import printable
 
 # A condition longer than this is cut: it is a hint, the file and line are the evidence.
-_CONDITION_CHARS = 60
+CONDITION_CHARS = 60
 _ENV_ROOTS = frozenset({"os", "environ", "getenv"})
 
-
-@dataclass(frozen=True)
-class Site:
-    condition: str | None
-    modules: tuple[str, ...]
+# (file, line) -> the `if` tests the code there sits under, outermost first
+# (None: it sits under none).
+Conditions = Mapping[tuple[str, int], str | None]
 
 
-Sites = Mapping[tuple[str, int], Site]
-
-
-def site_of(sites: Sites, lim: Mapping) -> Site | None:
-    """The `Site` of a limitation, when it has a file and line and the source was read."""
-    file, line = lim.get("file"), lim.get("line")
-    return sites.get((file, line)) if isinstance(file, str) and isinstance(line, int) else None
-
-
-def read_sites(repo_root: Path, limitations: Iterable[Mapping]) -> dict[tuple[str, int], Site]:
-    """The `Site` of each mount-state limitation that has a file and line, by (file, line)."""
-    wanted: dict[str, list[tuple[str, int]]] = {}
-    for lim in limitations:
-        kind, file, line = lim.get("kind"), lim.get("file"), lim.get("line")
-        if (
-            isinstance(kind, str)
-            and kind in problems.MOUNT_STATE_KINDS
-            and isinstance(file, str)
-            and isinstance(line, int)
-        ):
-            wanted.setdefault(file, []).append((kind, line))
-    sites: dict[tuple[str, int], Site] = {}
-    for file, places in wanted.items():
+def read_conditions(repo_root: Path, positions: Iterable[tuple[str, int]]) -> dict[tuple[str, int], str | None]:
+    wanted: dict[str, set[int]] = {}
+    for file, line in positions:
+        wanted.setdefault(file, set()).add(line)
+    found: dict[tuple[str, int], str | None] = {}
+    for file, lines in wanted.items():
         try:
-            tree = ast.parse(read_regular_text(repo_root / file, repo_root, encoding="utf-8-sig"))
-        except OSError, UnicodeDecodeError, SyntaxError, ValueError:
+            source = read_regular_text(repo_root / file, repo_root, encoding="utf-8-sig")
+            tree = ast.parse(source)
+            parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+        except OSError, UnicodeDecodeError, SyntaxError, ValueError, RecursionError, MemoryError:
             continue
-        parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
-        bindings = _import_bindings(tree)
-        for kind, line in places:
-            node = _node_at(tree, kind, line)
-            if node is not None:
-                sites[(file, line)] = Site(_condition(parents, node), _modules(node, bindings))
-    return sites
+        nodes = _first_nodes(tree, lines)
+        for line, node in nodes.items():
+            try:
+                found[(file, line)] = _condition(source, parents, node)
+            except RecursionError, MemoryError:
+                continue
+    return found
 
 
-def _node_at(tree: ast.Module, kind: str, line: int) -> ast.AST | None:
-    wanted = (ast.Import, ast.ImportFrom) if kind == "conditional_import" else (ast.Call,)
+def _first_nodes(tree: ast.Module, lines: set[int]) -> dict[int, ast.AST]:
+    """The outermost call or import starting at each line."""
+    nodes: dict[int, ast.AST] = {}
     for node in ast.walk(tree):
-        if getattr(node, "lineno", None) != line or not isinstance(node, wanted):
-            continue
-        if isinstance(node, ast.Call) and not (
-            isinstance(node.func, ast.Attribute) and node.func.attr == "include_router"
-        ):
-            continue
-        return node
-    return None
+        line = getattr(node, "lineno", None)
+        if line in lines and line not in nodes and isinstance(node, ast.Call | ast.Import | ast.ImportFrom):
+            nodes[line] = node
+    return nodes
 
 
-def _import_bindings(tree: ast.Module) -> dict[str, tuple[str, ...]]:
-    """Each name an absolute import binds, with the modules it may stand for: a
-    name imported from a module is a submodule or a member of it."""
-    bindings: dict[str, tuple[str, ...]] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            for alias in node.names:
-                bindings[alias.asname or alias.name] = (node.module, f"{node.module}.{alias.name}")
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                bound = alias.asname or alias.name.split(".")[0]
-                bindings[bound] = (alias.name if alias.asname else bound,)
-    return bindings
-
-
-def _modules(node: ast.AST, bindings: Mapping[str, tuple[str, ...]]) -> tuple[str, ...]:
-    if isinstance(node, ast.ImportFrom):
-        if node.level or not node.module:
-            return ()
-        return (node.module, *(f"{node.module}.{alias.name}" for alias in node.names))
-    if isinstance(node, ast.Import):
-        return tuple(alias.name for alias in node.names)
-    if isinstance(node, ast.Call):
-        child = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "router"), None)
-        while isinstance(child, ast.Attribute):
-            child = child.value
-        if isinstance(child, ast.Name):
-            return bindings.get(child.id, ())
-    return ()
-
-
-def _condition(parents: Mapping[ast.AST, ast.AST], node: ast.AST) -> str | None:
-    """The `if` tests the node sits under, outermost first, as the text a reader wants."""
+def _condition(source: str, parents: Mapping[ast.AST, ast.AST], node: ast.AST) -> str | None:
     tests: list[str] = []
     child, parent = node, parents.get(node)
     while parent is not None:
         if isinstance(parent, ast.If) and child is not parent.test:
-            text = _test_text(parent.test)
+            text = _test_text(source, parent.test)
             tests.append(f"not {text}" if any(child is s for s in parent.orelse) else text)
         child, parent = parent, parents.get(parent)
-    return " and ".join(reversed(tests)) or None
+    return _short(" and ".join(reversed(tests))) if tests else None
 
 
-def _test_text(test: ast.expr) -> str:
-    """The environment variable names when the test only reads them, else the test's source, cut short."""
+def _short(text: str) -> str:
+    text = printable(" ".join(text.split()))
+    return text if len(text) <= CONDITION_CHARS else f"{text[: CONDITION_CHARS - 1]}…"
+
+
+def _test_text(source: str, test: ast.expr) -> str:
+    """The environment variable names when the test only reads them, else the test as written."""
     reads = {name for call in ast.walk(test) if (name := _env_read(call)) is not None}
     roots = {n.id for n in ast.walk(test) if isinstance(n, ast.Name)}
     if reads and roots <= _ENV_ROOTS:
         return " and ".join(sorted(reads))
-    text = ast.unparse(test)
-    return text if len(text) <= _CONDITION_CHARS else f"{text[: _CONDITION_CHARS - 1]}…"
+    return ast.get_source_segment(source, test) or "?"
 
 
 def _env_read(node: ast.AST) -> str | None:
