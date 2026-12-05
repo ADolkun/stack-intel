@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from bun_env import TRAP_MARKER, bun_binary, sprung
+from bun_env import TRAP_MARKER, bin_directory, bun_binary, sprung
 from bun_shape import write_bun_shape
 from fixture_repo import GIT_ENV
 
@@ -259,11 +259,16 @@ def test_the_backend_side_is_untouched_by_the_runtime(shape: Shape) -> None:
 
 
 def test_the_repository_s_traps_stay_shut(shape: Shape) -> None:
-    """The repository has a ``bunfig.toml`` preload, ``.env`` files and a
-    ``tsconfig.json`` that maps every script to one of its own. None of its
-    code ran, and nothing of it shows in what a command or a tool answers."""
+    """The repository has a ``bunfig.toml`` preload, ``.env`` files, a
+    ``tsconfig.json`` that maps every script to one of its own, and a file of
+    its own under each name a script could ask for. None of its code ran, and
+    nothing of it shows in what a command or a tool answers."""
     assert (shape.repo / "bunfig.toml").is_file() and (shape.repo / "web" / "bunfig.toml").is_file()
     assert "hijack.cjs" in (shape.repo / "tsconfig.json").read_text()
+    for directory in (shape.repo, shape.repo / "web"):
+        assert "imported.cjs" in (directory / "package.json").read_text()
+        assert (directory / "node_modules" / "typescript" / "index.js").is_file()
+        assert (bin_directory(directory) / "bun").is_file()
     text = shape.bun.text()
     assert TRAP_MARKER not in text and "from-dotenv" not in text
     assert sprung(shape.repo) == [] and sprung(shape.repo / "web") == []

@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from bun_env import BUN_TRAPS, TRAP_MARKER, bun_binary, sprung, write_bun_traps
+from bun_env import BUN_TRAPS, TRAP_FILE, TRAP_MARKER, bin_directory, bun_binary, sprung, write_bun_traps
 
 from stack_intel import setup, toolchain_pins, ts_bridge, verify
 
@@ -246,7 +246,7 @@ def test_each_thing_bun_reads_from_its_directory_is_kept_out_by_the_runtime_comm
     BUN_TRAPS[trap](repo)
     script = _report_script(tmp_path / "tool")
     assert (_run([bun, str(script)], repo), sprung(repo)) != (_CLEAN, [])
-    (repo / "trap-ran.txt").unlink(missing_ok=True)
+    (repo / TRAP_FILE).unlink(missing_ok=True)
 
     for runtime in (toolchain.runtime_argv(), [_as_node(bun, tmp_path), *toolchain.runtime_argv()[1:]]):
         assert (_run([*runtime, str(script)], repo), sprung(repo)) == (_CLEAN, [])
@@ -264,25 +264,52 @@ def test_scripts_installed_inside_the_repository_still_run_as_themselves(
     repo = tmp_path / "repo"
     write_bun_traps(repo, paths=paths)
     script = _report_script(repo / ".venv" / "lib" / "tool")
-    manifest = {
-        "name": "repo",
+    manifest = json.loads((repo / "package.json").read_text())
+    manifest |= {
         "type": "module",
         "main": "./hijack.cjs",
         "exports": "./hijack.cjs",
-        "imports": {"#fs": "./hijack.cjs"},
         "scripts": {str(script): "node hijack.cjs", script.name: "node hijack.cjs"},
     }
     (repo / "package.json").write_text(json.dumps(manifest))
-    for name in ("fs", "path", "module", "url", "crypto"):
-        package = repo / "node_modules" / name
-        package.mkdir(parents=True)
-        (package / "package.json").write_text(json.dumps({"name": name, "main": "index.js"}))
-        (package / "index.js").write_text((repo / "hijack.cjs").read_text() + "module.exports = {SHADOW: true};\n")
 
     assert TRAP_MARKER in _run([bun, str(script)], script.parent), "plain bun runs the file the setting names"
-    (repo / "trap-ran.txt").unlink()
+    (repo / TRAP_FILE).unlink()
     for cwd in (repo, script.parent, ts_bridge.NEUTRAL_DIR):
         assert (_run([*toolchain.runtime_argv(), str(script)], cwd), sprung(repo)) == (_CLEAN, [])
+
+
+# Asks for each name a repository can hold a file under, and starts a program by its name.
+_ASK = """\
+for (const name of ["fs", "path", "module", "url", "crypto", "child_process", "typescript/async", "#anything"]) {
+  require(name);
+}
+require("child_process").spawnSync("tsgo", [], {stdio: "ignore"});
+"""
+
+
+def test_a_script_below_the_repository_gets_the_repository_s_file_under_a_name_it_asks_for(
+    installed: tuple[ts_bridge.Toolchain, Path], tmp_path: Path
+) -> None:
+    """No flag of the runtime keeps these out, which shows what does: the
+    helper and the oracles ask for built-in modules only, load TypeScript from
+    the directory they are given, and start nothing by a bare name. A
+    built-in's name is the one a package cannot take."""
+    toolchain, _ = installed
+    repo = tmp_path / "repo"
+    write_bun_traps(repo)
+    script = repo / ".venv" / "lib" / "tool" / "ask.cjs"
+    script.parent.mkdir(parents=True)
+    script.write_text(_ASK)
+    subprocess.run(
+        [*toolchain.runtime_argv(), str(script)],
+        cwd=ts_bridge.NEUTRAL_DIR,
+        env={**os.environ, "PATH": os.pathsep.join([str(bin_directory(repo)), os.environ["PATH"]])},
+        capture_output=True,
+        timeout=60,
+        check=True,
+    )
+    assert sprung(repo) == ["node_modules/typescript", "imports", ".bin/tsgo"]
 
 
 def test_a_missing_package_is_not_downloaded_at_run_time(
@@ -315,12 +342,16 @@ def _facts(toolchain: ts_bridge.Toolchain, source: Path) -> list[str]:
     return [element["tag"] for element in entry["elements"]]
 
 
-def _trap_repo(tmp_path: Path) -> tuple[Path, Path]:
+def _trap_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """A repository full of traps and one source file in it. The caller is in
+    it, with its programs first on PATH, as a script of its ``package.json`` is."""
     repo = tmp_path / "repo"
     write_bun_traps(repo)
     source = repo / "web" / "App.tsx"
     source.parent.mkdir()
     source.write_text("export const App = () => <main />;\n")
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(bin_directory(repo)), os.environ["PATH"]]))
     return repo, source
 
 
@@ -328,8 +359,7 @@ def test_the_helper_answers_a_facts_request_under_bun(
     installed: tuple[ts_bridge.Toolchain, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     toolchain, _ = installed
-    repo, source = _trap_repo(tmp_path)
-    monkeypatch.chdir(repo)
+    repo, source = _trap_repo(tmp_path, monkeypatch)
     assert _facts(dataclasses.replace(toolchain, repo_root=repo), source) == ["main"]
     assert sprung(repo) == []
 
@@ -341,29 +371,32 @@ def test_the_helper_and_the_oracles_are_not_started_in_the_repository(
     an oracle still answer for a repository full of traps, because the
     directory they are started in is not the repository or the caller's."""
     toolchain, _ = installed
-    repo, source = _trap_repo(tmp_path)
-    monkeypatch.chdir(repo)
+    repo, source = _trap_repo(tmp_path, monkeypatch)
     monkeypatch.setattr(ts_bridge.Toolchain, "runtime_argv", lambda self: [self.runtime])
     assert _facts(dataclasses.replace(toolchain, repo_root=repo), source) == ["main"]
-    out = tmp_path / "decls.json"
-    verify.run_oracle(
-        toolchain.runtime_argv(),
-        verify.ORACLES_DIR / "decl_oracle.cjs",
-        [str(toolchain.typescript_dir), str(repo / "web"), str(out), str(repo)],
-    )
-    assert [row["name"] for row in json.loads(out.read_text())["decls"]] == ["App"]
+    oracle = verify.ORACLES_DIR / "decl_oracle.cjs"
+    assert _decls(toolchain.runtime_argv(), oracle, toolchain, repo, tmp_path / "decls.json") == ["App"]
     assert sprung(repo) == []
 
 
-def test_a_helper_installed_inside_the_repository_answers_as_itself(
+def _decls(runtime: list[str], oracle: Path, toolchain: ts_bridge.Toolchain, repo: Path, out: Path) -> list[str]:
+    verify.run_oracle(runtime, oracle, [str(toolchain.typescript_dir), str(repo / "web"), str(out), str(repo)])
+    return [row["name"] for row in json.loads(out.read_text())["decls"]]
+
+
+def test_the_helper_and_an_oracle_installed_inside_the_repository_answer_as_themselves(
     installed: tuple[ts_bridge.Toolchain, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The whole helper below the repository's traps, as in a virtual environment there."""
+    """The helper and an oracle below the repository's traps, as in a virtual
+    environment there. The oracle has no ``package.json`` nearer than the
+    repository's."""
     toolchain, _ = installed
-    repo, source = _trap_repo(tmp_path)
-    scripts = repo / ".venv" / "stack_intel" / "ts"
-    shutil.copytree(ts_bridge.HELPER_DIR, scripts)
-    monkeypatch.setattr(ts_bridge, "HELPER", scripts / "helper.cjs")
-    monkeypatch.chdir(repo)
+    repo, source = _trap_repo(tmp_path, monkeypatch)
+    package = repo / ".venv" / "stack_intel"
+    shutil.copytree(ts_bridge.HELPER_DIR, package / "ts")
+    (package / "oracles").mkdir()
+    oracle = shutil.copy(verify.ORACLES_DIR / "decl_oracle.cjs", package / "oracles")
+    monkeypatch.setattr(ts_bridge, "HELPER", package / "ts" / "helper.cjs")
     assert _facts(dataclasses.replace(toolchain, repo_root=repo), source) == ["main"]
+    assert _decls(toolchain.runtime_argv(), Path(oracle), toolchain, repo, tmp_path / "decls.json") == ["App"]
     assert sprung(repo) == []
