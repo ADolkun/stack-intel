@@ -18,7 +18,7 @@ from fact_cache_repo import BACKEND_LAYOUT, EXTRA, ITEMS, MAIN, TOOL, Checkout, 
 from fixture_repo import hermetic_git
 from mcp_fixtures import CONFIG_FILE
 
-from stack_intel import agent_card, analysis_runtime, doc_check, doc_regions, fact_store, ts_bridge
+from stack_intel import agent_card, analysis_runtime, doc_check, doc_regions, fact_store, repo_files, ts_bridge
 
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
 
@@ -497,3 +497,22 @@ def test_a_marker_problem_is_read_from_the_store_as_it_was_computed(checkout: Ch
     assert counts.doc_facts == 0
     assert ("AGENTS.md", "region") in findings(cold)
     assert checkout.check().out == cold.out == checkout.uncached().out
+
+
+def test_one_check_asks_git_for_the_file_list_once(checkout: Checkout, monkeypatch: pytest.MonkeyPatch) -> None:
+    listings: list[Path] = []
+    real = repo_files._list_repo_files
+
+    def listing(root: Path) -> repo_files.RepoFiles:
+        listings.append(root)
+        return real(root)
+
+    monkeypatch.setattr(repo_files, "_list_repo_files", listing)
+    checkout.check("AGENTS.md")
+    assert listings == [checkout.root]
+    checkout.check()
+    assert listings == [checkout.root] * 2
+    with checkout.process() as runtime:
+        runtime.get_doc_report()
+        runtime.get_agent_report()
+    assert len(listings) > 3, "outside one check every caller lists again"

@@ -46,7 +46,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 
-from stack_intel import analysis_runtime, doc_presenters, doc_queries, presenters
+from stack_intel import analysis_runtime, doc_presenters, doc_queries, presenters, repo_files
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile, NotConfigured
 from stack_intel.terminal import printable
@@ -125,13 +125,14 @@ def check(
             )
             return EXIT_CANNOT_RUN
         config_path: str | None = None
-        try:
-            report = (runtime.get_doc_report() if files is None else runtime.get_doc_report(files)).report
-        except NotConfigured as exc:
-            if exc.tables != ("docs",):
-                raise
-            report, config_path = None, exc.config
-        agents = runtime.get_agent_report()
+        with repo_files.one_listing():
+            try:
+                report = (runtime.get_doc_report() if files is None else runtime.get_doc_report(files)).report
+            except NotConfigured as exc:
+                if exc.tables != ("docs",):
+                    raise
+                report, config_path = None, exc.config
+            agents = runtime.get_agent_report()
         if files is not None:
             named = set(files)
             agents = dataclasses.replace(

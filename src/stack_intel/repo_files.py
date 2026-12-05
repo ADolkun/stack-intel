@@ -23,8 +23,10 @@ import dataclasses
 import os
 import posixpath
 import subprocess
+import threading
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Generator, Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -312,8 +314,42 @@ def _staged_recursive(repo_root: Path, top: list[tuple[str, str]]) -> list[tuple
     return _staged_by_hand(repo_root)
 
 
+_one_listing_lock = threading.Lock()
+_one_listing_users = 0
+_one_listing: dict[Path, RepoFiles] = {}
+
+
+@contextmanager
+def one_listing() -> Generator[None]:
+    """Inside the block, ``list_repo_files`` asks git once per repository and
+    every caller gets that listing: one check reads the docs, the symbol index
+    and the agent files from the same view of the checkout, and a listing is
+    four git processes. Blocks nest, and the listing is dropped when the
+    outermost one ends."""
+    global _one_listing_users
+    with _one_listing_lock:
+        _one_listing_users += 1
+    try:
+        yield
+    finally:
+        with _one_listing_lock:
+            _one_listing_users -= 1
+            if not _one_listing_users:
+                _one_listing.clear()
+
+
 def list_repo_files(repo_root: Path) -> RepoFiles:
     """List the checkout's git-visible paths. Raises ``RepoFilesError``."""
+    with _one_listing_lock:
+        if not _one_listing_users:
+            held = None
+        elif (held := _one_listing.get(repo_root)) is None:
+            # Listed under the lock, so a second thread waits for this listing instead of asking git again.
+            held = _one_listing[repo_root] = _list_repo_files(repo_root)
+    return held if held is not None else _list_repo_files(repo_root)
+
+
+def _list_repo_files(repo_root: Path) -> RepoFiles:
     top = _staged(_run_git(repo_root, "ls_tracked_top"))
     recursive = _staged_recursive(repo_root, top)
     untracked = _split_z(_run_git(repo_root, "ls_untracked"))

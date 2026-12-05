@@ -63,7 +63,7 @@ from stack_intel.config import (
     PagesConfig,
 )
 from stack_intel.file_reads import read_regular_file
-from stack_intel.repo_files import ProbeLog, RepoFiles, RepoFilesError
+from stack_intel.repo_files import ProbeLog, RepoFiles, RepoFilesError, one_listing
 from stack_intel.ts_bridge import Toolchain, ToolchainProblem, ToolchainUnavailable
 
 PACKAGE_DIR = loaded_code.PACKAGE_DIR
@@ -1655,7 +1655,7 @@ class AnalysisRuntime:
         The full report is kept in memory and returned again while nothing it
         was built from has changed (`_ReportInputs`).
         """
-        with self._lock:
+        with self._lock, one_listing():
             from stack_intel import agent_files, agent_json, doc_refs
 
             config = self.config("doc_refs")
@@ -1683,7 +1683,7 @@ class AnalysisRuntime:
             needs_routes, needs_symbols = (True, True) if only is None else index.needs(files, doc_config, only)
             needs_symbols = needs_symbols or symbols
             di = self._doc_di(config, files.files) if config.backend is not None and needs_routes else _NO_DI
-            symbols, symbol_problems, frontend_problems, frontend_available = (
+            symbol_rows, symbol_problems, frontend_problems, frontend_available = (
                 self._doc_symbols(config) if needs_symbols else ([], [], [], True)
             )
 
@@ -1706,7 +1706,7 @@ class AnalysisRuntime:
                         di["routes"],
                         di["unmounted_routes"],
                         route_gaps,
-                        symbols,
+                        symbol_rows,
                         frontend_available,
                         doc_config,
                         list(dict.fromkeys(extra)),
