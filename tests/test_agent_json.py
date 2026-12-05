@@ -10,7 +10,7 @@ from fake_repo_files import repo_files_on_disk
 from fixture_repo import write
 
 from stack_intel import agent_files
-from stack_intel.agent_json import strip_jsonc
+from stack_intel.agent_json import _input_refs, strip_jsonc
 from stack_intel.config import AgentsConfig
 
 
@@ -293,6 +293,29 @@ def test_deep_nesting_does_not_crash_the_check(tmp_path: Path, rel: str, text: s
     write(tmp_path / rel, text)
     # Whether the parser reaches its recursion limit depends on the platform's stack.
     assert lines(tmp_path) in ([], parsed)
+
+
+def test_input_references_are_found_in_json_nested_past_the_recursion_limit() -> None:
+    value: object = ["${input:deep}"]
+    for _ in range(100_000):
+        value = [value, {"k": "${input:next}"}]
+    refs = _input_refs({"env": value})
+    assert (refs[0], refs[1], len(refs)) == ("deep", "next", 100_001)
+    assert _input_refs({"a": ["${input:one}", {"b": "${input:two}"}], "c": "${input:three}"}) == ["one", "two", "three"]
+
+
+def test_an_input_reference_in_deeply_nested_server_env_is_checked(tmp_path: Path) -> None:
+    depth = 2_000
+    env = "[" * depth + '"${input:token}"' + "]" * depth
+    write(
+        tmp_path / ".vscode/mcp.json",
+        '{"servers": {"a": {"type": "stdio", "command": "x", "env": {"K": ' + env + "}}}}",
+    )
+    # Whether the parser reaches its recursion limit depends on the platform's stack.
+    assert lines(tmp_path) in (
+        [],
+        [".vscode/mcp.json:1: MCP server 'a' uses ${input:token} but 'inputs' has no entry with id 'token'"],
+    )
 
 
 # ── .github/hooks ────────────────────────────────────────────────────────
