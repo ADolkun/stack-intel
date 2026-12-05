@@ -977,6 +977,65 @@ def test_an_unmatched_call_under_the_prefix_shows_the_include_on_the_frontend_si
     assert UNRESOLVED_LINE not in mcp_server.route_unmatched(side="backend")
 
 
+def not_confirmed(line: int) -> str:
+    return f"Not confirmed: a call here may have a route (pkg/main.py:{line} (unresolved_include))"
+
+
+NOT_CONFIRMED = not_confirmed(7)
+
+DYNAMIC_PREFIX = {
+    "pkg/main.py": FASTAPI
+    + """\
+import auth_lib
+import settings
+
+app = FastAPI()
+app.include_router(auth_lib.router, prefix=settings.PREFIX)
+""",
+}
+
+
+def test_the_not_found_text_for_a_path_outside_the_prefix_does_not_name_the_include(server: SimpleNamespace) -> None:
+    real_app(server, PREFIXED)
+    assert "1 include is unresolved" in mcp_server.route_match(path="/auth/none")
+    assert "unresolved" not in mcp_server.route_match(path="/authz/none")
+
+
+def test_a_note_for_a_call_under_the_prefix_names_the_include(server: SimpleNamespace) -> None:
+    real_app(server, PREFIXED, "/other/b", "/auth/a")
+    assert NOT_CONFIRMED in mcp_server.route_unmatched(side="frontend")
+    assert NOT_CONFIRMED in mcp_server.route_match(path="/auth/a")
+
+
+def test_a_note_for_a_call_outside_the_prefix_does_not_name_the_include(server: SimpleNamespace) -> None:
+    real_app(server, PREFIXED, "/other/b")
+    unmatched = mcp_server.route_unmatched(side="frontend")
+    assert "unresolved_include" not in unmatched
+    assert unmatched.startswith("Frontend-only calls (1):")
+    assert "unresolved_include" not in mcp_server.route_match(path="/other/b")
+    payload = j(mcp_server.route_unmatched(side="frontend", output_format="json"))
+    assert payload["frontend_only_confirmed"] is True
+    assert payload["frontend_only_gaps"] == []
+
+
+def test_the_backend_list_keeps_the_include_because_a_missing_route_may_be_anywhere_under_it(
+    server: SimpleNamespace,
+) -> None:
+    real_app(server, PREFIXED, "/other/b")
+    assert "May be incomplete: a route with no caller may be missing here (pkg/main.py:7" in mcp_server.route_unmatched(
+        side="backend"
+    )
+
+
+def test_an_include_with_no_known_prefix_is_named_for_every_call(server: SimpleNamespace) -> None:
+    real_app(server, DYNAMIC_PREFIX, "/other/b", "/auth/a")
+    unmatched = mcp_server.route_unmatched(side="frontend")
+    assert not_confirmed(6) in unmatched
+    assert not_confirmed(6) in mcp_server.route_match(path="/other/b")
+    assert not_confirmed(6) in mcp_server.route_match(path="/auth/a")
+    assert "1 include is unresolved" in mcp_server.route_match(path="/anything/none")
+
+
 @pytest.mark.parametrize(
     ("path", "prefix", "expected"),
     [

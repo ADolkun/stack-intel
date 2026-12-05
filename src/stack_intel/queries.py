@@ -17,7 +17,7 @@ from __future__ import annotations
 import difflib
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from stack_intel import problems, route_paths, route_strings
@@ -907,6 +907,7 @@ ROUTE_STRING_GAPS: Mapping[str, frozenset[str]] = {
 UP, DOWN = "up", "down"
 _RISES, _FALLS, _EITHER = frozenset({UP}), frozenset({DOWN}), frozenset({UP, DOWN})
 _ROUTE_FIGURES = ("matched_routes", "matched_calls", "match_rows", "backend_only", "frontend_only", "coverage_pct")
+_ALL_FIGURES = ("backend_routes", *_ROUTE_FIGURES)
 
 # Which way each effect can move each summary figure from the analysis to the
 # app. Starlette serves a request from the first route that matches, so a route
@@ -994,6 +995,7 @@ def _gap_row(problem: Mapping) -> dict[str, Any]:
 class Gap:
     row: dict
     effects: frozenset[str]
+    prefix: str | None = None
 
     def moves(self, figure: str) -> frozenset[str]:
         return frozenset().union(*(FIGURE_MOVES[e].get(figure, frozenset()) for e in self.effects))
@@ -1005,16 +1007,53 @@ class OrphanGaps:
 
     An orphan list is confirmed when no finding can take an entry off it, and
     complete when none can add one. A backend route some string names is never
-    on the backend-only list (`route_strings.name_orphans`)."""
+    on the backend-only list (`route_strings.name_orphans`).
+
+    A finding with a ``prefix`` (an unresolved include) only moves what lies
+    under it. For a figure, ``down_paths`` are the paths of the entries the
+    finding could take off the list and ``up_paths`` the paths it could add;
+    a finding whose prefix covers none of them is left out of that direction.
+    A figure with no paths is not narrowed."""
 
     found: tuple[Gap, ...] = ()
+    down_paths: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    up_paths: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+
+    def about(self, paths: Iterable[str] | None) -> OrphanGaps:
+        """These findings for an answer about ``paths`` (None: about no path), in every figure."""
+        if paths is None:
+            return self
+        every = dict.fromkeys(_ALL_FIGURES, tuple(paths))
+        return replace(self, down_paths=every, up_paths=every)
+
+    def narrowed(self, down: Mapping[str, Iterable[str]], up: Mapping[str, Iterable[str]]) -> OrphanGaps:
+        return replace(
+            self,
+            down_paths={f: tuple(p) for f, p in down.items()},
+            up_paths={f: tuple(p) for f, p in up.items()},
+        )
+
+    def _moves_of(self, gap: Gap, figure: str) -> frozenset[str]:
+        moves = gap.moves(figure)
+        if gap.prefix is None:
+            return moves
+        for direction, by_figure in ((DOWN, self.down_paths), (UP, self.up_paths)):
+            paths = by_figure.get(figure)
+            if paths is not None and not any(path_under_prefix(p, gap.prefix) for p in paths):
+                moves -= {direction}
+        return moves
 
     def moves(self, figure: str) -> frozenset[str]:
-        return frozenset().union(*(g.moves(figure) for g in self.found))
+        return frozenset().union(*(self._moves_of(g, figure) for g in self.found))
 
     def rows(self, figure: str, direction: str | None = None) -> list[dict]:
         """The findings that can move ``figure`` (in ``direction``, if given)."""
-        return [g.row for g in self.found if (direction in g.moves(figure) if direction else g.moves(figure))]
+        rows = []
+        for gap in self.found:
+            moves = self._moves_of(gap, figure)
+            if direction in moves if direction else moves:
+                rows.append(gap.row)
+        return rows
 
     def effects(self, figures: Iterable[str]) -> dict[str, list[dict]]:
         """The findings that can move any of ``figures``, by effect, in `FIGURE_MOVES` order."""
@@ -1075,7 +1114,8 @@ def orphan_gaps(data: Mapping) -> OrphanGaps:
         kind = problem.get("kind")
         side = _GAPS_BY_STAGE.get(problem.get("stage") or "", BACKEND_ROUTE_GAPS)
         if kind in side:
-            found.append(Gap(_gap_row(problem), side[kind]))
+            prefix = problem.get("prefix") if kind == "unresolved_include" else None
+            found.append(Gap(_gap_row(problem), side[kind], prefix))
     if named := len(data.get("backend_only_string_referenced") or ()):
         row = {
             "kind": "backend_only_string_referenced",
@@ -1200,16 +1240,13 @@ def route_match(
         backend = [r for r in _live_routes(data) if _orphan_matches_backend(r, query)]
         shown = page(backend, limit)
         kinds = {ROUTE_LIST} if shown.items else {ROUTE_LIST, ROUTE_MISSING}
+        paths = _asked(query, [r["path"] for r in backend])
         return RouteFrontendMissing(
             query=query,
             backend=shown,
             frontend_problem=frontend_problem_text(unavailable),
-            gaps=gaps,
-            relevance=scoped(
-                data,
-                route_scope(data, kinds, shown.items, paths=_asked(query, [r["path"] for r in backend])),
-                conditions,
-            ),
+            gaps=gaps.about(paths),
+            relevance=scoped(data, route_scope(data, kinds, shown.items, paths=paths), conditions),
         )
     pairs = [m for m in data["matches"] if _pair_matches(m, query)]
     if pairs:
@@ -1218,7 +1255,7 @@ def route_match(
         frontend_files = {m["frontend"]["file"] for m in shown.items}
         paths = _asked(query, [m["backend"]["path"] for m in pairs])
         found = scoped(data, route_scope(data, {ROUTE}, rows, frontend_files, paths), conditions)
-        return RouteMatches(query=query, matches=shown, gaps=gaps, relevance=found)
+        return RouteMatches(query=query, matches=shown, gaps=gaps.about(paths), relevance=found)
     backend_orphans = [r for r in data["backend_only"] if _orphan_matches_backend(r, query)]
     named_orphans = [r for r in data["backend_only_string_referenced"] if _orphan_matches_backend(r, query)]
     frontend_orphans = [c for c in data["frontend_only"] if _orphan_matches_frontend(c, query)]
@@ -1232,12 +1269,15 @@ def route_match(
             query=query,
             backend=backend_page,
             frontend=frontend_page,
-            gaps=gaps,
+            gaps=gaps.about(paths),
             string_referenced=named_page,
             relevance=scoped(data, route_scope(data, {ROUTE_LIST}, rows, files, paths), conditions),
         )
-    missing = scoped(data, route_scope(data, {ROUTE_MISSING}, (), paths=_asked(query, [])), conditions)
-    return RouteNoMatch(query=query, hints=_route_no_match_hints(data, query), gaps=gaps, relevance=missing)
+    paths = _asked(query, [])
+    missing = scoped(data, route_scope(data, {ROUTE_MISSING}, (), paths=paths), conditions)
+    return RouteNoMatch(
+        query=query, hints=_route_no_match_hints(data, query), gaps=gaps.about(paths), relevance=missing
+    )
 
 
 def _asked(query: RouteQuery, found: Sequence[str]) -> list[str] | None:
@@ -1325,7 +1365,9 @@ def route_unmatched(
         side=side,
         backend=backend,
         frontend=frontend,
-        gaps=orphan_gaps(data),
+        gaps=orphan_gaps(data).narrowed(
+            {"frontend_only": calls}, {"frontend_only": [c["path"] for c in data["frontend_calls"]]}
+        ),
         string_referenced=named,
         relevance=scoped(data, scope, conditions),
     )
