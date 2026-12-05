@@ -13,7 +13,6 @@ const {
   lineColumn,
   lineIndex,
   lineStarts,
-  truncate,
   unwrap,
   wellFormed,
 } = require("./common.cjs");
@@ -25,7 +24,32 @@ const SURROGATE_RE = /[\uD800-\uDFFF]/;
 const FIRST_LINE_RE = /\r\n|\r|\n/;
 // Whitespace and comments between the last decorator and the declaration proper.
 const COMMENT_RE = /\/\*[\s\S]*?\*\/|\/\/[^\n\r\u2028\u2029]*/g;
+// What a header's text is tidied of: comments, trailing commas, and padding inside parentheses and brackets.
+const UNTIDY_RE = /\/[*/]|[([]\s|\s[)\]]|,\s*[)\]}]/;
+const TRAILING_COMMA_RE = /,(?=\s*[)\]}])/g;
+const OPENER_PADDING_RE = /([([])\s+/g;
+const CLOSER_PADDING_RE = /\s+(?=[)\]])/g;
+// Where a variable's value is read from: it is cut at VALUE_MAX characters, so a long one needs no more.
+const VALUE_WINDOW = 8192;
+const VALUE_MAX = 80;
 const LEADING_TRIVIA_RE = /^(?:\s|\/\/[^\n\r\u2028\u2029]*|\/\*[\s\S]*?\*\/)*/;
+
+// At most `n` code points, cut with " …".
+function ellipsize(s, n) {
+  if (s.length <= n) return s;
+  const points = Array.from(s);
+  return points.length <= n ? s : `${points.slice(0, n - 2).join("").trimEnd()} …`;
+}
+
+// Between the nodes of a tree lie punctuation, keywords and trivia, never a
+// string or a regular expression, so a pattern can tidy them without being fooled.
+function tidyGap(gap) {
+  return gap
+    .replace(COMMENT_RE, " ")
+    .replace(TRAILING_COMMA_RE, "")
+    .replace(OPENER_PADDING_RE, "$1")
+    .replace(CLOSER_PADDING_RE, "");
+}
 
 function isFunctionValue(ts, node) {
   return !!node && (ts.isArrowFunction(node) || ts.isFunctionExpression(node));
@@ -192,7 +216,8 @@ function extractDecls(ts, sf, ctx) {
   const exportedNames = localExportNames(ts, sf);
   const out = [];
 
-  const collapse = (s) => wellFormed(truncate(s.replace(WHITESPACE_RE, " ").trim(), ctx.signatureMax));
+  const squash = (s) => s.replace(WHITESPACE_RE, " ").trim();
+  const collapse = (s) => wellFormed(ellipsize(squash(s), ctx.signatureMax));
   const starts = lineStarts(sf);
   // Text from `pos` to the end of its line (and at most to `end`), so a huge
   // declaration costs one line, not its whole text.
@@ -221,7 +246,30 @@ function extractDecls(ts, sf, ctx) {
     }
     return node.end;
   };
-  const headerTo = (node, end) => collapse(text.slice(headerStart(node), end));
+  // The source from `from` to `to`, inside `node`, without comments and padding.
+  const plainText = (node, from, to) => {
+    if (!UNTIDY_RE.test(text.slice(from, to))) return text.slice(from, to);
+    let out = "";
+    let cursor = from;
+    // Iterative, so nesting the parser accepts never overflows the stack.
+    const stack = [node];
+    while (stack.length > 0) {
+      const n = stack.pop();
+      const start = n.getStart(sf);
+      if (n.end <= cursor || start >= to || isReparsed(ts, n)) continue;
+      const kids = children(ts, n);
+      if (kids.length > 0) {
+        for (let i = kids.length - 1; i >= 0; i -= 1) stack.push(kids[i]);
+        continue;
+      }
+      if (start > cursor) out += tidyGap(text.slice(cursor, start));
+      const end = Math.min(n.end, to);
+      out += text.slice(Math.max(start, cursor), end);
+      cursor = end;
+    }
+    return cursor < to ? out + tidyGap(text.slice(cursor, to)) : out;
+  };
+  const headerTo = (node, end) => collapse(plainText(node, headerStart(node), end));
   const headerFirstLine = (node) => collapse(lineFrom(headerStart(node), node.end));
   const functionHeader = (node, fn) => headerTo(node, bodyOf(fn) ? bodyOf(fn).getStart(sf) : fn.end);
 
@@ -262,6 +310,22 @@ function extractDecls(ts, sf, ctx) {
     emit(node.name, name, node, kind, scope, container, isExported(node, name, scope), signature);
   };
 
+  // The declarator through its type annotation; a function value goes through its
+  // parameters and return type, up to `=>` or the body, and any other value is cut.
+  const variableHeader = (node, head) => {
+    const start = node.getStart(sf);
+    const init = node.initializer;
+    if (init && isFunctionValue(ts, init)) {
+      const body = bodyOf(init);
+      return collapse(head + plainText(node, start, body ? body.getStart(sf) : init.end));
+    }
+    const declared = head + plainText(node, start, (node.type || node.name).end);
+    if (!init) return collapse(declared);
+    const from = init.getStart(sf);
+    const value = ellipsize(squash(plainText(init, from, Math.min(init.end, from + VALUE_WINDOW))), VALUE_MAX);
+    return collapse(`${declared} = ${value}`);
+  };
+
   const variableDecl = (node) => {
     const list = node.parent;
     const stmt = list.parent;
@@ -269,7 +333,7 @@ function extractDecls(ts, sf, ctx) {
     const base = keyword === "const" ? "const" : "variable";
     const [scope, container] = positionScope(ts, list);
     const prefix = ts.isVariableStatement(stmt) ? text.slice(headerStart(stmt), list.getStart(sf)) : "";
-    const signature = collapse(`${prefix}${keyword} ${lineFrom(node.getStart(sf), node.end)}`);
+    const signature = variableHeader(node, `${prefix}${keyword} `);
     const exportedStmt = ts.isVariableStatement(stmt) && hasModifier(ts, stmt, ts.SyntaxKind.ExportKeyword);
     if (ts.isIdentifier(node.name)) {
       const name = node.name.text;

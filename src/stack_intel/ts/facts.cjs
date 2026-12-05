@@ -10,7 +10,7 @@ const { extractDecls } = require("./decl_facts.cjs");
 
 const FACTS_SCHEMA = 1;
 const DEFAULT_SNIPPET_MAX = 500;
-const DEFAULT_SIGNATURE_MAX = 200;
+const DEFAULT_SIGNATURE_MAX = 300;
 const WINDOW = 32;
 
 function positiveInt(request, key, fallback) {

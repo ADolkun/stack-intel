@@ -37,7 +37,7 @@ __all__ = [
 ]
 
 SNIPPET_MAX = 500
-SIGNATURE_MAX = 200
+SIGNATURE_MAX = 300
 # Reading a file for its racy-entry hash: missing, permissions, or a directory.
 _HASH_ERRORS: tuple[type[Exception], ...] = (OSError,)
 # A malformed helper entry: a missing key or a value of the wrong type.
