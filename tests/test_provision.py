@@ -210,6 +210,9 @@ def test_the_cli_provisions_on_first_use_and_succeeds(
     typescript_toolchain: ts_bridge.Toolchain,
     capsys,
 ) -> None:
+    """With Node.js, the ``npm`` first on PATH links an existing TypeScript. A
+    machine with only Bun has no ``node`` to run npm with, so there the install
+    is Bun's own, from the registry, like the ``stack-intel setup`` the job runs."""
     assert typescript_toolchain.runtime is not None and typescript_toolchain.typescript_dir is not None
     cache = tmp_path / "cache"
     monkeypatch.delenv(provision.NO_AUTO_ENV)

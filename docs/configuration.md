@@ -141,7 +141,7 @@ Optional. Its presence turns on the [library capture](analysis.md#library-router
 
 ## `[frontend]`
 
-Optional ([Partial configs](#partial-configs)); without it there is no route matching, JSX usage, TypeScript symbol index or frontend pages, and Node and TypeScript are never needed.
+Optional ([Partial configs](#partial-configs)); without it there is no route matching, JSX usage, TypeScript symbol index or frontend pages, and a JavaScript runtime (Node.js or Bun) and TypeScript are never needed.
 
 | Key | Required | Meaning |
 | --- | --- | --- |

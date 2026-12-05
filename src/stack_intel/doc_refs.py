@@ -566,7 +566,8 @@ class _Run:
                     file="frontend",
                     line=None,
                     message=(
-                        "frontend definitions were not indexed (Node or TypeScript unavailable), so frontend symbols "
+                        "frontend definitions were not indexed (JavaScript runtime or TypeScript unavailable), so frontend "
+                        "symbols "
                         "carry no definition location; their existence still resolves through tracked code"
                     ),
                 )

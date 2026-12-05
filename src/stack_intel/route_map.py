@@ -506,7 +506,7 @@ def compute_routes(
 ) -> RoutesResult:
     """Build the backend model and scan the frontend concurrently, then match.
 
-    The helper is a separate node process, so the scan overlaps the backend
+    The helper is a separate process, so the scan overlaps the backend
     build instead of adding to it.
     """
     backend, frontend = config.require_backend(), config.require_frontend()

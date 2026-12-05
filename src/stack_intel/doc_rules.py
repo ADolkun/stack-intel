@@ -894,7 +894,7 @@ def symbol_tier(mention: SymbolMention, python_classes: frozenset[str] | set[str
     as ``__wrapped__``) is B.
 
     ``python_classes`` holds Python class names only: TypeScript classes are
-    indexed only where Node runs, and a tier that depended on them would fail
+    indexed only where the frontend toolchain is installed, and a tier that depended on them would fail
     ``ApiClient.removedMethod`` on one machine and pass it on another."""
     parts = mention.parts
     if mention.jsx or is_camel_case(parts[-1]):

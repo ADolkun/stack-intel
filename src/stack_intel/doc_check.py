@@ -5,7 +5,7 @@ symbols, npm scripts and orphaned docs in the config's ``[docs]`` scope, and the
 instruction files at their Claude Code and Copilot locations (``agent_files``).
 Without ``[docs]`` only the agent files are checked; with no ``[docs]`` and no
 agent file there is nothing to check, which is exit code 2 rather than a pass.
-It needs only Python, git and markdown-it-py, plus Node and the
+It needs only Python, git and markdown-it-py, plus Node.js or Bun and the
 shared TypeScript install (``stack-intel setup``) for react-router pages and
 frontend definition locations.
 
@@ -16,7 +16,7 @@ one-line summary.
 
 Exit codes:
 
-- 0: no findings (limitations do not count, a missing Node or TypeScript included);
+- 0: no findings (limitations do not count, a missing JavaScript runtime or TypeScript included);
 - 1: findings;
 - 2: the check could not run (interpreter older than the backend's, a git
   failure, a config error, an analyzer error, nothing to check) or the
