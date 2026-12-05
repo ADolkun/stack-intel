@@ -731,6 +731,18 @@ def test_a_rule_without_a_map_entry_is_reported_at_the_map_heading(repo: Path) -
     assert lines(repo) == ["AGENTS.md:5: instruction map has no entry for .claude/rules/extra.md"]
 
 
+def test_line_separators_that_markdown_does_not_count_do_not_shift_the_map(repo: Path) -> None:
+    pasted = "Pasted\u2028text\u2028with\x0c\x85separators.\n\n"
+    put(repo, MAP_FILE, MAP.replace("## Working rules", pasted + "## Working rules"))
+    assert lines(repo) == []
+    put(
+        repo,
+        MAP_FILE,
+        MAP.replace("## Working rules", pasted + "## Working rules").replace("### Next", "- `docs`: `d`\n### Next"),
+    )
+    assert lines(repo) == ["AGENTS.md:14: instruction map lists 'docs' but .claude/rules/docs.md does not exist"]
+
+
 def test_a_map_entry_without_a_rule_is_reported_at_its_line(repo: Path) -> None:
     put(repo, MAP_FILE, MAP.replace("### Next section", "- `docs`: `docs/**`\n\n### Next section"))
     assert lines(repo) == ["AGENTS.md:12: instruction map lists 'docs' but .claude/rules/docs.md does not exist"]
