@@ -93,7 +93,58 @@ export const withComment = {
   run: 1, /* how */
 };
 export const shaped: Record<string, number> = { a: 1, b: 2 };
+export /* c */ const prefixed = 1;
+const spaced /* c */ : number = 1;
 """,
+    "frontend/jsdoc.js": """\
+/** @type {Record<string, number>} */
+const m = { a: 1 };
+/** @type {number} */
+export let n = 5;
+const q = 1, /** @type {string} */ r = "x";
+/** @type {Array<number>} */
+const [aa, bb] = pair;
+""",
+    "frontend/tokens.ts": """\
+export function s1(url = "http://x", re = /,\\s*\\)/, t = `a, )`, c = '// not a comment', e = "( a , )"): void {}
+export const v5 = [ "x , ]", `( y )`, /[ (]\\s+/g , ];
+export const v6 = `a ${ "b , )" } c ${ x /* cm */ } d , )`;
+export const v7 = foo( "a  ,  )", /* z */ 1 , );
+export const v8 = "a     b";
+export const v9 = tag`x  , ) // y`;
+export const v10 = /a  b/;
+export const v11 = [1,,];
+export const v12 = [,];
+export const v13 = `two
+lines`;
+export const v14 = {
+  a: 1
+  } satisfies { a: number
+  b?: string };
+export const v15 = (): void => {
+  first()
+  second()
+};
+export const v16: {
+  module: ModuleId
+  children: React.ReactNode
+} = make();
+export const v17: {
+  a: { x: string }
+  b: Item[]
+  c: Y
+} = make();
+export const v18 = wrap(() => {
+  const k = tgt[key]
+  return k
+});
+export @dec2 class Dec2 {}
+""",
+    "frontend/window.ts": "export const w1 = [/*"
+    + "c" * 3000
+    + "*/ 1];\nexport const w2 = ["
+    + " " * 2045
+    + '"😀", 1];\n',
 }
 
 
@@ -206,3 +257,65 @@ def test_short_values_and_patterns_are_kept_whole(signatures) -> None:
 
 def test_comments_in_a_value_are_dropped(signatures) -> None:
     assert signatures["frontend/variables.tsx"]["withComment"] == "export const withComment = { run: 1 }"
+
+
+def test_javascript_type_comment_does_not_hide_the_declarator(signatures) -> None:
+    jsdoc = signatures["frontend/jsdoc.js"]
+    assert jsdoc["m"] == "const m = { a: 1 }"
+    assert jsdoc["n"] == "export let n = 5"
+    assert (jsdoc["q"], jsdoc["r"]) == ("const q = 1", 'const r = "x"')
+    assert jsdoc["aa"] == jsdoc["bb"] == "const [aa, bb] = pair"
+
+
+def test_comments_in_a_variable_prefix_and_before_a_colon_are_dropped(signatures) -> None:
+    variables = signatures["frontend/variables.tsx"]
+    assert variables["prefixed"] == "export const prefixed = 1"
+    assert variables["spaced"] == "const spaced: number = 1"
+
+
+def test_a_decorator_after_export_is_not_in_the_header(signatures) -> None:
+    assert signatures["frontend/tokens.ts"]["Dec2"] == "export class Dec2"
+
+
+def test_text_inside_strings_templates_and_regexes_is_kept_as_written(signatures) -> None:
+    tokens = signatures["frontend/tokens.ts"]
+    assert tokens["s1"] == (
+        "export function s1(url = \"http://x\", re = /,\\s*\\)/, t = `a, )`, c = '// not a comment', "
+        'e = "( a , )"): void'
+    )
+    assert tokens["v5"] == 'export const v5 = ["x , ]", `( y )`, /[ (]\\s+/g]'
+    assert tokens["v6"] == 'export const v6 = `a ${ "b , )" } c ${ x } d , )`'
+    assert tokens["v7"] == 'export const v7 = foo("a  ,  )", 1)'
+    assert tokens["v8"] == 'export const v8 = "a     b"'
+    assert tokens["v9"] == "export const v9 = tag`x  , ) // y`"
+    assert tokens["v10"] == "export const v10 = /a  b/"
+
+
+def test_array_holes_keep_their_commas(signatures) -> None:
+    tokens = signatures["frontend/tokens.ts"]
+    assert (tokens["v11"], tokens["v12"]) == ("export const v11 = [1,,]", "export const v12 = [,]")
+
+
+def test_a_template_with_a_line_break_stays_on_one_line(signatures) -> None:
+    assert signatures["frontend/tokens.ts"]["v13"] == "export const v13 = `two lines`"
+
+
+def test_members_and_statements_a_newline_separates_get_a_semicolon(signatures) -> None:
+    tokens = signatures["frontend/tokens.ts"]
+    assert tokens["v14"] == "export const v14 = { a: 1 } satisfies { a: number; b?: string }"
+    assert tokens["v15"] == "export const v15 = (): void =>"
+    assert tokens["v16"] == "export const v16: { module: ModuleId; children: React.ReactNode } = make()"
+
+
+def test_the_semicolon_goes_after_the_whole_member(signatures) -> None:
+    tokens = signatures["frontend/tokens.ts"]
+    assert tokens["v17"] == "export const v17: { a: { x: string }; b: Item[]; c: Y } = make()"
+    assert tokens["v18"] == "export const v18 = wrap(() => { const k = tgt[key]; return k })"
+
+
+def test_a_value_longer_than_the_read_window_ends_cleanly(signatures) -> None:
+    window = signatures["frontend/window.ts"]
+    assert window["w1"] == "export const w1 = …"
+    assert window["w2"].startswith('export const w2 = ["')
+    assert window["w2"].endswith(" …")
+    assert "\ufffd" not in window["w2"]

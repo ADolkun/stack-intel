@@ -24,13 +24,64 @@ const SURROGATE_RE = /[\uD800-\uDFFF]/;
 const FIRST_LINE_RE = /\r\n|\r|\n/;
 // Whitespace and comments between the last decorator and the declaration proper.
 const COMMENT_RE = /\/\*[\s\S]*?\*\/|\/\/[^\n\r\u2028\u2029]*/g;
-// What a header's text is tidied of: comments, trailing commas, and padding inside parentheses and brackets.
-const UNTIDY_RE = /\/[*/]|[([]\s|\s[)\]]|,\s*[)\]}]/;
+// A header is read into one line from its tokens. Text between them (punctuation,
+// keywords and trivia, never a string or a regular expression) is tidied; a
+// token's own text is kept. The pattern finds the headers that need it.
+const UNTIDY_RE = /\/[*/]|[([]\s|\s[)\]]|,\s*[)\]}]|\s\s|[^\S ]|\s[?!]?:|@/;
 const TRAILING_COMMA_RE = /,(?=\s*[)\]}])/g;
 const OPENER_PADDING_RE = /([([])\s+/g;
 const CLOSER_PADDING_RE = /\s+(?=[)\]])/g;
+const COLON_PADDING_RE = /\s+(?=[?!]?:)/;
+const LINE_TERMINATOR_RE = /\r\n|[\r\n\u2028\u2029]/g;
+// Declarations whose `type` follows a colon.
+const ANNOTATED_KINDS = [
+  "Parameter",
+  "PropertySignature",
+  "PropertyDeclaration",
+  "VariableDeclaration",
+  "MethodSignature",
+  "CallSignature",
+  "ConstructSignature",
+  "IndexSignature",
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunction",
+  "MethodDeclaration",
+  "GetAccessor",
+];
+const LIST_KINDS = [
+  "TypeLiteral",
+  "InterfaceDeclaration",
+  "ClassDeclaration",
+  "ClassExpression",
+  "Block",
+  "ModuleBlock",
+  "CaseClause",
+  "DefaultClause",
+];
+const TERMINATED_KINDS = [
+  "VariableStatement",
+  "ExpressionStatement",
+  "ReturnStatement",
+  "ThrowStatement",
+  "BreakStatement",
+  "ContinueStatement",
+  "DoStatement",
+  "DebuggerStatement",
+  "TypeAliasDeclaration",
+  "ImportDeclaration",
+  "ImportEqualsDeclaration",
+  "ExportDeclaration",
+  "ExportAssignment",
+  "PropertyDeclaration",
+  "PropertySignature",
+  "MethodSignature",
+  "CallSignature",
+  "ConstructSignature",
+  "IndexSignature",
+];
 // Where a variable's value is read from: it is cut at VALUE_MAX characters, so a long one needs no more.
-const VALUE_WINDOW = 8192;
+const VALUE_WINDOW = 2048;
 const VALUE_MAX = 80;
 const LEADING_TRIVIA_RE = /^(?:\s|\/\/[^\n\r\u2028\u2029]*|\/\*[\s\S]*?\*\/)*/;
 
@@ -41,12 +92,10 @@ function ellipsize(s, n) {
   return points.length <= n ? s : `${points.slice(0, n - 2).join("").trimEnd()} …`;
 }
 
-// Between the nodes of a tree lie punctuation, keywords and trivia, never a
-// string or a regular expression, so a pattern can tidy them without being fooled.
-function tidyGap(gap) {
-  return gap
-    .replace(COMMENT_RE, " ")
-    .replace(TRAILING_COMMA_RE, "")
+function tidyGap(gap, keepCommas) {
+  const bare = gap.replace(COMMENT_RE, " ");
+  return (keepCommas ? bare : bare.replace(TRAILING_COMMA_RE, ""))
+    .replace(WHITESPACE_RE, " ")
     .replace(OPENER_PADDING_RE, "$1")
     .replace(CLOSER_PADDING_RE, "");
 }
@@ -216,8 +265,8 @@ function extractDecls(ts, sf, ctx) {
   const exportedNames = localExportNames(ts, sf);
   const out = [];
 
-  const squash = (s) => s.replace(WHITESPACE_RE, " ").trim();
-  const collapse = (s) => wellFormed(ellipsize(squash(s), ctx.signatureMax));
+  const finish = (s) => wellFormed(ellipsize(s, ctx.signatureMax));
+  const collapse = (s) => finish(s.replace(WHITESPACE_RE, " ").trim());
   const starts = lineStarts(sf);
   // Text from `pos` to the end of its line (and at most to `end`), so a huge
   // declaration costs one line, not its whole text.
@@ -246,30 +295,86 @@ function extractDecls(ts, sf, ctx) {
     }
     return node.end;
   };
-  // The source from `from` to `to`, inside `node`, without comments and padding.
-  const plainText = (node, from, to) => {
-    if (!UNTIDY_RE.test(text.slice(from, to))) return text.slice(from, to);
+  const kindSet = (names) => new Set(names.map((name) => ts.SyntaxKind[name]));
+  const terminated = kindSet(TERMINATED_KINDS);
+  const annotatedKinds = kindSet(ANNOTATED_KINDS);
+  const listKinds = kindSet(LIST_KINDS);
+  // Members and statements a newline separates, with no `;` or `,` of their own, read as run together.
+  const needsSeparator = (prev) => terminated.has(prev.kind) && !isReparsed(ts, prev) && !/[;,]/.test(text[prev.end - 1]);
+
+  // The source of `node` from `from` to `to` on one line: comments, decorators,
+  // trailing commas and padding dropped, and a `;` where a newline alone separated
+  // two members or statements. With `limited`, `to` is where reading stopped, not
+  // the end of a construct: the text after the last token read is not used. It
+  // stops once the text is longer than `max`, which the caller cuts anyway.
+  const plainText = (node, from, to, { limited = false, max = ctx.signatureMax } = {}) => {
+    if (!limited && !UNTIDY_RE.test(text.slice(from, to))) return text.slice(from, to).trim();
     let out = "";
     let cursor = from;
+    let separateAt = -1;
+    let colon = false;
+    let hole = false;
+    const add = (piece) => {
+      out += out.endsWith(" ") && piece.startsWith(" ") ? piece.slice(1) : piece;
+    };
+    const gap = (end) => {
+      if (end <= cursor) return;
+      const tidy = tidyGap(text.slice(cursor, end), hole);
+      add(colon ? tidy.replace(COLON_PADDING_RE, "") : tidy);
+      cursor = end;
+      colon = false;
+      hole = false;
+    };
+    const annotated = new Set();
+    const separated = new Map();
     // Iterative, so nesting the parser accepts never overflows the stack.
     const stack = [node];
     while (stack.length > 0) {
       const n = stack.pop();
-      const start = n.getStart(sf);
-      if (n.end <= cursor || start >= to || isReparsed(ts, n)) continue;
+      if (n.end <= cursor || n.pos >= to || isReparsed(ts, n)) continue;
+      if (n.kind === ts.SyntaxKind.Decorator) {
+        const start = n.getStart(sf);
+        if (start < to) {
+          gap(start);
+          cursor = Math.max(cursor, n.end);
+        }
+        continue;
+      }
+      if (separated.size > 0 && separated.has(n)) separateAt = separated.get(n);
+      if (annotated.size > 0 && annotated.has(n)) colon = true;
       const kids = children(ts, n);
       if (kids.length > 0) {
+        if (annotatedKinds.has(n.kind) && n.type && !isReparsed(ts, n.type)) annotated.add(n.type);
+        if (listKinds.has(n.kind)) {
+          const list = n.members || n.statements;
+          for (let i = 1; i < list.length; i += 1) {
+            if (needsSeparator(list[i - 1])) separated.set(list[i], list[i - 1].end);
+          }
+        }
         for (let i = kids.length - 1; i >= 0; i -= 1) stack.push(kids[i]);
         continue;
       }
-      if (start > cursor) out += tidyGap(text.slice(cursor, start));
-      const end = Math.min(n.end, to);
-      out += text.slice(Math.max(start, cursor), end);
+      const start = n.getStart(sf);
+      if (start >= to) continue;
+      if (separateAt >= 0) {
+        gap(separateAt);
+        add(";");
+        separateAt = -1;
+      }
+      gap(start);
+      let end = Math.min(n.end, to);
+      if (end < n.end && text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff) end -= 1;
+      const token = text.slice(Math.max(start, cursor), end);
+      add(n.kind === ts.SyntaxKind.JsxText ? token.replace(WHITESPACE_RE, " ") : token.replace(LINE_TERMINATOR_RE, " "));
       cursor = end;
+      colon = false;
+      hole = n.kind === ts.SyntaxKind.OmittedExpression;
+      if (out.length > max) break;
     }
-    return cursor < to ? out + tidyGap(text.slice(cursor, to)) : out;
+    if (!limited && out.length <= max) gap(to);
+    return out.trim();
   };
-  const headerTo = (node, end) => collapse(plainText(node, headerStart(node), end));
+  const headerTo = (node, end) => finish(plainText(node, headerStart(node), end));
   const headerFirstLine = (node) => collapse(lineFrom(headerStart(node), node.end));
   const functionHeader = (node, fn) => headerTo(node, bodyOf(fn) ? bodyOf(fn).getStart(sf) : fn.end);
 
@@ -317,13 +422,16 @@ function extractDecls(ts, sf, ctx) {
     const init = node.initializer;
     if (init && isFunctionValue(ts, init)) {
       const body = bodyOf(init);
-      return collapse(head + plainText(node, start, body ? body.getStart(sf) : init.end));
+      return finish(head + plainText(node, start, body ? body.getStart(sf) : init.end));
     }
-    const declared = head + plainText(node, start, (node.type || node.name).end);
-    if (!init) return collapse(declared);
+    const type = node.type && !isReparsed(ts, node.type) ? node.type : node.name;
+    const declared = head + plainText(node, start, type.end);
+    if (!init) return finish(declared);
     const from = init.getStart(sf);
-    const value = ellipsize(squash(plainText(init, from, Math.min(init.end, from + VALUE_WINDOW))), VALUE_MAX);
-    return collapse(`${declared} = ${value}`);
+    const to = Math.min(init.end, from + VALUE_WINDOW);
+    const read = plainText(init, from, to, { limited: to < init.end, max: VALUE_MAX });
+    const value = to < init.end ? ellipsize(read ? `${read} …` : "…", VALUE_MAX) : ellipsize(read, VALUE_MAX);
+    return finish(`${declared} = ${value}`);
   };
 
   const variableDecl = (node) => {
@@ -332,8 +440,8 @@ function extractDecls(ts, sf, ctx) {
     const keyword = declarationKeyword(ts, list);
     const base = keyword === "const" ? "const" : "variable";
     const [scope, container] = positionScope(ts, list);
-    const prefix = ts.isVariableStatement(stmt) ? text.slice(headerStart(stmt), list.getStart(sf)) : "";
-    const signature = variableHeader(node, `${prefix}${keyword} `);
+    const prefix = ts.isVariableStatement(stmt) && stmt.modifiers ? plainText(stmt, headerStart(stmt), list.getStart(sf)) : "";
+    const signature = variableHeader(node, `${prefix && `${prefix} `}${keyword} `);
     const exportedStmt = ts.isVariableStatement(stmt) && hasModifier(ts, stmt, ts.SyntaxKind.ExportKeyword);
     if (ts.isIdentifier(node.name)) {
       const name = node.name.text;
