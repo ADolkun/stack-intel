@@ -395,7 +395,7 @@ def _control_flow_bodies(node: ast.stmt) -> list[list[ast.stmt]]:
 
 
 def _one_line(text: str, limit: int) -> str:
-    text = re.sub(r"\s*\n\s*", " ", text).strip()
+    text = re.sub(r"\s+", " ", text).strip()
     return text if len(text) <= limit else f"{text[: limit - 2].rstrip()} …"
 
 
@@ -418,6 +418,11 @@ def _declaration(node: ast.AST) -> str | None:
         return f"{targets} = {_one_line(ast.unparse(node.value), _VALUE_LIMIT)}"
     if isinstance(node, ast.TypeAlias):
         return ast.unparse(node)
+    if isinstance(node, (ast.For, ast.AsyncFor)):
+        prefix = "async for" if isinstance(node, ast.AsyncFor) else "for"
+        return f"{prefix} {ast.unparse(node.target)} in {_one_line(ast.unparse(node.iter), _VALUE_LIMIT)}:"
+    if isinstance(node, ast.NamedExpr):
+        return f"{ast.unparse(node.target)} := {_one_line(ast.unparse(node.value), _VALUE_LIMIT)}"
     return None
 
 
@@ -435,41 +440,45 @@ def _python_signature(lines: list[str], node: ast.AST) -> str:
         return _one_line(declared, _SIGNATURE_LIMIT)
     lineno = getattr(node, "lineno", 0)
     if 0 < lineno <= len(lines):
-        line = lines[lineno - 1]
+        line = lines[lineno - 1].encode("utf-8", "surrogatepass")
         end = getattr(node, "end_col_offset", None) if getattr(node, "end_lineno", None) == lineno else None
-        return _one_line(line[getattr(node, "col_offset", 0) : end], _SIGNATURE_LIMIT)
+        return _one_line(line[getattr(node, "col_offset", 0) : end].decode("utf-8", "replace"), _SIGNATURE_LIMIT)
     return ""
 
 
-_SIGNED = (
-    ast.FunctionDef,
-    ast.AsyncFunctionDef,
-    ast.ClassDef,
-    ast.Assign,
-    ast.AnnAssign,
-    ast.TypeAlias,
-    ast.For,
-    ast.AsyncFor,
-    ast.NamedExpr,
-)
+def _binds(node: ast.AST, name: str) -> bool:
+    """Whether ``node`` is a statement or expression that defines ``name``."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return node.name == name
+    if isinstance(node, ast.TypeAlias):
+        return isinstance(node.name, ast.Name) and node.name.id == name
+    if isinstance(node, ast.Assign):
+        targets = node.targets
+    elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
+        targets = [node.target]
+    elif isinstance(node, (ast.For, ast.AsyncFor)):
+        targets = [node.target]
+    else:
+        return False
+    return any(target.id == name for expr in targets for target in _target_names(expr))
 
 
 def python_signatures(text: str, symbols: Iterable[PySymbol]) -> dict[tuple[int, int], str]:
     """The header of each symbol's defining node, by ``PySymbol.node``, built from one parse of ``text``.
 
     Headers are built here, for the symbols an answer returns, not while indexing: ``ast.unparse``
-    costs more than the rest of the index put together.
+    costs more than the rest of the index put together. A symbol whose node is not at its
+    stored position, or does not define its name (the file changed since indexing), gets no
+    entry. Raises what ``ast.parse`` raises.
     """
-    wanted = {symbol.node for symbol in symbols}
-    try:
-        tree = ast.parse(text)
-    except PARSE_ERRORS:
-        return {}
+    wanted: dict[tuple[int, int], set[str]] = {}
+    for symbol in symbols:
+        wanted.setdefault(symbol.node, set()).add(symbol.name)
     lines = split_source_lines(text)
     found: dict[tuple[int, int], str] = {}
-    for node in ast.walk(tree):
+    for node in ast.walk(ast.parse(text)):
         key = (getattr(node, "lineno", 0), getattr(node, "col_offset", 0))
-        if key in wanted and key not in found and isinstance(node, _SIGNED):
+        if key in wanted and key not in found and all(_binds(node, name) for name in wanted[key]):
             found[key] = _python_signature(lines, node)
             if len(found) == len(wanted):
                 break
@@ -936,21 +945,53 @@ class SymbolIndex:
             candidate.protocol_method = owner.protocol
             candidate.protocols = table.matching_protocols(owner, candidate.name)
 
-    def _signatures(self, source: SourceFile, entry: _PyEntry, symbols: list[PySymbol]) -> list[str]:
-        """Headers of ``symbols`` (all from ``source``), built at most once per cached entry."""
+    def _signatures(
+        self, source: SourceFile, entry: _PyEntry, symbols: list[PySymbol], problems: list[Problem]
+    ) -> list[str]:
+        """Headers of ``symbols`` (all from ``source``), built at most once per cached entry.
+
+        A header that could not be built is ``""`` and a problem, and is not cached: the next call tries again.
+        """
         missing = [symbol for symbol in symbols if symbol.node not in entry.signatures]
         if missing:
-            text, _ = read_python_source(source.path, source.rel, stage=STAGE)
-            built = python_signatures(text, missing) if text is not None else {}
-            entry.signatures.update({symbol.node: built.get(symbol.node, "") for symbol in missing})
-        return [entry.signatures[symbol.node] for symbol in symbols]
+            text, problem = read_python_source(source.path, source.rel, stage=STAGE)
+            if text is None:
+                problems.append(
+                    problem
+                    or diagnostic(
+                        "read_failed",
+                        stage=STAGE,
+                        step="read file",
+                        file=source.rel,
+                        message=f"could not read {source.rel}",
+                    )
+                )
+            else:
+                try:
+                    entry.signatures.update(python_signatures(text, missing))
+                except PARSE_ERRORS as exc:
+                    problems.append(
+                        diagnostic("parse_failed", stage=STAGE, step="parse file", file=source.rel, exc=exc)
+                    )
+                else:
+                    if any(symbol.node not in entry.signatures for symbol in missing):
+                        problems.append(
+                            diagnostic(
+                                "analysis_failed",
+                                stage=STAGE,
+                                step="read signatures",
+                                file=source.rel,
+                                message=f"{source.rel} changed while it was read: some signatures are missing; run the query again",
+                            )
+                        )
+        return [entry.signatures.get(symbol.node, "") for symbol in symbols]
 
     def python_candidates(self, name: str, kind_filter: str | None, problems: list[Problem]) -> list[SymbolCandidate]:
         out = []
         entries = self._python_files(problems)
         for source, entry in entries:
             symbols = [s for s in entry.by_name.get(name, ()) if kind_filter is None or s.kind == kind_filter]
-            for symbol, signature in zip(symbols, self._signatures(source, entry, symbols), strict=True):
+            for symbol, signature in zip(symbols, self._signatures(source, entry, symbols, problems), strict=True):
                 out.append(
                     SymbolCandidate(
                         name=symbol.name,
@@ -987,7 +1028,9 @@ class SymbolIndex:
                 symbols = [symbol for group in entry.by_name.values() for symbol in group]
                 out.extend(
                     (source.rel, symbol, signature)
-                    for symbol, signature in zip(symbols, self._signatures(source, entry, symbols), strict=True)
+                    for symbol, signature in zip(
+                        symbols, self._signatures(source, entry, symbols, problems), strict=True
+                    )
                 )
             return out
 

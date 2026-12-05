@@ -911,7 +911,8 @@ def symbol_resolution(result: queries.SymbolResolution) -> Body:
         protocol_note = " (Protocol)" if getattr(c, "protocol_method", False) else ""
         where = f" in {container}{protocol_note}" if container else ""
         lines.append(f"  {idx}. {c.kind:<10} {c.file}:{line_range}{where}")
-        lines.append(f"     {c.signature}")
+        if c.signature:
+            lines.append(f"     {c.signature}")
         if protocols := getattr(c, "protocols", None):
             resolves_to = ", ".join(f"{_protocol_method(m, c.name)} ({m.file}:{m.line})" for m in protocols)
             lines.append(f"     calls typed as a Protocol it matches (by member names) resolve to: {resolves_to}")

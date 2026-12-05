@@ -9,9 +9,11 @@ from pathlib import Path
 
 import pytest
 from fixture_repo import git_init, write
+from mcp_fixtures import FakeCandidate, FakeSymbolResult
 
-from stack_intel import symbol_resolve, ts_bridge, ts_facts
+from stack_intel import presenters, queries, symbol_resolve, ts_bridge, ts_facts
 from stack_intel.code_paths import split_source_lines
+from stack_intel.problems import diagnostic
 
 
 def _signatures(source: str) -> dict[str, str]:
@@ -226,3 +228,109 @@ def test_candidates_build_headers_only_for_the_answer(tmp_path: Path, monkeypatc
     again = index.resolve("target", side="backend").candidates
     assert [c.signature for c in again] == ["def target(a: int) -> int:"]
     assert calls == built
+
+
+def _backend_index(tmp_path: Path, files: dict[str, str]) -> symbol_resolve.SymbolIndex:
+    repo = git_init(tmp_path)
+    for name, text in files.items():
+        write(repo / "backend" / name, text)
+    toolchain = ts_bridge.Toolchain("/node", "v24", None, None, None, None, None, ())
+    index = symbol_resolve.SymbolIndex(
+        repo, ts_facts.FactsCache(repo, lambda: toolchain), symbol_resolve.SymbolLayout("backend", None, ("backend/",))
+    )
+    index._python_files([])
+    return index
+
+
+def _cached_headers(index: symbol_resolve.SymbolIndex) -> list[dict]:
+    return [entry.signatures for entry in index._py.values()]
+
+
+def test_a_file_changed_before_the_headers_are_read_gives_no_header(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = _backend_index(tmp_path, {"a.py": "def target(a: int) -> int:\n    return a\n"})
+    real = symbol_resolve.read_python_source
+
+    def edit_then_read(path: Path, rel: str | None = None, **kwargs):
+        path.write_text("def delete_everything(force: bool = True) -> None:\n    pass\n")
+        return real(path, rel, **kwargs)
+
+    monkeypatch.setattr(symbol_resolve, "read_python_source", edit_then_read)
+    result = index.resolve("target", side="backend")
+    assert [(c.name, c.signature) for c in result.candidates] == [("target", "")]
+    assert result.complete is False
+    assert [problem.kind for problem in result.problems] == ["analysis_failed"]
+    assert all(not headers for headers in _cached_headers(index))
+
+
+def test_a_name_at_the_stored_position_must_still_define_the_symbol() -> None:
+    old = "x = 1\n"
+    symbols = symbol_resolve.index_python_module(ast.parse(old), split_source_lines(old))
+    assert symbol_resolve.python_signatures("y = 2\n", symbols) == {}
+    assert symbol_resolve.python_signatures("x, y = 2, 3\n", symbols) == {(1, 0): "(x, y) = (2, 3)"}
+
+
+def test_an_unreadable_file_gives_a_problem_and_no_cached_header(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = _backend_index(tmp_path, {"a.py": "def target(a): ...\n"})
+    problem = diagnostic("read_failed", stage="x", step="read file", file="backend/a.py", message="denied")
+    monkeypatch.setattr(symbol_resolve, "read_python_source", lambda *_a, **_k: (None, problem))
+    result = index.resolve("target", side="backend")
+    assert [c.signature for c in result.candidates] == [""]
+    assert result.complete is False
+    assert [p.kind for p in result.problems] == ["read_failed"]
+    assert all(not headers for headers in _cached_headers(index))
+    monkeypatch.undo()
+    assert [c.signature for c in index.resolve("target", side="backend").candidates] == ["def target(a):"]
+
+
+def test_a_file_that_no_longer_parses_gives_a_problem_and_no_cached_header(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = _backend_index(tmp_path, {"a.py": "def target(a): ...\n"})
+    monkeypatch.setattr(symbol_resolve, "read_python_source", lambda *_a, **_k: ("def target(:\n", None))
+    result = index.resolve("target", side="backend")
+    assert [c.signature for c in result.candidates] == [""]
+    assert result.complete is False
+    assert [p.kind for p in result.problems] == ["parse_failed"]
+    assert all(not headers for headers in _cached_headers(index))
+
+
+def test_the_text_answer_omits_a_missing_signature_line() -> None:
+    found = FakeSymbolResult([FakeCandidate("target", "backend/a.py", 1, 2, "function", "", "python", score=0.5)])
+    result = queries.symbol_resolution("target", found, side="backend", kind=None, file_hint=None, limit=None)
+    lines = presenters.symbol_resolution(result).text.splitlines()
+    assert lines[2].startswith("  1. function")
+    assert lines[3] == "     score 0.50"
+
+
+def test_loop_and_walrus_headers_come_from_the_ast_not_the_source_line() -> None:
+    sigs = _signatures(
+        """
+        é = "ü"; for_ = 1
+        for item, other in make_items(  # trailing comment
+            1, 2
+        ):  # another
+            pass
+        if (walrus := compute(1)):  # note
+            pass
+        async def f():
+            async for row in stream():
+                pass
+        """
+    )
+    assert sigs["item"] == sigs["other"] == "for (item, other) in make_items(1, 2):"
+    assert sigs["walrus"] == "walrus := compute(1)"
+
+
+def test_whitespace_runs_collapse_to_one_space() -> None:
+    sigs = _signatures('X = "a\\n\\n   b" + \\\n    "c"\n')
+    assert "  " not in sigs["X"]
+
+
+def test_the_fallback_line_after_non_ascii_text_starts_at_the_node() -> None:
+    chain = " + ".join(['"a"'] * 3000)
+    sigs = _signatures(f"é = 'ü'; CHAIN = {chain}\n")
+    assert sigs["CHAIN"].startswith('CHAIN = "a" + "a"')
