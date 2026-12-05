@@ -256,7 +256,7 @@ def test_json_output_carries_findings_counts_and_the_analysis(repo: Path) -> Non
     assert body["reference_counts"]["route"] == {"ok": 1}
     assert body["reference_counts"]["link"] == {"ok": 3}
     assert (body["complete"], body["diagnostics"], body["analysis_limitations"]) == (True, [], [])
-    assert body["schema_version"] == 2
+    assert body["schema_version"] == 3
 
 
 def test_a_git_failure_exits_2_with_gits_message_and_the_fix(repo: Path) -> None:

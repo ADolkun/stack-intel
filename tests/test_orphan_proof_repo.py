@@ -1,0 +1,155 @@
+"""Strings that name a route outside the frontend's calls (a deployment file, a
+template, `url_for`), and the findings that keep the backend-only list from
+being confirmed, through the real analyzers behind `route_unmatched`."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fixture_repo import git_init, hermetic_git, write
+from test_orphan_proof import CLIENT_TS, CONFIG
+
+from stack_intel import analysis_runtime
+from stack_intel import server as mcp_server
+from stack_intel.config import ConfigFile
+
+MAIN_PY = """\
+from fastapi import FastAPI, Request
+from fastapi.responses import RedirectResponse
+
+app = FastAPI(redirect_slashes=False)
+
+
+@app.get("/api/orders")
+def list_orders():
+    return []
+
+
+@app.get("/api/health")
+def health():
+    return {}
+
+
+@app.get("/api/auth/start")
+def oidc_start(request: Request):
+    return RedirectResponse(request.url_for("oidc_callback"))
+
+
+@app.get("/api/auth/callback")
+def oidc_callback():
+    return None
+
+
+@app.get("/api/auth/verify")
+def verify():
+    return None
+
+
+@app.get("/api/gen/thing")
+def gen_thing():
+    return None
+"""
+
+CALLS_TS = """\
+import { api } from "./client";
+export const start = () => api.get("/auth/start");
+"""
+
+COMPOSE_YML = """\
+services:
+  api:
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8000/api/health"]
+"""
+
+MAIL_HTML = '<a href="{{ base }}/api/auth/verify?token={{ token }}">Verify</a>\n'
+
+
+def j(text: str) -> Any:
+    return json.loads(text)
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain) -> Path:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    write(root / ".stack-intel" / "config.toml", CONFIG)
+    write(root / ".python-version", "3.14\n")
+    write(root / "api" / "pyproject.toml", "[project]\nname = 'x'\n")
+    write(root / "api" / "app" / "__init__.py", "")
+    write(root / "api" / "app" / "main.py", MAIN_PY)
+    write(root / "api" / "app" / "templates" / "mail.html", MAIL_HTML)
+    write(root / "docker-compose.yml", COMPOSE_YML)
+    write(root / "web" / "tsconfig.json", '{"compilerOptions": {"jsx": "preserve"}}\n')
+    write(root / "web" / "lib" / "client.ts", CLIENT_TS)
+    write(root / "web" / "lib" / "calls.ts", CALLS_TS)
+    toolchain = dataclasses.replace(typescript_toolchain, repo_root=root)
+    rt = analysis_runtime.AnalysisRuntime(
+        root, ConfigFile.locate(root), [], clock=lambda: 10**19, find_toolchain=lambda _root: toolchain
+    )
+    monkeypatch.setattr(mcp_server, "runtime", rt)
+    return root
+
+
+def orphans() -> dict:
+    return j(mcp_server.route_unmatched(side="both", output_format="json"))
+
+
+def named(data: dict) -> dict[str, list[tuple[str, int, str]]]:
+    return {
+        r["path"]: [(s["file"], s["line"], s["kind"]) for s in r["strings"]]
+        for r in data["backend_only_string_referenced"]
+    }
+
+
+def test_a_deployment_file_a_template_and_url_for_name_routes(repo: Path) -> None:
+    data = orphans()
+    assert [r["path"] for r in data["backend_only"]] == ["/api/orders", "/api/gen/thing"]
+    assert data["backend_only_confirmed"] is True
+    assert named(data) == {
+        "/api/health": [("docker-compose.yml", 4, "path")],
+        "/api/auth/callback": [("api/app/main.py", 19, "name")],
+        "/api/auth/verify": [("api/app/templates/mail.html", 1, "path")],
+    }
+
+
+def test_an_import_of_an_ignored_generated_client_is_searched_and_a_gap(repo: Path) -> None:
+    write(repo / ".gitignore", "web/generated/\n")
+    write(
+        repo / "web" / "generated" / "sdk.ts",
+        'import { api } from "../lib/client";\nexport const g = () => api.get("/gen/thing");\n',
+    )
+    write(repo / "web" / "lib" / "calls.ts", CALLS_TS + 'export { g } from "../generated/sdk";\n')
+    data = orphans()
+    assert [r["path"] for r in data["backend_only"]] == ["/api/orders"]
+    assert named(data)["/api/gen/thing"] == [("web/generated/sdk.ts", 2, "path")]
+    assert data["backend_only_confirmed"] is False
+    assert [(g["kind"], g["file"], g["line"]) for g in data["backend_only_gaps"]] == [
+        ("unscanned_import", "web/lib/calls.ts", 3),
+        ("backend_only_string_referenced", None, None),
+    ]
+
+
+def test_a_call_whose_hole_may_hold_a_slash_is_a_gap(repo: Path) -> None:
+    write(
+        repo / "web" / "lib" / "calls.ts", CALLS_TS + "export const blob = (key: string) => api.get(`/blobs/${key}`);\n"
+    )
+    data = orphans()
+    assert [c["path"] for c in data["frontend_only"]] == ["/api/blobs/{key}"]
+    assert data["backend_only_confirmed"] is False
+    assert [(g["kind"], g["file"], g["line"]) for g in data["backend_only_gaps"]] == [
+        ("unplaced_hole_call", "web/lib/calls.ts", 3),
+        ("backend_only_string_referenced", None, None),
+    ]
+
+
+def test_the_split_is_reused_until_a_searched_file_changes(repo: Path) -> None:
+    rt = mcp_server.runtime
+    routes = rt.get_routes()
+    assert rt.get_routes() is routes
+    write(repo / "docker-compose.yml", "services: {}\n")
+    assert [r["path"] for r in orphans()["backend_only"]] == ["/api/orders", "/api/health", "/api/gen/thing"]

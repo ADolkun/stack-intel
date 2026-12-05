@@ -48,7 +48,6 @@ from stack_intel import (
     problems,
     provision,
     queries,
-    route_strings,
 )
 from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime, FrontendFailed, FrontendProblem, InvalidRoot
 from stack_intel.cli import Context as CliContext
@@ -420,13 +419,6 @@ def di_reverse(
     return _run("di_reverse", output_format, body)
 
 
-def _string_finder(rt: AnalysisRuntime) -> queries.StringFinder:
-    """Finds the strings naming backend routes, in the git-visible files the routes scan reads."""
-    return route_strings.finder(
-        rt.repo_root, rt.config("route_map"), lambda: rt.analyzers.list_repo_files(rt.repo_root).files
-    )
-
-
 @_tool
 def route_match(
     path: str | None = None,
@@ -465,16 +457,9 @@ def route_match(
         _runtime().config().require(*analysis_runtime.ANALYZER_TABLES["route_map"])
         if refusal := _refusal():
             return _respond(refusal, output_format)
-        rt = _runtime()
-        data = rt.get_routes()
+        data = _runtime().get_routes()
         result = queries.route_match(
-            data,
-            path=path,
-            handler=handler,
-            frontend_func=frontend_func,
-            match=match,
-            limit=limit,
-            strings=_string_finder(rt),
+            data, path=path, handler=handler, frontend_func=frontend_func, match=match, limit=limit
         )
         return _respond(presenters.route_match(result), output_format, data)
 
@@ -507,7 +492,7 @@ def route_unmatched(
         data = rt.get_routes()
         if (frontend_problem := rt.routes_frontend_problem()) is not None:
             return _frontend_unavailable(frontend_problem, output_format)
-        result = queries.route_unmatched(data, side=side, limit=limit, strings=_string_finder(rt))
+        result = queries.route_unmatched(data, side=side, limit=limit)
         return _respond(presenters.route_unmatched(result), output_format, data)
 
     return _run("route_unmatched", output_format, body)

@@ -177,9 +177,11 @@ def test_a_hole_holding_a_slash_reaches_both_plugin_routes(server: None) -> None
 
 def test_the_text_lists_named_routes_apart_with_their_evidence(server: None) -> None:
     text = mcp_server.route_unmatched(side="backend")
-    assert "Backend-only routes (1):" in text
+    # The named routes may be unused, so the list of unnamed ones may lack some orphans.
+    assert "Backend-only routes, may be incomplete (1):" in text
+    assert "⚠ May be incomplete: a route with no caller may be missing here (backend_only_string_referenced)." in text
     assert "Backend only, but named by a string (4):" in text
-    assert "login()  [api/app/main.py:18]  named at web/pages/login.tsx:2" in text
+    assert "login()  [api/app/main.py:18]  named at web/pages/login.tsx:2 (path)" in text
 
 
 def test_route_match_reports_a_named_route_apart_from_orphans(server: None) -> None:
@@ -193,7 +195,8 @@ def test_route_match_reports_a_named_route_apart_from_orphans(server: None) -> N
     assert (orphan["backend_only_confirmed"], orphan["backend_only_string_referenced"]) == (True, [])
 
     summary = j(mcp_server.route_match(output_format="json"))
-    assert (summary["summary"]["backend_only"], summary["backend_only_string_referenced_count"]) == (1, 4)
+    assert (summary["summary"]["backend_only"], summary["summary"]["backend_only_string_referenced"]) == (1, 4)
+    assert summary["summary_bounds"]["backend_only"] == "at_least"
     assert "  Backend-only, named by a string: 4 (not counted above)" in mcp_server.route_match()
 
 

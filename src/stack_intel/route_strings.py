@@ -1,24 +1,42 @@
-"""Strings in the source that name a backend route, found by a raw-text search.
+"""Strings in the repository that name a backend route, found by a raw-text search.
 
 A route no frontend call reaches may still be used: through
 ``window.location.href = '/api/auth/login'``, an ``<a href>`` built by a URL
-helper, or a URL the backend hands the browser (``f"/api/assets/{id}/logo"``).
-The search reads the raw text of the frontend root and the backend package, so
-a string in a comment counts too; a slip there can only keep a route off the
-confirmed orphan list, never put one on it. Test files are left out, and so
-are the strings that define routes: a route decorator's path, ``prefix=`` and
-``add_api_route``.
+helper, a URL the backend hands the browser (``f"/api/assets/{id}/logo"``,
+``request.url_for("callback")``), a health check in a deployment file, or a
+call in a generated file git ignores. `name_orphans` moves every backend-only
+route some string names to ``backend_only_string_referenced``, so only the rest
+can be a confirmed orphan, and records what the search could not see as
+limitations that keep the list unconfirmed.
 
-A route path is named in two ways, each also with a client's ``base_path`` (or a
-``[docs] route_prefixes`` entry) stripped:
+The search reads raw text, so a string in a comment counts too: a slip there
+can only keep a route off the confirmed list, never put one on it. Test files,
+lockfiles, binary files and route-defining strings (a route decorator's path,
+``prefix=`` inside ``APIRouter(…)`` or ``include_router(…)``, ``add_api_route``)
+are left out.
 
-- **path:** an opening quote, backtick or ``}`` (a host hole before the path),
-  the path with each param as ``${…}``, ``{…}`` or a run of characters other
-  than ``/``, quotes and whitespace, then a closing quote, backtick or ``?``;
-- **prefix:** an opening quote, backtick or ``}``, the path up to the segment
-  holding its first param, then a closing quote, ``${`` or ``{``. It names every
-  route under it (``URL_PREFIX = "/api/plugins/logos/"``), so it must reach at
-  least one segment past the base path: ``"/api/"`` alone names nothing.
+Under the frontend root and the backend package, a path is named, also with a
+client's ``base_path`` (or a ``[docs] route_prefixes`` entry) left out:
+
+- after a quote or backtick, with or without its leading ``/``
+  (``new URL("api/reports", origin)``), or after ``://host``: by the whole path,
+  each param written as ``${…}``, ``{…}`` or any run without ``/``, quotes or
+  whitespace, up to a closing quote, ``?``, ``#``, whitespace or an optional
+  trailing ``/``;
+- after ``}`` (a hole holding a base URL or path): by any tail of whole
+  segments that starts with a literal one (``${EXPORT_BASE}/csv``);
+- after a quote or ``}``: by a static prefix, the path up to the segment
+  holding its first param, closed by a quote or by a hole that ends the string.
+  It names every route under it (``URL_PREFIX = "/api/plugins/logos/"``), so it
+  must reach at least one segment past the base path; the written path may drop
+  the prefix's trailing ``/`` (``THUMBS = "/api/thumbs"``);
+- by ``url_for("<handler>")`` or ``url_path_for("<handler>")``.
+
+Adjacent string literals joined with ``+`` are read as one string, an
+expression between them as a hole, and ``['', 'api', 'x'].join('/')`` as
+``'/api/x'``. Every other git-visible text file is searched for the whole path
+as written, after a quote, ``}``, ``://host``, a shell ``$VAR``, the start of a
+line, whitespace or one of ``=:([,>`` (YAML, shell, compose and chart files).
 
 A string carries no method, so it names every route at its path.
 """
@@ -28,46 +46,81 @@ from __future__ import annotations
 import bisect
 import posixpath
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
+from stack_intel.backend_model import UNRESOLVED_PATH_PART
 from stack_intel.code_paths import is_test_path
-from stack_intel.code_words import is_code_file
+from stack_intel.code_words import LOCKFILE_NAMES
 from stack_intel.config import Config
-from stack_intel.file_reads import read_regular_text
+from stack_intel.file_reads import read_regular_file
 from stack_intel.route_paths import PARAM_RE
 
-SiteKind = Literal["path", "prefix"]
+STAGE = "route strings"
+# Limitation kinds `name_orphans` adds (registered in `problems.LIMITATION_KINDS`).
+UNREAD = "string_search_unread"
+UNSCANNED_IMPORT = "unscanned_import"
+UNPLACED_HOLE_CALL = "unplaced_hole_call"
+
+SiteKind = Literal["path", "prefix", "name"]
+_KIND_ORDER = {"path": 0, "prefix": 1, "name": 2}
 
 
-@dataclass(frozen=True, order=True)
+@dataclass(frozen=True)
 class StringSite:
     file: str
     line: int
     kind: SiteKind
 
-    def as_dict(self) -> dict[str, str | int]:
+    def sort_key(self) -> tuple[int, str, int]:
+        return (_KIND_ORDER[self.kind], self.file, self.line)
+
+    def as_dict(self) -> dict[str, Any]:
         return {"file": self.file, "line": self.line, "kind": self.kind}
 
 
-_OPEN = r"['\"`}]"
-_PARAM = r"(?:\$\{[^}\n]*\}|\{[^}\n]*\}|[^/'\"`\s]+)"
-_PATH_END = r"['\"`?]"
-_PREFIX_END = r"(?:['\"`]|\$?\{)"
-# Where a needle may start: an opener right before a "/". The first segment
-# picks the needles worth trying there.
-_START_RE = re.compile(r"['\"`}](?=/)")
-_FIRST_SEGMENT_RE = re.compile(r"/([^/'\"`\s{$?#]*)")
+# Where a needle starts, by what comes before the path.
+_QUOTE, _RELATIVE, _BRACE, _AUTHORITY, _BARE = "quote", "relative", "brace", "authority", "bare"
+_QUOTES = "'\"`"
+_BARE_BEFORE = frozenset(" \t\n\r=:([,>")
+_AUTHORITY_RE = re.compile(r"://[^/\s'\"`<>]*\Z")
+_SHELL_VAR_RE = re.compile(r"\$\w+\Z")
+_FIRST_SEGMENT_RE = re.compile(r"[^/'\"`\s?#{}$]*")
 _ANY_SEGMENT = ""
+
+_HOLE = r"(?:\$\{(?:[^{}\n]|\{[^{}\n]*\})*\}|\{(?:[^{}\n]|\{[^{}\n]*\})*\})"
+_PARAM = rf"(?:{_HOLE}|[^/'\"`\s?#{{}}]+)"
+_PATH_END = r"/?(?=['\"`?#\s),;\]<>]|\Z)"
+_PREFIX_END = rf"(?:['\"`]|{_HOLE}['\"`])"
+_URL_FOR_RE = re.compile(r"\burl(?:_path)?_for\(\s*(?:request\s*,\s*)?['\"]([\w.:-]+)['\"]")
 
 # Route-defining strings in Python, read backwards from the opening quote.
 _PREFIX_ARG_RE = re.compile(r"\bprefix\s*=\s*\Z")
-_DECORATOR_CALL_RE = re.compile(r"(?:\A|\n)[ \t]*@[\w.]+\(\s*\Z")
+_ROUTER_CALL_RE = re.compile(r"\b(?:APIRouter|include_router)\s*\(")
+_DECORATOR_CALL_RE = re.compile(
+    r"(?:\A|\n)[ \t]*@[\w.]+\.(?:get|post|put|patch|delete|head|options|trace|api_route|websocket|route)\(\s*\Z"
+)
 _REGISTER_CALL_RE = re.compile(r"\b(?:add_api_route|add_api_websocket_route|add_route|add_websocket_route)\(\s*\Z")
 _STRING_PREFIX_RE = re.compile(r"[rRbBfFuU]{1,2}\Z")
-_LOOKBEHIND = 300
+_LOOKBEHIND = 600
+
+# `'a' + 'b'`, `'a' + expr + 'b'` and `'a' + expr` at the end of an expression.
+_EXPR = r"[\w$.]+(?:\((?:[^'\"`()\n]|\([^'\"`()\n]*\))*\))?"
+_CONCAT_RE = re.compile(rf"['\"`]\s*\+\s*(?:(['\"`])|({_EXPR})\s*(?:\+\s*(['\"`])|(?=[\s)\];,}}>]|\Z)))")
+_JOIN_ITEM = r"(?:'[^'\n]*'|\"[^\"\n]*\"|`[^`\n]*`|[\w$.]+)"
+_JOIN_RE = re.compile(rf"\[\s*({_JOIN_ITEM}(?:\s*,\s*{_JOIN_ITEM})*)\s*,?\s*\]\s*\.join\(\s*['\"`]/['\"`]\s*\)")
+_JOIN_SPLIT_RE = re.compile(_JOIN_ITEM)
+
+# A file name that marks test data (`.test_durations`, `test-utils.ts`), beside `is_test_path`.
+_TEST_NAME_RE = re.compile(r"(?:^|[._-])tests?(?:[._-]|$)")
+_SCRIPT_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte")
+_RELATIVE_SPEC_RE = re.compile(r"['\"](\.{1,2}/[^'\"\n]+)['\"]")
+_IMPORT_BEFORE_RE = re.compile(r"\b(?:from|import)\s*\(?\s*\Z")
+_RESOLVE_SUFFIXES = ("", *_SCRIPT_SUFFIXES, ".d.ts", ".json")
+_NON_CODE_IMPORT = re.compile(r"\.(?:css|scss|sass|less|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|html|md|txt)$")
 
 
 @dataclass(frozen=True)
@@ -77,35 +130,66 @@ class _Needle:
     regex: re.Pattern[str]
 
 
-def _body(path: str) -> str:
-    pieces: list[str] = []
-    last = 0
-    for m in PARAM_RE.finditer(path):
-        pieces.append(re.escape(path[last : m.start()]))
-        pieces.append(_PARAM)
-        last = m.end()
-    pieces.append(re.escape(path[last:]))
-    return "".join(pieces)
+@dataclass
+class _Needles:
+    """Needles by opener kind, then by the first segment of the text they match."""
+
+    by_start: dict[str, dict[str, list[_Needle]]] = field(default_factory=dict)
+    _scanners: tuple[re.Pattern[str], re.Pattern[str] | None] | None = None
+
+    def add(self, start: str, route_path: str, kind: SiteKind, body: str, first: str, end: str) -> None:
+        self._scanners = None
+        bucket = self.by_start.setdefault(start, {}).setdefault(first, [])
+        bucket.append(_Needle(route_path, kind, re.compile(body + end)))
+
+    def scanners(self) -> tuple[re.Pattern[str], re.Pattern[str] | None]:
+        """Where a needle may start: a "/" followed by a first segment some
+        needle has (any "/", when a needle starts with a param), and a quote
+        followed by one (for paths written without their leading "/")."""
+        if self._scanners is not None:
+            return self._scanners
+        slashed = {k for start, b in self.by_start.items() if start != _RELATIVE for k in b}
+        relative = set(self.by_start.get(_RELATIVE, {}))
+        end = r"(?:[/'\"`\s?#{}$]|\Z)"
+
+        def keys(found: set[str]) -> str:
+            return "|".join(re.escape(k) for k in sorted(found, key=len, reverse=True))
+
+        slash = re.compile("/" if _ANY_SEGMENT in slashed or not slashed else rf"/(?=(?:{keys(slashed)}){end})")
+        quote = None
+        if relative:
+            quote = re.compile(r"['\"`]" if _ANY_SEGMENT in relative else rf"['\"`](?=(?:{keys(relative)})/)")
+        self._scanners = (slash, quote)
+        return self._scanners
+
+    def at(self, start: str, first: str) -> list[_Needle]:
+        buckets = self.by_start.get(start, {})
+        return [*buckets.get(first, ()), *buckets.get(_ANY_SEGMENT, ())] if first else buckets.get(_ANY_SEGMENT, [])
 
 
-def _first_segment(path: str) -> str:
-    first = path[1:].split("/", 1)[0]
-    return _ANY_SEGMENT if "{" in first else first
+def _segments(path: str) -> list[str]:
+    return path.strip("/").split("/") if path.strip("/") else []
 
 
-def _forms(path: str, base_paths: Sequence[str]) -> list[str]:
-    """The path as written, and without each base path it starts with."""
-    forms = [path]
-    for base in base_paths:
-        if path.startswith(base + "/") and len(path) > len(base) + 1:
-            forms.append(path[len(base) :])
-    return list(dict.fromkeys(forms))
+def _body(segments: Sequence[str]) -> str:
+    pieces = []
+    for seg in segments:
+        out, last = [], 0
+        for m in PARAM_RE.finditer(seg):
+            out.append(re.escape(seg[last : m.start()]))
+            out.append(_PARAM)
+            last = m.end()
+        out.append(re.escape(seg[last:]))
+        pieces.append("".join(out))
+    return "/".join(pieces)
 
 
-def _static_prefix(path: str) -> str | None:
-    """The path up to and including the ``/`` before the segment holding its first param."""
-    first = path.find("{")
-    return None if first < 0 else path[: path.rfind("/", 0, first) + 1]
+def _first(segments: Sequence[str]) -> str:
+    return segments[0] if segments and "{" not in segments[0] else _ANY_SEGMENT
+
+
+def _stripped(path: str, base_paths: Sequence[str]) -> list[str]:
+    return [path[len(b) :] for b in base_paths if path.startswith(b + "/") and len(path) > len(b) + 1]
 
 
 def _past_base(prefix: str, base_paths: Sequence[str]) -> bool:
@@ -116,82 +200,219 @@ def _past_base(prefix: str, base_paths: Sequence[str]) -> bool:
     return rest.strip("/") != ""
 
 
-def _needles(paths: Iterable[str], base_paths: Sequence[str]) -> dict[str, list[_Needle]]:
-    """Needles by the first segment of the text they match."""
-    out: dict[str, list[_Needle]] = {}
+def _prefix_segments(path: str) -> list[str] | None:
+    """The whole segments before the one holding the first param; None without a param."""
+    segments = _segments(path)
+    for i, seg in enumerate(segments):
+        if "{" in seg:
+            return segments[:i]
+    return None
+
+
+def _inner_needles(paths: Iterable[str], base_paths: Sequence[str]) -> _Needles:
+    needles = _Needles()
     for path in dict.fromkeys(paths):
-        for form in _forms(path, base_paths):
-            whole = _Needle(path, "path", re.compile(_OPEN + _body(form) + _PATH_END))
-            out.setdefault(_first_segment(form), []).append(whole)
-            prefix = _static_prefix(form)
-            if prefix is not None and _past_base(prefix, base_paths):
-                needle = _Needle(path, "prefix", re.compile(_OPEN + re.escape(prefix) + _PREFIX_END))
-                out.setdefault(_first_segment(prefix), []).append(needle)
-    return out
+        full = _segments(path)
+        forms = [full, *(_segments(s) for s in _stripped(path, base_paths))]
+        for segs in forms:
+            body, first = _body(segs), _first(segs)
+            # Without its leading "/" one segment is any word in quotes (`"health"`, a tag).
+            starts = (_QUOTE, _RELATIVE, _AUTHORITY) if len(segs) > 1 else (_QUOTE, _AUTHORITY)
+            for start in starts:
+                needles.add(start, path, "path", body, first, _PATH_END)
+        needles.add(_BARE, path, "path", _body(full), _first(full), _PATH_END)
+        for i in range(len(full)):
+            tail = full[i:]
+            if "{" not in tail[0]:
+                needles.add(_BRACE, path, "path", _body(tail), _first(tail), _PATH_END)
+        for segs in forms:
+            prefix = _prefix_segments("/" + "/".join(segs))
+            if not prefix or not _past_base("/" + "/".join(prefix) + "/", base_paths):
+                continue
+            # A constant holding the full prefix may drop its trailing "/" (`THUMBS = "/api/thumbs"`);
+            # a shorter one is too often a collection's own path.
+            slash = "/?" if segs is full else "/"
+            body = re.escape("/".join(prefix)) + slash
+            for start in (_QUOTE, _BRACE):
+                needles.add(start, path, "prefix", body, prefix[0], _PREFIX_END)
+    return needles
 
 
-def _defines_route(text: str, start: int) -> bool:
-    """Whether the Python string opening at ``start`` is a route definition's path."""
-    before = text[max(0, start - _LOOKBEHIND) : start]
+def _outer_needles(paths: Iterable[str]) -> _Needles:
+    needles = _Needles()
+    for path in dict.fromkeys(paths):
+        full = _segments(path)
+        for start in (_QUOTE, _BRACE, _AUTHORITY, _BARE):
+            needles.add(start, path, "path", _body(full), _first(full), _PATH_END)
+    return needles
+
+
+def _defines_route(text: str, quote: int) -> bool:
+    """Whether the Python string opening at ``quote`` is a route definition's path."""
+    before = text[max(0, quote - _LOOKBEHIND) : quote]
     before = _STRING_PREFIX_RE.sub("", before).rstrip()
     if _PREFIX_ARG_RE.search(before):
-        return True
+        calls = list(_ROUTER_CALL_RE.finditer(before))
+        return bool(calls) and before.count("(", calls[-1].end()) >= before.count(")", calls[-1].end())
     return bool(_DECORATOR_CALL_RE.search(before) or _REGISTER_CALL_RE.search(before))
 
 
-def _search(rel: str, text: str, needles: Mapping[str, list[_Needle]]) -> list[tuple[str, StringSite]]:
+def _opening_quote(text: str, pos: int, start: str) -> int:
+    """The quote opening the string a match at ``pos`` sits in: the match's own
+    for a quote opener, else the last quote before it on its line."""
+    if start in (_QUOTE, _RELATIVE):
+        return pos
+    line_start = text.rfind("\n", 0, pos) + 1
+    return max(text.rfind(q, line_start, pos) for q in "'\"")
+
+
+class _Joined:
+    """The text with concatenated string literals joined, and a map back to the original offsets."""
+
+    def __init__(self, text: str) -> None:
+        out: list[str] = []
+        self.anchors: list[tuple[int, int]] = [(0, 0)]  # (joined offset, original offset)
+        last = new = 0
+        for m in _CONCAT_RE.finditer(text):
+            chunk = text[last : m.start()]
+            out.append(chunk)
+            new += len(chunk)
+            if m.group(1):
+                replacement = ""
+            elif m.group(3):
+                replacement = "{}"
+            else:
+                replacement = "{}" + text[m.start()]
+            out.append(replacement)
+            new += len(replacement)
+            last = m.end()
+            self.anchors.append((new, last))
+        out.append(text[last:])
+        self.text = "".join(out)
+        self._joined_offsets = [a[0] for a in self.anchors]
+
+    def original(self, pos: int) -> int:
+        i = bisect.bisect_right(self._joined_offsets, pos) - 1
+        joined, orig = self.anchors[i]
+        return orig + (pos - joined)
+
+
+@dataclass
+class _FileHits:
+    sites: list[tuple[str, StringSite]] = field(default_factory=list)  # (route path or handler, site)
+    imports: list[tuple[int, str]] = field(default_factory=list)  # (line, target) of relative imports
+
+
+def _opener(text: str, slash: int) -> str | None:
+    """What comes before the "/" at ``slash``: the kind of needle that may start there."""
+    before = text[slash - 1] if slash else "\n"
+    if before in _QUOTES:
+        return _QUOTE
+    if before == "}":
+        return _BRACE
+    window = text[max(0, slash - 300) : slash]
+    if _AUTHORITY_RE.search(window):
+        return _AUTHORITY
+    if before in _BARE_BEFORE or _SHELL_VAR_RE.search(window):
+        return _BARE
+    return None
+
+
+def _search_text(
+    rel: str, text: str, needles: _Needles, line_of: Any, hits: _FileHits, *, python: bool, joined: _Joined | None
+) -> None:
+    slash, quote = needles.scanners()
+    starts = [(m.start(), m.end(), _opener(text, m.start())) for m in slash.finditer(text)]
+    if quote is not None:
+        starts += [(m.start(), m.end(), _RELATIVE) for m in quote.finditer(text)]
+    for at, pos, start in starts:
+        if start is None or start not in needles.by_start:
+            continue
+        first = _FIRST_SEGMENT_RE.match(text, pos)
+        found = [n for n in needles.at(start, first.group(0) if first else "") if n.regex.match(text, pos)]
+        if not found:
+            continue
+        opening = at - 1 if start == _QUOTE else at
+        quote_at = _opening_quote(text, opening, start) if python else -1
+        if quote_at >= 0 and _defines_route(text, quote_at):
+            continue
+        where = joined.original(opening) if joined else opening
+        hits.sites.extend((n.route_path, StringSite(rel, line_of(where), n.kind)) for n in found)
+
+
+def _search_file(rel: str, text: str, needles: _Needles, names: AbstractSet[str], *, scripts: bool) -> _FileHits:
+    hits = _FileHits()
+
+    def line_of(pos: int) -> int:
+        return text.count("\n", 0, pos) + 1
+
     python = rel.endswith(".py")
-    anywhere = needles.get(_ANY_SEGMENT, [])
-    found: list[tuple[str, StringSite]] = []
-    line_starts: list[int] | None = None
-    for start in _START_RE.finditer(text):
-        pos = start.start()
-        first = _FIRST_SEGMENT_RE.match(text, pos + 1)
-        candidates = [*needles.get(first.group(1), []), *anywhere] if first else anywhere
-        hits = [n for n in candidates if n.regex.match(text, pos)]
-        if not hits or (python and text[pos] != "}" and _defines_route(text, pos)):
-            continue
-        if line_starts is None:
-            line_starts = [0, *(m.end() for m in re.finditer("\n", text))]
-        line = bisect.bisect_right(line_starts, pos)
-        found.extend((n.route_path, StringSite(rel, line, n.kind)) for n in hits)
-    return found
+    joined = _Joined(text)
+    _search_text(rel, joined.text, needles, line_of, hits, python=python, joined=joined)
+    for m in _JOIN_RE.finditer(text) if ".join(" in text else ():
+        snippet = "'" + "/".join(_join_part(i) for i in _JOIN_SPLIT_RE.findall(m.group(1))) + "'"
+        line = line_of(m.start())
+        _search_text(rel, snippet, needles, lambda _pos, line=line: line, hits, python=False, joined=None)
+    if names and "_for(" in text:
+        for m in _URL_FOR_RE.finditer(text):
+            if m.group(1) in names:
+                hits.sites.append((m.group(1), StringSite(rel, line_of(m.start()), "name")))
+    if scripts and rel.endswith(_SCRIPT_SUFFIXES):
+        hits.imports.extend(
+            (line_of(m.start()), m.group(1))
+            for m in _RELATIVE_SPEC_RE.finditer(text)
+            if _IMPORT_BEFORE_RE.search(text, max(0, m.start() - 16), m.start())
+        )
+    return hits
 
 
-def search_files(files: Iterable[str], roots: Iterable[str]) -> list[str]:
-    """The code files under ``roots`` (repo-relative), test files left out."""
-    dirs = {posixpath.normpath(r) for r in roots}
-    prefixes = tuple(f"{d}/" for d in dirs)
-    everything = "." in dirs
-    return sorted(
-        rel for rel in files if (everything or rel.startswith(prefixes)) and is_code_file(rel) and not is_test_path(rel)
+def _join_part(item: str) -> str:
+    return item[1:-1] if item[0] in "'\"`" else "{}"
+
+
+_BINARY_SUFFIXES = (
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".ico",
+    ".icns",
+    ".bmp",
+    ".avif",
+    ".pdf",
+    ".zip",
+    ".gz",
+    ".tgz",
+    ".bz2",
+    ".xz",
+    ".7z",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".otf",
+    ".eot",
+    ".mp3",
+    ".mp4",
+    ".webm",
+    ".mov",
+    ".wasm",
+    ".so",
+    ".dylib",
+    ".dll",
+    ".exe",
+    ".pyc",
+    ".sqlite",
+    ".db",
+)
+
+
+def _is_searched(rel: str) -> bool:
+    name = posixpath.basename(rel)
+    lower = name.lower()
+    return not (
+        is_test_path(rel) or _TEST_NAME_RE.search(name) or name in LOCKFILE_NAMES or lower.endswith(_BINARY_SUFFIXES)
     )
-
-
-def find(
-    repo_root: Path, files: Iterable[str], paths: Iterable[str], *, base_paths: Iterable[str] = ()
-) -> dict[str, tuple[StringSite, ...]]:
-    """The sites naming each of ``paths``; a path no string names is absent.
-    A file that cannot be read is skipped."""
-    needles = _needles(paths, tuple(dict.fromkeys(b.rstrip("/") for b in base_paths if b.strip("/"))))
-    if not needles:
-        return {}
-    sites: dict[str, set[StringSite]] = {}
-    for rel in files:
-        try:
-            text = read_regular_text(repo_root / rel, repo_root, errors="replace")
-        except OSError:
-            continue
-        for route_path, site in _search(rel, text, needles):
-            sites.setdefault(route_path, set()).add(site)
-    return {path: tuple(sorted(found)) for path, found in sites.items()}
-
-
-def base_paths(config: Config) -> list[str]:
-    """The prefixes a route path may be written without: client base paths and ``[docs] route_prefixes``."""
-    clients = [c.base_path for c in config.frontend.clients] if config.frontend else []
-    docs = list(config.docs.route_prefixes) if config.docs else []
-    return [p for p in dict.fromkeys([*clients, *docs]) if p]
 
 
 def search_roots(config: Config) -> list[str]:
@@ -201,22 +422,196 @@ def search_roots(config: Config) -> list[str]:
     return roots
 
 
-def for_config(
-    repo_root: Path, config: Config, files: Iterable[str], paths: Iterable[str]
-) -> dict[str, tuple[StringSite, ...]]:
-    """`find` over the frontend root and the backend package, with the config's base paths."""
-    return find(repo_root, search_files(files, search_roots(config)), paths, base_paths=base_paths(config))
+def base_paths(config: Config) -> list[str]:
+    """The prefixes a route path may be written without: client base paths and ``[docs] route_prefixes``."""
+    clients = [c.base_path for c in config.frontend.clients] if config.frontend else []
+    docs = list(config.docs.route_prefixes) if config.docs else []
+    return [p.rstrip("/") for p in dict.fromkeys([*clients, *docs]) if p.strip("/")]
 
 
-def finder(
-    repo_root: Path, config: Config, list_files: Callable[[], Iterable[str]]
-) -> Callable[[Iterable[str]], dict[str, tuple[StringSite, ...]]]:
-    """`for_config` over the repository's files, listed only when some path is asked for."""
+def search_files(files: Iterable[str], roots: Iterable[str]) -> tuple[list[str], list[str]]:
+    """The files searched in full (under ``roots``: the frontend root and the
+    backend package) and those searched for whole paths only (the rest)."""
+    dirs = {posixpath.normpath(r) for r in roots}
+    prefixes = tuple(f"{d}/" for d in dirs)
+    everything = "." in dirs
+    inner: list[str] = []
+    outer: list[str] = []
+    for rel in sorted(files):
+        if _is_searched(rel):
+            (inner if everything or rel.startswith(prefixes) else outer).append(rel)
+    return inner, outer
 
-    def find_paths(paths: Iterable[str]) -> dict[str, tuple[StringSite, ...]]:
-        wanted = list(paths)
-        if not wanted:
-            return {}
-        return for_config(repo_root, config, list_files(), wanted)
 
-    return find_paths
+def _read_text(path: Path, root: Path) -> str | None:
+    """The file's text, or None for a binary file. Raises OSError."""
+    data = read_regular_file(path, root)
+    if b"\0" in data[:8192]:
+        return None
+    return data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
+@dataclass(frozen=True)
+class Naming:
+    """A routes result with its backend-only routes split, and every file the search read."""
+
+    result: dict[str, Any]
+    read: tuple[str, ...]
+
+
+def _resolve_import(importer: str, spec: str, visible: AbstractSet[str], root: Path) -> tuple[str, bool] | None:
+    """(target, exists) for a relative import outside the visible files; None
+    when it resolves to a visible file or names a non-code asset."""
+    if _NON_CODE_IMPORT.search(spec):
+        return None
+    base = posixpath.normpath(posixpath.join(posixpath.dirname(importer), spec))
+    stems = [base]
+    if base.endswith((".js", ".jsx", ".mjs", ".cjs")):
+        stems.append(base.rsplit(".", 1)[0])
+    candidates = [s + suffix for s in stems for suffix in _RESOLVE_SUFFIXES]
+    candidates += [posixpath.join(base, "index" + suffix) for suffix in _RESOLVE_SUFFIXES[1:]]
+    if any(c in visible for c in candidates):
+        return None
+    on_disk = next((c for c in candidates if not c.startswith("../") and (root / c).is_file()), None)
+    return (on_disk, True) if on_disk else (base, False)
+
+
+@dataclass
+class Found:
+    """What `find` saw: the sites naming each route path or handler, the
+    limitations for what it could not see, and every file it read."""
+
+    sites: dict[str, list[StringSite]] = field(default_factory=dict)
+    limitations: list[dict[str, Any]] = field(default_factory=list)
+    read: list[str] = field(default_factory=list)
+
+
+def find(
+    repo_root: Path,
+    paths: Iterable[str],
+    *,
+    inner: Iterable[str],
+    outer: Iterable[str] = (),
+    base_paths: Sequence[str] = (),
+    names: AbstractSet[str] = frozenset(),
+    visible: AbstractSet[str] | None = None,
+    frontend_root: str | None = None,
+) -> Found:
+    """Search ``inner`` files with every needle and ``outer`` files for whole
+    paths; ``names`` are handlers ``url_for`` may name. With ``visible`` and
+    ``frontend_root``, a relative import in a frontend script of a file outside
+    ``visible`` is reported and the file, when present, searched too."""
+    paths = list(dict.fromkeys(paths))
+    inner_needles = _inner_needles(paths, [b.rstrip("/") for b in base_paths if b.strip("/")])
+    outer_needles = _outer_needles(paths)
+    found = Found()
+    sites: dict[str, set[StringSite]] = {}
+    scripts_root = frontend_root.rstrip("/") + "/" if frontend_root and visible is not None else None
+
+    def search(rel: str, needles: _Needles, *, full: bool) -> _FileHits | None:
+        found.read.append(rel)
+        try:
+            text = _read_text(repo_root / rel, repo_root)
+        except OSError as exc:
+            message = f"{rel} could not be read ({exc.strerror or exc}): {_UNREAD_TAIL}"
+            found.limitations.append(_limitation(UNREAD, rel, None, message))
+            return None
+        if text is None:
+            return None
+        scripts = full and scripts_root is not None and rel.startswith(scripts_root)
+        hits = _search_file(rel, text, needles, names if full else frozenset(), scripts=scripts)
+        for key, site in hits.sites:
+            sites.setdefault(key, set()).add(site)
+        return hits
+
+    unscanned: dict[str, None] = {}
+    for rel in inner:
+        hits = search(rel, inner_needles, full=True)
+        for line, spec in hits.imports if hits else ():
+            assert visible is not None, "imports are only collected with the visible files"
+            target = _resolve_import(rel, spec, visible, repo_root)
+            if target is None:
+                continue
+            path, exists = target
+            state = "is not among the files git shows" if exists else "is missing from the checkout"
+            message = (
+                f"{rel} imports {spec!r}, which {state} (ignored or generated), so the routes scan does not read "
+                "its calls; a route it calls may be listed as backend-only"
+            )
+            found.limitations.append(_limitation(UNSCANNED_IMPORT, rel, line, message))
+            if exists:
+                unscanned[path] = None
+    for rel in unscanned:
+        search(rel, inner_needles, full=True)
+    for rel in outer:
+        search(rel, outer_needles, full=False)
+    found.sites = {key: sorted(hits, key=StringSite.sort_key) for key, hits in sites.items()}
+    return found
+
+
+def name_orphans(result: Mapping[str, Any], repo_root: Path, config: Config, visible: AbstractSet[str]) -> Naming:
+    """``result`` with each backend-only route some string names moved to
+    ``backend_only_string_referenced`` (with its ``strings``), the summary
+    counts to match, and a limitation for every unread file, every relative
+    import of a file the routes scan does not read, and every frontend-only call
+    whose hole may hold "/"."""
+    rows = list(result["backend_only"])
+    inner, outer = search_files(visible, search_roots(config))
+    found = find(
+        repo_root,
+        # A path with a part the analysis could not evaluate is not the route's
+        # real path, so no string can be matched against it.
+        [r["path"] for r in rows if UNRESOLVED_PATH_PART not in r["path"]],
+        inner=inner,
+        outer=outer,
+        base_paths=base_paths(config),
+        names=frozenset(r["handler"] for r in rows),
+        visible=visible,
+        frontend_root=config.frontend.root if config.frontend else None,
+    )
+    unnamed: list[dict[str, Any]] = []
+    named: list[dict[str, Any]] = []
+    for r in rows:
+        sites = sorted({*found.sites.get(r["path"], ()), *found.sites.get(r["handler"], ())}, key=StringSite.sort_key)
+        if sites:
+            named.append({**r, "strings": [site.as_dict() for site in sites]})
+        else:
+            unnamed.append(dict(r))
+    limitations = list(found.limitations)
+    for call in result["frontend_only"]:
+        if "{" in call["path"]:
+            message = (
+                f"{call['method']} {call['raw_path']} matches no route, but its hole may hold '/' and so reach a "
+                "route listed as backend-only"
+            )
+            limitations.append(_limitation(UNPLACED_HOLE_CALL, call["file"], call["line"], message))
+    summary = {**result["summary"], "backend_only": len(unnamed), "backend_only_string_referenced": len(named)}
+    return Naming(
+        {
+            **result,
+            "analysis_limitations": [*result["analysis_limitations"], *limitations],
+            "backend_only": unnamed,
+            "backend_only_string_referenced": named,
+            "summary": summary,
+        },
+        tuple(dict.fromkeys(found.read)),
+    )
+
+
+# String sites a text row names before summarizing the rest; the JSON lists all.
+_SITES_SHOWN = 3
+
+
+def site_labels(sites: Sequence[Mapping[str, Any]]) -> str:
+    """``web/a.ts:3 (path), api/x.py:9 (prefix) and 2 more``: whole-path sites first."""
+    ordered = sorted(sites, key=lambda s: (_KIND_ORDER[s["kind"]], s["file"], s["line"]))
+    labels = list(dict.fromkeys(f"{s['file']}:{s['line']} ({s['kind']})" for s in ordered))
+    rest = len(labels) - _SITES_SHOWN
+    return ", ".join(labels[:_SITES_SHOWN]) + (f" and {rest} more" if rest > 0 else "")
+
+
+_UNREAD_TAIL = "a string in it naming a route is not seen, so a route listed as backend-only may be used"
+
+
+def _limitation(kind: str, file: str, line: int | None, message: str) -> dict[str, Any]:
+    return {"kind": kind, "stage": STAGE, "file": file, "line": line, "message": message}

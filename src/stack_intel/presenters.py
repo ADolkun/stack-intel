@@ -15,7 +15,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from stack_intel import problems, queries, ts_bridge
+from stack_intel import problems, queries, route_strings, ts_bridge
 from stack_intel.config import NotConfigured, table_names
 from stack_intel.result_types import ERROR_FIELDS, SCHEMA_VERSION, ErrorCode, library_text, route_where
 
@@ -56,7 +56,7 @@ class Body:
 
 def error_body(code: ErrorCode, message: str, **fields: Any) -> Body:
     """The one error shape: text is the message, JSON is
-    ``{"schema_version": 2, "error": code, "message": message, **fields}``.
+    ``{"schema_version": 3, "error": code, "message": message, **fields}``.
 
     ``fields`` must be the ones ``result_types.ERROR_FIELDS`` lists for ``code``,
     so every producer of an error code emits the same keys.
@@ -474,6 +474,9 @@ _EFFECT_NOTES = {
     queries.ROUTES_MISPLACED: "Backend routes sit at a path with a part the analysis could not evaluate",
     queries.ROUTES_CHANGED: "Backend routes may be added, moved or removed in ways the analysis does not model",
     queries.CALLS_CAUGHT: "A mount the analysis misses or misplaces may catch requests for routes after it",
+    queries.CALLS_UNPLACED: "A frontend-only call's hole may hold '/' and reach a route listed as backend-only",
+    queries.STRINGS_UNREAD: "A file the route string search covers could not be read",
+    queries.NAMED_APART: "Routes named by a string are listed apart, and some of them may be unused",
 }
 
 
@@ -578,8 +581,8 @@ def _route_summary(result: queries.RouteSummary) -> Body:
         f"  Frontend-only:   {_figure(_count(s['frontend_only']), bounds['frontend_only'])}\n"
         f"  Coverage:        {coverage_line}"
     )
-    if result.string_referenced:
-        text = f"{text}\n  Backend-only, named by a string: {result.string_referenced} (not counted above)"
+    if s.get("backend_only_string_referenced"):
+        text = f"{text}\n  Backend-only, named by a string: {s['backend_only_string_referenced']} (not counted above)"
     if s.get("library_routes"):
         text = f"{text}\n  Library routes:  {_library_routes(s)}"
     if result.frontend_problem:
@@ -590,7 +593,6 @@ def _route_summary(result: queries.RouteSummary) -> Body:
         "summary": s,
         "summary_bounds": bounds,
         "frontend_problem": result.frontend_problem,
-        "backend_only_string_referenced_count": result.string_referenced,
         **_orphan_gap_fields(gaps, s["backend_only"], s["frontend_only"]),
     }
     return Body(text, payload)
@@ -691,22 +693,14 @@ def _route_frontend_missing(result: queries.RouteFrontendMissing) -> Body:
     return Body("\n".join(lines), payload)
 
 
-# String sites a text row names before summarizing the rest; the JSON lists all.
-_STRINGS_SHOWN = 3
-
-
-def _string_sites(row: Mapping) -> str:
-    labels = list(dict.fromkeys(f"{site['file']}:{site['line']}" for site in row["strings"]))
-    rest = len(labels) - _STRINGS_SHOWN
-    return ", ".join(labels[:_STRINGS_SHOWN]) + (f" and {rest} more" if rest > 0 else "")
-
-
 def _string_referenced_lines(named: queries.Page[dict], *, columns: bool) -> list[str]:
     """Backend-only routes some string names: possibly reached, so never confirmed orphans."""
     lines = [f"Backend only, but named by a string ({named.total}):"]
     for r in named.items:
         route = f"{r['method']:<6} {r['path']:<50}" if columns else f"{r['method']} {r['path']} "
-        lines.append(f"  {route} {r['handler']}()  [{route_where(r)}]  named at {_string_sites(r)}")
+        lines.append(
+            f"  {route} {r['handler']}()  [{route_where(r)}]  named at {route_strings.site_labels(r['strings'])}"
+        )
     if named.omitted:
         lines.append(omitted_note(len(named.items), named.total, "routes", "  "))
     return lines

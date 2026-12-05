@@ -445,6 +445,9 @@ EXPECTED_LIMITATIONS = {
     "frontend_pages_unavailable",
     "frontend_provisioning",
     "not_configured",
+    "string_search_unread",
+    "unscanned_import",
+    "unplaced_hole_call",
 }
 EXPECTED_DIAGNOSTICS = {
     "read_failed",
