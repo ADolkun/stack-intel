@@ -105,6 +105,30 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
+@pytest.fixture(autouse=True, params=["scoped", "whole"])
+def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every case runs on the scoped report (what the command uses) and on the
+    whole one, with the same expectations, so the impacts are the same. The
+    scoped run also compares everything the classifier reads from the report."""
+    scoped = doc_impact.RuntimeHead.report
+
+    def compared(self: doc_impact.RuntimeHead, docs: Sequence[str]) -> DocReportResult:
+        result = scoped(self, docs)
+        whole = self.runtime.get_doc_report()
+        assert result.report.only == frozenset(docs) & frozenset(whole.report.docs)
+        assert {doc: result.report.docs.get(doc) for doc in docs} == {doc: whole.report.docs.get(doc) for doc in docs}
+        assert result.report.symbols == whole.report.symbols
+        assert result.report.package_bindings == whole.report.package_bindings
+        assert result.report.config == whole.report.config
+        assert result.frontend_problems == whole.frontend_problems
+        return result
+
+    def whole_report(self: doc_impact.RuntimeHead, docs: Sequence[str]) -> DocReportResult:
+        return self.runtime.get_doc_report()
+
+    monkeypatch.setattr(doc_impact.RuntimeHead, "report", compared if request.param == "scoped" else whole_report)
+
+
 Run = Callable[..., tuple[int, str, str]]
 
 

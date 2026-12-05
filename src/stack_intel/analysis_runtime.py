@@ -1612,7 +1612,7 @@ class AnalysisRuntime:
 
     # ── Docs check ───────────────────────────────────────────────────────
 
-    def get_doc_report(self, docs: Collection[str] | None = None) -> DocReportResult:
+    def get_doc_report(self, docs: Collection[str] | None = None, *, symbols: bool = False) -> DocReportResult:
         """The docs-vs-code report (`doc_refs.DocReport`) for the current
         checkout, with its frontend problems (`DocReportResult`).
 
@@ -1649,6 +1649,8 @@ class AnalysisRuntime:
         pages are read only when one of those docs names a route under the
         routes check, and the symbols only when one runs the symbols check,
         so a doc without route references never builds the backend model.
+        ``symbols=True`` reads the symbols whatever those docs check, for a
+        caller that reads ``report.symbols`` and ``frontend_problems`` itself.
 
         The full report is kept in memory and returned again while nothing it
         was built from has changed (`_ReportInputs`).
@@ -1679,6 +1681,7 @@ class AnalysisRuntime:
             files = dataclasses.replace(files, probes=probes)
             only = None if docs is None else frozenset(docs)
             needs_routes, needs_symbols = (True, True) if only is None else index.needs(files, doc_config, only)
+            needs_symbols = needs_symbols or symbols
             di = self._doc_di(config, files.files) if config.backend is not None and needs_routes else _NO_DI
             symbols, symbol_problems, frontend_problems, frontend_available = (
                 self._doc_symbols(config) if needs_symbols else ([], [], [], True)
