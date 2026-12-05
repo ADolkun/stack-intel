@@ -1,7 +1,7 @@
 "use strict";
 // TypeScript helper entry point (protocol 1), on the TypeScript 7 API.
 //
-//   node helper.cjs < request.json
+//   node helper.cjs < request.json      (or: bun helper.cjs < request.json)
 //
 // Reads one JSON request from stdin and writes one JSON document to stdout.
 // A rejected request exits 2 with a one-line {"protocol_error": "..."}; per-file
@@ -10,13 +10,26 @@
 const fs = require("fs");
 const path = require("path");
 const { ProtocolError, loadTypeScript } = require("./common.cjs");
+const { killCompilers } = require("./tsapi.cjs");
 
 const PROTOCOL = 1;
 const MODES = { facts: "facts.cjs", routes: "routes.cjs" };
 
-function protocolError(message) {
-  process.stdout.write(`${JSON.stringify({ protocol_error: message })}\n`);
-  process.exitCode = 2;
+// Writes `text` and exits with `code` once the stream has taken it. Every path
+// out of the helper ends here: a compiler process or a request still pending
+// would otherwise keep the event loop, and so the helper, alive until the
+// caller's timeout. The callback runs after the text has reached the pipe, so
+// exiting there cuts nothing off. The compilers are killed and not only
+// closed: one busy with a request would outlive the helper.
+function finish(code, stream, text) {
+  stream.write(text, () => {
+    killCompilers();
+    process.exit(code);
+  });
+}
+
+function fail(err) {
+  finish(1, process.stderr, `helper: request failed: ${(err && err.stack) || err}\n`);
 }
 
 function loadMode(mode) {
@@ -48,27 +61,31 @@ async function handle(raw) {
 }
 
 function main() {
+  // An error no request code awaits (a stream error, a stray rejection) leaves like any other failure.
+  process.on("uncaughtException", fail);
+  process.on("unhandledRejection", fail);
+  // `once` drops the listener, so sending the signal again ends the helper the way the sender asked.
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    process.once(signal, () => {
+      killCompilers();
+      process.kill(process.pid, signal);
+    });
+  }
   const chunks = [];
   process.stdin.on("data", (chunk) => chunks.push(chunk));
   process.stdin.on("error", (err) => {
-    process.stderr.write(`helper: could not read request from stdin: ${err.message}\n`);
-    process.exitCode = 1;
+    finish(1, process.stderr, `helper: could not read request from stdin: ${err.message}\n`);
   });
   process.stdin.on("end", async () => {
-    let response;
+    let text;
     try {
-      response = await handle(Buffer.concat(chunks).toString("utf8"));
+      text = JSON.stringify(await handle(Buffer.concat(chunks).toString("utf8")));
     } catch (err) {
-      if (err instanceof ProtocolError) {
-        protocolError(err.message);
-        return;
-      }
-      process.stderr.write(`helper: request failed: ${(err && err.stack) || err}\n`);
-      process.exitCode = 1;
+      if (err instanceof ProtocolError) finish(2, process.stdout, `${JSON.stringify({ protocol_error: err.message })}\n`);
+      else fail(err);
       return;
     }
-    // exitCode rather than process.exit(): stdout to a pipe may still be flushing.
-    process.stdout.write(JSON.stringify(response));
+    finish(0, process.stdout, text);
   });
 }
 

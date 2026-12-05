@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from bun_env import PRELOAD_MARKER, bun_binary, require_async_helper, write_bun_traps
+from bun_env import PRELOAD_MARKER, bun_binary, write_bun_traps
 
 from stack_intel import setup, toolchain_pins, ts_bridge
 
@@ -219,7 +219,6 @@ def test_a_missing_package_is_not_downloaded_at_run_time(
 def test_the_helper_answers_a_facts_request_under_bun(
     installed: tuple[ts_bridge.Toolchain, Path], tmp_path: Path
 ) -> None:
-    require_async_helper()
     toolchain, _ = installed
     repo = tmp_path / "repo"
     write_bun_traps(repo)

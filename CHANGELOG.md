@@ -16,6 +16,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Changed
 
+- The TypeScript helper uses TypeScript's async API, so it also runs under Bun. A file whose parse ends the compiler process is still `parse_failed`; its error now reads `the compiler process exited (code 2)`, with the exit code or the signal.
 - The docs check `scripts` is renamed `commands`, and the reference kind `script` is renamed `command`. A config that still uses the old names fails with an error naming the new one.
 - The `status` block `toolchain.node` (`{"path", "version", "source"}`) is renamed `toolchain.runtime` and gains `kind` (`"node"` or `"bun"`); its `version` no longer starts with `v` (`26.13.0`). The `frontend_unavailable` problem codes `node_not_found`, `node_failed` and `node_too_old` are renamed `runtime_not_found`, `runtime_failed` and `runtime_too_old`. The old names are gone, not aliased.
 - npm on `PATH` installs TypeScript only when `PATH` also has the `node` that npm starts; before, an `npm` whose `node` was missing was run and failed.

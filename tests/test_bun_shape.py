@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from bun_env import PRELOAD_MARKER, bun_binary, require_async_helper
+from bun_env import PRELOAD_MARKER, bun_binary
 from bun_shape import write_bun_shape
 from fixture_repo import GIT_ENV
 
@@ -134,7 +134,6 @@ class Shape:
 @pytest.fixture(scope="module")
 def shape(tmp_path_factory: pytest.TempPathFactory) -> Shape:
     bun = bun_binary()
-    require_async_helper()
     root = tmp_path_factory.mktemp("bun-shape")
     (root / "home").mkdir()
     repo = write_bun_shape(root / "repo")

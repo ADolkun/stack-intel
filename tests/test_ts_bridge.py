@@ -97,7 +97,7 @@ def test_find_toolchain_ok(tmp_path: Path) -> None:
     assert run.calls[0]["timeout"] == 5.0
     stamp = tc.stamp()
     assert stamp[:3] == ("node", "24.21.0", "/usr/local/bin/node")
-    # No "./sync" export: the compiler is stamped by its package.json.
+    # No "./async" export: the compiler is stamped by its package.json.
     assert tc.compiler_stamp is not None and tc.compiler_stamp
     assert stamp[4:7] == (str(tc.typescript_dir), "7.1.0-beta", tc.compiler_stamp) and len(stamp[7]) == 64
 
@@ -127,9 +127,9 @@ def test_a_same_version_compiler_replacement_changes_the_stamp(tmp_path: Path) -
     ts_dir = _cached_typescript(tmp_path)
     _write(
         ts_dir / "package.json",
-        json.dumps({"name": "typescript", "version": "7.1.0-beta", "exports": {"./sync": "./dist/api/sync/api.js"}}),
+        json.dumps({"name": "typescript", "version": "7.1.0-beta", "exports": {"./async": "./dist/api/async/api.js"}}),
     )
-    entry = ts_dir / "dist" / "api" / "sync" / "api.js"
+    entry = ts_dir / "dist" / "api" / "async" / "api.js"
     _write(entry, "export {};\n")
     before = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_which(), run=_fake_run())
     entry.unlink()
@@ -140,7 +140,7 @@ def test_a_same_version_compiler_replacement_changes_the_stamp(tmp_path: Path) -
     assert before.compiler_stamp is not None and before.stamp() != after.stamp()
 
 
-def test_a_package_without_a_sync_export_is_stamped_by_its_package_json(tmp_path: Path) -> None:
+def test_a_package_without_an_async_export_is_stamped_by_its_package_json(tmp_path: Path) -> None:
     ts_dir = tmp_path / "typescript"
     _write(ts_dir / "package.json", json.dumps({"name": "typescript", "version": "7.0.2"}))
     assert ts_bridge.typescript_entry(ts_dir) == ts_dir / "package.json"
@@ -617,9 +617,9 @@ def test_a_typescript_package_that_will_not_load_is_named_in_one_line(typescript
     body = json.dumps({"protocol": 1, "mode": "facts", "typescript_dir": str(broken), "files": []}).encode()
     proc = _node_raw(typescript_toolchain, body)
     reason = json.loads(proc.stdout)["protocol_error"]
-    assert proc.returncode == 2 and "does not export typescript/sync" in reason and "7.1 or newer" in reason
+    assert proc.returncode == 2 and "does not export typescript/async" in reason and "7.1 or newer" in reason
     assert "\n" not in reason and "Require stack" not in reason
-    _write(broken / "package.json", json.dumps({"name": "typescript", "exports": {"./sync": "./missing.js"}}))
+    _write(broken / "package.json", json.dumps({"name": "typescript", "exports": {"./async": "./missing.js"}}))
     proc = _node_raw(typescript_toolchain, body)
     reason = json.loads(proc.stdout)["protocol_error"]
     assert proc.returncode == 2 and "has no compiler API the helper can use" in reason and "\n" not in reason
@@ -661,12 +661,12 @@ const c = require(process.argv[3]);
 const { parseStandalone } = require(path.join(path.dirname(process.argv[3]), "tsapi.cjs"));
 (async () => {
 const ts = await c.loadTypeScript(process.argv[2]);
-const api = new ts.API({ cwd: process.cwd() });
-const parse = (file, text, kind) => parseStandalone(ts, api, file, text, kind).sf;
+const api = await ts.openApi({ cwd: process.cwd() });
+const parse = async (file, text, kind) => (await parseStandalone(ts, api, file, text, kind)).sf;
 const src = "const rows = items.map((r) => <Row/>);\nconst X = function Y() { return <a/>; };\n" +
   "class K { m() { return <b/>; } }\nconst o = { p: () => <i/> };\nlet q; q = () => <u/>;\n" +
   "export default () => <s/>;\nconst s = '\u{1F600}' + `x`; const z = <Z/>;\n";
-const sf = parse("/x.tsx", src, c.scriptKindFor(ts, "/x.tsx"));
+const sf = await parse("/x.tsx", src, c.scriptKindFor(ts, "/x.tsx"));
 const fns = [];
 const visit = (n) => { if (ts.isFunctionLike(n) && n.body) fns.push([c.readmeFunctionName(ts, n) ?? null, c.callerName(ts, n) ?? null]); ts.forEachChild(n, visit); };
 visit(sf);
@@ -674,11 +674,11 @@ let zPos = -1;
 const findZ = (n) => { if (ts.isJsxSelfClosingElement(n) && n.tagName.getText(sf) === "Z") zPos = n.getStart(sf); ts.forEachChild(n, findZ); };
 findZ(sf);
 const kinds = [".tsx", ".ts", ".mts", ".cts", ".jsx", ".js", ".mjs", ".cjs"].map((e) => ts.ScriptKind[c.scriptKindFor(ts, "/a" + e)]);
-const crlf = parse("/y.ts", "a\r\nb\u2028c\rd", ts.ScriptKind.TS);
-const fnBody = parse("/w.tsx", "function A() { const f = () => <x/>; return 1; }\nfunction B() { return <y/>; }\nconst C = () => () => <z/>;", ts.ScriptKind.TSX);
+const crlf = await parse("/y.ts", "a\r\nb\u2028c\rd", ts.ScriptKind.TS);
+const fnBody = await parse("/w.tsx", "function A() { const f = () => <x/>; return 1; }\nfunction B() { return <y/>; }\nconst C = () => () => <z/>;", ts.ScriptKind.TSX);
 const fnNodes = [fnBody.statements[0], fnBody.statements[1], fnBody.statements[2].declarationList.declarations[0].initializer];
 const bodies = fnNodes.map((s) => c.containsJsxOutsideNestedFunctions(ts, s.body));
-const expr = parse("/e.ts", "((a as any)!) satisfies T;", ts.ScriptKind.TS).statements[0].expression;
+const expr = (await parse("/e.ts", "((a as any)!) satisfies T;", ts.ScriptKind.TS)).statements[0].expression;
 process.stdout.write(JSON.stringify({
   fns,
   z: c.lineColumn(sf, zPos),
@@ -690,7 +690,7 @@ process.stdout.write(JSON.stringify({
   trunc: [c.truncate("abc", 2), c.truncate("\u{1F600}\u{1F600}x", 2), c.truncate("ab", 5)],
   wf: c.wellFormed("a\uD800b"),
 }));
-api.close();
+await api.close();
 })();
 """
 
