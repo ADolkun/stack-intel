@@ -2498,3 +2498,76 @@ def test_an_unresolved_include_records_its_full_static_prefix(tmp_path: Path, so
         },
     )
     assert [p.prefix for p in model.limitations if p.kind == "unresolved_include"] == [prefix]
+
+
+_CHAT = """
+    from fastapi import APIRouter
+    router = APIRouter()
+    @router.get("/chat")
+    def chat(): ...
+    """
+_AGENTS_INIT = """
+    CHAT_ENABLED = flag()
+    if CHAT_ENABLED:
+        from .chat import router
+    """
+
+
+def chat_route(model):
+    return next(r for r in model.routes if r.path == "/chat")
+
+
+@pytest.mark.parametrize(
+    ("main", "extra"),
+    [
+        ("from pkg.agents.chat import router", {}),
+        ("from pkg.wiring import router", {"pkg/wiring.py": "from pkg.agents.chat import router\n"}),
+    ],
+    ids=["direct", "through-an-import-that-always-runs"],
+)
+def test_a_module_an_import_that_always_runs_also_reaches_is_not_conditional(
+    tmp_path: Path, main: str, extra: dict[str, str]
+) -> None:
+    model = build(
+        tmp_path,
+        {
+            "pkg/main.py": f"""
+                from fastapi import FastAPI
+                {main}
+                app = FastAPI()
+                app.include_router(router)
+                """,
+            "pkg/agents/__init__.py": _AGENTS_INIT,
+            "pkg/agents/chat.py": _CHAT,
+            **extra,
+        },
+    )
+    route = chat_route(model)
+    assert (route.mount, route.sites) == ("static", ())
+    assert [p.kind for p in model.limitations] == []
+
+
+def test_a_module_only_a_conditional_import_reaches_keeps_the_condition(tmp_path: Path) -> None:
+    model = build(
+        tmp_path,
+        {
+            "pkg/main.py": """
+                from fastapi import FastAPI
+                from pkg.agents import router
+                app = FastAPI()
+                app.include_router(router)
+                """,
+            "pkg/agents/__init__.py": _AGENTS_INIT,
+            "pkg/agents/chat.py": _CHAT,
+        },
+    )
+    route = chat_route(model)
+    assert route.mount == "conditional"
+    assert [(s.file, s.line) for s in route.sites] == [
+        ("pkg/main.py", 4),
+        ("pkg/agents/__init__.py", 3),
+        ("pkg/agents/chat.py", 3),
+    ]
+    assert [(p.kind, p.file, p.line) for p in model.limitations] == [
+        ("conditional_import", "pkg/agents/__init__.py", 3)
+    ]

@@ -1123,3 +1123,23 @@ def test_a_route_path_without_a_leading_slash_can_leave_the_prefix_segment(serve
 )
 def test_a_path_is_under_a_prefix_by_whole_segments(path: str, prefix: str, expected: bool) -> None:
     assert queries.path_under_prefix(path, prefix) is expected
+
+
+CHAT_FILES = {
+    "pkg/agents/__init__.py": "CHAT_ENABLED = flag()\nif CHAT_ENABLED:\n    from .chat import router\n",
+    "pkg/agents/chat.py": FASTAPI + 'router = APIRouter()\n\n\n@router.get("/chat")\ndef chat(): ...\n',
+}
+
+
+def test_a_route_of_a_module_imported_both_ways_names_no_condition(server: SimpleNamespace) -> None:
+    main = FASTAPI + "from pkg.agents.chat import router\n\napp = FastAPI()\napp.include_router(router)\n"
+    real_app(server, {"pkg/main.py": main, **CHAT_FILES})
+    text = mcp_server.route_match(path="/chat")
+    assert "mounted only when" not in text
+    assert "ⓘ" not in text
+
+
+def test_a_route_of_a_module_imported_only_under_a_branch_names_the_condition(server: SimpleNamespace) -> None:
+    main = FASTAPI + "from pkg.agents import router\n\napp = FastAPI()\napp.include_router(router)\n"
+    real_app(server, {"pkg/main.py": main, **CHAT_FILES})
+    assert "(mounted only when CHAT_ENABLED)" in mcp_server.route_match(path="/chat")

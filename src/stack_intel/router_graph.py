@@ -211,6 +211,17 @@ class _Reify(NamedTuple):
 _ImportItem = tuple[str, ImportRun | None] | _Reify
 
 
+class _ImportEdge(NamedTuple):
+    importer: str | None
+    target: str
+    run: ImportRun | None
+    chain: tuple[tuple[str | None, int], ...]
+
+
+def _always_runs(run: ImportRun | None) -> bool:
+    return run is not None and run.index is not None and not run.conditional
+
+
 @dataclass
 class _ImportFrame:
     """A module being run by ``import_order``: what its statement ``index`` runs
@@ -611,6 +622,9 @@ class _Builder:
         self._imported: set[str] = set()
         # Module -> (importing module, import) of the import that may not run.
         self._conditional_imports: dict[str, tuple[str, ImportRun]] = {}
+        # Every import the walk met, in order: (importing module, module, import, the top-level statements
+        # being run when it ran, outermost first).
+        self._import_edges: list[_ImportEdge] = []
         # Module -> (importing module, import, module it imports) of the lazy import that runs it later or never.
         self._lazy_imports: dict[str, tuple[str, ImportRun, str]] = {}
         # Module -> name -> the lazy import that binds it there.
@@ -903,7 +917,8 @@ class _Builder:
         A module runs at its first import. When that import may be skipped
         (under a branch, loop or handler), or sits in a module that itself may
         not run there, the module may run at that point, later, or never: what
-        it changes is conditional (``_conditional_imports``). A lazy import
+        it changes is conditional (``_conditional_imports``), unless another import
+        that always runs reaches the module too. A lazy import
         (PEP 810) runs its modules at the first read of the name it binds, in its
         own module or in one that imports the name from it or reads it as an
         attribute; one that nothing reads at import runs them later or never, so
@@ -913,6 +928,7 @@ class _Builder:
         started: set[str] = set()
         self._order = {}
         self._conditional_imports = {}
+        self._import_edges = []
         self._lazy_imports = {}
         self._lazy_bindings = {}
         self._reified = set()
@@ -924,6 +940,7 @@ class _Builder:
             importer, target, run = unused.pop(0)
             self._walk_imports(importer, [(target, run)], started, unused, counter, ordered=False)
         self._imported = started
+        self._settle_conditional_imports()
 
     def _walk_imports(
         self,
@@ -945,6 +962,9 @@ class _Builder:
                     continue
                 target, run = item
                 mod = self.sources.module(target)
+                if mod is not None:
+                    chain = tuple((frame.module, frame.index) for frame in stack[1:])
+                    self._import_edges.append(_ImportEdge(top.module, target, run, chain))
                 if mod is not None and target not in started:
                     started.add(target)
                     self._first_import(top.module, target, run)
@@ -1000,6 +1020,41 @@ class _Builder:
             self._conditional_imports[module] = self._conditional_imports[importer]
         elif run.conditional:
             self._conditional_imports[module] = (importer, run)
+
+    def _settle_conditional_imports(self) -> None:
+        """Python runs a module once, so a module whose first import is conditional is not conditional
+        when an import that always runs reaches it right after, in a statement that encloses the one
+        that ran the first import (``from pkg.a.b import x`` runs ``pkg.a``, whose conditional import of
+        ``pkg.a.b`` may or may not run first, and then ``pkg.a.b``). An import in a later statement does
+        not count: code between the two may use what the module registers. The modules only a settled
+        module made conditional are settled from their own first import."""
+        edges = self._import_edges
+        always = {e.target for e in edges if e.importer is None}
+        grew = True
+        while grew:
+            grew = False
+            for e in edges:
+                if e.target not in always and e.importer in always and _always_runs(e.run):
+                    always.add(e.target)
+                    grew = True
+        reaching: dict[str, list[tuple]] = {}
+        first: dict[str, _ImportEdge] = {}
+        for e in edges:
+            first.setdefault(e.target, e)
+            if e.importer in always and _always_runs(e.run):
+                reaching.setdefault(e.target, []).append(e.chain)
+        settled: dict[str, tuple[str, ImportRun]] = {}
+        for module in self._conditional_imports:
+            e = first[module]
+            if any(len(c) < len(e.chain) and e.chain[: len(c)] == c for c in reaching.get(module, ())):
+                continue
+            if e.importer is None or e.run is None:
+                continue
+            if e.importer in settled:
+                settled[module] = settled[e.importer]
+            elif e.run.conditional:
+                settled[module] = (e.importer, e.run)
+        self._conditional_imports = settled
 
     def _imports_by_index(
         self, module: str, unused: list[tuple[str, str, ImportRun]]
