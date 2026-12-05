@@ -19,6 +19,7 @@ no second, less deterministic mode.
 
 from __future__ import annotations
 
+import os
 import posixpath
 import subprocess
 from collections import deque
@@ -78,6 +79,8 @@ def _run_git(cwd: Path, command: str, stdin: bytes | None = None, ok: tuple[int,
         out = subprocess.run(
             list(argv),
             cwd=str(cwd),
+            # `_RECURSE_STAGED_UNSUPPORTED` is matched in git's stderr, which a localized git translates.
+            env={**os.environ, "LC_ALL": "C"},
             input=stdin,
             capture_output=True,
             timeout=GIT_TIMEOUT_S,

@@ -7,6 +7,7 @@ fastapi into a test failure instead of a skip. Any other value, or unset, skips.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -27,10 +28,31 @@ TOMLLIB_READS_TOML_1_1 = sys.version_info >= (3, 15)
 pytest_plugins = ["fastapi_fixtures"]
 
 
+def _pin_real_node() -> None:
+    """Point ``STACK_INTEL_NODE`` at the node binary itself.
+
+    A version manager's shim (mise, asdf) finds its configuration through
+    ``HOME`` and the working directory. Hermetic git moves ``HOME``, and the
+    shim then refuses to run, failing every test that starts the helper. The
+    binary the shim resolves to needs neither.
+    """
+    node = ts_bridge.find_toolchain(Path(__file__).resolve().parent.parent).node
+    if node is None:
+        return
+    try:
+        proc = subprocess.run([node, "-p", "process.execPath"], capture_output=True, text=True, timeout=30, check=False)
+    except OSError, subprocess.SubprocessError:
+        return
+    if proc.returncode == 0 and proc.stdout.strip():
+        os.environ[ts_bridge.NODE_ENV] = proc.stdout.strip()
+
+
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers", "real_ctime: keep the kernel's ctime in file stamps where ctime_follows_mtime applies"
     )
+    if not hasattr(config, "workerinput"):  # xdist workers inherit the controller's environment
+        _pin_real_node()
 
 
 @pytest.fixture(autouse=True)

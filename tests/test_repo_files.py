@@ -426,6 +426,23 @@ def test_not_a_git_repository_raises_with_stderr(tmp_path: Path, monkeypatch: py
     assert "safe.directory" in str(info.value)
 
 
+def test_git_messages_are_not_localized(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LC_ALL", "tr_TR.UTF-8")
+    monkeypatch.setenv("LANGUAGE", "tr")
+    envs: list[dict[str, str]] = []
+    real_run = subprocess.run
+
+    def recording_run(argv, **kwargs):
+        envs.append(kwargs["env"])
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(repo_files.subprocess, "run", recording_run)
+    list_repo_files(repo)
+    assert envs
+    assert all(env["LC_ALL"] == "C" for env in envs)
+    assert all(env["GIT_CONFIG_NOSYSTEM"] == "1" for env in envs), "the caller's environment is kept"
+
+
 def test_git_missing_raises(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def missing(argv, **kwargs):
         raise FileNotFoundError(2, "No such file or directory", argv[0])
