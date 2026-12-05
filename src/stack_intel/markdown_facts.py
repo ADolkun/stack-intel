@@ -25,7 +25,13 @@ from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
 from stack_intel.code_paths import read_bytes_with_digest, split_source_lines
-from stack_intel.doc_context import fence_hosts, is_local_host, prose_hosts_before_method, span_host_before_method
+from stack_intel.doc_context import (
+    HostCue,
+    fence_hosts,
+    is_local_host,
+    prose_hosts_before_method,
+    span_host_before_method,
+)
 from stack_intel.doc_rules import STAGE
 from stack_intel.problems import Problem, diagnostic
 
@@ -125,8 +131,9 @@ class Section:
     """The lines from one heading to the next heading of any level, with the
     heading path (outermost first). ``external_host`` is the host of another
     service the doc is showing requests to here (``Host:`` header, ``curl``
-    URL, an absolute URL before a ``METHOD /path``). It holds from the cue to
-    the end of the top-level section holding it, unless a local host ends it."""
+    URL, an absolute URL before a ``METHOD /path``). A ``Host:`` header holds
+    to the end of the top-level section holding it, the others to the end of
+    their own section and its subsections; a local host ends either."""
 
     headings: tuple[str, ...]
     start_line: int
@@ -400,7 +407,7 @@ class _Collector:
         self._levels: list[tuple[int, str]] = []
         self.section_paths: list[tuple[str, ...]] = []
         self.section_tops: list[int] = []
-        self.host_cues: list[tuple[int, str]] = []
+        self.host_cues: list[tuple[int, HostCue]] = []
         self.row_links: list[str] = []
 
     def html(self, snippet: str, first_line: int) -> None:
@@ -421,7 +428,7 @@ class _Collector:
             if run and "".join(run).strip():
                 text = "".join(run)
                 self.text_runs.append(TextRun(text, run_line, context))
-                self.host_cues.extend((run_line, host) for host in prose_hosts_before_method(text))
+                self.host_cues.extend((run_line, HostCue(host, False)) for host in prose_hosts_before_method(text))
             run.clear()
 
         for index, (child, line) in enumerate(zip(children, lines, strict=True)):
@@ -456,7 +463,9 @@ class _Collector:
                         links_before=(*row_links, *around.links_before),
                     )
                 )
-                self.host_cues.extend((line, host) for host in span_host_before_method(around.lead, child.content))
+                self.host_cues.extend(
+                    (line, HostCue(host, False)) for host in span_host_before_method(around.lead, child.content)
+                )
             elif kind == "image":
                 self.links.append(Link(str(child.attrGet("src") or ""), "image", line, context))
             elif kind == "html_inline":
@@ -485,24 +494,26 @@ class _Collector:
         self.section_tops.append(self._levels[0][0])
 
     def fence_cues(self, info: str, lines: Sequence[str], line: int) -> None:
-        self.host_cues.extend((line, host) for host in fence_hosts(info, lines))
+        self.host_cues.extend((line, cue) for cue in fence_hosts(info, lines))
 
     def sections(self, line_count: int) -> tuple[Section, ...]:
         starts = [heading.line for heading in self.headings]
-        hosts: list[list[str]] = [[] for _ in starts]
-        for line, host in self.host_cues:
+        cues: list[list[HostCue]] = [[] for _ in starts]
+        for line, cue in self.host_cues:
             index = bisect.bisect_right(starts, line) - 1
             if index >= 0:
-                hosts[index].append(host)
+                cues[index].append(cue)
         out: list[Section] = []
+        # (level of the heading that ends it, host)
         active: tuple[int, str] | None = None
         for index, heading in enumerate(self.headings):
             if active is not None and heading.level <= active[0]:
                 active = None
-            external = next((host for host in hosts[index] if not is_local_host(host)), None)
+            external = next((cue for cue in cues[index] if not is_local_host(cue.host)), None)
             if external is not None:
-                active = (self.section_tops[index], external)
-            elif hosts[index]:
+                ends_at = self.section_tops[index] if external.whole_top_section else heading.level
+                active = (ends_at, external.host)
+            elif cues[index]:
                 active = None
             end = starts[index + 1] - 1 if index + 1 < len(starts) else line_count
             out.append(Section(self.section_paths[index], heading.line, end, active[1] if active is not None else None))

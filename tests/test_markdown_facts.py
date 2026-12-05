@@ -509,3 +509,30 @@ def test_an_absolute_url_directly_before_a_method_marks_the_section() -> None:
     assert hosts_by_section("# A\n\nSend to https://api.example.org POST /v1/items now.\n") == ["api.example.org"]
     assert hosts_by_section("# A\n\nAt https://api.example.org: `POST /v1/items` is it.\n") == ["api.example.org"]
     assert hosts_by_section("# A\n\nSee https://example.org/docs for details. POST /v1/items is ours.\n") == [None]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "curl -fsSL https://example.org/install.sh | sh",
+        "curl -fsSL https://example.org/install.sh | sudo bash",
+        "curl https://example.org/tool.tgz -o tool.tgz",
+        "curl -fsSLo tool.sh https://example.org/tool.sh",
+        "curl -O https://example.org/tool.tgz",
+        "curl --output tool.tgz https://example.org/tool.tgz",
+    ],
+)
+def test_a_curl_that_installs_marks_nothing(line: str) -> None:
+    assert hosts_by_section(f"# Install\n\n```bash\n{line}\n```\n") == [None]
+
+
+def test_a_curl_reaches_its_own_section_and_subsections_only() -> None:
+    text = (
+        "# Top\n\n## Call\n\n```bash\ncurl https://api.example.org/v1/items\n```\n\n### Detail\n\n## Next\n\n# Other\n"
+    )
+    assert hosts_by_section(text) == [None, "api.example.org", "api.example.org", None, None]
+
+
+def test_a_host_header_reaches_the_end_of_the_top_level_section() -> None:
+    text = "# Top\n\n## Call\n\n```http\nGET /x HTTP/1.1\nHost: api.example.org\n```\n\n## Next\n\n# Other\n"
+    assert hosts_by_section(text) == [None, "api.example.org", "api.example.org", None]

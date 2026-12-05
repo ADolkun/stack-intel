@@ -10,6 +10,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from collections.abc import Callable, Collection, Iterable
+from typing import NamedTuple
 
 from stack_intel.doc_rules import ROUTE_METHODS, is_shell_fence
 from stack_intel.git_history import repository_slug
@@ -26,6 +27,10 @@ _METHOD_START_RE = re.compile(rf"(?:{_METHODS})\s+(?:\.\.\.|…)?/")
 # An absolute URL, then (after spaces, backticks or light punctuation) a method and a path.
 _URL_THEN_METHOD_RE = re.compile(
     rf"https?://([^/\s`'\")\]>]+)[^\s`]*[\s`:,\-–—]*(?:{_METHODS})\s+`?(?:\.\.\.|…)?/", re.IGNORECASE
+)
+# A curl that downloads or pipes into a shell installs something; its URL is no API the doc shows.
+_INSTALL_CURL_RE = re.compile(
+    r"\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b|(?<!\S)-[A-Za-z]*[oO](?!\S)|(?<!\S)--(?:output|remote-name)\b"
 )
 _REPOSITORY_NOUNS = frozenset({"repo", "repository", "project"})
 _OWN_POSSESSIVES = frozenset({"this", "our"})
@@ -58,19 +63,36 @@ def is_local_host(host: str) -> bool:
     return address.is_loopback or address.is_unspecified
 
 
+class HostCue(NamedTuple):
+    """``whole_top_section``: the cue holds to the end of the top-level section
+    (a ``Host:`` header names the service every later request is for); else
+    only for its own section and its subsections."""
+
+    host: str
+    whole_top_section: bool
+
+
 def _hosts(raw: Iterable[str]) -> list[str]:
     return [host for item in raw if (host := normalized_host(item)) is not None]
 
 
-def fence_hosts(info: str, lines: Iterable[str]) -> list[str]:
+def fence_hosts(info: str, lines: Iterable[str]) -> list[HostCue]:
     """Hosts a code block names as the server it talks to: the ``Host:`` header
-    of an ``http`` block, the URL host of a ``curl`` line in a shell block."""
+    of an ``http`` block, the URL host of a ``curl`` line in a shell block that
+    neither downloads nor pipes into a shell."""
     words = info.split()
     kind = words[0].lower() if words else ""
     if kind == "http":
-        return _hosts(m.group(1) for line in lines if (m := _HOST_HEADER_RE.match(line)))
+        headers = [m.group(1) for line in lines if (m := _HOST_HEADER_RE.match(line))]
+        return [HostCue(host, True) for host in _hosts(headers)]
     if is_shell_fence(info):
-        return _hosts(m.group(1) for line in lines if _CURL_RE.search(line) for m in _URL_HOST_RE.finditer(line))
+        urls = [
+            m.group(1)
+            for line in lines
+            if _CURL_RE.search(line) and not _INSTALL_CURL_RE.search(line)
+            for m in _URL_HOST_RE.finditer(line)
+        ]
+        return [HostCue(host, False) for host in _hosts(urls)]
     return []
 
 

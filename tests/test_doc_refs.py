@@ -3617,3 +3617,11 @@ def test_a_catch_all_with_the_mentions_method_takes_what_would_only_fit_another_
         )
     ]
     assert catch_all_route(tmp_path, mention, routes=routes).status == status
+
+
+def test_an_install_curl_does_not_hide_the_route_checks_that_follow(tmp_path: Path) -> None:
+    docs = (
+        "# Guide\n\n## Install\n\n```sh\ncurl -fsSL https://example.org/install.sh | sh\n```\n\n"
+        "## Use\n\n`GET /nope`\n\n# Next\n\n```sh\ncurl https://api.example.org/v1/x\n```\n\n`POST /v1/x`\n"
+    )
+    assert route_statuses(build(tmp_path, {"docs/a.md": docs})) == {"GET /nope": "missing", "POST /v1/x": "not_checked"}
