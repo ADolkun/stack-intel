@@ -227,7 +227,7 @@ Every cache is keyed by a fingerprint of exactly the files it reads (and of the 
 - **Stamps.** A file's stamp is its modification time, size, inode and status-change time (ctime). As with git's `core.trustctime`, ctime is what catches a same-size rewrite whose modification time was set back: the kernel updates ctime on every content or metadata change, and nothing can set it back. On Windows ctime is the creation time, so there only the other three fields count.
 - **Racy-clean rule.** As in git, a file changed (by modification time or ctime) within two seconds of being stamped may change again without changing its stamp. The content of those files is hashed when the fingerprint is taken, and a cache built from them is kept only while their content still matches: while the window lasts it stays loaded but not `fresh`, a real edit inside the window drops it and the next call rebuilds, and after the window equal content confirms it.
 - **The toolchain** is probed again on every call while it is unavailable, and whenever the TypeScript package's `package.json` or the compiler file it names changes, or the runtime a probe would choose (`STACK_INTEL_NODE`, else `node`, else `bun`) is a different path or file.
-- **Docs** (`doc-check` and `doc_refs`): each doc's Markdown facts and each tracked code file's identifier words are cached per file by stamp, under the racy-clean rule, so after an edit only that file is read again. The file list comes from git on every call, DI and the symbol index come from their own caches, and resolution, reachability and the ignore entries run on every call.
+- **Docs** (`doc-check` and `doc_refs`): each doc's Markdown facts and each tracked code file's identifier words are cached per file by stamp, under the racy-clean rule, so after an edit only that file is read again. The file list comes from git on every call, DI and the symbol index come from their own caches, and resolution, reachability and the ignore entries run again whenever anything the report was built from has changed. A running server keeps the last full report and returns it while the config, git's file list, the stamp of every listed file, `HEAD` and the remotes, the toolchain and every lookup the report made outside git's list are all unchanged; a report that lacks something (a diagnostic, an unavailable frontend) or was built from a file changed in the last two seconds is not kept.
 
 **The restart rule.** Python modules are imported once, so a running server keeps the code it started with. The server records a digest of the exact bytes each of its modules was compiled from, and of the repository's `.stack-intel/requirements.txt`. **After a pin bump (or a `git pull` of an editable install), restart the stack-intel MCP server in your client.** Until then every reply leads with `⚠ stack-intel changed since this server started (its code, or the version pinned in .stack-intel/requirements.txt); restart the stack-intel MCP server in your client to load it. These results come from the old code.` and JSON carries `"analyzer_code_stale": true`. A module that was modified so close to its load that its bytes cannot be compared makes replies lead with `⚠ Cannot confirm that the analyzer code this server loaded matches the files on disk; restart the stack-intel MCP server in your client to be sure.`, with `"analyzer_code_stale": null` and `analyzer_code_unconfirmed` listing each `{"file", "reason"}`. The TypeScript helper (`ts/*.cjs`) and the TypeScript package need no restart. Config edits need no restart: the file is read on every call.
 
@@ -242,6 +242,41 @@ When the interpreter is older than the backend's (`backend.python_version_file`)
 - `jsx_usage` and `symbol_resolve` with `side="frontend"` keep working.
 
 The tool itself requires Python 3.14 or newer, so this refusal applies when the backend's version file names a newer interpreter than the one running the tool: a backend on 3.15 needs the launcher's `--python 3.15`. `doc-check`, `verify`, `summary`, `runtime-check` and the `dump` commands refuse the same way. Without `[backend]` the floor is the tool's own 3.14, so nothing is refused; a tool that needs `[backend]` answers `not_configured` before the interpreter is considered.
+
+### The fact store
+
+The caches above live in one process. What a file's parse produced is also kept between processes, so the command line, the hooks and a newly started server do not parse an unchanged file again. It is one SQLite file, `facts-v1.sqlite`, in the cache directory (`~/.cache/stack-intel`, or `STACK_INTEL_CACHE_DIR`), never in the repository, and every checkout and worktree of the user shares it.
+
+A row is the result of one reader on one file's bytes. Its key is:
+
+- the reader's name, with everything else its result depends on: the Markdown parser's version for doc facts; for TypeScript facts the runtime's kind and version, the TypeScript version, a digest of the helper scripts, the snippet and signature lengths, the configured tags and the file's suffix. Python and other files have separate word readers, so the same bytes under `.py` and under `.ts` are two rows;
+- a digest of every module of the installed stack-intel package, so any release or local edit starts from nothing;
+- the full Python version, because the parser differs between versions;
+- the SHA-256 of the file's bytes.
+
+No path is in the key or in the value: the same bytes at two paths, in two worktrees or after a `git mv` are one row, and the reader attaches its own path.
+
+| Kept | Reader |
+| --- | --- |
+| Identifier words of every tracked file | Python tokens and `ast`, or the text scan |
+| Python definitions and imports of each file | `ast` |
+| Each doc's Markdown facts | markdown-it-py |
+| JSX elements and declarations of each frontend file | the TypeScript helper's `facts` mode, only with the pinned TypeScript of the cache install |
+| The routes the docs check reads from the backend model | the backend build |
+
+The last row is not per file. Its key is a digest of the `[backend]` table and of every git-visible `.py` file of the package with its path, tracked or not, plus the lock, the version file, the package's `pyproject.toml` and the library capture: adding an untracked router file, renaming one or editing any of them is another key. The per-module router facts of the backend model are not stored, so after a backend edit the model is built again; only the docs check's rows of an unchanged backend are reused.
+
+What is never stored: a result that carries a problem (it names its file, and the failure may clear), TypeScript facts of a file that changed in the last two seconds or while the helper ran, facts from a TypeScript named by `STACK_INTEL_TYPESCRIPT_DIR`, and routes with a diagnostic, routes that name the checkout's absolute path, or routes built while a source file was changing.
+
+The store cannot change an answer or fail a run:
+
+- A row is written in one transaction and carries a checksum over its key and value. A reader gets a whole row written under exactly its key, or nothing: a truncated file, a damaged row and a row copied under another key are all misses.
+- Two processes may use it at once. A busy or locked database is a miss for the reader, and a writer keeps its rows for its next batch; neither waits more than 50 ms, and neither resets anything.
+- A file SQLite reports as corrupt, on open or in a `PRAGMA quick_check` run at most once a day, is renamed to `facts-v1.sqlite.corrupt` and started again. `status` says so (`cache.fact_store.resets`).
+- A server whose package files changed after it started stops using the store: no digest describes the code it is running.
+- Any other error turns the store off for that process, and everything is computed as before.
+
+Rows not read for 30 days are deleted, and beyond 200 MB the least recently read go first. Deleting the file is always safe.
 
 ## Performance
 

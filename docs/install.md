@@ -101,7 +101,7 @@ Environment variables:
 | --- | --- |
 | `STACK_INTEL_NODE` | The JavaScript runtime: a `node` or `bun` binary (a path or a command name). Default: the first `node` on `PATH`, else the first `bun` ([Which runtime](#which-runtime)). The [automatic TypeScript install](#install-and-launch) uses the `npm` beside a Node.js named here. |
 | `STACK_INTEL_TYPESCRIPT_DIR` | A TypeScript package directory used instead of the cache install. Setting it turns off the automatic install. |
-| `STACK_INTEL_CACHE_DIR` | Where the automatic install and `setup` put TypeScript. Default: `~/.cache/stack-intel`. |
+| `STACK_INTEL_CACHE_DIR` | Where the automatic install and `setup` put TypeScript, and where parsed facts are kept between runs ([the fact store](analysis.md#the-fact-store)). Default: `~/.cache/stack-intel`. |
 | `STACK_INTEL_NO_AUTO_SETUP` | Set to `1` to turn off the automatic TypeScript install: a missing TypeScript is reported as `frontend_unavailable`, as before 0.2.1. |
 | `STACK_INTEL_REQUIRE_TOOLCHAIN` | Set to `1` in the test suite: a test that needs a JavaScript runtime, TypeScript, git or FastAPI fails instead of skipping when it is missing. |
 | `STACK_INTEL_TEST_BUN` | In the test suite, the path of a Bun binary: the tests that install and analyze with a real Bun run only when it is set, as in the CI job that has Bun and no Node.js. |
