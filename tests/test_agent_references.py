@@ -282,6 +282,43 @@ def test_a_rule_file_is_checked_in_full(tmp_path: Path) -> None:
     assert len(findings(root)) == 1
 
 
+# ── Harness vocabulary ───────────────────────────────────────────────────
+
+HARNESS = "Use `WebFetch` and `TodoWrite`; the `PreToolUse` hook; `ThreadPoolExecutor`.\n"
+
+
+def test_a_bare_camel_case_name_the_index_lacks_is_unresolved_in_an_agent_file(tmp_path: Path) -> None:
+    root = names_repo(tmp_path, HARNESS)
+    assert findings(root) == []
+    assert set(reference_statuses(root, "AGENTS.md").values()) == {"unresolved"}
+
+
+def test_a_bare_camel_case_name_that_is_defined_is_ok_in_an_agent_file(tmp_path: Path) -> None:
+    root = names_repo(tmp_path, "Use `WebFetch`.\n", {"src/app.py": "class WebFetch:\n    pass\n"})
+    assert reference_statuses(root, "AGENTS.md") == {"symbol:WebFetch": "ok"}
+
+
+@pytest.mark.parametrize("span", ["WebFetch()", "_WebFetch()", "tools.WebFetch", "Tools.WebFetch", "<WebFetch />"])
+def test_a_call_a_qualified_name_and_jsx_keep_their_status_in_an_agent_file(tmp_path: Path, span: str) -> None:
+    root = names_repo(tmp_path, f"Use `{span}`.\n", {"src/app.py": "x = 1\n"})
+    assert set(reference_statuses(root, "AGENTS.md").values()) == {"missing"}
+
+
+def test_a_bare_camel_case_name_the_index_lacks_still_fails_in_a_doc(tmp_path: Path) -> None:
+    root = repo(tmp_path, DOCS, {"docs/guide.md": "Use `WebFetch`.\n", "src/app.py": "x = 1\n"})
+    assert reference_statuses(root, "docs/guide.md") == {"symbol:WebFetch": "missing"}
+
+
+def test_a_path_in_a_sample_comment_of_an_agent_file_is_not_judged(tmp_path: Path) -> None:
+    text = "Allowed: `# Returns 204 per docs/api/responses.md.` and `// see src/gone.ts for why`.\n"
+    assert findings(names_repo(tmp_path, text)) == []
+
+
+def test_a_path_in_a_sample_comment_of_a_doc_is_judged(tmp_path: Path) -> None:
+    root = repo(tmp_path, DOCS, {"docs/guide.md": "Allowed: `# Returns 204 per docs/api/responses.md.`\n"})
+    assert len(findings(root)) == 1
+
+
 # ── Agent, skill and command names ───────────────────────────────────────
 
 IMPLEMENTER = "---\nname: implementer\ndescription: Builds.\n---\n\n# Implementer\n"
@@ -313,11 +350,11 @@ def test_a_subagent_that_the_repository_does_not_define_keeps_its_status(tmp_pat
     assert reference_statuses(root, "AGENTS.md") == {"symbol:implementer": "unresolved"}
 
 
-def test_a_camel_case_agent_name_that_is_defined_is_not_a_finding_and_one_that_is_not_still_is(tmp_path: Path) -> None:
+def test_a_camel_case_agent_name_that_is_defined_is_ok_and_one_that_is_not_is_unresolved(tmp_path: Path) -> None:
     defined = "---\nname: CodeReviewer\ndescription: Reviews.\n---\n"
     text = "Ask the `CodeReviewer` agent, not the `LegacyReviewer` agent.\n"
     root = names_repo(tmp_path, text, {".claude/agents/reviewer.md": defined})
-    assert reference_statuses(root, "AGENTS.md") == {"symbol:CodeReviewer": "ok", "symbol:LegacyReviewer": "missing"}
+    assert reference_statuses(root, "AGENTS.md") == {"symbol:CodeReviewer": "ok", "symbol:LegacyReviewer": "unresolved"}
 
 
 def test_the_noun_may_come_before_the_name_and_in_the_plural(tmp_path: Path) -> None:

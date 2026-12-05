@@ -51,6 +51,7 @@ from stack_intel.doc_rules import (
     has_known_extension,
     has_route_placeholder,
     has_skip_dir,
+    is_camel_case,
     is_example_path,
     is_example_symbol,
     is_external_href,
@@ -468,6 +469,10 @@ class LinkResolver:
 # ── Paths ────────────────────────────────────────────────────────────────
 
 
+# An instruction file quotes sample comments (`// Lock order: ...`) as examples of its advice.
+_COMMENT_SPAN = re.compile(r"\s*(?://|#)\s")
+
+
 class PathResolver:
     """Repository paths in a code span, a span with spaces (a command) or a
     fence line. A file inside a skill directory may also name a path relative
@@ -495,6 +500,8 @@ class PathResolver:
         that the path is another repository's) or one line of a fence.
         ``command``: ``text``'s first word is a command that runs where the
         doc's reader is (``command_lines``)."""
+        if span is not None and doc in self.ctx.config.agent_files and _COMMENT_SPAN.match(text):
+            return []
         elsewhere = span is not None and other_repository(span.lead, span.links_before, self.remotes)
         out: list[Draft] = []
         for part, cwd in self._parts(text, form):
@@ -509,13 +516,6 @@ class PathResolver:
                 out.append(draft)
         return out
 
-    def project_path(self, doc: str, token: str, line: int) -> Draft | None:
-        """A script named through a project-directory variable (``token`` is
-        ``$CLAUDE_PROJECT_DIR/tools/x.py`` as written): a repository path from
-        the root, so it exists or it is ``missing``. None when it leaves the
-        repository."""
-        path = _repo_path(token.partition("/")[2])
-        if not path:
     def in_skill(self, doc: str, text: str) -> bool:
         """Whether the path ``text`` is relative to the skill a file belongs to: it
         resolves under the skill directory (or the file's own directory), or its
@@ -532,6 +532,13 @@ class PathResolver:
         first = path.split("/", 1)[0]
         return any(repo.exists(posixpath.join(base, first)) for base in {skill, posixpath.dirname(doc)})
 
+    def project_path(self, doc: str, token: str, line: int) -> Draft | None:
+        """A script named through a project-directory variable (``token`` is
+        ``$CLAUDE_PROJECT_DIR/tools/x.py`` as written): a repository path from
+        the root, so it exists or it is ``missing``. None when it leaves the
+        repository."""
+        path = _repo_path(token.partition("/")[2])
+        if not path:
             return None
         draft = Draft(doc, line, "path", token, "project", target=path)
         if self.ctx.repo.exists(path):
@@ -1211,6 +1218,12 @@ class RouteResolver:
 # ── Symbols ──────────────────────────────────────────────────────────────
 
 
+def _is_bare_name(mention: SymbolMention) -> bool:
+    """A single CamelCase name with no call, dot or JSX. An agent file names harness tools
+    and hooks this way (``WebFetch``, ``PreToolUse``), which no index of the project holds."""
+    return len(mention.parts) == 1 and not mention.call and not mention.jsx and is_camel_case(mention.name)
+
+
 class SymbolResolver:
     """Symbol mentions against the symbol index, then what tracked code binds
     and uses: the top-level names of each Python module (``modules``) and the
@@ -1239,7 +1252,11 @@ class SymbolResolver:
         draft = self._lookup(doc, mention, line, context)
         if draft.status in ("unresolved", "missing") and doc in self.ctx.config.agent_files:
             if kinds := agent_kinds(lead, trail):
-                return self._defined(draft, mention.name, kinds)
+                draft = self._defined(draft, mention.name, kinds)
+            if draft.status == "missing" and _is_bare_name(mention):
+                return draft.set(
+                    "unresolved", "no definition in the symbol index and no use in tracked code", checked=False
+                )
         return draft
 
     def agent_name(self, doc: str, text: str, line: int, context: str, lead: str = "", trail: str = "") -> Draft | None:
