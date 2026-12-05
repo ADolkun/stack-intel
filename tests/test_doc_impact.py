@@ -1,0 +1,437 @@
+"""``doc-impact``: the docs and agent files a change touches, over a hermetic git repository."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import time
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fixture_repo import git_init, hermetic_git
+
+from stack_intel import cli, doc_impact, git_history
+from stack_intel.analysis_runtime import AnalysisRuntime, DocReportResult
+from stack_intel.config import ConfigFile, load_config
+
+CONFIG = """\
+[backend]
+root = "backend"
+package = "svc"
+app = "svc.main:app"
+
+[docs]
+scope = ["docs/**/*.md", "AGENTS.md", "README.md"]
+route_prefixes = ["/api"]
+"""
+
+MAIN = """\
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.post("/api/printers/{id}/test")
+def test_printer(id: int):
+    return id
+"""
+
+MODELS = """\
+class Printer:
+    def save(self, force: bool = False):
+        return 1
+
+    def reset(self):
+        return 2
+
+
+class Scanner:
+    def save(self):
+        return 3
+
+
+def render_page():
+    return "page"
+"""
+
+DOC = """\
+# API
+
+- `POST /api/printers/{id}/test` runs a test.
+- `Printer.save` and `Printer.reset` store and clear a printer.
+- `Scanner.save` stores a scan, and `render_page()` renders it.
+- The code lives in `backend/svc/models.py` and `backend/svc/util.py`.
+"""
+
+budget = pytest.mark.skipif(
+    os.environ.get("STACK_INTEL_BUDGETS") != "1", reason="wall-clock budget: set STACK_INTEL_BUDGETS=1 to measure"
+)
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _put(repo: Path, rel: str, text: str) -> None:
+    path = repo / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _commit(repo: Path, message: str = "c") -> str:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    _put(root, ".stack-intel/config.toml", CONFIG)
+    _put(root, "backend/svc/__init__.py", "")
+    _put(root, "backend/svc/main.py", MAIN)
+    _put(root, "backend/svc/models.py", MODELS)
+    _put(root, "backend/svc/util.py", "def util():\n    return 1\n")
+    _put(root, "docs/api.md", DOC)
+    _put(root, "docs/other.md", "# Other\n\nNothing about the code here.\n")
+    _put(root, "AGENTS.md", "# Agents\n\nRead `docs/api.md`.\n")
+    _commit(root, "base")
+    return root
+
+
+Run = Callable[..., tuple[int, str, str]]
+
+
+@pytest.fixture
+def run(repo: Path, capsys: pytest.CaptureFixture[str]) -> Run:
+    def invoke(*args: str) -> tuple[int, str, str]:
+        capsys.readouterr()
+        code = cli.main(["doc-impact", "--repo-root", str(repo), *args])
+        captured = capsys.readouterr()
+        return code, captured.out, captured.err
+
+    return invoke
+
+
+def _lines(out: str) -> list[str]:
+    return out.splitlines()
+
+
+def test_a_removed_function_and_method_are_broken_and_a_name_defined_elsewhere_is_not(repo: Path, run: Run) -> None:
+    _put(
+        repo,
+        "backend/svc/models.py",
+        MODELS.replace("    def reset(self):\n        return 2\n\n", "").replace(
+            'def render_page():\n    return "page"\n', ""
+        ),
+    )
+    code, out, _ = run()
+    assert code == 0
+    lines = _lines(out)
+    assert [line.split(": ")[1] for line in lines] == ["broken", "broken"]
+    assert any("`Printer.reset` (Printer.reset was removed from backend/svc/models.py)" in line for line in lines)
+    assert any("`render_page()` (render_page was removed from backend/svc/models.py)" in line for line in lines)
+    assert all(line.startswith("docs/api.md:") for line in lines)
+    assert all(". Fix: " in line for line in lines)
+    assert not any("Scanner.save" in line or "Printer.save" in line for line in lines)
+
+
+def test_a_bare_name_still_defined_in_another_class_is_not_touched(repo: Path, run: Run) -> None:
+    _put(repo, "docs/api.md", DOC + "\nCall `save()` to store.\n")
+    _commit(repo, "mention save")
+    _put(
+        repo,
+        "backend/svc/models.py",
+        MODELS.replace("    def save(self, force: bool = False):\n        return 1\n\n", ""),
+    )
+    _, out, _ = run()
+    lines = _lines(out)
+    assert any("`Printer.save`" in line and "broken" in line for line in lines)
+    assert not any("`save()`" in line for line in lines)
+
+
+def test_an_unstaged_move_of_a_linked_file_is_broken_with_the_rename_as_the_fix(repo: Path, run: Run) -> None:
+    (repo / "backend/svc/util.py").rename(repo / "backend/svc/helpers.py")
+    code, out, _ = run()
+    assert code == 0
+    assert _lines(out) == [
+        "docs/api.md:6: broken: `backend/svc/util.py` (backend/svc/util.py was renamed to backend/svc/helpers.py). "
+        "Fix: renamed to backend/svc/helpers.py; point the mention at backend/svc/helpers.py"
+    ]
+
+
+def test_a_deleted_linked_file_is_broken_and_a_deleted_agent_link_target_too(repo: Path, run: Run) -> None:
+    (repo / "docs/api.md").unlink()
+    _, out, _ = run()
+    assert _lines(out)[0].startswith("AGENTS.md:3: broken: ")
+    assert "docs/api.md was deleted" in out
+
+
+def test_a_signature_change_is_changed_and_a_body_change_is_not(repo: Path, run: Run) -> None:
+    _put(
+        repo,
+        "backend/svc/models.py",
+        MODELS.replace("def save(self, force: bool = False):", "def save(self, force: bool = False, extra: int = 0):")
+        .replace("return 2", "return 22")
+        .replace('return "page"', 'return "other page"'),
+    )
+    code, out, _ = run()
+    assert code == 0
+    assert _lines(out) == ["docs/api.md:4: changed: `Printer.save` (signature changed in backend/svc/models.py:2)"]
+
+
+def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
+    _git(repo, "add", "backend/svc/models.py")
+    _put(repo, "backend/svc/util.py", "def util():\n    return 2\n")
+    (repo / "docs/api.md").write_text(DOC.replace("`Printer.reset`", "`Printer.gone`"))
+    _, staged, _ = run("--staged")
+    assert [line.split(": ")[1] for line in _lines(staged)] == ["broken"]
+    assert "render_page" in staged
+    assert "Printer.gone" not in staged
+    _, work_tree, _ = run()
+    assert "Printer.gone" in work_tree
+
+
+def test_fail_on_broken_sets_the_exit_code_only_for_broken_impacts(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/models.py", MODELS.replace("def save(self, force: bool = False):", "def save(self, a=1):"))
+    assert run("--fail-on-broken")[0] == 0
+    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
+    assert run()[0] == 0
+    assert run("--fail-on-broken")[0] == 1
+
+
+def test_a_staged_fail_is_a_listing_while_unrelated_work_in_progress_exists(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
+    _git(repo, "add", "backend/svc/models.py")
+    code, out, err = run("--staged", "--fail-on-broken")
+    assert code == 1
+    assert "render_page" in out
+    _put(repo, "backend/svc/util.py", "def util():\n    return 2\n")
+    code, out, err = run("--staged", "--fail-on-broken")
+    assert code == 0
+    assert "render_page" in out
+    assert "unstaged changes present; not failing" in err
+    document = json.loads(run("--staged", "--fail-on-broken", "--json")[1])
+    assert [n["kind"] for n in document["limitations"]] == ["unstaged_changes_present"]
+
+
+def test_an_untracked_file_under_the_code_root_also_stops_a_staged_fail(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
+    _git(repo, "add", "backend/svc/models.py")
+    _put(repo, "backend/svc/scratch.py", "x = 1\n")
+    assert run("--staged", "--fail-on-broken")[0] == 0
+    _put(repo, "notes.txt", "outside any root\n")
+    (repo / "backend/svc/scratch.py").unlink()
+    assert run("--staged", "--fail-on-broken")[0] == 1
+
+
+def test_an_old_broken_reference_on_an_unchanged_line_of_a_changed_doc_is_not_listed(repo: Path, run: Run) -> None:
+    _put(repo, "docs/api.md", DOC + "\nSee `backend/svc/old.py`.\n")
+    _commit(repo, "old broken")
+    _put(repo, "docs/api.md", DOC + "\nSee `backend/svc/old.py`.\n\nAlso `backend/svc/new.py`.\n")
+    _, out, _ = run()
+    assert _lines(out) == [
+        "docs/api.md:10: broken: `backend/svc/new.py` (not found under the repository root). "
+        "Fix: remove the mention, or restore backend/svc/new.py"
+    ]
+
+
+def test_a_committed_removal_is_found_against_an_earlier_base(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
+    _commit(repo, "remove")
+    assert run()[1] == ""
+    code, out, _ = run("--base", "HEAD~1", "--fail-on-broken")
+    assert code == 1
+    assert "render_page" in out
+
+
+def test_a_removed_script_with_a_bun_mention_is_changed_not_broken(repo: Path, run: Run) -> None:
+    _put(repo, "package.json", json.dumps({"scripts": {"dev": "vite", "build": "vite build"}}))
+    _put(repo, "README.md", "Run `bun run dev` or `bun run build`.\n")
+    _commit(repo, "scripts")
+    _put(repo, "package.json", json.dumps({"scripts": {"build": "vite build"}}))
+    code, out, _ = run("--fail-on-broken")
+    assert code == 0
+    assert _lines(out) == ["README.md:1: changed: `bun run dev` (script `dev` was removed from package.json)"]
+
+
+def test_a_removed_route_path_breaks_the_doc_that_names_it(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/main.py", MAIN.replace("/api/printers/{id}/test", "/api/printers/{id}/check"))
+    _, out, _ = run()
+    lines = _lines(out)
+    assert len(lines) == 1
+    assert lines[0].startswith("docs/api.md:3: broken: POST /api/printers/{id}/test (the route path ")
+    assert "/api/printers/{id}/test was removed from backend/svc/main.py" in lines[0]
+    assert ". Fix: " in lines[0]
+
+
+def test_a_moved_definition_is_not_a_removal(repo: Path, run: Run) -> None:
+    models = MODELS.replace('def render_page():\n    return "page"\n', "")
+    _put(repo, "backend/svc/models.py", models)
+    _put(repo, "backend/svc/pages.py", 'def render_page():\n    return "page"\n')
+    _, out, _ = run()
+    assert "render_page" not in out
+
+
+def test_nothing_relevant_changed_prints_nothing_and_loads_no_analysis(repo: Path, run: Run) -> None:
+    _put(repo, "notes.txt", "x\n")
+    _put(repo, "scripts/run.sh", "echo\n")
+    assert run() == (0, "", "")
+    assert run("--json") == (0, "", "")
+    assert run("--staged", "--fail-on-broken") == (0, "", "")
+
+
+@budget
+def test_nothing_relevant_changed_answers_within_the_budget(repo: Path) -> None:
+    _put(repo, "notes.txt", "x\n")
+    started = time.perf_counter()
+    done = subprocess.run(
+        ["stack-intel", "doc-impact", "--repo-root", str(repo)], capture_output=True, text=True, check=False
+    )
+    assert done.stdout == ""
+    assert time.perf_counter() - started < 0.15
+
+
+def test_a_shallow_clone_without_the_base_is_a_limitation_and_exit_zero(
+    repo: Path, tmp_path: Path, run: Run, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _put(repo, "later.md", "x\n")
+    _commit(repo, "later")
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{repo}", str(clone)], check=True)
+    first = _git(repo, "rev-list", "--max-parents=0", "HEAD")
+    capsys.readouterr()
+    code = cli.main(["doc-impact", "--repo-root", str(clone), "--base", first, "--fail-on-broken"])
+    out, err = capsys.readouterr()
+    assert code == 0
+    assert out == ""
+    assert "doc-impact: history_unavailable:" in err
+    assert "shallow clone" in err
+    code = cli.main(["doc-impact", "--repo-root", str(clone), "--base", first, "--json"])
+    document = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert document["impacts"] == []
+    assert document["limitations"][0]["kind"] == "history_unavailable"
+
+
+def test_an_unknown_base_is_a_limitation_too(run: Run) -> None:
+    code, out, err = run("--base", "no-such-branch", "--fail-on-broken")
+    assert (code, out) == (0, "")
+    assert "history_unavailable" in err
+
+
+def test_usage_errors_exit_two(run: Run) -> None:
+    assert run("--json", "--format", "markdown")[0] == 2
+    assert run("--base=-x")[0] == 2
+    with pytest.raises(SystemExit) as raised:
+        cli.main(["doc-impact", "--staged", "--base", "HEAD"])
+    assert raised.value.code == 2
+
+
+def test_json_carries_the_contract(repo: Path, run: Run) -> None:
+    base = git_history.head_commit(repo)
+    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
+    code, out, _ = run("--json")
+    document = json.loads(out)
+    assert code == 0
+    assert document["schema_version"] == 1
+    assert document["scope"] == "base"
+    assert document["base"] == base
+    assert document["limitations"] == []
+    (impact,) = document["impacts"]
+    assert set(impact) == {"doc", "line", "kind", "text", "class", "cause", "fix", "agent_file"}
+    assert (impact["doc"], impact["line"], impact["kind"], impact["class"]) == ("docs/api.md", 5, "symbol", "broken")
+    assert impact["agent_file"] is False
+    assert impact["fix"]
+
+
+def test_an_agent_file_is_marked_in_the_json(repo: Path, run: Run) -> None:
+    _put(repo, "AGENTS.md", "# Agents\n\nRead `docs/missing.md`.\n")
+    document = json.loads(run("--json")[1])
+    assert [(i["doc"], i["agent_file"]) for i in document["impacts"]] == [("AGENTS.md", True)]
+
+
+def test_markdown_is_a_table_with_escaped_cells(repo: Path, run: Run) -> None:
+    _put(repo, "docs/api.md", DOC + "\nSee `docs/a|b.md`.\n")
+    code, out, _ = run("--format", "markdown")
+    lines = _lines(out)
+    assert code == 0
+    assert lines[0] == "### Docs impact: 1 broken, 0 changed"
+    assert lines[2].startswith("| Class | Where |")
+    assert all(line.startswith("| ") for line in lines[2:])
+    assert "a\\|b.md" in out
+
+
+def test_the_text_output_is_capped_and_json_is_not(repo: Path, run: Run) -> None:
+    for number in range(25):
+        _put(repo, f"docs/extra/page-{number}.md", f"# Page {number}\n")
+    _put(repo, "docs/index.md", "".join(f"- [page {n}](extra/page-{n}.md)\n" for n in range(25)))
+    _commit(repo, "pages")
+    for number in range(25):
+        (repo / f"docs/extra/page-{number}.md").unlink()
+    _, out, _ = run()
+    lines = _lines(out)
+    assert len(lines) == doc_impact.MAX_LINES + 1
+    assert lines[-1] == "… 5 more (--json for all)"
+    assert len(json.loads(run("--json")[1])["impacts"]) == 25
+    markdown = _lines(run("--format", "markdown")[1])
+    assert markdown[-1] == "… 5 more (--json for all)"
+    assert len([line for line in markdown if line.startswith("| ")]) == doc_impact.MAX_LINES + 2
+
+
+def test_control_characters_in_a_doc_never_reach_the_output(repo: Path, run: Run) -> None:
+    _put(repo, "docs/api.md", DOC + "\n`docs/gone\x1b[31m.md`\n")
+    _, out, _ = run()
+    assert "\x1b" not in out
+
+
+class _Counting(doc_impact.RuntimeHead):
+    def __init__(self, runtime: AnalysisRuntime) -> None:
+        super().__init__(runtime)
+        self.asked: list[Sequence[str]] = []
+
+    def report(self, docs: Sequence[str]) -> DocReportResult:
+        self.asked.append(list(docs))
+        return super().report(docs)
+
+
+def _analysis(repo: Path) -> tuple[Any, _Counting]:
+    runtime = AnalysisRuntime(repo, ConfigFile.locate(repo, None), [])
+    return load_config(repo, None), _Counting(runtime)
+
+
+def test_a_doc_that_never_names_what_changed_is_not_asked_for(repo: Path) -> None:
+    config, head = _analysis(repo)
+    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
+    report = doc_impact.analyze(repo, config, "base", "HEAD", head)
+    assert [(i.doc, i.cls) for i in report.impacts] == [("docs/api.md", "broken")]
+    assert head.asked == [["docs/api.md"]]
+
+
+def test_a_change_no_doc_names_never_loads_the_analysis(repo: Path) -> None:
+    config, head = _analysis(repo)
+    _put(repo, "backend/svc/util.py", "def util():\n    return 2\n\n\ndef undocumented_helper():\n    return 3\n")
+    report = doc_impact.analyze(repo, config, "base", "HEAD", head)
+    assert report.silent
+    assert head.asked == []
+
+
+def test_an_unrelated_change_costs_no_git_grep_and_no_report(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, head = _analysis(repo)
+    calls: list[tuple[str, ...]] = []
+    real = git_history.git_bytes
+
+    def counting(root: Path, *args: str, **kwargs: Any) -> tuple[int | None, bytes]:
+        calls.append(args)
+        return real(root, *args, **kwargs)
+
+    monkeypatch.setattr(git_history, "git_bytes", counting)
+    _put(repo, "notes.txt", "x\n")
+    assert doc_impact.analyze(repo, config, "base", "HEAD", head).silent
+    assert head.asked == []
+    assert not any("grep" in call for call in calls)
