@@ -149,6 +149,20 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _config_check(context: Context) -> int:
+    from stack_intel.config_paths import missing_paths
+    from stack_intel.repo_files import RepoFilesError
+
+    try:
+        missing = missing_paths(context.config, context.repo_root)
+    except RepoFilesError as exc:
+        print(printable(f"stack-intel: {exc}"), file=sys.stderr)
+        return 2
+    for key, path, problem in missing:
+        message = f'{context.config.display}: {key} = "{path}" {problem}'
+        fix = "fix the path in the config" + (" or add it" if problem == "does not exist in this checkout" else "")
+        print(printable(f"stack-intel: {message}; {fix}"), file=sys.stderr)
+    if missing:
+        return 1
     print(f"ok: {context.config.path}")
     print(f"tables: {', '.join(context.config.tables)}")
     return 0
