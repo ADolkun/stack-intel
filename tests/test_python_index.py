@@ -669,14 +669,21 @@ def test_a_class_defined_twice_is_not_a_head(tmp_path: Path) -> None:
     assert symbol_statuses(repo) == {"Twice.one": "ok", "Twice.two": "ok", "Twice.three": "unresolved"}
 
 
-def test_the_members_of_object_and_type_and_dunders_are_defined_for_a_head(tmp_path: Path) -> None:
-    repo = make_checkout(
-        tmp_path / "repo", PACKAGE, doc="`Config.__name__`, `Config.mro`, `Config.__enter__` and `Config.nope`."
+def test_a_head_has_the_members_of_object_and_type_and_of_its_namespace_but_no_other_dunder(tmp_path: Path) -> None:
+    doc = (
+        "`Config.__name__`, `Config.mro`, `Config.__firstlineno__`, `Config.__static_attributes__`,"
+        " `Config.__weakref__`, `Config.__annotate__`, `Config.__enter__`, `Config.__bogus__` and `Config.nope`."
     )
+    repo = make_checkout(tmp_path / "repo", PACKAGE, doc=doc)
     assert symbol_statuses(repo) == {
         "Config.__name__": "ok",
         "Config.mro": "ok",
-        "Config.__enter__": "ok",
+        "Config.__firstlineno__": "ok",
+        "Config.__static_attributes__": "ok",
+        "Config.__weakref__": "ok",
+        "Config.__annotate__": "ok",
+        "Config.__enter__": "unresolved",
+        "Config.__bogus__": "unresolved",
         "Config.nope": "missing",
     }
 

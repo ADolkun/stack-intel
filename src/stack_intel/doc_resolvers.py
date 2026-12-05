@@ -52,6 +52,7 @@ from stack_intel.doc_rules import (
     has_known_extension,
     has_route_placeholder,
     has_skip_dir,
+    is_dunder,
     is_example_path,
     is_example_symbol,
     is_external_href,
@@ -1241,8 +1242,24 @@ class RouteResolver:
 # ── Symbols ──────────────────────────────────────────────────────────────
 
 
-# `object` and `type` members (`mro`, `__name__`, `__init__`) and any dunder: a class gets them without defining them.
-_EVERY_CLASS_HAS = re.compile("|".join([*map(re.escape, sorted({*dir(object), *dir(type)})), r"__[A-Za-z0-9_]+__"]))
+# What every class has without defining it, the same on 3.13 to 3.15: the members of `type` and `object`
+# (`mro`, `__name__`, `__init__`) and what class creation adds to the class namespace.
+_EVERY_CLASS_HAS = frozenset(
+    {
+        *dir(type),
+        *dir(object),
+        "__annotate__",
+        "__annotations__",
+        "__dict__",
+        "__doc__",
+        "__firstlineno__",
+        "__module__",
+        "__qualname__",
+        "__static_attributes__",
+        "__type_params__",
+        "__weakref__",
+    }
+)
 
 
 class SymbolResolver:
@@ -1344,8 +1361,11 @@ class SymbolResolver:
             return draft.set("ok", "the end of a name used in tracked code")
         if is_example_symbol(mention):
             return draft.set("skipped", "placeholder or example name", checked=False)
-        if len(parts) == 2 and parts[0] in self.ctx.python_classes and _EVERY_CLASS_HAS.fullmatch(parts[1]) is not None:
+        head = parts[0] in self.ctx.python_classes
+        if len(parts) == 2 and head and parts[1] in _EVERY_CLASS_HAS:
             return draft.set("ok", "a member every class has")
+        if len(parts) == 2 and head and is_dunder(parts[1]):
+            return draft.set("unresolved", "a dunder a class has only when something defines it", checked=False)
         if len(parts) > 1 and (module := open_module(parts, self.modules())) is not None:
             return draft.set(
                 "unresolved",
