@@ -15,7 +15,7 @@ from fake_repo_files import repo_files_on_disk
 from stack_intel import agent_card
 from stack_intel.config import CONFIG_REL, parse_config
 from stack_intel.doc_refs import DocIndex, DocReport
-from stack_intel.doc_regions import KINDS, Generated, Region, find_regions, marker_from_html, state, wrap
+from stack_intel.doc_regions import KINDS, Generated, Region, find_regions, marker_from_html, same_file, state, wrap
 from stack_intel.doc_rules import NoPages
 from stack_intel.markdown_facts import parse_markdown
 
@@ -149,7 +149,6 @@ def test_two_regions_and_a_broken_one_between_them() -> None:
             "end marker takes only the kind",
             "write `<!-- stack-intel:end agents -->`",
         ),
-        ("<!-- stack-intel:start agents -->\n", 1, "unknown marker 'start'", "begin"),
     ],
 )
 def test_every_invalid_form_is_reported_with_its_fix(text: str, line: int, message: str, fix: str) -> None:
@@ -168,6 +167,37 @@ def test_every_invalid_form_is_reported_with_its_fix(text: str, line: int, messa
 def test_a_marker_that_is_not_alone_at_the_start_of_a_line_is_plain_text(text: str) -> None:
     facts = parse_markdown(text)
     assert (facts.regions, facts.region_problems) == ((), ())
+
+
+def test_a_comment_with_another_verb_is_plain_text() -> None:
+    facts = parse_markdown("<!-- stack-intel:start agents -->\nx\n<!-- stack-intel:stop agents -->\n")
+    assert (facts.regions, facts.region_problems) == ((), ())
+
+
+MISPLACED_FIX = "put the marker on its own line with a blank line before it"
+
+
+@pytest.mark.parametrize(
+    ("text", "message", "line"),
+    [
+        (f"<details>\n{BEGIN}\nx\n</details>\n\n{END}\n", "the end marker for 'agents' has no begin marker", 6),
+        (f"{BEGIN}\nx\n\n<details>\n{END}\n</details>\n", "the 'agents' region is never closed", 1),
+        (f"- item\n  {BEGIN}\n\n{END}\n", "the end marker for 'agents' has no begin marker", 4),
+    ],
+    ids=["begin-in-details", "end-in-details", "begin-in-list"],
+)
+def test_an_unpaired_marker_points_at_the_marker_inside_an_html_block_or_list(
+    text: str, message: str, line: int
+) -> None:
+    (problem,) = problems_of(text)
+    assert (problem.line, problem.message) == (line, message)
+    assert MISPLACED_FIX in problem.fix and "is inside an HTML block, list or quote" in problem.fix
+
+
+def test_a_marker_inside_a_block_alone_is_text_and_a_plain_unpaired_marker_gets_no_such_hint() -> None:
+    assert problems_of(f"<details>\n{BEGIN}\nx\n{END}\n</details>\n") == ()
+    (problem,) = problems_of(f"{END}\n")
+    assert MISPLACED_FIX not in problem.fix
 
 
 def test_an_unknown_kind_names_the_version_and_the_kinds_this_one_knows() -> None:
@@ -193,6 +223,28 @@ def test_state_compares_the_body_with_what_is_generated() -> None:
     assert state(region, Generated(regions=(("agents", "a\nb"),))) == "ok"
     assert state(region, Generated(regions=(("agents", "a\nc"),))) == "stale"
     assert state(region, Generated()) is None
+
+
+def test_blank_lines_do_not_make_a_region_stale() -> None:
+    generated = Generated(regions=(("agents", "\n## Title\n\n- one\n- two\n"),))
+    for body in ("## Title\n- one\n- two", "\n## Title\n\n- one\n\n- two\n\n", "## Title  \n- one\n- two\n"):
+        assert state(Region("agents", (), 1, 9, body), generated) == "ok", body
+    assert state(Region("agents", (), 1, 9, "## Title\n- one"), generated) == "stale"
+
+
+@pytest.mark.parametrize(
+    ("data", "same"),
+    [
+        (b"a\nb\n", True),
+        (b"a\r\nb\r\n", True),
+        (b"a\rb\r", True),
+        (b"a\nb", False),
+        (b"a\n\nb\n", False),
+        (b"\xff\xfe", False),
+    ],
+)
+def test_a_generated_file_is_compared_with_every_line_end_read_as_a_line_end(data: bytes, same: bool) -> None:
+    assert same_file(data, "a\nb\n") is same
 
 
 def test_wrap_puts_the_body_between_the_markers() -> None:
@@ -238,6 +290,22 @@ def test_a_hand_edit_inside_a_region_is_stale_with_the_exact_fix(tmp_path: Path)
         finding.message
         == "stale generated text: agents region (differs from what stack-intel generates for this repository)"
     )
+
+
+def test_a_region_a_formatter_spaced_out_or_squeezed_is_still_current(tmp_path: Path) -> None:
+    squeezed = "\n".join(line for line in BLOCK.split("\n") if line.strip()) + "\n"
+    spaced = BLOCK.replace("\n- ", "\n\n- ")
+    for text in (squeezed, spaced):
+        report = report_for(tmp_path, {"AGENTS.md": f"# Agents\n\n{text}"})
+        assert [ref.status for ref in region_refs(report)] == ["ok"], text
+        assert report.findings() == []
+
+
+def test_the_stale_fix_names_the_launcher(tmp_path: Path) -> None:
+    generated = Generated(regions=(("agents", "x"),), fix="run uv run stack-intel doc-sync")
+    report = report_for(tmp_path, {"AGENTS.md": f"{BEGIN}\nold\n{END}\n"}, generated=generated)
+    (finding,) = report.findings()
+    assert finding.fix == "run uv run stack-intel doc-sync"
 
 
 def test_a_region_in_a_crlf_file_is_compared_after_line_end_normalization(tmp_path: Path) -> None:

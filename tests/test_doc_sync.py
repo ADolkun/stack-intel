@@ -177,7 +177,7 @@ def test_without_an_agents_region_it_says_how_to_add_one(tmp_path: Path) -> None
 
 
 def test_a_card_over_its_budget_warns_and_still_writes(tmp_path: Path) -> None:
-    launcher = "uv run --project tools/stack-intel --frozen stack-intel"
+    launcher = f"uv run --project tools/{'x' * 40}/stack-intel --frozen stack-intel"
     root = make_repo(tmp_path)
     layout = '[backend]\nroot = "backend"\npackage = "service_backend"\napp = "service_backend.main:app"\n'
     layout += '[frontend]\nroot = "frontend"\ntsconfig = "frontend/tsconfig.json"\n'
@@ -340,6 +340,53 @@ def test_a_target_that_changes_while_it_is_written_is_left_as_it_is(
     assert sorted(path.name for path in root.iterdir() if path.name.startswith(".AGENTS")) == []
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write to a read-only directory")
+def test_a_directory_that_cannot_be_written_is_refused_with_a_fix_and_the_rest_still_syncs(tmp_path: Path) -> None:
+    root = make_repo(tmp_path, {"AGENTS.md": STALE, "docs/a.md": f"# A\n\n{STALE}"})
+    locked = root / "docs"
+    locked.chmod(0o500)
+    try:
+        code, out, err = run(root)
+    finally:
+        locked.chmod(0o700)
+    assert code == 2
+    assert err == (
+        "docs/a.md:1: cannot be written (Permission denied). "
+        "Fix: make the file and its directory writable, then run doc-sync again\n"
+    )
+    assert (root / "AGENTS.md").read_text() == block()
+    assert "AGENTS.md: updated agents region" in out
+    assert (root / "docs/a.md").read_text() == f"# A\n\n{STALE}"
+    assert sorted(path.name for path in locked.iterdir()) == ["a.md"]
+
+
+def test_a_region_a_formatter_spaced_out_is_current_and_is_not_rewritten(tmp_path: Path) -> None:
+    spaced = block().replace("\n- ", "\n\n- ")
+    squeezed = "\n".join(line for line in block().split("\n") if line.strip()) + "\n"
+    for name, text in {"AGENTS.md": spaced, "docs/a.md": squeezed}.items():
+        root = make_repo(tmp_path / name.replace("/", "-"), {name: f"# T\n\n{text}"})
+        run(root, *agent_card.CARD_FILES)
+        before = snapshot(root)
+        assert run(root, check=True) == (0, "", "")
+        assert run(root) == (0, "", "")
+        assert snapshot(root) == before
+
+
+def test_the_stale_fix_names_the_launcher(tmp_path: Path) -> None:
+    root = make_repo(tmp_path, {"AGENTS.md": STALE})
+    config = parse_config(f'{CONFIG_TEXT}[agents]\nlauncher = "uv run stack-intel"\n', CONFIG_REL)
+    code, out, _ = run(root, check=True, config=config)
+    assert code == 1
+    assert out.splitlines()[0].endswith("Fix: run uv run stack-intel doc-sync")
+    assert all("Fix: run uv run stack-intel doc-sync" in line for line in out.splitlines())
+
+
+def test_a_card_file_with_bare_cr_line_ends_that_otherwise_matches_is_current(tmp_path: Path) -> None:
+    text = agent_card.render_card(config_of(make_repo(tmp_path)), "session").replace("\n", "\r")
+    (tmp_path / "repo" / agent_card.CARD_SESSION).write_bytes(text.encode())
+    assert run(tmp_path / "repo", agent_card.CARD_SESSION, check=True) == (0, "", "")
+
+
 # ── The command ──────────────────────────────────────────────────────────
 
 
@@ -385,7 +432,7 @@ def test_an_edited_card_file_makes_the_docs_check_fail(tmp_path: Path, capsys: p
     args = ["--repo-root", str(root)]
     cli.main(["doc-sync", *args])
     card = root / agent_card.CARD_SUBAGENT
-    card.write_text(card.read_text().replace("grep and LSP", "grep"))
+    card.write_text(card.read_text().replace("Use stack-intel:", "Use it:"))
     capsys.readouterr()
     assert cli.main(["doc-check", *args]) == 1
     assert f"{agent_card.CARD_SUBAGENT}:1: stale generated text: {agent_card.CARD_SUBAGENT}" in capsys.readouterr().out

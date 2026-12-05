@@ -32,7 +32,14 @@ from stack_intel.doc_context import (
     prose_hosts_before_method,
     span_host_before_method,
 )
-from stack_intel.doc_regions import Marker, Region, RegionProblem, find_regions, marker_from_html
+from stack_intel.doc_regions import (
+    Marker,
+    Region,
+    RegionProblem,
+    find_regions,
+    marker_from_html,
+    misplaced_marker_lines,
+)
 from stack_intel.doc_rules import STAGE
 from stack_intel.problems import Problem, diagnostic
 
@@ -435,6 +442,7 @@ class _Collector:
         self.host_cues: list[tuple[int, HostCue]] = []
         self.row_links: list[str] = []
         self.markers: list[Marker] = []
+        self.misplaced: list[int] = []
 
     def html(self, snippet: str, first_line: int) -> None:
         scan = _scan_html(snippet)
@@ -546,7 +554,7 @@ class _Collector:
         return tuple(out)
 
     def facts(self, line_count: int, lines: Sequence[str]) -> DocFacts:
-        regions, region_problems = find_regions(self.markers, lines)
+        regions, region_problems = find_regions(self.markers, lines, self.misplaced)
 
         def outside[T](items: Iterable[T], line: Callable[[T], int]) -> tuple[T, ...]:
             return tuple(
@@ -618,6 +626,7 @@ def parse_markdown(text: str) -> DocFacts:
             if (marker := marker_from_html(token.content, line, level=token.level)) is not None:
                 collector.markers.append(marker)
             else:
+                collector.misplaced.extend(misplaced_marker_lines(token.content, line))
                 collector.html(token.content, line)
     lines = split_source_lines(text)
     return collector.facts(len(lines) - (lines[-1] == ""), lines)

@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING, TextIO
 
 from stack_intel import agent_card, agent_files, markdown_facts
 from stack_intel.config import AgentsConfig, Config
-from stack_intel.doc_regions import MARKER_PREFIX, Generated, Region
+from stack_intel.doc_regions import DEFAULT_STALE_FIX, MARKER_PREFIX, Generated, Region, same_file, same_lines
 from stack_intel.doc_rules import is_markdown, matches_any
 from stack_intel.file_reads import RefusedFile, read_regular_file
 from stack_intel.repo_files import RepoFiles, RepoFilesError, list_repo_files
@@ -54,7 +54,6 @@ EXIT_STALE = 1
 EXIT_REFUSED = 2
 
 PROG = "doc-sync"
-STALE_FIX = "run stack-intel doc-sync"
 NEW_FILE_MODE = 0o644
 _BARE_CR = re.compile(r"\r(?!\n)")
 
@@ -68,8 +67,8 @@ class Refused(Exception):
 
 
 class ChangedUnderUs(Refused):
-    def __init__(self, rel: str) -> None:
-        super().__init__(rel, "it changed while doc-sync was writing it, so it was left as it is", STALE_FIX)
+    def __init__(self, rel: str, fix: str) -> None:
+        super().__init__(rel, "it changed while doc-sync was writing it, so it was left as it is", fix)
 
 
 @dataclass(frozen=True)
@@ -83,6 +82,7 @@ class Plan:
     after: bytes
     mode: int
     changes: tuple[tuple[int, str], ...]
+    fix: str = DEFAULT_STALE_FIX
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -162,14 +162,15 @@ def plan_doc(doc: Doc, generated: Generated) -> Plan | None:
     changes: list[tuple[int, str]] = []
     for region in sorted(doc.regions, key=lambda region: region.begin, reverse=True):
         body = generated.body(region.kind)
-        if body is None or body == region.body:
+        if body is None or same_lines(body, region.body):
             continue
         lines[region.begin : region.end - 1] = _body_lines(lines[region.begin - 1], body)
         changes.append((region.begin, f"{region.kind} region"))
     if not changes:
         return None
     after = (codecs.BOM_UTF8 if doc.bom else b"") + "\n".join(lines).encode()
-    return Plan(doc.rel, doc.target, doc.data, after, stat.S_IMODE(os.stat(doc.target).st_mode), tuple(sorted(changes)))
+    mode = stat.S_IMODE(os.stat(doc.target).st_mode)
+    return Plan(doc.rel, doc.target, doc.data, after, mode, tuple(sorted(changes)), generated.fix)
 
 
 def _body_lines(begin_line: str, body: str) -> list[str]:
@@ -178,7 +179,7 @@ def _body_lines(begin_line: str, body: str) -> list[str]:
     return [line + end for line in body.split("\n")] if body else []
 
 
-def plan_card(root: Path, rel: str, expected: str) -> Plan | None:
+def plan_card(root: Path, rel: str, expected: str, fix: str = DEFAULT_STALE_FIX) -> Plan | None:
     """The write of a card file, or None when it already holds ``expected`` (line ends aside)."""
     after = expected.encode()
     path = root / rel
@@ -186,11 +187,11 @@ def plan_card(root: Path, rel: str, expected: str) -> Plan | None:
         parent = Path(os.path.realpath(path.parent))
         if not parent.is_relative_to(os.path.realpath(root)):
             raise Refused(rel, "its directory leads outside the repository", "keep the card inside the repository")
-        return Plan(rel, parent / path.name, None, after, NEW_FILE_MODE, ((1, "file"),))
+        return Plan(rel, parent / path.name, None, after, NEW_FILE_MODE, ((1, "file"),), fix)
     target, data = _locate(root, rel)
-    if data.replace(b"\r\n", b"\n") == after:
+    if same_file(data, expected):
         return None
-    return Plan(rel, target, data, after, stat.S_IMODE(os.stat(target).st_mode), ((1, "file"),))
+    return Plan(rel, target, data, after, stat.S_IMODE(os.stat(target).st_mode), ((1, "file"),), fix)
 
 
 def _current(target: Path) -> bytes | None:
@@ -200,22 +201,36 @@ def _current(target: Path) -> bytes | None:
         return None
 
 
+def _discard(name: str | None) -> None:
+    if name is not None:
+        with contextlib.suppress(OSError):
+            os.unlink(name)
+
+
 def write(plan: Plan) -> None:
-    """Write ``plan.after`` over its target atomically; ``ChangedUnderUs`` when the target no longer holds ``before``."""
-    plan.target.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(dir=plan.target.parent, prefix=f".{plan.target.name}.", suffix=".tmp")
+    """Write ``plan.after`` over its target atomically. ``ChangedUnderUs`` when the target no longer
+    holds ``before``; ``Refused`` when the directory or the file cannot be written."""
+    name: str | None = None
     try:
+        plan.target.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(dir=plan.target.parent, prefix=f".{plan.target.name}.", suffix=".tmp")
         with os.fdopen(fd, "wb") as handle:
             handle.write(plan.after)
             handle.flush()
             os.fsync(handle.fileno())
         os.chmod(name, plan.mode)
         if _current(plan.target) != plan.before:
-            raise ChangedUnderUs(plan.rel)
+            raise ChangedUnderUs(plan.rel, plan.fix)
         os.replace(name, plan.target)
+    except OSError as exc:
+        _discard(name)
+        raise Refused(
+            plan.rel,
+            f"cannot be written ({exc.strerror or exc})",
+            "make the file and its directory writable, then run doc-sync again",
+        ) from exc
     except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(name)
+        _discard(name)
         raise
 
 
@@ -246,7 +261,7 @@ def _plans(root: Path, config: Config, generated: Generated, docs: list[str]) ->
     for rel in docs:
         try:
             if rel in cards:
-                plan = plan_card(root, rel, cards[rel])
+                plan = plan_card(root, rel, cards[rel], generated.fix)
             else:
                 doc = read_doc(root, rel)
                 has_agents_region = has_agents_region or any(r.kind == agent_card.ROUTING_KIND for r in doc.regions)
@@ -280,7 +295,7 @@ def _budget_warnings(config: Config) -> list[str]:
         if size > limit:
             out.append(f"{rel} is {size} characters, over its {limit} budget; shorten [agents] launcher")
     block = agent_card.render_routing(config)
-    if len(block) > agent_card.ROUTING_MAX_CHARS or block.count("\n") > agent_card.ROUTING_MAX_LINES:
+    if len(block) > agent_card.ROUTING_MAX_CHARS or agent_card.content_lines(block) > agent_card.ROUTING_MAX_LINES:
         out.append(
             f"the agents region is {len(block)} characters, over its {agent_card.ROUTING_MAX_CHARS} budget; shorten [agents] launcher"
         )
@@ -297,7 +312,7 @@ def sync(root: Path, config: Config, docs: list[str], *, check: bool, out: TextI
     for plan in plans:
         if check:
             for line, what in plan.changes:
-                print(f"{plan.rel}:{line}: stale generated {what}. Fix: {STALE_FIX}", file=out)
+                print(f"{plan.rel}:{line}: stale generated {what}. Fix: {plan.fix}", file=out)
             continue
         try:
             write(plan)

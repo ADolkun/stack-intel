@@ -7,21 +7,27 @@ written by ``doc-sync`` and compared by ``doc-check``.
 <!-- stack-intel:end agents -->
 ```
 
-A marker is an HTML comment alone on its line, at the start of the line and
-outside lists and quotes; one inside a code fence, a list or a quote is text. Regions do not nest.
-``find_regions`` pairs the markers of a document and names every problem with
-the fix; ``Generated`` is what stack-intel generates for a repository, which a
-region body or a whole file is compared with.
+A marker is a ``begin`` or ``end`` HTML comment alone on its line, at the start
+of the line and outside lists and quotes; one inside a code fence, an HTML
+block, a list or a quote is text, and so is any other ``stack-intel:`` comment.
+Regions do not nest. ``find_regions`` pairs the markers of a document and names
+every problem with the fix; ``Generated`` is what stack-intel generates for a
+repository, which a region body or a whole file is compared with. Blank lines
+do not count in that comparison, so a formatter that spaces the block out
+(Prettier, markdownlint) never makes it stale.
 """
 
 from __future__ import annotations
 
 import importlib.metadata
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
 MARKER_PREFIX = "stack-intel:"
+DEFAULT_STALE_FIX = "run stack-intel doc-sync"
+_MARKER_LINE = re.compile(rf"^\s*<!--\s*{MARKER_PREFIX}(?:begin|end)\b.*-->\s*$")
 
 RegionState = Literal["ok", "stale"]
 
@@ -69,11 +75,12 @@ class RegionProblem:
 @dataclass(frozen=True)
 class Generated:
     """What stack-intel generates for a repository: the body of each region
-    kind (lines joined with ``\\n``, no final newline) and each whole generated
-    file by repository-relative path."""
+    kind (lines joined with ``\\n``, no final newline), each whole generated
+    file by repository-relative path, and ``fix``, what to run when one is stale."""
 
     regions: tuple[tuple[str, str], ...] = ()
     files: tuple[tuple[str, str], ...] = ()
+    fix: str = DEFAULT_STALE_FIX
 
     def body(self, kind: str) -> str | None:
         return next((body for name, body in self.regions if name == kind), None)
@@ -92,14 +99,32 @@ def state(region: Region, generated: Generated) -> RegionState | None:
     body = generated.body(region.kind)
     if body is None:
         return None
-    return "ok" if region.body == body else "stale"
+    return "ok" if same_lines(region.body, body) else "stale"
+
+
+def same_lines(first: str, second: str) -> bool:
+    """Whether two bodies hold the same lines, blank lines aside."""
+    return _lines_of(first) == _lines_of(second)
+
+
+def _lines_of(text: str) -> list[str]:
+    return [line.rstrip() for line in text.split("\n") if line.strip()]
+
+
+def same_file(data: bytes, expected: str) -> bool:
+    """Whether a generated file holds ``expected``, line ends aside; one rule for ``doc-check`` and ``doc-sync``."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return text.replace("\r\n", "\n").replace("\r", "\n") == expected
 
 
 def marker_from_html(content: str, line: int, *, level: int) -> Marker | None:
     """The marker an HTML block is, or None when the block is anything else: a
-    marker shares its block with nothing else, starts its line and sits outside
-    lists and quotes (``level`` is the block's nesting), and anything else that
-    looks like one is ordinary HTML."""
+    marker is ``begin`` or ``end``, shares its block with nothing else, starts
+    its line and sits outside lists and quotes (``level`` is the block's
+    nesting); anything else that looks like one is ordinary HTML."""
     text = content.strip()
     if level or not content.startswith("<") or "\n" in text or not (text.startswith("<!--") and text.endswith("-->")):
         return None
@@ -107,8 +132,16 @@ def marker_from_html(content: str, line: int, *, level: int) -> Marker | None:
     if not words or not words[0].startswith(MARKER_PREFIX):
         return None
     verb = words[0].removeprefix(MARKER_PREFIX)
+    if verb not in ("begin", "end"):
+        return None
     name = words[1] if len(words) > 1 else ""
     return Marker(verb, name, tuple(words[2:]), line)
+
+
+def misplaced_marker_lines(content: str, line: int) -> tuple[int, ...]:
+    """The lines of an HTML block that is no marker but holds a ``begin`` or
+    ``end`` comment of its own line, which is not read as one."""
+    return tuple(line + offset for offset, text in enumerate(content.split("\n")) if _MARKER_LINE.match(text))
 
 
 def _version() -> str:
@@ -138,11 +171,22 @@ def _begin_problem(marker: Marker) -> tuple[str, str] | None:
     return None
 
 
+def _misplaced_hint(misplaced: Sequence[int]) -> str:
+    if not misplaced:
+        return ""
+    return (
+        f"; the marker at line {misplaced[0]} is inside an HTML block, list or quote and is not read: "
+        "put the marker on its own line with a blank line before it"
+    )
+
+
 def find_regions(
-    markers: Sequence[Marker], lines: Sequence[str]
+    markers: Sequence[Marker], lines: Sequence[str], misplaced: Sequence[int] = ()
 ) -> tuple[tuple[Region, ...], tuple[RegionProblem, ...]]:
     """Pair ``markers`` into regions of the document whose lines are ``lines``.
-    A pair with any problem is no region; each problem is reported once."""
+    A pair with any problem is no region; each problem is reported once.
+    ``misplaced`` are the lines of marker comments that sit inside an HTML block, a list or a
+    quote and so are not markers; an unpaired marker's fix points at them."""
     regions: list[Region] = []
     problems: list[RegionProblem] = []
     opened: Marker | None = None
@@ -168,13 +212,14 @@ def find_regions(
                         f"a region starts inside the {opened.name!r} region opened at line {opened.line}; regions do not nest",
                         f"close the region at line {opened.line} with `<!-- {MARKER_PREFIX}end {opened.name} -->` first",
                     )
-        elif marker.verb == "end":
+        else:
             if opened is None:
                 problems.append(
                     RegionProblem(
                         marker.line,
                         f"the end marker for {marker.name!r} has no begin marker",
-                        f"add `<!-- {MARKER_PREFIX}begin {marker.name} -->` before it, or delete the marker",
+                        f"add `<!-- {MARKER_PREFIX}begin {marker.name} -->` before it, or delete the marker"
+                        + _misplaced_hint(misplaced),
                     )
                 )
                 continue
@@ -197,20 +242,12 @@ def find_regions(
                 body = "\n".join(lines[opened.line : marker.line - 1])
                 regions.append(Region(opened.name, opened.args, opened.line, marker.line, body))
             opened = None
-        else:
-            problems.append(
-                RegionProblem(
-                    marker.line,
-                    f"unknown marker {marker.verb!r}",
-                    f"use `<!-- {MARKER_PREFIX}begin <kind> -->` and `<!-- {MARKER_PREFIX}end <kind> -->`",
-                )
-            )
     if opened is not None:
         problems.append(
             RegionProblem(
                 opened.line,
                 f"the {opened.name!r} region is never closed",
-                f"add `<!-- {MARKER_PREFIX}end {opened.name} -->` after its text",
+                f"add `<!-- {MARKER_PREFIX}end {opened.name} -->` after its text" + _misplaced_hint(misplaced),
             )
         )
     return tuple(regions), tuple(problems)

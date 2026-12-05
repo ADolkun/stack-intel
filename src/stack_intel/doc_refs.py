@@ -57,7 +57,7 @@ from stack_intel.code_words import (
 )
 from stack_intel.definition_files import Unreadable, unreadable
 from stack_intel.doc_commands import PACKAGE_MANIFEST, CommandMention, command_mentions, fence_command_mentions
-from stack_intel.doc_fixes import STALE_FIX, FixBuilder
+from stack_intel.doc_fixes import FixBuilder
 from stack_intel.doc_report import (
     ConfigFinding,
     DocEntry,
@@ -96,7 +96,7 @@ from stack_intel.doc_rules import (
     method_route_mentions,
     symbol_mention,
 )
-from stack_intel.file_reads import NotRegularFile, read_regular_text, regular_file_stat
+from stack_intel.file_reads import NotRegularFile, read_regular_file, read_regular_text, regular_file_stat
 from stack_intel.git_history import HistoryReader, remote_slugs
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
 from stack_intel.markdown_facts import DocFacts, read_doc_facts
@@ -652,8 +652,18 @@ class _Run:
             status = doc_regions.state(region, self.config.generated)
             if status is not None:
                 detail = "differs from what stack-intel generates for this repository" if status == "stale" else None
+                fix = self.config.generated.fix if status == "stale" else None
                 out.append(
-                    Draft(doc, region.begin, "region", f"{region.kind} region", "html", status=status, detail=detail)
+                    Draft(
+                        doc,
+                        region.begin,
+                        "region",
+                        f"{region.kind} region",
+                        "html",
+                        status=status,
+                        detail=detail,
+                        fix=fix,
+                    )
                 )
         out.extend(
             Draft(
@@ -679,9 +689,7 @@ class _Run:
             if rel not in self.repo.files:
                 continue
             try:
-                same = read_regular_text(root / rel, root) == expected
-            except UnicodeDecodeError:
-                same = False
+                same = doc_regions.same_file(read_regular_file(root / rel, root), expected)
             except OSError:
                 continue
             found.append(
@@ -695,7 +703,7 @@ class _Run:
                     status="ok" if same else "stale",
                     detail=None if same else "differs from what stack-intel generates for this repository",
                     checked=True,
-                    fix=None if same else STALE_FIX,
+                    fix=None if same else self.config.generated.fix,
                 )
             )
         return tuple(found)

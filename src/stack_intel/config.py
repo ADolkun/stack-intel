@@ -551,7 +551,8 @@ def _parse_agents(table: _Table) -> AgentsConfig:
             f"'skill_dirs' in {table.where}: {conventional[0]} is checked automatically; remove it from the list"
         )
     strict = table.boolean("strict", False)
-    launcher = table.opt_text("launcher", DEFAULT_LAUNCHER) or DEFAULT_LAUNCHER
+    given = table.opt_text("launcher")
+    launcher = DEFAULT_LAUNCHER if given is None else given
     if launcher != launcher.strip() or not launcher.isprintable() or "`" in launcher:
         raise table.fail(
             f"'launcher' in {table.where} must be one printable line with no backtick and no surrounding "
