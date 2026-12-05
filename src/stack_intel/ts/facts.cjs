@@ -128,8 +128,8 @@ class Session {
 // A parser crash takes the compiler process down, and then every request in
 // flight fails with it, not only the one for the file that caused it. So the
 // first failure stops the window from sending more, the requests in flight
-// settle, and each file that failed is parsed again, alone, on a fresh
-// compiler: only a file that fails alone is `parse_failed`.
+// settle, and each file that failed is parsed again, alone, on a compiler
+// that has not failed: only a file that fails alone is `parse_failed`.
 async function factsForFiles(ts, session, files, ctx) {
   const out = new Array(files.length);
   let next = 0;
@@ -144,11 +144,11 @@ async function factsForFiles(ts, session, files, ctx) {
       }
     };
     await Promise.all(Array.from({ length: Math.min(WINDOW, files.length - next) }, worker));
-    for (const i of failed) {
-      await session.close();
-      out[i] = await factsForFile(ts, session, files[i], ctx);
-    }
     if (failed.length > 0) await session.close();
+    for (const i of failed) {
+      out[i] = await factsForFile(ts, session, files[i], ctx);
+      if (out[i].status === "parse_failed") await session.close();
+    }
   }
   return out;
 }
