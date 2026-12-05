@@ -1070,3 +1070,36 @@ def test_status_text_says_what_is_not_configured() -> None:
     assert "  Frontend toolchain: not needed (no [frontend] table), so it is not probed" in text.splitlines()
     assert "  di_map: not_configured" in text.splitlines()
     assert "  route_map: not_configured" in text.splitlines()
+
+
+@pytest.mark.parametrize(
+    "runtime,shown",
+    [
+        (
+            {"kind": "node", "path": "/usr/bin/node", "version": "26.14.0", "source": "path"},
+            "node 26.14.0 (/usr/bin/node, from PATH)",
+        ),
+        (
+            {"kind": "node", "path": "/opt/node/bin/node", "version": "24.23.0", "source": "env"},
+            "node 24.23.0 (/opt/node/bin/node, from STACK_INTEL_NODE)",
+        ),
+        (
+            {"kind": "bun", "path": "/opt/bun/bin/bun", "version": "1.4.5", "source": "path"},
+            "bun 1.4.5 (/opt/bun/bin/bun, from PATH; node not found)",
+        ),
+        (
+            {"kind": "bun", "path": "/opt/bun/bin/bun", "version": "1.4.5", "source": "env"},
+            "bun 1.4.5 (/opt/bun/bin/bun, from STACK_INTEL_NODE)",
+        ),
+        (
+            {"kind": "bun", "path": "/shims/node", "version": "1.4.5", "source": "path"},
+            "bun 1.4.5 (/shims/node, from PATH)",
+        ),
+    ],
+)
+def test_status_text_says_which_runtime_runs_the_helper_and_why(runtime: dict, shown: str) -> None:
+    """Bun from PATH is the fallback, so the line says node was not there; a
+    ``node`` on PATH that is Bun was found as node."""
+    text = presenters.status(_snapshot(toolchain={**_snapshot().toolchain, "runtime": runtime})).text
+    line = next(line for line in text.splitlines() if "Frontend toolchain:" in line)
+    assert line == f"  Frontend toolchain: {shown}, typescript 7.1.0-beta (ts-cache/node_modules/typescript): ok"

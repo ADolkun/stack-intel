@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import os
 import subprocess
+import sys
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
@@ -738,3 +742,227 @@ def test_typescript_dir_env_override_runs_the_helper(typescript_toolchain, tmp_p
     source = _write(repo / "frontend" / "x.tsx", "export const A = () => <b />;\n")
     response = ts_bridge.run_helper(tc, "facts", {"files": [str(source)]}, timeout_s=ts_bridge.FACTS_TIMEOUT_S)
     assert [f["status"] for f in response["files"]] == ["ok"]
+
+
+# ── Node.js or Bun ───────────────────────────────────────────────────────
+
+
+def _on_path(**found: str):
+    return lambda name: found.get(name)
+
+
+class TestRuntimeDiscovery:
+    def test_the_order_is_the_override_then_node_then_bun(self, tmp_path: Path) -> None:
+        repo = _fake_repo(tmp_path)
+        both = _on_path(node="/usr/bin/node", bun="/opt/bun/bin/bun")
+        named = _write(tmp_path / "bin" / "bun", "")
+        named.chmod(0o755)
+        chosen = ts_bridge.find_toolchain(
+            repo, env=_env(tmp_path, {ts_bridge.NODE_ENV: str(named)}), which=both, run=_fake_run(stdout=BUN_PROBE)
+        )
+        assert (chosen.runtime, chosen.runtime_kind, chosen.runtime_source) == (str(named), "bun", "env")
+        node_first = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=both, run=_fake_run())
+        assert (node_first.runtime, node_first.runtime_kind, node_first.runtime_source) == (
+            "/usr/bin/node",
+            "node",
+            "path",
+        )
+        run = _fake_run(stdout=BUN_PROBE)
+        only_bun = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_on_path(bun="/opt/bun/bin/bun"), run=run)
+        assert only_bun.available
+        assert (only_bun.runtime, only_bun.runtime_kind, only_bun.runtime_version, only_bun.runtime_source) == (
+            "/opt/bun/bin/bun",
+            "bun",
+            "1.4.5",
+            "path",
+        )
+        assert run.calls[0]["cmd"] == ["/opt/bun/bin/bun", *PROBE_ARGS]
+        assert ts_bridge.runtime_identity(repo, env=_env(tmp_path), which=_on_path(bun="/opt/bun/bin/bun"))[0] == (
+            "/opt/bun/bin/bun"
+        )
+
+    def test_the_probe_runs_in_the_tools_directory_not_the_callers_or_the_repository(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Bun would run a ``bunfig.toml`` preload and load ``.env`` from the probe's working directory."""
+        repo = _fake_repo(tmp_path)
+        monkeypatch.chdir(repo)
+        run = _fake_run(stdout=BUN_PROBE)
+        ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_on_path(bun="/opt/bun/bin/bun"), run=run)
+        assert run.calls[0]["cwd"] == str(ts_bridge.TOOL_DIR)
+        assert not (ts_bridge.TOOL_DIR / "bunfig.toml").exists() and not (ts_bridge.TOOL_DIR / ".env").exists()
+
+    @pytest.mark.parametrize(
+        "printed,kind,version",
+        [
+            (b'["26.14.0",null]\n', "node", "26.14.0"),
+            (b'["26.3.0","1.4.5"]\n', "bun", "1.4.5"),
+            (b'["18.0.0",null]', "node", "18.0.0"),
+            (b'["26.3.0","1.4.6"]', "bun", "1.4.6"),
+            (b'["26.3.0","2.0.0"]', "bun", "2.0.0"),
+        ],
+    )
+    def test_the_probe_names_the_runtime_whatever_the_binary_is_called(
+        self, tmp_path: Path, printed: bytes, kind: str, version: str
+    ) -> None:
+        """A ``node`` that links to Bun reports a Bun version, so it is Bun."""
+        tc = ts_bridge.find_toolchain(
+            _fake_repo(tmp_path), env=_env(tmp_path), which=_which(), run=_fake_run(stdout=printed)
+        )
+        assert tc.available and (tc.runtime, tc.runtime_kind, tc.runtime_version) == (
+            "/usr/local/bin/node",
+            kind,
+            version,
+        )
+        assert tc.stamp()[:2] == (kind, version)
+
+    @pytest.mark.parametrize(
+        "run,cause",
+        [
+            (_fake_run(stdout=b"v1.4.5\n"), "it printed 'v1.4.5'"),
+            (_fake_run(stdout=b"PRELOAD\n" + BUN_PROBE), 'it printed \'PRELOAD\\n["26.3.0","1.4.5"]\''),
+            (_fake_run(stdout=b'["26.3.0"]'), "it printed '[\"26.3.0\"]'"),
+            (_fake_run(stdout=b'["26.3.0",145]'), "it printed '[\"26.3.0\",145]'"),
+            (_fake_run(stdout=b'[null,"1.4.5"]'), "it printed '[null,\"1.4.5\"]'"),
+            (_fake_run(stdout=b'{"node":"26.3.0"}'), 'it printed \'{"node":"26.3.0"}\''),
+            (_fake_run(stdout=b""), "it printed ''"),
+            (
+                _fake_run(returncode=2, stderr=b"unknown option --print\n"),
+                "it exited with code 2: unknown option --print",
+            ),
+            (_fake_run(returncode=1), "it exited with code 1: (no output)"),
+            (
+                _fake_run(raises=subprocess.TimeoutExpired(["tool"], 5.0)),
+                "it could not be run: TimeoutExpired: Command '['tool']' timed out after 5.0 seconds",
+            ),
+        ],
+    )
+    def test_a_binary_that_does_not_answer_as_node_or_bun_is_named_with_what_it_did(
+        self, tmp_path: Path, run, cause: str
+    ) -> None:
+        tool = _write(tmp_path / "bin" / "tool", "")
+        tool.chmod(0o755)
+        tc = ts_bridge.find_toolchain(
+            _fake_repo(tmp_path), env=_env(tmp_path, {ts_bridge.NODE_ENV: str(tool)}), which=_which(None), run=run
+        )
+        assert tc.problem == ts_bridge.ToolchainProblem(
+            "runtime_failed",
+            f"STACK_INTEL_NODE={tool}: could not tell which JavaScript runtime it is ({cause}); "
+            "expected Node.js or Bun",
+            str(tool),
+            "set STACK_INTEL_NODE to a Node.js 18+ or Bun 1.4.5+ binary, or unset it",
+        )
+        assert (tc.runtime, tc.runtime_kind, tc.runtime_version) == (str(tool), None, None)
+
+    @pytest.mark.parametrize(
+        "printed,message",
+        [
+            (b'["26.3.0","1.4.3"]', "bun 1.4.3 at /x/bun is older than the 1.4.5 the helper needs"),
+            (b'["22.6.0","1.1.45"]', "bun 1.1.45 at /x/bun is older than the 1.4.5 the helper needs"),
+            (b'["26.3.0","1.3.99"]', "bun 1.3.99 at /x/bun is older than the 1.4.5 the helper needs"),
+            (b'["17.9.1",null]', "node 17.9.1 at /x/bun is older than the 18 the helper needs"),
+        ],
+    )
+    def test_a_runtime_below_the_minimum_is_too_old(self, tmp_path: Path, printed: bytes, message: str) -> None:
+        tc = ts_bridge.find_toolchain(
+            _fake_repo(tmp_path), env=_env(tmp_path), which=_on_path(bun="/x/bun"), run=_fake_run(stdout=printed)
+        )
+        assert tc.problem == ts_bridge.ToolchainProblem(
+            "runtime_too_old",
+            message,
+            "/x/bun",
+            "install Node.js 18+ or Bun 1.4.5+ and put it on PATH, or set STACK_INTEL_NODE to its binary",
+        )
+        assert tc.runtime_version is not None and not tc.available
+
+
+class TestRunningUnderBun:
+    def _bun(self, tmp_path: Path) -> ts_bridge.Toolchain:
+        return dataclasses.replace(_available_toolchain(tmp_path), runtime="/opt/bun/bin/node", runtime_kind="bun")
+
+    def test_bun_is_told_not_to_read_the_repository_it_runs_in(self, tmp_path: Path) -> None:
+        """Without the flags Bun runs the repository's ``bunfig.toml`` preload, loads its
+        ``.env``, and downloads a package an import does not find."""
+        run = _fake_run(stdout=_ok_response())
+        ts_bridge.run_helper(self._bun(tmp_path), "facts", {}, timeout_s=7, run=run)
+        [call] = run.calls
+        assert call["cmd"] == [
+            "/opt/bun/bin/node",
+            "--no-env-file",
+            "--no-install",
+            f"--config={ts_bridge.BUNFIG_EMPTY}",
+            str(ts_bridge.HELPER),
+        ]
+        assert call["cwd"] == str(tmp_path), "the helper still runs in the repository"
+        assert ts_bridge.BUNFIG_EMPTY.is_file()
+        assert [line for line in ts_bridge.BUNFIG_EMPTY.read_text().splitlines() if not line.startswith("#")] == []
+
+    def test_node_gets_no_flags(self, tmp_path: Path) -> None:
+        assert _available_toolchain(tmp_path).runtime_argv() == ["/usr/local/bin/node"]
+
+    def test_a_runtime_that_was_not_probed_runs_nothing(self, tmp_path: Path) -> None:
+        unprobed = dataclasses.replace(_available_toolchain(tmp_path), runtime_kind=None)
+        assert not unprobed.available
+        with pytest.raises(ts_bridge.ToolchainUnavailable, match="JavaScript runtime not resolved"):
+            unprobed.runtime_argv()
+        with pytest.raises(ts_bridge.ToolchainUnavailable, match="JavaScript runtime not resolved"):
+            ts_bridge.run_helper(unprobed, "facts", {}, timeout_s=1, run=_fake_run())
+
+    def test_a_failed_exit_names_the_runtime(self, tmp_path: Path) -> None:
+        run = _fake_run(returncode=1, stderr=b"error: boom\n")
+        with pytest.raises(ts_bridge.HelperError, match="bun exited with code 1: error: boom"):
+            ts_bridge.run_helper(self._bun(tmp_path), "facts", {}, timeout_s=3, run=run)
+
+
+_SPAWNING_HELPER = """
+import subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+open(sys.argv[1], "w").write(str(child.pid))
+time.sleep(120)
+"""
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups are POSIX")
+class TestHelperSession:
+    def _toolchain(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> ts_bridge.Toolchain:
+        """A toolchain whose "runtime" is Python and whose helper is ``script``."""
+        monkeypatch.setattr(ts_bridge, "HELPER", _write(tmp_path / "helper.py", script))
+        return dataclasses.replace(_available_toolchain(tmp_path), runtime=sys.executable)
+
+    def test_a_timeout_kills_the_processes_the_helper_started(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The helper runs the compiler as a child; killing only the helper would leave it running."""
+        pid_file = tmp_path / "child.pid"
+        script = _SPAWNING_HELPER.replace("sys.argv[1]", repr(str(pid_file)))
+        toolchain = self._toolchain(tmp_path, monkeypatch, script)
+        with pytest.raises(ts_bridge.HelperError) as info:
+            ts_bridge.run_helper(toolchain, "facts", {}, timeout_s=2)
+        assert info.value.step == "timeout"
+        child = int(pid_file.read_text())
+        deadline = time.monotonic() + 5
+        while _alive(child) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not _alive(child), "the helper's child outlived the timeout"
+
+    def test_the_helper_leads_its_own_session(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        script = (
+            "import json, os\n"
+            'print(json.dumps({"protocol": 1, "mode": "facts", "sid": os.getsid(0), "pid": os.getpid()}))\n'
+        )
+        response = ts_bridge.run_helper(self._toolchain(tmp_path, monkeypatch, script), "facts", {}, timeout_s=30)
+        assert response["sid"] == response["pid"] != os.getsid(0)
+
+    def test_a_helper_that_cannot_start_is_a_start_error(self, tmp_path: Path) -> None:
+        missing = dataclasses.replace(_available_toolchain(tmp_path), runtime=str(tmp_path / "no-such-runtime"))
+        with pytest.raises(ts_bridge.HelperError) as info:
+            ts_bridge.run_helper(missing, "facts", {}, timeout_s=3)
+        assert info.value.step == "start" and "FileNotFoundError" in info.value.detail
