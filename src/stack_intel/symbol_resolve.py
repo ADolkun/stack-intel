@@ -36,7 +36,7 @@ import threading
 import time
 import typing
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -261,7 +261,8 @@ class PySymbol:
     column: int
     scope: str
     container: str | None
-    signature: str
+    # (line, byte column) of the defining statement: finds the node again to build its header.
+    node: tuple[int, int]
     # Class symbols only: each base as a dotted name (``typing.Protocol[T]`` is
     # ``typing.Protocol``), and the attributes assigned on ``self`` in
     # ``__init__`` and ``__post_init__``.
@@ -289,6 +290,8 @@ class _PyEntry:
     imports: dict[str, _Import] = field(default_factory=dict)
     # Built on the first Protocol lookup; lives and dies with the file's entry.
     classes: list[ClassRec] | None = None
+    # Headers built for answers so far, by ``PySymbol.node``; they go with the entry.
+    signatures: dict[tuple[int, int], str] = field(default_factory=dict)
 
 
 # ── Python ───────────────────────────────────────────────────────────────
@@ -438,6 +441,41 @@ def _python_signature(lines: list[str], node: ast.AST) -> str:
     return ""
 
 
+_SIGNED = (
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+    ast.Assign,
+    ast.AnnAssign,
+    ast.TypeAlias,
+    ast.For,
+    ast.AsyncFor,
+    ast.NamedExpr,
+)
+
+
+def python_signatures(text: str, symbols: Iterable[PySymbol]) -> dict[tuple[int, int], str]:
+    """The header of each symbol's defining node, by ``PySymbol.node``, built from one parse of ``text``.
+
+    Headers are built here, for the symbols an answer returns, not while indexing: ``ast.unparse``
+    costs more than the rest of the index put together.
+    """
+    wanted = {symbol.node for symbol in symbols}
+    try:
+        tree = ast.parse(text)
+    except PARSE_ERRORS:
+        return {}
+    lines = split_source_lines(text)
+    found: dict[tuple[int, int], str] = {}
+    for node in ast.walk(tree):
+        key = (getattr(node, "lineno", 0), getattr(node, "col_offset", 0))
+        if key in wanted and key not in found and isinstance(node, _SIGNED):
+            found[key] = _python_signature(lines, node)
+            if len(found) == len(wanted):
+                break
+    return found
+
+
 def _column(lines: list[str], line: int, col_offset: int) -> int:
     """1-based column in code points; ``ast`` offsets count UTF-8 bytes."""
     if not 0 < line <= len(lines):
@@ -511,7 +549,7 @@ class _PyIndexer:
                 column=_column(self.lines, line, getattr(anchor, "col_offset", 0)),
                 scope=scope,
                 container=container,
-                signature=_python_signature(self.lines, node),
+                node=(getattr(node, "lineno", 0), getattr(node, "col_offset", 0)),
                 bases=bases,
                 instance_attrs=instance_attrs,
             )
@@ -898,13 +936,21 @@ class SymbolIndex:
             candidate.protocol_method = owner.protocol
             candidate.protocols = table.matching_protocols(owner, candidate.name)
 
+    def _signatures(self, source: SourceFile, entry: _PyEntry, symbols: list[PySymbol]) -> list[str]:
+        """Headers of ``symbols`` (all from ``source``), built at most once per cached entry."""
+        missing = [symbol for symbol in symbols if symbol.node not in entry.signatures]
+        if missing:
+            text, _ = read_python_source(source.path, source.rel, stage=STAGE)
+            built = python_signatures(text, missing) if text is not None else {}
+            entry.signatures.update({symbol.node: built.get(symbol.node, "") for symbol in missing})
+        return [entry.signatures[symbol.node] for symbol in symbols]
+
     def python_candidates(self, name: str, kind_filter: str | None, problems: list[Problem]) -> list[SymbolCandidate]:
         out = []
         entries = self._python_files(problems)
         for source, entry in entries:
-            for symbol in entry.by_name.get(name, ()):
-                if kind_filter is not None and symbol.kind != kind_filter:
-                    continue
+            symbols = [s for s in entry.by_name.get(name, ()) if kind_filter is None or s.kind == kind_filter]
+            for symbol, signature in zip(symbols, self._signatures(source, entry, symbols), strict=True):
                 out.append(
                     SymbolCandidate(
                         name=symbol.name,
@@ -912,7 +958,7 @@ class SymbolIndex:
                         start_line=symbol.line,
                         end_line=symbol.end_line,
                         kind=symbol.kind,
-                        signature=symbol.signature,
+                        signature=signature,
                         language="python",
                         scope=symbol.scope,
                         container=symbol.container,
@@ -932,6 +978,18 @@ class SymbolIndex:
                 for symbols in entry.by_name.values()
                 for symbol in symbols
             ]
+
+    def python_symbol_signatures(self, problems: list[Problem]) -> list[tuple[str, PySymbol, str]]:
+        """Every indexed Python symbol as ``(rel, symbol, signature)``: builds every header, for the dump."""
+        with self._lock:
+            out = []
+            for source, entry in self._python_files(problems):
+                symbols = [symbol for group in entry.by_name.values() for symbol in group]
+                out.extend(
+                    (source.rel, symbol, signature)
+                    for symbol, signature in zip(symbols, self._signatures(source, entry, symbols), strict=True)
+                )
+            return out
 
     # TypeScript ------------------------------------------------------------
 
@@ -1088,6 +1146,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true")
 
 
+def _without_node(symbol: PySymbol) -> dict:
+    return {key: value for key, value in asdict(symbol).items() if key != "node"}
+
+
 def _dump_body(problems: list[Problem], key: str, rows: list[dict]) -> dict:
     counts = Counter(row["kind"] for row in rows)
     return _envelope(problems, counts=dict(sorted(counts.items())), **{key: rows})
@@ -1106,8 +1168,8 @@ def _cli_body(args: argparse.Namespace, index: SymbolIndex, config: Config) -> t
     if args.dump_py:
         config.require_backend()
         rows = [
-            {"file": rel, **asdict(symbol), "is_test": is_test_path(rel)}
-            for rel, symbol in index.python_symbols(problems)
+            {"file": rel, **_without_node(symbol), "signature": signature, "is_test": is_test_path(rel)}
+            for rel, symbol, signature in index.python_symbol_signatures(problems)
         ]
         rows.sort(key=lambda r: (r["file"], r["line"], r["column"], r["name"]))
         return _dump_body(problems, "symbols", rows), problems

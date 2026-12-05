@@ -5,17 +5,20 @@ from __future__ import annotations
 import ast
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
+from fixture_repo import git_init, write
 
-from stack_intel import symbol_resolve
+from stack_intel import symbol_resolve, ts_bridge, ts_facts
 from stack_intel.code_paths import split_source_lines
 
 
 def _signatures(source: str) -> dict[str, str]:
     text = textwrap.dedent(source)
     symbols = symbol_resolve.index_python_module(ast.parse(text), split_source_lines(text))
-    return {symbol.name: symbol.signature for symbol in symbols}
+    headers = symbol_resolve.python_signatures(text, symbols)
+    return {symbol.name: headers[symbol.node] for symbol in symbols}
 
 
 def test_multiline_async_def_is_one_complete_line() -> None:
@@ -176,3 +179,50 @@ def test_header_reparses_as_a_declaration(source: str) -> None:
 def test_python_315_unpacking_comprehension_default() -> None:
     sigs = _signatures("def f(a=[*xs for xs in groups], b=None) -> None:\n    pass\n")
     assert sigs["f"] == "def f(a=[*xs for xs in groups], b=None) -> None:"
+
+
+def test_indexing_does_not_build_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+    real = ast.unparse
+
+    def counting(node: ast.AST) -> str:
+        nonlocal calls
+        calls += 1
+        return real(node)
+
+    monkeypatch.setattr(ast, "unparse", counting)
+    text = "def f(a: int = 1) -> int:\n    return a\n\nclass C(B):\n    x: int = 2\n\nY = 3\n"
+    symbols = symbol_resolve.index_python_module(ast.parse(text), split_source_lines(text))
+    assert [symbol.name for symbol in symbols] == ["f", "C", "x", "Y"]
+    assert calls == 0
+    symbol_resolve.python_signatures(text, symbols[:1])
+    assert calls > 0
+
+
+def test_candidates_build_headers_only_for_the_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = git_init(tmp_path)
+    write(
+        repo / "backend" / "a.py",
+        "def target(a: int) -> int:\n    return a\n\ndef other(b: str = ')') -> str:\n    return b\n",
+    )
+    write(repo / "backend" / "b.py", "def another(c): ...\n")
+    toolchain = ts_bridge.Toolchain("/node", "v24", None, None, None, None, None, ())
+    index = symbol_resolve.SymbolIndex(
+        repo, ts_facts.FactsCache(repo, lambda: toolchain), symbol_resolve.SymbolLayout("backend", None, ("backend/",))
+    )
+    calls = 0
+    real = ast.unparse
+
+    def counting(node: ast.AST) -> str:
+        nonlocal calls
+        calls += 1
+        return real(node)
+
+    monkeypatch.setattr(ast, "unparse", counting)
+    first = index.resolve("target", side="backend").candidates
+    assert [c.signature for c in first] == ["def target(a: int) -> int:"]
+    built = calls
+    assert 0 < built < 6
+    again = index.resolve("target", side="backend").candidates
+    assert [c.signature for c in again] == ["def target(a: int) -> int:"]
+    assert calls == built
