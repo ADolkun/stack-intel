@@ -210,6 +210,11 @@ class DocRefsConfig:
                 return f"{root}/{below.split('/', 1)[0]}"
         return None
 
+    def describes_other_project(self, rel: str) -> bool:
+        """Whether ``rel`` is a skill file no user rule covers: a skill is written
+        to be used in any project, so only its links and its own files are proven."""
+        return self.skill_dir(rel) is not None and self.user_rule(rel) is None
+
     def checks_for(self, rel: str) -> tuple[str, ...]:
         rule = self.rule_for(rel)
         return rule.checks if rule is not None else DOC_CHECKS

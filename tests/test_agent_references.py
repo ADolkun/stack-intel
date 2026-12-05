@@ -157,6 +157,8 @@ def skill_repo(root: Path, guide: str, extra: Mapping[str, str] | None = None) -
         ".claude/skills/x/SKILL.md": SKILL_X,
         ".claude/skills/x/scripts/run.py": "x = 1\n",
         "scripts/other.py": "x = 1\n",
+        "src/app.py": "x = 1\n",
+        "docs/index.md": "# Docs\n",
         GUIDE: guide,
         **(extra or {}),
     }
@@ -189,7 +191,95 @@ def test_the_skill_directory_is_not_a_base_for_a_doc_outside_it(tmp_path: Path) 
     write(root / "docs/guide.md", "Run `./scripts/run.py`.\n")
     write(root / CONFIG_FILE, DOCS)
     out = findings(root)
-    assert [line.split(": ", 1)[0] for line in out] == [".claude/skills/y/notes.md:1", "docs/guide.md:1"]
+    assert [line.split(": ", 1)[0] for line in out] == ["docs/guide.md:1"]
+
+
+# ── A skill may describe another project ─────────────────────────────────
+
+FOREIGN = "a skill may describe another project"
+OTHER_PROJECT = (
+    "Edit `src/errors.ts` and `docs/adr/`, call `ErrorFactory()`, and run `make lnt` or `npm run typecheck`. "
+    "Serve `GET /api/users`.\n"
+)
+
+
+def statuses(root: Path, doc: str) -> dict[str, str]:
+    report = make_runtime(root, FakeAnalyzers(), code_files=[]).get_doc_report().report
+    entry = report.docs.get(doc)
+    return {} if entry is None else {f"{r.kind}:{r.text}": r.status for r in entry.references}
+
+
+def test_a_skill_reference_to_another_project_is_not_checked(tmp_path: Path) -> None:
+    root = skill_repo(tmp_path, OTHER_PROJECT, {"Makefile": MAKEFILE, "package.json": '{"scripts": {"build": "x"}}'})
+    assert findings(root) == []
+    assert {text: status for text, status in statuses(root, GUIDE).items() if status == "not_checked"} == {
+        "path:src/errors.ts": "not_checked",
+        "path:docs/adr/": "not_checked",
+        "symbol:ErrorFactory()": "not_checked",
+        "command:make lnt": "not_checked",
+        "command:npm run typecheck": "not_checked",
+        "route:GET /api/users": "not_checked",
+    }
+
+
+def test_a_skill_reference_that_the_project_defines_is_still_ok(tmp_path: Path) -> None:
+    root = skill_repo(tmp_path, "Run `make lint`, see `scripts/other.py`.\n", {"Makefile": MAKEFILE})
+    assert statuses(root, GUIDE) == {"command:make lint": "ok", "path:scripts/other.py": "ok"}
+
+
+def test_a_skill_reason_for_an_unchecked_reference_is_given(tmp_path: Path) -> None:
+    runtime = make_runtime(skill_repo(tmp_path, "See `src/errors.ts`.\n"), FakeAnalyzers(), code_files=[])
+    refs = runtime.get_doc_report().report.docs[GUIDE].references
+    assert [(r.status, r.detail, r.checked) for r in refs] == [("not_checked", FOREIGN, False)]
+
+
+def test_a_skill_path_whose_first_directory_is_in_the_skill_is_checked(tmp_path: Path) -> None:
+    out = findings(skill_repo(tmp_path, "Run `scripts/gone.py` or `./scripts/gone.py`.\n"))
+    assert [line.split(": ", 1)[0] for line in out] == [f"{GUIDE}:1", f"{GUIDE}:1"]
+
+
+def test_a_skill_path_whose_first_directory_is_not_in_the_skill_is_not_checked(tmp_path: Path) -> None:
+    root = skill_repo(tmp_path, "Run `src/gone.py`.\n")
+    assert findings(root) == []
+    assert statuses(root, GUIDE) == {"path:src/gone.py": "not_checked"}
+
+
+def test_a_skill_link_inside_the_skill_is_checked(tmp_path: Path) -> None:
+    out = findings(skill_repo(tmp_path, "See [the template](../assets/gone.md) and [more](deep.md).\n"))
+    assert [line.split(": ", 1)[0] for line in out] == [f"{GUIDE}:1", f"{GUIDE}:1"]
+    assert "broken link: ../assets/gone.md" in out[0]
+
+
+def test_a_skill_link_out_of_the_skill_is_not_checked(tmp_path: Path) -> None:
+    root = skill_repo(tmp_path, "See [the script](../../../scripts/gone.sh) and [docs](/docs/gone.md).\n")
+    assert findings(root) == []
+    assert set(statuses(root, GUIDE).values()) == {"not_checked"}
+
+
+def test_a_skill_anchor_in_its_own_file_is_checked(tmp_path: Path) -> None:
+    out = findings(skill_repo(tmp_path, "# Guide\n\nSee [it](#nowhere).\n"))
+    assert [line.split(": ", 1)[0] for line in out] == [f"{GUIDE}:3"]
+
+
+def test_a_user_rule_over_the_skill_turns_the_full_checks_back_on(tmp_path: Path) -> None:
+    rule = (
+        '\n[docs]\nscope = ["docs/**"]\n\n[[docs.rules]]\npaths = [".claude/skills/**"]\n'
+        'checks = ["paths", "commands", "links"]\nreason = "first-party skills"\n'
+    )
+    root = skill_repo(tmp_path, "See `src/errors.ts` and run `make lnt`.\n", {"Makefile": MAKEFILE})
+    write(root / CONFIG_FILE, NO_DOCS + rule)
+    out = findings(root)
+    assert [line.split(": ", 1)[0] for line in out] == [f"{GUIDE}:1", f"{GUIDE}:1"]
+
+
+def test_a_skill_in_a_configured_root_is_not_checked_either(tmp_path: Path) -> None:
+    files = {"skills/x/SKILL.md": SKILL_X, "skills/x/notes.md": "See `src/errors.ts`.\n", "src/app.py": "x = 1\n"}
+    assert findings(repo(tmp_path, SKILLS, files)) == []
+
+
+def test_a_rule_file_is_checked_in_full(tmp_path: Path) -> None:
+    root = repo(tmp_path, NO_DOCS, {".claude/rules/x.md": "See `src/errors.ts`.\n", "src/app.py": "x = 1\n"})
+    assert len(findings(root)) == 1
 
 
 # ── Agent, skill and command names ───────────────────────────────────────

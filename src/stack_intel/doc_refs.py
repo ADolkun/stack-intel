@@ -39,6 +39,7 @@ from stack_intel.code_paths import (
     bytes_digest,
     content_digest,
     is_racy,
+    is_under,
     read_bytes_with_digest,
     read_file_bytes,
 )
@@ -557,6 +558,8 @@ class _Run:
             facts = self.facts(doc)
             checks = self.config.checks_for(doc)
             drafts[doc] = self._doc_drafts(doc, facts, checks, routes) if facts is not None else []
+            if self.config.describes_other_project(doc):
+                self._unproven_in_skill(doc, drafts[doc])
         json_docs = []
         for doc in self.json_docs:
             if json_drafts := self._json_drafts(doc, self.config.checks_for(doc)):
@@ -750,6 +753,20 @@ class _Run:
                 if draft is not None:
                     out.append(self._allowed(draft, mentions[0], prefix))
         return out
+
+    def _unproven_in_skill(self, doc: str, drafts: Sequence[Draft]) -> None:
+        """A skill may describe another project: only a link into the skill's own directory
+        and a path relative to it can fail in its file."""
+        skill = self.config.skill_dir(doc) or ""
+        for draft in drafts:
+            if draft.status not in BROKEN_STATUSES:
+                continue
+            if draft.kind == "link" and draft.target is not None and is_under(draft.target, skill):
+                continue
+            if draft.kind == "path" and self.paths.in_skill(doc, draft.text):
+                continue
+            draft.pending = ()
+            draft.set("not_checked", "a skill may describe another project", checked=False)
 
     def _allowed(self, draft: Draft, mention: CommandMention, prefix: bool) -> Draft:
         """A prefix rule may allow longer names (``make lint:*`` and ``lint-all``), so a miss that
