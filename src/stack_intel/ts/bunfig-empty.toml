@@ -1,0 +1,2 @@
+# Empty on purpose. The TypeScript helper runs as `bun --config=<this file>`, so Bun does not
+# read the bunfig.toml (and run the preload) of the repository being analyzed.

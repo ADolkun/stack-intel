@@ -208,7 +208,7 @@ def test_candidates_build_headers_only_for_the_answer(tmp_path: Path, monkeypatc
         "def target(a: int) -> int:\n    return a\n\ndef other(b: str = ')') -> str:\n    return b\n",
     )
     write(repo / "backend" / "b.py", "def another(c): ...\n")
-    toolchain = ts_bridge.Toolchain("/node", "v24", None, None, None, None, None, ())
+    toolchain = ts_bridge.Toolchain("/node", "node", "24.0.0", "path", None, None, None, None, None, ())
     index = symbol_resolve.SymbolIndex(
         repo, ts_facts.FactsCache(repo, lambda: toolchain), symbol_resolve.SymbolLayout("backend", None, ("backend/",))
     )
@@ -234,7 +234,7 @@ def _backend_index(tmp_path: Path, files: dict[str, str]) -> symbol_resolve.Symb
     repo = git_init(tmp_path)
     for name, text in files.items():
         write(repo / "backend" / name, text)
-    toolchain = ts_bridge.Toolchain("/node", "v24", None, None, None, None, None, ())
+    toolchain = ts_bridge.Toolchain("/node", "node", "24.0.0", "path", None, None, None, None, None, ())
     index = symbol_resolve.SymbolIndex(
         repo, ts_facts.FactsCache(repo, lambda: toolchain), symbol_resolve.SymbolLayout("backend", None, ("backend/",))
     )

@@ -56,7 +56,14 @@ from stack_intel.config import Config, ConfigFile, NotConfigured, table_names
 from stack_intel.file_reads import read_regular_file, read_regular_text
 from stack_intel.oracles import compare_facts
 from stack_intel.terminal import printable_lines
-from stack_intel.ts_bridge import HelperError, Toolchain, ToolchainUnavailable, incomplete_toolchain_problem
+from stack_intel.ts_bridge import (
+    NEUTRAL_DIR,
+    HelperError,
+    Toolchain,
+    ToolchainUnavailable,
+    incomplete_toolchain_problem,
+    run_in_own_session,
+)
 
 if TYPE_CHECKING:
     from stack_intel.cli import Context
@@ -597,16 +604,19 @@ def check_library_capture(s: Subject) -> Verdict:
     return Verdict(detail, different)
 
 
-def run_oracle(args: Sequence[str]) -> None:
+def run_oracle(runtime: Sequence[str], script: Path, args: Sequence[str]) -> None:
+    """Run an oracle script; ``runtime`` is `Toolchain.runtime_argv`.
+
+    An oracle runs the TypeScript compiler as a child, so it gets a session of
+    its own and a timeout kills both. Like the helper, it is not started in the
+    repository, where Bun would read settings; its arguments are absolute paths."""
     try:
-        proc = subprocess.run(
-            args, capture_output=True, text=True, encoding="utf-8", timeout=ORACLE_TIMEOUT_S, check=False
-        )
+        proc = run_in_own_session([*runtime, str(script), *args], timeout=ORACLE_TIMEOUT_S, cwd=str(NEUTRAL_DIR))
     except (OSError, subprocess.SubprocessError) as exc:
-        raise CannotRun(f"{Path(args[1]).name} could not run ({type(exc).__name__}: {exc})") from exc
+        raise CannotRun(f"{script.name} could not run ({type(exc).__name__}: {exc})") from exc
     if proc.returncode != 0:
-        tail = (proc.stderr or proc.stdout).strip()[-1500:]
-        raise CannotRun(f"{Path(args[1]).name} exited with code {proc.returncode}: {tail}")
+        tail = (proc.stderr or proc.stdout).decode("utf-8", errors="replace").strip()[-1500:]
+        raise CannotRun(f"{script.name} exited with code {proc.returncode}: {tail}")
 
 
 def _oracle_rows(path: Path, key: str) -> list[dict]:
@@ -643,15 +653,15 @@ def check_jsx_oracle(s: Subject) -> Verdict:
     with tempfile.TemporaryDirectory(prefix="stack-intel-verify-") as tmp:
         out = Path(tmp) / "jsx.json"
         run_oracle(
+            toolchain.runtime_argv(),
+            ORACLES_DIR / "jsx_oracle.cjs",
             [
-                str(toolchain.node),
-                str(ORACLES_DIR / "jsx_oracle.cjs"),
                 str(toolchain.typescript_dir),
                 str(s.repo_root),
                 frontend_root,
                 str(s.repo_root / frontend_root),
                 str(out),
-            ]
+            ],
         )
         oracle_rows = [compare_facts.jsx_row(r) for r in _oracle_rows(out, "elements") if r["file"] in s.visible]
     tool = [
@@ -682,14 +692,14 @@ def check_declaration_oracle(s: Subject) -> Verdict:
     with tempfile.TemporaryDirectory(prefix="stack-intel-verify-") as tmp:
         out = Path(tmp) / "decls.json"
         run_oracle(
+            toolchain.runtime_argv(),
+            ORACLES_DIR / "decl_oracle.cjs",
             [
-                str(toolchain.node),
-                str(ORACLES_DIR / "decl_oracle.cjs"),
                 str(toolchain.typescript_dir),
                 str(s.repo_root / frontend_root),
                 str(out),
                 str(s.repo_root),
-            ]
+            ],
         )
         oracle_rows = [compare_facts.decl_row(r) for r in _oracle_rows(out, "decls") if r["file"] in s.visible]
     result = compare_facts.compare(

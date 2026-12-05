@@ -158,7 +158,7 @@ def test_incomplete_banner_groups_diagnostics_by_step() -> None:
         ("runtime_incompatible", {"running": "3.12", "required": "3.14"}),
         ("analysis_failed", {"analyzer": "di_map", "step": "build router graph"}),
         ("analysis_failed", {"analyzer": "di_map", "step": "build router graph", "missing": "backend/service_backend"}),
-        ("frontend_unavailable", {"missing": "node", "fix": "install node", "problem": "node_not_found"}),
+        ("frontend_unavailable", {"missing": "node", "fix": "install node", "problem": "runtime_not_found"}),
         ("internal_error", {"tool": "di_deps"}),
     ],
 )
@@ -486,12 +486,13 @@ def _snapshot(**overrides) -> StatusSnapshot:
         },
         toolchain={
             "state": "ok",
-            "node": {"path": "/usr/bin/node", "version": "v24.21.0"},
+            "runtime": {"kind": "node", "path": "/usr/bin/node", "version": "24.21.0", "source": "path"},
             "typescript": {
                 "dir": "ts-cache/node_modules/typescript",
                 "version": "7.1.0-beta",
                 "source": "helper",
                 "lockfile_version": "7.1.0-beta",
+                "installer": "npm",
             },
             "problem": None,
             "helper_failures": {},
@@ -515,7 +516,10 @@ def test_status_text_names_the_interpreter_only_when_incompatible() -> None:
 
 def test_status_text_toolchain_lines() -> None:
     ok = presenters.status(_snapshot()).text
-    assert "  Frontend toolchain: node v24.21.0, typescript 7.1.0-beta (ts-cache/node_modules/typescript): ok" in ok
+    assert (
+        "  Frontend toolchain: node 24.21.0 (/usr/bin/node, from PATH), typescript 7.1.0-beta "
+        "(ts-cache/node_modules/typescript): ok"
+    ) in ok
     problem = {
         "code": "typescript_not_found",
         "message": "ts-cache/node_modules/typescript/package.json not found",
@@ -546,7 +550,8 @@ def test_status_text_lists_each_outstanding_helper_failure_with_what_it_breaks()
     text = presenters.status(_snapshot(toolchain={**toolchain, "helper_failures": failures})).text
     line = next(line for line in text.splitlines() if "Frontend toolchain:" in line)
     assert line == (
-        "  Frontend toolchain: node v24.21.0, typescript 7.1.0-beta (ts-cache/node_modules/typescript), but "
+        "  Frontend toolchain: node 24.21.0 (/usr/bin/node, from PATH), typescript 7.1.0-beta "
+        "(ts-cache/node_modules/typescript), but "
         "the last TypeScript helper run in facts mode failed: helper.cjs: typescript helper (facts mode) "
         "failed at step 'exit': boom. Fix: run the helper by hand. JSX usage and frontend symbols fail until "
         "a facts-mode helper run succeeds. Also, the last TypeScript helper run in routes mode failed: "
@@ -1066,3 +1071,36 @@ def test_status_text_says_what_is_not_configured() -> None:
     assert "  Frontend toolchain: not needed (no [frontend] table), so it is not probed" in text.splitlines()
     assert "  di_map: not_configured" in text.splitlines()
     assert "  route_map: not_configured" in text.splitlines()
+
+
+@pytest.mark.parametrize(
+    "runtime,shown",
+    [
+        (
+            {"kind": "node", "path": "/usr/bin/node", "version": "26.14.0", "source": "path"},
+            "node 26.14.0 (/usr/bin/node, from PATH)",
+        ),
+        (
+            {"kind": "node", "path": "/opt/node/bin/node", "version": "24.23.0", "source": "env"},
+            "node 24.23.0 (/opt/node/bin/node, from STACK_INTEL_NODE)",
+        ),
+        (
+            {"kind": "bun", "path": "/opt/bun/bin/bun", "version": "1.4.5", "source": "path"},
+            "bun 1.4.5 (/opt/bun/bin/bun, from PATH; node not found)",
+        ),
+        (
+            {"kind": "bun", "path": "/opt/bun/bin/bun", "version": "1.4.5", "source": "env"},
+            "bun 1.4.5 (/opt/bun/bin/bun, from STACK_INTEL_NODE)",
+        ),
+        (
+            {"kind": "bun", "path": "/shims/node", "version": "1.4.5", "source": "path"},
+            "bun 1.4.5 (/shims/node, from PATH)",
+        ),
+    ],
+)
+def test_status_text_says_which_runtime_runs_the_helper_and_why(runtime: dict, shown: str) -> None:
+    """Bun from PATH is the fallback, so the line says node was not there; a
+    ``node`` on PATH that is Bun was found as node."""
+    text = presenters.status(_snapshot(toolchain={**_snapshot().toolchain, "runtime": runtime})).text
+    line = next(line for line in text.splitlines() if "Frontend toolchain:" in line)
+    assert line == f"  Frontend toolchain: {shown}, typescript 7.1.0-beta (ts-cache/node_modules/typescript): ok"

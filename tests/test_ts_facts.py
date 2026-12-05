@@ -26,11 +26,15 @@ NOW = 1_000_000_000_000_000_000  # injected clock value, far past every test fil
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
 
 
-def _toolchain(node_version: str = "v24.0.0", available: bool = True) -> ts_bridge.Toolchain:
-    problem = None if available else ts_bridge.ToolchainProblem("node_not_found", "node not found on PATH", "node", "x")
+def _toolchain(runtime_version: str = "24.0.0", available: bool = True) -> ts_bridge.Toolchain:
+    problem = (
+        None if available else ts_bridge.ToolchainProblem("runtime_not_found", "node not found on PATH", "node", "x")
+    )
     return ts_bridge.Toolchain(
-        node="/usr/bin/node" if available else None,
-        node_version=node_version,
+        runtime="/usr/bin/node" if available else None,
+        runtime_kind="node" if available else None,
+        runtime_version=runtime_version,
+        runtime_source="path" if available else None,
         typescript_dir=Path("/ts"),
         typescript_version="7.1.0-beta",
         typescript_source="env",
@@ -273,7 +277,7 @@ def test_facts_cache_toolchain_or_schema_change_drops_everything(repo: Path) -> 
     cache, current = _cache(repo, helper)
     files = _walk(repo / "frontend", repo)
     cache.facts_for(files)
-    current["toolchain"] = _toolchain(node_version="v25.0.0")
+    current["toolchain"] = _toolchain(runtime_version="25.0.0")
     cache.facts_for(files)
     assert len(helper.requests) == 2 and len(helper.requests[1]) == 2
 
@@ -389,7 +393,7 @@ def test_facts_cache_raises_toolchain_unavailable(repo: Path) -> None:
     cache, _ = _cache(repo, helper, toolchain=_toolchain(available=False))
     with pytest.raises(ts_facts.ToolchainUnavailable, match="node not found on PATH") as info:
         cache.facts_for(_walk(repo / "frontend", repo))
-    assert info.value.problem.code == "node_not_found"
+    assert info.value.problem.code == "runtime_not_found"
     assert helper.requests == []
     assert ts_facts.ToolchainUnavailable is ts_bridge.ToolchainUnavailable
 
@@ -578,9 +582,9 @@ def _run_probe(toolchain: ts_bridge.Toolchain, tmp_path: Path, script: str, *arg
     returns the JSON it prints."""
     probe = tmp_path / "probe.cjs"
     probe.write_text(script, encoding="utf-8")
-    assert toolchain.node is not None
+    assert toolchain.runtime is not None
     proc = subprocess.run(
-        [toolchain.node, str(probe), str(ts_bridge.HELPER_DIR), *map(str, args)],
+        [toolchain.runtime, str(probe), str(ts_bridge.HELPER_DIR), *map(str, args)],
         capture_output=True,
         timeout=60,
     )
