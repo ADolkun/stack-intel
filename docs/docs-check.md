@@ -89,7 +89,7 @@ A reference that already failed at the base is never `broken`, so it is not list
 | `definitions_not_read` | A changed code file could not be read or parsed, so what it removed is unknown. |
 | `frontend_unavailable` | TypeScript is not installed, so removed frontend definitions are unknown. |
 | `analysis_unavailable` | The docs analysis could not run; the cause is in the message. |
-| `base_routes_unavailable` | The routes at the base could not be analyzed, so a failing route mention is `broken` only as new text. |
+| `base_routes_unavailable` | The routes at the base could not be analyzed (git could not read the base, the app did not build, or the base tree names a path outside its directory, such as a `..` entry, which is never written), so a failing route mention is `broken` only as new text. |
 | `move_pairing_skipped` | So many files were deleted and added (more than 100,000 pairs) that an unstaged move could not be matched to its new path. A failing reference in a new doc is then not `broken`, since the doc may be a moved one. |
 | `unstaged_changes_present` | `--staged --fail-on-broken` found a broken impact while unstaged or untracked changes exist, so the work tree is not what the commit will hold. Not failed. |
 

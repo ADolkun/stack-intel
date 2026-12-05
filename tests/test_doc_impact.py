@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -846,3 +847,98 @@ def test_routes_the_base_cannot_analyze_break_only_a_mention_the_change_wrote(
     ]
     assert code == 1
     assert "base_routes_unavailable" in err
+
+
+def _mktree(repo: Path, entries: Sequence[str]) -> str:
+    listing = "".join(f"{entry}\n" for entry in entries)
+    return subprocess.run(
+        ["git", "mktree"], cwd=repo, input=listing, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _blob(repo: Path, text: str) -> str:
+    return subprocess.run(
+        ["git", "hash-object", "-w", "--stdin"], cwd=repo, input=text, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _with_entries(repo: Path, tree: str, path: str, extra: Sequence[str]) -> str:
+    """``tree`` with ``extra`` ``ls-tree`` lines added to its subtree at ``path``, rebuilt up to the root."""
+    entries = _git(repo, "ls-tree", tree).splitlines()
+    if not path:
+        return _mktree(repo, [*entries, *extra])
+    head, _, rest = path.partition("/")
+    rebuilt = []
+    for entry in entries:
+        meta, name = entry.split("\t", 1)
+        if name == head:
+            child = _with_entries(repo, meta.split()[2], rest, extra)
+            entry = f"040000 tree {child}\t{name}"
+        rebuilt.append(entry)
+    return _mktree(repo, rebuilt)
+
+
+def _crafted_base(repo: Path, extra: Sequence[str]) -> str:
+    """A base commit whose backend package also holds ``extra``: a route a doc names, which the work
+    tree then removes, so the analysis reads the base's routes."""
+    _put(repo, "backend/svc/main.py", MAIN + USERS_ROUTE)
+    _put(repo, "docs/api.md", DOC + "\n- `GET /api/users/{id}` reads a user.\n")
+    _git(repo, "add", "-A")
+    tree = _with_entries(repo, _git(repo, "write-tree"), "backend/svc", extra)
+    base = _git(repo, "commit-tree", tree, "-p", "HEAD", "-m", "crafted")
+    _git(repo, "update-ref", "HEAD", base)
+    _put(repo, "backend/svc/main.py", MAIN)
+    return base
+
+
+def _escaped(tmp_path: Path, repo: Path) -> list[Path]:
+    return [path for path in tmp_path.rglob("escape-proof.txt") if not path.is_relative_to(repo)]
+
+
+def test_a_base_tree_entry_named_dot_dot_writes_nothing_outside_the_scratch_directory(
+    repo: Path, run: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    chain = _mktree(repo, [f"100644 blob {_blob(repo, 'escaped\n')}\tescape-proof.txt"])
+    # Four levels up from backend/svc in the scratch copy is tmp_path, where the test looks.
+    for _ in range(3):
+        chain = _mktree(repo, [f"040000 tree {chain}\t.."])
+    base = _crafted_base(repo, [f"040000 tree {chain}\t.."])
+    assert any(".." in line.split("/") for line in _git(repo, "ls-tree", "-r", "--name-only", base).splitlines())
+    code, out, err = run("--fail-on-broken")
+    assert _escaped(tmp_path, repo) == []
+    assert list(scratch.iterdir()) == []
+    assert (code, out) == (0, "")
+    assert "base_routes_unavailable" in err
+
+
+def test_a_base_symlink_with_a_file_under_its_name_writes_nothing_outside_the_scratch_directory(
+    repo: Path, run: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    under = _mktree(repo, [f"100644 blob {_blob(repo, 'escaped\n')}\tescape-proof.txt"])
+    link = _blob(repo, "../../../..")
+    _crafted_base(repo, [f"120000 blob {link}\tlink", f"040000 tree {under}\tlink"])
+    code, _, _ = run("--fail-on-broken")
+    assert code in (0, 1)
+    assert _escaped(tmp_path, repo) == []
+    assert list(scratch.iterdir()) == []
+
+
+def test_write_inside_refuses_paths_that_leave_the_root_or_pass_a_symlink(tmp_path: Path) -> None:
+    root = (tmp_path / "root").resolve()
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (root / "link").symlink_to(outside, target_is_directory=True)
+    (root / "file").symlink_to(outside / "target.txt")
+    for rel in ("../escape.txt", "a/../../escape.txt", "/abs.txt", "a//b.txt", "./a.txt", "a\\b.txt", "link/x.txt"):
+        assert doc_impact_facts.write_inside(root, rel, b"x") is None, rel
+    assert doc_impact_facts.write_inside(root, "file", b"x") is None
+    assert list(outside.iterdir()) == []
+    written = doc_impact_facts.write_inside(root, "pkg/mod.py", b"x = 1\n")
+    assert written == root / "pkg/mod.py" and written.read_bytes() == b"x = 1\n"

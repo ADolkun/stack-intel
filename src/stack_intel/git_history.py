@@ -478,6 +478,7 @@ _MAX_PAIRED_CANDIDATES = 100_000
 _MAX_PAIRED_BYTES = 1 << 20
 _MIN_SIMILARITY = 50
 _GREP_NEEDLES = 100
+_REGULAR_MODES = frozenset({"100644", "100755"})
 _HUNK_RE = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 _C_ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, '"': 34, "\\": 92}
 
@@ -530,19 +531,33 @@ def _split_paths(data: bytes) -> list[str]:
     return [item.decode("utf-8", "surrogateescape") for item in data.split(b"\0") if item]
 
 
+def safe_path(path: str) -> bool:
+    """Whether a path from a git tree stays under the directory it is joined to: relative, with no
+    empty, ``.`` or ``..`` component and no backslash or NUL. git stores such names when a tree is
+    written by hand (``git mktree``), and a fetch does not reject them unless ``transfer.fsckObjects`` is on."""
+    return (
+        bool(path)
+        and not path.startswith("/")
+        and "\\" not in path
+        and "\0" not in path
+        and all(part not in ("", ".", "..") for part in path.split("/"))
+    )
+
+
 def _name_status(listing: bytes) -> list[FileChange]:
+    """The changes of a ``diff --name-status -z`` listing; an entry naming a path ``safe_path`` rejects is left out."""
     fields = iter(_split_paths(listing))
     out: list[FileChange] = []
     for status in fields:
         if status[0] in "RC":
             old, new = next(fields, ""), next(fields, "")
-            if status[0] == "R" and old and new:
+            if status[0] == "R" and safe_path(old) and safe_path(new):
                 out.append(FileChange("R", new, old, int(status[1:] or 0)))
-            elif new:
+            elif safe_path(new):
                 out.append(FileChange("A", new))
             continue
         path = next(fields, "")
-        if not path:
+        if not safe_path(path):
             continue
         out.append(FileChange("D" if status[0] == "D" else "A" if status[0] == "A" else "M", path))
     return out
@@ -795,9 +810,19 @@ def object_type(repo_root: Path, rev: str, path: str, *, budget: Budget | None =
 def tree_files(
     repo_root: Path, rev: str, paths: Sequence[str] = (), *, budget: Budget | None = None
 ) -> list[str] | None:
-    """Every file path ``rev`` holds (under ``paths`` when given), None when git cannot list them."""
-    code, out = git_bytes(repo_root, "ls-tree", "-r", "-z", "--name-only", rev, "--", *paths, budget=budget)
-    return _split_paths(out) if code == 0 else None
+    """The regular files ``rev`` holds (under ``paths`` when given); symlinks and submodules are left
+    out. None when git cannot list them or one of them has a path ``safe_path`` rejects."""
+    code, out = git_bytes(repo_root, "ls-tree", "-r", "-z", rev, "--", *paths, budget=budget)
+    if code != 0:
+        return None
+    files: list[str] = []
+    for entry in _split_paths(out):
+        meta, _, path = entry.partition("\t")
+        if not safe_path(path):
+            return None
+        if meta.split(" ", 1)[0] in _REGULAR_MODES:
+            files.append(path)
+    return files
 
 
 def files_holding(

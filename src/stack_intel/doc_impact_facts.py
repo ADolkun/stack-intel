@@ -14,12 +14,15 @@ from __future__ import annotations
 
 import ast
 import io
+import os
 import posixpath
 import re
+import stat
 import tempfile
 import tokenize
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -230,15 +233,18 @@ def typescript_definitions(
         for path in head:
             file = repo_root / path
             sources.append(SourceFile(file, f"head:{path}", FileStamp.from_stat(file.stat())))
+        root = Path(scratch).resolve()
+        unwritten: list[str] = []
         for index, (path, data) in enumerate(base.items()):
-            file = Path(scratch) / str(index) / posixpath.basename(path)
-            file.parent.mkdir()
-            file.write_bytes(data)
+            file = write_inside(root, f"{index}/{posixpath.basename(path)}", data)
+            if file is None:
+                unwritten.append(path)
+                continue
             sources.append(SourceFile(file, f"base:{path}", FileStamp.from_stat(file.stat())))
         facts = cache.facts_for(sources) if sources else {}
     heads: dict[str, list[Definition]] = {}
     bases: dict[str, list[Definition]] = {}
-    unread: list[str] = []
+    unread: list[str] = unwritten
     for source in sources:
         side, _, path = source.rel.partition(":")
         found = facts[source.rel]
@@ -448,6 +454,33 @@ def removed_commands(
     return out
 
 
+def write_inside(root: Path, rel: str, data: bytes) -> Path | None:
+    """Write ``data`` to a new file at ``root/rel``, never outside ``root`` (a resolved directory) and
+    never through a symlink; None, writing nothing, when ``rel`` is not a ``safe_path``, a directory on
+    the way is a symlink or not a directory, or the file exists."""
+    if not git_history.safe_path(rel):
+        return None
+    *parents, name = rel.split("/")
+    directory = root
+    try:
+        for part in parents:
+            directory = directory / part
+            with suppress(FileExistsError):
+                directory.mkdir()
+            if not stat.S_ISDIR(directory.lstat().st_mode):
+                return None
+        file = directory / name
+        if not file.resolve().is_relative_to(root):
+            return None
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        descriptor = os.open(file, flags, 0o644)
+    except OSError:
+        return None
+    with os.fdopen(descriptor, "wb") as out:
+        out.write(data)
+    return file
+
+
 def base_routes(repo_root: Path, backend: BackendConfig, base: str) -> tuple[tuple[str, str], ...] | None:
     """The ``(method, path)`` of every route the app mounted at ``base``: the backend package, its
     lock, Python version file and library capture are written from the base to a scratch directory
@@ -459,14 +492,12 @@ def base_routes(repo_root: Path, backend: BackendConfig, base: str) -> tuple[tup
     if not listed:
         return None
     capture = backend.capture.file if backend.capture is not None else None
-    extras = [path for path in (backend.lock, backend.python_version_file, capture) if path]
+    extras = [posixpath.normpath(path) for path in (backend.lock, backend.python_version_file, capture) if path]
     contents = git_history.blob_contents(repo_root, base, [*listed, *extras])
     with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch:
-        root = Path(scratch)
-        for path, data in contents.items():
-            file = root / path
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_bytes(data)
+        root = Path(scratch).resolve()
+        if any(write_inside(root, path, data) is None for path, data in contents.items()):
+            return None
         try:
             model = router_graph.build_backend_model(
                 root / backend.root,
