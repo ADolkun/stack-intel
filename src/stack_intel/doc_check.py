@@ -60,7 +60,11 @@ def _summary(result: doc_queries.DocCheck, agent_files: int) -> str:
     agents = f"{agent_files} agent file" + ("" if agent_files == 1 else "s")
     state = "" if result.complete else "; INCOMPLETE"
     docs = "" if result.docs_configured else "; docs not configured"
-    return f"{PROG}: {len(result.findings)} {noun} in {result.doc_count} docs ({references}); {agents}{state}{docs}"
+    defaults = f"; {result.default_rule_docs} docs under default rules" if result.default_rule_docs else ""
+    return (
+        f"{PROG}: {len(result.findings)} {noun} in {result.doc_count} docs ({references}); "
+        f"{agents}{defaults}{state}{docs}"
+    )
 
 
 def check(runtime: AnalysisRuntime, out: TextIO, err: TextIO, *, as_json: bool = False) -> int:

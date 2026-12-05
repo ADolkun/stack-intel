@@ -164,7 +164,7 @@ def di_result(
     return cast(
         DiResult,
         {
-            "schema_version": 2,
+            "schema_version": 3,
             "complete": complete,
             "diagnostics": [cast(DiagnosticDict, d) for d in diagnostics],
             "analysis_limitations": [cast(LimitationDict, lim) for lim in limitations],
@@ -297,7 +297,7 @@ def routes_result(
     return cast(
         RoutesResult,
         {
-            "schema_version": 2,
+            "schema_version": 3,
             "complete": complete,
             "diagnostics": [cast(DiagnosticDict, d) for d in diagnostics],
             "analysis_limitations": [cast(LimitationDict, lim) for lim in limitations],
@@ -306,6 +306,7 @@ def routes_result(
             "frontend_calls": calls,
             "matches": match_rows,
             "backend_only": b_only,
+            "backend_only_string_referenced": [],
             "frontend_only": f_only,
             "unmounted_routes": [],
             "summary": {
@@ -317,6 +318,7 @@ def routes_result(
                 "matched_calls": matched_calls,
                 "match_rows": len(match_rows),
                 "backend_only": len(b_only),
+                "backend_only_string_referenced": 0,
                 "frontend_only": len(f_only),
                 "test_calls_skipped": 0,
                 "coverage_pct": round(100 * matched_routes / len(backend_routes), 1)

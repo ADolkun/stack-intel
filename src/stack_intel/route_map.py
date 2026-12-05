@@ -7,7 +7,7 @@ TypeScript checker. ``route_matching`` pairs them.
 
 Usage:
     stack-intel dump routes              # human-readable output
-    stack-intel dump routes --json       # routes JSON v2
+    stack-intel dump routes --json       # routes JSON v3
     stack-intel dump routes --unmatched  # only unmatched routes and calls
 
 Exit codes: 0 complete, 2 incomplete (diagnostics present), 1 refused or failed.
@@ -22,10 +22,10 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from stack_intel import include_model as include_models
-from stack_intel import provision, queries, route_matching, ts_bridge
+from stack_intel import provision, queries, route_matching, route_strings, ts_bridge
 from stack_intel.backend_model import BackendModel, LiveRoute
 from stack_intel.cli import Context
 from stack_intel.code_paths import TS_SUFFIXES, SourceFile, is_test_path, iter_source_files, rel_posix
@@ -43,6 +43,7 @@ from stack_intel.repo_files import RepoFilesError, list_repo_files
 from stack_intel.result_types import (
     SCHEMA_VERSION,
     BackendRouteRow,
+    DiagnosticDict,
     FrontendCallRow,
     MatchBackendSide,
     MatchFrontendSide,
@@ -291,7 +292,7 @@ def _scan_from_response(response: dict, repo_root: Path, files_scanned: int, pro
     )
 
 
-# ── Routes JSON v2 ───────────────────────────────────────────────────────
+# ── Routes JSON v3 ───────────────────────────────────────────────────────
 
 
 def _backend_row(route: LiveRoute) -> BackendRouteRow:
@@ -420,7 +421,7 @@ def _coverage(matched_routes: int, backend_routes: int) -> float:
 
 
 def build_routes(model: BackendModel, scan: FrontendScan | FrontendUnavailable) -> RoutesResult:
-    """Routes JSON v2 from the backend model and a frontend scan.
+    """Routes JSON v3 from the backend model and a frontend scan.
 
     Test-file calls are counted in ``summary.test_calls_skipped`` and left out
     of ``frontend_calls`` and matching. When the frontend is unavailable the
@@ -462,6 +463,7 @@ def build_routes(model: BackendModel, scan: FrontendScan | FrontendUnavailable) 
         "frontend_calls": [row for row, _ in rows],
         "matches": [m for _, m in matched.matches],
         "backend_only": backend_only,
+        "backend_only_string_referenced": [],
         "frontend_only": matched.frontend_only,
         "unmounted_routes": [_backend_row(r) for r in model.unmounted_routes],
         "summary": {
@@ -473,6 +475,7 @@ def build_routes(model: BackendModel, scan: FrontendScan | FrontendUnavailable) 
             "matched_calls": len(matched.calls),
             "match_rows": len(matched.matches),
             "backend_only": len(backend_only),
+            "backend_only_string_referenced": 0,
             "frontend_only": len(matched.frontend_only),
             "test_calls_skipped": len(test_calls),
             "coverage_pct": coverage,
@@ -515,7 +518,11 @@ def compute_routes(
         scan_future = pool.submit(scan_frontend, repo_root, frontend, toolchain)
         model = (model_builder or build_backend_model)(repo_root, backend)
         scan = scan_future.result()
-    return build_routes(model, scan)
+    result = build_routes(model, scan)
+    if any(d["kind"] == "frontend_unavailable" for d in result["diagnostics"]):
+        return result
+    visible = list_repo_files(repo_root).files
+    return cast(RoutesResult, route_strings.name_orphans(result, repo_root, config, visible).result)
 
 
 # ── Text output ──────────────────────────────────────────────────────────
@@ -550,6 +557,14 @@ def print_report(result: RoutesResult, *, unmatched_only: bool = False, out: Any
     w(f"Backend only ({len(result['backend_only'])})")
     for r in result["backend_only"]:
         w(f"  {r['method']:<7} {r['path']}  {r['handler']}()  [{r['file']}:{r['line']}]")
+    named = result["backend_only_string_referenced"]
+    if named:
+        w()
+        w(f"Backend only, but named by a string ({len(named)})")
+        for r in named:
+            w(
+                f"  {r['method']:<7} {r['path']}  {r['handler']}()  [{r['file']}:{r['line']}]  named at {route_strings.site_labels(r['strings'])}"
+            )
     w()
     w(f"Frontend only ({len(result['frontend_only'])})")
     for c in result["frontend_only"]:
@@ -557,7 +572,13 @@ def print_report(result: RoutesResult, *, unmatched_only: bool = False, out: Any
     s = result["summary"]
     w()
     w("Summary")
-    w(f"  Backend routes:  {s['backend_routes']} ({s['matched_routes']} matched, {s['backend_only']} backend-only)")
+    named_count = (
+        f", {s['backend_only_string_referenced']} named by a string" if s["backend_only_string_referenced"] else ""
+    )
+    w(
+        f"  Backend routes:  {s['backend_routes']} ({s['matched_routes']} matched, "
+        f"{s['backend_only']} backend-only{named_count})"
+    )
     if s["library_routes"]:
         w(f"  Library routes:  {s['library_routes']} ({s['matched_library_routes']} matched)")
     w(
@@ -576,8 +597,12 @@ def print_report(result: RoutesResult, *, unmatched_only: bool = False, out: Any
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--json", action="store_true", help="print routes JSON v2")
+    parser.add_argument("--json", action="store_true", help="print routes JSON v3")
     parser.add_argument("--unmatched", action="store_true", help="text output: only unmatched routes and calls")
+
+
+def _fix_suffix(d: DiagnosticDict) -> str:
+    return f" Fix: {d['fix']}" if d.get("fix") else ""
 
 
 def run(args: argparse.Namespace, context: Context) -> int:
@@ -596,15 +621,24 @@ def run(args: argparse.Namespace, context: Context) -> int:
     except RepoFilesError as exc:
         print(printable(f"stack-intel: {exc}"), file=sys.stderr)
         return 2
+    unavailable = next((d for d in result["diagnostics"] if d["kind"] == "frontend_unavailable"), None)
+    if args.unmatched and not args.json and unavailable is not None:
+        print(
+            printable(
+                "stack-intel: dump routes --unmatched: the frontend could not be analyzed, and backend-only and "
+                f"frontend-only lists need both sides: {queries.frontend_problem_text(unavailable)}"
+            ),
+            file=sys.stderr,
+        )
+        return 2
     if args.json:
         print(json.dumps(result, indent=2))
+        if result["diagnostics"]:
+            print(incomplete_banner(result["diagnostics"]), file=sys.stderr)
     else:
         print_report(result, unmatched_only=args.unmatched)
+    for d in result["diagnostics"]:
+        print(printable(f"  [{d['kind']}] {d['message']}{_fix_suffix(d)}"), file=sys.stderr)
     if result["diagnostics"]:
-        # stdout stays machine-readable; each lost piece is named on stderr.
-        print(incomplete_banner(result["diagnostics"]), file=sys.stderr)
-        for d in result["diagnostics"]:
-            fix = f" Fix: {d['fix']}" if d.get("fix") else ""
-            print(printable(f"  [{d['kind']}] {d['message']}{fix}"), file=sys.stderr)
         return 2
     return 0

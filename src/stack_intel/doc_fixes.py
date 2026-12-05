@@ -1,0 +1,340 @@
+"""The one change that makes a failing reference pass.
+
+A fix is built only from what the check proved (a file that exists, a name the
+index defines, a route that is live) or from what git recorded (a rename, the
+commit that removed a definition). A hint that is only a guess (the closest
+name) says so by its wording. The fix never changes a status: git history, a
+spent budget or a missing file only make the text less exact.
+"""
+
+from __future__ import annotations
+
+import difflib
+import posixpath
+import re
+from collections.abc import Callable, Collection, Iterable, Sequence
+from dataclasses import replace
+from typing import Protocol
+from urllib.parse import quote, unquote
+
+from stack_intel.code_words import CodeWords
+from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
+from stack_intel.doc_resolvers import CommandResolver, Draft, ResolutionContext, RouteResolver
+from stack_intel.doc_rules import (
+    BROKEN_STATUSES,
+    PARAM,
+    has_glob,
+    match_suffix,
+    mention_segments,
+    methods_compatible,
+    omitted_prefix_variants,
+    route_tail,
+    split_path_token,
+)
+from stack_intel.git_history import IDENTICAL, Change, Rename
+from stack_intel.make_targets import strip_dot_slash
+from stack_intel.markdown_facts import DocFacts
+
+# Source files only: a key in a TOML or JSON file is not a definition. The
+# JavaScript group goes last because a repository may commit its bundles.
+CODE_PATHSPEC_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("*.py", "*.pyi"),
+    ("*.ts", "*.tsx", "*.mts", "*.cts"),
+    ("*.rs", "*.go"),
+    ("*.js", "*.jsx", "*.cjs", "*.mjs"),
+)
+
+_CLOSE_NAME = 0.75
+_CLOSE_ADDED_NAME = 0.6
+_CLOSE_HEADING = 0.6
+_SHOWN_ROUTES = 3
+_SHOWN_HEADINGS = 5
+_SHOWN_CANDIDATES = 5
+_RENAME_HOPS = 5
+_NEEDS_ESCAPE_RE = re.compile(r"[ %#?<>\[\]()]")
+_REMOVE_OR_IGNORE = "remove the mention, or ignore it with a reason in [[docs.ignore]]"
+
+
+class History(Protocol):
+    """What a fix asks git (``git_history.HistoryReader``)."""
+
+    def renamed_path(self, path: str) -> Rename | None: ...
+
+    def find_removed(self, names: Iterable[str], groups: Sequence[Collection[str]]) -> None: ...
+
+    def removed(self, name: str) -> Change | None: ...
+
+
+FactsReader = Callable[[str], "DocFacts | None"]
+WordsReader = Callable[[], CodeWords]
+
+
+def _close(word: str, pool: Iterable[str], *, count: int, cutoff: float) -> list[str]:
+    """The ``count`` names of ``pool`` closest to ``word``; a name whose length
+    differs too much cannot reach the cutoff, so it is not compared."""
+    window = max(2, len(word) // 3)
+    near = [name for name in pool if abs(len(name) - len(word)) <= window and name != word]
+    return difflib.get_close_matches(word, near, n=count, cutoff=cutoff)
+
+
+class FixBuilder:
+    """Sets ``Draft.fix`` on the failing drafts of one report. ``routes`` and
+    ``commands`` are the report's own resolvers, so a fix reads the sets the
+    verdict was reached with."""
+
+    def __init__(
+        self,
+        ctx: ResolutionContext,
+        routes: RouteResolver,
+        commands: CommandResolver,
+        facts: FactsReader,
+        words: WordsReader,
+        history: History,
+    ) -> None:
+        self.ctx = ctx
+        self.routes = routes
+        self.commands = commands
+        self.facts = facts
+        self.words = words
+        self.history = history
+        self._moved: dict[str, Rename | None] = {}
+        self.rows: dict[tuple[str, str], Callable[[Draft], str]] = {
+            ("path", "missing"): self._gone,
+            ("link", "missing"): self._gone,
+            ("link", "anchor_missing"): self._anchor,
+            ("route", "missing"): self._route_missing,
+            ("route", "method_differs"): self._method_differs,
+            ("route", "weak_param"): self._weak_param,
+            ("route", "unmounted"): self._unmounted,
+            ("route", "ambiguous"): self._ambiguous,
+            ("symbol", "missing"): self._symbol,
+            ("command", "missing"): self._command,
+        }
+
+    def apply(self, drafts: Iterable[Draft]) -> None:
+        """Symbols go last: their history pass is the slow one, and a path's rename costs little."""
+        broken = [draft for draft in drafts if draft.status in BROKEN_STATUSES]
+        symbols = [draft for draft in broken if (draft.kind, draft.status) == ("symbol", "missing")]
+        for draft in broken:
+            if draft not in symbols:
+                draft.fix = self.rows.get((draft.kind, draft.status), self._generic)(draft)
+        if symbols:
+            self.history.find_removed({self._symbol_name(draft) for draft in symbols}, CODE_PATHSPEC_GROUPS)
+            for draft in symbols:
+                draft.fix = self._symbol(draft)
+
+    def _generic(self, draft: Draft) -> str:
+        return _REMOVE_OR_IGNORE
+
+    def _gone(self, draft: Draft) -> str:
+        path = draft.target
+        if not path:
+            return "point the link at a file inside the repository, or remove it"
+        if has_glob(path):
+            return f"remove the mention, or add a file that matches {path}"
+        for candidate in self._candidates(draft, path):
+            if (moved := self._moved_to(candidate)) is not None:
+                return self._written(draft, moved)
+        base = posixpath.basename(path)
+        same = [
+            candidate
+            for candidate in self.ctx.by_basename.get(base, ())
+            if candidate in self.ctx.repo.files and candidate != draft.doc
+        ]
+        if len(same) == 1:
+            return (
+                f"the only tracked {base} is {self._written_path(draft, same[0])}; check, then point the mention there"
+            )
+        return f"remove the mention, or restore {path}"
+
+    def _candidates(self, draft: Draft, path: str) -> list[str]:
+        """``path``, and for a ``./`` path every directory the check read it
+        from (the doc's own, then the repository root)."""
+        parsed = split_path_token(draft.text) if draft.kind == "path" else None
+        if parsed is None or not draft.text.lstrip("\"'`([").startswith("./"):
+            return [path]
+        written = posixpath.normpath(parsed.path)
+        doc_dir = posixpath.dirname(draft.doc)
+        return list(dict.fromkeys([path, posixpath.normpath(posixpath.join(doc_dir, written)), written]))
+
+    def _moved_to(self, path: str) -> Rename | None:
+        if path not in self._moved:
+            self._moved[path] = self._follow(path)
+        return self._moved[path]
+
+    def _follow(self, path: str) -> Rename | None:
+        """Where ``path`` went, following a chain of renames to a file that
+        exists; the chain is only as certain as its weakest step."""
+        similarity = IDENTICAL
+        seen = {path}
+        current = path
+        for _ in range(_RENAME_HOPS):
+            rename = self.history.renamed_path(current)
+            if rename is None or rename.new in seen:
+                return None
+            similarity = min(similarity, rename.similarity)
+            if rename.new in self.ctx.repo.files:
+                return replace(rename, old=path, similarity=similarity)
+            seen.add(rename.new)
+            current = rename.new
+        return None
+
+    def _written(self, draft: Draft, rename: Rename) -> str:
+        new = self._written_path(draft, rename.new)
+        if rename.similarity == IDENTICAL:
+            return f"renamed to {new} in {rename.sha}; point the mention at {new}"
+        return f"possibly renamed to {new} in {rename.sha} ({rename.similarity}% similar); check, then point the mention there"
+
+    @staticmethod
+    def _written_path(draft: Draft, path: str) -> str:
+        """``path`` as the mention would write it: a link is relative to its doc
+        (or to the repository root when it started with ``/``) and encoded as the
+        link was."""
+        if draft.kind != "link":
+            return path
+        written = draft.raw_text or draft.text
+        if written.startswith("/"):
+            relative = "/" + path
+        else:
+            relative = posixpath.relpath(path, posixpath.dirname(draft.doc) or ".")
+        if draft.raw_text is not None:
+            return quote(relative, safe="/")
+        return _NEEDS_ESCAPE_RE.sub(lambda match: f"%{ord(match[0]):02X}", relative)
+
+    def _anchor(self, draft: Draft) -> str:
+        fragment = unquote(draft.text.partition("#")[2])
+        target = draft.target
+        if target is not None and target in self.ctx.repo.dirs:
+            target = self.ctx.dir_landing(target)
+        facts = self.facts(target) if target is not None else None
+        if facts is None or target is None:
+            return "point the fragment at a heading of the target, or drop it"
+        if not fragment:
+            return "drop the trailing #, or write the slug of a heading of the target after it"
+        if "plain=1" in draft.text.partition("#")[0]:
+            return f"{target} has {facts.line_count} lines; point the fragment at one of them, or drop it"
+        slugs: dict[str, str] = {}
+        for heading in facts.headings:
+            slugs.setdefault(heading.slug, heading.text)
+        close = _close(fragment.lower(), slugs, count=1, cutoff=_CLOSE_HEADING)
+        if close:
+            return f'the target has #{close[0]} (heading "{slugs[close[0]]}")'
+        if slugs:
+            shown = ", ".join(f"#{slug}" for slug in list(slugs)[:_SHOWN_HEADINGS])
+            return f"the target's headings are: {shown}"
+        return "the target has no headings; drop the fragment"
+
+    def _route_missing(self, draft: Draft) -> str:
+        method, path = draft.route or (None, "")
+        tail = route_tail(path)
+        segments = mention_segments(path if tail is None else tail)
+        variants = [segments]
+        if tail is None:
+            prefixes = self.ctx.config.route_prefixes
+            variants += [mention_segments(variant) for variant in omitted_prefix_variants(path, prefixes)]
+            if len(segments) > 2:
+                variants.append(segments[1:])
+        found = sorted(
+            {
+                row.display
+                for row in self.routes.live_routes
+                if methods_compatible(method, row.method)
+                and any(match_suffix(variant, row.segments) == "exact" for variant in variants)
+            }
+        )
+        if found:
+            noun = "route" if len(found) == 1 else "routes"
+            return f"live {noun}: {', '.join(found[:_SHOWN_ROUTES])}"
+        if catching := self.routes.catching(path):
+            return f"only the catch-all {catching[0].display} takes it"
+        return "remove the mention, or add the route"
+
+    def _method_differs(self, draft: Draft) -> str:
+        path = (draft.target or "").partition(" ")[2]
+        methods = sorted({row.method for row in self.routes.live_routes if row.path == path})
+        if not methods:
+            return "write a method the route serves, or drop the method"
+        if len(methods) == 1:
+            return f"served with {methods[0]}; write {methods[0]} {path}"
+        return f"served with {', '.join(methods)}; write one of them before {path}"
+
+    def _weak_param(self, draft: Draft) -> str:
+        at = set(draft.defined_in)
+        rows = [row for row in self.routes.live_routes if f"{row.file}:{row.line}" in at]
+        if rows:
+            named = [(row.path, row.segments) for row in rows]
+            subject = " or ".join(sorted({path for path, _ in named}))
+        else:
+            named = [(page.display, page.segments) for page in self.ctx.pages if f"{page.file}:{page.line}" in at]
+            subject = "the page " + " or ".join(sorted({path for path, _ in named}))
+        filled = self._filled_parameter((draft.route or (None, ""))[1], *min(named)) if named else None
+        what = f"{filled} with a word" if filled else "a parameter with a word"
+        return f"only {subject} fits, by filling {what}; write a value or the template"
+
+    @staticmethod
+    def _filled_parameter(mention_path: str, route_path: str, route: Sequence[str]) -> str | None:
+        """The route's parameter (as the route writes it) that the mention
+        fills with a word, matching the two from their ends."""
+        tail = route_tail(mention_path)
+        mention = mention_segments(mention_path if tail is None else tail)
+        raw = route_path.split("/")[1:]
+        if len(raw) != len(route):
+            return None
+        for written, segment, mentioned in zip(reversed(raw), reversed(route), reversed(mention), strict=False):
+            if segment == PARAM and not mentioned.startswith("\0"):
+                return written
+        return None
+
+    @staticmethod
+    def _unmounted(draft: Draft) -> str:
+        where = draft.defined_in[0] if draft.defined_in else "its file"
+        return f"{draft.target} is defined but its router is not mounted ({where}); mount it or drop the mention"
+
+    def _ambiguous(self, draft: Draft) -> str:
+        path = (draft.route or (None, ""))[1]
+        tail = route_tail(path)
+        segments = mention_segments(path if tail is None else tail)
+        names = sorted(
+            {row.display for row in self.routes.live_routes if match_suffix(segments, row.segments) == "exact"}
+        ) or sorted({page.display for page in self.ctx.pages if match_suffix(segments, page.segments) == "exact"})
+        shown = ", ".join(names[:_SHOWN_CANDIDATES])
+        if len(names) > _SHOWN_CANDIDATES:
+            shown += f" and {len(names) - _SHOWN_CANDIDATES} more"
+        return f"qualify it: {shown}" if names else "write the full path"
+
+    @staticmethod
+    def _symbol_name(draft: Draft) -> str:
+        return (draft.target or draft.text).rsplit(".", 1)[-1]
+
+    def _symbol(self, draft: Draft) -> str:
+        name = self._symbol_name(draft)
+        change = self.history.removed(name)
+        if change is not None:
+            added = _close(name, change.added, count=1, cutoff=_CLOSE_ADDED_NAME)
+            if added:
+                return (
+                    f"removed in {change.sha}, which added {added[0]}; check whether the mention should name {added[0]}"
+                )
+            return f"removed in {change.sha} ({change.date}); remove the mention"
+        names = _close(name, self.ctx.by_name, count=2, cutoff=_CLOSE_NAME) or _close(
+            name, self.words().words, count=2, cutoff=_CLOSE_NAME
+        )
+        if names:
+            return f"did you mean {' or '.join(names)}?"
+        return _REMOVE_OR_IGNORE
+
+    def _command(self, draft: Draft) -> str:
+        mention = next(iter(command_mentions(draft.text)), None)
+        if mention is None:
+            return "define it, or remove the mention"
+        name = strip_dot_slash(mention.name) if mention.runner == "make" else mention.name
+        names, place = self.commands.definitions(draft.doc, mention)
+        close = _close(name, names, count=1, cutoff=_CLOSE_NAME)
+        if close:
+            if mention.runner in PACKAGE_RUNNERS:
+                invocation = f"{mention.runner} run"
+            else:
+                invocation = "make" if mention.runner == "make" else "mise run"
+            return f"did you mean {invocation} {close[0]}?"
+        where = f" in {place}" if place else ""
+        return f"define {name}{where}, or remove the mention"

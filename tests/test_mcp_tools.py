@@ -392,7 +392,7 @@ def test_schema_violations_reach_the_client_as_the_invalid_argument_body(
             argument,
             args[argument],
         )
-        assert payload["schema_version"] == 2
+        assert payload["schema_version"] == 3
     assert server.fakes.calls == {}, "no analysis may run for an invalid argument"
 
 
@@ -437,7 +437,7 @@ def test_invalid_arguments_are_rejected_before_analysis(server: SimpleNamespace,
     payload = j(call())
     assert payload["error"] == "invalid_argument"
     assert payload["argument"] == argument
-    assert payload["schema_version"] == 2
+    assert payload["schema_version"] == 3
     assert server.fakes.calls == {}, "no analysis may run for an invalid argument"
 
 
@@ -574,7 +574,7 @@ def test_symbol_resolve_json_carries_the_protocol_fields(server: SimpleNamespace
             "line": 7,
         }
     ]
-    assert payload["schema_version"] == 2
+    assert payload["schema_version"] == 3
     text = mcp_server.symbol_resolve("fetch", side="backend")
     assert "resolve to: Gateway.fetch (backend/service_backend/gateway.py:7)" in text
 
@@ -1041,7 +1041,7 @@ def test_status_reports_caches_git_sha_runtime_and_toolchain(server: SimpleNames
     payload = j(mcp_server.status(output_format="json"))
     assert payload["repo_root"] == str(server.repo)
     assert "git_sha" in payload
-    assert payload["schema_version"] == 2
+    assert payload["schema_version"] == 3
     assert payload["complete"] is None
     assert set(payload["cache"]) == {"backend_model", "di", "routes"}
     assert payload["runtime"]["runtime_compatible"] is True
@@ -1800,8 +1800,12 @@ def test_a_typescript_syntax_error_leaves_backend_only_routes_unconfirmed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
 ) -> None:
     """TypeScript's recovered tree can swallow the rest of a file: the unclosed
-    comment hides the `/orders` call, so `/orders` is not a confirmed orphan."""
-    broken = _CALLS_ITEMS + '/* unclosed\nexport const orders = () => apiJson("/orders");\n'
+    comment hides the `/orders` call, so `/orders` is not a confirmed orphan.
+    The URL is built so that no string names the route: that would also keep
+    it off the confirmed list."""
+    broken = (
+        _CALLS_ITEMS + '/* unclosed\nconst part = "ord";\nexport const orders = () => apiJson("/" + part + "ers");\n'
+    )
     _orphan_server(tmp_path, monkeypatch, typescript_toolchain, {"items.ts": broken})
     data = j(mcp_server.route_unmatched(side="both", output_format="json"))
     assert [d["kind"] for d in data["diagnostics"]] == ["typescript_syntax_error"]
@@ -1959,8 +1963,8 @@ def test_a_route_at_an_unresolved_prefix_is_not_a_confirmed_orphan(
     text = mcp_server.route_unmatched(side="both")
     assert "Backend-only routes, not confirmed and may be incomplete (1):" in text
     assert (
-        "⚠ Not confirmed: a route here may have a caller (backend/service_backend/main.py:6 (unresolved_route_prefix))."
-        in (text)
+        "⚠ Not confirmed: a route here may have a caller (backend/service_backend/main.py:6 (unresolved_route_prefix), "
+        "frontend/lib/any.ts:2 (unplaced_hole_call))." in text
     )
     summary = j(mcp_server.route_match(output_format="json"))["summary_bounds"]
     assert (summary["backend_routes"], summary["matched_routes"], summary["coverage_pct"]) == (
@@ -2300,7 +2304,7 @@ def test_a_tool_whose_table_is_missing_answers_not_configured(
     assert text == f"{tool} needs the {names} {noun}, and .stack-intel/config.toml has {has}. Fix: {fix}."
     payload = j(fn(**arguments, output_format="json"))
     assert {key: value for key, value in payload.items() if not key.startswith("analyzer_code")} == {
-        "schema_version": 2,
+        "schema_version": 3,
         "error": "not_configured",
         "message": str(text),
         "tables": tables,

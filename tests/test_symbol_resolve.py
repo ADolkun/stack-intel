@@ -1436,7 +1436,7 @@ def test_resolve_python_module_level_assignments(python_repo: Repo) -> None:
     ]
     assert f("local_only") == []
     [router] = python_repo.resolve("router", side="backend").candidates
-    assert (router.signature, router.end_line) == ('router = APIRouter(tags=["x"])', 3)
+    assert (router.signature, router.end_line) == ("router = APIRouter(tags=['x'])", 3)
 
 
 def test_python_type_alias_kinds(python_repo: Repo) -> None:

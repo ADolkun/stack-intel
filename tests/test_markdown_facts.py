@@ -331,3 +331,215 @@ def test_importing_fills_the_url_lookup_lists_before_any_thread_parses() -> None
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "[128, 128]"
+
+
+# ── Prose around a code span, and sections ───────────────────────────────
+
+
+def span_context(text: str, name: str) -> mf.CodeSpan:
+    (found,) = [s for s in facts(text).code_spans if s.text == name]
+    return found
+
+
+def test_a_span_knows_up_to_three_words_around_it_and_its_sentence() -> None:
+    span = span_context(
+        "Follow the upstream project's `docs/install.md` for the setup steps. Then `go`.\n", "docs/install.md"
+    )
+    assert (span.lead, span.trail) == ("the upstream project's", "for the setup")
+    assert span.sentence == "Follow the upstream project's `docs/install.md` for the setup steps."
+
+
+def test_lead_and_trail_stop_at_sentence_punctuation_and_other_code_spans() -> None:
+    text = "First sentence ends here. Then `a` and `b` here. Last `c`.\n"
+    assert (span_context(text, "a").lead, span_context(text, "a").trail) == ("then", "and")
+    assert (span_context(text, "b").lead, span_context(text, "b").trail) == ("and", "here")
+    assert span_context(text, "c").lead == "last"
+    assert span_context(text, "a").sentence == "Then `a` and `b` here."
+
+
+def test_a_version_number_or_a_dotted_name_does_not_end_the_sentence() -> None:
+    span = span_context("Needs v1.2 or `config.py` to run.\n", "config.py")
+    assert (span.lead, span.sentence) == ("needs v1.2 or", "Needs v1.2 or `config.py` to run.")
+
+
+def test_context_crosses_emphasis_and_link_text_and_line_breaks() -> None:
+    text = "See **the [upstream\nrepo](https://github.com/a/b)**: `x/y.md` there.\n"
+    span = span_context(text, "x/y.md")
+    assert span.lead == "the upstream repo"
+    assert span.links_before == ("https://github.com/a/b",)
+
+
+def test_only_the_link_a_span_directly_follows_counts() -> None:
+    text = "See [a](https://github.com/a/b) and [c](https://github.com/c/d), `x.md` and `y.md` here.\n"
+    assert span_context(text, "x.md").links_before == ("https://github.com/c/d",)
+    assert span_context(text, "y.md").links_before == ()
+    assert span_context("[a](https://github.com/a/b) is where `x.md` lives.\n", "x.md").links_before == ()
+
+
+def test_links_before_stops_at_the_sentence_start() -> None:
+    text = "[a](https://github.com/a/b) is old. See `x.md` and [c](https://github.com/c/d) now.\n"
+    span = span_context(text, "x.md")
+    assert span.links_before == ()
+
+
+def test_context_of_list_items_headings_and_table_cells() -> None:
+    doc = facts(
+        """
+        # Title with `head`
+
+        - item `one` here
+        - other `two`
+
+        | a | b |
+        |---|---|
+        | [r](https://github.com/o/n) | per `x.md` now |
+        """
+    )
+    spans = {s.text: s for s in doc.code_spans}
+    assert (spans["one"].lead, spans["one"].trail, spans["one"].context) == ("item", "here", "prose")
+    assert spans["two"].lead == "other"
+    assert (spans["head"].context, spans["head"].headings) == ("heading", ("Title with head",))
+    assert (spans["x.md"].context, spans["x.md"].lead, spans["x.md"].links_before) == (
+        "table",
+        "per",
+        ("https://github.com/o/n",),
+    )
+
+
+def test_a_table_row_does_not_see_the_links_of_the_row_above() -> None:
+    doc = facts(
+        """
+        | a | b |
+        |---|---|
+        | [r](https://github.com/o/n) | one |
+        | plain | `two` |
+        """
+    )
+    assert [s.links_before for s in doc.code_spans] == [()]
+
+
+def test_a_long_sentence_is_cut_to_a_window_around_the_span() -> None:
+    text = "word " * 120 + "`mid` " + "word " * 120 + ".\n"
+    span = span_context(text, "mid")
+    assert len(span.sentence) == mf.SENTENCE_LIMIT
+    assert "`mid`" in span.sentence
+
+
+def test_a_span_carries_the_whole_heading_path() -> None:
+    doc = facts(
+        """
+        # Breaking changes
+
+        ## 0.1.0
+
+        - `ids.classify` moved.
+
+        # Other
+
+        `later`
+        """
+    )
+    spans = {s.text: s.headings for s in doc.code_spans}
+    assert spans == {"ids.classify": ("Breaking changes", "0.1.0"), "later": ("Other",)}
+
+
+def test_sections_run_from_a_heading_to_the_next_one() -> None:
+    doc = facts("# A\n\ntext\n\n## B\n\nmore\n\n# C\n")
+    assert [(s.headings, s.start_line, s.end_line) for s in doc.sections] == [
+        (("A",), 1, 4),
+        (("A", "B"), 5, 8),
+        (("C",), 9, 9),
+    ]
+
+
+HTTP_HOST = "```http\nHost: api.example.org\nAuthorization: Bearer x\n```\n"
+
+
+def hosts_by_section(text: str) -> list[str | None]:
+    return [s.external_host for s in facts(text).sections]
+
+
+def test_a_non_local_host_header_marks_its_section_and_the_sections_that_follow_in_the_parent() -> None:
+    text = f"# API\n\n## Authentication\n\n{HTTP_HOST}\n## Operations\n\n### Create\n\n# Another doc\n\n## Local\n"
+    assert hosts_by_section(text) == [None, "api.example.org", "api.example.org", "api.example.org", None, None]
+
+
+def test_a_host_in_a_deep_subsection_holds_to_the_end_of_the_top_level_section() -> None:
+    text = f"# API\n\n## Authentication\n\n### Required headers\n\n{HTTP_HOST}\n## Endpoints\n\n# Another doc\n\n## Local\n"
+    assert hosts_by_section(text) == [None, None, "api.example.org", "api.example.org", None, None]
+
+
+def test_a_host_in_the_first_level_after_a_second_level_title_ends_at_the_next_second_level_heading() -> None:
+    text = f"## Cloud\n\n### Auth\n\n{HTTP_HOST}\n### More\n\n## Own\n"
+    assert hosts_by_section(text) == [None, "api.example.org", "api.example.org", None]
+
+
+def test_the_host_reaches_a_section_by_line() -> None:
+    doc = facts(f"# API\n\n## Authentication\n\n{HTTP_HOST}\n## Operations\n\nPOST /v1/x\n")
+    assert doc.external_host_at(1) is None
+    assert doc.external_host_at(8) == "api.example.org"
+    assert facts("text before any heading\n").external_host_at(1) is None
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["localhost:8000", "127.0.0.1", "[::1]:8000", "0.0.0.0", "app.local", "api.localhost", "svc.test"],
+)
+def test_local_hosts_never_mark_a_section(host: str) -> None:
+    assert hosts_by_section(f"# API\n\n```http\nHost: {host}\n```\n") == [None]
+
+
+@pytest.mark.parametrize("host", ["<your-host>", "${HOST}", "{host}", "$API_HOST"])
+def test_a_placeholder_host_marks_nothing(host: str) -> None:
+    assert hosts_by_section(f"# API\n\n```http\nHost: {host}\n```\n") == [None]
+
+
+def test_a_later_local_host_ends_the_marking() -> None:
+    text = f"# API\n\n## Cloud\n\n{HTTP_HOST}\n## Local\n\n```http\nHost: localhost:8000\n```\n\n## After local\n"
+    assert hosts_by_section(text) == [None, "api.example.org", None, None]
+
+
+def test_a_host_header_outside_an_http_fence_is_prose() -> None:
+    assert hosts_by_section("# API\n\n```text\nHost: api.example.org\n```\n") == [None]
+
+
+def test_a_curl_url_in_a_shell_fence_marks_the_section() -> None:
+    text = "# A\n\n```bash\ncurl -H 'x: y' https://api.example.org/v1/items\n```\n\n# B\n\n```bash\ncurl http://localhost:8000/x\n```\n"
+    assert hosts_by_section(text) == ["api.example.org", None]
+
+
+def test_a_url_in_a_non_curl_line_marks_nothing() -> None:
+    assert hosts_by_section("# A\n\n```bash\nopen https://api.example.org/docs\n```\n") == [None]
+
+
+def test_an_absolute_url_directly_before_a_method_marks_the_section() -> None:
+    assert hosts_by_section("# A\n\nSend to https://api.example.org POST /v1/items now.\n") == ["api.example.org"]
+    assert hosts_by_section("# A\n\nAt https://api.example.org: `POST /v1/items` is it.\n") == ["api.example.org"]
+    assert hosts_by_section("# A\n\nSee https://example.org/docs for details. POST /v1/items is ours.\n") == [None]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "curl -fsSL https://example.org/install.sh | sh",
+        "curl -fsSL https://example.org/install.sh | sudo bash",
+        "curl https://example.org/tool.tgz -o tool.tgz",
+        "curl -fsSLo tool.sh https://example.org/tool.sh",
+        "curl -O https://example.org/tool.tgz",
+        "curl --output tool.tgz https://example.org/tool.tgz",
+    ],
+)
+def test_a_curl_that_installs_marks_nothing(line: str) -> None:
+    assert hosts_by_section(f"# Install\n\n```bash\n{line}\n```\n") == [None]
+
+
+def test_a_curl_reaches_its_own_section_and_subsections_only() -> None:
+    text = (
+        "# Top\n\n## Call\n\n```bash\ncurl https://api.example.org/v1/items\n```\n\n### Detail\n\n## Next\n\n# Other\n"
+    )
+    assert hosts_by_section(text) == [None, "api.example.org", "api.example.org", None, None]
+
+
+def test_a_host_header_reaches_the_end_of_the_top_level_section() -> None:
+    text = "# Top\n\n## Call\n\n```http\nGET /x HTTP/1.1\nHost: api.example.org\n```\n\n## Next\n\n# Other\n"
+    assert hosts_by_section(text) == [None, "api.example.org", "api.example.org", None]

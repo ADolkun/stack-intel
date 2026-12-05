@@ -109,10 +109,13 @@ function requireClientInternals(resolved, version, API) {
   }
 }
 
-// Compiler processes this helper started that have not exited yet.
 const liveCompilers = new Set();
 // How the compiler process of an API ended, once it has.
 const exitStatus = new WeakMap();
+// The client's code for a request it could not write.
+const MESSAGE_WRITE_ERROR = -32099;
+// The errors that writes to a compiler's stdin failed with.
+const stdinWriteErrors = new WeakSet();
 
 // A connected API whose requests fail when its compiler process dies.
 //
@@ -134,14 +137,48 @@ async function openApi(API, options) {
     if (client.connection) client.connection.dispose();
   });
   child.stdin.on("error", () => {});
+  recordWriteErrors(child.stdin);
   return api;
 }
 
+// Keeps every error a write to `stdin` fails with, whether the stream hands
+// it to the write's callback or throws it (see isCompilerWriteError).
+function recordWriteErrors(stdin) {
+  const write = stdin.write.bind(stdin);
+  stdin.write = (chunk, encoding, callback) => {
+    const done = typeof encoding === "function" ? encoding : callback;
+    const recorded = (err) => {
+      if (err) stdinWriteErrors.add(err);
+      if (done) done(err);
+    };
+    try {
+      return typeof encoding === "string" ? write(chunk, encoding, recorded) : write(chunk, recorded);
+    } catch (err) {
+      stdinWriteErrors.add(err);
+      throw err;
+    }
+  };
+}
+
 // Why a request to `api` failed. After the compiler's death the client's own
-// error only says that its connection was disposed.
+// error only says that its connection was disposed, or, when the request was
+// written before the exit was reported, that the write failed.
 function requestFailure(api, err) {
   const status = exitStatus.get(api);
-  return status === undefined ? err : new Error(`the compiler process exited (${status})`);
+  if (status !== undefined) return new Error(`the compiler process exited (${status})`);
+  if (err && err.code === MESSAGE_WRITE_ERROR) return new Error(`the compiler process is gone (${err.message})`);
+  return err;
+}
+
+// A request that cannot be written (the compiler has died, or was closed with
+// a message still queued behind a slow write) fails twice: the client rejects
+// the request, and its connection also rethrows the stream's error inside a
+// promise that nobody holds. True for that second, stray error: the request
+// has its rejection already, so it reports nothing new. The error is known
+// by being the very one the write failed with, not by its code: an EPIPE
+// from anywhere else is a failure nobody has reported yet.
+function isCompilerWriteError(err) {
+  return stdinWriteErrors.has(err);
 }
 
 // Closing an API only closes the compiler's stdin, which a compiler busy with
@@ -606,6 +643,7 @@ async function parseStandalone(ts, api, fileName, text, scriptKind) {
 module.exports = {
   LoadError,
   loadTypeScript,
+  isCompilerWriteError,
   killCompilers,
   openCompiler,
   parseStandalone,

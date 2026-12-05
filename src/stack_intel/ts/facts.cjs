@@ -37,8 +37,8 @@ function errorText(err) {
   return text.split("\n", 1)[0];
 }
 
-// Facts for one file. `parse_failed` may be the compiler's death and not this
-// file's fault (see factsForFiles).
+// `parse_failed` may be the compiler's death and not this file's fault (see
+// factsForFiles).
 async function factsForFile(ts, session, filePath, ctx) {
   const out = {
     path: filePath,
@@ -55,11 +55,14 @@ async function factsForFile(ts, session, filePath, ctx) {
     out.error = wellFormed(readError);
     return out;
   }
+  // A compiler that cannot start fails the request, not this file: every
+  // other file would fail the same way, each after trying to start its own.
+  const api = await session.api();
   let parsed;
   try {
     // UTF-16 text can hold a lone surrogate, which the compiler's JSON requests
     // reject; replacing it keeps every offset.
-    parsed = await parseStandalone(ts, await session.api(), filePath, wellFormed(text), scriptKindFor(ts, filePath));
+    parsed = await parseStandalone(ts, api, filePath, wellFormed(text), scriptKindFor(ts, filePath));
     const diags = parsed.syntaxDiagnostics;
     out.syntax_errors = diags.length;
     if (diags.length > 0) {
@@ -122,9 +125,6 @@ class Session {
   }
 }
 
-// Facts for every file, in request order, with up to WINDOW files at the
-// compiler at once.
-//
 // A parser crash takes the compiler process down, and then every request in
 // flight fails with it, not only the one for the file that caused it. So the
 // first failure stops the window from sending more, the requests in flight

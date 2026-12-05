@@ -78,16 +78,19 @@ GET /api/items
   Frontend: GET "/items"  loadItems()  [frontend/components/ItemList.tsx:3] via api
 ```
 
-When nothing matches but the handler, function or path exists, the reply falls back to the unmatched entries that fit the query, under the same JSON keys as `route_unmatched` (`backend_only`, `backend_only_count`, `backend_omitted`, `backend_only_confirmed`, `backend_only_gaps` and their `frontend_` counterparts). In JSON, `frontend_calls` has one row per call and URL variant (a call whose URL has two evaluated variants gives two rows), while `summary.frontend_calls` counts distinct calls. Calls in test files are left out of `frontend_calls` and matching, and counted in `summary.test_calls_skipped`.
+When nothing matches but the handler, function or path exists, the reply falls back to the unmatched entries that fit the query, under the same JSON keys as `route_unmatched` (`backend_only`, `backend_only_count`, `backend_omitted`, `backend_only_confirmed`, `backend_only_gaps`, `backend_only_string_referenced` and their `frontend_` counterparts). In JSON, `frontend_calls` has one row per call and URL variant (a call whose URL has two evaluated variants gives two rows), while `summary.frontend_calls` counts distinct calls. Calls in test files are left out of `frontend_calls` and matching, and counted in `summary.test_calls_skipped`.
 
 **Every route figure says how far it can be trusted.** Some findings mean the analysis may differ from the app, and each kind of finding has a known effect on the figures:
 
 | Effect | Findings | Can move |
 | --- | --- | --- |
-| Calls missed | frontend `list_failed`, `stat_failed`, `read_failed`, `decode_failed`, `parse_failed`, `analysis_failed`, `frontend_client_module_missing`, `unparsed_frontend_callsite`, `unresolved_frontend_path`, `typescript_syntax_error` (the recovered tree can swallow the rest of a file) | calls and matches up, backend-only down, frontend-only up |
+| Calls missed | frontend `list_failed`, `stat_failed`, `read_failed`, `decode_failed`, `parse_failed`, `analysis_failed`, `frontend_client_module_missing`, `unparsed_frontend_callsite`, `unresolved_frontend_path`, `typescript_syntax_error` (the recovered tree can swallow the rest of a file), `unscanned_import` | calls and matches up, backend-only down, frontend-only up |
 | URL variants dropped | `url_variants_truncated` | matches up, backend-only down, frontend-only up |
 | Calls misread | frontend `decode_failed`, `typescript_syntax_error` | every match and orphan figure, either way |
 | Routes missed | backend `list_failed`, `stat_failed`, `read_failed`, `decode_failed`, `parse_failed`, `analysis_failed`, `unresolved_app`, `unresolved_include`, `unresolved_route_router`, `opaque_router_call`, `asgi_mount`, `unsupported_route_registration`, `unsupported_router_argument`, `router_include_cycle` | routes, matched calls and backend-only up, frontend-only down; matched routes, match rows and coverage either way |
+| Calls unplaced | `unplaced_hole_call` (a frontend-only call whose hole may hold `/`) | matched routes, calls, rows and coverage up; backend-only and frontend-only down |
+| Strings unread | `string_search_unread` | backend-only down |
+| Named apart | the routes listed under `backend_only_string_referenced` (some may be unused) | backend-only up |
 | Routes misplaced | `unresolved_route_path`, `unresolved_route_prefix`, `unresolved_include_prefix`, `unresolved_mount_path` (the route is kept under an `<unresolved: …>` path that matches no call) | matched calls up, frontend-only down; the rest either way |
 | Routes changed | `opaque_router_change`, `custom_router_class`, `recursive_router_call`, `router_call_limit`, `unimported_router_change`, `unresolved_lazy_modules`, `library_capture_stale` | every route-based figure, either way |
 | Calls caught by a mount | every routes-missed finding but `unresolved_route_router` and `router_include_cycle`, `unresolved_mount_path`, and `mount_shadows_route` | matches and coverage down, backend-only and frontend-only up: a mount takes every request under its path |
@@ -97,6 +100,8 @@ Not counted: `unresolved_http_method` (an unknown method matches any route), `un
 A figure is then `exact`, `at_least`, `at_most` or `unbounded`, and never past its ends: a count cannot fall below 0 and coverage cannot pass 100%. The summary's JSON carries `summary_bounds` for `backend_routes`, `frontend_calls`, `matched_routes`, `matched_calls`, `match_rows`, `backend_only`, `frontend_only` and `coverage_pct`; text marks each figure that is not exact `(at least; see below)`, `(at most; see below)` or `(not bounded; see below)` and names the findings below, one line per effect.
 
 **Orphans are confirmed or not, complete or not.** An orphan list is *confirmed* when no finding can take an entry off it (a missed or misread call, or a route at another path, can give a backend-only route a caller), and *complete* when no finding can add one. Every `route_unmatched` reply, every `route_match` orphan fallback and the summary carry `backend_only_confirmed`, `backend_only_count_bound` and `backend_only_gaps` (the findings that can move the list, as `{"kind", "file", "line", "message"}`) and their `frontend_only_` counterparts. Text heads such a list `Backend-only routes, not confirmed (N):`, `…, may be incomplete (N):` or `…, not confirmed and may be incomplete (N):`. Matched pairs are always kept.
+
+**A backend-only route is confirmed when no analyzed call can reach it and no string in any searched file names it** (the whole path, the base-relative path, a prefix, an assembled URL or a `url_for`; the forms and their limits are in [Strings that name a route](analysis.md#strings-that-name-a-route)). This is evidence, not proof: a URL computed at run time in a way the search does not model can leave a used route confirmed. A route some string names is listed apart, under `backend_only_string_referenced` (count `backend_only_string_referenced_count`, cut rows `backend_string_referenced_omitted`), with each string's `{"file", "line", "kind"}` (`kind` is `path`, `prefix`, or `name` for a `url_for("<handler>")`) in `strings`; text heads it `Backend only, but named by a string (N):` and names up to three strings per route. It is a candidate: the string may be a URL the browser follows, or an unrelated mention. In the summary, `summary.backend_only` leaves these routes out, and `backend_only_string_referenced_count` counts them (`Backend-only, named by a string: N` in text). A route that only a call with a hole over several segments reaches (`multi_segment_hole`) is matched, as `possible`, and not backend-only. `backend_only_string_referenced` is `null` when the reply does not cover the backend side.
 
 Without the frontend (see [Requirements](install.md#requirements)) the reply makes no orphan claim:
 
@@ -125,7 +130,7 @@ Found 2 JSX usages of <Row> across 1 file(s) (test files excluded):
 
 ## `symbol_resolve`
 
-Returns ranked candidates with `name`, `file`, `line`, `end_line`, `kind`, `scope`, `container`, `exported`, `is_test`, `signature` (the declaration header), `language`, `score` and `file_hint_match`, `protocol_method` and `protocols` (Python methods; see [Calls through a Protocol](analysis.md#calls-through-a-protocol)). `kind` filters by kind (`none` means any); `file_hint` is a substring or glob of the path, and a matching candidate scores 1.0. `side` selects `backend`, `frontend` or `both`. See [Symbols](configuration.md#symbols).
+Returns ranked candidates with `name`, `file`, `line`, `end_line`, `kind`, `scope`, `container`, `exported`, `is_test`, `signature` (the declaration header on one line, at most 300 characters, cut with ` …`: for Python the `def`, `async def` or `class` line with parameters, defaults, annotations, type parameters, the return annotation and the bases, without decorators; for an assignment `NAME: annotation = value` with the value cut at 80 characters), `language`, `score` and `file_hint_match`, `protocol_method` and `protocols` (Python methods; see [Calls through a Protocol](analysis.md#calls-through-a-protocol)). `kind` filters by kind (`none` means any); `file_hint` is a substring or glob of the path, and a matching candidate scores 1.0. `side` selects `backend`, `frontend` or `both`. See [Symbols](configuration.md#symbols).
 
 ```json
 {
@@ -151,7 +156,7 @@ Returns ranked candidates with `name`, `file`, `line`, `end_line`, `kind`, `scop
   "candidate_count": 1,
   "complete": true,
   "omitted": 0,
-  "schema_version": 2,
+  "schema_version": 3,
   "side": "both"
 }
 ```
@@ -169,7 +174,7 @@ Takes exactly one of `file`, `route`, `symbol` or `doc`, plus `limit` and `outpu
 | `symbol` | The symbol-index definitions (`definitions`; for `Owner.attr`, an `attr` whose container is or ends with `Owner`; more qualifiers must match the whole container chain, and those left over the module, as the end of its path; in Python they may instead name a package whose `__init__.py` binds the next name at top level), then the symbol mentions. A name matches a mention that is the name, or starts or ends with it as a dotted part. `ambiguous` is true when the definitions span more than one owner or file, so the mentions may be of different symbols; the text then adds one line naming those places. |
 | `doc` | The doc's `links` and code `references` (paths, routes, symbols), each with `status` and `checked`; `inbound`, the docs linking to it; `checks`, the checks its rule runs; `in_scope`, false for a doc outside the check's scope; and `reachable`, `null` for a doc outside the orphan check. |
 
-Every mention row carries `file`, `line`, `kind`, `text` (as written), `target`, `status`, `detail`, `message` (the docs check's finding text for a failing status, else `null`), `checked`, `defined_in` (`file:line` of the resolved definitions) and `ambiguous`. `limit` applies to each list separately; each has its `_count` and `_omitted`, and `omitted` sums them.
+Every mention row carries `file`, `line`, `kind`, `text` (as written), `target`, `status`, `detail`, `message` (the docs check's finding text for a failing status, else `null`), `fix` (the change that makes it pass, else `null`; see "Fixing a finding" in [the docs check](docs-check.md)), `checked`, `defined_in` (`file:line` of the resolved definitions) and `ambiguous`. `limit` applies to each list separately; each has its `_count` and `_omitted`, and `omitted` sums them.
 
 ```
 Live route: DELETE /api/items/{item_id}  delete_item()  [backend/shop/main.py:20]
@@ -200,7 +205,7 @@ In JSON the `toolchain` block names the runtime that was found and how TypeScrip
 
 ## Response contract
 
-Every JSON reply carries `schema_version: 2`, `analyzer_code_stale` (`true` when a loaded module file or the pin changed on disk, `null` when one cannot be compared, else `false`) and `analyzer_code_unconfirmed` (the files that cannot be compared, `[]` when none). A field added to a row is additive and leaves `schema_version` at 2; the version changes only when a field is renamed, removed or changes its type or meaning.
+Every JSON reply carries `schema_version: 3`, `analyzer_code_stale` (`true` when a loaded module file or the pin changed on disk, `null` when one cannot be compared, else `false`) and `analyzer_code_unconfirmed` (the files that cannot be compared, `[]` when none). Version 3 narrowed `backend_only` to the routes no string names, and added `backend_only_string_referenced` beside it. A field added to a row is additive and leaves `schema_version` at 3; the version changes only when a field is renamed, removed or changes its type or meaning.
 
 **Success bodies** also carry:
 
@@ -210,7 +215,7 @@ Every JSON reply carries `schema_version: 2`, `analyzer_code_stale` (`true` when
 
 Rows use `file` and `line` (frontend rows add `def_line`); route matches nest `backend` and `frontend` objects.
 
-**Error bodies** are `{"schema_version": 2, "error": <code>, "message": …, …fields}` in JSON and the message in text, and carry the stale-code warning like any reply:
+**Error bodies** are `{"schema_version": 3, "error": <code>, "message": …, …fields}` in JSON and the message in text, and carry the stale-code warning like any reply:
 
 | Code | Fields | When |
 | --- | --- | --- |
@@ -282,6 +287,9 @@ Rows use `file` and `line` (frontend rows add `def_line`); route matches nest `b
 | `frontend_definitions_unavailable` | the JavaScript runtime (Node.js or Bun) or TypeScript is unavailable, so the docs check indexes no frontend definitions: frontend symbols named in docs carry no definition location, but their existence still resolves through tracked code, so no status and no exit code changes |
 | `frontend_pages_unavailable` | the frontend pages could not be read (the JavaScript runtime or TypeScript is unavailable), so a bare path that only a page could satisfy is `not_checked` |
 | `not_configured` | the config has no `[backend]` or no `[frontend]` table, so that side is not analyzed; `file` is the config file and the message names what the answer lacks (in `doc_refs` and `doc-check`: route references not checked against backend routes, or no frontend pages and TypeScript definitions; in `symbol_resolve` with `side="both"`: the side that was not searched). It never changes `complete` |
+| `string_search_unread` | a file the route string search covers could not be read, so a route a string in it names may be listed as backend-only |
+| `unscanned_import` | a frontend file imports a file the routes scan does not read (ignored, generated or missing), so a route it calls may be listed as backend-only; the string search reads the file anyway |
+| `unplaced_hole_call` | a frontend call matches no route, but its hole may hold `/`, so it may reach a route listed as backend-only |
 | `frontend_provisioning` | the MCP server is installing TypeScript in the background (first use), so the frontend-derived parts of this answer are n/a; it is added to a reply whose `frontend_unavailable` diagnostic has `problem: "frontend_provisioning"`, and the next call after the install finishes answers in full |
 
 A test keeps these tables in sync with the registries in `problems.py`.

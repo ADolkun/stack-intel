@@ -1282,7 +1282,7 @@ def test_build_routes_summary_separates_routes_calls_and_rows() -> None:
     s = result["summary"]
     assert (s["match_rows"], s["matched_routes"], s["matched_calls"], s["backend_only"]) == (2, 1, 2, 1)
     assert (s["frontend_calls"], s["frontend_only"], s["coverage_pct"]) == (2, 0, 50.0)
-    assert result["complete"] is True and result["schema_version"] == 2
+    assert result["complete"] is True and result["schema_version"] == 3
     assert [r["path"] for r in result["backend_only"]] == ["/b"]
     assert result["matches"][0]["backend"] == {
         "method": "GET",
@@ -2045,6 +2045,77 @@ def test_cli_text_report_leads_with_banners(monkeypatch, capsys, tmp_path: Path)
     assert "Coverage:        100.0% of backend routes" in out
 
 
+def _unavailable_routes(monkeypatch: pytest.MonkeyPatch) -> None:
+    unavailable = route_map.FrontendUnavailable(
+        "frontend/node_modules is missing",
+        "frontend/node_modules",
+        "run `npm install` in frontend",
+        code="frontend_not_found",
+    )
+    monkeypatch.setattr(
+        route_map,
+        "compute_routes",
+        lambda repo_root, config: route_map.build_routes(model(live("GET", "/a", 0)), unavailable),
+    )
+
+
+def test_cli_unmatched_refuses_to_list_orphans_when_the_frontend_was_not_analyzed(
+    monkeypatch, capsys, tmp_path: Path
+) -> None:
+    _unavailable_routes(monkeypatch)
+    assert _dump_routes("--unmatched", "--repo-root", make_repo(tmp_path)) == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == (
+        "stack-intel: dump routes --unmatched: the frontend could not be analyzed, and backend-only and frontend-only "
+        "lists need both sides: frontend/node_modules is missing. Fix: run `npm install` in frontend\n"
+    )
+
+
+def test_cli_plain_dump_still_lists_the_backend_routes_when_the_frontend_was_not_analyzed(
+    monkeypatch, capsys, tmp_path: Path
+) -> None:
+    _unavailable_routes(monkeypatch)
+    assert _dump_routes("--repo-root", make_repo(tmp_path)) == 2
+    assert "GET     /a" in capsys.readouterr().out
+
+
+def test_cli_text_report_prints_the_incomplete_banner_once_on_stdout(monkeypatch, capsys, tmp_path: Path) -> None:
+    lost = diagnostic(
+        "read_failed",
+        stage="frontend routes",
+        step="read file",
+        file="frontend/app/x.ts",
+        exc=PermissionError(13, "Permission denied"),
+    )
+    monkeypatch.setattr(
+        route_map,
+        "compute_routes",
+        lambda repo_root, config: route_map.build_routes(model(live("GET", "/a", 0), diagnostics=(lost,)), scan_of()),
+    )
+    assert _dump_routes("--repo-root", make_repo(tmp_path)) == 2
+    out, err = capsys.readouterr()
+    assert out.splitlines()[0].startswith("⚠ INCOMPLETE")
+    assert out.count("INCOMPLETE") == 1
+    assert "INCOMPLETE" not in err
+    assert "frontend/app/x.ts: could not read file (PermissionError" in err
+
+
+def test_cli_json_keeps_the_incomplete_banner_on_stderr(monkeypatch, capsys, tmp_path: Path) -> None:
+    lost = diagnostic(
+        "read_failed", stage="frontend routes", step="read file", file="frontend/app/x.ts", message="unreadable"
+    )
+    monkeypatch.setattr(
+        route_map,
+        "compute_routes",
+        lambda repo_root, config: route_map.build_routes(model(live("GET", "/a", 0), diagnostics=(lost,)), scan_of()),
+    )
+    assert _dump_routes("--json", "--repo-root", make_repo(tmp_path)) == 2
+    out, err = capsys.readouterr()
+    assert "INCOMPLETE" not in out
+    assert err.count("INCOMPLETE") == 1
+
+
 def test_compute_routes_overlaps_the_scan_with_the_backend_build(tmp_path: Path, typescript_toolchain) -> None:
     write_tree(tmp_path, base_tree('export async function getA() { return apiJson<X>("/a"); }\n'))
     result = route_map.compute_routes(
@@ -2082,7 +2153,7 @@ def test_cli_matches_a_configured_repository_from_any_cwd(typescript_toolchain, 
     )
     assert proc.returncode == 0, proc.stderr
     payload = json.loads(proc.stdout)
-    assert payload["schema_version"] == 2 and payload["complete"] is True
+    assert payload["schema_version"] == 3 and payload["complete"] is True
     assert [(m["backend"]["path"], m["frontend"]["function"]) for m in payload["matches"]] == [("/a", "getA")]
     assert [r["path"] for r in payload["backend_only"]] == ["/unused"]
 

@@ -1,0 +1,450 @@
+"""What git knows beyond which files exist: the repository's own remotes, a
+deleted path's rename and the commit that removed a definition.
+
+One fixed command per question, no shell, a timeout, and no exception for a
+caller to handle: an answer git cannot give is an empty one. History only ever
+decides the text of a fix, never a status, so a shallow clone, a budget that ran
+out or a failing git costs a less exact fix and nothing else.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, NamedTuple
+from urllib.parse import urlsplit
+
+from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS
+from stack_intel.ts_bridge import cache_dir
+
+_GIT_TIMEOUT_S = 10
+_REPOSITORY_HOSTS = frozenset({"github.com", "gitlab.com", "codeberg.org", "bitbucket.org"})
+_SCP_URL_RE = re.compile(r"[\w.-]+@([\w.-]+):(.+)")
+
+
+class Budget:
+    """A wall-clock allowance shared by the git calls of one run; ``None`` seconds never runs out."""
+
+    def __init__(self, seconds: float | None, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._deadline = None if seconds is None else clock() + seconds
+
+    def remaining(self) -> float | None:
+        return None if self._deadline is None else max(0.0, self._deadline - self._clock())
+
+    @property
+    def expired(self) -> bool:
+        remaining = self.remaining()
+        return remaining is not None and remaining <= 0
+
+
+def _timeout(budget: Budget | None) -> float | None:
+    if budget is None:
+        return _GIT_TIMEOUT_S
+    remaining = budget.remaining()
+    return remaining if remaining is None else min(remaining, _GIT_TIMEOUT_S)
+
+
+def _environment() -> dict[str, str]:
+    return {**os.environ, "LC_ALL": "C"}
+
+
+def git(
+    repo_root: Path, *args: str, budget: Budget | None = None, timeout: float | None = None
+) -> tuple[int | None, str]:
+    """``(exit code, standard output)`` of one git command; the exit code is
+    None when it did not run, ran out of time or the budget is spent."""
+    limit = timeout if timeout is not None else _timeout(budget)
+    if limit is not None and limit <= 0:
+        return None, ""
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(repo_root), *args],
+            env=_environment(),
+            capture_output=True,
+            timeout=limit,
+            check=False,
+            creationflags=GIT_CREATIONFLAGS,
+        )
+    except GIT_ERRORS:
+        return None, ""
+    return out.returncode, out.stdout.decode("utf-8", "replace")
+
+
+def run_git(repo_root: Path, *args: str, budget: Budget | None = None) -> str | None:
+    """git's standard output, or None when it did not run or exited non-zero."""
+    code, out = git(repo_root, *args, budget=budget)
+    return out if code == 0 else None
+
+
+def repository_slug(url: str) -> str | None:
+    """``host/owner/name`` (lower case, without ``.git``) of a URL on a known
+    repository host, in https, ssh or scp form; None for any other URL or for
+    one that names no repository."""
+    scp = _SCP_URL_RE.fullmatch(url)
+    if scp is not None and "://" not in url:
+        host, path = scp.group(1), scp.group(2)
+    else:
+        parts = urlsplit(url)
+        host, path = parts.hostname or "", parts.path
+    host = host.lower().removeprefix("www.")
+    segments = [segment for segment in path.split("/") if segment]
+    if host not in _REPOSITORY_HOSTS or len(segments) < 2:
+        return None
+    name = segments[1].removesuffix(".git")
+    return f"{host}/{segments[0]}/{name}".lower()
+
+
+def remote_slugs(repo_root: Path) -> frozenset[str]:
+    """The repository's own remotes as ``repository_slug`` names."""
+    listing = run_git(repo_root, "config", "--get-regexp", r"^remote\..*\.url$")
+    if listing is None:
+        return frozenset()
+    slugs = (repository_slug(line.partition(" ")[2].strip()) for line in listing.splitlines())
+    return frozenset(slug for slug in slugs if slug)
+
+
+def history_state(repo_root: Path) -> Literal["full", "shallow"]:
+    """``shallow`` for a shallow clone, and when git cannot say: history that
+    may be cut off proves nothing."""
+    return "full" if run_git(repo_root, "rev-parse", "--is-shallow-repository") == "false\n" else "shallow"
+
+
+def path_in_history(repo_root: Path, path: str) -> bool:
+    """Whether some commit reachable from HEAD touched ``path`` (read literally)."""
+    out = run_git(repo_root, "--literal-pathspecs", "log", "-n", "1", "--format=%h", "--", path)
+    return bool(out and out.strip())
+
+
+IDENTICAL = 100
+
+
+@dataclass(frozen=True)
+class Rename:
+    """``old`` became ``new`` in commit ``sha``; ``similarity`` is git's percentage
+    (100: identical content, else the file may be an unrelated one that took its place)."""
+
+    old: str
+    new: str
+    sha: str
+    similarity: int
+
+
+def renamed_path(repo_root: Path, path: str, *, budget: Budget | None = None) -> Rename | None:
+    """Where the commit that deleted ``path`` moved it, if it did.
+
+    The deleting commit is found by the path alone (a log that also asked for
+    renames would drop it), and its rename pairs are read from that commit. A
+    deletion made inside a merge commit finds nothing. The caller checks that
+    ``new`` still exists and follows a chain."""
+    code, out = git(
+        repo_root, "--literal-pathspecs", "log", "--diff-filter=D", "-n", "1", "--format=%h", "--", path, budget=budget
+    )
+    sha = out.strip()
+    if code != 0 or not sha:
+        return None
+    code, listing = git(repo_root, "show", "-M", "--relative", "--name-status", "-z", "--format=", sha, budget=budget)
+    if code != 0:
+        return None
+    fields = iter(listing.split("\0"))
+    for status in fields:
+        if not status:
+            continue
+        if status[0] in "RC":
+            old, new = next(fields, ""), next(fields, "")
+            if status[0] == "R" and old == path and new:
+                return Rename(old, new, sha, int(status[1:] or 0))
+        else:
+            next(fields, "")
+    return None
+
+
+@dataclass(frozen=True)
+class Change:
+    """The latest commit that removed a definition of a name, with the names
+    its other lines defined (a candidate for what the removed name became)."""
+
+    sha: str
+    date: str
+    added: tuple[str, ...] = ()
+
+
+_NAME_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+_MODIFIERS = (
+    r"(?:(?:export|default|declare|abstract|async|pub|public|private|protected|static|final|unsafe|extern)\s+)*"
+)
+_KEYWORDS = r"(?:def|class|function|interface|type|enum|const|let|var|fn|struct|trait|func)"
+_HEADER = "\x01"
+_CACHE_VERSION = 1
+
+
+def _definition_patterns(name: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """A line that defines ``name`` (a regex group): after a keyword (``def``,
+    ``class``, ``function``, ``const``…), or assigned at the start of a line
+    (a module or class constant, never a local deeper in)."""
+    keyword = re.compile(rf"\s*{_MODIFIERS}{_KEYWORDS}\s+\*?\s*({name})(?![A-Za-z0-9_$])")
+    assigned = re.compile(rf"(?: {{0,4}}|\t)({name})\s*(?::[^=\n]+)?=(?![=>])")
+    return keyword, assigned
+
+
+def _defined_names(patterns: tuple[re.Pattern[str], re.Pattern[str]], line: str) -> list[str]:
+    return [match.group(1) for pattern in patterns if (match := pattern.match(line)) is not None]
+
+
+def _scan(
+    repo_root: Path,
+    names: Collection[str],
+    since: str | None,
+    pathspecs: Collection[str],
+    budget: Budget | None,
+) -> tuple[dict[str, Change], bool]:
+    """The latest removal of each name in ``since..HEAD`` (all history without
+    ``since``), and whether the whole range was read."""
+    alternatives = "|".join(re.escape(name) for name in names)
+    pattern = f"(^|[^A-Za-z0-9_])({alternatives})([^A-Za-z0-9_]|$)"
+    argv = [
+        "git",
+        "-C",
+        str(repo_root),
+        "log",
+        "-E",
+        "-G",
+        pattern,
+        "-p",
+        "-U0",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        f"--format={_HEADER}%h%x09%cs",
+    ]
+    if since is not None:
+        argv.append(f"{since}..HEAD")
+    argv += ["--", *pathspecs]
+    if budget is not None and budget.expired:
+        return {}, False
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=_environment(),
+            creationflags=GIT_CREATIONFLAGS,
+        )
+    except GIT_ERRORS:
+        return {}, False
+    assert proc.stdout is not None
+    wanted = _definition_patterns("|".join(re.escape(name) for name in names))
+    anything = _definition_patterns(r"[A-Za-z_$][A-Za-z0-9_$]*")
+    found: dict[str, Change] = {}
+    commit: tuple[str, str] | None = None
+    removed: set[str] = set()
+    added: list[str] = []
+    in_header = False
+
+    def finish() -> None:
+        if commit is None:
+            return
+        for name in sorted(removed - set(added)):
+            found.setdefault(name, Change(commit[0], commit[1], tuple(dict.fromkeys(added))))
+
+    # git can run for minutes before its first line, so the budget is a deadline on the process.
+    remaining = None if budget is None else budget.remaining()
+    watchdog = None if remaining is None else threading.Timer(remaining, proc.kill)
+    if watchdog is not None:
+        watchdog.start()
+    try:
+        for raw in proc.stdout:
+            line = raw.decode("utf-8", "replace").rstrip("\n")
+            if line.startswith(_HEADER):
+                finish()
+                sha, _, date = line[1:].partition("\t")
+                commit, removed, added, in_header = (sha, date), set(), [], False
+            elif line.startswith("diff --git"):
+                in_header = True
+            elif line.startswith("@@ "):
+                in_header = False
+            elif in_header or commit is None:
+                continue
+            elif line.startswith("-"):
+                removed.update(_defined_names(wanted, line[1:]))
+            elif line.startswith("+"):
+                added.extend(_defined_names(anything, line[1:]))
+        finish()
+    finally:
+        if watchdog is not None:
+            watchdog.cancel()
+        if proc.poll() is None:
+            proc.kill()
+        proc.stdout.close()
+        returncode = proc.wait()
+    return found, returncode == 0
+
+
+def _cache_path(cache_dir: Path, repo_root: Path, pathspecs: Collection[str]) -> Path:
+    key = hashlib.sha256("\0".join([str(repo_root.resolve()), *sorted(pathspecs)]).encode()).hexdigest()[:24]
+    return cache_dir / f"removed-{key}.json"
+
+
+class _Cached(NamedTuple):
+    """The commit a name was searched up to, the removal found (None: none),
+    and whether the search was cut short: then nothing is known beyond ``change``."""
+
+    sha: str
+    change: Change | None
+    partial: bool = False
+
+
+def _load_cache(path: Path | None) -> dict[str, _Cached]:
+    if path is None:
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data["version"] != _CACHE_VERSION:
+            return {}
+        out: dict[str, _Cached] = {}
+        for name, entry in data["names"].items():
+            change = entry["change"]
+            found = None if change is None else Change(change["sha"], change["date"], tuple(change["added"]))
+            out[name] = _Cached(entry["sha"], found, bool(entry["partial"]))
+        return out
+    except OSError, ValueError, KeyError, TypeError, AttributeError:
+        return {}
+
+
+def _save_cache(path: Path | None, entries: Mapping[str, _Cached]) -> None:
+    if path is None:
+        return
+    data = {
+        "version": _CACHE_VERSION,
+        "names": {
+            name: {
+                "sha": entry.sha,
+                "change": None
+                if entry.change is None
+                else {"sha": entry.change.sha, "date": entry.change.date, "added": entry.change.added},
+                "partial": entry.partial,
+            }
+            for name, entry in sorted(entries.items())
+        },
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        temporary.write_text(json.dumps(data), encoding="utf-8")
+        temporary.replace(path)
+    except OSError:
+        return
+
+
+def removed_definitions(
+    repo_root: Path,
+    names: Iterable[str],
+    pathspecs: Collection[str],
+    *,
+    cache_dir: Path | None = None,
+    budget: Budget | None = None,
+) -> dict[str, Change]:
+    """The latest commit that removed a definition of each name (a ``def``,
+    ``class``, ``function``, ``const``… line, or a constant assigned at the
+    start of a line) without defining it again in the same commit. A name no
+    commit removed is absent; so is every name the budget or git cut short.
+
+    All names go through one ``git log -G`` pass, because a scan of the whole
+    history costs seconds. ``-E`` with an explicit boundary class is the form
+    git's regex finds identifiers with (``\\b`` matches nothing there).
+
+    The answer per name is kept in ``cache_dir`` with the commit it was
+    searched up to: when ``HEAD`` descends from it, only the commits since are
+    read and merged, otherwise the name is searched again. Git lists the newest
+    commit first, so a removal found before the budget ran out is the latest one
+    and is kept. A name not found by then is marked as cut short at this ``HEAD``,
+    so the next run at the same ``HEAD`` does not pay for the same pass again."""
+    wanted = sorted({name for name in names if _NAME_RE.fullmatch(name)})
+    code, head_out = git(repo_root, "rev-parse", "HEAD", budget=budget)
+    head = head_out.strip()
+    if not wanted or code != 0 or not head:
+        return {}
+    cache_file = None if cache_dir is None else _cache_path(cache_dir, repo_root, pathspecs)
+    cached = _load_cache(cache_file)
+    descends: dict[str, bool] = {}
+    searched_from: dict[str | None, list[str]] = {}
+    answers: dict[str, Change | None] = {}
+    for name in wanted:
+        entry = cached.get(name)
+        if entry is not None and entry.sha == head:
+            answers[name] = entry.change
+            continue
+        if entry is not None and not entry.partial:
+            if entry.sha not in descends:
+                descends[entry.sha] = (
+                    git(repo_root, "merge-base", "--is-ancestor", entry.sha, head, budget=budget)[0] == 0
+                )
+            if descends[entry.sha]:
+                searched_from.setdefault(entry.sha, []).append(name)
+                continue
+        searched_from.setdefault(None, []).append(name)
+    updated = dict(cached)
+    for since, group in searched_from.items():
+        found, complete = _scan(repo_root, group, since, pathspecs, budget)
+        for name in group:
+            change = found.get(name) or (cached[name].change if since is not None else None)
+            if complete or name in found:
+                answers[name] = change
+                updated[name] = _Cached(head, change)
+            elif budget is not None and budget.expired:
+                answers[name] = change
+                updated[name] = _Cached(head, change, partial=True)
+    if updated != cached:
+        _save_cache(cache_file, updated)
+    return {name: change for name, change in answers.items() if change is not None}
+
+
+def history_cache_dir() -> Path:
+    """Where the per-name removal answers are kept: the user's cache, never the audited repository."""
+    return cache_dir() / "history"
+
+
+class HistoryReader:
+    """The git facts a fix may use, within one run's ``budget``: a rename, and
+    the removal of a definition (``find`` the names first, so one pass serves
+    them all). Without full history every answer is None."""
+
+    def __init__(self, repo_root: Path, *, cache_dir: Path | None = None, budget: Budget | None = None) -> None:
+        self.repo_root = repo_root
+        self.cache_dir = cache_dir
+        self.budget = budget if budget is not None else Budget(10.0)
+        self._full: bool | None = None
+        self._removed: dict[str, Change] = {}
+
+    @property
+    def full(self) -> bool:
+        if self._full is None:
+            self._full = history_state(self.repo_root) == "full"
+        return self._full
+
+    def renamed_path(self, path: str) -> Rename | None:
+        return renamed_path(self.repo_root, path, budget=self.budget) if self.full else None
+
+    def find_removed(self, names: Iterable[str], groups: Sequence[Collection[str]]) -> None:
+        """Search each group of pathspecs in turn for the names still unfound, so a
+        slow group (committed bundles) comes last and cannot starve the others."""
+        pending = set(names)
+        for pathspecs in groups if self.full else ():
+            found = removed_definitions(
+                self.repo_root, pending, pathspecs, cache_dir=self.cache_dir, budget=self.budget
+            )
+            self._removed.update(found)
+            pending -= found.keys()
+            if not pending or self.budget.expired:
+                return
+
+    def removed(self, name: str) -> Change | None:
+        return self._removed.get(name)

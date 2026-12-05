@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import PurePath
 from typing import Any
 
-from stack_intel import problems, queries, ts_bridge
+from stack_intel import problems, queries, route_strings, ts_bridge
 from stack_intel.config import NotConfigured, table_names
 from stack_intel.result_types import ERROR_FIELDS, SCHEMA_VERSION, ErrorCode, library_text, route_where
 
@@ -57,7 +57,7 @@ class Body:
 
 def error_body(code: ErrorCode, message: str, **fields: Any) -> Body:
     """The one error shape: text is the message, JSON is
-    ``{"schema_version": 2, "error": code, "message": message, **fields}``.
+    ``{"schema_version": 3, "error": code, "message": message, **fields}``.
 
     ``fields`` must be the ones ``result_types.ERROR_FIELDS`` lists for ``code``,
     so every producer of an error code emits the same keys.
@@ -475,6 +475,9 @@ _EFFECT_NOTES = {
     queries.ROUTES_MISPLACED: "Backend routes sit at a path with a part the analysis could not evaluate",
     queries.ROUTES_CHANGED: "Backend routes may be added, moved or removed in ways the analysis does not model",
     queries.CALLS_CAUGHT: "A mount the analysis misses or misplaces may catch requests for routes after it",
+    queries.CALLS_UNPLACED: "A frontend-only call's hole may hold '/' and reach a route listed as backend-only",
+    queries.STRINGS_UNREAD: "A file the route string search covers could not be read",
+    queries.NAMED_APART: "Routes named by a string are listed apart, and some of them may be unused",
 }
 
 
@@ -579,6 +582,8 @@ def _route_summary(result: queries.RouteSummary) -> Body:
         f"  Frontend-only:   {_figure(_count(s['frontend_only']), bounds['frontend_only'])}\n"
         f"  Coverage:        {coverage_line}"
     )
+    if s.get("backend_only_string_referenced"):
+        text = f"{text}\n  Backend-only, named by a string: {s['backend_only_string_referenced']} (not counted above)"
     if s.get("library_routes"):
         text = f"{text}\n  Library routes:  {_library_routes(s)}"
     if result.frontend_problem:
@@ -604,6 +609,9 @@ _ROUTE_QUERY_KEYS: dict[str, Any] = {
     "backend_only": None,
     "backend_only_count": None,
     "backend_omitted": None,
+    "backend_only_string_referenced": None,
+    "backend_only_string_referenced_count": None,
+    "backend_string_referenced_omitted": None,
     "frontend_only": None,
     "frontend_only_count": None,
     "frontend_omitted": None,
@@ -686,6 +694,19 @@ def _route_frontend_missing(result: queries.RouteFrontendMissing) -> Body:
     return Body("\n".join(lines), payload)
 
 
+def _string_referenced_lines(named: queries.Page[dict], *, columns: bool) -> list[str]:
+    """Backend-only routes some string names: possibly reached, so never confirmed orphans."""
+    lines = [f"Backend only, but named by a string ({named.total}):"]
+    for r in named.items:
+        route = f"{r['method']:<6} {r['path']:<50}" if columns else f"{r['method']} {r['path']} "
+        lines.append(
+            f"  {route} {r['handler']}()  [{route_where(r)}]  named at {route_strings.site_labels(r['strings'])}"
+        )
+    if named.omitted:
+        lines.append(omitted_note(len(named.items), named.total, "routes", "  "))
+    return lines
+
+
 def _route_orphans(result: queries.RouteOrphans) -> Body:
     backend, frontend, q = result.backend, result.frontend, result.query
     # A side is only consulted for a filter that names it; the other reports nothing.
@@ -707,6 +728,9 @@ def _route_orphans(result: queries.RouteOrphans) -> Body:
             lines.append(f"  {r['method']} {r['path']}  →  {r['handler']}()  [{route_where(r)}]")
         if backend.omitted:
             lines.append(omitted_note(len(backend.items), backend.total, "routes", "  "))
+    named = result.string_referenced
+    if named.total:
+        lines.extend(["", *_string_referenced_lines(named, columns=False)])
     if frontend.total:
         confirmed, bound = gap_fields["frontend_only_confirmed"], gap_fields["frontend_only_count_bound"]
         title = "Frontend calls with no backend route" + ("" if confirmed else " found")
@@ -722,10 +746,13 @@ def _route_orphans(result: queries.RouteOrphans) -> Body:
         backend_only=backend.items,
         backend_only_count=backend.total,
         backend_omitted=backend.omitted,
+        backend_only_string_referenced=named.items,
+        backend_only_string_referenced_count=named.total,
+        backend_string_referenced_omitted=named.omitted,
         frontend_only=frontend.items,
         frontend_only_count=frontend.total,
         frontend_omitted=frontend.omitted,
-        omitted=backend.omitted + frontend.omitted,
+        omitted=backend.omitted + named.omitted + frontend.omitted,
         match_count_bound=result.gaps.bound("match_rows", 0),
         **gap_fields,
     )
@@ -746,6 +773,9 @@ _UNMATCHED_KEYS = (
     "backend_only",
     "backend_only_count",
     "backend_omitted",
+    "backend_only_string_referenced",
+    "backend_only_string_referenced_count",
+    "backend_string_referenced_omitted",
     "frontend_only",
     "frontend_only_count",
     "frontend_omitted",
@@ -780,6 +810,17 @@ def route_unmatched(result: queries.UnmatchedRoutes) -> Body:
             lines.append(omitted_note(len(bo.items), bo.total, "routes", "  "))
         lines.append("")
         payload.update({"backend_only": bo.items, "backend_only_count": bo.total, "backend_omitted": bo.omitted})
+    if result.string_referenced is not None:
+        named = result.string_referenced
+        if named.total:
+            lines.extend([*_string_referenced_lines(named, columns=True), ""])
+        payload.update(
+            {
+                "backend_only_string_referenced": named.items,
+                "backend_only_string_referenced_count": named.total,
+                "backend_string_referenced_omitted": named.omitted,
+            }
+        )
     if result.frontend is not None:
         fo = result.frontend
         confirmed, bound = payload["frontend_only_confirmed"], payload["frontend_only_count_bound"]
@@ -791,7 +832,8 @@ def route_unmatched(result: queries.UnmatchedRoutes) -> Body:
             lines.append(omitted_note(len(fo.items), fo.total, "calls", "  "))
         lines.append("")
         payload.update({"frontend_only": fo.items, "frontend_only_count": fo.total, "frontend_omitted": fo.omitted})
-    payload["omitted"] = sum(p.omitted for p in (result.backend, result.frontend) if p is not None)
+    pages = (result.backend, result.string_referenced, result.frontend)
+    payload["omitted"] = sum(p.omitted for p in pages if p is not None)
     return Body("\n".join(lines).rstrip("\n"), payload)
 
 
@@ -912,7 +954,8 @@ def symbol_resolution(result: queries.SymbolResolution) -> Body:
         protocol_note = " (Protocol)" if getattr(c, "protocol_method", False) else ""
         where = f" in {container}{protocol_note}" if container else ""
         lines.append(f"  {idx}. {c.kind:<10} {c.file}:{line_range}{where}")
-        lines.append(f"     {c.signature}")
+        if c.signature:
+            lines.append(f"     {c.signature}")
         if protocols := getattr(c, "protocols", None):
             resolves_to = ", ".join(f"{_protocol_method(m, c.name)} ({m.file}:{m.line})" for m in protocols)
             lines.append(f"     calls typed as a Protocol it matches (by member names) resolve to: {resolves_to}")

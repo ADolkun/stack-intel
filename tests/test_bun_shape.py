@@ -207,6 +207,7 @@ def test_the_routes_match_through_both_clients(shape: Shape) -> None:
         "matched_calls": 4,
         "match_rows": 4,
         "backend_only": 1,
+        "backend_only_string_referenced": 0,
         "frontend_only": 1,
         "test_calls_skipped": 0,
         "coverage_pct": 66.7,

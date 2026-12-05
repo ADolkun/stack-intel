@@ -44,7 +44,7 @@ from stack_intel.terminal import printable, printable_lines
 if TYPE_CHECKING:
     from stack_intel.cli import Context
 
-# ── DI JSON v2 ───────────────────────────────────────────────────────────
+# ── DI JSON v3 ───────────────────────────────────────────────────────────
 
 
 def _dep_row(use: DepUse) -> DiDepRow:
@@ -210,7 +210,7 @@ def _dedupe[Row: Mapping[str, object]](
 
 
 def build_di(model: BackendModel, resolver: DependencyResolver | NameResolver | None = None) -> DiResult:
-    """DI JSON v2 for a backend model.
+    """DI JSON v3 for a backend model.
 
     ``resolver`` is the ``DependencyResolver`` to use, or the name resolver to
     build one over (default: the model's own ``DependencyResolver``).
@@ -444,11 +444,12 @@ def run(args: argparse.Namespace, context: Context) -> int:
         return 2
     if args.json:
         print(json.dumps(result, indent=2))
+        if result["diagnostics"]:
+            print(problems.incomplete_banner(result["diagnostics"]), file=sys.stderr)
     else:
         print(format_text(result))
+    for diagnostic in result["diagnostics"]:
+        print(printable(f"  [{diagnostic['kind']}] {diagnostic['message']}"), file=sys.stderr)
     if result["diagnostics"]:
-        print(problems.incomplete_banner(result["diagnostics"]), file=sys.stderr)
-        for diagnostic in result["diagnostics"]:
-            print(printable(f"  [{diagnostic['kind']}] {diagnostic['message']}"), file=sys.stderr)
         return 2
     return 0

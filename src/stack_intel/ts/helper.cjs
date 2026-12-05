@@ -10,7 +10,7 @@
 const fs = require("fs");
 const path = require("path");
 const { ProtocolError, loadTypeScript } = require("./common.cjs");
-const { killCompilers } = require("./tsapi.cjs");
+const { isCompilerWriteError, killCompilers } = require("./tsapi.cjs");
 
 const PROTOCOL = 1;
 const MODES = { facts: "facts.cjs", routes: "routes.cjs" };
@@ -79,7 +79,9 @@ function main() {
   exitWithParent();
   // An error no request code awaits (a stream error, a stray rejection) leaves like any other failure.
   process.on("uncaughtException", fail);
-  process.on("unhandledRejection", fail);
+  process.on("unhandledRejection", (err) => {
+    if (!isCompilerWriteError(err)) fail(err);
+  });
   // `once` drops the listener, so sending the signal again ends the helper the way the sender asked.
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     process.once(signal, () => {

@@ -51,7 +51,7 @@ def test_envelope_stacks_banners_and_stamps_the_payload() -> None:
     payload = json.loads(presenters.envelope(body, "json", stale=True, analysis=analysis))
     assert payload == {
         "x": 1,
-        "schema_version": 2,
+        "schema_version": 3,
         "complete": False,
         "diagnostics": [diag],
         "analysis_limitations": [lim],
@@ -67,7 +67,7 @@ def test_envelope_success_bodies_always_carry_the_contract_keys() -> None:
     assert presenters.envelope(body, "text", stale=False) == "BODY"
     assert json.loads(presenters.envelope(body, "json", stale=False)) == {
         "x": 1,
-        "schema_version": 2,
+        "schema_version": 3,
         "complete": True,
         "diagnostics": [],
         "analysis_limitations": [],
@@ -165,7 +165,7 @@ def test_incomplete_banner_groups_diagnostics_by_step() -> None:
 def test_error_body_shape_per_code(code: str, fields: dict) -> None:
     body = presenters.error_body(cast(Any, code), "what failed", **fields)
     assert body.text == "what failed"
-    assert body.payload == {"schema_version": 2, "error": code, "message": "what failed", **fields}
+    assert body.payload == {"schema_version": 3, "error": code, "message": "what failed", **fields}
     text = presenters.envelope(body, "text", stale=True)
     assert text == f"{presenters.STALE_CODE_WARNING}\n\nwhat failed"
     payload = json.loads(presenters.envelope(body, "json", stale=True))
@@ -883,6 +883,7 @@ def test_doc_refs_payload_keys_are_the_same_for_every_query_kind(doc_report) -> 
         "status",
         "detail",
         "message",
+        "fix",
         "checked",
         "defined_in",
         "ambiguous",
@@ -1044,7 +1045,7 @@ def test_not_configured_names_the_tool_the_tables_and_the_fix() -> None:
         "Fix: add [backend] with root, package and app."
     )
     assert body.payload == {
-        "schema_version": 2,
+        "schema_version": 3,
         "error": "not_configured",
         "message": body.text,
         "tables": ["backend"],

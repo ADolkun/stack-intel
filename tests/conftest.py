@@ -17,7 +17,7 @@ from typing import NoReturn
 
 import pytest
 
-from stack_intel import code_paths, provision, ts_bridge
+from stack_intel import code_paths, git_history, provision, ts_bridge
 
 REQUIRE_TOOLCHAIN_ENV = "STACK_INTEL_REQUIRE_TOOLCHAIN"
 
@@ -61,6 +61,13 @@ def pytest_configure(config: pytest.Config) -> None:
 def no_automatic_setup(monkeypatch: pytest.MonkeyPatch) -> None:
     """A test that finds no toolchain must not start an npm install; the tests of the install pass their own env."""
     monkeypatch.setenv(provision.NO_AUTO_ENV, "1")
+
+
+@pytest.fixture(autouse=True)
+def history_cache_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """The docs check keeps what git history answered in the user's cache; a test must not read or write it."""
+    cache = tmp_path_factory.mktemp("history-cache")
+    monkeypatch.setattr(git_history, "history_cache_dir", lambda: cache)
 
 
 @pytest.fixture
