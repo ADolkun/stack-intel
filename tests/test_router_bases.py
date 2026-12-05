@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import textwrap
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -627,39 +628,50 @@ def test_deeply_nested_expressions_are_a_parse_diagnostic(tmp_path: Path) -> Non
     assert [(d.kind, d.file) for d in model.diagnostics] == [("parse_failed", "pkg/deep.py")]
 
 
-def test_router_replay_branches_stay_linear() -> None:
-    """Every ``if`` and ``try`` copied the whole name state (10,000 assignments
-    took 6-12 s). ``nonlocal`` writes and per-branch bindings stay cheap too."""
+def _replay(source: str) -> None:
+    tree = ast.parse(source)
+    RouterBases(PyModule("pkg.r", Path("r.py"), "r.py", FileStamp(0, 0, 0, 0), tree, source, False))
 
-    def replay(source: str) -> None:
-        tree = ast.parse(source)
-        RouterBases(PyModule("pkg.r", Path("r.py"), "r.py", FileStamp(0, 0, 0, 0), tree, source, False))
 
-    for block in ("if x{i}:\n    pass\n", "try:\n    pass\nexcept E:\n    pass\n"):
-        scaling_check.assert_scales_linearly(
-            lambda n, block=block: "".join(f"x{i} = {i}\n" + block.format(i=i) for i in range(n)), replay, 2500
-        )
-    scaling_check.assert_scales_linearly(
-        lambda n: (
-            "from fastapi import APIRouter\ndef outer():\n    r = APIRouter()\n"
-            + "".join(
-                f"    def w{i}():\n        nonlocal r\n        r = APIRouter()\n"
-                f"    def h{i}():\n        @r.get('/a')\n        def a(): ...\n"
-                for i in range(n)
-            )
-        ),
-        replay,
-        3000,
+def _nonlocal_writes(n: int) -> str:
+    return "from fastapi import APIRouter\ndef outer():\n    r = APIRouter()\n" + "".join(
+        f"    def w{i}():\n        nonlocal r\n        r = APIRouter()\n"
+        f"    def h{i}():\n        @r.get('/a')\n        def a(): ...\n"
+        for i in range(n)
     )
-    for make in (
-        lambda n: "if a:\n    pass\n" + "".join(f"elif (y{i} := {i}):\n    r = 1\n" for i in range(n)),
-        lambda n: (
-            "try:\n"
-            + "".join(f"    z{i} = 1\n" for i in range(n))
-            + "".join(f"except E{i}:\n    w{i} = 1\n" for i in range(n))
-        ),
-    ):
-        scaling_check.assert_scales_linearly(make, replay, 2000)
+
+
+def _elif_walrus_chain(n: int) -> str:
+    return "if a:\n    pass\n" + "".join(f"elif (y{i} := {i}):\n    r = 1\n" for i in range(n))
+
+
+def _try_with_many_handlers(n: int) -> str:
+    return (
+        "try:\n"
+        + "".join(f"    z{i} = 1\n" for i in range(n))
+        + "".join(f"except E{i}:\n    w{i} = 1\n" for i in range(n))
+    )
+
+
+def _bindings_before(block: str) -> Callable[[int], str]:
+    return lambda n: "".join(f"x{i} = {i}\n" + block.format(i=i) for i in range(n))
+
+
+# Every ``if`` and ``try`` copied the whole name state (10,000 assignments took
+# 6-12 s). ``nonlocal`` writes and per-branch bindings stay cheap too. Each case
+# is its own test so the workers can run them side by side.
+@pytest.mark.parametrize(
+    ("make", "n"),
+    [
+        pytest.param(_bindings_before("if x{i}:\n    pass\n"), 2500, id="if"),
+        pytest.param(_bindings_before("try:\n    pass\nexcept E:\n    pass\n"), 2500, id="try"),
+        pytest.param(_nonlocal_writes, 3000, id="nonlocal"),
+        pytest.param(_elif_walrus_chain, 2000, id="elif"),
+        pytest.param(_try_with_many_handlers, 2000, id="try-except"),
+    ],
+)
+def test_router_replay_branches_stay_linear(make: Callable[[int], str], n: int) -> None:
+    scaling_check.assert_scales_linearly(make, _replay, n)
 
 
 # ── Events and contexts ─────────────────────────────────────────────────
