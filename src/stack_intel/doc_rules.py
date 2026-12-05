@@ -41,7 +41,17 @@ STAGE = "doc refs"
 # A failing status fails the check; every other status passes. Orphans and
 # unused ignore entries are file-level findings, not reference statuses.
 BROKEN_STATUSES = frozenset(
-    {"missing", "anchor_missing", "method_differs", "weak_param", "unmounted", "ambiguous", "wrong_file", "stale", "invalid_region"}
+    {
+        "missing",
+        "anchor_missing",
+        "method_differs",
+        "weak_param",
+        "unmounted",
+        "ambiguous",
+        "wrong_file",
+        "stale",
+        "invalid_region",
+    }
 )
 
 
