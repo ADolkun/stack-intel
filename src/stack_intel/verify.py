@@ -57,6 +57,7 @@ from stack_intel.file_reads import read_regular_file, read_regular_text
 from stack_intel.oracles import compare_facts
 from stack_intel.terminal import printable_lines
 from stack_intel.ts_bridge import (
+    NEUTRAL_DIR,
     HelperError,
     Toolchain,
     ToolchainUnavailable,
@@ -607,9 +608,10 @@ def run_oracle(runtime: Sequence[str], script: Path, args: Sequence[str]) -> Non
     """Run an oracle script; ``runtime`` is `Toolchain.runtime_argv`.
 
     An oracle runs the TypeScript compiler as a child, so it gets a session of
-    its own and a timeout kills both."""
+    its own and a timeout kills both. Like the helper, it is not started in the
+    repository, where Bun would read settings; its arguments are absolute paths."""
     try:
-        proc = run_in_own_session([*runtime, str(script), *args], timeout=ORACLE_TIMEOUT_S)
+        proc = run_in_own_session([*runtime, str(script), *args], timeout=ORACLE_TIMEOUT_S, cwd=str(NEUTRAL_DIR))
     except (OSError, subprocess.SubprocessError) as exc:
         raise CannotRun(f"{script.name} could not run ({type(exc).__name__}: {exc})") from exc
     if proc.returncode != 0:

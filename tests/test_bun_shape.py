@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from bun_env import PRELOAD_MARKER, bun_binary
+from bun_env import TRAP_MARKER, bun_binary, sprung
 from bun_shape import write_bun_shape
 from fixture_repo import GIT_ENV
 
@@ -258,12 +258,15 @@ def test_the_backend_side_is_untouched_by_the_runtime(shape: Shape) -> None:
     assert re.search(r"\| Facts helper, cold \| \d+ ms \(typescript \S+, bun \d+\.\d+\.\d+\) \|", summary)
 
 
-def test_the_repository_s_preload_and_env_reach_no_output(shape: Shape) -> None:
-    """The repository's ``bunfig.toml`` preload prints and its ``.env`` sets a
-    variable; neither may show in anything a command or a tool answers."""
+def test_the_repository_s_traps_stay_shut(shape: Shape) -> None:
+    """The repository has a ``bunfig.toml`` preload, ``.env`` files and a
+    ``tsconfig.json`` that maps every script to one of its own. None of its
+    code ran, and nothing of it shows in what a command or a tool answers."""
     assert (shape.repo / "bunfig.toml").is_file() and (shape.repo / "web" / "bunfig.toml").is_file()
+    assert "hijack.cjs" in (shape.repo / "tsconfig.json").read_text()
     text = shape.bun.text()
-    assert PRELOAD_MARKER not in text and "from-dotenv" not in text
+    assert TRAP_MARKER not in text and "from-dotenv" not in text
+    assert sprung(shape.repo) == [] and sprung(shape.repo / "web") == []
 
 
 def _without_timings(value: Any) -> Any:

@@ -419,6 +419,15 @@ def test_an_oracle_that_fails_to_run_cannot_run_and_names_its_exit_code(tmp_path
         verify.run_oracle([str(tmp_path / "missing")], script, [])
 
 
+def test_an_oracle_is_not_started_in_the_callers_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bun follows settings from the directory it is started in, and the caller's is the repository."""
+    script = tmp_path / "oracle.py"
+    script.write_text("import os, sys\nopen(sys.argv[1], 'w').write(os.getcwd())\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    verify.run_oracle([sys.executable], script, [str(tmp_path / "cwd.txt")])
+    assert (tmp_path / "cwd.txt").read_text() == str(ts_bridge.NEUTRAL_DIR)
+
+
 def test_a_python_definition_that_is_not_a_code_word_of_its_file_is_reported() -> None:
     rows = [
         SimpleNamespace(language="python", file="a.py", name="present"),

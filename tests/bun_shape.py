@@ -144,8 +144,9 @@ FILES = {
 
 
 def write_bun_shape(root: Path) -> Path:
-    """Write the repository. Bun's traps (a printing preload, a ``.env``) sit at
-    the root, where the helper runs, and in ``web/``, where the project's own are."""
+    """Write the repository. Bun's traps sit at the root, where the commands are
+    run, and in ``web/``, where the project's own settings are and whose
+    ``tsconfig.json`` is the frontend's."""
     files = {
         **FILES,
         ".stack-intel/config.toml": CONFIG,
@@ -158,5 +159,5 @@ def write_bun_shape(root: Path) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     write_bun_traps(root)
-    write_bun_traps(root / "web")
+    write_bun_traps(root / "web", paths=None)
     return root

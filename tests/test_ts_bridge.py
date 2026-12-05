@@ -456,7 +456,7 @@ def test_run_helper_sends_request_over_stdin(tmp_path: Path) -> None:
     assert out == {"protocol": 1, "mode": "facts", "files": []}
     [call] = run.calls
     assert call["cmd"] == ["/usr/local/bin/node", str(ts_bridge.HELPER)]
-    assert call["timeout"] == 7 and call["cwd"] == str(tmp_path)
+    assert call["timeout"] == 7 and call["cwd"] == str(ts_bridge.NEUTRAL_DIR)
     sent = json.loads(call["input"])
     assert sent == {"files": ["/x.tsx"], "protocol": 1, "mode": "facts", "typescript_dir": str(tmp_path / "typescript")}
     assert call["creationflags"] == 0
@@ -784,13 +784,15 @@ class TestRuntimeDiscovery:
     def test_the_probe_runs_in_the_tools_directory_not_the_callers_or_the_repository(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Bun would run a ``bunfig.toml`` preload and load ``.env`` from the probe's working directory."""
+        """Bun would run a ``bunfig.toml`` preload, load ``.env`` and follow a
+        ``tsconfig.json`` from the probe's working directory or above it, and the
+        tool itself can be installed inside the repository."""
         repo = _fake_repo(tmp_path)
         monkeypatch.chdir(repo)
         run = _fake_run(stdout=BUN_PROBE)
         ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_on_path(bun="/opt/bun/bin/bun"), run=run)
-        assert run.calls[0]["cwd"] == str(ts_bridge.TOOL_DIR)
-        assert not (ts_bridge.TOOL_DIR / "bunfig.toml").exists() and not (ts_bridge.TOOL_DIR / ".env").exists()
+        assert run.calls[0]["cwd"] == str(ts_bridge.NEUTRAL_DIR)
+        assert ts_bridge.NEUTRAL_DIR.parent == ts_bridge.NEUTRAL_DIR, "nothing is above it"
 
     @pytest.mark.parametrize(
         "printed,kind,version",
@@ -882,7 +884,8 @@ class TestRunningUnderBun:
 
     def test_bun_is_told_not_to_read_the_repository_it_runs_in(self, tmp_path: Path) -> None:
         """Without the flags Bun runs the repository's ``bunfig.toml`` preload, loads its
-        ``.env``, and downloads a package an import does not find."""
+        ``.env``, runs the file its ``tsconfig.json`` maps the helper's path to, and
+        downloads a package an import does not find."""
         run = _fake_run(stdout=_ok_response())
         ts_bridge.run_helper(self._bun(tmp_path), "facts", {}, timeout_s=7, run=run)
         [call] = run.calls
@@ -891,11 +894,25 @@ class TestRunningUnderBun:
             "--no-env-file",
             "--no-install",
             f"--config={ts_bridge.BUNFIG_EMPTY}",
+            f"--tsconfig-override={ts_bridge.TSCONFIG_EMPTY}",
             str(ts_bridge.HELPER),
         ]
-        assert call["cwd"] == str(tmp_path), "the helper still runs in the repository"
         assert ts_bridge.BUNFIG_EMPTY.is_file()
         assert [line for line in ts_bridge.BUNFIG_EMPTY.read_text().splitlines() if not line.startswith("#")] == []
+        settings = [line for line in ts_bridge.TSCONFIG_EMPTY.read_text().splitlines() if not line.startswith("//")]
+        assert settings == ["{}"]
+        assert ts_bridge.TSCONFIG_EMPTY == ts_bridge.HELPER.with_name("tsconfig.json"), (
+            "under that name it is also the nearest one for the helper's own files"
+        )
+
+    @pytest.mark.parametrize("kind", ["node", "bun"])
+    def test_the_helper_is_started_outside_the_repository(self, tmp_path: Path, kind: ts_bridge.RuntimeKind) -> None:
+        """Settings Bun follows from the working directory upwards cannot be the
+        repository's when the helper is not started there, under either runtime."""
+        run = _fake_run(stdout=_ok_response())
+        toolchain = dataclasses.replace(_available_toolchain(tmp_path), runtime_kind=kind, repo_root=tmp_path)
+        ts_bridge.run_helper(toolchain, "facts", {}, timeout_s=7, run=run)
+        assert run.calls[0]["cwd"] == str(ts_bridge.NEUTRAL_DIR) != str(tmp_path)
 
     def test_node_gets_no_flags(self, tmp_path: Path) -> None:
         assert _available_toolchain(tmp_path).runtime_argv() == ["/usr/local/bin/node"]

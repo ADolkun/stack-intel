@@ -38,3 +38,5 @@ echo '{"protocol": 1, "mode": "facts", "typescript_dir": "'"$TS_DIR"'",
        "files": ["'"$PWD"'/frontend/components/ItemList.tsx"], "snippet_max": 500, "signature_max": 200}' \
   | node "$HELPER"   # or: bun "$HELPER"
 ```
+
+Bun reads settings from the directory it is started in (see [Which runtime](install.md#which-runtime)), so in a repository you do not trust, run it the way the tool does: from another directory, with `bun --no-env-file --no-install --config=<empty file> --tsconfig-override=<empty file> "$HELPER"`. The request's paths are absolute either way.

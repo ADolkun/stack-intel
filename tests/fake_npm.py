@@ -72,7 +72,7 @@ class FakeInstaller:
 
     def __call__(self, cmd, **kwargs):
         if cmd[0] == self.runtime and cmd[1] == "--print":
-            assert kwargs["cwd"] == str(ts_bridge.TOOL_DIR), "the probe runs in the tool's directory"
+            assert kwargs["cwd"] == str(ts_bridge.NEUTRAL_DIR), "the probe runs in no directory of the repository"
             return SimpleNamespace(returncode=0, stdout=self.probe_out, stderr=b"")
         bun = cmd[1] == "install" or (cmd[1] == "--version" and Path(cmd[0]).name != "npm")
         if cmd[1] == "--version":

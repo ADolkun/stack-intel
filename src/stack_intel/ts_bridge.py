@@ -34,9 +34,19 @@ from stack_intel.code_paths import FileStamp, rel_posix
 TOOL_DIR = Path(__file__).resolve().parent
 HELPER_DIR = TOOL_DIR / "ts"
 HELPER = HELPER_DIR / "helper.cjs"
-# Bun reads `bunfig.toml` from the working directory, which for the helper is the
-# analyzed repository; `--config` with this empty file is how it is told not to.
+# Bun reads `bunfig.toml` from its working directory; `--config` with this empty
+# file is how it is told not to.
 BUNFIG_EMPTY = HELPER_DIR / "bunfig-empty.toml"
+# Bun applies the `paths` of the `tsconfig.json` or `jsconfig.json` it finds in its
+# working directory, or above it or above a script, to the script it is asked to
+# run and to what that imports; `--tsconfig-override` with this empty file is how
+# it is told not to. Lying beside the helper, it is also the nearest one there.
+TSCONFIG_EMPTY = HELPER_DIR / "tsconfig.json"
+# Where the runtime is started: a directory the analyzed repository cannot put a
+# file in or above, even when the tool is installed inside it (a `.venv`).
+NEUTRAL_DIR = Path(TOOL_DIR.anchor)
+# Tells a script which process started it, so that it can end when that one is gone.
+PARENT_PID_ENV = "STACK_INTEL_PARENT_PID"
 
 TS_DIR_ENV = "STACK_INTEL_TYPESCRIPT_DIR"  # optional override; a relative value is taken from the repo root
 CACHE_ENV = "STACK_INTEL_CACHE_DIR"
@@ -149,7 +159,7 @@ class Toolchain:
     lockfile_typescript_version: str | None  # the packaged ts/package-lock.json
     problem: ToolchainProblem | None
     warnings: tuple[str, ...]
-    # The helper runs with this as its working directory.
+    # The repository the probe was made for: relative settings were taken from it.
     repo_root: Path | None = None
     # The compiler file the helper loads, as stat facts: a same-version
     # reinstall or a patched compiler changes it (`compiler_stamp`).
@@ -172,15 +182,25 @@ class Toolchain:
     def runtime_argv(self) -> list[str]:
         """The command that runs a script under the runtime, up to the script's path.
 
-        Bun, unlike Node, reads the working directory: it runs the ``preload``
-        of a ``bunfig.toml`` there, loads ``.env``, and downloads a package an
-        import does not find. The flags turn all three off, so the analyzed
-        repository's code and settings stay out of the run under either runtime.
-        Raises ``ToolchainUnavailable`` without a probed runtime."""
+        Bun, unlike Node, reads its surroundings: it runs the ``preload`` of a
+        ``bunfig.toml`` in the working directory, loads ``.env`` files there,
+        resolves the script and its imports through the ``paths`` of a
+        ``tsconfig.json`` or ``jsconfig.json`` there or above (which can name
+        another file to run instead), and downloads a package an import does
+        not find. The flags turn all four off, so the analyzed repository's
+        code and settings stay out of the run under either runtime, whatever
+        the working directory. Raises ``ToolchainUnavailable`` without a
+        probed runtime."""
         if self.runtime is None or self.runtime_kind is None:
             raise ToolchainUnavailable(incomplete_toolchain_problem(self))
         if self.runtime_kind == "bun":
-            return [self.runtime, "--no-env-file", "--no-install", f"--config={BUNFIG_EMPTY}"]
+            return [
+                self.runtime,
+                "--no-env-file",
+                "--no-install",
+                f"--config={BUNFIG_EMPTY}",
+                f"--tsconfig-override={TSCONFIG_EMPTY}",
+            ]
         return [self.runtime]
 
     def stamp(self) -> tuple[str, ...]:
@@ -312,9 +332,10 @@ def _run_runtime_probe(
     """Ask the binary which runtime and version it is, and check the minimum.
 
     One command that Node and Bun both accept, because which of them this is
-    is the question. It runs in the tool's own directory, never the caller's or
-    the repository's: Bun would run a ``bunfig.toml`` preload and load ``.env``
-    from there, and the flags that stop it are ones Node rejects."""
+    is the question. It runs in ``NEUTRAL_DIR``, never the caller's directory
+    or the repository's: Bun would run a ``bunfig.toml`` preload, load ``.env``
+    and follow a ``tsconfig.json`` from there, and the flags that stop it are
+    ones Node rejects."""
 
     def failed(cause: str) -> tuple[None, None, ToolchainProblem]:
         message = f"{where}: could not tell which JavaScript runtime it is ({cause}); expected Node.js or Bun"
@@ -325,7 +346,7 @@ def _run_runtime_probe(
             [runtime, *_PROBE_ARGS],
             capture_output=True,
             timeout=RUNTIME_PROBE_TIMEOUT_S,
-            cwd=str(TOOL_DIR),
+            cwd=str(NEUTRAL_DIR),
             check=False,
             creationflags=_creationflags(),
         )
@@ -563,8 +584,7 @@ def _find_runtime(
     must name an executable file, either as a path (a relative one is taken
     relative to ``repo_root``, like ``$STACK_INTEL_TYPESCRIPT_DIR``) or as a command
     found on PATH. Without it, ``node`` on PATH is taken before ``bun``. The path
-    is absolute because the helper runs with ``repo_root`` as its working
-    directory, not the caller's."""
+    is absolute because the runtime is not started in the caller's directory."""
     override = env.get(NODE_ENV, "")
     if not override:
         found = which("node") or which("bun")
@@ -703,15 +723,12 @@ def run_helper(
         data = json.dumps(payload, ensure_ascii=True).encode("ascii")
     except _ENCODE_ERRORS as exc:
         raise HelperError(mode, "write request", f"{type(exc).__name__}: {exc}") from exc
-    # The helper's protocol needs the repository as the working directory;
-    # `runtime_argv` is what keeps Bun from reading settings and code there.
-    cwd = toolchain.repo_root if toolchain.repo_root is not None else TOOL_DIR
     try:
         proc = run(
             [*toolchain.runtime_argv(), str(HELPER)],
             input=data,
             timeout=timeout_s,
-            cwd=str(cwd),
+            cwd=str(NEUTRAL_DIR),
             creationflags=_creationflags(),
         )
     except subprocess.TimeoutExpired as exc:

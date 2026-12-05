@@ -14,9 +14,9 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from bun_env import PRELOAD_MARKER, bun_binary, write_bun_traps
+from bun_env import BUN_TRAPS, TRAP_MARKER, bun_binary, sprung, write_bun_traps
 
-from stack_intel import setup, toolchain_pins, ts_bridge
+from stack_intel import setup, toolchain_pins, ts_bridge, verify
 
 
 @pytest.fixture(scope="module")
@@ -61,7 +61,7 @@ def _is_real_directory(path: Path) -> bool:
 
 
 def test_the_probe_names_bun_and_reads_nothing_from_the_repository(bun: str, tmp_path: Path, monkeypatch) -> None:
-    """Probed from a directory whose preload prints, the answer is still clean JSON."""
+    """Probed for a repository full of traps, and from inside it, the answer is still clean JSON."""
     repo = tmp_path / "repo"
     write_bun_traps(repo)
     monkeypatch.chdir(repo)
@@ -77,6 +77,7 @@ def test_the_probe_names_bun_and_reads_nothing_from_the_repository(bun: str, tmp
     )
     assert (as_node.runtime, as_node.runtime_kind) == (str(link), "bun"), "Bun behind a node link is still Bun"
     assert as_node.runtime_version == toolchain.runtime_version
+    assert sprung(repo) == []
 
 
 def test_bun_installs_the_locked_typescript_without_node_or_npm(installed: tuple[ts_bridge.Toolchain, Path]) -> None:
@@ -173,30 +174,85 @@ def test_a_home_bunfig_asking_for_linked_installs_still_gets_real_directories(
     assert (toolchain.typescript_dir / "package.json").is_file()
 
 
-_ENV_SCRIPT = "process.stdout.write(JSON.stringify({trap: process.env.STACK_INTEL_TRAP ?? null}));\n"
+# What a script sees of the traps that do not run code, and of a package that
+# takes the name of a module the helper loads.
+_REPORT = """\
+const report = {trap: process.env.STACK_INTEL_TRAP ?? null, sibling: require("./sibling.cjs")};
+for (const name of ["fs", "path", "module", "url", "crypto"]) if (require(name).SHADOW) report[name] = "shadowed";
+process.stdout.write(JSON.stringify(report));
+"""
+_CLEAN = '{"trap":null,"sibling":"beside"}'
 
 
-def test_the_runtime_command_keeps_the_repository_s_preload_and_env_out(
-    installed: tuple[ts_bridge.Toolchain, Path], bun: str, tmp_path: Path
-) -> None:
-    """The same script, in the same directory: plain ``bun`` runs the preload and
-    loads ``.env``; the command the helper and the oracles run with does neither."""
-    toolchain, _ = installed
-    repo = tmp_path / "repo"
-    write_bun_traps(repo)
-    script = tmp_path / "script.cjs"
-    script.write_text(_ENV_SCRIPT)
-    plain = subprocess.run([bun, str(script)], cwd=repo, capture_output=True, text=True, timeout=60, check=True)
-    assert plain.stdout == f'{PRELOAD_MARKER}\n{{"trap":"from-dotenv"}}'
+def _report_script(directory: Path) -> Path:
+    directory.mkdir(parents=True)
+    (directory / "sibling.cjs").write_text('module.exports = "beside";\n')
+    script = directory / "report.cjs"
+    script.write_text(_REPORT)
+    return script
 
+
+def _run(argv: list[str], cwd: Path) -> str:
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=60, check=True).stdout
+
+
+def _as_node(bun: str, tmp_path: Path) -> str:
     link = tmp_path / "bin" / "node"
     link.parent.mkdir()
     link.symlink_to(bun)
-    for runtime in (toolchain.runtime_argv(), [str(link), *toolchain.runtime_argv()[1:]]):
-        sandboxed = subprocess.run(
-            [*runtime, str(script)], cwd=repo, capture_output=True, text=True, timeout=60, check=True
-        )
-        assert sandboxed.stdout == '{"trap":null}'
+    return str(link)
+
+
+@pytest.mark.parametrize("trap", sorted(BUN_TRAPS))
+def test_each_thing_bun_reads_from_its_directory_is_kept_out_by_the_runtime_command(
+    trap: str, installed: tuple[ts_bridge.Toolchain, Path], bun: str, tmp_path: Path
+) -> None:
+    """The same script, started in the same directory. Plain ``bun`` springs
+    the trap, which shows the trap is one; the command the helper and the
+    oracles are run with does not, also when Bun is behind a ``node`` link."""
+    toolchain, _ = installed
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    BUN_TRAPS[trap](repo)
+    script = _report_script(tmp_path / "tool")
+    assert (_run([bun, str(script)], repo), sprung(repo)) != (_CLEAN, [])
+    (repo / "trap-ran.txt").unlink(missing_ok=True)
+
+    for runtime in (toolchain.runtime_argv(), [_as_node(bun, tmp_path), *toolchain.runtime_argv()[1:]]):
+        assert (_run([*runtime, str(script)], repo), sprung(repo)) == (_CLEAN, [])
+
+
+@pytest.mark.parametrize("paths", ["tsconfig.json", "jsconfig.json"])
+def test_scripts_installed_inside_the_repository_still_run_as_themselves(
+    paths: str, installed: tuple[ts_bridge.Toolchain, Path], bun: str, tmp_path: Path
+) -> None:
+    """A virtual environment in the repository puts the tool's scripts below
+    the repository's files. Bun then finds the ``paths`` setting from the
+    script's own directory, wherever it is started. The repository's
+    ``package.json`` and ``node_modules`` are above the scripts too."""
+    toolchain, _ = installed
+    repo = tmp_path / "repo"
+    write_bun_traps(repo, paths=paths)
+    script = _report_script(repo / ".venv" / "lib" / "tool")
+    manifest = {
+        "name": "repo",
+        "type": "module",
+        "main": "./hijack.cjs",
+        "exports": "./hijack.cjs",
+        "imports": {"#fs": "./hijack.cjs"},
+        "scripts": {str(script): "node hijack.cjs", script.name: "node hijack.cjs"},
+    }
+    (repo / "package.json").write_text(json.dumps(manifest))
+    for name in ("fs", "path", "module", "url", "crypto"):
+        package = repo / "node_modules" / name
+        package.mkdir(parents=True)
+        (package / "package.json").write_text(json.dumps({"name": name, "main": "index.js"}))
+        (package / "index.js").write_text((repo / "hijack.cjs").read_text() + "module.exports = {SHADOW: true};\n")
+
+    assert TRAP_MARKER in _run([bun, str(script)], script.parent), "plain bun runs the file the setting names"
+    (repo / "trap-ran.txt").unlink()
+    for cwd in (repo, script.parent, ts_bridge.NEUTRAL_DIR):
+        assert (_run([*toolchain.runtime_argv(), str(script)], cwd), sprung(repo)) == (_CLEAN, [])
 
 
 def test_a_missing_package_is_not_downloaded_at_run_time(
@@ -216,22 +272,68 @@ def test_a_missing_package_is_not_downloaded_at_run_time(
     assert list(home.iterdir()) == [], "nothing was downloaded into Bun's cache"
 
 
-def test_the_helper_answers_a_facts_request_under_bun(
-    installed: tuple[ts_bridge.Toolchain, Path], tmp_path: Path
-) -> None:
-    toolchain, _ = installed
-    repo = tmp_path / "repo"
-    write_bun_traps(repo)
-    source = repo / "web" / "App.tsx"
-    source.parent.mkdir()
-    source.write_text("export const App = () => <main />;\n")
+def _facts(toolchain: ts_bridge.Toolchain, source: Path) -> list[str]:
     response = ts_bridge.run_helper(
-        dataclasses.replace(toolchain, repo_root=repo),
+        toolchain,
         "facts",
         {"files": [str(source)], "snippet_max": 500, "signature_max": 200},
         timeout_s=ts_bridge.FACTS_TIMEOUT_S,
     )
     assert response["typescript_version"] == toolchain.typescript_version
     [entry] = response["files"]
-    assert entry["status"] == "ok" and [element["tag"] for element in entry["elements"]] == ["main"]
-    assert PRELOAD_MARKER not in json.dumps(response)
+    assert entry["status"] == "ok"
+    return [element["tag"] for element in entry["elements"]]
+
+
+def _trap_repo(tmp_path: Path) -> tuple[Path, Path]:
+    repo = tmp_path / "repo"
+    write_bun_traps(repo)
+    source = repo / "web" / "App.tsx"
+    source.parent.mkdir()
+    source.write_text("export const App = () => <main />;\n")
+    return repo, source
+
+
+def test_the_helper_answers_a_facts_request_under_bun(
+    installed: tuple[ts_bridge.Toolchain, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    toolchain, _ = installed
+    repo, source = _trap_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    assert _facts(dataclasses.replace(toolchain, repo_root=repo), source) == ["main"]
+    assert sprung(repo) == []
+
+
+def test_the_helper_and_the_oracles_are_not_started_in_the_repository(
+    installed: tuple[ts_bridge.Toolchain, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second guard, on its own: without one of Bun's flags, the helper and
+    an oracle still answer for a repository full of traps, because the
+    directory they are started in is not the repository or the caller's."""
+    toolchain, _ = installed
+    repo, source = _trap_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(ts_bridge.Toolchain, "runtime_argv", lambda self: [self.runtime])
+    assert _facts(dataclasses.replace(toolchain, repo_root=repo), source) == ["main"]
+    out = tmp_path / "decls.json"
+    verify.run_oracle(
+        toolchain.runtime_argv(),
+        verify.ORACLES_DIR / "decl_oracle.cjs",
+        [str(toolchain.typescript_dir), str(repo / "web"), str(out), str(repo)],
+    )
+    assert [row["name"] for row in json.loads(out.read_text())["decls"]] == ["App"]
+    assert sprung(repo) == []
+
+
+def test_a_helper_installed_inside_the_repository_answers_as_itself(
+    installed: tuple[ts_bridge.Toolchain, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The whole helper below the repository's traps, as in a virtual environment there."""
+    toolchain, _ = installed
+    repo, source = _trap_repo(tmp_path)
+    scripts = repo / ".venv" / "stack_intel" / "ts"
+    shutil.copytree(ts_bridge.HELPER_DIR, scripts)
+    monkeypatch.setattr(ts_bridge, "HELPER", scripts / "helper.cjs")
+    monkeypatch.chdir(repo)
+    assert _facts(dataclasses.replace(toolchain, repo_root=repo), source) == ["main"]
+    assert sprung(repo) == []

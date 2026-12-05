@@ -1,0 +1,5 @@
+// Empty on purpose. The TypeScript helper runs as `bun --tsconfig-override=<this file>`, so Bun does
+// not apply the `paths` of a tsconfig.json or jsconfig.json of the repository being analyzed, which
+// can name another file to run in place of the helper. It is also the nearest tsconfig.json for the
+// scripts beside it, wherever the package is installed.
+{}
