@@ -22,7 +22,7 @@ Two file-level findings complete the list: `orphaned doc` for a doc matching the
 
 **Catch-all routes.** A route that starts with a catch-all (a single-page app's `/{full_path:path}`, or a parameter then catch-alls, also after a configured `route_prefixes` entry) serves almost any path, so it takes no part in matching a route mention; routes with a literal before the catch-all (`/files/{p:path}`) match as usual. Only when no other route fits does the catch-all decide: with a compatible method (or none) the mention is `not_checked` (`served only by the catch-all GET /{full_path:path}, which serves any path`), and with another method it is `route not found` (`no route but the catch-all GET /{full_path:path} takes this path, and it serves only GET`), since the server answers 405. Before, a mention without the app's prefix, or with a wrong method, matched the catch-all and failed as `route method differs`.
 
-**Statuses.** A reference that fails is `missing`, `anchor_missing`, `method_differs`, `weak_param`, `unmounted` or `ambiguous` (a `.../tail` that several live routes or pages end with). Every other status passes: `ok`; `prefix` and `suffix` (a bare path that is the start or the end of a live route, or a `.../tail` that ends one); `frontend` (a frontend page, route handler or public file); `framework` (`/docs`, `/redoc`, `/openapi.json`); `local_only`; `ignored`; `skipped` (external, placeholder or example); `not_checked`; `unresolved`.
+**Statuses.** A reference that fails is `missing`, `anchor_missing`, `method_differs`, `weak_param`, `unmounted` or `ambiguous` (a `.../tail` that several live routes or pages end with), or one of the two [generated region](#generated-regions) statuses, `stale` and `invalid_region`. Every other status passes: `ok`; `prefix` and `suffix` (a bare path that is the start or the end of a live route, or a `.../tail` that ends one); `frontend` (a frontend page, route handler or public file); `framework` (`/docs`, `/redoc`, `/openapi.json`); `local_only`; `ignored`; `skipped` (external, placeholder or example); `not_checked`; `unresolved`.
 
 **What git sees.** A file exists for the check when git tracks it or lists it as untracked and not ignored. A tracked file deleted from the work tree but not staged does not exist. The listing also runs inside every initialized submodule, each with its own ignore rules, and with `core.ignorecase=false`, so it matches case-sensitively as on a Linux CI checkout. Symbols, code words, backend routes, frontend pages, diagnostics and route limitations that come from an untracked or ignored file are ignored, so a local run gives CI's verdict. A git-visible symlink is read through to its target when that is a regular file inside the repository. One that is dangling (into a submodule that is not checked out, or into ignored build output), points outside the repository, or names a FIFO, a device or a directory has no content in the checkout and is not a run diagnostic: as a doc or code file it adds no words, definitions or references, and the references that depend on its content (an anchor in it, a command its definition file would define) are `not_checked`. A doc or code file over 64 MiB is a `read_failed` diagnostic.
 
@@ -51,6 +51,8 @@ Two file-level findings complete the list: `orphaned doc` for a doc matching the
 | `route not specific` | `qualify it: <the routes or pages that end that way>` |
 | `symbol not found` | `removed in <sha>, which added <name>; check whether the mention should name <name>` (a close name is a hint, not a proven rename), `removed in <sha> (<date>); remove the mention`, `did you mean <a> or <b>?`, else `remove the mention, or ignore it with a reason in [[docs.ignore]]` |
 | `command not found` | `did you mean make lint?` for the closest name the runner defines, else `define <name> in <file>, or remove the mention` |
+| `stale generated text` | `run stack-intel doc-sync` |
+| `invalid generated region` | the marker's own fix: `add <!-- stack-intel:end agents --> after its text`, `close the region at line <n> with <!-- stack-intel:end <kind> --> first`, `write <!-- stack-intel:end <kind> -->`, or for an unknown kind `stack-intel <version> knows: agents; a newer stack-intel may know <kind>. Upgrade stack-intel, or change the kind` |
 | `orphaned doc` | `link <doc> from <root> or from a page reachable from it` |
 | `unused ignore entry` | `delete the [[docs.ignore]] entry #<n>` |
 
@@ -63,6 +65,25 @@ $ stack-intel doc-check
 docs/items.md:7: route not found: POST /items/import (only /api/items/{item_id} fits, by a word in a parameter). Fix: only /api/items/{item_id} fits, by filling {item_id} with a word; write a value or the template
 doc-check: 1 finding in 2 docs (7 references, 6 checked); 0 agent files (0 references, 0 findings)
 ```
+
+## Generated regions
+
+A doc can hold text that stack-intel writes. The text between two marker comments is a region, and `doc-check` fails when it differs from what `doc-sync` would write there:
+
+```markdown
+<!-- stack-intel:begin agents -->
+...generated lines...
+<!-- stack-intel:end agents -->
+```
+
+- **Markers.** `<!-- stack-intel:begin <kind> [arguments] -->` and `<!-- stack-intel:end <kind> -->`, each an HTML comment alone on its line, at the start of the line and outside lists and quotes. A marker in a code fence or an indented code block is text. Regions do not nest.
+- **Kinds.** `agents`, the routing block of [the agent texts](agents.md#the-routing-block), which takes no arguments. Any doc in scope may hold one.
+- **States.** One `region` reference per region, at its begin marker. `ok`: the text between the markers equals the generated text, compared after line ends are normalized (so CRLF files pass). `stale`: it differs, which fails with the fix `run stack-intel doc-sync`. `invalid_region`: a nested, unbalanced or mismatched pair, an end marker with arguments, an unknown kind or argument, a marker that is indented or inside a list, or an unknown verb; each fails with the fix for that marker. An unknown kind is reported with this version's kinds, because a repository pinned to an older stack-intel will meet kinds a newer one writes.
+- **References inside a region are not extracted.** The region is compared as a whole; its links, code spans and fences are not checked one by one. Its headings still count as anchors.
+- **Card files.** `.stack-intel/agent-card.md` and `.stack-intel/agent-card-subagent.json` are generated whole files. When git sees one, it is a `region` reference of its own (line 1), `stale` when its text differs. A card file that is not there is not a finding; `doc-sync` creates it.
+- **Kinds nothing is generated for.** A region of a kind this repository's config yields no text for is not compared.
+
+`doc-sync` is the one command that writes docs; see [Commands](commands.md#doc-sync).
 
 ## Agent instruction files
 

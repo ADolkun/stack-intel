@@ -8,6 +8,7 @@ Every command takes `--repo-root PATH` (default: the git work tree containing th
 | `mcp` | Serve the [tools](tools.md) over stdio. | |
 | `setup` | Install the [TypeScript](install.md#install-and-launch) the frontend analysis needs: an explicit prewarm, for CI. Other commands and the MCP server install it on first use. | 0, 1 failed |
 | `doc-check [--json]` | Check the [docs](docs-check.md) and the agent instruction files against the code. Without `[docs]` it checks the agent files only. | 0 no findings, 1 findings, 2 could not run, incomplete, or nothing to check |
+| `doc-sync [DOC …] [--check]` | Write what stack-intel generates: the [generated regions](docs-check.md#generated-regions) of the docs in scope and of the agent instruction files, and the two [agent cards](agents.md#the-agent-cards). See [`doc-sync`](#doc-sync). | 0 current or written, 1 `--check` found something stale, 2 a target was refused or it could not run |
 | `verify [CHECK …]` | Check the analyzers against each other and against the source; see [Verification](verification.md). Its `library-capture` check starts the app. A check whose tables the config lacks is skipped. | 0 passed, 1 a check failed, 2 a check could not run, or every check was skipped |
 | `summary` | Markdown counts and coverage of the analysis, one table per analyzer. A section whose tables the config lacks prints `Skipped`. | 0, 1 a section failed |
 | `runtime-check [--python PYTHON] [--set K=V …] [--env-file FILE]` | Compare the static route analysis with the running app. Needs `[backend]`. | 0, 1 unexplained difference, 2 could not run or no `[backend]` |
@@ -30,6 +31,17 @@ The `dump` commands are for checking an analyzer by hand; their JSON is the same
 | 2 | The check could not run (an interpreter older than the backend's, a git failure, an invalid config, an analyzer error, with the traceback for an internal error), there is nothing to check (no `[docs]` and no agent files: `doc-check: .stack-intel/config.toml has no [docs] table and there are no agent files to check`), or the report is incomplete (a doc or code file could not be read, decoded or parsed, or the app did not resolve), with or without findings, because an incomplete report can hide findings. A diagnostic of an untracked or ignored file does not count, because CI's checkout has no such file. |
 
 What it checks and how to fix a finding: [Docs check](docs-check.md).
+
+### doc-sync
+
+`doc-sync` is the one command that writes docs, and it writes only the text between the markers of a generated region and the two card files. Without arguments it syncs the card files (`.stack-intel/agent-card.md` and `.stack-intel/agent-card-subagent.json`) and every region in the docs in scope and the agent instruction files. A `DOC` is a repository-relative path of a Markdown file whose regions to sync, or of a card file; only the named files are synced.
+
+- **Output.** Silent when everything is current. Each file it writes is one line, `<path>: updated <what>`. With `--check` nothing is written, and each stale part is one line on standard output, `<path>:<line>: stale generated <what>. Fix: run stack-intel doc-sync`, with exit code 1. A refusal is one line on standard error with its fix, and exit code 2.
+- **Idempotent.** The generated text is the same on every run: a second `doc-sync` writes nothing.
+- **Never outside its targets.** It does not create markers: put `<!-- stack-intel:begin agents -->` and `<!-- stack-intel:end agents -->` on lines of their own where the block belongs (without an `agents` region in `AGENTS.md` or `CLAUDE.md`, it says so on standard error). A file keeps its mode, byte-order mark, line ends and final newline. A file's other bytes are not touched.
+- **Refused.** A target that is not a regular file inside the repository (a symlink that leaves it, a FIFO, a device), a file that is not UTF-8 or has line ends other than LF and CRLF, and a doc with an invalid region. The others are still synced. A symlink that leads to another file inside the repository (`CLAUDE.md` to `AGENTS.md`) updates that file once.
+- **Atomic.** The new content goes to a temporary file in the same directory and replaces the target only if the target still holds what was read; a file that changed meanwhile is left as it is (exit code 2, run it again).
+- **Budgets.** A card or the block over its size budget (see [Agents](agents.md#sizes)) is written, with a warning on standard error that names the cause, normally a long `[agents] launcher`.
 
 **Running the TypeScript helper by hand.** When a tool reports `helper_failed`, run the helper to see the full error. It reads one JSON request on standard input and writes one JSON document on standard output (the protocol is in `ts_bridge.py` and `result_types.py`). The path is `stack_intel.ts_bridge.HELPER`; the TypeScript directory is the one `status` reports. The helper runs under Node or Bun:
 

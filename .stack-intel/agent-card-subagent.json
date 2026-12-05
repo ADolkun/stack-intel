@@ -1,0 +1,6 @@
+{
+  "hookSpecificOutput": {
+    "hookEventName": "SubagentStart",
+    "additionalContext": "stack-intel answers what grep and LSP cannot:\n- Docs and agent files vs the code: `stack-intel doc-check`.\n- Docs a change touches: `stack-intel doc-impact`.\n- Known identifier or literal: `rg`."
+  }
+}

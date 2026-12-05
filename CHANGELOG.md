@@ -20,9 +20,14 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - In an agent file a symbol the project does not define is `unresolved`, not a finding, unless it is `Class.attr` of a project class: `WebFetch`, `PreToolUse`, `Intl.NumberFormat`, `useSonner()` and `<Toaster />` name the agent's tools or other projects. A path in a sample comment quoted in an agent file (`` `// Lock order: see docs/locks.md` ``) is not judged.
 - A `[docs]` table with only `[[docs.rules]]` and `[[docs.ignore]]` entries needs no `scope` and means "agent files only".
 - A symlinked `.claude/rules` is followed for references: the Markdown files under its target are checked, each real file once.
+- Generated agent texts. One registry of the questions stack-intel and LSP answer renders a routing block for `AGENTS.md`, a session card and a subagent card (`.stack-intel/agent-card.md`, `.stack-intel/agent-card-subagent.json`) and the MCP server instructions, whose first 512 characters name every tool. Navigation stays with LSP, and the texts say so. See [Agents](docs/agents.md).
+- `doc-sync [DOC …] [--check]` writes the text between `<!-- stack-intel:begin agents -->` and `<!-- stack-intel:end agents -->` and the two card files, atomically, and nothing else: it keeps a file's mode, BOM, line ends and final newline, and refuses a symlink that leaves the repository, a non-regular file, non-UTF-8 text and an invalid region. A second run changes nothing.
+- `doc-check` reports a generated region or card file that differs from what `doc-sync` writes as `stale` (fix: `run stack-intel doc-sync`), and a malformed marker pair as `invalid_region`, with the fix. References inside a region are not extracted. See [Generated regions](docs/docs-check.md#generated-regions).
+- `[agents] launcher` sets the command prefix the generated texts show (default `stack-intel`).
 
 ### Changed
 
+- The MCP server instructions are generated from the config: they open with a question to tool map, name every tool in the first 512 characters, and say what stays with LSP. Each tool description now opens with the question it answers.
 - A config without `[docs]` now checks the references in its agent instruction files too, not only their structure: a stale path or command in `AGENTS.md` is a finding. The summary line counts them (`agent files (R references, F findings)`).
 - The TypeScript helper uses TypeScript's async API, so it also runs under Bun. A file whose parse ends the compiler process is still `parse_failed`; its error now reads `the compiler process exited (code 2)`, with the exit code or the signal.
 - The docs check `scripts` is renamed `commands`, and the reference kind `script` is renamed `command`. A config that still uses the old names fails with an error naming the new one.
