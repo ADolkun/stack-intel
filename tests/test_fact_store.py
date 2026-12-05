@@ -803,6 +803,80 @@ def test_typescript_facts_follow_the_bytes_to_another_path_but_not_to_another_su
 
 
 @pytest.mark.parametrize(
+    ("name", "kind"),
+    [
+        ("a.ts", ".ts"),
+        ("a.TSX", ".TSX"),
+        ("a.d.ts", ".d.ts"),
+        ("a.D.mts", ".D.mts"),
+        ("a.d.json.ts", ".d.json.ts"),
+        ("a.d.b.c.ts", ".d.b.c.ts"),
+        ("index.test.tsx", ".tsx"),
+        ("d.ts", ".ts"),
+    ],
+)
+def test_the_part_of_a_name_the_helper_reads_is_in_the_key(name: str, kind: str) -> None:
+    assert ts_facts._name_kind(name) == kind
+
+
+def test_typescript_facts_of_a_module_are_not_those_of_a_declaration_file(frontend: Path, path: Path) -> None:
+    source = frontend / "frontend" / "a.tsx"
+    module = source.rename(frontend / "frontend" / "mod.ts")
+    assert read_facts(frontend, path)[1] == ["mod.ts"]
+    declaration = module.rename(frontend / "frontend" / "mod.d.ts")
+    assert read_facts(frontend, path)[1] == ["mod.d.ts"]
+    assert read_facts(frontend, path)[1] == []
+    declaration.rename(frontend / "frontend" / "other.d.ts")
+    assert read_facts(frontend, path)[1] == []
+    (frontend / "frontend" / "other.d.ts").rename(frontend / "frontend" / "other.d.mts")
+    assert read_facts(frontend, path)[1] == ["other.d.mts"]
+
+
+DECLARATIONS = """\
+export function fooFn(a: number): string;
+export declare function bodyless(): void;
+export class CThing {
+  mm(): void;
+}
+"""
+
+
+def test_the_real_helper_reads_a_declaration_file_the_same_cold_and_warm(
+    tmp_path: Path, path: Path, typescript_toolchain: ts_bridge.Toolchain, ctime_follows_mtime: None
+) -> None:
+    """The same bytes as ``mod.ts`` and then as ``mod.d.ts``: in a declaration
+    file a function without a body is a definition."""
+    repo = tmp_path / "repo"
+    source = repo / "frontend" / "src" / "mod.ts"
+    source.parent.mkdir(parents=True)
+    source.write_text(DECLARATIONS, encoding="utf-8")
+    os.utime(source, ns=(1_000_000_000, 1_000_000_000))
+    # Stored as the pinned install's facts are, whichever TypeScript this test run found.
+    pinned = dataclasses.replace(
+        typescript_toolchain,
+        typescript_source="helper",
+        lockfile_typescript_version=typescript_toolchain.typescript_version,
+    )
+
+    def names(store: FactStore) -> dict[str, list[str]]:
+        cache = ts_facts.FactsCache(repo, lambda: pinned, store=store)
+        problems: list = []
+        files = code_paths.iter_source_files(repo / "frontend", code_paths.TS_SUFFIXES, repo, problems)
+        facts = cache.facts_for(files)
+        store.close()
+        return {rel: sorted(decl.name for decl in found.decls) for rel, found in facts.items()}
+
+    as_module = names(open_store(path))
+    assert names(open_store(path)) == as_module == names(NO_STORE)
+    source.rename(source.with_name("mod.d.ts"))
+    uncached = names(NO_STORE)
+    assert names(open_store(path)) == uncached
+    assert names(open_store(path)) == uncached
+    assert uncached["frontend/src/mod.d.ts"] != as_module["frontend/src/mod.ts"]
+    assert {"fooFn", "bodyless", "mm"} <= set(uncached["frontend/src/mod.d.ts"])
+
+
+@pytest.mark.parametrize(
     "toolchain",
     [
         helper_toolchain(typescript_source="env"),

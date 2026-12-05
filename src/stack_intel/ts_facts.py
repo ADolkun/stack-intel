@@ -449,9 +449,21 @@ class FactsCache:
             }
 
 
+def _name_kind(name: str) -> str:
+    """The part of a file's name that decides how the helper reads its bytes:
+    the extension picks the script kind (``common.cjs`` ``scriptKindFor``), and
+    a declaration file (``a.d.ts``, ``a.d.mts``, ``a.d.json.ts``) is parsed as
+    one, where a function without a body is a definition. TypeScript and the
+    helper (``tsapi.cjs`` ``DECLARATION_FILE_RE``) each have their own rule for
+    which names those are, so this is everything from the first ``.d.`` on,
+    which both rules read, and the extension alone for a name without one."""
+    start = name.lower().find(".d.")
+    return name[start:] if start >= 0 else Path(name).suffix
+
+
 def _fact(reader: str, source: SourceFile) -> Fact:
-    """The helper parses a file by its suffix, so each suffix has its own rows."""
-    return Fact(f"{reader} suffix={source.path.suffix.lower()}", FileFacts)
+    """The helper parses a file by its name's kind, so each kind has its own rows."""
+    return Fact(f"{reader} name={_name_kind(source.path.name)}", FileFacts)
 
 
 def _parse_response(response: dict, misses: list[SourceFile]) -> dict[str, FileFacts]:
