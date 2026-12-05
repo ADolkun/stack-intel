@@ -1514,6 +1514,9 @@ class AnalysisRuntime:
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(index.typescript_decls, frontend) if config.frontend is not None else None
             with self._step("doc_refs", STEP_INDEX_DOC_SYMBOLS):
+                doc_index = self._doc_index_cache()
+                for rel, stamp, words in index.python_code_words([]):
+                    doc_index.seed_words(rel, stamp, words)
                 rows.extend(index.python_symbols(backend))
             if future is not None:
                 with self._step("doc_refs", STEP_FACTS_HELPER):

@@ -564,6 +564,9 @@ class FakeAnalyzers:
                     raise ToolchainUnavailable(fake.symbols)
                 return fake.symbols
 
+            def python_code_words(self, problems: list) -> list:
+                return []
+
             def python_symbols(self, problems: list) -> list:
                 fake._count("python_symbols")
                 problems.extend(fake.py_symbol_problems)

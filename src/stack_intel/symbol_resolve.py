@@ -48,6 +48,7 @@ from stack_intel.code_paths import (
     PARSE_ERRORS,
     PY_SUFFIXES,
     TS_SUFFIXES,
+    FileStamp,
     SourceFile,
     cache_key,
     content_digest,
@@ -58,6 +59,7 @@ from stack_intel.code_paths import (
     read_python_source_with_digest,
     split_source_lines,
 )
+from stack_intel.code_words import CodeWords, python_tree_facts
 from stack_intel.config import Config, NotConfigured
 from stack_intel.problems import Problem, diagnostic, limitation, partition
 from stack_intel.protocol_match import BaseRef, ClassRec, ClassTable, MemberRec, ProtocolMatch
@@ -296,6 +298,8 @@ class _PyEntry:
     # and is rebuilt when the module name changes (an ``__init__.py`` appeared or went).
     classes: list[ClassRec] | None = None
     module: str = ""
+    # The docs check's code words of the file, from the tree the index parsed; set only when asked for.
+    words: CodeWords | None = None
     # Headers built for answers so far, by ``PySymbol.node``; they go with the entry.
     signatures: dict[tuple[int, int], str] = field(default_factory=dict)
 
@@ -695,25 +699,27 @@ def _resolve_base(path: str, module: str, is_package: bool, entry: _PyEntry) -> 
 
 
 def _index_python_file(
-    source: SourceFile, *, digest: bool = False
-) -> tuple[dict[str, list[PySymbol]], Problem | None, str | None, dict[str, _Import]]:
-    """``(symbols by name, problem, digest, imports)``; with ``digest``, the SHA-256 of
-    exactly the bytes indexed, from the same read (None when the read failed)."""
+    source: SourceFile, *, digest: bool = False, words: bool = False
+) -> tuple[dict[str, list[PySymbol]], Problem | None, str | None, dict[str, _Import], CodeWords | None]:
+    """``(symbols by name, problem, digest, imports, code words)``; with ``digest``, the SHA-256 of
+    exactly the bytes indexed, from the same read (None when the read failed). With ``words``,
+    the code words come from the same parse, so the docs check does not parse the file again;
+    they are None when the file did not parse or was not asked for."""
     if digest:
         text, content_hash, problem = read_python_source_with_digest(source.path, source.rel, stage=STAGE)
     else:
         (text, problem), content_hash = read_python_source(source.path, source.rel, stage=STAGE), None
     if text is None:
-        return {}, problem, content_hash, {}
+        return {}, problem, content_hash, {}, None
     try:
         tree = ast.parse(text, filename=source.rel)
     except PARSE_ERRORS as exc:
         problem = diagnostic("parse_failed", stage=STAGE, step="parse file", file=source.rel, exc=exc)
-        return {}, problem, content_hash, {}
+        return {}, problem, content_hash, {}, None
     by_name: dict[str, list[PySymbol]] = {}
     for symbol in index_python_module(tree, split_source_lines(text)):
         by_name.setdefault(symbol.name, []).append(symbol)
-    return by_name, None, content_hash, _module_imports(tree)
+    return by_name, None, content_hash, _module_imports(tree), python_tree_facts(tree) if words else None
 
 
 # ── Ranking ──────────────────────────────────────────────────────────────
@@ -823,14 +829,14 @@ class SymbolIndex:
 
     # Python ----------------------------------------------------------------
 
-    def _python_entry(self, source: SourceFile) -> _PyEntry:
+    def _python_entry(self, source: SourceFile, *, words: bool = False) -> _PyEntry:
         key = cache_key(source.path)
         entry = self._py.get(key)
-        if entry is not None and self._entry_still_valid(entry, source):
+        if entry is not None and self._entry_still_valid(entry, source) and (entry.words is not None or not words):
             return entry
         racy = is_racy(source.stamp, self._clock())
-        by_name, problem, content_hash, imports = _index_python_file(source, digest=racy)
-        entry = _PyEntry(source.stamp, racy, content_hash, by_name, problem, imports)
+        by_name, problem, content_hash, imports, code_words = _index_python_file(source, digest=racy, words=words)
+        entry = _PyEntry(source.stamp, racy, content_hash, by_name, problem, imports, words=code_words)
         # A read failure can clear without a stamp change (permissions), and a
         # racy entry without a hash cannot be validated later.
         if not (problem is not None and problem.step == "read file") and not (racy and content_hash is None):
@@ -870,7 +876,7 @@ class SymbolIndex:
             import_root = self.repo_root / directory
         return module_name_for(source.path, import_root) or source.rel
 
-    def _python_files(self, problems: list[Problem]) -> list[tuple[SourceFile, _PyEntry]]:
+    def _python_files(self, problems: list[Problem], *, words: bool = False) -> list[tuple[SourceFile, _PyEntry]]:
         root = self.repo_root
         files = iter_source_files(
             root, PY_SUFFIXES, self.repo_root, problems, stage=STAGE, visible=self._visible_files()
@@ -879,7 +885,7 @@ class SymbolIndex:
         entries = []
         for source in files:
             try:
-                entry = self._python_entry(source)
+                entry = self._python_entry(source, words=words)
             except Exception as exc:  # noqa: BLE001 - one file must not stop the index
                 problems.append(
                     diagnostic("analysis_failed", stage=STAGE, step="index symbols", file=source.rel, exc=exc)
@@ -1028,6 +1034,17 @@ class SymbolIndex:
                 )
         self._annotate_protocols(out, entries)
         return out
+
+    def python_code_words(self, problems: list[Problem]) -> list[tuple[str, FileStamp, CodeWords]]:
+        """The code words of every indexed file that parses and whose stamp is settled, as
+        ``(rel, stamp, words)``: built with the index, so one parse serves both. Call it before
+        ``python_symbols``, which then finds every entry built."""
+        with self._lock:
+            return [
+                (source.rel, source.stamp, entry.words)
+                for source, entry in self._python_files(problems, words=True)
+                if entry.words is not None and not entry.racy
+            ]
 
     def python_symbols(self, problems: list[Problem]) -> list[tuple[str, PySymbol]]:
         """Every indexed Python symbol as ``(rel, symbol)``."""

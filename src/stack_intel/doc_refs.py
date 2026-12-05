@@ -281,6 +281,19 @@ class DocIndex:
                 for key in [k for k in self._words if k not in keep_words]:
                     del self._words[key]
 
+    def seed_words(self, rel: str, stamp: FileStamp, words: CodeWords) -> None:
+        """Code words another reader built from this stamp's content (the symbol
+        index, from the tree it parsed), unless a valid entry is there already.
+        A package's ``__init__.py`` gets its bindings from the same words."""
+        with self._lock:
+            entry = self._words.get(rel)
+            if entry is None or entry.stamp != stamp:
+                self._words[rel] = _Entry(stamp, False, None, words, ())
+            if words.top is not None and posixpath.basename(rel) == "__init__.py":
+                bound = self._bindings.get(rel)
+                if bound is None or bound.stamp != stamp:
+                    self._bindings[rel] = _Entry(stamp, False, None, words.top.names, ())
+
     def _prefetch(self, docs: Iterable[str], code: Iterable[str]) -> None:
         """Loads a report's docs and code words on threads, so its walk finds
         them cached; the walk still collects their problems from the cache.
