@@ -18,6 +18,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
 
+from stack_intel.file_reads import read_regular_file
 from stack_intel.problems import Problem, diagnostic
 
 SKIP_DIRS = frozenset({"node_modules", "__pycache__", ".next", "dist", ".git", ".venv", "venv"})
@@ -292,8 +293,9 @@ def _read_python(
 
 def read_file_bytes(path: Path) -> bytes:
     """Every source read goes through here, so a test can change a file right
-    after it was read and check that no cache keeps the old result."""
-    return path.read_bytes()
+    after it was read and check that no cache keeps the old result. Refuses
+    what ``file_reads.read_regular_file`` refuses, with an ``OSError``."""
+    return read_regular_file(path)
 
 
 def bytes_digest(data: bytes) -> str:

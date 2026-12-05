@@ -7,7 +7,6 @@ modules from the TypeScript helper's facts and joins nested paths.
 
 from __future__ import annotations
 
-import os
 import posixpath
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -26,6 +25,7 @@ from stack_intel.doc_rules import (
     PageSet,
     public_pages,
 )
+from stack_intel.file_reads import regular_file_stat
 from stack_intel.problems import Problem, diagnostic, limitation
 from stack_intel.ts_bridge import HelperError, Toolchain, ToolchainUnavailable
 from stack_intel.ts_facts import FactsCache, JsxElement, facts_problems
@@ -142,7 +142,7 @@ class ReactRouterPages:
             )
             return None
         try:
-            return SourceFile(path=path, rel=rel, stamp=FileStamp.from_stat(os.stat(path)))
+            return SourceFile(path=path, rel=rel, stamp=FileStamp.from_stat(regular_file_stat(path, self.repo_root)))
         except OSError as exc:
             problems.append(diagnostic("stat_failed", stage=STAGE, step="stat file", file=rel, exc=exc))
             return None

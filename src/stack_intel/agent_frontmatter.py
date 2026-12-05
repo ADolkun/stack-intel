@@ -26,6 +26,7 @@ from pathlib import Path
 import yaml
 
 from stack_intel.doc_report import Finding
+from stack_intel.file_reads import read_regular_text
 
 KIND = "agent"
 STATUS = "invalid"
@@ -58,7 +59,7 @@ def finding(rel: str, line: int, text: str, message: str) -> Finding:
 def read_text(repo_root: Path, rel: str, findings: list[Finding]) -> str | None:
     """The file as UTF-8 with bad bytes replaced, as the agents decode it."""
     try:
-        return (repo_root / rel).read_text(encoding="utf-8-sig", errors="replace")
+        return read_regular_text(repo_root / rel, repo_root, encoding="utf-8-sig", errors="replace")
     except OSError as exc:
         findings.append(finding(rel, 1, rel, f"cannot read the file ({type(exc).__name__}: {exc})"))
         return None

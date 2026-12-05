@@ -182,6 +182,41 @@ def test_an_incomplete_report_with_findings_still_exits_2(repo: Path) -> None:
     assert "docs/orphan.md:1: orphaned doc: not reachable from docs/README.md" in out.splitlines()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_dangling_code_symlink_is_an_absent_file_not_a_diagnostic(repo: Path) -> None:
+    """A tracked symlink into an uninitialized submodule or ignored build output
+    has no content here; the run stays complete."""
+    (repo / "backend" / "service_backend" / "local.py").symlink_to("../gone/local.py")
+    code, out, err = check(repo, fixture_fakes())
+    assert (code, out) == (0, ""), err
+    assert "INCOMPLETE" not in err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="devices and symlinks are POSIX here")
+def test_a_doc_symlinked_to_a_device_or_outside_the_repository_is_not_read(repo: Path, tmp_path: Path) -> None:
+    write(tmp_path / "secret.md", "# Secret\n\nSee `backend/gone.py`.\n")
+    (repo / "docs" / "zero.md").symlink_to("/dev/zero")
+    (repo / "docs" / "secret.md").symlink_to(tmp_path / "secret.md")
+    append(repo / "docs" / "README.md", "- [Zero](zero.md#top)\n- [Secret](secret.md)\n")
+    code, out, err = check(repo, fixture_fakes(), as_json=True)
+    body = json.loads(out)
+    assert code == 0, out + err
+    assert (body["complete"], body["diagnostics"], body["findings"]) == (True, [], [])
+    assert body["reference_counts"]["link"] == {"ok": 4, "not_checked": 1}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_doc_symlinked_inside_the_repository_is_checked_under_its_own_name(repo: Path) -> None:
+    write(repo / "notes" / "shared.md", "# Shared\n\nOld code was in `backend/gone.py`.\n")
+    (repo / "docs" / "shared.md").symlink_to("../notes/shared.md")
+    append(repo / "docs" / "README.md", "- [Shared](shared.md)\n")
+    code, out, err = check(repo, fixture_fakes())
+    assert (code, out.splitlines()) == (
+        1,
+        ["docs/shared.md:3: stale path: backend/gone.py (not found under the repository root)"],
+    ), err
+
+
 def test_a_missing_typescript_toolchain_is_only_a_note(repo: Path) -> None:
     fakes = fixture_fakes()
     fakes.ts_error = missing_typescript()

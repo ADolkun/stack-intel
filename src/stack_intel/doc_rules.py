@@ -27,6 +27,7 @@ from stack_intel.config import (
     DocRule,
     Reachability,
 )
+from stack_intel.file_reads import read_regular_text
 from stack_intel.problems import Problem
 from stack_intel.route_paths import PARAM_RE
 
@@ -98,7 +99,7 @@ class DocRefsConfig:
             candidates.append(PathRoot(_directory_prefix(package), "pkg-rel"))
         roots = tuple(root for index, root in enumerate(candidates) if root.prefix and root not in candidates[:index])
         try:
-            text = config.path.read_text(encoding="utf-8-sig")
+            text = read_regular_text(config.path, encoding="utf-8-sig")
         except OSError, UnicodeDecodeError:
             text = ""
         return cls(

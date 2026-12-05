@@ -23,6 +23,7 @@ from mcp_fixtures import (
     DOC_LOOKUP_ROUTE_FILE,
     DOC_LOOKUP_SYMBOLS,
     E2E_LAYOUT,
+    LAYOUT,
     TS_FIX,
     TS_MISSING,
     FakeAnalyzers,
@@ -1046,6 +1047,55 @@ def test_status_reports_caches_git_sha_runtime_and_toolchain(server: SimpleNames
     assert payload["toolchain"]["state"] == "ok"
     assert payload["analyzers"]["di_map"]["state"] == "not_run"
     assert payload["analyzers"]["route_map"]["state"] == "not_run"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="FIFOs are POSIX")
+def test_status_reports_a_python_version_file_symlinked_to_a_fifo_without_reading_it(
+    server: SimpleNamespace,
+) -> None:
+    os.mkfifo(server.repo / "pipe")
+    (server.repo / ".python-version").unlink()
+    (server.repo / ".python-version").symlink_to("pipe")
+    payload = j(mcp_server.status(output_format="json"))
+    assert payload["runtime"]["python_version_file"] == {
+        "file": ".python-version",
+        "error": "cannot read it (NotRegularFile: symlink target is a FIFO)",
+    }
+    assert (payload["runtime"]["python_required"], payload["runtime"]["runtime_compatible"]) == ("3.14", True)
+    assert (
+        "Python version file: .python-version: cannot read it (NotRegularFile: symlink target is a FIFO); "
+        "the floor is the tool's own 3.14"
+    ) in mcp_server.status()
+
+
+def test_status_renders_a_lock_and_a_capture_nested_past_the_parsers(server: SimpleNamespace) -> None:
+    write_config(server.repo, config_toml(LAYOUT + '[backend.capture]\npython = "python3"\n\n'))
+    write(server.repo / "backend" / "uv.lock", "version = 1\nx = " + "[" * 1000 + "]" * 1000 + "\n")
+    node: dict[str, Any] = {"id": "lib:x"}
+    for _ in range(1200):
+        node = {"id": "lib:x", "sub": [node]}
+    capture = {
+        "format": 1,
+        "app": "service_backend.main:app",
+        "distributions": {"lib": "1"},
+        "includes": [],
+        "dependencies": [{"id": "lib:x", "sub": [node], "external": "lib.x"}],
+        "callables": {"lib:x": {"dist": "lib", "file": "x.py", "line": 1}},
+    }
+    write(server.repo / ".stack-intel" / "library-capture.json", json.dumps(capture))
+    payload = j(mcp_server.status(output_format="json"))
+    assert (payload["fastapi"]["include_model"], payload["fastapi"]["include_model_reason"]) == (
+        "unknown",
+        "backend/uv.lock: could not read lockfile (nested too deeply to parse)",
+    )
+    [problem] = payload["library_capture"]["problems"]
+    assert "nests 'sub' more than 100 levels deep" in problem
+    write(server.repo / ".stack-intel" / "library-capture.json", "[" * 100_000 + "]" * 100_000)
+    payload = j(mcp_server.status(output_format="json"))
+    assert payload["library_capture"]["problems"] == [
+        ".stack-intel/library-capture.json: could not read library capture: the capture: is nested too deeply "
+        "to parse; run stack-intel capture"
+    ]
 
 
 def test_status_complete_is_null_until_both_ran_then_true(server: SimpleNamespace) -> None:

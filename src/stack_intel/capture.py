@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING, Any
 
 from stack_intel import library_capture, library_view, problems, runner, toolchain_pins
 from stack_intel.config import BackendConfig, CaptureConfig
+from stack_intel.file_reads import read_regular_text
 from stack_intel.library_capture import CaptureFormatError, LibraryCapture
 from stack_intel.library_view import LibraryView
 
@@ -300,7 +301,7 @@ def check_versions(capture: LibraryCapture, repo_root: Path, backend: BackendCon
         raise CaptureError("[backend] lock is not set: the installed versions cannot be checked against a lock")
     lock = repo_root / backend.lock
     try:
-        locked = toolchain_pins.locked_versions(lock, tuple(capture["distributions"]))
+        locked = toolchain_pins.locked_versions(lock, tuple(capture["distributions"]), repo_root)
     except toolchain_pins.PinError as exc:
         raise CaptureError(str(exc)) from exc
     drift = [
@@ -367,7 +368,7 @@ def compare(path: Path, capture: LibraryCapture) -> list[str]:
     """What differs between the file at ``path`` and ``capture``; empty when they are equal."""
     expected = library_capture.dumps(capture)
     try:
-        committed = path.read_text(encoding="utf-8")
+        committed = read_regular_text(path)
     except FileNotFoundError:
         return [f"{path.name} does not exist"]
     except OSError as exc:

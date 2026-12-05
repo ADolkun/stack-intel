@@ -1,0 +1,124 @@
+"""Reading a file of the analyzed repository, which stack-intel does not control.
+
+A committed symlink can name a FIFO (the read blocks forever), a device
+(``/dev/zero`` never ends, ``/dev/stdin`` is the MCP protocol stream) or a
+file outside the checkout. Every read of a repository file goes through
+``read_regular_file``: it reads only a regular file, follows a symlink only to
+a regular file (inside ``root`` when one is given), opens without blocking and
+reads at most ``MAX_FILE_BYTES``. A refusal is an ``OSError``, so callers keep
+their existing "cannot read it" outcome.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+import stat
+from pathlib import Path
+
+# Far above any source, doc, lock or capture file stack-intel reads; a file
+# past it is generated data, not something to analyze.
+MAX_FILE_BYTES = 64 * 1024 * 1024
+
+_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+_DANGLING = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
+_CHUNK = 64 * 1024
+
+
+class RefusedFile(OSError):
+    """The file was not read; ``str()`` is the reason alone."""
+
+    def __str__(self) -> str:
+        return self.strerror or ""
+
+
+class NotRegularFile(RefusedFile):
+    """The path is a FIFO, device, socket or directory, or a symlink that is
+    dangling, points outside ``root`` or ends at one of those. A git-visible
+    path like this holds no file content in this checkout."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(errno.EINVAL, reason)
+
+
+class FileTooLarge(RefusedFile):
+    def __init__(self, size: int) -> None:
+        limit = MAX_FILE_BYTES // (1024 * 1024)
+        super().__init__(errno.EFBIG, f"{size} bytes is over the {limit} MiB read limit")
+
+
+def _kind(mode: int) -> str:
+    if stat.S_ISDIR(mode):
+        return "a directory"
+    if stat.S_ISFIFO(mode):
+        return "a FIFO"
+    if stat.S_ISCHR(mode) or stat.S_ISBLK(mode):
+        return "a device"
+    if stat.S_ISSOCK(mode):
+        return "a socket"
+    return "not a regular file"
+
+
+def _regular(path: Path, root: Path | None) -> tuple[str, os.stat_result]:
+    """The path to open (the symlink's target, resolved) and its stat."""
+    st = os.lstat(path)
+    target = os.fspath(path)
+    if stat.S_ISLNK(st.st_mode):
+        target = os.path.realpath(path)
+        if root is not None and not Path(target).is_relative_to(os.path.realpath(root)):
+            raise NotRegularFile("symlink points outside the repository")
+        try:
+            st = os.stat(target)
+        except OSError as exc:
+            if exc.errno in _DANGLING:
+                raise NotRegularFile("symlink target does not exist") from exc
+            raise
+        if not stat.S_ISREG(st.st_mode):
+            raise NotRegularFile(f"symlink target is {_kind(st.st_mode)}")
+    elif not stat.S_ISREG(st.st_mode):
+        raise NotRegularFile(f"is {_kind(st.st_mode)}")
+    return target, st
+
+
+def regular_file_stat(path: Path, root: Path | None = None) -> os.stat_result:
+    """The stat of the regular file at ``path`` (of its target, for a symlink),
+    without opening it. Raises ``NotRegularFile``, or ``OSError`` as ``os.lstat``
+    does (a missing path is ``FileNotFoundError``).
+
+    ``root`` confines a symlink's target to that directory. Only the last
+    component is checked: git lists no path through a symlinked directory."""
+    return _regular(path, root)[1]
+
+
+def read_regular_file(path: Path, root: Path | None = None) -> bytes:
+    """The bytes of the regular file at ``path``, under the rules of
+    ``regular_file_stat``. Raises ``NotRegularFile``, ``FileTooLarge`` or ``OSError``."""
+    target, st = _regular(path, root)
+    if st.st_size > MAX_FILE_BYTES:
+        raise FileTooLarge(st.st_size)
+    # O_NONBLOCK and the fstat close the gap between the stat above and the
+    # open: a path swapped for a FIFO in between still neither blocks nor is read.
+    fd = os.open(target, _OPEN_FLAGS)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise NotRegularFile(f"is {_kind(st.st_mode)}")
+        chunks: list[bytes] = []
+        total = 0
+        # The first read asks for one byte more than the stat's size, so a file
+        # that did not grow is read whole and hits EOF next; one that grows past
+        # the limit while being read is still refused.
+        while chunk := os.read(fd, st.st_size + 1 - total if total <= st.st_size else _CHUNK):
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > MAX_FILE_BYTES:
+                raise FileTooLarge(total)
+    finally:
+        os.close(fd)
+    return b"".join(chunks)
+
+
+def read_regular_text(path: Path, root: Path | None = None, *, encoding: str = "utf-8", errors: str = "strict") -> str:
+    """``read_regular_file`` decoded, with newlines translated as ``Path.read_text`` does."""
+    text = read_regular_file(path, root).decode(encoding, errors)
+    return text.replace("\r\n", "\n").replace("\r", "\n")

@@ -47,7 +47,7 @@ def read(repo_root: Path, lock_rel: str | None) -> IncludeModel:
         return for_version(None, source=None, reason="no lockfile is configured")
     lock = repo_root / lock_rel
     try:
-        version = toolchain_pins.locked_versions(lock, ("fastapi",))["fastapi"]
+        version = toolchain_pins.locked_versions(lock, ("fastapi",), repo_root)["fastapi"]
     except LookupError as exc:  # toolchain_pins.PinError
         return for_version(None, source=lock_rel, reason=str(exc).replace(str(lock), lock_rel))
     return for_version(version, source=lock_rel)

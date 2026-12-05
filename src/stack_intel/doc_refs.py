@@ -91,6 +91,7 @@ from stack_intel.doc_rules import (
     method_route_mentions,
     symbol_mention,
 )
+from stack_intel.file_reads import NotRegularFile, regular_file_stat
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
 from stack_intel.markdown_facts import DocFacts, read_doc_facts
 from stack_intel.mise_tasks import MiseFile, mise_file_from_bytes
@@ -187,6 +188,12 @@ class DocIndex:
     bytes it came from, and is reused only while the file still hashes the
     same; read failures are never cached because they can clear without a
     stamp change.
+
+    A git-visible path that holds no regular file in this checkout (a symlink
+    that is dangling, leaves the repository or names a FIFO or device) is
+    read as absent, with no problem: a doc or code file contributes nothing,
+    and a definition file is ``Unreadable``, so what depends on it is
+    ``not_checked``.
     """
 
     def __init__(self, repo_root: Path, *, clock: Callable[[], int] = time.time_ns) -> None:
@@ -243,7 +250,7 @@ class DocIndex:
         """A definition file's parsed value, or ``Unreadable`` when it cannot
         be read: a definition file is not a report problem."""
         problems: list[Problem] = []
-        value = self._cached(cache, rel, load, problems, None)
+        value = self._cached(cache, rel, load, problems, None, absent=unreadable)
         if value is None:
             return Unreadable(rel, problems[0].message.removeprefix(f"{rel}: "))
         return value
@@ -285,10 +292,21 @@ class DocIndex:
             for _ in pool.map(lambda job: self._cached(job[0], job[1], job[2], [], job[3]), jobs):
                 pass
 
-    def _cached(self, cache: dict[str, _Entry], rel: str, load: _Loader, problems: list[Problem], failed: Any) -> Any:
+    def _cached(
+        self,
+        cache: dict[str, _Entry],
+        rel: str,
+        load: _Loader,
+        problems: list[Problem],
+        failed: Any,
+        absent: Callable[[str, NotRegularFile], Any] | None = None,
+    ) -> Any:
         path = self.repo_root / rel
         try:
-            stamp = FileStamp.from_stat(os.stat(path))
+            stamp = FileStamp.from_stat(regular_file_stat(path, self.repo_root))
+        except NotRegularFile as exc:
+            cache.pop(rel, None)
+            return failed if absent is None else absent(rel, exc)
         except _STAT_ERRORS as exc:
             cache.pop(rel, None)
             problems.append(diagnostic("stat_failed", stage=STAGE, step="stat file", file=rel, exc=exc))

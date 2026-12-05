@@ -49,6 +49,7 @@ from stack_intel.config import (
     NotConfigured,
     PagesConfig,
 )
+from stack_intel.file_reads import read_regular_file
 from stack_intel.repo_files import RepoFiles, RepoFilesError
 from stack_intel.ts_bridge import Toolchain, ToolchainProblem, ToolchainUnavailable
 
@@ -347,7 +348,7 @@ def content_digest(paths: Iterable[Path]) -> str:
     for path in paths:
         h.update(str(path).encode())
         try:
-            h.update(path.read_bytes())
+            h.update(read_regular_file(path))
         except OSError:
             h.update(b"\0missing")
     return h.hexdigest()
@@ -357,7 +358,7 @@ def source_digest(path: Path) -> str | None:
     """Hex SHA-256 of a file's bytes, None when it cannot be read. The import
     recorder stores the same digest of the bytes it compiled."""
     try:
-        return loaded_code.digest(path.read_bytes())
+        return loaded_code.digest(read_regular_file(path))
     except OSError:
         return None
 
@@ -586,6 +587,9 @@ class StatusSnapshot:
     config: dict[str, Any] = field(default_factory=dict)
     # The library capture (``library_view``): None without ``[backend.capture]``.
     library_capture: dict[str, Any] | None = None
+    # ``{"file", "error"}`` when the configured Python version file exists but
+    # cannot be read, so the floor fell back to the tool's own.
+    python_version_file: dict[str, str] | None = None
 
     @property
     def analysis(self) -> dict[str, Any]:
@@ -866,9 +870,12 @@ class AnalysisRuntime:
     def min_python(self) -> tuple[int, int]:
         """The backend's Python floor from its configured version file, read on
         every call: a bump applies to the next answer."""
+        return self._read_min_python()[0]
+
+    def _read_min_python(self) -> tuple[tuple[int, int], str | None]:
         backend = self.config().backend
         version_file = backend.python_version_file if backend is not None else None
-        return problems.min_python_version(self.repo_root / version_file if version_file else None)
+        return problems.read_min_python(self.repo_root / version_file if version_file else None, self.repo_root)
 
     def runtime_compatible(self) -> bool:
         """Whether this interpreter parses everything the backend may contain;
@@ -1642,7 +1649,13 @@ class AnalysisRuntime:
                 complete = None
 
             running = "{}.{}".format(*self.python_running[:2])
-            required = None if config is None else self.runtime_versions()[1]
+            required, compatible, version_file = None, None, None
+            if config is not None:
+                minimum, version_error = self._read_min_python()
+                required = "{}.{}".format(*minimum)
+                compatible = problems.runtime_is_compatible(minimum, self.python_running)
+                if version_error is not None and config.backend is not None:
+                    version_file = {"file": config.backend.python_version_file or "", "error": version_error}
             facts_stats = self._facts.stats() if self._facts is not None else None
             code = self.code_state()
             return StatusSnapshot(
@@ -1653,7 +1666,8 @@ class AnalysisRuntime:
                 code_stale=code.stale,
                 python=sys.version.split()[0],
                 executable=sys.executable,
-                runtime_compatible=None if config is None else self.runtime_compatible(),
+                runtime_compatible=compatible,
+                python_version_file=version_file,
                 python_running=running,
                 python_required=required,
                 diagnostics=diagnostics,
