@@ -108,6 +108,7 @@ class FixBuilder:
             ("route", "unmounted"): self._unmounted,
             ("route", "ambiguous"): self._ambiguous,
             ("symbol", "missing"): self._symbol,
+            ("file_claim", "wrong_file"): self._wrong_file,
             ("command", "missing"): self._command,
         }
 
@@ -145,6 +146,9 @@ class FixBuilder:
             return (
                 f"the only tracked {base} is {self._written_path(draft, same[0])}; check, then point the mention there"
             )
+        if elsewhere := [tried for tried in dict.fromkeys(draft.tried) if tried != path]:
+            also = ", ".join(elsewhere)
+            return f"remove the mention, or restore {path} (the check also tried {also})"
         return f"remove the mention, or restore {path}"
 
     def _candidates(self, draft: Draft, path: str) -> list[str]:
@@ -323,6 +327,15 @@ class FixBuilder:
             return f"did you mean {' or '.join(names)}?"
         return _REMOVE_OR_IGNORE
 
+    @staticmethod
+    def _wrong_file(draft: Draft) -> str:
+        path, _, name = (draft.target or "").rpartition("::")
+        if draft.defined_in:
+            shown = ", ".join(draft.defined_in[:_SHOWN_CANDIDATES])
+            more = len(draft.defined_in) - _SHOWN_CANDIDATES
+            return f"{name} is defined in {shown}{f' and {more} more' if more > 0 else ''}; point the mention there"
+        return f"{path} does not contain {name}; name the file that holds it, or remove the mention"
+
     def _command(self, draft: Draft) -> str:
         mention = next(iter(command_mentions(draft.text)), None)
         if mention is None:
@@ -330,6 +343,8 @@ class FixBuilder:
         if mention.kind == "file":
             return f"create {mention.name}, or remove the mention"
         name = strip_dot_slash(mention.name) if mention.runner == "make" else mention.name
+        if mention.runner == "make" and not self.ctx.makefiles:
+            return "the repository has no Makefile; write the command this repository uses"
         names, place = self.commands.definitions(draft.doc, mention)
         close = _close(name, names, count=1, cutoff=_CLOSE_NAME)
         if close:

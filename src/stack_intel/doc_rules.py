@@ -38,7 +38,9 @@ STAGE = "doc refs"
 
 # A failing status fails the check; every other status passes. Orphans and
 # unused ignore entries are file-level findings, not reference statuses.
-BROKEN_STATUSES = frozenset({"missing", "anchor_missing", "method_differs", "weak_param", "unmounted", "ambiguous"})
+BROKEN_STATUSES = frozenset(
+    {"missing", "anchor_missing", "method_differs", "weak_param", "unmounted", "ambiguous", "wrong_file"}
+)
 
 
 # ── Config ───────────────────────────────────────────────────────────────
@@ -781,6 +783,9 @@ KNOWN_EXTENSIONS = frozenset(
         "webp",
     }
 )
+# Names that are paths without a slash or a known extension: a bare mention of one is checked
+# like a path, found anywhere in the repository.
+KNOWN_FILE_NAMES = frozenset({"Makefile", "GNUmakefile", ".nvmrc", ".node-version", ".python-version"})
 # `:12`, `:12-30`, `:12–30`, `:12:4`, `#L12`, `#L12-L30`, `#symbol`, `::node`,
 # `::Class.{test_a,test_b}`, each reversed and matched once at the start of the
 # reversed token: an end-anchored pattern tried from every position is quadratic
@@ -868,13 +873,13 @@ def _strip_path_suffix(token: str) -> str:
 def split_path_token(token: str) -> PathToken | None:
     """The token as a path candidate, or None when it is not one: a URL, a
     flag, ``~/…``, an absolute ``/…`` (a route or a filesystem path), or text
-    with neither a ``/`` nor a known extension."""
+    with no ``/``, no known extension and not a ``KNOWN_FILE_NAMES`` name."""
     if not token or token.startswith(("-", "~", "/")) or "://" in token or token.startswith(_URL_PREFIXES):
         return None
     path = _strip_path_suffix(token)
     while path.startswith("./"):
         path = path[2:]
-    if not path or ("/" not in path and not has_known_extension(path)):
+    if not path or ("/" not in path and not has_known_extension(path) and path not in KNOWN_FILE_NAMES):
         return None
     return PathToken(token, path)
 
@@ -933,7 +938,20 @@ def path_variants(path: str) -> list[str]:
             out.extend(f"{stem}{ext}" for ext in (".py", ".ts", ".tsx", "/__init__.py"))
         if "." not in name:
             out.extend(
-                f"{path}{ext}" for ext in (".ts", ".tsx", ".js", ".jsx", ".py", "/index.ts", "/index.tsx", "/index.js")
+                f"{path}{ext}"
+                for ext in (
+                    ".ts",
+                    ".tsx",
+                    ".js",
+                    ".jsx",
+                    ".py",
+                    "/index.ts",
+                    "/index.tsx",
+                    "/index.js",
+                    ".mjs",
+                    ".cjs",
+                    ".json",
+                )
             )
     return out
 
