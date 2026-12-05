@@ -374,7 +374,19 @@ def test_a_linked_or_missing_platform_package_fails_the_bun_install(tmp_path: Pa
         (cwd / "node_modules" / PLATFORM_PACKAGE / "package.json").unlink()
         (cwd / "node_modules" / PLATFORM_PACKAGE).rmdir()
 
-    assert "node_modules/@typescript: bun install left no platform package" in _failed_bun_install(tmp_path, remove)
+    left_out = (
+        f"node_modules/{PLATFORM_PACKAGE}: bun install left out the package that holds the compiler for linux-x64. "
+        "A bunfig.toml of yours can cause that (~/.bunfig.toml, or .bunfig.toml in $XDG_CONFIG_HOME): under "
+        "[install], `optional = false`, `dryRun = true`, or an `os` or `cpu` that is not this machine's"
+    )
+    assert _failed_bun_install(tmp_path, remove) == left_out
+
+    def another_platform(cwd: Path) -> None:
+        """What `os` or `cpu` in a bunfig leaves: a locked compiler, for a machine the runtime is not on."""
+        scope = cwd / "node_modules" / "@typescript"
+        (scope / "typescript-linux-x64").rename(scope / "typescript-darwin-arm64")
+
+    assert _failed_bun_install(tmp_path, another_platform) == left_out
 
 
 def test_a_lockfile_written_by_bun_fails_the_install(tmp_path: Path) -> None:

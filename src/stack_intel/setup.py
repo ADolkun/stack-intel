@@ -191,38 +191,45 @@ def _package_version(package: Path) -> str | None:
     return version if isinstance(version, str) else None
 
 
-def _check_bun_install(stage: Path) -> None:
+def _check_bun_install(stage: Path, platform: str) -> None:
     """Fail unless Bun installed what the packaged lockfile names, as real directories.
 
     Bun reads the npm lockfile by converting it on each run, which a later Bun
     may do differently, and ``package.json`` allows any newer TypeScript. So
     what landed is compared with the lockfile: no lockfile of Bun's own, the
-    ``typescript`` package and its platform package at the locked versions,
-    and neither one a link, since a link would point into the cache deleted next."""
+    ``typescript`` package and every compiler package at the locked versions,
+    the compiler of the runtime's ``platform`` among them, and none a link,
+    since a link would point into the cache deleted next."""
     for name in BUN_LOCKFILES:
         if (stage / name).exists():
             raise SetupError(f"{name}: bun install wrote its own lockfile, so it did not install from {LOCKFILE}")
     packages = json.loads((stage / LOCKFILE).read_bytes())["packages"]
     modules = stage / "node_modules"
     scope = modules / PLATFORM_SCOPE
-    platform = sorted(scope.iterdir()) if scope.is_dir() and not scope.is_symlink() else []
-    if not platform:
+    compiler = scope / f"typescript-{platform}"
+    if not compiler.exists() and not compiler.is_symlink():
+        # Which optional packages Bun installs is the user's to set, and these settings leave this one out.
         raise SetupError(
-            f"node_modules/{PLATFORM_SCOPE}: bun install left no platform package "
-            f"({PLATFORM_SCOPE}/typescript-<os>-<cpu>, which holds the compiler) as a real directory"
+            f"{compiler.relative_to(stage).as_posix()}: bun install left out the package that holds the compiler "
+            f"for {platform}. A bunfig.toml of yours can cause that (~/.bunfig.toml, or .bunfig.toml in "
+            "$XDG_CONFIG_HOME): under [install], `optional = false`, `dryRun = true`, or an `os` or `cpu` "
+            "that is not this machine's"
         )
-    for package in (modules / "typescript", *platform):
-        shown = package.relative_to(stage).as_posix()
-        if package.is_symlink() or not package.is_dir():
+    for directory in (modules / "typescript", scope, *sorted(scope.iterdir())):
+        shown = directory.relative_to(stage).as_posix()
+        if directory.is_symlink() or not directory.is_dir():
             raise SetupError(f"{shown}: bun install did not make it a real directory (a link, or nothing)")
+        if directory == scope:
+            continue
         locked = packages.get(shown, {}).get("version")
-        installed = _package_version(package)
+        installed = _package_version(directory)
         if installed is None or installed != locked:
             raise SetupError(f"{shown}/package.json: bun installed version {installed}, {LOCKFILE} has {locked}")
 
 
-def _build(target: Path, installer: _Installer, run: Callable[..., Any]) -> None:
-    """Install in a staging directory, then rename it to ``target``."""
+def _build(target: Path, installer: _Installer, platform: str, run: Callable[..., Any]) -> None:
+    """Install in a staging directory, then rename it to ``target``. ``platform``
+    is the runtime's, whose compiler the install must hold."""
     target.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=".stage-", dir=target.parent))
     try:
@@ -240,7 +247,7 @@ def _build(target: Path, installer: _Installer, run: Callable[..., Any]) -> None
         if proc.returncode != 0:
             raise _install_failure(installer, proc)
         if installer.name == "bun":
-            _check_bun_install(stage)
+            _check_bun_install(stage, platform)
             shutil.rmtree(stage / BUN_CACHE)
         lock_sha256 = hashlib.sha256((stage / LOCKFILE).read_bytes()).hexdigest()
         ts_bridge.InstallRecord(installer.name, version, lock_sha256).write(stage)
@@ -273,6 +280,9 @@ def install(
     problem = toolchain.problem
     if problem is not None and problem.code.startswith("runtime_"):
         raise SetupError(f"{problem.message}. Fix: {problem.fix}")
+    platform = toolchain.runtime_platform
+    if platform is None:
+        raise SetupError(ts_bridge.incomplete_toolchain_problem(toolchain).message)
     installer = _find_installer(toolchain, which)
     if installer is None:
         # A Bun reached here has no path named `bun` (a copy called `node`).
@@ -292,7 +302,7 @@ def install(
             shutil.rmtree(stale, ignore_errors=True)
         if target.exists():
             shutil.rmtree(target)
-        _build(target, installer, run)
+        _build(target, installer, platform, run)
     toolchain = _toolchain(env, which, run)
     if not toolchain.available:
         detail = f"{toolchain.problem.message}. Fix: {toolchain.problem.fix}" if toolchain.problem else "unknown"

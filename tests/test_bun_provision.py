@@ -175,6 +175,22 @@ def test_a_home_bunfig_asking_for_linked_installs_still_gets_real_directories(
     assert (toolchain.typescript_dir / "package.json").is_file()
 
 
+def test_a_home_bunfig_that_leaves_the_compiler_out_fails_the_install_and_is_named(
+    bun: str, home: Path, tmp_path: Path
+) -> None:
+    """The compiler is an optional dependency of ``typescript``, and Bun lets a user turn those off."""
+    (home / ".bunfig.toml").write_text("[install]\noptional = false\n")
+    env = {ts_bridge.CACHE_ENV: str(tmp_path / "cache")}
+    with pytest.raises(setup.SetupError) as failed:
+        setup.install(env, which=_only(bun))
+    platform = ts_bridge.find_toolchain(tmp_path, env=env, which=_only(bun)).runtime_platform
+    assert str(failed.value).startswith(
+        f"node_modules/@typescript/typescript-{platform}: bun install left out the package that holds the "
+        f"compiler for {platform}. A bunfig.toml of yours can cause that (~/.bunfig.toml"
+    )
+    assert not ts_bridge.install_dir(env).exists()
+
+
 def test_bun_behind_a_wrapper_script_named_node_installs_as_the_binary_it_is(bun: str, tmp_path: Path) -> None:
     """The script's own path leads to no Bun; the probe asks the runtime which binary runs."""
     wrapper = tmp_path / "bin" / "node"
