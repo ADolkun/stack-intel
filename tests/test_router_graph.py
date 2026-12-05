@@ -1688,6 +1688,38 @@ def test_a_lazy_read_in_the_statement_of_an_include_runs_before_it(tmp_path: Pat
     assert [(r.path, r.mount) for r in model.routes] == [("/admin", "conditional")]
 
 
+_CLASS_BODY_ADMIN = "from .api import api\n@api.get('/admin/me')\ndef me(): ...\nclass Base: ...\nX = 1\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "served"),
+    [
+        ("class C:\n    app.include_router(api)\n    z = admin.X\n", False),
+        ("with nullcontext():\n    class C:\n        app.include_router(api)\n        z = admin.X\n", False),
+        ("class C:\n    app.include_router(api)\n    class D:\n        z = admin.X\n", False),
+        ("class C:\n    with nullcontext():\n        app.include_router(api)\n        z = admin.X\n", False),
+        ("class C:\n    for _ in [1]:\n        app.include_router(api)\n        z = admin.X\n", True),
+        ("class C(admin.Base):\n    app.include_router(api)\n", True),
+        ("class C:\n    z = admin.X\n    app.include_router(api)\n", True),
+    ],
+    ids=["body", "class-in-with", "nested-class", "with-in-body", "loop-in-body", "base", "read-first"],
+)
+def test_a_lazy_read_in_a_class_body_runs_at_the_statement_holding_it(tmp_path: Path, body: str, served: bool) -> None:
+    """A class body runs in order, after the class's bases; a loop in it runs its
+    body again, so a read there runs before the loop."""
+    model = build_lazy(
+        tmp_path,
+        {
+            "pkg/api.py": "from fastapi import APIRouter\napi = APIRouter()\n",
+            "pkg/admin.py": _CLASS_BODY_ADMIN,
+            "pkg/main.py": "from contextlib import nullcontext\nfrom fastapi import FastAPI\nfrom .api import api\n"
+            "from . import admin\napp = FastAPI()\n" + body,
+        },
+        {"pkg.main": {4}},
+    )
+    assert [r.path for r in model.routes] == (["/admin/me"] if served else [])
+
+
 def test_a_long_chain_of_re_exports_resolves_without_deep_recursion(tmp_path: Path) -> None:
     hops = 400
     files = {"pkg/__init__.py": "", "pkg/m0.py": "from fastapi import APIRouter\nrouter = APIRouter()\n"}

@@ -404,6 +404,7 @@ class _Load:
     name: ast.Name
     attrs: tuple[str, ...]
     conditional: bool
+    at: tuple[int, int]  # start of the statement holding it, see ``_import_time_roots``
 
 
 @dataclass(frozen=True)
@@ -822,7 +823,7 @@ class ModuleScope:
         line = stmt.lineno
         if first is None:
             return ImportRun(None, modules, True, line, how, binds=binds)
-        pos = _run_position(first.stmt)
+        pos = _run_position(first.stmt, first.at)
         return ImportRun(first.stmt.index, modules, conditional, line, how, first.name.lineno, pos, binds=binds)
 
     def _global_names_bound(self) -> frozenset[str]:
@@ -858,7 +859,7 @@ class ModuleScope:
                 if not modules:
                     continue
                 maybe = load.conditional or any(load.stmt.conditional) or len(modules) != len(reaching)
-                pos = _run_position(load.stmt)
+                pos = _run_position(load.stmt, load.at)
                 out.append(AttributeRead(load.stmt.index, pos, maybe, load.name.lineno, modules, load.attrs))
         out.sort(key=lambda read: read.pos)
         return out
@@ -873,7 +874,7 @@ class ModuleScope:
             for exec_stmt in self._stmts:
                 todo = _import_time_roots(exec_stmt.node, ExprCtx())
                 while todo:
-                    node, ctx, maybe = todo.pop()
+                    node, ctx, maybe, at = todo.pop()
                     if ctx.lazy:
                         continue
                     if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
@@ -884,9 +885,9 @@ class ModuleScope:
                             base = base.value
                         if isinstance(base, ast.Name) and base.id not in ctx.shadow:
                             conditional = ctx.conditional or base.id in maybe
-                            load = _Load(exec_stmt, base, tuple(reversed(attrs)), conditional)
+                            load = _Load(exec_stmt, base, tuple(reversed(attrs)), conditional, at)
                             loads.setdefault(base.id, []).append(load)
-                    todo.extend((child, child_ctx, maybe) for child, child_ctx in evaluated_children(node, ctx))
+                    todo.extend((child, child_ctx, maybe, at) for child, child_ctx in evaluated_children(node, ctx))
             for found in loads.values():
                 found.sort(key=lambda load: (load.name.lineno, load.name.col_offset))
             self._loads = loads
@@ -1063,16 +1064,25 @@ def may_import_lazily(mod: PyModule) -> bool:
     return False
 
 
-# A root of import-time code, with its context and the names that may, but need
-# not, be bound in the class scope there (a read of one maybe reads the module's).
-_Root = tuple[ast.AST, ExprCtx, frozenset[str]]
+# A root of import-time code, with its context, the names that may, but need
+# not, be bound in the class scope there (a read of one maybe reads the module's),
+# and where it runs (see ``_import_time_roots``).
+_Root = tuple[ast.AST, ExprCtx, frozenset[str], tuple[int, int]]
+
+_LOOPS = (ast.For, ast.AsyncFor, ast.While)
 
 
-def _import_time_roots(stmt: ast.stmt, ctx: ExprCtx, maybe: frozenset[str] = frozenset()) -> list[_Root]:
+def _import_time_roots(
+    stmt: ast.stmt, ctx: ExprCtx, maybe: frozenset[str] = frozenset(), loop_at: tuple[int, int] | None = None
+) -> list[_Root]:
     """The expressions ``stmt`` evaluates itself, with those of its ``match``
     patterns and, for a class, of its body (in the class's own scope: a name the
-    body binds before a read is not the module's there)."""
-    out: list[_Root] = [(root, ctx, maybe) for root in _own_expressions(stmt)]
+    body binds before a read is not the module's there). Each runs at the start
+    of the statement holding it: a class's decorators, bases and keywords at the
+    class's, a class-body statement's at its own, since the body runs in order,
+    or at ``loop_at``, the start of the outermost class-body loop around it."""
+    at = loop_at or _stmt_start(stmt)
+    out: list[_Root] = [(root, ctx, maybe, at) for root in _own_expressions(stmt)]
     if isinstance(stmt, ast.Match):
         for k, case in enumerate(stmt.cases):
             pattern = case.pattern
@@ -1081,19 +1091,19 @@ def _import_time_roots(stmt: ast.stmt, ctx: ExprCtx, maybe: frozenset[str] = fro
             later = ExprCtx(True, ctx.lazy, ctx.shadow)
             for node in ast.walk(pattern):
                 if isinstance(node, ast.MatchValue):
-                    out.append((node.value, ctx if always and node.value is first else later, maybe))
+                    out.append((node.value, ctx if always and node.value is first else later, maybe, at))
                 elif isinstance(node, ast.MatchClass):
-                    out.append((node.cls, ctx if always and node.cls is first else later, maybe))
+                    out.append((node.cls, ctx if always and node.cls is first else later, maybe, at))
                 elif isinstance(node, ast.MatchMapping):
-                    out.extend((key, later, maybe) for key in node.keys)
+                    out.extend((key, later, maybe, at) for key in node.keys)
             if case.guard is not None:
-                out.append((case.guard, later, maybe))
+                out.append((case.guard, later, maybe, at))
     elif isinstance(stmt, ast.ClassDef):
         bound: set[str] = set()
         maybe_bound: set[str] = set()
-        for child, conditional, nested in _class_statements(stmt.body, ctx.conditional, nested=False):
+        for child, conditional, nested, child_loop in _class_statements(stmt.body, ctx.conditional, loop_at):
             child_ctx = ExprCtx(conditional, ctx.lazy, ctx.shadow | bound)
-            out += _import_time_roots(child, child_ctx, maybe | frozenset(maybe_bound - bound))
+            out += _import_time_roots(child, child_ctx, maybe | frozenset(maybe_bound - bound), child_loop)
             names = _class_names([child])
             simple = next(_child_blocks(child), None) is None
             (bound if simple and not nested else maybe_bound).update(names)
@@ -1101,14 +1111,16 @@ def _import_time_roots(stmt: ast.stmt, ctx: ExprCtx, maybe: frozenset[str] = fro
 
 
 def _class_statements(
-    body: list[ast.stmt], conditional: bool, *, nested: bool
-) -> Iterator[tuple[ast.stmt, bool, bool]]:
+    body: list[ast.stmt], conditional: bool, loop_at: tuple[int, int] | None, *, nested: bool = False
+) -> Iterator[tuple[ast.stmt, bool, bool, tuple[int, int] | None]]:
     """The statements of a class body in the order they run, each with whether it
-    may be skipped and whether it sits in a block of another statement."""
+    may be skipped, whether it sits in a block of another statement, and the start
+    of the outermost loop whose body holds it, if any."""
     for stmt in body:
-        yield stmt, conditional, nested
-        for _label, block, may_skip in _child_blocks(stmt):
-            yield from _class_statements(block, conditional or may_skip, nested=True)
+        yield stmt, conditional, nested, loop_at
+        for label, block, may_skip in _child_blocks(stmt):
+            in_loop = loop_at or (_stmt_start(stmt) if isinstance(stmt, _LOOPS) and label == "body" else None)
+            yield from _class_statements(block, conditional or may_skip, in_loop, nested=True)
 
 
 def _class_names(body: list[ast.stmt]) -> frozenset[str]:
@@ -1154,17 +1166,18 @@ def _executed_walrus(stmt: ast.stmt) -> Iterator[ast.NamedExpr]:
         todo.extend(ast.iter_child_nodes(node))
 
 
-def _run_position(exec_stmt: _ExecStmt) -> tuple[int, int]:
+def _run_position(exec_stmt: _ExecStmt, at: tuple[int, int] | None = None) -> tuple[int, int]:
     """Where in its top-level statement an import, or a read that runs a lazy
-    import, in ``exec_stmt`` runs: before ``exec_stmt``, since Python evaluates the
-    parts of one statement in an order other than the source's (a conditional
-    expression's test first, a ``def``'s defaults before its decorators apply).
+    import, in ``exec_stmt`` runs: before ``exec_stmt``, or at ``at`` for a read in a
+    class body, since Python evaluates the parts of one statement in an order other
+    than the source's (a conditional expression's test first, a ``def``'s defaults
+    before its decorators apply).
     Inside a loop body it is before the outermost such loop, whose next pass runs
     again the code before the import; a loop's ``else`` runs once, after it."""
-    pos = _stmt_start(exec_stmt.node)
+    pos = at or _stmt_start(exec_stmt.node)
     child = exec_stmt
     while child.parent is not None:
-        if isinstance(child.parent.node, (ast.For, ast.AsyncFor, ast.While)) and child.blocks[-1][1] == "body":
+        if isinstance(child.parent.node, _LOOPS) and child.blocks[-1][1] == "body":
             pos = _stmt_start(child.parent.node)
         child = child.parent
     return pos
