@@ -30,6 +30,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `doc-sync [DOC …] [--check]` writes the text between `<!-- stack-intel:begin agents -->` and `<!-- stack-intel:end agents -->` and the two card files, atomically, and nothing else: it keeps a file's mode, BOM, line ends and final newline, and refuses a symlink that leaves the repository, a non-regular file, non-UTF-8 text and an invalid region. A second run changes nothing.
 - `doc-check` reports a generated region or card file that differs from what `doc-sync` writes as `stale` (fix: `run stack-intel doc-sync`, with the `[agents] launcher` in place of `stack-intel`; blank lines do not count, so a formatter never makes a region stale), and a malformed marker pair as `invalid_region`, with the fix. References inside a region are not extracted. See [Generated regions](docs/docs-check.md#generated-regions).
 - `[agents] launcher` sets the command prefix the generated texts show (default `stack-intel`).
+- Git hook and CI recipes for the docs checks, in [Agents](docs/agents.md#git-hooks-lefthook): a lefthook `pre-commit` that runs `doc-impact --staged --fail-on-broken` and a `pre-push` that runs `doc-check`, silent when clean; how to install lefthook, what happens when the hook cannot find it, and the measured run times; and a GitHub Actions job with full history, `doc-check` as the gate and the impact table in the job summary. This repository's `lefthook.yml` and `lint` job use them.
 
 ### Changed
 
