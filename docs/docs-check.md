@@ -44,7 +44,7 @@ Two file-level findings complete the list: `orphaned doc` for a doc matching the
 | --- | --- |
 | `broken link`, `stale path` | `renamed to <new> in <sha>; point the mention at <new>` when the commit that deleted the file moved it with identical content; `possibly renamed to <new> in <sha> (<n>% similar); check, then point the mention there` below that; `the only tracked <name> is <path>; point the mention there` when exactly one tracked file has the name; else `remove the mention, or restore <path>` |
 | `broken anchor` | `the target has #<slug> (heading "<text>")` for the closest heading, else `the target's headings are: #a, #b, ...` (the first five) |
-| `route not found` | `live route: <route>` (up to three that end with the mention's segments), `only the catch-all <route> takes it`, else `remove the mention, or add the route` |
+| `route not found` | `live route: <route>` (up to three that end with the mention's segments), else `only the catch-all <route> takes it` (a catch-all is named only when no live route fits), else `remove the mention, or add the route` |
 | `route method differs` | `served with <methods>; write <method> <path>` |
 | `route fits only by a word in a parameter` | `only <route> fits, by filling <param> with a word; write a value or the template` |
 | `route not mounted` | `<route> is defined but its router is not mounted (<file>:<line>); mount it or drop the mention` |

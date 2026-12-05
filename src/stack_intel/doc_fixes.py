@@ -177,8 +177,6 @@ class FixBuilder:
 
     def _route_missing(self, draft: Draft) -> str:
         method, path = draft.route or (None, "")
-        if catching := self.routes.catching(path):
-            return f"only the catch-all {catching[0].display} takes it"
         tail = route_tail(path)
         segments = mention_segments(path if tail is None else tail)
         variants = [segments]
@@ -198,6 +196,8 @@ class FixBuilder:
         if found:
             noun = "route" if len(found) == 1 else "routes"
             return f"live {noun}: {', '.join(found[:_SHOWN_ROUTES])}"
+        if catching := self.routes.catching(path):
+            return f"only the catch-all {catching[0].display} takes it"
         return "remove the mention, or add the route"
 
     def _method_differs(self, draft: Draft) -> str:

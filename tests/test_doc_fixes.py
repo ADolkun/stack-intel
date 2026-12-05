@@ -172,6 +172,12 @@ def test_a_root_catch_all_is_named_as_the_only_route_that_takes_the_path(tmp_pat
     }
 
 
+def test_a_live_route_is_listed_before_a_catch_all_that_serves_another_method(tmp_path: Path) -> None:
+    catch_all = {"kind": "http", "file": "backend/app.py", "method": "GET", "path": "/{full_path:path}", "line": 5}
+    found = fixes(tmp_path, "`POST /v1/appointments/{id}/checkout`\n", routes=[*ROUTES, catch_all])
+    assert list(found.values()) == ["live route: POST /appointments/{appointment_id}/checkout"]
+
+
 def test_a_tail_several_routes_end_with_asks_for_the_full_path(tmp_path: Path) -> None:
     routes = [
         {"kind": "http", "file": "backend/app.py", "method": "POST", "path": "/orders/{id}/ship", "line": 5},
