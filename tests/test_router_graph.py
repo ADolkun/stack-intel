@@ -1342,6 +1342,21 @@ def test_the_work_of_running_functions_at_import_is_bounded(tmp_path: Path, make
     scaling_check.assert_scales_linearly(made, run, 8)
 
 
+def test_the_work_per_route_registration_does_not_grow_with_the_routes(tmp_path: Path) -> None:
+    """Each registration asks whether the functions on its call chain are used
+    only through followed calls: that lookup is kept up to date as call chains
+    are added, not rebuilt over every call chain for each registration."""
+    import scaling_check
+
+    def made(routes: int) -> Path:
+        return _fan_out(tmp_path / f"n{routes}", 2, routes.bit_length() - 1)
+
+    def run(root: Path) -> None:
+        build_backend_model(root, "pkg", MAIN, root, include_model=LIVE)
+
+    scaling_check.assert_scales_linearly(made, run, 256)
+
+
 def _many_calls(root: Path, calls: int) -> Path:
     """``calls`` top-level calls in one module to a function that registers a route."""
     write(

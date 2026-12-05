@@ -30,6 +30,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
   - A pytest node id with a brace group (`::TestX.{test_a,test_b}` after a test file) names its file.
   - Braces in a glob (`web/**/*.{ts,tsx,mts}`) are alternatives: one match is enough, and the search stops at the first. Braces without a wildcard still need every file, also beside globbed alternatives (`web/src/{a.ts,b/*.ts}` needs `web/src/a.ts`).
 - `verify` no longer fails `docs-reference-lines` for a link whose text wraps onto a second line or a reference-style link (`[text][label]` with the definition elsewhere): doc-check reports both on the line the link opens, and the check now looks for the link there instead of its destination.
+- Analyzing a FastAPI app whose import-time calls fan out into thousands of call chains (a function calling the next one twice, ten levels deep) no longer takes time that grows with the routes times the call depth: 2,048 routes took about 10 s and now take under 0.1 s. The result is unchanged.
 
 ## 0.2.3 - 2026-11-05
 
