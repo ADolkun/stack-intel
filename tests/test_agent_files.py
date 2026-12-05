@@ -731,6 +731,18 @@ def test_a_rule_without_a_map_entry_is_reported_at_the_map_heading(repo: Path) -
     assert lines(repo) == ["AGENTS.md:5: instruction map has no entry for .claude/rules/extra.md"]
 
 
+def test_line_separators_that_markdown_does_not_count_do_not_shift_the_map(repo: Path) -> None:
+    pasted = "Pasted\u2028text\u2028with\x0c\x85separators.\n\n"
+    put(repo, MAP_FILE, MAP.replace("## Working rules", pasted + "## Working rules"))
+    assert lines(repo) == []
+    put(
+        repo,
+        MAP_FILE,
+        MAP.replace("## Working rules", pasted + "## Working rules").replace("### Next", "- `docs`: `d`\n### Next"),
+    )
+    assert lines(repo) == ["AGENTS.md:14: instruction map lists 'docs' but .claude/rules/docs.md does not exist"]
+
+
 def test_a_map_entry_without_a_rule_is_reported_at_its_line(repo: Path) -> None:
     put(repo, MAP_FILE, MAP.replace("### Next section", "- `docs`: `docs/**`\n\n### Next section"))
     assert lines(repo) == ["AGENTS.md:12: instruction map lists 'docs' but .claude/rules/docs.md does not exist"]
@@ -967,6 +979,42 @@ def test_frontmatter_the_yaml_library_cannot_load_is_not_a_finding(repo: Path, r
     put(repo, rel, f'---\nname: deploy\ndescription: x\npaths: ["src/api/**"]\n{line}\n---\n')
     assert lines(repo, DEFAULT) == []
     assert all("could not be checked" in found or "invalid YAML" in found for found in lines(repo, STRICT))
+
+
+def alias_levels(count: int) -> str:
+    rows = ['a: &a ["x", "x", "x", "x", "x", "x", "x", "x", "x", "x"]']
+    previous = "a"
+    for name in "bcdefgh"[: count - 1]:
+        rows.append(f"{name}: &{name} [" + ", ".join([f"*{previous}"] * 10) + "]")
+        previous = name
+    return "\n".join(rows)
+
+
+@pytest.mark.parametrize(
+    ("extra", "reason"),
+    [
+        ("paths: &a [*a]", "recursive alias"),
+        ("x: &a {k: *a}", "recursive alias"),
+        (alias_levels(8) + "\npaths: [*h, *h]", "aliases expand to more than 1000 nodes"),
+    ],
+    ids=["self-alias", "self-alias-in-mapping", "nested-aliases"],
+)
+@pytest.mark.parametrize("rel", [".claude/rules/api.md", ".claude/agents/r.md", ".claude/skills/deploy/SKILL.md"])
+def test_aliases_that_loop_or_expand_too_far_are_unreadable_not_a_crash(
+    repo: Path, rel: str, extra: str, reason: str
+) -> None:
+    put(repo, rel, f"---\nname: deploy\ndescription: x\n{extra}\n---\n")
+    assert lines(repo, DEFAULT) == []
+    (found,) = lines(repo, STRICT)
+    assert found == f"{rel}:1: frontmatter could not be checked ({reason})"
+
+
+def test_a_few_aliases_are_read_like_the_values_they_name(repo: Path) -> None:
+    put(repo, ".claude/rules/api.md", '---\ndescription: &g ["src/api/**"]\npaths: *g\n---\n')
+    assert lines(repo) == []
+    put(repo, ".claude/rules/api.md", '---\ndescription: &g ["nowhere/**"]\npaths: *g\n---\n')
+    (found,) = lines(repo, DEFAULT)
+    assert "matches no git-visible file" in found
 
 
 def test_dates_are_read_as_strings(tmp_path: Path) -> None:

@@ -53,7 +53,9 @@ from urllib.parse import quote, unquote
 from stack_intel import code_paths, problems
 from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime, FrontendFailed, InvalidRoot
 from stack_intel.config import Config, ConfigFile, NotConfigured, table_names
+from stack_intel.file_reads import read_regular_file, read_regular_text
 from stack_intel.oracles import compare_facts
+from stack_intel.terminal import printable_lines
 from stack_intel.ts_bridge import HelperError, Toolchain, ToolchainUnavailable, incomplete_toolchain_problem
 
 if TYPE_CHECKING:
@@ -125,8 +127,8 @@ def find_definition(backend_dir: Path, module: str, qualname: str, repo_root: Pa
     if not path.is_file():
         return None
     try:
-        body: list[ast.stmt] = ast.parse(path.read_bytes()).body
-    except OSError, SyntaxError, ValueError:
+        body: list[ast.stmt] = ast.parse(read_regular_file(path, repo_root)).body
+    except (OSError, *code_paths.PARSE_ERRORS):
         return None
     found: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None = None
     for part in qualname.split("."):
@@ -514,7 +516,9 @@ class Subject:
         return self.read_lines(rel)[line - 1]
 
     def read_lines(self, rel: str) -> list[str]:
-        return code_paths.split_source_lines((self.repo_root / rel).read_text(encoding="utf-8-sig"))
+        return code_paths.split_source_lines(
+            read_regular_text(self.repo_root / rel, self.repo_root, encoding="utf-8-sig")
+        )
 
 
 # ── The checks ───────────────────────────────────────────────────────────
@@ -585,7 +589,7 @@ def check_library_capture(s: Subject) -> Verdict:
         ) from exc
     try:
         made, _ = capture.make_capture(s.repo_root, backend, configured, python)
-        different = capture.compare(s.repo_root / configured.file, made)
+        different = capture.compare(s.repo_root / configured.file, made, s.repo_root)
     except (capture.CaptureError, runner.OracleRunError) as exc:
         raise CannotRun(str(exc)) from exc
     routes = sum(len(include["routes"]) for include in made["includes"])
@@ -711,7 +715,7 @@ def check_python_index(s: Subject) -> Verdict:
             continue
         try:
             tree = ast.parse(text)
-        except SyntaxError:
+        except code_paths.PARSE_ERRORS:
             continue
         expected.update(
             (source.rel, node.name, node.lineno)
@@ -776,7 +780,7 @@ def check_docs_code_words(s: Subject) -> Verdict:
     files = {row.file for row in s.report.symbols if row.language == "python"}
     return Verdict(
         f"{len(files)} files with Python symbols",
-        absent_code_words(s.report.symbols, lambda rel: (s.repo_root / rel).read_bytes()),
+        absent_code_words(s.report.symbols, lambda rel: read_regular_file(s.repo_root / rel, s.repo_root)),
     )
 
 
@@ -833,6 +837,9 @@ def run_check(check: Check, subject: Subject) -> Outcome:
         return Outcome(check.name, "error", exc.message)
     except (InvalidRoot, OSError, UnicodeDecodeError) as exc:
         return Outcome(check.name, "error", f"{type(exc).__name__}: {exc}")
+    except Exception as exc:
+        detail = f"failed unexpectedly at {problems.crash_site(exc)}: {type(exc).__name__}: {exc}"
+        return Outcome(check.name, "error", detail)
     return Outcome(check.name, "fail" if verdict.rows else "pass", verdict.detail, tuple(verdict.rows))
 
 
@@ -860,7 +867,7 @@ def render(outcomes: Sequence[Outcome]) -> str:
         f"verify: {len(outcomes)} checks, {counts['pass']} passed, {counts['fail']} failed, "
         f"{counts['error']} could not run, {counts['skipped']} skipped"
     )
-    return "\n".join(lines)
+    return printable_lines(lines)
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:

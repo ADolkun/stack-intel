@@ -49,6 +49,7 @@ from stack_intel.config import (
     NotConfigured,
     PagesConfig,
 )
+from stack_intel.file_reads import read_regular_file
 from stack_intel.repo_files import RepoFiles, RepoFilesError
 from stack_intel.ts_bridge import Toolchain, ToolchainProblem, ToolchainUnavailable
 
@@ -348,7 +349,7 @@ def content_digest(paths: Iterable[Path]) -> str:
     for path in paths:
         h.update(str(path).encode())
         try:
-            h.update(path.read_bytes())
+            h.update(read_regular_file(path))
         except OSError:
             h.update(b"\0missing")
     return h.hexdigest()
@@ -358,7 +359,7 @@ def source_digest(path: Path) -> str | None:
     """Hex SHA-256 of a file's bytes, None when it cannot be read. The import
     recorder stores the same digest of the bytes it compiled."""
     try:
-        return loaded_code.digest(path.read_bytes())
+        return loaded_code.digest(read_regular_file(path))
     except OSError:
         return None
 
@@ -587,6 +588,9 @@ class StatusSnapshot:
     config: dict[str, Any] = field(default_factory=dict)
     # The library capture (``library_view``): None without ``[backend.capture]``.
     library_capture: dict[str, Any] | None = None
+    # ``{"file", "error"}`` when the configured Python version file exists but
+    # cannot be read, so the floor fell back to the tool's own.
+    python_version_file: dict[str, str] | None = None
 
     @property
     def analysis(self) -> dict[str, Any]:
@@ -617,6 +621,49 @@ def settled(built: _Fingerprint, current: _Fingerprint) -> bool:
     if current.racy:
         return False
     return content_digest(built.racy_paths) == built.racy_digest
+
+
+def _file_digest(path: Path) -> str | None:
+    try:
+        return code_paths.bytes_digest(code_paths.read_file_bytes(path))
+    except OSError:
+        return None
+
+
+def _path_stamp(path: Path) -> FileStamp | None:
+    try:
+        return FileStamp.from_stat(path.stat())
+    except OSError:
+        return None
+
+
+@dataclass
+class _ScanConfigs:
+    """The config reads a scan's options came from (`route_map.ConfigReads`).
+    They are only known once the helper has run, so they are checked against
+    what the helper got, not against stamps taken before the scan."""
+
+    reads: Any
+    # The stamps of the read files when their content last matched, once
+    # they are past the racy window: equal stamps then confirm without a read.
+    confirmed: str | None = None
+
+    def confirm(self, now: int) -> bool:
+        for path, kind, exists in self.reads.probes:
+            if (path.is_file() if kind == "file" else path.is_dir()) != exists:
+                return False
+        stamps = [(path, _path_stamp(path)) for path, _ in self.reads.files]
+        digest = hashlib.sha256(usedforsecurity=False)
+        digest.update("\n".join(f"{path}\0{stamp}" for path, stamp in stamps).encode("utf-8", "surrogateescape"))
+        key = digest.hexdigest()
+        if key == self.confirmed:
+            return True
+        # Stamps first, then content: an edit after the stamps changes them.
+        if any(_file_digest(path) != sha256 for path, sha256 in self.reads.files):
+            return False
+        if not any(stamp is not None and code_paths.is_racy(stamp, now) for _, stamp in stamps):
+            self.confirmed = key
+        return True
 
 
 # What the docs check reads from DI when the config has no backend: nothing.
@@ -800,6 +847,9 @@ class AnalysisRuntime:
         self._scan: Any = None
         self._scan_key: tuple | None = None
         self._scan_built: _Fingerprint | None = None
+        # The config reads of the cached scan; None when the helper recorded
+        # none, and then only the tsconfig in the frontend fingerprint counts.
+        self._scan_configs: _ScanConfigs | None = None
         # Why the cached routes result has no frontend, when it has none.
         self._routes_frontend: FrontendProblem | None = None
         # The last helper crash per helper mode (`ts_bridge.HelperMode`), until
@@ -867,9 +917,12 @@ class AnalysisRuntime:
     def min_python(self) -> tuple[int, int]:
         """The backend's Python floor from its configured version file, read on
         every call: a bump applies to the next answer."""
+        return self._read_min_python()[0]
+
+    def _read_min_python(self) -> tuple[tuple[int, int], str | None]:
         backend = self.config().backend
         version_file = backend.python_version_file if backend is not None else None
-        return problems.min_python_version(self.repo_root / version_file if version_file else None)
+        return problems.read_min_python(self.repo_root / version_file if version_file else None, self.repo_root)
 
     def runtime_compatible(self) -> bool:
         """Whether this interpreter parses everything the backend may contain;
@@ -1069,12 +1122,18 @@ class AnalysisRuntime:
             return self._fingerprint(
                 root,
                 code_paths.TS_SUFFIXES,
-                [rel for rel in (frontend.tsconfig, frontend.lockfile) if rel],
+                # package.json `imports` and `type` change module resolution.
+                [rel for rel in (frontend.tsconfig, frontend.lockfile) if rel]
+                + [posixpath.join(frontend.root, "package.json")],
                 "fingerprint frontend sources",
                 visible,
                 # The same walk the routes scan does, so build output is never scanned.
                 generated_parent=root,
             )
+
+    def _scan_configs_settled(self) -> bool:
+        configs = self._scan_configs
+        return configs is None or configs.confirm(self._clock())
 
     # ── Backend model and DI ─────────────────────────────────────────────
 
@@ -1147,7 +1206,13 @@ class AnalysisRuntime:
         cache, and `get_routes` drops a crashed-helper scan."""
         key = self._scan_cache_key(frontend, toolchain)
         built = self._scan_built
-        if self._scan is not None and self._scan_key == key and built is not None and settled(built, frontend):
+        if (
+            self._scan is not None
+            and self._scan_key == key
+            and built is not None
+            and settled(built, frontend)
+            and self._scan_configs_settled()
+        ):
             return self._backend_model("route_map", config, backend, visible), self._scan, False
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(
@@ -1157,6 +1222,8 @@ class AnalysisRuntime:
             with self._step("route_map", STEP_ROUTES_HELPER):
                 scan = future.result()
         self._scan, self._scan_key, self._scan_built = scan, key, frontend
+        reads = getattr(scan, "config_reads", None)
+        self._scan_configs = None if reads is None else _ScanConfigs(reads)
         return model, scan, True
 
     def get_routes(self) -> dict:
@@ -1214,7 +1281,12 @@ class AnalysisRuntime:
 
     def _routes_settled(self, backend: _Fingerprint, frontend: _Fingerprint) -> bool:
         built = self._routes_built
-        return built is not None and settled(built[0], backend) and settled(built[1], frontend)
+        return (
+            built is not None
+            and settled(built[0], backend)
+            and settled(built[1], frontend)
+            and self._scan_configs_settled()
+        )
 
     def routes_frontend_problem(self) -> FrontendProblem | None:
         """Why the last routes result has no frontend; None when it has one."""
@@ -1481,6 +1553,7 @@ class AnalysisRuntime:
             self._routes_built = None
             self._scan = self._scan_key = None
             self._scan_built = None
+            self._scan_configs = None
             self._routes_frontend = None
             self._helper_failures.clear()
             if self._facts is not None:
@@ -1643,7 +1716,13 @@ class AnalysisRuntime:
                 complete = None
 
             running = "{}.{}".format(*self.python_running[:2])
-            required = None if config is None else self.runtime_versions()[1]
+            required, compatible, version_file = None, None, None
+            if config is not None:
+                minimum, version_error = self._read_min_python()
+                required = "{}.{}".format(*minimum)
+                compatible = problems.runtime_is_compatible(minimum, self.python_running)
+                if version_error is not None and config.backend is not None:
+                    version_file = {"file": config.backend.python_version_file or "", "error": version_error}
             facts_stats = self._facts.stats() if self._facts is not None else None
             code = self.code_state()
             return StatusSnapshot(
@@ -1654,7 +1733,8 @@ class AnalysisRuntime:
                 code_stale=code.stale,
                 python=sys.version.split()[0],
                 executable=sys.executable,
-                runtime_compatible=None if config is None else self.runtime_compatible(),
+                runtime_compatible=compatible,
+                python_version_file=version_file,
                 python_running=running,
                 python_required=required,
                 diagnostics=diagnostics,

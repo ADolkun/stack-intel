@@ -981,6 +981,11 @@ def status(s: Any) -> Body:
         lines.append(f"  Library capture: {_library_capture_text(s.library_capture)}")
     if s.config.get("error"):
         lines.append(f"  Config error:   {s.config['error']}")
+    if s.python_version_file is not None:
+        lines.append(
+            f"  Python version file: {s.python_version_file['file']}: {s.python_version_file['error']}; "
+            f"the floor is the tool's own {s.python_required}"
+        )
     if s.runtime_compatible is False:
         lines.append(
             f"  Python {s.python_running} is older than the backend's {s.python_required}; "
@@ -1028,6 +1033,7 @@ def _status_payload(s: Any) -> dict[str, Any]:
             "runtime_compatible": s.runtime_compatible,
             "python_running": s.python_running,
             "python_required": s.python_required,
+            "python_version_file": s.python_version_file,
         },
         "analyzers": s.analyzers,
         "cache": s.cache,

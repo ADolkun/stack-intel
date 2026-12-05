@@ -18,6 +18,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, Protocol
 
+from stack_intel.agent_globs import path_glob
 from stack_intel.code_paths import SKIP_DIRS, rel_posix
 from stack_intel.config import (
     CONFIG_REL,
@@ -27,6 +28,7 @@ from stack_intel.config import (
     DocRule,
     Reachability,
 )
+from stack_intel.file_reads import read_regular_text
 from stack_intel.problems import Problem
 from stack_intel.route_paths import PARAM_RE
 
@@ -98,7 +100,7 @@ class DocRefsConfig:
             candidates.append(PathRoot(_directory_prefix(package), "pkg-rel"))
         roots = tuple(root for index, root in enumerate(candidates) if root.prefix and root not in candidates[:index])
         try:
-            text = config.path.read_text(encoding="utf-8-sig")
+            text = read_regular_text(config.path, encoding="utf-8-sig")
         except OSError, UnicodeDecodeError:
             text = ""
         return cls(
@@ -150,34 +152,8 @@ class DocRefsConfig:
 # ── Globs ────────────────────────────────────────────────────────────────
 
 
-@functools.lru_cache(maxsize=1024)
-def glob_regex(pattern: str) -> re.Pattern[str]:
-    """``*`` within a segment, ``**`` across segments (``a/**/b`` also matches
-    ``a/b``), ``?`` one character. Brackets are literal: Next.js directory names
-    such as ``[id]`` are real paths, not character classes."""
-    out: list[str] = []
-    i = 0
-    while i < len(pattern):
-        if pattern.startswith("**/", i):
-            out.append("(?:.*/)?")
-            i += 3
-        elif pattern.startswith("**", i):
-            out.append(".*")
-            i += 2
-        elif pattern[i] == "*":
-            out.append("[^/]*")
-            i += 1
-        elif pattern[i] == "?":
-            out.append("[^/]")
-            i += 1
-        else:
-            out.append(re.escape(pattern[i]))
-            i += 1
-    return re.compile("".join(out))
-
-
 def glob_match(path: str, pattern: str) -> bool:
-    return glob_regex(pattern).fullmatch(path) is not None
+    return path_glob(pattern).matches(path)
 
 
 def matches_any(path: str, patterns: Iterable[str]) -> bool:
@@ -675,8 +651,18 @@ KNOWN_EXTENSIONS = frozenset(
     }
 )
 # `:12`, `:12-30`, `:12–30`, `:12:4`, `#L12`, `#L12-L30`, `#symbol`, `::node`,
-# `::Class.{test_a,test_b}`.
-_PATH_SUFFIX_RE = re.compile(r"(?::\d+(?:[-–:,]\d+)*|#L\d+(?:-L?\d+)?|#[A-Za-z_][\w.-]*|::[\w:\[\]./{},-]+)$")
+# `::Class.{test_a,test_b}`, each reversed and matched once at the start of the
+# reversed token: an end-anchored pattern tried from every position is quadratic
+# on a long token of colons or digits, and the greedy reversed match is the longest.
+_REVERSED_PATH_SUFFIXES = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"(?:\d+[-–:,])*\d+:",
+        r"(?:\d+L?-)?\d+L#",
+        r"[\w.-]*[A-Za-z_]#",
+        r"[\w:\[\]./{},-]+::",
+    )
+)
 _URL_PREFIXES: tuple[str, ...] = ("http:", "https:", "mailto:", "gs:", "s3:", "git@", "data:", "blob:", "file:")
 _PLACEHOLDER_RE = re.compile(r"<[^<>]*>|\{[^{},]*\}|\.\.\.|…|\$\{?[A-Za-z_]|YYYY|NNNN|XXX|Xxx")
 _BRACES_RE = re.compile(r"\{([^{}]*,[^{}]*)\}")
@@ -742,13 +728,19 @@ def has_known_extension(path: str) -> bool:
     return bool(dot) and bool(stem) and ext.lower() in KNOWN_EXTENSIONS
 
 
+def _strip_path_suffix(token: str) -> str:
+    reversed_token = token[::-1]
+    longest = max((m.end() for r in _REVERSED_PATH_SUFFIXES if (m := r.match(reversed_token))), default=0)
+    return token[: len(token) - longest]
+
+
 def split_path_token(token: str) -> PathToken | None:
     """The token as a path candidate, or None when it is not one: a URL, a
     flag, ``~/…``, an absolute ``/…`` (a route or a filesystem path), or text
     with neither a ``/`` nor a known extension."""
     if not token or token.startswith(("-", "~", "/")) or "://" in token or token.startswith(_URL_PREFIXES):
         return None
-    path = _PATH_SUFFIX_RE.sub("", token)
+    path = _strip_path_suffix(token)
     while path.startswith("./"):
         path = path[2:]
     if not path or ("/" not in path and not has_known_extension(path)):

@@ -8,13 +8,23 @@ import hashlib
 import json
 import os
 import re
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from stack_intel import backend_model, code_paths, problems, queries, result_types, route_paths, toolchain_pins
+from stack_intel import (
+    backend_model,
+    code_paths,
+    file_reads,
+    problems,
+    queries,
+    result_types,
+    route_paths,
+    toolchain_pins,
+)
 
 # ── code_paths ───────────────────────────────────────────────────────────
 
@@ -204,6 +214,138 @@ def test_read_python_source_names_read_and_decode_steps(tmp_path: Path) -> None:
     text, problem = code_paths.read_python_source(cookie, "cookie.py")
     assert text is None and problem is not None
     assert (problem.kind, problem.step) == ("decode_failed", "decode file")
+
+
+# ── file_reads ───────────────────────────────────────────────────────────
+
+posix_only = pytest.mark.skipif(os.name == "nt", reason="FIFOs, devices and symlinks without privileges are POSIX")
+
+
+def test_a_regular_file_and_an_in_repo_symlink_to_one_are_read(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    real = _write(repo / "notes" / "real.md", "# Real\n")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "link.md").symlink_to("../notes/real.md")
+    assert file_reads.read_regular_file(real, repo) == b"# Real\n"
+    assert file_reads.read_regular_file(repo / "docs" / "link.md", repo) == b"# Real\n"
+    assert file_reads.regular_file_stat(repo / "docs" / "link.md", repo).st_size == 7
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("target", "reason"),
+    [
+        ("gone/x.py", "symlink target does not exist"),
+        ("/dev/zero", "symlink points outside the repository"),
+        ("pipe", "symlink target is a FIFO"),
+        ("sub", "symlink target is a directory"),
+    ],
+    ids=["dangling", "device-outside", "fifo-inside", "directory"],
+)
+def test_a_symlink_to_anything_but_a_regular_file_in_the_repo_is_refused_without_opening_it(
+    tmp_path: Path, target: str, reason: str
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "sub").mkdir(parents=True)
+    os.mkfifo(repo / "pipe")
+    (repo / "link").symlink_to(target)
+    with pytest.raises(file_reads.NotRegularFile) as caught:
+        file_reads.read_regular_file(repo / "link", repo)
+    assert str(caught.value) == reason
+    with pytest.raises(file_reads.NotRegularFile):
+        file_reads.regular_file_stat(repo / "link", repo)
+
+
+@posix_only
+def test_without_a_root_a_symlink_may_leave_the_directory_but_must_reach_a_regular_file(tmp_path: Path) -> None:
+    outside = _write(tmp_path / "outside.txt", "out\n")
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / "out").symlink_to(outside)
+    (tmp_path / "repo" / "zero").symlink_to("/dev/zero")
+    assert file_reads.read_regular_file(tmp_path / "repo" / "out") == b"out\n"
+    with pytest.raises(file_reads.NotRegularFile, match="symlink points outside the repository"):
+        file_reads.read_regular_file(tmp_path / "repo" / "out", tmp_path / "repo")
+    with pytest.raises(file_reads.NotRegularFile, match="symlink target is a device"):
+        file_reads.read_regular_file(tmp_path / "repo" / "zero")
+
+
+@posix_only
+def test_a_fifo_is_refused_without_blocking(tmp_path: Path) -> None:
+    os.mkfifo(tmp_path / "pipe")
+    with pytest.raises(file_reads.NotRegularFile, match="is a FIFO"):
+        code_paths.read_file_bytes(tmp_path / "pipe")
+
+
+@posix_only
+def test_a_symlinked_parent_directory_cannot_lead_out_of_the_repository(tmp_path: Path) -> None:
+    _write(tmp_path / "outside" / "s.txt", "secret\n")
+    _write(tmp_path / "outside" / ".python-version", "3.99\n")
+    _write(tmp_path / "repo" / "real" / "s.txt", "inside\n")
+    (tmp_path / "repo" / "backend").symlink_to("../outside")
+    (tmp_path / "repo" / "alias").symlink_to("real")
+    repo = tmp_path / "repo"
+    with pytest.raises(file_reads.NotRegularFile, match="a symlinked directory leads outside the repository"):
+        file_reads.read_regular_file(repo / "backend" / "s.txt", repo)
+    with pytest.raises(file_reads.NotRegularFile):
+        file_reads.regular_file_stat(repo / "backend" / "s.txt", repo)
+    assert problems.read_min_python(repo / "backend" / ".python-version", repo) == (
+        problems._FALLBACK_MIN_PYTHON,
+        "cannot read it (NotRegularFile: a symlinked directory leads outside the repository)",
+    )
+    assert file_reads.read_regular_file(repo / "alias" / "s.txt", repo) == b"inside\n"
+
+
+@posix_only
+def test_the_open_itself_never_blocks_on_a_fifo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Past the checks before the open (a path swapped for a FIFO after its
+    stat), O_NONBLOCK keeps the open from waiting for a writer."""
+    regular = _write(tmp_path / "regular")
+    os.mkfifo(tmp_path / "pipe")
+    monkeypatch.setattr(file_reads, "_regular", lambda _path, _root: (str(tmp_path / "pipe"), os.stat(regular)))
+    outcome: list[BaseException | bytes] = []
+
+    def read() -> None:
+        try:
+            outcome.append(file_reads.read_regular_file(tmp_path / "pipe"))
+        except OSError as exc:
+            outcome.append(exc)
+
+    worker = threading.Thread(target=read, daemon=True)
+    worker.start()
+    worker.join(timeout=5)
+    if worker.is_alive():
+        with open(tmp_path / "pipe", "wb"):  # unblocks the reader so the thread can end
+            pass
+        pytest.fail("opening the FIFO blocked")
+    [result] = outcome
+    assert isinstance(result, file_reads.NotRegularFile) and str(result) == "is a FIFO"
+
+
+def test_a_file_replaced_between_its_stat_and_the_open_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _write(tmp_path / "first")
+    second = _write(tmp_path / "second")
+    monkeypatch.setattr(file_reads, "_regular", lambda _path, _root: (str(second), os.stat(first)))
+    with pytest.raises(file_reads.RefusedFile, match="replaced while it was opened"):
+        file_reads.read_regular_file(first)
+
+
+def test_a_file_over_the_read_limit_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_reads, "MAX_FILE_BYTES", 8)
+    _write(tmp_path / "small", "12345678")
+    _write(tmp_path / "big", "123456789")
+    assert file_reads.read_regular_file(tmp_path / "small") == b"12345678"
+    with pytest.raises(file_reads.FileTooLarge, match="9 bytes is over the"):
+        file_reads.read_regular_file(tmp_path / "big")
+    _, _, problem = code_paths.read_bytes_with_digest(tmp_path / "big", "big")
+    assert problem is not None and problem.kind == "read_failed" and "9 bytes is over the" in problem.message
+
+
+def test_read_regular_text_translates_newlines_like_read_text(tmp_path: Path) -> None:
+    path = tmp_path / "crlf"
+    path.write_bytes(b"\xef\xbb\xbfa\r\nb\rc\n")
+    assert file_reads.read_regular_text(path, encoding="utf-8-sig") == path.read_text(encoding="utf-8-sig")
 
 
 def test_is_racy_uses_the_two_second_window() -> None:
@@ -483,6 +625,45 @@ def test_min_python_version_parses_and_falls_back(tmp_path: Path) -> None:
     assert problems.min_python_version(None) == problems._FALLBACK_MIN_PYTHON
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "3.15\n",
+        "3.15.2\n",
+        "3.15t\n",
+        "3.15+freethreaded\n",
+        "cpython@3.15\n",
+        "cpython-3.15\n",
+        "python3.15\n",
+        "\ufeff3.15\n",
+        "# pinned\r\n3.15\r\n",
+    ],
+)
+def test_every_python_version_form_uv_and_pyenv_write_sets_the_floor(tmp_path: Path, text: str) -> None:
+    path = tmp_path / ".python-version"
+    path.write_bytes(text.encode())
+    assert problems.read_min_python(path, tmp_path) == ((3, 15), None)
+
+
+def test_a_version_too_long_to_be_one_falls_back(tmp_path: Path) -> None:
+    path = tmp_path / ".python-version"
+    path.write_text("3." + "1" * 5000 + "\n", encoding="utf-8")
+    assert problems.read_min_python(path, tmp_path) == (problems._FALLBACK_MIN_PYTHON, None)
+    path.write_text("1" * 5000 + ".15\n", encoding="utf-8")
+    assert problems.read_min_python(path, tmp_path) == (problems._FALLBACK_MIN_PYTHON, None)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="FIFOs are POSIX")
+def test_an_unreadable_python_version_file_falls_back_and_says_why(tmp_path: Path) -> None:
+    os.mkfifo(tmp_path / "pipe")
+    (tmp_path / ".python-version").symlink_to("pipe")
+    assert problems.read_min_python(tmp_path / ".python-version", tmp_path) == (
+        problems._FALLBACK_MIN_PYTHON,
+        "cannot read it (NotRegularFile: symlink target is a FIFO)",
+    )
+    assert problems.read_min_python(tmp_path / "missing", tmp_path) == (problems._FALLBACK_MIN_PYTHON, None)
+
+
 # ── route_paths ──────────────────────────────────────────────────────────
 
 
@@ -639,6 +820,13 @@ def test_backend_pins_reports_missing_and_unreadable(tmp_path: Path) -> None:
         toolchain_pins.backend_pins(lock)
     with pytest.raises(toolchain_pins.PinError, match="could not read lockfile"):
         toolchain_pins.backend_pins(tmp_path / "missing.lock")
+
+
+def test_a_lock_nested_past_the_parser_is_a_pin_error(tmp_path: Path) -> None:
+    lock = tmp_path / "uv.lock"
+    lock.write_text("version = 1\nx = " + "[" * 1000 + "]" * 1000 + "\n", encoding="utf-8")
+    with pytest.raises(toolchain_pins.PinError, match="nested too deeply to parse"):
+        toolchain_pins.backend_pins(lock)
 
 
 def test_helper_typescript_version(tmp_path: Path) -> None:

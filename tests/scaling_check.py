@@ -14,6 +14,16 @@ start and stop, lands on both sides alike instead of on one whole block.
 A ratio over the bound is measured once more before failing: a burst of load
 can still slow one side of one measurement, while a real complexity
 regression is over the bound every time.
+
+Samples are timed in the calling thread's CPU time (`time.thread_time`), not
+wall-clock time, so a sibling worker's burst of load, which stretches wall time
+by whatever factor it likes, barely moves them. That is only valid when the
+measured work runs single-threaded in this process: work done in another
+thread or process, or time spent waiting, is not counted. Every user of this
+module qualifies (the analyzers' pure-Python passes over in-memory sources and
+files in a temporary directory), and a side whose samples used almost no CPU
+time while the wall clock ran fails loudly instead of passing on a ratio of
+near zeros.
 """
 
 from __future__ import annotations
@@ -33,6 +43,16 @@ _MIN_MEASUREMENT_SECONDS = 0.02
 HANG_GUARD_SECONDS = 60.0
 # Measurements of one ratio before it fails the check.
 ATTEMPTS = 2
+# Least share of a side's wall-clock time its samples must spend on the calling
+# thread's CPU. Single-threaded work that load only descheduled keeps most of
+# it (a sample is at least `_MIN_MEASUREMENT_SECONDS` long, and a side takes
+# several), while work in another thread or process, or sleeping or waiting,
+# leaves a few percent at most. The bound sits between the two with a wide
+# margin on both sides.
+_MIN_CPU_SHARE = 0.05
+# The first call is the coldest (imports, caches), so it replaces a sample only
+# when at least this many others stay warm.
+_REPEATS_TO_COUNT_CALIBRATION = 3
 
 
 @contextmanager
@@ -53,46 +73,83 @@ def gc_paused() -> Generator[None]:
             gc.enable()
 
 
+class _Side[T]:
+    """One side of a measurement: its calibrated loop count and best per-call CPU time."""
+
+    def __init__(self, run: Callable[[T], object], arg: T) -> None:
+        self._run = run
+        self._arg = arg
+        self.best = float("inf")
+        self._wall = 0.0
+        self._cpu = 0.0
+        # The calibration call also warms caches. It is a sample only if `keep_calibration` says so.
+        self._first = self._time(1)
+        self.loops = int(_MIN_MEASUREMENT_SECONDS / max(self._first[0], 1e-9)) + 1
+
+    @property
+    def calibration_is_a_sample(self) -> bool:
+        """A call already as long as a sample measures what a sample would."""
+        return self.loops == 1
+
+    def keep_calibration(self) -> None:
+        self._record(*self._first, 1)
+
+    def sample(self) -> None:
+        self._record(*self._time(self.loops), self.loops)
+
+    def check_ran_on_this_thread(self) -> None:
+        assert self._cpu >= _MIN_CPU_SHARE * self._wall, (
+            f"the samples took {self._wall:.3f} s but only {self._cpu:.3f} s of this thread's CPU time: "
+            "the work ran in another thread or process, or waited, so thread time cannot measure it"
+        )
+
+    def _time(self, loops: int) -> tuple[float, float]:
+        wall_started, cpu_started = time.perf_counter(), time.thread_time()
+        for _ in range(loops):
+            self._run(self._arg)
+        cpu, wall = time.thread_time() - cpu_started, time.perf_counter() - wall_started
+        assert wall < HANG_GUARD_SECONDS
+        return wall, cpu
+
+    def _record(self, wall: float, cpu: float, loops: int) -> None:
+        self._wall += wall
+        self._cpu += cpu
+        self.best = min(self.best, cpu / loops)
+
+
 def best_time[T](run: Callable[[T], object], arg: T, repeats: int = 3) -> float:
-    """Best per-call time over `repeats` measurements, with the collector paused."""
+    """Best per-call CPU time over `repeats` measurements, with the collector paused."""
     with gc_paused():
-        loops = _calibrated_loops(run, arg)
-        return min(_per_call(run, arg, loops) for _ in range(repeats))
+        side = _Side(run, arg)
+        if repeats >= _REPEATS_TO_COUNT_CALIBRATION and side.calibration_is_a_sample:
+            side.keep_calibration()
+            repeats -= 1
+        for _ in range(repeats):
+            side.sample()
+        side.check_ran_on_this_thread()
+        return side.best
 
 
 def best_ratio[T](run: Callable[[T], object], numerator: T, denominator: T, repeats: int = 3) -> float:
-    """Best per-call time of `run(numerator)` over that of `run(denominator)`.
+    """Best per-call CPU time of `run(numerator)` over that of `run(denominator)`.
 
     The sides are timed alternately for `repeats` rounds, so a change in
-    machine load between rounds affects both.
+    machine load between rounds affects both. When both calibration calls are
+    already as long as a sample and `repeats` is at least 3, they are the first
+    round (they ran back to back), and one fewer round follows.
     """
     with gc_paused():
-        loops_num = _calibrated_loops(run, numerator)
-        loops_den = _calibrated_loops(run, denominator)
-        best_num = best_den = float("inf")
+        num, den = _Side(run, numerator), _Side(run, denominator)
+        if repeats >= _REPEATS_TO_COUNT_CALIBRATION and num.calibration_is_a_sample and den.calibration_is_a_sample:
+            num.keep_calibration()
+            den.keep_calibration()
+            repeats -= 1
         for _ in range(repeats):
-            best_num = min(best_num, _per_call(run, numerator, loops_num))
-            best_den = min(best_den, _per_call(run, denominator, loops_den))
-        return best_num / best_den
-
-
-def _calibrated_loops[T](run: Callable[[T], object], arg: T) -> int:
-    """Calls per measurement so one reaches `_MIN_MEASUREMENT_SECONDS`. The
-    calibration call also warms caches, and is not itself a sample."""
-    started = time.perf_counter()
-    run(arg)
-    first = time.perf_counter() - started
-    assert first < HANG_GUARD_SECONDS
-    return int(_MIN_MEASUREMENT_SECONDS / max(first, 1e-9)) + 1
-
-
-def _per_call[T](run: Callable[[T], object], arg: T, loops: int) -> float:
-    started = time.perf_counter()
-    for _ in range(loops):
-        run(arg)
-    elapsed = time.perf_counter() - started
-    assert elapsed < HANG_GUARD_SECONDS
-    return elapsed / loops
+            num.sample()
+            den.sample()
+        num.check_ran_on_this_thread()
+        den.check_ran_on_this_thread()
+        return num.best / den.best
 
 
 def assert_scales_linearly[T](

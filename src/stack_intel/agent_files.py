@@ -71,6 +71,7 @@ from stack_intel.agent_globs import (
     sample_paths,
     split_globs,
 )
+from stack_intel.code_paths import split_source_lines
 from stack_intel.config import AgentsConfig, InstructionMap
 from stack_intel.doc_report import Finding
 from stack_intel.markdown_facts import doc_facts_from_text
@@ -422,7 +423,7 @@ def _check_map(
         findings.append(finding(rel, 1, instruction_map.heading, f"no heading {instruction_map.heading!r}"))
         return
     end = next((h.line for h in facts.headings if h.line > heading.line and h.level <= heading.level), None)
-    body = text.splitlines()[heading.line : (end - 1) if end is not None else None]
+    body = split_source_lines(text)[heading.line : (end - 1) if end is not None else None]
     seen: set[str] = set()
     for line, label, globs in _map_entries(body, heading.line + 1):
         rule = f"{RULES_DIR}/{label}.md"

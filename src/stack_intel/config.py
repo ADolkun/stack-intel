@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
+from stack_intel.file_reads import read_regular_file
 from stack_intel.result_types import ClientSpec
 
 CONFIG_REL = ".stack-intel/config.toml"
@@ -567,6 +568,8 @@ def parse_config(text: str, display: str = CONFIG_REL, path: Path | None = None)
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(display, f"invalid TOML: {exc}") from exc
+    except RecursionError as exc:
+        raise ConfigError(display, "invalid TOML: nested too deeply to parse") from exc
     top = _Table(data, "", display)
     config = Config(
         path=path or Path(display),
@@ -606,7 +609,7 @@ class ConfigFile:
     def read_bytes(self) -> bytes:
         """The file's bytes. Raises ``ConfigError``."""
         try:
-            return self.path.read_bytes()
+            return read_regular_file(self.path)
         except OSError as exc:
             reason = f"cannot read the config ({type(exc).__name__}: {exc})"
             if isinstance(exc, FileNotFoundError) and self.old_path is not None and self.old_path.is_file():

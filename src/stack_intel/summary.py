@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 from stack_intel import code_paths, problems, queries
 from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime, FrontendFailed
 from stack_intel.config import ConfigFile, NotConfigured, table_names
+from stack_intel.terminal import printable_lines
 from stack_intel.ts_bridge import HelperError, ToolchainUnavailable, incomplete_toolchain_problem
 
 if TYPE_CHECKING:
@@ -232,7 +233,7 @@ def _skipped(missing: tuple[str, ...]) -> Rows:
 def render(title: str, rows: Rows) -> str:
     lines = [f"### {title}", "", "| Metric | Value |", "| --- | --- |"]
     lines += [f"| {name} | {str(value).replace('|', '/')} |" for name, value in rows]
-    return "\n".join(lines)
+    return printable_lines(lines)
 
 
 def section_rows(runtime: AnalysisRuntime, analyzer: str, section: Callable[[AnalysisRuntime], Rows]) -> Rows:

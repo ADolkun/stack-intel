@@ -18,6 +18,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
 
+from stack_intel.file_reads import read_regular_file
 from stack_intel.problems import Problem, diagnostic
 
 SKIP_DIRS = frozenset({"node_modules", "__pycache__", ".next", "dist", ".git", ".venv", "venv"})
@@ -40,6 +41,10 @@ RACY_WINDOW_NS = 2_000_000_000
 # What a `git` subprocess can raise before it returns: OSError (git missing,
 # cwd gone) or SubprocessError (a timeout).
 GIT_ERRORS: tuple[type[Exception], ...] = (OSError, subprocess.SubprocessError)
+GIT_TIMEOUT_S = 30
+# What `ast.parse` raises for source it cannot turn into a tree: bad syntax, a
+# null byte, or nesting deeper than the parser or the C stack allow.
+PARSE_ERRORS: tuple[type[BaseException], ...] = (SyntaxError, ValueError, RecursionError, MemoryError)
 # Without CREATE_NO_WINDOW every `git` call flashes a console window on Windows;
 # the constant exists only there, and its value is fixed by the Win32 API.
 GIT_CREATIONFLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
@@ -292,8 +297,9 @@ def _read_python(
 
 def read_file_bytes(path: Path) -> bytes:
     """Every source read goes through here, so a test can change a file right
-    after it was read and check that no cache keeps the old result."""
-    return path.read_bytes()
+    after it was read and check that no cache keeps the old result. Refuses
+    what ``file_reads.read_regular_file`` refuses, with an ``OSError``."""
+    return read_regular_file(path)
 
 
 def bytes_digest(data: bytes) -> str:

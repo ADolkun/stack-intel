@@ -39,6 +39,7 @@ from stack_intel.result_types import (
     library_text,
     route_where,
 )
+from stack_intel.terminal import printable, printable_lines
 
 if TYPE_CHECKING:
     from stack_intel.cli import Context
@@ -308,11 +309,12 @@ def dep_label(row: DiDepRow) -> str:
 
 
 def format_text(result: DiResult) -> str:
-    lines: list[str] = []
+    banners: list[str] = []
     if result["diagnostics"]:
-        lines.append(problems.incomplete_banner(result["diagnostics"]))
+        banners.append(problems.incomplete_banner(result["diagnostics"]))
     if result["analysis_limitations"]:
-        lines.append(problems.limitations_banner(result["analysis_limitations"]))
+        banners.append(problems.limitations_banner(result["analysis_limitations"]))
+    lines: list[str] = []
     funcs = result["dependency_functions"]
     names: dict[str, int] = {}
     for entry in funcs.values():
@@ -324,7 +326,7 @@ def format_text(result: DiResult) -> str:
             return target_id
         return target_id if names[entry["name"]] > 1 else entry["name"]
 
-    lines.append(f"\nDependency targets ({len(funcs)})")
+    lines += ["", f"Dependency targets ({len(funcs)})"]
     lines.append("─" * 72)
     for target_id, entry in funcs.items():
         where = (
@@ -339,17 +341,17 @@ def format_text(result: DiResult) -> str:
         bound = f"  = {entry['bound_to']}" if "bound_to" in entry else ""
         lines.append(f"  {label(target_id):<40} {entry['kind']:<14} {where}  → {subs}{aliases}{bound}")
 
-    lines.append(f"\nRoutes ({len(result['routes'])})")
+    lines += ["", f"Routes ({len(result['routes'])})"]
     lines.append("─" * 72)
     for route in result["routes"]:
         lines.extend(_route_lines(route, funcs, names, label))
     if result["unmounted_routes"]:
-        lines.append(f"\nUnmounted routes ({len(result['unmounted_routes'])}), not live")
+        lines += ["", f"Unmounted routes ({len(result['unmounted_routes'])}), not live"]
         lines.append("─" * 72)
         for route in result["unmounted_routes"]:
             lines.append(f"  {route['method']:<6} {route['path']}  [{route_where(route)}]")
     lines.extend(_summary_lines(result))
-    return "\n".join(lines)
+    return "\n".join([*banners, printable_lines(lines)])
 
 
 def _route_lines(
@@ -357,7 +359,8 @@ def _route_lines(
 ) -> list[str]:
     """One route: its handler, then its dependencies by where they are declared."""
     lines = [
-        f"\n  {route['method']:<6} {route['path']}",
+        "",
+        f"  {route['method']:<6} {route['path']}",
         f"    Handler: {route['handler']}  [{route_where(route)}]",
     ]
     for via, title in (("app", "App"), ("router", "Router"), ("route decorator", "Route"), ("direct", "Direct")):
@@ -378,7 +381,8 @@ def _route_lines(
 def _summary_lines(result: DiResult) -> list[str]:
     summary = result["summary"]
     lines = [
-        "\nSummary",
+        "",
+        "Summary",
         f"  {summary['routes']} routes ({summary['http']} HTTP, {summary['websocket']} WebSocket), "
         f"{summary['dependency_functions']} dependency targets, {summary['files_scanned']} files scanned",
     ]
@@ -428,7 +432,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
         return 1
     package_dir = repo_root / backend.root / backend.package
     if not package_dir.is_dir():
-        print(f"Error: {package_dir}: backend package directory not found", file=sys.stderr)
+        print(printable(f"Error: {package_dir}: backend package directory not found"), file=sys.stderr)
         return 1
 
     from stack_intel.repo_files import RepoFilesError
@@ -436,7 +440,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
     try:
         result = compute(repo_root, backend)
     except RepoFilesError as exc:
-        print(f"stack-intel: {exc}", file=sys.stderr)
+        print(printable(f"stack-intel: {exc}"), file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(result, indent=2))
@@ -445,6 +449,6 @@ def run(args: argparse.Namespace, context: Context) -> int:
     if result["diagnostics"]:
         print(problems.incomplete_banner(result["diagnostics"]), file=sys.stderr)
         for diagnostic in result["diagnostics"]:
-            print(f"  [{diagnostic['kind']}] {diagnostic['message']}", file=sys.stderr)
+            print(printable(f"  [{diagnostic['kind']}] {diagnostic['message']}"), file=sys.stderr)
         return 2
     return 0

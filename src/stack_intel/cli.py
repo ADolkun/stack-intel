@@ -10,8 +10,9 @@ below that provides two functions:
   repository or config file, and ``context`` is ``None``.
 
 The table lists the planned interface; ``--help`` shows only the commands whose
-module exists. Modules are imported to register their options, so a heavy
-import belongs inside ``run``.
+module exists. A module is imported to register its options only when its
+command is parsed, so ``--help`` and the other commands never pay for it; a
+heavy import still belongs inside ``run``.
 """
 
 from __future__ import annotations
@@ -22,12 +23,15 @@ import importlib.metadata
 import importlib.util
 import subprocess
 import sys
-from collections.abc import Sequence
+import traceback
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, overload
 
-from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS
+from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, GIT_TIMEOUT_S
 from stack_intel.config import Config, ConfigError, load_config
+from stack_intel.terminal import EscapingStream, printable
 
 # Subcommand -> (module in this package, one-line help).
 COMMANDS: dict[str, tuple[str, str]] = {
@@ -64,6 +68,7 @@ def resolve_repo_root(repo_root: Path | None) -> Path:
             ["git", "rev-parse", "--show-toplevel"],
             capture_output=True,
             text=True,
+            timeout=GIT_TIMEOUT_S,
             check=False,
             creationflags=GIT_CREATIONFLAGS,
         )
@@ -71,7 +76,8 @@ def resolve_repo_root(repo_root: Path | None) -> Path:
         raise UsageError(f"cannot find the repository root ({type(exc).__name__}: {exc}); pass --repo-root") from exc
     if proc.returncode != 0:
         raise UsageError("not inside a git work tree; pass --repo-root")
-    return Path(proc.stdout.strip()).resolve()
+    # Only git's line end: a work tree's name may itself end in whitespace.
+    return Path(proc.stdout.removesuffix("\n")).resolve()
 
 
 def _available() -> dict[str, tuple[str, str]]:
@@ -100,13 +106,35 @@ class _VersionAction(argparse.Action):
         parser.exit()
 
 
+class _CommandParser(argparse.ArgumentParser):
+    """A subcommand parser that imports its module for the options only when it parses."""
+
+    def __init__(self, *, module: str | None = None, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._module = module
+
+    @overload
+    def parse_known_args(
+        self, args: Iterable[str] | None = None, namespace: None = None
+    ) -> tuple[argparse.Namespace, list[str]]: ...
+    @overload
+    def parse_known_args[N](self, args: Iterable[str] | None, namespace: N) -> tuple[N, list[str]]: ...
+    @overload
+    def parse_known_args[N](self, *, namespace: N) -> tuple[N, list[str]]: ...
+    def parse_known_args(self, args=None, namespace=None):
+        if self._module is not None:
+            importlib.import_module(f"stack_intel.{self._module}").add_arguments(self)
+            self._module = None
+        return super().parse_known_args(args, namespace)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    common = argparse.ArgumentParser(add_help=False)
+    common = _CommandParser(add_help=False)
     common.add_argument("--repo-root", type=Path, help="repository to analyze (default: the current git work tree)")
     common.add_argument("--config", type=Path, help="config file (default: <repo-root>/.stack-intel/config.toml)")
     parser = argparse.ArgumentParser(prog="stack-intel", description=__doc__.splitlines()[0])
     parser.add_argument("--version", action=_VersionAction)
-    commands = parser.add_subparsers(dest="command", required=True, metavar="command")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="command", parser_class=_CommandParser)
     commands.add_parser("config-check", parents=[common], help="validate the config file")
     groups: dict[str, argparse._SubParsersAction] = {}
     for name, (module, help_text) in _available().items():
@@ -115,8 +143,7 @@ def build_parser() -> argparse.ArgumentParser:
             groups[group] = commands.add_parser(group, help=f"{group} commands").add_subparsers(
                 dest="subcommand", required=True, metavar="subcommand"
             )
-        sub = (groups[group] if group else commands).add_parser(leaf, parents=[common], help=help_text)
-        importlib.import_module(f"stack_intel.{module}").add_arguments(sub)
+        sub = (groups[group] if group else commands).add_parser(leaf, parents=[common], help=help_text, module=module)
         sub.set_defaults(handler=module)
     return parser
 
@@ -129,6 +156,24 @@ def _config_check(context: Context) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "mcp":
+        return _run(args)
+    stdout, stderr = sys.stdout, sys.stderr
+    sys.stdout, sys.stderr = EscapingStream(stdout), EscapingStream(stderr)
+    try:
+        return _run(args)
+    except Exception:
+        # Printed here, not by sys.excepthook, which would run after the real
+        # streams are back and print the exception's text unescaped.
+        traceback.print_exc()
+        return 2
+    finally:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        sys.stdout, sys.stderr = stdout, stderr
+
+
+def _run(args: argparse.Namespace) -> int:
     handler = None if args.command == "config-check" else importlib.import_module(f"stack_intel.{args.handler}")
     if handler is not None and not getattr(handler, "NEEDS_CONFIG", True):
         return handler.run(args, None)
@@ -136,10 +181,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         repo_root = resolve_repo_root(args.repo_root)
         config = load_config(repo_root, args.config)
     except UsageError as exc:
-        print(f"stack-intel: {exc}", file=sys.stderr)
+        print(printable(f"stack-intel: {exc}"), file=sys.stderr)
         return 2
     except ConfigError as exc:
-        print(f"stack-intel: {exc}", file=sys.stderr)
+        print(printable(f"stack-intel: {exc}"), file=sys.stderr)
         return 1 if args.command == "config-check" else 2
     context = Context(repo_root, config)
     if handler is None:

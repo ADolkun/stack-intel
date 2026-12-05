@@ -64,6 +64,7 @@ from stack_intel.backend_model import (
     Unknown,
     Value,
 )
+from stack_intel.code_paths import PARSE_ERRORS
 from stack_intel.library_capture import DepNode
 from stack_intel.library_view import LibraryView, package_ids
 from stack_intel.problems import Problem
@@ -92,7 +93,6 @@ _FUNCTION_NODES = ast.FunctionDef | ast.AsyncFunctionDef
 _ScopeNode = FunctionNode | ast.ClassDef
 # Statement fields whose bodies run in the enclosing scope (no new scope).
 _BLOCK_FIELDS = ("body", "orelse", "finalbody", "handlers", "cases")
-_PARSE_ERRORS: tuple[type[BaseException], ...] = (SyntaxError, ValueError, RecursionError, MemoryError)
 
 BOTH_DECLARED_MESSAGE = "FastAPI rejects a dependency declared in both Annotated and the default"
 
@@ -183,7 +183,7 @@ class _ModuleIndex:
 def _text(node: ast.AST) -> str:
     try:
         text = ast.unparse(node)
-    except _PARSE_ERRORS:
+    except PARSE_ERRORS:
         text = type(node).__name__
     text = " ".join(text.split())
     return text if len(text) <= TEXT_MAX else text[: TEXT_MAX - 1] + "…"
@@ -791,7 +791,7 @@ class DependencyResolver:
         if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
             try:
                 parsed = ast.parse(expr.value.strip(), mode="eval").body
-            except _PARSE_ERRORS:
+            except PARSE_ERRORS:
                 return _Annotation((), None, None, module)
             # Names in a forward reference resolve where the string is written.
             return self._annotation(module, parsed, ctx, depth=depth + 1, top=top)

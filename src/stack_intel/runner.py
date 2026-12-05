@@ -4,7 +4,8 @@ This is the only place code of the analyzed repository runs, for exactly three
 commands: ``capture``, ``verify`` (its ``library-capture`` check) and
 ``runtime-check``. The oracle runs in a subprocess from an empty temporary
 directory, with a timeout, and with a clean environment: ``PATH``, ``HOME``,
-``TMPDIR``, ``LANG`` and ``LC_ALL`` when set, plus the configured ``env``.
+``LANG`` and ``LC_ALL`` when set, ``TMPDIR``, ``TMP`` and ``TEMP`` naming a
+directory removed after the run, plus the configured ``env``.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import os
 import signal
 import subprocess
 import tempfile
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -22,16 +24,20 @@ from stack_intel.oracles import fastapi_oracle
 
 ORACLE = Path(fastapi_oracle.__file__).resolve()
 TIMEOUT_S = 300
-INHERITED_ENV = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL")
+INHERITED_ENV = ("PATH", "HOME", "LANG", "LC_ALL")
+TEMP_ENV = ("TMPDIR", "TMP", "TEMP")
+OUTPUT_TAIL_BYTES = 16384
 
 
 class OracleRunError(Exception):
     """The oracle could not run or failed; the message says why."""
 
 
-def clean_environment(env: Mapping[str, str]) -> dict[str, str]:
+def clean_environment(env: Mapping[str, str], temp: Path) -> dict[str, str]:
+    """The inherited names, the temporary directory ``temp`` and ``env``, which wins. The oracle exits
+    without running the app's exit handlers, so what the app creates in ``temp`` is removed with it."""
     inherited = {name: os.environ[name] for name in INHERITED_ENV if name in os.environ}
-    return {**inherited, **env}
+    return {**inherited, **dict.fromkeys(TEMP_ENV, str(temp)), **env}
 
 
 def resolve_python(value: Path, repo_root: Path, *, label: str, from_cwd: bool) -> Path:
@@ -56,26 +62,49 @@ def interpreter(option: Path | None, capture: CaptureConfig | None, repo_root: P
     return resolve_python(Path(capture.python), repo_root, label="[backend.capture] python", from_cwd=False)
 
 
-def _run(command: Sequence[str], cwd: str, env: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
-    """Runs ``command`` in a session of its own; on timeout the whole process group is killed, so a
-    child that inherited the output pipes cannot keep this call waiting."""
-    with subprocess.Popen(
-        command,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        cwd=cwd,
-        env=dict(env),
-        start_new_session=True,
-    ) as process:
-        try:
-            stdout, stderr = process.communicate(timeout=TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.communicate()
-            raise
-        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+def _run(command: Sequence[str], cwd: Path, logs: Path, env: Mapping[str, str]) -> int:
+    """The exit code of ``command``, run in a session of its own with its output in ``logs``. It waits
+    for that process alone, not for EOF on its output, so a thread or child the app leaves running
+    cannot keep this call waiting. Once it exits or times out, its process group is killed: a child
+    the app started in it does not outlive the run (one that left the group, through ``setsid``,
+    ``setpgid`` or a double fork, does)."""
+    with (logs / "stdout.txt").open("wb") as stdout, (logs / "stderr.txt").open("wb") as stderr:
+        process = subprocess.Popen(
+            command, stdout=stdout, stderr=stderr, cwd=cwd, env=dict(env), start_new_session=True
+        )
+    try:
+        _wait_unreaped(process.pid, command)
+    finally:
+        _kill_group(process.pid)
+        process.wait()
+    return process.returncode
+
+
+def _wait_unreaped(pid: int, command: Sequence[str]) -> None:
+    """Waits for ``pid`` to exit without reaping it: while it is unreaped its id, which is also the
+    process group's, cannot be reused, so the group kill cannot reach an unrelated process."""
+    deadline = time.monotonic() + TIMEOUT_S
+    delay = 0.001
+    while os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(command, TIMEOUT_S)
+        time.sleep(min(delay, remaining))
+        delay = min(delay * 2, 0.05)
+
+
+def _kill_group(pgid: int) -> None:
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError, PermissionError:
+        # No process is left in the group; macOS reports EPERM instead when only zombies are.
+        pass
+
+
+def _tail(path: Path) -> str:
+    with path.open("rb") as stream:
+        stream.seek(max(0, path.stat().st_size - OUTPUT_TAIL_BYTES))
+        return stream.read().decode("utf-8", errors="replace")
 
 
 def run_oracle(
@@ -83,19 +112,23 @@ def run_oracle(
 ) -> dict:
     """The oracle's ``--out`` JSON for ``arguments``. ``request`` is written as JSON and passed as ``--capture``."""
     with tempfile.TemporaryDirectory(prefix="stack-intel-oracle-") as tmp:
-        out = Path(tmp) / "result.json"
+        root = Path(tmp)
+        out = root / "result.json"
         command = [str(python), str(ORACLE), *arguments, "--out", str(out)]
         if request is not None:
-            request_file = Path(tmp) / "request.json"
+            request_file = root / "request.json"
             request_file.write_text(json.dumps(request), encoding="utf-8")
             command += ["--capture", str(request_file)]
+        cwd, temp = root / "cwd", root / "tmp"
+        cwd.mkdir()
+        temp.mkdir()
         try:
-            proc = _run(command, tmp, clean_environment(env))
+            returncode = _run(command, cwd, root, clean_environment(env, temp))
         except (OSError, subprocess.SubprocessError) as exc:
             raise OracleRunError(f"could not run {python} ({type(exc).__name__}: {exc})") from exc
-        if proc.returncode != 0:
-            tail = (proc.stderr or proc.stdout).strip()[-3000:]
-            raise OracleRunError(f"the app did not import under {python} (exit code {proc.returncode}):\n{tail}")
+        if returncode != 0:
+            tail = (_tail(root / "stderr.txt") or _tail(root / "stdout.txt")).strip()[-3000:]
+            raise OracleRunError(f"the app did not import under {python} (exit code {returncode}):\n{tail}")
         try:
             return json.loads(out.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:

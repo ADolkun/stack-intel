@@ -23,7 +23,7 @@ from urllib.parse import unquote
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
-from stack_intel.code_paths import read_bytes_with_digest
+from stack_intel.code_paths import read_bytes_with_digest, split_source_lines
 from stack_intel.doc_rules import STAGE
 from stack_intel.problems import Problem, diagnostic
 
@@ -107,7 +107,9 @@ class TextRun:
 
 @dataclass(frozen=True)
 class DocFacts:
-    """``anchors`` holds every heading slug plus every HTML ``id``/``name``."""
+    """``anchors`` holds every heading slug plus every HTML ``id``/``name``.
+    ``line_count`` is the number of source lines, as GitHub's plain view
+    numbers them."""
 
     headings: tuple[Heading, ...]
     anchors: frozenset[str]
@@ -115,6 +117,7 @@ class DocFacts:
     code_spans: tuple[CodeSpan, ...]
     fences: tuple[Fence, ...]
     text_runs: tuple[TextRun, ...]
+    line_count: int
 
 
 # ── GitHub slugs ─────────────────────────────────────────────────────────
@@ -310,7 +313,7 @@ class _Collector:
         self.headings.append(Heading(level, text.strip(), slug, line))
         self.anchors.add(slug)
 
-    def facts(self) -> DocFacts:
+    def facts(self, line_count: int) -> DocFacts:
         return DocFacts(
             headings=tuple(self.headings),
             anchors=frozenset(self.anchors),
@@ -318,6 +321,7 @@ class _Collector:
             code_spans=tuple(self.code_spans),
             fences=tuple(self.fences),
             text_runs=tuple(self.text_runs),
+            line_count=line_count,
         )
 
 
@@ -367,7 +371,8 @@ def parse_markdown(text: str) -> DocFacts:
             )
         elif kind == "html_block" and token.map:
             collector.html(token.content, token.map[0] + 1)
-    return collector.facts()
+    lines = split_source_lines(text)
+    return collector.facts(len(lines) - (lines[-1] == ""))
 
 
 def decode_markdown(rel: str, data: bytes, *, stage: str = STAGE) -> tuple[str | None, Problem | None]:

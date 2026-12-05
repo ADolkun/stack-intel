@@ -43,6 +43,7 @@ from typing import Literal
 
 from stack_intel.cli import Context
 from stack_intel.code_paths import (
+    PARSE_ERRORS,
     PY_SUFFIXES,
     TS_SUFFIXES,
     SourceFile,
@@ -62,6 +63,7 @@ from stack_intel.provision import find_toolchain
 from stack_intel.py_sources import module_name_for, resolve_relative
 from stack_intel.repo_files import RepoFilesError, list_repo_files
 from stack_intel.result_types import SCHEMA_VERSION
+from stack_intel.terminal import printable
 from stack_intel.ts_bridge import HelperError, ToolchainProblem, frontend_not_found_problem
 from stack_intel.ts_facts import FactsCache, ToolchainUnavailable, TsDecl, facts_problems
 
@@ -86,9 +88,6 @@ SIDES: tuple[str, ...] = typing.get_args(Side)
 
 STAGE = "symbol resolve"
 
-# ast.parse raises RecursionError or MemoryError on deeply nested expressions
-# as well as SyntaxError (ValueError for NUL bytes).
-_PARSE_ERRORS: tuple[type[BaseException], ...] = (SyntaxError, ValueError, RecursionError, MemoryError)
 _HASH_ERRORS: tuple[type[Exception], ...] = (OSError,)
 
 
@@ -624,7 +623,7 @@ def _index_python_file(
         return {}, problem, content_hash, {}
     try:
         tree = ast.parse(text, filename=source.rel)
-    except _PARSE_ERRORS as exc:
+    except PARSE_ERRORS as exc:
         problem = diagnostic("parse_failed", stage=STAGE, step="parse file", file=source.rel, exc=exc)
         return {}, problem, content_hash, {}
     by_name: dict[str, list[PySymbol]] = {}
@@ -1087,7 +1086,7 @@ def _cli_body(args: argparse.Namespace, index: SymbolIndex, config: Config) -> t
 
 def _print_text(body: dict, problems: list[Problem], *, dump: bool) -> None:
     for problem in problems:
-        print(f"warning: {problem.message}", file=sys.stderr)
+        print(printable(f"warning: {problem.message}"), file=sys.stderr)
     if dump:
         for kind, count in body["counts"].items():
             print(f"{kind}: {count}")
@@ -1095,7 +1094,11 @@ def _print_text(body: dict, problems: list[Problem], *, dump: bool) -> None:
         return
     for candidate in body["candidates"]:
         where = f"{candidate['file']}:{candidate['start_line']}-{candidate['end_line']}"
-        print(f"{candidate['score']:.2f} {candidate['kind']} ({candidate['scope']}) {where}  {candidate['signature']}")
+        print(
+            printable(
+                f"{candidate['score']:.2f} {candidate['kind']} ({candidate['scope']}) {where}  {candidate['signature']}"
+            )
+        )
 
 
 def run(args: argparse.Namespace, context: Context) -> int:
@@ -1109,14 +1112,14 @@ def run(args: argparse.Namespace, context: Context) -> int:
         print(f"stack-intel: {exc.describe('dump symbols')}", file=sys.stderr)
         return 2
     except ToolchainUnavailable as exc:
-        print(f"stack-intel: frontend toolchain unavailable: {exc}", file=sys.stderr)
+        print(printable(f"stack-intel: frontend toolchain unavailable: {exc}"), file=sys.stderr)
         return 2
     except HelperError as exc:
         problem = exc.problem()
-        print(f"stack-intel: {problem.message}. Fix: {problem.fix}", file=sys.stderr)
+        print(printable(f"stack-intel: {problem.message}. Fix: {problem.fix}"), file=sys.stderr)
         return 2
     except RepoFilesError as exc:
-        print(f"stack-intel: {exc}", file=sys.stderr)
+        print(printable(f"stack-intel: {exc}"), file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(body, ensure_ascii=False))
