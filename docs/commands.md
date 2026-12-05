@@ -8,6 +8,7 @@ Every command takes `--repo-root PATH` (default: the git work tree containing th
 | `mcp` | Serve the [tools](tools.md) over stdio. | |
 | `setup` | Install the [TypeScript](install.md#install-and-launch) the frontend analysis needs: an explicit prewarm, for CI. Other commands and the MCP server install it on first use. | 0, 1 failed |
 | `doc-check [--json]` | Check the [docs](docs-check.md) and the agent instruction files against the code. Without `[docs]` it checks the agent files only. | 0 no findings, 1 findings, 2 could not run, incomplete, or nothing to check |
+| `doc-impact [--base REV \| --staged] [--json] [--format text\|markdown] [--fail-on-broken]` | List the docs and agent-file references a change touches, `broken` or `changed`; see [Docs impact](docs-check.md#docs-impact). Silent when the change touches none. | 0, 1 `--fail-on-broken` and a broken impact, 2 usage error |
 | `verify [CHECK …]` | Check the analyzers against each other and against the source; see [Verification](verification.md). Its `library-capture` check starts the app. A check whose tables the config lacks is skipped. | 0 passed, 1 a check failed, 2 a check could not run, or every check was skipped |
 | `summary` | Markdown counts and coverage of the analysis, one table per analyzer. A section whose tables the config lacks prints `Skipped`. | 0, 1 a section failed |
 | `runtime-check [--python PYTHON] [--set K=V …] [--env-file FILE]` | Compare the static route analysis with the running app. Needs `[backend]`. | 0, 1 unexplained difference, 2 could not run or no `[backend]` |

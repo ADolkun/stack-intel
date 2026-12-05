@@ -8,6 +8,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Added
 
+- `stack-intel doc-impact` lists the docs and agent-file references a change touches: `broken` (failing at the work tree, with the fix `doc-check` gives) or `changed` (a declaration it names was edited). It reads the work tree against the merge-base or the index (`--staged`), prints nothing when the change touches no doc, stops after reading git (about 0.13 s) when no changed file can matter, and with `--fail-on-broken` fails a hook or a CI step. See [Docs impact](docs/docs-check.md#docs-impact).
 - Install with mise: `mise use -g pypi:stack-intel`, or a `"pypi:stack-intel"` pin in a repository's `mise.toml` (see [With mise](docs/install.md#with-mise)).
 - `doc-check` checks documented commands beyond npm scripts: pnpm, yarn and bun scripts, make targets and mise tasks, in code spans and shell fences. A command whose outcome the tracked files cannot settle is `not_checked` with the reason, never `missing`.
 - Python 3.15 is supported and tested.
