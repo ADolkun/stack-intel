@@ -133,7 +133,7 @@ def _argument_error(body: presenters.Body, arguments: dict[str, Any]) -> CallToo
     requested = arguments.get("output_format")
     output_format = requested if requested in presenters.OUTPUT_FORMATS else "text"
     text = _respond(body, output_format)
-    return CallToolResult(content=[TextContent(type="text", text=str(text))], is_error=True)
+    return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True)
 
 
 mcp = _StrictServer(

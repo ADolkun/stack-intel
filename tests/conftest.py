@@ -7,6 +7,7 @@ fastapi into a test failure instead of a skip. Any other value, or unset, skips.
 from __future__ import annotations
 
 import os
+import sys
 import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -18,6 +19,10 @@ import pytest
 from stack_intel import code_paths, provision, ts_bridge
 
 REQUIRE_TOOLCHAIN_ENV = "STACK_INTEL_REQUIRE_TOOLCHAIN"
+
+
+# Python 3.15's tomllib reads TOML 1.1 (multi-line inline tables); 3.14's rejects it.
+TOMLLIB_READS_TOML_1_1 = sys.version_info >= (3, 15)
 
 pytest_plugins = ["fastapi_fixtures"]
 

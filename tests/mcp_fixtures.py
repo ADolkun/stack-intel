@@ -734,7 +734,7 @@ def make_runtime(
 
     def find_toolchain(root: Path) -> Toolchain:
         state["probes"] += 1
-        return toolchain(root, available=bool(state["available"]))
+        return toolchain(root, available=state["available"])
 
     rt = FixtureRuntime(
         repo,

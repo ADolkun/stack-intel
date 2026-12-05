@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+from conftest import TOMLLIB_READS_TOML_1_1
 from doc_config import doc_config
 from fake_repo_files import repo_files_on_disk
 
@@ -330,11 +331,6 @@ def test_command_references(
     ("files", "detail"),
     [
         pytest.param(
-            {"mise.toml": '[tasks]\nbuild = {\n  run = "echo b",\n  description = "x",\n}\n'},
-            "mise.toml could not be read: Invalid initial character for a key part (at line 2, column 10)",
-            id="C2-toml-1.1-inline-table",
-        ),
-        pytest.param(
             {"mise.toml": "a = " + "[" * 5000 + "]" * 5000 + "\n"},
             "mise.toml could not be read: nested too deeply to parse",
             id="C4-deep-mise-config",
@@ -351,6 +347,16 @@ def test_command_references(
 def test_a_mise_file_that_cannot_be_settled_says_why(tmp_path: Path, files: Mapping[str, str], detail: str) -> None:
     (row,) = _commands(tmp_path, {**files, "README.md": "`mise run build`\n"})
     assert row[2:] == ("not_checked", detail)
+
+
+def test_a_toml_1_1_mise_file_is_checked_where_tomllib_reads_it(tmp_path: Path) -> None:
+    files = {"mise.toml": '[tasks]\nbuild = {\n  run = "echo b",\n  description = "x",\n}\n'}
+    (row,) = _commands(tmp_path, {**files, "README.md": "`mise run build`\n"})
+    if TOMLLIB_READS_TOML_1_1:
+        assert row[2:] == ("ok", "defined in mise.toml")
+    else:
+        detail = "mise.toml could not be read: Invalid initial character for a key part (at line 2, column 10)"
+        assert row[2:] == ("not_checked", detail)
 
 
 @pytest.mark.parametrize(

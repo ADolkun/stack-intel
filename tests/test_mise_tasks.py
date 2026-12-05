@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+from conftest import TOMLLIB_READS_TOML_1_1
 from doc_config import doc_config
 from fake_repo_files import repo_files_on_disk
 
@@ -181,15 +182,22 @@ def test_opaque_reasons(text: str, reason: str) -> None:
         (b"[tasks\n", "Expected ']' at the end of a table declaration (at line 1, column 7)"),
         (b"\xff = 1\n", "not UTF-8 (byte 0xff at offset 0)"),
         (b"a = " + b"[" * 5000 + b"]" * 5000, "nested too deeply to parse"),
-        (
-            b'[tasks]\nbuild = {\n  run = "echo b",\n  description = "x",\n}\n',
-            "Invalid initial character for a key part (at line 2, column 10)",
-        ),
     ],
-    ids=["not-toml", "not-utf8", "deep-nesting", "toml-1.1-inline-table"],
+    ids=["not-toml", "not-utf8", "deep-nesting"],
 )
 def test_a_config_that_cannot_be_parsed_is_unreadable(data: bytes, error: str) -> None:
     assert mise_file_from_bytes("mise.toml", data) == Unreadable("mise.toml", error)
+
+
+TOML_1_1_TASKS = b'[tasks]\nbuild = {\n  run = "echo b",\n  description = "x",\n}\n'
+
+
+def test_a_toml_1_1_config_is_read_as_far_as_tomllib_reads_it() -> None:
+    parsed = mise_file_from_bytes("mise.toml", TOML_1_1_TASKS)
+    if TOMLLIB_READS_TOML_1_1:
+        assert isinstance(parsed, MiseFile) and "build" in parsed.tasks
+    else:
+        assert parsed == Unreadable("mise.toml", "Invalid initial character for a key part (at line 2, column 10)")
 
 
 def test_a_file_task_header_nested_too_deeply_is_unreadable() -> None:

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import ast
 import builtins
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from typing import Any
 
@@ -86,7 +86,7 @@ class ValueEvaluator:
         self._containers: list[bool] = []
 
     @contextmanager
-    def _value_mode(self, container: bool = False) -> Iterator[None]:
+    def _value_mode(self, container: bool = False) -> Generator[None]:
         self._values += 1
         self._containers.append(container)
         try:
@@ -98,7 +98,7 @@ class ValueEvaluator:
     # ── Guard ────────────────────────────────────────────────────────────
 
     @contextmanager
-    def _enter(self, key: tuple) -> Iterator[None]:
+    def _enter(self, key: tuple) -> Generator[None]:
         if key in self._active:
             raise _Limit("cycle")
         if self._depth >= self.max_depth:
