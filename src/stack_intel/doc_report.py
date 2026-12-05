@@ -259,7 +259,9 @@ def route_rows(rows: Iterable[Mapping[str, Any]]) -> tuple[RouteRow, ...]:
 def symbol_rows(symbols: Iterable[Any]) -> tuple[SymbolRow, ...]:
     """Accepts ``{name, kind, container, file, line, language}`` mappings and
     the ``(rel, PySymbol)`` / ``(rel, TsDecl)`` pairs that
-    ``SymbolIndex.python_symbols`` and ``typescript_decls`` return."""
+    ``SymbolIndex.python_symbols`` and ``typescript_decls`` return. Each
+    attribute a class's methods assign on ``self`` is a row of its own: a doc
+    names ``Class.attr`` for it as for a class variable."""
     out: list[SymbolRow] = []
     for item in symbols:
         if isinstance(item, Mapping):
@@ -276,6 +278,7 @@ def symbol_rows(symbols: Iterable[Any]) -> tuple[SymbolRow, ...]:
             )
             continue
         rel, symbol = item
+        language = "python" if rel.endswith(".py") else "typescript"
         out.append(
             SymbolRow(
                 name=symbol.name,
@@ -283,8 +286,13 @@ def symbol_rows(symbols: Iterable[Any]) -> tuple[SymbolRow, ...]:
                 container=symbol.container,
                 file=rel,
                 line=symbol.line,
-                language="python" if rel.endswith(".py") else "typescript",
+                language=language,
                 scope=getattr(symbol, "scope", "module"),
             )
+        )
+        owner = f"{symbol.container}.{symbol.name}" if symbol.container else symbol.name
+        out.extend(
+            SymbolRow(attr, "variable", owner, rel, symbol.line, language, "class")
+            for attr in getattr(symbol, "instance_attrs", ())
         )
     return tuple(out)

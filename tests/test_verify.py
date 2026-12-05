@@ -414,9 +414,18 @@ def test_an_oracle_that_fails_to_run_cannot_run_and_names_its_exit_code(tmp_path
     script = tmp_path / "oracle.py"
     script.write_text("import sys\nsys.stderr.write('boom')\nsys.exit(3)\n", encoding="utf-8")
     with pytest.raises(verify.CannotRun, match=r"oracle\.py exited with code 3: boom"):
-        verify.run_oracle([sys.executable, str(script)])
+        verify.run_oracle([sys.executable], script, [])
     with pytest.raises(verify.CannotRun, match="could not run"):
-        verify.run_oracle([str(tmp_path / "missing"), str(script)])
+        verify.run_oracle([str(tmp_path / "missing")], script, [])
+
+
+def test_an_oracle_is_not_started_in_the_callers_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bun follows settings from the directory it is started in, and the caller's is the repository."""
+    script = tmp_path / "oracle.py"
+    script.write_text("import os, sys\nopen(sys.argv[1], 'w').write(os.getcwd())\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    verify.run_oracle([sys.executable], script, [str(tmp_path / "cwd.txt")])
+    assert (tmp_path / "cwd.txt").read_text() == str(ts_bridge.NEUTRAL_DIR)
 
 
 def test_a_python_definition_that_is_not_a_code_word_of_its_file_is_reported() -> None:
@@ -684,7 +693,6 @@ def test_the_command_is_listed_by_the_cli() -> None:
 NEEDS = {
     "backend-content": "[backend]",
     "handler-locations": "[backend]",
-    "python-index": "[backend]",
     "routes-content": "[backend] or [frontend]",
     "di-matches-routes": "[backend] or [frontend]",
     "call-sites": "[backend] or [frontend]",
@@ -706,8 +714,11 @@ def test_a_check_whose_tables_are_missing_is_skipped_and_never_runs(tmp_path: Pa
     assert {name: o.detail for name, o in outcomes.items() if o.status == "skipped"} == {
         name: f"the config has no {tables} table" for name, tables in NEEDS.items()
     }
-    assert {o.status for name, o in outcomes.items() if name not in NEEDS} == {"pass"}
-    assert not {"build_backend_model", "scan_frontend", "python_symbols"} & set(fakes.calls)
+    assert {o.status for name, o in outcomes.items() if name not in NEEDS | {"python-index": ""}} == {"pass"}
+    # It runs on any config; the fake index holds no symbols, so it cannot pass against the repository's files.
+    assert outcomes["python-index"].status != "skipped"
+    assert not {"build_backend_model", "scan_frontend"} & set(fakes.calls)
+    assert "python_symbols" in fakes.calls
     assert runtime.toolchain_state["probes"] == 0
 
 
@@ -727,7 +738,7 @@ def test_every_check_skipped_exits_2() -> None:
 def test_the_command_says_when_no_check_applies(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (tmp_path / ".stack-intel").mkdir()
     (tmp_path / ".stack-intel" / "config.toml").write_text(DOCS_ONLY_CONFIG, encoding="utf-8")
-    assert cli.main(["verify", "jsx-oracle", "python-index", "--repo-root", str(tmp_path)]) == 2
+    assert cli.main(["verify", "jsx-oracle", "declaration-oracle", "--repo-root", str(tmp_path)]) == 2
     out, err = capsys.readouterr()
     assert out.splitlines()[-1] == "verify: 2 checks, 0 passed, 0 failed, 0 could not run, 2 skipped"
     assert err == "verify: no check applies to this config\n"

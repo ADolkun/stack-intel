@@ -383,8 +383,10 @@ def missing_typescript() -> ToolchainProblem:
 def toolchain(repo_root: Path, *, available: bool = True) -> Toolchain:
     if available:
         return Toolchain(
-            node="/usr/bin/node",
-            node_version="v24.21.0",
+            runtime="/usr/bin/node",
+            runtime_kind="node",
+            runtime_version="24.21.0",
+            runtime_source="path",
             typescript_dir=repo_root / TS_DIR,
             typescript_version="7.1.0-beta",
             typescript_source="helper",
@@ -394,8 +396,10 @@ def toolchain(repo_root: Path, *, available: bool = True) -> Toolchain:
             repo_root=repo_root,
         )
     return Toolchain(
-        node="/usr/bin/node",
-        node_version="v24.21.0",
+        runtime="/usr/bin/node",
+        runtime_kind="node",
+        runtime_version="24.21.0",
+        runtime_source="path",
         typescript_dir=None,
         typescript_version=None,
         typescript_source=None,
@@ -570,6 +574,9 @@ class FakeAnalyzers:
                 fake._count("python_symbols")
                 problems.extend(fake.py_symbol_problems)
                 return list(fake.py_symbols)
+
+            def python_index(self, problems: list) -> tuple[list, list]:
+                return self.python_symbols(problems), []
 
             def typescript_decls(self, problems: list) -> list:
                 fake._count("typescript_decls")

@@ -12,7 +12,7 @@ Architecture notes:
     pure filtering and suggestion logic; `presenters` (`doc_presenters`)
     renders text and JSON through one envelope.
   • Backend analysis runs in-process; frontend analysis runs the TypeScript
-    helper (`ts/helper.cjs`) with Node.
+    helper (`ts/helper.cjs`) with Node.js or Bun.
   • Each cache is keyed by a fingerprint of the files it reads and of the
     config file, so results refresh themselves on file and config changes.
     Package code is imported once, so an edit to it, or a bump of the
@@ -422,9 +422,9 @@ def route_match(
 
     With no arguments, returns a coverage summary. A handler, function or path
     that exists but is unmatched falls back to the orphan lists. Backend lines
-    are handler `def` lines; frontend rows show `def D · call C`. Without Node
-    or TypeScript, returns the backend routes that fit, marked incomplete, and
-    makes no claim about their frontend consumers.
+    are handler `def` lines; frontend rows show `def D · call C`. Without Node.js
+    or Bun, or without TypeScript, returns the backend routes that fit, marked
+    incomplete, and makes no claim about their frontend consumers.
 
     Args:
         path: Route path; parameter names are ignored ("/items/{id}").
@@ -465,8 +465,8 @@ def route_unmatched(
     """Which backend routes have no frontend consumer, and which frontend calls
     point at no backend route? Lists the orphans of either side; treat them as
     candidates, since a string or a non-call reference can still use a route.
-    Needs Node and TypeScript for every side, because without the frontend every
-    route would look unused.
+    Needs Node.js or Bun, and TypeScript, for every side, because without the
+    frontend every route would look unused.
 
     Args:
         side: "backend", "frontend", or "both" (default).
@@ -494,7 +494,8 @@ def route_unmatched(
 def status(load_counts: bool = False, output_format: OutputFormat = "text") -> str:
     """Is the server healthy and its analysis complete? Reports completeness,
     cache freshness, stale analyzer code, git SHA, Python, the config, the
-    Node/TypeScript toolchain, diagnostics and analysis limitations.
+    frontend toolchain (Node.js or Bun, and TypeScript), diagnostics and
+    analysis limitations.
 
     Args:
         load_counts: If true, run DI and routes to include their counts. Each
@@ -521,7 +522,8 @@ def jsx_usage(
     """Where is a React component rendered? Every JSX render site of a component
     (`<Comp/>`, `<Comp>…</Comp>`) with file:line:column, tag kind and parent
     function, from the TypeScript parser.
-    Scans .tsx, .jsx, .js, .mjs and .cjs files git sees. Needs Node and TypeScript.
+    Scans .tsx, .jsx, .js, .mjs and .cjs files git sees. Needs Node.js or Bun,
+    and TypeScript.
 
     Args:
         component_name: Exact tag name ("DataTable", "Ctx.Provider").
@@ -571,8 +573,8 @@ def symbol_resolve(
     output_format: OutputFormat = "text",
 ) -> str:
     """Where is a Python or TypeScript name defined, and which definition does
-    a same-name symbol mean? Ranked candidates across backend Python and
-    frontend TypeScript/JavaScript (.ts, .tsx, .mts, .cts, .js, .jsx, .mjs,
+    a same-name symbol mean? Ranked candidates across the repository's Python
+    and frontend TypeScript/JavaScript (.ts, .tsx, .mts, .cts, .js, .jsx, .mjs,
     .cjs) with file, line range, kind, scope, signature and score. A Python
     method also names the Protocol methods that calls typed as a Protocol
     resolve to (LSP files those calls there, not under the class). Repository
@@ -583,7 +585,9 @@ def symbol_resolve(
         kind: Optional filter: function, class, component, method, const,
             variable, type_alias, interface, enum, namespace, or none (any).
         file_hint: Substring or glob of the path; matches score 1.0.
-        side: "backend", "frontend", or "both" (default).
+        side: "backend" (Python anywhere in the repository, with or without
+            [backend]), "frontend" (TypeScript under [frontend] root), or
+            "both" (default).
         limit: Max rows; default 50, null for every row.
         output_format: "text" (default) or "json".
     """

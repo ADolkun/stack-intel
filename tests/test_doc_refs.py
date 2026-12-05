@@ -1464,10 +1464,11 @@ def test_a_directory_that_is_not_a_repository_path_can_prove_a_script_but_not_it
     assert _script_results(report) == [("npm run build", "ok"), ("npm run nope", "not_checked")]
 
 
-def test_without_any_package_json_the_rule_does_nothing(tmp_path: Path) -> None:
+def test_without_any_package_json_a_script_is_not_checked(tmp_path: Path) -> None:
     report = _scripts(tmp_path, "`npm run deploy` `npm test`", {})
-    assert refs(report, kind="command") == []
-    assert report.reference_counts().get("command") is None
+    assert [(r.status, r.detail) for r in refs(report, kind="command")] == [
+        ("not_checked", "the repository has no package.json")
+    ] * 2
     assert ref_findings(report) == []
 
 
@@ -1583,7 +1584,7 @@ def _commands(tmp_path: Path, markdown: str, files: Mapping[str, str], **kw: Any
         ),
         ("`make lnt`", {"Makefile": MAKEFILE}, [("make lnt", "missing")]),
         ("`make`", {"Makefile": MAKEFILE}, []),
-        ("`make lint`", {}, []),
+        ("`make lint`", {}, [("make lint", "not_checked")]),
         ("`make -f other.mk lint`", {"Makefile": MAKEFILE}, [("make -f other.mk lint", "not_checked")]),
         ("`make nope`", {"Makefile": "include common.mk\n" + MAKEFILE}, [("make nope", "not_checked")]),
         ("`make docs`", {"Makefile": MAKEFILE}, [("make docs", "not_checked")]),
@@ -3004,8 +3005,7 @@ def test_without_a_backend_only_a_page_match_resolves_a_route(tmp_path: Path) ->
     }
     assert ref_findings(report) == []
     assert not_configured_notes(report) == [
-        "no [backend] table: route references are not checked against backend "
-        "routes, and Python definitions are not indexed"
+        "no [backend] table: route references are not checked against backend routes"
     ]
 
 

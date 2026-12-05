@@ -167,7 +167,7 @@ def find_jsx_usage(
     with TypeScript syntax errors are appended to ``problems`` as diagnostics.
 
     Raises ``JsxRootError`` for a root outside the repo or not a directory,
-    ``ToolchainUnavailable`` when node or TypeScript is missing, and
+    ``ToolchainUnavailable`` when the JavaScript runtime or TypeScript is missing, and
     ``ts_bridge.HelperError`` when the helper fails.
     """
     if not component_name:

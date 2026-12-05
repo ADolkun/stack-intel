@@ -12,13 +12,12 @@ from fixture_repo import git_init, write
 from mcp_fixtures import FakeCandidate, FakeSymbolResult
 
 from stack_intel import presenters, queries, symbol_resolve, ts_bridge, ts_facts
-from stack_intel.code_paths import split_source_lines
 from stack_intel.problems import diagnostic
 
 
 def _signatures(source: str) -> dict[str, str]:
     text = textwrap.dedent(source)
-    symbols = symbol_resolve.index_python_module(ast.parse(text), split_source_lines(text))
+    symbols = symbol_resolve.index_python_module(ast.parse(text), text)
     headers = symbol_resolve.python_signatures(text, symbols)
     return {symbol.name: headers[symbol.node] for symbol in symbols}
 
@@ -194,7 +193,7 @@ def test_indexing_does_not_build_headers(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(ast, "unparse", counting)
     text = "def f(a: int = 1) -> int:\n    return a\n\nclass C(B):\n    x: int = 2\n\nY = 3\n"
-    symbols = symbol_resolve.index_python_module(ast.parse(text), split_source_lines(text))
+    symbols = symbol_resolve.index_python_module(ast.parse(text), text)
     assert [symbol.name for symbol in symbols] == ["f", "C", "x", "Y"]
     assert calls == 0
     symbol_resolve.python_signatures(text, symbols[:1])
@@ -208,7 +207,7 @@ def test_candidates_build_headers_only_for_the_answer(tmp_path: Path, monkeypatc
         "def target(a: int) -> int:\n    return a\n\ndef other(b: str = ')') -> str:\n    return b\n",
     )
     write(repo / "backend" / "b.py", "def another(c): ...\n")
-    toolchain = ts_bridge.Toolchain("/node", "v24", None, None, None, None, None, ())
+    toolchain = ts_bridge.Toolchain("/node", "node", "24.0.0", "path", None, None, None, None, None, ())
     index = symbol_resolve.SymbolIndex(
         repo, ts_facts.FactsCache(repo, lambda: toolchain), symbol_resolve.SymbolLayout("backend", None, ("backend/",))
     )
@@ -234,7 +233,7 @@ def _backend_index(tmp_path: Path, files: dict[str, str]) -> symbol_resolve.Symb
     repo = git_init(tmp_path)
     for name, text in files.items():
         write(repo / "backend" / name, text)
-    toolchain = ts_bridge.Toolchain("/node", "v24", None, None, None, None, None, ())
+    toolchain = ts_bridge.Toolchain("/node", "node", "24.0.0", "path", None, None, None, None, None, ())
     index = symbol_resolve.SymbolIndex(
         repo, ts_facts.FactsCache(repo, lambda: toolchain), symbol_resolve.SymbolLayout("backend", None, ("backend/",))
     )
@@ -266,7 +265,7 @@ def test_a_file_changed_before_the_headers_are_read_gives_no_header(
 
 def test_a_name_at_the_stored_position_must_still_define_the_symbol() -> None:
     old = "x = 1\n"
-    symbols = symbol_resolve.index_python_module(ast.parse(old), split_source_lines(old))
+    symbols = symbol_resolve.index_python_module(ast.parse(old), old)
     assert symbol_resolve.python_signatures("y = 2\n", symbols) == {}
     assert symbol_resolve.python_signatures("x, y = 2, 3\n", symbols) == {(1, 0): "(x, y) = (2, 3)"}
 

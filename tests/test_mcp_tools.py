@@ -13,8 +13,9 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, NoReturn, cast
+from typing import Any, Literal, NoReturn, cast
 
+import mcp_fixtures
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, FRONTEND_ONLY_CONFIG, git_init, hermetic_git
 from mcp import Client
@@ -522,10 +523,10 @@ def test_jsx_and_frontend_symbols_return_frontend_unavailable(no_toolchain: Simp
     jsx = j(mcp_server.jsx_usage("Widget", output_format="json"))
     assert jsx["error"] == "frontend_unavailable"
     no_toolchain.fakes.symbols = ts_bridge.ToolchainProblem(
-        "node_not_found", "node not found on PATH", "node", "install node"
+        "runtime_not_found", "node not found on PATH", "node", "install node"
     )
     sym = j(mcp_server.symbol_resolve("DataTable", side="frontend", output_format="json"))
-    assert (sym["error"], sym["missing"], sym["problem"]) == ("frontend_unavailable", "node", "node_not_found")
+    assert (sym["error"], sym["missing"], sym["problem"]) == ("frontend_unavailable", "node", "runtime_not_found")
 
 
 def test_symbol_resolve_both_keeps_backend_candidates_without_a_frontend(server: SimpleNamespace) -> None:
@@ -2269,9 +2270,8 @@ NOT_CONFIGURED_CELLS = [
     ("backend-only", "route_unmatched", {"side": "backend"}, ["frontend"]),
     ("backend-only", "jsx_usage", {"component_name": "Page"}, ["frontend"]),
     ("backend-only", "jsx_usage", {"component_name": "Page", "root": "backend"}, ["frontend"]),
-    ("frontend-only", "symbol_resolve", {"name": "X", "side": "backend"}, ["backend"]),
     ("backend-only", "symbol_resolve", {"name": "X", "side": "frontend"}, ["frontend"]),
-    ("docs-only", "symbol_resolve", {"name": "X"}, ["backend", "frontend"]),
+    ("docs-only", "symbol_resolve", {"name": "X", "side": "frontend"}, ["frontend"]),
     ("no-docs", "doc_refs", {"doc": "docs/a.md"}, ["docs"]),
 ]
 
@@ -2324,6 +2324,8 @@ def test_a_missing_table_comes_before_the_interpreter_refusal(tmp_path: Path, mo
         ("frontend-only", "jsx_usage", {"component_name": "Page"}),
         ("backend-only", "symbol_resolve", {"name": "X", "side": "backend"}),
         ("frontend-only", "symbol_resolve", {"name": "X", "side": "frontend"}),
+        ("frontend-only", "symbol_resolve", {"name": "X", "side": "backend"}),
+        ("docs-only", "symbol_resolve", {"name": "X", "side": "backend"}),
     ],
 )
 def test_a_tool_with_its_tables_is_unaffected(
@@ -2338,9 +2340,9 @@ def test_a_tool_with_its_tables_is_unaffected(
 
 @pytest.mark.parametrize(
     ("config", "searched", "missing"),
-    [("backend-only", "backend", "frontend"), ("frontend-only", "frontend", "backend")],
+    [("backend-only", "backend", "frontend"), ("docs-only", "backend", "frontend")],
 )
-def test_symbol_resolve_both_searches_the_configured_side(
+def test_symbol_resolve_both_without_a_frontend_searches_python(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str, searched: str, missing: str
 ) -> None:
     s = _partial_server(tmp_path, monkeypatch, config)
@@ -2353,6 +2355,16 @@ def test_symbol_resolve_both_searches_the_configured_side(
     text = mcp_server.symbol_resolve("X")
     assert "not_configured" in text and "frontend_unavailable" not in text
     assert _call_over_the_wire("symbol_resolve", {"name": "X"}).is_error is False
+
+
+def test_symbol_resolve_both_without_a_backend_searches_both_sides_and_says_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = _partial_server(tmp_path, monkeypatch, "frontend-only")
+    s.fakes.symbols = FakeSymbolResult([FakeCandidate("X", "x.py", 1, 2, "function", "def X()", "python")])
+    payload = j(mcp_server.symbol_resolve("X", output_format="json"))
+    assert s.fakes.symbol_calls[-1]["side"] == "both"
+    assert payload["complete"] is True and payload["analysis_limitations"] == []
 
 
 def test_doc_refs_without_a_backend_marks_route_mentions_not_checked(
@@ -2470,15 +2482,13 @@ def test_doc_refs_a_route_query_without_a_backend_claims_no_missing_route(
     assert "No live route matches" not in text
 
 
-def test_doc_refs_a_symbol_query_without_either_side_says_there_is_no_index(
+def test_doc_refs_a_symbol_query_without_either_side_still_searches_python(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _partial_server(tmp_path, monkeypatch, "docs-only")
     payload = j(mcp_server.doc_refs(symbol="Page", output_format="json"))
-    assert (payload["definitions"], payload["ambiguous"]) == (None, None)
-    text = mcp_server.doc_refs(symbol="Page")
-    assert "Symbol index not built: no [backend] or [frontend] table in .stack-intel/config.toml." in text
-    assert "in the symbol index" not in text
+    assert (payload["definitions"], payload["ambiguous"]) == ([], False)
+    assert "Symbol index not built" not in mcp_server.doc_refs(symbol="Page")
 
 
 def test_status_text_says_not_configured_rather_than_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2501,3 +2511,69 @@ def test_symbol_resolve_names_the_config_read_on_a_broken_config(
     write_config(s.repo, "[backend\n", 3000)
     payload = j(mcp_server.symbol_resolve("X", output_format="json"))
     assert (payload["error"], payload["analyzer"], payload["step"]) == ("analysis_failed", "config", "read config")
+
+
+# ── The runtime in status ────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "runtime,kind,version,source,installer,shown",
+    [
+        ("/usr/bin/node", "node", "26.14.0", "path", "npm", "node 26.14.0 (/usr/bin/node, from PATH)"),
+        ("/opt/bun/bin/bun", "bun", "1.4.5", "path", "bun", "bun 1.4.5 (/opt/bun/bin/bun, from PATH; node not found)"),
+        ("/opt/bun/bin/bun", "bun", "1.4.5", "env", "bun", "bun 1.4.5 (/opt/bun/bin/bun, from STACK_INTEL_NODE)"),
+        ("/shims/node", "bun", "1.4.5", "path", None, "bun 1.4.5 (/shims/node, from PATH)"),
+    ],
+)
+def test_status_names_the_runtime_and_the_installer(
+    server: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    runtime: str,
+    kind: ts_bridge.RuntimeKind,
+    version: str,
+    source: Literal["env", "path"],
+    installer: ts_bridge.Installer | None,
+    shown: str,
+) -> None:
+    probed = mcp_fixtures.toolchain
+
+    def toolchain(repo_root: Path, *, available: bool = True) -> ts_bridge.Toolchain:
+        return dataclasses.replace(
+            probed(repo_root, available=available),
+            runtime=runtime,
+            runtime_kind=kind,
+            runtime_version=version,
+            runtime_source=source,
+            install=None if installer is None else ts_bridge.InstallRecord(installer, "1.0.0", "0" * 64),
+        )
+
+    monkeypatch.setattr(mcp_fixtures, "toolchain", toolchain)
+    block = j(mcp_server.status(output_format="json"))["toolchain"]
+    assert block["state"] == "ok"
+    assert block["runtime"] == {"kind": kind, "path": runtime, "version": version, "source": source}
+    assert block["typescript"] == {
+        "dir": "ts-cache/node_modules/typescript",
+        "version": "7.1.0-beta",
+        "source": "helper",
+        "lockfile_version": "7.1.0-beta",
+        "installer": installer,
+    }
+    line = next(line for line in mcp_server.status().splitlines() if "Frontend toolchain:" in line)
+    assert line == f"  Frontend toolchain: {shown}, typescript 7.1.0-beta (ts-cache/node_modules/typescript): ok"
+
+
+def test_status_without_a_frontend_has_the_same_toolchain_keys(
+    server: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured = j(mcp_server.status(output_format="json"))["toolchain"]
+    _partial_server(tmp_path / "partial", monkeypatch, "backend-only")
+    bare = j(mcp_server.status(output_format="json"))["toolchain"]
+    assert bare["state"] == "not_configured"
+    assert bare.keys() == configured.keys()
+    assert bare["runtime"] == dict.fromkeys(configured["runtime"]) and bare["runtime"].keys() == {
+        "kind",
+        "path",
+        "version",
+        "source",
+    }
+    assert bare["typescript"] == dict.fromkeys(configured["typescript"])

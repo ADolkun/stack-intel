@@ -17,7 +17,7 @@ The docs check runs on this repository's own docs with `.stack-intel/config.toml
 
 Releases: `release.yml` builds once, smoke-tests the wheel on Ubuntu and macOS, and publishes with PyPI trusted publishing and attestations: to TestPyPI when dispatched by hand, to PyPI on a `v*` tag that equals the project version (`uv version --short`). Changes are listed in [CHANGELOG.md](../CHANGELOG.md).
 
-The dependency groups `fastapi-live` (default) and `fastapi-copy` select the FastAPI the oracle tests run against; install one at a time: `uv sync --no-default-groups --group dev --group fastapi-copy`. The tests turn the automatic install off (`STACK_INTEL_NO_AUTO_SETUP=1`), so run `stack-intel setup` first. Tests that need Node, TypeScript, git or FastAPI skip when they are missing; `STACK_INTEL_REQUIRE_TOOLCHAIN=1` (set in CI) turns those skips into failures. The code has no type-check suppressions or warnings; keep it that way.
+The dependency groups `fastapi-live` (default) and `fastapi-copy` select the FastAPI the oracle tests run against; install one at a time: `uv sync --no-default-groups --group dev --group fastapi-copy`. The tests turn the automatic install off (`STACK_INTEL_NO_AUTO_SETUP=1`), so run `stack-intel setup` first. Tests that need a JavaScript runtime (Node.js or Bun), TypeScript, git or FastAPI skip when they are missing; `STACK_INTEL_REQUIRE_TOOLCHAIN=1` (set in CI) turns those skips into failures. The code has no type-check suppressions or warnings; keep it that way.
 
 How the tests stay fast and independent of the machine:
 

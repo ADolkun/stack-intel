@@ -20,7 +20,6 @@ import pytest
 from fixture_repo import (
     BACKEND_ONLY_CONFIG,
     DOCS_ONLY_CONFIG,
-    FRONTEND_ONLY_CONFIG,
     FULL_CONFIG,
     MINIMAL_CONFIG,
     git_init,
@@ -688,7 +687,7 @@ def _unavailable_toolchain() -> ts_bridge.Toolchain:
         "tools/stack-intel/ts/node_modules/typescript/package.json",
         ts_bridge.FRONTEND_TS_FIX,
     )
-    return ts_bridge.Toolchain("/node", "v24", None, None, None, None, problem, ())
+    return ts_bridge.Toolchain("/node", "node", "24.0.0", "path", None, None, None, None, problem, ())
 
 
 @pytest.fixture
@@ -709,10 +708,10 @@ def test_ts_declarations_equal_the_declaration_oracle(symbols: Repo, tmp_path: P
     in name, line, column, kind, end line, scope, container, exported and test flag."""
     out = tmp_path / "decls.json"
     toolchain = symbols.toolchain
-    assert toolchain is not None and toolchain.node is not None
+    assert toolchain is not None and toolchain.runtime is not None
     subprocess.run(
         [
-            toolchain.node,
+            toolchain.runtime,
             str(DECL_ORACLE),
             str(toolchain.typescript_dir),
             str(symbols.root / "frontend"),
@@ -1313,7 +1312,9 @@ def test_edge_declarations_exports_namespaces_and_lines(symbols: Repo) -> None:
 def test_both_sides_keep_the_backend_when_the_helper_fails(tmp_path: Path) -> None:
     _write_tree(tmp_path / "backend", PY_FIXTURES)
     _write_tree(tmp_path / "frontend", {"a.ts": "export const Appointment = 1;\n"})
-    toolchain = ts_bridge.Toolchain("/node", "v24", Path("/ts"), "7.1.0-beta", "env", "7.1.0-beta", None, ())
+    toolchain = ts_bridge.Toolchain(
+        "/node", "node", "24.0.0", "path", Path("/ts"), "7.1.0-beta", "env", "7.1.0-beta", None, ()
+    )
 
     def crashed(*_args, **_kwargs):
         raise ts_bridge.HelperError("facts", "exit", "node exited with code 1: RangeError")
@@ -1351,7 +1352,9 @@ def test_a_checkout_without_frontend_reports_frontend_not_found(typescript_toolc
 
 def test_resolve_typescript_extract_failures_are_diagnostics(tmp_path: Path) -> None:
     """A file the helper could not analyze is a named diagnostic; others still resolve."""
-    toolchain = ts_bridge.Toolchain("/node", "v24", Path("/ts"), "7.1.0-beta", "env", "7.1.0-beta", None, ())
+    toolchain = ts_bridge.Toolchain(
+        "/node", "node", "24.0.0", "path", Path("/ts"), "7.1.0-beta", "env", "7.1.0-beta", None, ()
+    )
 
     def helper(toolchain, mode, request, *, timeout_s):
         files = []
@@ -1580,10 +1583,10 @@ def test_python_index_failures_are_contained_per_file(python_repo: Repo, monkeyp
     """An unexpected exception while indexing one file names the file and step."""
     real = symbol_resolve.index_python_module
 
-    def flaky(tree, lines):
-        if any("after_ff" in line for line in lines):
+    def flaky(tree, text):
+        if "after_ff" in text:
             raise RuntimeError("boom")
-        return real(tree, lines)
+        return real(tree, text)
 
     monkeypatch.setattr(symbol_resolve, "index_python_module", flaky)
     result = python_repo.resolve("Appointment", side="backend")
@@ -2120,8 +2123,8 @@ def test_an_edited_file_is_indexed_again_and_its_matches_change(protocol_repo: R
     assert reexported.protocols == [], "Solo lost `name`, so ReexportedBase no longer has every member"
 
 
-def test_instance_attributes_skip_nested_functions_at_every_depth() -> None:
-    tree = ast.parse(
+def test_instance_attributes_include_nested_functions() -> None:
+    source = (
         "class C:\n"
         "    def __init__(self):\n"
         "        def helper():\n"
@@ -2131,8 +2134,15 @@ def test_instance_attributes_skip_nested_functions_at_every_depth() -> None:
         "            self.y: int = 2\n"
         "        key = lambda: setattr(self, 'q', 1)\n"
     )
-    [cls] = [n for n in tree.body if isinstance(n, ast.ClassDef)]
-    assert sorted(symbol_resolve._instance_attributes(cls)) == ["y", "z"]
+    [cls] = [n for n in ast.parse(source).body if isinstance(n, ast.ClassDef)]
+    attrs = symbol_resolve._instance_attributes(cls, symbol_resolve.loop_receivers(source))
+    assert sorted(attrs) == ["x", "y", "z"]
+
+
+def test_a_store_in_a_comprehension_target_is_still_an_instance_attribute() -> None:
+    source = "class C:\n    def m(self, rows):\n        return [1 for self.last in rows]\n"
+    [cls] = [n for n in ast.parse(source).body if isinstance(n, ast.ClassDef)]
+    assert symbol_resolve._instance_attributes(cls, symbol_resolve.loop_receivers(source)) == ("last",)
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────
@@ -2199,14 +2209,19 @@ def test_a_backend_at_the_repository_root_ranks_every_file_at_least_second() -> 
     assert _scored(layout, "scripts/tool.py") == 0.4
 
 
-def test_layout_roots_decide_where_symbols_are_looked_up(typescript_toolchain, tmp_path: Path) -> None:
+def test_layout_roots_decide_ranking_and_the_frontend_lookup(typescript_toolchain, tmp_path: Path) -> None:
     _write_tree(tmp_path / "web" / "src", {"lib/util.ts": "export const current = 1;\n"})
     _write_tree(tmp_path / "api", {"core/ctx.py": "def current(): ...\n", "legacy/current.py": "def current(): ...\n"})
     _write_tree(tmp_path / "backend", {"stray.py": "def current(): ...\n"})
     layout = symbol_resolve.SymbolLayout("api", "web", ("api/core/",))
     index = _index(tmp_path, ts_facts.FactsCache(tmp_path, lambda: typescript_toolchain), layout)
     ranked = [(c.file, c.score) for c in index.resolve("current").candidates]
-    assert ranked == [("api/core/ctx.py", 0.5), ("api/legacy/current.py", 0.4), ("web/src/lib/util.ts", 0.4)]
+    assert ranked == [
+        ("api/core/ctx.py", 0.5),
+        ("api/legacy/current.py", 0.4),
+        ("web/src/lib/util.ts", 0.4),
+        ("backend/stray.py", 0.1),
+    ]
 
 
 def test_only_git_visible_files_are_indexed(typescript_toolchain, tmp_path: Path) -> None:
@@ -2267,7 +2282,7 @@ def _partial_repo(root: Path, config: str) -> Path:
     return root
 
 
-def test_a_layout_root_of_none_has_no_symbols(tmp_path: Path) -> None:
+def test_a_layout_without_a_frontend_root_has_no_typescript_symbols_and_never_probes(tmp_path: Path) -> None:
     root = _partial_repo(tmp_path, DOCS_ONLY_CONFIG)
     probes: list[int] = []
 
@@ -2276,9 +2291,10 @@ def test_a_layout_root_of_none_has_no_symbols(tmp_path: Path) -> None:
         return _unavailable_toolchain()
 
     layout = symbol_resolve.SymbolLayout.from_config(parse_config(DOCS_ONLY_CONFIG))
-    assert (layout.backend_root, layout.frontend_root, layout.secondary_prefixes) == (None, None, ())
+    assert (layout.backend_root, layout.frontend_root, layout.secondary_prefixes) == (None, None, ("",))
     index = symbol_resolve.SymbolIndex(root, ts_facts.FactsCache(root, toolchain), layout)
-    assert (index.python_symbols([]), index.typescript_decls([])) == ([], [])
+    assert [rel for rel, _ in index.python_symbols([])] == ["backend/service_backend/items.py"]
+    assert index.typescript_decls([]) == []
     assert probes == []
 
 
@@ -2296,8 +2312,7 @@ def test_cli_both_sides_search_the_configured_one(tmp_path: Path, capsys: pytest
     [
         (BACKEND_ONLY_CONFIG, ["X", "--side", "frontend"], "[frontend] table"),
         (BACKEND_ONLY_CONFIG, ["--dump-ts"], "[frontend] table"),
-        (FRONTEND_ONLY_CONFIG, ["--dump-py"], "[backend] table"),
-        (DOCS_ONLY_CONFIG, ["X"], "[backend] and [frontend] tables"),
+        (DOCS_ONLY_CONFIG, ["X", "--side", "frontend"], "[frontend] table"),
     ],
 )
 def test_cli_an_unconfigured_side_exits_2(

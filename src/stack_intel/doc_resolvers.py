@@ -19,7 +19,7 @@ import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 from urllib.parse import unquote
 
 from stack_intel.agent_globs import MAX_GLOB_LENGTH, path_glob
@@ -51,6 +51,7 @@ from stack_intel.doc_rules import (
     has_known_extension,
     has_route_placeholder,
     has_skip_dir,
+    is_dunder,
     is_example_path,
     is_example_symbol,
     is_external_href,
@@ -78,8 +79,10 @@ from stack_intel.doc_rules import (
 from stack_intel.make_targets import MAKEFILE_NAMES, MakeTargets, strip_dot_slash
 from stack_intel.markdown_facts import CodeSpan, DocFacts, Link, match_anchor
 from stack_intel.mise_tasks import MiseFile, config_file, config_owner, file_task_names, task_dir_entry
+from stack_intel.package_manifest import Workspaces
 from stack_intel.repo_files import RepoFiles
 
+PYPROJECT = "pyproject.toml"
 _INDEX_NAMES: tuple[str, ...] = ("readme.md", "index.md")
 _GLOB_CHARS = re.compile(r"[*?]")
 _ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*=\S*")
@@ -98,6 +101,9 @@ MakeReader = Callable[[str], "MakeTargets | Unreadable"]
 MiseReader = Callable[[str], "MiseFile | Unreadable"]
 # Whether a directory's tracked .npmrc sets if-present.
 NpmrcReader = Callable[[str], "bool | Unreadable"]
+WorkspacesReader = Callable[[str], "Workspaces | Unreadable"]
+# The `[project.scripts]` and `[project.gui-scripts]` names of a pyproject.toml.
+PyprojectReader = Callable[[str], "frozenset[str] | Unreadable"]
 # The slugs of the repository's own remotes (`git_history.remote_slugs`).
 RemotesReader = Callable[[], Collection[str]]
 # Whether git has ever had a repository path in this repository (full history only).
@@ -180,6 +186,23 @@ class Draft:
 # ── Context ──────────────────────────────────────────────────────────────
 
 
+def class_heads(rows: Sequence[SymbolRow], backend_prefix: str | None) -> frozenset[str]:
+    """The class names whose ``Class.attr`` mentions are tier A, so one that
+    resolves nowhere is ``missing``: with ``[backend]`` (``backend_prefix``:
+    ``""`` is the whole repository) every Python class under the backend root.
+    Without it there are none. The index does not see every way a class gets
+    attributes (``obj = cls(); obj.x = 1``, ``setattr``, ``__dict__`` writes,
+    ``exec``, argparse namespaces), so without a backend to vouch for a class a
+    miss is never proven."""
+    if backend_prefix is None:
+        return frozenset()
+    return frozenset(
+        row.name
+        for row in rows
+        if row.kind in CLASS_KINDS and row.language == "python" and row.file.startswith(backend_prefix)
+    )
+
+
 @dataclass(frozen=True)
 class ResolutionContext:
     """One report's inputs and the indexes derived from them. Routes, pages
@@ -208,6 +231,8 @@ class ResolutionContext:
     gate_roots: frozenset[str]
     by_name: Mapping[str, tuple[SymbolRow, ...]]
     python_classes: frozenset[str]
+    # Every class ``Class.attr`` may name a member of: the heads with ``[backend]``, every Python class without it.
+    member_classes: frozenset[str]
     # Package directory → the names its `__init__.py` binds (`qualifiers_match`).
     package_bindings: Mapping[str, frozenset[str]]
     # Directories holding a tracked package.json.
@@ -220,6 +245,8 @@ class ResolutionContext:
     mise_task_files: Mapping[str, tuple[str, ...]]
     # Directory → the names of the git-visible files directly in it.
     files_by_dir: Mapping[str, tuple[str, ...]]
+    # Directory → the tracked pyproject.toml in it.
+    pyprojects: Mapping[str, str]
 
     @classmethod
     def build(
@@ -261,8 +288,15 @@ class ResolutionContext:
         by_name: dict[str, list[SymbolRow]] = {}
         for row in kept_symbols:
             by_name.setdefault(row.name, []).append(row)
-        python_classes = frozenset(
-            row.name for row in kept_symbols if row.kind in CLASS_KINDS and row.language == "python"
+        backend_prefix = next(
+            (root.prefix for root in config.path_roots if root.name == "backend-rel"),
+            "" if config.backend_configured else None,
+        )
+        python_classes = class_heads(kept_symbols, backend_prefix)
+        member_classes = (
+            python_classes
+            if backend_prefix is not None
+            else frozenset(row.name for row in kept_symbols if row.kind in CLASS_KINDS and row.language == "python")
         )
         definitions = _definition_files(repo)
         return cls(
@@ -286,6 +320,7 @@ class ResolutionContext:
             gate_roots=gate_roots,
             by_name=MappingProxyType({name: tuple(rows) for name, rows in by_name.items()}),
             python_classes=python_classes,
+            member_classes=member_classes,
             package_bindings=MappingProxyType(dict(package_bindings)),
             manifest_dirs=frozenset(
                 posixpath.dirname(path) for path in repo.tracked if posixpath.basename(path) == PACKAGE_MANIFEST
@@ -294,6 +329,13 @@ class ResolutionContext:
             mise_configs=definitions.mise_configs,
             mise_task_files=definitions.mise_task_files,
             files_by_dir=definitions.files_by_dir,
+            pyprojects=MappingProxyType(
+                {
+                    posixpath.dirname(path): path
+                    for path in sorted(repo.tracked)
+                    if posixpath.basename(path) == PYPROJECT
+                }
+            ),
         )
 
     def dir_landing(self, directory: str) -> str | None:
@@ -1201,6 +1243,26 @@ class RouteResolver:
 # ── Symbols ──────────────────────────────────────────────────────────────
 
 
+# What every class has without defining it, the same on 3.13 to 3.15: the members of `type` and `object`
+# (`mro`, `__name__`, `__init__`) and what class creation adds to the class namespace.
+_EVERY_CLASS_HAS = frozenset(
+    {
+        *dir(type),
+        *dir(object),
+        "__annotate__",
+        "__annotations__",
+        "__dict__",
+        "__doc__",
+        "__firstlineno__",
+        "__module__",
+        "__qualname__",
+        "__static_attributes__",
+        "__type_params__",
+        "__weakref__",
+    }
+)
+
+
 class SymbolResolver:
     """Symbol mentions against the symbol index, then what tracked code binds
     and uses: the top-level names of each Python module (``modules``) and the
@@ -1255,6 +1317,9 @@ class SymbolResolver:
         draft = self._defined(draft, name, kinds)
         return draft if draft.status == "ok" else None
 
+    def _python_defined(self, name: str) -> bool:
+        return any(row.language == "python" for row in self.ctx.by_name.get(name, ()))
+
     def _defined(self, draft: Draft, name: str, kinds: tuple[str, ...]) -> Draft:
         found = self.agents().find(name, kinds)
         if found is None:
@@ -1300,6 +1365,10 @@ class SymbolResolver:
             return draft.set("ok", "the end of a name used in tracked code")
         if is_example_symbol(mention):
             return draft.set("skipped", "placeholder or example name", checked=False)
+        if len(parts) == 2 and parts[0] in self.ctx.member_classes and parts[1] in _EVERY_CLASS_HAS:
+            return draft.set("ok", "a member every class has")
+        if len(parts) == 2 and parts[0] in self.ctx.python_classes and is_dunder(parts[1]):
+            return draft.set("unresolved", "a dunder a class has only when something defines it", checked=False)
         if len(parts) > 1 and (module := open_module(parts, self.modules())) is not None:
             return draft.set(
                 "unresolved",
@@ -1307,6 +1376,12 @@ class SymbolResolver:
             )
         if tier == "B":
             return draft.set("unresolved", "no definition in the symbol index and no use in tracked code")
+        if not self.ctx.config.backend_configured and any(self._python_defined(part) for part in parts[:-1]):
+            # `Box.Attr`, `pkg.m.Box.Attr`, `Alias.Attr`: tier A by the CamelCase end, but without a
+            # backend no definition's attributes are proven, only a module's top-level bindings.
+            return draft.set(
+                "unresolved", "an attribute of a definition whose attributes the index does not all see", checked=False
+            )
         # No submodule exemption: backend code imports and names what it uses
         # from a submodule, so a name the docs share with it resolves through
         # tracked code whether or not the submodule is checked out.
@@ -1377,6 +1452,83 @@ class _Lookup:
     missing: str
 
 
+_FILE_EXTENSIONS: Mapping[str, tuple[str, ...]] = {
+    "node": (".js", ".json", ".node"),
+    "bun": (".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".mts", ".cts", ".json"),
+    "uv": (),
+}
+# What makes a directory runnable as a name: how to say it, and its files besides `index` with an extension.
+_DIRECTORY_ENTRIES: Mapping[str, tuple[str, tuple[str, ...]]] = {
+    "node": ("an index file or package.json", (PACKAGE_MANIFEST,)),
+    "bun": ("an index file or package.json", (PACKAGE_MANIFEST,)),
+    "uv": ("a __main__.py", ("__main__.py",)),
+}
+_WORKSPACE_SEGMENT = r"[\w@.-]*[\w@-][\w@.-]*"
+# The workspace globs bun 1.4.5 was checked on: a path, `dir/*` or `*`.
+_WORKSPACE_GLOB_RE = re.compile(rf"\*|{_WORKSPACE_SEGMENT}(?:/{_WORKSPACE_SEGMENT})*(?:/\*)?")
+
+
+class _Selection(NamedTuple):
+    """What a bun run selects from one directory: ``ok`` (``detail`` is the
+    package.json defining the script), ``fail`` (``detail`` says why) or
+    ``unknown`` (``detail`` says why not)."""
+
+    state: Literal["ok", "fail", "unknown"]
+    detail: str
+
+
+@dataclass(frozen=True)
+class _Member:
+    directory: str
+    manifest: str
+    name: str | None
+    scripts: frozenset[str]
+
+
+@dataclass(frozen=True)
+class _Root:
+    root: str
+    members: tuple[_Member, ...]
+
+
+def _manifest(directory: str) -> str:
+    return posixpath.join(directory, PACKAGE_MANIFEST)
+
+
+def _relative(directory: str, root: str) -> str | None:
+    if not root:
+        return directory
+    if directory == root:
+        return ""
+    return directory[len(root) + 1 :] if directory.startswith(root + "/") else None
+
+
+def _workspace_glob_matches(glob: str, relative: str) -> bool:
+    glob = glob.removeprefix("./").rstrip("/")
+    if glob == "*":
+        return "/" not in relative
+    if glob.endswith("/*"):
+        return posixpath.dirname(relative) == glob[:-2]
+    return relative == glob
+
+
+def _filter_matches(pattern: str, member: _Member, cwd: str) -> bool:
+    """Whether bun's ``--filter pattern`` selects ``member`` when run from ``cwd``:
+    a path form (``./dir``, ``./dir/*``, relative to ``cwd``) takes any workspace
+    package, a name form only those with a name."""
+    if pattern.startswith("./"):
+        rest = pattern[2:].rstrip("/")
+        target = posixpath.normpath(posixpath.join(cwd, rest.removesuffix("/*")))
+        return (posixpath.dirname(member.directory) if rest.endswith("/*") else member.directory) == target
+    if member.name is None:
+        return False
+    if pattern == "*":
+        return True
+    if pattern.endswith("/*"):
+        return member.name.startswith(pattern[:-1])
+    return member.name == pattern
+
+
 class CommandResolver:
     """A script, make target or mise task a doc runs, against the definition
     files of its runner, read through ``scripts`` (a directory's package.json
@@ -1392,8 +1544,15 @@ class CommandResolver:
     only when no tracked file of the runner defines it and every one of them
     could be read and holds a provable set, and the runner has a file where the
     doc runs it. Nothing outside the repository and no environment variable
-    counts. A repository with no file of the runner gives no reference. An
-    ``unproven`` mention and a placeholder name never end ``missing``.
+    counts. A repository with no file of the runner gives a ``not_checked``
+    reference. An ``unproven`` mention and a placeholder name never end
+    ``missing``.
+
+    A file a runner runs by a bare name (``node app``) is looked for, with the
+    runtime's own extensions and index files, in the same places and anywhere
+    else in the repository, which makes it ``not_checked``. ``bun --workspaces``
+    and ``bun --filter`` are settled from the static workspace lists, once per
+    directory the command may run from.
 
     mise names follow mise 2026.11: without a monorepo root a name is looked up
     in the configs from the root down to where it runs; with one, a name is
@@ -1409,33 +1568,43 @@ class CommandResolver:
         make: MakeReader,
         mise: MiseReader,
         npmrc: NpmrcReader,
+        workspaces: WorkspacesReader,
+        pyproject: PyprojectReader,
     ) -> None:
         self.ctx = ctx
         self.scripts = scripts
         self.make = make
         self.mise = mise
         self.npmrc = npmrc
+        self.workspaces = workspaces
+        self.pyproject = pyproject
+        self._roots: dict[str, _Root | _Selection | None] = {}
+        self._trees: dict[str, _Root | _Selection] = {}
         self._tasks: dict[tuple[str, frozenset[str]], _Tasks] = {}
         self._folded: dict[str, str] | None = None
 
     def command(self, doc: str, mention: CommandMention, line: int, context: str) -> Draft | None:
-        if mention.runner in PACKAGE_RUNNERS:
-            if not self.ctx.manifest_dirs:
-                return None
-        elif mention.runner == "make":
-            if not self.ctx.makefiles:
-                return None
-        elif not self.ctx.mise_configs and not self.ctx.mise_task_files:
-            return None
         draft = Draft(doc, line, "command", mention.text, context)
         if mention.verdict == "skipped":
             return draft.set("skipped", mention.reason, checked=False)
         if mention.verdict == "unchecked":
             return draft.set("not_checked", mention.reason, checked=False)
-        if mention.runner in PACKAGE_RUNNERS:
+        if mention.kind == "file":
+            return self._file(draft, mention)
+        if mention.runner == "uv":
+            return self._uv_script(draft, mention)
+        if mention.runner in PACKAGE_RUNNERS or mention.runner == "node":
+            if not self.ctx.manifest_dirs:
+                return draft.set("not_checked", "the repository has no package.json", checked=False)
+            if mention.selection or mention.workspaces:
+                return self._selected_script(draft, mention)
             return self._script(draft, mention)
         if mention.runner == "make":
+            if not self.ctx.makefiles:
+                return draft.set("not_checked", "the repository has no makefile", checked=False)
             return self._target(draft, mention)
+        if not self.ctx.mise_configs and not self.ctx.mise_task_files:
+            return draft.set("not_checked", "the repository has no mise config", checked=False)
         return self._task(draft, mention)
 
     def definitions(self, doc: str, mention: CommandMention) -> tuple[dict[str, str], str | None]:
@@ -1446,7 +1615,7 @@ class CommandResolver:
         near = self._named_dirs(doc, mention.directory) if mention.directory is not None else self._near(doc)
         names: dict[str, str] = {}
         place: str | None = None
-        if mention.runner in PACKAGE_RUNNERS:
+        if mention.runner in PACKAGE_RUNNERS or mention.runner == "node":
             for directory in sorted(ctx.manifest_dirs):
                 scripts = self.scripts(directory)
                 if not isinstance(scripts, Unreadable):
@@ -1496,12 +1665,12 @@ class CommandResolver:
         dirs = self.ctx.manifest_dirs
         name = mention.name
         if mention.directory is not None:
-            candidates = searched = [d for d in self._named_dirs(draft.doc, mention.directory) if d in dirs]
+            candidates = searched = self._manifests(self._named_dirs(draft.doc, mention.directory), mention.runner)
             if not candidates:
                 return draft.set("skipped", f"no package.json in {_where(mention.directory)}", checked=False)
         else:
             root = self.ctx.config.frontend_root
-            near = self._near(draft.doc)
+            near = self._manifests(self._near(draft.doc), mention.runner)
             # A package.json vendored under the frontend (node_modules) is not
             # one the doc runs, though a doc may still name its directory.
             candidates = sorted(
@@ -1523,10 +1692,26 @@ class CommandResolver:
             return draft.set("not_checked", failed.reason, checked=False)
         if not candidates:
             return draft.set("not_checked", "no package.json where the doc runs it", checked=False)
-        if mention.verdict != "unproven" and (default := self._default_script(mention, searched)) is not None:
+        if (
+            mention.verdict != "unproven"
+            and mention.runner != "node"
+            and (default := self._default_script(mention, searched)) is not None
+        ):
             return draft.set("not_checked", default, checked=False)
         files = [posixpath.join(d, PACKAGE_MANIFEST) for d in searched]
         return self._unproven(draft, mention, name, f"{_join_or(files)} defines no script {name!r}")
+
+    def _manifests(self, directories: Sequence[str], runner: str) -> list[str]:
+        """The package.json directories a command run in ``directories`` reads:
+        theirs, or for ``node --run`` the nearest one at or above each."""
+        dirs = self.ctx.manifest_dirs
+        if runner != "node":
+            return [d for d in directories if d in dirs]
+        existing = (d for d in directories if d == "" or d in self.ctx.repo.dirs)
+        nearest = (
+            next((d for d in (directory, *_parents(directory), "") if d in dirs), None) for directory in existing
+        )
+        return list(dict.fromkeys(d for d in nearest if d is not None))
 
     def _default_script(self, mention: CommandMention, dirs: Sequence[str]) -> str | None:
         """Why the run may pass without the script: npm supplies ``start``
@@ -1550,6 +1735,217 @@ class CommandResolver:
                 if sets:
                     return f"{rc} sets if-present, so a missing script passes"
         return None
+
+    def _working_directories(self, doc: str, mention: CommandMention) -> tuple[str, ...]:
+        """Where the doc's command may run: the directory it names (from the
+        repository root or the doc's directory), else the repository root, the
+        doc's directory and the frontend root. Directories the repository does
+        not have are dropped. A runner's definition files elsewhere are the
+        places it may *also* be defined, which the caller reports as
+        ``not_checked``."""
+        if mention.directory is not None:
+            candidates = self._named_dirs(doc, mention.directory)
+        else:
+            candidates = self._near(doc)
+            root = self.ctx.config.frontend_root
+            if root is not None and root not in (".", *candidates):
+                candidates.append(root)
+        dirs = self.ctx.repo.dirs
+        return tuple(d for d in candidates if d == "" or d in dirs)
+
+    def _file(self, draft: Draft, mention: CommandMention) -> Draft:
+        runner = mention.runner
+        extensions = _FILE_EXTENSIONS[runner]
+        entry_text, entry_files = _DIRECTORY_ENTRIES[runner]
+        entries = (*entry_files, *(f"index{e}" for e in extensions))
+        sites = self._file_sites(mention.name, extensions, entries)
+        places = self._working_directories(draft.doc, mention)
+        if mention.directory is not None and not places:
+            return draft.set("skipped", f"no directory {mention.directory} in the repository", checked=False)
+        here = [sites[d] for d in places if d in sites]
+        if here:
+            draft.target = here[0]
+            return draft.set("ok", f"{here[0]} exists")
+        if mention.directory is None and sites:
+            found = _join_or(sorted(sites.values()))
+            return draft.set("not_checked", f"found only at {found}; {_NO_DIRECTORY}", checked=False)
+        where = "the repository" if mention.directory is None else _where(mention.directory)
+        tried = f"no file {mention.name}"
+        if extensions and not mention.name.endswith(extensions):
+            tried += f" (also with {', '.join(extensions)})"
+        tried += f" and no directory of that name with {entry_text}"
+        missed = self._unproven(draft, mention, mention.name, f"{tried} in {where}")
+        if missed.status != "missing":
+            return missed
+        spellings = (mention.name, *(mention.name + e for e in extensions))
+        settled = mark_missing(
+            self.ctx, missed, [posixpath.join(d, name) for d in places for name in spellings], missed.detail or ""
+        )
+        if settled.status == "missing" and not mention.directory:
+            return settled.set(
+                "not_checked", f"{missed.detail}; the doc may create it before it runs it", checked=False
+            )
+        return settled
+
+    def _file_sites(self, name: str, extensions: Sequence[str], entries: Sequence[str]) -> dict[str, str]:
+        """Directory → the path of a file ``name`` may run as there: the name
+        itself, the name with one of ``extensions``, or a directory of that name
+        holding one of ``entries``."""
+        repo = self.ctx.repo
+        sites: dict[str, str] = {}
+        for leaf in (name, *(name + e for e in extensions)):
+            for path in self.ctx.by_basename.get(leaf, ()):
+                if path in repo.files:
+                    sites.setdefault(posixpath.dirname(path), path)
+        for path in self.ctx.by_basename.get(name, ()):
+            if path in repo.dirs and any(posixpath.join(path, entry) in repo.files for entry in entries):
+                sites.setdefault(posixpath.dirname(path), path)
+        return sites
+
+    def _uv_script(self, draft: Draft, mention: CommandMention) -> Draft:
+        pyprojects = self.ctx.pyprojects
+        if not pyprojects:
+            return draft.set("not_checked", "the repository has no pyproject.toml", checked=False)
+        places = self._working_directories(draft.doc, mention)
+        if mention.directory is not None and not places:
+            return draft.set("skipped", f"no directory {mention.directory} in the repository", checked=False)
+        searched = [d for d in places if d in pyprojects] if mention.directory is not None else sorted(pyprojects)
+        defining = [
+            d
+            for d in searched
+            if not isinstance(names := self.pyproject(pyprojects[d]), Unreadable) and mention.name in names
+        ]
+        near = [d for d in defining if d in places]
+        if near:
+            draft.target = pyprojects[near[0]]
+            return draft.set("ok", f"defined in {draft.target}")
+        if defining:
+            files = [pyprojects[d] for d in defining]
+            return draft.set("not_checked", f"defined only in {_join_or(files)}; {_NO_DIRECTORY}", checked=False)
+        return draft.set("not_checked", "uv run also runs any command installed in the environment", checked=False)
+
+    def _selected_script(self, draft: Draft, mention: CommandMention) -> Draft:
+        """``bun run --workspaces X`` and ``--filter P X``, from every
+        directory the command may run from (the filter's ``./dir`` forms depend
+        on it). ``ok`` where a near directory runs it, ``not_checked`` where
+        only another directory does or one cannot be settled, ``missing`` when
+        every near directory fails."""
+        places = self._working_directories(draft.doc, mention)
+        if mention.directory is not None and not places:
+            return draft.set("skipped", f"no directory {mention.directory} in the repository", checked=False)
+        near = [(d, self._selection(d, mention)) for d in places]
+        if (hit := next((found for _, found in near if found.state == "ok"), None)) is not None:
+            draft.target = hit.detail
+            return draft.set("ok", f"defined in {hit.detail}")
+        if mention.directory is None:
+            for directory in sorted(self.ctx.manifest_dirs - set(places)):
+                found = self._selection(directory, mention)
+                if found.state == "ok":
+                    draft.target = found.detail
+                    where = _where(directory)
+                    return draft.set(
+                        "not_checked", f"selected only when run from {where}; {_NO_DIRECTORY}", checked=False
+                    )
+        if (unknown := next((found for _, found in near if found.state == "unknown"), None)) is not None:
+            return draft.set("not_checked", unknown.detail, checked=False)
+        return self._unproven(draft, mention, mention.name, near[0][1].detail)
+
+    def _selection(self, cwd: str, mention: CommandMention) -> _Selection:
+        """What ``mention`` selects when run from ``cwd``: ``ok`` (``detail``
+        is the package.json defining the script), ``fail`` (``detail`` says why)
+        or ``unknown``."""
+        found = self._root(cwd)
+        if found is None:
+            detail = (
+                f"no package.json at or above {_where(cwd)} declares workspaces, "
+                "and bun then runs every package.json below the directory"
+            )
+            return _Selection("unknown", detail)
+        if isinstance(found, _Selection):
+            return found
+        name = mention.name
+        if mention.workspaces:
+            named = [m for m in found.members if m.name]
+            if not named:
+                return _Selection(
+                    "unknown", f"{found.root or 'the root'} package.json lists no named workspace package"
+                )
+            scripted = [m for m in named if m.scripts]
+            if (lacking := next((m for m in scripted if name not in m.scripts), None)) is not None:
+                missing = f"{lacking.manifest} defines no script {name!r}; bun run --workspaces fails on the first package without it"
+                return _Selection("fail", missing)
+            if not scripted:
+                return _Selection("unknown", f"no workspace package of {found.root or 'the root'} has scripts")
+            return _Selection("ok", scripted[0].manifest)
+        selected: dict[str, _Member] = {}
+        for pattern in mention.selection:
+            matched = [m for m in found.members if _filter_matches(pattern, m, cwd)]
+            if not matched:
+                return _Selection(
+                    "unknown", f"the filter {pattern!r} selects no workspace package when run from {_where(cwd)}"
+                )
+            selected.update((m.directory, m) for m in matched)
+        if (hit := next((m for m in selected.values() if name in m.scripts), None)) is not None:
+            return _Selection("ok", hit.manifest)
+        patterns = " and ".join(repr(p) for p in mention.selection)
+        return _Selection("fail", f"no package selected by {patterns} defines script {name!r}")
+
+    def _root(self, cwd: str) -> _Root | _Selection | None:
+        """The workspace root bun finds from ``cwd`` (the nearest package.json
+        at or above it that declares workspaces) with its members, why they
+        cannot be told, or None when no root exists."""
+        if cwd not in self._roots:
+            self._roots[cwd] = self._find_root(cwd)
+        return self._roots[cwd]
+
+    def _find_root(self, cwd: str) -> _Root | _Selection | None:
+        dirs = self.ctx.manifest_dirs
+        declaring: list[tuple[str, Workspaces]] = []
+        for directory in (cwd, *_parents(cwd), ""):
+            if directory not in dirs or any(directory == d for d, _ in declaring):
+                continue
+            read = self.workspaces(posixpath.join(directory, PACKAGE_MANIFEST))
+            if isinstance(read, Unreadable):
+                return _Selection("unknown", read.reason)
+            if read.globs is not None:
+                declaring.append((directory, read))
+        if not declaring:
+            return None
+        if len(declaring) > 1:
+            return _Selection("unknown", "several package.json files above the directory declare workspaces")
+        root, declared = declaring[0]
+        if root not in self._trees:
+            self._trees[root] = self._members(root, declared)
+        return self._trees[root]
+
+    def _members(self, root: str, declared: Workspaces) -> _Root | _Selection:
+        dirs = self.ctx.manifest_dirs
+        patterns = [*(declared.globs or ()), *declared.negated]
+        if (
+            bad := next(
+                (p for p in patterns if not _WORKSPACE_GLOB_RE.fullmatch(p.removeprefix("./").rstrip("/"))), None
+            )
+        ) is not None:
+            return _Selection(
+                "unknown", f"the workspace pattern {bad!r} in {_manifest(root)} is not one the docs check models"
+            )
+        members: list[_Member] = []
+        for directory in sorted(dirs):
+            relative = _relative(directory, root)
+            if relative is None or not relative:
+                continue
+            positive = any(_workspace_glob_matches(g, relative) for g in declared.globs or ())
+            if not positive or any(_workspace_glob_matches(g, relative) for g in declared.negated):
+                continue
+            manifest = posixpath.join(directory, PACKAGE_MANIFEST)
+            info = self.workspaces(manifest)
+            if isinstance(info, Unreadable):
+                return _Selection("unknown", info.reason)
+            scripts = self.scripts(directory)
+            if isinstance(scripts, Unreadable):
+                return _Selection("unknown", scripts.reason)
+            members.append(_Member(directory, manifest, info.name, scripts))
+        return _Root(root, tuple(members))
 
     def _target(self, draft: Draft, mention: CommandMention) -> Draft:
         makefiles = self.ctx.makefiles
