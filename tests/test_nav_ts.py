@@ -1990,14 +1990,18 @@ def test_helpers_of_every_mode_share_the_slots(
         thread.start()
     time.sleep(0.2)
 
-    def busy() -> ts_bridge.HelperError:
-        with ts_bridge.helper_deadline(time.monotonic() + 0.2), pytest.raises(ts_bridge.HelperError) as failed:
+    def busy() -> tuple[ts_bridge.HelperError, float]:
+        start = time.monotonic()
+        with ts_bridge.helper_deadline(start + 0.2), pytest.raises(ts_bridge.HelperError) as failed:
             ts_bridge.run_helper(typescript_toolchain, "nav", {}, timeout_s=5, run=run)
-        return failed.value
+        return failed.value, time.monotonic() - start
 
     # A `nav` helper gives up at its deadline, saying how long it waited; the others wait on.
-    error = within(3, busy)
-    assert error.step == "busy" and "waited 0.2 s for one of the 2 helpers" in error.detail
+    error, took = within(3, busy)
+    # The wait is timed from when the request is ready, so a slow machine prints it above or below
+    # the 0.2 s deadline; it can never exceed the call itself (plus the rounding to one decimal).
+    waited = re.search(r"waited (\d+\.\d) s for one of the 2 helpers", error.detail)
+    assert error.step == "busy" and waited is not None and float(waited.group(1)) <= took + 0.05
     assert most[0] == ts_bridge.MAX_HELPERS == running[0] and done == []
     release.set()
     for thread in threads:
