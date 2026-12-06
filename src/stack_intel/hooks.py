@@ -579,7 +579,8 @@ def route_context(payload: dict[str, Any], root: Path, config: Config) -> dict[s
             blocks.append(presenters.route_match(result, budget=ROUTE_CHARS).text)
     if not blocks:
         return None
-    text = printable("\n".join(["stack-intel route_match:", *blocks]))[:ROUTE_CHARS]
+    lines = ["stack-intel route_match:", *(line for block in blocks for line in block.splitlines())]
+    text = "\n".join(printable(line) for line in lines)[:ROUTE_CHARS]
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text}}
 
 

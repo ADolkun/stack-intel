@@ -394,3 +394,34 @@ def test_route_context_is_off_without_the_flag(repo: Path, monkeypatch: pytest.M
     monkeypatch.setattr(hooks, "route_context", refuse)
     payload = _payload(repo, "PreToolUse", tool_name="Grep", tool_input={"pattern": "/api/printers"})
     assert hooks.respond("route-context", payload) is None
+
+
+def test_route_context_gives_the_match_within_its_cap(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from stack_intel import presenters, queries
+    from stack_intel.analysis_runtime import AnalysisRuntime
+
+    _put(repo, ".stack-intel/config.toml", CONFIG + '\n[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n')
+
+    class Matches:
+        pass
+
+    asked = []
+
+    def route_match(data: object, **query: Any) -> Matches:
+        asked.append(query["path"])
+        return Matches()
+
+    block = "GET /api/printers\n  Backend:  list_printers()  [backend/svc/main.py:6]\n  Frontend: GET '/printers'"
+    monkeypatch.setattr(AnalysisRuntime, "get_routes", lambda self: {})
+    monkeypatch.setattr(queries, "RouteMatches", Matches)
+    monkeypatch.setattr(queries, "route_match", route_match)
+    monkeypatch.setattr(presenters, "route_match", lambda result, budget: SimpleNamespace(text=block * 20))
+    payload = _payload(repo, "PreToolUse", tool_name="Bash", tool_input={"command": "rg -n '/api/printers' web"})
+    out = hooks.respond("route-context", payload, experimental=True)
+    assert out is not None
+    text = out["hookSpecificOutput"]["additionalContext"]
+    assert asked == ["/api/printers"]
+    assert text.startswith("stack-intel route_match:\nGET /api/printers\n  Backend:")
+    assert len(text) <= hooks.ROUTE_CHARS

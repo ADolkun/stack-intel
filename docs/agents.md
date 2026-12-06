@@ -188,7 +188,7 @@ A PostToolUse on a doc costs what [`doc-check --files`](commands.md) costs for t
 
 **Turning one off.** Delete its entry from the settings file. `"disableAllHooks": true` in a settings file turns off every hook, and the `/hooks` menu in Claude Code lists the ones in effect.
 
-**Experimental: route context.** `stack-intel hook route-context --experimental`, as a PreToolUse hook on `Grep` and on `rg` through Bash, adds the handler and the frontend call sites of a route path the search names (at most 600 characters). It builds the route model in the hook, so it is not in the snippet above:
+**Experimental: route context.** `stack-intel hook route-context --experimental`, as a PreToolUse hook on `Grep` and on `rg` through Bash, adds the handler and the frontend call sites of a route path the search names (at most 600 characters). It builds the route model in the hook, which took about 3 s on the large repository, past the hook's own 2 s limit, so there it prints nothing; it is not in the snippet above:
 
 ```json
 {
