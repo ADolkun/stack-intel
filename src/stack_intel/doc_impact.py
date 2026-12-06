@@ -283,9 +283,12 @@ def analyze(
     head: Head,
     *,
     changes: Sequence[FileChange] | None = None,
+    broken_only: bool = False,
 ) -> ImpactReport:
     """The impacts of one change. ``changes`` replaces the files git lists (a
-    caller that tracks a session filters them first)."""
+    caller that tracks a session filters them first). ``broken_only`` lists only
+    ``broken`` impacts, and does not check the docs that only name a definition
+    whose declaration changed, which can be ``changed`` and never ``broken``."""
     if changes is None and (kind == "staged" or rev == "HEAD"):
         scope, missing, listed = _head_scope(repo_root, kind)
     else:
@@ -304,7 +307,7 @@ def analyze(
     relevant = [change for change in listed if relevance.relevant(change)]
     if not relevant:
         return ImpactReport(kind, scope.base)
-    report = _Analysis(repo_root, config, scope, head, relevance, relevant).run(kind)
+    report = _Analysis(repo_root, config, scope, head, relevance, relevant, broken_only).run(kind)
     skipped = sum(1 for change in listed if change.unpaired)
     if not skipped:
         return report
@@ -335,7 +338,14 @@ def _intersects(header: range, lines: Iterable[range]) -> bool:
 
 class _Analysis:
     def __init__(
-        self, repo_root: Path, config: Config, scope: Scope, head: Head, relevance: Relevance, changes: list[FileChange]
+        self,
+        repo_root: Path,
+        config: Config,
+        scope: Scope,
+        head: Head,
+        relevance: Relevance,
+        changes: list[FileChange],
+        broken_only: bool = False,
     ) -> None:
         self.repo_root = repo_root
         self.config = config
@@ -343,6 +353,7 @@ class _Analysis:
         self.head = head
         self.relevance = relevance
         self.changes = changes
+        self.broken_only = broken_only
         self.limitations: list[dict[str, Any]] = []
 
     def run(self, kind: str) -> ImpactReport:
@@ -360,6 +371,8 @@ class _Analysis:
         if not candidates:
             return ImpactReport(kind, self.scope.base, limitations=tuple(self.limitations))
         impacts = self._classify(candidates, docs, lines, delta, changed)
+        if self.broken_only:
+            impacts = [impact for impact in impacts if impact.cls == "broken"]
         return ImpactReport(kind, self.scope.base, tuple(impacts), tuple(self.limitations))
 
     # Candidates ------------------------------------------------------------
@@ -376,8 +389,9 @@ class _Analysis:
     def _terms(
         self, delta: CodeDelta, changed: Iterable[Definition], changes: Iterable[FileChange]
     ) -> tuple[set[str], set[str]]:
-        """``(identifiers, literals)`` a doc that is touched by the change would hold."""
-        words = _identifier_words(delta, changed)
+        """``(identifiers, literals)`` a doc that is touched by the change would hold. A changed
+        definition's name only makes a reference ``changed``; its route paths can make one ``broken``."""
+        words = _identifier_words(delta, () if self.broken_only else changed)
         literals = _route_terms(delta.fragments)
         for definition in changed:
             literals |= _route_terms(definition.paths)
