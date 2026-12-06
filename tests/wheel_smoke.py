@@ -36,6 +36,7 @@ TOOLS = {
     "status",
     "jsx_usage",
     "symbol_resolve",
+    "symbol_refs",
     "doc_refs",
     "refresh",
 }

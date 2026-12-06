@@ -27,6 +27,7 @@ dependencies = [
     "mcp>=2.3.0",
     "markdown-it-py>=4.3.0",
     "PyYAML>=6.0.4",
+    "ty==1.2.0",
 ]
 
 [project.urls]

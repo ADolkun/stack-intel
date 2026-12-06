@@ -18,6 +18,7 @@ from typing import Any
 
 from stack_intel import problems, queries, route_strings, ts_bridge
 from stack_intel.config import NotConfigured, table_names
+from stack_intel.nav import ROLES
 from stack_intel.result_types import ERROR_FIELDS, SCHEMA_VERSION, ErrorCode, library_text, route_where
 from stack_intel.terminal import printable
 
@@ -1242,6 +1243,258 @@ def symbol_resolution(result: queries.SymbolResolution, *, budget: int | None = 
     return Body("\n".join(lines).rstrip("\n"), payload, relevance=result.relevance)
 
 
+# ── Navigation ───────────────────────────────────────────────────────────
+
+# While the reply has a budget: the lines listed per file, and the files each not-proven block lists.
+_NAV_LINES = 20
+_NAV_RESIDUAL_FILES = (3, 1, 0)
+_NAV_RESIDUAL_TITLES = {
+    ("not_proven", "unknown_receiver"): "not proven: {n} {sites} where the receiver has no known type",
+    ("not_proven", "several_definitions"): "not proven: {n} {sites} that may be this or another definition",
+    ("not_proven", "string"): "not proven: {n} {strings} {mention} `{leaf}` (rename by hand)",
+    ("not_checked", "syntax_error"): "not checked: {n} {sites} in {files} with a syntax error",
+    ("not_checked", "engine_error"): "not checked: {n} {sites} the engine answered with an error",
+    ("not_checked", "too_common"): "not checked: {n} more {sites} (name too common; pass at=)",
+}
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun if count == 1 else noun + 's'}"
+
+
+def _nav_site(site: Any) -> dict[str, Any]:
+    return {
+        "file": site.file,
+        "line": site.line,
+        "column": site.column,
+        "role": site.role,
+        "in_string": site.in_string,
+    }
+
+
+def _nav_file_rows(sites: Sequence[Any], files: int | None, capped: bool) -> list[str]:
+    """`file: lines` rows, most sites first, and a last row counting what ``files`` left out."""
+    grouped = queries.sites_by_file(sites)
+    shown = grouped if files is None else grouped[:files]
+    rows = []
+    for file, lines in shown:
+        listed = lines[:_NAV_LINES] if capped else lines
+        more = f",… +{len(lines) - len(listed)}" if len(listed) < len(lines) else ""
+        rows.append(f"    {file}: {','.join(map(str, listed))}{more}")
+    return rows
+
+
+def _nav_left_out(sites: Sequence[Any], shown: int) -> str | None:
+    grouped = queries.sites_by_file(sites)
+    if shown >= len(grouped):
+        return None
+    rest = grouped[shown:]
+    return f"    … {_plural(len(rest), 'more file')}, {_plural(sum(len(lines) for _, lines in rest), 'site')} (limit=null lists all)"
+
+
+def _nav_residual_lines(answer: Any, files: int | None, capped: bool) -> list[str]:
+    """The lines after the proven sites; each block lists at most ``files`` files."""
+    leaf = answer.name.rpartition(".")[2]
+    lines: list[str] = []
+    for residual in answer.residuals:
+        count = len(residual.sites)
+        if residual.reason == "engine":
+            continue
+        if residual.status == "other_definition":
+            owners = ", ".join(f"{owner} ({sites})" for owner, sites in residual.owners[:3])
+            more = f", … {len(residual.owners) - 3} more" if len(residual.owners) > 3 else ""
+            lines.append(f"other definitions: {_plural(count, 'site')} of another `{leaf}`: {owners}{more}")
+            continue
+        title = _NAV_RESIDUAL_TITLES[residual.status, residual.reason].format(
+            n=count,
+            leaf=leaf,
+            sites="site" if count == 1 else "sites",
+            strings="string" if count == 1 else "strings",
+            mention="mentions" if count == 1 else "mention",
+            files=_plural(len({site.file for site in residual.sites}), "file"),
+        )
+        if residual.reason == "too_common":
+            lines.append(title)
+            continue
+        if files == 0:
+            lines.append(title)
+            continue
+        rows = _nav_file_rows(residual.sites, files, capped)
+        lines.append(f"{title}:")
+        lines.extend(rows)
+        if (left_out := _nav_left_out(residual.sites, len(rows))) is not None:
+            lines.append(left_out)
+    if answer.engine_added:
+        lines.append(f"engine disagreed: {_plural(answer.engine_added, 'site')} added from definition lookups")
+    if answer.unlisted:
+        lines.append(f"{_plural(answer.unlisted, 'more site')} in files git does not list")
+    if answer.comments:
+        lines.append(f"{_plural(answer.comments, 'comment')} {'mentions' if answer.comments == 1 else 'mention'} it")
+    return lines
+
+
+def _nav_payload(result: queries.NavResult) -> dict[str, Any]:
+    answer = result.answer
+    target = answer.target
+    listed = queries.sites_by_file(answer.sites)
+    kept = {file for file, _ in (listed if result.limit is None else listed[: result.limit])}
+    roles = {
+        role: {
+            "sites": sum(1 for site in answer.sites if site.role == role),
+            "files": len({site.file for site in answer.sites if site.role == role}),
+        }
+        for role in ROLES
+        if any(site.role == role for site in answer.sites)
+    }
+    return {
+        "name": answer.name,
+        "view": answer.view,
+        "status": answer.status,
+        "cause": answer.cause,
+        "detail": answer.detail or None,
+        "fix": answer.fix or None,
+        "engine": answer.engine or None,
+        "target": None
+        if target is None
+        else {
+            "file": target.file,
+            "line": target.line,
+            "column": target.column,
+            "kind": target.kind,
+            "header": target.header,
+        },
+        "candidates": [
+            {
+                "file": c.file,
+                "line": c.line,
+                "kind": c.kind,
+                "scope": c.scope,
+                "container": c.container,
+                "header": c.header,
+            }
+            for c in answer.candidates
+        ],
+        "reference_count": len(answer.sites),
+        "file_count": len(listed),
+        "roles": roles,
+        "sites": [_nav_site(site) for site in answer.sites if site.file in kept],
+        "omitted_files": len(listed) - len(kept),
+        "callers": [
+            {"name": c.name, "file": c.file, "line": c.line, "lines": list(c.lines)}
+            for c in (answer.callers if result.limit is None else answer.callers[: result.limit])
+        ],
+        "caller_count": len(answer.callers),
+        "residuals": [
+            {
+                "status": residual.status,
+                "reason": residual.reason,
+                "count": len(residual.sites),
+                "sites": [_nav_site(site) for site in residual.sites],
+                "owners": [{"definition": owner, "sites": sites} for owner, sites in residual.owners],
+            }
+            for residual in answer.residuals
+        ],
+        "counts": {
+            "identifier_sites": answer.identifier_sites,
+            "proven": answer.proven_identifiers,
+            "other_definition": answer.residual_count("other_definition"),
+            "not_proven": answer.residual_count("not_proven"),
+            "not_checked": answer.residual_count("not_checked"),
+            "strings": sum(len(r.sites) for r in answer.residuals if r.reason == "string"),
+            "comments": answer.comments,
+            "not_calls": answer.not_calls,
+            "unlisted": answer.unlisted,
+            "unlisted_callers": answer.unlisted_callers,
+            "engine_added": answer.engine_added,
+        },
+        "requests": answer.requests,
+    }
+
+
+def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
+    """`symbol_refs` body: the definition, the count line, roles, files with the most sites first,
+    then every site that is not proven. A reply with nothing unproven has no such line."""
+    answer = result.answer
+    payload = _nav_payload(result)
+    capped = budget is not None
+    if answer.status == "not_found":
+        text = answer.detail or f"No Python definition of '{answer.name}' found."
+        return Body(text, payload)
+    if answer.status == "ambiguous":
+        lines = [
+            f"'{answer.name}' has {len(answer.candidates)} definitions; pass at=\"file:line\" of one, or file_hint:"
+        ]
+        for c in answer.candidates:
+            lines.append(f"  {c.kind:<10} {c.file}:{c.line}{f' in {c.container}' if c.container else ''}")
+            if c.header:
+                lines.append(f"     {c.header}")
+        return Body("\n".join(lines), payload)
+
+    head: list[str] = []
+    if answer.status == "not_proven":
+        head.append(f"not proven: {answer.cause}: {answer.detail}. Fix: {answer.fix}.")
+    if answer.target is not None:
+        head.append(f"{answer.name}  {answer.target.file}:{answer.target.line}")
+        if answer.target.header:
+            head.append(f"  {answer.target.header}")
+    after: list[str] = []
+    rows: list[str] = []
+    spelled: list[Any] = []
+    left_out: str | None = None
+    if answer.status == "proven":
+        scope = f"(whole project, from disk; {answer.engine})"
+        files = len({site.file for site in answer.sites})
+        references = f"{_plural(len(answer.sites), 'reference')} in {_plural(files, 'file')}"
+        if answer.view == "callers":
+            calls = sum(len(caller.lines) for caller in answer.callers)
+            head.append(f"{_plural(len(answer.callers), 'caller')}, {_plural(calls, 'call site')} {scope}")
+            rows = [
+                f"    {caller.name}  {caller.file}:{caller.line}  calls at {','.join(map(str, caller.lines))}"
+                for caller in (answer.callers if result.limit is None else answer.callers[: result.limit])
+            ]
+            after.append(f'{references}, {answer.not_calls} of them not calls (view="references" lists them)')
+            if answer.unlisted_callers:
+                after.append(
+                    f"{_plural(answer.unlisted_callers, 'more caller')} in files git does not list or that do not parse"
+                )
+        else:
+            head.append(f"{references} {scope}")
+            for role in ROLES:
+                sites = [site for site in answer.sites if site.role == role]
+                if not sites:
+                    continue
+                head.append(f"  {role}: {_plural(len(sites), 'site')}, {_plural(len({s.file for s in sites}), 'file')}")
+            if answer.sites:
+                head.append("  files:")
+            rows = _nav_file_rows(answer.sites, result.limit, capped)
+    else:
+        spelled = [site for residual in answer.residuals if residual.reason == "engine" for site in residual.sites]
+        files = _plural(len({site.file for site in spelled}), "file")
+        verb = "spells" if len(spelled) == 1 else "spell"
+        head.append(
+            f"{_plural(len(spelled), 'site')} {verb} `{answer.name.rpartition('.')[2]}` in {files}; none is proven:"
+        )
+        rows = _nav_file_rows(spelled, result.limit, capped)
+    # Under a budget the blocks after the proven sites give way first: fewer files each, then counts only.
+    tail: list[str] = []
+    shown: list[str] = []
+    for per_block in _NAV_RESIDUAL_FILES if capped else (result.limit,):
+        tail = [*after, *_nav_residual_lines(answer, per_block, capped)]
+        used = sum(len(line) + 1 for line in [*head, *tail])
+        shown = fit_rows(rows, budget, used) if rows else []
+        if budget is None or used + sum(len(row) + 1 for row in shown) <= budget:
+            break
+    if answer.status == "proven":
+        if answer.view == "callers" and len(shown) < len(answer.callers):
+            left_out = f"    … {_plural(len(answer.callers) - len(shown), 'more caller')} (limit=null lists all)"
+        elif answer.view == "references":
+            left_out = _nav_left_out(answer.sites, len(shown))
+    else:
+        left_out = _nav_left_out(spelled, len(shown))
+    lines = [*head, *shown, *([left_out] if left_out else []), *tail]
+    return Body("\n".join(lines), payload)
+
+
 # ── Status and refresh ───────────────────────────────────────────────────
 
 
@@ -1340,6 +1593,8 @@ def status(s: Any, *, budget: int | None = None) -> Body:
     ]
     if (fact_store := _fact_store_text(s.cache.get("fact_store"))) is not None:
         lines.append(f"  Fact store:     {fact_store}")
+    if s.navigation:
+        lines.append(f"  Navigation:     {_navigation_text(s.navigation)}")
     if s.fastapi:
         lines.append(f"  Include model:  {s.fastapi['include_model']} ({s.fastapi['summary']})")
     if s.library_capture is not None:
@@ -1370,6 +1625,16 @@ def status(s: Any, *, budget: int | None = None) -> Body:
         lines.extend(_status_limitations(s.limitations, 2000 if budget is None else max(budget - used, 300)))
     lines += counts
     return Body("\n".join(lines), _status_payload(s))
+
+
+def _navigation_text(block: Mapping[str, Any]) -> str:
+    engine, installed, tested = block["engine"], block["installed"], block["tested"]
+    if block["usable"]:
+        return f"{engine} {installed} (symbol_refs)"
+    found = f"{engine} {installed} is installed" if installed else f"{engine} is not installed"
+    return (
+        f"{found} and {tested} is tested, so symbol_refs proves nothing; run `uv sync` where stack-intel is installed"
+    )
 
 
 def _library_capture_text(block: Mapping[str, Any]) -> str:
@@ -1408,6 +1673,7 @@ def _status_payload(s: Any) -> dict[str, Any]:
         "fastapi": s.fastapi,
         "library_capture": s.library_capture,
         "config": s.config,
+        "navigation": s.navigation,
         "counts": s.counts,
     }
     if s.counts_error is not None:

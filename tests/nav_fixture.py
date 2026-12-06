@@ -114,6 +114,14 @@ def checkout(basket: Basket) -> int:
 def audit(ledger: Ledger) -> int:
     return ledger.total()
 """,
+    # A receiver that is one of two classes with the method.
+    "shop/either.py": """\
+from shop.pricing import Basket, Ledger
+
+
+def either(holder: Basket | Ledger) -> int:
+    return holder.total()
+""",
     # A class as constructor, annotation, isinstance argument and except clause.
     "shop/classes.py": """\
 from shop.pricing import Basket, PricingError
@@ -165,24 +173,26 @@ def test_patched() -> None:
     with mock.patch.object(pricing, "total_price") as patched:
         patched.return_value = 9
 """,
-    ".stack-intel/config.toml": "",
+    # An annotation written as a string.
+    "shop/quoted.py": """\
+from shop.pricing import Basket
+
+
+def restock(basket: "Basket") -> "Basket":
+    return basket
+""",
+    ".stack-intel/config.toml": "[docs]\n",
 }
 
 
 def build(root: Path) -> Path:
-    """Write the package under ``root`` as a git repository with one commit."""
+    """Write the package under ``root`` and make it a git work tree."""
     for rel, text in FILES.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-    git(root, "init", "-q")
-    git(root, "add", "-A")
-    git(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "fixture")
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     return root
-
-
-def git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
 
 
 def fake_engine(directory: Path, **spec: Any) -> list[str]:

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -184,9 +185,9 @@ def test_a_card_over_its_budget_warns_and_still_writes(tmp_path: Path) -> None:
     config = parse_config(f'{layout}{CONFIG_TEXT}[agents]\nlauncher = "{launcher}"\n', CONFIG_REL)
     code, _, err = run(root, config=config)
     assert code == 0
-    assert (
-        f"{agent_card.CARD_SUBAGENT} is 5" in err
-        and " characters, over its 500 budget; shorten [agents] launcher" in err
+    assert re.search(
+        rf"{re.escape(agent_card.CARD_SUBAGENT)} is \d+ characters, over its 500 budget; shorten \[agents\] launcher",
+        err,
     )
     assert (root / agent_card.CARD_SUBAGENT).is_file()
     assert run(make_repo(tmp_path / "ok"))[2] == ""

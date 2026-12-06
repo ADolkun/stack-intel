@@ -11,8 +11,9 @@ with one fault in it. Keys of the spec, all optional:
 - ``actions``: method -> what to do with a request of it:
   ``"hang"`` (never answer), ``"stall"`` (stop reading the input), ``"die"`` (exit without answering), ``"garbage"`` (bytes that are
   not LSP), ``"error"`` (an error reply), ``"unknown_id"`` (a reply to a request never sent),
-  ``"flood_stderr"`` (1 MB on standard error, then the answer), ``"drop_first"`` (the result
-  without its first item), ``{"append": item}`` (the result with one more item),
+  ``"flood_stderr"`` (1 MB on standard error, then the answer), ``{"drop": {"suffix": path, "line": n}}``
+  (the result without the locations in that file on that 0-based line), ``{"append": item}`` (the
+  result with one more item),
   ``{"result": value}``, and ``{"expect": position, "result": value}`` (the value when the
   request's position is that one, an error otherwise).
 - ``split``: every reply is written in three pieces.
@@ -34,7 +35,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, BinaryIO
+from typing import IO, Any
 
 CAPABILITIES = {
     "referencesProvider": True,
@@ -44,7 +45,7 @@ CAPABILITIES = {
 }
 
 
-def read_message(stream: BinaryIO) -> dict[str, Any] | None:
+def read_message(stream: IO[bytes]) -> dict[str, Any] | None:
     length = None
     while True:
         line = stream.readline()
@@ -98,8 +99,10 @@ class Fake:
             result["capabilities"].pop(self.spec.get("drop_capability"), None)
         if action == "error":
             return {"error": {"code": -32603, "message": "the fake fails this request"}}
-        if action == "drop_first":
-            return {"result": result[1:]}
+        if isinstance(action, dict) and "drop" in action:
+            suffix, line = action["drop"]["suffix"], action["drop"]["line"]
+            kept = [x for x in result if not (x["uri"].endswith(suffix) and x["range"]["start"]["line"] == line)]
+            return {"result": kept}
         if isinstance(action, dict) and "append" in action:
             return {"result": [*result, action["append"]]}
         return {"result": result}

@@ -54,7 +54,8 @@ def test_the_first_lines_map_questions_to_tools_and_say_what_stays_with_lsp() ->
     text = mcp_server.mcp.instructions or ""
     assert text.splitlines()[0] == "Call these by exact name:"
     assert "- Frontend call to handler, orphan routes: `route_match`, `route_unmatched`." in text
-    assert "References, callers, rename impact, types, errors, other languages, installed packages: LSP." in text
+    assert "References, callers, rename impact, types, errors (TypeScript): LSP." in text
+    assert "Other languages, installed packages: LSP." in text
 
 
 def test_set_instructions_replaces_what_the_client_receives(restore_instructions: None) -> None:
@@ -86,6 +87,15 @@ def test_the_command_serves_the_instructions_of_its_config(
 def test_each_tool_description_opens_with_the_question_it_answers() -> None:
     tools = {tool.name: (tool.description or "") for tool in asyncio.run(mcp_server.mcp.list_tools())}
     assert set(tools) == registered_tools()
-    for name in ("di_deps", "di_reverse", "route_match", "route_unmatched", "jsx_usage", "symbol_resolve", "doc_refs"):
+    for name in (
+        "di_deps",
+        "di_reverse",
+        "route_match",
+        "route_unmatched",
+        "jsx_usage",
+        "symbol_resolve",
+        "symbol_refs",
+        "doc_refs",
+    ):
         assert tools[name].split("?")[0].count(".") == 0, name
         assert "?" in tools[name].split("\n\n")[0], name
