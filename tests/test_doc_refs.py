@@ -645,6 +645,11 @@ def test_a_long_token_of_suffix_characters_is_split_in_linear_time(token: str, p
         ("`GET /appointments/.../checkout`", "skipped", None),
         ("`GET /appointments/*`", "prefix", "GET /appointments/{appointment_id}"),
         ("`POST /health/*`", "missing", None),
+        # A wildcard glued to the last segment names the stem and what lies under it.
+        ("`/appointments*`", "prefix", "GET /appointments/{appointment_id}"),
+        ("`GET /health*`", "prefix", "GET /health"),
+        ("`GET /appoint*`", "not_checked", None),
+        ("`POST /health*`", "not_checked", None),
         ("`/api/gateway`", "frontend", "/api/gateway/[...path]"),
         ("`/api/gateway/*`", "frontend", "/api/gateway/[...path]"),
         ("See [POST /appointments/{id}/checkout] first.", "ok", "POST /appointments/{appointment_id}/checkout"),

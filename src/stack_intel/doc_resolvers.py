@@ -66,6 +66,7 @@ from stack_intel.doc_rules import (
     has_glob,
     has_known_extension,
     has_route_placeholder,
+    has_segment_glob,
     has_skip_dir,
     is_camel_case,
     is_dunder,
@@ -1211,6 +1212,9 @@ class RouteResolver:
             draft = self.match_tail(draft, mention.method, tail)
         else:
             draft = self.match(draft, mention.method, mention.path)
+            if draft.status == "missing" and has_segment_glob(mention.path):
+                # `/action*` may also name `/actions`: only the routes under the stem are known not to exist.
+                draft.set("not_checked", "no live route starts with the path before its wildcard", checked=False)
         draft = self._defer_to_catch_all(draft, mention.method, mention.path)
         if self.unknown is not None and draft.status != "frontend":
             draft.target, draft.defined_in = None, ()

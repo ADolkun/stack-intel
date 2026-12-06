@@ -470,7 +470,19 @@ def mention_segments(path: str) -> tuple[str, ...]:
     ``:x*``, ``{x:path}`` → CATCH). The query and fragment are dropped; a
     trailing slash stays as an empty last segment because it is significant."""
     parts = _strip_route_extras(path).split("/")[1:]
-    return tuple(_mention_segment(seg, index == len(parts) - 1) for index, seg in enumerate(parts))
+    segments = tuple(_mention_segment(seg, index == len(parts) - 1) for index, seg in enumerate(parts))
+    if has_segment_glob(path):
+        # `/actions*` names `/actions` and the routes under it, as `/actions/*` does.
+        return (*segments[:-1], parts[-1].rstrip("*"), WILD)
+    return segments
+
+
+_SEGMENT_GLOB_RE = re.compile(r"[^*{}<>\[\]:]+\*{1,2}")
+
+
+def has_segment_glob(path: str) -> bool:
+    """The last segment is a word with a wildcard glued to it (``/actions*``)."""
+    return _SEGMENT_GLOB_RE.fullmatch(_strip_route_extras(path).rsplit("/", 1)[-1]) is not None
 
 
 def backend_route_segments(path: str) -> tuple[str, ...]:

@@ -2,7 +2,7 @@
 
 The fixture app is built by a factory that hands the repository's router to an
 installed "library" (``fakeos``, a distribution in a ``site`` directory with
-``.dist-info`` metadata) whose ``get_app`` builds the FastAPI app and adds
+``.dist-info`` metadata) whose ``build_app`` builds the FastAPI app and adds
 routes of its own. Static analysis reads it as ``unresolved_app``.
 """
 
@@ -46,7 +46,7 @@ class AgentOS:
     def __init__(self, routers):
         self.routers = routers
 
-    def get_app(self):
+    def build_app(self):
         app = FastAPI()
         router = APIRouter()
         router.add_api_route("/agents", list_agents, methods=["GET"])
@@ -80,7 +80,7 @@ from pkg.api import router
 
 
 def create_app():
-    return fakeos.AgentOS([router]).get_app()
+    return fakeos.AgentOS([router]).build_app()
 """
 
 CONFIG = """\
