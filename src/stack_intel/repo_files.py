@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import contextvars
 import dataclasses
-import os
 import posixpath
 import subprocess
 import threading
@@ -31,7 +30,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, GIT_TIMEOUT_S, is_under
+from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, GIT_TIMEOUT_S, git_environment, is_under
 from stack_intel.doc_rules import STAGE
 from stack_intel.problems import Problem, limitation
 
@@ -84,7 +83,7 @@ def _run_git(cwd: Path, command: str, stdin: bytes | None = None, ok: tuple[int,
             list(argv),
             cwd=str(cwd),
             # `_RECURSE_STAGED_UNSUPPORTED` is matched in git's stderr, which a localized git translates.
-            env={**os.environ, "LC_ALL": "C"},
+            env=git_environment(),
             input=stdin,
             capture_output=True,
             timeout=GIT_TIMEOUT_S,

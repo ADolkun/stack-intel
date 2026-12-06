@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fixture_repo import git_init, hermetic_git
+from fixture_repo import git_init, hermetic_git, partial_clone
 
 from stack_intel import cli, doc_impact, doc_impact_facts, git_history, ts_bridge
 from stack_intel.analysis_runtime import DocReportResult
@@ -383,6 +384,53 @@ def test_a_shallow_clone_without_the_base_is_a_limitation_and_exit_zero(
     assert code == 0
     assert document["impacts"] == []
     assert document["limitations"][0]["kind"] == "history_unavailable"
+
+
+def _impacts(root: Path, *args: str, capsys: pytest.CaptureFixture[str]) -> tuple[int, dict[str, Any]]:
+    capsys.readouterr()
+    code = cli.main(["doc-impact", "--repo-root", str(root), *args, "--json"])
+    out = capsys.readouterr().out
+    return code, json.loads(out) if out else {"impacts": [], "limitations": []}
+
+
+def test_a_partial_clone_without_its_remote_reads_the_base_as_limited_and_never_fetches(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = _git(repo, "rev-parse", "HEAD")
+    grown = MODELS + "\n\ndef extra():\n    return 4\n"
+    _put(repo, "backend/svc/models.py", grown)
+    _commit(repo, "grow")
+    subprocess.run(["git", "clone", "-q", "--no-local", f"file://{repo}", str(tmp_path / "full")], check=True)
+    clone = partial_clone(repo, tmp_path / "partial")
+    repo.rename(tmp_path / "gone")
+    trace = tmp_path / "trace"
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+
+    plain = {key: value for key, value in os.environ.items() if key != "GIT_NO_LAZY_FETCH"}
+    lazy = subprocess.run(
+        ["git", "-C", str(clone), "cat-file", "blob", f"{first}:backend/svc/models.py"], env=plain, capture_output=True
+    )
+    assert lazy.returncode != 0 and re.search(r"\bfetch\b", trace.read_text())
+    trace.write_text("")
+
+    code, document = _impacts(tmp_path / "full", "--base", first, capsys=capsys)
+    assert code == 0 and document["limitations"] == []
+    code, limited = _impacts(clone, "--base", first, capsys=capsys)
+    assert code == 0 and limited["impacts"] == []
+    assert [note["kind"] for note in limited["limitations"]] == ["history_unavailable"]
+    assert "partial clone" in limited["limitations"][0]["message"]
+
+    removed = grown.replace('def render_page():\n    return "page"\n', "")
+    verdicts = []
+    for root in (tmp_path / "full", clone):
+        _put(root, "backend/svc/models.py", removed)
+        code, document = _impacts(root, "--fail-on-broken", capsys=capsys)
+        verdicts.append(
+            [(impact["doc"], impact["line"], impact["class"], impact["text"]) for impact in document["impacts"]]
+        )
+        assert (code, document["limitations"]) == (1, [])
+    assert verdicts[0] == verdicts[1] and verdicts[0]
+    assert not re.search(r"\bfetch\b", trace.read_text())
 
 
 def test_an_unknown_base_is_a_limitation_too(run: Run) -> None:

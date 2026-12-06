@@ -127,6 +127,16 @@ def git_init(root: Path) -> Path:
     return root
 
 
+def partial_clone(source: Path, dest: Path) -> Path:
+    """A ``--filter=blob:none`` clone of ``source`` over ``file://``: it holds every commit and tree and the
+    blobs of ``HEAD``, and fetches any other blob from ``source`` on demand."""
+    subprocess.run(["git", "config", "uploadpack.allowFilter", "true"], cwd=source, check=True)
+    subprocess.run(
+        ["git", "clone", "-q", "--filter=blob:none", "--no-local", f"file://{source}", str(dest)], check=True
+    )
+    return dest
+
+
 def write(path: Path, text: str, mtime: int = 1000) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")

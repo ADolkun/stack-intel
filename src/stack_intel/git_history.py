@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple
 from urllib.parse import urlsplit
 
-from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS
+from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, git_environment
 
 _GIT_TIMEOUT_S = 10
 _REPOSITORY_HOSTS = frozenset({"github.com", "gitlab.com", "codeberg.org", "bitbucket.org"})
@@ -76,10 +76,6 @@ def environment(values: Mapping[str, str]) -> Generator[None]:
         _OVERRIDES.update(previous)
 
 
-def _environment() -> dict[str, str]:
-    return {**os.environ, **_OVERRIDES, "LC_ALL": "C"}
-
-
 def git_bytes(
     repo_root: Path,
     *args: str,
@@ -94,7 +90,7 @@ def git_bytes(
     try:
         out = subprocess.run(
             ["git", "-C", str(repo_root), *args],
-            env=_environment(),
+            env=git_environment(_OVERRIDES),
             capture_output=True,
             input=stdin,
             timeout=limit,
@@ -148,10 +144,30 @@ def remote_slugs(repo_root: Path) -> frozenset[str]:
     return frozenset(slug for slug in slugs if slug)
 
 
-def history_state(repo_root: Path) -> Literal["full", "shallow"]:
+def history_state(repo_root: Path) -> Literal["full", "shallow", "partial"]:
     """``shallow`` for a shallow clone, and when git cannot say: history that
-    may be cut off proves nothing."""
-    return "full" if run_git(repo_root, "rev-parse", "--is-shallow-repository") == "false\n" else "shallow"
+    may be cut off proves nothing. ``partial`` for a clone that left objects on
+    a promisor remote (``--filter``): they are never fetched here, so what
+    needs them is cut off too."""
+    if run_git(repo_root, "rev-parse", "--is-shallow-repository") != "false\n":
+        return "shallow"
+    return "partial" if partial_clone(repo_root) else "full"
+
+
+def partial_clone(repo_root: Path) -> bool:
+    """Whether objects were left on a promisor remote, as ``git clone --filter`` does."""
+    listing = run_git(repo_root, "config", "--get-regexp", r"^(remote\..*\.promisor|extensions\.partialclone)$")
+    return any(
+        key == "extensions.partialclone" or value == "true"
+        for key, _, value in (line.partition(" ") for line in (listing or "").splitlines())
+    )
+
+
+def lacks_objects(repo_root: Path, rev: str) -> bool:
+    """Whether the snapshot ``rev`` holds has an object this clone does not (a partial clone's), or
+    git cannot say; the files it names then read as absent."""
+    code, out = git(repo_root, "rev-list", "--objects", "--missing=print", "--no-walk", rev)
+    return code != 0 or any(line.startswith("?") for line in out.splitlines())
 
 
 def path_in_history(repo_root: Path, path: str) -> bool:
@@ -271,7 +287,7 @@ def _scan(
             argv,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            env=_environment(),
+            env=git_environment(_OVERRIDES),
             creationflags=GIT_CREATIONFLAGS,
         )
     except GIT_ERRORS:

@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 import pytest
-from fixture_repo import git_init, hermetic_git
+from fixture_repo import git_init, hermetic_git, partial_clone
+from mcp_fixtures import FakeAnalyzers, make_runtime
 
-from stack_intel import git_history
+from stack_intel import cli, git_history, repo_files
 
 
 @pytest.mark.parametrize(
@@ -277,6 +279,71 @@ def test_a_shallow_clone_gives_no_history(repo: Path, tmp_path: Path) -> None:
     assert reader.renamed_path("a.py") is None
     reader.find_removed(["gone"], [["*.py"]])
     assert reader.removed("gone") is None
+
+
+def test_a_partial_clone_is_its_own_history_state(repo: Path, tmp_path: Path) -> None:
+    _put(repo, "a.py", "def gone():\n    pass\n")
+    _commit(repo)
+    _put(repo, "a.py", "")
+    _commit(repo, "drop")
+    partial = partial_clone(repo, tmp_path / "partial")
+    assert git_history.partial_clone(partial) and not git_history.partial_clone(repo)
+    assert git_history.history_state(partial) == "partial"
+    reader = git_history.HistoryReader(partial)
+    assert reader.renamed_path("a.py") is None
+    reader.find_removed(["gone"], [["*.py"]])
+    assert reader.removed("gone") is None
+    _git(partial, "config", "extensions.partialClone", "origin")
+    _git(partial, "config", "remote.origin.promisor", "false")
+    assert git_history.history_state(partial) == "partial"
+    _git(partial, "config", "--unset", "extensions.partialClone")
+    assert git_history.history_state(partial) == "full"
+    both = tmp_path / "both"
+    _git(tmp_path, "clone", "-q", "--filter=blob:none", "--depth", "1", "--no-local", f"file://{repo}", str(both))
+    assert git_history.history_state(both) == "shallow" and git_history.partial_clone(both)
+
+
+def test_a_snapshot_lacks_the_objects_a_partial_clone_left_on_its_remote(repo: Path, tmp_path: Path) -> None:
+    _put(repo, "a.py", "one\n")
+    first = _commit(repo)
+    _put(repo, "a.py", "two\n")
+    _commit(repo, "edit")
+    partial = partial_clone(repo, tmp_path / "partial")
+    assert git_history.lacks_objects(partial, first)
+    assert not git_history.lacks_objects(partial, "HEAD")
+    assert not git_history.lacks_objects(repo, first)
+    assert git_history.show(partial, first, "a.py") is None
+
+
+def test_every_git_stack_intel_starts_refuses_a_lazy_fetch(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(repo, "a.py", "def gone():\n    pass\n")
+    _commit(repo)
+    _put(repo, "a.py", "")
+    _commit(repo, "drop")
+    monkeypatch.delenv("GIT_NO_LAZY_FETCH", raising=False)
+    environments: list[dict[str, str]] = []
+    run, popen = subprocess.run, subprocess.Popen
+
+    def spy_run(argv, *args, **kwargs):
+        environments.append(kwargs.get("env") or dict(os.environ))
+        return run(argv, *args, **kwargs)
+
+    def spy_popen(argv, *args, **kwargs):
+        environments.append(kwargs.get("env") or dict(os.environ))
+        return popen(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy_run)
+    monkeypatch.setattr(subprocess, "Popen", spy_popen)
+    monkeypatch.chdir(repo)
+    git_history.git(repo, "status")
+    git_history.removed_definitions(repo, ["gone"], ["*.py"])
+    repo_files.list_repo_files(repo)
+    cli.resolve_repo_root(None)
+    make_runtime(repo, FakeAnalyzers(), code_files=[]).git_sha()
+    assert len(environments) >= 5
+    assert [env.get("GIT_NO_LAZY_FETCH") for env in environments] == ["1"] * len(environments)
 
 
 def test_a_spent_budget_runs_no_git(repo: Path) -> None:

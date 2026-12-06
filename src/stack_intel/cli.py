@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, overload
 
-from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, GIT_TIMEOUT_S
+from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, GIT_TIMEOUT_S, git_environment
 from stack_intel.config import CONFIG_REL, Config, ConfigError, ConfigFile, load_config
 from stack_intel.terminal import EscapingStream, printable
 
@@ -76,6 +76,7 @@ def resolve_repo_root(repo_root: Path | None) -> Path:
     try:
         proc = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
+            env=git_environment(),
             capture_output=True,
             text=True,
             timeout=GIT_TIMEOUT_S,

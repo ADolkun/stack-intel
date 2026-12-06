@@ -4,6 +4,7 @@ git repository for the renames."""
 
 from __future__ import annotations
 
+import re
 import subprocess
 from collections.abc import Callable, Collection, Iterable, Sequence
 from pathlib import Path
@@ -11,7 +12,7 @@ from typing import Any
 
 import pytest
 from doc_config import doc_config
-from fixture_repo import hermetic_git
+from fixture_repo import hermetic_git, partial_clone
 from test_doc_refs import PAGES, ROUTES, UNMOUNTED, build, disk_config, ref_findings, refs
 
 from stack_intel import doc_queries, doc_refs, git_history, ts_bridge
@@ -508,6 +509,37 @@ def test_a_shallow_clone_and_a_spent_budget_keep_every_status_and_lose_only_the_
     spent = _real_report(checkout)
     assert _fix_texts(spent) == [weaker_link, weaker]
     assert statuses(full) == statuses(spent)
+
+
+def test_a_partial_clone_without_its_remote_gives_the_fix_without_git_and_never_fetches(
+    checkout: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (checkout / "docs" / "a.md").write_text("`docs/install.md` `fetch_user()`\n", encoding="utf-8")
+    (checkout / "docs" / "code.py").write_text("def fetch_user():\n    pass\n", encoding="utf-8")
+    _commit(checkout, "add")
+    (checkout / "docs" / "code.py").write_text("", encoding="utf-8")
+    dropped = _commit(checkout, "drop")
+    (checkout / "docs" / "setup").mkdir()
+    subprocess.run(["git", "mv", "docs/install.md", "docs/setup/install.md"], cwd=checkout, check=True)
+    moved = _commit(checkout, "move")
+    full = _real_report(checkout)
+    assert _fix_texts(full) == [
+        f"renamed to docs/setup/install.md in {moved}; point the mention at docs/setup/install.md",
+        f"removed in {dropped} ({_today(checkout)}); remove the mention",
+    ]
+
+    clone = partial_clone(checkout, tmp_path / "partial")
+    assert git_history.history_state(clone) == "partial"
+    checkout.rename(tmp_path / "gone")
+    trace = tmp_path / "trace"
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+    partial = _real_report(clone)
+    assert _fix_texts(partial) == [
+        "the only tracked install.md is docs/setup/install.md; check, then point the mention there",
+        "remove the mention, or ignore it with a reason in [[docs.ignore]]",
+    ]
+    assert statuses(full) == statuses(partial)
+    assert trace.read_text() and not re.search(r"\bfetch\b", trace.read_text())
 
 
 def test_the_history_cache_lives_outside_the_repository(

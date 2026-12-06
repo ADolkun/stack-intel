@@ -71,6 +71,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- A partial clone (`git clone --filter=blob:none`) no longer makes stack-intel download files from its remote. Every git command it starts runs with `GIT_NO_LAZY_FETCH=1` (git 2.45 or newer; older git ignores it), the docs check gives a fix without git there as in a shallow clone, and `doc-impact --base REV` reports `history_unavailable` when the base holds files the clone lacks, instead of fetching them, failing offline or reading them as absent.
 - A cache directory inside the analyzed repository is used by no writer, not only the fact store: the docs check's git history answers are not kept, the hooks keep their session state in the default cache directory instead (and do nothing when that is inside the repository too), and the automatic TypeScript install does not run. Each used to add untracked files that could change output.
 - `bun.lock` and `bun.lockb` are lockfiles, so a name that only they spell is no code word.
 - An extensionless import specifier is also looked up as `.mjs`, `.cjs` and `.json` (`./config` for `config.mjs`), and a code span that is only a known extensionless file name (`Makefile`, `GNUmakefile`, `.nvmrc`, `.node-version`, `.python-version`) is read as a path.
