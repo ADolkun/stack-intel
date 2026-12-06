@@ -10,12 +10,13 @@ import sys
 import textwrap
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from nav_fixture import fake_engine
 from processes import alive
 
-from stack_intel import lsp_session
+from stack_intel import lsp_session, process_group
 from stack_intel.lsp_session import LspDied, LspReplyError, LspSession, LspTimeout
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the session uses POSIX process groups")
@@ -162,6 +163,54 @@ def test_a_command_that_cannot_start_leaves_no_guard(tmp_path: Path) -> None:
     with pytest.raises(OSError):
         LspSession([str(tmp_path / "missing-binary")], tmp_path, deadline_s=1.0)
     assert set(children()) == before
+
+
+def test_a_failure_after_the_server_started_ends_it_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_descriptor(*_args: object) -> None:
+        raise OSError(24, "Too many open files")
+
+    before = set(children())
+    monkeypatch.setattr(lsp_session.os, "set_blocking", no_descriptor)
+    with pytest.raises(OSError, match="Too many open files"):
+        session(tmp_path, ignore_eof=True, ignore_sigterm=True)
+    assert set(children()) == before
+
+
+def test_an_interrupt_while_closing_still_ends_the_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    opened = session(tmp_path, ignore_eof=True, ignore_sigterm=True)
+    opened.initialize(tmp_path, {})
+
+    def interrupted(_done: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(opened, "_pump", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        opened.close()
+    assert_nothing_left(opened)
+
+
+def test_an_interrupt_during_the_grace_period_still_kills(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    opened = session(tmp_path, ignore_eof=True, ignore_sigterm=True, actions={"shutdown": "error"})
+    opened.initialize(tmp_path, {})
+
+    def interrupted(_seconds: float) -> None:
+        raise KeyboardInterrupt
+
+    # Only this module's clock: the reaping that follows sleeps too.
+    monkeypatch.setattr(process_group, "time", SimpleNamespace(sleep=interrupted))
+    with pytest.raises(KeyboardInterrupt):
+        opened.close()
+    assert_nothing_left(opened)
+
+
+def test_the_wait_for_a_polite_exit_ends_with_the_deadline(tmp_path: Path) -> None:
+    opened = session(tmp_path, deadline_s=0.3, ignore_eof=True, actions={"exit": "ignore"})
+    opened.initialize(tmp_path, {})
+    time.sleep(0.25)
+    started = time.monotonic()
+    opened.close()
+    assert time.monotonic() - started < lsp_session.SHUTDOWN_S / 2
+    assert_nothing_left(opened)
 
 
 def children() -> list[int]:

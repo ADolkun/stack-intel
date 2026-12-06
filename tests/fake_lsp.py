@@ -15,7 +15,8 @@ with one fault in it. Keys of the spec, all optional:
   (the result without the locations in that file on that 0-based line), ``{"append": item}`` (the
   result with one more item),
   ``{"result": value}``, and ``{"expect": position, "result": value}`` (the value when the
-  request's position is that one, an error otherwise).
+  request's position is that one, an error otherwise). For the ``exit`` notification, ``"ignore"``
+  (keep running).
 - ``split``: every reply is written in three pieces.
 - ``hold``: replies wait until no request has arrived for 50 ms; the result of a ``stats``
   request then has the most requests that were unanswered at once.
@@ -197,7 +198,8 @@ class Fake:
             elif "id" in message:
                 self.request(message)
             elif message["method"] == "exit":
-                self.stop(0)
+                if self.actions.get("exit") != "ignore":
+                    self.stop(0)
             elif self.upstream is not None:
                 self.forward(message)
         while self.spec.get("ignore_eof"):

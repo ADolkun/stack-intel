@@ -33,6 +33,8 @@ MAX_IN_FLIGHT = 500
 MAX_FRAME_BYTES = 256 << 20
 SHUTDOWN_S = 1.0
 GRACE_S = 0.2
+# A killed process is reaped at once; the bound is for a kernel that does not deliver the signal.
+REAP_S = 5.0
 POSITION_ENCODINGS = ("utf-32", "utf-16")
 
 _HEADER_END = b"\r\n\r\n"
@@ -94,9 +96,15 @@ class LspSession:
         self._stderr = bytearray()
         self._failed = False
         self._closed = False
-        self._guard = subprocess.Popen(
-            _GUARD, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, process_group=0
-        )
+        # Before any process, so that running out of descriptors here leaves nothing to end.
+        self._selector = selectors.DefaultSelector()
+        try:
+            self._guard = subprocess.Popen(
+                _GUARD, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, process_group=0
+            )
+        except BaseException:
+            self._selector.close()
+            raise
         try:
             self._proc = subprocess.Popen(
                 list(command),
@@ -109,18 +117,23 @@ class LspSession:
                 process_group=self._guard.pid,
             )
         except BaseException:
+            self._selector.close()
             self._end_group(0.0)
             raise
         self.pid = self._proc.pid
         self.group = self._guard.pid
-        assert self._proc.stdin and self._proc.stdout and self._proc.stderr
-        self._stdin = self._proc.stdin.fileno()
-        self._stdout = self._proc.stdout.fileno()
-        self._selector = selectors.DefaultSelector()
-        for stream in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
-            os.set_blocking(stream.fileno(), False)
-        self._selector.register(self._stdout, selectors.EVENT_READ)
-        self._selector.register(self._proc.stderr.fileno(), selectors.EVENT_READ)
+        try:
+            assert self._proc.stdin and self._proc.stdout and self._proc.stderr
+            self._stdin = self._proc.stdin.fileno()
+            self._stdout = self._proc.stdout.fileno()
+            for stream in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
+                os.set_blocking(stream.fileno(), False)
+            self._selector.register(self._stdout, selectors.EVENT_READ)
+            self._selector.register(self._proc.stderr.fileno(), selectors.EVENT_READ)
+        except BaseException:
+            self._closed = True
+            self._release(exited=False)
+            raise
 
     def __enter__(self) -> LspSession:
         return self
@@ -302,43 +315,62 @@ class LspSession:
     # The end -----------------------------------------------------------------
 
     def close(self) -> None:
-        """Shut the server down, or end it when it failed or does not leave within ``SHUTDOWN_S``.
-        Either way no process of the session is left, and none unreaped."""
+        """Shut the server down, or end it when it failed or does not leave within ``SHUTDOWN_S`` or
+        the deadline, whichever is sooner. Whatever is raised on the way, no process of the session
+        is left, and none unreaped."""
         if self._closed:
             return
-        polite = not self._failed and self._proc.poll() is None
-        if polite:
-            self._deadline = min(self._deadline, self._clock() + SHUTDOWN_S)
+        exited = False
+        try:
+            exited = self._shut_down()
+        finally:
+            self._closed = True
+            self._release(exited)
+
+    def _shut_down(self) -> bool:
+        """Whether the server left on being asked."""
+        if self._failed or self._proc.poll() is not None:
+            return self._proc.poll() is not None
+        self._deadline = min(self._deadline, self._clock() + SHUTDOWN_S)
+        try:
+            self.request("shutdown", None)
+            self.notify("exit", None)
+            self._pump(lambda: not self._outbox)
+            self._proc.wait(max(self._deadline - self._clock(), 0.0))
+        except LspError, subprocess.TimeoutExpired:
+            return False
+        return True
+
+    def _release(self, exited: bool) -> None:
+        try:
+            self._selector.close()
+            for stream in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+        finally:
             try:
-                self.request("shutdown", None)
-                self.notify("exit", None)
-                self._pump(lambda: not self._outbox)
-            except LspError:
-                polite = False
-        self._closed = True
-        self._selector.close()
-        for stream in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
-            if stream is not None:
-                try:
-                    stream.close()
-                except OSError:
-                    pass
-        exited = self._proc.poll() is not None
-        if polite and not exited:
-            try:
-                self._proc.wait(SHUTDOWN_S)
-                exited = True
-            except subprocess.TimeoutExpired:
-                pass
-        self._end_group(0.0 if exited else GRACE_S)
-        self._proc.wait()
+                self._end_group(0.0 if exited else GRACE_S)
+            finally:
+                _reap(self._proc)
 
     def _end_group(self, grace_s: float) -> None:
         # The guard leads the group and is reaped last, so the group id is this session's until then.
-        end_group(self._guard.pid, grace_s)
-        if self._guard.stdin is not None:
-            self._guard.stdin.close()
-        self._guard.wait()
+        try:
+            end_group(self._guard.pid, grace_s)
+        finally:
+            if self._guard.stdin is not None:
+                self._guard.stdin.close()
+            _reap(self._guard)
+
+
+def _reap(process: subprocess.Popen[bytes]) -> None:
+    try:
+        process.wait(REAP_S)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def _frame(message: dict[str, Any]) -> bytes:
