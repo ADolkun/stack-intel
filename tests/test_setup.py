@@ -74,6 +74,19 @@ def test_the_install_directory_is_named_by_the_lock_digest(tmp_path: Path) -> No
     assert ts_bridge.cache_dir({}) == Path.home() / ".cache" / "stack-intel"
 
 
+def test_a_cache_directory_inside_the_repository_is_not_the_repository_cache_directory(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "sub").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(repo / "sub", target_is_directory=True)
+
+    def found(cache: Path) -> Path | None:
+        return ts_bridge.repo_cache_dir(repo, {ts_bridge.CACHE_ENV: str(cache)})
+
+    assert [found(path) for path in (repo, repo / "sub", repo / "not-yet", tmp_path / "link")] == [None] * 4
+    for outside in (tmp_path / "cache", tmp_path, tmp_path / "repo-cache"):
+        assert found(outside) == outside
+
+
 def test_the_typescript_dir_override_does_not_redirect_the_install(tmp_path: Path) -> None:
     other = tmp_path / "other"
     other.mkdir()

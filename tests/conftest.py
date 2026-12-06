@@ -70,7 +70,7 @@ def no_automatic_setup(monkeypatch: pytest.MonkeyPatch) -> None:
 def history_cache_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
     """The docs check keeps what git history answered in the user's cache; a test must not read or write it."""
     cache = tmp_path_factory.mktemp("history-cache")
-    monkeypatch.setattr(git_history, "history_cache_dir", lambda: cache)
+    monkeypatch.setattr(git_history, "history_cache_dir", lambda root: cache)
 
 
 @pytest.fixture(autouse=True)

@@ -379,10 +379,13 @@ class Start:
         return cls(commit, head, reflog, frozenset(path for path in out if isinstance(path, str)))
 
 
-def _hooks_dir() -> Path:
-    from stack_intel.ts_bridge import cache_dir
+def _hooks_dir(root: Path) -> Path | None:
+    """The sessions' folder: in the cache directory, or in the default one when the configured one is
+    inside the repository, and None when that is too."""
+    from stack_intel.ts_bridge import repo_cache_dir
 
-    return cache_dir() / "hooks"
+    cache = repo_cache_dir(root) or repo_cache_dir(root, {})
+    return None if cache is None else cache / "hooks"
 
 
 @dataclass
@@ -401,7 +404,8 @@ class Session:
     def open(cls, session_id: object, repo: Repo) -> Session | None:
         if not isinstance(session_id, str) or not _SESSION_ID_RE.fullmatch(session_id):
             return None
-        return cls(_hooks_dir() / session_id, repo)
+        hooks_dir = _hooks_dir(repo.root)
+        return None if hooks_dir is None else cls(hooks_dir / session_id, repo)
 
     @property
     def root(self) -> Path:

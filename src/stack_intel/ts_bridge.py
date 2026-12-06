@@ -563,6 +563,18 @@ def cache_dir(env: Mapping[str, str] = os.environ) -> Path:
     return Path(override).expanduser().absolute() if override else Path.home() / ".cache" / "stack-intel"
 
 
+def repo_cache_dir(repo_root: Path, env: Mapping[str, str] = os.environ) -> Path | None:
+    """``cache_dir``, or None when it is inside ``repo_root``: whatever is written there is the
+    repository's own untracked files (a checkout could plant them, and writing them changes what
+    git lists), so every cache writer treats it as absent."""
+    path = cache_dir(env)
+    try:
+        inside = Path(os.path.realpath(path)).is_relative_to(os.path.realpath(repo_root))
+    except OSError, ValueError:
+        inside = False
+    return None if inside else path
+
+
 def install_dir(env: Mapping[str, str] = os.environ) -> Path:
     """Where ``stack-intel setup`` installs the helper's TypeScript: a directory
     named by the packaged lockfile's digest, so every checkout, worktree and

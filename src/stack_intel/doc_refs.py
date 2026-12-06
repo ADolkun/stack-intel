@@ -767,7 +767,7 @@ class _Run:
         self._settle_pending(every)
         self._history_roles(every)
         config_findings = self._apply_ignores(drafts)
-        history = HistoryReader(self.repo.repo_root, cache_dir=git_history.history_cache_dir())
+        history = HistoryReader(self.repo.repo_root, cache_dir=git_history.history_cache_dir(self.repo.repo_root))
         FixBuilder(self.ctx, routes, self.commands, self.facts, self.words, history).apply(every)
 
         docs: dict[str, DocEntry] = {}

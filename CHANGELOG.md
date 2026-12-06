@@ -71,6 +71,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- A cache directory inside the analyzed repository is used by no writer, not only the fact store: the docs check's git history answers are not kept, the hooks keep their session state in the default cache directory instead (and do nothing when that is inside the repository too), and the automatic TypeScript install does not run. Each used to add untracked files that could change output.
 - `bun.lock` and `bun.lockb` are lockfiles, so a name that only they spell is no code word.
 - An extensionless import specifier is also looked up as `.mjs`, `.cjs` and `.json` (`./config` for `config.mjs`), and a code span that is only a known extensionless file name (`Makefile`, `GNUmakefile`, `.nvmrc`, `.node-version`, `.python-version`) is read as a path.
 - A sentence no longer ends at `e.g.`, `i.e.`, `cf.`, `vs.` or `viz.`, so a hedge before or after one (`(e.g. `make lint`)`) reaches the code span it is about.

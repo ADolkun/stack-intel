@@ -132,6 +132,16 @@ def test_an_opt_out_or_an_explicit_override_is_never_provisioned_over(tmp_path: 
     assert not ts_bridge.install_dir(_env(tmp_path)).exists()
 
 
+def test_a_cache_directory_inside_the_repository_is_never_provisioned_into(tmp_path: Path) -> None:
+    npm = FakeInstaller()
+    repo = tmp_path / "repo"
+    env = {ts_bridge.CACHE_ENV: str(repo / ".cache")}
+    toolchain = provision.find_toolchain(repo, env=env, which=which, run=npm)
+    assert toolchain.problem is not None and toolchain.problem.code == "typescript_not_found"
+    assert npm.calls == []
+    assert not repo.exists()
+
+
 def test_an_explicit_node_is_still_provisioned_with_the_npm_beside_it(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     node = write(bin_dir / "node", "")

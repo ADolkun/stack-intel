@@ -14,11 +14,12 @@ from doc_config import doc_config
 from fixture_repo import hermetic_git
 from test_doc_refs import PAGES, ROUTES, UNMOUNTED, build, disk_config, ref_findings, refs
 
-from stack_intel import doc_queries, doc_refs, git_history
+from stack_intel import doc_queries, doc_refs, git_history, ts_bridge
 from stack_intel.doc_fixes import CODE_PATHSPEC_GROUPS, FixBuilder
 from stack_intel.doc_refs import DocIndex
 from stack_intel.doc_rules import BROKEN_STATUSES
 from stack_intel.git_history import Change, Rename
+from stack_intel.git_history import history_cache_dir as real_history_cache_dir
 from stack_intel.repo_files import list_repo_files
 
 MAKEFILE = ".PHONY: lint format\nlint:\n\techo lint\nformat:\n\techo format\n"
@@ -513,7 +514,7 @@ def test_the_history_cache_lives_outside_the_repository(
     checkout: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cache = tmp_path / "elsewhere"
-    monkeypatch.setattr(git_history, "history_cache_dir", lambda: cache)
+    monkeypatch.setattr(git_history, "history_cache_dir", lambda root: cache)
     (checkout / "docs" / "a.md").write_text("`fetch_user()`\n", encoding="utf-8")
     (checkout / "docs" / "code.py").write_text("def fetch_user():\n    pass\n", encoding="utf-8")
     _commit(checkout, "add")
@@ -523,6 +524,33 @@ def test_the_history_cache_lives_outside_the_repository(
     assert _fix_texts(report) == [f"removed in {sha} ({_today(checkout)}); remove the mention"]
     assert list(cache.glob("removed-*.json"))
     assert not list((checkout / ".git").glob("removed-*"))
+
+
+def _status(root: Path) -> str:
+    return subprocess.run(
+        ["git", "status", "--porcelain", "--ignored"], cwd=root, check=True, capture_output=True, text=True
+    ).stdout
+
+
+def test_a_history_cache_inside_the_repository_is_not_written(
+    checkout: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (checkout / "docs" / "a.md").write_text("`fetch_user()`\n", encoding="utf-8")
+    (checkout / "docs" / "code.py").write_text("def fetch_user():\n    pass\n", encoding="utf-8")
+    _commit(checkout, "add")
+    (checkout / "docs" / "code.py").write_text("", encoding="utf-8")
+    _commit(checkout, "drop")
+    before = _status(checkout)
+
+    monkeypatch.setattr(git_history, "history_cache_dir", real_history_cache_dir)
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "elsewhere"))
+    uncached_fixes = _fix_texts(_real_report(checkout))
+    assert list((tmp_path / "elsewhere" / "history").glob("removed-*.json"))
+
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(checkout / ".stack-cache"))
+    assert _fix_texts(_real_report(checkout)) == uncached_fixes
+    assert not (checkout / ".stack-cache").exists()
+    assert _status(checkout) == before
 
 
 def _today(root: Path) -> str:

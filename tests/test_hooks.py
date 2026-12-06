@@ -442,6 +442,46 @@ def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(re
             os.kill(pid, 0)
 
 
+def _status(repo: Path) -> str:
+    return _git(repo, "status", "--porcelain", "--ignored")
+
+
+def _sequence(repo: Path) -> list[dict[str, Any] | None]:
+    start(repo)
+    _remove_render_page(repo)
+    return [edit(repo, "backend/svc/models.py"), stop(repo)]
+
+
+def test_a_cache_directory_inside_the_repository_keeps_the_session_state_outside_it(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = _sequence(repo)
+    assert all(out is not None for out in outside)
+    _put(repo, "backend/svc/models.py", MODELS)
+
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(repo / ".stack-cache"))
+    start(repo)
+    _remove_render_page(repo)
+    before = _status(repo)
+    inside = [edit(repo, "backend/svc/models.py"), stop(repo)]
+    assert inside == outside
+    assert _status(repo) == before
+    assert not (repo / ".stack-cache").exists()
+    assert (tmp_path / "home" / ".cache" / "stack-intel" / "hooks" / "s1").is_dir()
+
+
+def test_hooks_with_no_cache_directory_outside_the_repository_do_nothing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(repo / ".stack-cache"))
+    monkeypatch.setenv("HOME", str(repo))
+    start(repo)
+    _remove_render_page(repo)
+    before = _status(repo)
+    assert [edit(repo, "backend/svc/models.py"), stop(repo)] == [None, None]
+    assert _status(repo) == before
+
+
 def test_the_hooks_start_no_fsmonitor_daemon(repo: Path) -> None:
     status = subprocess.run(["git", "fsmonitor--daemon", "status"], cwd=repo, capture_output=True, text=True)
     if status.returncode == 128 or "not supported" in status.stderr:

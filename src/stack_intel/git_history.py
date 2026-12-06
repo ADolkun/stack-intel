@@ -468,11 +468,13 @@ def _mark_capped(repo_root: Path, names: Iterable[str], pathspecs: Collection[st
         _save_cache(cache_file, updated)
 
 
-def history_cache_dir() -> Path:
-    """Where the per-name removal answers are kept: the user's cache, never the audited repository."""
-    from stack_intel.ts_bridge import cache_dir
+def history_cache_dir(repo_root: Path) -> Path | None:
+    """Where the per-name removal answers are kept: the user's cache, never the audited repository
+    (None there: the answers are not kept)."""
+    from stack_intel.ts_bridge import repo_cache_dir
 
-    return cache_dir() / "history"
+    cache = repo_cache_dir(repo_root)
+    return None if cache is None else cache / "history"
 
 
 class HistoryReader:
