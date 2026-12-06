@@ -206,7 +206,9 @@ total_price  shop/pricing.py:5
     … 4 more files, 4 sites (limit=null lists all)
 not proven: 1 site where the receiver has no known type:
     shop/dynamic.py: 9
-other definitions: 4 sites of another `total_price`: Report.total_price shop/report.py:2 (2), total_price shop/shadow.py:2 (2)
+other definitions: 4 sites of another `total_price`: Report.total_price shop/report.py:2 (2), total_price shop/shadow.py:2 (2):
+    shop/report.py: 2,7
+    shop/shadow.py: 2,5
 not proven: 3 strings mention `total_price` (rename by hand):
     shop/__init__.py: 3
 not checked: 2 sites in 1 file with a syntax error:
@@ -214,41 +216,52 @@ not checked: 2 sites in 1 file with a syntax error:
 1 comment mentions it
 ```
 
-The count leaves out the definition itself. Roles are `other code`, `tests` (a test path) and `imports` (the name on an import statement). A line number appears once per site, so two uses on line 5 read `5,5`. `view="callers"` lists each calling function with the lines of its calls (`5 callers, 5 call sites`), including a call through an import under another name, then how many references are not calls.
+The first line names the definition the answer is about: with `at` on a line of `Other.call`, it reads `Other.call` whatever name was asked. The count leaves out the definition itself. Roles are `other code`, `tests` (a test path) and `imports` (the name on an import statement). A line number appears once per site, so two uses on line 5 read `5,5`. `view="callers"` lists each calling function with the lines of its calls (`5 callers, 6 call sites`), including a call through an import under another name, then how many references are not calls. A call written at a site that is not a proven reference does not count, and a caller left with none is counted in `N more callers not named`, with callers in files git does not list or that are not checked.
 
 **What is not proven.** A reply with nothing unproven has none of these lines.
 
 | Line | The site |
 | --- | --- |
-| `not proven: N sites where the receiver has no known type` | an identifier spelled like the name for which the engine knows no definition: an attribute of an untyped value, such as an untyped pytest fixture |
-| `not proven: N sites that may be this or another definition` | the engine names several definitions there, this one among them, and did not list the site as a reference |
-| `other definitions: N sites of another …` | belongs to another definition of the same name (a method of another class, a nested function that shadows it), named with its count |
+| `not proven: N sites where the receiver has no known type` | an attribute (`value.name`) for which the engine knows no definition: the value is untyped, such as an untyped pytest fixture |
+| `not proven: N sites the engine names no definition for` | any other identifier without a definition, such as the capture of a `case name:` |
+| `not proven: N sites that may be this or another definition` | the engine names several definitions there, this one among them: a use after a redefinition, an overloaded function or a property with a setter, a name imported in a `try` and defined in its `except`, a name two star imports bring, a receiver typed `A \| B` |
+| `not proven: N sites the engine lists and defines elsewhere` | in the engine's references, and its definition lookup there names another definition or none |
+| `possible overrides: N sites of … in other classes` | when the name is a method: the same-named methods of other classes and their uses. One of them may override this method or implement the same Protocol, and stack-intel does not tell which, so renaming one may break the other. Each class is named with its count, then the sites |
+| `other definitions: N sites of another …` | belongs to another definition of the same name (a nested function that shadows it, a module of the same name, a definition outside the repository), named with its count, then the sites |
 | `not proven: N strings mention …` | a string literal that holds the name: `getattr(module, "name")`, `mock.patch.object(module, "name")`, `__all__` |
 | `not checked: N sites in F files with a syntax error` | every whole-word match in a file that does not parse on the running Python; such a file's sites are never proven, whatever the engine says |
+| `not checked: N sites in F files not in UTF-8` | the file declares another encoding or holds bytes that are not UTF-8, which the engine does not read |
+| `not checked: N sites in F files that are symbolic links` | every whole-word match in a tracked symbolic link to a Python file; the engine may list the file under either path |
+| `not checked: N sites in F files that are notebooks` | every whole-word match in the JSON of a tracked `.ipynb`; the line is that of the JSON file |
+| `not checked: N files could not be read: …` | a listed file that could not be opened, so nobody knows whether it spells the name |
 | `not checked: N sites the engine answered with an error` | the engine's lookup of that site failed |
-| `not checked: N more sites (name too common; pass at=)` | past 5,000 unproven identifiers, the rest are counted and not asked |
-| `engine disagreed: N sites added from definition lookups` | proven sites the engine's reference list lacked and its definition lookup gave |
+| `not checked: N more sites (name too common; pass at=)` | past 5,000 identifiers asked, the rest are counted and not asked, including ones in the engine's references |
+| `engine disagreed: N sites added from definition lookups` | proven sites the engine's reference list lacked and its definition lookup gave, as for a function with a stub beside it |
 | `N more sites in files git does not list` | engine sites in ignored files (a `build/` copy); never listed |
 | `N comments mention it` | a count only |
 
 Every answer is counted before it is returned: proven + other definitions + not proven + not checked must equal the identifiers that spell the name in git-visible files (`counts` in JSON, where `strings` and `comments` are apart because they are not identifiers).
 
-**When the engine cannot be trusted** the answer proves nothing. Its first line is `not proven: <cause>: <what happened>. Fix: <fix>.`, and it lists every identifier that spells the name as not proven. In JSON `status` is `not_proven`, `cause` is the code, and `complete` is `null`.
+A site is proven only when the engine lists it as a reference and its definition lookup there names this definition and no other, or when the lookup alone does. `complete` in JSON is true only when every place that spells the name is a proven reference: any line of the table above, a string that mentions the name included, makes it false.
+
+**When the engine cannot be trusted** the answer proves nothing. Its first line is `not proven: <cause>: <what happened>. Fix: <fix>.`, and it lists every identifier that spells the name as not proven. In JSON `status` is `not_proven`, `cause` is the code, and `complete` is `false`. The fix says to run the call again only where a second run can differ.
 
 | `cause` | When |
 | --- | --- |
 | `engine_unavailable` | ty's binary is not installed beside stack-intel |
 | `engine_version` | the engine reports a version other than the tested one |
 | `engine_capability` | the engine does not offer references, call hierarchy or definitions, or counts columns in an encoding other than UTF-32 and UTF-16 |
-| `engine_timeout` | no answer after 10 s; the engine is killed |
+| `engine_timeout` | no answer by the 10 s deadline, which starts with the scan; the engine is killed |
+| `scan_timeout` | the 10 s ran out while the files were read; the detail says `scanned N of M files`, and only their sites are listed |
+| `engine_busy` | four other calls held an engine for the whole 10 s; none was started for this one |
 | `engine_failed` | the engine exited, sent what is not an answer, answered the main request with an error, or its references lack the definition |
 | `engine_inconsistent` | the counts above do not add up, as when the engine lists a site where the name is not written |
 
 Other `status` values: `proven`; `ambiguous` (several definitions fit: the reply lists them with their headers, and `at` or `file_hint` picks one); `not_found`.
 
-JSON keys: `name`, `view`, `status`, `cause`, `detail`, `fix`, `engine`, `target` (`file`, `line`, `column`, `kind`, `header`), `candidates`, `reference_count`, `file_count`, `roles`, `sites` (`file`, `line`, `column` in code points, `role`, `in_string` for an annotation written in quotes; the sites of the listed files), `omitted_files`, `callers` (`name`, `file`, `line`, `lines`), `caller_count`, `residuals` (`status`, `reason`, `count`, `sites`, `owners`), `counts` and `requests` (engine requests after `initialize`).
+JSON keys: `name`, `view`, `status`, `cause`, `detail`, `fix`, `engine`, `target` (`name`, `file`, `line`, `column`, `kind`, `header`), `candidates`, `reference_count`, `file_count`, `roles`, `sites` (`file`, `line`, `column` in code points, `role`, `in_string` for an annotation written in quotes; the sites of the listed files), `omitted_files`, `callers` (`name`, `file`, `line`, `lines`), `caller_count`, `residuals` (`status`, `reason`, `count`, `sites`, `owners`), `counts`, `unread` (files that could not be read) and `requests` (engine requests after `initialize`).
 
-**Budgets.** A default reply is at most 2,000 characters (1,500 for callers): files with the most sites come first, and the lists of unproven sites shrink to counts before the reply would pass its budget. The tool's schema is at most 1,500 characters. One engine process runs per call, with one request for the references, two more for callers, one for an `at` that names a use, and one per unproven identifier.
+**Budgets.** A default reply is at most 2,000 characters (1,500 for callers): files with the most sites come first, and the lists of unproven sites shrink to counts before the reply would pass its budget. The tool's schema is at most 1,500 characters. One engine process runs per call, and at most four at a time. It gets one request for the references, two more for callers (and two per stub that declares the name), one for an `at` that names a use, and one definition lookup per identifier in a file that is checked.
 
 ## `doc_refs`
 
