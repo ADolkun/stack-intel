@@ -1810,7 +1810,9 @@ class AnalysisRuntime:
 
     # ── Docs check ───────────────────────────────────────────────────────
 
-    def get_doc_report(self, docs: Collection[str] | None = None, *, symbols: bool = False) -> DocReportResult:
+    def get_doc_report(
+        self, docs: Collection[str] | None = None, *, symbols: bool = False, keep_going: bool = False
+    ) -> DocReportResult:
         """The docs-vs-code report (`doc_refs.DocReport`) for the current
         checkout, with its frontend problems (`DocReportResult`).
 
@@ -1849,6 +1851,9 @@ class AnalysisRuntime:
         so a doc without route references never builds the backend model.
         ``symbols=True`` reads the symbols whatever those docs check, for a
         caller that reads ``report.symbols`` and ``frontend_problems`` itself.
+        ``keep_going=True`` is for a caller that writes generated regions: a
+        backend analysis that raises does not fail the report: a ``routes``
+        region is then not generated, with the error as its reason.
 
         The full report is kept in memory and returned again while nothing it
         was built from has changed (`_ReportInputs`).
@@ -1880,7 +1885,20 @@ class AnalysisRuntime:
             only = None if docs is None else frozenset(docs)
             needs_routes, needs_symbols = (True, True) if only is None else index.needs(files, doc_config, only)
             needs_symbols = needs_symbols or symbols
-            di = self._doc_di(config, files.files) if config.backend is not None and needs_routes else _NO_DI
+            di, routes_error = _NO_DI, None
+            if config.backend is not None and needs_routes:
+                if keep_going and not self.runtime_compatible():
+                    running, required = self.runtime_versions()
+                    routes_error = (
+                        f"Python {running} is older than the backend's {required}; run with Python >={required}"
+                    )
+                else:
+                    try:
+                        di = self._doc_di(config, files.files)
+                    except AnalysisFailed as exc:
+                        if not keep_going:
+                            raise
+                        routes_error = exc.message.splitlines()[0]
             symbol_rows, symbol_problems, frontend_problems, frontend_available = (
                 self._doc_symbols(config) if needs_symbols else ([], [], [], True)
             )
@@ -1892,6 +1910,7 @@ class AnalysisRuntime:
                 *(_as_problem(row) for row in di["diagnostics"] if kept(row.get("file"))),
                 *(p for p in symbol_problems if kept(p.file)),
             ]
+            route_diagnostics = [row for row in di["diagnostics"] if kept(row.get("file"))]
             route_gaps = [
                 row
                 for row in di["analysis_limitations"]
@@ -1910,6 +1929,8 @@ class AnalysisRuntime:
                         list(dict.fromkeys(extra)),
                         pages=self._page_provider(config) if needs_routes else None,
                         only=only,
+                        route_diagnostics=route_diagnostics,
+                        routes_error=routes_error,
                     )
                 except RepoFilesError as exc:
                     raise AnalysisFailed.build(

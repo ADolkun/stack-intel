@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from stack_intel import agent_json, doc_regions, git_history
+from stack_intel import agent_json, doc_generate, doc_regions, git_history
 from stack_intel.agent_names import NO_NAMES, AgentNames, read_names
 from stack_intel.code_paths import (
     FileStamp,
@@ -434,12 +434,16 @@ class DocIndex:
         extra_problems: Sequence[Problem] = (),
         pages: PageProvider | None = None,
         only: Collection[str] | None = None,
+        route_diagnostics: Iterable[Mapping[str, Any]] = (),
+        routes_error: str | None = None,
     ) -> DocReport:
         """Resolve every scope doc, or with ``only`` just those of them
         (``DocReport.only`` says what such a report leaves out; the caller may
         pass no routes or symbols when ``needs`` says they are not read).
         ``extra_problems`` (DI diagnostics, symbol table problems) are carried
-        into the report as they are. ``pages`` finds the frontend's pages;
+        into the report as they are. ``route_diagnostics`` are the backend analysis's own diagnostics
+        (rows with ``kind``, ``file`` and ``line``), which a generated routes table must not
+        hide; ``routes_error`` says the backend analysis raised, so none was built. ``pages`` finds the frontend's pages;
         without one only the backend routes are known."""
         with self._lock:
             self.last_read = {}
@@ -453,6 +457,8 @@ class DocIndex:
                 symbol_rows(symbols),
                 page_set,
                 None if only is None else frozenset(only),
+                tuple(route_diagnostics),
+                routes_error,
             )
             self._prefetch(run.checked, run.code_files() if run.checks_symbols else ())
             report = run.build(tuple(route_limitations), frontend_available, [*extra_problems, *page_set.problems])
@@ -481,6 +487,7 @@ class DocIndex:
                 symbols = symbols or ("paths" in checks and "symbols" in checks and _can_fail(facts))
                 if not routes and "routes" in checks:
                     routes = next(iter(_route_mentions(facts)), None) is not None
+                routes = routes or any(region.kind == "routes" for region in facts.regions)
             return routes, symbols
 
 
@@ -568,8 +575,14 @@ class _Run:
         symbols: tuple[SymbolRow, ...],
         page_set: PageSet,
         only: frozenset[str] | None = None,
+        route_diagnostics: tuple[Mapping[str, Any], ...] = (),
+        routes_error: str | None = None,
     ) -> None:
         self.index = index
+        self.route_diagnostics = route_diagnostics
+        self.routes_error = routes_error
+        self.page_problems = page_set.problems
+        self.page_skipped = page_set.skipped
         self.only = only
         self.repo = repo
         self.config = config
@@ -608,6 +621,9 @@ class _Run:
         self._modules: ModuleBindings = NO_MODULES
         self._definitions: dict[tuple[Callable[[str], Any], str], Any] = {}
         self._texts: dict[str, str | None] = {}
+        self._bodies: dict[tuple[str, tuple[str, ...]], str | doc_regions.Unavailable] = {}
+        self._generate_sources: doc_generate.Sources | None = None
+        self.region_bodies: dict[tuple[str, str, tuple[str, ...], int], str | doc_regions.Unavailable] = {}
         self.links = LinkResolver(self.ctx, self.facts)
         self.paths = PathResolver(self.ctx, self.remotes, self.known_path)
         self._agent_names: AgentNames = NO_NAMES
@@ -756,7 +772,7 @@ class _Run:
             checks = self.config.checks_for(doc)
             drafts[doc] = self._doc_drafts(doc, facts, checks, routes) if facts is not None else []
             if facts is not None:
-                drafts[doc].extend(self._region_drafts(doc, facts))
+                drafts[doc].extend(self._region_drafts(doc, facts, route_limitations))
             if self.config.describes_other_project(doc):
                 self._unproven_in_skill(doc, drafts[doc])
         json_docs = []
@@ -846,13 +862,82 @@ class _Run:
             package_bindings=self.ctx.package_bindings,
             only=None if self.only is None else frozenset(docs),
             file_references=self._generated_files(),
+            region_bodies=self.region_bodies,
         )
 
-    def _region_drafts(self, doc: str, facts: DocFacts) -> list[Draft]:
-        """One reference per generated region, ``ok`` or ``stale``, and one
-        ``invalid_region`` per marker problem. A kind nothing is generated for here is not compared."""
+    def _sources(self, route_limitations: Sequence[Mapping[str, Any]]) -> doc_generate.Sources:
+        return doc_generate.Sources(
+            root=self.repo.repo_root,
+            files=self.repo,
+            import_roots=self._import_roots(),
+            backend_configured=self.config.backend_configured,
+            routes=self.ctx.routes,
+            route_gaps=(*route_limitations, *self.route_diagnostics),
+            routes_error=self.routes_error,
+            pages=self.ctx.pages,
+            pages_available=self.ctx.pages_available,
+            pages_kind=self.config.frontend_pages,
+            page_problems=self.page_problems,
+            page_skipped=self.page_skipped,
+        )
+
+    def _generated_body(
+        self,
+        region: doc_regions.Region,
+        route_limitations: Sequence[Mapping[str, Any]],
+    ) -> str | doc_regions.Unavailable:
+        """What a region of a kind ``doc_generate`` writes should hold: the same for every region
+        of that kind and arguments, generated once per report."""
+        key = (region.kind, region.args)
+        if key not in self._bodies:
+            if self._generate_sources is None:
+                self._generate_sources = self._sources(route_limitations)
+            self._bodies[key] = doc_generate.generate(region, self._generate_sources)
+        return self._bodies[key]
+
+    def _region_drafts(
+        self,
+        doc: str,
+        facts: DocFacts,
+        route_limitations: Sequence[Mapping[str, Any]],
+    ) -> list[Draft]:
+        """One reference per generated region, ``ok`` or ``stale`` (``not_checked`` for a
+        region whose generator is unavailable), and one ``invalid_region`` per marker problem.
+        A kind nothing is generated for here is not compared."""
         out: list[Draft] = []
         for region in facts.regions:
+            if region.kind in doc_generate.KINDS:
+                body = self._generated_body(region, route_limitations)
+                self.region_bodies[(doc, region.kind, region.args, region.begin)] = body
+                text = " ".join((region.kind, *region.args, "region"))
+                if isinstance(body, doc_regions.Unavailable):
+                    out.append(
+                        Draft(
+                            doc,
+                            region.begin,
+                            "region",
+                            text,
+                            "html",
+                            status="not_checked",
+                            detail=f"not generated: {body.reason}",
+                            checked=False,
+                        )
+                    )
+                    continue
+                stale = doc_regions.compare(region, body) == "stale"
+                out.append(
+                    Draft(
+                        doc,
+                        region.begin,
+                        "region",
+                        text,
+                        "html",
+                        status="stale" if stale else "ok",
+                        detail="differs from what stack-intel generates for this repository" if stale else None,
+                        fix=self.config.generated.fix if stale else None,
+                    )
+                )
+                continue
             status = doc_regions.state(region, self.config.generated)
             if status is not None:
                 detail = "differs from what stack-intel generates for this repository" if status == "stale" else None

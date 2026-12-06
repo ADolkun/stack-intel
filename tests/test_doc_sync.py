@@ -437,3 +437,16 @@ def test_an_edited_card_file_makes_the_docs_check_fail(tmp_path: Path, capsys: p
     capsys.readouterr()
     assert cli.main(["doc-check", *args]) == 1
     assert f"{agent_card.CARD_SUBAGENT}:1: stale generated text: {agent_card.CARD_SUBAGENT}" in capsys.readouterr().out
+
+
+def test_the_strict_flag_is_registered_and_changes_only_the_exit_code_for_an_ungenerated_region(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    doc = "<!-- stack-intel:begin commands file=Makefile -->\n<!-- stack-intel:end commands -->\n"
+    root = make_repo(tmp_path, {"docs/guide.md": doc})
+    args = ["--repo-root", str(root)]
+    assert cli.main(["doc-sync", *args]) == 0
+    assert "commands region not generated: Makefile is not a tracked file" in capsys.readouterr().err
+    assert cli.main(["doc-sync", "--strict", *args]) == 3
+    assert cli.main(["doc-sync", "--check", "--strict", *args]) == 3
+    assert (root / "docs/guide.md").read_text() == doc

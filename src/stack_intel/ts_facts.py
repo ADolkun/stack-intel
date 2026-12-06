@@ -57,9 +57,11 @@ class JsxElement:
     parent: str | None
     snippet: str
     # Only for a tag listed in ``FactsCache(attribute_tags=...)``: its
-    # string-literal attributes by name, and the (line, column) of the nearest
-    # enclosing element with the same tag (None at the top).
+    # string-literal attributes by name, the names of its other attributes (``...`` for a
+    # spread), and the (line, column) of the nearest enclosing element with the same tag
+    # (None at the top).
     attributes: dict[str, str] = field(default_factory=dict)
+    dynamic: tuple[str, ...] = ()
     ancestor: tuple[int, int] | None = None
 
 
@@ -107,6 +109,7 @@ def _file_facts(rel: str, entry: Mapping[str, Any]) -> FileFacts:
             parent=None if e["parent"] is None else str(e["parent"]),
             snippet=str(e["snippet"]),
             attributes={str(k): str(v) for k, v in e.get("attributes", {}).items()},
+            dynamic=tuple(str(name) for name in e.get("dynamic", ())),
             ancestor=None if e.get("ancestor") is None else (int(e["ancestor"]["line"]), int(e["ancestor"]["column"])),
         )
         for e in entry["elements"]
