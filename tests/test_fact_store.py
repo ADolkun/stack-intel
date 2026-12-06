@@ -809,6 +809,8 @@ def helper_toolchain(**changes: Any) -> ts_bridge.Toolchain:
         lockfile_typescript_version="7.1.0",
         problem=None,
         warnings=(),
+        compiler_stamp="compiler-1",
+        runtime_stamp="runtime-1",
     )
     return dataclasses.replace(base, **changes)
 
@@ -883,6 +885,8 @@ def test_typescript_facts_are_read_from_the_store_by_the_next_process(frontend: 
         {"toolchain": helper_toolchain(runtime_version="24.0.1")},
         {"toolchain": helper_toolchain(runtime_kind="bun")},
         {"toolchain": helper_toolchain(typescript_version="7.1.1", lockfile_typescript_version="7.1.1")},
+        {"toolchain": helper_toolchain(compiler_stamp="compiler-2")},
+        {"toolchain": helper_toolchain(runtime_stamp="runtime-2")},
         {"attribute_tags": ["Route"]},
         {"snippet_max": 7},
         {"signature_max": 7},
@@ -891,6 +895,8 @@ def test_typescript_facts_are_read_from_the_store_by_the_next_process(frontend: 
         "runtime-version",
         "runtime-kind",
         "typescript-version",
+        "patched-or-reinstalled-compiler",
+        "reinstalled-runtime",
         "attribute-tags",
         "snippet-length",
         "signature-length",
@@ -1015,8 +1021,9 @@ def test_the_real_helper_reads_a_declaration_file_the_same_cold_and_warm(
         helper_toolchain(typescript_source="env"),
         helper_toolchain(typescript_version="7.2.0"),
         helper_toolchain(typescript_version=None, lockfile_typescript_version=None),
+        helper_toolchain(compiler_stamp=None),
     ],
-    ids=["a-typescript-named-by-the-environment", "not-the-pinned-version", "no-version"],
+    ids=["a-typescript-named-by-the-environment", "not-the-pinned-version", "no-version", "no-compiler-stamp"],
 )
 def test_typescript_facts_of_an_unpinned_compiler_are_not_kept(
     frontend: Path, path: Path, toolchain: ts_bridge.Toolchain

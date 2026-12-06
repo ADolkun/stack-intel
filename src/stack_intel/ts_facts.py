@@ -363,15 +363,20 @@ class FactsCache:
         options and ``toolchain``'s runtime, TypeScript and helper code. None
         when facts are not kept: without a store, and for a TypeScript that
         is not the helper's own pinned install, since only that one is
-        identified by its version."""
+        identified by its version, and for a compiler file that has no stamp."""
         if self._store is NO_STORE or toolchain.typescript_source != "helper":
             return None
         if not toolchain.typescript_version or toolchain.typescript_version != toolchain.lockfile_typescript_version:
             return None
+        if toolchain.compiler_stamp is None:
+            return None
         options = f"snippet={self._snippet_max} signature={self._signature_max} tags={','.join(self._attribute_tags)}"
         tools = (
             f"runtime={toolchain.runtime_kind}-{toolchain.runtime_version} "
-            f"typescript={toolchain.typescript_version} helper={ts_bridge.helper_digest()}"
+            f"typescript={toolchain.typescript_version} helper={ts_bridge.helper_digest()} "
+            # The version names a release, the stamps the files that run: a patched or
+            # reinstalled compiler or runtime of the same version starts from nothing.
+            f"compiler=[{toolchain.compiler_stamp}] binary=[{toolchain.runtime_stamp}]"
         )
         return f"ts_facts.file_facts schema={FACTS_SCHEMA} {options} {tools}"
 

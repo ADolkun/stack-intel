@@ -19,6 +19,7 @@ from mcp_fixtures import CONFIG_FILE, E2E_LAYOUT, config_toml, toolchain
 
 from stack_intel import analysis_runtime, code_words, doc_check, fact_store, markdown_facts, symbol_resolve
 from stack_intel.config import ConfigFile
+from stack_intel.ts_bridge import Toolchain
 
 MAIN = """\
 from fastapi import FastAPI
@@ -169,6 +170,8 @@ class Checkout:
     monkeypatch: pytest.MonkeyPatch
     counts: Counts = field(default_factory=Counts)
     edits: int = 0
+    # The frontend toolchain every runtime finds; None for one without TypeScript.
+    toolchain: Toolchain | None = None
 
     def write(self, rel: str, text: str) -> None:
         """Each edit gets a later mtime than the last, still far in the past, so no stamp is racy."""
@@ -195,7 +198,7 @@ class Checkout:
             self.root,
             ConfigFile.locate(self.root),
             [],
-            find_toolchain=lambda root: toolchain(root, available=False),
+            find_toolchain=lambda root: self.toolchain or toolchain(root, available=False),
             analyzers=analyzers,
             store=fact_store.shared(self.root) if store else fact_store.NO_STORE,
         )

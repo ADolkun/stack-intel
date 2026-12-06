@@ -678,3 +678,66 @@ def test_another_threads_listing_is_its_own(checkout: Checkout, monkeypatch: pyt
     assert shared[0] is first
     assert listings == ["MainThread", "other"]
     assert "new.txt" in repo_files.list_repo_files(checkout.root).files
+
+
+# ── Files beside the sources ─────────────────────────────────────────────
+
+BESIDE = {
+    "package.json": '{"name": "app", "scripts": {"build": "tsc"}}\n',
+    "frontend/tsconfig.json": "{}\n",
+    "frontend/src/widget.tsx": "export function Widget() {\n  return <div />;\n}\n",
+    "libs/pkg/src/mylib/__init__.py": "",
+    "libs/pkg/src/mylib/core.py": "def helper_fn() -> int:\n    return 1\n",
+    "docs/extra.md": "# Extra\n\nRun `npm run build` and `npm run lint`. `mylib.core.helper_fn` and `Widget` help.\n",
+}
+BESIDE_CHANGES = {
+    "tsconfig-paths": {
+        "frontend/tsconfig.json": '{"compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["src/*"]}}}\n'
+    },
+    "package-type-module": {"package.json": '{"name": "app", "type": "module", "scripts": {"build": "tsc"}}\n'},
+    "package-workspaces-and-scripts": {
+        "package.json": '{"name": "app", "workspaces": ["frontend"], "scripts": {"lint": "eslint ."}}\n',
+        "frontend/package.json": '{"name": "frontend", "scripts": {"build": "vite build"}}\n',
+    },
+    "pyproject-module-root": {"libs/pkg/pyproject.toml": '[project]\nname = "mylib"\n'},
+    "pyproject-of-the-backend": {"backend/pyproject.toml": '[project]\nname = "service-backend"\n'},
+}
+
+
+@pytest.fixture(params=["no-typescript", "typescript"])
+def beside(request: pytest.FixtureRequest) -> Checkout:
+    """The checkout with ``BESIDE``, analyzed without a TypeScript and with the real one, stored as the pinned install's.
+
+    The real install is found before ``checkout`` moves ``HOME``, under which it lives."""
+    found: ts_bridge.Toolchain | None = (
+        request.getfixturevalue("typescript_toolchain") if request.param == "typescript" else None
+    )
+    checkout: Checkout = request.getfixturevalue("checkout")
+    if found is not None:
+        checkout.toolchain = dataclasses.replace(
+            found, typescript_source="helper", lockfile_typescript_version=found.typescript_version
+        )
+    for rel, text in BESIDE.items():
+        checkout.write(rel, text)
+    git(checkout.root, "add", "-A")
+    return checkout
+
+
+@pytest.mark.parametrize("change", sorted(BESIDE_CHANGES))
+def test_a_change_beside_the_sources_gives_the_uncached_report(beside: Checkout, change: str) -> None:
+    cold = beside.check()
+    assert cold.out == beside.uncached().out
+    assert beside.check().out == cold.out
+    for rel, text in BESIDE_CHANGES[change].items():
+        beside.write(rel, text)
+    git(beside.root, "add", "-A")
+    warm = beside.check()
+    reference = beside.uncached()
+    assert (warm.code, warm.out) == (reference.code, reference.out), warm.err
+    assert beside.check().out == reference.out
+
+
+def test_the_real_helpers_facts_are_stored_in_that_fixture(beside: Checkout) -> None:
+    beside.check()
+    stored = "ts_facts.file_facts" in stored_extractors()
+    assert stored == (beside.toolchain is not None)
