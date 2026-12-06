@@ -284,12 +284,17 @@ def analyze(
     *,
     changes: Sequence[FileChange] | None = None,
     broken_only: bool = False,
+    base_commit: str | None = None,
 ) -> ImpactReport:
     """The impacts of one change. ``changes`` replaces the files git lists (a
     caller that tracks a session filters them first). ``broken_only`` lists only
     ``broken`` impacts, and does not check the docs that only name a definition
-    whose declaration changed, which can be ``changed`` and never ``broken``."""
-    if changes is None and (kind == "staged" or rev == "HEAD"):
+    whose declaration changed, which can be ``changed`` and never ``broken``.
+    ``base_commit`` is compared with as it is, in place of where ``rev`` forked
+    from ``HEAD`` (a session's start, which no branch contains)."""
+    if base_commit is not None:
+        scope, missing, listed = Scope("base", base_commit), None, None
+    elif changes is None and (kind == "staged" or rev == "HEAD"):
         scope, missing, listed = _head_scope(repo_root, kind)
     else:
         scope, missing = resolve_scope(repo_root, kind, rev)

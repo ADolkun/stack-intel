@@ -22,8 +22,9 @@ import re
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, NamedTuple
@@ -59,8 +60,24 @@ def _timeout(budget: Budget | None) -> float | None:
     return remaining if remaining is None else min(remaining, _GIT_TIMEOUT_S)
 
 
+_OVERRIDES: dict[str, str] = {}
+
+
+@contextmanager
+def environment(values: Mapping[str, str]) -> Generator[None]:
+    """Run every git command of this module with ``values`` in its environment while the block runs
+    (the Claude Code hooks read git through a copy of the index and a session object directory)."""
+    previous = dict(_OVERRIDES)
+    _OVERRIDES.update(values)
+    try:
+        yield
+    finally:
+        _OVERRIDES.clear()
+        _OVERRIDES.update(previous)
+
+
 def _environment() -> dict[str, str]:
-    return {**os.environ, "LC_ALL": "C"}
+    return {**os.environ, **_OVERRIDES, "LC_ALL": "C"}
 
 
 def git_bytes(
