@@ -55,15 +55,12 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-<<<<<<< HEAD
 - `bun.lock` and `bun.lockb` are lockfiles, so a name that only they spell is no code word.
 - An extensionless import specifier is also looked up as `.mjs`, `.cjs` and `.json` (`./config` for `config.mjs`), and a code span that is only a known extensionless file name (`Makefile`, `GNUmakefile`, `.nvmrc`, `.node-version`, `.python-version`) is read as a path.
 - A sentence no longer ends at `e.g.`, `i.e.`, `cf.`, `vs.` or `viz.`, so a hedge before or after one (`(e.g. `make lint`)`) reaches the code span it is about.
 - `doc_refs file=<path>` lists the claims that name the file, not only the paths and symbols.
 - The fix for a missing bare name that was also tried under other directories says so: `remove the mention, or restore x.py (the check also tried docs/x.py)`.
-=======
 - A route is no longer reported as mounted only under a condition when the module that holds it is also imported without one (`from pkg.agents.chat import router` runs `pkg.agents`, whose `__init__` imports `chat` under a branch): the module runs either way.
->>>>>>> 12795d4
 - `bun run --workspaces build` is no longer `ok` because one `package.json` defines `build`: it is `missing` when a workspace member that has scripts lacks it, and `not_checked` outside a declared workspace, where bun runs every `package.json` below the directory. `bun --env-file .env dev` checks `dev`, not `.env`: bun options that take a value are read with their value. Before `run`, bun 1.4.5 reads `run` as the script when the value is spaced (`bun --cwd web run dev` prints usage and runs nothing), so such a mention is `not_checked`, as is one with an option `doc-check` does not know.
 - A command file in a subdirectory of `.claude/commands` is invoked as `/dir:name`: `.claude/commands/frontend/test.md` no longer resolves `/test`.
 - `doc-check` reads `NNN` as a numbering placeholder in a path (`alembic/versions/NNN_name.py`), as it already read `NNNN`: such a path is `skipped`, not missing.
