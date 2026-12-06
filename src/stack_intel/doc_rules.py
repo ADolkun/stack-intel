@@ -975,6 +975,7 @@ _SYMBOL_RE = re.compile(r"(<\s*)?([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9
 _HUMP_RE = re.compile(r"[A-Z][a-z0-9]+|[A-Z]+(?![a-z])")
 _ID_DIGITS = 4
 _HEX_RUN_RE = re.compile(r"[0-9A-Fa-f]{8,}")
+_CAMEL_WORD_RE = re.compile(r"[A-Z][a-z]{2,}")
 CLASS_KINDS = frozenset({"class", "enum"})
 
 
@@ -1045,12 +1046,15 @@ def slash_command(span: str) -> str | None:
 
 
 def is_id_like(part: str) -> bool:
-    """A part that reads as an identifier value rather than a name: four or more
-    digits, or a run of eight or more hex digits holding a digit
-    (``ABCD00112233445566``, ``c0ffee12``)."""
-    if sum(ch.isdigit() for ch in part) >= _ID_DIGITS:
+    """A part that reads as an identifier value rather than a name: a run of
+    eight or more hex digits holding a digit outside its CamelCase words
+    (``ABCD00112233445566``, ``c0ffee12``), or, with no CamelCase word, four
+    or more digits. A word such as ``Parser`` keeps ``ISO8601Parser`` and
+    ``Rfc3339Date`` names."""
+    plain = _CAMEL_WORD_RE.sub(" ", part)
+    if any(any(ch.isdigit() for ch in run) for run in _HEX_RUN_RE.findall(plain)):
         return True
-    return any(any(ch.isdigit() for ch in run) for run in _HEX_RUN_RE.findall(part))
+    return plain == part and sum(ch.isdigit() for ch in part) >= _ID_DIGITS
 
 
 def is_camel_case(word: str) -> bool:

@@ -812,10 +812,10 @@ def test_a_scoped_report_gives_each_doc_the_full_reports_removal_hints_and_roles
         full = runtime.get_doc_report().report
     how_to, decision = symbol_refs(full, HOWTO), symbol_refs(full, DECISION)
     assert how_to["sync_ledger"][0] == "unresolved"
-    assert str(how_to["sync_ledger"][2]).startswith("removed in ")
+    assert str(how_to["sync_ledger"][2]).startswith("git shows a definition of sync_ledger removed in ")
     assert how_to["tools.kinds.RowId"][0] == "ok"
     assert decision["sync_ledger"][0] == "historical"
-    assert str(decision["sync_ledger"][1]).startswith("removed in ")
+    assert str(decision["sync_ledger"][1]).startswith("git shows a definition of sync_ledger removed in ")
     for store in (False, True, True):
         with history.process(store=store) as runtime:
             scoped = runtime.get_doc_report(docs).report

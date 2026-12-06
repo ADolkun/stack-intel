@@ -83,15 +83,6 @@ def _close(word: str, pool: Iterable[str], *, count: int, cutoff: float) -> list
     return difflib.get_close_matches(word, near, n=count, cutoff=cutoff)
 
 
-def removal_fix(name: str, change: Change) -> str:
-    """The fix of a symbol whose definition ``change`` removed: the name it added
-    that is closest to ``name`` as a hint, else when it went."""
-    added = _close(name, change.added, count=1, cutoff=_CLOSE_ADDED_NAME)
-    if added:
-        return f"removed in {change.sha}, which added {added[0]}; check whether the mention should name {added[0]}"
-    return f"removed in {change.sha} ({change.date}); remove the mention"
-
-
 class FixBuilder:
     """Sets ``Draft.fix`` on the failing drafts of one report, and a removal
     hint on the names that pass (``apply``). ``routes`` and ``commands`` are
@@ -132,9 +123,9 @@ class FixBuilder:
     def apply(self, drafts: Iterable[Draft]) -> None:
         """Symbols go last: their history pass is the slow one, and a path's
         rename costs little. Then a name that passes gets the commit that
-        removed its definition as a hint (``_hint``), within ``_HINT_SECONDS``
-        of what the budget leaves: an ``unresolved`` single name in the fix, a
-        ``historical`` one in the detail."""
+        removed a definition of it as information (``_hint``), within
+        ``_HINT_SECONDS`` of what the budget leaves: an ``unresolved`` single
+        name in the fix, a ``historical`` one in the detail."""
         drafts = list(drafts)
         broken = [draft for draft in drafts if draft.status in BROKEN_STATUSES]
         symbols = [draft for draft in broken if (draft.kind, draft.status) == ("symbol", "missing")]
@@ -166,10 +157,12 @@ class FixBuilder:
         change = self.history.removed(name)
         if change is None:
             return
+        # Information, not an instruction: the definition regex also matches a removed parameter or local.
+        shown = f"git shows a definition of {name} removed in {change.sha}"
         if draft.status == "historical":
-            draft.detail = f"removed in {change.sha}; {draft.detail}"
+            draft.detail = f"{shown}; {draft.detail}"
         else:
-            draft.fix = removal_fix(name, change)
+            draft.fix = shown
 
     def _generic(self, draft: Draft) -> str:
         return _REMOVE_OR_IGNORE
@@ -358,7 +351,12 @@ class FixBuilder:
         name = self._symbol_name(draft)
         change = self.history.removed(name)
         if change is not None:
-            return removal_fix(name, change)
+            added = _close(name, change.added, count=1, cutoff=_CLOSE_ADDED_NAME)
+            if added:
+                return (
+                    f"removed in {change.sha}, which added {added[0]}; check whether the mention should name {added[0]}"
+                )
+            return f"removed in {change.sha} ({change.date}); remove the mention"
         names = _close(name, self.ctx.by_name, count=2, cutoff=_CLOSE_NAME) or _close(
             name, self.words().words, count=2, cutoff=_CLOSE_NAME
         )

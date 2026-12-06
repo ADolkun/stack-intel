@@ -15,7 +15,7 @@ from doc_config import doc_config
 from fixture_repo import git_init, hermetic_git
 from test_doc_refs import PAGES, ROUTES, UNMOUNTED
 
-from stack_intel import doc_refs
+from stack_intel import doc_fixes, doc_refs, git_history
 from stack_intel.doc_refs import DocIndex
 from stack_intel.doc_rules import BROKEN_STATUSES
 from stack_intel.repo_files import list_repo_files
@@ -79,20 +79,21 @@ def _refs(report: doc_refs.DocReport, doc: str) -> dict[str, tuple[str, str | No
 
 
 HOWTO = "docs/howto.md"
+SHOWN = "git shows a definition of fetch_report_rows removed in "
 MENTION = "Call `fetch_report_rows` for a day.\n"
 
 
 def test_a_removed_name_in_a_how_to_stays_unresolved_with_the_removing_commit_as_a_hint(repo: Repo) -> None:
     status, _, fix = _refs(_report(repo.root, {HOWTO: MENTION}), HOWTO)["fetch_report_rows"]
     assert status == "unresolved"
-    assert str(fix).startswith(f"removed in {repo.removal}")
+    assert fix == f"git shows a definition of fetch_report_rows removed in {repo.removal}"
 
 
 def test_the_same_mention_in_a_superseded_adr_is_historical_with_the_removing_commit(repo: Repo) -> None:
     doc = "docs/adr/0001-reports.md"
     text = f"# 0001. Reports\n\n- Status: Superseded by 0002\n\n{MENTION}"
     status, detail, _ = _refs(_report(repo.root, {doc: text}), doc)["fetch_report_rows"]
-    assert (status, detail) == ("historical", f"removed in {repo.removal}; an ADR whose status is superseded")
+    assert (status, detail) == ("historical", f"{SHOWN}{repo.removal}; an ADR whose status is superseded")
 
 
 def test_a_never_defined_name_gets_no_hint(repo: Repo) -> None:
@@ -134,7 +135,7 @@ def test_an_accepted_adr_is_history_in_its_context_and_options_and_current_in_it
     context = {row[1]: row[2:] for row in rows if row[0] == 7}
     options = {row[1]: row[2:] for row in rows if row[0] == 11}
     decision = {row[1]: row[2] for row in rows if row[0] == 15}
-    assert context["fetch_report_rows"] == ("historical", f"removed in {repo.removal}; a history section")
+    assert context["fetch_report_rows"] == ("historical", f"{SHOWN}{repo.removal}; a history section")
     assert context["NeverDefinedHelper"] == ("historical", "a history section")
     assert options["NeverWrittenStore"] == ("historical", "an option the ADR considered")
     assert options["old_cache_rows()"][0] == "historical"
@@ -207,3 +208,21 @@ def test_an_agent_file_has_no_history_sections(repo: Repo) -> None:
     statuses = {ref.text: ref.status for ref in report.docs["AGENTS.md"].references}
     assert statuses["make migrate-db"] == "missing"
     assert statuses["app/alembic/env.py"] == "missing"
+
+
+def test_a_failing_name_after_a_cut_short_hint_at_the_same_head_gets_the_cold_fix(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hint search runs out before it starts and marks every group; a fix
+    for a name that fails later at the same HEAD still searches them."""
+    failing = {HOWTO: "Call `fetch_report_rows()` for a day.\n"}
+    monkeypatch.setattr(git_history, "history_cache_dir", lambda: tmp_path / "cold")
+    cold = _refs(_report(repo.root, failing), HOWTO)["fetch_report_rows()"]
+    monkeypatch.setattr(git_history, "history_cache_dir", lambda: tmp_path / "warm")
+    with monkeypatch.context() as patch:
+        patch.setattr(doc_fixes, "_HINT_SECONDS", 0.0)
+        assert _refs(_report(repo.root, {HOWTO: MENTION}), HOWTO)["fetch_report_rows"][2] is None
+    warm = _refs(_report(repo.root, failing), HOWTO)["fetch_report_rows()"]
+    assert warm == cold
+    assert cold[0] == "missing"
+    assert str(cold[2]).startswith(f"removed in {repo.removal}")

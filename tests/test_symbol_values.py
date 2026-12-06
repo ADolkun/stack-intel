@@ -26,11 +26,17 @@ from stack_intel.doc_rules import is_camel_case, is_id_like
         ("InlineChartPanel", False),
         ("deadbeefcafe", False),
         ("AB136", False),
+        ("QRSTfe12ab34cd5678", True),
+        ("ISO8601Parser", False),
+        ("Rfc3339Date", False),
+        ("Base64Encoder", False),
         ("sha256", False),
         ("Base64Codec", False),
     ],
 )
-def test_an_identifier_value_is_four_digits_or_a_hex_run_with_a_digit(part: str, id_like: bool) -> None:
+def test_an_identifier_value_is_a_hex_run_with_a_digit_or_four_digits_without_a_camel_case_word(
+    part: str, id_like: bool
+) -> None:
     assert is_id_like(part) == id_like
 
 
@@ -106,11 +112,50 @@ def test_a_member_of_a_lower_case_value_resolves_through_the_index(tmp_path: Pat
     assert found["Status.require_admin"][0] != "ok"
 
 
+STALE_MEMBERS = [
+    {"name": "LineItem", "kind": "class", "container": "Order", "file": "backend/app.py", "line": 90, "scope": "class"},
+    {
+        "name": "ArrowLeft",
+        "kind": "property",
+        "container": "icons",
+        "file": "web/icons.ts",
+        "line": 3,
+        "scope": "object",
+    },
+    {
+        "name": "GetUser",
+        "kind": "method",
+        "container": "Service",
+        "file": "backend/app.py",
+        "line": 95,
+        "scope": "class",
+    },
+]
+
+
+def test_a_camel_case_or_jsx_member_of_a_value_is_left_to_the_tiers(tmp_path: Path) -> None:
+    found = _status(
+        tmp_path,
+        "Read `oldorder.LineItem`, render `<oldicons.ArrowLeft />` and call `oldsvc.GetUser()`.\n",
+        symbols=STALE_MEMBERS,
+    )
+    assert {text: status for text, (status, _) in found.items()} == {
+        "oldorder.LineItem": "missing",
+        "<oldicons.ArrowLeft />": "missing",
+        "oldsvc.GetUser()": "missing",
+    }
+
+
 def test_an_identifier_value_is_skipped_and_a_component_name_is_still_a_symbol(tmp_path: Path) -> None:
-    found = _status(tmp_path, "Preset `ABCD00112233445566`, build `c0ffee12`, chart `InlineChartPanel`.\n")
-    assert found["ABCD00112233445566"] == ("skipped", "looks like an identifier value")
-    assert found["c0ffee12"] == ("skipped", "looks like an identifier value")
-    assert found["InlineChartPanel"][0] == "missing"
+    found = _status(
+        tmp_path,
+        "Preset `ABCD00112233445566`, preset `QRSTfe12ab34cd5678`, build `c0ffee12`, chart `InlineChartPanel`, "
+        "parsers `ISO8601Parser`, `Rfc3339Date()` and `Base64Encoder`.\n",
+    )
+    for value in ("ABCD00112233445566", "QRSTfe12ab34cd5678", "c0ffee12"):
+        assert found[value] == ("skipped", "looks like an identifier value")
+    for name in ("InlineChartPanel", "ISO8601Parser", "Rfc3339Date()", "Base64Encoder"):
+        assert found[name][0] == "missing"
     defined = _status(
         tmp_path / "defined",
         "Chart `InlineChartPanel`.\n",

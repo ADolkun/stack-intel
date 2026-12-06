@@ -51,6 +51,7 @@ from stack_intel.doc_rules import (
     has_known_extension,
     has_route_placeholder,
     has_skip_dir,
+    is_camel_case,
     is_dunder,
     is_example_path,
     is_example_symbol,
@@ -1335,10 +1336,15 @@ class SymbolResolver:
         module nor a class), the index's members of that last name: every
         method for a call (``ctx.require_admin()``), else the one attribute
         when only one class defines it, since a name many classes share says
-        nothing about which one the value is."""
+        nothing about which one the value is. Never for a CamelCase last part
+        or a JSX tag: a nested class, an object property or any class's method
+        of that name says nothing about ``oldorder.LineItem`` or
+        ``<oldicons.ArrowLeft />``."""
         parts = mention.parts
         head = parts[0]
         if len(parts) < 2 or not head[:1].islower() or self.modules().get((head,)):
+            return []
+        if mention.jsx or is_camel_case(parts[-1]):
             return []
         if any(row.kind in CLASS_KINDS for row in self.ctx.by_name.get(head, ())):
             return []

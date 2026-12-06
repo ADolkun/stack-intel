@@ -314,11 +314,15 @@ def _cache_path(cache_dir: Path, repo_root: Path, pathspecs: Collection[str]) ->
 
 class _Cached(NamedTuple):
     """The commit a name was searched up to, the removal found (None: none),
-    and whether the search was cut short: then nothing is known beyond ``change``."""
+    and whether the search was cut short: then nothing is known beyond
+    ``change``. ``capped``: a capped search (``HistoryReader.find_removed``
+    with ``seconds``) cut it short, which a search with the whole budget does
+    not take as its answer."""
 
     sha: str
     change: Change | None
     partial: bool = False
+    capped: bool = False
 
 
 def _load_cache(path: Path | None) -> dict[str, _Cached]:
@@ -332,7 +336,7 @@ def _load_cache(path: Path | None) -> dict[str, _Cached]:
         for name, entry in data["names"].items():
             change = entry["change"]
             found = None if change is None else Change(change["sha"], change["date"], tuple(change["added"]))
-            out[name] = _Cached(entry["sha"], found, bool(entry["partial"]))
+            out[name] = _Cached(entry["sha"], found, bool(entry["partial"]), bool(entry.get("capped", False)))
         return out
     except OSError, ValueError, KeyError, TypeError, AttributeError:
         return {}
@@ -350,6 +354,7 @@ def _save_cache(path: Path | None, entries: Mapping[str, _Cached]) -> None:
                 if entry.change is None
                 else {"sha": entry.change.sha, "date": entry.change.date, "added": entry.change.added},
                 "partial": entry.partial,
+                "capped": entry.capped,
             }
             for name, entry in sorted(entries.items())
         },
@@ -370,6 +375,7 @@ def removed_definitions(
     *,
     cache_dir: Path | None = None,
     budget: Budget | None = None,
+    capped: bool = False,
 ) -> dict[str, Change]:
     """The latest commit that removed a definition of each name (a ``def``,
     ``class``, ``function``, ``const``… line, or a constant assigned at the
@@ -385,7 +391,8 @@ def removed_definitions(
     read and merged, otherwise the name is searched again. Git lists the newest
     commit first, so a removal found before the budget ran out is the latest one
     and is kept. A name not found by then is marked as cut short at this ``HEAD``,
-    so the next run at the same ``HEAD`` does not pay for the same pass again."""
+    so the next run at the same ``HEAD`` does not pay for the same pass again;
+    a mark a ``capped`` search left is redone by one that is not."""
     wanted = sorted({name for name in names if _NAME_RE.fullmatch(name)})
     code, head_out = git(repo_root, "rev-parse", "HEAD", budget=budget)
     head = head_out.strip()
@@ -398,7 +405,7 @@ def removed_definitions(
     answers: dict[str, Change | None] = {}
     for name in wanted:
         entry = cached.get(name)
-        if entry is not None and entry.sha == head:
+        if entry is not None and entry.sha == head and (capped or not entry.capped):
             answers[name] = entry.change
             continue
         if entry is not None and not entry.partial:
@@ -420,18 +427,16 @@ def removed_definitions(
                 updated[name] = _Cached(head, change)
             elif budget is not None and budget.expired:
                 answers[name] = change
-                updated[name] = _Cached(head, change, partial=True)
+                updated[name] = _Cached(head, change, partial=True, capped=capped)
     if updated != cached:
         _save_cache(cache_file, updated)
     return {name: change for name, change in answers.items() if change is not None}
 
 
-def mark_cut_short(
-    repo_root: Path, names: Iterable[str], pathspecs: Collection[str], *, cache_dir: Path | None
-) -> None:
-    """Keep ``names`` as cut short at this ``HEAD`` in the cache of
-    ``pathspecs`` (``removed_definitions``), each with the removal it already
-    has, so a run at the same ``HEAD`` does not search for them there."""
+def _mark_capped(repo_root: Path, names: Iterable[str], pathspecs: Collection[str], *, cache_dir: Path | None) -> None:
+    """Keep ``names`` as cut short by a capped search at this ``HEAD`` in the
+    cache of ``pathspecs`` (``removed_definitions``), each with the removal
+    it already has, so another capped search at the same ``HEAD`` skips them."""
     head = run_git(repo_root, "rev-parse", "HEAD")
     if cache_dir is None or head is None or not head.strip():
         return
@@ -441,7 +446,7 @@ def mark_cut_short(
     for name in names:
         entry = cached.get(name)
         if _NAME_RE.fullmatch(name) and (entry is None or entry.sha != head.strip()):
-            updated[name] = _Cached(head.strip(), None if entry is None else entry.change, partial=True)
+            updated[name] = _Cached(head.strip(), None if entry is None else entry.change, partial=True, capped=True)
     if updated != cached:
         _save_cache(cache_file, updated)
 
@@ -486,7 +491,9 @@ class HistoryReader:
             budget = Budget(seconds if remaining is None else min(seconds, remaining))
         pending = set(names)
         for index, pathspecs in enumerate(groups if self.full else ()):
-            found = removed_definitions(self.repo_root, pending, pathspecs, cache_dir=self.cache_dir, budget=budget)
+            found = removed_definitions(
+                self.repo_root, pending, pathspecs, cache_dir=self.cache_dir, budget=budget, capped=seconds is not None
+            )
             self._removed.update(found)
             pending -= found.keys()
             if not pending:
@@ -496,7 +503,7 @@ class HistoryReader:
                 # would each cost a capped pass in the runs after it.
                 if seconds is not None:
                     for rest in groups[index:]:
-                        mark_cut_short(self.repo_root, pending, rest, cache_dir=self.cache_dir)
+                        _mark_capped(self.repo_root, pending, rest, cache_dir=self.cache_dir)
                 return
 
     def removed(self, name: str) -> Change | None:
