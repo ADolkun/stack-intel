@@ -58,7 +58,7 @@ def only(tmp_path: Path, doc: str, files: Mapping[str, str] | None = None, **kw:
 
 
 def test_make_without_a_makefile_in_an_agent_file_is_missing_with_a_fix(tmp_path: Path) -> None:
-    result = report(tmp_path, {"AGENTS.md": "Run `make lint` before pushing.\n", "src/app.py": "x = 1\n"})
+    result = report(tmp_path, {"AGENTS.md": "Run `make lint` and push.\n", "src/app.py": "x = 1\n"})
     (ref,) = [r for r in result.docs["AGENTS.md"].references if r.kind == "command"]
     assert (ref.status, ref.detail, ref.checked, ref.fix) == (
         "missing",
@@ -205,6 +205,66 @@ def test_a_uninitialized_submodule_may_hold_the_makefile(tmp_path: Path) -> None
     result = build_report(repo, [], [], [], [], True, config)
     (ref,) = [r for r in result.docs["AGENTS.md"].references if r.kind == "command"]
     assert (ref.status, ref.detail) == ("not_checked", "submodule vendor/lib is not checked out")
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        "If the project has a Makefile, run `make lint` before committing.",
+        "In the sibling infra repository, run `make deploy`.",
+        "For example, `make lint` runs the linters.",
+        "Run the checks (e.g. `make lint`).",
+        "Targets such as `make lint` exist in some projects.",
+        "When there is a Makefile run `make lint`.",
+        "Unless a Makefile is missing, use `make lint`.",
+        "There is no Makefile here, so do not run `make lint`.",
+        "[infra](https://github.com/acme/infra): `make lint`",
+        "Which one: `make lint`?",
+    ],
+)
+def test_a_make_command_in_a_sentence_that_is_no_instruction_for_here_is_not_checked(tmp_path: Path, doc: str) -> None:
+    ((_, status, detail),) = commands(tmp_path, doc + "\n")
+    assert status == "not_checked"
+    assert "the sentence" in (detail or "")
+
+
+@pytest.mark.parametrize(
+    ("intro", "expected"),
+    [
+        ("If you have a Makefile:", "not_checked"),
+        ("In the infra repository:", "not_checked"),
+        ("For example:", "not_checked"),
+        ("[infra](https://github.com/acme/infra):", "not_checked"),
+        ("Run the linters:", "missing"),
+        ("", "missing"),
+    ],
+)
+def test_a_make_fence_is_judged_by_the_paragraph_right_before_it(tmp_path: Path, intro: str, expected: str) -> None:
+    doc = f"{intro}\n\n```sh\nmake lint\n```\n"
+    ((_, status, _),) = commands(tmp_path, doc)
+    assert status == expected
+
+
+def test_a_paragraph_that_is_not_right_before_the_fence_does_not_count(tmp_path: Path) -> None:
+    doc = "If you have a Makefile:\n\n```text\noutput\n```\n\n```sh\nmake lint\n```\n"
+    ((_, status, _),) = commands(tmp_path, doc)
+    assert status == "missing"
+    doc = "If you have a Makefile:\n\n## Lint\n\n```sh\nmake lint\n```\n"
+    ((_, status, _),) = commands(tmp_path, doc)
+    assert status == "missing"
+
+
+def test_a_fence_in_a_list_item_is_judged_by_the_item_paragraph(tmp_path: Path) -> None:
+    doc = "- If you have a Makefile:\n\n  ```sh\n  make lint\n  ```\n"
+    ((_, status, _),) = commands(tmp_path, doc)
+    assert status == "not_checked"
+
+
+@pytest.mark.parametrize("name", ["Makevars", "Makevars.win"])
+def test_an_r_package_makevars_may_generate_the_makefile(tmp_path: Path, name: str) -> None:
+    status, detail = only(tmp_path, "Run `make lint`.\n", {f"src/{name}": "PKG_LIBS = x\n"})
+    assert status == "not_checked"
+    assert (detail or "").endswith("may generate the makefile")
 
 
 # ── Other runners without their file ─────────────────────────────────────

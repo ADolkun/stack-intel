@@ -118,7 +118,9 @@ class FileClaim:
     ``node_id`` (one span ``path::name`` or ``path:name``), ``lives_in`` (``name`` lives in /
     is defined in / declared in ``path``), and the weaker ``in`` (``name`` in ``path``),
     ``parens`` (``name`` (``path``)) and ``colon`` (``path``: ``name``). ``name`` keeps its
-    ``.`` and ``::`` parts; ``text`` is the claim as the report names it. ``sentence`` and
+    ``.`` and ``::`` parts; ``text`` is the claim as the doc writes it: the source from the first
+    span's opening backtick to the last span's closing one, whitespace runs as one space (a node id
+    is its span's content). ``sentence`` and
     ``headings`` are those of the span holding the path (the node id for a ``node_id``);
     ``links_before`` are the links directly before that span and before the one holding the name."""
 
@@ -137,13 +139,17 @@ class FileClaim:
 class Fence:
     """A fenced (``indented=False``) or indented code block. ``line`` is the
     opening fence line, ``content_line`` the line of ``lines[0]``; for an
-    indented block both are its first line."""
+    indented block both are its first line. ``intro`` is the plain text of the
+    paragraph right before the block (code spans in backticks, empty when
+    something else comes first) and ``intro_links`` the destinations of its links."""
 
     info: str
     line: int
     content_line: int
     lines: tuple[str, ...]
     indented: bool = False
+    intro: str = ""
+    intro_links: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -328,6 +334,8 @@ def _child_lines(block: Token, children: Sequence[Token]) -> list[int]:
 SENTENCE_LIMIT = 300
 _CONTEXT_WORDS = 3
 _SENTENCE_END_RE = re.compile(r"[.!?](?=\s|$)")
+# A sentence also goes on after an abbreviation: "(e.g. `make lint`)" is one sentence.
+_SENTENCE_BREAK_RE = re.compile(r"(?<!\be\.g)(?<!\bi\.e)(?<!\bcf)(?<!\bvs)(?<!\bviz)[.!?](?=\s|$)", re.IGNORECASE)
 _WORD_EDGES = "\"',;:()[]"
 
 
@@ -365,6 +373,12 @@ def _flow(children: Sequence[Token]) -> list[tuple[int, _Piece]]:
     return out
 
 
+def _plain_text(flow: Sequence[tuple[int, _Piece]]) -> tuple[str, tuple[str, ...]]:
+    """The prose of one inline block (code spans in backticks) and its link destinations."""
+    text = "".join(f"`{p.text}`" if p.kind == "code" else p.text if p.kind == "text" else "" for _, p in flow)
+    return " ".join(text.split()), tuple(p.text for _, p in flow if p.kind == "link")
+
+
 def _words(text: str) -> list[str]:
     return [word for raw in text.split() if (word := raw.strip(_WORD_EDGES))]
 
@@ -385,7 +399,7 @@ def _span_contexts(flow: Sequence[tuple[int, _Piece]]) -> dict[int, _SpanContext
     for text in rendered:
         offsets.append(offsets[-1] + len(text))
     full = "".join(rendered)
-    ends = [match.end() for match in _SENTENCE_END_RE.finditer(full)]
+    ends = [match.end() for match in _SENTENCE_BREAK_RE.finditer(full)]
     out: dict[int, _SpanContext] = {}
     for position, (index, piece) in enumerate(flow):
         if piece.kind != "code":
@@ -467,6 +481,24 @@ class _Found(NamedTuple):
     partner: int | None = None
 
 
+def _code_extents(source: str, children: Sequence[Token]) -> dict[int, tuple[int, int]]:
+    """Where each code span child sits in its block's source, as ``(start, end)``, searched forward
+    like ``_child_lines``; a span that is not found has no entry."""
+    out: dict[int, tuple[int, int]] = {}
+    cursor = 0
+    for index, child in enumerate(children):
+        if child.type == "code_inline":
+            match = _code_span_pattern(child).search(source, cursor)
+            if match is not None:
+                out[index] = match.start(), match.end()
+                cursor = match.end()
+        elif child.type in ("text", "html_inline") and child.content:
+            found = source.find(child.content, cursor)
+            if found >= 0:
+                cursor = found + len(child.content)
+    return out
+
+
 def _claims_at(flow: Sequence[tuple[int, _Piece]], position: int) -> list[_Found]:
     """The file claims the code span at ``position`` takes part in. A claim joins a name's span and
     a path's span with nothing but plain text between them (no link, image or HTML), so a name
@@ -499,6 +531,7 @@ class _Collector:
         self.links: list[Link] = []
         self.code_spans: list[CodeSpan] = []
         self.file_claims: list[FileClaim] = []
+        self.latest_prose: tuple[str, tuple[str, ...]] | None = None
         self.fences: list[Fence] = []
         self.text_runs: list[TextRun] = []
         self.slugger = Slugger()
@@ -523,6 +556,9 @@ class _Collector:
         flow = _flow(children)
         contexts = _span_contexts(flow)
         row_links = tuple(self.row_links) if context == "table" else ()
+        if context == "prose":
+            self.latest_prose = _plain_text(flow)
+        extents: dict[int, tuple[int, int]] | None = None
         for position, (index, piece) in enumerate(flow):
             if piece.kind != "code":
                 continue
@@ -531,6 +567,11 @@ class _Collector:
                 links = around.links_before
                 if found.partner is not None:
                     links = (*links, *contexts[flow[found.partner][0]].links_before)
+                    extents = _code_extents(block.content, children) if extents is None else extents
+                    first, last = sorted((index, flow[found.partner][0]))
+                    if first in extents and last in extents:
+                        written = block.content[extents[first][0] : extents[last][1]]
+                        found = found._replace(text=" ".join(written.split()))
                 self.file_claims.append(
                     FileClaim(
                         found.name,
@@ -674,6 +715,11 @@ def _content_lines(content: str) -> tuple[str, ...]:
     return tuple(lines)
 
 
+_PROSE_FRAME = frozenset(
+    {"inline", "paragraph_open", "paragraph_close", "list_item_open", "bullet_list_open", "ordered_list_open"}
+)
+
+
 def parse_markdown(text: str) -> DocFacts:
     """Facts of one Markdown document. Raises whatever the parser raises."""
     collector = _Collector()
@@ -681,6 +727,9 @@ def parse_markdown(text: str) -> DocFacts:
     in_cell = False
     for token in _parser().parse(text):
         kind = token.type
+        intro, intro_links = collector.latest_prose or ("", ())
+        if kind not in _PROSE_FRAME:
+            collector.latest_prose = None
         if kind == "heading_open":
             heading_level = int(token.tag[1:])
         elif kind == "heading_close":
@@ -708,6 +757,8 @@ def parse_markdown(text: str) -> DocFacts:
                 content_line=start + 1 if fenced else start,
                 lines=_content_lines(token.content),
                 indented=not fenced,
+                intro=intro,
+                intro_links=intro_links,
             )
             collector.fences.append(fence)
             collector.fence_cues(fence.info, fence.lines, start)

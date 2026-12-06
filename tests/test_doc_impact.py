@@ -123,6 +123,15 @@ def _lines(out: str) -> list[str]:
     return out.splitlines()
 
 
+def test_a_new_wrong_file_claim_is_new_text_and_is_shown_once_in_backticks(repo: Path, run: Run) -> None:
+    _put(repo, "docs/api.md", DOC + "\n- `render_page` lives in `backend/svc/util.py`.\n")
+    code, out, _ = run("--fail-on-broken")
+    (line,) = _lines(out)
+    assert line.startswith("docs/api.md:8: broken: `render_page` lives in `backend/svc/util.py` (")
+    assert "``" not in line
+    assert code == 1
+
+
 def test_a_removed_function_and_method_are_broken_and_a_name_defined_elsewhere_is_not(repo: Path, run: Run) -> None:
     _put(
         repo,

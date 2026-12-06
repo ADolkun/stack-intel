@@ -14,7 +14,7 @@ import ast
 import posixpath
 import re
 from collections.abc import Sequence
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from stack_intel.code_paths import PARSE_ERRORS
 from stack_intel.doc_rules import has_known_extension, split_path_token
@@ -29,6 +29,8 @@ _NODE_ID_RE = re.compile(
     r"(?P<path>[\w./@+-]+)(?:::|:)(?P<name>[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*)(?:\[[^\]\s]*\])?(?:\(\))?"
 )
 _PARTS_RE = re.compile(r"::|\.")
+# `accounts.py:L12` and `accounts.py:L12C3` point at a line, not at a name.
+_LINE_ANCHOR_RE = re.compile(r"L\d+(?:C\d+)?")
 
 _LIVES_IN = frozenset(
     {
@@ -74,10 +76,10 @@ def split_node_id(text: str) -> tuple[str, str] | None:
     match = _NODE_ID_RE.fullmatch(text.strip())
     if match is None:
         return None
-    path = match.group("path")
-    if not has_known_extension(path):
+    path, name = match.group("path"), match.group("name")
+    if not has_known_extension(path) or _LINE_ANCHOR_RE.fullmatch(name):
         return None
-    return path.removeprefix("./"), match.group("name")
+    return path.removeprefix("./"), name
 
 
 def link_form(between: str) -> ClaimForm | None:
@@ -169,6 +171,9 @@ _HYPOTHETICAL = frozenset(
         "imagine",
         "say",
         "like",
+        "such",
+        "instance",
+        "sample",
     }
 )
 # Another repository, vendored or external code: its files are not this repository's.
@@ -187,6 +192,8 @@ _ELSEWHERE = frozenset(
         "remote",
         "other",
         "another",
+        "sibling",
+        "siblings",
         "elsewhere",
         "external",
         "third-party",
@@ -195,6 +202,14 @@ _ELSEWHERE = frozenset(
 _DOUBTS = _NEGATIONS | _HISTORY | _HYPOTHETICAL | _ELSEWHERE
 _CODE_SPAN_RE = re.compile(r"`[^`]*`")
 _WORD_RE = re.compile(r"[a-z]+(?:['-][a-z]+)*")
+
+
+class Prose(NamedTuple):
+    """The prose a command or claim sits in: its sentence (or, for a fence, the paragraph before
+    it) and the destinations of the links in it."""
+
+    sentence: str
+    links: tuple[str, ...] = ()
 
 
 def sentence_doubt(sentence: str) -> str | None:
@@ -210,6 +225,23 @@ def sentence_doubt(sentence: str) -> str | None:
     for word in _WORD_RE.findall(text):
         if word in _DOUBTS or word.endswith("n't"):
             return word
+    return None
+
+
+_ALTERNATIVES = frozenset({"either", "depending", "depends", "alternatively", "varies"})
+
+
+def sentence_alternatives(sentence: str, path: str) -> str | None:
+    """Why the sentence may not mean ``path`` alone: it names another file in a code span, or
+    says the place depends (``either``, ``depending``). None for a sentence with one file."""
+    for span in _CODE_SPAN_RE.findall(sentence):
+        inner = span[1:-1]
+        other = None if split_node_id(inner) is not None else claim_path(inner)
+        if other is not None and other != path:
+            return f"the sentence also names {other}"
+    for word in _WORD_RE.findall(_CODE_SPAN_RE.sub(" ", sentence).lower()):
+        if word in _ALTERNATIVES:
+            return f"the sentence says {word!r}"
     return None
 
 
@@ -257,6 +289,9 @@ def history_doc(doc: str, headings: Sequence[str]) -> str | None:
 
 
 # ── The proof that a file does not hold a name ───────────────────────────
+#
+# A name's absence from a file is proof only when the file is closed: nothing in it can expose
+# a name it never spells as a word. The openers below are the constructs that can, per language.
 
 # A claim is checked in these files only: a Python, TypeScript or JavaScript name a doc points at.
 CLAIM_SUFFIXES: tuple[str, ...] = (".py", ".pyi", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
@@ -264,12 +299,29 @@ _PYTHON_SUFFIXES = (".py", ".pyi")
 
 _PY_OPEN_RE = re.compile(
     r"^[ \t]*from[ \t]+\S+[ \t]+import[ \t]+\(?[ \t]*\*"
-    r"|\bdef[ \t]+__getattr__\b|\b(?:globals|locals|vars|exec)[ \t]*\(|\bsetattr[ \t]*\(|\b__dict__\b",
+    r"|\bdef[ \t]+__getattr__\b|\b(?:globals|locals|vars|exec)[ \t]*\(|\bsetattr[ \t]*\(|\b__dict__\b"
+    r"|\bsys\.modules[ \t]*\[",
     re.MULTILINE,
 )
 _JS_OPEN_RE = re.compile(
-    r"\bexport[ \t]*\*|\bmodule\.exports[ \t]*=[ \t]*require\b|\bObject\.assign\([ \t]*(?:module\.)?exports\b"
-    r"|\bexports[ \t]*\["
+    r"\bexport[ \t]*\*"
+    r"|\bexport[ \t]+default\b"
+    r"|\bexport[ \t]*\{[^}]*\bdefault\b"
+    r"|\bexport[ \t]*="
+    r"|\bexports\.default\b"
+    r"|\b(?:module\.)?exports[ \t]*\["
+    r"|\bObject\.assign\([ \t]*(?:(?:module\.)?exports\b|[\w.]*\.prototype\b)"
+    r"|\bObject\.defineProperty\([ \t]*(?:module\.)?exports[ \t]*,[ \t]*[^\"'\s]"
+    r"|\b__export(?:Star)?\b"
+    r"|\b(?:globalThis|window|global|self)[ \t]*\["
+    r"|\bthis[ \t]*\[|\.prototype[ \t]*\["
+    r"|\bnew[ \t]+Proxy\b|\beval[ \t]*\(|\bnew[ \t]+Function\b"
+)
+# `module.exports = x` and `exports = x`: closed only when `x` is an object literal that gives its names one by one.
+_COMMONJS_ASSIGN_RE = re.compile(r"\b(?:module\.)?exports[ \t]*=(?!=)[ \t\n]*")
+_COMPUTED_KEY_RE = re.compile(r"(?:^|[,{])\s*\[")
+_OBJECT_MEMBERS = frozenset(
+    {"constructor", "prototype", "toString", "toJSON", "valueOf", "length", "name", "call", "apply", "bind", "mro"}
 )
 
 
@@ -282,66 +334,103 @@ def holds_word(text: str, name: str) -> bool:
     return re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text) is not None
 
 
-def opens_names(rel: str, text: str) -> str | None:
-    """Why the file may have names that do not appear in it as words: a star re-export, a module
-    ``__getattr__`` or names set at run time in Python; ``export *`` or a ``require`` re-export in
-    JavaScript and TypeScript."""
-    pattern = _PY_OPEN_RE if rel.endswith(_PYTHON_SUFFIXES) else _JS_OPEN_RE
-    match = pattern.search(text)
-    if match is None:
-        return None
-    return f"{rel} may bind names it does not spell out ({match.group(0).strip()})"
+def _literal_object(rest: str) -> bool:
+    """Whether ``rest`` starts with an object literal with neither a spread nor a computed key."""
+    depth = 0
+    for index, char in enumerate(rest):
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                body = rest[1:index]
+                return "..." not in body and _COMPUTED_KEY_RE.search(body) is None
+    return False
 
 
-def inherits(rel: str, text: str, parents: Sequence[str]) -> str | None:
-    """The first class of ``parents`` (the qualifiers of a claimed name) that the file declares
-    with a base class: it may inherit the name without spelling it."""
-    for parent in parents:
-        name = re.escape(parent)
-        if rel.endswith(_PYTHON_SUFFIXES):
-            declared = re.search(rf"^[ \t]*class[ \t]+{name}[ \t]*\([ \t\n]*[^)\s]", text, re.MULTILINE)
-        else:
-            declared = re.search(rf"\bclass[ \t]+{name}\b[^{{;]*\bextends\b", text)
-        if declared is not None:
-            return f"{parent} has a base class in {rel}, which may supply the name"
+def _commonjs_open(text: str) -> str | None:
+    for match in _COMMONJS_ASSIGN_RE.finditer(text):
+        rest = text[match.end() :]
+        if not (rest.startswith("{") and _literal_object(rest)):
+            return f"{match.group(0).strip()} {rest[:20].strip()}"
     return None
 
 
-Binding = Literal["defined", "re-exported", "none"]
+def opens_names(rel: str, text: str) -> str | None:
+    """Why the file may have names that do not appear in it as words.
+
+    Python: a star import, a module ``__getattr__``, names set at run time (``globals()``,
+    ``locals()``, ``vars()``, ``exec``, ``setattr``, ``__dict__``) or the module replaced
+    (``sys.modules[...]``). JavaScript and TypeScript: ``export *``, ``export default`` (the
+    doc's name for it need not be spelled), ``export { x as default }``, ``export =``,
+    ``exports.default``, a ``module.exports`` or ``exports`` assignment that is not an object
+    literal giving its names one by one (a spread, a computed key, ``require(...)``), a computed
+    ``exports[...]``, ``Object.assign`` onto ``exports`` or a prototype, ``Object.defineProperty``
+    with a computed name, compiled re-exports (``__exportStar``), a computed property of
+    ``globalThis``, ``window``, ``global``, ``self`` or ``this``, a ``Proxy``, ``eval`` and
+    ``new Function``."""
+    if rel.endswith(_PYTHON_SUFFIXES):
+        match = _PY_OPEN_RE.search(text)
+        found = match.group(0).strip() if match is not None else None
+    else:
+        match = _JS_OPEN_RE.search(text)
+        found = match.group(0).strip() if match is not None else _commonjs_open(text)
+    return None if found is None else f"{rel} may bind names it does not spell out ({found})"
 
 
-def python_binding(rel: str, text: str, name: str) -> Binding | None:
-    """What the Python file binds ``name`` as, at any depth: ``defined`` (a def, class, assignment,
-    parameter, loop, ``with`` or ``except`` target, ``global``, type parameter or attribute store),
-    ``re-exported`` (``import x as x``, or ``name`` as a string, as in ``__all__``), else ``none``
-    (only imported without an alias of the same name, used, or in a comment). None when the file does
-    not parse."""
+def _runs_call(body: Sequence[ast.stmt]) -> bool:
+    for stmt in body:
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+            return True
+        if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            continue
+        nested = [getattr(stmt, field, None) for field in ("body", "orelse", "finalbody")]
+        nested += [handler.body for handler in getattr(stmt, "handlers", ())]
+        nested += [case.body for case in getattr(stmt, "cases", ())]
+        if any(isinstance(block, list) and _runs_call(block) for block in nested):
+            return True
+    return False
+
+
+def calls_at_import(rel: str, text: str) -> str | None:
+    """Why a Python module may gain names from a call it makes on import: a top-level expression
+    statement that calls something (pytest-bdd's ``scenarios("x.feature")`` creates the test
+    functions of its feature files). A module that does not parse counts as one."""
     try:
         tree = ast.parse(text, filename=rel)
     except PARSE_ERRORS:
-        return None
-    exported = False
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.ExceptHandler):
-            defined = node.name == name
-        elif isinstance(node, ast.Name):
-            defined = node.id == name and not isinstance(node.ctx, ast.Load)
-        elif isinstance(node, ast.Attribute):
-            defined = node.attr == name and isinstance(node.ctx, ast.Store)
-        elif isinstance(node, ast.arg):
-            defined = node.arg == name
-        elif isinstance(node, ast.Global | ast.Nonlocal):
-            defined = name in node.names
-        elif isinstance(node, ast.MatchAs | ast.MatchStar | ast.TypeVar | ast.ParamSpec | ast.TypeVarTuple):
-            defined = node.name == name
-        elif isinstance(node, ast.MatchMapping):
-            defined = node.rest == name
-        else:
-            defined = False
-            if isinstance(node, ast.alias):
-                exported = exported or (node.asname == name and node.name == name)
-            elif isinstance(node, ast.Constant):
-                exported = exported or node.value == name
-        if defined:
-            return "defined"
-    return "re-exported" if exported else "none"
+        return f"{rel} cannot be parsed"
+    if _runs_call(tree.body):
+        return f"{rel} calls something at import, which may create the test or name"
+    return None
+
+
+def implicit_member(name: str) -> bool:
+    """Whether every class or module has the last identifier of ``name`` without spelling it: a
+    dunder, or (qualified) a member of every JavaScript object or Python class."""
+    last = last_identifier(name)
+    return (last.startswith("__") and last.endswith("__")) or (last != name and last in _OBJECT_MEMBERS)
+
+
+def _plain_class(rel: str, text: str, name: str) -> bool:
+    if rel.endswith(_PYTHON_SUFFIXES):
+        try:
+            tree = ast.parse(text, filename=rel)
+        except PARSE_ERRORS:
+            return False
+        classes = [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == name]
+        return bool(classes) and all(not (c.bases or c.keywords or c.decorator_list) for c in classes)
+    headers = re.findall(rf"\bclass[ \t]+{re.escape(name)}\b[^{{;]*\{{", text)
+    decorated = re.search(r"^[ \t]*@[A-Za-z_]", text, re.MULTILINE) is not None
+    return bool(headers) and not decorated and not any(re.search(r"\bextends\b", header) for header in headers)
+
+
+def qualifier_open(rel: str, text: str, qualifiers_of: Sequence[str]) -> str | None:
+    """The first qualifier of a dotted name (``utils`` in ``utils.helper``, ``Version`` in
+    ``Version.__le__``) that occurs in the file without being a class the file defines with no base
+    class, decorator or ``extends``: an imported module, an alias or a decorated class may supply the
+    name without the file spelling it."""
+    for qualifier in qualifiers_of:
+        if holds_word(text, qualifier) and not _plain_class(rel, text, qualifier):
+            return f"{qualifier} in {rel} is not a plain class it defines, so it may supply the name"
+    return None

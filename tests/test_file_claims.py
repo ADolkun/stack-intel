@@ -15,6 +15,7 @@ import pytest
 from doc_config import doc_config
 from fake_repo_files import repo_files_on_disk
 
+from stack_intel import doc_queries
 from stack_intel import markdown_facts as mf
 from stack_intel.doc_refs import DocReport, build_report
 from stack_intel.doc_rules import path_variants, split_path_token
@@ -141,7 +142,7 @@ def test_a_claim_carries_the_line_of_its_path_and_its_sentence_and_headings() ->
     ).file_claims
     assert (claim.line, claim.headings, claim.context) == (6, ("Guide", "Layout"), "prose")
     assert claim.sentence == "First sentence. The class `Settings` lives in `app/config.py`."[len("First sentence. ") :]
-    assert claim.text == "Settings lives in app/config.py"
+    assert claim.text == "`Settings` lives in `app/config.py`"
 
 
 # ── Failing claims ───────────────────────────────────────────────────────
@@ -161,7 +162,7 @@ def test_a_name_pointed_at_the_wrong_file_fails_with_where_it_is(tmp_path: Path)
     assert ref.defined_in == ("app/core/workspace.py:1",)
     (finding,) = [f for f in result.findings() if f.kind == "file_claim"]
     assert finding.message == (
-        "name not in the file the doc names: resolve_workspace lives in app/api/accounts.py "
+        "name not in the file the doc names: `resolve_workspace` lives in `app/api/accounts.py` "
         "(app/api/accounts.py does not contain resolve_workspace)"
     )
 
@@ -176,27 +177,20 @@ def test_a_node_id_for_a_test_that_is_gone_fails(tmp_path: Path) -> None:
     assert refs["tests/test_x.py::test_y"].status == "ok"
 
 
-def test_a_file_that_only_imports_or_uses_the_name_does_not_define_it(tmp_path: Path) -> None:
+def test_a_file_that_imports_or_uses_the_name_is_ok_since_the_doc_may_mean_what_it_exposes(tmp_path: Path) -> None:
     files = {
-        "app/api/views.py": "from app.core.workspace import resolve_workspace\n\n\ndef view():\n    return resolve_workspace()\n"
+        "app/api/views.py": "from app.core.workspace import resolve_workspace\n\n\ndef view():\n    return resolve_workspace()\n",
+        "app/api/deps.py": "from fastapi import Depends\n\nx = Depends(resolve_workspace)\n",
+        "tests/test_imported.py": "from tests.helpers import test_login\n",
     }
-    found = claims(tmp_path, "`resolve_workspace` lives in `app/api/views.py`.\n", files)
-    assert found == [
-        (
-            "resolve_workspace lives in app/api/views.py",
-            "wrong_file",
-            "app/api/views.py imports or uses resolve_workspace but does not define it",
-        )
-    ]
+    doc = """\
+    Import `app/api/views.py:resolve_workspace`.
 
+    `resolve_workspace` is declared in `app/api/deps.py` as a dependency.
 
-def test_an_import_only_file_with_no_definition_anywhere_is_not_checked(tmp_path: Path) -> None:
-    files = {"app/api/views.py": "from fastapi import Depends\n\nx = Depends\n"}
-    (found,) = claims(tmp_path, "`Depends` lives in `app/api/views.py`.\n", files)
-    assert found[1:] == (
-        "not_checked",
-        "app/api/views.py imports or uses Depends but does not define it, and no definition of it is indexed elsewhere",
-    )
+    `tests/test_imported.py::test_login` is collected by pytest.
+    """
+    assert statuses(tmp_path, doc, files) == ["ok", "ok", "ok"]
 
 
 @pytest.mark.parametrize(
@@ -402,7 +396,7 @@ def test_an_inherited_test_method_is_not_checked_but_a_class_without_a_base_is(t
         (
             "tests/test_child.py::TestB::test_inherited",
             "not_checked",
-            "TestB has a base class in tests/test_child.py, which may supply the name",
+            "TestB in tests/test_child.py is not a plain class it defines, so it may supply the name",
         ),
         ("tests/test_child.py::TestB::test_own", "ok", "tests/test_child.py mentions test_own"),
         (
@@ -411,9 +405,9 @@ def test_an_inherited_test_method_is_not_checked_but_a_class_without_a_base_is(t
             "tests/test_plain.py does not contain test_inherited",
         ),
         (
-            "Box.grow lives in web/box.ts",
+            "`Box.grow` lives in `web/box.ts`",
             "not_checked",
-            "Box has a base class in web/box.ts, which may supply the name",
+            "Box in web/box.ts is not a plain class it defines, so it may supply the name",
         ),
     ]
 
@@ -524,6 +518,197 @@ def test_a_placeholder_or_an_example_is_never_a_finding(tmp_path: Path, claim: s
     assert "wrong_file" not in statuses(tmp_path, claim + "\n", {"app/example.py": "x = 1\n"})
 
 
+# ── Closed files: a name's absence proves nothing in a file that can expose names it does not spell ──
+
+
+def _only_status(tmp_path: Path, doc: str, files: Mapping[str, str]) -> tuple[str, str | None]:
+    ((_, status, detail),) = claims(tmp_path, doc, files)
+    return status, detail
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'from pytest_bdd import scenarios\n\nscenarios("features/login.feature")\n',
+        'import pytest_bdd\n\nif True:\n    pytest_bdd.scenarios("features/login.feature")\n',
+        "try:\n    register()\nexcept ImportError:\n    pass\n",
+        "this is not python (\n",
+    ],
+)
+def test_a_node_id_in_a_module_that_calls_something_at_import_is_not_checked(tmp_path: Path, source: str) -> None:
+    status, detail = _only_status(
+        tmp_path, "`tests/test_login.py::test_successful_login`\n", {"tests/test_login.py": source}
+    )
+    assert status == "not_checked"
+    assert "at import" in (detail or "") or "cannot be parsed" in (detail or "")
+
+
+def test_a_node_id_in_a_module_with_no_call_at_import_still_fails(tmp_path: Path) -> None:
+    source = "import pytest\n\nX = make()\n\n\ndef test_a():\n    scenarios()\n"
+    assert (
+        _only_status(tmp_path, "`tests/test_login.py::test_gone`\n", {"tests/test_login.py": source})[0] == "wrong_file"
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "export default function Page() {\n  return null\n}\n",
+        "export default () => null\n",
+        "function Page() {}\nexport { Page as default }\n",
+        "export { default } from './page'\n",
+        "const Page = 1\nexport = Page\n",
+        "exports.default = Page\n",
+    ],
+)
+def test_a_default_export_may_be_the_name_the_doc_gives_it(tmp_path: Path, source: str) -> None:
+    status, detail = _only_status(
+        tmp_path, "`Dashboard` is defined in `web/pages/dashboard.tsx`.\n", {"web/pages/dashboard.tsx": source}
+    )
+    assert status == "not_checked"
+    assert "may bind names it does not spell out" in (detail or "")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "module.exports = { ...require('./parser') }\n",
+        "const users = require('./users');\nmodule.exports = users;\n",
+        "Object.assign(module.exports, require('./parser'))\n",
+        "Object.assign(exports, require('./parser'))\n",
+        "for (const k of keys) exports[k] = 1\n",
+        "module.exports = { [name]: 1 }\n",
+        "exports = module.exports = fn\n",
+        "Object.defineProperty(exports, key, { value: 1 })\n",
+        "__exportStar(require('./parser'), exports)\n",
+        "window[name] = 1\n",
+        "class A { constructor() { this[key] = 1 } }\n",
+        "module.exports = new Proxy({}, {})\n",
+    ],
+)
+def test_a_commonjs_module_that_may_export_unspelled_names_is_not_checked(tmp_path: Path, source: str) -> None:
+    status, detail = _only_status(tmp_path, "`parseFile` is defined in `lib/index.js`.\n", {"lib/index.js": source})
+    assert status == "not_checked"
+    assert "may bind names it does not spell out" in (detail or "")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "module.exports = { a, b: 2, c() {} }\n",
+        "exports.a = 1\nexports.b = 2\n",
+        "module.exports = {\n  a: require('./a'),\n}\n",
+        "export const a = 1\nexport function b() {}\n",
+    ],
+)
+def test_a_commonjs_or_es_module_that_names_its_exports_one_by_one_is_closed(tmp_path: Path, source: str) -> None:
+    assert (
+        _only_status(tmp_path, "`parseFile` is defined in `lib/index.js`.\n", {"lib/index.js": source})[0]
+        == "wrong_file"
+    )
+
+
+@pytest.mark.parametrize(
+    ("doc", "rel", "source"),
+    [
+        (
+            "`api.listAll` is defined in `web/api.ts`.",
+            "web/api.ts",
+            "import * as client from './client'\nexport const api = client\n",
+        ),
+        ("`utils.helper` is defined in `app/main.py`.", "app/main.py", "from app import utils\n\nx = 1\n"),
+        ("`api.helper` is defined in `app/main.py`.", "app/main.py", "import app.api as api\n\nx = 1\n"),
+        ("`Box.grow` is defined in `app/main.py`.", "app/main.py", "class Box(Base):\n    pass\n"),
+        ("`Box.grow` is defined in `web/box.ts`.", "web/box.ts", "@Component()\nclass Box {\n  size() {}\n}\n"),
+        ("`Box.grow` is defined in `app/main.py`.", "app/main.py", "Box = make_box()\n"),
+    ],
+)
+def test_a_qualifier_that_is_not_a_plain_class_of_the_file_may_supply_the_name(
+    tmp_path: Path, doc: str, rel: str, source: str
+) -> None:
+    status, detail = _only_status(tmp_path, doc + "\n", {rel: source})
+    assert status == "not_checked"
+    assert "is not a plain class it defines" in (detail or "")
+
+
+def test_a_qualifier_that_is_a_plain_class_of_the_file_is_closed_and_one_that_is_absent_too(tmp_path: Path) -> None:
+    doc = "`Box.grow` is defined in `app/main.py`.\n\n`Cart.grow` is defined in `app/main.py`.\n"
+    files = {"app/main.py": "class Box:\n    def size(self):\n        pass\n"}
+    assert [status for _, status, _ in claims(tmp_path, doc, files)] == ["wrong_file", "wrong_file"]
+
+
+@pytest.mark.parametrize(
+    ("doc", "rel", "source"),
+    [
+        (
+            "`Version.__le__` is defined in `app/v.py`.",
+            "app/v.py",
+            "import functools\n\n\n@functools.total_ordering\nclass Version:\n    def __lt__(self, o):\n        return 1\n",
+        ),
+        (
+            "`Point.__init__` is defined in `app/p.py`.",
+            "app/p.py",
+            "from dataclasses import dataclass\n\n\n@dataclass\nclass Point:\n    x: int\n",
+        ),
+        ("`Point.size` is defined in `app/p.py`.", "app/p.py", "@dataclass\nclass Point:\n    x: int\n"),
+        ("`Plain.__len__` is defined in `app/p.py`.", "app/p.py", "class Plain:\n    pass\n"),
+        ("`__repr__` is defined in `app/p.py`.", "app/p.py", "class Plain:\n    pass\n"),
+        ("`Box.constructor` is defined in `web/box.ts`.", "web/box.ts", "class Box {\n  size() {}\n}\n"),
+    ],
+)
+def test_a_decorated_class_and_the_members_every_class_has_are_not_checked(
+    tmp_path: Path, doc: str, rel: str, source: str
+) -> None:
+    assert _only_status(tmp_path, doc + "\n", {rel: source})[0] == "not_checked"
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        "See `app/api/accounts.py:L1`.",
+        "See `app/api/accounts.py:L12C3`.",
+        "See `app/api/accounts.py:L1-L5`.",
+        "See `app/api/accounts.py#L1`.",
+    ],
+)
+def test_a_line_anchor_is_no_name(doc: str) -> None:
+    assert forms(doc) == []
+
+
+def test_a_name_that_is_an_import_is_still_a_name_for_a_line_that_is_not_an_anchor() -> None:
+    assert forms("See `app/api/accounts.py:Lx`.") == [("node_id", "Lx", "app/api/accounts.py")]
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        "`resolve_workspace` lives in `app/api/accounts.py` or `app/core/workspace.py`, depending on the version.",
+        "`resolve_workspace` lives in `app/api/accounts.py`, next to `app/core/workspace.py`.",
+        "`resolve_workspace` is defined in `app/api/accounts.py`; where exactly depends on the app.",
+    ],
+)
+def test_a_sentence_with_alternatives_is_not_checked(tmp_path: Path, doc: str) -> None:
+    status, detail = _only_status(tmp_path, doc + "\n", {})
+    assert status == "not_checked"
+    assert "may not mean this file alone" in (detail or "")
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        "It differs per app, e.g. `resolve_workspace` lives in `app/api/accounts.py`.",
+        "Some projects (i.e. `resolve_workspace` is defined in `app/api/accounts.py`) do it.",
+    ],
+)
+def test_an_abbreviation_does_not_end_the_sentence_that_hedges_the_claim(tmp_path: Path, doc: str) -> None:
+    assert _only_status(tmp_path, doc + "\n", {})[0] == "not_checked"
+
+
+def test_a_node_id_beside_another_node_id_is_still_checked(tmp_path: Path) -> None:
+    doc = "`tests/test_x.py::test_gone` and `tests/test_x.py::test_other`.\n"
+    assert statuses(tmp_path, doc) == ["wrong_file", "wrong_file"]
+
+
 # ── Settling, ignoring and counting ──────────────────────────────────────
 
 
@@ -531,7 +716,7 @@ def test_an_ignore_entry_of_kind_file_claim_settles_a_wrong_file(tmp_path: Path)
     entry = {
         "file": "docs/a.md",
         "kind": "file_claim",
-        "text": "resolve_workspace lives in app/api/accounts.py",
+        "text": "`resolve_workspace` lives in `app/api/accounts.py`",
         "reason": "the doc is right: a wrapper there",
     }
     result = report(
@@ -540,6 +725,44 @@ def test_an_ignore_entry_of_kind_file_claim_settles_a_wrong_file(tmp_path: Path)
     (ref,) = [r for r in result.docs["docs/a.md"].references if r.kind == "file_claim"]
     assert ref.status == "ignored"
     assert [f for f in result.findings() if f.kind in ("file_claim", "ignore")] == []
+
+
+def test_a_claim_text_is_the_docs_own_slice_from_backtick_to_backtick(tmp_path: Path) -> None:
+    doc = "The class `resolve_workspace`  is   defined in `./app/api/accounts.py` today.\n\n`tests/test_x.py::test_gone`.\n"
+    found = claims(tmp_path, doc)
+    assert [text for text, _, _ in found] == [
+        "`resolve_workspace` is defined in `./app/api/accounts.py`",
+        "tests/test_x.py::test_gone",
+    ]
+
+
+def test_an_ignore_entry_copied_from_the_doc_line_settles_the_claim_whatever_its_spacing(tmp_path: Path) -> None:
+    doc = "`resolve_workspace`  is defined in `./app/api/accounts.py`.\n"
+    entries = [
+        {"file": "docs/a.md", "kind": "file_claim", "reason": "r", "text": text}
+        for text in (
+            "`resolve_workspace`  is defined in `./app/api/accounts.py`",
+            "`resolve_workspace` is defined in `./app/api/accounts.py`",
+        )
+    ]
+    for entry in entries:
+        result = report(tmp_path, {"docs/a.md": doc, **SOURCES}, ignore=[entry])
+        (ref,) = [r for r in result.docs["docs/a.md"].references if r.kind == "file_claim"]
+        assert ref.status == "ignored"
+        assert [f for f in result.findings() if f.kind in ("file_claim", "ignore")] == []
+
+
+def test_a_file_query_lists_a_claim_under_the_file_it_names(tmp_path: Path) -> None:
+    result = report(tmp_path, {"docs/a.md": "`resolve_workspace` lives in `app/api/accounts.py`.\n", **SOURCES})
+    found = doc_queries.doc_refs_lookup(result, file="app/api/accounts.py", limit=None)
+    assert found.mentions is not None
+    assert [(r["kind"], r["text"]) for r in found.mentions.items] == [
+        ("file_claim", "`resolve_workspace` lives in `app/api/accounts.py`"),
+        ("path", "app/api/accounts.py"),
+    ]
+    other = doc_queries.doc_refs_lookup(result, file="app/core/workspace.py", limit=None)
+    assert other.mentions is not None
+    assert "file_claim" not in {r["kind"] for r in other.mentions.items}
 
 
 def test_a_claim_adds_no_symbol_or_path_reference_of_its_own(tmp_path: Path) -> None:

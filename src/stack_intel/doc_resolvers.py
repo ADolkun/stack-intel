@@ -29,14 +29,17 @@ from stack_intel.code_words import BUILTIN_WORDS, CodeWords, ModuleBindings, bou
 from stack_intel.definition_files import Unreadable
 from stack_intel.doc_claims import (
     STRONG_FORMS,
+    Prose,
+    calls_at_import,
     history_doc,
     holds_word,
-    inherits,
+    implicit_member,
     is_claim_file,
     last_identifier,
     opens_names,
-    python_binding,
+    qualifier_open,
     qualifiers,
+    sentence_alternatives,
     sentence_doubt,
 )
 from stack_intel.doc_commands import PACKAGE_MANIFEST, PACKAGE_RUNNERS, UNKNOWN_DIR, CommandMention, command_directories
@@ -378,6 +381,7 @@ class _DefinitionFiles(NamedTuple):
 _MAKEFILE_SOURCE_NAMES = frozenset(
     {
         "configure",
+        "Makevars",
         "configure.ac",
         "configure.in",
         "configure.sh",
@@ -392,7 +396,7 @@ _MAKEFILE_SOURCE_NAMES = frozenset(
         "premake5.lua",
     }
 )
-_MAKEFILE_SOURCE_PREFIXES = ("Makefile.", "makefile.", "GNUmakefile.")
+_MAKEFILE_SOURCE_PREFIXES = ("Makefile.", "makefile.", "GNUmakefile.", "Makevars.")
 _MAKEFILE_SOURCE_SUFFIXES = (".mk", ".pro", ".cmake")
 
 
@@ -955,12 +959,12 @@ _SHOWN_DEFINITIONS = 3
 class FileClaimResolver:
     """A doc saying a name is in a file (``FileClaim``). Only the strong wordings can fail, and
     only on a proof: the path names one tracked Python, TypeScript or JavaScript file, the
-    name's last identifier does not occur in it as a whole word, and nothing says the file may
-    bind names it does not spell out (a star re-export, a module ``__getattr__``, names set at
-    run time, a base class the name may come from). A sentence that denies the claim, puts it in the
-    past or in a condition, or speaks of another repository, a decision record's context or a
-    history section is ``not_checked``, as is a path that is not exactly one file. Where the name
-    is defined elsewhere, the finding says where."""
+    name's last identifier does not occur in it as a whole word, and the file is closed
+    (``doc_claims.opens_names`` and the rules next to it list what can expose a name the file does
+    not spell). A sentence that denies the claim, puts it in the past or in a condition, offers
+    other files, or speaks of another repository, a decision record's context or a history
+    section is ``not_checked``, as is a path that is not exactly one file. Where the name is
+    defined elsewhere, the finding says where."""
 
     def __init__(self, ctx: ResolutionContext, texts: TextReader, remotes: RemotesReader = frozenset) -> None:
         self.ctx = ctx
@@ -989,6 +993,8 @@ class FileClaimResolver:
             return unchecked("the sentence links to another repository")
         if (word := sentence_doubt(claim.sentence)) is not None:
             return unchecked(f"the sentence says {word!r}: it may not state where the name is now")
+        if (why := sentence_alternatives(claim.sentence, claim.path)) is not None:
+            return unchecked(f"{why}: it may not mean this file alone")
         if (why := history_doc(doc, claim.headings)) is not None:
             return unchecked(f"{why}: it may describe what was or what is planned")
         found, why_not = self._locate(doc, claim.path)
@@ -1005,22 +1011,19 @@ class FileClaimResolver:
             return unchecked(f"{found} cannot be read as text")
         draft.target = f"{found}::{last}"
         if holds_word(text, last):
-            if not found.endswith((".py", ".pyi")) or python_binding(found, text, last) != "none":
-                return draft.set("ok", f"{found} mentions {last}")
-            if posixpath.basename(found) == "__init__.py":
-                return unchecked(f"{found} may re-export {last}")
-            detail = f"{found} imports or uses {last} but does not define it"
-        else:
-            detail = f"{found} does not contain {last}"
-            if (why := opens_names(found, text)) is not None:
-                return unchecked(why)
-        if (why := inherits(found, text, qualifiers(claim.name))) is not None:
+            return draft.set("ok", f"{found} mentions {last}")
+        detail = f"{found} does not contain {last}"
+        closed_by = (
+            opens_names(found, text),
+            calls_at_import(found, text) if claim.form == "node_id" and found.endswith((".py", ".pyi")) else None,
+            f"every class or module has {last} without spelling it" if implicit_member(claim.name) else None,
+            qualifier_open(found, text, qualifiers(claim.name)),
+        )
+        if (why := next((reason for reason in closed_by if reason is not None), None)) is not None:
             return unchecked(why)
         elsewhere = sorted(
             {row.location for row in self.ctx.by_name.get(last, ()) if row.scope != "local" and row.file != found}
         )
-        if not elsewhere and holds_word(text, last):
-            return unchecked(f"{detail}, and no definition of it is indexed elsewhere")
         draft.defined_in = tuple(elsewhere)
         return draft.set("wrong_file", detail)
 
@@ -1736,8 +1739,10 @@ class CommandResolver:
         npmrc: NpmrcReader,
         workspaces: WorkspacesReader,
         pyproject: PyprojectReader,
+        remotes: RemotesReader = frozenset,
     ) -> None:
         self.ctx = ctx
+        self.remotes = remotes
         self.scripts = scripts
         self.make = make
         self.mise = mise
@@ -1749,7 +1754,9 @@ class CommandResolver:
         self._tasks: dict[tuple[str, frozenset[str]], _Tasks] = {}
         self._folded: dict[str, str] | None = None
 
-    def command(self, doc: str, mention: CommandMention, line: int, context: str) -> Draft | None:
+    def command(
+        self, doc: str, mention: CommandMention, line: int, context: str, prose: Prose | None = None
+    ) -> Draft | None:
         draft = Draft(doc, line, "command", mention.text, context)
         if mention.verdict == "skipped":
             return draft.set("skipped", mention.reason, checked=False)
@@ -1767,7 +1774,7 @@ class CommandResolver:
             return self._script(draft, mention)
         if mention.runner == "make":
             if not self.ctx.makefiles:
-                return self._without_makefile(draft, mention)
+                return self._without_makefile(draft, mention, prose)
             return self._target(draft, mention)
         if not self.ctx.mise_configs and not self.ctx.mise_task_files:
             return draft.set("not_checked", "the repository has no mise config", checked=False)
@@ -2113,12 +2120,13 @@ class CommandResolver:
             members.append(_Member(directory, manifest, info.name, scripts))
         return _Root(root, tuple(members))
 
-    def _without_makefile(self, draft: Draft, mention: CommandMention) -> Draft:
+    def _without_makefile(self, draft: Draft, mention: CommandMention, prose: Prose | None) -> Draft:
         """``make X`` in a repository with no tracked makefile. An agent file tells the agent what
         to run in this repository, and make reads no makefile above the directory it runs in, so
         there the goal is ``missing``: unless the doc may generate a makefile or something may
         satisfy the goal without one (a file or directory of that name, or a source such as
-        ``X.c``, which make's built-in rules build). Any other doc may describe another project."""
+        ``X.c``, which make's built-in rules build), or the sentence makes the command a condition,
+        an example, a denial or another repository's. Any other doc may describe another project."""
         ctx = self.ctx
         detail = "the repository has no makefile"
         if draft.doc not in ctx.config.agent_files:
@@ -2141,10 +2149,22 @@ class CommandResolver:
             return draft.set(
                 "not_checked", f"{source} exists, so make may build or skip {name} without a makefile", checked=False
             )
+        if prose is not None and (why := self._not_a_statement(prose)) is not None:
+            return draft.set("not_checked", why, checked=False)
         missed = self._unproven(draft, mention, name, detail)
         if missed.status != "missing":
             return missed
         return mark_missing(ctx, missed, [posixpath.join(d, n) for d in places for n in MAKEFILE_NAMES], detail)
+
+    def _not_a_statement(self, prose: Prose) -> str | None:
+        """Why the sentence of a command does not tell the reader to run it here: a doubt word
+        (a condition, an example, a denial, a past or another repository) or a link to another
+        repository."""
+        if (word := sentence_doubt(prose.sentence)) is not None:
+            return f"the sentence says {word!r}: it may not tell the reader to run this here"
+        if other_repository("", prose.links, self.remotes):
+            return "the sentence links to another repository"
+        return None
 
     def _goal_source(self, name: str) -> str | None:
         """A git-visible file or directory make may satisfy the goal ``name`` from with no makefile:

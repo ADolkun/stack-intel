@@ -56,7 +56,9 @@ from stack_intel.code_words import (
     module_bindings,
     package_bindings_from_bytes,
 )
+from stack_intel.config import DocIgnore
 from stack_intel.definition_files import Unreadable, unreadable
+from stack_intel.doc_claims import Prose
 from stack_intel.doc_commands import (
     PACKAGE_MANIFEST,
     CommandMention,
@@ -427,22 +429,24 @@ class DocIndex:
 _CREATING_LEAD_RE = re.compile(r"\b(?:creat|writ|sav|add|mak|generat|touch|scaffold|copy|download|new|nam|call)")
 
 
-def _command_mentions(facts: DocFacts) -> list[tuple[CommandMention, int, str]]:
-    """Every command mention of a doc as ``(mention, line, context)``, read in
+def _command_mentions(facts: DocFacts) -> list[tuple[CommandMention, int, str, Prose]]:
+    """Every command mention of a doc as ``(mention, line, context, prose)``, read in
     document order so each is told what the doc has created before it, in any
     section: a tutorial's later step runs what an earlier one made."""
     created = Creations()
     reads: list[tuple[int, CodeSpan | Fence]] = [(span.line, span) for span in facts.code_spans]
     reads.extend((fence.line, fence) for fence in facts.fences if is_shell_fence(fence.info))
-    found: list[tuple[CommandMention, int, str]] = []
+    found: list[tuple[CommandMention, int, str, Prose]] = []
     for _, read in sorted(reads, key=lambda item: item[0]):
         if isinstance(read, Fence):
+            intro = Prose(read.intro, read.intro_links)
             found.extend(
-                (mention, read.content_line + offset, "fence")
+                (mention, read.content_line + offset, "fence", intro)
                 for offset, mention in fence_command_mentions(read.lines, created)
             )
             continue
-        found.extend((mention, read.line, read.context) for mention in command_mentions(read.text, created))
+        prose = Prose(read.sentence, read.links_before)
+        found.extend((mention, read.line, read.context, prose) for mention in command_mentions(read.text, created))
         if " " not in read.text and _CREATING_LEAD_RE.search(read.lead):
             created.add_path(read.text)
     return found
@@ -524,6 +528,7 @@ class _Run:
             self.npmrc_if_present,
             self.package_workspaces,
             self.pyproject_scripts,
+            self.remotes,
         )
 
     # Inputs ----------------------------------------------------------------
@@ -882,7 +887,9 @@ class _Run:
             out.extend(self.claims.claim(doc, claim, facts.external_host_at(claim.line)) for claim in facts.file_claims)
         if "commands" in checks:
             found = _command_mentions(facts)
-            drafts = (self.commands.command(doc, mention, line, context) for mention, line, context in found)
+            drafts = (
+                self.commands.command(doc, mention, line, context, prose) for mention, line, context, prose in found
+            )
             out.extend(draft for draft in drafts if draft is not None)
         return out
 
@@ -999,6 +1006,14 @@ class _Run:
 
     # Ignore entries --------------------------------------------------------
 
+    @staticmethod
+    def _names(entry: DocIgnore, draft: Draft) -> bool:
+        """Whether the entry's text is the draft's, as written; a file claim is also matched with
+        its whitespace runs folded, as the report writes it."""
+        if entry.text in (draft.text, draft.raw_text):
+            return True
+        return draft.kind == "file_claim" and " ".join(entry.text.split()) == draft.text
+
     def _apply_ignores(self, drafts: Mapping[str, list[Draft]]) -> list[ConfigFinding]:
         """Mark failing references an entry names as ``ignored``. An entry is
         used when it names a failing reference, or one that could not be
@@ -1009,7 +1024,7 @@ class _Run:
         for index, entry in enumerate(self.config.ignore):
             used = False
             for draft in drafts.get(entry.file, ()):
-                if draft.kind != entry.kind or entry.text not in (draft.text, draft.raw_text):
+                if draft.kind != entry.kind or not self._names(entry, draft):
                     continue
                 if draft.status in BROKEN_STATUSES:
                     draft.set("ignored", f"ignored ({draft.status}): {entry.reason}", checked=False)
