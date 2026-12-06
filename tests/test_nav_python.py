@@ -7,6 +7,7 @@ one for these tests; the product has no such switch.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import os
@@ -346,6 +347,13 @@ def test_two_plain_functions_of_one_name_are_not_a_group(case: Callable[[str], P
 def test_a_decorator_named_overload_that_is_not_typings_groups_nothing(case: Callable[[str], Path], name: str) -> None:
     answer = asker(case("lookalikes"))(name)
     assert answer.status == "ambiguous" and len(answer.candidates) == 2
+
+
+@pytest.mark.parametrize("star", ["from lib.fake import *", "from .fake import *"])
+def test_a_star_import_from_another_module_may_rebind_overload(star: str) -> None:
+    assert nav_python._overload_names(ast.parse("from typing import overload\n")) == ({"overload"}, set())
+    assert nav_python._overload_names(ast.parse(f"from typing import overload\n{star}\n")) == (set(), set())
+    assert nav_python._overload_names(ast.parse("import typing as t\nfrom typing import *\n")) == (set(), {"t"})
 
 
 def test_typings_overload_under_another_name_groups(case: Callable[[str], Path]) -> None:

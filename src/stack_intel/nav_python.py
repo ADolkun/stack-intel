@@ -567,12 +567,15 @@ _TYPING = ("typing", "typing_extensions")
 def _overload_names(tree: ast.Module) -> tuple[set[str], set[str]]:
     """The names that mean ``typing.overload`` in the module, and the names that mean the ``typing``
     module (or ``typing_extensions``). A name the module binds in any other way, in any scope, is
-    left out: a group joined on a decorator that only looks like ``overload`` would prove wrong sites."""
+    left out: a group joined on a decorator that only looks like ``overload`` would prove wrong sites.
+    A star import from another module may bind any name, so with one there are none."""
     functions: set[str] = set()
     modules: set[str] = set()
     other: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
+            if any(alias.name == "*" for alias in node.names) and not (node.level == 0 and node.module in _TYPING):
+                return set(), set()
             for alias in node.names:
                 typed = node.level == 0 and node.module in _TYPING and alias.name == "overload"
                 (functions if typed else other).add(alias.asname or alias.name)
