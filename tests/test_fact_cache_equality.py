@@ -433,6 +433,24 @@ def test_a_doc_without_a_symbol_span_is_checked_without_the_symbol_table(checkou
     assert counts.python_indexes > 0
 
 
+def test_a_scoped_check_gives_a_file_claim_the_symbol_table_its_fix_names(checkout: Checkout) -> None:
+    doc = "docs/claims.md"
+    checkout.write(
+        doc,
+        "# Claims\n\n`backend/service_backend/api/extra.py::delete_item` and "
+        "`backend/service_backend/api/extra.py::ItemStore.load`.\n",
+    )
+    git(checkout.root, "add", "-A")
+    with checkout.process(store=False) as runtime:
+        full = runtime.get_doc_report().report
+    claims = [ref for ref in full.docs[doc].references if ref.kind == "file_claim"]
+    assert [(ref.status, bool(ref.defined_in)) for ref in claims] == [("wrong_file", True), ("wrong_file", True)]
+    with checkout.process(store=False) as runtime:
+        scoped = runtime.get_doc_report([doc]).report
+    assert scoped.docs[doc] == full.docs[doc]
+    assert scoped.symbols != ()
+
+
 def test_a_scoped_check_names_a_file_that_is_not_checked(checkout: Checkout) -> None:
     result = checkout.check("backend/service_backend/main.py", "docs/notes.md")
     assert "backend/service_backend/main.py is not a checked doc or agent file; skipped" in result.err

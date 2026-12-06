@@ -58,7 +58,7 @@ from stack_intel.code_words import (
 )
 from stack_intel.config import DocIgnore
 from stack_intel.definition_files import Unreadable, unreadable
-from stack_intel.doc_claims import Prose
+from stack_intel.doc_claims import STRONG_FORMS, Prose
 from stack_intel.doc_commands import (
     PACKAGE_MANIFEST,
     CommandMention,
@@ -477,6 +477,7 @@ class DocIndex:
                 if facts is None:
                     continue
                 symbols = symbols or ("symbols" in checks and _names_symbol(facts, doc in config.agent_files))
+                symbols = symbols or ("paths" in checks and "symbols" in checks and _can_fail(facts))
                 if not routes and "routes" in checks:
                     routes = next(iter(_route_mentions(facts)), None) is not None
             return routes, symbols
@@ -509,6 +510,12 @@ def _command_mentions(facts: DocFacts) -> list[tuple[CommandMention, int, str, P
         if " " not in read.text and _CREATING_LEAD_RE.search(read.lead):
             created.add_path(read.text)
     return found
+
+
+def _can_fail(facts: DocFacts) -> bool:
+    """Whether a doc has a file claim that can fail: its finding names where the symbol table
+    defines the name, so a scoped report needs the table for it."""
+    return any(claim.form in STRONG_FORMS for claim in facts.file_claims)
 
 
 def _names_symbol(facts: DocFacts, agent_file: bool) -> bool:
