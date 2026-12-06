@@ -9,6 +9,7 @@ import json
 import marshal
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -19,6 +20,18 @@ import pytest
 from stack_intel import loaded_code
 
 HASH_CHECKED = 0b11
+
+
+@pytest.fixture(autouse=True)
+def default_pycache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A PYTHONPYCACHEPREFIX would put every pyc elsewhere and make the tests that look beside the source vacuous."""
+    monkeypatch.setattr(sys, "pycache_prefix", None)
+
+
+def child_env(**extra: str) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in {"PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE"}}
+    env.pop("PYTHONOPTIMIZE", None)
+    return {**env, **extra}
 
 
 def module(tmp_path: Path, text: str = "VALUE = 1\n\n\ndef f():\n    return VALUE\n") -> Path:
@@ -89,7 +102,9 @@ namespace = {}
 exec(loader.get_code("mod"), namespace)
 print(namespace["VALUE"], loader._compiled_digest)
 """
-    proc = subprocess.run([sys.executable, "-c", probe, str(path)], capture_output=True, text=True, timeout=60)
+    proc = subprocess.run(
+        [sys.executable, "-c", probe, str(path)], capture_output=True, text=True, timeout=60, env=child_env()
+    )
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.split() == ["1", hashlib.sha256(path.read_bytes()).hexdigest()]
 
@@ -246,6 +261,119 @@ def test_the_write_leaves_no_temporary_file(tmp_path: Path) -> None:
     assert [p.name for p in pyc_of(path).parent.iterdir()] == [pyc_of(path).name]
 
 
+def test_the_pyc_has_the_permissions_the_default_loader_gives_it(tmp_path: Path) -> None:
+    if os.name == "nt":
+        pytest.skip("POSIX modes")
+    for mode, expected in ((0o600, 0o600), (0o644, 0o644), (0o444, 0o644), (0o755, 0o644)):
+        ours, theirs = module(tmp_path / f"ours{mode}"), module(tmp_path / f"theirs{mode}")
+        ours.chmod(mode)
+        theirs.chmod(mode)
+        record(ours)
+        importlib.machinery.SourceFileLoader("mod", str(theirs)).get_code("mod")
+        written, default = (stat.S_IMODE(pyc_of(p).stat().st_mode) for p in (ours, theirs))
+        assert written == default, oct(mode)
+        assert written & 0o600 == expected & 0o600, oct(mode)
+
+
+def test_an_interrupt_while_writing_leaves_no_temporary_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = module(tmp_path)
+
+    def interrupt(*args: object) -> bytes:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(loaded_code.marshal, "dumps", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        record(path)
+    assert list(pyc_of(path).parent.iterdir()) == []
+
+
+def test_a_failed_replace_leaves_no_temporary_file_and_the_import_works(tmp_path: Path) -> None:
+    path = module(tmp_path)
+    blocker = pyc_of(path)
+    (blocker / "inside").mkdir(parents=True)
+    code, digest = record(path)
+    assert run_code(code)["VALUE"] == 1
+    assert digest == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert [p.name for p in blocker.parent.iterdir()] == [blocker.name]
+
+
+def test_an_interpreter_without_a_cache_tag_compiles_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_tag(*args: object, **kwargs: object) -> str:
+        raise NotImplementedError
+
+    monkeypatch.setattr(importlib.util, "cache_from_source", no_tag)
+    path = module(tmp_path)
+    code, digest = record(path)
+    assert run_code(code)["VALUE"] == 1
+    assert digest == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert [p.name for p in tmp_path.iterdir()] == ["mod.py"]
+
+
+_LOAD_PROBE = """
+import sys
+from stack_intel import loaded_code
+
+loader = loaded_code._RecordingLoader("mod", sys.argv[1])
+try:
+    exec(loader.get_code("mod"), {})
+    print("ran")
+except AssertionError:
+    print("assert")
+"""
+
+
+def load_in_child(path: Path, *flags: str, **env: str) -> str:
+    proc = subprocess.run(
+        [sys.executable, *flags, "-c", _LOAD_PROBE, str(path)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=child_env(**env),
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.strip()
+
+
+def test_optimized_runs_write_and_read_their_own_pycs(tmp_path: Path) -> None:
+    path = module(tmp_path, "assert False\n")
+    assert load_in_child(path) == "assert"
+    assert load_in_child(path, "-O") == "ran"
+    assert load_in_child(path, "-OO") == "ran"
+    names = sorted(p.name for p in pyc_of(path).parent.iterdir())
+    expected = sorted(Path(importlib.util.cache_from_source(str(path), optimization=o)).name for o in ("", 1, 2))
+    assert names == expected
+    for flags, outcome in (((), "assert"), (("-O",), "ran"), (("-OO",), "ran")):
+        assert load_in_child(path, *flags) == outcome
+
+
+def test_a_pycache_prefix_holds_the_pyc_and_nothing_goes_beside_the_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = module(tmp_path / "src")
+    prefix = tmp_path / "prefix"
+    assert load_in_child(path, PYTHONPYCACHEPREFIX=str(prefix)) == "ran"
+    monkeypatch.setattr(sys, "pycache_prefix", str(prefix))
+    pyc = pyc_of(path)
+    assert pyc.is_relative_to(prefix) and flags_and_hash(pyc)[1] == HASH_CHECKED
+    assert not (path.parent / "__pycache__").exists()
+    pyc.write_bytes(pyc.read_bytes()[:20])
+    assert load_in_child(path, PYTHONPYCACHEPREFIX=str(prefix)) == "ran"
+    assert flags_and_hash(pyc)[1] == HASH_CHECKED and len(pyc.read_bytes()) > 20
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs symlinks")
+def test_a_symlinked_package_gets_the_path_it_is_imported_by(tmp_path: Path) -> None:
+    real = module(tmp_path / "real").parent
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    record(real / "mod.py")
+    code, _ = record(link / "mod.py")
+    function = next(c for c in code.co_consts if isinstance(c, CodeType))
+    assert (code.co_filename, function.co_filename) == (str(link / "mod.py"),) * 2
+
+
 # ── The package itself, in a copy ───────────────────────────────────────
 
 _PROLOGUE = """
@@ -327,6 +455,7 @@ def run_probe(script: str, site: Path, mode: str) -> dict:
         text=True,
         cwd=str(site.parent),
         timeout=180,
+        env=child_env(),
     )
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout.strip().splitlines()[-1])

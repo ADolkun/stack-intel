@@ -87,22 +87,27 @@ def load_cached_code(pyc: str, source: bytes, filename: str) -> CodeType | None:
     return _with_filename(code, filename) if isinstance(code, CodeType) else None
 
 
-def store_cached_code(pyc: str, source: bytes, code: CodeType) -> None:
+def store_cached_code(pyc: str, source_path: str, source: bytes, code: CodeType) -> None:
     """Writes ``pyc`` atomically, so a process importing at the same time reads
-    the old file or the whole new one. Failing to write only costs the next
-    import a compile."""
+    the old file or the whole new one, with the source's permissions as the
+    default loader gives them. Failing to write only costs the next import a
+    compile."""
     if sys.dont_write_bytecode:
         return
     temp = f"{pyc}.{os.getpid()}.{time.time_ns()}"
     try:
         os.makedirs(os.path.dirname(pyc), exist_ok=True)
-        with open(temp, "xb") as f:
+        mode = (os.stat(source_path).st_mode | 0o200) & 0o666
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), mode)
+        with os.fdopen(fd, "wb") as f:
             f.write(_pyc_header(source))
             f.write(marshal.dumps(code))
         os.replace(temp, pyc)
-    except OSError:
+    except BaseException as error:
         with contextlib.suppress(OSError):
             os.unlink(temp)
+        if not isinstance(error, OSError):
+            raise
 
 
 class _RecordingLoader(importlib.machinery.SourceFileLoader):
@@ -113,11 +118,15 @@ class _RecordingLoader(importlib.machinery.SourceFileLoader):
     def get_code(self, fullname: str) -> CodeType:
         path = self.get_filename(fullname)
         data = self.get_data(path)
-        pyc = importlib.util.cache_from_source(path)
-        code = load_cached_code(pyc, data, path)
+        try:
+            pyc = importlib.util.cache_from_source(path)
+        except NotImplementedError:  # an interpreter without a cache tag
+            pyc = None
+        code = None if pyc is None else load_cached_code(pyc, data, path)
         if code is None:
             code = self.source_to_code(data, path)
-            store_cached_code(pyc, data, code)
+            if pyc is not None:
+                store_cached_code(pyc, path, data, code)
         self._compiled_digest = digest(data)
         return code
 
