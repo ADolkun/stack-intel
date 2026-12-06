@@ -1,40 +1,66 @@
-"""The environment variable names a source file reads through a literal, for the
-``env`` generated region.
+"""The environment variable names a source file reads, for the ``env`` generated
+region, and whether it reads the environment in a way this reader cannot name.
 
-Python is read with ``ast``: ``os.environ["X"]``, ``os.environ.get("X")``,
-``os.getenv("X")`` and ``"X" in os.environ``, also through ``import os as o``
-and ``from os import environ, getenv``. TypeScript and JavaScript have no
-parser here, so a small scanner skips comments, strings, template text and
-regular-expression literals and reads ``process.env.X``, ``process.env["X"]``,
-``import.meta.env.X`` and ``Bun.env.X`` (also ``?.``); a ``${...}`` inside a
-template is code. A write (``os.environ["X"] = v``, ``process.env.X = v``) reads
-nothing.
+Every reference to an environment source in a file is exactly one of:
 
-A read the file makes that this reader cannot name is ``Unseen``: a computed
-name (``os.getenv(key)``, ``process.env[key]``), any other use of the whole
-environment (copying, iterating, passing it on, destructuring it), or a Python
-file that does not parse. The caller must not present its list as complete then.
-A file that holds none of the words it looks for is never parsed.
+- a literal read, which gives a name: Python ``E["A"]``, ``E.get("A")``,
+  ``E.pop("A")``, ``E.setdefault("A", d)``, ``"A" in E`` and ``getenv("A")``
+  (``E`` is ``os.environ`` or ``os.environb``, through every import form and
+  alias, and ``getenv`` also ``os.getenvb``); JavaScript and TypeScript
+  ``process.env.A``, ``process.env["A"]``, ``import.meta.env.A``, ``Bun.env.A``
+  (also ``?.`` and through ``globalThis``) and a destructuring of them with
+  literal keys and no rest;
+- a write, which reads nothing: a store or ``del`` of ``E["A"]``, ``E.update``,
+  ``E.clear``, ``putenv``, ``unsetenv``, an assignment to ``process.env.A``,
+  ``delete``;
+- the whole environment handed to a child process: Python ``env=E``,
+  ``env={**E, ...}``, ``env=dict(E, ...)`` or ``env=E.copy()`` written in the
+  call, and JavaScript ``env: process.env`` or ``env: {...process.env, ...}``;
+- anything else, which is ``unseen`` with its line: a computed name, iteration,
+  passing the environment on, an alias, ``from os import *``, a bare ``os`` or
+  ``process`` used as a value, ``process[...]``, ``{env} = process``,
+  ``import.meta.env`` as a value, a Python file that does not parse, text that is
+  not UTF-8, an import of another environment reader (``environs``, ``decouple``,
+  ``starlette.config``, django-environ's ``environ``, ``$env/...``,
+  ``astro:env``), and any Go or Rust read.
+
+Python is read with ``ast``. TypeScript and JavaScript have no parser here: a
+small scanner skips comments, strings, template text and regular-expression
+literals (a ``${...}`` inside a template is code) and classifies the tokens
+around each source. ``.vue``, ``.svelte`` and ``.astro`` files are read in their
+``<script>`` blocks and the Astro frontmatter; a source anywhere else in them is
+``unseen``. A caller must not present its list as complete while any file in
+scope has an ``unseen`` entry. A file without the words it looks for is never
+parsed.
 """
 
 from __future__ import annotations
 
 import ast
+import bisect
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
-PYTHON_SUFFIXES = (".py", ".pyi")
+PYTHON_SUFFIXES = (".py", ".pyi", ".pyw")
 SCRIPT_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+EMBEDDED_SUFFIXES = (".vue", ".svelte", ".astro")
+UNREAD_SUFFIXES = (".go", ".rs")
 
-_PY_WORDS = (b"environ", b"getenv")
+_PY_WORDS = re.compile(rb"environ|getenv|decouple|starlette")
 _SCRIPT_WORDS = (b"process", b"Bun", b"import")
-_ENV_WRITES = frozenset({"setdefault", "pop", "popitem", "update", "clear", "__setitem__", "__delitem__"})
+_OTHER_PYTHON_READERS = frozenset({"environs", "decouple", "environ"})
+_ENVIRON = frozenset({"environ", "environb"})
+_GETENV = frozenset({"getenv", "getenvb"})
+_NOT_READ_YET = "reads the environment, and Go and Rust reads are not read yet"
+_GO_READS = re.compile(rb"\b(?:os|syscall)\.(?:Getenv|LookupEnv|Environ)\b")
+_RUST_READS = re.compile(rb"\benv::(?:var|var_os|vars|vars_os)\b|\b(?:option_)?env!")
 
 
 @dataclass(frozen=True)
 class EnvReads:
-    """``names``: the literal names read. ``unseen``: ``(line, why)`` of each read whose name is not literal,
-    or ``(1, why)`` when the file could not be read at all."""
+    """``names``: the literal names read. ``unseen``: ``(line, why)`` of each use of the environment
+    that names no literal, or ``(1, why)`` when the file could not be read at all."""
 
     names: frozenset[str] = frozenset()
     unseen: tuple[tuple[int, str], ...] = ()
@@ -44,15 +70,34 @@ NONE = EnvReads()
 
 
 def is_scanned(rel: str) -> bool:
-    return rel.endswith(PYTHON_SUFFIXES + SCRIPT_SUFFIXES)
+    return rel.endswith(PYTHON_SUFFIXES + SCRIPT_SUFFIXES + EMBEDDED_SUFFIXES + UNREAD_SUFFIXES)
 
 
 def env_reads(rel: str, data: bytes) -> EnvReads:
     if rel.endswith(PYTHON_SUFFIXES):
-        return _python(data) if any(word in data for word in _PY_WORDS) else NONE
-    if b"env" in data and any(word in data for word in _SCRIPT_WORDS):
-        return _script(data.decode("utf-8", "replace"))
-    return NONE
+        return _python(data) if _PY_WORDS.search(data) else NONE
+    if rel.endswith(UNREAD_SUFFIXES):
+        pattern = _GO_READS if rel.endswith(".go") else _RUST_READS
+        return EnvReads(unseen=tuple((_line_of(data, m.start()), _NOT_READ_YET) for m in pattern.finditer(data)))
+    if b"env" not in data:
+        return NONE
+    if rel.endswith(EMBEDDED_SUFFIXES):
+        return _embedded(rel, data)
+    if not any(word in data for word in _SCRIPT_WORDS):
+        return NONE
+    text = _decode(data)
+    return text if isinstance(text, EnvReads) else _script(text)
+
+
+def _decode(data: bytes) -> str | EnvReads:
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return EnvReads(unseen=((1, "is not UTF-8"),))
+
+
+def _line_of(data: bytes, position: int) -> int:
+    return data.count(b"\n", 0, position) + 1
 
 
 # ── Python ───────────────────────────────────────────────────────────────
@@ -67,161 +112,336 @@ def _python(data: bytes) -> EnvReads:
 
 
 def _literal(node: ast.expr) -> str | None:
-    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, str):
+            return node.value
+        if isinstance(node.value, bytes):
+            try:
+                return node.value.decode("utf-8")
+            except UnicodeDecodeError:
+                return None
+    return None
 
 
 class _PythonReads:
     def __init__(self, tree: ast.Module) -> None:
         self.tree = tree
         self.os: set[str] = set()
-        self.environ: set[str] = set()
-        self.getenv: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                self.os.update(
-                    alias.asname or "os"
-                    for alias in node.names
-                    if alias.name == "os" or (alias.name.startswith("os.") and not alias.asname)
-                )
-            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "os":
-                for alias in node.names:
-                    if alias.name == "environ":
-                        self.environ.add(alias.asname or alias.name)
-                    elif alias.name == "getenv":
-                        self.getenv.add(alias.asname or alias.name)
+        self.bare: dict[str, str] = {}
         self.names: set[str] = set()
         self.unseen: list[tuple[int, str]] = []
-        self.handled: set[int] = set()
+        self.parents: dict[int, ast.AST] = {}
+        for node in ast.walk(tree):
+            for child in ast.iter_child_nodes(node):
+                self.parents[id(child)] = node
+            if isinstance(node, ast.Import):
+                self.imports(node)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                self.imports_from(node)
 
-    def is_environ(self, node: ast.AST) -> bool:
-        return self._is(node, "environ", self.environ)
+    def imports(self, node: ast.Import) -> None:
+        for alias in node.names:
+            root = alias.name.split(".")[0]
+            if alias.name == "os" or (alias.name.startswith("os.") and not alias.asname):
+                self.os.add(alias.asname or "os")
+            if root in _OTHER_PYTHON_READERS or alias.name.startswith("starlette.config"):
+                self.library(node, alias.name)
 
-    def is_getenv(self, node: ast.AST) -> bool:
-        return self._is(node, "getenv", self.getenv)
+    def imports_from(self, node: ast.ImportFrom) -> None:
+        module = node.module or ""
+        if module == "os":
+            for alias in node.names:
+                if alias.name == "*":
+                    self.unseen.append((node.lineno, "imports * from os, which may bring in the environment unnamed"))
+                elif alias.name in _ENVIRON | _GETENV:
+                    self.bare[alias.asname or alias.name] = alias.name
+        elif module.split(".")[0] in _OTHER_PYTHON_READERS or module.startswith("starlette.config"):
+            self.library(node, module)
+        elif module == "starlette" and any(alias.name == "config" for alias in node.names):
+            self.library(node, "starlette.config")
 
-    def _is(self, node: ast.AST, attr: str, bare: set[str]) -> bool:
-        if isinstance(node, ast.Name):
-            return node.id in bare
-        return (
-            isinstance(node, ast.Attribute)
-            and node.attr == attr
-            and isinstance(node.value, ast.Name)
-            and node.value.id in self.os
-        )
+    def library(self, node: ast.stmt, name: str) -> None:
+        self.unseen.append((node.lineno, f"imports {name}, an environment reader this table does not follow"))
 
     def read(self) -> EnvReads:
-        if not (self.os or self.environ or self.getenv):
+        if not (self.os or self.bare or self.unseen):
             return NONE
         for node in ast.walk(self.tree):
-            if isinstance(node, ast.Subscript) and self.is_environ(node.value):
-                self.handled.add(id(node.value))
-                if isinstance(node.ctx, ast.Load):
-                    self.name(node, node.slice)
-            elif isinstance(node, ast.Call):
-                self.call(node)
-            elif (
-                isinstance(node, ast.Compare)
-                and len(node.ops) == 1
-                and isinstance(node.ops[0], ast.In | ast.NotIn)
-                and self.is_environ(node.comparators[0])
-            ):
-                self.handled.add(id(node.comparators[0]))
-                self.name(node, node.left)
-        for node in ast.walk(self.tree):
-            if id(node) in self.handled or not isinstance(node, ast.Name | ast.Attribute):
-                continue
-            if isinstance(node.ctx, ast.Load) and (self.is_environ(node) or self.is_getenv(node)):
-                self.unseen.append((node.lineno, "uses the whole environment"))
+            if isinstance(node, ast.Name | ast.Attribute):
+                self.visit(node)
         return EnvReads(frozenset(self.names), tuple(sorted(set(self.unseen))))
 
-    def call(self, node: ast.Call) -> None:
-        func = node.func
-        if self.is_getenv(func):
-            self.handled.add(id(func))
-            key = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "key"), None)
-            if key is not None:
-                self.name(node, key)
-        elif isinstance(func, ast.Attribute) and self.is_environ(func.value):
-            if func.attr == "get":
-                self.handled.add(id(func.value))
-                if node.args:
-                    self.name(node, node.args[0])
-            elif func.attr in _ENV_WRITES:
-                self.handled.add(id(func.value))
+    def source(self, node: ast.AST) -> str | None:
+        """``environ`` or ``getenv`` when ``node`` names that source of the environment."""
+        if isinstance(node, ast.Name):
+            return self.bare.get(node.id)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in self.os:
+            if node.attr in _ENVIRON | _GETENV:
+                return node.attr
+        return None
 
-    def name(self, node: ast.expr, key: ast.expr) -> None:
-        literal = _literal(key)
+    def visit(self, node: ast.Name | ast.Attribute) -> None:
+        if isinstance(node, ast.Name) and node.id in self.os and isinstance(node.ctx, ast.Load):
+            parent = self.parents.get(id(node))
+            if not (isinstance(parent, ast.Attribute) and parent.value is node):
+                self.unseen.append((node.lineno, "uses os as a value, which may hand out the environment"))
+        if (
+            isinstance(node, ast.Attribute)
+            and node.attr == "__dict__"
+            and isinstance(node.value, ast.Name)
+            and node.value.id in self.os
+        ):
+            self.unseen.append((node.lineno, "reads os.__dict__, which holds the environment"))
+        kind = self.source(node)
+        if kind is None:
+            return
+        if not isinstance(node.ctx, ast.Load):
+            self.unseen.append((node.lineno, f"rebinds {kind}"))
+        elif kind in _ENVIRON:
+            self.environ(node)
+        else:
+            self.getenv(node)
+
+    def whole(self, node: ast.AST, why: str = "uses the whole environment") -> None:
+        self.unseen.append((getattr(node, "lineno", 1), why))
+
+    def name(self, at: ast.AST, key: ast.expr | None) -> None:
+        literal = None if key is None or isinstance(key, ast.Starred) else _literal(key)
         if literal is None:
-            self.unseen.append((node.lineno, "reads a name that is not a string literal"))
+            self.whole(at, "reads a name that is not a string literal")
         else:
             self.names.add(literal)
+
+    def child_env(self, node: ast.AST) -> bool:
+        """Whether ``node`` is, written directly, the value of an ``env=`` argument."""
+        parent = self.parents.get(id(node))
+        return isinstance(parent, ast.keyword) and parent.arg == "env"
+
+    def environ(self, node: ast.AST) -> None:
+        parent = self.parents.get(id(node))
+        if isinstance(parent, ast.Subscript) and parent.value is node:
+            if isinstance(parent.ctx, ast.Load):
+                self.name(parent, parent.slice)
+            elif isinstance(self.parents.get(id(parent)), ast.AugAssign):
+                self.name(parent, parent.slice)
+        elif isinstance(parent, ast.Attribute) and parent.value is node:
+            call = self.parents.get(id(parent))
+            if not (isinstance(call, ast.Call) and call.func is parent):
+                self.whole(node)
+            elif parent.attr in ("get", "pop", "setdefault"):
+                self.name(call, call.args[0] if call.args else None)
+            elif parent.attr in ("update", "clear"):
+                return
+            elif parent.attr == "copy" and not call.args and self.child_env(call):
+                return
+            else:
+                self.whole(node)
+        elif (
+            isinstance(parent, ast.Compare)
+            and len(parent.ops) == 1
+            and isinstance(parent.ops[0], ast.In | ast.NotIn)
+            and parent.comparators[0] is node
+        ):
+            self.name(parent, parent.left)
+        elif self.child_env(node):
+            return
+        elif isinstance(parent, ast.Dict) and any(
+            k is None and v is node for k, v in zip(parent.keys, parent.values, strict=True)
+        ):
+            if not self.child_env(parent):
+                self.whole(node)
+        elif (
+            isinstance(parent, ast.Call)
+            and isinstance(parent.func, ast.Name)
+            and parent.func.id == "dict"
+            and parent.args
+            and parent.args[0] is node
+        ):
+            if not self.child_env(parent):
+                self.whole(node)
+        else:
+            self.whole(node)
+
+    def getenv(self, node: ast.AST) -> None:
+        call = self.parents.get(id(node))
+        if not (isinstance(call, ast.Call) and call.func is node):
+            self.whole(node, "uses getenv as a value")
+            return
+        key = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "key"), None)
+        self.name(call, key)
 
 
 # ── TypeScript and JavaScript ────────────────────────────────────────────
 
 _WORD = re.compile(r"[A-Za-z_$][\w$]*")
+_NUMBER = re.compile(r"\d[\w.]*|\.\d[\w]*")
 _SPACE = re.compile(r"\s+")
-# After one of these a `/` starts a regular expression; after anything else it divides.
+_PUNCT = re.compile(
+    r"\?\.(?!\d)|\.\.\.|>>>=|\*\*=|<<=|>>=|===|!==|\|\|=|&&=|\?\?=|=>|==|!=|<=|>=|\+\+|--|\+=|-=|\*=|/=|%=|&=|\|=|\^="
+    r"|&&|\|\||\?\?|\*\*|<<|>>|[^\s]"
+)
 _REGEX_AFTER = frozenset("(,=:[!&|?{;+-*%~^")
 _REGEX_KEYWORDS = frozenset(
     {"return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do", "instanceof", "yield"}
 )
-_ENV_OBJECTS = (
-    re.compile(r"process\s*\??\.\s*env\b"),
-    re.compile(r"Bun\s*\??\.\s*env\b"),
-    re.compile(r"import\s*\.\s*meta\s*\.\s*env\b"),
+_OPENERS = {"{": "}", "(": ")", "[": "]", "${": "}"}
+_CLOSERS = frozenset("})]")
+_GLOBALS = frozenset({"globalThis", "global", "window", "self"})
+_ROOTS = frozenset({"process", "Bun"})
+_ENV_MODULES = frozenset({"process", "node:process", "bun"})
+_ENV_LIBRARIES = ("astro:env", "envalid", "env-var", "std-env")
+_ENV_LIBRARY_PREFIXES = ("$env/", "@t3-oss/env-")
+_PROTOTYPE = frozenset(
+    {
+        "hasOwnProperty",
+        "isPrototypeOf",
+        "propertyIsEnumerable",
+        "toLocaleString",
+        "toString",
+        "valueOf",
+        "constructor",
+        "__proto__",
+    }
 )
-_DOT_NAME = re.compile(r"\s*\??\.\s*([A-Za-z_$][\w$]*)")
-_BRACKET = re.compile(r"\s*\??\.?\s*\[\s*(?:'((?:[^'\\\n]|\\.)*)'|\"((?:[^\"\\\n]|\\.)*)\")\s*\]")
-_BRACKET_OPEN = re.compile(r"\s*\??\.?\s*\[")
-_ASSIGNS = re.compile(r"\s*(?:=(?![=>])|\+=|-=|\*=|\+\+|--)")
+_SCRIPT_BLOCK = re.compile(r"<script\b[^>]*>(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
+_MARKUP_SOURCE = re.compile(r"process\s*\??\.\s*env\b|Bun\s*\??\.\s*env\b|import\s*\.\s*meta\s*\.\s*env\b")
+
+
+@dataclass(frozen=True)
+class _Token:
+    kind: str  # "w" word, "n" number, "s" string, "t" template text, "p" punctuation
+    text: str
+    position: int
+    value: str | None = None  # a string without escapes, its content
 
 
 def _script(text: str) -> EnvReads:
-    names: set[str] = set()
-    unseen: list[tuple[int, str]] = []
-    # Positions of template literals still open: each entry is the brace depth of its `${` expression.
-    templates: list[int] = []
-    position, length = 0, len(text)
-    last = ""
-    while position < length:
-        char = text[position]
-        if space := _SPACE.match(text, position):
-            position = space.end()
-            continue
-        if text.startswith("//", position):
-            end = text.find("\n", position)
-            position = length if end == -1 else end
-        elif text.startswith("/*", position):
-            end = text.find("*/", position + 2)
-            position = length if end == -1 else end + 2
-        elif char in "'\"":
-            position = _string(text, position)
-            last = "x"
-        elif char == "`":
-            position = _template(text, position + 1, templates)
-            last = "x"
-        elif char == "/" and (last == "" or last in _REGEX_AFTER or last in _REGEX_KEYWORDS):
-            position = _regex(text, position)
-            last = "x"
-        elif char == "}" and templates and templates[-1] == 0:
-            templates.pop()
-            position = _template(text, position + 1, templates)
-            last = "x"
-        elif (word := _WORD.match(text, position)) is not None:
-            found = _env_object(text, position)
-            if found is not None:
-                position = _read(text, found, names, unseen)
-                last = "x"
-            else:
+    lexer = _Lexer(text)
+    lexer.run()
+    newlines = [i for i, char in enumerate(text) if char == "\n"]
+    return _Classifier(lexer.tokens, lexer.closing, lexer.enclosing, newlines).read()
+
+
+def _embedded(rel: str, data: bytes) -> EnvReads:
+    decoded = _decode(data)
+    if isinstance(decoded, EnvReads):
+        return decoded
+    spans = [m.span(1) for m in _SCRIPT_BLOCK.finditer(decoded)]
+    if rel.endswith(".astro") and decoded.startswith("---"):
+        end = re.search(r"^---[ \t]*$", decoded[3:], re.MULTILINE)
+        if end is not None:
+            spans.append((3, 3 + end.start()))
+    script = _mask(decoded, spans, keep=True)
+    markup = _mask(decoded, spans, keep=False)
+    reads = _script(script)
+    outside = tuple(
+        (decoded.count("\n", 0, m.start()) + 1, "reads the environment outside its <script>, which is not read")
+        for m in _MARKUP_SOURCE.finditer(markup)
+    )
+    return EnvReads(reads.names, tuple(sorted({*reads.unseen, *outside})))
+
+
+def _mask(text: str, spans: Sequence[tuple[int, int]], *, keep: bool) -> str:
+    """``text`` with the characters inside ``spans`` (``keep``) or outside them blanked, line breaks kept."""
+    inside = bytearray(len(text))
+    for start, end in spans:
+        inside[start:end] = b"\x01" * (end - start)
+    return "".join(char if char == "\n" or bool(inside[i]) == keep else " " for i, char in enumerate(text))
+
+
+class _Lexer:
+    """The tokens of a script without its comments, the index of each opener's closer, and the
+    index of the opener each token sits directly inside (None at the top)."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.tokens: list[_Token] = []
+        self.closing: dict[int, int] = {}
+        self.enclosing: list[int | None] = []
+        self.open: list[int] = []
+        # The depth of `self.open` at each `${` whose template text resumes at its `}`.
+        self.templates: list[int] = []
+
+    def add(self, kind: str, text: str, position: int, value: str | None = None) -> None:
+        self.enclosing.append(self.open[-1] if self.open else None)
+        self.tokens.append(_Token(kind, text, position, value))
+
+    def close(self) -> None:
+        if self.open:
+            self.closing[self.open.pop()] = len(self.tokens)
+
+    def run(self) -> None:
+        text, position, length = self.text, 0, len(self.text)
+        while position < length:
+            char = text[position]
+            if space := _SPACE.match(text, position):
+                position = space.end()
+            elif text.startswith("//", position):
+                end = text.find("\n", position)
+                position = length if end == -1 else end
+            elif text.startswith("/*", position):
+                end = text.find("*/", position + 2)
+                position = length if end == -1 else end + 2
+            elif char in "'\"":
+                end = _string(text, position)
+                inner = text[position + 1 : end - 1] if end - position >= 2 and text[end - 1] == char else None
+                self.add("s", text[position:end], position, None if inner is None or "\\" in inner else inner)
+                position = end
+            elif char == "`":
+                self.add("t", "`", position)
+                position = self.template(position + 1)
+            elif char == "/" and _regex_allowed(self.tokens):
+                end = _regex(text, position)
+                self.add("t", text[position:end], position)
+                position = end
+            elif char == "}" and self.templates and self.templates[-1] == len(self.open):
+                self.templates.pop()
+                self.close()
+                self.add("p", "}", position)
+                self.add("t", "`", position)
+                position = self.template(position + 1)
+            elif word := _WORD.match(text, position):
+                self.add("w", word.group(), position)
                 position = word.end()
-                last = word.group()
-        else:
-            if templates:
-                templates[-1] += (char == "{") - (char == "}")
-            position += 1
-            last = char
-    return EnvReads(frozenset(names), tuple(sorted(set(unseen))))
+            elif number := _NUMBER.match(text, position):
+                self.add("n", number.group(), position)
+                position = number.end()
+            else:
+                punct = _PUNCT.match(text, position)
+                assert punct is not None
+                symbol = punct.group()
+                if symbol in _CLOSERS:
+                    self.close()
+                self.add("p", symbol, position)
+                if symbol in _OPENERS:
+                    self.open.append(len(self.tokens) - 1)
+                position = punct.end()
+
+    def template(self, start: int) -> int:
+        """The position after the template text from ``start``: past its closing backtick, or at the
+        code of a ``${``, which is opened as a token and closed by its brace."""
+        text, position = self.text, start
+        while position < len(text):
+            char = text[position]
+            if char == "\\":
+                position += 2
+            elif char == "`":
+                return position + 1
+            elif char == "$" and text.startswith("${", position):
+                self.add("p", "${", position)
+                self.open.append(len(self.tokens) - 1)
+                self.templates.append(len(self.open))
+                return position + 2
+            else:
+                position += 1
+        return len(text)
+
+
+def _regex_allowed(tokens: list[_Token]) -> bool:
+    if not tokens:
+        return True
+    last = tokens[-1]
+    return (last.kind == "p" and last.text in _REGEX_AFTER) or (last.kind == "w" and last.text in _REGEX_KEYWORDS)
 
 
 def _string(text: str, start: int) -> int:
@@ -240,24 +460,6 @@ def _string(text: str, start: int) -> int:
         else:
             position += 1
     return start + 1
-
-
-def _template(text: str, start: int, templates: list[int]) -> int:
-    """The position after the template text from ``start``: past its closing backtick, or at the
-    code of a ``${`` (pushed on ``templates``, popped by its closing brace)."""
-    position = start
-    while position < len(text):
-        char = text[position]
-        if char == "\\":
-            position += 2
-        elif char == "`":
-            return position + 1
-        elif char == "$" and text.startswith("${", position):
-            templates.append(0)
-            return position + 2
-        else:
-            position += 1
-    return len(text)
 
 
 def _regex(text: str, start: int) -> int:
@@ -283,26 +485,189 @@ def _regex(text: str, start: int) -> int:
     return start + 1
 
 
-def _env_object(text: str, position: int) -> re.Match[str] | None:
-    if text[max(position - 1, 0) : position] == "." and text[max(position - 3, 0) : position] != "...":
-        return None
-    return next((m for pattern in _ENV_OBJECTS if (m := pattern.match(text, position))), None)
+class _Classifier:
+    def __init__(
+        self, tokens: list[_Token], closing: dict[int, int], enclosing: list[int | None], newlines: list[int]
+    ) -> None:
+        self.tokens = tokens
+        self.closing = closing
+        self.enclosing = enclosing
+        self.newlines = newlines
+        self.opening = {close: opener for opener, close in closing.items()}
+        self.names: set[str] = set()
+        self.unseen: list[tuple[int, str]] = []
 
+    def at(self, index: int) -> _Token | None:
+        return self.tokens[index] if 0 <= index < len(self.tokens) else None
 
-def _read(text: str, env: re.Match[str], names: set[str], unseen: list[tuple[int, str]]) -> int:
-    """Classify the use of the environment object that ends at ``env.end()``; the position after it."""
-    line = text.count("\n", 0, env.start()) + 1
-    end = env.end()
-    if m := _DOT_NAME.match(text, end):
-        if not _ASSIGNS.match(text, m.end()):
-            names.add(m.group(1))
-        return m.end()
-    if m := _BRACKET.match(text, end):
-        if not _ASSIGNS.match(text, m.end()):
-            names.add(m.group(1) if m.group(1) is not None else m.group(2))
-        return m.end()
-    if m := _BRACKET_OPEN.match(text, end):
-        unseen.append((line, "reads a name that is not a string literal"))
-        return m.end()
-    unseen.append((line, "uses the whole environment"))
-    return end
+    def is_punct(self, index: int, *texts: str) -> bool:
+        token = self.at(index)
+        return token is not None and token.kind == "p" and token.text in texts
+
+    def is_dot(self, index: int) -> bool:
+        return self.is_punct(index, ".", "?.")
+
+    def is_word(self, index: int, *texts: str) -> bool:
+        token = self.at(index)
+        return token is not None and token.kind == "w" and (not texts or token.text in texts)
+
+    def flag(self, index: int, why: str) -> None:
+        position = self.tokens[index].position
+        self.unseen.append((bisect.bisect_left(self.newlines, position) + 1, why))
+
+    def read(self) -> EnvReads:
+        index = 0
+        while index < len(self.tokens):
+            token = self.tokens[index]
+            if token.kind == "s":
+                self.string(index)
+            elif token.kind == "w" and token.text in _ROOTS:
+                index = self.root(index)
+            elif (
+                token.kind == "w"
+                and token.text == "import"
+                and self.is_dot(index + 1)
+                and self.is_word(index + 2, "meta")
+            ):
+                if self.is_dot(index + 3) and self.is_word(index + 4, "env"):
+                    index = self.env(index, index + 4)
+            index += 1
+        return EnvReads(frozenset(self.names), tuple(sorted(set(self.unseen))))
+
+    def string(self, index: int) -> None:
+        value = self.tokens[index].value
+        if value is None:
+            return
+        if value.startswith(_ENV_LIBRARY_PREFIXES) or any(
+            value == lib or value.startswith(lib + "/") for lib in _ENV_LIBRARIES
+        ):
+            self.flag(index, f"imports {value}, an environment reader this table does not follow")
+        elif value in _ENV_MODULES and self.imports_env(index):
+            self.flag(index, f"imports env from {value}, which this reader does not follow")
+
+    def imports_env(self, index: int) -> bool:
+        """Whether the string at ``index`` is the module of an import or require whose names include ``env``."""
+        if self.is_word(index - 1, "from"):
+            back = index - 2
+            while back >= 0 and not self.is_word(back, "import") and not self.is_punct(back, ";"):
+                if self.is_word(back, "env"):
+                    return True
+                back -= 1
+            return False
+        if self.is_punct(index - 1, "(") and self.is_word(index - 2, "require") and self.is_punct(index - 3, "="):
+            opener = self.opening.get(index - 4)
+            if opener is not None and self.is_punct(index - 4, "}"):
+                keys = self.keys(opener)
+                return keys is None or "env" in keys
+        return False
+
+    def root(self, index: int) -> int:
+        """The index of the last token this use of ``process`` or ``Bun`` consumes."""
+        start = index
+        if self.is_dot(index - 1):
+            if not (self.is_word(index - 2, *_GLOBALS) and not self.is_dot(index - 3)):
+                return index
+            start = index - 2
+        if self.is_punct(index + 1, "["):
+            self.flag(index, f"indexes {self.tokens[index].text} instead of naming a member")
+            return index
+        if self.is_dot(index + 1):
+            if self.is_word(index + 2, "env"):
+                return self.env(start, index + 2)
+            return index
+        if self.is_word(start - 1, "typeof", "import", "as", "const", "let", "var"):
+            return index
+        self.flag(index, f"uses {self.tokens[index].text} as a value, which may hand out its env")
+        return index
+
+    def env(self, start: int, end: int) -> int:
+        """Classify the use of the environment object over tokens ``start..end``; the last token consumed."""
+        after = end + 1
+        if self.is_dot(after) and (name := self.at(after + 1)) is not None and name.kind == "w":
+            if name.text in _PROTOTYPE:
+                self.flag(start, f"reads {name.text}, which is not a variable")
+            else:
+                self.member(start, name.text, after + 2)
+            return after + 1
+        if self.is_punct(after, "?.") and self.is_punct(after + 1, "["):
+            after += 1
+        if self.is_punct(after, "["):
+            key = self.at(after + 1)
+            if key is not None and key.kind == "s" and key.value is not None and self.is_punct(after + 2, "]"):
+                self.member(start, key.value, after + 3)
+                return after + 2
+            self.flag(start, "reads a name that is not a string literal")
+            return end
+        if self.is_word(start - 1, "in") and (key := self.at(start - 2)) is not None and key.kind == "s":
+            if key.value is None:
+                self.flag(start, "reads a name that is not a string literal")
+            else:
+                self.names.add(key.value)
+            return end
+        if self.destructured(start):
+            return end
+        if self.child_env(start, after):
+            return end
+        self.flag(start, "uses the whole environment")
+        return end
+
+    def member(self, start: int, name: str, after: int) -> None:
+        if self.is_word(start - 1, "delete") or self.is_punct(after, "="):
+            return
+        self.names.add(name)
+
+    def destructured(self, start: int) -> bool:
+        """Whether the environment is the right side of ``{A, B: x, C = 1} = ...``; reads its keys, or flags a rest or computed key."""
+        if not (self.is_punct(start - 1, "=") and self.is_punct(start - 2, "}")):
+            return False
+        opener = self.opening.get(start - 2)
+        keys = None if opener is None else self.keys(opener)
+        if keys is None:
+            self.flag(start, "destructures the environment with a rest or computed key")
+        else:
+            self.names.update(keys)
+        return True
+
+    def keys(self, opener: int) -> list[str] | None:
+        """The keys of the object pattern opened at ``opener``; None with a rest, a computed key or one that is not literal."""
+        close = self.closing.get(opener)
+        if close is None:
+            return None
+        keys: list[str] = []
+        index = opener + 1
+        while index < close:
+            token = self.tokens[index]
+            if token.kind == "w":
+                keys.append(token.text)
+            elif token.kind == "s" and token.value is not None:
+                keys.append(token.value)
+            else:
+                return None
+            index += 1
+            while index < close and not self.is_punct(index, ","):
+                skipped = self.closing.get(index) if self.tokens[index].text in _OPENERS else None
+                index = index + 1 if skipped is None else skipped + 1
+            index += 1
+        return keys
+
+    def child_env(self, start: int, after: int) -> bool:
+        """Whether the environment is the value of an ``env:`` property: directly, or spread into
+        the object literal that is."""
+        if not self.is_punct(after, ",", "}", ")"):
+            return False
+        if self.is_punct(start - 1, ":"):
+            return self.env_key(start - 2) and self.is_punct(start - 3, "{", ",")
+        if self.is_punct(start - 1, "..."):
+            opener = self.enclosing[start]
+            return (
+                opener is not None
+                and self.is_punct(opener, "{")
+                and self.is_punct(opener - 1, ":")
+                and self.env_key(opener - 2)
+                and self.is_punct(opener - 3, "{", ",")
+            )
+        return False
+
+    def env_key(self, index: int) -> bool:
+        token = self.at(index)
+        return token is not None and (token.text == "env" and token.kind == "w" or token.value == "env")
