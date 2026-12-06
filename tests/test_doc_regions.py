@@ -350,6 +350,16 @@ def test_a_stale_region_in_a_skill_file_still_fails(tmp_path: Path) -> None:
     assert ref.status == "stale"
 
 
+@pytest.mark.parametrize(
+    "preamble",
+    ["# 0003. Routing\n\nStatus: Superseded\n\n## Context\n\n", "# Guide\n\n## Breaking changes\n\n"],
+)
+def test_a_stale_region_in_an_old_adr_or_a_history_section_still_fails(tmp_path: Path, preamble: str) -> None:
+    report = report_for(tmp_path, {"docs/adr/0003-routing.md": f"{preamble}{BEGIN}\nold\n{END}\n"})
+    (ref,) = region_refs(report, "docs/adr/0003-routing.md")
+    assert ref.status == "stale"
+
+
 # ── Card files ───────────────────────────────────────────────────────────
 
 

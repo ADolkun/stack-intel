@@ -33,6 +33,7 @@ from stack_intel.doc_context import (
     prose_hosts_before_method,
     span_host_before_method,
 )
+from stack_intel.doc_history import NO_MARKS, AdrMarks, adr_marks
 from stack_intel.doc_regions import (
     Marker,
     Region,
@@ -156,7 +157,8 @@ class Section:
 class DocFacts:
     """``anchors`` holds every heading slug plus every HTML ``id``/``name``.
     ``line_count`` is the number of source lines, as GitHub's plain view
-    numbers them. ``sections`` has one entry per heading, in order.
+    numbers them. ``sections`` has one entry per heading, in order. ``adr``:
+    what the text says about the doc being a decision record (``doc_history``).
     ``regions`` are the valid generated regions (``doc_regions``) and
     ``region_problems`` the marker problems; the links, code spans, fences and
     text runs inside a region are not collected, since the region's text is
@@ -170,6 +172,7 @@ class DocFacts:
     text_runs: tuple[TextRun, ...]
     line_count: int
     sections: tuple[Section, ...] = ()
+    adr: AdrMarks = NO_MARKS
     regions: tuple[Region, ...] = ()
     region_problems: tuple[RegionProblem, ...] = ()
 
@@ -555,7 +558,7 @@ class _Collector:
             out.append(Section(self.section_paths[index], heading.line, end, active[1] if active is not None else None))
         return tuple(out)
 
-    def facts(self, line_count: int, lines: Sequence[str]) -> DocFacts:
+    def facts(self, line_count: int, lines: Sequence[str], adr: AdrMarks) -> DocFacts:
         regions, region_problems = find_regions(self.markers, lines, self.misplaced)
 
         def outside[T](items: Iterable[T], line: Callable[[T], int]) -> tuple[T, ...]:
@@ -572,6 +575,7 @@ class _Collector:
             text_runs=outside(self.text_runs, lambda run: run.line),
             line_count=line_count,
             sections=self.sections(line_count),
+            adr=adr,
             regions=regions,
             region_problems=region_problems,
         )
@@ -631,7 +635,7 @@ def parse_markdown(text: str) -> DocFacts:
                 collector.misplaced.extend(misplaced_marker_lines(token.content, line))
                 collector.html(token.content, line)
     lines = split_source_lines(text)
-    return collector.facts(len(lines) - (lines[-1] == ""), lines)
+    return collector.facts(len(lines) - (lines[-1] == ""), lines, adr_marks(text))
 
 
 def decode_markdown(rel: str, data: bytes, *, stage: str = STAGE) -> tuple[str | None, Problem | None]:
