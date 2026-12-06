@@ -51,7 +51,7 @@ the sha256 of those inside the repository as first read) and directory it
 listed (``dirs``, with the names of each inside the repository), the
 interpreter's library directories and prefixes, the ``private`` working and
 temporary directories, and the repository ``projects`` whose installed metadata
-it read (``_Reads``).
+it read, with the entry points that metadata holds (``_Reads``).
 ``stack-intel capture`` records an app's route table with it.
 
 ``--capture`` imports the app like the first mode, and instead of the routes
@@ -847,7 +847,9 @@ class _Reads:
         inputs: the interpreter's library directories (``libraries``) and the private working and
         temporary directories, both as given and as realpaths; the interpreter's prefixes
         (``interpreters``), so one inside the repository is known; and ``projects``, the directories
-        that the ``direct_url.json`` of a distribution whose metadata the import read points at."""
+        that the ``direct_url.json`` of a distribution whose metadata the import read points at, or that
+        hold an ``.egg-info`` it read, each with the ``entry_points.txt`` of that metadata (None
+        without one)."""
         self.active = False
         for module in list(sys.modules.values()):
             file = getattr(module, "__file__", None)
@@ -871,24 +873,40 @@ class _Reads:
             "libraries": _both_forms(libraries),
             "private": _both_forms(private),
             "interpreters": sorted({os.path.realpath(p) for p in interpreters}),
-            "projects": sorted(self._projects()),
+            "projects": [{"path": path, "entry_points": text} for path, text in sorted(self._projects(), key=str)],
         }
 
-    def _projects(self) -> set[str]:
+    def _projects(self) -> set[tuple[str, str | None]]:
         from urllib.parse import urlsplit
         from urllib.request import url2pathname
 
-        found: set[str] = set()
+        found: set[tuple[str, str | None]] = set()
         for info in {Path(real).parent for real, _ in self.files.values()}:
-            if not info.name.endswith(".dist-info"):
-                continue
-            try:
-                url = json.loads((info / "direct_url.json").read_text(encoding="utf-8"))["url"]
-            except OSError, ValueError, KeyError, TypeError:
-                continue
-            if isinstance(url, str) and url.startswith("file://"):
-                found.add(os.path.realpath(url2pathname(urlsplit(url).path)))
+            project: Path | str | None = None
+            if info.name.endswith(".egg-info"):
+                # A project's own build metadata: its directory, or the one above a src/ layout.
+                project = next((d for d in (info.parent, info.parent.parent) if _holds_metadata_sources(d)), None)
+            elif info.name.endswith(".dist-info"):
+                try:
+                    url = json.loads((info / "direct_url.json").read_text(encoding="utf-8"))["url"]
+                except OSError, ValueError, KeyError, TypeError:
+                    continue
+                if isinstance(url, str) and url.startswith("file://"):
+                    project = url2pathname(urlsplit(url).path)
+            if project is not None:
+                found.add((os.path.realpath(project), _entry_points_text(info)))
         return found
+
+
+def _entry_points_text(info: Path) -> str | None:
+    try:
+        return (info / "entry_points.txt").read_text(encoding="utf-8")
+    except OSError, UnicodeDecodeError:
+        return None
+
+
+def _holds_metadata_sources(directory: Path) -> bool:
+    return any((directory / name).is_file() for name in ("pyproject.toml", "setup.cfg", "setup.py"))
 
 
 def _both_forms(paths: set[str]) -> list[str]:

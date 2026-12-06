@@ -418,6 +418,7 @@ def _route_table(
     return {
         "inputs": inputs.digest,
         "input_ids": inputs.ids,
+        "input_parts": inputs.parts,
         "input_files": list(recorded.files),
         "input_dirs": list(recorded.dirs),
         "input_module_dirs": list(recorded.module_dirs),
@@ -480,11 +481,17 @@ def capture_app_routes(
     for rel, seen in reads.files.items():
         if seen is not None and hashlib.sha256(_bytes(repo_root, rel)).hexdigest() != seen:
             raise changed
-    under_root = set(app_routes.input_files(backend, tree.files))
+    sources = app_routes.WorkTree(repo_root, tree.files)
+    try:
+        if stale := installed_stale(reads, sources):
+            raise CaptureError(f"the installed metadata of {stale} is stale; run `uv sync`")
+        own = app_routes.own_project(backend, sources)
+    except app_routes.InputsUnknown as exc:
+        raise CaptureError(str(exc)) from exc
     recorded = app_routes.Recorded(
-        tuple(sorted(rel for rel in reads.files if rel not in under_root)),
+        tuple(sorted(reads.files)),
         reads.dirs,
-        reads.projects,
+        tuple(sorted({*reads.projects, *filter(None, [own])})),
         reads.module_dirs,
     )
     after, digest = work_tree(recorded)
@@ -494,7 +501,8 @@ def capture_app_routes(
     ) != app_routes.listings(tree.files, reads.dirs, modules):
         raise changed
     if index is not None:
-        if differ := unstaged(index, after.files, [*reads.files, *recorded.project_files], recorded):
+        named = named_files(backend, index, after.files, recorded.files)
+        if differ := unstaged(index, after.files, [*reads.files, *recorded.project_files], recorded, named):
             raise CaptureError(not_staged_message(differ))
         try:
             digest = app_routes.inputs_digest(backend, capture_config, python, index, recorded)
@@ -607,23 +615,56 @@ def run(args: argparse.Namespace, context: Context) -> int:
     return 0
 
 
+def installed_stale(reads: app_routes.ImportReads, tree: app_routes.Snapshot) -> str | None:
+    """The name of a repository project whose installed metadata the import read and whose entry points
+    differ from the static ``[project]`` tables it declares: a leftover ``.egg-info`` could otherwise
+    put routes in the table that a fresh install lacks."""
+    for project, copies in reads.installed.items():
+        source = app_routes.entry_point_source(project, tree)
+        if source is not None and source.declared is not None and any(c != source.declared for c in copies):
+            return source.name
+    return None
+
+
+def named_files(
+    backend: BackendConfig, index: app_routes.Index, visible: AbstractSet[str], read: Iterable[str]
+) -> list[str]:
+    """The module files the index's digest reads by name, and those in a submodule, whose files the index
+    does not list. An untracked one elsewhere does not count: the import found it only if it read it."""
+    read = tuple(read)
+    staged = app_routes.named_paths(backend, index.files, read)
+    in_submodules = [rel for rel in app_routes.named_paths(backend, visible, read) if index.submodule_of(rel)]
+    return sorted({rel for rel in (*staged, *in_submodules) if not rel.endswith("/")})
+
+
 def unstaged(
     index: app_routes.Index,
     visible: AbstractSet[str],
     rels: Iterable[str],
     listed: app_routes.Recorded | None = None,
+    named: Iterable[str] = (),
 ) -> list[str]:
     """Which of ``rels``, and of the directories ``listed`` records, the work tree holds otherwise than
-    the index: an unstaged edit or deletion, a file git does not track, or other names in a directory."""
+    the index: an unstaged edit or deletion, a file git does not track, or other names in a directory.
+    Of ``named``, read by name only, just one that is there on one side alone counts."""
     found: list[str] = []
+
+    def untracked(rel: str) -> str:
+        submodule = index.submodule_of(rel)
+        return f"{rel} (in the submodule {submodule})" if submodule else f"{rel} (untracked)"
+
     rels = sorted(set(rels))
     changed = index.differing(rels)
     for rel in rels:
         if rel in changed:
             found.append(rel)
         elif rel in visible and rel not in index.files:
-            submodule = index.submodule_of(rel)
-            found.append(f"{rel} (in the submodule {submodule})" if submodule else f"{rel} (untracked)")
+            found.append(untracked(rel))
+    for rel in sorted(set(named) - set(rels)):
+        if rel in index.files and not (index.repo_root / rel).is_file():
+            found.append(f"{rel} (removed)")
+        elif rel in visible and rel not in index.files:
+            found.append(untracked(rel))
     dirs, modules = (listed.dirs, set(listed.module_dirs)) if listed else ((), set())
     work, staged = app_routes.listings(visible, dirs, modules), app_routes.listings(index.files, dirs, modules)
     found += [f"{directory}/ (the names in it)" for directory in dirs if work[directory] != staged[directory]]
@@ -637,8 +678,21 @@ def not_staged_message(differ: Sequence[str]) -> str:
     )
 
 
-def _digested(backend: BackendConfig, config_file: str, files: AbstractSet[str]) -> list[str]:
-    return [*app_routes.input_files(backend, files), *([backend.lock] if backend.lock else []), config_file]
+def _digested(backend: BackendConfig, config_file: str) -> list[str]:
+    return [*([backend.lock] if backend.lock else []), config_file]
+
+
+def _explained(
+    line: str, repo_root: Path, capture_config: CaptureConfig, capture: LibraryCapture, files: AbstractSet[str]
+) -> str:
+    """``line`` of ``--check``'s differences, saying what changed when it is the inputs' line."""
+    committed = app_routes.read_capture(repo_root, capture_config)
+    if not line.startswith(library_capture.INPUTS_CHANGED) or isinstance(committed, str) or "app_routes" not in capture:
+        return line
+    table = capture["app_routes"]
+    now = app_routes.Inputs(table["inputs"], table.get("input_ids", {}), table.get("input_parts", {}))
+    what = app_routes.what_changed(committed["app_routes"], now, app_routes.WorkTree(repo_root, files))
+    return f"{library_capture.INPUTS_CHANGED}: {what}"
 
 
 def _run_app_routes(
@@ -659,9 +713,8 @@ def _run_app_routes(
             if loaded.stale is None:
                 print(f"capture: {capture_config.file} is up to date (its staged inputs are unchanged)")
                 return 0
-            # A submodule's files under the root are sources the work tree lists and the index does not.
-            in_submodules = [rel for rel in app_routes.input_files(backend, files) if index.submodule_of(rel)]
-            if differ := unstaged(index, files, [*_digested(backend, config_file, index.files), *in_submodules]):
+            named = named_files(backend, index, files, app_routes.recorded_inputs(repo_root, backend).files)
+            if differ := unstaged(index, files, _digested(backend, config_file), named=named):
                 print(printable(f"capture: {not_staged_message(differ)}"), file=sys.stderr)
                 return 2
             print(
@@ -671,9 +724,10 @@ def _run_app_routes(
         python = runner.interpreter(args.python, capture_config, repo_root)
         capture = capture_app_routes(repo_root, backend, capture_config, python, index if args.if_stale else None)
         different = compare(path, capture, repo_root) if args.check else []
+        different = [_explained(line, repo_root, capture_config, capture, files) for line in different]
         if index is not None and not args.if_stale:
             recorded = app_routes.Recorded.of(capture["app_routes"])
-            read = [*_digested(backend, config_file, files), *recorded.files, *recorded.project_files]
+            read = [*_digested(backend, config_file), *recorded.files, *recorded.project_files]
             warn = unstaged(index, files, read, recorded)
     except (CaptureError, runner.OracleRunError, RepoFilesError, app_routes.InputsUnknown) as exc:
         print(printable(f"capture: {exc}"), file=sys.stderr)

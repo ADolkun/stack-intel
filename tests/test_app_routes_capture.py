@@ -219,6 +219,14 @@ def visible_files(repo: Path) -> frozenset[str]:
     return list_repo_files(repo).files
 
 
+PACKAGE_READS = ["backend/pkg/__init__.py", "backend/pkg/api.py", "backend/pkg/server.py"]
+
+
+def other_reads(repo: Path) -> list[str]:
+    """The table's ``input_files`` besides the package modules every capture of the fixture app reads."""
+    return [rel for rel in captured(repo)["input_files"] if rel not in PACKAGE_READS]
+
+
 def write(repo: Path, rel: str, text: str) -> None:
     (repo / rel).parent.mkdir(parents=True, exist_ok=True)
     (repo / rel).write_text(text, encoding="utf-8")
@@ -343,6 +351,25 @@ def test_a_second_capture_writes_the_same_bytes_and_check_passes(repo: Path) -> 
     assert out == f"capture: {CAPTURE_FILE} is up to date (4 routes (2 with a handler outside the repository))\n"
 
 
+def test_check_and_if_stale_say_what_changed(repo: Path) -> None:
+    write(repo, "backend/pkg/server.py", PLUGIN_LOADER)
+    write(repo, "shared/plugins/a.py", PLUGIN.replace("{name}", "a"))
+    capture_and_commit(repo)
+    write(repo, "shared/plugins/b.py", PLUGIN.replace("{name}", "b"))
+    config = repo / ".stack-intel" / "config.toml"
+    config.write_text(config.read_text(encoding="utf-8").replace('"1"', '"0"'), encoding="utf-8")
+    code, out, _ = run_capture(repo, "--check")
+    assert code == 1
+    assert (
+        "  app_routes inputs: shared/plugins/b.py (untracked) changed; the capture env APP_OFFLINE changed; "
+        "the names in shared/plugins/ changed (+b.py)\n"
+    ) in out
+    test_verify.git(repo, "add", "-A")
+    code, _, err = run_capture(repo, "--if-stale")
+    assert code == 0
+    assert "the capture env APP_OFFLINE changed; the names in shared/plugins/ changed (+b.py)); starting the app" in err
+
+
 def test_check_detects_a_route_change(repo: Path) -> None:
     capture_and_commit(repo)
     write(repo, "backend/pkg/api.py", API.replace('"/items/{item_id}"', '"/things/{item_id}"'))
@@ -408,6 +435,17 @@ def test_if_stale_refuses_a_stale_table_while_an_input_differs_from_the_index(re
     assert (repo / CAPTURE_FILE).read_bytes() == committed
 
 
+def test_if_stale_captures_again_beside_an_unstaged_edit_to_a_module_read_by_name_only(repo: Path) -> None:
+    write(repo, "backend/pkg/cli.py", "print('cli')\n")
+    capture_and_commit(repo)
+    write(repo, "backend/pkg/api.py", ROUTE_EDIT)
+    test_verify.git(repo, "add", "-A")
+    write(repo, "backend/pkg/cli.py", "print('cli, edited')\n")
+    code, _, err = run_capture(repo, "--if-stale")
+    assert code == 0, err
+    assert "starting the app" in err
+
+
 def test_if_stale_captures_again_when_an_input_only_changed_its_mode(repo: Path) -> None:
     capture_and_commit(repo)
     write(repo, "backend/pkg/api.py", ROUTE_EDIT)
@@ -431,11 +469,12 @@ def captured_then_cloned_check(repo: Path, tmp_path: Path) -> None:
 
 
 def test_a_file_whose_name_starts_with_a_quote_is_hashed_as_itself(repo: Path) -> None:
-    at_the_repository_root(repo)
-    write(repo, "x.py", "a = 1\n")
-    write(repo, '"x.py', "b = 1\n")
+    write(repo, "backend/pkg/x.txt", "a\n")
+    write(repo, 'backend/pkg/"x.txt', "b\n")
+    reads_quoted = "import pathlib\n\npathlib.Path(__file__).with_name('\"x.txt').read_text()\n"
+    write(repo, "backend/pkg/server.py", reads_quoted + SERVER)
     capture_and_commit(repo)
-    write(repo, '"x.py', "b = 2\n")
+    write(repo, 'backend/pkg/"x.txt', "c\n")
     assert_stale(repo)
 
 
@@ -546,7 +585,7 @@ def with_shared_router(repo: Path, where: Path) -> None:
 def test_a_module_outside_the_root_that_the_import_reads_is_part_of_the_digest(repo: Path) -> None:
     with_shared_router(repo, repo / "shared")
     capture_and_commit(repo)
-    assert captured(repo)["input_files"] == ["shared/shared_routes.py"]
+    assert other_reads(repo) == ["shared/shared_routes.py"]
     assert route_verdicts(repo)["GET /api/items"][0] == "ok"
     write(repo, "shared/shared_routes.py", SHARED.replace("/alpha", "/beta"))
     assert_stale(repo)
@@ -581,7 +620,7 @@ def test_a_tracked_data_file_the_build_reads_is_part_of_the_digest(repo: Path) -
     reads_data = "import pathlib\n\npathlib.Path(__file__).parents[2].joinpath('config/routes.txt').read_text()\n"
     write(repo, "backend/pkg/server.py", reads_data + SERVER)
     capture_and_commit(repo)
-    assert captured(repo)["input_files"] == ["config/routes.txt"]
+    assert other_reads(repo) == ["config/routes.txt"]
     write(repo, "config/routes.txt", "/v2\n")
     assert_stale(repo)
 
@@ -632,7 +671,7 @@ def test_distribution_metadata_the_import_reads_is_not_an_input(repo: Path) -> N
     reads_version = "import importlib.metadata\n\nimportlib.metadata.version('pkg')\n"
     write(repo, "backend/pkg/server.py", reads_version + SERVER)
     capture_and_commit(repo)
-    assert captured(repo)["input_files"] == []
+    assert other_reads(repo) == []
 
 
 def reads_of(files: Sequence[str | tuple[str, str]], **other: list[Any]) -> dict[str, Any]:
@@ -810,7 +849,7 @@ def test_a_directory_a_plugin_loader_lists_is_an_input(repo: Path) -> None:
     write(repo, "shared/plugins/a.py", PLUGIN.replace("{name}", "a"))
     capture_and_commit(repo)
     assert captured(repo)["input_dirs"] == ["shared/plugins"]
-    assert captured(repo)["input_files"] == ["shared/plugins/a.py"]
+    assert other_reads(repo) == ["shared/plugins/a.py"]
     write(repo, "shared/plugins/b.py", PLUGIN.replace("{name}", "b"))
     # Untracked, b.py is in no commit, so the table still describes the index.
     assert run_capture(repo, "--if-stale")[0:2] == (
@@ -841,13 +880,15 @@ def test_if_stale_refuses_sources_in_a_submodule_the_index_does_not_read(repo: P
     test_verify.git(vendor, "init", "-q")
     test_verify.git(vendor, "add", "-A")
     test_verify.git(vendor, "commit", "-q", "-m", "lib")
-    test_verify.git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(vendor), "backend/vendor")
+    test_verify.git(
+        repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(vendor), "backend/pkg/vendor"
+    )
     capture_and_commit(repo)
     write(repo, "backend/pkg/api.py", ROUTE_EDIT)
     test_verify.git(repo, "add", "-A")
     code, _, err = run_capture(repo, "--if-stale")
     assert code == 2
-    assert "backend/vendor/lib.py (in the submodule backend/vendor) differ between" in err
+    assert "backend/pkg/vendor/lib.py (in the submodule backend/pkg/vendor) differ between" in err
 
 
 def test_the_index_refuses_what_it_cannot_read_as_the_work_tree_does(repo: Path) -> None:
@@ -892,7 +933,7 @@ def test_a_glob_of_data_files_under_the_root_is_an_input(repo: Path) -> None:
     capture_and_commit(repo)
     assert captured(repo)["input_dirs"] == ["backend/pkg/routes"]
     write(repo, "backend/pkg/routes/two.yaml", "two\n")
-    assert_stale(repo)
+    assert_stale(repo, because="the names in backend/pkg/routes/ changed (+two.yaml)")
 
 
 def test_an_ignored_file_in_a_listed_directory_refuses_the_capture(repo: Path) -> None:
@@ -988,7 +1029,7 @@ def test_an_ignored_document_in_a_listed_directory_refuses_the_capture(repo: Pat
 def test_an_import_lists_no_directory_of_its_own(repo: Path) -> None:
     capture_and_commit(repo)
     assert captured(repo)["input_dirs"] == []
-    assert captured(repo)["input_files"] == []
+    assert other_reads(repo) == []
 
 
 def test_a_time_zone_the_app_loads_at_import_is_the_systems(repo: Path) -> None:
@@ -1020,7 +1061,7 @@ def test_a_file_opened_through_a_link_in_an_excluded_directory_is_not_an_input(
     )
     write(repo, "backend/pkg/server.py", reads_link + SERVER)
     capture_and_commit(repo)
-    assert captured(repo)["input_files"] == []
+    assert other_reads(repo) == []
 
 
 def test_a_read_on_another_thread_while_one_is_recorded_is_recorded(tmp_path: Path) -> None:
@@ -1071,15 +1112,27 @@ def create_app():
 
 
 @pytest.fixture
-def installed_editable(repo: Path, capture_python: Path) -> Iterator[None]:
+def through_a_link(repo: Path, tmp_path: Path) -> Path:
+    """The repository as reached through a symlinked parent directory (macOS's ``/tmp`` and ``/var``)."""
+    link = tmp_path.parent / f"{tmp_path.name}-link"
+    link.symlink_to(tmp_path, target_is_directory=True)
+    return link / repo.name
+
+
+@pytest.fixture
+def installed_editable(repo: Path, capture_python: Path, request: pytest.FixtureRequest) -> Iterator[None]:
     """The repository's ``backend`` project installed in the capture interpreter as ``uv sync`` installs
-    a project: its metadata in site-packages, with a ``direct_url.json`` that points at the project."""
+    a project: its metadata in site-packages, with a ``direct_url.json`` that points at the project, by
+    the symlinked path when the test also asks for ``through_a_link``."""
+    project = (
+        request.getfixturevalue("through_a_link") if "through_a_link" in request.fixturenames else repo
+    ) / "backend"
     site = capture_python.parents[1] / "lib" / f"python{interpreter_version()}" / "site-packages"
     info = site / "pkg-1.0.dist-info"
     info.mkdir()
     (info / "METADATA").write_text("Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n", encoding="utf-8")
     (info / "entry_points.txt").write_text("[pkg.routers]\nextra = pkg.extra:router\n", encoding="utf-8")
-    url = (repo / "backend").resolve().as_uri()
+    url = project.absolute().as_uri()
     (info / "direct_url.json").write_text(json.dumps({"url": url, "dir_info": {"editable": True}}), encoding="utf-8")
     yield
     shutil.rmtree(info)
@@ -1102,10 +1155,163 @@ def test_a_router_registered_through_static_entry_points_is_tracked_by_those_tab
     write(repo, "backend/pyproject.toml", PYPROJECT.replace('version = "1.0"', 'version = "1.1"'))
     assert route_verdicts(repo)["GET /api/items"][0] == "ok"
     write(repo, "backend/pyproject.toml", PYPROJECT + 'other = "pkg.other:router"\n')
-    assert_stale(repo)
+    assert_stale(repo, because="the entry points of backend changed")
+
+
+def test_a_project_installed_through_a_symlinked_path_is_recorded_as_through_the_real_one(
+    repo: Path, through_a_link: Path, installed_editable: None
+) -> None:
+    write(repo, "backend/pyproject.toml", PYPROJECT)
+    write(repo, "backend/pkg/extra.py", SHARED.replace("shared", "router"))
+    write(repo, "backend/pkg/server.py", ENTRY_POINT_SERVER)
+    code, _, err = run_capture(through_a_link)
+    assert code == 0, err
+    test_verify.git(repo, "add", "-A")
+    assert captured(repo)["entry_points"] == ["backend"]
+    assert run_capture(repo, "--check")[0] == 0
+    assert run_capture(through_a_link, "--check")[0] == 0
+
+
+def test_a_module_read_through_a_symlinked_path_is_recorded_as_through_the_real_one(
+    repo: Path, through_a_link: Path
+) -> None:
+    with_shared_router(repo, through_a_link / "shared")
+    code, _, err = run_capture(through_a_link)
+    assert code == 0, err
+    test_verify.git(repo, "add", "-A")
+    assert other_reads(repo) == ["shared/shared_routes.py"]
+    assert run_capture(repo, "--check")[0] == 0
+
+
+def test_a_stray_egg_info_at_the_import_root_leaves_the_table_as_it_is(repo: Path, installed_editable: None) -> None:
+    write(repo, ".gitignore", ".venv/\n*.egg-info/\n")
+    write(repo, "backend/pyproject.toml", PYPROJECT)
+    write(repo, "backend/pkg/extra.py", SHARED.replace("shared", "router"))
+    write(repo, "backend/pkg/server.py", ENTRY_POINT_SERVER)
+    # What a local editable build leaves: found first on sys.path, so the site-packages metadata is never read.
+    write(repo, "backend/pkg.egg-info/PKG-INFO", "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n")
+    write(repo, "backend/pkg.egg-info/entry_points.txt", "[pkg.routers]\nextra = pkg.extra:router\n")
+    capture_and_commit(repo)
+    with_leftover = (repo / CAPTURE_FILE).read_bytes()
+    assert captured(repo)["entry_points"] == ["backend"]
+    shutil.rmtree(repo / "backend/pkg.egg-info")
+    assert run_capture(repo, "--check")[0] == 0
+    assert run_capture(repo)[0] == 0
+    assert (repo / CAPTURE_FILE).read_bytes() == with_leftover
+
+
+def with_egg_info(repo: Path, pyproject: str, entry_points: str) -> tuple[int, str, str]:
+    """An entry-point app whose project metadata the import reads from a hand-made ``.egg-info``."""
+    write(repo, ".gitignore", ".venv/\n*.egg-info/\n")
+    write(repo, "backend/pyproject.toml", pyproject)
+    write(repo, "backend/pkg/extra.py", SHARED.replace("shared", "router"))
+    write(repo, "backend/pkg/other.py", SHARED.replace("shared", "router").replace("/alpha", "/omega"))
+    write(repo, "backend/pkg/server.py", ENTRY_POINT_SERVER)
+    write(repo, "backend/pkg.egg-info/PKG-INFO", "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n")
+    write(repo, "backend/pkg.egg-info/entry_points.txt", entry_points)
+    return run_capture(repo)
+
+
+def test_installed_metadata_that_differs_from_the_declared_entry_points_is_refused(repo: Path) -> None:
+    code, _, err = with_egg_info(repo, PYPROJECT, "[pkg.routers]\nextra = pkg.extra:router\nother = pkg.other:router\n")
+    assert code == 2
+    assert "the installed metadata of pkg is stale; run `uv sync`" in err
+
+
+# Poetry 2 keeps reading [tool.poetry] for each table [project] does not declare.
+MIXED_POETRY = """\
+[project]
+name = "pkg"
+version = "1.0"
+
+[tool.poetry.scripts]
+app = "pkg.cli:main"
+
+[tool.poetry.plugins."pkg.routers"]
+extra = "pkg.extra:router"
+
+[build-system]
+requires = ["poetry-core>=2"]
+build-backend = "poetry.core.masonry.api"
+"""
+# What poetry-core 2.5 writes for MIXED_POETRY.
+MIXED_INSTALLED = "[console_scripts]\napp=pkg.cli:main\n\n[pkg.routers]\nextra=pkg.extra:router\n"
+
+
+def test_a_poetry_2_project_with_tool_poetry_entry_points_matches_what_poetry_installs(repo: Path) -> None:
+    code, _, err = with_egg_info(repo, MIXED_POETRY, MIXED_INSTALLED)
+    assert code == 0, err
+    test_verify.git(repo, "add", "-A")
+    assert "GET /alpha" in {f"{r['method']} {r['path']}" for r in captured(repo)["routes"]}
+    write(repo, "backend/pyproject.toml", MIXED_POETRY.replace("pkg.cli:main", "pkg.cli:run"))
+    assert_stale(repo, because="the entry points of backend changed")
+
+
+def test_a_poetry_2_project_whose_installed_metadata_holds_another_plugin_is_refused(repo: Path) -> None:
+    code, _, err = with_egg_info(repo, MIXED_POETRY, MIXED_INSTALLED + "other=pkg.other:router\n")
+    assert code == 2
+    assert "the installed metadata of pkg is stale; run `uv sync`" in err
+
+
+def test_the_own_projects_entry_points_count_though_the_import_reads_no_metadata(repo: Path) -> None:
+    write(repo, "pyproject.toml", '[project]\nname = "app"\nversion = "1.0"\n')
+    capture_and_commit(repo)
+    assert captured(repo)["entry_points"] == ["."]
+    write(repo, "pyproject.toml", '[project]\nname = "app"\nversion = "1.1"\n')
+    assert route_verdicts(repo)["GET /api/items"][0] == "ok"
+    write(
+        repo, "pyproject.toml", '[project]\nname = "app"\nversion = "1.1"\n\n[project.scripts]\napp = "pkg.cli:main"\n'
+    )
+    assert_stale(repo, because="the entry points of . changed")
+
+
+def test_a_pyproject_of_tool_settings_alone_is_no_project(repo: Path) -> None:
+    write(repo, "pyproject.toml", "[tool.ruff]\nline-length = 100\n")
+    capture_and_commit(repo)
+    assert captured(repo)["entry_points"] == []
+    write(repo, "pyproject.toml", "[tool.ruff]\nline-length = 120\n")
+    assert route_verdicts(repo)["GET /api/items"][0] == "ok"
+    write(repo, "pyproject.toml", '[build-system]\nrequires = ["setuptools"]\n\n[tool.ruff]\nline-length = 120\n')
+    assert_stale(repo, because="pyproject.toml changed")
+
+
+PLUGIN_ENTRY_POINT_SERVER = ENTRY_POINT_SERVER.replace('"pkg.routers"', '"plugin.routers"')
+
+
+@pytest.mark.parametrize("layout", ["", "src/"])
+def test_another_project_in_the_repository_is_found_through_its_egg_info(repo: Path, layout: str) -> None:
+    write(repo, ".gitignore", ".venv/\n*.egg-info/\n")
+    code = repo / "plugins" / layout
+    write(
+        repo,
+        "plugins/setup.cfg",
+        "[metadata]\nname = plugin\n\n[options.entry_points]\nplugin.routers =\n    a = plugin_routes:shared\n",
+    )
+    write(code, "plugin_routes.py", SHARED)
+    write(code, "plugin.egg-info/PKG-INFO", "Metadata-Version: 2.1\nName: plugin\nVersion: 1.0\n")
+    write(code, "plugin.egg-info/entry_points.txt", "[plugin.routers]\na = plugin_routes:shared\n")
+    config = repo / ".stack-intel" / "config.toml"
+    env = f'env = {{ APP_OFFLINE = "1", PYTHONPATH = {json.dumps(str(code))} }}'
+    config.write_text(config.read_text(encoding="utf-8").replace('env = { APP_OFFLINE = "1" }', env), "utf-8")
+    write(repo, "backend/pkg/server.py", PLUGIN_ENTRY_POINT_SERVER)
+    capture_and_commit(repo)
+    assert captured(repo)["entry_points"] == ["plugins"]
+    assert "GET /alpha" in {f"{r['method']} {r['path']}" for r in captured(repo)["routes"]}
+    write(repo, "plugins/setup.cfg", (repo / "plugins/setup.cfg").read_text(encoding="utf-8") + "    b = x:y\n")
+    assert_stale(repo, because="plugins/setup.cfg changed")
+
+
+def test_an_own_project_added_after_the_capture_makes_the_table_stale(repo: Path) -> None:
+    capture_and_commit(repo)
+    write(repo, "backend/setup.cfg", "[metadata]\nname = pkg\n")
+    assert_stale(repo, because="backend/setup.cfg (untracked) changed")
 
 
 POETRY = """\
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+
 [tool.poetry]
 name = "pkg"
 version = "1.0"
@@ -1115,12 +1321,13 @@ extra = "pkg.extra:router"
 """
 
 
-def test_a_poetry_project_without_a_project_table_is_tracked_by_its_whole_pyproject(
-    repo: Path, installed_editable: None
-) -> None:
+def test_a_poetry_project_is_tracked_by_its_plugins_and_scripts(repo: Path, installed_editable: None) -> None:
     with_entry_point_app(repo, {"pyproject.toml": POETRY})
-    write(repo, "backend/pyproject.toml", POETRY.replace('version = "1.0"', 'version = "1.1"'))
-    assert_stale(repo)
+    edited = POETRY.replace('version = "1.0"', 'version = "1.1"') + '\n[tool.poetry.dependencies]\nhttpx = "*"\n'
+    write(repo, "backend/pyproject.toml", edited)
+    assert route_verdicts(repo)["GET /api/items"][0] == "ok"
+    write(repo, "backend/pyproject.toml", edited.replace("pkg.extra:router", "pkg.other:router"))
+    assert_stale(repo, because="the entry points of backend changed")
 
 
 def test_entry_points_a_pyproject_lists_as_dynamic_are_tracked_by_setup_cfg(
@@ -1129,15 +1336,55 @@ def test_entry_points_a_pyproject_lists_as_dynamic_are_tracked_by_setup_cfg(
     dynamic = '[project]\nname = "pkg"\nversion = "1.0"\ndynamic = ["entry-points"]\n'
     setup = "[options.entry_points]\npkg.routers =\n    extra = pkg.extra:router\n"
     with_entry_point_app(repo, {"pyproject.toml": dynamic, "setup.cfg": setup})
+    write(repo, "backend/setup.cfg", "[metadata]\nlicense = MIT\n\n" + setup)
+    assert route_verdicts(repo)["GET /api/items"][0] == "ok"
     write(repo, "backend/setup.cfg", setup + "    other = pkg.other:router\n")
-    assert_stale(repo)
+    assert_stale(repo, because="the entry points of backend changed")
 
 
-def test_entry_point_tables_are_read_only_where_the_pyproject_declares_them_itself() -> None:
-    static = app_routes.entry_point_tables(PYPROJECT.encode())
-    assert static is not None and json.loads(static)["entry-points"] == {"pkg.routers": {"extra": "pkg.extra:router"}}
-    assert app_routes.entry_point_tables(b'[project]\nname = "pkg"\ndynamic = ["entry-points"]\n') is None
-    assert app_routes.entry_point_tables(POETRY.encode()) is None
+def source_of(tmp_path: Path, metadata: Mapping[str, str]) -> app_routes.EntryPointSource | None:
+    for name, text in metadata.items():
+        write(tmp_path, name, text)
+    return app_routes.entry_point_source(".", app_routes.WorkTree(tmp_path, frozenset(metadata)))
+
+
+def test_where_a_projects_entry_points_are_read_from(tmp_path: Path) -> None:
+    assert source_of(tmp_path / "tools", {"pyproject.toml": "[tool.ruff]\n"}) is None
+    scripts = PYPROJECT + '\n[project.scripts]\napp = "pkg.cli:main"\n'
+    static = source_of(tmp_path / "static", {"pyproject.toml": scripts, "setup.py": "setup()\n"})
+    assert static is not None and static.whole == () and static.name == "pkg"
+    installed = "[console_scripts]\napp = pkg.cli:main\n\n[pkg.routers]\nextra = pkg.extra:router\n"
+    assert static.declared == app_routes.installed_entry_points(installed)
+    assert static.declared == {"console_scripts": {"app": "pkg.cli:main"}, "pkg.routers": {"extra": "pkg.extra:router"}}
+    poetry = source_of(tmp_path / "poetry", {"pyproject.toml": POETRY})
+    assert poetry is not None and poetry.whole == () and poetry.declared is None
+    assert json.loads(poetry.tables or "") == {
+        "tool.poetry": {
+            "entry-points": {"pkg.routers": {"extra": "pkg.extra:router"}},
+            "gui-scripts": {},
+            "scripts": {},
+        }
+    }
+    dynamic = '[project]\nname = "pkg"\ndynamic = ["entry-points"]\n'
+    cfg = "[options.entry_points]\npkg.routers =\n    extra = pkg.extra : router\n"
+    by_cfg = source_of(tmp_path / "dynamic", {"pyproject.toml": dynamic, "setup.cfg": cfg, "setup.py": "setup()\n"})
+    assert by_cfg is not None and by_cfg.whole == ("setup.py",)
+    assert json.loads(by_cfg.tables or "") == {"setup.cfg": {"pkg.routers": {"extra": "pkg.extra:router"}}}
+    both = POETRY.replace(
+        "[tool.poetry]", '[project]\nname = "pkg"\n\n[project.scripts]\napp = "pkg.cli:main"\n\n[tool.poetry]'
+    )
+    mixed = source_of(tmp_path / "mixed", {"pyproject.toml": both + '\n[tool.poetry.scripts]\nold = "pkg.cli:old"\n'})
+    assert mixed is not None and mixed.declared == {
+        "console_scripts": {"app": "pkg.cli:main"},
+        "pkg.routers": {"extra": "pkg.extra:router"},
+    }
+    file_script = MIXED_POETRY.replace('"pkg.cli:main"', '{ reference = "bin/app", type = "file" }')
+    unchecked = source_of(tmp_path / "file", {"pyproject.toml": file_script})
+    assert unchecked is not None and unchecked.declared is None
+    built = source_of(tmp_path / "built", {"pyproject.toml": '[build-system]\nrequires = ["hatchling"]\n'})
+    assert built == app_routes.EntryPointSource(None, ("pyproject.toml",))
+    legacy = source_of(tmp_path / "legacy", {"setup.cfg": "[metadata]\nname = pkg\n"})
+    assert legacy == app_routes.EntryPointSource(None, ("setup.cfg",))
 
 
 def test_input_files_must_be_sorted_repository_paths() -> None:
@@ -1165,11 +1412,11 @@ def test_a_file_outside_the_root_edited_while_the_app_is_imported_writes_nothing
     assert not (repo / CAPTURE_FILE).exists()
 
 
-def test_an_edit_while_the_app_is_imported_writes_nothing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_module_added_while_the_app_is_imported_writes_nothing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real = runner.run_oracle
 
     def editing(python: Path, arguments: Sequence[str], env: Mapping[str, str]) -> dict:
-        write(repo, "backend/pkg/api.py", API + "\n")
+        write(repo, "backend/pkg/late.py", "")
         return real(python, arguments, env)
 
     monkeypatch.setattr(runner, "run_oracle", editing)
@@ -1243,10 +1490,11 @@ def test_without_capture_the_route_mentions_are_not_checked(repo: Path) -> None:
 # ── Staleness: no route finding from a stale table ──────────────────────
 
 
-def assert_stale(repo: Path) -> None:
+def assert_stale(repo: Path, because: str = "") -> None:
     verdicts = route_verdicts(repo)
     assert {status for status, _ in verdicts.values()} == {"not_checked"}, verdicts
     assert all("route capture is stale" in (detail or "") for _, detail in verdicts.values())
+    assert all(because in (detail or "") for _, detail in verdicts.values()), verdicts
     runtime = AnalysisRuntime(repo, ConfigFile.locate(repo), [])
     report = runtime.get_doc_report().report
     assert [lim["kind"] for lim in report.route_limitations] == ["routes_capture_stale"]
@@ -1260,25 +1508,145 @@ def test_an_unstaged_edit_to_a_tracked_file_makes_the_table_stale(repo: Path) ->
     assert_stale(repo)
 
 
-def test_a_new_untracked_python_file_under_the_root_makes_the_table_stale(repo: Path) -> None:
+def test_an_edit_to_a_test_beside_a_package_at_the_repository_root_leaves_the_table_fresh(repo: Path) -> None:
+    at_the_repository_root(repo)
+    write(repo, "tests/test_api.py", "def test_x():\n    pass\n")
     capture_and_commit(repo)
-    write(repo, "backend/sitecustomize.py", "")
+    write(repo, "tests/test_api.py", "def test_x():\n    assert True\n")
+    assert route_verdicts(repo)["GET /api/items"][0] == "ok"
+
+
+def test_an_edit_to_a_module_of_the_package_the_import_does_not_read_leaves_the_table_fresh(repo: Path) -> None:
+    write(repo, "backend/pkg/cli.py", "def main():\n    pass\n")
+    capture_and_commit(repo)
+    assert "backend/pkg/cli.py" not in captured(repo)["input_files"]
+    write(repo, "backend/pkg/cli.py", "def main():\n    return 1\n")
+    assert route_verdicts(repo)["GET /api/items"][0] == "ok"
+
+
+def test_an_edit_to_a_module_the_import_reads_makes_the_table_stale(repo: Path) -> None:
+    capture_and_commit(repo)
+    write(repo, "backend/pkg/server.py", SERVER + "\n# edited\n")
+    assert_stale(repo)
+
+
+def test_a_module_an_optional_import_missed_makes_the_table_stale_once_it_exists(repo: Path) -> None:
+    optional = "try:\n    from pkg import extra\nexcept ImportError:\n    extra = None\n\n"
+    write(repo, "backend/pkg/server.py", optional + SERVER)
+    capture_and_commit(repo)
+    write(repo, "backend/pkg/extra.py", "")
+    assert_stale(repo)
+
+
+def test_removing_a_module_the_import_does_not_read_makes_the_table_stale(repo: Path) -> None:
+    write(repo, "backend/pkg/cli.py", "")
+    capture_and_commit(repo)
+    (repo / "backend/pkg/cli.py").unlink()
+    assert_stale(repo)
+
+
+def test_the_package_is_a_module_file_or_comes_from_the_app_when_not_configured() -> None:
+    from stack_intel.config import BackendConfig
+
+    def backend(package: str) -> BackendConfig:
+        return BackendConfig(root="src", package=package, app="app.main:app", lock=None, python_version_file=None)
+
+    visible = frozenset({"src/mod.py", "src/other.py", "src/app/a.py", "src/app/sub/b.py", "src/b.py"})
+    assert app_routes.package_modules(backend("mod"), visible) == ["src/mod.py"]
+    assert app_routes.package_modules(backend(""), visible) == ["src/app/a.py", "src/app/sub/b.py"]
+
+
+OPTIONAL_TOP_LEVEL = "try:\n    import extra_routes\nexcept ImportError:\n    extra_routes = None\n\n"
+
+
+def test_a_module_an_optional_import_missed_at_the_import_root_makes_the_table_stale(repo: Path) -> None:
+    write(repo, "backend/pkg/server.py", OPTIONAL_TOP_LEVEL + SERVER)
+    capture_and_commit(repo)
+    write(repo, "backend/extra_routes.py", SHARED.replace("/alpha", "/beta"))
+    test_verify.git(repo, "add", "-A")
+    code, out, err = run_capture(repo, "--if-stale")
+    assert code == 0 and out.startswith("capture: wrote"), err
+    assert "backend/extra_routes.py changed" in err
+
+
+def test_a_new_top_level_module_that_could_shadow_a_library_makes_the_table_stale(repo: Path) -> None:
+    capture_and_commit(repo)
+    write(repo, "backend/yaml.py", "")
+    assert_stale(repo, because="backend/yaml.py (untracked) changed")
+
+
+def test_a_submodule_an_optional_import_missed_in_a_sibling_package_makes_the_table_stale(repo: Path) -> None:
+    write(repo, "backend/contrib/__init__.py", "try:\n    import contrib.extra\nexcept ImportError:\n    pass\n")
+    write(repo, "backend/pkg/server.py", "import contrib\n\n" + SERVER)
+    capture_and_commit(repo)
+    write(repo, "backend/contrib/extra.py", "")
+    assert_stale(repo, because="backend/contrib/extra.py (untracked) changed")
+
+
+def test_a_new_namespace_package_at_the_import_root_makes_the_table_stale(repo: Path) -> None:
+    capture_and_commit(repo)
+    write(repo, "backend/plugins/x.txt", "")
+    assert_stale(repo, because="backend/plugins/ (untracked) changed")
+
+
+def test_tests_beside_the_package_under_the_import_root_leave_the_table_fresh(repo: Path) -> None:
+    write(repo, "backend/tests/test_api.py", "def test_x():\n    pass\n")
+    capture_and_commit(repo)
+    write(repo, "backend/tests/test_api.py", "def test_x():\n    assert True\n")
+    write(repo, "backend/tests/test_more.py", "")
+    write(repo, "backend/notes.md", "")
+    assert route_verdicts(repo)["GET /api/items"][0] == "ok"
+
+
+def test_an_extension_module_beside_a_source_module_makes_the_table_stale(repo: Path) -> None:
+    import importlib.machinery
+
+    capture_and_commit(repo)
+    write(repo, f"backend/pkg/api{importlib.machinery.EXTENSION_SUFFIXES[0]}", "")
+    assert_stale(repo)
+
+
+def test_if_stale_refuses_a_staged_module_the_work_tree_deleted(repo: Path) -> None:
+    capture_and_commit(repo)
+    write(repo, "backend/pkg/opt.py", SHARED)
+    test_verify.git(repo, "add", "-A")
+    (repo / "backend/pkg/opt.py").unlink()
+    code, _, err = run_capture(repo, "--if-stale")
+    assert code == 2
+    assert "backend/pkg/opt.py (removed) differ between the work tree and the index" in err
+    assert "starting the app" not in err
+
+
+def test_a_table_from_an_older_schema_says_only_that(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    capture_and_commit(repo)
+    data = json.loads((repo / CAPTURE_FILE).read_text(encoding="utf-8"))
+    del data["app_routes"]["input_parts"]
+    (repo / CAPTURE_FILE).write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(app_routes, "SCHEMA", app_routes.SCHEMA + 1)
+    assert_stale(
+        repo, because=f"(since {CAPTURE_FILE} was written: the table's schema changed (5 -> {app_routes.SCHEMA}))"
+    )
+
+
+def test_a_new_untracked_module_in_the_package_makes_the_table_stale(repo: Path) -> None:
+    capture_and_commit(repo)
+    write(repo, "backend/pkg/sitecustomize.py", "")
     assert_stale(repo)
 
 
 def test_a_stale_table_names_the_inputs_that_changed(repo: Path) -> None:
+    write(repo, "backend/pkg/unused.py", "")
     capture_and_commit(repo)
     write(repo, "backend/pkg/api.py", API + "# edited\n")
     write(repo, "backend/pkg/new.py", "")
-    (repo / "backend/pkg/__init__.py").unlink()
+    (repo / "backend/pkg/unused.py").unlink()
     detail = route_verdicts(repo)["GET /api/items"][1] or ""
     assert (
-        "(backend/pkg/__init__.py (removed), backend/pkg/api.py, backend/pkg/new.py (untracked) changed since" in detail
+        "written: backend/pkg/api.py, backend/pkg/new.py (untracked), backend/pkg/unused.py (removed) changed)"
+        in detail
     )
     write(repo, "backend/pkg/more.py", "")
-    assert "backend/pkg/more.py (untracked) and 1 more changed since" in (
-        route_verdicts(repo)["GET /api/items"][1] or ""
-    )
+    assert "backend/pkg/new.py (untracked) and 1 more changed)" in (route_verdicts(repo)["GET /api/items"][1] or "")
 
 
 def test_an_ignored_python_file_does_not_make_the_table_stale(repo: Path) -> None:
@@ -1292,13 +1660,15 @@ def test_an_edit_to_the_capture_env_makes_the_table_stale(repo: Path) -> None:
     capture_and_commit(repo)
     config = repo / ".stack-intel" / "config.toml"
     config.write_text(config.read_text(encoding="utf-8").replace('"1"', '"0"'), encoding="utf-8")
-    assert_stale(repo)
+    assert_stale(repo, because="the capture env APP_OFFLINE changed")
+    config.write_text(config.read_text(encoding="utf-8").replace('"0" }', '"0", EXTRA = "1" }'), encoding="utf-8")
+    assert_stale(repo, because="the capture env EXTRA was added")
 
 
 def test_another_interpreter_version_makes_the_table_stale(repo: Path) -> None:
     capture_and_commit(repo)
     write(repo, "backend/.venv/pyvenv.cfg", "version_info = 3.99\n")
-    assert_stale(repo)
+    assert_stale(repo, because=f"the interpreter changed ({interpreter_version()} -> 3.99)")
 
 
 def test_a_job_without_the_capture_interpreter_says_why_the_table_is_not_fresh(repo: Path) -> None:
@@ -1314,7 +1684,7 @@ def test_a_job_without_the_capture_interpreter_says_why_the_table_is_not_fresh(r
 def test_an_edit_to_the_lock_makes_the_table_stale(repo: Path) -> None:
     capture_and_commit(repo)
     write(repo, "backend/uv.lock", lock_text() + "\n")
-    assert_stale(repo)
+    assert_stale(repo, because="backend/uv.lock changed")
 
 
 @pytest.mark.parametrize(
@@ -1326,13 +1696,14 @@ def test_another_app_or_package_makes_the_table_stale(repo: Path, old: str, new:
     (repo / "backend" / "pkg" / "sub").mkdir()
     config = repo / ".stack-intel" / "config.toml"
     config.write_text(config.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
-    assert_stale(repo)
+    key, _, value = new.partition(" = ")
+    assert_stale(repo, because=f"{key} changed ({old.partition(' = ')[2].strip(chr(34))} -> {value.strip(chr(34))})")
 
 
 def test_a_new_schema_version_makes_the_table_stale(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     capture_and_commit(repo)
     monkeypatch.setattr(app_routes, "SCHEMA", app_routes.SCHEMA + 1)
-    assert_stale(repo)
+    assert_stale(repo, because=f"the table's schema changed ({app_routes.SCHEMA - 1} -> {app_routes.SCHEMA})")
 
 
 def test_a_capture_file_git_does_not_track_is_no_table_for_the_docs_check(repo: Path) -> None:
