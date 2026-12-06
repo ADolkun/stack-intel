@@ -37,9 +37,10 @@ stack-intel config gets nothing.
 
 A hook never fails a session: every error ends in exit 0 with nothing printed
 (``STACK_INTEL_HOOK_DEBUG=1`` prints it to standard error). The hook runs in a
-child process, in a process group of its own; at ``GIVE_UP_S`` the parent sends
-that group SIGTERM, then SIGKILL, and exits 0 itself, so the shell that runs it
-has no killed process to report. The TypeScript helper runs in a session of its
+child process, in a process group of its own; at ``GIVE_UP_S``, or on SIGTERM,
+SIGHUP or SIGINT, the parent sends that group SIGTERM, then SIGKILL, and exits 0
+itself, so the shell that runs it has no killed process to report. A parent that
+is killed takes the group with it (``_watch``). The TypeScript helper runs in a session of its
 own and ends with the child (``ts_bridge.PARENT_PID_ENV``).
 
 Session state lives in ``<cache dir>/hooks/<session_id>/``: one start per work
@@ -54,6 +55,7 @@ import argparse
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import select
@@ -163,8 +165,12 @@ def _print(out: dict[str, Any]) -> None:
 
 def _watch(seconds: float, work: Callable[[], None]) -> None:
     """Run ``work`` in a child process, in a process group of its own, and end that group (SIGTERM,
-    then SIGKILL) if it runs past ``seconds``. This process never kills itself and prints nothing,
-    so a shell running it has nothing to report; the child is killed whether or not it holds the GIL.
+    then SIGKILL) if it runs past ``seconds`` or this process is sent SIGTERM, SIGHUP or SIGINT. This
+    process never kills itself and prints nothing, so a shell running it has nothing to report.
+
+    The group also ends when this process does, SIGKILL included: the child's lifeline thread reads a
+    pipe only this process writes to, and kills the group when it closes. A child stuck in one call
+    that holds the GIL, where that thread cannot run, is ended by its alarm (and runs no git then).
     Without ``fork`` (Windows) the run only exits at ``seconds``."""
     if not hasattr(os, "fork"):
         timer = threading.Timer(seconds, os._exit, args=(0,))
@@ -172,38 +178,83 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
         timer.start()
         work()
         return
+    # Neither pipe is inheritable, so no git the child starts holds one open.
     done, held = os.pipe()
+    lifeline, line = os.pipe()
     child = os.fork()
     if child == 0:
         try:
             os.close(done)
+            os.close(line)
             os.setpgid(0, 0)
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            signal.alarm(math.ceil(seconds) + 2)
+            threading.Thread(target=_end_with_parent, args=(lifeline,), daemon=True).start()
             if os.environ.get(DEBUG_ENV) != "1":
                 os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
             work()
         finally:
             os._exit(0)
     os.close(held)
+    os.close(lifeline)
     try:
         # Both set the group, so it exists whichever runs first.
         os.setpgid(child, child)
     except OSError:
         pass
-    # The pipe reads as closed once the child has exited: its git processes do not inherit it.
+
+    def forward(signum: int, frame: object) -> None:
+        for sig in _FORWARDED:
+            signal.signal(sig, signal.SIG_IGN)
+        _end_group(child)
+        os._exit(0)
+
+    for sig in _FORWARDED:
+        signal.signal(sig, forward)
+    # The pipe reads as closed once the child has exited.
     ready, _, _ = select.select([done], [], [], seconds)
     os.close(done)
-    if not ready:
-        _kill_group(child, signal.SIGTERM)
-        time.sleep(GRACE_S)
-        _kill_group(child, signal.SIGKILL)
-    os.waitpid(child, 0)
+    if ready:
+        os.waitpid(child, 0)
+    else:
+        _end_group(child)
 
 
-def _kill_group(group: int, sig: signal.Signals) -> None:
-    try:
-        os.killpg(group, sig)
-    except OSError:
+_FORWARDED = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT) if os.name != "nt" else ()
+
+
+def _end_with_parent(lifeline: int) -> None:
+    while os.read(lifeline, 1):
         pass
+    os.killpg(0, signal.SIGKILL)
+
+
+def _end_group(group: int) -> None:
+    """SIGTERM lets git remove its lock files; SIGKILL then ends whatever ignored it."""
+    for sig, wait in ((signal.SIGTERM, GRACE_S), (signal.SIGKILL, 0.0)):
+        try:
+            os.killpg(group, sig)
+        except OSError:
+            pass
+        time.sleep(wait)
+    try:
+        os.waitpid(group, 0)
+    except ChildProcessError:
+        pass
+
+
+@contextmanager
+def _uninterrupted() -> Generator[None]:
+    """Hold SIGTERM back while the block runs, so a run ended at its limit has shown its reply and
+    recorded it, or neither; only the SIGKILL ``GRACE_S`` later can cut the block."""
+    if not hasattr(signal, "pthread_sigmask"):
+        yield
+        return
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
 
 
 def respond(
@@ -214,8 +265,8 @@ def respond(
     emit: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any] | None:
     """What the hook prints for ``payload``, None for nothing. ``emit`` prints it; what the session
-    records about it (a block, a reported finding) is written afterwards, so nothing is recorded as
-    shown that was not."""
+    records about it (a block, a reported finding, the changes a Stop answered) is written right
+    after, with SIGTERM held back, so what is recorded as shown is what was shown."""
     repo = Repo.find(payload.get("cwd"))
     if repo is None:
         return None
@@ -235,10 +286,11 @@ def respond(
             out = post_edit(payload, config, session)
         elif event == "stop":
             out = stop(config, session)
-    if out is not None and emit is not None:
-        emit(out)
-    if session is not None:
-        session.flush()
+    with _uninterrupted():
+        if out is not None and emit is not None:
+            emit(out)
+        if session is not None:
+            session.flush()
     return out
 
 
@@ -798,12 +850,14 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
         digest = _changes_digest(session.root, start, changes)
         done = session.events("stop_digest")
         pending = session.events("stop_pending")
-        # The same changes as the last Stop, or as one that never finished (it ran out of time).
-        if (done and done[-1] == digest) or (pending and pending[-1] == digest and digest not in done):
+        analyzed = session.events("stop_analyzed")
+        # The same changes as the last Stop that answered, or as one that ran out of time analyzing them.
+        if (done and done[-1] == digest) or (pending and pending[-1] == digest and digest not in analyzed):
             return None
         session.append("stop_pending", digest)
         report = _analyze(session.root, config, start, changes, broken_only=False) if changes else None
-    session.append("stop_digest", digest)
+    session.append("stop_analyzed", digest)
+    session.defer("stop_digest", digest)
     if report is None:
         return None
     impacts = _in_scope(report.impacts, start)

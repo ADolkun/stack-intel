@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -466,6 +467,86 @@ def test_a_hook_stuck_in_one_call_that_holds_the_gil_is_ended_silently(repo: Pat
     )
     assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
     assert time.monotonic() - started < hooks.GIVE_UP_S["session-start"] + hooks.GRACE_S + 1.0
+
+
+def _gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups")
+@pytest.mark.parametrize("sig", [signal.SIGKILL, signal.SIGTERM], ids=["SIGKILL", "SIGTERM"])
+def test_a_hook_cancelled_by_a_signal_to_its_shell_leaves_nothing_running(
+    sig: signal.Signals, repo: Path, tmp_path: Path
+) -> None:
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    pids = tmp_path / "pids"
+    fake = bin_dir / "git"
+    fake.write_text(
+        f'#!/bin/sh\ntrap \'\' TERM\necho $PPID $$ >> "{pids}"\nsleep 300 &\necho $! >> "{pids}"\nwait\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    # As Claude Code runs the documented command, in a process group it signals to cancel the hook.
+    guard = subprocess.Popen(
+        ["sh", "-c", f'"{sys.executable}" -m stack_intel.cli hook session-start; exit 0'],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=env,
+        start_new_session=True,
+    )
+    assert guard.stdin is not None
+    guard.stdin.write(json.dumps(_payload(repo, "SessionStart")).encode())
+    guard.stdin.close()
+    deadline = time.monotonic() + 10
+    while len(pids.read_text(encoding="utf-8").split() if pids.exists() else []) < 3:
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    time.sleep(1.0)
+    os.killpg(guard.pid, sig)
+    guard.wait(timeout=10)
+    started = [int(pid) for pid in pids.read_text(encoding="utf-8").split()]
+    deadline = time.monotonic() + 1.5
+    while not all(_gone(pid) for pid in started) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert [pid for pid in started if not _gone(pid)] == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups")
+def test_a_stop_that_gives_up_before_replying_records_nothing(repo: Path, tmp_path: Path) -> None:
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "git"
+    # The analysis's `git grep` hangs; everything else is git.
+    fake.write_text(
+        f'#!/bin/sh\ncase " $* " in *" grep "*) exec sleep 30;; esac\nexec "{shutil.which("git")}" "$@"\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    shorter = "from stack_intel import cli, hooks; hooks.GIVE_UP_S['stop'] = 1.0; cli.main(['hook', 'stop'])"
+    start(repo)
+    _remove_render_page(repo)
+    proc = subprocess.run(
+        ["sh", "-c", f'"{sys.executable}" -c "{shorter}"; exit 0'],
+        input=json.dumps(_payload(repo, "Stop")).encode(),
+        capture_output=True,
+        env=env,
+        timeout=30,
+        check=False,
+    )
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
+    session = _session(repo)
+    assert session.events("blocked") == [] and session.events("stop_digest") == []
+    _put(repo, "docs/other.md", "# Other\n\nA later edit.\n")
+    out = stop(repo)
+    assert out is not None and out["decision"] == "block"
 
 
 # ── route-context ───────────────────────────────────────────────────────
