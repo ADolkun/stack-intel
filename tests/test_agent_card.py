@@ -42,6 +42,7 @@ ALL_TOOLS = (
     "status",
     "refresh",
     "symbol_resolve",
+    "symbol_refs",
 )
 
 
@@ -69,9 +70,17 @@ def both_flipped() -> Mapping[str, Mapping[str, Provider]]:
     return changed
 
 
+def unflipped() -> Mapping[str, Mapping[str, Provider]]:
+    """The registry with every reference question at LSP, as it was before `symbol_refs`."""
+    changed = {key: dict(by_language) for key, by_language in PROVIDES.items()}
+    for key in NAV_KEYS:
+        changed[key]["python"] = "lsp"
+    return changed
+
+
 FLIP_STATES: dict[str, Mapping[str, Mapping[str, Provider]]] = {
+    "none-flipped": unflipped(),
     "today": PROVIDES,
-    "python-flipped": flipped(*NAV_KEYS),
     "both-flipped": both_flipped(),
 }
 LAUNCHERS = ("stack-intel", "uv run stack-intel")
@@ -101,10 +110,13 @@ def test_a_language_without_a_stack_intel_analyzer_stays_with_lsp() -> None:
 def test_navigation_rows_cover_python_and_typescript() -> None:
     nav = [capability for capability in CAPABILITIES if capability.key.startswith("nav.")]
     assert {capability.languages for capability in nav} == {("python", "typescript")}
-    assert {key: PROVIDES[key]["python"] for key in ("nav.definition", "nav.references")} == {
+    assert {key: PROVIDES[key]["python"] for key in ("nav.definition", *NAV_KEYS)} == {
         "nav.definition": "stack-intel",
-        "nav.references": "lsp",
+        "nav.references": "stack-intel",
+        "nav.callers": "stack-intel",
+        "nav.rename_impact": "lsp",
     }
+    assert {PROVIDES[key]["typescript"] for key in NAV_KEYS} == {"lsp"}
 
 
 # ── The routing block ────────────────────────────────────────────────────
@@ -118,7 +130,8 @@ ROUTING_FULL = """\
 - Which guards a route has, and which routes a dependency guards: stack-intel `di_deps`, `di_reverse`.
 - Whether docs and agent files still match the code: `stack-intel doc-check`.
 - What a change touches in docs and agent files: `stack-intel doc-impact`.
-- Definitions of a Python or TypeScript name in repository files: stack-intel `symbol_resolve`. References, callers, rename impact, types of expressions, errors while editing, every other language and installed packages: LSP.
+- Definitions, references and callers of a Python name in repository files: stack-intel `symbol_resolve`, `symbol_refs`. For a Python name, rename impact, types of expressions and errors while editing: LSP.
+- Definitions of a TypeScript name in repository files: stack-intel `symbol_resolve`. For a TypeScript name, references, callers, rename impact, types of expressions and errors while editing: LSP. Every other language and installed packages: LSP.
 - LSP needs the Claude Code code-intelligence plugins for Python and TypeScript; confirm a no-references answer with `rg`.
 - A known identifier or literal: `rg` with a path.
 
@@ -142,7 +155,10 @@ def test_a_docs_only_repository_gets_no_route_di_or_navigation_lines() -> None:
 def test_a_backend_only_repository_names_python_and_no_route_match() -> None:
     block = agent_card.render_routing(config("backend-only"))
     assert "`di_deps`" in block and "route_match" not in block
-    assert "Definitions of a Python name in repository files: stack-intel `symbol_resolve`." in block
+    assert (
+        "Definitions, references and callers of a Python name in repository files: "
+        "stack-intel `symbol_resolve`, `symbol_refs`. Rename impact, types of expressions" in block
+    )
     assert "TypeScript" not in block
     assert "plugins for Python;" in block
 
@@ -204,7 +220,11 @@ def test_the_session_card_is_markdown_under_a_heading() -> None:
     text = agent_card.render_card(FULL, "session")
     assert text.startswith("## Which tool answers what\n\n- ") and text.endswith("\n")
     assert "- Frontend call to handler, orphan routes: `route_match`, `route_unmatched`." in text
-    assert "- Definitions (Python or TypeScript, repository files): `symbol_resolve`. References, callers" in text
+    assert (
+        "- Definitions, references, callers (Python, repository files): `symbol_resolve`, "
+        "`symbol_refs`. Rename impact, types, errors (Python): LSP." in text
+    )
+    assert "- Definitions (TypeScript, repository files): `symbol_resolve`. References, callers" in text
 
 
 def test_the_subagent_card_is_the_json_a_hook_prints() -> None:
@@ -245,7 +265,7 @@ def test_the_instructions_name_every_configured_tool_in_their_first_512_characte
     assert len(text) <= INSTRUCTIONS_MAX_CHARS
 
 
-def test_the_instructions_of_a_full_repository_name_all_nine_tools() -> None:
+def test_the_instructions_of_a_full_repository_name_all_ten_tools() -> None:
     assert agent_card.tool_names(FULL) == ALL_TOOLS
     assert agent_card.tool_names(None) == ALL_TOOLS
 
@@ -259,8 +279,10 @@ def test_the_instructions_of_a_docs_only_repository_name_no_analysis_tool() -> N
 
 def test_the_instructions_are_honest_about_what_stays_with_lsp() -> None:
     text = agent_card.render_instructions(FULL)
-    assert "References, callers, rename impact, types, errors, other languages, installed packages: LSP." in text
-    assert "Definitions (Python or TypeScript, repository files): `symbol_resolve`." in text
+    assert "Rename impact, types, errors (Python): LSP." in text
+    assert "References, callers, rename impact, types, errors (TypeScript): LSP." in text
+    assert "Other languages, installed packages: LSP." in text
+    assert "(Python, repository files): `symbol_resolve`, `symbol_refs`." in text
     assert 'A "confirmed" orphan is evidence, not proof' in text
     assert "confirmed" not in agent_card.render_instructions(config("docs-only"))
 
@@ -297,12 +319,20 @@ def test_generated_holds_the_agents_region_and_both_card_files() -> None:
 
 
 def test_moving_one_navigation_question_to_stack_intel_changes_only_the_navigation_lines() -> None:
-    changed = flipped("nav.references")
+    start = unflipped()
+    changed = {key: dict(by_language) for key, by_language in start.items()}
+    changed["nav.references"]["python"] = "stack-intel"
     outputs = {
-        "routing": (agent_card.render_routing(FULL), agent_card.render_routing(FULL, changed)),
-        "session": (agent_card.render_card(FULL, "session"), agent_card.render_card(FULL, "session", changed)),
-        "subagent": (agent_card.render_card(FULL, "subagent"), agent_card.render_card(FULL, "subagent", changed)),
-        "instructions": (agent_card.render_instructions(FULL), agent_card.render_instructions(FULL, changed)),
+        "routing": (agent_card.render_routing(FULL, start), agent_card.render_routing(FULL, changed)),
+        "session": (
+            agent_card.render_card(FULL, "session", start),
+            agent_card.render_card(FULL, "session", changed),
+        ),
+        "subagent": (
+            agent_card.render_card(FULL, "subagent", start),
+            agent_card.render_card(FULL, "subagent", changed),
+        ),
+        "instructions": (agent_card.render_instructions(FULL, start), agent_card.render_instructions(FULL, changed)),
     }
     for name, (before, after) in outputs.items():
         assert "symbol_refs" not in before, name

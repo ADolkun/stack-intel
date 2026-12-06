@@ -1500,3 +1500,37 @@ def symbol_resolution(
         problems=problem_dicts(result.problems),
         frontend_problem=frontend_problem,
     )
+
+
+@dataclass(frozen=True)
+class NavResult:
+    """A navigation answer and how much of it to list. ``limit`` counts files (callers in the
+    callers view); None lists everything."""
+
+    answer: Any  # nav.NavAnswer
+    limit: int | None
+
+    @property
+    def analysis(self) -> dict[str, Any]:
+        """``complete`` is true only when every place that spells the name is a proven reference:
+        false with any site not proven, not checked or of another definition, with a file that was
+        not read, and for an engine failure."""
+        found = problem_dicts(self.answer.problems)
+        diagnostics = [p for p in found if p.get("category")]
+        answer = self.answer
+        complete = not (diagnostics or answer.residuals or answer.unread or answer.status == "not_proven")
+        limitations = [p for p in found if not p.get("category")]
+        return {"complete": complete, "diagnostics": diagnostics, "analysis_limitations": limitations}
+
+
+def symbol_refs(answer: Any, *, limit: int | None) -> NavResult:
+    """``answer`` is a `nav.NavAnswer`."""
+    return NavResult(answer, limit)
+
+
+def sites_by_file(sites: Iterable[Any]) -> list[tuple[str, list[int]]]:
+    """``nav.Site`` rows as (file, lines), the file with the most sites first."""
+    by_file: dict[str, list[int]] = {}
+    for site in sites:
+        by_file.setdefault(site.file, []).append(site.line)
+    return sorted(((file, sorted(lines)) for file, lines in by_file.items()), key=lambda row: (-len(row[1]), row[0]))

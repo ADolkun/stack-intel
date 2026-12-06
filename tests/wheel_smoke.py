@@ -36,6 +36,7 @@ TOOLS = {
     "status",
     "jsx_usage",
     "symbol_resolve",
+    "symbol_refs",
     "doc_refs",
     "refresh",
 }
@@ -193,6 +194,14 @@ async def check_mcp(env: dict[str, str], repo: Path) -> None:
         text = getattr(item, "text", "")
         payload = json.loads(text)
         check(payload.get("repo_root") == str(repo), f"status repo_root {payload.get('repo_root')!r}, expected {repo}")
+        navigation = payload.get("navigation") or {}
+        check(navigation.get("usable") is True, f"status navigation {navigation!r}: the pinned ty is not installed")
+        result = await session.call_tool("symbol_refs", {"name": "list_items", "output_format": "json"})
+        check(not result.is_error, f"symbol_refs failed: {result.content}")
+        (item,) = result.content
+        answer = json.loads(getattr(item, "text", ""))
+        found = (answer.get("status"), answer.get("cause"), answer.get("detail"))
+        check(found[0] == "proven", f"symbol_refs list_items answered {found}: the installed ty did not run")
 
 
 def main() -> None:

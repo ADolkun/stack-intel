@@ -44,6 +44,7 @@ from stack_intel import (
     fact_store,
     library_view,
     loaded_code,
+    nav,
     problems,
     provision,
     route_strings,
@@ -89,6 +90,7 @@ STEP_ROUTES_HELPER = "run typescript helper (routes mode)"
 STEP_MATCH_ROUTES = "match routes"
 STEP_SEARCH_ROUTE_STRINGS = "search route strings"
 STEP_RESOLVE_SYMBOL = "resolve symbol"
+STEP_NAVIGATE = "ask the navigation engine"
 STEP_READ_DOC_CONFIG = "read docs config"
 STEP_INDEX_DOC_SYMBOLS = "index symbols"
 STEP_RESOLVE_DOC_REFS = "resolve doc references"
@@ -607,6 +609,8 @@ class StatusSnapshot:
     # ``{"file", "error"}`` when the configured Python version file exists but
     # cannot be read, so the floor fell back to the tool's own.
     python_version_file: dict[str, str] | None = None
+    # The navigation engine (``navigation_status``).
+    navigation: dict[str, Any] = field(default_factory=dict)
 
     @property
     def analysis(self) -> dict[str, Any]:
@@ -1628,6 +1632,47 @@ class AnalysisRuntime:
                     self._helper_failures.pop(FACTS_MODE, None)
             return result
 
+    def symbol_refs(
+        self, name: str, *, view: nav.View, at: str | None, file_hint: str | None, side: str
+    ) -> nav.NavAnswer:
+        """Where the Python name is used or who calls it (`nav_python.navigate`). The lock is held
+        for the index lookup and released before the engine starts, which can run to its deadline."""
+        from stack_intel import nav_python, symbol_resolve
+
+        with self._lock, one_listing():
+            config = self.config("symbol_refs")
+            searched, _ = symbol_resolve.configured_side(config, side)
+            if searched == "frontend":
+                return nav.NavAnswer(name=name, view=view, status="not_found")
+            index = self._symbol_index(config)
+            visible = self._repo_files("symbol_refs").files
+            with self._step("symbol_refs", STEP_RESOLVE_SYMBOL):
+                found = index.resolve(nav.split_name(name)[1], side="backend")
+        candidates = [
+            nav.Candidate(c.file, c.start_line, c.kind, c.scope, c.container, c.signature) for c in found.candidates
+        ]
+        unparsed = {p.file for p in found.problems if p.kind == "parse_failed" and p.file is not None}
+        with self._step("symbol_refs", STEP_NAVIGATE):
+            answer = nav_python.navigate(
+                self.repo_root, name, candidates, visible, unparsed, view=view, at=at, file_hint=file_hint
+            )
+        # A file that does not parse is in the answer as not checked when it spells the name, and
+        # says nothing about it otherwise.
+        kept = tuple(p for p in found.problems if p.kind != "parse_failed")
+        return dataclasses.replace(answer, problems=kept)
+
+    def navigation_status(self) -> dict[str, Any]:
+        """The `status` navigation block. It reads the installed engine's version and starts no process."""
+        from stack_intel import nav_python
+
+        installed = nav_python.installed_version()
+        return {
+            "engine": nav_python.ENGINE,
+            "installed": installed,
+            "tested": nav_python.TESTED_TY,
+            "usable": installed == nav_python.TESTED_TY,
+        }
+
     # ── Docs check ───────────────────────────────────────────────────────
 
     def get_doc_report(self, docs: Collection[str] | None = None, *, symbols: bool = False) -> DocReportResult:
@@ -2135,6 +2180,7 @@ class AnalysisRuntime:
                     "error": config_error,
                     "tables": None if config is None else list(config.tables),
                 },
+                navigation=self.navigation_status(),
             )
 
     def _fastapi_status(self, backend: BackendConfig) -> dict[str, Any]:

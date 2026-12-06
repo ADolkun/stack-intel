@@ -145,11 +145,14 @@ CAPABILITIES: tuple[Capability, ...] = (
 # with LSP because no stack-intel analyzer reads it. The navigation questions
 # of Python (`ty`) and TypeScript move to stack-intel by changing their entries.
 _LSP: Mapping[str, Provider] = {"python": "lsp", "typescript": "lsp", "*": "lsp"}
+_TY: Mapping[str, Provider] = {"python": "stack-intel", "typescript": "lsp", "*": "lsp"}
 PROVIDES: Mapping[str, Mapping[str, Provider]] = {
     **{c.key: {"*": "stack-intel"} for c in CAPABILITIES if not c.key.startswith("nav.")},
     "nav.definition": {"python": "stack-intel", "typescript": "stack-intel", "*": "lsp"},
-    "nav.references": _LSP,
-    "nav.callers": _LSP,
+    "nav.references": _TY,
+    "nav.callers": _TY,
+    # At LSP until `symbol_refs` tells an override from an unrelated same-named method and one real
+    # rename has been checked against it.
     "nav.rename_impact": _LSP,
     "nav.rename_edits": _LSP,
     "nav.type": _LSP,

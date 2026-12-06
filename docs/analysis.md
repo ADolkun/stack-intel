@@ -206,6 +206,50 @@ Python language servers resolve a call on a variable typed as a `typing.Protocol
 
 A class matches a Protocol when it names it as a base, or when every member the Protocol declares is a member of the class. A base counts as naming the Protocol only when it resolves to the Protocol's `module:qualname`, directly or through the bases of an in-repo base class; an unrelated imported class that shares the Protocol's short name does not. Members are methods, annotated or assigned class attributes and nested classes, plus attributes assigned on `self` in `__init__` and `__post_init__`, of the class and of its in-repo base classes. The match is by names only, as runtime Protocol checks are: no signature, annotation or return type is compared. Attributes set elsewhere than `__init__` and `__post_init__`, `__getattr__` and `__slots__` are not seen.
 
+## Navigation
+
+`symbol_refs` and `stack-intel refs` answer three questions about a Python name: where it is used, who calls it, and what a rename would touch. stack-intel has no resolver of its own for this. It runs [ty](https://github.com/astral-sh/ty)'s language server once per call and adds what a language server does not say: every place that spells the name and is not a proven reference.
+
+**The engine.** `ty` is a dependency of the package, pinned to one exact version (`nav_python.TESTED_TY`), and the binary that runs is the one installed beside stack-intel, never one on `PATH`, so a repository's own ty does not answer. Each call:
+
+1. reads every git-visible Python file (`.py`, `.pyw`), stub (`.pyi`), script (a file without an extension whose first line is a Python shebang) and notebook, and tokenizes those that spell the name, apart from notebooks: identifiers, string literals and comments are told apart. An identifier is compared in its NFKC form, as Python reads it, so `ﬁnd` written with a ligature is `find`;
+2. starts `ty server` in the repository root, without the environment variables that would point it at another Python environment (below), and checks its `initialize` reply: the tested version, the references, call-hierarchy and definition capabilities, and a UTF-32 or UTF-16 position encoding;
+3. asks for the references of the definition, which must contain the definition itself;
+4. asks for the definition of every identifier, in the references or not: it belongs to this definition alone, to this one and others, to another, or to none the engine knows;
+5. checks that proven + other definitions + not proven + not checked equals the identifiers found in step 1;
+6. shuts the engine down.
+
+**What "proven" means.** A site is listed as a reference only when ty names the asked definition, and no other, as the definition of the name written there, in a git-visible UTF-8 file that parses. ty's reference list alone is not enough: it holds a use after a redefinition for each of the definitions, a call on a value of two classes for the method of each, and every use of an overloaded function for each overload. Everything else that spells the name is listed with its reason (see [`symbol_refs`](tools.md#symbol_refs)). A failed check in steps 2, 3 or 5, a crash, an error reply or the 10 s deadline gives the same answer shape: nothing proven, every spelled site listed. A partial list is never shown as complete.
+
+**One definition under several `def`s.** The `@overload` signatures of a function with its implementation, and a property with its `@name.setter`, `.getter` and `.deleter`, are one definition: the name alone picks it, and a site ty attributes only to those functions is proven. The decorators of the same-named functions of one block decide this and nothing else, so two plain functions of one name stay two definitions. `overload` counts only as the name the module imports from `typing` or `typing_extensions` (`from typing import overload`, also `as` another name, or `typing.overload` after `import typing`) and binds in no other way; a function decorated by another `overload` is a plain function.
+
+**One deadline.** The 10 s cover the scan, the wait for one of four engine slots, the engine, and stack-intel's own work on the replies. A scan that the deadline stops lists what it read and says `scanned N of M files`. A failure may take up to 0.3 s more to list the spelled sites, and says how many it left out when that is not enough.
+
+**Lines and columns.** Positions are counted as LSP counts them: a line ends at `\r\n`, `\n` or `\r` (and not at a form feed), and ty counts a byte order mark as the first character of line 1, which stack-intel's own columns leave out.
+
+**The environment.** ty is started without `VIRTUAL_ENV`, `CONDA_PREFIX`, `PYTHONPATH` and `PYTHONHOME`, so it finds the repository's environment (a `.venv` in its root) as an editor opened there does. A launcher such as `uv run` sets `VIRTUAL_ENV` to stack-intel's own environment; with it, the answer would depend on how the server was started.
+
+**A new process per call.** A language server that is not told about a change on disk keeps answering from what it read before. A new process reads the disk, so the answer is current after any edit, checkout or code generation, and nothing stays resident: the MCP server starts no process until `symbol_refs` is called. The cost is 0.1 to 0.6 s per call where a warm language server answers in milliseconds.
+
+**The process.** The engine runs in a process group of its own, with a guard process that holds a pipe from stack-intel. After the answer, or at the deadline, the group gets SIGTERM, then SIGKILL, and is reaped. If stack-intel itself is killed, the pipe closes and the guard kills the group, so an engine that is stuck does not stay behind.
+
+**Rename impact stays with a language server for now.** `symbol_refs` lists what a rename of the definition would touch, and the generated agent texts still route that question to LSP: the same-named methods of other classes are listed as possible overrides, not told apart, and no real rename has been checked against the list yet.
+
+**Left to a language server:** rename edits, the type of an expression at a position, errors while editing, completions, definitions inside installed packages, and every language other than Python. TypeScript references are a language server's too, for now. stack-intel replaces a language server for the three navigation questions only.
+
+**Known limits.**
+
+- A call through an import under another name (`from m import f as g`, then `g()`) is in the callers and not in the references: it does not spell the name, and a rename need not touch it.
+- A file that does not parse on the running Python is never a source of proven sites, even where ty recovers from the error.
+- A site is asked by position, so a name ty cannot type (an untyped parameter, a pytest fixture) is `not proven`, not a reference.
+- A name written more than 5,000 times is counted past that, not asked.
+- A name defined twice in one scope by plain functions, or imported and then defined, has several definitions at every use, so its uses are `not proven`.
+- A name rebound through `global` inside a function (`def swap(): global handler; handler = other`) keeps its uses proven for the original definition, because ty names that one alone. A rename stays consistent; what the name holds at run time is not what the answer says.
+- A script is asked by position like any file; ty does not list its sites among the references by itself, so they show as `engine disagreed: N sites added from definition lookups`. ty's call hierarchy leaves a script out, so `view="callers"` lists a script's references as not proven: each may be a call.
+- A script, a `.pyw` file or a stub that does not parse on the running Python (a Python 2 script) is not checked, like a `.py` file with a syntax error.
+- A method's override in a subclass and an unrelated method of the same name are both `possible overrides`.
+- The scan reads every file that holds the name's bytes on each call; nothing of it is cached.
+
 ## React Router limits
 
 The `react-router` page provider reads only what the TypeScript parser sees in the configured `modules`:

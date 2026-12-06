@@ -48,6 +48,7 @@ COMMANDS: dict[str, tuple[str, str]] = {
     "dump routes": ("route_map", "backend routes matched with frontend calls"),
     "dump jsx": ("jsx_usage", "JSX usage of a component"),
     "dump symbols": ("symbol_resolve", "where a symbol is defined"),
+    "refs": ("nav", "where a Python name is used, who calls it, and what a rename touches"),
     "verify": ("verify", "check the analyzers against each other on this repository"),
     "summary": ("summary", "counts and coverage of this repository's analysis"),
     "runtime-check": ("runtime_check", "compare the static route analysis with the running app"),

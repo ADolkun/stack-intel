@@ -46,6 +46,7 @@ from stack_intel import (
     doc_rules,
     limitation_sites,
     loaded_code,
+    nav,
     presenters,
     problems,
     provision,
@@ -75,6 +76,7 @@ SymbolKindArg = Literal[
     "namespace",
     "none",
 ]
+NavView = Literal["references", "callers"]
 Limit = Annotated[int | None, Field(ge=0)]
 Name = Annotated[str, Field(min_length=1)]
 
@@ -95,6 +97,7 @@ DEFAULT_LIMITS: Mapping[str, DefaultLimit] = {
     "di_reverse": DefaultLimit(DEFAULT_LIMIT),
     "jsx_usage": DefaultLimit(DEFAULT_LIMIT),
     "symbol_resolve": DefaultLimit(20),
+    "symbol_refs": DefaultLimit(nav.DEFAULT_FILES),
     "doc_refs": DefaultLimit(DEFAULT_LIMIT),
 }
 # Characters a reply's text may take. It applies while `limit` is the tool's default; an explicit
@@ -353,6 +356,7 @@ _MATCH_MODES = typing.get_args(MatchMode)
 _SIDES = typing.get_args(Side)
 _METHODS = typing.get_args(HttpMethod)
 _SYMBOL_KINDS = typing.get_args(SymbolKindArg)
+_NAV_VIEWS = typing.get_args(NavView)
 
 
 # ── Tools ────────────────────────────────────────────────────────────────
@@ -648,7 +652,7 @@ def symbol_resolve(
     .cjs) with file, line range, kind, scope, signature and score. A Python
     method also names the Protocol methods that calls typed as a Protocol
     resolve to (LSP files those calls there, not under the class). Repository
-    files only: references and callers are the language server's.
+    files only; references and callers are `symbol_refs`.
 
     Args:
         name: Exact symbol name ("DataTable", "list_items").
@@ -683,6 +687,53 @@ def symbol_resolve(
         )
 
     return _run("symbol_resolve", output_format, body)
+
+
+@_tool
+def symbol_refs(
+    name: Name,
+    view: NavView = "references",
+    at: str | None = None,
+    file_hint: str | None = None,
+    side: Side = "both",
+    limit: Limit = DEFAULT_LIMITS["symbol_refs"],
+    output_format: OutputFormat = "text",
+) -> str:
+    """Where is this Python or TypeScript name used, who calls it, and what
+    would renaming it touch? Whole project with tests, read from disk. Lists
+    the sites the engine proves, then every other place that spells the name
+    as not proven or not checked. Rename impact: limit=null.
+
+    Args:
+        name: "current_user", "Store.call".
+        view: "references" (default) or "callers".
+        at: "path:line" of the definition or of a use.
+        file_hint: Part of the defining file's path.
+        side: "backend", "frontend" or "both" (default).
+        limit: Files or callers listed; default 12, null for all.
+        output_format: "text" (default) or "json".
+    """
+
+    def body() -> str:
+        if invalid := _first_error(
+            _check_name("name", name, required=True),
+            _check_choice("view", view, _NAV_VIEWS),
+            _check_name("at", at),
+            _check_name("file_hint", file_hint),
+            _check_choice("side", side, _SIDES),
+            _check_limit(limit),
+        ):
+            return _respond(invalid, output_format)
+        if at is not None and nav.parse_at(at) is None:
+            return _respond(presenters.invalid_argument("at", at, (), 'must be "path:line"'), output_format)
+        if _runtime().symbol_side(side) != "frontend" and (refusal := _refusal()):
+            return _respond(refusal, output_format)
+        answer = _runtime().symbol_refs(name, view=view, at=at, file_hint=file_hint, side=side)
+        result = queries.symbol_refs(answer, limit=limit)
+        budget = nav.TEXT_BUDGET[view] if isinstance(limit, DefaultLimit) else None
+        return _respond(presenters.navigation(result, budget=budget), output_format, result.analysis)
+
+    return _run("symbol_refs", output_format, body)
 
 
 @_tool

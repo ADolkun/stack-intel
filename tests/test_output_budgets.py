@@ -31,7 +31,7 @@ from mcp_fixtures import (
     write,
 )
 
-from stack_intel import presenters, problems
+from stack_intel import nav, presenters, problems
 from stack_intel import server as mcp_server
 
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
@@ -143,8 +143,10 @@ def test_the_budgets_and_default_limits_are_the_documented_ones() -> None:
         "di_reverse": 50,
         "jsx_usage": 50,
         "symbol_resolve": 20,
+        "symbol_refs": 12,
         "doc_refs": 50,
     }
+    assert dict(nav.TEXT_BUDGET) == {"references": 2_000, "callers": 1_500}
 
 
 @pytest.mark.parametrize("tool", sorted(REPLIES))
