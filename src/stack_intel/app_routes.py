@@ -10,9 +10,10 @@ table while the table's own text stays the same:
   unstaged edit counts, and what else in the repository the import read
   (``Recorded``): every other git-visible file (``input_files``: a module
   reached through ``PYTHONPATH``, a data file), the names git lists in each
-  directory it listed (``input_dirs``), and the entry-point tables of the
-  ``pyproject.toml`` of each repository project whose installed metadata it
-  read (``entry_points``). A capture whose import read or listed what the digest
+  directory it listed (``input_dirs``), and, for each repository project whose
+  installed metadata it read (``entry_points``, by directory), the entry-point
+  tables its ``pyproject.toml`` declares statically, or else the whole of its
+  ``pyproject.toml``, ``setup.cfg`` and ``setup.py``. A capture whose import read or listed what the digest
   cannot cover (what git ignores, or what lies outside the repository and the
   places ``import_reads`` leaves out) is refused;
 - the content of ``backend.lock``;
@@ -120,6 +121,11 @@ class Recorded:
     dirs: tuple[str, ...] = ()
     projects: tuple[str, ...] = ()
 
+    @property
+    def project_files(self) -> tuple[str, ...]:
+        """Every file a recorded project's metadata may come from, whether it exists or not."""
+        return tuple(rel for project in self.projects for rel in metadata_sources(project))
+
     @classmethod
     def of(cls, table: AppRoutes) -> Recorded:
         return cls(
@@ -141,7 +147,7 @@ def is_input(rel: str, backend: BackendConfig, recorded: Recorded = Recorded()) 
     return (
         _is_source(rel, backend)
         or rel in recorded.files
-        or rel in recorded.projects
+        or rel in recorded.project_files
         or any(_under(rel, directory) for directory in recorded.dirs)
         or rel == backend.lock
         or (capture is not None and rel == capture.file)
@@ -186,20 +192,24 @@ def listings(files: AbstractSet[str], dirs: Sequence[str]) -> dict[str, tuple[st
 
 
 _ENTRY_POINT_TABLES = ("entry-points", "scripts", "gui-scripts")
+_METADATA_SOURCES = ("pyproject.toml", "setup.cfg", "setup.py")
 
 
-def entry_point_tables(rel: str, content: bytes) -> str:
-    """The ``[project]`` entry-point tables of a ``pyproject.toml``, canonicalised. Raises ``InputsUnknown``
-    when the file does not declare them itself."""
+def metadata_sources(project: str) -> tuple[str, ...]:
+    """The files of the project in the repository directory ``project`` its metadata may come from."""
+    return tuple(posixpath.normpath(posixpath.join(project, name)) for name in _METADATA_SOURCES)
+
+
+def entry_point_tables(content: bytes) -> str | None:
+    """The ``[project]`` entry-point tables of a ``pyproject.toml``, canonicalised; None when the file does
+    not declare them itself (no ``[project]`` table, as in a Poetry 1 project, or the tables listed in
+    ``dynamic``), or is not TOML."""
     try:
         project = tomllib.loads(content.decode("utf-8")).get("project")
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise InputsUnknown(f"{rel} cannot be read as TOML ({type(exc).__name__})") from exc
-    if not isinstance(project, dict):
-        raise InputsUnknown(f"{rel} has no [project] table, so the project's entry points are not in it")
-    dynamic = sorted(set(project.get("dynamic", ())) & set(_ENTRY_POINT_TABLES))
-    if dynamic:
-        raise InputsUnknown(f"{rel} declares {', '.join(dynamic)} dynamic, so the project's entry points are not in it")
+    except UnicodeDecodeError, tomllib.TOMLDecodeError:
+        return None
+    if not isinstance(project, dict) or set(project.get("dynamic", ())) & set(_ENTRY_POINT_TABLES):
+        return None
     return json.dumps({name: project.get(name, {}) for name in _ENTRY_POINT_TABLES}, sort_keys=True)
 
 
@@ -299,12 +309,18 @@ def inputs_digest(
             digest.update(data)
 
     sources = input_files(backend, tree.files)
-    for rel in (*recorded.files, *recorded.projects):
+    for rel in recorded.files:
         if rel not in tree.files:
             raise InputsUnknown(f"{rel}, which the import read, is no longer a file git lists")
     lock = [backend.lock] if backend.lock is not None else []
-    content = tree.read([*lock, *sources, *recorded.files, *recorded.projects])
-    if lost := [rel for rel in (*sources, *recorded.files, *recorded.projects) if rel not in content]:
+    metadata = {
+        project: [rel for rel in metadata_sources(project) if rel in tree.files] for project in recorded.projects
+    }
+    if bare := [project for project, found in metadata.items() if not found]:
+        raise InputsUnknown(f"the installed project {bare[0]}, whose metadata the import read, has no file git lists")
+    project_files = [rel for found in metadata.values() for rel in found]
+    content = tree.read([*lock, *sources, *recorded.files, *project_files])
+    if lost := [rel for rel in (*sources, *recorded.files, *project_files) if rel not in content]:
         raise InputsUnknown(f"{lost[0]} is listed by git but does not exist")
 
     add("schema", str(SCHEMA), "app", backend.app, "package", backend.package)
@@ -319,8 +335,15 @@ def inputs_digest(
         add("read", rel, content[rel])
     for directory, names in listings(tree.files, recorded.dirs).items():
         add("listing", directory, *names)
-    for rel in recorded.projects:
-        add("entry points", rel, entry_point_tables(rel, content[rel]))
+    for project, found in metadata.items():
+        pyproject = metadata_sources(project)[0]
+        tables = entry_point_tables(content[pyproject]) if pyproject in content else None
+        if tables is not None:
+            add("entry points", project, tables)
+        else:
+            # Entry points from a build backend's own table or setup script: any edit of their sources counts.
+            for rel in found:
+                add("metadata", rel, content[rel])
     return digest.hexdigest()
 
 
@@ -333,7 +356,7 @@ _METADATA_DIRS = (".dist-info", ".egg-info")
 class ImportReads:
     """What the import read that the digest covers, as repository paths: ``files``, git-visible files
     with the sha256 the oracle saw when it first read each; ``dirs``, the directories it listed;
-    ``projects``, the ``pyproject.toml`` of each project whose installed metadata it read. ``refused``:
+    ``projects``, the directory of each repository project whose installed metadata it read. ``refused``:
     what the digest cannot cover, as the user knows it."""
 
     files: dict[str, str | None]
@@ -388,11 +411,10 @@ def import_reads(repo_root: Path, reads: Mapping[str, Any], visible: AbstractSet
     for project in reads["projects"]:
         if PurePosixPath(project).is_relative_to(root):
             rel = PurePosixPath(project).relative_to(root).as_posix()
-            pyproject = posixpath.join(rel, "pyproject.toml") if rel != "." else "pyproject.toml"
-            if pyproject in visible:
-                projects.add(pyproject)
+            if any(source in visible for source in metadata_sources(rel)):
+                projects.add(rel)
             else:
-                refused.append(f"{pyproject} (the entry points of an installed project, which git does not list)")
+                refused.append(f"{rel}/ (an installed project whose metadata files git does not list)")
     return ImportReads(files, tuple(sorted(dirs)), tuple(sorted(projects)), tuple(refused))
 
 
@@ -549,7 +571,7 @@ def fingerprint_files(repo_root: Path, backend: BackendConfig, visible: Abstract
         *([backend.lock] if backend.lock else []),
         *input_files(backend, visible),
         *recorded.files,
-        *recorded.projects,
+        *recorded.project_files,
         *listed,
     ]
     if capture is not None:

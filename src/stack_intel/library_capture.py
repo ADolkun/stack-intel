@@ -24,8 +24,8 @@ app (``format: 1``); the analysis reads it without running anything.
   else the import read that the digest covers: ``input_files``, the repository
   files outside ``backend.root``; ``input_dirs``, the repository directories it
   listed (``.`` for the root), by the names git lists in each; ``entry_points``,
-  the ``pyproject.toml`` of each project in the repository whose installed
-  metadata it read, by its entry-point tables.
+  the directory of each project in the repository whose installed metadata it
+  read, by its static entry-point tables or else its metadata files.
 - ``unfilled`` (optional, never empty): the gaps the capture tried and could not
   fill, or filled with something the analysis does not apply, so that
   ``capture --if-stale`` does not start the app again for them. It has
@@ -142,7 +142,7 @@ class AppRoutes(TypedDict):
     input_files: NotRequired[list[str]]
     # Repository directories the import listed; the names git lists in each are part of `inputs`.
     input_dirs: NotRequired[list[str]]
-    # pyproject.toml files of repository projects whose installed metadata the import read.
+    # Directories of repository projects whose installed metadata the import read.
     entry_points: NotRequired[list[str]]
     redirect_slashes: bool
     routes: list[AppRoute]

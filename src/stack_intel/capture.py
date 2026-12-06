@@ -481,7 +481,7 @@ def capture_app_routes(
     ) != app_routes.listings(tree.files, reads.dirs):
         raise changed
     if index is not None:
-        if differ := unstaged(index, after.files, [*reads.files, *reads.projects], reads.dirs):
+        if differ := unstaged(index, after.files, [*reads.files, *recorded.project_files], reads.dirs):
             raise CaptureError(not_staged_message(differ))
         try:
             digest = app_routes.inputs_digest(backend, capture_config, python, index, recorded)
@@ -654,7 +654,7 @@ def _run_app_routes(
         different = compare(path, capture, repo_root) if args.check else []
         if index is not None and not args.if_stale:
             recorded = app_routes.Recorded.of(capture["app_routes"])
-            read = [*_digested(backend, config_file, files), *recorded.files, *recorded.projects]
+            read = [*_digested(backend, config_file, files), *recorded.files, *recorded.project_files]
             warn = unstaged(index, files, read, recorded.dirs)
     except (CaptureError, runner.OracleRunError, RepoFilesError, app_routes.InputsUnknown) as exc:
         print(printable(f"capture: {exc}"), file=sys.stderr)

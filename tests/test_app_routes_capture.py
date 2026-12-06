@@ -922,27 +922,59 @@ def installed_editable(repo: Path, capture_python: Path) -> Iterator[None]:
     shutil.rmtree(info)
 
 
-def test_a_router_the_app_registers_through_its_own_entry_point_is_tracked_by_its_pyproject(
-    repo: Path, installed_editable: None
-) -> None:
-    write(repo, "backend/pyproject.toml", PYPROJECT)
+def with_entry_point_app(repo: Path, metadata: Mapping[str, str]) -> None:
+    for rel, text in metadata.items():
+        write(repo, f"backend/{rel}", text)
     write(repo, "backend/pkg/extra.py", SHARED.replace("shared", "router"))
     write(repo, "backend/pkg/server.py", ENTRY_POINT_SERVER)
     capture_and_commit(repo)
-    assert captured(repo)["entry_points"] == ["backend/pyproject.toml"]
+    assert captured(repo)["entry_points"] == ["backend"]
     assert "GET /alpha" in {f"{r['method']} {r['path']}" for r in captured(repo)["routes"]}
+
+
+def test_a_router_registered_through_static_entry_points_is_tracked_by_those_tables(
+    repo: Path, installed_editable: None
+) -> None:
+    with_entry_point_app(repo, {"pyproject.toml": PYPROJECT})
     write(repo, "backend/pyproject.toml", PYPROJECT.replace('version = "1.0"', 'version = "1.1"'))
     assert route_verdicts(repo)["GET /api/items"][0] == "ok"
     write(repo, "backend/pyproject.toml", PYPROJECT + 'other = "pkg.other:router"\n')
     assert_stale(repo)
 
 
-def test_entry_points_a_pyproject_does_not_declare_itself_cannot_be_digested() -> None:
-    dynamic = b'[project]\nname = "pkg"\ndynamic = ["entry-points"]\n'
-    with pytest.raises(app_routes.InputsUnknown, match="declares entry-points dynamic"):
-        app_routes.entry_point_tables("pyproject.toml", dynamic)
-    with pytest.raises(app_routes.InputsUnknown, match="no \\[project\\] table"):
-        app_routes.entry_point_tables("pyproject.toml", b'[tool.poetry]\nname = "pkg"\n')
+POETRY = """\
+[tool.poetry]
+name = "pkg"
+version = "1.0"
+
+[tool.poetry.plugins."pkg.routers"]
+extra = "pkg.extra:router"
+"""
+
+
+def test_a_poetry_project_without_a_project_table_is_tracked_by_its_whole_pyproject(
+    repo: Path, installed_editable: None
+) -> None:
+    with_entry_point_app(repo, {"pyproject.toml": POETRY})
+    write(repo, "backend/pyproject.toml", POETRY.replace('version = "1.0"', 'version = "1.1"'))
+    assert_stale(repo)
+
+
+def test_entry_points_a_pyproject_lists_as_dynamic_are_tracked_by_setup_cfg(
+    repo: Path, installed_editable: None
+) -> None:
+    dynamic = '[project]\nname = "pkg"\nversion = "1.0"\ndynamic = ["entry-points"]\n'
+    setup = "[options.entry_points]\npkg.routers =\n    extra = pkg.extra:router\n"
+    with_entry_point_app(repo, {"pyproject.toml": dynamic, "setup.cfg": setup})
+    write(repo, "backend/setup.cfg", setup + "    other = pkg.other:router\n")
+    assert_stale(repo)
+
+
+def test_entry_point_tables_are_read_only_where_the_pyproject_declares_them_itself() -> None:
+    static = app_routes.entry_point_tables(PYPROJECT.encode())
+    assert static is not None and json.loads(static)["entry-points"] == {"pkg.routers": {"extra": "pkg.extra:router"}}
+    assert app_routes.entry_point_tables(b'[project]\nname = "pkg"\ndynamic = ["entry-points"]\n') is None
+    assert app_routes.entry_point_tables(POETRY.encode()) is None
 
 
 def test_input_files_must_be_sorted_repository_paths() -> None:
