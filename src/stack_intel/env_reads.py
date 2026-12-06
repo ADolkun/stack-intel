@@ -39,7 +39,7 @@ from __future__ import annotations
 import ast
 import bisect
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 PYTHON_SUFFIXES = (".py", ".pyi", ".pyw")
@@ -47,14 +47,47 @@ SCRIPT_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 EMBEDDED_SUFFIXES = (".vue", ".svelte", ".astro")
 UNREAD_SUFFIXES = (".go", ".rs")
 
-_PY_WORDS = re.compile(rb"environ|getenv|decouple|starlette")
-_SCRIPT_WORDS = (b"process", b"Bun", b"import")
+_PY_WORDS = re.compile(
+    rb"environ|getenv|decouple|starlette|click|typer|envvar|import_module|__import__|modules|posix|\bnt\b"
+)
+_SCRIPT_WORDS = (b"process", b"Bun", b"import", b"global")
 _OTHER_PYTHON_READERS = frozenset({"environs", "decouple", "environ"})
+_OS_MODULES = frozenset({"os", "posix", "nt"})
+_CLICK_OPTIONS = frozenset(
+    {
+        "click.option",
+        "click.argument",
+        "click.Option",
+        "click.Argument",
+        "click.decorators.option",
+        "click.decorators.argument",
+        "click.core.Option",
+        "click.core.Argument",
+        "typer.Option",
+        "typer.Argument",
+        "typer.params.Option",
+        "typer.params.Argument",
+    }
+)
+_IMPORT_MODULE = frozenset({"importlib.import_module", "importlib.__import__", "__import__"})
+_PATCH_DICT = frozenset({"unittest.mock.patch.dict", "mock.patch.dict"})
 _ENVIRON = frozenset({"environ", "environb"})
 _GETENV = frozenset({"getenv", "getenvb"})
 _NOT_READ_YET = "reads the environment, and Go and Rust reads are not read yet"
-_GO_READS = re.compile(rb"\b(?:os|syscall)\.(?:Getenv|LookupEnv|Environ)\b")
-_RUST_READS = re.compile(rb"\benv::(?:var|var_os|vars|vars_os)\b|\b(?:option_)?env!")
+_LIBRARY = "uses an environment library that this reader does not follow"
+_GO_READS = (
+    (re.compile(rb"\b(?:os|syscall)\.(?:Getenv|LookupEnv|Environ)\b"), _NOT_READ_YET),
+    (
+        re.compile(
+            rb'"github\.com/(?:kelseyhightower/envconfig|caarlos0/env)(?:/[^"]*)?"|\b(?:AutomaticEnv|BindEnv)\b'
+        ),
+        _LIBRARY,
+    ),
+)
+_RUST_READS = (
+    (re.compile(rb"\benv::(?:var|var_os|vars|vars_os)\b|\b(?:option_)?env!"), _NOT_READ_YET),
+    (re.compile(rb"\benvy::|\bdotenvy::vars?\b"), _LIBRARY),
+)
 
 
 @dataclass(frozen=True)
@@ -77,8 +110,9 @@ def env_reads(rel: str, data: bytes) -> EnvReads:
     if rel.endswith(PYTHON_SUFFIXES):
         return _python(data) if _PY_WORDS.search(data) else NONE
     if rel.endswith(UNREAD_SUFFIXES):
-        pattern = _GO_READS if rel.endswith(".go") else _RUST_READS
-        return EnvReads(unseen=tuple((_line_of(data, m.start()), _NOT_READ_YET) for m in pattern.finditer(data)))
+        patterns = _GO_READS if rel.endswith(".go") else _RUST_READS
+        found = {(_line_of(data, m.start()), why) for pattern, why in patterns for m in pattern.finditer(data)}
+        return EnvReads(unseen=tuple(sorted(found)))
     if b"env" not in data:
         return NONE
     if rel.endswith(EMBEDDED_SUFFIXES):
@@ -123,6 +157,16 @@ def _literal(node: ast.expr) -> str | None:
     return None
 
 
+def _own_nodes(scope: ast.AST) -> Iterator[ast.AST]:
+    """The nodes of ``scope`` that are not inside a function, class or lambda nested in it (the nested one itself is)."""
+    todo = list(ast.iter_child_nodes(scope))
+    while todo:
+        node = todo.pop()
+        yield node
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda):
+            todo.extend(ast.iter_child_nodes(node))
+
+
 class _PythonReads:
     def __init__(self, tree: ast.Module) -> None:
         self.tree = tree
@@ -131,6 +175,8 @@ class _PythonReads:
         self.names: set[str] = set()
         self.unseen: list[tuple[int, str]] = []
         self.parents: dict[int, ast.AST] = {}
+        self.imported: dict[str, str] = {}
+        self.copies: dict[int, bool] = {}
         for node in ast.walk(tree):
             for child in ast.iter_child_nodes(node):
                 self.parents[id(child)] = node
@@ -142,17 +188,22 @@ class _PythonReads:
     def imports(self, node: ast.Import) -> None:
         for alias in node.names:
             root = alias.name.split(".")[0]
-            if alias.name == "os" or (alias.name.startswith("os.") and not alias.asname):
-                self.os.add(alias.asname or "os")
+            self.imported[alias.asname or root] = alias.name if alias.asname else root
+            if alias.name in _OS_MODULES or (alias.name.startswith("os.") and not alias.asname):
+                self.os.add(alias.asname or root)
             if root in _OTHER_PYTHON_READERS or alias.name.startswith("starlette.config"):
                 self.library(node, alias.name)
 
     def imports_from(self, node: ast.ImportFrom) -> None:
         module = node.module or ""
-        if module == "os":
+        for alias in node.names:
+            self.imported[alias.asname or alias.name] = f"{module}.{alias.name}"
+        if module in _OS_MODULES:
             for alias in node.names:
                 if alias.name == "*":
-                    self.unseen.append((node.lineno, "imports * from os, which may bring in the environment unnamed"))
+                    self.unseen.append(
+                        (node.lineno, f"imports * from {module}, which may bring in the environment unnamed")
+                    )
                 elif alias.name in _ENVIRON | _GETENV:
                     self.bare[alias.asname or alias.name] = alias.name
         elif module.split(".")[0] in _OTHER_PYTHON_READERS or module.startswith("starlette.config"):
@@ -164,12 +215,74 @@ class _PythonReads:
         self.unseen.append((node.lineno, f"imports {name}, an environment reader this table does not follow"))
 
     def read(self) -> EnvReads:
-        if not (self.os or self.bare or self.unseen):
-            return NONE
         for node in ast.walk(self.tree):
             if isinstance(node, ast.Name | ast.Attribute):
                 self.visit(node)
+            if isinstance(node, ast.Call):
+                self.call(node)
+            elif isinstance(node, ast.Subscript):
+                self.subscript(node)
+            elif isinstance(node, ast.Dict):
+                self.context_settings(node)
         return EnvReads(frozenset(self.names), tuple(sorted(set(self.unseen))))
+
+    def qualified(self, node: ast.AST) -> str | None:
+        """The dotted name ``node`` is written as, with its first name replaced by what it was imported as."""
+        if isinstance(node, ast.Name):
+            return self.imported.get(node.id)
+        if isinstance(node, ast.Attribute) and (base := self.qualified(node.value)) is not None:
+            return f"{base}.{node.attr}"
+        return None
+
+    def call(self, node: ast.Call) -> None:
+        name = (
+            "__import__"
+            if isinstance(node.func, ast.Name) and node.func.id == "__import__"
+            else self.qualified(node.func)
+        )
+        if any(keyword.arg == "auto_envvar_prefix" for keyword in node.keywords):
+            self.whole(node, "sets auto_envvar_prefix, which derives environment variable names")
+        if name in _CLICK_OPTIONS:
+            self.option(node)
+        elif name in _IMPORT_MODULE and node.args:
+            module = _literal(node.args[0])
+            if isinstance(module, str) and module.split(".")[0] in _OS_MODULES:
+                self.whole(node, f"imports {module} by a call, which this reader does not follow")
+        elif isinstance(node.func, ast.Attribute) and node.func.attr in ("get", "pop") and node.args:
+            if self.qualified(node.func.value) == "sys.modules":
+                module = _literal(node.args[0])
+                if isinstance(module, str) and module in _OS_MODULES:
+                    self.whole(node, f"takes {module} out of sys.modules, which this reader does not follow")
+
+    def option(self, node: ast.Call) -> None:
+        """A click or typer option or argument: its ``envvar=`` names are variables it reads."""
+        for keyword in node.keywords:
+            if keyword.arg is None:
+                self.whole(node, "passes ** arguments to an option, which may set envvar")
+            elif keyword.arg == "envvar":
+                value = keyword.value
+                items = value.elts if isinstance(value, ast.List | ast.Tuple) else [value]
+                literals = [_literal(item) for item in items]
+                if all(isinstance(item, str) for item in literals):
+                    self.names.update(item for item in literals if isinstance(item, str))
+                else:
+                    self.whole(node, "has an envvar= that is not a string or a list of strings")
+
+    def subscript(self, node: ast.Subscript) -> None:
+        if self.qualified(node.value) == "sys.modules":
+            module = _literal(node.slice)
+            if isinstance(module, str) and module in _OS_MODULES:
+                self.whole(node, f"takes {module} out of sys.modules, which this reader does not follow")
+
+    def context_settings(self, node: ast.Dict) -> None:
+        if any(isinstance(key, ast.Constant) and key.value == "auto_envvar_prefix" for key in node.keys):
+            self.whole(node, "sets auto_envvar_prefix, which derives environment variable names")
+
+    def patch_dict(self, call: ast.AST | None, node: ast.AST) -> bool:
+        """Whether ``node`` is the dictionary a ``mock.patch.dict`` call changes, which is a write."""
+        if not (isinstance(call, ast.Call) and call.args and call.args[0] is node):
+            return False
+        return self.qualified(call.func) in _PATCH_DICT
 
     def source(self, node: ast.AST) -> str | None:
         """``environ`` or ``getenv`` when ``node`` names that source of the environment."""
@@ -181,6 +294,12 @@ class _PythonReads:
         return None
 
     def visit(self, node: ast.Name | ast.Attribute) -> None:
+        if isinstance(node, ast.Attribute) and node.attr == "auto_envvar_prefix" and not isinstance(node.ctx, ast.Load):
+            self.whole(node, "sets auto_envvar_prefix, which derives environment variable names")
+        if self.qualified(node) in _CLICK_OPTIONS and isinstance(node.ctx, ast.Load):
+            parent = self.parents.get(id(node))
+            if not (isinstance(parent, ast.Call) and parent.func is node):
+                self.whole(node, f"uses {self.qualified(node)} as a value, which may set envvar")
         if isinstance(node, ast.Name) and node.id in self.os and isinstance(node.ctx, ast.Load):
             parent = self.parents.get(id(node))
             if not (isinstance(parent, ast.Attribute) and parent.value is node):
@@ -214,8 +333,7 @@ class _PythonReads:
 
     def child_env(self, node: ast.AST) -> bool:
         """Whether ``node`` is, written directly, the value of an ``env=`` argument."""
-        parent = self.parents.get(id(node))
-        return isinstance(parent, ast.keyword) and parent.arg == "env"
+        return self.is_env_keyword(node)
 
     def environ(self, node: ast.AST) -> None:
         parent = self.parents.get(id(node))
@@ -232,7 +350,7 @@ class _PythonReads:
                 self.name(call, call.args[0] if call.args else None)
             elif parent.attr in ("update", "clear"):
                 return
-            elif parent.attr == "copy" and not call.args and self.child_env(call):
+            elif parent.attr == "copy" and not call.args and self.handed_on(call):
                 return
             else:
                 self.whole(node)
@@ -243,12 +361,12 @@ class _PythonReads:
             and parent.comparators[0] is node
         ):
             self.name(parent, parent.left)
-        elif self.child_env(node):
+        elif self.child_env(node) or self.patch_dict(parent, node):
             return
         elif isinstance(parent, ast.Dict) and any(
             k is None and v is node for k, v in zip(parent.keys, parent.values, strict=True)
         ):
-            if not self.child_env(parent):
+            if not self.handed_on(parent):
                 self.whole(node)
         elif (
             isinstance(parent, ast.Call)
@@ -257,10 +375,92 @@ class _PythonReads:
             and parent.args
             and parent.args[0] is node
         ):
-            if not self.child_env(parent):
+            if not self.handed_on(parent):
                 self.whole(node)
         else:
             self.whole(node)
+
+    def handed_on(self, copy: ast.AST) -> bool:
+        """Whether a copy of the environment written as ``copy`` goes straight to a child process,
+        as its ``env=`` argument or through a name that is only that."""
+        return self.child_env(copy) or self.copied(copy)
+
+    def copied(self, copy: ast.AST) -> bool:
+        assign = self.parents.get(id(copy))
+        if isinstance(assign, ast.Assign) and len(assign.targets) == 1 and assign.value is copy:
+            target = assign.targets[0]
+        elif isinstance(assign, ast.AnnAssign) and assign.value is copy:
+            target = assign.target
+        else:
+            return False
+        if not isinstance(target, ast.Name):
+            return False
+        if id(assign) not in self.copies:
+            self.copies[id(assign)] = self.copy_binding(assign, target.id)
+        return self.copies[id(assign)]
+
+    def copy_binding(self, assign: ast.AST, name: str) -> bool:
+        """Whether ``name``, bound once to a copy of the environment, is used for nothing but writes to it and as
+        an ``env=`` argument that appears at least once. The uses that are anything else are reported here, one by one, so a caller that
+        gets True has nothing left to report."""
+        scope = self.parents.get(id(assign))
+        while scope is not None and not isinstance(
+            scope, ast.Module | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+        ):
+            scope = self.parents.get(id(scope))
+        if scope is None:
+            return False
+        own = list(_own_nodes(scope))
+        owned = {id(node) for node in own}
+        nodes = list(ast.walk(scope))
+        bound = [
+            node
+            for node in own
+            if (isinstance(node, ast.Name) and node.id == name and not isinstance(node.ctx, ast.Load))
+            or (isinstance(node, ast.arg) and node.arg == name)
+            or (isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) and node.name == name)
+            or (isinstance(node, ast.alias) and (node.asname or node.name.split(".")[0]) == name)
+            or (isinstance(node, ast.ExceptHandler) and node.name == name)
+        ]
+        shadowed = any(
+            (isinstance(node, ast.Name) and node.id == name and not isinstance(node.ctx, ast.Load))
+            or (isinstance(node, ast.arg) and node.arg == name)
+            or (isinstance(node, ast.Global | ast.Nonlocal) and name in node.names)
+            for node in nodes
+            if id(node) not in owned
+        ) or any(isinstance(node, ast.Global | ast.Nonlocal) and name in node.names for node in own)
+        if len(bound) != 1 or shadowed:
+            return False
+        uses = [
+            node for node in nodes if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load)
+        ]
+        if not any(self.is_env_keyword(use) for use in uses):
+            return False
+        for use in uses:
+            self.copy_use(use)
+        return True
+
+    def is_env_keyword(self, node: ast.AST) -> bool:
+        parent = self.parents.get(id(node))
+        return isinstance(parent, ast.keyword) and parent.arg == "env"
+
+    def copy_use(self, node: ast.Name) -> None:
+        parent = self.parents.get(id(node))
+        if self.is_env_keyword(node):
+            return
+        if isinstance(parent, ast.Subscript) and parent.value is node:
+            if isinstance(parent.ctx, ast.Store | ast.Del):
+                if isinstance(self.parents.get(id(parent)), ast.AugAssign):
+                    self.name(parent, parent.slice)
+                return
+        if isinstance(parent, ast.Attribute) and parent.value is node:
+            call = self.parents.get(id(parent))
+            if isinstance(call, ast.Call) and call.func is parent:
+                if parent.attr in ("update", "clear"):
+                    return
+                if parent.attr in ("pop", "setdefault") and isinstance(self.parents.get(id(call)), ast.Expr):
+                    return
+        self.whole(node, "uses a copy of the environment other than as the env of a child process")
 
     def getenv(self, node: ast.AST) -> None:
         call = self.parents.get(id(node))
@@ -496,6 +696,7 @@ class _Classifier:
         self.opening = {close: opener for opener, close in closing.items()}
         self.names: set[str] = set()
         self.unseen: list[tuple[int, str]] = []
+        self.copies: dict[str, bool] = {}
 
     def at(self, index: int) -> _Token | None:
         return self.tokens[index] if 0 <= index < len(self.tokens) else None
@@ -523,6 +724,8 @@ class _Classifier:
                 self.string(index)
             elif token.kind == "w" and token.text in _ROOTS:
                 index = self.root(index)
+            elif token.kind == "w" and token.text in _GLOBALS and not self.is_dot(index - 1):
+                self.global_index(index)
             elif (
                 token.kind == "w"
                 and token.text == "import"
@@ -531,8 +734,30 @@ class _Classifier:
             ):
                 if self.is_dot(index + 3) and self.is_word(index + 4, "env"):
                     index = self.env(index, index + 4)
+                else:
+                    self.meta_index(index)
             index += 1
         return EnvReads(frozenset(self.names), tuple(sorted(set(self.unseen))))
+
+    def global_index(self, index: int) -> None:
+        """``globalThis["process"]``: the global object indexed by the name of a source, or by a name not written out."""
+        after = index + 2 if self.is_punct(index + 1, "?.") else index + 1
+        if not self.is_punct(after, "["):
+            return
+        key = self.at(after + 1) if self.is_punct(after + 2, "]") else None
+        literal = key is not None and key.kind == "s" and key.value is not None
+        named = key.value if key is not None and literal else None
+        if named in _ROOTS or (not literal and self.tokens[index].text in ("globalThis", "global")):
+            self.flag(index, f"indexes {self.tokens[index].text} in a way that may reach process or Bun")
+
+    def meta_index(self, index: int) -> None:
+        """``import.meta["env"]``: the env of ``import.meta`` named by a string."""
+        after = index + 4 if self.is_punct(index + 3, "?.") else index + 3
+        if not self.is_punct(after, "["):
+            return
+        key = self.at(after + 1) if self.is_punct(after + 2, "]") else None
+        if not (key is not None and key.kind == "s" and key.value is not None and key.value != "env"):
+            self.flag(index, "indexes import.meta, which may name its env")
 
     def string(self, index: int) -> None:
         value = self.tokens[index].value
@@ -606,10 +831,92 @@ class _Classifier:
             return end
         if self.destructured(start):
             return end
-        if self.child_env(start, after):
+        if self.child_env(start, after) or self.copied(start):
             return end
         self.flag(start, "uses the whole environment")
         return end
+
+    def copied(self, start: int) -> bool:
+        """Whether the environment is spread into the object a ``const x = {...process.env}`` declares, and
+        ``x`` is used for nothing but writes to it and as the ``env`` of a child process."""
+        if not self.is_punct(start - 1, "..."):
+            return False
+        opener = self.enclosing[start]
+        if opener is None or not (self.is_punct(opener, "{") and self.is_punct(opener - 1, "=")):
+            return False
+        declared = self.declared(opener - 2)
+        if declared is None:
+            return False
+        if declared not in self.copies:
+            self.copies[declared] = self.copy_uses(declared)
+        return self.copies[declared]
+
+    def declared(self, index: int) -> str | None:
+        """The name ``const|let|var NAME [: type] =`` declares when ``index`` is the token before its ``=``."""
+        for back in range(index, max(index - 40, -1), -1):
+            token = self.tokens[back]
+            if token.kind == "p" and token.text in (";", "{", "}"):
+                return None
+            if self.is_word(back, "const", "let", "var"):
+                name = self.at(back + 1)
+                if name is not None and name.kind == "w" and (back + 1 == index or self.is_punct(back + 2, ":")):
+                    return name.text
+                return None
+        return None
+
+    def copy_uses(self, name: str) -> bool:
+        """Every use of the word ``name`` is its one declaration, a write to it, or the ``env`` of a call's
+        options object, which must happen at least once; the others are reported, one by one, when it does."""
+        handed = 0
+        declarations = 0
+        others: list[int] = []
+        for index, token in enumerate(self.tokens):
+            if token.kind != "w" or token.text != name or self.is_dot(index - 1):
+                continue
+            if self.is_word(index - 1, "const", "let", "var"):
+                declarations += 1
+            elif self.handed(index, name):
+                handed += 1
+            elif not (self.is_key(index) or self.is_write(index)):
+                others.append(index)
+        if declarations != 1 or handed == 0:
+            return False
+        for index in others:
+            self.flag(index, "uses a copy of the environment other than as the env of a child process")
+        return True
+
+    def is_key(self, index: int) -> bool:
+        """The word is an object key (``{ name: ... }``), not a use of the variable."""
+        return self.is_punct(index + 1, ":") and self.is_punct(index - 1, "{", ",") and self.in_object(index)
+
+    def in_object(self, index: int) -> bool:
+        opener = self.enclosing[index]
+        return opener is not None and self.is_punct(opener, "{") and not self.is_word(opener - 1, "const", "let", "var")
+
+    def handed(self, index: int, name: str) -> bool:
+        """``env: name``, or ``{ env }`` when the variable is called ``env``, in an object that is a call's argument."""
+        if self.is_punct(index - 1, ":"):
+            return self.env_key(index - 2) and self.is_punct(index - 3, "{", ",") and self.is_punct(index + 1, ",", "}")
+        if name != "env" or not (self.is_punct(index - 1, "{", ",") and self.is_punct(index + 1, ",", "}")):
+            return False
+        opener = self.enclosing[index]
+        if opener is None or not self.is_punct(opener, "{") or not self.is_punct(opener - 1, "(", ","):
+            return False
+        close = self.closing.get(opener)
+        if close is None or not self.is_punct(close + 1, ")", ","):
+            return False
+        return not (self.is_punct(close + 1, ")") and (self.is_punct(close + 2, "=>", "{")))
+
+    def is_write(self, index: int) -> bool:
+        """``name.a = ...``, ``name["a"] = ...`` or ``delete name.a``."""
+        if self.is_word(index - 1, "delete"):
+            return self.is_dot(index + 1) or self.is_punct(index + 1, "[")
+        if self.is_dot(index + 1) and self.is_word(index + 2):
+            return self.is_punct(index + 3, "=")
+        if self.is_punct(index + 1, "["):
+            close = self.closing.get(index + 1)
+            return close is not None and self.is_punct(close + 1, "=")
+        return False
 
     def member(self, start: int, name: str, after: int) -> None:
         if self.is_word(start - 1, "delete") or self.is_punct(after, "="):

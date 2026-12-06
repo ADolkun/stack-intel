@@ -340,3 +340,299 @@ def test_a_go_or_rust_read_blocks_the_table(rel: str, source: str) -> None:
 def test_go_and_rust_without_a_read_are_fine() -> None:
     assert read("a.go", "package main\nfunc main() {}\n") == EnvReads()
     assert read("a.rs", "fn main() { let environment = 1; }\n") == EnvReads()
+
+
+@pytest.mark.parametrize(
+    ("rel", "source", "line"),
+    [
+        ("a.go", 'package main\nimport "github.com/kelseyhightower/envconfig"\n', 2),
+        ("a.go", 'package main\nimport "github.com/caarlos0/env/v11"\n', 2),
+        ("a.go", 'package main\nimport env "github.com/caarlos0/env"\n', 2),
+        ("a.go", "package main\nfunc f() { viper.AutomaticEnv() }\n", 2),
+        ("a.go", 'package main\nfunc f() { v.BindEnv("a") }\n', 2),
+        ("a.rs", "fn f() { let c: Config = envy::from_env().unwrap(); }\n", 1),
+        ("a.rs", 'fn f() { let _ = dotenvy::var("A"); }\n', 1),
+    ],
+)
+def test_a_go_or_rust_environment_library_blocks_the_table(rel: str, source: str, line: int) -> None:
+    found = read(rel, source)
+    assert [at for at, _ in found.unseen] == [line] and "environment library" in found.unseen[0][1]
+
+
+def test_a_go_import_of_another_package_is_fine() -> None:
+    assert (
+        read("a.go", 'package main\nimport "github.com/caarlos0/envconfig2"\nimport "github.com/spf13/cobra"\n')
+        == EnvReads()
+    )
+
+
+# ── Python: click and typer options ──────────────────────────────────────
+
+CLICK_NAMES = [
+    ('import click\n@click.option("--a", envvar="A_VAR")\ndef f(a): ...\n', ["A_VAR"]),
+    ('import click\n@click.option("--a", envvar=["A", "B"])\ndef f(a): ...\n', ["A", "B"]),
+    ('import click\n@click.argument("a", envvar=("A", "B"))\ndef f(a): ...\n', ["A", "B"]),
+    ('import click\nclick.Option(["--a"], envvar="A")\nclick.Argument(["a"], envvar="B")\n', ["A", "B"]),
+    ('import click as c\n@c.option("--a", envvar="A")\ndef f(a): ...\n', ["A"]),
+    (
+        'from click import option as opt, argument\n@opt("--a", envvar="A")\n@argument("b", envvar="B")\ndef f(a, b): ...\n',
+        ["A", "B"],
+    ),
+    ('from click.core import Option\nOption(["--a"], envvar="A")\n', ["A"]),
+    (
+        'import typer\ndef f(a: str = typer.Option("x", envvar="A"), b: str = typer.Argument(..., envvar=["B"])): ...\n',
+        ["A", "B"],
+    ),
+    ('from typer import Option\ndef f(a: str = Option(envvar="A")): ...\n', ["A"]),
+    ('import click\n@click.option("--a")\n@click.command()\ndef f(a): ...\n', []),
+    ("class option:\n    pass\n@option(envvar=X)\ndef f(): ...\n", []),
+]
+
+
+@pytest.mark.parametrize(("source", "expected"), CLICK_NAMES)
+def test_a_click_or_typer_envvar_is_a_variable_it_reads(source: str, expected: list[str]) -> None:
+    assert names("a.py", source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "why"),
+    [
+        ("import click\n@click.option('--a', envvar=NAME)\ndef f(a): ...\n", "envvar= that is not a string"),
+        ("import click\n@click.option('--a', envvar=['A', B])\ndef f(a): ...\n", "envvar= that is not a string"),
+        ("import click\n@click.option('--a', **common)\ndef f(a): ...\n", "** arguments"),
+        ("import typer\ndef f(a: str = typer.Option(envvar=f'{P}A')): ...\n", "envvar= that is not a string"),
+        ("import click\nopt = click.option\n", "as a value"),
+        ("import click\nclass Mine(click.Option):\n    pass\n", "as a value"),
+        ("from click import option\nimport functools\np = functools.partial(option, envvar='A')\n", "as a value"),
+        (
+            "import click\n@click.group(context_settings={'auto_envvar_prefix': 'APP'})\ndef f(): ...\n",
+            "auto_envvar_prefix",
+        ),
+        (
+            "import click\n@click.command(context_settings=dict(auto_envvar_prefix='APP'))\ndef f(): ...\n",
+            "auto_envvar_prefix",
+        ),
+        ("import click\nf(auto_envvar_prefix='APP')\n", "auto_envvar_prefix"),
+        ("import click\nctx.auto_envvar_prefix = 'APP'\n", "auto_envvar_prefix"),
+        ("import typer\napp()\nmain(auto_envvar_prefix='X')\n", "auto_envvar_prefix"),
+    ],
+)
+def test_a_click_option_the_reader_cannot_name_blocks_the_table(source: str, why: str) -> None:
+    assert any(why in found for _, found in unseen("a.py", source))
+
+
+# ── Python: ordinary test code ───────────────────────────────────────────
+
+PATCH_DICT = [
+    "import os\nfrom unittest import mock\nwith mock.patch.dict(os.environ, {'A': '1'}):\n    pass\n",
+    "import os\nfrom unittest.mock import patch\n@patch.dict(os.environ, {'A': '1'}, clear=True)\ndef test(): ...\n",
+    "import os\nimport unittest.mock\nwith unittest.mock.patch.dict(os.environ, A='1'):\n    pass\n",
+    "import os\nimport mock\n@mock.patch.dict(os.environ, {'A': '1'})\ndef test(): ...\n",
+    "import os\nfrom unittest.mock import patch as p\nwith p.dict(os.environ, {}):\n    pass\n",
+]
+
+
+@pytest.mark.parametrize("source", PATCH_DICT)
+def test_patching_the_environment_is_a_write(source: str) -> None:
+    assert names("a.py", source) == []
+
+
+def test_a_read_inside_a_patched_environment_still_gives_its_name() -> None:
+    source = (
+        "import os\nfrom unittest import mock\nwith mock.patch.dict(os.environ, {'A': '1'}):\n    os.environ['B']\n"
+    )
+    assert names("a.py", source) == ["B"]
+
+
+def test_patching_something_else_with_the_environment_is_not_a_write() -> None:
+    source = "import os\nfrom unittest import mock\nmock.patch.dict(other, os.environ)\n"
+    assert unseen("a.py", source)[0][0] == 3
+
+
+COPIES = [
+    "import os, subprocess\nenv = os.environ.copy()\nsubprocess.run(['x'], env=env)\n",
+    "import os, subprocess\nenv = dict(os.environ)\nenv['A'] = '1'\nsubprocess.run(['x'], env=env)\n",
+    "import os, subprocess\nenv = {**os.environ, 'A': '1'}\nsubprocess.Popen(['x'], env=env)\n",
+    "import os, subprocess\nenv = dict(os.environ, A='1')\nsubprocess.check_call(['x'], env=env)\n",
+    "import os, subprocess\nenv: dict[str, str] = os.environ.copy()\nsubprocess.run(['x'], env=env)\n",
+    (
+        "import os, subprocess\n\n\ndef run():\n    env = os.environ.copy()\n    env.update(A='1')\n"
+        "    env.pop('B', None)\n    env.setdefault('C', 'x')\n    del env['D']\n    env.clear()\n"
+        "    subprocess.run(['x'], env=env)\n    subprocess.run(['y'], env=env)\n"
+    ),
+]
+
+
+@pytest.mark.parametrize("source", COPIES)
+def test_a_copy_of_the_environment_used_only_for_writes_and_env_arguments_is_a_hand_off(source: str) -> None:
+    assert names("a.py", source) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "line"),
+    [
+        ("import os, subprocess\nenv = os.environ.copy()\nenv.get('A')\nsubprocess.run(['x'], env=env)\n", 3),
+        ("import os, subprocess\nenv = os.environ.copy()\nx = env['A']\nsubprocess.run(['x'], env=env)\n", 3),
+        ("import os, subprocess\nenv = os.environ.copy()\nsubprocess.run(['x'], env=env)\nreturn_value = env\n", 4),
+        ("import os, subprocess\nenv = os.environ.copy()\nsubprocess.run(['x'], env=env)\nf(env)\n", 4),
+        ("import os, subprocess\nenv = os.environ.copy()\nsubprocess.run(['x'], env=env)\nfor k in env: ...\n", 4),
+        ("import os, subprocess\nenv = os.environ.copy()\nsubprocess.run(['x'], env=env)\nenv.items()\n", 4),
+        ("import os, subprocess\nenv = os.environ.copy()\nsubprocess.run(['x'], env=env)\nx = env.pop('A')\n", 4),
+        (
+            "import os, subprocess\nenv = os.environ.copy()\nsubprocess.run(['x'], env=env)\nx = env.setdefault('A', '')\n",
+            4,
+        ),
+    ],
+)
+def test_any_other_use_of_a_copy_blocks_the_table_at_that_line(source: str, line: int) -> None:
+    assert line in [at for at, _ in unseen("a.py", source)]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import os, subprocess\nenv = os.environ.copy()\nenv = {}\nsubprocess.run(['x'], env=env)\n",
+        "import os, subprocess\nenv = os.environ.copy()\nfor env in x: ...\nsubprocess.run(['x'], env=env)\n",
+        "import os, subprocess\nenv = os.environ.copy()\ndef f(env): ...\nsubprocess.run(['x'], env=env)\n",
+        "import os, subprocess\ndef f():\n    global env\n    env = os.environ.copy()\n    subprocess.run(['x'], env=env)\n",
+        "import os, subprocess\nenv = None\ndef f():\n    global env\n    env = os.environ.copy()\n    subprocess.run(['x'], env=env)\n",
+        "import os, subprocess\ndef f():\n    env = os.environ.copy()\n    def g():\n        nonlocal env\n        env = {}\n    subprocess.run(['x'], env=env)\n",
+        "import os\nenv = os.environ.copy()\n",
+        "import os\nenv = os.environ.copy()\nenv['A'] = '1'\n",
+        "import os\nenv, other = os.environ.copy(), 1\n",
+        "import os, subprocess\nenv = os.environ.copy()\nsubprocess.run(['x'], env={**env})\n",
+        "import os\ncopies = [os.environ.copy()]\n",
+    ],
+)
+def test_a_copy_that_is_not_bound_once_or_never_handed_on_blocks_the_table(source: str) -> None:
+    assert unseen("a.py", source)
+
+
+def test_a_copy_in_another_function_does_not_vouch_for_a_copy_with_the_same_name() -> None:
+    source = (
+        "import os, subprocess\n\n\ndef a():\n    env = os.environ.copy()\n    subprocess.run(['x'], env=env)\n\n\n"
+        "def b():\n    env = os.environ.copy()\n    return env\n"
+    )
+    assert [at for at, _ in unseen("a.py", source)] == [10]
+
+
+# ── Python: modules that name the environment another way ────────────────
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'import importlib\nimportlib.import_module("os").environ["A"]\n',
+        'from importlib import import_module\nimport_module("posix")\n',
+        'import importlib as il\nil.import_module("nt")\n',
+        '__import__("os").environ\n',
+        '__import__("os.path")\n',
+        'import sys\nsys.modules["os"].environ\n',
+        'import sys\nsys.modules.get("posix")\n',
+        'import sys\nsys.modules.pop("nt")\n',
+        "import posix\nposix.environ\n",
+        "import nt\nx = nt.environ\n",
+        "from posix import environ\nx = environ.copy()\n",
+    ],
+)
+def test_another_way_to_reach_the_os_module_blocks_the_table(source: str) -> None:
+    assert unseen("a.py", source)
+
+
+def test_posix_and_nt_environ_with_a_literal_name_are_reads() -> None:
+    assert names("a.py", 'import posix\nposix.environ[b"A"]\n') == ["A"]
+    assert names("a.py", 'from nt import environ\nenviron["B"]\n') == ["B"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'import importlib\nimportlib.import_module("json")\nimportlib.import_module(name)\n',
+        'import sys\nsys.modules["json"]\nsys.modules.get("json")\n',
+    ],
+)
+def test_other_modules_by_name_are_fine(source: str) -> None:
+    assert read("a.py", source) == EnvReads()
+
+
+# ── JavaScript and TypeScript: a copy handed to a child ──────────────────
+
+JS_COPIES = [
+    'const env = { ...process.env };\nspawn("x", [], { env });\n',
+    'const env = { ...process.env, A: "1" };\nspawn("x", [], { env: env });\n',
+    'let childEnv = { ...process.env };\nchildEnv.PATH = "x";\nchildEnv["B"] = "y";\ndelete childEnv.C;\nexecFile("x", { env: childEnv, cwd });\n',
+    'const env: Record<string, string | undefined> = { ...process.env };\nspawn("x", { env });\n',
+    'const env = { ...process.env };\nenv.A = "1";\nspawn("x", { cwd, env }, cb);\nspawn("y", { env });\n',
+    'var env = { ...globalThis.process.env };\nspawn("x", { env });\n',
+]
+
+
+@pytest.mark.parametrize("source", JS_COPIES)
+def test_a_copy_of_process_env_used_only_for_writes_and_as_a_childs_env_is_a_hand_off(source: str) -> None:
+    assert names("a.ts", source) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "line"),
+    [
+        ('const env = { ...process.env };\nspawn("x", { env });\nconsole.log(env.A);\n', 3),
+        ('const env = { ...process.env };\nspawn("x", { env });\nconst a = env["A"];\n', 3),
+        ('const env = { ...process.env };\nspawn("x", { env });\nreturn env;\n', 3),
+        ('const env = { ...process.env };\nspawn("x", { env });\nf(env);\n', 3),
+        ('const env = { ...process.env };\nspawn("x", { env });\nObject.keys(env);\n', 3),
+        ('const env = { ...process.env };\nspawn("x", { env });\nenv.A += "x";\n', 3),
+        ('const env = { ...process.env };\nspawn("x", { env });\nconst { A } = env;\n', 3),
+        ('const env = { ...process.env };\nspawn("x", { env });\nconst x = `${env}`;\n', 3),
+        ('const base = { ...process.env };\nspawn("x", { env: base });\nlog(base);\n', 3),
+    ],
+)
+def test_any_other_use_of_a_copy_in_javascript_blocks_the_table_at_that_line(source: str, line: int) -> None:
+    assert line in [at for at, _ in unseen("a.ts", source)]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "const env = { ...process.env };\n",
+        'const env = { ...process.env };\nenv.A = "1";\n',
+        'const env = { ...process.env };\nconst env2 = { ...process.env };\nspawn("x", { env });\n',
+        'const env = { ...process.env };\nfunction f() { const env = {}; }\nspawn("x", { env });\n',
+        "const env = { ...process.env };\nconst f = ({ env }) => 1;\n",
+        'const env = { ...process.env };\nfunction g({ env }) { return env; }\nspawn("x", { env });\n',
+        'x = { ...process.env };\nspawn("y", { env: x });\n',
+        'const a = 1\nb = { ...process.env };\nspawn("y", { env: b });\n',
+    ],
+)
+def test_a_copy_that_is_declared_twice_or_never_handed_on_blocks_the_table_in_javascript(source: str) -> None:
+    assert unseen("a.ts", source)
+
+
+# ── JavaScript and TypeScript: other ways to reach process or import.meta ─
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'globalThis["process"].env.A;\n',
+        'global["process"];\n',
+        'global?.["process"].env;\n',
+        'window["process"];\n',
+        "globalThis[name];\n",
+        'globalThis["pro" + "cess"];\n',
+        'globalThis["Bun"].env.A;\n',
+        'import.meta["env"].A;\n',
+        'import.meta?.["env"];\n',
+        "import.meta[key];\n",
+    ],
+)
+def test_a_process_or_import_meta_env_reached_by_an_index_blocks_the_table(source: str) -> None:
+    assert unseen("a.ts", source + "// env\n")
+
+
+def test_indexing_a_global_by_another_name_is_fine() -> None:
+    assert (
+        names(
+            "a.ts", 'window["dataLayer"].push(1);\nglobalThis["fetch"];\nwindow[name];\nimport.meta["url"];\n// env\n'
+        )
+        == []
+    )
