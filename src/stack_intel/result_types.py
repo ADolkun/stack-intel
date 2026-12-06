@@ -57,6 +57,7 @@ class LimitationDict(TypedDict):
     # unresolved_include: the full path prefix of the routes it would add; asgi_mount: the path it is mounted at;
     # None when any part is not known
     prefix: NotRequired[str | None]
+    static_files: NotRequired[bool]  # asgi_mount: the mounted app is StaticFiles, which adds no route
 
 
 # ── Error bodies (presenters.error_body) ─────────────────────────────────

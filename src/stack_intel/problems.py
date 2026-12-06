@@ -232,6 +232,8 @@ class Problem:
     # unresolved_include: the full path prefix its routes would have; asgi_mount: the path it is mounted at.
     # None when any part of it is not known.
     prefix: str | None = None
+    # asgi_mount only: the mounted app is StaticFiles, which serves files and adds no route.
+    static_files: bool = False
 
     @property
     def is_diagnostic(self) -> bool:
@@ -252,6 +254,8 @@ class Problem:
             out["fix"] = self.fix
         if self.kind in PREFIXED_KINDS:
             out["prefix"] = self.prefix
+        if self.static_files:
+            out["static_files"] = True
         return out
 
     def as_diagnostic(self) -> DiagnosticDict:
