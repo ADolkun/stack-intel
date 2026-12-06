@@ -1037,9 +1037,10 @@ class FileClaimResolver:
         return draft.set("wrong_file", detail)
 
     def _history(self, doc: str, claim: FileClaim) -> str | None:
-        """Why the doc or the section of the claim may describe what was: an ADR, whatever its status, or
-        a section ``doc_history`` gives a history or proposal role (neither applies to an agent file or a
-        doc a ``[[docs.rules]]`` entry covers, as for the other kinds), else ``history_doc``'s places."""
+        """Why the doc or the section of the claim may describe what was, what is planned or an option: an
+        ADR, whatever its status, or a section ``doc_history`` gives a history or proposal role (neither
+        applies to an agent file or a doc a ``[[docs.rules]]`` entry covers, as for the other kinds), else
+        ``history_doc``'s directories and headings, which apply to every doc."""
         config = self.ctx.config
         facts = self.facts(doc) if doc not in config.agent_files and config.user_rule(doc) is None else None
         if facts is not None:

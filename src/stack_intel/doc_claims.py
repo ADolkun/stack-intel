@@ -237,42 +237,43 @@ def sentence_alternatives(sentence: str, path: str) -> str | None:
     return None
 
 
-# What ``doc_history`` does not give a history role: directories of records kept as they were, and
-# sections about what is planned or only an example. ADRs and the history, changelog, breaking
-# changes and migration titles are ``doc_history``'s, which the claim resolver asks first.
+# A claim is the one kind where wording may only take a failure away, so its doubt scope is wide and a
+# union: ``doc_history``'s ADRs and roles (asked first by the claim resolver), these directories for
+# every doc, agent files and docs under a rule included, and any heading above the claim with one of
+# these words (whole words, any letter case, any level of the heading path).
 _HISTORY_DIRS = frozenset(
     {
-        "decision",
-        "archive",
-        "archives",
-        "archived",
-        "history",
-        "historical",
-        "rfc",
-        "rfcs",
-        "proposals",
-        "plan",
-        "plans",
-        "changelog",
-        "changes",
-        "release-notes",
+        *("adr", "adrs", "decision", "decisions", "decision-records"),
+        *("archive", "archives", "archived", "history", "historical"),
+        *("rfc", "rfcs", "proposals", "plan", "plans"),
+        *("changelog", "changes", "release-notes"),
     }
 )
-_PLANNED_HEADING_RE = re.compile(
-    r"roadmap|todo|future|planned|proposal|proposed|non-goals?|example|timeline|incident|post-?mortem",
+HISTORY_HEADING_WORDS = (
+    *("legacy", "old", "older", "previous", "prior", "before", "former", "formerly"),
+    *("deprecated", "deprecation", "removed", "removal", "history", "historical", "changelog"),
+    *("migration", "migrations", "migrating", "migrate", "upgrade", "upgrading"),
+    *("alternative", "alternatives", "option", "options", "considered"),
+    *("background", "context", "problem", "status", "motivation", "rationale"),
+    *("proposal", "proposed", "roadmap", "plan", "planned", "future", "rfc", "draft"),
+    *("example", "examples", "archive", "archived"),
+    *("todo", "non-goal", "non-goals", "timeline", "incident", "postmortem", "post-mortem"),
+)
+_HISTORY_HEADING_RE = re.compile(
+    rf"(?<![\w-])(?:{'|'.join(map(re.escape, HISTORY_HEADING_WORDS))})s?(?![\w-])|\bwhat changed\b|\bv\d+\b|\bversion \d+\b",
     re.IGNORECASE,
 )
 
 
 def history_doc(doc: str, headings: Sequence[str]) -> str | None:
-    """Why a claim in ``doc`` under ``headings`` may describe what was, or what is planned, in a
-    place ``doc_history`` has no role for: the doc sits in an archive, plan, RFC or changelog
-    directory, or a heading above the claim names a roadmap, a proposal or an example. None otherwise."""
+    """Why a claim in ``doc`` under ``headings`` may describe what was, what is planned or an option:
+    the doc sits in an ADR, archive, plan, RFC, proposals or changelog directory, or a heading above
+    the claim has one of ``HISTORY_HEADING_WORDS``, ``what changed``, ``v2`` or ``version 2``. None otherwise."""
     for part in doc.lower().split("/")[:-1]:
         if part in _HISTORY_DIRS:
             return f"{part} directory"
     for heading in headings:
-        if _PLANNED_HEADING_RE.search(heading):
+        if _HISTORY_HEADING_RE.search(heading):
             return f'the "{heading}" section'
     return None
 

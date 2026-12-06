@@ -52,13 +52,16 @@ def report(
     untracked: Iterable[str] = (),
     ignored: Iterable[str] = (),
     ignore: Iterable[Mapping[str, str]] = (),
+    rules: Iterable[Mapping[str, Any]] = (),
 ) -> DocReport:
     for rel, content in files.items():
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(textwrap.dedent(content), encoding="utf-8")
     config = dataclasses.replace(
-        doc_config({**SCOPE, "ignore": list(ignore)}), agent_files=frozenset(agents), skill_roots=skill_roots
+        doc_config({**SCOPE, "ignore": list(ignore), "rules": list(rules)}),
+        agent_files=frozenset(agents),
+        skill_roots=skill_roots,
     )
     repo = dataclasses.replace(repo_files_on_disk(tmp_path, untracked=untracked), ignored_paths=frozenset(ignored))
     result = build_report(repo, [], [], [], list(symbols), True, config)
@@ -351,20 +354,66 @@ def test_a_claim_in_an_accepted_structured_adr_is_not_checked_whatever_its_statu
     assert ref.detail is not None and ref.detail.startswith("an ADR")
 
 
-@pytest.mark.parametrize("heading", ["Breaking changes", "History", "Changelog", "Roadmap", "Planned work"])
-def test_a_history_or_planned_section_of_a_normal_doc_is_not_checked(tmp_path: Path, heading: str) -> None:
-    doc = f"# Design\n\n## {heading}\n\n`resolve_workspace` lives in `app/api/accounts.py`.\n"
+PAST_HEADINGS = [
+    *("Removed in 2.0", "Deprecated APIs", "Legacy layout"),
+    *("Upgrading to 2.0", "Migration notes", "Migration guide"),
+    *("Alternatives considered", "Design options"),
+    *("Context", "Background", "Problem", "Status"),
+    *("Old architecture", "Before the refactor", "Previous design"),
+    *("What changed in 2.0", "Version 1 layout", "Prior art", "How it worked in v1"),
+    *("Breaking changes", "History", "Changelog", "Roadmap", "Planned work", "Motivation", "Draft", "Examples"),
+]
+CLAIM = "`resolve_workspace` lives in `app/api/accounts.py`."
+
+
+@pytest.mark.parametrize("heading", PAST_HEADINGS)
+def test_a_section_about_the_past_a_plan_or_an_option_is_not_checked(tmp_path: Path, heading: str) -> None:
+    (found,) = claims(tmp_path, f"# Design\n\n## {heading}\n\n{CLAIM}\n")
+    assert found[1] == "not_checked"
+
+
+@pytest.mark.parametrize("level", [1, 2, 3, 4])
+def test_a_heading_at_any_level_of_the_ancestry_counts(tmp_path: Path, level: int) -> None:
+    headings = ["Guide", "Setup", "Usage", "Details"]
+    headings[level - 1] = "Legacy notes"
+    doc = "".join(f"{'#' * (i + 1)} {h}\n\n" for i, h in enumerate(headings)) + CLAIM + "\n"
     (found,) = claims(tmp_path, doc)
     assert found[1] == "not_checked"
 
 
 @pytest.mark.parametrize(
-    "heading", ["Context", "Background", "Database migrations", "Deprecation policy", "Price history", "How to run it"]
+    "doc",
+    [
+        "# Configuration\n\n",
+        "# Guide\n\n## API\n\n",
+        "# Guide\n\n## Usage\n\n### Project layout\n\n",
+        "# Optional settings\n\n",
+    ],
 )
-def test_a_normal_how_to_section_is_checked(tmp_path: Path, heading: str) -> None:
-    doc = f"# Design\n\n## {heading}\n\n`resolve_workspace` lives in `app/api/accounts.py`.\n"
-    (found,) = claims(tmp_path, doc)
+def test_a_normal_heading_at_any_level_is_checked(tmp_path: Path, doc: str) -> None:
+    (found,) = claims(tmp_path, doc + CLAIM + "\n")
     assert found[1] == "wrong_file"
+
+
+def test_the_adr_directories_hold_for_a_doc_under_a_rule_and_for_an_agent_file(tmp_path: Path) -> None:
+    rule = {"paths": ["docs/adr/**"], "checks": ["paths", "symbols"], "reason": "r"}
+    result = report(
+        tmp_path,
+        {"docs/adr/0003-x.md": CLAIM + "\n", "docs/adr/AGENTS.md": CLAIM + "\n", **SOURCES},
+        agents=["docs/adr/AGENTS.md"],
+        rules=[rule],
+    )
+    for doc in ("docs/adr/0003-x.md", "docs/adr/AGENTS.md"):
+        (ref,) = [r for r in result.docs[doc].references if r.kind == "file_claim"]
+        assert ref.status == "not_checked", doc
+        assert "adr directory" in (ref.detail or "")
+
+
+def test_a_context_section_of_an_agent_file_is_not_checked(tmp_path: Path) -> None:
+    result = report(tmp_path, {"AGENTS.md": f"# Agents\n\n## Context\n\n{CLAIM}\n", **SOURCES}, agents=["AGENTS.md"])
+    (ref,) = [r for r in result.docs["AGENTS.md"].references if r.kind == "file_claim"]
+    assert ref.status == "not_checked"
+    assert 'the "Context" section' in (ref.detail or "")
 
 
 def test_a_claim_in_a_skill_file_may_describe_another_project(tmp_path: Path) -> None:
