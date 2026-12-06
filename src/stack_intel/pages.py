@@ -91,6 +91,16 @@ def route_pages(rel: str, routes: Iterable[JsxElement]) -> list[FrontendPage]:
     return list(pages.values())
 
 
+def skipped_routes(rel: str, routes: Iterable[JsxElement]) -> list[str]:
+    """The ``<Route>`` elements of one module whose path the facts hold no value for: a path that
+    is not a string literal, or spread props that may set one."""
+    return [
+        f"{rel}:{route.line} a <Route> whose path is {'set by spread props' if '...' in route.dynamic else 'not a string literal'}"
+        for route in routes
+        if "path" in route.dynamic or "..." in route.dynamic
+    ]
+
+
 @dataclass
 class ReactRouterPages:
     """``kind = "react-router"``: the pages of ``modules``' ``<Route>`` elements.
@@ -115,6 +125,7 @@ class ReactRouterPages:
             if source is not None:
                 sources.append(source)
         found: list[FrontendPage] = []
+        skipped: list[str] = []
         if sources:
             try:
                 facts = self.facts.facts_for(sources)
@@ -126,10 +137,10 @@ class ReactRouterPages:
             for source in sources:
                 module_facts = facts[source.rel]
                 problems.extend(facts_problems(module_facts, stage=STAGE))
-                found.extend(
-                    route_pages(source.rel, (e for e in module_facts.elements if e.tag == ROUTE_TAG)),
-                )
-        return PageSet((*found, *public), problems=tuple(problems))
+                elements = [e for e in module_facts.elements if e.tag == ROUTE_TAG]
+                found.extend(route_pages(source.rel, elements))
+                skipped.extend(skipped_routes(source.rel, elements))
+        return PageSet((*found, *public), problems=tuple(problems), skipped=tuple(skipped))
 
     def _source(self, rel: str, tracked: frozenset[str], problems: list[Problem]) -> SourceFile | None:
         path = self.repo_root / rel

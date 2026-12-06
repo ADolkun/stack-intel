@@ -539,11 +539,14 @@ class PageSet:
     """What a ``PageProvider`` found. ``available`` is False when the pages
     could not be read at all (for example the TypeScript toolchain is missing):
     a method-less path that only a page could satisfy is then ``not_checked``
-    instead of ``missing``. ``problems`` are carried into the report."""
+    instead of ``missing``. ``problems`` are carried into the report. ``skipped`` says, in a
+    sentence each, what the provider read but could not make a page of; a page list that
+    is meant to be complete (a generated table) must not be written while it is not empty."""
 
     pages: tuple[FrontendPage, ...] = ()
     available: bool = True
     problems: tuple[Problem, ...] = field(default=())
+    skipped: tuple[str, ...] = ()
 
 
 NO_PAGES = PageSet()
