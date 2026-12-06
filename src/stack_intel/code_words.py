@@ -324,8 +324,9 @@ def _bound_targets(target: ast.expr) -> Iterable[str]:
 class TopLevel:
     """What a Python module binds at top level (``top_level``). ``names``:
     imports (``import a.b`` binds ``a``, an ``as`` name replaces the
-    original), defs, classes, assignments and the names a literal ``__all__``
-    lists. ``all``: those ``__all__`` names, None without an ``__all__``.
+    original), defs, classes, assignments, ``type`` aliases and the names a
+    literal ``__all__`` lists. ``all``: those ``__all__`` names, None without
+    an ``__all__``.
     ``all_dynamic``: ``__all__`` is also built some way that is not a literal
     list, so what a star import of the module takes is unknown. ``stars``: the
     ``(level, module)`` of each star import, which ``module_bindings``
@@ -386,6 +387,8 @@ def _scan(body: Sequence[ast.stmt], scan: _Scan) -> None:
                 names.update(_bound_targets(target))
         elif isinstance(node, ast.AnnAssign) and node.value is not None:
             names.update(_bound_targets(node.target))
+        elif isinstance(node, ast.TypeAlias):
+            names.add(node.name.id)
         elif isinstance(node, ast.Expr) and isinstance(call := node.value, ast.Call):
             # `__all__.append(...)`, `__all__.extend(...)`
             if isinstance(call.func, ast.Attribute) and _is_all(call.func.value):

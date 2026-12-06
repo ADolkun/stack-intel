@@ -67,6 +67,7 @@ from stack_intel.doc_commands import (
     fence_command_mentions,
 )
 from stack_intel.doc_fixes import FixBuilder
+from stack_intel.doc_history import history_context
 from stack_intel.doc_report import (
     ConfigFinding,
     DocEntry,
@@ -486,6 +487,7 @@ class DocIndex:
 # ── Report ───────────────────────────────────────────────────────────────
 
 
+_HISTORY_KINDS = frozenset({"symbol", "path", "route", "command"})
 _CREATING_LEAD_RE = re.compile(r"\b(?:creat|writ|sav|add|mak|generat|touch|scaffold|copy|download|new|nam|call)")
 
 
@@ -763,6 +765,7 @@ class _Run:
                 json_docs.append(doc)
         every = [d for items in drafts.values() for d in items]
         self._settle_pending(every)
+        self._history_roles(every)
         config_findings = self._apply_ignores(drafts)
         history = HistoryReader(self.repo.repo_root, cache_dir=git_history.history_cache_dir())
         FixBuilder(self.ctx, routes, self.commands, self.facts, self.words, history).apply(every)
@@ -1065,6 +1068,24 @@ class _Run:
         if facts is None or "routes" not in self.config.checks_for(doc):
             return False
         return next(iter(_route_mentions(facts)), None) is not None
+
+    def _history_roles(self, drafts: Sequence[Draft]) -> None:
+        """A symbol, path, route or command that fails or resolves nowhere in a
+        history or proposal section is ``historical`` (``doc_history``): the
+        section may name what no longer exists on purpose. Links are never
+        history, and neither agent files nor docs a ``[[docs.rules]]`` entry
+        covers have history roles."""
+        for draft in drafts:
+            if draft.kind not in _HISTORY_KINDS or not (
+                draft.status in BROKEN_STATUSES or draft.status == "unresolved"
+            ):
+                continue
+            if draft.doc in self.config.agent_files or self.config.user_rule(draft.doc) is not None:
+                continue
+            facts = self.facts(draft.doc)
+            context = history_context(draft.doc, facts, draft.line) if facts is not None else None
+            if context is not None:
+                draft.set("historical", context.reason, checked=False)
 
     def _settle_pending(self, drafts: Sequence[Draft]) -> None:
         pending = [d for d in drafts if d.pending]

@@ -263,6 +263,7 @@ def test_a_python_file_carries_what_it_binds_at_top_level_and_other_files_nothin
     ("source", "expected"),
     [
         ("x = 1\n", TopLevel(names=frozenset({"x"}))),
+        ("type UserId = int\n", TopLevel(names=frozenset({"UserId"}))),
         ('__all__ = ["A"]\n', TopLevel(names=frozenset({"__all__", "A"}), all=frozenset({"A"}))),
         (
             "__all__ = sorted(_LAZY)\n",

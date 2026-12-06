@@ -66,10 +66,12 @@ from stack_intel.doc_rules import (
     has_known_extension,
     has_route_placeholder,
     has_skip_dir,
+    is_camel_case,
     is_dunder,
     is_example_path,
     is_example_symbol,
     is_external_href,
+    is_id_like,
     is_markdown,
     is_placeholder_path,
     is_root_catch_all,
@@ -1431,6 +1433,9 @@ _EVERY_CLASS_HAS = frozenset(
 )
 
 
+NO_DEFINITION = "no definition in the symbol index and no use in tracked code"
+
+
 class SymbolResolver:
     """Symbol mentions against the symbol index, then what tracked code binds
     and uses: the top-level names of each Python module (``modules``) and the
@@ -1465,9 +1470,7 @@ class SymbolResolver:
             ):
                 # Outside `Class.attr` of a project class, an instruction file names the tools and
                 # hooks of its harness and the APIs of other projects (`WebFetch`, `Intl.NumberFormat`).
-                return draft.set(
-                    "unresolved", "no definition in the symbol index and no use in tracked code", checked=False
-                )
+                return draft.set("unresolved", NO_DEFINITION, checked=False)
         return draft
 
     def agent_name(self, doc: str, text: str, line: int, context: str, lead: str = "", trail: str = "") -> Draft | None:
@@ -1495,6 +1498,32 @@ class SymbolResolver:
         kind, rel = found
         draft.defined_in = (f"{rel}:1",)
         return draft.set("ok", f"the {kind} defined in {rel}", checked=True)
+
+    def _members(self, mention: SymbolMention) -> list[SymbolRow]:
+        """For ``value.member`` whose head is a lower-case value (neither a
+        module nor a class), the index's members of that last name: every
+        method for a call (``ctx.require_admin()``), else the one attribute
+        when only one class defines it, since a name many classes share says
+        nothing about which one the value is. Never for a CamelCase last part
+        or a JSX tag: a nested class, an object property or any class's method
+        of that name says nothing about ``oldorder.LineItem`` or
+        ``<oldicons.ArrowLeft />``."""
+        parts = mention.parts
+        head = parts[0]
+        if len(parts) < 2 or not head[:1].islower() or self.modules().get((head,)):
+            return []
+        if mention.jsx or is_camel_case(parts[-1]):
+            return []
+        if any(row.kind in CLASS_KINDS for row in self.ctx.by_name.get(head, ())):
+            return []
+        rows = [
+            row
+            for row in self.ctx.by_name.get(parts[-1], ())
+            if row.container and row.scope in ("class", "object") and (row.kind == "method" or not mention.call)
+        ]
+        if not mention.call and len(rows) != 1:
+            return []
+        return sorted(rows, key=lambda row: (row.file, row.line))
 
     def _lookup(self, doc: str, mention: SymbolMention, line: int, context: str) -> Draft:
         tier = symbol_tier(mention, self.ctx.python_classes)
@@ -1533,6 +1562,8 @@ class SymbolResolver:
             return draft.set("ok", "the end of a name used in tracked code")
         if is_example_symbol(mention):
             return draft.set("skipped", "placeholder or example name", checked=False)
+        if any(is_id_like(part) for part in parts):
+            return draft.set("skipped", "looks like an identifier value", checked=False)
         if len(parts) == 2 and parts[0] in self.ctx.member_classes and parts[1] in _EVERY_CLASS_HAS:
             return draft.set("ok", "a member every class has")
         if len(parts) == 2 and parts[0] in self.ctx.python_classes and is_dunder(parts[1]):
@@ -1542,8 +1573,13 @@ class SymbolResolver:
                 "unresolved",
                 f"{module} may bind it at run time (a module __getattr__, or a star import that cannot be followed)",
             )
+        if members := self._members(mention):
+            if len(members) == 1:
+                draft.defined_in = (members[0].location,)
+            where = members[0].location if len(members) == 1 else f"{len(members)} places"
+            return draft.set("ok", f"a {members[0].kind} {parts[-1]} is defined in {where}", checked=False)
         if tier == "B":
-            return draft.set("unresolved", "no definition in the symbol index and no use in tracked code")
+            return draft.set("unresolved", NO_DEFINITION)
         if not self.ctx.config.backend_configured and any(self._python_defined(part) for part in parts[:-1]):
             # `Box.Attr`, `pkg.m.Box.Attr`, `Alias.Attr`: tier A by the CamelCase end, but without a
             # backend no definition's attributes are proven, only a module's top-level bindings.
@@ -1553,7 +1589,7 @@ class SymbolResolver:
         # No submodule exemption: backend code imports and names what it uses
         # from a submodule, so a name the docs share with it resolves through
         # tracked code whether or not the submodule is checked out.
-        return draft.set("missing", "no definition in the symbol index and no use in tracked code")
+        return draft.set("missing", NO_DEFINITION)
 
 
 _NO_DIRECTORY = "the doc names no directory"

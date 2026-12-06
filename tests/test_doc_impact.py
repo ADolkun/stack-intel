@@ -988,3 +988,16 @@ def test_write_inside_refuses_paths_that_leave_the_root_or_pass_a_symlink(tmp_pa
     assert list(outside.iterdir()) == []
     written = doc_impact_facts.write_inside(root, "pkg/mod.py", b"x = 1\n")
     assert written == root / "pkg/mod.py" and written.read_bytes() == b"x = 1\n"
+
+
+@pytest.mark.parametrize(("heading", "broken"), [("Breaking changes", False), ("Rendering", True)])
+def test_a_removed_name_in_a_breaking_changes_section_is_history_not_broken(
+    repo: Path, run: Run, heading: str, broken: bool
+) -> None:
+    _put(repo, "docs/guide.md", f"# Guide\n\n## {heading}\n\nCall `render_page()` to render a page.\n")
+    _commit(repo, "guide")
+    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
+    _commit(repo, "remove")
+    lines = _lines(run("--base", "HEAD~1")[1])
+    assert any(line.startswith("docs/api.md:5: broken: `render_page()`") for line in lines)
+    assert any(line.startswith("docs/guide.md:5: broken: `render_page()`") for line in lines) is broken

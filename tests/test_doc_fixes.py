@@ -37,7 +37,9 @@ class FakeHistory:
         self.paths.append(path)
         return self.renames.get(path)
 
-    def find_removed(self, names: Iterable[str], groups: Sequence[Collection[str]]) -> None:
+    def find_removed(
+        self, names: Iterable[str], groups: Sequence[Collection[str]], *, seconds: float | None = None
+    ) -> None:
         self.searched.append((set(names), tuple(map(tuple, groups))))
 
     def removed(self, name: str) -> Change | None:
