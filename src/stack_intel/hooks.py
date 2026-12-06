@@ -146,16 +146,12 @@ def _serve(event: str, *, experimental: bool) -> None:
 
 
 def _git_settings(env: Mapping[str, str]) -> dict[str, str]:
-    """``_GIT_SETTINGS`` as the variables git reads them from, after any ``GIT_CONFIG_COUNT`` ones."""
-    try:
-        count = int(env.get("GIT_CONFIG_COUNT", "0"))
-    except ValueError:
-        count = 0
-    out = {"GIT_CONFIG_COUNT": str(count + len(_GIT_SETTINGS))}
-    for index, (key, value) in enumerate(_GIT_SETTINGS.items(), start=count):
-        out[f"GIT_CONFIG_KEY_{index}"] = key
-        out[f"GIT_CONFIG_VALUE_{index}"] = value
-    return out
+    """``GIT_CONFIG_PARAMETERS`` with ``_GIT_SETTINGS`` after the entries it holds. It is where ``git -c``
+    writes, and git reads it after ``GIT_CONFIG_COUNT``, so a later entry wins over both; the values here
+    contain no character git's quoting escapes."""
+    entries = [env.get("GIT_CONFIG_PARAMETERS", "")]
+    entries += [f"'{key}'='{value}'" for key, value in _GIT_SETTINGS.items()]
+    return {"GIT_CONFIG_PARAMETERS": " ".join(entry for entry in entries if entry)}
 
 
 def _print(out: dict[str, Any]) -> None:

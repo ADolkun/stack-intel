@@ -71,6 +71,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- The hooks' git settings (`core.fsmonitor=false`, `gc.auto=0`, `maintenance.auto=false`) hold when the hook runs with `GIT_CONFIG_PARAMETERS` set, which is where `git -c` writes: they used to go through `GIT_CONFIG_COUNT`, which `git -c` overrides, so `core.fsmonitor=true` from the caller could still start a daemon. They are now appended to `GIT_CONFIG_PARAMETERS` after its entries, which all stay.
 - A partial clone (`git clone --filter=blob:none`) no longer makes stack-intel download files from its remote. Every git command it starts runs with `GIT_NO_LAZY_FETCH=1` (git 2.45 or newer; older git ignores it), the docs check gives a fix without git there as in a shallow clone, and `doc-impact --base REV` reports `history_unavailable` when the base holds files the clone lacks, instead of fetching them, failing offline or reading them as absent.
 - A cache directory inside the analyzed repository is used by no writer, not only the fact store: the docs check's git history answers are not kept, the hooks keep their session state in the default cache directory instead (and do nothing when that is inside the repository too), and the automatic TypeScript install does not run. Each used to add untracked files that could change output.
 - `bun.lock` and `bun.lockb` are lockfiles, so a name that only they spell is no code word.

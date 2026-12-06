@@ -482,11 +482,43 @@ def test_hooks_with_no_cache_directory_outside_the_repository_do_nothing(
     assert _status(repo) == before
 
 
-def test_the_hooks_start_no_fsmonitor_daemon(repo: Path) -> None:
+def test_the_hooks_git_settings_win_over_git_dash_c_and_keep_the_other_entries(repo: Path) -> None:
+    env = {
+        **os.environ,
+        "GIT_CONFIG_PARAMETERS": "'core.fsmonitor'='true' 'gc.auto'='5' 'user.name'='it'\\''s me' 'legacy.key=old'",
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "core.fsmonitor",
+        "GIT_CONFIG_VALUE_0": "true",
+        "GIT_CONFIG_KEY_1": "from.count",
+        "GIT_CONFIG_VALUE_1": "kept",
+    }
+    env.update(hooks._git_settings(env))
+
+    def seen(key: str) -> list[str]:
+        out = subprocess.run(["git", "config", "--get-all", key], cwd=repo, env=env, capture_output=True, text=True)
+        return out.stdout.splitlines()
+
+    assert seen("core.fsmonitor")[-1] == "false"
+    assert seen("gc.auto")[-1] == "0"
+    assert seen("maintenance.auto") == ["false"]
+    assert seen("user.name") == ["it's me"]
+    assert seen("legacy.key") == ["old"]
+    assert seen("from.count") == ["kept"]
+    assert hooks._git_settings({}) == {
+        "GIT_CONFIG_PARAMETERS": "'core.fsmonitor'='false' 'gc.auto'='0' 'maintenance.auto'='false'"
+    }
+
+
+@pytest.mark.parametrize("how", ["repository config", "git -c"])
+def test_the_hooks_start_no_fsmonitor_daemon(repo: Path, how: str) -> None:
     status = subprocess.run(["git", "fsmonitor--daemon", "status"], cwd=repo, capture_output=True, text=True)
     if status.returncode == 128 or "not supported" in status.stderr:
         pytest.skip("git has no builtin fsmonitor here")
-    _git(repo, "config", "core.fsmonitor", "true")
+    env = dict(os.environ)
+    if how == "git -c":
+        env["GIT_CONFIG_PARAMETERS"] = "'core.fsmonitor'='true'"
+    else:
+        _git(repo, "config", "core.fsmonitor", "true")
     try:
         outputs = []
         for event, payload in [
@@ -502,6 +534,7 @@ def test_the_hooks_start_no_fsmonitor_daemon(repo: Path) -> None:
                 capture_output=True,
                 timeout=30,
                 check=True,
+                env=env,
             )
             outputs.append(done.stdout)
         assert b'"decision": "block"' in outputs[-1]
