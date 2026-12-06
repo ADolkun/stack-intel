@@ -454,14 +454,24 @@ class CompiledRoutes:
 
     def match(self, url: FrontendUrl) -> list[Match]:
         """Every route this URL variant reaches, in dispatch order."""
-        found = self._match(url)
+        return self.readings(url)[0]
+
+    def readings(self, url: FrontendUrl) -> tuple[list[Match], list[Match]]:
+        """(`match`; the possible readings it drops for an exact one that a request still takes). A hole
+        that can hold a literal segment matches a parameter route exactly, and `match` keeps that reading
+        alone, so its pairs and orphan lists stay as they are; but when the hole holds the literal, Starlette
+        sends the request to the first route, in registration order, whose path and method fit, which can be
+        the literal's (`` `/budgets/${action}` `` and a `/budgets/copy-month` registered before
+        `/budgets/{budget_id}`, or after `/budgets/{budget_id:int}`)."""
+        found, earlier = self._match(url)
         if not found and self.redirect_slashes:
             toggled = _toggle_slash(url)
             if toggled is not None:
-                found = [Match(m.route, POSSIBLE, "redirect") for m in self._match(toggled)]
+                found = [Match(m.route, POSSIBLE, "redirect") for m in self._match(toggled)[0]]
         if url.confidence == POSSIBLE:
             found = [Match(m.route, POSSIBLE, "prop_flow" if m.confidence == EXACT else m.reason) for m in found]
-        return found
+            earlier = [Match(m.route, POSSIBLE, m.reason) for m in earlier]
+        return found, earlier
 
     def _candidates(self, url: FrontendUrl) -> list[CompiledRoute]:
         want = "websocket" if url.kind == "websocket" else "http"
@@ -476,14 +486,14 @@ class CompiledRoutes:
             return POSSIBLE
         return EXACT if url.method == route.method else None
 
-    def _match(self, url: FrontendUrl) -> list[Match]:
+    def _match(self, url: FrontendUrl) -> tuple[list[Match], list[Match]]:
         literal = url.literal
         if literal is not None:
-            return self._match_literal(url, literal)
+            return self._match_literal(url, literal), []
         # A trailing hole is glued to the text before it, so it too is matched
         # on characters, where convertors (int, uuid, ...) still apply.
         if url.has_glued_hole or url.trailing is not None:
-            return self._match_characters(url)
+            return self._match_characters(url), []
         rows: list[tuple[CompiledRoute, Confidence, MatchReason, list[_SegmentResult]]] = []
         for compiled in self._candidates(url):
             method_conf = self._method_fits(url, compiled.route)
@@ -504,9 +514,14 @@ class CompiledRoutes:
                 break
         exact = [r for r in rows if r[1] == EXACT]
         kept = exact or rows
+        earlier = [
+            Match(c.route, conf, reason)
+            for c, conf, reason, _ in rows
+            if exact and conf != EXACT and self._literal_reaches(url, c)
+        ]
         spanned = self._spanned(url)
         if not spanned:
-            return [Match(c.route, conf, reason) for c, conf, reason, _ in kept]
+            return [Match(c.route, conf, reason) for c, conf, reason, _ in kept], earlier
         # An exact match is one reading among several now; a possible one keeps its reason.
         reached = {
             c.route.order: Match(c.route, POSSIBLE, "multi_segment_hole" if conf == EXACT else reason)
@@ -514,7 +529,26 @@ class CompiledRoutes:
         }
         for match in spanned:
             reached.setdefault(match.route.order, match)
-        return [reached[order] for order in sorted(reached)]
+        return [reached[order] for order in sorted(reached)], [m for m in earlier if m.route.order not in reached]
+
+    def _literal_reaches(self, url: FrontendUrl, compiled: CompiledRoute) -> bool:
+        """Whether the request of a possible reading whose holes face literal segments, each hole holding
+        its literal, goes to the reading's route: the route Starlette takes first, in registration order,
+        for that path and method; with holes left, any route the filled request may reach."""
+        front, back = url.segments, compiled.segments
+        # A `{name:path}` segment absorbs the frontend segments between those before it and those after.
+        cut = next((i for i, segment in enumerate(back) if _is_path_param(segment)), len(back))
+        aligned = [(j, j) for j in range(cut)] + [(len(front) - len(back) + j, j) for j in range(cut + 1, len(back))]
+        filled = list(front)
+        for i, j in aligned:
+            if back[j].kind == "literal" and len(front[i]) == 1 and isinstance(front[i][0], Hole):
+                filled[i] = (back[j].text,)
+        if filled == list(front):
+            return False
+        request = FrontendUrl(url.method, url.kind, tuple(filled), url.trailing, EXACT)
+        found = self._match(request)[0]
+        reached = found[:1] if request.literal is not None else found
+        return any(m.route.order == compiled.route.order for m in reached)
 
     def _spanned(self, url: FrontendUrl) -> list[Match]:
         """The routes a reading with a hole over several param segments reaches,

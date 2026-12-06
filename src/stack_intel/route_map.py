@@ -372,6 +372,8 @@ def frontend_rows(calls: Sequence[dict]) -> list[_CallRow]:
                 "file": call["file"],
                 "line": call["line"],
                 "def_line": call.get("def_line"),
+                "name_line": call.get("name_line"),
+                "name_column": call.get("name_column"),
                 "column": call["column"],
                 "confidence": variant.get("confidence", "exact"),
                 "origin": variant.get("origin", "literal"),
@@ -390,28 +392,36 @@ class _Matched:
     orders: set[int] = field(default_factory=set)  # routes with a caller
     calls: set[tuple[str, int, int]] = field(default_factory=set)  # (file, line, column) with a route
     frontend_only: list[MatchFrontendSide] = field(default_factory=list)
+    # Readings `match` drops for an exact one, at routes registered before it (`CompiledRoutes.readings`).
+    earlier: list[tuple[int, MatchRow]] = field(default_factory=list)
 
 
 def _match_rows(compiled: route_matching.CompiledRoutes, rows: list[_CallRow]) -> _Matched:
     """Match every frontend row; match rows come out in route order."""
     out = _Matched()
     for row, url in rows:
-        found = compiled.match(url)
+        found, earlier = compiled.readings(url)
         if not found:
             out.frontend_only.append(_frontend_side(row))
             continue
         out.calls.add((row["file"], row["line"], row["column"]))
         for m in found:
             out.orders.add(m.route.order)
-            match: MatchRow = {
-                "backend": _backend_side(m.route),
-                "frontend": _frontend_side(row),
-                "confidence": m.confidence,
-                "reason": m.reason,
-            }
-            out.matches.append((m.route.order, match))
-    out.matches.sort(key=lambda item: (item[0], item[1]["frontend"]["file"], item[1]["frontend"]["line"]))
+            out.matches.append((m.route.order, _match_row(m, row)))
+        out.earlier.extend((m.route.order, _match_row(m, row)) for m in earlier)
+    order = lambda item: (item[0], item[1]["frontend"]["file"], item[1]["frontend"]["line"])  # noqa: E731
+    out.matches.sort(key=order)
+    out.earlier.sort(key=order)
     return out
+
+
+def _match_row(m: route_matching.Match, row: FrontendCallRow) -> MatchRow:
+    return {
+        "backend": _backend_side(m.route),
+        "frontend": _frontend_side(row),
+        "confidence": m.confidence,
+        "reason": m.reason,
+    }
 
 
 def _product_rows(calls: list[dict]) -> list[_CallRow]:
@@ -467,6 +477,7 @@ def build_routes(model: BackendModel | CapturedApp, scan: FrontendScan | Fronten
         "library_routes": [backend_row(r) for r in installed],
         "frontend_calls": [row for row, _ in rows],
         "matches": [m for _, m in matched.matches],
+        "earlier_matches": [m for _, m in matched.earlier],
         "backend_only": backend_only,
         "backend_only_string_referenced": [],
         "frontend_only": matched.frontend_only,

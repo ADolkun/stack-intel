@@ -1757,6 +1757,28 @@ def test_route_match_answers_with_the_captured_handlers(frontend_repo: Path, mon
     ]
 
 
+def test_symbol_refs_on_a_captured_app_keeps_route_lines_and_adds_no_fastapi_lines(
+    frontend_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    guarded = API.replace("from fastapi import APIRouter", "from fastapi import APIRouter, Depends").replace(
+        'router = APIRouter(prefix="/api")\n',
+        'router = APIRouter(prefix="/api")\n\n\ndef current_space():\n    return "space"\n',
+    )
+    write(
+        frontend_repo,
+        "backend/pkg/api.py",
+        guarded.replace("def list_items():", "def list_items(space=Depends(current_space)):"),
+    )
+    capture_and_commit(frontend_repo)
+    monkeypatch.setattr(mcp_server, "runtime", AnalysisRuntime(frontend_repo, ConfigFile.locate(frontend_repo), []))
+    for name in ("current_space", "list_items"):
+        text = mcp_server.symbol_refs(name=name)
+        assert "backend/pkg/api.py" in text, text
+        assert "FastAPI" not in text and "not checked" not in text, text
+    lines = mcp_server.symbol_refs(name="items")
+    assert "calls GET /api/items → list_items() backend/pkg/api.py:" in lines, lines
+
+
 def test_a_library_route_is_never_backend_only(frontend_repo: Path) -> None:
     routes = AnalysisRuntime(frontend_repo, ConfigFile.locate(frontend_repo), []).get_routes()
     orphans = [*routes["backend_only"], *routes["backend_only_string_referenced"]]

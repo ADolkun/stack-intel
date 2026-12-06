@@ -305,6 +305,7 @@ def routes_result(
             "library_routes": library_routes,
             "frontend_calls": calls,
             "matches": match_rows,
+            "earlier_matches": [],
             "backend_only": b_only,
             "backend_only_string_referenced": [],
             "frontend_only": f_only,

@@ -24,6 +24,7 @@ Architecture notes:
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import functools
 import logging
 import os
@@ -486,6 +487,7 @@ def route_match(
     frontend_func: str | None = None,
     match: MatchMode = "exact",
     limit: Limit = DEFAULT_LIMITS["route_match"],
+    consumers: bool = False,
     output_format: OutputFormat = "text",
 ) -> str:
     """Which backend handler does a frontend API call hit, and which frontend
@@ -504,6 +506,7 @@ def route_match(
         frontend_func: Frontend function name ("createItem").
         match: "exact" (default), "suffix", "contains", or "auto".
         limit: Max rows; default 50, null for every row.
+        consumers: Also who uses each matched call's function (slower).
         output_format: "text" (default) or "json".
     """
 
@@ -529,9 +532,71 @@ def route_match(
             limit=limit,
             conditions=_conditions(data),
         )
-        return _respond(presenters.route_match(result, budget=_budget("route_match", limit)), output_format, data)
+        budget = _budget("route_match", limit)
+        found = _consumers(result, data, budget) if consumers else None
+        body = presenters.route_match(result, budget=budget, consumers=found)
+        return _respond(body, output_format, data)
 
     return _run("route_match", output_format, body)
+
+
+def _consumers(result: queries.RouteMatchResult, data: Mapping[str, Any], budget: int | None) -> queries.Consumers:
+    """Who uses the functions around the pairs that fit the reply: one `nav` request for all."""
+    if (diag := queries.frontend_unavailable_diagnostic(data)) is not None:
+        why = queries.frontend_problem_text(diag)
+        return queries.Consumers(not_checked=f"consumers need the TypeScript helper ({why})")
+    plan = queries.consumers_plan(result, data, _conditions(data))
+    wanted, fits = presenters.followed_functions(result, plan, budget)
+    plan = dataclasses.replace(plan, fits=fits)
+    if not wanted:
+        return plan
+    from stack_intel import nav_ts
+
+    answers = _runtime().consumers([nav_ts.Definition(w.function, w.file, w.line) for w in wanted])
+    if isinstance(answers, FrontendProblem):
+        why = f"{answers.message}. Fix: {answers.fix}"
+        return dataclasses.replace(plan, not_checked=f"consumers need the TypeScript helper ({why})")
+    return dataclasses.replace(plan, answers=dict(zip(wanted, answers, strict=True)))
+
+
+def _model(get: Callable[[], Mapping[str, Any]]) -> queries.Model:
+    """The model ``get`` reads, the text of why it could not be read, or None when the config has no such
+    analysis (a captured app has no DI model)."""
+    try:
+        return get()
+    except NotConfigured, NotAnalysed:
+        return None
+    except AnalysisFailed as exc:
+        return exc.message
+    except (ToolchainUnavailable, FrontendFailed) as exc:
+        problem = FrontendProblem.from_toolchain(exc.problem) if isinstance(exc, ToolchainUnavailable) else exc.problem
+        return f"{problem.message}. Fix: {problem.fix}"
+
+
+def _framework(answer: nav.NavAnswer) -> queries.Framework | None:
+    """The framework lines of a proven answer, from the DI and routes models the runtime caches."""
+    from stack_intel import nav_python
+
+    target = answer.target
+    if answer.status != "proven" or target is None:
+        return None
+    rt = _runtime()
+    routes: queries.Model = None
+    enclosing: Mapping[tuple[str, int, int], nav.Enclosing] = {}
+    if queries.is_python(target):
+        di = _model(rt.get_di)
+        if isinstance(di, Mapping):
+            if queries.handled_routes(di, target):
+                routes = _model(rt.get_routes)
+            if queries.dependency_ids(di, target):
+                enclosing = nav_python.enclosing_definitions(rt.repo_root, answer.sites)
+    else:
+        di = None
+        routes = _model(rt.get_routes)
+    conditions = {
+        key: value for model in (di, routes) if isinstance(model, Mapping) for key, value in _conditions(model).items()
+    }
+    return queries.framework(answer, di=di, routes=routes, enclosing=enclosing, conditions=conditions)
 
 
 @_tool
@@ -738,7 +803,7 @@ def symbol_refs(
         if _runtime().symbol_side(side) != "frontend" and (refusal := _refusal()):
             return _respond(refusal, output_format)
         answer = _runtime().symbol_refs(name, view=view, at=at, file_hint=file_hint, side=side)
-        result = queries.symbol_refs(answer, limit=limit)
+        result = queries.symbol_refs(answer, limit=limit, framework=_framework(answer))
         budget = nav.TEXT_BUDGET[view] if isinstance(limit, DefaultLimit) else None
         return _respond(presenters.navigation(result, budget=budget), output_format, result.analysis)
 
