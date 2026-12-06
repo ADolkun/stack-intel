@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import posixpath
 import re
 import subprocess
 import tokenize
@@ -143,7 +144,9 @@ def iter_source_files(
 
     Skips ``SKIP_DIRS``, every dot directory and symlinks. With ``visible``
     (``RepoFiles.files``: tracked plus untracked-not-ignored), a file whose
-    ``rel`` is not in it is skipped, so ignored build output is never read. With
+    ``rel`` is not in it is skipped, so ignored build output is never read, and
+    a directory that holds none of them is not entered (an ignored data
+    directory can hold more directories than the rest of the repository). With
     ``generated_parent`` (frontend walks pass the frontend root), the
     ``FRONTEND_GENERATED_DIRS`` that are direct children of that directory are
     skipped too. A directory that
@@ -154,6 +157,7 @@ def iter_source_files(
     """
     found: list[SourceFile] = []
     generated_key = _real_key(generated_parent) if generated_parent is not None else None
+    wanted = _directories_of(rel for rel in visible if rel.endswith(suffixes)) if visible is not None else None
     stack: list[str] = [str(root)]
     while stack:
         current = stack.pop()
@@ -192,7 +196,9 @@ def iter_source_files(
                     and entry.name in FRONTEND_GENERATED_DIRS
                     and _real_key(current) == generated_key
                 )
-                if entry.name not in SKIP_DIRS and not entry.name.startswith(".") and not generated:
+                if entry.name in SKIP_DIRS or entry.name.startswith(".") or generated:
+                    continue
+                if wanted is None or rel_posix(Path(entry.path), repo_root) in wanted:
                     stack.append(entry.path)
                 continue
             if not is_file or not entry.name.endswith(suffixes):
@@ -208,6 +214,17 @@ def iter_source_files(
                 continue
             found.append(SourceFile(path=path, rel=rel, stamp=stamp))
     found.sort(key=lambda f: f.rel)
+    return found
+
+
+def _directories_of(rels: Iterable[str]) -> set[str]:
+    """Every directory above the repo-relative POSIX paths ``rels``."""
+    found: set[str] = set()
+    for rel in rels:
+        parent = posixpath.dirname(rel)
+        while parent and parent not in found:
+            found.add(parent)
+            parent = posixpath.dirname(parent)
     return found
 
 

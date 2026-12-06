@@ -110,10 +110,10 @@ Budgets, with the time measured on this repository (14 docs) and on a large Fast
 | Hook | Budget (warm) | This repository | Large repository |
 | --- | --- | --- | --- |
 | pre-commit, nothing staged that can matter | none: it reads git only | 0.13 s | 0.12 s |
-| pre-commit, a doc staged | 1.5 s | 1.3 s | about 7 s |
-| pre-push | 2.5 s | 1.3 s | about 7 s |
+| pre-commit, a doc staged | 1.5 s | 0.5 s | 1.0 s |
+| pre-push | 2.5 s | 0.5 s | 1.1 s |
 
-Every run analyzes the repository again, because stack-intel keeps no analysis between runs yet. The two large-repository times are over budget until it does; the budgets are met on this repository.
+These are warm times: what each file's parse produced is kept between runs in [the fact store](analysis.md#the-fact-store), so a run parses only the files that changed. The first run on a machine fills the store (1.4 s here, about 7 s on the large repository), and so does the first run after a stack-intel or Python upgrade. A commit that edits backend Python and touches a doc naming a route rebuilds the backend model once, which took about 4.5 s on the large repository; the next run is warm again.
 
 **Install** once per clone:
 

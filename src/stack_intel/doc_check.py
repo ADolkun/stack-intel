@@ -10,6 +10,12 @@ It needs only Python, git and markdown-it-py, plus Node.js or Bun and the
 shared TypeScript install (``stack-intel setup``) for react-router pages and
 frontend definition locations.
 
+``--files PATH…`` checks only the named docs and agent files: each gets the
+findings the full check gives it, but nothing that is a verdict over every doc
+(orphaned docs, the unused ignore entries of other docs), and only what those
+docs' checks read is analyzed. A named file that is not a checked doc is noted
+on standard error and skipped, so a hook may pass whatever file was edited.
+
 Standard output holds only the findings, one ``path:line: message`` line each
 (or, with ``--json``, one JSON document). Everything else goes to standard
 error: the incomplete banner, the analysis limitations (informational) and a
@@ -32,11 +38,15 @@ text, which a pull request controls, so every line is ``terminal.printable``.
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import os
 import sys
 import traceback
+from collections.abc import Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 
-from stack_intel import analysis_runtime, doc_presenters, doc_queries, presenters
+from stack_intel import analysis_runtime, doc_presenters, doc_queries, presenters, repo_files
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile, NotConfigured
 from stack_intel.terminal import printable
@@ -53,6 +63,12 @@ PROG = "doc-check"
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true", help="print the result as one JSON document")
+    parser.add_argument(
+        "--files",
+        nargs="+",
+        metavar="PATH",
+        help="check only these docs and agent files (paths from the current directory, or absolute)",
+    )
 
 
 def _count(number: int, noun: str) -> str:
@@ -75,8 +91,31 @@ def _summary(result: doc_queries.DocCheck) -> str:
     return f"{PROG}: {len(result.findings)} {noun} in {result.doc_count} docs ({references}); {agents}{defaults}{state}"
 
 
-def check(runtime: AnalysisRuntime, out: TextIO, err: TextIO, *, as_json: bool = False) -> int:
-    """Run the check on ``runtime``'s checkout and print it; returns the exit code."""
+def repo_relative(paths: Sequence[str], repo_root: Path, cwd: Path) -> list[str]:
+    """``--files`` values as repo-relative POSIX paths. A relative one is
+    taken from ``cwd``; one outside the repository becomes its absolute path,
+    which names no doc (the check says so), whatever doc of the repository
+    its relative spelling would have named."""
+    root = Path(os.path.realpath(repo_root))
+    found: list[str] = []
+    for raw in paths:
+        path = Path(os.path.abspath(cwd / raw))
+        # The directory is resolved, the name is not: a symlinked doc is checked under its own path.
+        resolved = Path(os.path.realpath(path.parent)) / path.name
+        found.append(resolved.relative_to(root).as_posix() if resolved.is_relative_to(root) else str(path))
+    return list(dict.fromkeys(found))
+
+
+def check(
+    runtime: AnalysisRuntime,
+    out: TextIO,
+    err: TextIO,
+    *,
+    as_json: bool = False,
+    files: Sequence[str] | None = None,
+) -> int:
+    """Run the check on ``runtime``'s checkout and print it; returns the exit
+    code. ``files``: the repo-relative docs and agent files to check, None for all."""
     try:
         if not runtime.runtime_compatible():
             running, required = runtime.runtime_versions()
@@ -87,14 +126,26 @@ def check(runtime: AnalysisRuntime, out: TextIO, err: TextIO, *, as_json: bool =
             )
             return EXIT_CANNOT_RUN
         config_path: str | None = None
-        try:
-            report = runtime.get_doc_report().report
-        except NotConfigured as exc:
-            if exc.tables != ("docs",):
-                raise
-            report, config_path = None, exc.config
-        agents = runtime.get_agent_report()
-        if report is None and not agents.files:
+        with repo_files.one_listing():
+            try:
+                report = (runtime.get_doc_report() if files is None else runtime.get_doc_report(files)).report
+            except NotConfigured as exc:
+                if exc.tables != ("docs",):
+                    raise
+                report, config_path = None, exc.config
+            agents = runtime.get_agent_report()
+        if files is not None:
+            named = set(files)
+            agents = dataclasses.replace(
+                agents,
+                findings=[finding for finding in agents.findings if finding.file in named],
+                files=tuple(file for file in agents.files if file in named),
+            )
+            for name in files:
+                generated = () if report is None else [reference.doc for reference in report.file_references]
+                if name not in agents.files and (report is None or name not in report.docs) and name not in generated:
+                    print(printable(f"{PROG}: {name} is not a checked doc or agent file; skipped"), file=err)
+        elif report is None and not agents.files:
             print(f"{PROG}: {config_path} has no [docs] table and there are no agent files to check", file=err)
             return EXIT_CANNOT_RUN
     except analysis_runtime.AnalysisFailed as exc:
@@ -126,4 +177,5 @@ def check(runtime: AnalysisRuntime, out: TextIO, err: TextIO, *, as_json: bool =
 def run(args: argparse.Namespace, context: Context) -> int:
     config_file = ConfigFile.locate(context.repo_root, args.config)
     runtime = AnalysisRuntime(context.repo_root, config_file, [])
-    return check(runtime, sys.stdout, sys.stderr, as_json=args.json)
+    files = None if args.files is None else repo_relative(args.files, context.repo_root, Path.cwd())
+    return check(runtime, sys.stdout, sys.stderr, as_json=args.json, files=files)

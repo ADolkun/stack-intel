@@ -1,0 +1,1047 @@
+"""The fact store: what a key is made of (each part changed alone is a miss),
+two processes sharing one file, and every way the file can be damaged, none
+of which may crash a reader or hand it a row that is not its own."""
+
+from __future__ import annotations
+
+import dataclasses
+import importlib.metadata
+import os
+import sqlite3
+import subprocess
+import sys
+import textwrap
+import time
+from pathlib import Path
+from typing import Any, Literal
+
+import pytest
+
+from stack_intel import code_paths, code_words, fact_store, markdown_facts, symbol_resolve, ts_bridge, ts_facts
+from stack_intel.code_paths import bytes_digest
+from stack_intel.fact_store import NO_STORE, CodeIdentity, Fact, FactStore
+
+DAY = 86_400
+CONTENT = "c" * 64
+
+
+class Clock:
+    def __init__(self, now: float = 400 * DAY) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def open_store(path: Path, *, code: str = "code-a", python: str = "py-a", **kw) -> FactStore:
+    return FactStore(path, identity=CodeIdentity(code, {}), imported={}, python=python, **kw)
+
+
+@pytest.fixture
+def path(tmp_path: Path) -> Path:
+    return tmp_path / "cache" / fact_store.FILE_NAME
+
+
+def written(path: Path, rows: dict[tuple[str, str], object] | None = None, **kw) -> None:
+    store = open_store(path, **kw)
+    for (extractor, content), value in (rows or {("x", CONTENT): {"a": 1}}).items():
+        store.put(extractor, content, value)
+    store.close()
+
+
+# ── Keys ─────────────────────────────────────────────────────────────────
+
+
+def test_a_written_row_is_read_by_the_same_process_and_by_the_next(path: Path) -> None:
+    store = open_store(path)
+    assert store.get("x", CONTENT) is None
+    store.put("x", CONTENT, {"a": [1, "b"]})
+    assert store.get("x", CONTENT) == {"a": [1, "b"]}
+    store.close()
+    again = open_store(path)
+    assert again.get("x", CONTENT) == {"a": [1, "b"]}
+    assert (again.hits, again.misses) == (1, 0)
+
+
+@pytest.mark.parametrize(
+    ("reader", "extractor", "content"),
+    [
+        ({}, "x", "d" * 64),
+        ({}, "y", CONTENT),
+        ({"code": "code-b"}, "x", CONTENT),
+        ({"python": "py-b"}, "x", CONTENT),
+    ],
+    ids=["content", "extractor", "package-code", "python"],
+)
+def test_changing_one_part_of_the_key_is_a_miss(path: Path, reader: dict, extractor: str, content: str) -> None:
+    written(path)
+    assert open_store(path).get("x", CONTENT) == {"a": 1}
+    assert open_store(path, **reader).get(extractor, content) is None
+
+
+def test_the_code_digest_covers_every_module_of_the_package(tmp_path: Path) -> None:
+    package = tmp_path / "pkg"
+    (package / "sub").mkdir(parents=True)
+    (package / "a.py").write_text("A = 1\n", encoding="utf-8")
+    (package / "sub" / "helper.py").write_text("B = 1\n", encoding="utf-8")
+    before = CodeIdentity.of_package(package)
+    assert CodeIdentity.of_package(package).digest == before.digest
+    (package / "sub" / "helper.py").write_text("B = 2\n", encoding="utf-8")
+    assert CodeIdentity.of_package(package).digest != before.digest
+    (package / "sub" / "helper.py").write_text("B = 1\n", encoding="utf-8")
+    (package / "sub" / "helper.py").rename(package / "helper.py")
+    assert CodeIdentity.of_package(package).digest != before.digest
+
+
+def test_the_code_digest_covers_the_installed_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Messages quote the version (an unknown region kind's fix), and a release can change nothing else."""
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "a.py").write_text("A = 1\n", encoding="utf-8")
+    before = CodeIdentity.of_package(package)
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "99.0.0")
+    after = CodeIdentity.of_package(package)
+    assert after.digest != before.digest
+    assert after.files == before.files
+
+
+def test_the_python_identity_is_the_full_version() -> None:
+    version = sys.version_info
+    assert f"{version.major}.{version.minor}.{version.micro}" in fact_store.python_identity()
+    assert FactStore(None).python == fact_store.python_identity()
+
+
+def test_a_process_running_other_code_than_the_files_on_disk_uses_no_store(tmp_path: Path, path: Path) -> None:
+    package = tmp_path / "pkg"
+    package.mkdir()
+    module = package / "a.py"
+    module.write_text("A = 1\n", encoding="utf-8")
+    loaded = {module.resolve(): CodeIdentity.of_package(package).files[module.resolve()]}
+    written(path)
+    module.write_text("A = 2\n", encoding="utf-8")
+    store = FactStore(path, identity=CodeIdentity.of_package(package), imported=loaded, python="py-a")
+    store.put("x", CONTENT, {"a": 2})
+    assert store.get("x", CONTENT) is None
+    assert store.state == "off"
+    assert "changed while this process was running" in (store.reason or "")
+
+
+def test_a_module_reloaded_after_the_first_read_stops_the_writes(tmp_path: Path, path: Path) -> None:
+    package = tmp_path / "pkg"
+    package.mkdir()
+    module = (package / "a.py").resolve()
+    module.write_text("A = 1\n", encoding="utf-8")
+    identity = CodeIdentity.of_package(package)
+    loaded = dict(identity.files)
+    store = FactStore(path, identity=identity, imported=loaded, python="py-a")
+    assert store.get("x", CONTENT) is None
+    store.put("x", CONTENT, {"a": 1})
+    loaded[module] = "another digest"
+    store.close()
+    assert store.state == "off"
+    assert open_store(path, code=identity.digest).get("x", CONTENT) is None
+
+
+def test_no_store_never_holds_anything() -> None:
+    NO_STORE.put("x", CONTENT, {"a": 1})
+    assert NO_STORE.get("x", CONTENT) is None
+    assert NO_STORE.stats()["state"] == "off"
+
+
+def test_the_same_bytes_at_two_paths_share_one_row(path: Path) -> None:
+    store = open_store(path)
+    data = b"import os\n\n\ndef handler():\n    return os.sep\n"
+    first, problems = code_words.code_words_from_bytes("a/one.py", data, store=store)
+    assert problems == []
+    second, _ = code_words.code_words_from_bytes("b/two.py", data, store=store)
+    assert second == first
+    assert second == code_words.code_words_from_bytes("b/two.py", data)[0]
+    store.close()
+    assert rows(path) == [(code_words.PYTHON_WORDS.extractor, bytes_digest(data))]
+
+
+def test_the_same_bytes_read_as_python_and_as_typescript_are_two_rows(path: Path) -> None:
+    store = open_store(path)
+    data = b"value = other.name\n"
+    as_python, _ = code_words.code_words_from_bytes("a.py", data, store=store)
+    as_plain, _ = code_words.code_words_from_bytes("a.ts", data, store=store)
+    assert as_python != as_plain
+    store.close()
+    assert sorted(rows(path)) == sorted(
+        [
+            (code_words.PYTHON_WORDS.extractor, bytes_digest(data)),
+            (code_words.PLAIN_WORDS.extractor, bytes_digest(data)),
+        ]
+    )
+    warm = open_store(path)
+    assert code_words.code_words_from_bytes("b.py", data, store=warm)[0] == as_python
+    assert code_words.code_words_from_bytes("b.ts", data, store=warm)[0] == as_plain
+    assert (warm.hits, warm.misses) == (2, 0)
+
+
+def test_a_result_with_a_problem_is_not_stored(path: Path) -> None:
+    store = open_store(path)
+    _, problems = code_words.code_words_from_bytes("a.py", b"# -*- coding: nope -*-\n", store=store)
+    assert [p.kind for p in problems] == ["decode_failed"]
+    store.close()
+    assert rows(path) == []
+
+
+def test_the_markdown_parser_version_is_part_of_its_facts_name() -> None:
+    from markdown_it import __version__
+
+    assert f"markdown-it-py={__version__}" in markdown_facts.DOC_FACTS.extractor
+
+
+def rows(path: Path) -> list[tuple[str, str]]:
+    db = sqlite3.connect(path)
+    try:
+        return list(db.execute("SELECT extractor, content FROM facts"))
+    finally:
+        db.close()
+
+
+# ── Values ───────────────────────────────────────────────────────────────
+
+
+@dataclasses.dataclass(frozen=True)
+class Inner:
+    name: str
+    line: int | None
+
+
+@dataclasses.dataclass(frozen=True)
+class Outer:
+    kind: Literal["a", "b"]
+    inner: tuple[Inner, ...]
+    names: frozenset[str]
+    pairs: tuple[tuple[str, int], ...]
+    flag: bool = False
+
+
+OUTER = Fact("test.outer", Outer)
+VALUE = Outer("a", (Inner("x", 3), Inner("y", None)), frozenset({"p", "q"}), (("k", 1),), True)
+
+
+def altered(**fields: Any) -> Outer:
+    return dataclasses.replace(VALUE, **fields)
+
+
+def test_a_dataclass_reads_back_equal(path: Path) -> None:
+    store = open_store(path)
+    OUTER.save(store, CONTENT, VALUE)
+    store.close()
+    assert OUTER.load(open_store(path), CONTENT) == VALUE
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        altered(kind="c"),
+        altered(pairs=(("k", 1.5),)),
+        altered(flag=1),
+        altered(names=frozenset({"p", 2})),
+    ],
+    ids=["literal", "float", "int-for-bool", "mixed-set"],
+)
+def test_a_value_that_would_not_read_back_equal_is_not_stored(path: Path, value: Outer) -> None:
+    store = open_store(path)
+    OUTER.save(store, CONTENT, value)
+    assert OUTER.load(store, CONTENT) is None
+    store.close()
+    assert rows(path) == []
+
+
+@dataclasses.dataclass(frozen=True)
+class Derived:
+    name: str
+    upper: str = dataclasses.field(init=False, default="")
+
+
+@dataclasses.dataclass(frozen=True)
+class Normalised:
+    name: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "name", self.name.strip())
+
+
+@dataclasses.dataclass(frozen=True)
+class Loose:
+    extra: dict
+    anything: Any
+
+
+class OuterChild(Outer):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("tp", "value"),
+    [
+        (Derived, Derived("a")),
+        (Normalised, Normalised(" a ")),
+        (Outer, OuterChild("a", (), frozenset(), ())),
+        (Loose, Loose({1: "a"}, None)),
+        (Loose, Loose({}, (1, 2))),
+        (Loose, Loose({"k": (1,)}, None)),
+        (Loose, Loose({}, float("nan"))),
+        (Loose, Loose({}, {1: 2})),
+        (tuple[str, int], ("a", 1, 2)),
+        (list[str], ("a",)),
+        (tuple[str, ...], ["a"]),
+        (dict[str, int], {"a": True}),
+        (int | str, 1),
+        (float, 1.5),
+    ],
+    ids=[
+        "field-not-in-init",
+        "post-init",
+        "subclass",
+        "int-key",
+        "tuple-in-any",
+        "tuple-in-dict",
+        "nan",
+        "int-key-in-any",
+        "long-tuple",
+        "tuple-for-list",
+        "list-for-tuple",
+        "bool-for-int",
+        "union",
+        "float",
+    ],
+)
+def test_a_value_its_type_does_not_describe_exactly_is_not_stored(path: Path, tp: Any, value: Any) -> None:
+    store = open_store(path)
+    fact = Fact("test.fact", tp)
+    fact.save(store, CONTENT, value)
+    assert fact.load(store, CONTENT) is None
+    store.close()
+    assert rows(path) == []
+
+
+@pytest.mark.parametrize(
+    ("tp", "value"),
+    [
+        (Loose, Loose({"k": [1, {"n": None}], "f": 1.5}, [True, "x", {"a": [2]}])),
+        (dict[str, tuple[int, ...]], {"b": (2, 1), "a": ()}),
+        (tuple[str, int | None], ("a", None)),
+        (frozenset[tuple[str, int]], frozenset({("b", 2), ("a", 1)})),
+        (list[Inner], [Inner("x", 1), Inner("\ud800 lone", None)]),
+        (Outer, VALUE),
+    ],
+    ids=["untyped", "dict-of-tuples", "optional", "set-of-tuples", "list-of-dataclasses", "nested"],
+)
+def test_what_is_stored_reads_back_equal_with_the_same_types(path: Path, tp: Any, value: Any) -> None:
+    store = open_store(path)
+    fact = Fact("test.fact", tp)
+    fact.save(store, CONTENT, value)
+    store.close()
+    loaded = fact.load(open_store(path), CONTENT)
+    assert loaded == value
+    assert repr(loaded) == repr(value) or isinstance(value, (frozenset, dict))
+    if isinstance(value, dict):
+        assert isinstance(loaded, dict) and list(loaded) == list(value)
+
+
+def test_every_fact_of_this_repository_is_stored_and_reads_back_equal(path: Path) -> None:
+    """The real fact types on real files: each one passes the typed encoder
+    (a hit for every file) and comes back equal to what an uncached read gives."""
+    root = Path(__file__).resolve().parent.parent
+    sources = sorted((root / "src" / "stack_intel").glob("*.py")) + sorted((root / "tests").glob("test_*.py"))
+    docs = sorted((root / "docs").glob("*.md"))
+
+    def read(store: FactStore) -> list:
+        found: list = []
+        for source in sources:
+            rel = source.relative_to(root).as_posix()
+            data = source.read_bytes()
+            found.append(code_words.code_words_from_bytes(rel, data, store=store))
+            found.append(code_words.code_words_from_bytes(rel + ".txt", data, store=store))
+            stamp = code_paths.FileStamp.from_stat(source.stat())
+            found.append(
+                symbol_resolve._index_python_file(code_paths.SourceFile(source, rel, stamp), digest=True, store=store)
+            )
+        for doc in docs:
+            found.append(markdown_facts.read_doc_facts(doc, doc.relative_to(root).as_posix(), store=store))
+        return found
+
+    expected = read(NO_STORE)
+    cold = open_store(path)
+    assert read(cold) == expected
+    cold.close()
+    warm = open_store(path)
+    assert read(warm) == expected
+    assert (warm.hits, warm.misses) == (3 * len(sources) + len(docs), 0)
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [{}, [], ["a"], ["a", [["x", "3"]], [], [], False], ["z", [], [], [], False], ["a", [], [], [], False, 1], "text"],
+    ids=["object", "empty", "short", "wrong-type", "bad-literal", "long", "string"],
+)
+def test_a_row_of_another_shape_is_a_miss(path: Path, stored: object) -> None:
+    store = open_store(path)
+    store.put(OUTER.extractor, CONTENT, stored)
+    assert OUTER.load(store, CONTENT) is None
+
+
+# ── Two processes ────────────────────────────────────────────────────────
+
+WRITER = """
+import sys
+from pathlib import Path
+from stack_intel.fact_store import CodeIdentity, FactStore
+
+path, name, count = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+store = FactStore(path, identity=CodeIdentity("code-a", {}), imported={}, python="py-a")
+for i in range(count):
+    store.put("x", f"{name}-{i}", {"writer": name, "i": i, "pad": "p" * 200})
+    store.put("shared", f"row-{i}", {"i": i})
+    if i % 50 == 0:
+        store.flush()
+        assert store.get("shared", f"row-{i}") == {"i": i}
+"""
+
+
+def run_script(script: str, *args: object) -> subprocess.Popen:
+    return subprocess.Popen(
+        [sys.executable, "-c", textwrap.dedent(script), *map(str, args)], stderr=subprocess.PIPE, text=True
+    )
+
+
+def test_concurrent_writers_leave_every_row_whole(path: Path) -> None:
+    writers = [run_script(WRITER + "store.close()\n", path, name, 400) for name in ("a", "b", "c", "d")]
+    for proc in writers:
+        _, err = proc.communicate(timeout=120)
+        assert proc.returncode == 0, err
+    store = open_store(path)
+    assert sqlite3.connect(path).execute("PRAGMA quick_check").fetchone() == ("ok",)
+    found = 0
+    for name in "abcd":
+        for i in range(400):
+            value = store.get("x", f"{name}-{i}")
+            # A writer that found the database busy at its last flush loses that batch, never half a row.
+            assert value is None or value == {"writer": name, "i": i, "pad": "p" * 200}
+            found += value is not None
+    assert found >= 400
+    for i in range(400):
+        assert store.get("shared", f"row-{i}") in (None, {"i": i})
+    assert store.resets == 0
+
+
+def test_a_writer_killed_mid_batch_keeps_its_earlier_batches(path: Path) -> None:
+    proc = run_script(WRITER + "import os\nos._exit(9)\n", path, "a", 130)
+    _, err = proc.communicate(timeout=120)
+    assert proc.returncode == 9, err
+    store = open_store(path)
+    assert store.get("x", "a-0") == {"writer": "a", "i": 0, "pad": "p" * 200}
+    assert store.get("x", "a-100") == {"writer": "a", "i": 100, "pad": "p" * 200}
+    assert store.get("x", "a-129") is None
+    assert store.resets == 0
+
+
+def test_a_writer_killed_inside_a_transaction_leaves_no_part_of_it(path: Path) -> None:
+    written(path)
+    script = """
+    import os, sqlite3, sys
+    db = sqlite3.connect(sys.argv[1], isolation_level=None)
+    db.execute("BEGIN IMMEDIATE")
+    db.execute("UPDATE facts SET value = '[1' ")
+    db.execute("INSERT INTO facts VALUES ('x', 'code-a', 'py-a', 'half', '{}', x'00', 0)")
+    os._exit(9)
+    """
+    proc = run_script(script, path)
+    proc.communicate(timeout=60)
+    assert proc.returncode == 9
+    store = open_store(path)
+    assert store.get("x", CONTENT) == {"a": 1}
+    assert store.get("x", "half") is None
+
+
+def test_a_held_write_lock_is_a_wait_for_the_next_batch_and_never_a_reset(path: Path) -> None:
+    written(path)
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        store = open_store(path)
+        assert store.get("x", CONTENT) == {"a": 1}
+        store.put("x", "new", {"b": 2})
+        store.flush()
+        assert (store.busy, store.written, store.resets, store.state) == (1, 0, 0, "ok")
+        assert store.get("x", "new") == {"b": 2}
+        assert open_store(path).get("x", "new") is None
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    store.flush()
+    assert store.written == 1
+    assert open_store(path).get("x", "new") == {"b": 2}
+    assert not path.with_name(path.name + ".corrupt").exists()
+
+
+def test_an_exclusively_locked_database_is_a_miss(path: Path) -> None:
+    written(path)
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("PRAGMA locking_mode = EXCLUSIVE")
+    holder.execute("BEGIN EXCLUSIVE")
+    try:
+        store = open_store(path)
+        assert store.get("x", CONTENT) is None
+        assert store.resets == 0
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    assert open_store(path).get("x", CONTENT) == {"a": 1}
+
+
+def test_a_write_lock_held_for_a_whole_run_costs_a_few_waits_not_one_per_row(path: Path) -> None:
+    written(path)
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        store = open_store(path)
+        start = time.monotonic()
+        for i in range(1_000):
+            store.put("x", f"row-{i}", {"i": i})
+            assert store.get("x", CONTENT) == {"a": 1}, "a writer does not block a reader"
+        elapsed = time.monotonic() - start
+        assert 1 <= store.busy <= 3
+        assert elapsed < 0.5, f"{elapsed:.2f} s for 1,000 rows under a held lock"
+        assert (store.written, store.resets, store.state) == (0, 0, "ok")
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    store.close()
+    assert open_store(path).get("x", "row-999") == {"i": 999}
+
+
+def test_after_a_busy_flush_the_next_one_waits_longer_each_time(path: Path) -> None:
+    written(path)
+    now = Clock(1_000.0)
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        store = open_store(path, monotonic=now)
+        tried: list[float] = []
+        for step in range(400):
+            before = store.busy
+            store.put("x", f"row-{step}", {"i": step})
+            if store.busy != before:
+                tried.append(now.now)
+            now.now += 0.1
+        gaps = [round(later - earlier, 1) for earlier, later in zip(tried, tried[1:], strict=False)]
+        assert [round(gap) for gap in gaps[2:]] == [1, 2, 4, 8, 8, 8]
+        assert all(gap >= fact_store.BATCH_SECONDS for gap in gaps)
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    now.now += 10
+    store.put("x", "last", {"i": -1})
+    assert store.written > 0
+
+
+def test_a_database_that_stays_locked_on_open_is_not_used_by_the_process(path: Path) -> None:
+    written(path)
+    now = Clock(1_000.0)
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("PRAGMA locking_mode = EXCLUSIVE")
+    holder.execute("BEGIN EXCLUSIVE")
+    try:
+        store = open_store(path, monotonic=now)
+        for _ in range(50):
+            assert store.get("x", CONTENT) is None
+        assert (store.busy, store.state) == (1, "unopened")
+        for busy in range(2, fact_store.MAX_BUSY_OPENS):
+            now.now += 10
+            assert store.get("x", CONTENT) is None
+            assert (store.busy, store.state) == (busy, "unopened")
+        now.now += 10
+        assert store.get("x", CONTENT) is None
+        assert (store.busy, store.state) == (fact_store.MAX_BUSY_OPENS, "off")
+        assert "stayed locked" in (store.reason or "")
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    assert not path.with_name(path.name + ".corrupt").exists()
+    assert open_store(path).get("x", CONTENT) == {"a": 1}
+
+
+# ── Damage ───────────────────────────────────────────────────────────────
+
+
+def big(path: Path) -> dict[tuple[str, str], object]:
+    values: dict[tuple[str, str], object] = {("x", f"row-{i}"): {"i": i, "pad": f"{i:04}" * 100} for i in range(300)}
+    written(path, values)
+    # Fold the write-ahead log into the main file, so that the damage below is to the rows.
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    db.close()
+    return values
+
+
+@pytest.mark.parametrize("keep", [0, 1, 100, 4096, 5000, 40_000, 100_000])
+def test_a_truncated_file_gives_misses_or_true_rows_and_works_again(path: Path, keep: int) -> None:
+    values = big(path)
+    assert path.stat().st_size > 100_000
+    with path.open("r+b") as handle:
+        handle.truncate(keep)
+    store = open_store(path)
+    for (extractor, content), value in values.items():
+        assert store.get(extractor, content) in (None, value)
+    store.put("x", "after", {"ok": True})
+    store.close()
+    assert open_store(path).get("x", "after") == {"ok": True}
+
+
+@pytest.mark.parametrize("offset", [0, 20, 100, 4096 + 10, 8192 + 500, 50_000, 90_001])
+def test_overwritten_bytes_give_misses_or_true_rows(path: Path, offset: int) -> None:
+    values = big(path)
+    with path.open("r+b") as handle:
+        handle.seek(offset)
+        handle.write(b"\xff\x00garbage\x01" * 40)
+    store = open_store(path)
+    for (extractor, content), value in values.items():
+        assert store.get(extractor, content) in (None, value)
+    store.put("x", "after", {"ok": True})
+    store.close()
+    fresh = open_store(path)
+    assert fresh.get("x", "after") in (None, {"ok": True})
+    for (extractor, content), value in values.items():
+        assert fresh.get(extractor, content) in (None, value)
+
+
+def test_a_file_that_is_no_database_is_moved_aside_and_replaced(path: Path) -> None:
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"not a database at all, but longer than a header would be" * 40)
+    store = open_store(path)
+    assert store.get("x", CONTENT) is None
+    assert (store.resets, store.state) == (1, "ok")
+    store.put("x", CONTENT, {"a": 1})
+    store.close()
+    assert open_store(path).get("x", CONTENT) == {"a": 1}
+    assert path.with_name(path.name + ".corrupt").read_bytes().startswith(b"not a database")
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "UPDATE facts SET value = '{\"a\":2}'",
+        "UPDATE facts SET value = substr(value, 1, 3)",
+        "UPDATE facts SET content = 'other'",
+        "UPDATE facts SET extractor = 'y'",
+        "UPDATE facts SET checksum = x'00'",
+        "UPDATE facts SET value = x'7b7d'",
+        "UPDATE facts SET value = 'null', checksum = x'00'",
+    ],
+    ids=["other-value", "cut-value", "moved-content", "moved-extractor", "bad-checksum", "blob", "null"],
+)
+def test_a_row_that_is_not_what_was_written_under_its_key_is_a_miss(path: Path, damage: str) -> None:
+    written(path)
+    db = sqlite3.connect(path)
+    db.execute(damage)
+    db.commit()
+    db.close()
+    store = open_store(path)
+    for extractor in ("x", "y"):
+        for content in (CONTENT, "other"):
+            assert store.get(extractor, content) is None
+    assert store.state == "ok"
+
+
+def test_a_cache_directory_that_cannot_be_made_turns_the_store_off(tmp_path: Path) -> None:
+    blocker = tmp_path / "file"
+    blocker.write_text("", encoding="utf-8")
+    store = open_store(blocker / "cache" / fact_store.FILE_NAME)
+    store.put("x", CONTENT, {"a": 1})
+    assert store.get("x", CONTENT) is None
+    assert store.state == "off"
+
+
+def test_the_database_is_private_to_the_user(path: Path) -> None:
+    written(path)
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert path.parent.stat().st_mode & 0o077 == 0
+
+
+# ── Collection ───────────────────────────────────────────────────────────
+
+
+def test_rows_unread_for_thirty_days_are_dropped_once_a_day(path: Path) -> None:
+    clock = Clock()
+    store = open_store(path, clock=clock)
+    store.put("x", "old", {"a": 1})
+    store.put("x", "read", {"a": 2})
+    store.close()
+    clock.now += 20 * DAY
+    assert store.get("x", "read") == {"a": 2}
+    store.close()
+    clock.now += 20 * DAY
+    store.put("x", "new", {"a": 3})
+    store.close()
+    assert (store.get("x", "old"), store.get("x", "read"), store.get("x", "new")) == (None, {"a": 2}, {"a": 3})
+
+
+def test_beyond_the_size_cap_the_least_recently_read_rows_go_first(path: Path) -> None:
+    clock = Clock()
+    store = open_store(path, clock=clock, max_bytes=2_500)
+    for i in range(4):
+        store.put("x", f"row-{i}", {"pad": "p" * 1_000})
+        store.close()
+    clock.now += DAY
+    assert store.get("x", "row-0") is not None
+    store.close()
+    clock.now += DAY
+    store.put("x", "row-4", {"pad": "p" * 1_000})
+    store.close()
+    kept = [i for i in range(5) if store.get("x", f"row-{i}") is not None]
+    assert kept == [0, 4]
+
+
+def test_collection_deletes_in_short_transactions(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fact_store, "COLLECT_ROWS", 3)
+    clock = Clock()
+    store = open_store(path, clock=clock, max_bytes=4_500)
+    for i in range(10):
+        store.put("x", f"old-{i}", {"pad": "p" * 1_000})
+    store.close()
+    clock.now += 40 * DAY
+    for i in range(10):
+        store.put("x", f"new-{i}", {"pad": "p" * 1_000})
+    store.close()
+    kept = sorted(content for _, content in rows(path))
+    assert kept == ["new-6", "new-7", "new-8", "new-9"]
+
+
+# ── Where it lives ───────────────────────────────────────────────────────
+
+
+def test_the_store_is_one_file_in_the_cache_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.undo()
+    cache = tmp_path / "cache"
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(cache))
+    assert fact_store.default_path() == cache / fact_store.FILE_NAME
+
+
+@pytest.mark.parametrize("suffix", ["", "-wal", "-shm"])
+def test_a_store_file_that_is_a_symlink_is_not_opened(tmp_path: Path, path: Path, suffix: str) -> None:
+    written(path)
+    victim = tmp_path / "victim"
+    victim.write_bytes(b"someone else's file")
+    linked = path.with_name(path.name + suffix)
+    linked.unlink(missing_ok=True)
+    linked.symlink_to(victim)
+    store = open_store(path)
+    store.put("x", "new", {"b": 2})
+    assert store.get("x", CONTENT) is None
+    store.close()
+    assert store.state == "off"
+    assert store.reason == f"{linked} is a symlink"
+    assert victim.read_bytes() == b"someone else's file"
+    assert linked.is_symlink()
+
+
+def test_a_cache_directory_inside_the_repository_is_not_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".cache").mkdir(parents=True)
+    (tmp_path / "repo-cache").mkdir()
+    (tmp_path / "link").symlink_to(repo / ".cache", target_is_directory=True)
+
+    def store_for(cache: Path) -> FactStore:
+        monkeypatch.setattr(fact_store, "default_path", lambda: cache / fact_store.FILE_NAME)
+        return fact_store.shared(repo)
+
+    for cache in (repo / ".cache", repo, tmp_path / "link"):
+        store = store_for(cache)
+        store.put("x", CONTENT, {"a": 1})
+        assert store.get("x", CONTENT) is None
+        store.close()
+        assert store.stats()["state"] == "off"
+        assert "is inside the repository" in store.stats()["reason"]
+        assert ts_bridge.CACHE_ENV in store.stats()["reason"]
+    assert list((repo / ".cache").iterdir()) == []
+    assert [entry.name for entry in repo.iterdir()] == [".cache"]
+    outside = store_for(tmp_path / "repo-cache")
+    outside.put("x", CONTENT, {"a": 1})
+    assert outside.get("x", CONTENT) == {"a": 1}
+    assert outside is store_for(tmp_path / "repo-cache")
+    assert fact_store.shared().state != "off"
+
+
+def test_no_key_can_name_a_file_outside_the_cache_directory(tmp_path: Path) -> None:
+    """Keys are column values, never path parts: whatever a repository's file
+    names and bytes are, the only files written are the database's own."""
+    cache = tmp_path / "cache"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    store = open_store(cache / fact_store.FILE_NAME)
+    hostile = ["../outside/x", "/etc/passwd", f"{outside}/y", "a\x00b", "..", "x' OR 1=1 --"]
+    for name in hostile:
+        store.put(name, name, {"name": "ok"})
+        code_words.code_words_from_bytes(f"{name}.py", name.encode("utf-8", "replace"), store=store)
+    store.close()
+    again = open_store(cache / fact_store.FILE_NAME)
+    assert [again.get(name, name) for name in hostile] == [{"name": "ok"}] * len(hostile)
+    again.put("\ud800", "\ud800", {"name": "dropped"})
+    assert again.get("\ud800", "\ud800") is None
+    again.close()
+    assert list(outside.iterdir()) == []
+    assert {entry.name for entry in tmp_path.iterdir()} == {"cache", "outside"}
+    names = {entry.name for entry in cache.iterdir()}
+    assert names <= {fact_store.FILE_NAME, fact_store.FILE_NAME + "-wal", fact_store.FILE_NAME + "-shm"}
+    assert not any(os.path.islink(cache / name) for name in names)
+
+
+# ── TypeScript facts: what else their key holds ──────────────────────────
+
+NOW_NS = 1_000_000_000_000_000_000
+
+
+def helper_toolchain(**changes: Any) -> ts_bridge.Toolchain:
+    base = ts_bridge.Toolchain(
+        runtime="/usr/bin/node",
+        runtime_kind="node",
+        runtime_version="24.0.0",
+        runtime_source="path",
+        typescript_dir=Path("/ts"),
+        typescript_version="7.1.0",
+        typescript_source="helper",
+        lockfile_typescript_version="7.1.0",
+        problem=None,
+        warnings=(),
+        compiler_stamp="compiler-1",
+        runtime_stamp="runtime-1",
+    )
+    return dataclasses.replace(base, **changes)
+
+
+class CountingHelper:
+    """Stands in for ``ts_bridge.run_helper``: one element per file, tagged with the file's text."""
+
+    def __init__(self, status: str = "ok") -> None:
+        self.files: list[str] = []
+        self.status = status
+
+    def __call__(self, toolchain: object, mode: str, request: dict, *, timeout_s: float) -> dict:
+        self.files += request["files"]
+        return {
+            "protocol": 1,
+            "mode": "facts",
+            "typescript_version": "7.1.0",
+            "facts_schema": ts_facts.FACTS_SCHEMA,
+            "files": [self.entry(path) for path in request["files"]],
+        }
+
+    def entry(self, path: str) -> dict:
+        tag = Path(path).read_text(encoding="utf-8").strip()
+        element = {"tag": tag, "line": 1, "column": 1, "kind": "self_close", "parent": None, "snippet": f"<{tag} />"}
+        ok = self.status == "ok"
+        return {
+            "path": path,
+            "status": self.status,
+            "error": None if ok else "failed",
+            "syntax_errors": 0,
+            "first_syntax_error": None,
+            "elements": [element] if ok else [],
+            "decls": [],
+        }
+
+
+@pytest.fixture
+def frontend(tmp_path: Path, ctime_follows_mtime: None) -> Path:
+    source = tmp_path / "repo" / "frontend" / "a.tsx"
+    source.parent.mkdir(parents=True)
+    source.write_text("Alpha", encoding="utf-8")
+    os.utime(source, ns=(1_000_000_000, 1_000_000_000))
+    return tmp_path / "repo"
+
+
+def read_facts(repo: Path, path: Path, *, toolchain: ts_bridge.Toolchain | None = None, status: str = "ok", **kw):
+    """One process: a new facts cache over a new view of the store. Returns the facts and the files the helper read."""
+    helper = CountingHelper(status)
+    store = open_store(path)
+    chain = toolchain or helper_toolchain()
+    cache = ts_facts.FactsCache(repo, lambda: chain, clock=lambda: NOW_NS, run_helper=helper, store=store, **kw)
+    problems: list = []
+    files = code_paths.iter_source_files(repo / "frontend", code_paths.TS_SUFFIXES, repo, problems)
+    assert problems == []
+    facts = cache.facts_for(files)
+    store.close()
+    return facts, [Path(file).name for file in helper.files]
+
+
+def test_typescript_facts_are_read_from_the_store_by_the_next_process(frontend: Path, path: Path) -> None:
+    cold, read = read_facts(frontend, path)
+    assert read == ["a.tsx"]
+    warm, read = read_facts(frontend, path)
+    assert read == []
+    assert warm == cold
+    assert warm["frontend/a.tsx"].elements[0].tag == "Alpha"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"toolchain": helper_toolchain(runtime_version="24.0.1")},
+        {"toolchain": helper_toolchain(runtime_kind="bun")},
+        {"toolchain": helper_toolchain(typescript_version="7.1.1", lockfile_typescript_version="7.1.1")},
+        {"toolchain": helper_toolchain(compiler_stamp="compiler-2")},
+        {"toolchain": helper_toolchain(runtime_stamp="runtime-2")},
+        {"attribute_tags": ["Route"]},
+        {"snippet_max": 7},
+        {"signature_max": 7},
+    ],
+    ids=[
+        "runtime-version",
+        "runtime-kind",
+        "typescript-version",
+        "patched-or-reinstalled-compiler",
+        "reinstalled-runtime",
+        "attribute-tags",
+        "snippet-length",
+        "signature-length",
+    ],
+)
+def test_typescript_facts_miss_when_one_thing_that_read_them_changes(frontend: Path, path: Path, change: dict) -> None:
+    assert read_facts(frontend, path)[1] == ["a.tsx"]
+    assert read_facts(frontend, path)[1] == []
+    assert read_facts(frontend, path, **change)[1] == ["a.tsx"]
+
+
+def test_typescript_facts_miss_when_the_helper_script_changes(
+    frontend: Path, path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert read_facts(frontend, path)[1] == ["a.tsx"]
+    monkeypatch.setattr(ts_bridge, "helper_digest", lambda: "another helper")
+    assert read_facts(frontend, path)[1] == ["a.tsx"]
+
+
+def test_typescript_facts_miss_when_the_file_changes(frontend: Path, path: Path) -> None:
+    assert read_facts(frontend, path)[1] == ["a.tsx"]
+    source = frontend / "frontend" / "a.tsx"
+    source.write_text("Other", encoding="utf-8")
+    os.utime(source, ns=(1_000_000_000, 1_000_000_000))
+    facts, read = read_facts(frontend, path)
+    assert read == ["a.tsx"]
+    assert facts["frontend/a.tsx"].elements[0].tag == "Other"
+
+
+def test_typescript_facts_follow_the_bytes_to_another_path_but_not_to_another_suffix(
+    frontend: Path, path: Path
+) -> None:
+    cold, _ = read_facts(frontend, path)
+    source = frontend / "frontend" / "a.tsx"
+    moved = frontend / "frontend" / "deep" / "b.tsx"
+    moved.parent.mkdir()
+    source.rename(moved)
+    facts, read = read_facts(frontend, path)
+    assert read == []
+    assert facts == {"frontend/deep/b.tsx": dataclasses.replace(cold["frontend/a.tsx"], rel="frontend/deep/b.tsx")}
+    moved.rename(frontend / "frontend" / "b.ts")
+    assert read_facts(frontend, path)[1] == ["b.ts"]
+
+
+@pytest.mark.parametrize(
+    ("name", "kind"),
+    [
+        ("a.ts", ".ts"),
+        ("a.TSX", ".TSX"),
+        ("a.d.ts", ".d.ts"),
+        ("a.D.mts", ".D.mts"),
+        ("a.d.json.ts", ".d.json.ts"),
+        ("a.d.b.c.ts", ".d.b.c.ts"),
+        ("index.test.tsx", ".tsx"),
+        ("d.ts", ".ts"),
+    ],
+)
+def test_the_part_of_a_name_the_helper_reads_is_in_the_key(name: str, kind: str) -> None:
+    assert ts_facts._name_kind(name) == kind
+
+
+def test_typescript_facts_of_a_module_are_not_those_of_a_declaration_file(frontend: Path, path: Path) -> None:
+    source = frontend / "frontend" / "a.tsx"
+    module = source.rename(frontend / "frontend" / "mod.ts")
+    assert read_facts(frontend, path)[1] == ["mod.ts"]
+    declaration = module.rename(frontend / "frontend" / "mod.d.ts")
+    assert read_facts(frontend, path)[1] == ["mod.d.ts"]
+    assert read_facts(frontend, path)[1] == []
+    declaration.rename(frontend / "frontend" / "other.d.ts")
+    assert read_facts(frontend, path)[1] == []
+    (frontend / "frontend" / "other.d.ts").rename(frontend / "frontend" / "other.d.mts")
+    assert read_facts(frontend, path)[1] == ["other.d.mts"]
+
+
+DECLARATIONS = """\
+export function fooFn(a: number): string;
+export declare function bodyless(): void;
+export class CThing {
+  mm(): void;
+}
+"""
+
+
+def test_the_real_helper_reads_a_declaration_file_the_same_cold_and_warm(
+    tmp_path: Path, path: Path, typescript_toolchain: ts_bridge.Toolchain, ctime_follows_mtime: None
+) -> None:
+    """The same bytes as ``mod.ts`` and then as ``mod.d.ts``: in a declaration
+    file a function without a body is a definition."""
+    repo = tmp_path / "repo"
+    source = repo / "frontend" / "src" / "mod.ts"
+    source.parent.mkdir(parents=True)
+    source.write_text(DECLARATIONS, encoding="utf-8")
+    os.utime(source, ns=(1_000_000_000, 1_000_000_000))
+    # Stored as the pinned install's facts are, whichever TypeScript this test run found.
+    pinned = dataclasses.replace(
+        typescript_toolchain,
+        typescript_source="helper",
+        lockfile_typescript_version=typescript_toolchain.typescript_version,
+    )
+
+    def names(store: FactStore) -> dict[str, list[str]]:
+        cache = ts_facts.FactsCache(repo, lambda: pinned, store=store)
+        problems: list = []
+        files = code_paths.iter_source_files(repo / "frontend", code_paths.TS_SUFFIXES, repo, problems)
+        facts = cache.facts_for(files)
+        store.close()
+        return {rel: sorted(decl.name for decl in found.decls) for rel, found in facts.items()}
+
+    as_module = names(open_store(path))
+    assert names(open_store(path)) == as_module == names(NO_STORE)
+    source.rename(source.with_name("mod.d.ts"))
+    uncached = names(NO_STORE)
+    assert names(open_store(path)) == uncached
+    assert names(open_store(path)) == uncached
+    assert uncached["frontend/src/mod.d.ts"] != as_module["frontend/src/mod.ts"]
+    assert {"fooFn", "bodyless", "mm"} <= set(uncached["frontend/src/mod.d.ts"])
+
+
+@pytest.mark.parametrize(
+    "toolchain",
+    [
+        helper_toolchain(typescript_source="env"),
+        helper_toolchain(typescript_version="7.2.0"),
+        helper_toolchain(typescript_version=None, lockfile_typescript_version=None),
+        helper_toolchain(compiler_stamp=None),
+    ],
+    ids=["a-typescript-named-by-the-environment", "not-the-pinned-version", "no-version", "no-compiler-stamp"],
+)
+def test_typescript_facts_of_an_unpinned_compiler_are_not_kept(
+    frontend: Path, path: Path, toolchain: ts_bridge.Toolchain
+) -> None:
+    assert read_facts(frontend, path, toolchain=toolchain)[1] == ["a.tsx"]
+    assert read_facts(frontend, path, toolchain=toolchain)[1] == ["a.tsx"]
+    assert not path.exists() or rows(path) == []
+
+
+def test_typescript_facts_of_a_file_that_failed_are_not_kept(frontend: Path, path: Path) -> None:
+    assert read_facts(frontend, path, status="parse_failed")[1] == ["a.tsx"]
+    facts, read = read_facts(frontend, path)
+    assert read == ["a.tsx"]
+    assert facts["frontend/a.tsx"].status == "ok"
+
+
+def test_typescript_facts_of_a_file_written_just_now_are_not_kept(frontend: Path, path: Path) -> None:
+    source = frontend / "frontend" / "a.tsx"
+    os.utime(source, ns=(NOW_NS - 1, NOW_NS - 1))
+    assert read_facts(frontend, path)[1] == ["a.tsx"]
+    assert read_facts(frontend, path)[1] == ["a.tsx"]

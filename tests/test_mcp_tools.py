@@ -1040,7 +1040,7 @@ def test_status_reports_caches_git_sha_runtime_and_toolchain(server: SimpleNames
     assert "git_sha" in payload
     assert payload["schema_version"] == 3
     assert payload["complete"] is None
-    assert set(payload["cache"]) == {"backend_model", "di", "routes"}
+    assert set(payload["cache"]) == {"backend_model", "di", "routes", "fact_store"}
     assert payload["runtime"]["runtime_compatible"] is True
     assert payload["toolchain"]["state"] == "ok"
     assert payload["analyzers"]["di_map"]["state"] == "not_run"

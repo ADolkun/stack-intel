@@ -134,7 +134,8 @@ class ImpactReport:
 
 class Head(Protocol):
     """The work tree's doc report. ``docs`` are the docs that need checking; an
-    implementation may check only those (``AnalysisRuntime`` builds the whole report)."""
+    implementation may check only those (``RuntimeHead`` does), but its symbol
+    rows, settings and frontend problems are those of the whole report."""
 
     def report(self, docs: Sequence[str]) -> DocReportResult: ...
 
@@ -159,7 +160,8 @@ class RuntimeHead:
         return self._runtime
 
     def report(self, docs: Sequence[str]) -> DocReportResult:
-        return self.runtime.get_doc_report()
+        # The symbols too: a removed definition is confirmed against the index whatever the docs check.
+        return self.runtime.get_doc_report(docs, symbols=True)
 
     def facts_cache(self) -> FactsCache:
         return self.runtime.facts_cache()

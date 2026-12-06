@@ -16,7 +16,7 @@ from typing import NoReturn
 
 import pytest
 
-from stack_intel import code_paths, git_history, provision, ts_bridge
+from stack_intel import code_paths, fact_store, git_history, provision, ts_bridge
 
 REQUIRE_TOOLCHAIN_ENV = "STACK_INTEL_REQUIRE_TOOLCHAIN"
 
@@ -44,8 +44,20 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers", "real_ctime: keep the kernel's ctime in file stamps where ctime_follows_mtime applies"
     )
+    config.addinivalue_line(
+        "markers", "budget: a wall-clock limit, which depends on the machine; runs only under `-m budget`"
+    )
     if not hasattr(config, "workerinput"):  # xdist workers inherit the controller's environment
         _pin_real_runtime()
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if "budget" in (config.getoption("markexpr") or ""):
+        return
+    skip = pytest.mark.skip(reason="wall-clock budgets run under `-m budget`")
+    for item in items:
+        if item.get_closest_marker("budget") is not None:
+            item.add_marker(skip)
 
 
 @pytest.fixture(autouse=True)
@@ -59,6 +71,15 @@ def history_cache_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pyte
     """The docs check keeps what git history answered in the user's cache; a test must not read or write it."""
     cache = tmp_path_factory.mktemp("history-cache")
     monkeypatch.setattr(git_history, "history_cache_dir", lambda: cache)
+
+
+@pytest.fixture(autouse=True)
+def fact_store_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Parsed facts are kept in the user's cache; a test must not read or write it, nor another test's."""
+    path = tmp_path_factory.mktemp("fact-store") / fact_store.FILE_NAME
+    monkeypatch.setattr(fact_store, "default_path", lambda: path)
+    yield
+    fact_store.close_shared()
 
 
 @pytest.fixture
