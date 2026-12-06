@@ -352,8 +352,14 @@ class LspSession:
                         pass
         finally:
             try:
-                self._end_group(0.0 if exited else GRACE_S)
+                # Past the deadline nothing waits for a server that holds no state worth an orderly end.
+                self._end_group(0.0 if exited or self._clock() >= self._deadline else GRACE_S)
             finally:
+                # A server that left the group (`setsid`) is still this process's child under this id.
+                try:
+                    self._proc.kill()
+                except OSError:
+                    pass
                 _reap(self._proc)
 
     def _end_group(self, grace_s: float) -> None:

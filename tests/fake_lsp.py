@@ -5,6 +5,7 @@ it passes every message through and changes the ones the spec names, so a test g
 with one fault in it. Keys of the spec, all optional:
 
 - ``upstream``: the command of the server to stand in front of.
+- ``upstream_pidfile``: where to write that server's process id.
 - ``version``: the ``serverInfo.version`` of the ``initialize`` result.
 - ``drop_capability``: a capability removed from the ``initialize`` result.
 - ``encoding``: the ``positionEncoding`` of the ``initialize`` result.
@@ -24,6 +25,7 @@ with one fault in it. Keys of the spec, all optional:
   whether it was answered.
 - ``ignore_eof``: keep running when the input closes.
 - ``ignore_sigterm``: keep running when sent SIGTERM.
+- ``own_session``: leave the process group the client started it in (``setsid``).
 - ``pidfile``: where to write this process's id.
 """
 
@@ -75,6 +77,9 @@ class Fake:
         self.upstream: subprocess.Popen[bytes] | None = None
         if spec.get("upstream"):
             self.upstream = subprocess.Popen(spec["upstream"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            if "upstream_pidfile" in spec:
+                with open(spec["upstream_pidfile"], "w", encoding="utf-8") as pid_file:
+                    pid_file.write(str(self.upstream.pid))
 
     def write(self, message: dict[str, Any]) -> None:
         body = json.dumps({"jsonrpc": "2.0", **message}).encode()
@@ -213,6 +218,8 @@ if __name__ == "__main__":
     if "pidfile" in loaded:
         with open(loaded["pidfile"], "w", encoding="utf-8") as pid_file:
             pid_file.write(str(os.getpid()))
+    if loaded.get("own_session"):
+        os.setsid()
     if loaded.get("ignore_sigterm"):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     Fake(loaded).serve()

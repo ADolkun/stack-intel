@@ -9,6 +9,7 @@ import subprocess
 import sys
 import textwrap
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -150,6 +151,16 @@ def test_a_server_that_ignores_shutdown_and_sigterm_is_killed(tmp_path: Path) ->
     assert_nothing_left(opened)
 
 
+def test_a_server_that_left_the_group_and_ignores_sigterm_is_killed_by_its_own_id(tmp_path: Path) -> None:
+    opened = session(tmp_path, own_session=True, ignore_sigterm=True, ignore_eof=True, actions={"shutdown": "hang"})
+    opened.initialize(tmp_path, {})
+    assert os.getpgid(opened.pid) != opened.group
+    started = time.monotonic()
+    opened.close()
+    assert time.monotonic() - started < lsp_session.SHUTDOWN_S + lsp_session.GRACE_S + 1.0
+    assert_nothing_left(opened)
+
+
 def test_a_clean_exchange_leaves_no_process(tmp_path: Path) -> None:
     with session(tmp_path) as opened:
         opened.initialize(tmp_path, {})
@@ -189,9 +200,23 @@ def test_an_interrupt_while_closing_still_ends_the_server(tmp_path: Path, monkey
     assert_nothing_left(opened)
 
 
-def test_an_interrupt_during_the_grace_period_still_kills(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    opened = session(tmp_path, ignore_eof=True, ignore_sigterm=True, actions={"shutdown": "error"})
-    opened.initialize(tmp_path, {})
+SLEEPER = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"
+
+
+def test_an_interrupt_during_the_grace_period_still_kills_the_whole_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server's own child is reached through the group only."""
+    pidfile = tmp_path / "child.pid"
+    opened = session(
+        tmp_path,
+        ignore_eof=True,
+        ignore_sigterm=True,
+        upstream=[sys.executable, "-c", SLEEPER],
+        upstream_pidfile=str(pidfile),
+    )
+    child = int(pidfile.read_text()) if wait_for(pidfile.exists) else 0
+    assert child and alive(child)
 
     def interrupted(_seconds: float) -> None:
         raise KeyboardInterrupt
@@ -201,6 +226,16 @@ def test_an_interrupt_during_the_grace_period_still_kills(tmp_path: Path, monkey
     with pytest.raises(KeyboardInterrupt):
         opened.close()
     assert_nothing_left(opened)
+    assert gone(child), "the server's child outlived the session"
+
+
+def wait_for(condition: Callable[[], bool], within_s: float = 5.0) -> bool:
+    deadline = time.monotonic() + within_s
+    while not condition():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
+    return True
 
 
 def test_the_wait_for_a_polite_exit_ends_with_the_deadline(tmp_path: Path) -> None:
