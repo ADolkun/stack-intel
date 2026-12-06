@@ -72,6 +72,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from stack_intel.process_group import end_group
+
 if TYPE_CHECKING:
     from stack_intel.config import Config
     from stack_intel.doc_impact import Impact
@@ -235,12 +237,7 @@ def _end_with_parent(lifeline: int) -> None:
 
 def _end_group(group: int) -> None:
     """SIGTERM lets git remove its lock files; SIGKILL then ends whatever ignored it."""
-    for sig, wait in ((signal.SIGTERM, GRACE_S), (signal.SIGKILL, 0.0)):
-        try:
-            os.killpg(group, sig)
-        except OSError:
-            pass
-        time.sleep(wait)
+    end_group(group, GRACE_S)
     try:
         os.waitpid(group, 0)
     except ChildProcessError:
