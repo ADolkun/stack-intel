@@ -21,9 +21,10 @@ files and ``SNAPSHOT_BYTES``; a file past that is left out of every report),
 written to an object directory in the session folder, and every analysis
 compares the work tree with it. A work tree the session has no start for gets
 one at its first hook, which says nothing. Commits count as the session's only
-while every commit since its start was made after it started and its start is
-still an ancestor of ``HEAD``; a branch switch, a merge of older commits or a
-reset starts the session again there, silently.
+while the ``HEAD`` reflog records every commit since its start as made there (a
+commit, an amend, a cherry-pick, a revert); a merge or fast-forward, a pull, a
+rebase, a reset or a branch switch starts the session again there, silently, and
+so does a work tree with no reflog.
 
 git is read through a copy of the index (``GIT_INDEX_FILE``) and with the
 session's object directory, so the hooks never write the repository: not its
@@ -219,6 +220,7 @@ class Repo:
     root: Path
     index: Path
     objects: Path
+    reflog: Path
 
     @classmethod
     def find(cls, cwd: object) -> Repo | None:
@@ -235,11 +237,22 @@ class Repo:
             "index",
             "--git-path",
             "objects",
+            "--git-path",
+            "logs/HEAD",
         )
         lines = out.split("\n")
-        if code != 0 or len(lines) < 3 or not all(lines[:3]):
+        if code != 0 or len(lines) < 4 or not all(lines[:4]):
             return None
-        return cls(Path(lines[0]), Path(lines[1]), Path(lines[2]))
+        return cls(*(Path(line) for line in lines[:4]))
+
+    def read_reflog(self) -> list[str] | None:
+        """The lines of the ``HEAD`` reflog, oldest first; none when there is none, None when it cannot be read."""
+        try:
+            return self.reflog.read_bytes().decode("utf-8", "surrogateescape").splitlines()
+        except FileNotFoundError:
+            return []
+        except OSError:
+            return None
 
 
 def _config(root: Path) -> Config | None:
@@ -258,26 +271,27 @@ def _config(root: Path) -> Config | None:
 class Start:
     """Where a session started in one work tree: ``commit``, a commit in the session's objects whose
     tree is the work tree then (``HEAD`` with the changed files as they were); ``head``, ``HEAD`` then;
-    ``time``, when, in seconds; ``out``, the changed files the snapshot left out."""
+    ``reflog``, the last line of the ``HEAD`` reflog then (None: it had none); ``out``, the changed
+    files the snapshot left out."""
 
     commit: str
     head: str | None
-    time: int
+    reflog: str | None
     out: frozenset[str]
 
     def as_json(self) -> dict[str, Any]:
-        return {"commit": self.commit, "head": self.head, "time": self.time, "out": sorted(self.out)}
+        return {"commit": self.commit, "head": self.head, "reflog": self.reflog, "out": sorted(self.out)}
 
     @classmethod
     def from_json(cls, data: object) -> Start | None:
         if not isinstance(data, dict):
             return None
-        commit, head, when, out = data.get("commit"), data.get("head"), data.get("time"), data.get("out")
-        if not isinstance(commit, str) or not isinstance(when, int) or not isinstance(out, list):
+        commit, head, reflog, out = data.get("commit"), data.get("head"), data.get("reflog"), data.get("out")
+        if not isinstance(commit, str) or not isinstance(out, list) or "reflog" not in data:
             return None
-        if head is not None and not isinstance(head, str):
+        if not all(value is None or isinstance(value, str) for value in (head, reflog)):
             return None
-        return cls(commit, head, when, frozenset(path for path in out if isinstance(path, str)))
+        return cls(commit, head, reflog, frozenset(path for path in out if isinstance(path, str)))
 
 
 def _hooks_dir() -> Path:
@@ -323,7 +337,7 @@ class Session:
         """Take the start now. ``replace``: over the one there (the session moved), else only when there is none.
         The file appears whole or not at all, so a run killed while taking it leaves none."""
         with view(self):
-            start = _take_start(self.root, config)
+            start = _take_start(self.repo, config)
         if start is None:
             return
         temporary = self.folder / f".start-{self.tree}-{os.getpid()}.tmp"
@@ -435,14 +449,15 @@ def _stage(root: Path, paths: Sequence[str]) -> bool:
     return code == 0
 
 
-def _take_start(root: Path, config: Config) -> Start | None:
+def _take_start(repo: Repo, config: Config) -> Start | None:
     """The work tree now, as a commit: the files changed since the index and the untracked ones, within
     the snapshot's limits, staged over a copy of the index and committed with ``HEAD`` as parent."""
     from stack_intel import git_history
     from stack_intel.definition_files import is_definition_file
     from stack_intel.doc_impact import Relevance
 
-    when = int(time.time())
+    root = repo.root
+    reflog = repo.read_reflog()
     head = git_history.head_commit(root)
     listed = _worktree_changes(root)
     if listed is None:
@@ -478,7 +493,7 @@ def _take_start(root: Path, config: Config) -> Start | None:
         code, commit = git_history.git(root, "commit-tree", tree.strip(), *parents, "-m", "stack-intel session start")
     if code != 0 or not commit.strip():
         return None
-    return Start(commit.strip(), head, when, frozenset(out))
+    return Start(commit.strip(), head, reflog[-1] if reflog else None, frozenset(out))
 
 
 def _split(data: bytes) -> list[str]:
@@ -507,31 +522,76 @@ def _current_start(session: Session, config: Config) -> Start | None:
     """The session's start in this work tree, None after taking one: there was none (the first hook
     there), or the session moved off it (a branch switch, a merge of older commits, a reset)."""
     start = session.read_start()
-    if start is None or _moved(session.root, start):
+    if start is None or _moved(session.repo, start):
         session.record_start(config, replace=start is not None)
         return None
     return start
 
 
-def _moved(root: Path, start: Start) -> bool:
-    """Whether ``HEAD`` holds commits the session did not make: the start's ``HEAD`` is no longer an
-    ancestor, or a commit since it was made before the session started."""
+def _moved(repo: Repo, start: Start) -> bool:
+    """Whether ``HEAD`` holds a commit the session did not make. The session's commits are those the
+    ``HEAD`` reflog records since the start as made in this work tree, each on the start or on another
+    of them (an amend on the start's parents); without a reflog to tell, it moved."""
     from stack_intel import git_history
 
+    root = repo.root
     head = git_history.head_commit(root)
     if head == start.head:
         return False
     if head is None:
         return True
-    if start.head is not None:
-        code, _ = git_history.git(root, "merge-base", "--is-ancestor", start.head, head)
-        if code != 0:
-            return True
-    span = head if start.head is None else f"{start.head}..{head}"
-    code, out = git_history.git(root, "log", "--format=%ct", span, "--")
-    if code != 0:
+    made = _made_since(repo, start)
+    if made is None:
         return True
-    return any(int(stamp) < start.time for stamp in out.split())
+    span = head if start.head is None else f"{start.head}..{head}"
+    code, out = git_history.git(root, "rev-list", "--parents", span, "--")
+    listed = [line.split() for line in out.splitlines()]
+    if code != 0 or not listed:
+        return True
+    based = {start.head, *(commit for commit, *_ in listed)}
+    amend_bases: set[str] | None = None
+    for commit, *parents in listed:
+        kind = made.get(commit)
+        if kind is None:
+            return True
+        allowed = based
+        if kind == "commit (amend)" and start.head is not None:
+            if amend_bases is None:
+                code, out = git_history.git(root, "rev-list", "--parents", "-n", "1", start.head, "--")
+                amend_bases = set(out.split()[1:]) if code == 0 else set()
+            allowed = based | amend_bases
+        if not allowed.issuperset(parents):
+            return True
+    return False
+
+
+# The reflog entries of commits made in the work tree, from the message before its ": ".
+_MADE_HERE = frozenset({"commit", "commit (initial)", "commit (amend)", "commit (merge)", "cherry-pick", "revert"})
+
+
+def _made_since(repo: Repo, start: Start) -> dict[str, str] | None:
+    """The commits the ``HEAD`` reflog records as made in the work tree since the start, with the
+    entry's kind; None when the reflog cannot tell (none, unreadable, or its start line is gone)."""
+    lines = repo.read_reflog()
+    if lines is None:
+        return None
+    if start.reflog is None:
+        if start.head is not None:
+            return None
+        since = lines
+    else:
+        at = next((index for index in range(len(lines) - 1, -1, -1) if lines[index] == start.reflog), None)
+        if at is None:
+            return None
+        since = lines[at + 1 :]
+    made = {}
+    for line in since:
+        refs, _, message = line.partition("\t")
+        kind = message.partition(": ")[0]
+        fields = refs.split(" ", 2)
+        if kind in _MADE_HERE and len(fields) >= 2:
+            made[fields[1]] = kind
+    return made
 
 
 def session_changes(session: Session, start: Start) -> list[FileChange] | None:

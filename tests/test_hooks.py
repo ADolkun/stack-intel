@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -539,6 +540,63 @@ def test_a_checkout_of_another_branch_is_not_the_sessions(repo: Path) -> None:
     _commit(repo, "main moves")
     start(repo)
     _git(repo, "switch", "-q", "feature")
+    assert stop(repo) is None
+
+
+def test_a_teammates_commit_made_during_the_session_and_fast_forwarded_is_not_the_sessions(
+    repo: Path, tmp_path: Path
+) -> None:
+    teammate = tmp_path / "teammate"
+    start(repo)
+    _git(repo, "worktree", "add", "-q", "-b", "teammate", str(teammate))
+    _remove_render_page(teammate)
+    _commit(teammate, "teammate removes render_page")
+    _git(repo, "merge", "-q", "--ff-only", "teammate")
+    assert stop(repo) is None
+    assert stop(repo) is None
+
+
+def test_an_amend_of_the_commit_the_session_started_on_is_the_sessions(repo: Path) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "--amend", "--no-edit")
+    out = stop(repo)
+    assert out is not None and out["decision"] == "block"
+    assert "render_page" in out["reason"]
+
+
+def test_an_amend_of_the_sessions_own_commit_is_the_sessions(repo: Path) -> None:
+    start(repo)
+    _put(repo, "docs/other.md", "# Other\n\nA session edit.\n")
+    _commit(repo, "session edit")
+    _remove_render_page(repo)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "--amend", "--no-edit")
+    out = stop(repo)
+    assert out is not None and out["decision"] == "block"
+
+
+def test_a_pull_that_rebases_onto_a_teammates_commit_is_not_the_sessions(repo: Path, tmp_path: Path) -> None:
+    upstream = tmp_path / "upstream"
+    _git(tmp_path, "clone", "-q", str(repo), str(upstream))
+    start(repo)
+    _remove_render_page(upstream)
+    _commit(upstream, "teammate removes render_page")
+    _put(repo, "docs/other.md", "# Other\n\nA session edit.\n")
+    _commit(repo, "session edit")
+    _git(repo, "pull", "-q", "--rebase", str(upstream), "HEAD")
+    assert stop(repo) is None
+    assert stop(repo) is None
+
+
+def test_without_a_reflog_a_moved_head_starts_again_silently(repo: Path) -> None:
+    _git(repo, "config", "core.logAllRefUpdates", "false")
+    shutil.rmtree(repo / ".git" / "logs")
+    start(repo)
+    _remove_render_page(repo)
+    _commit(repo, "remove render_page")
+    assert stop(repo) is None
     assert stop(repo) is None
 
 
