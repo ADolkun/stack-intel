@@ -1997,7 +1997,9 @@ def test_helpers_of_every_mode_share_the_slots(
 
     # A `nav` helper gives up at its deadline, saying how long it waited; the others wait on.
     error = within(3, busy)
-    assert error.step == "busy" and "waited 0.2 s for one of the 2 helpers" in error.detail
+    # The wait is measured, so a slow machine reports more than the 0.2 s deadline, never less.
+    waited = re.search(r"waited (\d+\.\d) s for one of the 2 helpers", error.detail)
+    assert error.step == "busy" and waited is not None and float(waited.group(1)) >= 0.2
     assert most[0] == ts_bridge.MAX_HELPERS == running[0] and done == []
     release.set()
     for thread in threads:
