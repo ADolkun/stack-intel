@@ -49,6 +49,8 @@ Reason = Literal[
     "unknown_receiver",
     "unresolved",
     "several_definitions",
+    # Two projects of the engine hold the file, and only one attributes the site to the definition.
+    "projects_disagree",
     "unconfirmed",
     # view="callers" only: a proven reference in a file whose calls the engine does not look for.
     "calls_unread",
@@ -114,6 +116,7 @@ class Site:
     # Inside a string literal, as an annotation written in quotes is.
     in_string: bool = False
     # The name written there when it is another one: the local name of `import { api as accountsApi }`.
+    # Every identifier of that name in a file that has the definition under it is a site, proven or not.
     alias: str = ""
 
 
@@ -141,7 +144,8 @@ class Caller:
 @dataclass(frozen=True)
 class NavAnswer:
     """``sites`` are the proven references, without the definition itself. ``identifier_sites`` counts
-    every identifier that spells the name in the files git lists, the definition included.
+    every identifier that spells the name in the files git lists, the definition included, and every
+    identifier that spells another name a file has it under (``Site.alias``).
     ``unlisted`` counts engine sites in files git does not list, and ``engine_added`` the proven
     sites the engine's reference list lacked but its definition lookup gave. ``unread`` are the files
     that could not be read, so nobody knows whether they spell the name. ``unchecked`` says what else
@@ -175,10 +179,10 @@ class NavAnswer:
 
     @property
     def proven_identifiers(self) -> int:
-        """Proven sites written as identifiers that spell the name, the definition included."""
+        """Proven sites written as identifiers, the definition included."""
         if self.status != "proven":
             return 0
-        return 1 + sum(1 for site in self.sites if not site.in_string and not site.alias)
+        return 1 + sum(1 for site in self.sites if not site.in_string)
 
     def residual_count(self, status: ResidualStatus) -> int:
         return sum(len(r.sites) for r in self.residuals if r.status == status and r.reason != "string")

@@ -9,9 +9,12 @@
 2. **Engine.** One helper process opens the configured tsconfig, the ``tsconfig*.json`` files beside
    it and everything they reference, with the libraries and packages those name. For every
    identifier spelled like the name it says whose it is (``ts/nav.cjs``).
-3. **Check.** Each site the helper names must spell the name where this module reads the file, each
-   reference the compiler lists under this name must be a scanned site, and ``nav.counts_add_up``
-   must hold. Otherwise the answer is a failure.
+3. **Check.** The helper's answer has the shape this module reads (``_shape``), each site it names
+   must be a whole word where this module reads the file, each file's words must be the helper's
+   identifiers, strings and comment words, each reference the compiler lists must be one of the
+   sites, and ``nav.counts_add_up`` must hold. Otherwise the answer is a failure. The identifiers
+   are the compiler's own; the words are counted here with a rule of this module's, so an identifier
+   the rule does not read as a word refuses the answer.
 
 Every engine failure, the deadline included, gives ``nav.failure``: nothing proven, every spelled
 site listed. Files git does not list (``node_modules``, build output) are never scanned; references
@@ -23,13 +26,14 @@ from __future__ import annotations
 import json
 import os
 import re
-import threading
 import time
+import unicodedata
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, cast
 
 from stack_intel import nav, ts_bridge
 from stack_intel.code_paths import TS_SUFFIXES
@@ -51,8 +55,6 @@ from stack_intel.nav_python import (
 from stack_intel.symbol_resolve import file_hint_matches
 
 ENGINE = "typescript"
-# Each helper starts a compiler that uses every core and some hundred megabytes.
-MAX_HELPERS = 2
 # The helper stops itself this long before the deadline, so that it can say what it had left.
 HELPER_MARGIN_S = 0.5
 UNREAD_SUFFIXES = (".vue", ".svelte", ".astro", ".mdx", ".html", ".htm")
@@ -61,27 +63,36 @@ CONFIG_NAME = re.compile(r"tsconfig(\.[^/]+)?\.json")
 FIX_NO_PROJECT = (
     "add the file to the `include` of a tsconfig beside the [frontend] tsconfig, or name its tsconfig there"
 )
+FIX_INDEX = (
+    'run "stack-intel dump symbols <name> --side frontend" once: it reads the TypeScript files without a deadline, '
+    "and the next call finds what it read"
+)
 FIX_UNSUPPORTED = f'run "stack-intel setup": the helper is tested with the TypeScript it installs ({ts_bridge.TS_DIR_ENV} overrides it)'
 
 FLAG_ATTRIBUTE, FLAG_IMPORT, FLAG_CALL, FLAG_LISTED = 1, 2, 4, 8
 
-# The word rule of `ts/nav.cjs`, which the count of words here is checked against: every character
-# outside ASCII is part of a word, except the Unicode spaces and line ends.
-_WORD_CHARS = (
-    r"A-Za-z0-9_$\x80-\x9f\xa1-\u167f\u1681-\u1fff\u200b-\u2027\u202a-\u202e\u2030-\u205e\u2060-\u2fff"
-    r"\u3001-\ufefe\uff00-\U0010ffff"
+# The word rule of `ts/nav.cjs`, which the count of words here is checked against: a word is made of
+# ECMAScript's identifier characters, `$`, `_`, ID_Continue, and the two zero-width joiners. The
+# general categories give ID_Continue but for Other_ID_Start and Other_ID_Continue (added here) and
+# Pattern_Syntax (taken out).
+_ID_CATEGORIES = frozenset({"Lu", "Ll", "Lt", "Lm", "Lo", "Nl", "Mn", "Mc", "Nd", "Pc"})
+_ID_ADDED = frozenset(
+    "\u00b7\u0387\u1369\u136a\u136b\u136c\u136d\u136e\u136f\u1370\u1371\u1885\u1886\u19da\u200c\u200d\u2118\u212e"
+    "\u309b\u309c\u30fb\uff65"
 )
+_ID_REMOVED = frozenset("\u2e2f")
 _ESCAPE = r"\\u[0-9a-fA-F]{4}|\\u\{[0-9a-fA-F]{1,6}\}"
-_TOKEN = re.compile(rf"(?:[{_WORD_CHARS}]|{_ESCAPE})+")
 _ESCAPE_RE = re.compile(_ESCAPE)
+_BRACED_ESCAPE_BEHIND = re.compile(r"\\u\{[0-9a-fA-F]{1,6}\}$")
+# A run that may hold words written with escapes; `_escaped_words` splits it where a character is no word's.
+_RUN = re.compile(rf"(?:[A-Za-z0-9_$]|[^\x00-\x7f]|{_ESCAPE})+")
 _UTF16_BOMS = (b"\xff\xfe", b"\xfe\xff")
-
-_helpers = threading.BoundedSemaphore(MAX_HELPERS)
 
 Position = tuple[int, int]  # 1-based line, 0-based code point column
 
 _VERDICTS: Mapping[str, tuple[nav.ResidualStatus, nav.Reason]] = {
     "several": ("not_proven", "several_definitions"),
+    "disagree": ("not_proven", "projects_disagree"),
     "unconfirmed": ("not_proven", "unconfirmed"),
     "standin": ("not_proven", "module_mock"),
     "override": ("other_definition", "possible_override"),
@@ -93,6 +104,7 @@ _RESIDUAL_ORDER: tuple[tuple[nav.ResidualStatus, nav.Reason], ...] = (
     ("not_proven", "unknown_receiver"),
     ("not_proven", "unresolved"),
     ("not_proven", "several_definitions"),
+    ("not_proven", "projects_disagree"),
     ("not_proven", "unconfirmed"),
     ("not_proven", "module_mock"),
     ("other_definition", "possible_override"),
@@ -142,21 +154,62 @@ def _unescaped(token: str) -> str:
     return _ESCAPE_RE.sub(char, token).encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
-def _word(leaf: str) -> re.Pattern[str]:
-    return re.compile(rf"(?<![{_WORD_CHARS}]){re.escape(leaf)}(?![{_WORD_CHARS}])")
+@lru_cache(maxsize=4096)
+def _in_word(char: str) -> bool:
+    if char < "\x80":
+        return char.isalnum() or char in "_$"
+    return (unicodedata.category(char) in _ID_CATEGORIES or char in _ID_ADDED) and char not in _ID_REMOVED
 
 
-def _line_words(text: str, leaf: str, word: re.Pattern[str]) -> Iterator[int]:
-    """The columns where ``text`` holds the name as a whole word, also when it is written with
-    ``\\u`` escapes, which an identifier may be."""
-    if "\\u" not in text:
-        for match in word.finditer(text):
-            yield match.start()
-        return
-    for match in _TOKEN.finditer(text):
-        token = match[0]
-        if token == leaf or ("\\u" in token and _unescaped(token) == leaf):
-            yield match.start()
+def _escaped_words(text: str, word: str) -> Iterator[int]:
+    for run in _RUN.finditer(text):
+        chunk = run[0]
+        if "\\u" not in chunk:
+            continue
+        start = at = 0
+        while at <= len(chunk):
+            if at < len(chunk) and (escape := _ESCAPE_RE.match(chunk, at)):
+                at = escape.end()
+                continue
+            if at < len(chunk) and _in_word(chunk[at]):
+                at += 1
+                continue
+            token = chunk[start:at]
+            if "\\u" in token and _unescaped(token) == word:
+                yield run.start() + start
+            at += 1
+            start = at
+
+
+def _line_words(text: str, word: str) -> list[int]:
+    """The columns where ``text`` holds ``word`` as a whole word, also when it is written with
+    ``\\u`` escapes, which an identifier may be. An escape is part of the word it touches."""
+    found = []
+    at = text.find(word)
+    while at != -1:
+        end = at + len(word)
+        before = text[at - 1] if at else " "
+        after = text[end] if end < len(text) else " "
+        if not (
+            _in_word(before)
+            or _in_word(after)
+            or (after == "\\" and _ESCAPE_RE.match(text, end))
+            or (before == "}" and _BRACED_ESCAPE_BEHIND.search(text[max(at - 10, 0) : at]))
+        ):
+            found.append(at)
+        at = text.find(word, at + 1)
+    if "\\u" in text:
+        found = sorted({*found, *_escaped_words(text, word)})
+    return found
+
+
+def _positions(lines: Sequence[str], word: str) -> list[Position]:
+    return [
+        (number, column)
+        for number, text in enumerate(lines, start=1)
+        if word in text or "\\u" in text
+        for column in _line_words(text, word)
+    ]
 
 
 def _decode(data: bytes) -> tuple[str, bool]:
@@ -178,14 +231,32 @@ def _may_spell(data: bytes, needle: bytes) -> bool:
 
 def words(found: _File, leaf: str) -> list[Position]:
     if found._words is None:
-        word = _word(leaf)
-        found._words = [
-            (number, column)
-            for number, text in enumerate(found.lines, start=1)
-            if leaf in text or "\\u" in text
-            for column in _line_words(text, leaf, word)
-        ]
+        found._words = _positions(found.lines, leaf)
     return found._words
+
+
+def _read(root: Path, rel: str, needle: bytes | None = None) -> _File | None:
+    """The file as the scan reads it; None when it cannot be read. With ``needle``, a file that
+    cannot spell it is given without its lines."""
+    path = root / rel
+    try:
+        linked = path.is_symlink()
+        status = path.stat()
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if needle is not None and not _may_spell(data, needle):
+        return _File([], (status.st_mtime_ns, status.st_size))
+    text, plain = _decode(data)
+    entry = _File(_lines(text), (status.st_mtime_ns, status.st_size))
+    if not rel.endswith(TS_SUFFIXES):
+        entry.unchecked = "unsupported_file"
+    elif linked:
+        # The compiler may list the file under this path, under the one it points to, or both.
+        entry.unchecked = "symlink"
+    elif not plain:
+        entry.unchecked = "encoding"
+    return entry
 
 
 def scan(root: Path, files: Collection[str], leaf: str, expired: Callable[[], bool] = lambda: False) -> _Scan:
@@ -199,26 +270,10 @@ def scan(root: Path, files: Collection[str], leaf: str, expired: Callable[[], bo
         if expired():
             found.stopped_after = number
             break
-        path = root / rel
-        try:
-            linked = path.is_symlink()
-            status = path.stat()
-            data = path.read_bytes()
-        except OSError:
+        entry = _read(root, rel, needle)
+        if entry is None:
             unread.append(rel)
-            continue
-        if not _may_spell(data, needle):
-            continue
-        text, plain = _decode(data)
-        entry = _File(_lines(text), (status.st_mtime_ns, status.st_size))
-        if not rel.endswith(TS_SUFFIXES):
-            entry.unchecked = "unsupported_file"
-        elif linked:
-            # The compiler may list the file under this path, under the one it points to, or both.
-            entry.unchecked = "symlink"
-        elif not plain:
-            entry.unchecked = "encoding"
-        if words(entry, leaf):
+        elif entry.lines and words(entry, leaf):
             found.files[rel] = entry
     found.unread = tuple(unread)
     return found
@@ -246,22 +301,109 @@ def _declares_packages(root: Path, frontend_root: str) -> bool:
     return isinstance(manifest, dict) and any(manifest.get(key) for key in ("dependencies", "devDependencies"))
 
 
+_ROW_VERDICTS = frozenset({"proven", "none", "mention", *_VERDICTS})
+
+
+def _shape(response: Mapping[str, Any]) -> None:
+    """Raises ``EngineProblem`` unless every field this module reads has the type it is read as, so
+    that valid JSON of another shape is a failed engine and no error of this module."""
+
+    def need(ok: bool, what: str, value: object) -> None:
+        if not ok:
+            detail = f"the helper's answer is not one this version reads: {what} is {value!r:.60}"
+            raise EngineProblem("engine_failed", detail, FIX_NONE)
+
+    def text(value: object, what: str, *, optional: bool = True) -> None:
+        need(isinstance(value, str) or (optional and value is None), what, value)
+
+    def whole(value: object, what: str, least: int = 0) -> None:
+        need(type(value) is int and value >= least, what, value)
+
+    def listed(value: object, what: str) -> list[Any]:
+        need(isinstance(value, list), what, value)
+        return cast(list[Any], value)
+
+    def mapping(value: object, what: str) -> Mapping[str, Any]:
+        need(isinstance(value, Mapping), what, value)
+        return cast(Mapping[str, Any], value)
+
+    def definition(value: object, what: str) -> None:
+        found = mapping(value, what)
+        text(found.get("file"), f"{what}.file", optional=False)
+        whole(found.get("line"), f"{what}.line", 1)
+        whole(found.get("column"), f"{what}.column", 1)
+        for key in ("kind", "container", "header"):
+            text(found.get(key), f"{what}.{key}")
+
+    status = response.get("status")
+    text(status, "status", optional=False)
+    for key in ("typescript", "detail", "cause"):
+        text(response.get(key), key)
+    if "definition" in response:
+        definition(response["definition"], "definition")
+    if status == "ambiguous":
+        for group in listed(response.get("groups"), "groups"):
+            found = mapping(group, "a group")
+            for index in listed(found.get("candidates"), "a group's candidates"):
+                need(index is None or type(index) is int, "a group's candidate", index)
+            definition(found.get("definition"), "a group's definition")
+    if status != "ok":
+        return
+    definition(response.get("definition"), "definition")
+    for path, found in mapping(response.get("files"), "files").items():
+        entry = mapping(found, f"files[{path}]")
+        text(entry.get("status"), "a file's status", optional=False)
+        if entry["status"] != "ok":
+            continue
+        for key in ("names", "others", "mentions"):
+            for row in listed(entry.get(key), f"a file's {key}"):
+                ok = (
+                    isinstance(row, list)
+                    and len(row) == (7 if key == "others" else 6)
+                    and all(type(row[i]) is int for i in (0, 1, 3, 4, 5))
+                    and row[0] > 0
+                    and row[1] > 0
+                    and row[2] in _ROW_VERDICTS
+                    and (key != "others" or (isinstance(row[6], str) and row[6] != ""))
+                )
+                need(ok, "a site", row)
+        for alias in listed(entry.get("aliases"), "a file's aliases"):
+            ok = isinstance(alias, list) and len(alias) == 2 and isinstance(alias[0], str) and type(alias[1]) is int
+            need(ok and alias[1] >= 0, "an alias", alias)
+        whole(entry.get("comments"), "a file's comments")
+        whole(entry.get("foreign"), "a file's foreign")
+    for owner in listed(response.get("owners"), "owners"):
+        found = mapping(owner, "an owner")
+        text(found.get("file"), "an owner's file")
+        text(found.get("container"), "an owner's container")
+        need(found.get("line") is None or type(found["line"]) is int, "an owner's line", found.get("line"))
+    for caller in listed(response.get("callers"), "callers"):
+        found = mapping(caller, "a caller")
+        text(found.get("name"), "a caller's name", optional=False)
+        text(found.get("file"), "a caller's file", optional=False)
+        whole(found.get("line"), "a caller's line", 1)
+    for row in listed(response.get("engine"), "engine"):
+        ok = (
+            isinstance(row, list)
+            and len(row) == 5
+            and isinstance(row[0], str)
+            and type(row[1]) is int
+            and type(row[2]) is int
+            and row[1] > 0
+            and row[2] > 0
+            and isinstance(row[3], str)
+            and isinstance(row[4], bool)
+        )
+        need(ok, "a reference", row)
+    for key in ("outside", "symbol_batches", "package_files"):
+        whole(response.get(key), key)
+
+
 def _rows(found: Mapping[str, Any], key: str) -> Iterator[tuple[Position, str, int, int, int, str]]:
     """(position, verdict, owner, flags, caller, other name) of each row of a file's ``key`` list."""
-    for row in found.get(key) or ():
-        if not (
-            isinstance(row, list)
-            and len(row) >= 6
-            and all(type(row[i]) is int for i in (0, 1, 3, 4, 5))
-            and row[0] > 0
-            and row[1] > 0
-            and isinstance(row[2], str)
-        ):
-            raise EngineProblem(
-                "engine_failed", f"the helper answered with what is not a site: {str(row)[:80]}", FIX_NONE
-            )
+    for row in found[key]:
         line, column, verdict, owner, flags, caller = row[:6]
-        yield (line, column - 1), verdict, owner, flags, caller, str(row[6]) if len(row) > 6 else ""
+        yield (line, column - 1), verdict, owner, flags, caller, row[6] if len(row) > 6 else ""
 
 
 class _Reply:
@@ -280,7 +422,7 @@ class _Reply:
         return path[len(self.prefix) :] if path.startswith(self.prefix) else None
 
     def owner(self, index: int, related: bool) -> str:
-        owners = self.response.get("owners") or []
+        owners = self.response["owners"]
         found = owners[index] if 0 <= index < len(owners) else {}
         file = self.rel(found.get("file")) if found.get("file") else None
         if file is None:
@@ -316,6 +458,86 @@ def _fallback(
     return tuple(sites[key] for key in sorted(sites)), left_out
 
 
+# ── One call ─────────────────────────────────────────────────────────────
+
+
+@dataclass
+class Started:
+    """A call's deadline and what its scan found. ``AnalysisRuntime.symbol_refs`` makes it before it
+    asks the index, so the scan decides whether TypeScript is asked at all and the index is asked
+    inside the deadline."""
+
+    deadline: _Deadline
+    leaf: str
+    scanned: _Scan
+
+    @property
+    def spells(self) -> bool:
+        """Whether a file spells the name, or the scan stopped before it knew."""
+        return bool(self.scanned.files) or self.scanned.stopped_after is not None
+
+
+def begin(
+    root: Path, visible: Collection[str], name: str, *, deadline_s: float | None = None, until: float | None = None
+) -> Started:
+    """``until`` (``time.monotonic``) is where a deadline that began before this call ends."""
+    deadline = _Deadline(DEADLINE_S if deadline_s is None else deadline_s)
+    if until is not None:
+        deadline.at = until
+    leaf = nav.split_name(name)[1]
+    return Started(deadline, leaf, scan(root.resolve(), visible, leaf, expired=lambda: deadline.left() <= 0))
+
+
+def engine_label(toolchain: ts_bridge.Toolchain) -> str:
+    return f"{ENGINE} {toolchain.typescript_version}" if toolchain.typescript_version else ENGINE
+
+
+def problem_of(exc: ts_bridge.ToolchainUnavailable | ts_bridge.HelperError, deadline_s: float) -> EngineProblem:
+    if isinstance(exc, ts_bridge.ToolchainUnavailable):
+        return EngineProblem("engine_unavailable", exc.problem.message, exc.problem.fix)
+    if exc.step == "busy":
+        return EngineProblem("engine_busy", f"busy: {exc.detail}", "ask again when they have answered")
+    if exc.step == "timeout" and exc.mode == "nav":
+        return EngineProblem("engine_timeout", f"the helper was stopped at the {deadline_s:g} s deadline", FIX_TIMEOUT)
+    if exc.step == "timeout":
+        detail = f"the TypeScript definitions were not read within the {deadline_s:g} s deadline"
+        return EngineProblem("engine_timeout", detail, FIX_INDEX)
+    return EngineProblem("engine_failed", f"the helper did not answer: {exc.detail} (step '{exc.step}')")
+
+
+def failure(
+    name: str,
+    view: nav.View,
+    started: Started,
+    problem: EngineProblem,
+    *,
+    engine: str,
+    target: nav.Target | None = None,
+    extra: Iterable[nav.Site] = (),
+    requests: int = 0,
+) -> nav.NavAnswer:
+    """``nav.failure`` with every whole word of the scan, and ``extra`` sites the scan lacks."""
+    scanned = started.scanned
+    spelled, left_out = _fallback(scanned, started.leaf, started.deadline.at + LISTING_GRACE_S, extra)
+    detail = problem.detail
+    if left_out:
+        detail += f"; {left_out} more sites that spell the name are not listed, for lack of time"
+    return nav.failure(
+        name,
+        view,
+        problem.cause,
+        detail,
+        problem.fix,
+        target=target,
+        engine=engine,
+        identifiers=spelled,
+        strings=(),
+        comments=0,
+        unread=scanned.unread,
+        requests=requests,
+    )
+
+
 def navigate(
     root: Path,
     name: str,
@@ -330,18 +552,21 @@ def navigate(
     at: str | None = None,
     file_hint: str | None = None,
     deadline_s: float | None = None,
+    started: Started | None = None,
 ) -> nav.NavAnswer:
     """``candidates``: the index's TypeScript definitions of the name's last part.
     ``owner_candidates``: its definitions of the part before, asked for the member when the index
     holds none (an interface's property is not indexed). ``visible``: the files git lists.
-    ``deadline_s`` covers the scan, the wait for one of ``MAX_HELPERS`` helpers, and the helper."""
+    The deadline (``deadline_s``, or ``started``'s when the caller began the call) covers the scan,
+    the wait for one of ``ts_bridge.MAX_HELPERS`` helpers, and the helper."""
     root = root.resolve()
-    deadline_s = DEADLINE_S if deadline_s is None else deadline_s
-    deadline = _Deadline(deadline_s)
+    if started is None:
+        started = begin(root, visible, name, deadline_s=deadline_s)
+    deadline, scanned = started.deadline, started.scanned
+    deadline_s = deadline.seconds
     left = deadline.left
     owner, leaf = nav.split_name(name)
-    scanned = scan(root, visible, leaf, expired=lambda: left() <= 0)
-    engine_label = f"{ENGINE} {toolchain.typescript_version}" if toolchain.typescript_version else ENGINE
+    label = engine_label(toolchain)
 
     def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:
         return nav.NavAnswer(name=name, view=view, status=status, **fields)
@@ -349,24 +574,7 @@ def navigate(
     def failed(
         problem: EngineProblem, target: nav.Target | None = None, extra: Iterable[nav.Site] = (), requests: int = 0
     ) -> nav.NavAnswer:
-        spelled, left_out = _fallback(scanned, leaf, deadline.at + LISTING_GRACE_S, extra)
-        detail = problem.detail
-        if left_out:
-            detail += f"; {left_out} more sites that spell the name are not listed, for lack of time"
-        return nav.failure(
-            name,
-            view,
-            problem.cause,
-            detail,
-            problem.fix,
-            target=target,
-            engine=engine_label,
-            identifiers=spelled,
-            strings=(),
-            comments=0,
-            unread=scanned.unread,
-            requests=requests,
-        )
+        return failure(name, view, started, problem, engine=label, target=target, extra=extra, requests=requests)
 
     if scanned.stopped_after is not None:
         detail = (
@@ -422,24 +630,21 @@ def navigate(
 
     target: nav.Target | None = None
     try:
-        if not _helpers.acquire(timeout=max(left(), 0.0)):
-            detail = f"{MAX_HELPERS} other questions held the engine for the whole {deadline_s:g} s"
-            raise EngineProblem("engine_busy", f"busy: {detail}", "ask again when they have answered")
-        try:
-            request["deadline_ms"] = max(int((left() - HELPER_MARGIN_S) * 1000), 0)
+        # The wall clock, which the helper reads too: its start and the compiler's count against the deadline.
+        request["deadline_at_ms"] = int((time.time() + left() - HELPER_MARGIN_S) * 1000)
+        with ts_bridge.helper_deadline(deadline.at):
             response = ts_bridge.run_helper(toolchain, "nav", request, timeout_s=max(left(), 0.01))
-        finally:
-            _helpers.release()
+        _shape(response)
         reply = _Reply(root, leaf, response, scanned, visible)
-        status = response.get("status")
-        if isinstance(version := response.get("typescript"), str):
-            engine_label = f"{ENGINE} {version}"
+        status = response["status"]
+        if response.get("typescript"):
+            label = f"{ENGINE} {response['typescript']}"
         if status == "not_found":
-            return answer("not_found", detail=str(response.get("detail") or ""))
+            return answer("not_found", detail=response.get("detail") or "")
         if status == "ambiguous":
             return answer("ambiguous", candidates=_ambiguous(reply, options, leaf))
-        if isinstance(definition := response.get("definition"), Mapping):
-            target = _target(reply, definition, candidates, leaf)
+        if "definition" in response:
+            target = _target(reply, response["definition"], candidates, leaf)
         if status == "unsupported":
             raise EngineProblem("engine_capability", str(response.get("detail")), FIX_UNSUPPORTED)
         if status == "timeout":
@@ -458,16 +663,10 @@ def navigate(
         )
     except EngineProblem as exc:
         problem = exc
-    except ts_bridge.ToolchainUnavailable as exc:
-        problem = EngineProblem("engine_unavailable", exc.problem.message, exc.problem.fix)
-    except ts_bridge.HelperError as exc:
-        if exc.step == "timeout":
-            detail = f"the helper was stopped at the {deadline_s:g} s deadline"
-            problem = EngineProblem("engine_timeout", detail, FIX_TIMEOUT)
-        else:
-            problem = EngineProblem("engine_failed", f"the helper did not answer: {exc.detail} (step '{exc.step}')")
+    except (ts_bridge.ToolchainUnavailable, ts_bridge.HelperError) as exc:
+        problem = problem_of(exc, deadline_s)
     else:
-        result = answer("proven", target=target, engine=engine_label, unread=scanned.unread, **proven)
+        result = answer("proven", target=target, engine=label, unread=scanned.unread, **proven)
         if not unspelled and nav.counts_add_up(result):
             return result
         detail = (
@@ -475,7 +674,7 @@ def navigate(
             f"{result.residual_count('other_definition')} of other definitions + "
             f"{result.residual_count('not_proven')} not proven + {result.residual_count('not_checked')} not checked "
             f"is not the {result.identifier_sites} places `{leaf}` is written"
-            + (f", and {len(unspelled)} of its references are where the scan found no such name" if unspelled else "")
+            + (f", and {len(unspelled)} of its references are where the helper named no site" if unspelled else "")
         )
         every = (*result.sites, *(site for residual in result.residuals for site in residual.sites), *unspelled)
         return failed(EngineProblem("engine_inconsistent", detail, FIX_NONE), target, every, result.requests)
@@ -485,49 +684,40 @@ def navigate(
 def _target(
     reply: _Reply, definition: Mapping[str, Any], candidates: Sequence[nav.Candidate], leaf: str
 ) -> nav.Target | None:
-    file = reply.rel(definition.get("file"))
-    line, column = definition.get("line"), definition.get("column")
-    if file is None or type(line) is not int or type(column) is not int:
+    file = reply.rel(definition["file"])
+    if file is None:
         return None
+    line, column = definition["line"], definition["column"]
     for candidate in candidates:
         if (candidate.file, candidate.line) == (file, line):
             return nav.Target(candidate.qualified(leaf), file, line, column, candidate.kind, candidate.header)
     container = definition.get("container")
     name = f"{container}.{leaf}" if container else leaf
-    return nav.Target(
-        name, file, line, column, str(definition.get("kind") or "name"), str(definition.get("header") or "")
-    )
+    return nav.Target(name, file, line, column, definition.get("kind") or "name", definition.get("header") or "")
 
 
 def _ambiguous(reply: _Reply, options: Sequence[nav.Candidate], leaf: str) -> tuple[nav.Candidate, ...]:
     """One candidate per definition the checker tells apart: an indexed one where there is one."""
     found = []
-    for group in reply.response.get("groups") or ():
-        indexes = [i for i in group.get("candidates") or () if type(i) is int and 0 <= i < len(options)]
-        definition = group.get("definition") or {}
-        file = reply.rel(definition.get("file"))
+    for group in reply.response["groups"]:
+        indexes = [i for i in group["candidates"] if i is not None and 0 <= i < len(options)]
+        definition = group["definition"]
+        file = reply.rel(definition["file"])
         if indexes:
             found.append(options[min(indexes)])
         elif file is not None:
-            kind, header = str(definition.get("kind") or "name"), str(definition.get("header") or "")
-            found.append(
-                nav.Candidate(
-                    file, int(definition.get("line") or 0), kind, "member", definition.get("container"), header
-                )
-            )
+            kind, header = definition.get("kind") or "name", definition.get("header") or ""
+            found.append(nav.Candidate(file, definition["line"], kind, "member", definition.get("container"), header))
     return tuple(found)
 
 
 def _prove(
     reply: _Reply, target: nav.Target, view: nav.View, deadline: _Deadline, declares_packages: bool
 ) -> tuple[dict[str, Any], tuple[nav.Site, ...]]:
-    """(the fields of a proven answer, the compiler's references under this name where the scan found
-    no such name). Raises ``EngineProblem`` for a site that does not spell the name where the file is
-    read here, and ``LspTimeout`` past the deadline."""
+    """(the fields of a proven answer, the compiler's references where the helper named no site).
+    Raises ``EngineProblem`` for a site that is no whole word where the file is read here and for a
+    file whose words are not the helper's, and ``LspTimeout`` past the deadline."""
     leaf, scanned, response = reply.leaf, reply.scanned, reply.response
-    files = response.get("files")
-    if not isinstance(files, Mapping):
-        raise EngineProblem("engine_failed", "the helper's answer has no files", FIX_NONE)
     at_target = (target.file, (target.line, target.column - 1))
     proven: list[nav.Site] = []
     calls: dict[int, list[int]] = {}
@@ -535,117 +725,127 @@ def _prove(
     groups: dict[tuple[nav.ResidualStatus, nav.Reason], list[nav.Site]] = {}
     owners: dict[nav.Reason, Counter[str]] = {"another_definition": Counter(), "possible_override": Counter()}
     mentions: list[nav.Site] = []
-    spelled: dict[str, set[Position]] = {}
-    written: dict[str, set[Position]] = {}
+    # Per answered file: where the helper named a site, under the name or under another.
+    named: dict[str, set[Position]] = {}
     identifier_sites = comments = added = 0
     saw_target = False
 
-    def changed(rel: str) -> bool:
-        found = scanned.files.get(rel)
+    def changed(rel: str, found: _File | None) -> bool:
         try:
             status = (reply.root / rel).stat()
         except OSError:
             return True
-        return found is not None and (status.st_mtime_ns, status.st_size) != found.stamp
+        return found is None or (status.st_mtime_ns, status.st_size) != found.stamp
 
-    def disagrees(rel: str, detail: str) -> EngineProblem:
-        if changed(rel):
+    def disagrees(rel: str, found: _File | None, detail: str) -> EngineProblem:
+        if changed(rel, found):
             return EngineProblem("engine_failed", f"{rel} changed while it was read")
         return EngineProblem("engine_inconsistent", detail, FIX_NONE)
 
-    def checked(rel: str, position: Position, *, spells: bool = True) -> None:
-        """The helper's site is a word the scan found there (``spells``), or at least on a line the file has."""
-        found = scanned.files.get(rel)
-        line, column = position
-        if found is not None and (position in written[rel] if spells else 0 < line <= len(found.lines)):
+    def take(site: nav.Site, verdict: str, owner: int, flags: int, caller: int) -> None:
+        nonlocal not_calls, added
+        if verdict == "proven":
+            proven.append(site)
+            added += not flags & FLAG_LISTED and not site.in_string
+            if flags & FLAG_CALL:
+                calls.setdefault(caller, []).append(site.line)
+            else:
+                not_calls += 1
             return
-        if spells or changed(rel):
-            raise disagrees(
-                rel, f"the compiler names a site at {rel}:{line}:{column + 1} where `{leaf}` is not written"
+        if verdict == "none":
+            key: tuple[nav.ResidualStatus, nav.Reason] = (
+                "not_proven",
+                "unknown_receiver" if flags & FLAG_ATTRIBUTE else "unresolved",
             )
+        else:
+            key = _VERDICTS[verdict]
+        groups.setdefault(key, []).append(site)
+        if key[1] in owners:
+            owners[key[1]][reply.owner(owner, bool(flags & FLAG_LISTED) and verdict == "override")] += 1
 
-    for path, found in files.items():
+    def check(rel: str, entry: _File, position: Position, written: Collection[Position], word: str) -> None:
+        line, column = position
+        if position not in written:
+            detail = f"the compiler names a site at {rel}:{line}:{column + 1} where `{word}` is not written"
+            raise disagrees(rel, entry, detail)
+        if position in named[rel]:
+            raise disagrees(rel, entry, f"the compiler names the site at {rel}:{line}:{column + 1} twice")
+        named[rel].add(position)
+
+    def count(rel: str, entry: _File, word: str, written: Collection[Position], sites: int, elsewhere: int) -> None:
+        """Every word the scan found is one of the helper's identifiers, strings or other words."""
+        if len(written) - sites != elsewhere:
+            detail = (
+                f"the compiler read {sites} identifiers and strings and {elsewhere} other words that spell "
+                f"`{word}` in {rel}, where the file holds {len(written)}"
+            )
+            raise disagrees(rel, entry, detail)
+
+    for path, found in response["files"].items():
         deadline.check()
         rel = reply.rel(path)
-        if rel is None or rel not in reply.visible or not isinstance(found, Mapping):
+        if rel is None or rel not in reply.visible:
             continue
         entry = scanned.files.get(rel)
-        if found.get("status") != "ok":
+        if found["status"] != "ok":
             if entry is not None and entry.unchecked is None:
-                entry.unchecked = "syntax_error" if found.get("status") == "syntax_error" else "no_project"
+                entry.unchecked = "syntax_error" if found["status"] == "syntax_error" else "no_project"
             continue
-        in_comments = found.get("comments")
-        written[rel] = set(words(entry, leaf)) if entry is not None else set()
-        positions = spelled.setdefault(rel, set())
+        if entry is None:
+            # A file that has the definition only under another name.
+            entry = _read(reply.root, rel)
+        if entry is None:
+            raise disagrees(rel, None, f"{rel} could not be read")
+        named.setdefault(rel, set())
+
+        others: dict[str, list[tuple[Position, str, int, int, int]]] = {alias: [] for alias, _ in found["aliases"]}
+        for position, verdict, owner, flags, caller, alias in _rows(found, "others"):
+            if alias not in others:
+                raise EngineProblem("engine_failed", f"the helper named a site under {alias!r:.40} and no such name")
+            others[alias].append((position, verdict, owner, flags, caller))
+        if entry.unchecked is not None:
+            # Read through a link or in another encoding: the helper's places are not this module's.
+            for alias, rows in others.items():
+                sites = [nav.Site(rel, position[0], position[1] + 1, alias=alias) for position, *_ in rows]
+                groups.setdefault(("not_checked", entry.unchecked), []).extend(sites)
+                identifier_sites += len(sites)
+            continue
+        written = set(words(entry, leaf))
         for position, verdict, owner, flags, caller, _ in _rows(found, "names"):
             deadline.tick()
-            checked(rel, position)
-            if position in positions:
-                line, column = position
-                raise disagrees(rel, f"the compiler names the site at {rel}:{line}:{column + 1} twice")
-            positions.add(position)
+            check(rel, entry, position, written, leaf)
             identifier_sites += 1
-            site = _site(rel, position, flags)
             if (rel, position) == at_target:
                 saw_target = verdict == "proven"
-                if verdict == "proven":
+                if saw_target:
                     continue
-            if verdict == "proven":
-                proven.append(site)
-                added += not flags & FLAG_LISTED
-                if flags & FLAG_CALL:
-                    calls.setdefault(caller, []).append(site.line)
-                else:
-                    not_calls += 1
-                continue
-            if verdict == "none":
-                key: tuple[nav.ResidualStatus, nav.Reason] = (
-                    "not_proven",
-                    "unknown_receiver" if flags & FLAG_ATTRIBUTE else "unresolved",
-                )
-            elif verdict in _VERDICTS:
-                key = _VERDICTS[verdict]
-            else:
-                raise EngineProblem("engine_failed", f"the helper answered with the verdict {verdict!r}", FIX_NONE)
-            groups.setdefault(key, []).append(site)
-            if key[1] in owners:
-                owners[key[1]][reply.owner(owner, bool(flags & FLAG_LISTED) and verdict == "override")] += 1
-        for position, verdict, _, flags, caller, alias in _rows(found, "others"):
-            if verdict != "proven":
-                continue
-            checked(rel, position, spells=False)
-            proven.append(_site(rel, position, flags, alias=alias))
-            if flags & FLAG_CALL:
-                calls.setdefault(caller, []).append(position[0])
-            else:
-                not_calls += 1
-        for position, verdict, _, flags, caller, _ in _rows(found, "mentions"):
-            checked(rel, position)
-            positions.add(position)
+            take(_site(rel, position, flags), verdict, owner, flags, caller)
+        strings = 0
+        for position, verdict, owner, flags, caller, _ in _rows(found, "mentions"):
+            check(rel, entry, position, written, leaf)
+            strings += 1
             site = _site(rel, position, flags, in_string=True)
-            if verdict != "proven":
-                mentions.append(site)
-                continue
-            proven.append(site)
-            if flags & FLAG_CALL:
-                calls.setdefault(caller, []).append(position[0])
+            if verdict == "proven":
+                take(site, verdict, owner, flags, caller)
             else:
-                not_calls += 1
-        # Every word the scan found is one of the helper's identifiers, strings or comment words.
-        if type(in_comments) is not int or len(written[rel]) - len(positions) != in_comments:
-            raise disagrees(
-                rel,
-                f"the compiler read {len(positions)} identifiers and strings and {in_comments} comment words "
-                f"that spell `{leaf}` in {rel}, where the file holds {len(written[rel])}",
-            )
-        comments += in_comments
+                mentions.append(site)
+        count(rel, entry, leaf, written, len(found["names"]) + strings, found["comments"] + found["foreign"])
+        comments += found["comments"]
+        for (alias, elsewhere), rows in zip(found["aliases"], others.values(), strict=True):
+            spelled = set(_positions(entry.lines, alias))
+            for position, verdict, owner, flags, caller in rows:
+                deadline.tick()
+                check(rel, entry, position, spelled, alias)
+                identifier_sites += 1
+                take(_site(rel, position, flags, alias=alias), verdict, owner, flags, caller)
+            count(rel, entry, alias, spelled, len(rows), elsewhere)
     if not saw_target:
         detail = f"the helper does not prove the definition of `{leaf}` at {target.file}:{target.line} itself"
         raise EngineProblem("engine_failed", detail, FIX_NONE)
 
     for rel, entry in scanned.files.items():
         deadline.check()
-        if entry.unchecked is None and rel not in spelled:
+        if entry.unchecked is None and rel not in named:
             # Asked about and not answered.
             entry.unchecked = "engine_error"
         if entry.unchecked is not None:
@@ -653,17 +853,19 @@ def _prove(
             identifier_sites += len(sites)
             groups.setdefault(("not_checked", entry.unchecked), []).extend(sites)
 
-    unlisted = int(response.get("outside") or 0)
+    unlisted = response["outside"]
     unspelled: list[nav.Site] = []
-    for row in response.get("engine") or ():
+    for path, line, column, text, is_name in response["engine"]:
         deadline.tick()
-        path, line, column, text = row[:4]
         rel = reply.rel(path)
         if rel is None or rel not in reply.visible:
             unlisted += 1
-        elif text == leaf and rel in spelled and (line, column - 1) not in spelled[rel]:
-            unspelled.append(nav.Site(rel, line, column))
-        elif text == leaf and rel not in scanned.files:
+        elif rel in named:
+            # A reference that is no name (a keyword) spells nothing the answer lists.
+            if (is_name or text == leaf) and (line, column - 1) not in named[rel]:
+                unspelled.append(nav.Site(rel, line, column))
+        elif rel not in scanned.files or (is_name and text != leaf):
+            # In a file the helper gave no sites for, where the scan lists only the name itself.
             unspelled.append(nav.Site(rel, line, column))
 
     if mentions:
@@ -683,24 +885,22 @@ def _prove(
         "comments": comments,
         "unlisted": unlisted,
         "engine_added": added,
-        "requests": int(response.get("symbol_batches") or 0),
+        "requests": response["symbol_batches"],
     }
-    if declares_packages and not response.get("package_files"):
+    if declares_packages and not response["package_files"]:
         fields["unchecked"] = (
             "the packages package.json names are not installed (no node_modules), so a reference typed "
             "through one of them is listed under not proven",
         )
     if view == "callers":
-        named = response.get("callers") or []
+        named_callers = response["callers"]
         callers = []
         for index, lines in calls.items():
-            caller = named[index] if 0 <= index < len(named) else {}
-            file = reply.rel(caller.get("file"))
-            if file is None:
+            caller = named_callers[index] if 0 <= index < len(named_callers) else None
+            file = reply.rel(caller["file"]) if caller else None
+            if caller is None or file is None:
                 raise EngineProblem("engine_failed", "the helper named a caller outside the repository", FIX_NONE)
-            callers.append(
-                nav.Caller(str(caller.get("name")), file, int(caller.get("line") or 0), tuple(sorted(lines)))
-            )
+            callers.append(nav.Caller(caller["name"], file, caller["line"], tuple(sorted(lines))))
         fields["callers"] = tuple(sorted(callers, key=lambda c: (c.file, c.line, c.name)))
         fields["not_calls"] = not_calls
     return fields, tuple(unspelled)

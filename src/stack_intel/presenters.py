@@ -1256,6 +1256,9 @@ _NAV_RESIDUAL_TITLES = {
     ("not_proven", "unknown_receiver"): "not proven: {n} {sites} where the receiver has no known type",
     ("not_proven", "unresolved"): "not proven: {n} {sites} the engine names no definition for",
     ("not_proven", "several_definitions"): "not proven: {n} {sites} that may be this or another definition",
+    ("not_proven", "projects_disagree"): (
+        "not proven: {n} {sites} the tsconfig projects that hold the file do not agree on"
+    ),
     ("not_proven", "unconfirmed"): "not proven: {n} {sites} the engine lists and defines elsewhere",
     ("not_proven", "calls_unread"): (
         "not proven: {n} {sites} in {files} the engine's call hierarchy does not read (each may be a call)"

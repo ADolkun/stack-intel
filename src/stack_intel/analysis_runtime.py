@@ -1637,16 +1637,39 @@ class AnalysisRuntime:
     ) -> nav.NavAnswer:
         """Where the name is used or who calls it: `nav_python.navigate` for a Python definition,
         `nav_ts.navigate` for a TypeScript one. With ``side="both"`` a name both languages define is
-        ambiguous until ``at``, ``file_hint`` or ``side`` picks one. The lock is held for the index
-        lookup and released before the engine starts, which can run to its deadline."""
+        ambiguous until ``at``, ``file_hint`` or ``side`` picks one.
+
+        One deadline covers the wait for the lock, the scan, the index and the engine. TypeScript is
+        asked only when a TypeScript or JavaScript file spells the name: its index is read by a
+        helper process, inside the deadline. When that fails, a question only Python can answer
+        keeps its answer, with a note. The lock is released before the engine starts."""
         from stack_intel import nav_python, nav_ts, symbol_resolve
 
+        seconds = nav_python.DEADLINE_S
+        until = time.monotonic() + seconds
+        if not self._lock.acquire(timeout=seconds):
+            detail = f"busy: another analysis of this repository ran for the whole {seconds:g} s"
+            return nav.failure(
+                name,
+                view,
+                "engine_busy",
+                f"{detail}; no file was read",
+                "ask again when it has answered",
+                target=None,
+                engine="",
+                identifiers=(),
+                strings=(),
+                comments=0,
+            )
         owner, leaf = nav.split_name(name)
+        place = nav.parse_at(at) if at is not None else None
         problems: list[Any] = []
         python: list[nav.Candidate] = []
         typescript: list[nav.Candidate] = []
         owners: list[nav.Candidate] = []
+        started: nav_ts.Started | None = None
         toolchain: Toolchain | None = None
+        unread: nav_python.EngineProblem | None = None
 
         def candidates(found: Any) -> list[nav.Candidate]:
             problems.extend(found.problems)
@@ -1658,61 +1681,116 @@ class AnalysisRuntime:
             hinted = [c for c in options if not file_hint or symbol_resolve.file_hint_matches(c.file, file_hint)]
             return nav.narrow(hinted, of)
 
-        with self._lock, one_listing():
-            config = self.config("symbol_refs")
-            searched, _ = symbol_resolve.configured_side(config, side)
-            index = self._symbol_index(config)
-            visible = self._repo_files("symbol_refs").files
-            with self._step("symbol_refs", STEP_RESOLVE_SYMBOL):
-                if searched != "frontend":
-                    python = candidates(index.resolve(leaf, side="backend"))
-                if searched != "backend":
-                    toolchain = self.toolchain()
-                    try:
-                        typescript = candidates(index.resolve(leaf, side="frontend"))
-                        # The index holds no property of an interface: the owner is asked for it.
-                        if owner is not None and not narrowed(typescript, owner):
-                            owners = candidates(index.resolve(nav.split_name(owner)[1], side="frontend"))
-                    except ToolchainUnavailable:
-                        # `nav_ts` answers for a missing toolchain: not proven, with the sites that spell the name.
-                        pass
-                    except ts_bridge.HelperError as exc:
-                        raise self._helper_failed("symbol_refs", exc) from exc
-        frontend = config.frontend
-        in_python = narrowed(python, owner)
-        in_typescript = narrowed(typescript, owner) or narrowed(owners, nav.split_name(owner or "")[0])
-        place = nav.parse_at(at) if at is not None else None
-        if frontend is None or toolchain is None:
-            use_typescript = False
-        elif searched == "frontend":
-            use_typescript = True
-        elif place is not None:
-            use_typescript = place[0].endswith(code_paths.TS_SUFFIXES)
-        elif in_python and in_typescript:
-            return nav.NavAnswer(name=name, view=view, status="ambiguous", candidates=(*in_python, *in_typescript))
-        else:
-            # Without a toolchain the index holds no TypeScript definition, and the name may still be one.
-            use_typescript = bool(in_typescript) or (not in_python and not toolchain.available)
+        try:
+            with one_listing():
+                config = self.config("symbol_refs")
+                searched, _ = symbol_resolve.configured_side(config, side)
+                index = self._symbol_index(config)
+                visible = self._repo_files("symbol_refs").files
+                frontend = config.frontend
+                at_typescript = place is not None and place[0].endswith(code_paths.TS_SUFFIXES)
+                wants_typescript = searched == "frontend" or at_typescript
+                with self._step("symbol_refs", STEP_RESOLVE_SYMBOL):
+                    if searched != "frontend":
+                        python = candidates(index.resolve(leaf, side="backend"))
+                    if frontend is not None and searched != "backend" and (place is None or at_typescript):
+                        started = nav_ts.begin(self.repo_root, visible, name, deadline_s=seconds, until=until)
+                    if started is not None and started.spells:
+                        toolchain = self.toolchain()
+                    if toolchain is not None and toolchain.available:
+                        try:
+                            with ts_bridge.helper_deadline(until):
+                                typescript = candidates(index.resolve(leaf, side="frontend"))
+                                # The index holds no property of an interface: the owner is asked for it.
+                                if owner is not None and not narrowed(typescript, owner):
+                                    owners = candidates(index.resolve(nav.split_name(owner)[1], side="frontend"))
+                        except ToolchainUnavailable as exc:
+                            unread = nav_ts.problem_of(exc, seconds)
+                        except ts_bridge.HelperError as exc:
+                            self._helper_failed("symbol_refs", exc)
+                            unread = nav_ts.problem_of(exc, seconds)
+        finally:
+            self._lock.release()
+
         unparsed = {p.file for p in problems if p.kind == "parse_failed" and p.file is not None}
+        in_python = narrowed(python, owner)
+
+        def answer_python() -> nav.NavAnswer:
+            return nav_python.navigate(
+                self.repo_root,
+                name,
+                python,
+                visible,
+                unparsed,
+                view=view,
+                at=at,
+                file_hint=file_hint,
+                deadline_s=seconds,
+                until=until,
+            )
+
+        def answer_typescript(began: nav_ts.Started, tools: Toolchain, config: Any) -> nav.NavAnswer:
+            return nav_ts.navigate(
+                self.repo_root,
+                name,
+                typescript,
+                owners,
+                visible,
+                toolchain=tools,
+                frontend_root=config.root,
+                tsconfig=config.tsconfig,
+                view=view,
+                at=at,
+                file_hint=file_hint,
+                started=began,
+            )
+
+        def unchecked(found: nav.NavAnswer, why: str) -> nav.NavAnswer:
+            return dataclasses.replace(found, unchecked=(*found.unchecked, f"TypeScript: {why}"))
+
         with self._step("symbol_refs", STEP_NAVIGATE):
-            if use_typescript and frontend is not None and toolchain is not None:
-                answer = nav_ts.navigate(
-                    self.repo_root,
-                    name,
-                    typescript,
-                    owners,
-                    visible,
-                    toolchain=toolchain,
-                    frontend_root=frontend.root,
-                    tsconfig=frontend.tsconfig,
-                    view=view,
-                    at=at,
-                    file_hint=file_hint,
+            if started is None or frontend is None or toolchain is None:
+                if wants_typescript:
+                    where = f" on {place[0]}:{place[1]}" if place is not None else " in a TypeScript or JavaScript file"
+                    answer = nav.NavAnswer(
+                        name=name, view=view, status="not_found", detail=f"`{leaf}` is not written{where}"
+                    )
+                else:
+                    answer = answer_python()
+            elif unread is not None or not toolchain.available:
+                # `navigate` answers for a missing toolchain: not proven, with the sites that spell the name.
+                if unread is None:
+                    answer = answer_typescript(started, toolchain, frontend)
+                else:
+                    answer = nav_ts.failure(name, view, started, unread, engine=nav_ts.engine_label(toolchain))
+                if not wants_typescript and in_python:
+                    answer = unchecked(answer_python(), f"{answer.detail}. Fix: {answer.fix}")
+                elif not wants_typescript:
+                    detail = f"no definition in Python; TypeScript not checked: {answer.detail}"
+                    answer = dataclasses.replace(answer, detail=detail)
+            elif wants_typescript or not in_python:
+                found_typescript = narrowed(typescript, owner) or narrowed(owners, nav.split_name(owner or "")[0])
+                answer = (
+                    answer_typescript(started, toolchain, frontend)
+                    if found_typescript or wants_typescript
+                    else answer_python()
                 )
+            elif in_typescript := narrowed(typescript, owner):
+                return nav.NavAnswer(name=name, view=view, status="ambiguous", candidates=(*in_python, *in_typescript))
+            elif narrowed(owners, nav.split_name(owner or "")[0]):
+                # Python has `Owner.member`, and TypeScript an `Owner`: only its checker knows the members.
+                asked = answer_typescript(started, toolchain, frontend)
+                theirs: tuple[nav.Candidate, ...] = asked.candidates if asked.status == "ambiguous" else ()
+                if (target := asked.target) is not None:
+                    theirs = (nav.Candidate(target.file, target.line, target.kind, "member", owner, target.header),)
+                if theirs:
+                    return nav.NavAnswer(name=name, view=view, status="ambiguous", candidates=(*in_python, *theirs))
+                if asked.status == "not_found":
+                    answer = answer_python()
+                else:
+                    answer = unchecked(answer_python(), f"{asked.detail}. Fix: {asked.fix}")
             else:
-                answer = nav_python.navigate(
-                    self.repo_root, name, python, visible, unparsed, view=view, at=at, file_hint=file_hint
-                )
+                answer = answer_python()
         # A file that does not parse is in the answer as not checked when it spells the name, and
         # says nothing about it otherwise.
         kept = tuple(p for p in problems if p.kind != "parse_failed")

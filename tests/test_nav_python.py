@@ -979,7 +979,7 @@ def test_the_deadline_covers_the_scan_and_a_scan_it_stops_proves_nothing(
     result = queries.symbol_refs(ask("total_price"), limit=None)
     answer = result.answer
     assert (answer.status, answer.cause) == ("not_proven", "scan_timeout")
-    assert f"scanned 4 of {len(nav_fixture.FILES)} files" in answer.detail and "again" not in answer.fix
+    assert f"scanned 3 of {len(nav_fixture.FILES)} files" in answer.detail and "again" not in answer.fix
     assert result.analysis["complete"] is False and answer.sites == ()
     # By this clock the time to list sites is over as well, and the answer says how many it left out.
     assert answer.residuals == () and "5 more sites that spell the name are not listed" in answer.detail

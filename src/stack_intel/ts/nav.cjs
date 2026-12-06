@@ -5,17 +5,20 @@
 // one, or a line that uses it) and the files that spell the name. The response
 // says, for every identifier spelled like it in those files, whose it is:
 //
-//   proven       the checker attributes the site to the definition and to no other
-//   several      to the definition and to another (a union receiver, an intersection)
+//   proven       the checker attributes the site to the definition and to no other,
+//                in every project that holds the file
+//   several      to the definition and to another (a union receiver, an import merged
+//                with a local declaration, a name two function bodies define)
+//   disagree     one project attributes it to the definition and another does not
 //   unconfirmed  the references list holds it and the checker's own answer there
-//                does not name the definition, or two projects disagree about it
+//                does not name the definition
 //   none         the checker names no symbol there
 //   other        another definition (`owner`)
 //   override     another definition of a member, which the references list ties
 //                to this one (a subclass's, an implementing class's), or which no
 //                references list covers
-//   standin      another definition, in a file that replaces the definition's
-//                module with a mock
+//   standin      a member of the object a module mock puts in place of the
+//                definition's module, or a use of that member
 //   error        the checker answered the file's batch with an error
 //   skipped      past `max_sites`
 //
@@ -25,7 +28,13 @@
 // symbol at a site (`getSymbolAtLocation`, one request per file) names one
 // symbol, and its declarations are compared with the definition's as the
 // checker merged them: overloads, merged interfaces and a namespace merged
-// with a function are one symbol, never matched by name.
+// with a function are one symbol, never matched by name. Two function bodies,
+// two classes or `var`s of two files that the checker merged all the same
+// (scripts that share the global scope) stay apart: `definitionsOf`.
+//
+// Which characters end a word is this file's and `nav_ts.py`'s guess; which
+// identifiers are named like the definition is the compiler's answer
+// (`scanWord`), and `nav_ts.py` refuses an answer where the two differ.
 
 const path = require("path");
 const { ProtocolError, callerName, lineColumn, lineStarts, wellFormed } = require("./common.cjs");
@@ -41,13 +50,16 @@ const FLAG_CALL = 4;
 const FLAG_LISTED = 8;
 const MOCKERS = new Set(["vi", "jest"]);
 const MOCK_CALLS = new Set(["mock", "doMock", "unstable_mockModule"]);
+// Other names one file may have the name under; past it the rest are not followed.
+const MAX_ALIASES = 16;
 
 // Past the request's deadline. The message says what was left.
 class Stopped extends Error {}
 
 class Clock {
-  constructor(deadlineMs) {
-    this.stopAt = deadlineMs === null ? null : Date.now() + deadlineMs;
+  // `stopAt`: milliseconds since the epoch, so the time the runtime took to start counts.
+  constructor(stopAt) {
+    this.stopAt = stopAt;
     this.ticks = 0;
     this.doing = "starting";
   }
@@ -62,28 +74,36 @@ class Clock {
   }
 }
 
-// Unicode spaces and line ends, which may stand beside an identifier as an ASCII space may.
-function isSpaceCode(c) {
-  return (
-    c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f ||
-    c === 0x205f || c === 0x3000 || c === 0xfeff
-  );
+function isAsciiWord(c) {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
 }
 
-// Every other character outside ASCII counts as part of a word: the same on every runtime, whatever
-// Unicode tables it has, and the same as `nav_ts.py`, which counts the words again.
-function isWordCode(c) {
-  return (
-    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36 ||
-    (c >= 128 && !isSpaceCode(c))
-  );
+// ECMAScript's IdentifierPart outside ASCII. `nav_ts.py` builds the same set from the Unicode
+// categories; where the two runtimes' Unicode versions differ, the counts differ and the answer is refused.
+const WORD_POINT = /[\p{ID_Continue}‌‍]/u;
+
+function isWordPoint(c) {
+  return c < 128 ? isAsciiWord(c) : WORD_POINT.test(String.fromCodePoint(c));
+}
+
+function pointBefore(text, at) {
+  if (at <= 0) return 32;
+  const c = text.charCodeAt(at - 1);
+  if (c >= 0xdc00 && c <= 0xdfff && at >= 2) {
+    const lead = text.charCodeAt(at - 2);
+    if (lead >= 0xd800 && lead <= 0xdbff) return text.codePointAt(at - 2);
+  }
+  return c;
+}
+
+function pointAfter(text, at) {
+  return at < text.length ? text.codePointAt(at) : 32;
 }
 
 const ESCAPE = "\\\\u[0-9a-fA-F]{4}|\\\\u\\{[0-9a-fA-F]{1,6}\\}";
 const ESCAPE_AHEAD = new RegExp(ESCAPE, "y");
 const BRACED_ESCAPE_BEHIND = /\\u\{[0-9a-fA-F]{1,6}\}$/;
-const SPACES = "\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff";
-const ESCAPED_TOKEN = new RegExp(`(?:[A-Za-z0-9_$]|[^\\x00-\\x7f${SPACES}]|${ESCAPE})+`, "g");
+const ESCAPED_TOKEN = new RegExp(`(?:[\\p{ID_Continue}$\\u200c\\u200d]|${ESCAPE})+`, "gu");
 
 function unescaped(token) {
   return token.replace(new RegExp(ESCAPE, "g"), (escape) => {
@@ -92,29 +112,41 @@ function unescaped(token) {
   });
 }
 
-// Where `name` stands as a whole word in `text[from:to]`, written plainly or with `\u` escapes,
-// which an identifier may be and a string may hold. An escape is part of the word it touches.
-function wordStarts(text, name, from, to) {
+// Where `text[from:to]` spells `name`: `word` when it stands as a whole word, written plainly or
+// with `\u` escapes (an escape is part of the word it touches). A place that is no whole word only
+// because of a character outside ASCII is given too: there the Unicode tables decide, and the
+// compiler's may differ from this runtime's. Beside an ASCII letter or digit it is part of a longer
+// word under any tables, and is left out.
+function spellings(text, name, from, to) {
   const found = [];
   for (let at = text.indexOf(name, from); at !== -1 && at + name.length <= to; at = text.indexOf(name, at + 1)) {
-    const before = at > 0 ? text.charCodeAt(at - 1) : 32;
-    const after = at + name.length < text.length ? text.charCodeAt(at + name.length) : 32;
-    if (isWordCode(before) || isWordCode(after)) continue;
-    if (after === 92) {
+    const before = pointBefore(text, at);
+    const after = pointAfter(text, at + name.length);
+    if (isAsciiWord(before) || isAsciiWord(after)) continue;
+    let word = !isWordPoint(before) && !isWordPoint(after);
+    if (word && after === 92) {
       ESCAPE_AHEAD.lastIndex = at + name.length;
-      if (ESCAPE_AHEAD.test(text)) continue;
+      word = !ESCAPE_AHEAD.test(text);
     }
-    if (before === 125 && BRACED_ESCAPE_BEHIND.test(text.slice(Math.max(at - 10, 0), at))) continue;
-    found.push(at);
+    if (word && before === 125) word = !BRACED_ESCAPE_BEHIND.test(text.slice(Math.max(at - 10, 0), at));
+    if (word || before >= 128 || after >= 128) found.push({ at, word });
   }
   const escape = text.indexOf("\\u", from);
   if (escape === -1 || escape >= to) return found;
   ESCAPED_TOKEN.lastIndex = from;
   for (let match = ESCAPED_TOKEN.exec(text); match !== null && match.index < to; match = ESCAPED_TOKEN.exec(text)) {
     const token = match[0];
-    if (match.index + token.length <= to && token.includes("\\u") && unescaped(token) === name) found.push(match.index);
+    if (match.index + token.length <= to && token.includes("\\u") && unescaped(token) === name) {
+      found.push({ at: match.index, word: true });
+    }
   }
-  return found.sort((a, b) => a - b);
+  return found.sort((a, b) => a.at - b.at);
+}
+
+function wordStarts(text, name, from, to) {
+  return spellings(text, name, from, to)
+    .filter((found) => found.word)
+    .map((found) => found.at);
 }
 
 function kinds(ts, names) {
@@ -186,6 +218,8 @@ function tables(ts) {
       "TypeAliasDeclaration",
     ]),
     imports: kinds(ts, ["ImportDeclaration", "ImportEqualsDeclaration", "ExportDeclaration"]),
+    bodied: kinds(ts, ["FunctionDeclaration", "FunctionExpression", "MethodDeclaration"]),
+    classes: kinds(ts, ["ClassDeclaration", "ClassExpression"]),
     kindNames: new Map(
       [
         ["FunctionDeclaration", "function"],
@@ -268,7 +302,7 @@ function readRequest(request) {
     files: strings("files"),
     callers: request.view === "callers",
     maxSites: whole("max_sites", 5000),
-    deadlineMs: whole("deadline_ms", null),
+    stopAt: whole("deadline_at_ms", null),
   };
   const asked = [read.targets.length > 0, read.owners.length > 0, read.use !== null].filter(Boolean).length;
   if (asked !== 1) throw new ProtocolError("exactly one of targets, owners and use must name the definition");
@@ -305,40 +339,72 @@ function nodeAt(sf, at) {
   }
 }
 
-// What the scan of one file found. `names` are the identifiers spelled like
-// the name, by start; `others` the nodes at `wanted` starts (reference sites
-// under another name); `mentions` the whole words inside string-like tokens,
-// with the token when the token is exactly the quoted name; `comments` counts
-// every other whole word; `mocks` are the modules the file replaces.
-function scanFile(ts, t, sf, name, wanted, clock) {
+function isNamed(ts, t, sf, node, name) {
+  return t.names.has(node.kind) && node.text === name && node.end > node.getStart(sf) && !isTagName(ts, node);
+}
+
+// Every place `sf` spells `word`. `names`: the compiler's identifiers of that name, by start, found
+// at every spelling whatever this file's word rule says of it, and at every `\u` escape. `mentions`:
+// the whole words inside string-like tokens, with the token when it is exactly the quoted word.
+// `foreign` counts the whole words inside an identifier of another name (`#word`, or one the compiler
+// reads further than the word rule does), and `comments` every other whole word.
+function scanWord(ts, t, sf, word, clock) {
   const source = sf.text;
-  const found = { names: new Map(), others: new Map(), mentions: new Map(), mocks: [], comments: 0 };
-  for (const at of wordStarts(source, name, 0, source.length)) {
+  const found = { names: new Map(), mentions: new Map(), comments: 0, foreign: 0 };
+  for (const spelling of spellings(source, word, 0, source.length)) {
     clock.tick();
+    const at = spelling.at;
     const node = nodeAt(sf, at);
-    const kind = node.kind;
     // A JavaScript file's JSDoc types are in the tree twice, at the same place: the first is kept.
-    if (t.names.has(kind) && node.text === name && node.getStart(sf) === at && node.end > at && !isTagName(ts, node)) {
-      found.names.set(at, node);
-    } else if (t.strings.has(kind) && node.getStart(sf) <= at) {
+    if (isNamed(ts, t, sf, node, word) && node.getStart(sf) === at) found.names.set(at, node);
+    else if (!spelling.word) continue;
+    else if (t.strings.has(node.kind) && node.getStart(sf) <= at) {
       const from = node.getStart(sf);
-      const exact = t.quoted.has(kind) && node.text === name && node.end - from === name.length + 2 && at === from + 1;
+      const exact = t.quoted.has(node.kind) && node.text === word && node.end - from === word.length + 2 && at === from + 1;
       found.mentions.set(at, exact ? node : null);
-    } else found.comments += 1;
+    } else if (t.names.has(node.kind) && node.getStart(sf) <= at && !isTagName(ts, node)) found.foreign += 1;
+    else found.comments += 1;
   }
-  if (wanted !== undefined) {
-    for (const [end, start] of wanted) {
-      const node = nodeAt(sf, start);
-      if (t.names.has(node.kind) && node.text !== name && node.end === end && node.getStart(sf) === start) {
-        found.others.set(start, node);
-      }
+  // An identifier written with escapes that the word rule above does not read as this word.
+  for (let at = source.indexOf("\\u"); at !== -1; at = source.indexOf("\\u", at + 2)) {
+    const node = nodeAt(sf, at);
+    if (isNamed(ts, t, sf, node, word)) found.names.set(node.getStart(sf), node);
+  }
+  return found;
+}
+
+// The other name a specifier binds the name to: `b` in `import { a as b }` and `export { a as b }`.
+function boundAs(ts, node) {
+  const parent = node.parent;
+  if (!ts.isImportSpecifier(parent) && !ts.isExportSpecifier(parent)) return null;
+  return parent.propertyName === node && parent.name.text !== node.text ? parent.name.text : null;
+}
+
+// What the scan of one file found: `scanWord` for the name, and in `aliases` for every other name
+// the file has it under (a specifier that renames it, a site the references list holds under
+// another name); `mocks` are the calls that replace a module.
+function scanFile(ts, t, sf, name, listedNames, clock) {
+  const found = { ...scanWord(ts, t, sf, name, clock), aliases: new Map(), mocks: [] };
+  const queue = [...listedNames];
+  const bind = (nodes) => {
+    for (const node of nodes) {
+      const alias = boundAs(ts, node);
+      if (alias !== null) queue.push(alias);
     }
+  };
+  bind(found.names.values());
+  while (queue.length > 0 && found.aliases.size < MAX_ALIASES) {
+    const alias = queue.shift();
+    if (alias === name || found.aliases.has(alias)) continue;
+    const scanned = scanWord(ts, t, sf, alias, clock);
+    found.aliases.set(alias, scanned);
+    bind(scanned.names.values());
   }
   for (const word of MOCK_CALLS) {
-    for (const at of wordStarts(source, word, 0, source.length)) {
+    for (const at of wordStarts(sf.text, word, 0, sf.text.length)) {
       const call = nodeAt(sf, at).parent?.parent;
       const specifier = call && ts.isCallExpression(call) ? mockedSpecifier(ts, call) : null;
-      if (specifier !== null) found.mocks.push(specifier);
+      if (specifier !== null) found.mocks.push({ specifier, pos: call.pos, end: call.end, ...mockObjects(ts, call) });
     }
   }
   return found;
@@ -355,6 +421,44 @@ function mockedSpecifier(ts, call) {
     first = first.arguments[0];
   }
   return first && ts.isStringLiteralLike(first) ? first.text : null;
+}
+
+function bare(ts, expression) {
+  let inner = expression;
+  while (
+    inner &&
+    (ts.isParenthesizedExpression(inner) || ts.isAsExpression(inner) || ts.isSatisfiesExpression(inner) || ts.isAwaitExpression(inner))
+  ) {
+    inner = inner.expression;
+  }
+  return inner;
+}
+
+// What a mock's factory gives as the module from objects written elsewhere. `wholes`: the
+// variables it gives whole (`() => api`, `() => ({ ...api })`, the same after `return`). `parts`: the
+// members it gives under a name (`{ accounts: api.accounts }`). An object the factory reads anything
+// else of is not the module.
+function mockObjects(ts, call) {
+  const given = { wholes: [], parts: [] };
+  const factory = call.arguments[1];
+  if (!factory || !(ts.isArrowFunction(factory) || ts.isFunctionExpression(factory))) return given;
+  const take = (expression) => {
+    const value = bare(ts, expression);
+    if (!value) return;
+    if (ts.isIdentifier(value)) given.wholes.push(value.text);
+    if (!ts.isObjectLiteralExpression(value)) return;
+    for (const property of value.properties) {
+      const from = bare(ts, ts.isSpreadAssignment(property) ? property.expression : property.initializer);
+      if (!from) continue;
+      if (ts.isSpreadAssignment(property) && ts.isIdentifier(from)) given.wholes.push(from.text);
+      if (ts.isPropertyAssignment(property) && ts.isPropertyAccessExpression(from) && ts.isIdentifier(from.expression)) {
+        given.parts.push({ variable: from.expression.text, member: from.name.text, as: property.name.text });
+      }
+    }
+  };
+  if (!ts.isBlock(factory.body)) take(factory.body);
+  else for (const statement of factory.body.statements) if (ts.isReturnStatement(statement)) take(statement.expression);
+  return given;
 }
 
 // The file whose module the `vi.mock` or `jest.mock` call around a declaration replaces; null outside one.
@@ -383,7 +487,7 @@ function nameOnLine(ts, t, sf, name, line) {
   const onLine = [];
   for (const at of wordStarts(sf.text, name, starts[line - 1], end)) {
     const node = nodeAt(sf, at);
-    if (t.names.has(node.kind) && node.text === name && node.getStart(sf) === at && !isTagName(ts, node)) onLine.push(node);
+    if (isNamed(ts, t, sf, node, name) && node.getStart(sf) === at) onLine.push(node);
   }
   return onLine.find((node) => isDeclarationName(t, node)) || onLine[0] || null;
 }
@@ -398,7 +502,8 @@ function containerOf(ts, t, declaration) {
   return null;
 }
 
-function objectHolder(ts, object) {
+// `property`: only the property the object is the value of, so null for the object a variable holds.
+function objectHolder(ts, object, { property = false } = {}) {
   let value = object;
   let holder = object.parent;
   while (
@@ -412,7 +517,7 @@ function objectHolder(ts, object) {
     holder = holder.parent;
   }
   if (!holder) return null;
-  if (ts.isVariableDeclaration(holder) && holder.initializer === value && ts.isIdentifier(holder.name)) {
+  if (!property && ts.isVariableDeclaration(holder) && holder.initializer === value && ts.isIdentifier(holder.name)) {
     return holder.name.text;
   }
   if (ts.isPropertyAssignment(holder) && holder.initializer === value && typeof holder.name.text === "string") {
@@ -537,6 +642,10 @@ function declarationKeys(symbol) {
   return symbol.declarations.map((handle) => `${handle.path}#${handle.index}`);
 }
 
+function placeKey(key, start) {
+  return `${key}#${start}`;
+}
+
 // ── The definition ───────────────────────────────────────────────────────
 
 function describe(ts, t, projects, sf, nameNode) {
@@ -556,34 +665,74 @@ function describe(ts, t, projects, sf, nameNode) {
   };
 }
 
-// The declarations of `symbol` in the repository, each as `describe` gives it.
-async function declarationsOf(ts, t, projects, entry, symbol, name) {
-  const out = [];
+// What makes a declaration a definition of its own when the checker merged it with another of the
+// kind: a function or method body, a class, and a `var` per file. The checker merges those where
+// the language lets one name be declared twice (script files share one global scope, sloppy
+// JavaScript redeclares a function), and they are two things all the same. Everything else merges
+// by meaning: interfaces, enums, namespaces, overload signatures, ambient declarations. `var`s of
+// one file are one binding, as the language has it.
+function bodyOf(ts, t, declaration, key, id) {
+  if (t.bodied.has(declaration.kind)) return declaration.body ? `body ${id}` : null;
+  if (t.classes.has(declaration.kind)) return `class ${id}`;
+  if (ts.isVariableDeclaration(declaration) && (declaration.flags & ts.NodeFlags.Ambient) === 0) return `var ${key}`;
+  return null;
+}
+
+// The definitions `symbol` holds, each `{ keys, declared }`: the declaration keys that are one
+// definition, and its declarations in the repository as `describe` gives them (`spelled`: under
+// `name`). One, unless the symbol has two bodies (`bodyOf`): then one per body, and a declaration
+// without a body (an overload signature, a namespace) is one by itself, since nothing says whose it is.
+async function definitionsOf(ts, t, projects, entry, symbol, name) {
+  const rows = [];
   for (const handle of symbol.declarations) {
+    const id = `${handle.path}#${handle.index}`;
+    const row = { id, body: null, described: null };
+    rows.push(row);
     if (!projects.inRepository(handle.path)) continue;
     const declaration = await handle.resolve(entry.project);
     if (!declaration) continue;
+    row.body = bodyOf(ts, t, declaration, handle.path, id);
     const nameNode = declaration.name;
     if (!nameNode || !t.names.has(nameNode.kind)) continue;
-    const described = describe(ts, t, projects, declaration.getSourceFile(), nameNode);
-    described.spelled = nameNode.text === name;
-    out.push(described);
+    row.described = describe(ts, t, projects, declaration.getSourceFile(), nameNode);
+    row.described.spelled = nameNode.text === name;
   }
-  return out.sort((a, b) => (a.key === b.key ? a.start - b.start : a.key < b.key ? -1 : 1));
+  const order = (a, b) => (a.key === b.key ? a.start - b.start : a.key < b.key ? -1 : 1);
+  const definition = (members) => ({
+    keys: members.map((row) => row.id),
+    declared: members.map((row) => row.described).filter(Boolean).sort(order),
+  });
+  const bodies = new Set(rows.map((row) => row.body).filter(Boolean));
+  if (bodies.size < 2) return [definition(rows)];
+  const out = [...bodies].map((body) => definition(rows.filter((row) => row.body === body)));
+  for (const row of rows) if (row.body === null) out.push(definition([row]));
+  return out;
 }
 
-async function unaliased(ts, checker, symbol) {
-  if (!symbol || (symbol.flags & ts.SymbolFlags.Alias) === 0) return symbol;
+function holds(definition, key, start) {
+  return definition.declared.some((declared) => declared.key === key && declared.start === start);
+}
+
+// What an import or a re-export stands for. A specifier merged with a declaration of the file's own
+// (`import { Foo }` beside `const Foo`) is both, and `keys` has both.
+async function resolved(ts, checker, symbol) {
+  if (!symbol) return { symbol: undefined, keys: [] };
+  if ((symbol.flags & ts.SymbolFlags.Alias) === 0) return { symbol, keys: declarationKeys(symbol) };
   const target = await checker.getAliasedSymbol(symbol);
   // An import that resolves to nothing aliases the checker's unknown symbol.
-  return target && target.declarations.length > 0 ? target : undefined;
+  const real = target && target.declarations.length > 0 ? target : undefined;
+  const keys = real ? declarationKeys(real) : [];
+  const own = ts.SymbolFlags.Value | ts.SymbolFlags.Type | ts.SymbolFlags.Namespace;
+  if ((symbol.flags & own) !== 0) return { symbol: real, keys: [...keys, ...declarationKeys(symbol)], merged: true };
+  return { symbol: real, keys };
 }
 
 function sameKeys(a, b) {
   return a.length === b.length && a.every((key) => b.includes(key));
 }
 
-// The symbol declared or used at `line` of `place.file`, in the widest project that holds the file.
+// The name declared or used at `line` of `place.file`, with the checker's symbol for it, in the
+// widest project that holds the file.
 async function symbolOnLine(ts, t, projects, place, name) {
   const key = projects.canonical(place.file);
   const entry = projects.holding(key)[0];
@@ -592,9 +741,7 @@ async function symbolOnLine(ts, t, projects, place, name) {
   if (!sf) return { missing: "project", key };
   const node = nameOnLine(ts, t, sf, name, place.line);
   if (node === null) return { missing: "name", key };
-  const checker = entry.project.checker;
-  const symbol = await unaliased(ts, checker, await checker.getSymbolAtLocation(node));
-  return { entry, sf, node, symbol, key };
+  return { entry, sf, node, symbol: await entry.project.checker.getSymbolAtLocation(node), key };
 }
 
 // The members named `name` of the symbol an owner line declares: of the class
@@ -620,7 +767,15 @@ async function membersOf(ts, checker, owner, name) {
   return found;
 }
 
-// `{ status: "ok", symbol sites }`, or the answer that ends the request.
+async function symbolAt(t, projects, entry, declared) {
+  const sf = await projects.tree(entry, declared.key);
+  if (!sf) return null;
+  const node = nodeAt(sf, declared.start);
+  if (!t.names.has(node.kind) || node.getStart(sf) !== declared.start) return null;
+  return (await entry.project.checker.getSymbolAtLocation(node)) || null;
+}
+
+// `{ status: "ok", definition }`, or the answer that ends the request.
 async function findDefinition(ts, t, projects, request) {
   const name = request.name;
   const rel = (file) => path.relative(request.repoRoot, file).split(path.sep).join("/");
@@ -634,32 +789,35 @@ async function findDefinition(ts, t, projects, request) {
     const where = `${rel(request.use.file)}:${request.use.line}`;
     if (at.missing === "project") return noProject(request.use.file);
     if (at.missing === "name") return { status: "not_found", detail: `\`${name}\` is not written on ${where}` };
-    if (!at.symbol) return { status: "not_found", detail: `the checker names no definition for \`${name}\` on ${where}` };
-    const declared = await declarationsOf(ts, t, projects, at.entry, at.symbol, name);
+    const real = await resolved(ts, at.entry.project.checker, at.symbol);
+    if (!real.symbol) return { status: "not_found", detail: `the checker names no definition for \`${name}\` on ${where}` };
+    const severally = (count) => ({
+      status: "not_found",
+      detail: `\`${name}\` on ${where} may be one of ${count} definitions`,
+    });
+    if (real.merged) return severally(2);
+    const definitions = await definitionsOf(ts, t, projects, at.entry, real.symbol, name);
+    if (definitions.length > 1) return severally(definitions.length);
+    const declared = definitions[0].declared;
     if (declared.length === 0) {
       return { status: "not_found", detail: `\`${name}\` on ${where} is defined outside the repository` };
     }
     // A union receiver gives a symbol made of several; each declaration's own symbol tells.
-    const first = await declared0Symbol(ts, at.entry, declared[0], name, t, projects);
-    if (first === null || !sameKeys(declarationKeys(first), declarationKeys(at.symbol))) {
-      return {
-        status: "not_found",
-        detail: `\`${name}\` on ${where} may be one of ${at.symbol.declarations.length} definitions`,
-      };
+    const first = await symbolAt(t, projects, at.entry, declared[0]);
+    if (first === null || !sameKeys(declarationKeys(first), declarationKeys(real.symbol))) {
+      return severally(real.symbol.declarations.length);
     }
     const spelled = declared.find((declaration) => declaration.spelled);
     if (spelled === undefined) {
-      const real = declared[0];
       return {
         status: "not_found",
-        detail: `\`${name}\` on ${where} is defined at ${rel(real.file)}:${real.line} under another name`,
+        detail: `\`${name}\` on ${where} is defined at ${rel(declared[0].file)}:${declared[0].line} under another name`,
       };
     }
     return { status: "ok", definition: spelled };
   }
   const groups = [];
-  const add = (definition, symbol, candidate) => {
-    const keys = declarationKeys(symbol);
+  const add = (definition, keys, candidate) => {
     const group = groups.find((seen) => sameKeys(seen.keys, keys));
     if (group) group.candidates.push(candidate);
     else groups.push({ keys, definition, candidates: [candidate] });
@@ -677,7 +835,9 @@ async function findDefinition(ts, t, projects, request) {
       }
       const definition = describe(ts, t, projects, at.sf, at.node);
       definition.mocks = await mockedModule(ts, projects, at);
-      add(definition, at.symbol, index);
+      const definitions = await definitionsOf(ts, t, projects, at.entry, at.symbol, name);
+      const own = definitions.find((found) => holds(found, definition.key, definition.start));
+      add(definition, own ? own.keys : [placeKey(definition.key, definition.start)], index);
     }
     // A member of a module mock's factory stands in for the module's own, which is the definition.
     const real = groups.filter((group) => !groups.some((other) => other.definition.key === group.definition.mocks));
@@ -691,9 +851,21 @@ async function findDefinition(ts, t, projects, request) {
         continue;
       }
       if (at.missing || !at.symbol) continue;
-      for (const member of await membersOf(ts, at.entry.project.checker, at.symbol, name)) {
-        const declared = (await declarationsOf(ts, t, projects, at.entry, member, name)).filter((d) => d.spelled);
-        if (declared.length > 0) add(declared[0], member, null);
+      const checker = at.entry.project.checker;
+      const whole = (await resolved(ts, checker, at.symbol)).symbol;
+      if (!whole) continue;
+      for (const member of await membersOf(ts, checker, whole, name)) {
+        for (const found of await definitionsOf(ts, t, projects, at.entry, member, name)) {
+          // The member of a union or of an intersection is made of its parts' members: each
+          // declaration's own symbol tells them apart.
+          for (const declared of found.declared.filter((one) => one.spelled)) {
+            const own = await symbolAt(t, projects, at.entry, declared);
+            if (own === null) continue;
+            const parts = await definitionsOf(ts, t, projects, at.entry, own, name);
+            const part = parts.find((one) => holds(one, declared.key, declared.start));
+            if (part) add(part.declared.find((one) => one.spelled), part.keys, null);
+          }
+        }
       }
     }
     if (groups.length === 0) {
@@ -710,14 +882,6 @@ async function findDefinition(ts, t, projects, request) {
   return { status: "ok", definition: groups[0].definition };
 }
 
-async function declared0Symbol(ts, entry, declaration, name, t, projects) {
-  const sf = await projects.tree(entry, declaration.key);
-  if (!sf) return null;
-  const node = nodeAt(sf, declaration.start);
-  if (!t.names.has(node.kind) || node.getStart(sf) !== declaration.start) return null;
-  return (await entry.project.checker.getSymbolAtLocation(node)) || null;
-}
-
 function publicDefinition(definition) {
   const { file, line, column, kind, container, header } = definition;
   return { file, line, column, kind, container, header };
@@ -725,15 +889,18 @@ function publicDefinition(definition) {
 
 // ── References ───────────────────────────────────────────────────────────
 
-// What each project that holds the definition lists as its references:
-// `listed` maps a file to its sites by start, each with the projects that
-// list it. A node with no extent and a whole file (a module, referenced as
-// one) spell no name, and are left out here.
+// What each project that holds the definition says of it. `targets` maps the
+// project to the definition as its checker has it: `keys` (its declarations),
+// `own` (where their names stand) and `apart` (the names of the declarations
+// the checker merged with it and `definitionsOf` keeps apart). `listed` maps
+// a file to the sites the references list holds there, by start. A node with
+// no extent and a whole file (a module, referenced as one) spell no name, and
+// are left out here.
 async function references(ts, t, projects, definition, name, clock) {
   const holders = projects.holding(definition.key);
   const listed = new Map();
   const outside = new Set();
-  const symbols = new Map();
+  const targets = new Map();
   for (const entry of holders) {
     clock.check();
     const sf = await projects.tree(entry, definition.key);
@@ -741,7 +908,17 @@ async function references(ts, t, projects, definition, name, clock) {
     if (node === null) return { failed: `the file changed while it was read: ${definition.file}` };
     const symbol = await entry.project.checker.getSymbolAtLocation(node);
     if (!symbol) return { failed: `the checker names no symbol at the definition in ${entry.config}` };
-    symbols.set(entry, new Set(declarationKeys(symbol)));
+    const definitions = await definitionsOf(ts, t, projects, entry, symbol, name);
+    const own = definitions.find((found) => holds(found, definition.key, definition.start));
+    if (!own) return { failed: `the checker's declarations lack the definition in ${entry.config}` };
+    const target = { keys: new Set(own.keys), own: new Set(), apart: new Map() };
+    for (const found of definitions) {
+      for (const declared of found.declared) {
+        if (found === own) target.own.add(placeKey(declared.key, declared.start));
+        else target.apart.set(placeKey(declared.key, declared.start), declared);
+      }
+    }
+    targets.set(entry, target);
     const entries = await entry.project.languageService.getReferencedSymbolsForNode(node, definition.start);
     const handles = new Map();
     for (const found of entries || []) {
@@ -754,6 +931,7 @@ async function references(ts, t, projects, definition, name, clock) {
       }
     }
     const wanted = [...handles.values()];
+    let lacking = true;
     for (let i = 0; i < wanted.length; i += WINDOW) {
       clock.check();
       const nodes = await Promise.all(wanted.slice(i, i + WINDOW).map((handle) => handle.resolve(entry.project)));
@@ -764,31 +942,30 @@ async function references(ts, t, projects, definition, name, clock) {
         const end = found.end - (t.quoted.has(found.kind) ? 1 : 0);
         if (end <= start) continue;
         const key = projects.canonical(file.fileName);
+        if (key === definition.key && start === definition.start) lacking = false;
         let sites = listed.get(key);
         if (sites === undefined) listed.set(key, (sites = new Map()));
-        let site = sites.get(start);
-        if (site === undefined) {
-          const named = t.names.has(found.kind) || t.quoted.has(found.kind);
-          const [line, column] = lineColumn(file, start);
-          site = {
-            file: file.fileName,
-            line,
-            column,
-            end: found.end,
-            text: wellFormed(named ? found.text : file.text.slice(start, end)),
-            named: t.names.has(found.kind),
-            by: new Set(),
-          };
-          sites.set(start, site);
-        }
-        site.by.add(entry);
+        if (sites.has(start)) continue;
+        const named = t.names.has(found.kind);
+        const [line, column] = lineColumn(file, start);
+        sites.set(start, {
+          file: file.fileName,
+          line,
+          column,
+          text: wellFormed(named || t.quoted.has(found.kind) ? found.text : file.text.slice(start, end)),
+          named,
+        });
       }
     }
-    if (!listed.get(definition.key)?.get(definition.start)?.by.has(entry)) {
-      return { lacking: entry.config };
-    }
+    if (lacking) return { lacking: entry.config };
   }
-  return { holders, listed, outside: outside.size, symbols };
+  const everywhere = { keys: new Set(), own: new Set(), apart: new Map() };
+  for (const target of targets.values()) {
+    for (const key of target.keys) everywhere.keys.add(key);
+    for (const place of target.own) everywhere.own.add(place);
+    for (const [place, declared] of target.apart) everywhere.apart.set(place, declared);
+  }
+  return { holders, listed, outside: outside.size, targets, everywhere };
 }
 
 // ── Whose each site is ───────────────────────────────────────────────────
@@ -799,6 +976,7 @@ class Classifier {
     this.name = request.name;
     this.owners = [];
     this.ownerIndex = new Map();
+    this.standins = new Map();
     this.callers = [];
     this.callerIndex = new Map();
     this.budget = request.maxSites;
@@ -815,16 +993,22 @@ class Classifier {
     return this.found.listed.get(key)?.get(start);
   }
 
-  // Whether the projects that list references and hold this file agree that the site is one.
-  agreed(key, start) {
-    const site = this.listedAt(key, start);
-    const covering = this.found.holders.filter((entry) => entry.held.has(key));
-    return site === undefined || covering.every((entry) => site.by.has(entry));
+  // The definition as `entry`'s checker has it; a project that does not hold its file can only
+  // name the declarations the others do.
+  targetOf(entry) {
+    return this.found.targets.get(entry) || this.found.everywhere;
   }
 
-  async keysOf(checker, symbol) {
-    const real = await unaliased(this.ts, checker, symbol);
-    return real ? declarationKeys(real) : [];
+  // One request for the symbols of `nodes`; null when the checker answered it with an error.
+  async symbols(entry, nodes) {
+    this.batches += 1;
+    try {
+      return await entry.project.checker.getSymbolAtLocation(nodes);
+    } catch (err) {
+      const failure = requestFailure(this.projects.api, err);
+      if (failure !== err) throw failure;
+      return null;
+    }
   }
 
   // The other symbols a site stands for: the variable a shorthand property
@@ -835,50 +1019,115 @@ class Classifier {
     const parent = node.parent;
     const out = [];
     if (parent.name !== node) return out;
+    const keysOf = async (symbol) => (await resolved(ts, checker, symbol)).keys;
     if (ts.isShorthandPropertyAssignment(parent)) {
-      out.push(await this.keysOf(checker, await checker.getShorthandAssignmentValueSymbol(parent)));
+      out.push(await keysOf(await checker.getShorthandAssignmentValueSymbol(parent)));
     }
     const holder = parent.parent;
     if (t.literalMembers.has(parent.kind) && (ts.isObjectLiteralExpression(holder) || ts.isJsxAttributes(holder))) {
       const type = await checker.getContextualType(holder);
-      if (type) out.push(await this.keysOf(checker, await checker.getPropertyOfType(type, this.name)));
+      if (type) out.push(await keysOf(await checker.getPropertyOfType(type, this.name)));
     } else if (ts.isBindingElement(parent) && !parent.propertyName && ts.isObjectBindingPattern(holder)) {
       const type = await checker.getTypeAtLocation(holder);
-      if (type) out.push(await this.keysOf(checker, await checker.getPropertyOfType(type, this.name)));
+      if (type) out.push(await keysOf(await checker.getPropertyOfType(type, this.name)));
     }
     return out.filter((keys) => keys.length > 0);
   }
 
-  async mocksDefinition(entry, sf, specifiers) {
-    for (const specifier of new Set(specifiers)) {
-      if ((await this.projects.resolved(entry, sf.fileName, specifier)) === this.definition.key) return true;
+  // Whose the name at `start` of the file is, in `entry`'s project: `within` the definition alone,
+  // `touches` it and another, `apart` (a declaration merged with it that is another definition),
+  // `other`, or `none` when the checker names no symbol.
+  async judge(entry, key, start, node, symbol, listed) {
+    const target = this.targetOf(entry);
+    const place = placeKey(key, start);
+    if (target.own.has(place)) return { state: "within" };
+    if (target.apart.has(place)) return { state: "apart", declared: target.apart.get(place) };
+    const checker = entry.project.checker;
+    const real = await resolved(this.ts, checker, symbol);
+    const within = (keys) => keys.length > 0 && keys.every((declared) => target.keys.has(declared));
+    const touches = (keys) => keys.some((declared) => target.keys.has(declared));
+    let all = [real.keys];
+    if (!within(real.keys) && listed) all = [real.keys, ...(await this.roles(checker, node))];
+    if (all.some(within)) return { state: "within" };
+    if (all.some(touches)) return { state: "touches" };
+    return real.keys.length === 0 ? { state: "none" } : { state: "other", symbol: real.symbol || symbol };
+  }
+
+  // The calls of the file that replace the definition's module with a mock.
+  async mocking(entry, sf, mocks) {
+    const out = [];
+    const resolves = new Map();
+    for (const mock of mocks) {
+      if (!resolves.has(mock.specifier)) {
+        resolves.set(mock.specifier, await this.projects.resolved(entry, sf.fileName, mock.specifier));
+      }
+      if (resolves.get(mock.specifier) === this.definition.key) out.push(mock);
     }
-    return false;
+    return out;
+  }
+
+  // Whether `symbol` is declared in this file as a member of the object one of `mocks` puts in
+  // the module's place: an object written in the mock's factory, or the one the factory gives
+  // whole (a `vi.hoisted` object the tests then set up), under the name the definition's owner has.
+  async standsIn(entry, key, sf, symbol, mocks) {
+    const { ts, t } = this;
+    if (this.standins.has(symbol)) return this.standins.get(symbol);
+    let found = false;
+    const handle = symbol.declarations.find((candidate) => candidate.path === key);
+    const declaration = handle ? await handle.resolve(entry.project) : null;
+    if (declaration && t.literalMembers.has(declaration.kind) && ts.isObjectLiteralExpression(declaration.parent)) {
+      const object = declaration.parent;
+      const holder = objectHolder(ts, object, { property: true });
+      const container = this.definition.container;
+      for (let up = object.parent; up && !ts.isSourceFile(up) && !found; up = up.parent) {
+        if (ts.isCallExpression(up)) {
+          found = holder === container && mocks.some((mock) => mock.pos === up.pos && mock.end === up.end);
+        } else if (ts.isVariableDeclaration(up) && ts.isIdentifier(up.name)) {
+          const variable = up.name.text;
+          const under = (part) => part.variable === variable && part.member === holder && part.as === container;
+          found = mocks.some((mock) => (holder === container && mock.wholes.includes(variable)) || mock.parts.some(under));
+        }
+      }
+    }
+    this.standins.set(symbol, found);
+    return found;
+  }
+
+  label(sf, nameNode, declaration) {
+    return {
+      file: sf.fileName,
+      line: lineColumn(sf, nameNode.getStart(sf))[0],
+      container: this.ts.isSourceFile(declaration) ? null : containerOf(this.ts, this.t, declaration),
+      module: this.ts.isSourceFile(declaration),
+    };
+  }
+
+  indexed(id, label) {
+    const index = this.owners.length;
+    this.owners.push(label);
+    this.ownerIndex.set(id, index);
+    return index;
   }
 
   async owner(entry, symbol) {
-    let index = this.ownerIndex.get(symbol);
-    if (index !== undefined) return index;
-    const { ts, t, projects } = this;
+    const known = this.ownerIndex.get(symbol);
+    if (known !== undefined) return known;
     let label = { outside: true };
-    const handle = symbol.declarations.find((candidate) => projects.inRepository(candidate.path));
-    if (handle !== undefined) {
-      const declaration = await handle.resolve(entry.project);
-      if (declaration) {
-        const sf = declaration.getSourceFile();
-        const nameNode = declaration.name && t.names.has(declaration.name.kind) ? declaration.name : declaration;
-        label = {
-          file: sf.fileName,
-          line: lineColumn(sf, nameNode.getStart(sf))[0],
-          container: ts.isSourceFile(declaration) ? null : containerOf(ts, t, declaration),
-          module: ts.isSourceFile(declaration),
-        };
-      }
+    const handle = symbol.declarations.find((candidate) => this.projects.inRepository(candidate.path));
+    const declaration = handle ? await handle.resolve(entry.project) : null;
+    if (declaration) {
+      const named = declaration.name && this.t.names.has(declaration.name.kind);
+      label = this.label(declaration.getSourceFile(), named ? declaration.name : declaration, declaration);
     }
-    index = this.owners.length;
-    this.owners.push(label);
-    this.ownerIndex.set(symbol, index);
-    return index;
+    return this.indexed(symbol, label);
+  }
+
+  // The owner that is a declaration the checker merged with the definition.
+  apart(declared) {
+    const id = placeKey(declared.key, declared.start);
+    const known = this.ownerIndex.get(id);
+    if (known !== undefined) return known;
+    return this.indexed(id, { file: declared.file, line: declared.line, container: declared.container, module: false });
   }
 
   caller(sf, node) {
@@ -893,40 +1142,33 @@ class Classifier {
     return index;
   }
 
-  // One file: every name spelled like the definition's, the reference sites
-  // under another name, and the quoted names the references list holds.
+  // One file: every name spelled like the definition's, every name it has the
+  // definition under, and the quoted names the references list holds.
   async file(key, sf, scan) {
     const { ts, t, definition } = this;
     const entry = this.projectFor(key);
-    const checker = entry.project.checker;
-    const target = this.found.symbols.get(entry) || new Set();
     const isListed = (start) => this.listedAt(key, start) !== undefined;
-    const names = [...scan.names].sort((a, b) => a[0] - b[0]);
     // The cap is on the names the references do not list: those could only be other definitions.
     const asked = [];
     const skipped = new Set();
-    for (const [start, node] of names) {
-      if (isListed(start)) asked.push({ start, node, spelled: true });
+    const ask = (start, node, alias) => {
+      if (isListed(start)) asked.push({ start, node, alias });
       else if (this.budget > 0) {
         this.budget -= 1;
-        asked.push({ start, node, spelled: true });
+        asked.push({ start, node, alias });
       } else skipped.add(start);
+    };
+    const ordered = (nodes) => [...nodes].sort((a, b) => a[0] - b[0]);
+    const names = ordered(scan.names);
+    for (const [start, node] of names) ask(start, node, null);
+    for (const [alias, scanned] of scan.aliases) {
+      for (const [start, node] of ordered(scanned.names)) ask(start, node, alias);
     }
-    for (const [start, node] of scan.others) asked.push({ start, node, spelled: false });
     for (const [start, node] of scan.mentions) {
-      if (node !== null && isListed(start)) asked.push({ start, node, spelled: false, quoted: true });
+      if (node !== null && isListed(start)) asked.push({ start, node, alias: null });
     }
-    let symbols = null;
-    if (asked.length > 0) {
-      this.batches += 1;
-      try {
-        symbols = await checker.getSymbolAtLocation(asked.map((site) => site.node));
-      } catch (err) {
-        const failure = requestFailure(this.projects.api, err);
-        if (failure !== err) throw failure;
-      }
-    }
-    const mocked = await this.mocksDefinition(entry, sf, scan.mocks);
+    const symbols = asked.length > 0 ? await this.symbols(entry, asked.map((site) => site.node)) : [];
+    const mocks = await this.mocking(entry, sf, scan.mocks);
     const verdicts = new Map();
     for (const [i, site] of asked.entries()) {
       this.clock.tick();
@@ -942,48 +1184,83 @@ class Classifier {
       let owner = -1;
       if (symbols === null) verdict = "error";
       else {
-        const real = await unaliased(ts, checker, symbols[i]);
-        const direct = real ? declarationKeys(real) : [];
-        const within = (keys) => keys.length > 0 && keys.every((declared) => target.has(declared));
-        const touches = (keys) => keys.some((declared) => target.has(declared));
-        let all = [direct];
-        if (!within(direct) && listed) all = [direct, ...(await this.roles(checker, node))];
-        if (all.some(within)) verdict = this.agreed(key, start) ? "proven" : "unconfirmed";
-        else if (all.some(touches)) verdict = "several";
-        else if (direct.length === 0) verdict = listed ? "unconfirmed" : "none";
+        const judged = await this.judge(entry, key, start, node, symbols[i], listed);
+        if (judged.state === "within") verdict = "proven";
+        else if (judged.state === "touches") verdict = "several";
+        else if (judged.state === "none") verdict = listed ? "unconfirmed" : "none";
+        else if (judged.state === "apart") [verdict, owner] = ["other", this.apart(judged.declared)];
         else {
-          const member = (real.flags & MEMBER_FLAGS(ts)) !== 0;
+          const member = (judged.symbol.flags & MEMBER_FLAGS(ts)) !== 0;
           const covered = this.found.holders.some((holder) => holder.held.has(key));
           if (definition.member && member && (listed || !covered)) verdict = "override";
           else verdict = listed ? "unconfirmed" : "other";
-          const replaced =
-            mocked && (this.request.owner === null || qualifierOf(ts, t, node) === this.request.owner);
-          if (replaced && verdict !== "unconfirmed") verdict = "standin";
-          if (verdict !== "unconfirmed") owner = await this.owner(entry, real);
+          if (verdict !== "unconfirmed") {
+            if (mocks.length > 0 && (await this.standsIn(entry, key, sf, judged.symbol, mocks))) verdict = "standin";
+            owner = await this.owner(entry, judged.symbol);
+          }
         }
       }
-      let caller = -1;
-      if (verdict === "proven" && this.request.callers && isCallee(ts, node)) {
-        flags |= FLAG_CALL;
-        caller = this.caller(sf, node);
+      verdicts.set(start, { verdict, owner, flags, caller: -1, site });
+    }
+    await this.agree(entry, key, asked, verdicts);
+    if (this.request.callers) {
+      for (const found of verdicts.values()) {
+        if (found.verdict !== "proven" || !isCallee(ts, found.site.node)) continue;
+        found.flags |= FLAG_CALL;
+        found.caller = this.caller(sf, found.site.node);
       }
-      verdicts.set(start, { verdict, owner, flags, caller, site });
     }
     const position = (start) => lineColumn(sf, start);
     const row = (start) => {
       const found = verdicts.get(start);
+      if (found === undefined) return [...position(start), "skipped", -1, isListed(start) ? FLAG_LISTED : 0, -1];
       return [...position(start), found.verdict, found.owner, found.flags, found.caller];
     };
-    const out = { status: "ok", project: entry.config, names: [], others: [], mentions: [], comments: scan.comments };
-    for (const [start] of names) {
-      out.names.push(skipped.has(start) ? [...position(start), "skipped", -1, isListed(start) ? FLAG_LISTED : 0, -1] : row(start));
+    const out = {
+      status: "ok",
+      project: entry.config,
+      names: names.map(([start]) => row(start)),
+      others: [],
+      aliases: [],
+      mentions: [],
+      comments: scan.comments,
+      foreign: scan.foreign,
+    };
+    // A name the file has for something else (`import { list as rows } from "./other"`) is no alias.
+    const TIED = new Set(["proven", "several", "disagree", "unconfirmed", "skipped", "error"]);
+    for (const [alias, scanned] of scan.aliases) {
+      const rows = ordered(scanned.names).map(([start]) => [...row(start), wellFormed(alias)]);
+      if (!rows.some((found) => TIED.has(found[2]) || (found[4] & FLAG_LISTED) !== 0)) continue;
+      out.others.push(...rows);
+      out.aliases.push([wellFormed(alias), scanned.mentions.size + scanned.comments + scanned.foreign]);
     }
-    for (const [start, node] of scan.others) out.others.push([...row(start), wellFormed(node.text)]);
     for (const start of [...scan.mentions.keys()].sort((a, b) => a - b)) {
-      const found = verdicts.get(start);
-      out.mentions.push(found ? row(start) : [...position(start), "mention", -1, 0, -1]);
+      out.mentions.push(verdicts.has(start) ? row(start) : [...position(start), "mention", -1, 0, -1]);
     }
     return out;
+  }
+
+  // A site is proven only when every project that holds the file says so: two projects may
+  // resolve one import to two files. So the other projects are asked about the sites this one
+  // proves, and about those it does not while a references list holds them.
+  async agree(entry, key, asked, verdicts) {
+    const open = asked.filter((site) => ["proven", "unconfirmed"].includes(verdicts.get(site.start).verdict));
+    if (open.length === 0) return;
+    for (const other of this.projects.holding(key)) {
+      if (other === entry) continue;
+      this.clock.check();
+      // The other project is asked with this project's nodes: the compiler finds a node by its file
+      // and place, and fetching the file's tree a second time costs more than the question.
+      const symbols = await this.symbols(other, open.map((site) => site.node));
+      for (const [i, site] of open.entries()) {
+        const found = verdicts.get(site.start);
+        if (symbols === null) found.verdict = "error";
+        if (found.verdict !== "proven" && found.verdict !== "unconfirmed") continue;
+        const listed = (found.flags & FLAG_LISTED) !== 0;
+        const within = (await this.judge(other, key, site.start, site.node, symbols[i], listed)).state === "within";
+        if (within !== (found.verdict === "proven")) found.verdict = "disagree";
+      }
+    }
   }
 }
 
@@ -1030,17 +1307,16 @@ async function answer(ts, request, opened, clock) {
   }
 
   // The requested files, and the files the references list names a site in under another name.
-  const wanted = new Map();
+  const aliases = new Map();
   for (const [key, sites] of found.listed) {
-    for (const [start, site] of sites) {
+    for (const site of sites.values()) {
       if (!site.named || site.text === request.name) continue;
-      let ends = wanted.get(key);
-      if (ends === undefined) wanted.set(key, (ends = new Map()));
-      ends.set(site.end, start);
+      if (!aliases.has(key)) aliases.set(key, new Set());
+      aliases.get(key).add(site.text);
     }
   }
   const files = new Map(request.files.map((file) => [projects.canonical(file), file]));
-  for (const key of wanted.keys()) {
+  for (const key of aliases.keys()) {
     if (!files.has(key)) files.set(key, found.listed.get(key).values().next().value.file);
   }
   const keys = [...files.keys()].sort();
@@ -1081,7 +1357,7 @@ async function answer(ts, request, opened, clock) {
       progress("reading the files");
       if (broken.has(key)) results[files.get(key)] = { status: "syntax_error" };
       else if (!trees[j]) results[files.get(key)] = { status: "no_project" };
-      else scans.set(key, { sf: trees[j], scan: scanFile(ts, t, trees[j], request.name, wanted.get(key), clock) });
+      else scans.set(key, { sf: trees[j], scan: scanFile(ts, t, trees[j], request.name, aliases.get(key) || [], clock) });
     }
   }
   done = 0;
@@ -1096,7 +1372,7 @@ async function answer(ts, request, opened, clock) {
 
   const engine = [];
   for (const sites of found.listed.values()) {
-    for (const site of sites.values()) engine.push([site.file, site.line, site.column, site.text]);
+    for (const site of sites.values()) engine.push([site.file, site.line, site.column, site.text, site.named]);
   }
   return {
     ...base,
@@ -1116,7 +1392,7 @@ async function run(ts, request) {
   const read = readRequest(request);
   const response = { protocol: request.protocol, mode: "nav", schema: NAV_SCHEMA };
   if (ts.navigationProblem) return { ...response, status: "unsupported", detail: ts.navigationProblem };
-  const clock = new Clock(read.deadlineMs);
+  const clock = new Clock(read.stopAt);
   const opened = await openProjects(ts, read.frontendRoot, read.configs);
   try {
     return { ...response, ...(await answer(ts, read, opened, clock)) };

@@ -11,6 +11,7 @@ import dataclasses
 import json
 import os
 import pickle
+import re
 import signal
 import statistics
 import subprocess
@@ -421,12 +422,10 @@ def test_a_module_mock_is_a_stand_in_and_never_a_reference(ask: Callable[..., na
     assert ("web/tests/mocked.test.ts", 6) not in lines(answer.sites)
     text = text_of(answer, limit=None)
     assert "not proven: 1 site in 1 file that replace the module with a mock (stand-ins for `list`):" in text
-    # Under the name alone, every `list` of the factory may stand in for it.
+    # Asked by a use, the stand-in is still the factory's `accounts.list` alone: `other.list` is another member.
     by_use = ask("list", at="web/src/lib/uses.ts:7")
-    assert residual(by_use, "not_proven", "module_mock") == [
-        ("web/tests/mocked.test.ts", 6, 15),
-        ("web/tests/mocked.test.ts", 8, 12),
-    ]
+    assert residual(by_use, "not_proven", "module_mock") == [("web/tests/mocked.test.ts", 6, 15)]
+    assert ("web/tests/mocked.test.ts", 8, 12) in residual(by_use, "other_definition", "another_definition")
     assert residual(ask("accounts"), "not_proven", "module_mock") == [("web/tests/mocked.test.ts", 6, 3)]
 
 
@@ -512,8 +511,9 @@ def test_an_interface_property_the_index_does_not_hold(ask: Callable[..., nav.Na
     # at= may name the line of the owner.
     by_owner = ask("Account.display_name", at="web/src/types.ts:1")
     assert by_owner.target == answer.target and by_owner.sites == answer.sites
+    # A word some file spells is asked of the checker; a word no file spells starts no helper.
+    assert "`Account` has no member `list`" in ask("Account.list", side="frontend").detail
     assert ask("Account.nope").status == "not_found"
-    assert "has no member `nope`" in ask("Account.nope").detail
 
 
 def test_a_component_in_jsx(ask: Callable[..., nav.NavAnswer]) -> None:
@@ -638,8 +638,8 @@ def test_a_default_export_and_the_names_it_is_imported_under(ask: Callable[..., 
         ("uses.ts", 10, ""),
         ("uses.ts", 11, "entry"),
     ]
-    # A site under another name is no place the name is written, so it is outside the count.
-    assert answer.identifier_sites == 3 == answer.proven_identifiers and nav.counts_add_up(answer)
+    # Every identifier of a name the file has it under is counted with the name's own.
+    assert answer.identifier_sites == 7 == answer.proven_identifiers and nav.counts_add_up(answer)
     assert "  under another name: 4 sites: entry (3), default (1)" in text_of(answer)
     renamed = ask("accounts")
     assert {site.alias for site in renamed.sites} == {"", "renamed", "accountsApi"}
@@ -958,7 +958,7 @@ def test_a_site_the_projects_disagree_about_is_not_proven(fresh: Callable[..., P
     answer = asker(fresh(files))("target", at="src/def.ts:1")
     assert answer.status == "proven", answer.detail
     assert places(answer.sites) == [("src/same.ts", 1, 10), ("src/same.ts", 2, 1)]
-    assert residual(answer, "not_proven", "unconfirmed") == [("src/use.ts", 1, 10), ("src/use.ts", 2, 1)]
+    assert residual(answer, "not_proven", "projects_disagree") == [("src/use.ts", 1, 10), ("src/use.ts", 2, 1)]
     assert residual(answer, "other_definition", "another_definition") == [("shim/def.ts", 1, 17)]
     assert nav.counts_add_up(answer) and not complete(answer)
 
@@ -1024,7 +1024,7 @@ def test_a_reference_of_the_compiler_where_no_name_was_scanned_fails_the_answer(
     ask: Callable[..., nav.NavAnswer], repo: Path, monkeypatch: pytest.MonkeyPatch, site: tuple[str, int, int]
 ) -> None:
     def elsewhere(response: dict) -> dict:
-        response["engine"].append([str(repo / site[0]), site[1], site[2], "list"])
+        response["engine"].append([str(repo / site[0]), site[1], site[2], "list", True])
         return response
 
     tamper(monkeypatch, elsewhere)
@@ -1032,41 +1032,376 @@ def test_a_reference_of_the_compiler_where_no_name_was_scanned_fails_the_answer(
     assert_not_proven(answer, "engine_inconsistent", LIST_WORDS + 1)
     # The union of what is spelled and what the compiler named.
     assert site in residual(answer, "not_proven", "engine")
-    assert "1 of its references are where the scan found no such name" in answer.detail
+    assert "1 of its references are where the helper named no site" in answer.detail
+
+
+def in_uses(key: str, value: object) -> Callable[[dict], dict]:
+    return lambda r: rows(r, "web/src/lib/uses.ts").__setitem__(key, value) or r
+
+
+MALFORMED: dict[str, Callable[[dict], dict]] = {
+    "status": lambda r: {**r, "status": 7},
+    "typescript": lambda r: {**r, "typescript": ["7"]},
+    "files": lambda r: {**r, "files": None},
+    "a file": lambda r: {**r, "files": {"x": "ok"}},
+    "definition": lambda r: {**r, "definition": None},
+    "definition.line": lambda r: {**r, "definition": {**r["definition"], "line": "4"}},
+    "definition.file": lambda r: {**r, "definition": {**r["definition"], "file": None}},
+    "a site": lambda r: rows(r, "web/src/lib/uses.ts")["names"].append([0, "x"]) or r,
+    "a site's verdict": lambda r: rows(r, "web/src/lib/uses.ts")["names"][0].__setitem__(2, "maybe") or r,
+    "a site's line": lambda r: rows(r, "web/src/lib/uses.ts")["names"][0].__setitem__(0, True) or r,
+    "a file's names": in_uses("names", {}),
+    "a file's others": in_uses("others", [[1, 1, "proven", -1, 0, -1]]),
+    "a file's mentions": in_uses("mentions", "none"),
+    "a file's aliases": in_uses("aliases", [["x"]]),
+    "a file's comments": in_uses("comments", None),
+    "a file's foreign": in_uses("foreign", -1),
+    "owners": lambda r: {**r, "owners": {"0": {}}},
+    "an owner": lambda r: {**r, "owners": ["nope"]},
+    "callers": lambda r: {**r, "callers": [{"name": "f", "file": 3, "line": 1}]},
+    "engine": lambda r: {**r, "engine": [["x"]]},
+    "outside": lambda r: {**r, "outside": "many"},
+    "symbol_batches": lambda r: {**r, "symbol_batches": None},
+    "package_files": lambda r: {**r, "package_files": 1.5},
+    "groups": lambda r: {**r, "status": "ambiguous", "groups": ["nope"]},
+    "a group's candidates": lambda r: {**r, "status": "ambiguous", "groups": [{"candidates": "0", "definition": {}}]},
+}
+
+
+@pytest.mark.parametrize("change", MALFORMED.values(), ids=MALFORMED.keys())
+def test_valid_json_of_another_shape_is_a_failed_engine(
+    ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch, change: Callable[[dict], dict]
+) -> None:
+    tamper(monkeypatch, change)
+    answer = ask("accounts.list")
+    assert_not_proven(answer, "engine_failed")
+    assert "the helper's answer is not one this version reads: " in answer.detail
+    assert answer.fix.startswith("none, and a second run gives the same")
 
 
 @pytest.mark.parametrize(
     ("change", "said"),
     [
-        (lambda r: {**r, "files": None}, "has no files"),
         (lambda r: {**r, "status": "sideways"}, "status 'sideways'"),
-        (lambda r: {**r, "definition": None}, "status 'ok'"),
-        (lambda r: rows(r, "web/src/lib/uses.ts")["names"].append([0, "x"]) or r, "what is not a site"),
-        (lambda r: rows(r, "web/src/lib/uses.ts")["names"][0].__setitem__(2, "maybe") or r, "the verdict 'maybe'"),
         (
             lambda r: rows(r, "web/src/lib/api.ts")["names"][0].__setitem__(2, "other") or r,
             "does not prove the definition",
         ),
-        (lambda r: rows(r, "web/src/lib/uses.ts").__setitem__("comments", None) or r, "None comment words"),
     ],
-    ids=[
-        "no-files",
-        "unknown-status",
-        "no-definition",
-        "no-site",
-        "unknown-verdict",
-        "definition-unproven",
-        "no-count",
-    ],
+    ids=["unknown-status", "definition-unproven"],
 )
 def test_an_answer_that_is_not_an_answer_proves_nothing(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch, change: Callable[[dict], dict], said: str
 ) -> None:
     tamper(monkeypatch, change)
     answer = ask("accounts.list")
-    assert answer.status == "not_proven" and answer.cause in ("engine_failed", "engine_inconsistent")
+    assert answer.status == "not_proven" and answer.cause == "engine_failed"
     assert said in answer.detail and answer.sites == () and answer.identifier_sites == LIST_WORDS
-    assert answer.fix.startswith("none, and a second run gives the same")
+
+
+# ── Definitions the checker merges, and projects that disagree ───────────
+
+
+def test_an_import_merged_with_a_declaration_of_the_file_is_both(fresh: Callable[..., Path]) -> None:
+    """`import { Foo }` beside `const Foo`: the checker has one symbol there, the interface and the constant."""
+    merged = (
+        "import { Foo } from './types';\nconst Foo = 1;\nconsole.log(Foo);\nlet v: Foo = { x: 1 };\nexport { v };\n"
+    )
+    root = fresh({"src/types.ts": "export interface Foo { x: number }\n", "src/merge.ts": merged})
+    ask = asker(root)
+    answer = ask("Foo", at="src/types.ts:1")
+    assert answer.status == "proven" and answer.sites == ()
+    assert residual(answer, "not_proven", "several_definitions") == [
+        ("src/merge.ts", 1, 10),
+        ("src/merge.ts", 2, 7),
+        ("src/merge.ts", 3, 13),
+        ("src/merge.ts", 4, 8),
+    ]
+    assert nav.counts_add_up(answer) and not complete(answer)
+    # The interface and the constant are two definitions of the name.
+    both = ask("Foo")
+    assert both.status == "ambiguous" and [(c.file, c.line) for c in both.candidates] == [
+        ("src/merge.ts", 2),
+        ("src/types.ts", 1),
+    ]
+    by_use = ask("Foo", at="src/merge.ts:3")
+    assert by_use.status == "not_found" and "may be one of 2 definitions" in by_use.detail
+    # The constant's symbol holds the import beside it; its uses may be the interface.
+    local = ask("Foo", at="src/merge.ts:2")
+    assert local.target is not None and local.target.file == "src/merge.ts"
+    assert places(local.sites) == [("src/merge.ts", 1, 10)]
+    assert residual(local, "not_proven", "several_definitions") == [("src/merge.ts", 3, 13), ("src/merge.ts", 4, 8)]
+
+
+SCRIPTS = {
+    "src/page-a.js": "function init() { return 'a'; }\ninit();\n",
+    "src/page-b.js": "function init() { return 'b'; }\ninit();\nvar shared = 1;\n",
+    "src/page-c.js": "var shared = 2;\nshared;\n",
+    "src/loops.js": "export function loops() {\n  for (var i = 0; i < 1; i++) {}\n  for (var i = 0; i < 2; i++) {}\n}\n",
+}
+
+
+def test_two_bodies_the_checker_merged_are_two_definitions(fresh: Callable[..., Path]) -> None:
+    """Script files share the global scope, so the checker has one `init` with two declarations."""
+    ask = asker(fresh(SCRIPTS))
+    both = ask("init")
+    assert both.status == "ambiguous" and [c.file for c in both.candidates] == ["src/page-a.js", "src/page-b.js"]
+    answer = ask("init", view="callers", at="src/page-a.js:1")
+    assert answer.status == "proven" and answer.sites == () and answer.callers == ()
+    assert residual(answer, "not_proven", "several_definitions") == [("src/page-a.js", 2, 1), ("src/page-b.js", 2, 1)]
+    assert residual(answer, "other_definition", "another_definition") == [("src/page-b.js", 1, 10)]
+    assert answer.residuals[1].owners == (("init src/page-b.js:1", 1),) and nav.counts_add_up(answer)
+    by_use = ask("init", at="src/page-b.js:2")
+    assert by_use.status == "not_found" and "may be one of 2 definitions" in by_use.detail
+    # `var` of two files: two definitions. `var` twice in one function: one binding, as the language has it.
+    assert ask("shared").status == "ambiguous"
+    loop = ask("i", at="src/loops.js:2")
+    assert loop.status == "proven" and len(loop.sites) == 5 and loop.residuals == ()
+
+
+def test_declarations_that_merge_by_meaning_are_one_definition(ask: Callable[..., nav.NavAnswer]) -> None:
+    for name, declarations in (("load", 3), ("Merged", 2), ("space", 2), ("Color", 2)):
+        answer = ask(name)
+        assert answer.status == "proven", name
+        in_file = [site for site in answer.sites if site.file == (answer.target.file if answer.target else "")]
+        assert len(in_file) == declarations - 1, name
+        assert "several_definitions" not in reasons(answer), name
+
+
+ALIASED = '"strict": true, "module": "esnext", "moduleResolution": "bundler", "noEmit": true, "baseUrl": "."'
+TWO_APIS = {
+    ".stack-intel/config.toml": '[frontend]\nroot = "."\ntsconfig = "tsconfig.app.json"\n',
+    "tsconfig.json": None,
+    "tsconfig.app.json": f'{{ "compilerOptions": {{ {ALIASED}, "paths": {{ "@api": ["./src/api.ts"] }} }}, '
+    '"include": ["src", "shared"] }\n',
+    "tsconfig.worker.json": f'{{ "compilerOptions": {{ {ALIASED}, "paths": {{ "@api": ["./worker/api.ts"] }} }}, '
+    '"include": ["worker", "shared"] }\n',
+    "src/api.ts": "export function list(): number { return 1; }\n",
+    "src/app.ts": "import { list } from '@api';\nlist();\n",
+    "worker/api.ts": "export function list(): string { return 'w'; }\n",
+    "worker/main.ts": "import { list } from '@api';\nlist();\n",
+    "shared/util.ts": "import { list } from '@api';\nexport const v = list();\nl\\u0069st();\n",
+}
+
+
+@pytest.mark.parametrize(("mine", "theirs"), [("src", "worker"), ("worker", "src")])
+def test_a_project_that_does_not_hold_the_definition_is_asked_too(
+    fresh: Callable[..., Path], mine: str, theirs: str
+) -> None:
+    """Two projects map `@api` to two files and share `shared/`: its call is one's in each."""
+    files = {rel: content for rel, content in {**SMALL, **TWO_APIS}.items() if content is not None}
+    answer = asker(fresh(files, base={}))("list", view="callers", at=f"{mine}/api.ts:1")
+    assert answer.status == "proven", answer.detail
+    used = "app.ts" if mine == "src" else "main.ts"
+    assert places(answer.sites) == [(f"{mine}/{used}", 1, 10), (f"{mine}/{used}", 2, 1)]
+    # The plain spelling and the escaped one, which no references list holds, alike.
+    assert residual(answer, "not_proven", "projects_disagree") == [
+        ("shared/util.ts", 1, 10),
+        ("shared/util.ts", 2, 18),
+        ("shared/util.ts", 3, 1),
+    ]
+    assert [caller.file for caller in answer.callers] == [f"{mine}/{used}"]
+    assert f"{theirs}/api.ts" in {site.file for site in answer.residuals[-1].sites} and not complete(answer)
+    text = text_of(answer, limit=None)
+    assert "not proven: 3 sites the tsconfig projects that hold the file do not agree on:" in text
+
+
+# ── Words and identifiers ────────────────────────────────────────────────
+
+
+def test_a_character_the_compiler_reads_as_space_ends_the_name(fresh: Callable[..., Path]) -> None:
+    """A zero-width space and U+0085 are in no identifier, and no ASCII punctuation either."""
+    used = IMPORT + "target\u200b();\nconst c = target\u0085();\nconst d = target\u00a0();\nexport { c, d };\n"
+    answer = asker(fresh({"src/zw.ts": used}))("target", view="callers")
+    assert answer.status == "proven", answer.detail
+    assert [(site.line, site.column) for site in answer.sites if site.file == "src/zw.ts"] == [
+        (1, 10),
+        (2, 1),
+        (3, 11),
+        (4, 11),
+    ]
+    assert answer.identifier_sites == 7 and nav.counts_add_up(answer) and complete(answer)
+    assert answer.callers[-1].lines == (2, 3, 4)
+
+
+def test_a_character_of_an_identifier_makes_another_name(fresh: Callable[..., Path]) -> None:
+    """A combining mark, a middle dot and a zero-width joiner continue an identifier."""
+    others = "".join(f"const target{mark} = 1;\n" for mark in ("\u0301", "\u00b7", "\u200d", "\u30fb", "\U0001d4b3"))
+    answer = asker(fresh({"src/marks.ts": others + "// target\u0301 target\u200b\nexport {};\n"}))("target")
+    assert answer.status == "proven" and answer.identifier_sites == 3 and answer.comments == 1
+
+
+def test_a_private_name_is_another_identifier_and_no_comment(fresh: Callable[..., Path]) -> None:
+    private = "class P {\n  #target = 1;\n  m() {\n    return this.#target; // target\n  }\n}\nexport { P };\n"
+    answer = asker(fresh({"src/private.ts": private}))("target")
+    assert answer.status == "proven" and answer.identifier_sites == 3 and answer.comments == 1
+    assert nav.counts_add_up(answer) and "1 comment mentions it" in text_of(answer)
+
+
+def test_an_identifier_the_word_rule_does_not_read_fails_the_answer(
+    fresh: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The identifiers are the compiler's: where this module's word rule reads another word, nothing is proven."""
+    root = fresh({"src/zw.ts": IMPORT + "target\u200b();\n"})
+    monkeypatch.setattr(nav_ts, "_ID_ADDED", nav_ts._ID_ADDED | {"\u200b"})
+    nav_ts._in_word.cache_clear()
+    try:
+        answer = asker(root)("target")
+    finally:
+        monkeypatch.undo()
+        nav_ts._in_word.cache_clear()
+    assert (answer.status, answer.cause) == ("not_proven", "engine_inconsistent")
+    assert "names a site at src/zw.ts:2:1 where `target` is not written" in answer.detail
+
+
+# ── Other names ──────────────────────────────────────────────────────────
+
+SCHEMA = {
+    "src/schema.ts": "export const User = { parse(x: unknown): { id: string } { return x as { id: string }; } };\n"
+    "export type User = { id: string };\n",
+    "src/schema-use.ts": 'import { User as S } from "./schema";\nconst a: S = S.parse(1);\n'
+    "// S in a comment\nexport const s = 'S';\nexport { a };\n",
+    "src/unrelated.ts": 'import { target as S } from "./def";\nS();\n',
+}
+
+
+def test_every_identifier_of_another_name_the_file_has_it_under_is_a_site(fresh: Callable[..., Path]) -> None:
+    """The references list holds the value use of `S` and not the type use: both are asked."""
+    answer = asker(fresh(SCHEMA))("User", at="src/schema.ts:1")
+    assert answer.status == "proven", answer.detail
+    assert [(s.line, s.column, s.alias) for s in answer.sites if s.file == "src/schema-use.ts"] == [
+        (1, 10, ""),
+        (1, 18, "S"),
+        (2, 10, "S"),
+        (2, 14, "S"),
+    ]
+    # The name, its other declaration, and the four above. `S` in the other file is another thing.
+    assert answer.identifier_sites == 6 == answer.proven_identifiers and nav.counts_add_up(answer)
+    assert "src/unrelated.ts" not in {site.file for site in answer.sites} and answer.residuals == ()
+    assert "under another name: 3 sites: S (3)" in text_of(answer)
+
+
+def test_a_site_under_another_name_that_is_not_proven_is_listed(fresh: Callable[..., Path]) -> None:
+    files = {rel: content for rel, content in {**SMALL, **TWO_APIS}.items() if content is not None}
+    files["shared/util.ts"] = "import { list as rows } from '@api';\nrows();\nrows();\n"
+    answer = asker(fresh(files, base={}))("list", at="src/api.ts:1")
+    assert [(s.line, s.column, s.alias) for s in answer.residuals[0].sites] == [
+        (1, 10, ""),
+        (1, 18, "rows"),
+        (2, 1, "rows"),
+        (3, 1, "rows"),
+    ]
+    assert answer.residuals[0].reason == "projects_disagree" and nav.counts_add_up(answer) and not complete(answer)
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        (lambda found: found["others"].pop(), "2 identifiers and strings and 2 other words that spell `S`"),
+        (lambda found: found["others"][0].__setitem__(1, 1), "names a site at src/schema-use.ts:1:1 where `S` is not"),
+        (
+            lambda found: found["others"].append(list(found["others"][0])),
+            "names the site at src/schema-use.ts:1:18 twice",
+        ),
+        (lambda found: found["others"][0].__setitem__(6, "nobody"), "under 'nobody' and no such name"),
+    ],
+    ids=["dropped", "elsewhere", "twice", "unknown-name"],
+)
+def test_the_words_of_another_name_are_counted_too(
+    fresh: Callable[..., Path], monkeypatch: pytest.MonkeyPatch, change: Callable[[dict], object], said: str
+) -> None:
+    root = fresh(SCHEMA)
+    tamper(monkeypatch, lambda response: change(rows(response, "src/schema-use.ts")) and response or response)
+    answer = asker(root)("User", at="src/schema.ts:1")
+    assert answer.status == "not_proven" and answer.sites == () and said in answer.detail
+
+
+def test_a_reference_under_a_name_the_helper_gave_no_site_for_fails_the_answer(
+    fresh: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = fresh(SCHEMA)
+
+    def listed(response: dict) -> dict:
+        response["engine"].append([str(root / "src/unrelated.ts"), 2, 1, "S", True])
+        return response
+
+    tamper(monkeypatch, listed)
+    answer = asker(root)("User", at="src/schema.ts:1")
+    assert (answer.status, answer.cause) == ("not_proven", "engine_inconsistent")
+    assert ("src/unrelated.ts", 2, 1) in residual(answer, "not_proven", "engine")
+
+
+# ── Stand-ins and owners ─────────────────────────────────────────────────
+
+MOCKS = {
+    "tsconfig.json": SMALL["tsconfig.json"].replace('["src"]', '["src", "tests"]')
+    if isinstance(SMALL["tsconfig.json"], str)
+    else "",
+    "src/api.ts": "export const accounts = {\n  list(): number[] { return []; },\n};\n"
+    "export function list(): string[] { return []; }\n",
+    "src/other.ts": "export const accounts = { list(): string { return ''; } };\n",
+    "tests/vi.ts": "export declare const vi: { mock(path: string, factory?: () => unknown): void; fn(): any; "
+    "hoisted<T>(f: () => T): T };\n",
+    "tests/inline.test.ts": 'import { vi } from "./vi";\nimport { accounts } from "../src/api";\n'
+    'vi.mock("../src/api", () => ({ accounts: { list: vi.fn() }, list: vi.fn() }));\n'
+    'vi.mock("../src/other", () => ({ accounts: { list: vi.fn() } }));\n'
+    "accounts.list();\nconst local = { list: 1 };\nfunction helper(list: number[]) { return list.length; }\n"
+    "export { local, helper };\n",
+    "tests/whole.test.ts": 'import { vi } from "./vi";\n'
+    "const api = vi.hoisted(() => ({ accounts: { list: vi.fn() } }));\n"
+    'vi.mock("../src/api", () => api);\napi.accounts.list.mockResolvedValue([]);\n',
+    "tests/part.test.ts": 'import { vi } from "./vi";\n'
+    "const api = vi.hoisted(() => ({ accounts: { list: vi.fn() }, spare: { list: vi.fn() } }));\n"
+    "const loose = vi.hoisted(() => ({ list: vi.fn() }));\n"
+    'vi.mock("../src/api", () => ({ accounts: api.accounts, list: loose.list }));\napi.accounts.list();\n',
+}
+
+
+def test_a_stand_in_is_a_member_of_the_object_a_mock_gives_as_the_module(fresh: Callable[..., Path]) -> None:
+    ask = asker(fresh(MOCKS))
+    member = ask("accounts.list", file_hint="src/api.ts")
+    assert member.status == "proven", member.detail
+    assert residual(member, "not_proven", "module_mock") == [
+        ("tests/inline.test.ts", 3, 44),  # written in the factory
+        ("tests/part.test.ts", 2, 45),  # given under its name: `accounts: api.accounts`
+        ("tests/part.test.ts", 5, 14),  # and a use of that member
+        ("tests/whole.test.ts", 2, 45),  # in the object the factory gives whole
+        ("tests/whole.test.ts", 4, 14),
+    ]
+    others = residual(member, "other_definition", "another_definition")
+    # The factory of another module, a local object, a parameter, and a member under another name.
+    for site in [("tests/inline.test.ts", 4, 46), ("tests/inline.test.ts", 6, 17), ("tests/inline.test.ts", 7, 17)]:
+        assert site in others
+    assert ("tests/part.test.ts", 2, 71) in others and ("tests/part.test.ts", 3, 35) in others
+    assert ("tests/inline.test.ts", 5, 10) in places(member.sites)
+    # The module's own `list` has the factory's `list` as its stand-in, and no member of `accounts`.
+    plain = ask("list", at="src/api.ts:4")
+    assert residual(plain, "not_proven", "module_mock") == [
+        ("tests/inline.test.ts", 3, 61),
+        ("tests/part.test.ts", 4, 56),
+    ]
+
+
+UNION = {
+    "src/t.ts": 'export interface A { name: string; kind: "a" }\nexport interface B { name: string; kind: "b" }\n'
+    "export type U = A | B;\nexport type I = A & { extra: number };\nexport type J = A & { name: string };\n",
+    "src/u.ts": 'import type { A, U } from "./t";\ndeclare const u: U; u.name;\ndeclare const a: A; a.name;\n',
+}
+
+
+def test_a_member_of_a_union_or_an_intersection_is_each_parts_member(fresh: Callable[..., Path]) -> None:
+    ask = asker(fresh(UNION))
+    for owner, second in (("U", (2, "B")), ("J", (5, "J"))):
+        answer = ask(f"{owner}.name")
+        assert answer.status == "ambiguous", owner
+        assert [(c.file, c.line, c.container) for c in answer.candidates] == [
+            ("src/t.ts", 1, "A"),
+            ("src/t.ts", *second),
+        ]
+    # One part has it: that part's member.
+    one = ask("I.name")
+    assert one.target is not None and one.target.name == "A.name" and places(one.sites) == [("src/u.ts", 3, 23)]
+    assert residual(one, "not_proven", "several_definitions") == [("src/u.ts", 2, 23)]
 
 
 def test_a_definition_in_a_file_no_project_includes(fresh: Callable[..., Path]) -> None:
@@ -1243,8 +1578,9 @@ def test_one_helper_per_call_and_one_batch_of_symbols_per_file(
     ]
     asked = {Path(file).relative_to(repo).as_posix() for file in request["files"]}
     assert "web/scripts/orphan.ts" in asked and not any(file.endswith((".vue", ".html")) for file in asked)
-    # One batch for each file with an identifier to classify.
-    assert answer.requests == 7 <= len(asked)
+    # One batch for each file with an identifier to classify, and one more for each other project
+    # that holds a file with a proven site: the app's and the tests' project share five such files.
+    assert answer.requests == 12 <= 2 * len(asked)
 
 
 def test_the_deadline_covers_the_scan_and_a_scan_it_stops_starts_no_helper(
@@ -1258,11 +1594,12 @@ def test_the_deadline_covers_the_scan_and_a_scan_it_stops_starts_no_helper(
     ticks = iter(range(10_000))
     # Each look at the clock is one second later: the deadline falls while the files are read.
     monkeypatch.setattr(nav_python.time, "monotonic", lambda: float(next(ticks)))
-    monkeypatch.setattr(nav_ts, "DEADLINE_S", 5.0)
+    monkeypatch.setattr(nav_python, "DEADLINE_S", 5.0)
     monkeypatch.setattr(ts_bridge, "run_helper", refuse)
     answer = ask("accounts.list")
     assert (answer.status, answer.cause) == ("not_proven", "scan_timeout")
-    assert "scanned 4 of " in answer.detail and "again" not in answer.fix
+    assert "the 5 s ran out while reading the files: scanned 3 of 20 files" in answer.detail
+    assert "again" not in answer.fix
     assert answer.sites == () and not complete(answer)
     assert "more sites that spell the name are not listed" in answer.detail
 
@@ -1280,15 +1617,17 @@ def test_the_helper_gets_the_time_the_scan_left_and_stops_itself_before_it(
     monkeypatch.setattr(nav_ts, "scan", slow_scan)
     assert ask("PageHeader").status == "proven"
     (request,) = requests
-    assert 0 < request["timeout_s"] <= nav_ts.DEADLINE_S - 0.3
-    assert request["deadline_ms"] <= (request["timeout_s"] - nav_ts.HELPER_MARGIN_S) * 1000 + 1
+    assert 0 < request["timeout_s"] <= nav_python.DEADLINE_S - 0.3
+    # A moment of the wall clock, so the helper's own start counts against it.
+    stops_in = request["deadline_at_ms"] / 1000 - time.time()
+    assert stops_in <= request["timeout_s"] - nav_ts.HELPER_MARGIN_S + 0.01
 
 
 def test_a_helper_that_reaches_its_deadline_says_what_it_had_left(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # No time is the helper's: it stops at its first look at the clock.
-    monkeypatch.setattr(nav_ts, "HELPER_MARGIN_S", nav_ts.DEADLINE_S)
+    monkeypatch.setattr(nav_ts, "HELPER_MARGIN_S", nav_python.DEADLINE_S)
     before = children()
     answer = ask("accounts.list")
     assert_not_proven(answer, "engine_timeout")
@@ -1316,49 +1655,194 @@ def test_the_deadline_is_checked_in_the_work_after_the_helpers_answer(
 def test_a_call_that_waits_out_its_deadline_for_a_helper_is_busy_and_starts_none(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    assert ask("accounts.list").status == "proven"
     held = threading.BoundedSemaphore(1)
-    monkeypatch.setattr(nav_ts, "_helpers", held)
-    monkeypatch.setattr(nav_ts, "DEADLINE_S", 0.3)
-    requests = tamper(monkeypatch)
+    monkeypatch.setattr(ts_bridge, "_slots", held)
+    monkeypatch.setattr(nav_python, "DEADLINE_S", 0.3)
+    before = children()
     assert held.acquire()
     answer = ask("accounts.list")
     assert_not_proven(answer, "engine_busy")
-    assert answer.detail.startswith("busy: ") and requests == []
+    # The wait that happened, not the deadline's length.
+    assert re.fullmatch(r"busy: waited 0\.[0-3] s for one of the 2 helpers that run at once", answer.detail)
+    assert children() == before
     held.release()
-    monkeypatch.setattr(nav_ts, "DEADLINE_S", 10.0)
+    monkeypatch.setattr(nav_python, "DEADLINE_S", 10.0)
     assert ask("accounts.list").status == "proven"
     # The slot is given back after an answer and after a failure.
     assert held.acquire(blocking=False)
 
 
-def test_no_more_helpers_run_at_once_than_the_cap(
-    ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch
+def test_helpers_of_every_mode_share_the_slots(
+    typescript_toolchain: ts_bridge.Toolchain, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = ts_bridge.run_helper
     running, most = [0], [0]
     lock = threading.Lock()
+    release = threading.Event()
 
-    def counted(toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict, **arguments: Any) -> dict:
+    def run(command: list[str], **_arguments: Any) -> subprocess.CompletedProcess[bytes]:
         with lock:
             running[0] += 1
             most[0] = max(most[0], running[0])
-        try:
-            time.sleep(0.2)
-            return real(toolchain, mode, request, **arguments)
-        finally:
-            with lock:
-                running[0] -= 1
+        release.wait(5)
+        with lock:
+            running[0] -= 1
+        return subprocess.CompletedProcess(command, 0, b"{}", b"")
 
-    assert ask("PageHeader").status == "proven"
-    monkeypatch.setattr(ts_bridge, "run_helper", counted)
-    answers: list[nav.NavAnswer] = []
-    threads = [threading.Thread(target=lambda: answers.append(ask("PageHeader"))) for _ in range(5)]
+    def helper(mode: ts_bridge.HelperMode, done: list[str]) -> None:
+        with pytest.raises(ts_bridge.HelperError) as failed:
+            ts_bridge.run_helper(typescript_toolchain, mode, {}, timeout_s=5, run=run)
+        done.append(failed.value.step)
+
+    done: list[str] = []
+    modes: tuple[ts_bridge.HelperMode, ...] = ("facts", "routes", "nav", "facts", "routes")
+    threads = [threading.Thread(target=helper, args=(mode, done)) for mode in modes]
     for thread in threads:
         thread.start()
+    time.sleep(0.2)
+    # A `nav` helper gives up at its deadline, saying how long it waited; the others wait on.
+    with ts_bridge.helper_deadline(time.monotonic() + 0.2), pytest.raises(ts_bridge.HelperError) as busy:
+        ts_bridge.run_helper(typescript_toolchain, "nav", {}, timeout_s=5, run=run)
+    assert busy.value.step == "busy" and "waited 0.2 s for one of the 2 helpers" in busy.value.detail
+    assert most[0] == ts_bridge.MAX_HELPERS == running[0] and done == []
+    release.set()
     for thread in threads:
         thread.join()
-    assert [answer.status for answer in answers] == ["proven"] * 5
-    assert most[0] == nav_ts.MAX_HELPERS
+    assert most[0] == ts_bridge.MAX_HELPERS and len(done) == 5 and "busy" not in done
+    # A run that ends in an error gives its slot back.
+    for _ in range(ts_bridge.MAX_HELPERS + 1):
+        helper("nav", done)
+
+
+# ── Python and TypeScript in one repository ──────────────────────────────
+
+BOTH = {
+    "app/store.py": "class Store:\n    def call(self):\n        return 1\n\n\ndef helper():\n    return Store().call()\n",
+    "src/store.ts": "export interface Store { items: string[] }\n",
+    "src/words.ts": "// helper is a word here\nexport const words = 1;\n",
+}
+
+
+def broken_index(runtime: AnalysisRuntime, step: ts_bridge.HelperStep = "exit") -> list[float | None]:
+    """Make the helper run that reads the TypeScript definitions fail. Returns the deadline of each try."""
+    deadlines: list[float | None] = []
+
+    def run(_toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, _request: dict, **_arguments: Any) -> dict:
+        deadlines.append(ts_bridge._deadline.get())
+        raise ts_bridge.HelperError(mode, step, "boom")
+
+    runtime.facts_cache()._run_helper = run
+    return deadlines
+
+
+def runtime_of(root: Path) -> AnalysisRuntime:
+    return AnalysisRuntime(root, ConfigFile.locate(root), [])
+
+
+def refs(runtime: AnalysisRuntime, name: str, side: str = "both", at: str | None = None) -> nav.NavAnswer:
+    return runtime.symbol_refs(name, view="references", at=at, file_hint=None, side=side)
+
+
+def test_a_name_no_typescript_file_spells_starts_no_helper(fresh: Callable[..., Path]) -> None:
+    runtime = runtime_of(fresh(BOTH))
+    tries = broken_index(runtime)
+    answer = refs(runtime, "Store.call")
+    assert answer.status == "proven" and answer.engine.startswith("ty ") and answer.unchecked == ()
+    assert places(answer.sites) == [("app/store.py", 7, 20)] and tries == []
+    # Asked of TypeScript alone, there is nothing to ask about.
+    alone = refs(runtime, "Store.call", side="frontend")
+    assert alone.status == "not_found" and alone.detail == "`call` is not written in a TypeScript or JavaScript file"
+    assert refs(runtime, "call", at="src/store.ts:1").detail == "`call` is not written on src/store.ts:1"
+    assert tries == []
+
+
+def test_an_owner_of_the_same_name_without_the_member_is_no_second_definition(fresh: Callable[..., Path]) -> None:
+    """Python has `Store.call`, TypeScript an `interface Store` and, elsewhere, the word `call`."""
+    root = fresh({**BOTH, "src/calls.ts": "declare const phone: { call(): void };\nphone.call();\n"})
+    answer = refs(runtime_of(root), "Store.call")
+    assert answer.status == "proven" and places(answer.sites) == [("app/store.py", 7, 20)]
+    assert answer.unchecked == () and complete(answer)
+    # With the member, the name is two definitions.
+    (root / "src" / "store.ts").write_text("export interface Store { call(): void }\n", encoding="utf-8")
+    both = refs(runtime_of(root), "Store.call")
+    assert both.status == "ambiguous"
+    assert [(c.file, c.line, c.container) for c in both.candidates] == [
+        ("app/store.py", 2, "Store"),
+        ("src/store.ts", 1, "Store"),
+    ]
+
+
+def test_definitions_that_cannot_be_read_keep_what_python_proves(fresh: Callable[..., Path]) -> None:
+    runtime = runtime_of(fresh(BOTH))
+    began = time.monotonic()
+    tries = broken_index(runtime)
+    # Python defines it, and a TypeScript file spells it: Python's answer, and what was not looked at.
+    answer = refs(runtime, "helper")
+    assert answer.status == "proven" and answer.engine.startswith("ty ") and answer.sites == ()
+    (note,) = answer.unchecked
+    assert note.startswith("TypeScript: the helper did not answer: boom (step 'exit'). Fix: ")
+    assert not complete(answer) and f"not checked: {note}" in text_of(answer)
+    # The helper ran inside the call's deadline.
+    assert len(tries) == 1 and tries[0] is not None and 0 < tries[0] - began <= nav_python.DEADLINE_S + 1
+    # Asked of TypeScript: the failure answer, with every place the name is spelled.
+    asked = refs(runtime, "target", side="frontend")
+    text = assert_not_proven(asked, "engine_failed", 3)
+    assert asked.detail == "the helper did not answer: boom (step 'exit')" and "Fix: " in text
+    assert places(asked.residuals[0].sites) == [("src/def.ts", 1, 17), ("src/use.ts", 1, 10), ("src/use.ts", 2, 1)]
+    assert refs(runtime, "target", at="src/def.ts:1").cause == "engine_failed"
+    # No definition in Python, and TypeScript unknown.
+    nowhere = refs(runtime, "target")
+    assert_not_proven(nowhere, "engine_failed", 3)
+    assert nowhere.detail.startswith("no definition in Python; TypeScript not checked: the helper did not answer")
+
+
+def test_definitions_not_read_by_the_deadline_name_the_command_that_reads_them(fresh: Callable[..., Path]) -> None:
+    runtime = runtime_of(fresh(BOTH))
+    broken_index(runtime, "timeout")
+    answer = refs(runtime, "target", side="frontend")
+    assert_not_proven(answer, "engine_timeout", 3)
+    assert answer.detail == "the TypeScript definitions were not read within the 10 s deadline"
+    assert 'run "stack-intel dump symbols <name> --side frontend" once' in answer.fix
+    broken_index(runtime, "busy")
+    assert refs(runtime, "target", side="frontend").cause == "engine_busy"
+
+
+def test_a_call_waits_for_another_analysis_no_longer_than_its_deadline(
+    fresh: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = runtime_of(fresh())
+    assert refs(runtime, "target").status == "proven"
+    holding, done = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with runtime._lock:
+            holding.set()
+            done.wait(10)
+
+    other = threading.Thread(target=hold)
+    other.start()
+    assert holding.wait(5)
+    monkeypatch.setattr(nav_python, "DEADLINE_S", 0.2)
+    began = time.monotonic()
+    answer = refs(runtime, "target")
+    waited = time.monotonic() - began
+    done.set()
+    other.join()
+    assert (answer.status, answer.cause) == ("not_proven", "engine_busy") and 0.2 <= waited < 2
+    assert answer.detail == "busy: another analysis of this repository ran for the whole 0.2 s; no file was read"
+    assert not complete(answer) and "again" in answer.fix
+    monkeypatch.setattr(nav_python, "DEADLINE_S", 10.0)
+    assert refs(runtime, "target").status == "proven"
+
+
+def test_the_toolchain_is_found_whatever_options_the_caller_runs_node_with(
+    fresh: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = fresh()
+    monkeypatch.setenv("NODE_OPTIONS", "--require /nonexistent/preload.cjs")
+    monkeypatch.setenv("BUN_OPTIONS", "--preload /nonexistent/preload.cjs")
+    assert ts_bridge.find_toolchain(root).available
+    assert refs(runtime_of(root), "target").status == "proven"
 
 
 _NEVER_ANSWERS_AND_STAYS_BUSY = r"""

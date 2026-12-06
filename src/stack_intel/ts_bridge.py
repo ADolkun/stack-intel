@@ -23,7 +23,10 @@ import shutil
 import signal
 import subprocess
 import threading
-from collections.abc import Callable, Mapping
+import time
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -62,6 +65,9 @@ MIN_TYPESCRIPT = (7, 1)
 RUNTIME_PROBE_TIMEOUT_S = 5.0
 FACTS_TIMEOUT_S = 120.0
 ROUTES_TIMEOUT_S = 180.0
+# Each helper starts a compiler that uses every core and some hundred megabytes, so no more than
+# this many run at once in one process, whatever their mode.
+MAX_HELPERS = 2
 # Variables a runtime reads its own options, preloads and module paths from. A helper started
 # without them answers the same however the process that asked was launched.
 RUNTIME_OPTION_PREFIXES = ("NODE_", "TS_NODE_", "BUN_", "TSC_", "TSS_", "TSGO_")
@@ -94,7 +100,7 @@ ProblemCode = Literal[
 RuntimeKind = Literal["node", "bun"]
 Installer = Literal["npm", "bun"]
 HelperMode = Literal["facts", "routes", "nav"]
-HelperStep = Literal["start", "write request", "timeout", "exit", "decode output", "protocol"]
+HelperStep = Literal["start", "write request", "busy", "timeout", "exit", "decode output", "protocol"]
 
 # subprocess.CREATE_NO_WINDOW exists only on Windows; the value is fixed by the Win32 API.
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
@@ -372,6 +378,7 @@ def _run_runtime_probe(
             cwd=str(NEUTRAL_DIR),
             check=False,
             creationflags=_creationflags(),
+            env=neutral_environment(),
         )
     except _RUN_ERRORS as exc:
         return failed(f"it could not be run: {type(exc).__name__}: {exc}")
@@ -783,6 +790,23 @@ def _kill_session(proc: subprocess.Popen[bytes]) -> None:
         pass
 
 
+_slots = threading.BoundedSemaphore(MAX_HELPERS)
+_deadline: ContextVar[float | None] = ContextVar("stack_intel_helper_deadline", default=None)
+
+
+@contextmanager
+def helper_deadline(at: float) -> Generator[None]:
+    """Inside the block, a helper this thread runs must be done by ``at`` (``time.monotonic``): the
+    wait for one of the ``MAX_HELPERS`` slots and the run both end there, the first as a
+    ``HelperError`` at step ``busy`` and the second at step ``timeout``. Without it a helper waits
+    for a slot as long as it takes, and then has its own timeout."""
+    token = _deadline.set(at)
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
+
+
 def run_helper(
     toolchain: Toolchain,
     mode: HelperMode,
@@ -794,7 +818,8 @@ def run_helper(
     """Run one helper batch and return its parsed response.
 
     ``protocol``, ``mode`` and ``typescript_dir`` are filled in from the
-    arguments. The helper gets ``neutral_environment``. Raises
+    arguments. The helper gets ``neutral_environment`` and one of the
+    ``MAX_HELPERS`` slots (``helper_deadline`` bounds the wait for it). Raises
     ``ToolchainUnavailable`` when the toolchain is not available and
     ``HelperError`` naming the failed step otherwise.
     """
@@ -806,7 +831,18 @@ def run_helper(
         data = json.dumps(payload, ensure_ascii=True).encode("ascii")
     except _ENCODE_ERRORS as exc:
         raise HelperError(mode, "write request", f"{type(exc).__name__}: {exc}") from exc
+    until = _deadline.get()
+    asked = time.monotonic()
+    held = False
     try:
+        held = _slots.acquire(timeout=None if until is None else max(until - asked, 0.0))
+        if not held:
+            waited = time.monotonic() - asked
+            raise HelperError(
+                mode, "busy", f"waited {waited:.1f} s for one of the {MAX_HELPERS} helpers that run at once"
+            )
+        if until is not None:
+            timeout_s = min(timeout_s, max(until - time.monotonic(), 0.01))
         proc = run(
             [*toolchain.runtime_argv(), str(HELPER)],
             input=data,
@@ -816,9 +852,12 @@ def run_helper(
             env=neutral_environment(),
         )
     except subprocess.TimeoutExpired as exc:
-        raise HelperError(mode, "timeout", f"no response within {timeout_s:g} s") from exc
+        raise HelperError(mode, "timeout", f"no response within {timeout_s:.3g} s") from exc
     except _RUN_ERRORS as exc:
         raise HelperError(mode, "start", f"{toolchain.runtime}: {type(exc).__name__}: {exc}") from exc
+    finally:
+        if held:
+            _slots.release()
     stdout: bytes = proc.stdout or b""
     _check_exit(mode, toolchain.runtime_kind, proc.returncode, stdout, proc.stderr or b"")
     return _parse_response(mode, stdout)
