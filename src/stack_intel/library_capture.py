@@ -20,7 +20,8 @@ app (``format: 1``); the analysis reads it without running anything.
   handler of installed code has ``library`` (distribution, file, line). Beside
   them: ``redirect_slashes``, ``mounts`` (each application mounted that is not a
   FastAPI app, by path and class name), ``inputs``, the digest of everything
-  that can change the table, which tells whether it is still fresh, and what
+  that can change the table, which tells whether it is still fresh, with
+  ``input_ids``, the git blob id of each file it reads whole, and what
   else the import read that the digest covers: ``input_files``, the repository
   files outside ``backend.root``; ``input_dirs``, the repository directories it
   listed (``.`` for the root), by the names git lists in each; ``entry_points``,
@@ -138,6 +139,8 @@ class AppMount(TypedDict):
 
 class AppRoutes(TypedDict):
     inputs: str
+    # The blob id of each repository file the digest reads whole, so a stale table can say which changed.
+    input_ids: NotRequired[dict[str, str]]
     # Repository files outside backend.root the import read; their content is part of `inputs`.
     input_files: NotRequired[list[str]]
     # Repository directories the import listed; the names git lists in each are part of `inputs`.
@@ -408,7 +411,7 @@ def _app_mount(value: object, where: str) -> AppMount:
     return {"path": data["path"], "app": _text(data["app"], f"{where}.app")}
 
 
-_READ_KEYS = ("input_files", "input_dirs", "entry_points")
+_READ_KEYS = ("input_ids", "input_files", "input_dirs", "entry_points")
 
 
 def _repository_paths(data: dict, key: str) -> list[str]:
@@ -435,6 +438,11 @@ def _app_routes(value: object) -> AppRoutes:
             for k, item in enumerate(_items(data["mounts"], "app_routes.mounts"))
         ],
     }
+    if "input_ids" in data:
+        ids = data["input_ids"]
+        if not isinstance(ids, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in ids.items()):
+            raise _fail("app_routes.input_ids", "must map repository paths to blob ids")
+        table["input_ids"] = dict(ids)
     if "input_files" in data:
         table["input_files"] = _repository_paths(data, "input_files")
     if "input_dirs" in data:

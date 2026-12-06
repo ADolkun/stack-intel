@@ -62,6 +62,7 @@ from stack_intel.terminal import printable
 if TYPE_CHECKING:
     from stack_intel.backend_model import BackendModel
     from stack_intel.cli import Context
+    from stack_intel.repo_files import RepoFiles
     from stack_intel.result_types import DiResult
 
 
@@ -395,7 +396,9 @@ def _app_route(row: Mapping[str, Any], method: str) -> library_capture.AppRoute:
     return route
 
 
-def _route_table(result: Mapping[str, Any], inputs: str, recorded: app_routes.Recorded) -> library_capture.AppRoutes:
+def _route_table(
+    result: Mapping[str, Any], inputs: app_routes.Inputs, recorded: app_routes.Recorded
+) -> library_capture.AppRoutes:
     """The ``app_routes`` table of the oracle's ``--routes-only`` dump, in dispatch order."""
     ordered: list[tuple[tuple[int, int, int], library_capture.AppRoute]] = []
     mounts: list[library_capture.AppMount] = [
@@ -413,7 +416,8 @@ def _route_table(result: Mapping[str, Any], inputs: str, recorded: app_routes.Re
         for method in methods:
             ordered.append(((row["order"], 0, index), _app_route(row, method)))
     return {
-        "inputs": inputs,
+        "inputs": inputs.digest,
+        "input_ids": inputs.ids,
         "input_files": list(recorded.files),
         "input_dirs": list(recorded.dirs),
         "entry_points": list(recorded.projects),
@@ -435,10 +439,11 @@ def capture_app_routes(
     staged as it is in the work tree."""
     from stack_intel.repo_files import RepoFilesError, list_repo_files
 
-    def work_tree(recorded: app_routes.Recorded) -> tuple[app_routes.WorkTree, str]:
+    def work_tree(recorded: app_routes.Recorded) -> tuple[RepoFiles, app_routes.Inputs]:
         try:
-            tree = app_routes.WorkTree(repo_root, list_repo_files(repo_root).files)
-            return tree, app_routes.inputs_digest(backend, capture_config, python, tree, recorded)
+            files = list_repo_files(repo_root)
+            tree = app_routes.WorkTree(repo_root, files.files)
+            return files, app_routes.inputs_digest(backend, capture_config, python, tree, recorded)
         except (RepoFilesError, app_routes.InputsUnknown) as exc:
             raise CaptureError(str(exc)) from exc
 
@@ -461,7 +466,10 @@ def capture_app_routes(
         result = runner.run_oracle(python, arguments, dict(capture_config.env))
     except runner.OracleRunError as exc:
         raise CaptureError(str(exc)) from exc
-    reads = app_routes.import_reads(repo_root, result["reads"], tree.files)
+    try:
+        reads = app_routes.import_reads(repo_root, result["reads"], tree.files, tree.ignored)
+    except RepoFilesError as exc:
+        raise CaptureError(str(exc)) from exc
     if reads.refused:
         raise CaptureError(
             "the import read what the table's digest cannot cover, so a change to it could not make the table "
@@ -476,7 +484,7 @@ def capture_app_routes(
         tuple(sorted(rel for rel in reads.files if rel not in under_root)), reads.dirs, reads.projects
     )
     after, digest = work_tree(recorded)
-    if work_tree(app_routes.Recorded())[1] != before or app_routes.listings(
+    if work_tree(app_routes.Recorded())[1].digest != before.digest or app_routes.listings(
         after.files, reads.dirs
     ) != app_routes.listings(tree.files, reads.dirs):
         raise changed
@@ -600,8 +608,10 @@ def unstaged(
     """Which of ``rels`` and of the directories ``dirs`` the work tree holds otherwise than the index:
     an unstaged edit or deletion, a file git does not track, or other names listed in a directory."""
     found: list[str] = []
-    for rel in sorted(set(rels)):
-        if rel in index.changed:
+    rels = sorted(set(rels))
+    changed = index.differing(rels)
+    for rel in rels:
+        if rel in changed:
             found.append(rel)
         elif rel in visible and rel not in index.files:
             submodule = index.submodule_of(rel)

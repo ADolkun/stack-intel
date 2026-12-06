@@ -18,7 +18,7 @@ import subprocess
 import sys
 import sysconfig
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -408,6 +408,50 @@ def test_if_stale_refuses_a_stale_table_while_an_input_differs_from_the_index(re
     assert (repo / CAPTURE_FILE).read_bytes() == committed
 
 
+def test_if_stale_captures_again_when_an_input_only_changed_its_mode(repo: Path) -> None:
+    capture_and_commit(repo)
+    write(repo, "backend/pkg/api.py", ROUTE_EDIT)
+    test_verify.git(repo, "add", "-A")
+    (repo / "backend/pkg/server.py").chmod(0o755)
+    code, out, err = run_capture(repo, "--if-stale")
+    assert code == 0 and out.startswith("capture: wrote"), err
+
+
+def captured_then_cloned_check(repo: Path, tmp_path: Path) -> None:
+    """Captures, commits, and checks the table in a clone, where git checks the files out afresh."""
+    capture_and_commit(repo)
+    assert run_capture(repo, "--if-stale")[1].endswith("(its staged inputs are unchanged)\n")
+    test_verify.git(repo, "commit", "-q", "-m", "routes")
+    clean = tmp_path / "clean"
+    test_verify.git(repo, "clone", "-q", str(repo), str(clean))
+    write(clean, "backend/.venv/pyvenv.cfg", f"version_info = {interpreter_version()}\n")
+    code, out, err = run_capture(clean, "--check")
+    assert code == 0, out + err
+    assert route_verdicts(clean)["GET /api/items"][0] == "ok"
+
+
+def test_a_table_captured_with_crlf_checkouts_is_fresh_in_a_clone(repo: Path, tmp_path: Path) -> None:
+    write(repo, ".gitattributes", "*.py text eol=crlf\n")
+    test_verify.git(repo, "add", "--renormalize", ".")
+    captured_then_cloned_check(repo, tmp_path)
+    assert b"\r\n" in (tmp_path / "clean/backend/pkg/api.py").read_bytes()
+
+
+def test_a_table_captured_through_a_clean_filter_is_fresh_in_a_clone(repo: Path, tmp_path: Path) -> None:
+    write(repo, ".gitattributes", "*.py filter=strip-local\n")
+    test_verify.git(repo, "config", "filter.strip-local.clean", "grep -v '# local only'")
+    write(repo, "backend/pkg/api.py", API + "# local only\n")
+    captured_then_cloned_check(repo, tmp_path)
+    assert b"# local only" not in (tmp_path / "clean/backend/pkg/api.py").read_bytes()
+
+
+def test_a_table_captured_with_autocrlf_is_fresh_in_a_clone(repo: Path, tmp_path: Path) -> None:
+    test_verify.git(repo, "config", "core.autocrlf", "true")
+    write(repo, "backend/pkg/api.py", API.replace("\n", "\r\n"))
+    captured_then_cloned_check(repo, tmp_path)
+    assert b"\r\n" not in (tmp_path / "clean/backend/pkg/api.py").read_bytes()
+
+
 def test_if_stale_refuses_a_partly_staged_input(repo: Path) -> None:
     capture_and_commit(repo)
     # What `git add -p` leaves: one hunk staged, the next one only in the work tree.
@@ -617,7 +661,7 @@ def test_the_reads_are_sorted_into_inputs_refusals_and_what_is_not_an_input(tmp_
         interpreters=[str(repo / "backend/.venv"), "/opt/python"],
         private=["/private/tmp/run/tmp"],
     )
-    found = app_routes.import_reads(repo, reads, frozenset({"backend/app.py", "shared/x.py"}))
+    found = app_routes.import_reads(repo, reads, frozenset({"backend/app.py", "shared/x.py"}), nothing_ignored)
     assert found.files == {
         "backend/app.py": f"sha of {repo}/backend/app.py",
         "shared/x.py": f"sha of {repo}/shared/x.py",
@@ -638,7 +682,7 @@ def test_a_repository_under_an_interpreter_prefix_is_still_the_repository(tmp_pa
         libraries=[f"{usr}/lib/python3.11", f"{usr}/local/lib/python3.11/dist-packages"],
         interpreters=[usr],
     )
-    found = app_routes.import_reads(repo, reads, frozenset({"pkg/api.py"}))
+    found = app_routes.import_reads(repo, reads, frozenset({"pkg/api.py"}), nothing_ignored)
     assert found.files == {"pkg/api.py": f"sha of {repo}/pkg/api.py"}
     assert found.refused == (
         "notes.txt (git ignores it)",
@@ -646,7 +690,8 @@ def test_a_repository_under_an_interpreter_prefix_is_still_the_repository(tmp_pa
     )
     # An app deployed under an operating-system directory is still read as the repository.
     deployed = PurePosixPath("/usr/lib/app")
-    found = app_routes.import_reads(Path(deployed), reads_of([str(deployed / "pkg/api.py")]), frozenset({"pkg/api.py"}))
+    reads = reads_of([str(deployed / "pkg/api.py")])
+    found = app_routes.import_reads(Path(deployed), reads, frozenset({"pkg/api.py"}), nothing_ignored)
     assert found.files == {"pkg/api.py": "sha of /usr/lib/app/pkg/api.py"}
 
 
@@ -662,27 +707,46 @@ def test_a_path_is_excluded_as_opened_or_as_its_realpath_and_in_the_repository_b
         ],
         libraries=[site],
     )
-    found = app_routes.import_reads(repo, reads, frozenset({"alias.py", "pkg/api.py"}))
+    found = app_routes.import_reads(repo, reads, frozenset({"alias.py", "pkg/api.py"}), nothing_ignored)
     assert found.files == {"pkg/api.py": f"sha of {repo}/pkg/api.py"}
     assert found.refused == (f"{repo}/linked.txt (read, a link to /srv/data/secret.txt, outside the repository)",)
 
 
-def test_a_listed_directory_is_refused_outside_the_repository_or_when_git_ignores_what_it_holds(
+def nothing_ignored(paths: Iterable[str]) -> frozenset[str]:
+    return frozenset()
+
+
+def test_a_listed_directory_is_refused_outside_the_repository_or_when_git_ignores_a_name_in_it(
     tmp_path: Path,
 ) -> None:
     repo = (tmp_path / "repo").resolve()
-    for rel in ("plugins/a.py", "build/out.txt", "empty/"):
-        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
-        if not rel.endswith("/"):
-            (repo / rel).write_text("", encoding="utf-8")
+    (repo / "pages" / "drafts").mkdir(parents=True)
     site = "/opt/python/lib/python3.14/site-packages"
-    listed = [str(repo), str(repo / "plugins"), str(repo / "build"), str(repo / "empty"), str(repo / "absent"), site]
-    reads = reads_of([], dirs=[{"path": d, "opened": d} for d in [*listed, "/srv/plugins"]], libraries=[site])
-    found = app_routes.import_reads(repo, reads, frozenset({"plugins/a.py"}))
-    assert found.dirs == (".", "absent", "empty", "plugins")
+
+    def listed(rel: str, names: list[str] | None) -> dict[str, Any]:
+        path = str(repo / rel) if rel != "." else str(repo)
+        return {"path": path, "opened": path, "names": names}
+
+    dirs = [
+        listed(".", ["pages", ".git"]),
+        listed("pages", ["a.md", "beta.md", "drafts", "__pycache__", "empty"]),
+        listed("absent", []),
+        {"path": site, "opened": site, "names": None},
+        {"path": "/srv/plugins", "opened": "/srv/plugins", "names": None},
+    ]
+    asked: list[str] = []
+
+    def ignored(paths: Iterable[str]) -> frozenset[str]:
+        asked.extend(paths)
+        return frozenset({"pages/beta.md", "pages/drafts/"}) & set(asked)
+
+    found = app_routes.import_reads(repo, reads_of([], dirs=dirs, libraries=[site]), frozenset({"pages/a.md"}), ignored)
+    assert found.dirs == (".", "absent", "pages")
+    assert sorted(asked) == [".git", "pages/beta.md", "pages/drafts/", "pages/empty"]
     assert found.refused == (
-        "build/ (listed, and git ignores what it holds)",
         "/srv/plugins (listed, outside the repository)",
+        "pages/beta.md (in a listed directory, and git ignores it; move it out or stop ignoring it)",
+        "pages/drafts (in a listed directory, and git ignores it; move it out or stop ignoring it)",
     )
 
 
@@ -820,6 +884,17 @@ def test_a_glob_of_data_files_under_the_root_is_an_input(repo: Path) -> None:
     assert captured(repo)["input_dirs"] == ["backend/pkg/routes"]
     write(repo, "backend/pkg/routes/two.yaml", "two\n")
     assert_stale(repo)
+
+
+def test_an_ignored_file_in_a_listed_directory_refuses_the_capture(repo: Path) -> None:
+    write(repo, ".gitignore", ".venv/\n*.local.yaml\n")
+    write(repo, "backend/pkg/server.py", GLOB_LOADER)
+    write(repo, "backend/pkg/routes/one.yaml", "one\n")
+    write(repo, "backend/pkg/routes/beta.local.yaml", "beta\n")
+    code, _, err = run_capture(repo)
+    assert code == 2
+    assert "backend/pkg/routes/beta.local.yaml (in a listed directory, and git ignores it" in err
+    assert not (repo / CAPTURE_FILE).exists()
 
 
 def test_an_import_lists_no_directory_of_its_own(repo: Path) -> None:
@@ -1101,6 +1176,21 @@ def test_a_new_untracked_python_file_under_the_root_makes_the_table_stale(repo: 
     capture_and_commit(repo)
     write(repo, "backend/sitecustomize.py", "")
     assert_stale(repo)
+
+
+def test_a_stale_table_names_the_inputs_that_changed(repo: Path) -> None:
+    capture_and_commit(repo)
+    write(repo, "backend/pkg/api.py", API + "# edited\n")
+    write(repo, "backend/pkg/new.py", "")
+    (repo / "backend/pkg/__init__.py").unlink()
+    detail = route_verdicts(repo)["GET /api/items"][1] or ""
+    assert (
+        "(backend/pkg/__init__.py (removed), backend/pkg/api.py, backend/pkg/new.py (untracked) changed since" in detail
+    )
+    write(repo, "backend/pkg/more.py", "")
+    assert "backend/pkg/more.py (untracked) and 1 more changed since" in (
+        route_verdicts(repo)["GET /api/items"][1] or ""
+    )
 
 
 def test_an_ignored_python_file_does_not_make_the_table_stale(repo: Path) -> None:

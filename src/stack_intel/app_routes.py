@@ -5,18 +5,20 @@
 ``app_routes`` key, with ``inputs``: a digest of everything that can change the
 table while the table's own text stays the same:
 
-- the content of every ``.py`` file under ``backend.root`` that git lists
-  (tracked, or untracked and not ignored), read from the work tree, so an
-  unstaged edit counts, and what else in the repository the import read
-  (``Recorded``): every other git-visible file (``input_files``: a module
-  reached through ``PYTHONPATH``, a data file), the names git lists in each
-  directory it listed (``input_dirs``), and, for each repository project whose
-  installed metadata it read (``entry_points``, by directory), the entry-point
-  tables its ``pyproject.toml`` declares statically, or else the whole of its
-  ``pyproject.toml``, ``setup.cfg`` and ``setup.py``. A capture whose import read or listed what the digest
-  cannot cover (what git ignores, or what lies outside the repository and the
-  places ``import_reads`` leaves out) is refused;
-- the content of ``backend.lock``;
+- every ``.py`` file under ``backend.root`` that git lists (tracked, or
+  untracked and not ignored), read from the work tree, so an unstaged edit
+  counts, and what else in the repository the import read (``Recorded``):
+  every other git-visible file (``input_files``: a module reached through
+  ``PYTHONPATH``, a data file), the names git lists in each directory it listed
+  (``input_dirs``), and, for each repository project whose installed metadata
+  it read (``entry_points``, by directory), the entry-point tables its
+  ``pyproject.toml`` declares statically, or else the whole of its
+  ``pyproject.toml``, ``setup.cfg`` and ``setup.py``. Each file counts by the
+  blob id git would store for it (``blob_ids``), so its eol and clean-filter
+  attributes and its mode do not. A capture whose import read or listed what
+  the digest cannot cover (what git ignores, or what lies outside the
+  repository and the places ``import_reads`` leaves out) is refused;
+- ``backend.lock``, by its blob id;
 - ``app``, ``package`` and the ``[backend.capture] env`` names and values;
 - the capture interpreter's ``major.minor`` version, read from its
   ``pyvenv.cfg`` without starting it;
@@ -40,7 +42,7 @@ import hashlib
 import json
 import posixpath
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -59,7 +61,7 @@ from stack_intel.library_capture import AppRoute, AppRoutes, CaptureFormatError,
 from stack_intel.problems import Problem
 
 # Part of the digest: a change to what the table records or how it is read makes every older table stale.
-SCHEMA = 3
+SCHEMA = 4
 STAGE = "captured routes"
 FIX = "run stack-intel capture"
 
@@ -213,14 +215,42 @@ def entry_point_tables(content: bytes) -> str | None:
     return json.dumps({name: project.get(name, {}) for name in _ENTRY_POINT_TABLES}, sort_keys=True)
 
 
+def blob_ids(repo_root: Path, rels: Sequence[str]) -> dict[str, str]:
+    """The blob id git would store for each of ``rels`` that is a file in the work tree, followed through
+    symlinks as the import reads it, after the path's attributes (eol, clean filters, LFS) apply: one
+    ``git hash-object`` process. Raises ``InputsUnknown``."""
+    from stack_intel import git_history
+
+    present = [rel for rel in rels if (repo_root / rel).is_file()]
+    if not present:
+        return {}
+    if odd := [rel for rel in present if "\n" in rel]:
+        raise InputsUnknown(f"{odd[0]!r} holds a newline, which git hash-object cannot be given")
+    paths = "".join(f"{rel}\n" for rel in present).encode("utf-8", "surrogateescape")
+    code, out = git_history.git_bytes(repo_root, "hash-object", "--stdin-paths", stdin=paths)
+    ids = out.decode("ascii", "replace").split()
+    if code != 0 or len(ids) != len(present):
+        raise InputsUnknown("git hash-object could not hash the work tree's inputs")
+    return dict(zip(present, ids, strict=True))
+
+
 class Snapshot:
-    """The files a digest reads: those of the work tree git lists (``WorkTree``) or the staged ones (``Index``)."""
+    """The files a digest reads: those of the work tree git lists (``WorkTree``) or the staged ones (``Index``),
+    each by the blob id git stores for it, so a clean file has the same id on both sides and in a clone."""
 
     files: frozenset[str]
+
+    def ids(self, rels: Sequence[str]) -> dict[str, str]:
+        """The blob id of each of ``rels`` this snapshot holds. Raises ``InputsUnknown``."""
+        raise NotImplementedError
 
     def read(self, rels: Sequence[str]) -> dict[str, bytes]:
         """The content of each of ``rels`` this snapshot holds. Raises ``InputsUnknown``."""
         raise NotImplementedError
+
+    def untracked(self, rels: Sequence[str]) -> frozenset[str]:
+        """Which of ``rels`` git does not track."""
+        return frozenset()
 
 
 class WorkTree(Snapshot):
@@ -228,10 +258,12 @@ class WorkTree(Snapshot):
         self.repo_root = repo_root
         self.files = frozenset(files)
 
+    def ids(self, rels: Sequence[str]) -> dict[str, str]:
+        return blob_ids(self.repo_root, rels)
+
     def read(self, rels: Sequence[str]) -> dict[str, bytes]:
         found: dict[str, bytes] = {}
         for rel in rels:
-            # Followed through symlinks, as the import reads it.
             try:
                 found[rel] = (self.repo_root / rel).read_bytes()
             except FileNotFoundError:
@@ -240,10 +272,17 @@ class WorkTree(Snapshot):
                 raise InputsUnknown(f"{rel} cannot be read ({type(exc).__name__})") from exc
         return found
 
+    def untracked(self, rels: Sequence[str]) -> frozenset[str]:
+        from stack_intel import git_history
+
+        code, out = git_history.git_bytes(self.repo_root, "ls-files", "-z", "--", *rels)
+        tracked = {item.decode("utf-8", "surrogateescape") for item in out.split(b"\0") if item}
+        return frozenset(rel for rel in rels if rel not in tracked) if code == 0 else frozenset()
+
 
 class Index(Snapshot):
-    """The staged files of the repository (not of its submodules: ``gitlinks``), with ``changed``, the
-    tracked files whose work-tree content differs from the index."""
+    """The staged files of the repository (not of its submodules: ``gitlinks``), by the blob ids
+    ``git ls-files -s`` gives."""
 
     def __init__(self, repo_root: Path) -> None:
         from stack_intel import git_history
@@ -252,7 +291,7 @@ class Index(Snapshot):
         code, out = git_history.git_bytes(repo_root, "ls-files", "-s", "-z")
         if code != 0:
             raise InputsUnknown("git could not list the index")
-        files: set[str] = set()
+        blobs: dict[str, str] = {}
         gitlinks: set[str] = set()
         self.links: set[str] = set()
         self.unmerged: set[str] = set()
@@ -260,46 +299,66 @@ class Index(Snapshot):
             meta, _, name = record.partition(b"\t")
             if not name:
                 continue
-            mode, _, stage = meta.decode("ascii").split(" ")
+            mode, blob, stage = meta.decode("ascii").split(" ")
             rel = name.decode("utf-8", "surrogateescape")
             if mode == "160000":
                 gitlinks.add(rel)
                 continue
-            files.add(rel)
+            blobs[rel] = blob
             if mode == "120000":
                 self.links.add(rel)
             if stage != "0":
                 self.unmerged.add(rel)
-        self.files = frozenset(files)
+        self.blobs = blobs
+        self.files = frozenset(blobs)
         self.gitlinks = frozenset(gitlinks)
-        code, out = git_history.git_bytes(repo_root, "diff", "--name-only", "-z", "--no-renames")
-        if code != 0:
-            raise InputsUnknown("git could not compare the work tree with the index")
-        self.changed = frozenset(item.decode("utf-8", "surrogateescape") for item in out.split(b"\0") if item)
 
     def submodule_of(self, rel: str) -> str | None:
         return next((link for link in sorted(self.gitlinks) if rel.startswith(link + "/")), None)
 
-    def read(self, rels: Sequence[str]) -> dict[str, bytes]:
-        from stack_intel import git_history
-
+    def _staged(self, rels: Sequence[str]) -> list[str]:
         staged = [rel for rel in rels if rel in self.files]
         for rel in staged:
             if rel in self.links:
                 raise InputsUnknown(f"{rel} is a symbolic link, whose target the index does not hold")
             if rel in self.unmerged:
                 raise InputsUnknown(f"{rel} is unmerged")
+        return staged
+
+    def ids(self, rels: Sequence[str]) -> dict[str, str]:
+        return {rel: self.blobs[rel] for rel in self._staged(rels)}
+
+    def read(self, rels: Sequence[str]) -> dict[str, bytes]:
+        from stack_intel import git_history
+
+        staged = self._staged(rels)
         found = git_history.blob_contents(self.repo_root, "", staged)
         if lost := [rel for rel in staged if rel not in found]:
             raise InputsUnknown(f"git could not read the staged {lost[0]}")
         return found
 
+    def differing(self, rels: Iterable[str]) -> frozenset[str]:
+        """Which of ``rels``, staged, the work tree holds otherwise: edited or deleted. A change of mode
+        alone is not one."""
+        staged = sorted({rel for rel in rels if rel in self.blobs})
+        work = blob_ids(self.repo_root, staged)
+        return frozenset(rel for rel in staged if work.get(rel) != self.blobs[rel])
+
+
+@dataclass(frozen=True)
+class Inputs:
+    """``digest``, of everything that can change the table, and ``ids``, the blob id of each file it reads
+    whole, so that a stale table can say which changed."""
+
+    digest: str
+    ids: dict[str, str]
+
 
 def inputs_digest(
     backend: BackendConfig, capture: CaptureConfig, python: Path, tree: Snapshot, recorded: Recorded = Recorded()
-) -> str:
-    """The digest of everything that can change the table, with ``python`` as the capture interpreter,
-    the files read from ``tree`` and ``recorded`` what else the import read. Raises ``InputsUnknown``."""
+) -> Inputs:
+    """What can change the table, with ``python`` as the capture interpreter, the files read from ``tree``
+    and ``recorded`` what else the import read. Raises ``InputsUnknown``."""
     digest = hashlib.sha256(usedforsecurity=False)
 
     def add(*parts: str | bytes) -> None:
@@ -318,9 +377,11 @@ def inputs_digest(
     }
     if bare := [project for project, found in metadata.items() if not found]:
         raise InputsUnknown(f"the installed project {bare[0]}, whose metadata the import read, has no file git lists")
-    project_files = [rel for found in metadata.values() for rel in found]
-    content = tree.read([*lock, *sources, *recorded.files, *project_files])
-    if lost := [rel for rel in (*sources, *recorded.files, *project_files) if rel not in content]:
+    pyprojects = [metadata_sources(project)[0] for project in metadata]
+    tables = {rel: entry_point_tables(content) for rel, content in tree.read(pyprojects).items()}
+    whole = [rel for project, found in metadata.items() for rel in found if tables.get(found[0]) is None]
+    ids = tree.ids([*lock, *sources, *recorded.files, *whole])
+    if lost := [rel for rel in (*sources, *recorded.files, *whole) if rel not in ids]:
         raise InputsUnknown(f"{lost[0]} is listed by git but does not exist")
 
     add("schema", str(SCHEMA), "app", backend.app, "package", backend.package)
@@ -328,23 +389,33 @@ def inputs_digest(
         add("env", name, value)
     add("python", interpreter_version(python))
     for rel in lock:
-        add("lock", rel, content.get(rel, b"\0absent"))
+        add("lock", rel, ids.get(rel, "absent"))
     for rel in sources:
-        add("source", rel, content[rel])
+        add("source", rel, ids[rel])
     for rel in recorded.files:
-        add("read", rel, content[rel])
+        add("read", rel, ids[rel])
     for directory, names in listings(tree.files, recorded.dirs).items():
         add("listing", directory, *names)
     for project, found in metadata.items():
-        pyproject = metadata_sources(project)[0]
-        tables = entry_point_tables(content[pyproject]) if pyproject in content else None
-        if tables is not None:
-            add("entry points", project, tables)
+        if (static := tables.get(found[0])) is not None:
+            add("entry points", project, static)
         else:
             # Entry points from a build backend's own table or setup script: any edit of their sources counts.
             for rel in found:
-                add("metadata", rel, content[rel])
-    return digest.hexdigest()
+                add("metadata", rel, ids[rel])
+    return Inputs(digest.hexdigest(), dict(sorted(ids.items())))
+
+
+def changed_inputs(before: Mapping[str, str], now: Mapping[str, str], tree: Snapshot) -> str:
+    """The files whose blob id differs between ``before`` and ``now``: the first three, then how many more."""
+    changed = sorted(rel for rel in {*before, *now} if before.get(rel) != now.get(rel))
+    shown = changed[:3]
+    untracked = tree.untracked([rel for rel in shown if rel in now]) if shown else frozenset()
+    named = [
+        f"{rel} (untracked)" if rel in untracked else f"{rel} (removed)" if rel not in now else rel for rel in shown
+    ]
+    more = f" and {len(changed) - 3} more" if len(changed) > 3 else ""
+    return ", ".join(named) + more
 
 
 # The operating system's own files (a platform version, the MIME types table, the time zones) are the machine's.
@@ -365,12 +436,19 @@ class ImportReads:
     refused: tuple[str, ...]
 
 
-def import_reads(repo_root: Path, reads: Mapping[str, Any], visible: AbstractSet[str]) -> ImportReads:
+def import_reads(
+    repo_root: Path,
+    reads: Mapping[str, Any],
+    visible: AbstractSet[str],
+    ignored: Callable[[Iterable[str]], AbstractSet[str]],
+) -> ImportReads:
     """Sorts the oracle's ``reads``. Whether a path is the repository's is told by its realpath, so a
     link in the repository to a file outside is outside; one inside an interpreter directory that lies
     in the repository (a project's ``.venv``) is the interpreter's. Outside the repository, only the
     interpreter's library directories, the private directories and the operating system's are not
-    inputs, whether the path as opened or its realpath lies in one."""
+    inputs, whether the path as opened or its realpath lies in one. A listed repository directory
+    holding a name git ignores (``ignored`` answers which) is refused, since the digest of its listing
+    cannot see that name come or go; ``__pycache__``, which Python writes, is not one."""
     root = PurePosixPath(repo_root.resolve())
     excluded = [PurePosixPath(p) for p in (*reads["libraries"], *reads["private"], *SYSTEM_DIRS)]
     interpreters = [PurePosixPath(p) for p in reads["interpreters"] if PurePosixPath(p).is_relative_to(root)]
@@ -398,15 +476,22 @@ def import_reads(repo_root: Path, reads: Mapping[str, Any], visible: AbstractSet
             files[rel] = item["sha256"]
         else:
             refused.append(f"{rel} (git ignores it)")
+    unlisted: list[str] = []
     for item in reads["dirs"]:
-        real = Path(item["path"])
-        rel = repository_path(PurePosixPath(real), PurePosixPath(item["opened"]), "listed")
+        rel = repository_path(PurePosixPath(item["path"]), PurePosixPath(item["opened"]), "listed")
         if rel is None:
             continue
-        if rel != "." and not listings(visible, [rel])[rel] and _holds_anything(real):
-            refused.append(f"{rel}/ (listed, and git ignores what it holds)")
-        else:
-            dirs.add(rel)
+        dirs.add(rel)
+        held = set(listings(visible, [rel])[rel])
+        for name in item.get("names") or ():
+            if name not in held and name != "__pycache__":
+                # A trailing slash asks git about a directory pattern (`build/`).
+                slash = "/" if (Path(item["path"]) / name).is_dir() else ""
+                unlisted.append((name if rel == "." else f"{rel}/{name}") + slash)
+    refused += [
+        f"{path.rstrip('/')} (in a listed directory, and git ignores it; move it out or stop ignoring it)"
+        for path in sorted(ignored(unlisted))
+    ]
     # A project outside the repository is installed code like any other: the lock pins it.
     for project in reads["projects"]:
         if PurePosixPath(project).is_relative_to(root):
@@ -416,13 +501,6 @@ def import_reads(repo_root: Path, reads: Mapping[str, Any], visible: AbstractSet
             else:
                 refused.append(f"{rel}/ (an installed project whose metadata files git does not list)")
     return ImportReads(files, tuple(sorted(dirs)), tuple(sorted(projects)), tuple(refused))
-
-
-def _holds_anything(directory: Path) -> bool:
-    try:
-        return any(directory.iterdir())
-    except OSError:
-        return False
 
 
 @dataclass(frozen=True)
@@ -545,11 +623,10 @@ def load(repo_root: Path, backend: BackendConfig, tree: Snapshot) -> CapturedApp
         current = inputs_digest(backend, capture, repo_root / capture.python, tree, Recorded.of(table))
     except InputsUnknown as exc:
         return stale(backend, f"the route capture cannot be shown fresh: {exc}")
-    if table["inputs"] != current:
-        return stale(
-            backend,
-            f"the route capture is stale (the code, lock, config or interpreter changed since {capture.file} was written)",
-        )
+    if table["inputs"] != current.digest:
+        changed = changed_inputs(table.get("input_ids", {}), current.ids, tree)
+        what = f"{changed} changed" if changed else "the config, the interpreter or a listed directory changed"
+        return stale(backend, f"the route capture is stale ({what} since {capture.file} was written)")
     versions = data["distributions"]
     return CapturedApp(
         backend.app,

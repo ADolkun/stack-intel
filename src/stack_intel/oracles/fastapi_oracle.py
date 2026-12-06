@@ -48,9 +48,10 @@ by what it wraps, a closure ``X.<locals>.Y`` by ``X``, and a lambda as
 plus ``versions``: the version of ``fastapi`` and of each distribution a handler
 is attributed to, and ``reads``: every file the import read (``files``, with
 the sha256 of those inside the repository as first read) and directory it
-listed (``dirs``), the interpreter's library directories and prefixes, the
-``private`` working and temporary directories, and the repository ``projects``
-whose installed metadata it read (``_Reads``).
+listed (``dirs``, with the names of each inside the repository), the
+interpreter's library directories and prefixes, the ``private`` working and
+temporary directories, and the repository ``projects`` whose installed metadata
+it read (``_Reads``).
 ``stack-intel capture`` records an app's route table with it.
 
 ``--capture`` imports the app like the first mode, and instead of the routes
@@ -763,7 +764,7 @@ class _Reads:
     def __init__(self, repo_root: Path) -> None:
         self.repo_root = repo_root
         self.files: dict[str, tuple[str, str | None]] = {}
-        self.dirs: dict[str, str] = {}
+        self.dirs: dict[str, tuple[str, list[str] | None]] = {}
         self.active = False
         self._local = threading.local()
 
@@ -797,8 +798,17 @@ class _Reads:
 
     def _add_dir(self, path: str) -> None:
         opened = os.path.abspath(path)
-        if opened not in self.dirs:
-            self.dirs[opened] = os.path.realpath(opened)
+        if opened in self.dirs:
+            return
+        real = os.path.realpath(opened)
+        names = None
+        # The names a repository directory holds, which the listing returns: an ignored one is not an input.
+        if Path(real).is_relative_to(self.repo_root):
+            try:
+                names = sorted(os.listdir(real))
+            except OSError:
+                names = []
+        self.dirs[opened] = (real, names)
 
     def _add_file(self, path: str) -> None:
         opened = os.path.abspath(path)
@@ -840,7 +850,9 @@ class _Reads:
                 {"path": real, "opened": opened, "sha256": digest}
                 for opened, (real, digest) in sorted(self.files.items())
             ],
-            "dirs": [{"path": real, "opened": opened} for opened, real in sorted(self.dirs.items())],
+            "dirs": [
+                {"path": real, "opened": opened, "names": names} for opened, (real, names) in sorted(self.dirs.items())
+            ],
             "libraries": _both_forms(libraries),
             "private": _both_forms(private),
             "interpreters": sorted({os.path.realpath(p) for p in interpreters}),
