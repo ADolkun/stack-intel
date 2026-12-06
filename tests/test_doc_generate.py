@@ -368,10 +368,10 @@ def test_a_base_class_in_the_same_or_another_tracked_module_gives_its_fields_fir
         ("class Settings(BaseSettings):\n    if X:\n        a: int = 1\n", "under a condition"),
         ("class Settings(BaseSettings):\n    a: int = 1\nSettings.b = 2\n", "outside its body"),
         ("class Settings(BaseSettings):\n    a: int = 1\nSettings = other()\n", "not bound exactly once"),
-        ("class Settings(Unknown):\n    a: int = 1\n", "Unknown is not bound exactly once"),
+        ("class Settings(Unknown):\n    a: int = 1\n", "the base class Unknown"),
         ("class Settings(BaseSettings):\n    pass\n", "has no fields"),
         ("class Other(BaseSettings):\n    a: int = 1\n", "not bound exactly once"),
-        ("class Settings(BaseSettings:\n", "could not be read as Python"),
+        ("class Settings(BaseSettings:\n", "could not be parsed as Python"),
     ],
     ids=[
         "decorator",
@@ -676,9 +676,9 @@ def test_a_class_that_customises_its_sources_is_unavailable(tmp_path: Path) -> N
     assert "settings_customise_sources" in reason(settings(tmp_path, source))
 
 
-def test_a_v1_style_inner_config_class_is_unavailable(tmp_path: Path) -> None:
+def test_a_pydantic_v1_settings_class_is_unavailable(tmp_path: Path) -> None:
     source = "from pydantic import BaseSettings\nclass Settings(BaseSettings):\n    a: int = 1\n    class Config:\n        env_prefix = 'X_'\n"
-    assert "inner Config" in reason(settings(tmp_path, source))
+    assert "pydantic v1 settings are not read" in reason(settings(tmp_path, source))
 
 
 # ── Input that is not UTF-8 never reaches the text ───────────────────────
@@ -710,7 +710,7 @@ def test_a_settings_module_that_is_not_utf8_is_unavailable(tmp_path: Path) -> No
         b"from pydantic_settings import BaseSettings\nclass Settings(BaseSettings):\n    a: str = 'Caf\xe9'\n"
     )
     src = Sources(tmp_path, repo_files_on_disk(tmp_path), ("", "src"))
-    assert "could not be read as Python" in reason(generate(region("settings", "class=app.config:Settings"), src))
+    assert "is not UTF-8" in reason(generate(region("settings", "class=app.config:Settings"), src))
 
 
 def test_an_env_file_that_is_not_utf8_makes_the_table_unavailable(tmp_path: Path) -> None:
@@ -892,6 +892,133 @@ def test_a_class_that_is_not_a_settings_class_is_not_read(tmp_path: Path) -> Non
         "ok.py": 'import os\nos.getenv("A")\n',
     }
     assert lines(env(tmp_path, files))[2:] == ["| `A` | `ok.py` |"]
+
+
+HEADER = "from pydantic_settings import BaseSettings\n"
+PLAIN = 'import os\nos.getenv("OK")\n'
+
+
+def test_a_settings_class_whose_base_lies_outside_under_is_read(tmp_path: Path) -> None:
+    files = {
+        "lib/__init__.py": "",
+        "lib/base.py": HEADER + "class Common(BaseSettings):\n    secret_key: str\n",
+        "app/__init__.py": "",
+        "app/sub/__init__.py": "",
+        "app/sub/conf.py": "from lib.base import Common\n\n\nclass AppConf(Common):\n    db_url: str\n",
+    }
+    assert lines(env(tmp_path, files, "under=app"))[2:] == [
+        "| `DB_URL` | `app/sub/conf.py` |",
+        "| `SECRET_KEY` | `app/sub/conf.py` |",
+    ]
+
+
+def test_a_base_settings_re_exported_through_a_package_is_followed(tmp_path: Path) -> None:
+    files = {
+        "app/__init__.py": "",
+        "app/core/__init__.py": "from pydantic_settings import BaseSettings\n",
+        "app/reexp.py": "from app.core import BaseSettings\n\n\nclass R(BaseSettings):\n    reexp_var: str\n",
+        "app/chain/__init__.py": "from .inner import *\n",
+        "app/chain/inner.py": "from app.core import BaseSettings as Base\n\n\nclass Chained(Base):\n    chained: int\n",
+        "app/viamod.py": "import app.core as core\n\n\nclass ViaModule(core.BaseSettings):\n    via_module: int\n",
+        "app/aliased.py": "from pydantic_settings import BaseSettings\nBase = BaseSettings\n\n\nclass A(Base):\n    aliased: int\n",
+    }
+    found = [line.split("|")[1].strip() for line in lines(env(tmp_path, files))[2:]]
+    assert found == ["`ALIASED`", "`CHAINED`", "`REEXP_VAR`", "`VIA_MODULE`"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        HEADER + "def get():\n    class Inner(BaseSettings):\n        token: str\n    return Inner()\n",
+        HEADER + "class Outer:\n    class Inner(BaseSettings):\n        token: str\n",
+        HEADER + "if True:\n    class Inner(BaseSettings):\n        token: str\n",
+        HEADER + "def get():\n    class Base(BaseSettings):\n        a: int\n    class Inner(Base):\n        b: int\n",
+    ],
+    ids=["function", "class", "compound-statement", "nested-chain"],
+)
+def test_a_settings_class_that_no_module_class_names_blocks_the_table_with_its_line(
+    tmp_path: Path, source: str
+) -> None:
+    found = reason(env(tmp_path, {"app/__init__.py": "", "app/nested.py": source, "ok.py": PLAIN}))
+    assert "app/nested.py:" in found and "is not at the top of its module" in found
+
+
+@pytest.mark.parametrize(
+    ("source", "why"),
+    [
+        (
+            "from pydantic import BaseSettings\n\n\nclass S(BaseSettings):\n    a: int\n",
+            "pydantic v1 settings are not read",
+        ),
+        ("import pydantic\n\n\nclass S(pydantic.BaseSettings):\n    a: int\n", "pydantic v1 settings are not read"),
+        ("from pydantic.v1 import BaseSettings\n\n\nclass S(BaseSettings):\n    a: int\n", "pydantic v1"),
+        (
+            "from shapes import make\nfrom pydantic_settings import BaseSettings\n\n\nclass S(make(BaseSettings)):\n    a: int\n",
+            "cannot be resolved",
+        ),
+        ("def build():\n    return object\n\n\nclass S(build()):\n    a: int\n", "cannot be resolved"),
+        ("class S(*bases):\n    a: int\n", "cannot be resolved"),
+        ("class S(Missing):\n    a: int\n", "Missing is not bound"),
+        ("from .nowhere import Base\n\n\nclass S(Base):\n    a: int\n", "is not a tracked module"),
+        ("from wild import *\n\n\nclass S(Base):\n    a: int\n", "may come from `from wild import *`"),
+        (
+            "try:\n    from a import Base\nexcept ImportError:\n    Base = object\n\n\nclass S(Base):\n    a: int\n",
+            "bound more than once",
+        ),
+        ("def f(Base):\n    class S(Base):\n        a: int\n", "is not a class, an import or a plain assignment"),
+    ],
+)
+def test_a_base_that_cannot_be_followed_blocks_the_table_with_its_line(tmp_path: Path, source: str, why: str) -> None:
+    found = reason(env(tmp_path, {"app/__init__.py": "", "app/m.py": source, "ok.py": PLAIN}))
+    assert "app/m.py:" in found and why in found
+
+
+def test_a_tracked_class_that_is_not_settings_is_followed_and_blocks_when_its_own_base_cannot_be_resolved(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "lib/__init__.py": "",
+        "lib/plain.py": "class Plain:\n    pass\n\n\nclass Broken(Missing):\n    pass\n",
+        "app/__init__.py": "",
+        "app/m.py": "from lib.plain import Plain\n\n\nclass Child(Plain):\n    a: int = 1\n",
+        "app/ok.py": PLAIN,
+    }
+    assert lines(env(tmp_path, files, "under=app"))[2:] == ["| `OK` | `app/ok.py` |"]
+    files["app/m.py"] = "from lib.plain import Broken\n\n\nclass Child(Broken):\n    a: int = 1\n"
+    found = reason(env(tmp_path, files, "under=app"))
+    assert "lib/plain.py:5" in found and "Missing is not bound" in found
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from sqlalchemy.orm import DeclarativeBase\n\n\nclass Base(DeclarativeBase):\n    pass\n\n\nclass User(Base):\n    id: int\n",
+        "from sqlalchemy.orm import declarative_base\nBase = declarative_base()\n\n\nclass User(Base):\n    id: int\n",
+        "from typing import Generic, TypeVar\nT = TypeVar('T')\n\n\nclass Box(Generic[T]):\n    pass\n",
+        "import enum\n\n\nclass Color(enum.Enum):\n    RED = 1\n\n\nclass E(Exception, dict):\n    pass\n",
+        "from pydantic import BaseModel\n\n\nclass M(BaseModel):\n    a: int\n\n\nclass N(M):\n    b: int\n",
+        "from pydantic_settings import PydanticBaseSettingsSource\n\n\nclass Src(PydanticBaseSettingsSource):\n    pass\n",
+        "class Plain:\n    pass\n\n\nclass Child(Plain):\n    pass\n",
+    ],
+    ids=[
+        "external-base",
+        "external-factory",
+        "generic",
+        "builtins",
+        "pydantic-model",
+        "settings-source",
+        "tracked-plain",
+    ],
+)
+def test_a_class_that_cannot_reach_settings_does_not_block(tmp_path: Path, source: str) -> None:
+    found = env(tmp_path, {"app/__init__.py": "", "app/m.py": source, "ok.py": PLAIN})
+    assert lines(found)[2:] == ["| `OK` | `ok.py` |"]
+
+
+def test_a_settings_class_in_a_file_outside_every_import_root_blocks_the_table(tmp_path: Path) -> None:
+    put(tmp_path, {"scripts/x.py": HEADER + "class S(BaseSettings):\n    a: int\n", "ok.py": PLAIN})
+    given = Sources(tmp_path, repo_files_on_disk(tmp_path), ("src",))
+    assert "scripts/x.py:2 S is not under an import root" in reason(generate(region("env"), given))
 
 
 @pytest.mark.parametrize(

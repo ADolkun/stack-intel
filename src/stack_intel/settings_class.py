@@ -21,6 +21,7 @@ a field out, or name its variable wrongly, is never returned.
 from __future__ import annotations
 
 import ast
+import builtins
 import posixpath
 from collections import Counter
 from collections.abc import Collection, Iterator, Sequence
@@ -29,9 +30,8 @@ from pathlib import Path
 
 from stack_intel.doc_regions import Unavailable
 from stack_intel.file_reads import read_regular_file
-from stack_intel.py_sources import bound_name, resolve_relative
+from stack_intel.py_sources import bound_name
 
-_SETTINGS_MODULES = frozenset({"pydantic_settings", "pydantic"})
 _MAX_DEPTH = 8
 # model_config keys that add or rename the names a class reads, which a table of its fields would not show.
 _NAME_CONFIG = frozenset(
@@ -58,8 +58,6 @@ class Setting:
 @dataclass(frozen=True)
 class _Located:
     rel: str
-    module: str
-    package: bool
     text: str
     tree: ast.Module
 
@@ -78,6 +76,38 @@ class _Class:
     config: dict[str, object]
 
 
+@dataclass(frozen=True)
+class _Ref:
+    """What a name or expression stands for: ``settings`` (pydantic_settings' ``BaseSettings``), ``v1``
+    (``pydantic.BaseSettings``), ``external`` (anything from a package this repository does not hold),
+    ``module`` (``rel`` when tracked, else the dotted ``origin``), ``class`` (a tracked class, with the
+    scopes it sits in), ``missing`` (bound nowhere) or ``unknown`` (``why`` it cannot be followed)."""
+
+    kind: str
+    why: str = ""
+    origin: str = ""
+    rel: str = ""
+    where: _Located | None = None
+    node: ast.ClassDef | None = None
+    scopes: tuple[ast.AST, ...] = ()
+
+
+_MISSING = _Ref("missing")
+
+
+def _unknown(why: str) -> _Ref:
+    return _Ref("unknown", why)
+
+
+@dataclass(frozen=True)
+class Scan:
+    """The pydantic-settings classes of one file: ``settings`` are ``(name, line)`` of those at the top of
+    the module, ``problems`` what stops the file from being read, each starting with ``file:line``."""
+
+    settings: tuple[tuple[str, int], ...] = ()
+    problems: tuple[str, ...] = ()
+
+
 class SettingsClasses:
     """Reads classes of the tracked modules under ``root``; ``import_roots`` are the directories an absolute import resolves from."""
 
@@ -85,12 +115,14 @@ class SettingsClasses:
         self.root = root
         self.tracked = tracked
         self.roots = tuple(dict.fromkeys(import_roots))
-        self._modules: dict[str, _Located] = {}
+        self._files: dict[str, _Located] = {}
+        self._kinds: dict[tuple[str, int, int], tuple[str, str]] = {}
+        self._open: set[tuple[str, int, int]] = set()
 
     def read(self, spec: str) -> list[Setting] | Unavailable:
         module, _, name = spec.partition(":")
         try:
-            found = self._class(module, name, frozenset(), 0)
+            found = self._class_in(self._module(module), name, frozenset(), 0)
         except _Stop as stop:
             return Unavailable(stop.reason)
         if renaming := sorted(_NAME_CONFIG & found.config.keys()):
@@ -116,85 +148,272 @@ class SettingsClasses:
         path = rel[len(root) + 1 :] if root else rel
         return path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
 
-    def declared(self, rel: str) -> list[str] | Unavailable:
-        """The top-level classes of the tracked file ``rel`` that derive from ``BaseSettings`` through
-        classes this reader can follow; a base it cannot follow is not a settings class, and
-        ``Unavailable`` says the file itself cannot be read."""
-        module = self.module_of(rel)
-        if module is None:
-            return Unavailable(f"{rel} is not under an import root, so its settings classes cannot be found")
+    def scan(self, rel: str) -> Scan:
+        """Every class of the tracked file ``rel``, at any depth, sorted by its bases: a chain proven
+        to reach ``pydantic_settings.BaseSettings`` is a settings class (listed when it sits at the top of the
+        module, else a problem, as no ``module:Class`` names it); a base that is a tracked class is
+        followed, one from a package this repository does not hold is not settings; a base that cannot
+        be resolved or is pydantic v1's ``BaseSettings`` is a problem."""
         try:
-            where = self._module(module)
-            return [
-                node.name
-                for node in where.tree.body
-                if isinstance(node, ast.ClassDef) and self._derives(where, node, frozenset(), 0)
-            ]
+            where = self._load(rel)
         except _Stop as stop:
-            return Unavailable(stop.reason)
-
-    def _derives(self, where: _Located, node: ast.ClassDef, seen: frozenset[tuple[str, str]], depth: int) -> bool:
-        if depth > _MAX_DEPTH or (where.module, node.name) in seen:
-            return False
-        seen = seen | {(where.module, node.name)}
-        imports = _imports(where)
-        for base in node.bases:
-            if isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name) and base.attr == "BaseSettings":
-                if imports.get(base.value.id) in _SETTINGS_MODULES:
-                    return True
-            elif isinstance(base, ast.Name):
-                source = imports.get(base.id)
-                if isinstance(source, tuple):
-                    origin, original = source
-                    if original == "BaseSettings" and origin in _SETTINGS_MODULES:
-                        return True
-                    try:
-                        found, name = self._module(origin), original
-                    except _Stop:
-                        continue
-                elif source is None:
-                    found, name = where, base.id
+            return Scan(problems=(f"{rel}:1 {stop.reason}",))
+        settings: list[tuple[str, int]] = []
+        problems: list[str] = []
+        top = {id(node) for node in where.tree.body}
+        todo: list[tuple[ast.AST, tuple[ast.AST, ...]]] = [(where.tree, ())]
+        while todo:
+            parent, scopes = todo.pop()
+            for child in ast.iter_child_nodes(parent):
+                if isinstance(child, ast.ClassDef):
+                    kind, why = self._classify(where, child, scopes, 0)
+                    if kind == "blocked":
+                        problems.append(why)
+                    elif kind == "settings":
+                        if scopes or id(child) not in top:
+                            problems.append(
+                                f"{rel}:{child.lineno} {child.name} derives from BaseSettings but is not at the top of "
+                                "its module, so no module:Class names it"
+                            )
+                        else:
+                            settings.append((child.name, child.lineno))
+                    todo.append((child, (child, *scopes)))
+                elif isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+                    todo.append((child, (child, *scopes)))
                 else:
-                    continue
-                parent = next((n for n in found.tree.body if isinstance(n, ast.ClassDef) and n.name == name), None)
-                if parent is not None and self._derives(found, parent, seen, depth + 1):
-                    return True
-        return False
+                    todo.append((child, scopes))
+        return Scan(tuple(sorted(settings, key=lambda found: found[1])), tuple(sorted(set(problems))))
+
+    def _classify(
+        self, where: _Located, node: ast.ClassDef, scopes: tuple[ast.AST, ...], depth: int
+    ) -> tuple[str, str]:
+        key = (where.rel, node.lineno, node.col_offset)
+        if key in self._kinds:
+            return self._kinds[key]
+        if key in self._open or depth > _MAX_DEPTH:
+            return "blocked", f"{where.rel}:{node.lineno} the base classes of {node.name} loop or nest too deeply"
+        self._open.add(key)
+        try:
+            settings = False
+            blocked = ""
+            for base in node.bases:
+                ref = (
+                    _unknown("a starred base") if isinstance(base, ast.Starred) else self._expr(where, scopes, base, 0)
+                )
+                kind, why = self._base_kind(where, node, base, ref, depth)
+                if kind == "blocked":
+                    blocked = blocked or why
+                settings = settings or kind == "settings"
+            result = ("blocked", blocked) if blocked else ("settings" if settings else "other", "")
+        finally:
+            self._open.discard(key)
+        self._kinds[key] = result
+        return result
+
+    def _base_kind(self, where: _Located, node: ast.ClassDef, base: ast.expr, ref: _Ref, depth: int) -> tuple[str, str]:
+        if ref.kind == "settings":
+            return "settings", ""
+        if ref.kind in ("external", "module"):
+            return "other", ""
+        if ref.kind == "class" and ref.where is not None and ref.node is not None:
+            return self._classify(ref.where, ref.node, ref.scopes, depth + 1)
+        text = ast.unparse(base)
+        at = f"{where.rel}:{base.lineno}"
+        if ref.kind == "v1":
+            return "blocked", f"{at} {node.name} derives from {text}, and pydantic v1 settings are not read"
+        return "blocked", f"{at} the base class {text} of {node.name} cannot be resolved ({ref.why})"
+
+    def _load(self, rel: str) -> _Located:
+        if rel in self._files:
+            return self._files[rel]
+        try:
+            text = read_regular_file(self.root / rel, self.root).decode("utf-8")
+            tree = ast.parse(text)
+        except UnicodeDecodeError as exc:
+            raise _Stop("is not UTF-8") from exc
+        except (OSError, SyntaxError, ValueError, RecursionError) as exc:
+            raise _Stop(f"could not be parsed as Python ({type(exc).__name__})") from exc
+        self._files[rel] = located = _Located(rel, text, tree)
+        return located
 
     def _module(self, module: str) -> _Located:
-        if module in self._modules:
-            return self._modules[module]
         path = module.replace(".", "/")
-        found = sorted(
-            {
-                rel
-                for root in self.roots
-                for rel in (posixpath.join(root, f"{path}.py"), posixpath.join(root, path, "__init__.py"))
-                if rel in self.tracked
-            }
-        )
+        found = sorted({rel for root in self.roots for rel in self._files_for(posixpath.join(root, path))})
         if not found:
             raise _Stop(f"module {module} is not a tracked Python file under an import root")
         if len(found) > 1:
             raise _Stop(f"module {module} is {' and '.join(found)}; name it by a path that is one file")
-        rel = found[0]
         try:
-            text = read_regular_file(self.root / rel, self.root).decode("utf-8")
-            tree = ast.parse(text)
-        except (OSError, UnicodeDecodeError, SyntaxError, ValueError, RecursionError) as exc:
-            raise _Stop(f"{rel} could not be read as Python ({type(exc).__name__})") from exc
-        located = _Located(rel, module, rel.endswith("__init__.py"), text, tree)
-        self._modules[module] = located
-        return located
+            return self._load(found[0])
+        except _Stop as stop:
+            raise _Stop(f"{found[0]} {stop.reason}") from stop
 
-    def _class(self, module: str, name: str, seen: frozenset[tuple[str, str]], depth: int) -> _Class:
-        if depth > _MAX_DEPTH or (module, name) in seen:
-            raise _Stop(f"the base classes of {module}:{name} are nested too deeply or loop")
-        where = self._module(module)
+    def _files_for(self, path: str) -> set[str]:
+        return {
+            rel for rel in (f"{path}.py" if path else "", posixpath.join(path, "__init__.py")) if rel in self.tracked
+        }
+
+    def _module_ref(self, where: _Located, level: int, module: str | None) -> _Ref:
+        if level:
+            base = posixpath.dirname(where.rel)
+            for _ in range(level - 1):
+                if not base:
+                    return _unknown(f"the relative import in {where.rel} climbs above the repository root")
+                base = posixpath.dirname(base)
+            path = posixpath.join(base, *module.split(".")) if module else base
+            found = self._files_for(path) if module else self._files_for(path) & {posixpath.join(path, "__init__.py")}
+            label = f"{'.' * level}{module or ''}"
+            if not found:
+                return _unknown(f"the relative import of {label} in {where.rel} is not a tracked module")
+            return _Ref("module", rel=min(found))
+        assert module is not None
+        parts = module.split(".")
+        found = {
+            rel
+            for root in (*self.roots, posixpath.dirname(where.rel))
+            for rel in self._files_for(posixpath.join(root, *parts))
+        }
+        if len(found) > 1:
+            return _unknown(f"module {module} is {' and '.join(sorted(found))}")
+        return _Ref("module", rel=next(iter(found))) if found else _Ref("module", origin=module)
+
+    def _member(self, module: _Ref, name: str, depth: int) -> _Ref:
+        if module.kind != "module":
+            return module
+        if module.rel:
+            try:
+                where = self._load(module.rel)
+            except _Stop as stop:
+                return _unknown(f"{module.rel} {stop.reason}")
+            found = self._lookup(where, (), name, depth + 1)
+            if found.kind == "missing" and posixpath.basename(module.rel) == "__init__.py":
+                sub = self._files_for(posixpath.join(posixpath.dirname(module.rel), name))
+                if len(sub) == 1:
+                    return _Ref("module", rel=next(iter(sub)))
+            return _unknown(f"{name} is not defined in {module.rel}") if found.kind == "missing" else found
+        top = module.origin.split(".")[0]
+        if name == "BaseSettings" and top == "pydantic_settings":
+            return _Ref("settings")
+        if name == "BaseSettings" and top == "pydantic":
+            return _Ref("v1")
+        return _Ref("module", origin=f"{module.origin}.{name}")
+
+    def _lookup(self, where: _Located, scopes: tuple[ast.AST, ...], name: str, depth: int) -> _Ref:
+        if depth > _MAX_DEPTH:
+            return _unknown("the names are followed through too many modules")
+        visible = True
+        for index, scope in enumerate(scopes):
+            if isinstance(scope, ast.ClassDef) and not visible:
+                continue
+            visible = False
+            assert isinstance(scope, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
+            found = _bindings(scope.body, name)
+            if isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef):
+                found += [(arg, None) for arg in _parameters(scope) if arg.arg == name]
+            if found:
+                return self._bound(where, found, name, scopes[index:], depth)
+        found = _bindings(where.tree.body, name)
+        if found:
+            return self._bound(where, found, name, (), depth)
+        return self._starred(where, name, depth)
+
+    def _starred(self, where: _Located, name: str, depth: int) -> _Ref:
+        stars = [
+            node
+            for node in _walk_scope(where.tree.body)
+            if isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names)
+        ]
+        candidates: list[_Ref] = []
+        for node in stars:
+            module = self._module_ref(where, node.level, node.module)
+            if module.kind == "unknown":
+                return module
+            if module.rel:
+                found = self._member(module, name, depth)
+                if found.kind != "unknown" or "is not defined in" not in found.why:
+                    candidates.append(found)
+            elif module.origin.split(".")[0] in ("pydantic", "pydantic_settings"):
+                if name == "BaseSettings":
+                    candidates.append(self._member(module, name, depth))
+            else:
+                return _unknown(f"{name} may come from `from {module.origin} import *` in {where.rel}")
+        if len(candidates) > 1:
+            return _unknown(f"{name} is defined by more than one star import in {where.rel}")
+        return candidates[0] if candidates else _MISSING
+
+    def _bound(
+        self,
+        where: _Located,
+        found: list[tuple[ast.AST, ast.alias | None]],
+        name: str,
+        scopes: tuple[ast.AST, ...],
+        depth: int,
+    ) -> _Ref:
+        if len(found) > 1:
+            return _unknown(f"{name} is bound more than once in {where.rel}")
+        node, alias = found[0]
+        if isinstance(node, ast.ClassDef):
+            return _Ref("class", where=where, node=node, scopes=scopes)
+        if isinstance(node, ast.Import) and alias is not None:
+            module = alias.name if alias.asname else alias.name.split(".")[0]
+            return self._module_ref(where, 0, module)
+        if isinstance(node, ast.ImportFrom) and alias is not None:
+            found_ref = self._member(self._module_ref(where, node.level, node.module), alias.name, depth)
+            return found_ref
+        if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
+            return self._expr(where, scopes, node.value, depth + 1)
+        return _unknown(f"{name} is not a class, an import or a plain assignment in {where.rel}")
+
+    def _expr(self, where: _Located, scopes: tuple[ast.AST, ...], node: ast.expr, depth: int) -> _Ref:
+        if depth > _MAX_DEPTH:
+            return _unknown("the names are followed through too many steps")
+        if isinstance(node, ast.Name):
+            found = self._lookup(where, scopes, node.id, depth)
+            if found.kind != "missing":
+                return found
+            return (
+                _Ref("external") if hasattr(builtins, node.id) else _unknown(f"{node.id} is not bound in {where.rel}")
+            )
+        if isinstance(node, ast.Attribute):
+            base = self._expr(where, scopes, node.value, depth + 1)
+            if base.kind == "module":
+                return self._member(base, node.attr, depth)
+            if base.kind == "external":
+                return base
+            return base if base.kind == "unknown" else _unknown(f"{ast.unparse(node)} is not a module attribute")
+        if isinstance(node, ast.Subscript):
+            return self._expr(where, scopes, node.value, depth + 1)
+        if isinstance(node, ast.Call):
+            callee = self._expr(where, scopes, node.func, depth + 1)
+            if not (callee.kind == "external" or (callee.kind == "module" and not callee.rel)):
+                return (
+                    callee
+                    if callee.kind == "unknown"
+                    else _unknown(f"{ast.unparse(node.func)}(...) is a call to code in this repository")
+                )
+            for argument in (*node.args, *(keyword.value for keyword in node.keywords)):
+                if isinstance(argument, ast.Starred):
+                    return _unknown("a call with a starred argument")
+                if isinstance(argument, ast.Name | ast.Attribute | ast.Call | ast.Subscript):
+                    given = self._expr(where, scopes, argument, depth + 1)
+                    if given.kind == "class" and given.where is not None and given.node is not None:
+                        if self._classify(given.where, given.node, given.scopes, depth + 1)[0] != "other":
+                            return _unknown(f"{ast.unparse(argument)} is passed to {ast.unparse(node.func)}(...)")
+                    elif given.kind not in ("external", "module") or given.rel:
+                        return _unknown(f"{ast.unparse(argument)} is passed to {ast.unparse(node.func)}(...)")
+            return _Ref("external")
+        return _unknown(f"{ast.unparse(node)} is not a name this reader can follow")
+
+    def _class_in(self, where: _Located, name: str, seen: frozenset[tuple[str, str]], depth: int) -> _Class:
+        if depth > _MAX_DEPTH or (where.rel, name) in seen:
+            raise _Stop(f"the base classes of {where.rel}:{name} are nested too deeply or loop")
         if _module_bindings(where.tree)[name] != 1:
             raise _Stop(f"{name} is not bound exactly once at the top of {where.rel}")
         node = next((n for n in where.tree.body if isinstance(n, ast.ClassDef) and n.name == name), None)
         if node is None:
+            found = self._lookup(where, (), name, 0)
+            if found.kind == "class" and found.where is not None and found.node is not None and not found.scopes:
+                return self._class_in(found.where, found.node.name, seen | {(where.rel, name)}, depth + 1)
             raise _Stop(f"{name} is not a class defined at the top of {where.rel}")
         if node.decorator_list or node.keywords:
             raise _Stop(f"{name} in {where.rel} has a decorator or class keyword, which may change its fields")
@@ -203,7 +422,7 @@ class SettingsClasses:
         fields: dict[str, tuple[str, str, tuple[str, ...] | None]] = {}
         config: dict[str, object] = {}
         for base in reversed(node.bases):
-            inherited = self._base(where, base, seen | {(module, name)}, depth)
+            inherited = self._base(where, base, seen | {(where.rel, name)}, depth)
             if inherited is not None:
                 fields.update(inherited.fields)
                 config.update(inherited.config)
@@ -215,40 +434,70 @@ class SettingsClasses:
 
     def _base(self, where: _Located, base: ast.expr, seen: frozenset[tuple[str, str]], depth: int) -> _Class | None:
         """The fields and config a base class gives; None for ``BaseSettings`` itself."""
-        text = ast.unparse(base)
-        imports = _imports(where)
-        if isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name) and base.attr == "BaseSettings":
-            if imports.get(base.value.id) in _SETTINGS_MODULES:
-                return None
-        elif isinstance(base, ast.Name):
-            source = imports.get(base.id)
-            if isinstance(source, tuple):
-                origin, original = source
-                if original == "BaseSettings" and origin in _SETTINGS_MODULES:
-                    return None
-                return self._class(origin, original, seen, depth + 1)
-            if source is None:
-                return self._class(where.module, base.id, seen, depth + 1)
-        raise _Stop(f"the base class {text} in {where.rel} is not BaseSettings or a class this reader can follow")
+        ref = self._expr(where, (), base, 0)
+        if ref.kind == "settings":
+            return None
+        if ref.kind == "class" and ref.where is not None and ref.node is not None and not ref.scopes:
+            return self._class_in(ref.where, ref.node.name, seen, depth + 1)
+        if ref.kind == "v1":
+            raise _Stop(
+                f"{ast.unparse(base)} in {where.rel} is pydantic v1's BaseSettings; pydantic v1 settings are not read"
+            )
+        raise _Stop(
+            f"the base class {ast.unparse(base)} in {where.rel} is not BaseSettings or a class this reader can follow"
+        )
 
 
-def _imports(where: _Located) -> dict[str, str | tuple[str, str]]:
-    """Name -> the module it is (``import x as y``) or ``(module, name)`` it is imported from."""
-    found: dict[str, str | tuple[str, str]] = {}
-    for node in ast.walk(where.tree):
-        if isinstance(node, ast.Import):
+def _bindings(body: Sequence[ast.stmt], name: str) -> list[tuple[ast.AST, ast.alias | None]]:
+    """Each statement or node in the scope of ``body`` that binds ``name``, with the import alias that does."""
+    found: list[tuple[ast.AST, ast.alias | None]] = []
+    todo: list[ast.AST] = list(body)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, ast.Import | ast.ImportFrom):
             for alias in node.names:
-                if alias.asname:
-                    found[alias.asname] = alias.name
-                else:
-                    found[alias.name.split(".")[0]] = alias.name.split(".")[0]
-        elif isinstance(node, ast.ImportFrom):
-            origin = resolve_relative(where.module, where.package, node.level, node.module)
-            if origin is None:
-                continue
-            for alias in node.names:
-                found[alias.asname or alias.name] = (origin, alias.name)
+                bound = alias.asname or (alias.name.split(".")[0] if isinstance(node, ast.Import) else alias.name)
+                if bound == name:
+                    found.append((node, alias))
+            continue
+        if isinstance(node, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+            if node.name == name:
+                found.append((node, None))
+            continue
+        if isinstance(node, ast.Lambda):
+            continue
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+            found.append((node, None))
+            todo.append(node.value)
+            continue
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == name:
+            found.append((node, None))
+            todo.extend(child for child in (node.value, node.annotation) if child is not None)
+            continue
+        if bound_name(node) == name:
+            found.append((node, None))
+        todo.extend(ast.iter_child_nodes(node))
     return found
+
+
+def _parameters(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.arg]:
+    arguments = function.args
+    return [
+        *arguments.posonlyargs,
+        *arguments.args,
+        *arguments.kwonlyargs,
+        *(arg for arg in (arguments.vararg, arguments.kwarg) if arg is not None),
+    ]
+
+
+def _walk_scope(body: Sequence[ast.stmt]) -> Iterator[ast.AST]:
+    """The nodes of a scope's own statements, not those of the functions and classes inside it."""
+    todo: list[ast.AST] = list(body)
+    while todo:
+        node = todo.pop()
+        yield node
+        if not isinstance(node, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            todo.extend(ast.iter_child_nodes(node))
 
 
 def _module_bindings(tree: ast.Module) -> Counter[str]:

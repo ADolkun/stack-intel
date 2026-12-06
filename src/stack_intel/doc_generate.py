@@ -59,6 +59,7 @@ _LOCKFILES = {
 }
 _PACKAGE_MANAGERS = frozenset({"npm", "pnpm", "yarn", "bun"})
 _REASONS_SHOWN = 3
+_CLASS_WITH_BASES = re.compile(rb"^[ \t]*class\s+\w+\s*\(\s*[^)\s]", re.MULTILINE)
 _CHARACTER_REFERENCE = re.compile(r"&(?=(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);)")
 
 
@@ -384,6 +385,7 @@ def env(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
             read_in.setdefault(name, set()).add(rel)
         unseen.extend(f"{rel}:{line} {why}" for line, why in reads.unseen)
     unseen.extend(_settings_reads(sources, contents, read_in))
+    unseen = list(dict.fromkeys(unseen))
     if unseen:
         return Unavailable(
             f"the table would leave out reads it cannot name ({_listed(unseen)}); "
@@ -401,30 +403,23 @@ def _settings_reads(sources: Sources, contents: Mapping[str, bytes], read_in: di
     """Adds the variables of the pydantic-settings classes of the Python files in ``contents`` to
     ``read_in``, with the file that defines each; what stops a class from being read is returned."""
     classes = SettingsClasses(sources.root, sources.files.tracked, sources.import_roots)
-    pending = [rel for rel in contents if rel.endswith(".py")]
-    known: list[bytes] = []
     problems: list[str] = []
-    progress = True
-    while progress:
-        progress = False
-        for rel in list(pending):
-            data = contents[rel]
-            if b"BaseSettings" not in data and not any(name in data for name in known):
+    for rel, data in contents.items():
+        if not rel.endswith(".py") or not _CLASS_WITH_BASES.search(data):
+            continue
+        found = classes.scan(rel)
+        problems.extend(found.problems)
+        module = classes.module_of(rel)
+        for name, line in found.settings:
+            if module is None:
+                problems.append(f"{rel}:{line} {name} is not under an import root, so its variables cannot be read")
                 continue
-            pending.remove(rel)
-            found = classes.declared(rel)
-            if isinstance(found, Unavailable):
-                problems.append(f"{rel} {found.reason}")
+            read = classes.read(f"{module}:{name}")
+            if isinstance(read, Unavailable):
+                problems.append(f"{rel}:{line} {read.reason}")
                 continue
-            known.extend(name.encode() for name in found)
-            progress = progress or bool(found)
-            for name in found:
-                read = classes.read(f"{classes.module_of(rel)}:{name}")
-                if isinstance(read, Unavailable):
-                    problems.append(f"{rel} {read.reason}")
-                    continue
-                for setting in read:
-                    read_in.setdefault(setting.variable, set()).add(rel)
+            for setting in read:
+                read_in.setdefault(setting.variable, set()).add(rel)
     return problems
 
 
