@@ -253,6 +253,34 @@ def test_a_site_in_a_function_the_di_model_does_not_know_is_in_no_group(repo: Pa
     assert "7 references in 3 files" in text
 
 
+def test_an_annotated_alias_and_a_use_inside_the_dependency_itself_are_in_no_group(repo: Path) -> None:
+    aliased = MAIN_PY.replace(
+        "items = APIRouter(",
+        "from typing import Annotated\nSpace = Annotated[str, Depends(current_space)]\nitems = APIRouter(",
+    )
+    write(
+        repo / "api" / "app" / "main.py",
+        aliased + '\n\n@items.put("")\ndef put_items(space: Space):\n    return None\n',
+    )
+    write(repo / "api" / "app" / "deps.py", DEPS_PY.replace('    return "space"', "    return current_space.__name__"))
+    text = refs("current_space")
+    # The alias line is a `direct` use in the DI model, at module level: not a router's `dependencies=[…]`.
+    assert "  router or app dependencies=[…]: api/app/main.py:6\n" in text
+    assert "  dependencies using it: writable_space api/app/deps.py:8 (1 site, 2 routes)\n" in text
+    assert "7 references in 2 files" in text
+
+
+def test_a_site_whose_file_was_not_read_is_in_no_group(repo: Path) -> None:
+    answer = mcp_server._runtime().symbol_refs("current_space", view="references", at=None, file_hint=None, side="both")
+    di = mcp_server._runtime().get_di()
+    read = nav_python.enclosing_definitions(repo, answer.sites)
+    whole = queries.framework(answer, di=di, routes=None, enclosing=read, conditions={})
+    assert (whole.dependencies[0].handler_sites, whole.dependencies[0].router_sites) == (2, (("api/app/main.py", 6),))
+    unread = queries.framework(answer, di=di, routes=None, enclosing={}, conditions={})
+    assert (unread.dependencies[0].handler_sites, unread.dependencies[0].router_sites) == (0, ())
+    assert unread.dependencies[0].guarded.routes == 6
+
+
 # ── symbol_refs: a handler and a frontend function ───────────────────────
 
 
@@ -398,6 +426,18 @@ def test_consumers_follow_a_wrapper_used_in_two_files(repo: Path) -> None:
         "consumers"
     ]["wrappers"]
     assert {(w["function"], w["sites"], w["files"]) for w in wrappers} == {("getItem", 2, 2), ("act", 1, 1)}
+
+
+def test_a_wrapper_site_that_is_not_proven_is_counted_apart(repo: Path) -> None:
+    write(
+        repo / "web" / "pages" / "c.ts",
+        'import * as calls from "../lib/calls";\nconst loose: any = calls;\nexport const viaAny = () => loose.getItem(3);\n',
+    )
+    text = mcp_server.route_match(path="/api/items/{item_id}", consumers=True)
+    assert (
+        "  Used by:  2 sites in 2 files: showItem() web/pages/a.ts:4, refresh() web/pages/b.ts:4; "
+        '1 more site not proven (symbol_refs "getItem" at="web/lib/calls.ts:3")\n'
+    ) in text
 
 
 def test_consumers_of_a_route_a_call_reaches_by_registration_order(repo: Path) -> None:
@@ -577,3 +617,73 @@ def test_consumers_answer_within_their_time_budget(repo: Path) -> None:
         took.append(time.perf_counter() - started)
     assert statistics.median(took) <= 1.0
     assert max(took) <= 1.5
+
+
+# ── The matcher's earlier readings ───────────────────────────────────────
+
+
+def _readings(*specs: tuple[str, str]) -> tuple[list[str], list[str]]:
+    from test_route_matching import compile_, hole, routes, text, url
+
+    found, earlier = compile_(routes(*specs)).readings(url(text("/items/"), hole("action"), method="POST"))
+    return [m.route.path for m in found], [m.route.path for m in earlier]
+
+
+def test_a_literal_route_registered_first_is_an_earlier_reading() -> None:
+    assert _readings(("POST", "/items/copy-month"), ("POST", "/items/{id}")) == (["/items/{id}"], ["/items/copy-month"])
+
+
+def test_a_literal_route_after_an_exact_one_is_not_an_earlier_reading() -> None:
+    # `{id:int}` does not take every value, so `copy-month` is reachable after it; the reading stays
+    # dropped, as the exact-wins rule drops it: fewer possible consumers, never a false one.
+    assert _readings(("POST", "/items/{id:int}"), ("POST", "/items/copy-month")) == (["/items/{id:int}"], [])
+
+
+def test_an_earlier_reading_a_spanning_hole_also_reaches_is_listed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    from stack_intel import route_matching
+
+    real = route_matching.CompiledRoutes._spanned
+
+    def spanned(self: route_matching.CompiledRoutes, url: route_matching.FrontendUrl) -> list[route_matching.Match]:
+        first = self.routes[0].route
+        return [*real(self, url), route_matching.Match(first, "possible", "multi_segment_hole")]
+
+    monkeypatch.setattr(route_matching.CompiledRoutes, "_spanned", spanned)
+    found, earlier = _readings(("POST", "/items/copy-month"), ("POST", "/items/{id}"))
+    assert "/items/copy-month" in found
+    assert earlier == []
+
+
+# ── The batch request ────────────────────────────────────────────────────
+
+
+def test_a_batch_whose_scan_ran_out_of_time_answers_each_definition_as_not_proven(
+    repo: Path, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
+    from stack_intel import nav_ts
+
+    visible = mcp_server._runtime()._repo_files("route_map").files
+    toolchain = dataclasses.replace(typescript_toolchain, repo_root=repo)
+    wanted = [nav_ts.Definition("getItem", "web/lib/calls.ts", 3), nav_ts.Definition("act", "web/lib/calls.ts", 12)]
+    answers = nav_ts.navigate_many(
+        repo, wanted, visible, toolchain=toolchain, frontend_root="web", tsconfig="web/tsconfig.json", deadline_s=0
+    )
+    assert [(a.status, a.cause) for a in answers] == [("not_proven", "scan_timeout")] * 2
+
+
+def test_the_helper_refuses_an_empty_batch(repo: Path, typescript_toolchain: ts_bridge.Toolchain) -> None:
+    toolchain = dataclasses.replace(typescript_toolchain, repo_root=repo)
+    request = {
+        "frontendRoot": str(repo / "web"),
+        "repoRoot": str(repo),
+        "configs": [str(repo / "web/tsconfig.json")],
+        "batch": [],
+    }
+    with pytest.raises(ts_bridge.HelperError, match="batch must be a non-empty array"):
+        ts_bridge.run_helper(toolchain, "nav", request, timeout_s=30)
+
+
+def test_a_call_outside_any_function_is_not_followed(repo: Path) -> None:
+    write(repo / "web" / "lib" / "boot.ts", 'import { api } from "./client";\napi.get("/notes/export");\n')
+    text = mcp_server.route_match(path="/api/notes/export", consumers=True)
+    assert "  Used by:  not followed: the call is not inside a named function" in text

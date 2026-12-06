@@ -1678,8 +1678,6 @@ def _dependency_lines(
     through: dict[str, int] = {}
     router_sites: list[tuple[str, int]] = []
     for site in sites:
-        if site.in_string:
-            continue
         chain = enclosing.get((site.file, site.line, site.column))
         if chain is None:
             continue
@@ -1719,12 +1717,12 @@ def framework(
     enclosing: Mapping[tuple[str, int, int], tuple[int, ...]],
     conditions: Conditions,
 ) -> Framework:
-    """The framework lines of ``answer`` (a proven `nav.NavAnswer`): for a Python target the DI model
+    """The framework lines of ``answer``, a proven `nav.NavAnswer`: for a Python target the DI model
     knows as a dependency, the routes it guards and what its sites are; for a route handler, its
     routes and their matched frontend calls; for a TypeScript target, the routes of the matched calls
     in its body. Each line joins the answer's proven sites with a model's own answer."""
     target = answer.target
-    if answer.status != "proven" or target is None:
+    if target is None:
         return Framework()
     dependencies: list[DependencyLines] = []
     handles: list[RouteLine] = []
