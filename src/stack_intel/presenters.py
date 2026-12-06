@@ -19,6 +19,7 @@ from typing import Any
 from stack_intel import problems, queries, route_strings, ts_bridge
 from stack_intel.config import NotConfigured, table_names
 from stack_intel.result_types import ERROR_FIELDS, SCHEMA_VERSION, ErrorCode, library_text, route_where
+from stack_intel.terminal import printable
 
 STALE_CODE_WARNING = (
     "⚠ stack-intel changed since this server started (its code, or the version pinned in "
@@ -43,13 +44,17 @@ class Body:
     ``is_error`` bodies carry no completeness: nothing was analyzed.
     ``limitations_in_status`` is False for a result whose limitations
     `status` does not list (the docs check's own), so the
-    limitations line points only at the JSON.
+    limitations line points only at the JSON. ``relevance`` says which of the
+    limitations belong to this answer; without it all do. ``named_kinds`` are
+    the kinds the text already names, which the limitations line leaves out.
     """
 
     text: str
     payload: dict[str, Any]
     is_error: bool = False
     limitations_in_status: bool = True
+    relevance: queries.Relevance | None = None
+    named_kinds: frozenset[str] = frozenset()
 
 
 # ── Errors ───────────────────────────────────────────────────────────────
@@ -123,12 +128,79 @@ def json_text(payload: Any) -> str:
     return json.dumps(payload, indent=2, sort_keys=True)
 
 
-def limitations_note(limitations: Sequence[Mapping], *, in_status: bool = True) -> str:
-    """One leading line; the full list is in the JSON, and in `status`
-    when ``in_status``."""
-    kinds = ", ".join(sorted({str(lim.get("kind") or "?") for lim in limitations}))
-    where = "status or output_format='json'" if in_status else "output_format='json'"
-    return f"ⓘ {len(limitations)} analysis limitation(s) ({kinds}); details: {where}"
+# The limitations line is one line of at most this many characters.
+NOTE_CHARS = 200
+_NOTE_LOCATIONS = 3
+_KIND_ORDER = {kind: i for i, kind in enumerate(queries.RELEVANT_KINDS)}
+
+
+def _location(lim: Mapping) -> str:
+    file, line = lim.get("file"), lim.get("line")
+    return f"{file}:{line}" if file and line else str(file or "")
+
+
+def _distinct_places(items: Sequence[tuple[Mapping, str | None]]) -> list[tuple[Mapping, str | None]]:
+    seen: set[tuple] = set()
+    out = []
+    for lim, phrase in items:
+        key = (lim.get("kind"), lim.get("file"), lim.get("line"))
+        if key not in seen:
+            seen.add(key)
+            out.append((lim, phrase))
+    return out
+
+
+def _group_label(kind: str, items: Sequence[Mapping]) -> str:
+    """``kind at file:line``, or ``kind ×3 at file:1, :5, other.py:2``."""
+    places: list[str] = []
+    seen_file = None
+    for lim in items[:_NOTE_LOCATIONS]:
+        file, line = lim.get("file"), lim.get("line")
+        if file and line and file == seen_file:
+            places.append(f":{line}")
+        elif where := _location(lim):
+            places.append(where)
+        seen_file = file
+    more = f", +{len(items) - _NOTE_LOCATIONS}" if len(items) > _NOTE_LOCATIONS else ""
+    count = f" ×{len(items)}" if len(items) > 1 else ""
+    at = f" at {', '.join(places)}{more}" if places else ""
+    return f"{kind}{count}{at}"
+
+
+def limitations_note(
+    relevant: Sequence[Mapping], *, in_status: bool = True, phrases: Sequence[str | None] | None = None
+) -> str:
+    """One line, at most `NOTE_CHARS` long, naming the limitations that can affect the answer
+    (``phrases`` says more about one, by position); the rest of them are in `status`, and in the JSON.
+
+    Limitations of the same kind that a phrase tells apart are named apart, and kinds that share
+    a phrase share it: ``a at x:1 and b at x:2 (mounted only when F)``. Those a phrase says
+    something about, which belong to the route itself, come first."""
+    seen: set[tuple] = set()
+    groups: dict[tuple[str, str | None], list[Mapping]] = {}
+    for lim, phrase in zip(relevant, phrases or [None] * len(relevant), strict=True):
+        place = (lim.get("kind"), lim.get("file"), lim.get("line"), phrase)
+        if place not in seen:
+            seen.add(place)
+            groups.setdefault((str(lim.get("kind") or "?"), phrase), []).append(lim)
+    ordered = sorted(groups, key=lambda key: (key[1] is None, _KIND_ORDER.get(key[0], -1)))
+    clusters: dict[str | tuple, list[tuple[str, str | None]]] = {}
+    for key in ordered:
+        clusters.setdefault(key[1] or key, []).append(key)
+    labels = [
+        " and ".join(_group_label(kind, groups[(kind, phrase)]) for kind, phrase in cluster)
+        + (f" ({cluster[0][1]})" if cluster[0][1] else "")
+        for cluster in clusters.values()
+    ]
+    sizes = [sum(len(groups[key]) for key in cluster) for cluster in clusters.values()]
+    where = "status" if in_status else "output_format='json'"
+    kept = len(labels)
+    while True:
+        hidden = sum(sizes[kept:])
+        line = f"ⓘ may affect this answer: {'; '.join(labels[:kept])}{f'; {hidden} more in {where}' if hidden else ''}"
+        if len(line) <= NOTE_CHARS or kept == 1:
+            return printable(line if len(line) <= NOTE_CHARS else f"{line[: NOTE_CHARS - 1]}…")
+        kept -= 1
 
 
 def envelope(
@@ -143,14 +215,16 @@ def envelope(
     """Format a tool response.
 
     Success JSON always carries ``schema_version``, ``complete``, ``diagnostics``,
-    ``analysis_limitations``, ``analyzer_code_stale`` and
+    ``analysis_limitations`` (every one, each with ``relevant``: whether it can
+    affect this answer), ``analyzer_code_stale`` and
     ``analyzer_code_unconfirmed``. ``analysis`` supplies the first three
     (``complete`` may be None when nothing was checked); without it the body is
     complete and has no problems. ``stale`` is a confirmed change to the loaded
     code; ``unconfirmed`` lists ``{"file", "reason"}`` for loaded files that
     cannot be compared, and without a confirmed change makes
     ``analyzer_code_stale`` null. Text leads with the stale or the unconfirmed
-    warning, then the step-grouped incomplete banner, then the limitations line.
+    warning, then the step-grouped incomplete banner, then the line naming the
+    relevant limitations, if any.
     ``banners=False`` is for bodies that render their own (``status``).
 
     Error bodies get the code flags and warning only.
@@ -164,6 +238,10 @@ def envelope(
         complete = analysis.get("complete", True)
         diagnostics = queries.problem_dicts(analysis.get("diagnostics") or [])
         limitations = queries.problem_dicts(analysis.get("analysis_limitations") or [])
+        scoped = body.relevance
+        flags = list(scoped.flags) if scoped is not None and len(scoped.flags) == len(limitations) else None
+        flags = flags if flags is not None else [True] * len(limitations)
+        phrases: list[str | None] = [scoped.phrases.get(i) if scoped else None for i in range(len(limitations))]
         if any(d.get("problem") == "frontend_provisioning" for d in diagnostics):
             provisioning = problems.limitation(
                 "frontend_provisioning",
@@ -173,6 +251,9 @@ def envelope(
                 message=f"{ts_bridge.PROVISIONING_MESSAGE}. Fix: {ts_bridge.PROVISIONING_FIX}",
             )
             limitations = [*limitations, provisioning.as_dict()]
+            flags.append(True)
+            phrases.append(None)
+        limitations = [{**lim, "relevant": flag} for lim, flag in zip(limitations, flags, strict=True)]
         payload.update(
             {
                 "schema_version": SCHEMA_VERSION,
@@ -182,8 +263,18 @@ def envelope(
             }
         )
         if banners:
-            if limitations:
-                text = f"{limitations_note(limitations, in_status=body.limitations_in_status)}\n\n{text}"
+            shown = [
+                (lim, phrase)
+                for lim, phrase in zip(limitations, phrases, strict=True)
+                if lim["relevant"] and lim.get("kind") not in body.named_kinds
+            ]
+            if shown:
+                note = limitations_note(
+                    [lim for lim, _ in shown],
+                    in_status=body.limitations_in_status,
+                    phrases=[phrase for _, phrase in shown],
+                )
+                text = f"{note}\n\n{text}"
             if complete is False:
                 text = f"{incomplete_banner(diagnostics)}\n\n{text}"
     payload["analyzer_code_stale"] = True if stale else (None if unconfirmed else False)
@@ -222,11 +313,47 @@ def incomplete_banner(diagnostics: Sequence[Mapping]) -> str:
     return f"{problems.incomplete_banner(others)} Also, {_FRONTEND_NOT_ANALYZED}"
 
 
-def omitted_note(shown: int, total: int, noun: str, indent: str = "", *, limit_for_all: int | None = None) -> str:
-    """``limit_for_all`` is the limit that shows every row when it differs from
-    ``total``, as when one limit is shared by several groups."""
+def omitted_note(
+    shown: int,
+    total: int,
+    noun: str,
+    indent: str = "",
+    *,
+    limit_for_all: int | None = None,
+    narrow_with: str | None = None,
+) -> str:
+    """``… 40 more routes; pass limit=341 (or null) to see all, or narrow with path``.
+
+    ``limit_for_all`` is the limit that shows every row when it differs from
+    ``total``, as when one limit is shared by several groups. ``narrow_with``
+    names the arguments that select fewer rows.
+    """
     needed = total if limit_for_all is None else limit_for_all
-    return f"{indent}... showing {shown} of {total} {noun}; pass limit={needed} (or null) to see all"
+    narrow = f", or narrow with {narrow_with}" if narrow_with else ""
+    left = total - shown
+    return f"{indent}… {left} more {noun if left != 1 else _singular(noun)}; pass limit={needed} (or null) to see all{narrow}"
+
+
+def _singular(noun: str) -> str:
+    return noun.removesuffix("es") if noun.endswith("ches") else noun.removesuffix("s")
+
+
+# What a reply reserves beyond its rows: the limitations line, a banner and the note that rows were left out.
+_REPLY_RESERVE = 350
+
+
+def fit_rows(rows: Sequence[str], budget: int | None, used: int = 0) -> list[str]:
+    """The leading ``rows`` that fit in ``budget`` characters once ``used`` are spent on the rest of
+    the reply, never fewer than one. Every row when there is no budget."""
+    if budget is None:
+        return list(rows)
+    room = budget - used - _REPLY_RESERVE
+    taken = 0
+    for i, row in enumerate(rows):
+        taken += len(row) + 1
+        if taken > room and i > 0:
+            return list(rows[:i])
+    return list(rows)
 
 
 def call_site(file: str, call_line: int, def_line: int | None) -> str:
@@ -272,15 +399,61 @@ def _with_alias(display: str, alias: str | None) -> str:
 # ── DI ───────────────────────────────────────────────────────────────────
 
 
-def di_deps(result: queries.DependencyListing | queries.DiRouteSelection) -> Body:
+def _mounted(relevance: queries.Relevance, row: Mapping[str, Any]) -> str:
+    """``  (mounted only when FEATURE_X_ENABLED)`` after a route on a conditional mount, else nothing."""
+    text = relevance.mount_text(row)
+    return f"  ({text})" if text else ""
+
+
+# How a reply says that limitations of a kind are why a lookup found nothing.
+_HIDING_SENTENCES = {
+    "unresolved_include": (
+        "{n} include is unresolved{where}, so its routes are missing",
+        "{n} includes are unresolved{where}, so their routes are missing",
+    ),
+}
+
+
+def _hiding_sentence(relevance: queries.Relevance) -> tuple[str, frozenset[str]]:
+    """The relevant limitations that can hide what a lookup did not find, with their fixes, and their kinds."""
+    groups: dict[str, list[Mapping]] = {}
+    for lim in relevance.relevant:
+        kind = str(lim.get("kind"))
+        if queries.ROUTE_MISSING in queries.RELEVANT_KINDS.get(kind, ()):
+            groups.setdefault(kind, []).append(lim)
+    if not groups:
+        return "", frozenset()
+    parts = []
+    for kind, found in groups.items():
+        items = [lim for lim, _ in _distinct_places([(lim, None) for lim in found])]
+        where = _group_label(kind, items).partition(" at ")[2]
+        singular, plural = _HIDING_SENTENCES.get(
+            kind, (f"{{n}} {kind} limitation may hide it{{where}}", f"{{n}} {kind} limitations may hide it{{where}}")
+        )
+        parts.append(
+            (singular if len(items) == 1 else plural).format(n=len(items), where=f" ({where})" if where else "")
+        )
+    every = [lim for items in groups.values() for lim in items]
+    fixes = list(dict.fromkeys(printable(str(fix)) for lim in every if (fix := lim.get("fix"))))
+    only = "" if all(lim.get("fix") for lim in every) else " for the ones it applies to"
+    fix = f" Fix{only}: {'; '.join(fixes)}." if fixes else ""
+    return f"{'; '.join(parts)}.{fix}", frozenset(groups)
+
+
+def _not_found(text: str, relevance: queries.Relevance, hints: Sequence[str] = ()) -> tuple[str, frozenset[str]]:
+    sentence, named = _hiding_sentence(relevance)
+    return " ".join(part for part in (text, sentence, *hints) if part), named
+
+
+def di_deps(result: queries.DependencyListing | queries.DiRouteSelection, *, budget: int | None = None) -> Body:
     if isinstance(result, queries.DependencyListing):
-        return _dependency_listing(result)
-    return _di_routes(result)
+        return _dependency_listing(result, budget)
+    return _di_routes(result, budget)
 
 
-def _dependency_listing(result: queries.DependencyListing) -> Body:
+def _dependency_listing(result: queries.DependencyListing, budget: int | None) -> Body:
     functions = result.functions
-    lines = [f"Dependency targets ({functions.total}):", ""]
+    rows = []
     for row in functions.items:
         kind = "" if row["kind"] == "function" else f" ({row['kind']})"
         ident = f"  {row['id']}" if row["label"] != row["name"] else ""
@@ -288,9 +461,11 @@ def _dependency_listing(result: queries.DependencyListing) -> Body:
         sub = ", ".join(row["sub_dep_labels"]) or "(leaf)"
         loc = _target_where(row)
         bound = f"  = {row['bound_to']}" if row.get("bound_to") else ""
-        lines.append(f"  {row['name']}{kind}  {loc}{ident}{aliases}  -> {sub}{bound}")
-    if functions.omitted:
-        lines.append(omitted_note(len(functions.items), functions.total, "targets", "  "))
+        rows.append(f"  {row['name']}{kind}  {loc}{ident}{aliases}  -> {sub}{bound}")
+    shown = fit_rows(rows, budget)
+    lines = [f"Dependency targets ({functions.total}):", "", *shown]
+    if len(shown) < functions.total:
+        lines.append(omitted_note(len(shown), functions.total, "targets", "  "))
     lines.append("")
     lines.append(f"Routes: {result.route_count} total")
     payload = {
@@ -299,7 +474,7 @@ def _dependency_listing(result: queries.DependencyListing) -> Body:
         "dependency_functions": functions.items,
         "omitted": functions.omitted,
     }
-    return Body("\n".join(lines), payload)
+    return Body("\n".join(lines), payload, relevance=result.relevance)
 
 
 _DEP_SECTIONS = (
@@ -315,27 +490,32 @@ def _given(**arguments: str | None) -> str:
     return ", ".join(f"{name}={value}" for name, value in arguments.items() if value is not None)
 
 
-def _di_routes(result: queries.DiRouteSelection) -> Body:
+def _di_routes(result: queries.DiRouteSelection, budget: int | None) -> Body:
     q = result.query
     routes = result.routes
     if not routes.total:
         given = _given(handler=q.handler, path=q.path, method=q.method)
-        text = f"No route found matching {given} (match={q.match})."
-        if result.hints:
-            text = f"{text} {' '.join(result.hints)}"
+        text, named = _not_found(f"No route found matching {given} (match={q.match}).", result.relevance, result.hints)
         payload = {"matches": [], "match_count": 0, "omitted": 0, "hints": result.hints, "query": q.as_dict()}
-        return Body(text, payload)
+        return Body(text, payload, relevance=result.relevance, named_kinds=named)
 
-    lines = []
+    blocks = []
     for r in routes.items:
-        lines.append(f"{r['method']} {r['path']}  →  {r['handler']}()  [{route_where(r)}]")
+        lines = [f"{r['method']} {r['path']}  →  {r['handler']}()  [{route_where(r)}]{_mounted(result.relevance, r)}"]
         for via, label in _DEP_SECTIONS:
             shown = [_with_alias(d["display"], d.get("alias")) for d in r["deps"] if d["via"] == via]
             lines.append(f"  {label}{', '.join(shown) or '(none)'}")
         lines.append(f"  All deps:     {', '.join(r['all_dep_labels']) or '(none)'}")
         lines.append("")
-    if routes.omitted:
-        lines.append(omitted_note(len(routes.items), routes.total, "routes"))
+        blocks.append("\n".join(lines))
+    shown_blocks = fit_rows(blocks, budget)
+    lines = list(shown_blocks)
+    if len(shown_blocks) < routes.total:
+        lines.append(
+            omitted_note(
+                len(shown_blocks), routes.total, "routes", narrow_with="a more specific path, handler or method"
+            )
+        )
     if result.hints:
         lines.append(" ".join(result.hints))
     payload = {
@@ -345,16 +525,39 @@ def _di_routes(result: queries.DiRouteSelection) -> Body:
         "hints": result.hints,
         "query": q.as_dict(),
     }
-    return Body("\n".join(lines).rstrip("\n"), payload)
+    return Body("\n".join(lines).rstrip("\n"), payload, relevance=result.relevance)
 
 
-def di_reverse(result: queries.DependencyUsage | queries.UnknownDependency) -> Body:
+def di_reverse(
+    result: queries.DependencyUsage | queries.UnknownDependency, *, detail: bool = False, budget: int | None = None
+) -> Body:
     if isinstance(result, queries.UnknownDependency):
         return _unknown_dependency(result)
     lines = _di_reverse_preamble(result)
     groups_payload = []
-    for group in result.groups:
-        lines += _dependency_group_lines(group, result.route_count)
+    heads = [_dependency_group_head(group) for group in result.groups]
+    left = None if budget is None else budget - sum(len(h) for h in heads) - len("\n".join(lines))
+    for group, head in zip(result.groups, heads, strict=True):
+        rows = _dependency_group_rows(group, result.relevance, detail)
+        shown = fit_rows([text for text, _route in rows], left)
+        while len(shown) > 1 and not rows[len(shown) - 1][1]:
+            shown.pop()
+        if left is not None:
+            left -= sum(len(r) + 1 for r in shown)
+        shown_routes = sum(1 for _text, route in rows[: len(shown)] if route)
+        lines += [*head.splitlines(), *shown]
+        if shown_routes < group.route_count:
+            lines.append(
+                omitted_note(
+                    shown_routes,
+                    group.route_count,
+                    "routes",
+                    "    ",
+                    limit_for_all=result.route_count,
+                    narrow_with="dep_function (an id, or a more specific name)",
+                )
+            )
+        lines.append("")
         groups_payload.append(
             {
                 "dependency": group.target,
@@ -372,7 +575,7 @@ def di_reverse(result: queries.DependencyUsage | queries.UnknownDependency) -> B
         "omitted": sum(g.omitted for g in result.groups),
         "suggestions": [],
     }
-    return Body("\n".join(lines).rstrip("\n"), payload)
+    return Body("\n".join(lines).rstrip("\n"), payload, relevance=result.relevance)
 
 
 def _unknown_dependency(result: queries.UnknownDependency) -> Body:
@@ -389,7 +592,7 @@ def _unknown_dependency(result: queries.UnknownDependency) -> Body:
         "omitted": 0,
         "suggestions": result.suggestions,
     }
-    return Body(text, payload)
+    return Body(text, payload, relevance=result.relevance)
 
 
 def _di_reverse_preamble(result: queries.DependencyUsage) -> list[str]:
@@ -406,10 +609,9 @@ def _di_reverse_preamble(result: queries.DependencyUsage) -> list[str]:
     return [*lines, ""] if lines else lines
 
 
-def _dependency_group_lines(group: queries.DependencyGroup, limit_for_all: int) -> list[str]:
+def _dependency_group_head(group: queries.DependencyGroup) -> str:
     info = group.target
-    loc = _target_where(info)
-    lines = [f"{info['name']}  {loc}  {info['id']}", f"  Kind: {info['kind']}"]
+    lines = [f"{info['name']}  {_target_where(info)}  {info['id']}", f"  Kind: {info['kind']}"]
     if info.get("bound_to"):
         lines.append(f"  Bound to: {info['bound_to']}")
     if info["aliases"]:
@@ -418,12 +620,51 @@ def _dependency_group_lines(group: queries.DependencyGroup, limit_for_all: int) 
     lines.append(f"  Transitive: {', '.join(group.transitive_labels) or '(none)'}")
     breakdown = ", ".join(f"{n} {label}" for label, n in sorted(group.via_counts.items()))
     lines.append(f"  Routes using it ({group.route_count}{': ' + breakdown if breakdown else ''}):")
+    return "\n".join(lines)
+
+
+def _dependency_group_rows(
+    group: queries.DependencyGroup, relevance: queries.Relevance, detail: bool
+) -> list[tuple[str, bool]]:
+    """Lines with whether each is a route. With ``detail``, one line per route with its handler and
+    `def` line; otherwise compact rows (``METHOD /path  ← via <dependency path>``) under a line per router."""
+    if detail:
+        return [
+            (
+                f"    {r['method']} {r['path']}  →  {r['handler']}()  [{route_where(r)}]  ({_via_text(r, group.target)})"
+                f"{_mounted(relevance, r)}",
+                True,
+            )
+            for r in group.routes
+        ]
+    by_router: dict[str | None, list[Mapping[str, Any]]] = {}
     for r in group.routes:
-        lines.append(f"    {r['method']} {r['path']}  →  {r['handler']}()  [{route_where(r)}]  ({_via_text(r, info)})")
-    if group.omitted:
-        lines.append(omitted_note(len(group.routes), group.route_count, "routes", "    ", limit_for_all=limit_for_all))
-    lines.append("")
-    return lines
+        by_router.setdefault(r["router"], []).append(r)
+    rows: list[tuple[str, bool]] = []
+    for routes in by_router.values():
+        rows.append((f"    {_common_prefix([r['path'] for r in routes])}  ({len(routes)})", False))
+        rows += [
+            (f"      {r['method']} {r['path']}  ← {_via_path_text(r, group.target)}{_mounted(relevance, r)}", True)
+            for r in routes
+        ]
+    return rows
+
+
+def _common_prefix(paths: Sequence[str]) -> str:
+    """The leading path segments every path shares, ``/`` when none."""
+    shared: list[str] = []
+    for segments in zip(*(p.strip("/").split("/") for p in paths), strict=False):
+        if len(set(segments)) != 1:
+            break
+        shared.append(segments[0])
+    return f"/{'/'.join(shared)}" if shared else "/"
+
+
+def _via_path_text(row: Mapping[str, Any], info: Mapping[str, Any]) -> str:
+    """``direct``, ``router``, ``via a → b``: how the route reaches the dependency."""
+    if row["via"] == "transitive":
+        return f"via {' → '.join(row['via_path'])}" if row["via_path"] else "via a dependency"
+    return _via_text(row, info)
 
 
 def _via_text(row: Mapping[str, Any], info: Mapping[str, Any]) -> str:
@@ -435,16 +676,19 @@ def _via_text(row: Mapping[str, Any], info: Mapping[str, Any]) -> str:
 # ── Routes ───────────────────────────────────────────────────────────────
 
 
-def route_match(result: queries.RouteMatchResult) -> Body:
+def route_match(result: queries.RouteMatchResult, *, budget: int | None = None) -> Body:
     if isinstance(result, queries.RouteSummary):
         return _route_summary(result)
     if isinstance(result, queries.RouteMatches):
-        return _route_matches(result)
+        return _route_matches(result, budget)
     if isinstance(result, queries.RouteOrphans):
-        return _route_orphans(result)
+        return _route_orphans(result, budget)
     if isinstance(result, queries.RouteFrontendMissing):
-        return _route_frontend_missing(result)
+        return _route_frontend_missing(result, budget)
     return _route_no_match(result)
+
+
+_ROUTE_NARROW = "path, handler or frontend_func"
 
 
 _NOT_ANALYZED = "n/a (frontend not analyzed)"
@@ -506,11 +750,13 @@ def _orphan_notes(gaps: queries.OrphanGaps, figure: str, count: int) -> list[str
     return lines
 
 
-def _missing_notes(gaps: queries.OrphanGaps, figure: str, entry: str) -> list[str]:
-    """For a reply that found nothing: the findings that may hide what it looked for."""
+def _missing_notes(gaps: queries.OrphanGaps, figure: str, entry: str, named: frozenset[str] = frozenset()) -> list[str]:
+    """For a reply that found nothing: the findings that may hide what it looked for, except the
+    kinds the reply already names."""
     if gaps.bound(figure, 0) not in _INCOMPLETE:
         return []
-    return [f"⚠ May be incomplete: a {entry} may be missing here ({_gap_list(gaps.rows(figure, queries.UP))})."]
+    rows = [row for row in gaps.rows(figure, queries.UP) if row["kind"] not in named]
+    return [f"⚠ May be incomplete: a {entry} may be missing here ({_gap_list(rows)})."] if rows else []
 
 
 def _orphan_gap_fields(gaps: queries.OrphanGaps, backend_count: int | None, frontend_count: int | None) -> dict:
@@ -596,7 +842,7 @@ def _route_summary(result: queries.RouteSummary) -> Body:
         "frontend_problem": result.frontend_problem,
         **_orphan_gap_fields(gaps, s["backend_only"], s["frontend_only"]),
     }
-    return Body(text, payload)
+    return Body(text, payload, relevance=result.relevance)
 
 
 # Every route_match reply to a query has these keys, whichever branch answered;
@@ -641,19 +887,21 @@ def _frontend_line(f: Mapping) -> str:
     return f"{f.get('function') or '(module)'}()  {call_site(f['file'], f['line'], f.get('def_line'))}{client}"
 
 
-def _route_matches(result: queries.RouteMatches) -> Body:
+def _route_matches(result: queries.RouteMatches, budget: int | None) -> Body:
     matches = result.matches
-    lines = []
+    blocks = []
     for m in matches.items:
         b, f = m["backend"], m["frontend"]
         possible = f"  (possible: {m['reason']})" if m["confidence"] == "possible" else ""
-        lines.append(
+        blocks.append(
             f"{b['method']} {b['path']}{possible}\n"
-            f"  Backend:  {b['handler']}()  [{route_where(b)}]\n"
+            f"  Backend:  {b['handler']}()  [{route_where(b)}]{_mounted(result.relevance, b)}\n"
             f"  Frontend: {f['method']} {f['raw_path']}  {_frontend_line(f)}"
         )
-    if matches.omitted:
-        lines.append(omitted_note(len(matches.items), matches.total, "matches"))
+    shown = fit_rows(blocks, budget)
+    lines = list(shown)
+    if len(shown) < matches.total:
+        lines.append(omitted_note(len(shown), matches.total, "matches", narrow_with=_ROUTE_NARROW))
     payload = _route_query_payload(
         result.query,
         matches=matches.items,
@@ -661,27 +909,33 @@ def _route_matches(result: queries.RouteMatches) -> Body:
         match_count_bound=result.gaps.bound("match_rows", matches.total),
         omitted=matches.omitted,
     )
-    return Body("\n".join(lines), payload)
+    return Body("\n".join(lines), payload, relevance=result.relevance)
 
 
-def _route_frontend_missing(result: queries.RouteFrontendMissing) -> Body:
+def _route_frontend_missing(result: queries.RouteFrontendMissing, budget: int | None) -> Body:
     """No orphan claim: an unanalyzed frontend proves nothing about consumers."""
     backend = result.backend
     lines = [
         f"Frontend not analyzed: {result.frontend_problem}",
         "No frontend consumer can be confirmed or ruled out until the frontend is analyzed.",
     ]
+    named: frozenset[str] = frozenset()
     if result.query.frontend_func is not None:
         lines.append(f"frontend_func={result.query.frontend_func!r} cannot be looked up without the frontend.")
     if backend.total:
+        rows = [
+            f"  {r['method']} {r['path']}  →  {r['handler']}()  [{route_where(r)}]{_mounted(result.relevance, r)}"
+            for r in backend.items
+        ]
+        shown = fit_rows(rows, budget, sum(len(line) + 1 for line in lines))
         lines.append(f"\nBackend routes that fit the query ({backend.total}):")
-        for r in backend.items:
-            lines.append(f"  {r['method']} {r['path']}  →  {r['handler']}()  [{route_where(r)}]")
-        if backend.omitted:
-            lines.append(omitted_note(len(backend.items), backend.total, "routes", "  "))
+        lines.extend(shown)
+        if len(shown) < backend.total:
+            lines.append(omitted_note(len(shown), backend.total, "routes", "  ", narrow_with=_ROUTE_NARROW))
     elif result.query.handler is not None or result.query.path is not None:
-        lines.append("\nNo backend route fits the query.")
-        lines.extend(_missing_notes(result.gaps, "backend_routes", "route"))
+        sentence, named = _hiding_sentence(result.relevance)
+        lines.append("\nNo backend route fits the query." + (f" {sentence}" if sentence else ""))
+        lines.extend(_missing_notes(result.gaps, "backend_routes", "route", named))
     payload = _route_query_payload(
         result.query,
         match_count=None,
@@ -691,23 +945,35 @@ def _route_frontend_missing(result: queries.RouteFrontendMissing) -> Body:
         omitted=backend.omitted,
         frontend_problem=result.frontend_problem,
     )
-    return Body("\n".join(lines), payload)
+    return Body("\n".join(lines), payload, relevance=result.relevance, named_kinds=named)
 
 
-def _string_referenced_lines(named: queries.Page[dict], *, columns: bool) -> list[str]:
+def _list_rows(rows: Sequence[str], total: int, noun: str, budget: int | None, narrow_with: str | None) -> list[str]:
+    """The rows of one list within its share of the budget, then the note for the rest."""
+    shown = fit_rows(rows, budget)
+    if len(shown) < total:
+        shown.append(omitted_note(len(shown), total, noun, "  ", narrow_with=narrow_with))
+    return shown
+
+
+def _string_referenced_lines(
+    named: queries.Page[dict], relevance: queries.Relevance, *, columns: bool, budget: int | None = None
+) -> list[str]:
     """Backend-only routes some string names: possibly reached, so never confirmed orphans."""
-    lines = [f"Backend only, but named by a string ({named.total}):"]
+    rows = []
     for r in named.items:
         route = f"{r['method']:<6} {r['path']:<50}" if columns else f"{r['method']} {r['path']} "
-        lines.append(
+        rows.append(
             f"  {route} {r['handler']}()  [{route_where(r)}]  named at {route_strings.site_labels(r['strings'])}"
+            f"{_mounted(relevance, r)}"
         )
-    if named.omitted:
-        lines.append(omitted_note(len(named.items), named.total, "routes", "  "))
-    return lines
+    return [
+        f"Backend only, but named by a string ({named.total}):",
+        *_list_rows(rows, named.total, "routes", budget, _ROUTE_NARROW),
+    ]
 
 
-def _route_orphans(result: queries.RouteOrphans) -> Body:
+def _route_orphans(result: queries.RouteOrphans, budget: int | None) -> Body:
     backend, frontend, q = result.backend, result.frontend, result.query
     # A side is only consulted for a filter that names it; the other reports nothing.
     gap_fields = _orphan_gap_fields(
@@ -719,27 +985,27 @@ def _route_orphans(result: queries.RouteOrphans) -> Body:
         "No matched pair found. Unmatched entries that fit the query:",
         *_missing_notes(result.gaps, "match_rows", "match"),
     ]
+    named = result.string_referenced
+    share = None if budget is None else budget // max(1, sum(bool(p.total) for p in (backend, named, frontend)))
     if backend.total:
         confirmed, bound = gap_fields["backend_only_confirmed"], gap_fields["backend_only_count_bound"]
         title = "Backend routes with no frontend consumer" + ("" if confirmed else " found")
         lines.append("\n" + _orphan_heading(title, backend.total, confirmed, bound))
         lines.extend(_orphan_notes(result.gaps, "backend_only", backend.total))
-        for r in backend.items:
-            lines.append(f"  {r['method']} {r['path']}  →  {r['handler']}()  [{route_where(r)}]")
-        if backend.omitted:
-            lines.append(omitted_note(len(backend.items), backend.total, "routes", "  "))
-    named = result.string_referenced
+        rows = [
+            f"  {r['method']} {r['path']}  →  {r['handler']}()  [{route_where(r)}]{_mounted(result.relevance, r)}"
+            for r in backend.items
+        ]
+        lines.extend(_list_rows(rows, backend.total, "routes", share, _ROUTE_NARROW))
     if named.total:
-        lines.extend(["", *_string_referenced_lines(named, columns=False)])
+        lines.extend(["", *_string_referenced_lines(named, result.relevance, columns=False, budget=share)])
     if frontend.total:
         confirmed, bound = gap_fields["frontend_only_confirmed"], gap_fields["frontend_only_count_bound"]
         title = "Frontend calls with no backend route" + ("" if confirmed else " found")
         lines.append("\n" + _orphan_heading(title, frontend.total, confirmed, bound))
         lines.extend(_orphan_notes(result.gaps, "frontend_only", frontend.total))
-        for c in frontend.items:
-            lines.append(f"  {c['method']} {c['path']}  ←  {_frontend_line(c)}")
-        if frontend.omitted:
-            lines.append(omitted_note(len(frontend.items), frontend.total, "calls", "  "))
+        rows = [f"  {c['method']} {c['path']}  ←  {_frontend_line(c)}" for c in frontend.items]
+        lines.extend(_list_rows(rows, frontend.total, "calls", share, _ROUTE_NARROW))
     # The same keys as route_unmatched, so one reader handles both.
     payload = _route_query_payload(
         result.query,
@@ -756,17 +1022,20 @@ def _route_orphans(result: queries.RouteOrphans) -> Body:
         match_count_bound=result.gaps.bound("match_rows", 0),
         **gap_fields,
     )
-    return Body("\n".join(lines), payload)
+    return Body("\n".join(lines), payload, relevance=result.relevance)
 
 
 def _route_no_match(result: queries.RouteNoMatch) -> Body:
     q = result.query
     given = _given(path=q.path, handler=q.handler, frontend_func=q.frontend_func)
-    text = f"No match found for {given} (match={q.match})."
-    if result.hints:
-        text = f"{text} {' '.join(result.hints)}"
-    text = "\n".join([text, *_missing_notes(result.gaps, "match_rows", "match")])
-    return Body(text, _route_query_payload(q, hints=result.hints, match_count_bound=result.gaps.bound("match_rows", 0)))
+    text, named = _not_found(f"No match found for {given} (match={q.match}).", result.relevance, result.hints)
+    text = "\n".join([text, *_missing_notes(result.gaps, "match_rows", "match", named)])
+    return Body(
+        text,
+        _route_query_payload(q, hints=result.hints, match_count_bound=result.gaps.bound("match_rows", 0)),
+        relevance=result.relevance,
+        named_kinds=named,
+    )
 
 
 _UNMATCHED_KEYS = (
@@ -788,7 +1057,7 @@ _UNMATCHED_KEYS = (
 )
 
 
-def route_unmatched(result: queries.UnmatchedRoutes) -> Body:
+def route_unmatched(result: queries.UnmatchedRoutes, *, budget: int | None = None) -> Body:
     lines = []
     # Both sides' keys are in every reply; the side not asked for is null.
     payload: dict[str, Any] = {"side": result.side, **dict.fromkeys(_UNMATCHED_KEYS)}
@@ -799,21 +1068,24 @@ def route_unmatched(result: queries.UnmatchedRoutes) -> Body:
             None if result.frontend is None else result.frontend.total,
         )
     )
+    pages = (result.backend, result.string_referenced, result.frontend)
+    share = None if budget is None else budget // max(1, sum(1 for p in pages if p is not None and p.total))
     if result.backend is not None:
         bo = result.backend
         confirmed, bound = payload["backend_only_confirmed"], payload["backend_only_count_bound"]
         lines.append(_orphan_heading("Backend-only routes", bo.total, confirmed, bound))
         lines.extend(_orphan_notes(result.gaps, "backend_only", bo.total))
-        for r in bo.items:
-            lines.append(f"  {r['method']:<6} {r['path']:<50} {r['handler']}()  [{route_where(r)}]")
-        if bo.omitted:
-            lines.append(omitted_note(len(bo.items), bo.total, "routes", "  "))
+        rows = [
+            f"  {r['method']:<6} {r['path']:<50} {r['handler']}()  [{route_where(r)}]{_mounted(result.relevance, r)}"
+            for r in bo.items
+        ]
+        lines.extend(_list_rows(rows, bo.total, "routes", share, "side"))
         lines.append("")
         payload.update({"backend_only": bo.items, "backend_only_count": bo.total, "backend_omitted": bo.omitted})
     if result.string_referenced is not None:
         named = result.string_referenced
         if named.total:
-            lines.extend([*_string_referenced_lines(named, columns=True), ""])
+            lines.extend([*_string_referenced_lines(named, result.relevance, columns=True, budget=share), ""])
         payload.update(
             {
                 "backend_only_string_referenced": named.items,
@@ -826,15 +1098,12 @@ def route_unmatched(result: queries.UnmatchedRoutes) -> Body:
         confirmed, bound = payload["frontend_only_confirmed"], payload["frontend_only_count_bound"]
         lines.append(_orphan_heading("Frontend-only calls", fo.total, confirmed, bound))
         lines.extend(_orphan_notes(result.gaps, "frontend_only", fo.total))
-        for c in fo.items:
-            lines.append(f"  {c['method']:<6} {c['path']:<50} {_frontend_line(c)}")
-        if fo.omitted:
-            lines.append(omitted_note(len(fo.items), fo.total, "calls", "  "))
+        rows = [f"  {c['method']:<6} {c['path']:<50} {_frontend_line(c)}" for c in fo.items]
+        lines.extend(_list_rows(rows, fo.total, "calls", share, "side"))
         lines.append("")
         payload.update({"frontend_only": fo.items, "frontend_only_count": fo.total, "frontend_omitted": fo.omitted})
-    pages = (result.backend, result.string_referenced, result.frontend)
     payload["omitted"] = sum(p.omitted for p in pages if p is not None)
-    return Body("\n".join(lines).rstrip("\n"), payload)
+    return Body("\n".join(lines).rstrip("\n"), payload, relevance=result.relevance)
 
 
 # ── JSX and symbols ──────────────────────────────────────────────────────
@@ -852,7 +1121,7 @@ def _jsx_usage_row(u: Any) -> dict[str, Any]:
     }
 
 
-def jsx_usage(result: queries.JsxUsageResult) -> Body:
+def jsx_usage(result: queries.JsxUsageResult, *, budget: int | None = None) -> Body:
     usages = result.usages
     filters = []
     if not result.include_self_close:
@@ -866,13 +1135,15 @@ def jsx_usage(result: queries.JsxUsageResult) -> Body:
             f"Found {usages.total} JSX usages of <{result.component}> across {result.file_count} file(s){scope}:",
             "",
         ]
+        rows = []
         for u in usages.items:
             parent = f" in {u.parent_function}" if u.parent_function else ""
             test = " [test]" if u.is_test else ""
-            lines.append(f"  {u.file}:{u.line}:{u.column}  {u.tag_kind}{parent}{test}")
-            lines.append(f"    {u.snippet}")
-        if usages.omitted:
-            lines.append(omitted_note(len(usages.items), usages.total, "usages", "  "))
+            rows.append(f"  {u.file}:{u.line}:{u.column}  {u.tag_kind}{parent}{test}\n    {u.snippet}")
+        shown = fit_rows(rows, budget, sum(len(line) + 1 for line in lines))
+        lines.extend(shown)
+        if len(shown) < usages.total:
+            lines.append(omitted_note(len(shown), usages.total, "usages", "  ", narrow_with="root, include_tests"))
     diagnostics = [p for p in result.problems if p.get("category")]
     if diagnostics:
         lines.append("")
@@ -888,7 +1159,7 @@ def jsx_usage(result: queries.JsxUsageResult) -> Body:
         "include_self_close": result.include_self_close,
         "include_tests": result.include_tests,
     }
-    return Body("\n".join(lines), payload)
+    return Body("\n".join(lines), payload, relevance=result.relevance)
 
 
 def _symbol_row(row: queries.SymbolRow) -> dict[str, Any]:
@@ -919,7 +1190,7 @@ def _protocol_method(match: Any, method: str) -> str:
     return f"{match.id.partition(':')[2]}.{method}"
 
 
-def symbol_resolution(result: queries.SymbolResolution) -> Body:
+def symbol_resolution(result: queries.SymbolResolution, *, budget: int | None = None) -> Body:
     rows = result.candidates
     payload: dict[str, Any] = {
         "name": result.name,
@@ -943,9 +1214,9 @@ def symbol_resolution(result: queries.SymbolResolution) -> Body:
 
     if not rows.total:
         text = f"No candidates found for '{result.name}' (side={result.side}, kind={result.kind or 'any'})."
-        return Body("\n".join([text, *tail]), payload)
+        return Body("\n".join([text, *tail]), payload, relevance=result.relevance)
 
-    lines = [f"{rows.total} candidate(s) for '{result.name}':", ""]
+    blocks = []
     for idx, row in enumerate(rows.items, start=1):
         c = row.candidate
         line_range = format_line_range(c.start_line, c.end_line)
@@ -953,18 +1224,22 @@ def symbol_resolution(result: queries.SymbolResolution) -> Body:
         container = getattr(c, "container", None)
         protocol_note = " (Protocol)" if getattr(c, "protocol_method", False) else ""
         where = f" in {container}{protocol_note}" if container else ""
-        lines.append(f"  {idx}. {c.kind:<10} {c.file}:{line_range}{where}")
+        block = [f"  {idx}. {c.kind:<10} {c.file}:{line_range}{where}"]
         if c.signature:
-            lines.append(f"     {c.signature}")
+            block.append(f"     {c.signature}")
         if protocols := getattr(c, "protocols", None):
             resolves_to = ", ".join(f"{_protocol_method(m, c.name)} ({m.file}:{m.line})" for m in protocols)
-            lines.append(f"     calls typed as a Protocol it matches (by member names) resolve to: {resolves_to}")
-        lines.append(f"     score {c.score:.2f}{note}")
-        lines.append("")
-    if rows.omitted:
-        lines.append(omitted_note(len(rows.items), rows.total, "candidates", "  "))
+            block.append(f"     calls typed as a Protocol it matches (by member names) resolve to: {resolves_to}")
+        block.append(f"     score {c.score:.2f}{note}")
+        block.append("")
+        blocks.append("\n".join(block))
+    header = [f"{rows.total} candidate(s) for '{result.name}':", ""]
+    shown = fit_rows(blocks, budget, sum(len(line) + 1 for line in [*header, *tail]))
+    lines = [*header, *shown]
+    if len(shown) < rows.total:
+        lines.append(omitted_note(len(shown), rows.total, "candidates", "  ", narrow_with="kind, file_hint or side"))
     lines.extend(tail)
-    return Body("\n".join(lines).rstrip("\n"), payload)
+    return Body("\n".join(lines).rstrip("\n"), payload, relevance=result.relevance)
 
 
 # ── Status and refresh ───────────────────────────────────────────────────
@@ -1013,8 +1288,42 @@ def _toolchain_text(t: Mapping[str, Any]) -> str:
     )
 
 
-def status(s: Any) -> Body:
-    """`status` body; ``s`` is an `analysis_runtime.StatusSnapshot`."""
+def _limitation_places(items: Sequence[Mapping], cap: int | None) -> str:
+    """``file:1, :5, other.py:2``: the places of one kind's limitations, ``cap`` of them at most."""
+    places: list[str] = []
+    seen_file = None
+    for lim in items[:cap]:
+        file, line = lim.get("file"), lim.get("line")
+        places.append(f":{line}" if file and line and file == seen_file else _location(lim) or "?")
+        seen_file = file
+    if cap is not None and len(items) > cap:
+        places.append(f"+{len(items) - cap} more")
+    return ", ".join(places)
+
+
+def _status_limitations(limitations: Sequence[Mapping], room: int) -> list[str]:
+    """Every limitation, by kind with its places, in at most ``room`` characters: when the places
+    do not fit, each kind shows fewer of them and counts the rest."""
+    groups: dict[str, list[Mapping]] = {}
+    for lim in limitations:
+        groups.setdefault(str(lim.get("kind") or "?"), []).append(lim)
+    ordered = sorted(groups, key=lambda kind: _KIND_ORDER.get(kind, -1))
+    head = (
+        f"  ⓘ {len(limitations)} analysis limitation(s), all listed here; their messages are in output_format='json':"
+    )
+    lines: list[str] = []
+    for cap in (None, 8, 4, 2, 1, 0):
+        lines = [
+            printable(f"    {kind} ×{len(groups[kind])}: {_limitation_places(groups[kind], cap)}") for kind in ordered
+        ]
+        if len(head) + sum(len(line) + 1 for line in lines) <= room:
+            break
+    return [head, *lines]
+
+
+def status(s: Any, *, budget: int | None = None) -> Body:
+    """`status` body; ``s`` is an `analysis_runtime.StatusSnapshot`. ``budget`` is the characters
+    its text may take, which the limitations list adjusts to."""
     lines: list[str] = []
     if s.complete is False:
         lines.append(_status_incomplete_banner(s))
@@ -1055,9 +1364,11 @@ def status(s: Any) -> Body:
     if s.diagnostics:
         lines.append(f"  Diagnostics ({len(s.diagnostics)}):")
         lines.extend("  " + line for line in problems_text(s.diagnostics))
+    counts = _status_counts_lines(s)
     if s.limitations:
-        lines.extend("  " + line for line in problems.limitations_banner(s.limitations).splitlines())
-    lines += _status_counts_lines(s)
+        used = sum(len(line) + 1 for line in [*lines, *counts])
+        lines.extend(_status_limitations(s.limitations, 2000 if budget is None else max(budget - used, 300)))
+    lines += counts
     return Body("\n".join(lines), _status_payload(s))
 
 
