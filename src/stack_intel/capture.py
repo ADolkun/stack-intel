@@ -420,6 +420,7 @@ def _route_table(
         "input_ids": inputs.ids,
         "input_files": list(recorded.files),
         "input_dirs": list(recorded.dirs),
+        "input_module_dirs": list(recorded.module_dirs),
         "entry_points": list(recorded.projects),
         "redirect_slashes": bool(result["redirect_slashes"]),
         "routes": [route for _, route in sorted(ordered, key=lambda item: item[0])],
@@ -481,15 +482,19 @@ def capture_app_routes(
             raise changed
     under_root = set(app_routes.input_files(backend, tree.files))
     recorded = app_routes.Recorded(
-        tuple(sorted(rel for rel in reads.files if rel not in under_root)), reads.dirs, reads.projects
+        tuple(sorted(rel for rel in reads.files if rel not in under_root)),
+        reads.dirs,
+        reads.projects,
+        reads.module_dirs,
     )
     after, digest = work_tree(recorded)
+    modules = set(reads.module_dirs)
     if work_tree(app_routes.Recorded())[1].digest != before.digest or app_routes.listings(
-        after.files, reads.dirs
-    ) != app_routes.listings(tree.files, reads.dirs):
+        after.files, reads.dirs, modules
+    ) != app_routes.listings(tree.files, reads.dirs, modules):
         raise changed
     if index is not None:
-        if differ := unstaged(index, after.files, [*reads.files, *recorded.project_files], reads.dirs):
+        if differ := unstaged(index, after.files, [*reads.files, *recorded.project_files], recorded):
             raise CaptureError(not_staged_message(differ))
         try:
             digest = app_routes.inputs_digest(backend, capture_config, python, index, recorded)
@@ -603,10 +608,13 @@ def run(args: argparse.Namespace, context: Context) -> int:
 
 
 def unstaged(
-    index: app_routes.Index, visible: AbstractSet[str], rels: Iterable[str], dirs: Sequence[str] = ()
+    index: app_routes.Index,
+    visible: AbstractSet[str],
+    rels: Iterable[str],
+    listed: app_routes.Recorded | None = None,
 ) -> list[str]:
-    """Which of ``rels`` and of the directories ``dirs`` the work tree holds otherwise than the index:
-    an unstaged edit or deletion, a file git does not track, or other names listed in a directory."""
+    """Which of ``rels``, and of the directories ``listed`` records, the work tree holds otherwise than
+    the index: an unstaged edit or deletion, a file git does not track, or other names in a directory."""
     found: list[str] = []
     rels = sorted(set(rels))
     changed = index.differing(rels)
@@ -616,7 +624,8 @@ def unstaged(
         elif rel in visible and rel not in index.files:
             submodule = index.submodule_of(rel)
             found.append(f"{rel} (in the submodule {submodule})" if submodule else f"{rel} (untracked)")
-    work, staged = app_routes.listings(visible, dirs), app_routes.listings(index.files, dirs)
+    dirs, modules = (listed.dirs, set(listed.module_dirs)) if listed else ((), set())
+    work, staged = app_routes.listings(visible, dirs, modules), app_routes.listings(index.files, dirs, modules)
     found += [f"{directory}/ (the names in it)" for directory in dirs if work[directory] != staged[directory]]
     return found
 
@@ -665,7 +674,7 @@ def _run_app_routes(
         if index is not None and not args.if_stale:
             recorded = app_routes.Recorded.of(capture["app_routes"])
             read = [*_digested(backend, config_file, files), *recorded.files, *recorded.project_files]
-            warn = unstaged(index, files, read, recorded.dirs)
+            warn = unstaged(index, files, read, recorded)
     except (CaptureError, runner.OracleRunError, RepoFilesError, app_routes.InputsUnknown) as exc:
         print(printable(f"capture: {exc}"), file=sys.stderr)
         return 2

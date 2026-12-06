@@ -430,6 +430,15 @@ def captured_then_cloned_check(repo: Path, tmp_path: Path) -> None:
     assert route_verdicts(clean)["GET /api/items"][0] == "ok"
 
 
+def test_a_file_whose_name_starts_with_a_quote_is_hashed_as_itself(repo: Path) -> None:
+    at_the_repository_root(repo)
+    write(repo, "x.py", "a = 1\n")
+    write(repo, '"x.py', "b = 1\n")
+    capture_and_commit(repo)
+    write(repo, '"x.py', "b = 2\n")
+    assert_stale(repo)
+
+
 def test_a_table_captured_with_crlf_checkouts_is_fresh_in_a_clone(repo: Path, tmp_path: Path) -> None:
     write(repo, ".gitattributes", "*.py text eol=crlf\n")
     test_verify.git(repo, "add", "--renormalize", ".")
@@ -895,6 +904,85 @@ def test_an_ignored_file_in_a_listed_directory_refuses_the_capture(repo: Path) -
     assert code == 2
     assert "backend/pkg/routes/beta.local.yaml (in a listed directory, and git ignores it" in err
     assert not (repo / CAPTURE_FILE).exists()
+
+
+MODULE_DISCOVERY = PLUGIN_LOADER.replace(
+    """    for name in sorted(os.listdir(PLUGINS)):
+        if name.endswith(".py"):
+            spec = importlib.util.spec_from_file_location(name[:-3], PLUGINS / name)""",
+    """    for found in pkgutil.iter_modules([str(PLUGINS)]):
+        if True:
+            spec = importlib.util.spec_from_file_location(found.name, PLUGINS / f"{found.name}.py")""",
+).replace("import os\n", "import pkgutil\n")
+
+
+def test_module_discovery_counts_only_names_that_could_be_modules(repo: Path) -> None:
+    write(repo, ".gitignore", ".venv/\n.DS_Store\nnotes.txt\n")
+    write(repo, "backend/pkg/server.py", MODULE_DISCOVERY)
+    write(repo, "shared/plugins/a.py", PLUGIN.replace("{name}", "a"))
+    write(repo, "shared/plugins/.DS_Store", "finder")
+    write(repo, "shared/plugins/notes.txt", "mine")
+    capture_and_commit(repo)
+    assert captured(repo)["input_module_dirs"] == ["shared/plugins"]
+    write(repo, "shared/plugins/todo.txt", "")
+    assert route_verdicts(repo)["GET /api/items"][0] == "ok"
+    write(repo, "shared/plugins/b.py", PLUGIN.replace("{name}", "b"))
+    assert_stale(repo)
+
+
+DISCOVERY_PROBE = """\
+import importlib.resources, json, os, pathlib, pkgutil, sys
+from stack_intel.oracles import fastapi_oracle
+
+root = pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(root))
+reads = fastapi_oracle._Reads(root)
+reads.install()
+importlib.resources.contents("plugins")
+os.listdir(root / "both")
+list(pkgutil.iter_modules([str(root / "both")]))
+list((root / "data").iterdir())
+print(json.dumps({pathlib.Path(d["opened"]).name: d["discovery"] for d in reads.stop()["dirs"]}))
+"""
+
+
+def test_a_listing_is_module_discovery_when_the_standard_library_lists_for_pkgutil_or_resources(
+    tmp_path: Path,
+) -> None:
+    for rel in ("plugins/__init__.py", "both/x.py", "data/x.txt"):
+        write(tmp_path, rel, "")
+    out = subprocess.run(
+        [sys.executable, "-c", DISCOVERY_PROBE, str(tmp_path.resolve())], capture_output=True, text=True, check=True
+    ).stdout
+    assert json.loads(out) == {"plugins": True, "both": False, "data": False}
+
+
+def test_os_junk_in_a_listed_directory_neither_refuses_nor_counts(repo: Path) -> None:
+    write(repo, "backend/pkg/server.py", PLUGIN_LOADER)
+    write(repo, "shared/plugins/a.py", PLUGIN.replace("{name}", "a"))
+    write(repo, "shared/plugins/.DS_Store", "finder")
+    write(repo, "shared/plugins/.a.py.swp", "vim")
+    capture_and_commit(repo)
+    test_verify.git(repo, "rm", "-q", "--cached", "shared/plugins/.DS_Store", "shared/plugins/.a.py.swp")
+    # Without them, as a clean checkout in CI has the directory, the table is still fresh.
+    for junk in ("shared/plugins/.DS_Store", "shared/plugins/.a.py.swp"):
+        (repo / junk).unlink()
+    assert run_capture(repo, "--check")[0] == 0
+    assert route_verdicts(repo)["GET /api/items"][0] == "ok"
+    write(repo, ".gitignore", ".venv/\n.DS_Store\n")
+    write(repo, "shared/plugins/.DS_Store", "finder")
+    code, _, err = run_capture(repo)
+    assert code == 0, err
+
+
+def test_an_ignored_document_in_a_listed_directory_refuses_the_capture(repo: Path) -> None:
+    write(repo, ".gitignore", ".venv/\nlocal.md\n")
+    write(repo, "backend/pkg/server.py", PLUGIN_LOADER)
+    write(repo, "shared/plugins/a.py", PLUGIN.replace("{name}", "a"))
+    write(repo, "shared/plugins/local.md", "mine")
+    code, _, err = run_capture(repo)
+    assert code == 2
+    assert "shared/plugins/local.md (in a listed directory, and git ignores it" in err
 
 
 def test_an_import_lists_no_directory_of_its_own(repo: Path) -> None:

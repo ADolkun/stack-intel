@@ -37,8 +37,10 @@ repository) are never backend-only.
 from __future__ import annotations
 
 import dataclasses
+import fnmatch
 import functools
 import hashlib
+import inspect
 import json
 import posixpath
 import tomllib
@@ -61,7 +63,7 @@ from stack_intel.library_capture import AppRoute, AppRoutes, CaptureFormatError,
 from stack_intel.problems import Problem
 
 # Part of the digest: a change to what the table records or how it is read makes every older table stale.
-SCHEMA = 4
+SCHEMA = 5
 STAGE = "captured routes"
 FIX = "run stack-intel capture"
 
@@ -116,12 +118,13 @@ def input_files(backend: BackendConfig, visible: AbstractSet[str]) -> list[str]:
 
 @dataclass(frozen=True)
 class Recorded:
-    """What else the import read that a table's digest covers (``input_files``, ``input_dirs``,
-    ``entry_points``)."""
+    """What else the import read that a table's digest covers (``input_files``, ``input_dirs`` with
+    ``input_module_dirs``, those of them listed only to discover modules, and ``entry_points``)."""
 
     files: tuple[str, ...] = ()
     dirs: tuple[str, ...] = ()
     projects: tuple[str, ...] = ()
+    module_dirs: tuple[str, ...] = ()
 
     @property
     def project_files(self) -> tuple[str, ...]:
@@ -134,6 +137,7 @@ class Recorded:
             tuple(table.get("input_files", ())),
             tuple(table.get("input_dirs", ())),
             tuple(table.get("entry_points", ())),
+            tuple(table.get("input_module_dirs", ())),
         )
 
 
@@ -180,16 +184,45 @@ def _recorded_inputs(path: Path, repo_root: Path, _mtime_ns: int, _size: int) ->
     return Recorded.of(data["app_routes"]) if "app_routes" in data else Recorded()
 
 
-def listings(files: AbstractSet[str], dirs: Sequence[str]) -> dict[str, tuple[str, ...]]:
-    """The sorted names each of ``dirs`` holds among ``files``: its files and the directories on
-    the way to one."""
+# What the operating system, the interpreter and editors leave in a directory: never an input of a listing.
+LISTING_JUNK = (
+    "__pycache__",
+    ".DS_Store",
+    "._*",
+    "Thumbs.db",
+    "desktop.ini",
+    ".*.swp",
+    ".*.swo",
+    ".*.swx",
+    "*~",
+    ".#*",
+    "#*#",
+)
+
+
+def counts_in_listing(name: str, *, is_dir: bool, modules: bool) -> bool:
+    """Whether a name a listing returns is an input: not junk, and, in a listing made to discover
+    modules (``modules``), one that could be a module or package."""
+    if any(fnmatch.fnmatchcase(name, pattern) for pattern in LISTING_JUNK):
+        return False
+    return not modules or inspect.getmodulename(name) is not None or (is_dir and name.isidentifier())
+
+
+def listings(
+    files: AbstractSet[str], dirs: Sequence[str], modules: AbstractSet[str] = frozenset()
+) -> dict[str, tuple[str, ...]]:
+    """The sorted names each of ``dirs`` holds among ``files`` that count (``counts_in_listing``, with
+    ``modules`` the directories listed to discover modules): its files and the directories on the way
+    to one."""
     names: dict[str, set[str]] = {directory: set() for directory in dirs}
     for rel in files:
         parts = rel.split("/")
         for depth in range(len(parts)):
             directory = "/".join(parts[:depth]) or "."
-            if directory in names:
-                names[directory].add(parts[depth])
+            name = parts[depth]
+            if directory in names and name not in names[directory]:
+                if counts_in_listing(name, is_dir=depth < len(parts) - 1, modules=directory in modules):
+                    names[directory].add(name)
     return {directory: tuple(sorted(found)) for directory, found in names.items()}
 
 
@@ -226,7 +259,8 @@ def blob_ids(repo_root: Path, rels: Sequence[str]) -> dict[str, str]:
         return {}
     if odd := [rel for rel in present if "\n" in rel]:
         raise InputsUnknown(f"{odd[0]!r} holds a newline, which git hash-object cannot be given")
-    paths = "".join(f"{rel}\n" for rel in present).encode("utf-8", "surrogateescape")
+    # git C-unquotes a line that starts with a double quote; `./` keeps each path literal.
+    paths = "".join(f"./{rel}\n" for rel in present).encode("utf-8", "surrogateescape")
     code, out = git_history.git_bytes(repo_root, "hash-object", "--stdin-paths", stdin=paths)
     ids = out.decode("ascii", "replace").split()
     if code != 0 or len(ids) != len(present):
@@ -394,7 +428,7 @@ def inputs_digest(
         add("source", rel, ids[rel])
     for rel in recorded.files:
         add("read", rel, ids[rel])
-    for directory, names in listings(tree.files, recorded.dirs).items():
+    for directory, names in listings(tree.files, recorded.dirs, set(recorded.module_dirs)).items():
         add("listing", directory, *names)
     for project, found in metadata.items():
         if (static := tables.get(found[0])) is not None:
@@ -426,7 +460,8 @@ _METADATA_DIRS = (".dist-info", ".egg-info")
 @dataclass(frozen=True)
 class ImportReads:
     """What the import read that the digest covers, as repository paths: ``files``, git-visible files
-    with the sha256 the oracle saw when it first read each; ``dirs``, the directories it listed;
+    with the sha256 the oracle saw when it first read each; ``dirs``, the directories it listed, and
+    ``module_dirs``, those it listed only to discover modules;
     ``projects``, the directory of each repository project whose installed metadata it read. ``refused``:
     what the digest cannot cover, as the user knows it."""
 
@@ -434,6 +469,7 @@ class ImportReads:
     dirs: tuple[str, ...]
     projects: tuple[str, ...]
     refused: tuple[str, ...]
+    module_dirs: tuple[str, ...] = ()
 
 
 def import_reads(
@@ -477,17 +513,21 @@ def import_reads(
         else:
             refused.append(f"{rel} (git ignores it)")
     unlisted: list[str] = []
+    generic: set[str] = set()
     for item in reads["dirs"]:
         rel = repository_path(PurePosixPath(item["path"]), PurePosixPath(item["opened"]), "listed")
         if rel is None:
             continue
         dirs.add(rel)
+        modules = bool(item.get("discovery"))
+        if not modules:
+            generic.add(rel)
         held = set(listings(visible, [rel])[rel])
         for name in item.get("names") or ():
-            if name not in held and name != "__pycache__":
+            is_dir = (Path(item["path"]) / name).is_dir()
+            if name not in held and counts_in_listing(name, is_dir=is_dir, modules=modules):
                 # A trailing slash asks git about a directory pattern (`build/`).
-                slash = "/" if (Path(item["path"]) / name).is_dir() else ""
-                unlisted.append((name if rel == "." else f"{rel}/{name}") + slash)
+                unlisted.append((name if rel == "." else f"{rel}/{name}") + ("/" if is_dir else ""))
     refused += [
         f"{path.rstrip('/')} (in a listed directory, and git ignores it; move it out or stop ignoring it)"
         for path in sorted(ignored(unlisted))
@@ -500,7 +540,9 @@ def import_reads(
                 projects.add(rel)
             else:
                 refused.append(f"{rel}/ (an installed project whose metadata files git does not list)")
-    return ImportReads(files, tuple(sorted(dirs)), tuple(sorted(projects)), tuple(refused))
+    return ImportReads(
+        files, tuple(sorted(dirs)), tuple(sorted(projects)), tuple(refused), tuple(sorted(dirs - generic))
+    )
 
 
 @dataclass(frozen=True)

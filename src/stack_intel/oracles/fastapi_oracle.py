@@ -89,6 +89,7 @@ import sysconfig
 import tempfile
 import threading
 import traceback
+import types
 import typing
 from collections import defaultdict
 from collections.abc import Callable, Mapping
@@ -760,11 +761,15 @@ class _Reads:
     # The import system lists sys.path entries to find modules and distributions: the modules it finds
     # are recorded as files, and distribution metadata is what the lock pins.
     _FINDERS = frozenset({"importlib._bootstrap_external", "importlib.metadata"})
+    # Module discovery lists a directory for the modules in it: only names that could be modules count.
+    _DISCOVERY = ("pkgutil", "importlib.resources")
+    # The standard library's listing helpers, looked through to find who asked for a listing.
+    _HELPERS = frozenset({"os", "glob", "fnmatch", "posixpath", "ntpath", "genericpath", "pathlib", "pathlib._local"})
 
     def __init__(self, repo_root: Path) -> None:
         self.repo_root = repo_root
         self.files: dict[str, tuple[str, str | None]] = {}
-        self.dirs: dict[str, tuple[str, list[str] | None]] = {}
+        self.dirs: dict[str, tuple[str, list[str] | None, bool]] = {}
         self.active = False
         self._local = threading.local()
 
@@ -787,7 +792,7 @@ class _Reads:
             if isinstance(path, int) or sys._getframe(1).f_globals.get("__name__") in self._FINDERS:
                 return
             path = "." if path is None else path
-            record = self._add_dir
+            record = functools.partial(self._add_dir, discovery=self._by_discovery(sys._getframe(1)))
         else:
             return
         self._local.busy = True
@@ -796,9 +801,18 @@ class _Reads:
         finally:
             self._local.busy = False
 
-    def _add_dir(self, path: str) -> None:
+    def _by_discovery(self, frame: types.FrameType | None) -> bool:
+        while frame is not None and frame.f_globals.get("__name__") in self._HELPERS:
+            frame = frame.f_back
+        name = frame.f_globals.get("__name__", "") if frame is not None else ""
+        return isinstance(name, str) and any(name == m or name.startswith(m + ".") for m in self._DISCOVERY)
+
+    def _add_dir(self, path: str, *, discovery: bool) -> None:
         opened = os.path.abspath(path)
         if opened in self.dirs:
+            real, names, before = self.dirs[opened]
+            # Listed both ways, every name counts.
+            self.dirs[opened] = (real, names, before and discovery)
             return
         real = os.path.realpath(opened)
         names = None
@@ -808,7 +822,7 @@ class _Reads:
                 names = sorted(os.listdir(real))
             except OSError:
                 names = []
-        self.dirs[opened] = (real, names)
+        self.dirs[opened] = (real, names, discovery)
 
     def _add_file(self, path: str) -> None:
         opened = os.path.abspath(path)
@@ -851,7 +865,8 @@ class _Reads:
                 for opened, (real, digest) in sorted(self.files.items())
             ],
             "dirs": [
-                {"path": real, "opened": opened, "names": names} for opened, (real, names) in sorted(self.dirs.items())
+                {"path": real, "opened": opened, "names": names, "discovery": discovery}
+                for opened, (real, names, discovery) in sorted(self.dirs.items())
             ],
             "libraries": _both_forms(libraries),
             "private": _both_forms(private),

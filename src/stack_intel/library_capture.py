@@ -24,7 +24,8 @@ app (``format: 1``); the analysis reads it without running anything.
   ``input_ids``, the git blob id of each file it reads whole, and what
   else the import read that the digest covers: ``input_files``, the repository
   files outside ``backend.root``; ``input_dirs``, the repository directories it
-  listed (``.`` for the root), by the names git lists in each; ``entry_points``,
+  listed (``.`` for the root), by the names git lists in each (``input_module_dirs``:
+  those listed to discover modules, by the names that could be modules); ``entry_points``,
   the directory of each project in the repository whose installed metadata it
   read, by its static entry-point tables or else its metadata files.
 - ``unfilled`` (optional, never empty): the gaps the capture tried and could not
@@ -145,6 +146,8 @@ class AppRoutes(TypedDict):
     input_files: NotRequired[list[str]]
     # Repository directories the import listed; the names git lists in each are part of `inputs`.
     input_dirs: NotRequired[list[str]]
+    # Those of input_dirs listed only to discover modules: only names that could be modules count.
+    input_module_dirs: NotRequired[list[str]]
     # Directories of repository projects whose installed metadata the import read.
     entry_points: NotRequired[list[str]]
     redirect_slashes: bool
@@ -411,7 +414,7 @@ def _app_mount(value: object, where: str) -> AppMount:
     return {"path": data["path"], "app": _text(data["app"], f"{where}.app")}
 
 
-_READ_KEYS = ("input_ids", "input_files", "input_dirs", "entry_points")
+_READ_KEYS = ("input_ids", "input_files", "input_dirs", "input_module_dirs", "entry_points")
 
 
 def _repository_paths(data: dict, key: str) -> list[str]:
@@ -447,6 +450,8 @@ def _app_routes(value: object) -> AppRoutes:
         table["input_files"] = _repository_paths(data, "input_files")
     if "input_dirs" in data:
         table["input_dirs"] = _repository_paths(data, "input_dirs")
+    if "input_module_dirs" in data:
+        table["input_module_dirs"] = _repository_paths(data, "input_module_dirs")
     if "entry_points" in data:
         table["entry_points"] = _repository_paths(data, "entry_points")
     return table
