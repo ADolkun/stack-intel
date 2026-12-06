@@ -1,7 +1,7 @@
 """The captured route table of an app the static analysis cannot assemble (``[backend] source = "capture"``).
 
 The fixture app is built by a factory that hands the repository's router to an
-installed "library" (``fakeos``, a distribution in a ``site`` directory with
+installed "library" (``fakehost``, a distribution in a ``site`` directory with
 ``.dist-info`` metadata) whose ``build_app`` builds the FastAPI app and adds
 routes of its own. Static analysis reads it as ``unresolved_app``.
 """
@@ -28,29 +28,29 @@ from stack_intel.config import ConfigFile
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
 
 CAPTURE_FILE = ".stack-intel/library-capture.json"
-FAKEOS_VERSION = "2.0.0"
+FAKEHOST_VERSION = "2.0.0"
 
-FAKEOS = """\
+FAKEHOST = """\
 from fastapi import APIRouter, FastAPI
 
 
-def list_agents():
+def list_jobs():
     return []
 
 
-def get_run(agent_id: str, run_id: str):
+def get_run(job_id: str, run_id: str):
     return {}
 
 
-class AgentOS:
+class AppHost:
     def __init__(self, routers):
         self.routers = routers
 
     def build_app(self):
         app = FastAPI()
         router = APIRouter()
-        router.add_api_route("/agents", list_agents, methods=["GET"])
-        router.add_api_route("/agents/{agent_id}/runs/{run_id}", get_run, methods=["GET"])
+        router.add_api_route("/jobs", list_jobs, methods=["GET"])
+        router.add_api_route("/jobs/{job_id}/runs/{run_id}", get_run, methods=["GET"])
         app.include_router(router)
         for extra in self.routers:
             app.include_router(extra)
@@ -74,13 +74,13 @@ def delete_item(item_id: int):
 """
 
 SERVER = """\
-import fakeos
+import fakehost
 
 from pkg.api import router
 
 
 def create_app():
-    return fakeos.AgentOS([router]).build_app()
+    return fakehost.AppHost([router]).build_app()
 """
 
 CONFIG = """\
@@ -102,7 +102,7 @@ scope = ["docs/**/*.md"]
 GUIDE = """\
 # Guide
 
-- `GET /agents/{agent_id}/runs/{run_id}` returns one run.
+- `GET /jobs/{job_id}/runs/{run_id}` returns one run.
 - `GET /api/items` lists the items.
 - `DELETE /api/items/{item_id}` deletes one.
 """
@@ -113,21 +113,21 @@ def interpreter_version() -> str:
 
 
 def write_site(site: Path) -> None:
-    (site / "fakeos").mkdir(parents=True, exist_ok=True)
-    (site / "fakeos" / "__init__.py").write_text(FAKEOS, encoding="utf-8")
-    info = site / f"fakeos-{FAKEOS_VERSION}.dist-info"
+    (site / "fakehost").mkdir(parents=True, exist_ok=True)
+    (site / "fakehost" / "__init__.py").write_text(FAKEHOST, encoding="utf-8")
+    info = site / f"fakehost-{FAKEHOST_VERSION}.dist-info"
     info.mkdir(exist_ok=True)
     (info / "METADATA").write_text(
-        f"Metadata-Version: 2.1\nName: fakeos\nVersion: {FAKEOS_VERSION}\n", encoding="utf-8"
+        f"Metadata-Version: 2.1\nName: fakehost\nVersion: {FAKEHOST_VERSION}\n", encoding="utf-8"
     )
-    (info / "top_level.txt").write_text("fakeos\n", encoding="utf-8")
+    (info / "top_level.txt").write_text("fakehost\n", encoding="utf-8")
 
 
 def lock_text() -> str:
     import importlib.metadata
 
     fastapi = importlib.metadata.version("fastapi")
-    return f'[[package]]\nname = "fastapi"\nversion = "{fastapi}"\n\n[[package]]\nname = "fakeos"\nversion = "{FAKEOS_VERSION}"\n'
+    return f'[[package]]\nname = "fastapi"\nversion = "{fastapi}"\n\n[[package]]\nname = "fakehost"\nversion = "{FAKEHOST_VERSION}"\n'
 
 
 @pytest.fixture
@@ -198,15 +198,15 @@ def test_capture_writes_the_route_table_of_an_app_a_factory_builds_through_a_lib
     assert code == 0, err
     assert out == f"capture: wrote {CAPTURE_FILE}: 4 routes (2 with a handler outside the repository)\n"
     capture = library_capture.read(repo / CAPTURE_FILE)
-    assert capture["distributions"] == {"fakeos": FAKEOS_VERSION, "fastapi": capture["distributions"]["fastapi"]}
+    assert capture["distributions"] == {"fakehost": FAKEHOST_VERSION, "fastapi": capture["distributions"]["fastapi"]}
     table = capture["app_routes"]
     assert [(r["method"], r["path"], r["handler"], r["file"], r["line"]) for r in table["routes"]] == [
-        ("GET", "/agents", "fakeos:list_agents", None, None),
-        ("GET", "/agents/{agent_id}/runs/{run_id}", "fakeos:get_run", None, None),
+        ("GET", "/jobs", "fakehost:list_jobs", None, None),
+        ("GET", "/jobs/{job_id}/runs/{run_id}", "fakehost:get_run", None, None),
         ("GET", "/api/items", "pkg.api:list_items", "backend/pkg/api.py", 7),
         ("DELETE", "/api/items/{item_id}", "pkg.api:delete_item", "backend/pkg/api.py", 12),
     ]
-    assert table["routes"][1]["library"] == {"dist": "fakeos", "file": "fakeos/__init__.py", "line": 8}
+    assert table["routes"][1]["library"] == {"dist": "fakehost", "file": "fakehost/__init__.py", "line": 8}
     assert table["mounts"] == [] and table["redirect_slashes"] is True
 
 
@@ -283,7 +283,7 @@ def test_route_mentions_resolve_against_the_captured_table(repo: Path) -> None:
     capture_and_commit(repo)
     verdicts = route_verdicts(repo)
     assert {text: status for text, (status, _) in verdicts.items()} == {
-        "GET /agents/{agent_id}/runs/{run_id}": "ok",
+        "GET /jobs/{job_id}/runs/{run_id}": "ok",
         "GET /api/items": "ok",
         "DELETE /api/items/{item_id}": "ok",
     }
@@ -408,7 +408,7 @@ def frontend_repo(repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolch
     write(
         repo,
         "frontend/api.ts",
-        'export function runs() {\n  return fetch("/agents/a1/runs/r1");\n}\n'
+        'export function runs() {\n  return fetch("/jobs/a1/runs/r1");\n}\n'
         'export function items() {\n  return fetch("/api/items");\n}\n',
     )
     capture_and_commit(repo)
@@ -418,7 +418,7 @@ def frontend_repo(repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolch
 def test_route_match_answers_with_the_captured_handlers(frontend_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runtime = AnalysisRuntime(frontend_repo, ConfigFile.locate(frontend_repo), [])
     monkeypatch.setattr(mcp_server, "runtime", runtime)
-    payload = json.loads(mcp_server.route_match(path="/agents/{agent_id}/runs/{run_id}", output_format="json"))
+    payload = json.loads(mcp_server.route_match(path="/jobs/{job_id}/runs/{run_id}", output_format="json"))
     assert [m["backend"]["handler"] for m in payload["matches"]] == ["get_run"]
     payload = json.loads(mcp_server.route_match(path="/api/items", output_format="json"))
     assert [(m["backend"]["handler"], m["backend"]["file"]) for m in payload["matches"]] == [
@@ -432,7 +432,7 @@ def test_a_library_route_is_never_backend_only(frontend_repo: Path) -> None:
     assert [(r["method"], r["path"]) for r in orphans] == [("DELETE", "/api/items/{item_id}")]
     sites = {site["file"] for r in routes["backend_only_string_referenced"] for site in r["strings"]}
     assert sites == {"docs/guide.md", "frontend/api.ts"}, "the capture file names every route and uses none"
-    assert [r["path"] for r in routes["library_routes"]] == ["/agents", "/agents/{agent_id}/runs/{run_id}"]
+    assert [r["path"] for r in routes["library_routes"]] == ["/jobs", "/jobs/{job_id}/runs/{run_id}"]
     assert routes["summary"]["matched_library_routes"] == 1
 
 
@@ -469,17 +469,17 @@ def capture_with(route: dict[str, Any]) -> dict[str, Any]:
 
 LIBRARY_ROUTE: dict[str, Any] = {
     "method": "GET",
-    "path": "/agents",
-    "name": "list_agents",
-    "handler": "fakeos:list_agents",
+    "path": "/jobs",
+    "name": "list_jobs",
+    "handler": "fakehost:list_jobs",
     "file": None,
     "line": None,
-    "library": {"dist": "fakeos", "file": "fakeos/__init__.py", "line": 4},
+    "library": {"dist": "fakehost", "file": "fakehost/__init__.py", "line": 4},
 }
 
 
 def test_a_library_route_needs_its_distribution_version() -> None:
-    with pytest.raises(library_capture.CaptureFormatError, match="no version for 'fakeos'"):
+    with pytest.raises(library_capture.CaptureFormatError, match="no version for 'fakehost'"):
         library_capture.from_json(capture_with(LIBRARY_ROUTE))
     with pytest.raises(library_capture.CaptureFormatError, match="both 'file' and 'line'"):
         library_capture.from_json(capture_with({**LIBRARY_ROUTE, "line": 3}))
