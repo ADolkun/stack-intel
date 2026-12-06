@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | `di_deps` | The dependency chain of a route: app, router and include guards, route-decorator guards, handler parameters and the transitive closure. With no `handler` or `path`, every dependency target. | 50 |
 | `di_reverse` | Blast radius of a dependency: every route using it, labelled `direct`, `route decorator`, `router`, `app` or `transitive`, in compact rows grouped by router (`detail=true` gives a full line per route). | 50 (across groups) |
-| `route_match` | Frontend call to backend handler, or the reverse. With no arguments, a coverage summary. Falls back to the orphan lists when the handler, function or path exists but is unmatched. | 50 |
+| `route_match` | Frontend call to backend handler, or the reverse. With no arguments, a coverage summary. Falls back to the orphan lists when the handler, function or path exists but is unmatched. `consumers=true` adds who uses the function around each matched call. | 50 |
 | `route_unmatched` | Backend routes with no frontend caller, and frontend calls with no backend route. | 50 per side |
 | `jsx_usage` | Every JSX render site of a component. | 50 |
 | `symbol_resolve` | Ranked definitions of a same-name symbol across the repository's Python and frontend TypeScript/JavaScript. | 20 |
@@ -132,6 +132,23 @@ No frontend consumer can be confirmed or ruled out until the frontend is analyze
 Backend routes that fit the query (1):
   GET /api/items  →  list_items()  [backend/shop/main.py:10]
 ```
+
+### Consumers
+
+`consumers=true` follows each matched call to the code that uses it: for each of the first 10 matches shown, the frontend function around the call (its *wrapper*) is asked for its callers through the TypeScript helper, all wrappers in one `nav` request under the 10 s deadline of [`symbol_refs`](#symbol_refs). Each match gains a line:
+
+```
+GET /api/items/{item_id}
+  Backend:  get_item()  [api/app/main.py:31]  (mounted only when ITEMS_ENABLED)
+  Frontend: GET `/items/${id}`  getItem()  [web/lib/calls.ts def 3 · call 4] via api
+  Used by:  2 sites in 2 files: showItem() web/pages/a.ts:4, refresh() web/pages/b.ts:4
+```
+
+The sites are the wrapper's proven references outside import statements, and the callers (at most 3, tests last) are named at their first call. Sites that are not proven are counted after them, with the `symbol_refs` call that lists them; a wrapper the helper could not prove reads `Used by:  not checked: <cause>: <detail>. Fix: <fix>`, and a call at module level reads `not followed`. Without the TypeScript helper the match rows are unchanged and one line follows them: `not checked: consumers need the TypeScript helper (<cause>)`. An answer with no matched call says `Consumers: no matched frontend call in this answer to follow.`
+
+A call whose hole can hold a route's literal segment matches a parameter route exactly, and the pairs keep only that reading. When the literal route is registered first, Starlette tries it first, so the call can reach it too (`` api.post(`/items/${action}`) `` and a `POST /items/copy-month` before `POST /items/{item_id}`). With `consumers=true` such pairs that fit the query follow the matches, under `Possible callers of a route registered before the one their call matches exactly:`, each `possible` and with its wrapper's consumers; a literal route registered after the parameter route is shadowed and is not listed, nor is one after a route whose convertor (`{id:int}`) does not take every value. The routes JSON lists these pairs as `earlier_matches`; they are in no figure and in no orphan list.
+
+JSON gains `consumers`: `followed` (matches followed), `earlier_matches`, `wrappers` (`function`, `file`, `line`, `status`, `cause`, `detail`, `fix`, `sites`, `files`, `callers`, `not_proven`) and `not_checked`. Without `consumers` the reply is byte for byte what it is without the argument. The reply keeps the 3,000-character budget; the helper is one process per call, about 0.3 s for one wrapper and 1 s for six on a frontend of a few hundred files.
 
 ## `jsx_usage`
 
@@ -267,7 +284,29 @@ A site is proven only when the engine lists it as a reference and its definition
 
 Other `status` values: `proven`; `ambiguous` (several definitions fit: the reply lists them with their headers, and `at` or `file_hint` picks one); `not_found`. With `side="both"`, a name Python does not define while TypeScript could not be asked is `not proven` with `no definition in Python; TypeScript not checked: <cause>`.
 
-JSON keys: `name`, `view`, `status`, `cause`, `detail`, `fix`, `engine`, `target` (`name`, `file`, `line`, `column`, `kind`, `header`), `candidates`, `reference_count`, `file_count`, `roles`, `sites` (`file`, `line`, `column` in code points, `role`, `in_string` for an annotation written in quotes or a quoted property name, `alias` for the name written there when it is another one, else `null`; the sites of the listed files), `omitted_files`, `callers` (`name`, `file`, `line`, `lines`), `caller_count`, `residuals` (`status`, `reason`, `count`, `sites`, `owners`), `counts`, `unread` (files that could not be read), `unchecked` (what else the engine could not look at, as sentences: installed packages that are missing) and `requests` (engine requests after `initialize`; for TypeScript, the symbol requests, one per file).
+JSON keys: `name`, `view`, `status`, `cause`, `detail`, `fix`, `engine`, `target` (`name`, `file`, `line`, `column`, `kind`, `header`), `candidates`, `reference_count`, `file_count`, `roles`, `sites` (`file`, `line`, `column` in code points, `role`, `in_string` for an annotation written in quotes or a quoted property name, `alias` for the name written there when it is another one, else `null`; the sites of the listed files), `omitted_files`, `callers` (`name`, `file`, `line`, `lines`), `caller_count`, `residuals` (`status`, `reason`, `count`, `sites`, `owners`), `counts`, `unread` (files that could not be read), `unchecked` (what else the engine could not look at, as sentences: installed packages that are missing), `framework` (see [Framework lines](#framework-lines)) and `requests` (engine requests after `initialize`; for TypeScript, the symbol requests, one per file).
+
+### Framework lines
+
+A proven answer says what its target is in the application, from the DI and routes models the server already caches (built on first use, like `di_reverse` and `route_match`). Each line joins the proven sites with the model's own answer, under the target's header:
+
+```text
+current_space  api/app/deps.py:4
+  def current_space():
+FastAPI dependency: guards 6 routes (5 direct, 1 transitive); di_reverse "current_space" lists them
+  route handlers: 2 sites, 2 routes
+  dependencies using it: writable_space api/app/deps.py:8 (1 site, 2 routes)
+  router or app dependencies=[…]: api/app/main.py:6
+5 references in 2 files (whole project, from disk; ty 1.2.0)
+```
+
+| Target | Lines |
+| --- | --- |
+| A Python function or class the DI model has as a dependency | `FastAPI dependency: guards N routes (D direct, T transitive)`, the counts of [`di_reverse`](#di_deps--di_reverse) (`direct` is every use a route declares: a parameter, its decorator, its router or the app). Then its proven sites by the definition that holds them (its decorators, parameters and body): in route handlers, with the routes they serve; in other dependencies, each with the routes it guards; in a router's or the app's `dependencies=[…]` that the DI model lists at that line. A site elsewhere (a module-level `Annotated` alias, a helper) is in no group |
+| A Python route handler | `FastAPI route handler: handles METHOD /path (N matched frontend calls)`, with `, K more possible` for calls that reach it only because it is registered first (see [Consumers](#consumers)), and its mount condition |
+| A TypeScript or JavaScript function whose body holds matched calls | `calls METHOD /path → handler() file:line`, at most 3, then a count; a pair the call reaches by registration order is `(possible: <reason>, registered first)` |
+
+A route on a conditional mount carries its condition inline, and the limitations that can change these lines join the `ⓘ` line by the [relevance rule](#which-limitations-a-reply-shows). When a model cannot be read the answer says `not checked: FastAPI lines: <cause>`, `not checked: frontend calls: <cause>` or `not checked: route lines: <cause>` and keeps its sites; a repository whose config has no backend or no frontend gets no such line. An answer that is not proven has no framework lines. JSON: `framework`, `null` or `{dependencies, handles, calls, not_checked}`. `stack-intel refs` does not print these lines: a command builds the DI model anew each run (seconds on a backend of a few hundred routes).
 
 **Budgets.** A default reply is at most 2,000 characters (1,500 for callers): files with the most sites come first, and the lists of unproven sites shrink to counts before the reply would pass its budget. The tool's schema is at most 1,500 characters. One engine process runs per call, and at most four of ty at a time; the TypeScript helper runs at most twice at a time, whatever the mode (`facts` and `routes` wait for a turn, navigation waits until its deadline). It gets one request for the references, two more for callers (and two per stub that declares the name), one for an `at` that names a use, and one definition lookup per identifier in a file that is checked.
 
