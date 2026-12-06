@@ -645,6 +645,16 @@ def test_a_long_token_of_suffix_characters_is_split_in_linear_time(token: str, p
         ("`GET /appointments/.../checkout`", "skipped", None),
         ("`GET /appointments/*`", "prefix", "GET /appointments/{appointment_id}"),
         ("`POST /health/*`", "missing", None),
+        # A wildcard glued to the last segment names the stem and what lies under it.
+        ("`/appointments*`", "prefix", "GET /appointments/{appointment_id}"),
+        ("`GET /health*`", "prefix", "GET /health"),
+        ("`GET /appoint*`", "not_checked", None),
+        ("`GET /zzz*`", "missing", None),
+        ("`POST /health*`", "missing", None),
+        ("`POST .../checkout*`", "suffix", "POST /appointments/{appointment_id}/checkout"),
+        ("`POST .../checkout/*`", "suffix", "POST /appointments/{appointment_id}/checkout"),
+        ("`POST .../check*`", "not_checked", None),
+        ("`POST .../nowhere*`", "missing", None),
         ("`/api/gateway`", "frontend", "/api/gateway/[...path]"),
         ("`/api/gateway/*`", "frontend", "/api/gateway/[...path]"),
         ("See [POST /appointments/{id}/checkout] first.", "ok", "POST /appointments/{appointment_id}/checkout"),
@@ -3536,6 +3546,39 @@ def test_a_literal_before_the_catch_all_keeps_every_stage(tmp_path: Path) -> Non
         "POST /files/a/b": "method_differs",
         "GET /files": "missing",
         "POST .../raw": "method_differs",
+    }
+
+
+def test_a_glued_wildcard_a_catch_all_could_take_is_not_missing(tmp_path: Path) -> None:
+    routes: list[dict[str, Any]] = [
+        {"kind": "http", "file": "backend/app.py", "handler": "files", "line": 1, "method": "GET", "path": p}
+        for p in ("/files/{p:path}", "/items/{item_id}")
+    ]
+    doc = "`GET /files/a/b/c*` `GET /filez*` `GET /items/4*` `GET /items/x*` `GET /items/4/y*` `GET .../b/c*`\n"
+    report = build(tmp_path, {"docs/a.md": doc}, routes=routes)
+    assert {r.text: r.status for r in refs(report, kind="route")} == {
+        "GET /files/a/b/c*": "not_checked",
+        "GET /filez*": "missing",
+        "GET /items/4*": "prefix",
+        "GET /items/x*": "missing",
+        "GET /items/4/y*": "missing",
+        "GET .../b/c*": "not_checked",
+    }
+
+
+def test_a_tail_names_the_route_that_ends_with_it_over_a_prefixed_catch_all(tmp_path: Path) -> None:
+    routes: list[dict[str, Any]] = [
+        {"kind": "http", "file": "backend/app.py", "handler": h, "line": n, "method": "GET", "path": p}
+        for h, n, p in (
+            ("files", 1, "/files/{p:path}"),
+            ("queue", 2, "/queue/{p:path}"),
+            ("actions", 3, "/runs/{run_id}/actions"),
+        )
+    ]
+    report = build(tmp_path, {"docs/a.md": "`GET .../{run_id}/actions` `GET .../steps`\n"}, routes=routes)
+    assert {r.text: (r.status, r.target) for r in refs(report, kind="route")} == {
+        "GET .../{run_id}/actions": ("suffix", "GET /runs/{run_id}/actions"),
+        "GET .../steps": ("ambiguous", None),
     }
 
 

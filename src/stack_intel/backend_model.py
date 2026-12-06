@@ -305,10 +305,12 @@ class CapturedNode:
 
 @dataclass(frozen=True)
 class CapturedEndpoint:
-    """The handler of a route that installed code defines, and the dependencies of its parameters."""
+    """The handler of a route that a capture records, and the dependencies of its parameters: one installed
+    code defines (``library``), or from the captured route table (``app_routes``) one of the repository
+    (``library`` None)."""
 
     handler_id: str
-    library: Library
+    library: Library | None
     params: tuple[CapturedNode, ...]
 
 

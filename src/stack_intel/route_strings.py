@@ -628,7 +628,10 @@ def name_orphans(result: Mapping[str, Any], repo_root: Path, config: Config, vis
     import of a file the routes scan does not read, and every frontend-only call
     whose hole may hold "/"."""
     rows = list(result["backend_only"])
-    inner, outer = search_files(visible, search_roots(config))
+    capture = config.backend.capture if config.backend else None
+    # The capture file records the routes; it names every one of them and uses none.
+    searched = visible - {capture.file} if capture is not None else visible
+    inner, outer = search_files(searched, search_roots(config))
     found = find(
         repo_root,
         # A path with a part the analysis could not evaluate is not the route's

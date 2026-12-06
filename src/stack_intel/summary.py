@@ -21,7 +21,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from stack_intel import code_paths, problems, queries
-from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime, FrontendFailed
+from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime, FrontendFailed, NotAnalysed
 from stack_intel.config import ConfigFile, NotConfigured, table_names
 from stack_intel.terminal import printable_lines
 from stack_intel.ts_bridge import HelperError, ToolchainUnavailable, incomplete_toolchain_problem
@@ -248,6 +248,8 @@ def section_rows(runtime: AnalysisRuntime, analyzer: str, section: Callable[[Ana
         return [("Skipped", str(exc))]
     except NotConfigured as exc:
         return _skipped(exc.tables)
+    except NotAnalysed as exc:
+        return [("Skipped", str(exc))]
     except AnalysisFailed as exc:
         return [("Failed", exc.message.splitlines()[0])]
     except ToolchainUnavailable as exc:

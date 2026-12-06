@@ -681,6 +681,69 @@ def test_a_timeout_kills_the_whole_process_group_so_a_child_holding_the_pipe_can
         pytest.fail("the child that held the pipe outlived the timeout")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the fake interpreter is a shell script")
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
+def test_a_signal_that_ends_the_caller_kills_the_oracle_group_first(tmp_path: Path, signum: int) -> None:
+    pid_file = tmp_path / "child.pid"
+    fake = tmp_path / "python"
+    fake.write_text(f"#!/bin/sh\nsleep 60 &\necho $! > {pid_file}\nsleep 60\n", encoding="utf-8")
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    caller = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            f"from pathlib import Path\nfrom stack_intel import runner\nrunner.run_oracle(Path({str(fake)!r}), [], {{}})\n",
+        ],
+        env={**os.environ, "TMPDIR": str(temp)},
+    )
+    deadline = time.monotonic() + 20
+    while not (pid_file.exists() and pid_file.read_text(encoding="utf-8").strip()):
+        assert time.monotonic() < deadline, "the oracle did not start"
+        time.sleep(0.05)
+    child = int(pid_file.read_text(encoding="utf-8"))
+    caller.send_signal(signum)
+    assert caller.wait(timeout=20) == -signum
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        os.kill(child, signal.SIGKILL)
+        pytest.fail("the oracle's process group outlived the caller")
+    assert list(temp.iterdir()) == [], "the oracle's temporary directory was left behind"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the fake interpreter is a shell script")
+def test_a_signal_the_caller_ignores_leaves_the_oracle_running(tmp_path: Path) -> None:
+    pid_file, go = tmp_path / "oracle.pid", tmp_path / "go"
+    fake = tmp_path / "python"
+    fake.write_text(f"#!/bin/sh\necho $$ > {pid_file}\nwhile [ ! -f {go} ]; do sleep 0.05; done\n", encoding="utf-8")
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    under_nohup = (
+        "import signal\nfrom pathlib import Path\nfrom stack_intel import runner\n"
+        "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+        f"runner.run_oracle(Path({str(fake)!r}), [], {{}})\n"
+    )
+    caller = subprocess.Popen([sys.executable, "-c", under_nohup], stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + 20
+    while not (pid_file.exists() and pid_file.read_text(encoding="utf-8").strip()):
+        assert time.monotonic() < deadline, "the oracle did not start"
+        time.sleep(0.05)
+    caller.send_signal(signal.SIGHUP)
+    time.sleep(0.5)
+    try:
+        assert caller.poll() is None
+        os.kill(int(pid_file.read_text(encoding="utf-8")), 0)
+    finally:
+        go.touch()
+    assert caller.wait(timeout=20) != -signal.SIGHUP
+
+
 @pytest.mark.skipif(os.name == "nt", reason="the app starts a POSIX sleep")
 def test_a_thread_and_a_child_the_app_leaves_running_neither_delay_the_capture_nor_outlive_it(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
