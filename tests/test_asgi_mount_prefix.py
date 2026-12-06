@@ -7,12 +7,13 @@ import textwrap
 from pathlib import Path
 
 from stack_intel import include_model
+from stack_intel.result_types import LimitationDict
 from stack_intel.router_graph import build_backend_model
 
 COPY = include_model.for_version("0.135.2", source=None)
 
 
-def mounts(tmp_path: Path, source: str) -> list[dict]:
+def mounts(tmp_path: Path, source: str) -> list[LimitationDict]:
     files = {"pkg/__init__.py": "", "pkg/main.py": textwrap.dedent(source).lstrip("\n")}
     for rel, text in files.items():
         path = tmp_path / rel

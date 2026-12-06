@@ -28,6 +28,7 @@ from stack_intel.config import (
     DocIgnore,
     DocRule,
     DocsConfig,
+    PageKind,
     Reachability,
 )
 from stack_intel.doc_regions import Generated
@@ -141,7 +142,8 @@ class DocRefsConfig:
     may name a path relative to it. ``docs_configured``: False for a config
     without ``[docs]`` or whose ``[docs]`` has no scope, which checks the agent files only.
     ``generated``: what stack-intel generates for this config (``agent_card``), which
-    the regions and the card files are compared with.
+    the regions and the card files are compared with. ``frontend_pages``: the
+    ``[frontend.pages] kind``, None without ``[frontend]``.
     """
 
     scope: tuple[str, ...]
@@ -158,6 +160,7 @@ class DocRefsConfig:
     skill_roots: tuple[str, ...] = ()
     docs_configured: bool = True
     generated: Generated = Generated()
+    frontend_pages: PageKind | None = None
 
     @classmethod
     def from_config(
@@ -219,6 +222,7 @@ class DocRefsConfig:
             skill_roots=skill_roots,
             docs_configured=docs is not None and bool(docs.scope),
             generated=agent_card.generated(config),
+            frontend_pages=None if frontend is None else frontend.pages.kind,
         )
 
     def in_scope(self, rel: str) -> bool:

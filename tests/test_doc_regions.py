@@ -201,11 +201,11 @@ def test_a_marker_inside_a_block_alone_is_text_and_a_plain_unpaired_marker_gets_
 
 
 def test_an_unknown_kind_names_the_version_and_the_kinds_this_one_knows() -> None:
-    (problem,) = problems_of("<!-- stack-intel:begin routes -->\nx\n<!-- stack-intel:end routes -->\n")
-    assert problem.message == "unknown region kind 'routes'"
+    (problem,) = problems_of("<!-- stack-intel:begin openapi -->\nx\n<!-- stack-intel:end openapi -->\n")
+    assert problem.message == "unknown region kind 'openapi'"
     assert f"knows: {', '.join(KINDS)}" in problem.fix
     assert "stack-intel 0" in problem.fix
-    assert "a newer stack-intel may know `routes`" in problem.fix
+    assert "a newer stack-intel may know `openapi`" in problem.fix
 
 
 def test_a_pair_with_a_problem_is_no_region() -> None:

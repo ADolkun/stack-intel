@@ -2098,7 +2098,14 @@ def test_scope_and_checks_come_from_the_docs_table() -> None:
     assert cfg.checks_for("docs/plans/x.md") == ("links",)
     assert cfg.checks_for("docs/vendor/a/b.md") == ("links",)
     assert cfg.checks_for(".claude/skills/generic-a/r.md") == ("links", "paths")
-    assert cfg.checks_for("docs/appointment-system.md") == ("links", "paths", "routes", "symbols", "commands")
+    assert cfg.checks_for("docs/appointment-system.md") == (
+        "links",
+        "paths",
+        "routes",
+        "symbols",
+        "commands",
+        "regions",
+    )
     assert cfg.in_scope("tools/t/README.md")
     assert not cfg.in_scope("notes/x.md")
     assert cfg.in_orphan_scope("docs/protos/GAPS.md")

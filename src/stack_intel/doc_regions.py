@@ -15,14 +15,21 @@ every problem with the fix; ``Generated`` is what stack-intel generates for a
 repository, which a region body or a whole file is compared with. Blank lines
 do not count in that comparison, so a formatter that spaces the block out
 (Prettier, markdownlint) never makes it stale.
+
+The ``agents`` kind is the same text for the whole repository. The kinds in
+``doc_generate`` (``routes``, ``commands``, ``settings``, ``env``) take
+arguments and read the code, so their text is made per region from the
+region's own arguments; ``Unavailable`` is what such a generator answers when
+its inputs are not complete, and a region it answers for is compared with nothing.
 """
 
 from __future__ import annotations
 
 import importlib.metadata
+import posixpath
 import re
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Literal
 
 MARKER_PREFIX = "stack-intel:"
@@ -34,12 +41,68 @@ RegionState = Literal["ok", "stale"]
 
 @dataclass(frozen=True)
 class Kind:
-    """A region kind and the arguments it accepts (``key=value`` words after the kind)."""
+    """A region kind and the arguments it accepts (``key=value`` words after the kind).
+    ``required`` are the ones it needs; ``check`` says what is wrong with a set of
+    them, None when they are fine."""
 
     arguments: tuple[str, ...] = ()
+    required: tuple[str, ...] = ()
+    check: Callable[[Mapping[str, str]], str | None] | None = field(default=None, compare=False)
 
 
-KINDS: dict[str, Kind] = {"agents": Kind()}
+def options(args: Sequence[str]) -> dict[str, str]:
+    """``key=value`` words as a mapping; a word without ``=`` has an empty value."""
+    return {key: value for key, _, value in (word.partition("=") for word in args)}
+
+
+def _directory(value: str) -> bool:
+    return bool(value) and not value.startswith("/") and ".." not in value.split("/")
+
+
+def _check_routes(given: Mapping[str, str]) -> str | None:
+    prefix = given.get("prefix")
+    if prefix is not None and not (prefix.startswith("/") and "?" not in prefix):
+        return "prefix= must be a path that starts with / (`prefix=/api/v1`)"
+    if given.get("side", "backend") not in ("backend", "frontend"):
+        return "side= is `backend` or `frontend`"
+    return None
+
+
+def _check_commands(given: Mapping[str, str]) -> str | None:
+    file = given["file"]
+    if not _directory(file) or file.endswith("/"):
+        return "file= must be a repository-relative path of a Makefile, package.json or mise config"
+    return None
+
+
+def _check_settings(given: Mapping[str, str]) -> str | None:
+    if re.fullmatch(r"[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*:[A-Za-z_]\w*", given["class"]) is None:
+        return "class= must be `module.path:ClassName`"
+    return None
+
+
+def _check_env(given: Mapping[str, str]) -> str | None:
+    under = given.get("under")
+    if under is not None and (not _directory(under) or posixpath.normpath(under) == "."):
+        return "under= must be a repository-relative directory (leave it out for the whole repository)"
+    return None
+
+
+KINDS: dict[str, Kind] = {
+    "agents": Kind(),
+    "routes": Kind(("prefix", "side"), check=_check_routes),
+    "commands": Kind(("file",), ("file",), _check_commands),
+    "settings": Kind(("class",), ("class",), _check_settings),
+    "env": Kind(("under",), check=_check_env),
+}
+
+
+@dataclass(frozen=True)
+class Unavailable:
+    """What a generator answers when what it reads is incomplete: ``reason`` completes
+    "not generated: ..." and says what to do about it."""
+
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -97,8 +160,10 @@ def wrap(kind: str, body: str) -> str:
 def state(region: Region, generated: Generated) -> RegionState | None:
     """Whether the region holds what is generated for its kind; None when nothing is generated for it."""
     body = generated.body(region.kind)
-    if body is None:
-        return None
+    return None if body is None else compare(region, body)
+
+
+def compare(region: Region, body: str) -> RegionState:
     return "ok" if same_lines(region.body, body) else "stale"
 
 
@@ -168,6 +233,26 @@ def _begin_problem(marker: Marker) -> tuple[str, str] | None:
             f"unknown argument {unknown[0]!r} for region kind {marker.name!r}",
             f"remove it; {marker.name} takes {accepted}",
         )
+    return _argument_problem(marker, kind)
+
+
+def _argument_problem(marker: Marker, kind: Kind) -> tuple[str, str] | None:
+    keys = [word.partition("=")[0] for word in marker.args]
+    for word in marker.args:
+        if not word.partition("=")[2]:
+            return (
+                f"argument {word!r} for region kind {marker.name!r} has no value",
+                f"write `{word.rstrip('=')}=<value>`",
+            )
+    if repeated := next((key for key in keys if keys.count(key) > 1), None):
+        return f"argument {repeated!r} is given twice for region kind {marker.name!r}", f"keep one {repeated}="
+    if missing := next((key for key in kind.required if key not in keys), None):
+        return (
+            f"region kind {marker.name!r} needs {missing}=",
+            f"write `<!-- {MARKER_PREFIX}begin {marker.name} {missing}=<value> -->`",
+        )
+    if kind.check is not None and (problem := kind.check(options(marker.args))):
+        return f"invalid argument for region kind {marker.name!r}: {problem}", problem
     return None
 
 

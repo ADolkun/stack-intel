@@ -1,0 +1,332 @@
+"""The generators of the ``routes``, ``commands``, ``settings`` and ``env`` region
+kinds (``doc_regions``): ``generate(region, sources)`` is the text a region of
+one of them holds, or ``Unavailable`` when what it reads is not complete.
+
+The text is a function of the region's arguments and the tracked code, so two
+runs on one tree give the same bytes: LF line ends, rows in a documented order,
+no timestamps, absolute paths or tool versions, and table cells escaped (a pipe
+is ``\\|``, a code span is fenced with more backticks than its text holds, a
+newline is a space). A generator never writes a table it knows to be partial:
+
+- ``routes``: the table of the backend routes under ``prefix=`` (all of them
+  without it), sorted by path, then method, then handler, so two mounts of one
+  method and path stay in a fixed order. It is unavailable while the route
+  analysis has a gap that can hide, move or change a route, unless the gap names a
+  path (an unresolved include, an ASGI mount) that does not overlap ``prefix=``,
+  and when no route is found. ``side=frontend`` lists the frontend's pages and
+  files it serves, by path then file.
+- ``commands``: one bullet per public command of ``file=``, in definition
+  order; unavailable when the file can define commands it does not show.
+- ``settings``: the variables of one pydantic-settings class, in field order
+  (``settings_class``).
+- ``env``: the environment names read through a literal in tracked code, each with
+  the files that read it (never lines, which an unrelated edit would move),
+  sorted by name (``env_reads``); unavailable while any tracked code in scope
+  reads the environment in a way that names no literal.
+"""
+
+from __future__ import annotations
+
+import posixpath
+import re
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from stack_intel import env_reads, mise_tasks
+from stack_intel.definition_files import Target, Unreadable
+from stack_intel.doc_regions import Region, Unavailable, options
+from stack_intel.doc_report import RouteRow
+from stack_intel.doc_rules import FrontendPage
+from stack_intel.file_reads import read_regular_file
+from stack_intel.make_targets import MAKEFILE_NAMES, read_make_targets
+from stack_intel.package_manifest import ordered_scripts, package_manager_field
+from stack_intel.problems import BACKEND_ROUTE_GAP_KINDS, PREFIXED_KINDS
+from stack_intel.repo_files import RepoFiles
+from stack_intel.settings_class import SettingsClasses
+
+# Kinds the route analysis reports that leave every listed route where it is.
+_KEEPS_ROUTES = frozenset({"mount_shadows_route"})
+_LOCKFILES = {
+    "package-lock.json": "npm",
+    "npm-shrinkwrap.json": "npm",
+    "pnpm-lock.yaml": "pnpm",
+    "yarn.lock": "yarn",
+    "bun.lock": "bun",
+    "bun.lockb": "bun",
+}
+_PACKAGE_MANAGERS = frozenset({"npm", "pnpm", "yarn", "bun"})
+_REASONS_SHOWN = 3
+
+
+@dataclass(frozen=True)
+class Sources:
+    """What the generators read, as one report holds it. ``routes`` are the backend routes of the
+    analysis (tracked files only) and ``route_gaps`` the limitations and diagnostics that can hide, move or change
+    one; ``pages`` are the frontend's pages, ``pages_kind`` its ``[frontend.pages] kind`` (None
+    without ``[frontend]``); ``import_roots`` are the directories an absolute import resolves from."""
+
+    root: Path
+    files: RepoFiles
+    import_roots: tuple[str, ...]
+    backend_configured: bool = True
+    routes: tuple[RouteRow, ...] = ()
+    route_gaps: tuple[Mapping[str, Any], ...] = ()
+    pages: tuple[FrontendPage, ...] = ()
+    pages_available: bool = True
+    pages_kind: str | None = None
+
+
+def generate(region: Region, sources: Sources) -> str | Unavailable:
+    """The body of ``region`` (a region of a kind this module generates), lines joined with ``\\n``,
+    with one blank line inside each marker."""
+    body = _GENERATORS[region.kind](options(region.args), sources)
+    return body if isinstance(body, Unavailable) else f"\n{body}\n"
+
+
+# ── Escaping ─────────────────────────────────────────────────────────────
+
+
+def code_span(text: str) -> str:
+    """``text`` as one Markdown code span, whatever backticks it holds."""
+    text = " ".join(text.split())
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * (longest + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
+def cell(text: str) -> str:
+    """``text`` as a code span in a table cell: a pipe would end the cell, so it is escaped."""
+    return code_span(text).replace("|", "\\|") if text.strip() else ""
+
+
+def prose(text: str) -> str:
+    """A definition's own sentence as one line of Markdown that cannot open a comment or a tag."""
+    return " ".join(text.split()).replace("<", "&lt;")
+
+
+def _table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
+    lines = [f"| {' | '.join(header)} |", f"|{'|'.join(' --- ' for _ in header)}|"]
+    lines.extend(f"| {' | '.join(row)} |" for row in rows)
+    return "\n".join(lines)
+
+
+# ── routes ───────────────────────────────────────────────────────────────
+
+
+def _segments(path: str) -> list[str]:
+    return [part for part in path.split("/") if part]
+
+
+def _overlaps(first: str, second: str) -> bool:
+    """Whether a route at one path may be under the other: one is a prefix of the other by whole
+    segments, and a ``{parameter}`` matches any segment."""
+    return all(a == b or "{" in a or "{" in b for a, b in zip(_segments(first), _segments(second), strict=False))
+
+
+def _under(path: str, prefix: str | None) -> bool:
+    return prefix is None or path == prefix or path.startswith(prefix.rstrip("/") + "/")
+
+
+def _blocks(gap: Mapping[str, Any], prefix: str | None) -> bool:
+    kind = gap.get("kind")
+    if kind in _KEEPS_ROUTES or kind not in BACKEND_ROUTE_GAP_KINDS:
+        return False
+    named = gap.get("prefix") if kind in PREFIXED_KINDS else None
+    return prefix is None or not isinstance(named, str) or _overlaps(prefix, named)
+
+
+def _gap_text(gaps: Sequence[Mapping[str, Any]]) -> str:
+    shown = [
+        f"{gap.get('kind')} at {gap.get('file')}:{gap.get('line')}" if gap.get("line") else f"{gap.get('kind')}"
+        for gap in gaps[:_REASONS_SHOWN]
+    ]
+    more = f" and {len(gaps) - _REASONS_SHOWN} more" if len(gaps) > _REASONS_SHOWN else ""
+    return ", ".join(shown) + more
+
+
+def routes(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
+    prefix = given.get("prefix")
+    if given.get("side", "backend") == "frontend":
+        return _pages(prefix, sources)
+    if not sources.backend_configured:
+        return Unavailable("the config has no [backend] table, so no routes are analyzed; add [backend]")
+    blocking = sorted(
+        (gap for gap in sources.route_gaps if _blocks(gap, prefix)),
+        key=lambda gap: (str(gap.get("file")), gap.get("line") or 0, str(gap.get("kind"))),
+    )
+    if blocking:
+        scope = f"under {prefix}" if prefix else "in the table"
+        return Unavailable(
+            f"the route analysis cannot see every route {scope} ({_gap_text(blocking)}); "
+            "see `stack-intel dump di` for each, and fix them or narrow the region with prefix="
+        )
+    found = {
+        (row.path, row.method, row.handler_id or row.handler) for row in sources.routes if _under(row.path, prefix)
+    }
+    if not found:
+        return Unavailable(f"no route is found {f'under {prefix}' if prefix else 'in the analysis'}; check prefix=")
+    return _table(
+        ("Method", "Path", "Handler"),
+        [(cell(method), cell(path), cell(handler)) for path, method, handler in sorted(found)],
+    )
+
+
+def _pages(prefix: str | None, sources: Sources) -> str | Unavailable:
+    if sources.pages_kind is None:
+        return Unavailable("the config has no [frontend] table, so there are no pages to list; add [frontend]")
+    if sources.pages_kind == "none":
+        return Unavailable(
+            "[frontend.pages] kind is `none`, so the pages are not read; set it to next-app or react-router"
+        )
+    if not sources.pages_available:
+        return Unavailable("the frontend's pages could not be read (see the limitation doc-check prints)")
+    found = {(page.display, page.file) for page in sources.pages if _under(page.display, prefix)}
+    if not found:
+        return Unavailable(f"no page is found {f'under {prefix}' if prefix else 'in the frontend'}; check prefix=")
+    return _table(("Path", "File"), [(cell(path), cell(file)) for path, file in sorted(found)])
+
+
+# ── commands ─────────────────────────────────────────────────────────────
+
+
+def commands(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
+    rel = posixpath.normpath(given["file"])
+    if rel not in sources.files.tracked or rel not in sources.files.files:
+        return Unavailable(f"{rel} is not a tracked file; name a Makefile, package.json or mise config that git tracks")
+    try:
+        data = read_regular_file(sources.root / rel, sources.root)
+    except OSError as exc:
+        return Unavailable(f"{rel} could not be read ({exc.strerror or type(exc).__name__})")
+    name = posixpath.basename(rel)
+    if name in MAKEFILE_NAMES:
+        result = _make(rel, data)
+    elif name == "package.json":
+        result = _package(rel, data, sources)
+    elif mise_tasks.config_file(rel) is not None:
+        result = _mise(rel, data, sources)
+    else:
+        return Unavailable(f"{rel} is not a Makefile, a package.json or a mise config, the files this kind reads")
+    if isinstance(result, Unavailable):
+        return result
+    prefix, targets = result
+    directory = posixpath.dirname(rel)
+    lead = f"cd {directory} && " if directory else ""
+    lines = [
+        f"- {code_span(lead + prefix + target.name)}" + (f": {prose(target.description)}" if target.description else "")
+        for target in targets
+        if not target.private
+    ]
+    return "\n".join(lines) if lines else Unavailable(f"{rel} defines no public commands")
+
+
+def _make(rel: str, data: bytes) -> tuple[str, list[Target]] | Unavailable:
+    read = read_make_targets(data.decode("utf-8", "surrogateescape"))
+    if read.opaque is not None:
+        return Unavailable(f"{rel} {read.opaque}, so its targets may not all be listed")
+    return "make ", list(read.ordered)
+
+
+def _package(rel: str, data: bytes, sources: Sources) -> tuple[str, list[Target]] | Unavailable:
+    scripts = ordered_scripts(rel, data)
+    declared = package_manager_field(rel, data)
+    if isinstance(scripts, Unreadable):
+        return Unavailable(scripts.reason)
+    if isinstance(declared, Unreadable):
+        return Unavailable(declared.reason)
+    directory = posixpath.dirname(rel)
+    manager = declared
+    if manager is None:
+        locks = {
+            _LOCKFILES[posixpath.basename(path)]
+            for path in sources.files.tracked
+            if posixpath.dirname(path) == directory and posixpath.basename(path) in _LOCKFILES
+        }
+        manager = next(iter(locks)) if len(locks) == 1 else None
+    if manager not in _PACKAGE_MANAGERS:
+        return Unavailable(
+            f'{rel} does not say which package manager runs its scripts; set "packageManager" in it '
+            "(`bun@1.4.5`, `npm@11`, `pnpm@10`, `yarn@4`), or keep one lockfile beside it"
+        )
+    return f"{manager} run ", scripts
+
+
+def _mise(rel: str, data: bytes, sources: Sources) -> tuple[str, list[Target]] | Unavailable:
+    read = mise_tasks.mise_file_from_bytes(rel, data)
+    if isinstance(read, Unreadable):
+        return Unavailable(read.reason)
+    if read.opaque is not None:
+        return Unavailable(f"{read.opaque}, so its tasks may not all be listed")
+    if read.declares_includes:
+        return Unavailable(f"{rel} sets [task_config] includes, so its tasks come from other files")
+    owner = mise_tasks.config_owner(rel)
+    if any(
+        (entry := mise_tasks.task_dir_entry(path)) is not None and entry[0] == owner for path in sources.files.tracked
+    ):
+        return Unavailable(f"the directory of {rel} also holds file tasks, which this list would leave out")
+    return "mise run ", list(read.ordered)
+
+
+# ── settings ─────────────────────────────────────────────────────────────
+
+
+def settings(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
+    found = SettingsClasses(sources.root, sources.files.tracked, sources.import_roots).read(given["class"])
+    if isinstance(found, Unavailable):
+        return found
+    return _table(
+        ("Variable", "Type", "Default"),
+        [
+            (
+                cell(setting.variable),
+                cell(setting.type),
+                setting.default if setting.default.startswith("(") else cell(setting.default),
+            )
+            for setting in found
+        ],
+    )
+
+
+# ── env ──────────────────────────────────────────────────────────────────
+
+
+def env(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
+    under = given.get("under")
+    prefix = None if under is None else posixpath.normpath(under).rstrip("/") + "/"
+    read_in: dict[str, set[str]] = {}
+    unseen: list[str] = []
+    for rel in sorted(sources.files.tracked & sources.files.files):
+        if not env_reads.is_scanned(rel) or (prefix is not None and not rel.startswith(prefix)):
+            continue
+        try:
+            data = read_regular_file(sources.root / rel, sources.root)
+        except OSError as exc:
+            unseen.append(f"{rel} could not be read ({exc.strerror or type(exc).__name__})")
+            continue
+        reads = env_reads.env_reads(rel, data)
+        for name in reads.names:
+            read_in.setdefault(name, set()).add(rel)
+        unseen.extend(f"{rel}:{line} {why}" for line, why in reads.unseen)
+    if unseen:
+        more = f" and {len(unseen) - _REASONS_SHOWN} more" if len(unseen) > _REASONS_SHOWN else ""
+        return Unavailable(
+            f"the table would leave out reads it cannot name ({'; '.join(unseen[:_REASONS_SHOWN])}{more}); "
+            "narrow the region with under=<directory>, or name the variable in a literal"
+        )
+    if not read_in:
+        return Unavailable(f"no environment variable is read through a literal{f' under {under}' if under else ''}")
+    return _table(
+        ("Variable", "Read in"),
+        [(cell(name), ", ".join(cell(rel) for rel in sorted(read_in[name]))) for name in sorted(read_in)],
+    )
+
+
+_GENERATORS: Mapping[str, Callable[[Mapping[str, str], Sources], str | Unavailable]] = {
+    "routes": routes,
+    "commands": commands,
+    "settings": settings,
+    "env": env,
+}
+KINDS = frozenset(_GENERATORS)
