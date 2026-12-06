@@ -308,6 +308,8 @@ def _file_mention(ref: Any, path: str, nonlocal_defs: frozenset[tuple[str, str]]
         # An in-page anchor link targets its own doc; it does not mention it.
         own_anchor = ref.kind == "link" and ref.target == ref.doc
         return ref.target is not None and not own_anchor and is_under(ref.target, path), None
+    if ref.kind == "file_claim":
+        return is_under((ref.target or "").rpartition("::")[0], path), None
     if ref.kind == "route":
         if ref.status not in _ROUTE_DEFINED_STATUSES:
             return False, None

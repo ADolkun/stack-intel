@@ -24,7 +24,7 @@ _RENAME_HINT = (
 )
 
 DOC_CHECKS: tuple[str, ...] = ("links", "paths", "routes", "symbols", "commands")
-REFERENCE_KINDS: tuple[str, ...] = ("link", "path", "route", "symbol", "command")
+REFERENCE_KINDS: tuple[str, ...] = ("link", "path", "route", "symbol", "command", "file_claim")
 PageKind = Literal["next-app", "react-router", "none"]
 PAGE_KINDS: tuple[PageKind, ...] = ("next-app", "react-router", "none")
 HTTP_METHODS: tuple[str, ...] = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")

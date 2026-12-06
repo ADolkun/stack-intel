@@ -56,7 +56,9 @@ from stack_intel.code_words import (
     module_bindings,
     package_bindings_from_bytes,
 )
+from stack_intel.config import DocIgnore
 from stack_intel.definition_files import Unreadable, unreadable
+from stack_intel.doc_claims import STRONG_FORMS
 from stack_intel.doc_commands import (
     PACKAGE_MANIFEST,
     CommandMention,
@@ -81,6 +83,7 @@ from stack_intel.doc_report import (
 from stack_intel.doc_resolvers import (
     CommandResolver,
     Draft,
+    FileClaimResolver,
     LinkResolver,
     PathResolver,
     ResolutionContext,
@@ -475,6 +478,7 @@ class DocIndex:
                 if facts is None:
                     continue
                 symbols = symbols or ("symbols" in checks and _names_symbol(facts, doc in config.agent_files))
+                symbols = symbols or ("paths" in checks and "symbols" in checks and _can_fail(facts))
                 if not routes and "routes" in checks:
                     routes = next(iter(_route_mentions(facts)), None) is not None
             return routes, symbols
@@ -506,6 +510,12 @@ def _command_mentions(facts: DocFacts) -> list[tuple[CommandMention, int, str]]:
         if " " not in read.text and _CREATING_LEAD_RE.search(read.lead):
             created.add_path(read.text)
     return found
+
+
+def _can_fail(facts: DocFacts) -> bool:
+    """Whether a doc has a file claim that can fail: its finding names where the symbol table
+    defines the name, so a scoped report needs the table for it."""
+    return any(claim.form in STRONG_FORMS for claim in facts.file_claims)
 
 
 def _names_symbol(facts: DocFacts, agent_file: bool) -> bool:
@@ -597,11 +607,13 @@ class _Run:
         self._known: dict[str, bool] = {}
         self._modules: ModuleBindings = NO_MODULES
         self._definitions: dict[tuple[Callable[[str], Any], str], Any] = {}
+        self._texts: dict[str, str | None] = {}
         self.links = LinkResolver(self.ctx, self.facts)
         self.paths = PathResolver(self.ctx, self.remotes, self.known_path)
         self._agent_names: AgentNames = NO_NAMES
         self._agent_names_read = False
         self.symbols = SymbolResolver(self.ctx, self.words, self.modules, self.agent_names)
+        self.claims = FileClaimResolver(self.ctx, self.claimed_text, self.facts, self.remotes)
         self.commands = CommandResolver(
             self.ctx,
             self.package_scripts,
@@ -626,6 +638,15 @@ class _Run:
         if path not in self._known:
             self._known[path] = self._full_history and git_history.path_in_history(self.repo.repo_root, path)
         return self._known[path]
+
+    def claimed_text(self, rel: str) -> str | None:
+        """A file a doc claims a name is in, read once per report; None when it is not UTF-8 text."""
+        if rel not in self._texts:
+            try:
+                self._texts[rel] = read_regular_text(self.repo.repo_root / rel, self.repo.repo_root)
+            except OSError, UnicodeDecodeError:
+                self._texts[rel] = None
+        return self._texts[rel]
 
     def facts(self, rel: str) -> DocFacts | None:
         if rel not in self._facts:
@@ -961,6 +982,8 @@ class _Run:
                     out.append(self.symbols.symbol(doc, mention, span.line, span.context, span.lead, span.trail))
                 elif index in named:
                     out.append(named[index])
+        if "paths" in checks and "symbols" in checks:
+            out.extend(self.claims.claim(doc, claim, facts.external_host_at(claim.line)) for claim in facts.file_claims)
         if "commands" in checks:
             found = _command_mentions(facts)
             drafts = (self.commands.command(doc, mention, line, context) for mention, line, context in found)
@@ -1108,6 +1131,14 @@ class _Run:
 
     # Ignore entries --------------------------------------------------------
 
+    @staticmethod
+    def _names(entry: DocIgnore, draft: Draft) -> bool:
+        """Whether the entry's text is the draft's, as written; a file claim is also matched with
+        its whitespace runs folded, as the report writes it."""
+        if entry.text in (draft.text, draft.raw_text):
+            return True
+        return draft.kind == "file_claim" and " ".join(entry.text.split()) == draft.text
+
     def _apply_ignores(self, drafts: Mapping[str, list[Draft]]) -> list[ConfigFinding]:
         """Mark failing references an entry names as ``ignored``. An entry is
         used when it names a failing reference, or one that could not be
@@ -1121,7 +1152,7 @@ class _Run:
                 continue
             used = False
             for draft in drafts.get(entry.file, ()):
-                if draft.kind != entry.kind or entry.text not in (draft.text, draft.raw_text):
+                if draft.kind != entry.kind or not self._names(entry, draft):
                     continue
                 if draft.status in BROKEN_STATUSES:
                     draft.set("ignored", f"ignored ({draft.status}): {entry.reason}", checked=False)
