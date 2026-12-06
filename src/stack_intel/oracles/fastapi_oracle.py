@@ -47,8 +47,10 @@ by what it wraps, a closure ``X.<locals>.Y`` by ``X``, and a lambda as
 ``--routes-only`` is the first mode without the dependency keys of each route,
 plus ``versions``: the version of ``fastapi`` and of each distribution a handler
 is attributed to, and ``reads``: every file the import read (``files``, with
-the sha256 of those inside the repository as first read), the interpreter's
-``prefixes`` and the ``private`` working and temporary directories.
+the sha256 of those inside the repository as first read) and directory it
+listed (``dirs``), the interpreter's library directories and prefixes, the
+``private`` working and temporary directories, and the repository ``projects``
+whose installed metadata it read (``_Reads``).
 ``stack-intel capture`` records an app's route table with it.
 
 ``--capture`` imports the app like the first mode, and instead of the routes
@@ -82,7 +84,9 @@ import json
 import os
 import re
 import sys
+import sysconfig
 import tempfile
+import threading
 import traceback
 import typing
 from collections import defaultdict
@@ -745,41 +749,65 @@ def capture_library(request: dict, sites: _IncludeSites, installed: _Installed) 
 
 
 class _Reads:
-    """Every regular file the import of the app reads: opened for reading (``open`` audit events,
-    which ``io.open_code`` raises for source files too) or loaded as a module. A file inside
-    ``repo_root`` is hashed when first opened, so an edit while the app is imported is seen. The
-    oracle's own files are left out; bytecode caches are, since their source is a module file."""
+    """What the import of the app reads: every regular file opened for reading (``open`` audit events,
+    which ``io.open_code`` raises for source files too) or loaded as a module, and every directory
+    listed (``os.listdir`` and ``os.scandir``, which ``glob``, ``os.walk``, ``pathlib`` and
+    ``pkgutil.iter_modules`` go through). Each is kept as opened (made absolute) and as its realpath.
+    A file inside ``repo_root`` is hashed when first opened, so an edit while the app is imported is
+    seen. The oracle's own files are left out; bytecode caches are, since their source is a module file."""
+
+    # The import system lists sys.path entries to find modules and distributions: the modules it finds
+    # are recorded as files, and distribution metadata is what the lock pins.
+    _FINDERS = frozenset({"importlib._bootstrap_external", "importlib.metadata"})
 
     def __init__(self, repo_root: Path) -> None:
         self.repo_root = repo_root
-        self.found: dict[str, str | None] = {}
+        self.files: dict[str, tuple[str, str | None]] = {}
+        self.dirs: dict[str, str] = {}
         self.active = False
-        self._busy = False
+        self._local = threading.local()
 
     def install(self) -> None:
         self.active = True
         sys.addaudithook(self._hook)
 
     def _hook(self, event: str, args: tuple) -> None:
-        if not self.active or self._busy or event != "open" or not args:
+        if not self.active or getattr(self._local, "busy", False):
             return
-        path, flags = args[0], args[2] if len(args) > 2 else 0
-        if isinstance(path, int) or path is None:
+        if event == "open" and args:
+            path, flags = args[0], args[2] if len(args) > 2 else 0
+            if isinstance(path, int) or path is None:
+                return
+            if isinstance(flags, int) and flags & os.O_ACCMODE == os.O_WRONLY:
+                return
+            record = self._add_file
+        elif event in ("os.listdir", "os.scandir"):
+            path = args[0] if args else None
+            if isinstance(path, int) or sys._getframe(1).f_globals.get("__name__") in self._FINDERS:
+                return
+            path = "." if path is None else path
+            record = self._add_dir
+        else:
             return
-        if isinstance(flags, int) and flags & os.O_ACCMODE == os.O_WRONLY:
-            return
-        self._busy = True
+        self._local.busy = True
         try:
-            self._add(os.fsdecode(path))
+            record(os.fsdecode(path))
         finally:
-            self._busy = False
+            self._local.busy = False
 
-    def _add(self, path: str) -> None:
-        real = os.path.realpath(os.path.abspath(path))
-        if real in self.found or not os.path.isfile(real):
+    def _add_dir(self, path: str) -> None:
+        opened = os.path.abspath(path)
+        if opened not in self.dirs:
+            self.dirs[opened] = os.path.realpath(opened)
+
+    def _add_file(self, path: str) -> None:
+        opened = os.path.abspath(path)
+        if opened in self.files:
             return
-        parts = Path(real).parts
-        if real.endswith(".pyc") and "__pycache__" in parts or Path(real).is_relative_to(ORACLES_DIR):
+        real = os.path.realpath(opened)
+        if not os.path.isfile(real):
+            return
+        if real.endswith(".pyc") and "__pycache__" in Path(real).parts or Path(real).is_relative_to(ORACLES_DIR):
             return
         digest = None
         if Path(real).is_relative_to(self.repo_root):
@@ -788,23 +816,56 @@ class _Reads:
                     digest = hashlib.file_digest(stream, "sha256").hexdigest()
             except OSError:
                 pass
-        self.found[real] = digest
+        self.files[opened] = (real, digest)
 
     def stop(self) -> dict:
-        """The files read, with the places the import may read without them being inputs: the
-        interpreter's prefixes and the private working and temporary directories."""
+        """The files and directories read, with the places the import may read without them being
+        inputs: the interpreter's library directories (``libraries``) and the private working and
+        temporary directories, both as given and as realpaths; the interpreter's prefixes
+        (``interpreters``), so one inside the repository is known; and ``projects``, the directories
+        that the ``direct_url.json`` of a distribution whose metadata the import read points at."""
         self.active = False
         for module in list(sys.modules.values()):
             file = getattr(module, "__file__", None)
             if isinstance(file, str):
-                self._add(file)
-        prefixes = {sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix}
+                self._add_file(file)
+        paths = sysconfig.get_paths()
+        libraries = {paths[name] for name in ("stdlib", "platstdlib", "purelib", "platlib")}
+        if isinstance(dynload := sysconfig.get_config_var("DESTSHARED"), str):
+            libraries.add(dynload)
         private = {os.getcwd(), tempfile.gettempdir()}
+        interpreters = {sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix}
         return {
-            "files": [{"path": path, "sha256": digest} for path, digest in sorted(self.found.items())],
-            "prefixes": sorted(os.path.realpath(p) for p in prefixes),
-            "private": sorted(os.path.realpath(p) for p in private),
+            "files": [
+                {"path": real, "opened": opened, "sha256": digest}
+                for opened, (real, digest) in sorted(self.files.items())
+            ],
+            "dirs": [{"path": real, "opened": opened} for opened, real in sorted(self.dirs.items())],
+            "libraries": _both_forms(libraries),
+            "private": _both_forms(private),
+            "interpreters": sorted({os.path.realpath(p) for p in interpreters}),
+            "projects": sorted(self._projects()),
         }
+
+    def _projects(self) -> set[str]:
+        from urllib.parse import urlsplit
+        from urllib.request import url2pathname
+
+        found: set[str] = set()
+        for info in {Path(real).parent for real, _ in self.files.values()}:
+            if not info.name.endswith(".dist-info"):
+                continue
+            try:
+                url = json.loads((info / "direct_url.json").read_text(encoding="utf-8"))["url"]
+            except OSError, ValueError, KeyError, TypeError:
+                continue
+            if isinstance(url, str) and url.startswith("file://"):
+                found.add(os.path.realpath(url2pathname(urlsplit(url).path)))
+        return found
+
+
+def _both_forms(paths: set[str]) -> list[str]:
+    return sorted({form for path in paths for form in (os.path.abspath(path), os.path.realpath(path))})
 
 
 # ── Environment ──────────────────────────────────────────────────────────

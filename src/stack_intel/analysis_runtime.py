@@ -234,7 +234,7 @@ def _real_backend_builder() -> Callable[[Path, BackendConfig, Any, AbstractSet[s
         if backend.source == "capture":
             from stack_intel import app_routes
 
-            return app_routes.load(repo_root, backend, visible)
+            return app_routes.load(repo_root, backend, app_routes.WorkTree(repo_root, visible))
         key = (repo_root, backend)
         builder = builders.get(key)
         if builder is None or previous_sources is None or builder.sources is not previous_sources:

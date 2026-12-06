@@ -497,7 +497,7 @@ def build_backend_model(repo_root: Path, backend: BackendConfig) -> BackendModel
     if backend.source == "capture":
         from stack_intel import app_routes
 
-        return app_routes.load(repo_root, backend, list_repo_files(repo_root).files)
+        return app_routes.load(repo_root, backend, app_routes.WorkTree(repo_root, list_repo_files(repo_root).files))
     return router_graph.build_backend_model(
         repo_root / backend.root,
         backend.package,

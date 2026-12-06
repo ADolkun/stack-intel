@@ -20,9 +20,12 @@ app (``format: 1``); the analysis reads it without running anything.
   handler of installed code has ``library`` (distribution, file, line). Beside
   them: ``redirect_slashes``, ``mounts`` (each application mounted that is not a
   FastAPI app, by path and class name), ``inputs``, the digest of everything
-  that can change the table, which tells whether it is still fresh, and
-  ``input_files``: the repository files outside ``backend.root`` the import
-  read, whose content the digest covers too.
+  that can change the table, which tells whether it is still fresh, and what
+  else the import read that the digest covers: ``input_files``, the repository
+  files outside ``backend.root``; ``input_dirs``, the repository directories it
+  listed (``.`` for the root), by the names git lists in each; ``entry_points``,
+  the ``pyproject.toml`` of each project in the repository whose installed
+  metadata it read, by its entry-point tables.
 - ``unfilled`` (optional, never empty): the gaps the capture tried and could not
   fill, or filled with something the analysis does not apply, so that
   ``capture --if-stale`` does not start the app again for them. It has
@@ -137,6 +140,10 @@ class AppRoutes(TypedDict):
     inputs: str
     # Repository files outside backend.root the import read; their content is part of `inputs`.
     input_files: NotRequired[list[str]]
+    # Repository directories the import listed; the names git lists in each are part of `inputs`.
+    input_dirs: NotRequired[list[str]]
+    # pyproject.toml files of repository projects whose installed metadata the import read.
+    entry_points: NotRequired[list[str]]
     redirect_slashes: bool
     routes: list[AppRoute]
     mounts: list[AppMount]
@@ -401,19 +408,23 @@ def _app_mount(value: object, where: str) -> AppMount:
     return {"path": data["path"], "app": _text(data["app"], f"{where}.app")}
 
 
+_READ_KEYS = ("input_files", "input_dirs", "entry_points")
+
+
+def _repository_paths(data: dict, key: str) -> list[str]:
+    where = f"app_routes.{key}"
+    paths = [_text(item, f"{where}[{k}]") for k, item in enumerate(_items(data[key], where))]
+    if paths != sorted(set(paths)) or any(PurePosixPath(p).is_absolute() or ".." in p.split("/") for p in paths):
+        raise _fail(where, "must be sorted, distinct, repository-relative paths")
+    return paths
+
+
 def _app_routes(value: object) -> AppRoutes:
-    data = _object(value, "app_routes", ("inputs", "redirect_slashes", "routes", "mounts"), ("input_files",))
+    data = _object(value, "app_routes", ("inputs", "redirect_slashes", "routes", "mounts"), _READ_KEYS)
     if not isinstance(data["redirect_slashes"], bool):
         raise _fail("app_routes.redirect_slashes", "must be true or false")
-    files = [
-        _text(item, f"app_routes.input_files[{k}]")
-        for k, item in enumerate(_items(data.get("input_files", []), "app_routes.input_files"))
-    ]
-    if files != sorted(set(files)) or any(PurePosixPath(f).is_absolute() or ".." in f.split("/") for f in files):
-        raise _fail("app_routes.input_files", "must be sorted, distinct, repository-relative paths")
-    return {
+    table: AppRoutes = {
         "inputs": _text(data["inputs"], "app_routes.inputs"),
-        **({"input_files": files} if "input_files" in data else {}),
         "redirect_slashes": data["redirect_slashes"],
         "routes": [
             _app_route(item, f"app_routes.routes[{k}]")
@@ -424,6 +435,13 @@ def _app_routes(value: object) -> AppRoutes:
             for k, item in enumerate(_items(data["mounts"], "app_routes.mounts"))
         ],
     }
+    if "input_files" in data:
+        table["input_files"] = _repository_paths(data, "input_files")
+    if "input_dirs" in data:
+        table["input_dirs"] = _repository_paths(data, "input_dirs")
+    if "entry_points" in data:
+        table["entry_points"] = _repository_paths(data, "entry_points")
+    return table
 
 
 def _library_ids(nodes: list[DepNode]) -> set[str]:

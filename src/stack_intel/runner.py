@@ -103,14 +103,16 @@ def _run(command: Sequence[str], cwd: Path, logs: Path, env: Mapping[str, str]) 
 def _catch_ending_signals() -> dict[int, Any]:
     """While the oracle runs in a session of its own, a signal that ends this process would leave it
     running: such a signal raises `_Interrupted` instead, so the group is killed on the way out, and
-    `run_oracle` delivers it again. Only the main thread can set handlers."""
+    `run_oracle` delivers it again. A signal this process ignores (SIGHUP under ``nohup``) ends nothing
+    and stays ignored. Only the main thread can set handlers."""
 
     def interrupted(signum: int, _frame: object) -> None:
         raise _Interrupted(signum)
 
     if threading.current_thread() is not threading.main_thread():
         return {}
-    return {signum: signal.signal(signum, interrupted) for signum in ENDING_SIGNALS}
+    ending = [signum for signum in ENDING_SIGNALS if signal.getsignal(signum) is not signal.SIG_IGN]
+    return {signum: signal.signal(signum, interrupted) for signum in ending}
 
 
 def _wait_unreaped(pid: int, command: Sequence[str]) -> None:

@@ -499,7 +499,7 @@ class _Analysis:
         if backend is None or backend.source != "capture" or backend.capture is None:
             return
         table = backend.capture.file
-        recorded = frozenset(app_routes.recorded_inputs(self.repo_root, backend))
+        recorded = app_routes.recorded_inputs(self.repo_root, backend)
         if stale is not None:
             message = f"route mentions were not checked: {stale}"
         elif any(app_routes.is_input(path, backend, recorded) for change in self.changes for path in change.paths):

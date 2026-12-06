@@ -20,7 +20,7 @@ import sysconfig
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import redirect_stderr, redirect_stdout
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
@@ -289,7 +289,7 @@ def test_plain_routes_websockets_and_mounts_keep_their_dispatch_order(repo: Path
     ]
     assert table["mounts"] == [{"path": "/legacy", "app": "Starlette"}]
     runtime = AnalysisRuntime(repo, ConfigFile.locate(repo), [])
-    loaded = app_routes.load(repo, runtime.config().require_backend(), frozenset(visible_files(repo)))
+    loaded = app_routes.load(repo, runtime.config().require_backend(), app_routes.WorkTree(repo, visible_files(repo)))
     assert {r.path: r.kind for r in loaded.routes if r.method == "WS"} == {"/ws/{room}": "websocket"}
     mounts = [lim for lim in runtime.get_doc_report().report.route_limitations if lim["kind"] == "asgi_mount"]
     assert [(lim["prefix"], lim["stage"]) for lim in mounts] == [("/legacy", app_routes.STAGE)]
@@ -356,23 +356,90 @@ def test_check_detects_a_route_change(repo: Path) -> None:
 def test_if_stale_does_not_start_the_app_while_the_inputs_are_unchanged(repo: Path) -> None:
     capture_and_commit(repo)
     code, out, _ = run_capture(repo, "--if-stale")
-    assert (code, out) == (0, f"capture: {CAPTURE_FILE} is up to date (its inputs are unchanged)\n")
+    assert (code, out) == (0, f"capture: {CAPTURE_FILE} is up to date (its staged inputs are unchanged)\n")
     write(repo, "backend/pkg/api.py", API + "\n# edited\n")
     test_verify.git(repo, "add", "-A")
     code, out, err = run_capture(repo, "--if-stale")
     assert code == 0 and "route capture is stale" in err and out.startswith("capture: wrote")
 
 
-def test_if_stale_refuses_inputs_the_index_does_not_hold(repo: Path) -> None:
+ROUTE_EDIT = API.replace('"/items/{item_id}"', '"/things/{item_id}"')
+
+
+def test_if_stale_passes_a_table_that_matches_the_index_whatever_is_unstaged(repo: Path) -> None:
     capture_and_commit(repo)
     committed = (repo / CAPTURE_FILE).read_bytes()
-    write(repo, "backend/pkg/api.py", API + "\n# edited\n")
-    write(repo, "backend/pkg/extra.py", "")
+    write(repo, "backend/pkg/api.py", ROUTE_EDIT)
+    code, out, err = run_capture(repo, "--if-stale")
+    assert (code, err) == (0, "")
+    assert out == f"capture: {CAPTURE_FILE} is up to date (its staged inputs are unchanged)\n"
+    assert (repo / CAPTURE_FILE).read_bytes() == committed
+
+
+def at_the_repository_root(repo: Path) -> None:
+    """The fixture app moved to ``backend.root = "."``."""
+    for rel in ("backend/pkg", "backend/uv.lock"):
+        test_verify.git(repo, "mv", rel, rel.removeprefix("backend/"))
+    (repo / "backend/.venv").rename(repo / ".venv")
+    config = (repo / ".stack-intel/config.toml").read_text(encoding="utf-8")
+    write(repo, ".stack-intel/config.toml", config.replace('root = "backend"', 'root = "."').replace('"backend/', '"'))
+    test_verify.git(repo, "add", "-A")
+
+
+def test_if_stale_ignores_an_untracked_scratch_file_under_a_repository_root(repo: Path) -> None:
+    at_the_repository_root(repo)
+    capture_and_commit(repo)
+    write(repo, "scratch.py", "print('trying something')\n")
+    code, out, err = run_capture(repo, "--if-stale")
+    assert (code, err) == (0, "")
+    assert "is up to date" in out
+
+
+def test_if_stale_refuses_a_stale_table_while_an_input_differs_from_the_index(repo: Path) -> None:
+    capture_and_commit(repo)
+    committed = (repo / CAPTURE_FILE).read_bytes()
+    write(repo, "backend/pkg/api.py", ROUTE_EDIT)
+    test_verify.git(repo, "add", "-A")
+    write(repo, "backend/pkg/server.py", SERVER + "\n# not staged\n")
     code, out, err = run_capture(repo, "--if-stale")
     assert (code, out) == (2, "")
-    assert "backend/pkg/api.py, backend/pkg/extra.py differ from the index" in err
+    assert "backend/pkg/server.py differ between the work tree and the index" in err
     assert "stage or stash them" in err
     assert (repo / CAPTURE_FILE).read_bytes() == committed
+
+
+def test_if_stale_refuses_a_partly_staged_input(repo: Path) -> None:
+    capture_and_commit(repo)
+    # What `git add -p` leaves: one hunk staged, the next one only in the work tree.
+    write(repo, "backend/pkg/api.py", ROUTE_EDIT)
+    test_verify.git(repo, "add", "-A")
+    write(repo, "backend/pkg/api.py", ROUTE_EDIT + "\n# the hunk left unstaged\n")
+    code, _, err = run_capture(repo, "--if-stale")
+    assert code == 2
+    assert "backend/pkg/api.py differ between the work tree and the index" in err
+
+
+def test_if_stale_captures_a_stale_table_again_when_the_index_holds_its_inputs(repo: Path, tmp_path: Path) -> None:
+    capture_and_commit(repo)
+    test_verify.git(repo, "commit", "-q", "-m", "base")
+    write(repo, "backend/pkg/api.py", ROUTE_EDIT)
+    test_verify.git(repo, "add", "-A")
+    # Neither an untracked file the import does not read nor an unstaged edit outside the inputs counts.
+    write(repo, "backend/pkg/scratch.py", "x = 1\n")
+    write(repo, "docs/guide.md", GUIDE + "\nA draft.\n")
+    code, out, err = run_capture(repo, "--if-stale")
+    assert code == 0 and out.startswith("capture: wrote"), err
+    assert "route capture is stale" in err
+    assert "DELETE /api/things/{item_id}" in {f"{r['method']} {r['path']}" for r in captured(repo)["routes"]}
+    # The digest is the index's: it holds no scratch.py, which the work tree's digest reads.
+    assert run_capture(repo, "--if-stale")[1].endswith("is up to date (its staged inputs are unchanged)\n")
+    test_verify.git(repo, "add", CAPTURE_FILE)
+    test_verify.git(repo, "commit", "-q", "-m", "routes")
+    clean = tmp_path / "clean"
+    test_verify.git(repo, "clone", "-q", str(repo), str(clean))
+    write(clean, "backend/.venv/pyvenv.cfg", f"version_info = {interpreter_version()}\n")
+    code, out, err = run_capture(clean, "--check")
+    assert code == 0, out + err
 
 
 def test_a_plain_capture_of_unstaged_inputs_warns(repo: Path) -> None:
@@ -441,7 +508,7 @@ def test_a_module_outside_the_repository_that_the_import_reads_is_refused(repo: 
     with_shared_router(repo, outside)
     code, _, err = run_capture(repo)
     assert code == 2
-    assert f"{(outside / 'shared_routes.py').resolve()} (outside the repository)" in err
+    assert f"{(outside / 'shared_routes.py').resolve()} (read, outside the repository)" in err
     assert "[backend.capture] env" in err
     assert not (repo / CAPTURE_FILE).exists()
 
@@ -515,27 +582,367 @@ def test_distribution_metadata_the_import_reads_is_not_an_input(repo: Path) -> N
     assert captured(repo)["input_files"] == []
 
 
+def reads_of(files: Sequence[str | tuple[str, str]], **other: list[Any]) -> dict[str, Any]:
+    """The oracle's ``reads``: each file as one path, or as opened and its realpath."""
+    rows = [(f, f) if isinstance(f, str) else f for f in files]
+    return {
+        "files": [{"path": real, "opened": opened, "sha256": f"sha of {real}"} for opened, real in rows],
+        "dirs": [],
+        "libraries": [],
+        "private": [],
+        "interpreters": [],
+        "projects": [],
+        **other,
+    }
+
+
 def test_the_reads_are_sorted_into_inputs_refusals_and_what_is_not_an_input(tmp_path: Path) -> None:
     repo = (tmp_path / "repo").resolve()
-    reads = {
-        "files": [
-            {"path": str(repo / "backend/app.py"), "sha256": "a"},
-            {"path": str(repo / "shared/x.py"), "sha256": "b"},
-            {"path": str(repo / ".env"), "sha256": "c"},
-            {"path": str(repo / "backend/.venv/lib/site-packages/m.py"), "sha256": None},
-            {"path": str(repo / "backend/pkg.egg-info/PKG-INFO"), "sha256": "d"},
-            {"path": "/opt/python/lib/os.py", "sha256": None},
-            {"path": "/private/tmp/run/tmp/state.db", "sha256": None},
-            {"path": "/etc/mime.types", "sha256": None},
-            {"path": "/usr/share/zoneinfo/UTC", "sha256": None},
-            {"path": "/home/someone/.config/app.toml", "sha256": None},
+    reads = reads_of(
+        [
+            str(repo / "backend/app.py"),
+            str(repo / "shared/x.py"),
+            str(repo / ".env"),
+            str(repo / "backend/.venv/lib/site-packages/m.py"),
+            str(repo / "backend/pkg.egg-info/PKG-INFO"),
+            "/opt/python/lib/python3.14/os.py",
+            "/opt/python/lib/python3.14/site-packages/fastapi/__init__.py",
+            "/opt/python/README",
+            "/private/tmp/run/tmp/state.db",
+            "/etc/mime.types",
+            "/usr/share/zoneinfo/UTC",
+            "/home/someone/.config/app.toml",
         ],
-        "prefixes": [str(repo / "backend/.venv"), "/opt/python"],
-        "private": ["/private/tmp/run/tmp"],
-    }
+        libraries=["/opt/python/lib/python3.14", "/opt/python/lib/python3.14/site-packages"],
+        interpreters=[str(repo / "backend/.venv"), "/opt/python"],
+        private=["/private/tmp/run/tmp"],
+    )
     found = app_routes.import_reads(repo, reads, frozenset({"backend/app.py", "shared/x.py"}))
-    assert found.inputs == {"backend/app.py": "a", "shared/x.py": "b"}
-    assert found.refused == (".env (git ignores it)", "/home/someone/.config/app.toml (outside the repository)")
+    assert found.files == {
+        "backend/app.py": f"sha of {repo}/backend/app.py",
+        "shared/x.py": f"sha of {repo}/shared/x.py",
+    }
+    assert found.refused == (
+        ".env (git ignores it)",
+        "/opt/python/README (read, outside the repository)",
+        "/home/someone/.config/app.toml (read, outside the repository)",
+    )
+
+
+def test_a_repository_under_an_interpreter_prefix_is_still_the_repository(tmp_path: Path) -> None:
+    # Debian's interpreter has base_prefix /usr, and an app at /usr/src/app lies under it.
+    repo = (tmp_path / "usr/src/app").resolve()
+    usr = str((tmp_path / "usr").resolve())
+    reads = reads_of(
+        [str(repo / "pkg/api.py"), str(repo / "notes.txt"), f"{usr}/local/lib/settings.toml"],
+        libraries=[f"{usr}/lib/python3.11", f"{usr}/local/lib/python3.11/dist-packages"],
+        interpreters=[usr],
+    )
+    found = app_routes.import_reads(repo, reads, frozenset({"pkg/api.py"}))
+    assert found.files == {"pkg/api.py": f"sha of {repo}/pkg/api.py"}
+    assert found.refused == (
+        "notes.txt (git ignores it)",
+        f"{usr}/local/lib/settings.toml (read, outside the repository)",
+    )
+    # An app deployed under an operating-system directory is still read as the repository.
+    deployed = PurePosixPath("/usr/lib/app")
+    found = app_routes.import_reads(Path(deployed), reads_of([str(deployed / "pkg/api.py")]), frozenset({"pkg/api.py"}))
+    assert found.files == {"pkg/api.py": "sha of /usr/lib/app/pkg/api.py"}
+
+
+def test_a_path_is_excluded_as_opened_or_as_its_realpath_and_in_the_repository_by_its_realpath(tmp_path: Path) -> None:
+    repo = (tmp_path / "repo").resolve()
+    site = "/opt/python/lib/python3.14/site-packages"
+    reads = reads_of(
+        [
+            ("/usr/share/zoneinfo/Europe/Paris", "/private/var/db/timezone/tz/2026a/zoneinfo/Europe/Paris"),
+            (f"{site}/plugin.txt", "/srv/data/plugin.txt"),
+            (str(repo / "linked.txt"), "/srv/data/secret.txt"),
+            (str(repo / "alias.py"), str(repo / "pkg/api.py")),
+        ],
+        libraries=[site],
+    )
+    found = app_routes.import_reads(repo, reads, frozenset({"alias.py", "pkg/api.py"}))
+    assert found.files == {"pkg/api.py": f"sha of {repo}/pkg/api.py"}
+    assert found.refused == (f"{repo}/linked.txt (read, a link to /srv/data/secret.txt, outside the repository)",)
+
+
+def test_a_listed_directory_is_refused_outside_the_repository_or_when_git_ignores_what_it_holds(
+    tmp_path: Path,
+) -> None:
+    repo = (tmp_path / "repo").resolve()
+    for rel in ("plugins/a.py", "build/out.txt", "empty/"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        if not rel.endswith("/"):
+            (repo / rel).write_text("", encoding="utf-8")
+    site = "/opt/python/lib/python3.14/site-packages"
+    listed = [str(repo), str(repo / "plugins"), str(repo / "build"), str(repo / "empty"), str(repo / "absent"), site]
+    reads = reads_of([], dirs=[{"path": d, "opened": d} for d in [*listed, "/srv/plugins"]], libraries=[site])
+    found = app_routes.import_reads(repo, reads, frozenset({"plugins/a.py"}))
+    assert found.dirs == (".", "absent", "empty", "plugins")
+    assert found.refused == (
+        "build/ (listed, and git ignores what it holds)",
+        "/srv/plugins (listed, outside the repository)",
+    )
+
+
+def test_the_names_of_a_listed_directory_are_its_files_and_the_directories_on_the_way(tmp_path: Path) -> None:
+    files = frozenset({"a.py", "plugins/b.py", "plugins/deep/c.py", "pluginsx/d.py"})
+    assert app_routes.listings(files, [".", "plugins", "none"]) == {
+        ".": ("a.py", "plugins", "pluginsx"),
+        "plugins": ("b.py", "deep"),
+        "none": (),
+    }
+
+
+PLUGIN_LOADER = """\
+import importlib.util
+import os
+import pathlib
+
+import fakehost
+
+from pkg.api import router
+
+PLUGINS = pathlib.Path(__file__).parents[2] / "shared" / "plugins"
+
+
+def plugin_routers():
+    for name in sorted(os.listdir(PLUGINS)):
+        if name.endswith(".py"):
+            spec = importlib.util.spec_from_file_location(name[:-3], PLUGINS / name)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            yield module.router
+
+
+def create_app():
+    return fakehost.AppHost([router, *plugin_routers()]).build_app()
+"""
+
+PLUGIN = """\
+from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.get("/plugin/{name}")
+def plugin():
+    return 1
+"""
+
+
+def test_a_directory_a_plugin_loader_lists_is_an_input(repo: Path) -> None:
+    write(repo, "backend/pkg/server.py", PLUGIN_LOADER)
+    write(repo, "shared/plugins/a.py", PLUGIN.replace("{name}", "a"))
+    capture_and_commit(repo)
+    assert captured(repo)["input_dirs"] == ["shared/plugins"]
+    assert captured(repo)["input_files"] == ["shared/plugins/a.py"]
+    write(repo, "shared/plugins/b.py", PLUGIN.replace("{name}", "b"))
+    # Untracked, b.py is in no commit, so the table still describes the index.
+    assert run_capture(repo, "--if-stale")[0:2] == (
+        0,
+        f"capture: {CAPTURE_FILE} is up to date (its staged inputs are unchanged)\n",
+    )
+    test_verify.git(repo, "add", "-A")
+    code, out, err = run_capture(repo, "--if-stale")
+    assert code == 0 and out.startswith("capture: wrote") and "route capture is stale" in err, err
+    assert "GET /plugin/b" in {f"{r['method']} {r['path']}" for r in captured(repo)["routes"]}
+
+
+def test_if_stale_refuses_to_capture_from_a_file_or_listing_the_index_does_not_hold(repo: Path) -> None:
+    write(repo, "backend/pkg/server.py", PLUGIN_LOADER)
+    write(repo, "shared/plugins/a.py", PLUGIN.replace("{name}", "a"))
+    capture_and_commit(repo)
+    write(repo, "backend/pkg/api.py", ROUTE_EDIT)
+    test_verify.git(repo, "add", "-A")
+    write(repo, "shared/plugins/c.py", PLUGIN.replace("{name}", "c"))
+    code, out, err = run_capture(repo, "--if-stale")
+    assert (code, out) == (2, "")
+    assert "shared/plugins/c.py (untracked), shared/plugins/ (the names in it) differ between" in err
+
+
+def test_if_stale_refuses_sources_in_a_submodule_the_index_does_not_read(repo: Path, tmp_path: Path) -> None:
+    vendor = tmp_path / "vendor"
+    write(vendor, "lib.py", "")
+    test_verify.git(vendor, "init", "-q")
+    test_verify.git(vendor, "add", "-A")
+    test_verify.git(vendor, "commit", "-q", "-m", "lib")
+    test_verify.git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(vendor), "backend/vendor")
+    capture_and_commit(repo)
+    write(repo, "backend/pkg/api.py", ROUTE_EDIT)
+    test_verify.git(repo, "add", "-A")
+    code, _, err = run_capture(repo, "--if-stale")
+    assert code == 2
+    assert "backend/vendor/lib.py (in the submodule backend/vendor) differ between" in err
+
+
+def test_the_index_refuses_what_it_cannot_read_as_the_work_tree_does(repo: Path) -> None:
+    (repo / "backend/pkg/link.py").symlink_to("api.py")
+    test_verify.git(repo, "add", "-A")
+    with pytest.raises(app_routes.InputsUnknown, match="link.py is a symbolic link"):
+        app_routes.Index(repo).read(["backend/pkg/link.py"])
+    test_verify.git(repo, "commit", "-q", "-m", "base")
+    test_verify.git(repo, "checkout", "-q", "-b", "other")
+    write(repo, "backend/pkg/api.py", API + "# other\n")
+    test_verify.git(repo, "commit", "-q", "-am", "other")
+    test_verify.git(repo, "checkout", "-q", "-")
+    write(repo, "backend/pkg/api.py", API + "# mine\n")
+    test_verify.git(repo, "commit", "-q", "-am", "mine")
+    subprocess.run(["git", "merge", "-q", "other"], cwd=repo, capture_output=True, check=False)
+    with pytest.raises(app_routes.InputsUnknown, match="api.py is unmerged"):
+        app_routes.Index(repo).read(["backend/pkg/api.py"])
+
+
+GLOB_LOADER = """\
+import glob
+import pathlib
+
+import fakehost
+from fastapi import APIRouter
+
+from pkg.api import router
+
+yaml_routes = APIRouter()
+for spec in sorted(glob.glob(str(pathlib.Path(__file__).parent / "routes" / "*.yaml"))):
+    yaml_routes.add_api_route("/" + pathlib.Path(spec).read_text().strip(), lambda: 1)
+
+
+def create_app():
+    return fakehost.AppHost([router, yaml_routes]).build_app()
+"""
+
+
+def test_a_glob_of_data_files_under_the_root_is_an_input(repo: Path) -> None:
+    write(repo, "backend/pkg/server.py", GLOB_LOADER)
+    write(repo, "backend/pkg/routes/one.yaml", "one\n")
+    capture_and_commit(repo)
+    assert captured(repo)["input_dirs"] == ["backend/pkg/routes"]
+    write(repo, "backend/pkg/routes/two.yaml", "two\n")
+    assert_stale(repo)
+
+
+def test_an_import_lists_no_directory_of_its_own(repo: Path) -> None:
+    capture_and_commit(repo)
+    assert captured(repo)["input_dirs"] == []
+    assert captured(repo)["input_files"] == []
+
+
+def test_a_time_zone_the_app_loads_at_import_is_the_systems(repo: Path) -> None:
+    write(repo, "backend/pkg/server.py", "import zoneinfo\n\nPARIS = zoneinfo.ZoneInfo('Europe/Paris')\n" + SERVER)
+    code, _, err = run_capture(repo)
+    assert code == 0, err
+
+
+@pytest.fixture
+def linked_from_site_packages(capture_python: Path, tmp_path: Path) -> Iterator[str]:
+    """A file in a directory of no interpreter, opened through a symlink in the capture interpreter's
+    site-packages (as macOS reaches its time zones through /usr/share)."""
+    target = tmp_path / "elsewhere" / "data.txt"
+    target.parent.mkdir()
+    target.write_text("/linked\n", encoding="utf-8")
+    site = capture_python.parents[1] / "lib" / f"python{interpreter_version()}" / "site-packages"
+    link = site / f"linked-{os.getpid()}-{tmp_path.name}.txt"
+    link.symlink_to(target)
+    yield link.name
+    link.unlink()
+
+
+def test_a_file_opened_through_a_link_in_an_excluded_directory_is_not_an_input(
+    repo: Path, linked_from_site_packages: str
+) -> None:
+    reads_link = (
+        "import pathlib\n\nimport fakehost\n\n"
+        f"pathlib.Path(fakehost.__file__).parents[1].joinpath({linked_from_site_packages!r}).read_text()\n"
+    )
+    write(repo, "backend/pkg/server.py", reads_link + SERVER)
+    capture_and_commit(repo)
+    assert captured(repo)["input_files"] == []
+
+
+def test_a_read_on_another_thread_while_one_is_recorded_is_recorded(tmp_path: Path) -> None:
+    import threading
+
+    from stack_intel.oracles import fastapi_oracle
+
+    first, second = tmp_path / "first.txt", tmp_path / "second.txt"
+    for path in (first, second):
+        path.write_text("x", encoding="utf-8")
+    reads = fastapi_oracle._Reads(tmp_path)
+    reads.active = True
+    record = reads._add_file
+
+    def while_recording(path: str) -> None:
+        if path == str(first):
+            other = threading.Thread(target=reads._hook, args=("open", (str(second), "r", os.O_RDONLY)))
+            other.start()
+            other.join()
+        record(path)
+
+    reads._add_file = while_recording
+    reads._hook("open", (str(first), "r", os.O_RDONLY))
+    assert sorted(real for real, _ in reads.files.values()) == [str(first.resolve()), str(second.resolve())]
+
+
+PYPROJECT = """\
+[project]
+name = "pkg"
+version = "1.0"
+
+[project.entry-points."pkg.routers"]
+extra = "pkg.extra:router"
+"""
+
+ENTRY_POINT_SERVER = """\
+from importlib.metadata import entry_points
+
+import fakehost
+
+from pkg.api import router
+
+
+def create_app():
+    found = [point.load() for point in entry_points(group="pkg.routers")]
+    return fakehost.AppHost([router, *found]).build_app()
+"""
+
+
+@pytest.fixture
+def installed_editable(repo: Path, capture_python: Path) -> Iterator[None]:
+    """The repository's ``backend`` project installed in the capture interpreter as ``uv sync`` installs
+    a project: its metadata in site-packages, with a ``direct_url.json`` that points at the project."""
+    site = capture_python.parents[1] / "lib" / f"python{interpreter_version()}" / "site-packages"
+    info = site / "pkg-1.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n", encoding="utf-8")
+    (info / "entry_points.txt").write_text("[pkg.routers]\nextra = pkg.extra:router\n", encoding="utf-8")
+    url = (repo / "backend").resolve().as_uri()
+    (info / "direct_url.json").write_text(json.dumps({"url": url, "dir_info": {"editable": True}}), encoding="utf-8")
+    yield
+    shutil.rmtree(info)
+
+
+def test_a_router_the_app_registers_through_its_own_entry_point_is_tracked_by_its_pyproject(
+    repo: Path, installed_editable: None
+) -> None:
+    write(repo, "backend/pyproject.toml", PYPROJECT)
+    write(repo, "backend/pkg/extra.py", SHARED.replace("shared", "router"))
+    write(repo, "backend/pkg/server.py", ENTRY_POINT_SERVER)
+    capture_and_commit(repo)
+    assert captured(repo)["entry_points"] == ["backend/pyproject.toml"]
+    assert "GET /alpha" in {f"{r['method']} {r['path']}" for r in captured(repo)["routes"]}
+    write(repo, "backend/pyproject.toml", PYPROJECT.replace('version = "1.0"', 'version = "1.1"'))
+    assert route_verdicts(repo)["GET /api/items"][0] == "ok"
+    write(repo, "backend/pyproject.toml", PYPROJECT + 'other = "pkg.other:router"\n')
+    assert_stale(repo)
+
+
+def test_entry_points_a_pyproject_does_not_declare_itself_cannot_be_digested() -> None:
+    dynamic = b'[project]\nname = "pkg"\ndynamic = ["entry-points"]\n'
+    with pytest.raises(app_routes.InputsUnknown, match="declares entry-points dynamic"):
+        app_routes.entry_point_tables("pyproject.toml", dynamic)
+    with pytest.raises(app_routes.InputsUnknown, match="no \\[project\\] table"):
+        app_routes.entry_point_tables("pyproject.toml", b'[tool.poetry]\nname = "pkg"\n')
 
 
 def test_input_files_must_be_sorted_repository_paths() -> None:
