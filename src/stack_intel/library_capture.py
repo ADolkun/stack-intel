@@ -19,8 +19,10 @@ app (``format: 1``); the analysis reads it without running anything.
   ``line`` (the ``def``) only for a handler inside the repository, else null; a
   handler of installed code has ``library`` (distribution, file, line). Beside
   them: ``redirect_slashes``, ``mounts`` (each application mounted that is not a
-  FastAPI app, by path and class name) and ``inputs``, the digest of everything
-  that can change the table, which tells whether it is still fresh.
+  FastAPI app, by path and class name), ``inputs``, the digest of everything
+  that can change the table, which tells whether it is still fresh, and
+  ``input_files``: the repository files outside ``backend.root`` the import
+  read, whose content the digest covers too.
 - ``unfilled`` (optional, never empty): the gaps the capture tried and could not
   fill, or filled with something the analysis does not apply, so that
   ``capture --if-stale`` does not start the app again for them. It has
@@ -41,7 +43,7 @@ import ast
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal, NotRequired, TypedDict
 
 from stack_intel.file_reads import read_regular_text
@@ -133,6 +135,8 @@ class AppMount(TypedDict):
 
 class AppRoutes(TypedDict):
     inputs: str
+    # Repository files outside backend.root the import read; their content is part of `inputs`.
+    input_files: NotRequired[list[str]]
     redirect_slashes: bool
     routes: list[AppRoute]
     mounts: list[AppMount]
@@ -398,11 +402,18 @@ def _app_mount(value: object, where: str) -> AppMount:
 
 
 def _app_routes(value: object) -> AppRoutes:
-    data = _object(value, "app_routes", ("inputs", "redirect_slashes", "routes", "mounts"))
+    data = _object(value, "app_routes", ("inputs", "redirect_slashes", "routes", "mounts"), ("input_files",))
     if not isinstance(data["redirect_slashes"], bool):
         raise _fail("app_routes.redirect_slashes", "must be true or false")
+    files = [
+        _text(item, f"app_routes.input_files[{k}]")
+        for k, item in enumerate(_items(data.get("input_files", []), "app_routes.input_files"))
+    ]
+    if files != sorted(set(files)) or any(PurePosixPath(f).is_absolute() or ".." in f.split("/") for f in files):
+        raise _fail("app_routes.input_files", "must be sorted, distinct, repository-relative paths")
     return {
         "inputs": _text(data["inputs"], "app_routes.inputs"),
+        **({"input_files": files} if "input_files" in data else {}),
         "redirect_slashes": data["redirect_slashes"],
         "routes": [
             _app_route(item, f"app_routes.routes[{k}]")

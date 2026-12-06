@@ -753,6 +753,20 @@ class _Run:
 
     # Build -----------------------------------------------------------------
 
+    @staticmethod
+    def _captured_mounts(route_limitations: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
+        """The prefix of each non-FastAPI application a captured app mounts. Only a captured app's: its
+        prefix is what the running app has, where a static mount's may hide a dynamic part."""
+        from stack_intel import app_routes
+
+        return tuple(
+            str(lim["prefix"])
+            for lim in route_limitations
+            if lim.get("kind") == "asgi_mount"
+            and lim.get("stage") == app_routes.STAGE
+            and lim.get("prefix") is not None
+        )
+
     def build(
         self,
         route_limitations: tuple[Mapping[str, Any], ...],
@@ -768,7 +782,9 @@ class _Run:
         unknown = next(
             (str(lim.get("message")) for lim in route_limitations if lim.get("kind") == ROUTES_CAPTURE_STALE), None
         )
-        routes = RouteResolver(self.ctx, hint, self._declared_roots(), unknown)
+        routes = RouteResolver(
+            self.ctx, hint, self._declared_roots(), unknown, self._captured_mounts(route_limitations)
+        )
         drafts: dict[str, list[Draft]] = {}
         for doc in scope:
             facts = self.facts(doc)

@@ -1322,7 +1322,7 @@ class AnalysisRuntime:
                 from stack_intel import app_routes
 
                 # The table's digest reads every Python file under the root, not only the package.
-                extras += app_routes.fingerprint_files(backend, visible)
+                extras += app_routes.fingerprint_files(self.repo_root, backend, visible)
             return self._fingerprint(package, code_paths.PY_SUFFIXES, extras, "fingerprint backend sources", visible)
 
     def _frontend_fingerprint(self, analyzer: str, config: Config, visible: AbstractSet[str]) -> _Fingerprint:

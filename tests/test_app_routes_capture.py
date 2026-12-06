@@ -1,17 +1,24 @@
 """The captured route table of an app the static analysis cannot assemble (``[backend] source = "capture"``).
 
 The fixture app is built by a factory that hands the repository's router to an
-installed "library" (``fakehost``, a distribution in a ``site`` directory with
-``.dist-info`` metadata) whose ``build_app`` builds the FastAPI app and adds
-routes of its own. Static analysis reads it as ``unresolved_app``.
+installed "library" (``fakehost``, a distribution with ``.dist-info`` metadata in
+the site-packages of a virtual environment made for these tests, whose other
+packages are hard links to this interpreter's) whose ``build_app`` builds the
+FastAPI app and adds routes of its own. Static analysis reads it as
+``unresolved_app``.
 """
 
 from __future__ import annotations
 
 import io
 import json
+import os
+import shutil
+import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+import sysconfig
+import time
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
@@ -93,7 +100,7 @@ source = "capture"
 
 [backend.capture]
 python = "backend/.venv/bin/python"
-env = {{ PYTHONPATH = {site}, APP_OFFLINE = "1" }}
+env = { APP_OFFLINE = "1" }
 
 [docs]
 scope = ["docs/**/*.md"]
@@ -110,6 +117,28 @@ GUIDE = """\
 
 def interpreter_version() -> str:
     return app_routes.interpreter_version(Path(sys.executable))
+
+
+PYTHON: list[Path] = []
+
+
+@pytest.fixture(scope="session")
+def capture_python(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A virtual environment holding fastapi and ``fakehost`` in its own site-packages, as a
+    capture interpreter has them: a package reached any other way is a read the capture refuses."""
+    venv = tmp_path_factory.mktemp("capture-env") / "venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    site = Path(sysconfig.get_paths(vars={"base": str(venv), "platbase": str(venv)})["purelib"])
+    shutil.copytree(sysconfig.get_paths()["purelib"], site, dirs_exist_ok=True, copy_function=os.link)
+    write_site(site)
+    return venv / "bin" / "python"
+
+
+@pytest.fixture(autouse=True)
+def _capture_python(capture_python: Path) -> Iterator[None]:
+    PYTHON.append(capture_python)
+    yield
+    PYTHON.pop()
 
 
 def write_site(site: Path) -> None:
@@ -134,12 +163,10 @@ def lock_text() -> str:
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     pytest.importorskip("fastapi")
     hermetic_git(monkeypatch, tmp_path / "home")
-    site = tmp_path / "site"
-    write_site(site)
     root = tmp_path / "repo"
     files = {
         ".gitignore": ".venv/\n",
-        ".stack-intel/config.toml": CONFIG.format(site=json.dumps(str(site))),
+        ".stack-intel/config.toml": CONFIG,
         "backend/pkg/__init__.py": "",
         "backend/pkg/api.py": API,
         "backend/pkg/server.py": SERVER,
@@ -166,7 +193,7 @@ def run_cli(*argv: str) -> tuple[int, str, str]:
 
 
 def run_capture(repo: Path, *args: str) -> tuple[int, str, str]:
-    return run_cli("capture", "--repo-root", str(repo), "--python", sys.executable, *args)
+    return run_cli("capture", "--repo-root", str(repo), "--python", str(PYTHON[-1]), *args)
 
 
 def captured(repo: Path) -> library_capture.AppRoutes:
@@ -186,7 +213,14 @@ def route_verdicts(repo: Path) -> dict[str, tuple[str, str | None]]:
     }
 
 
+def visible_files(repo: Path) -> frozenset[str]:
+    from stack_intel.repo_files import list_repo_files
+
+    return list_repo_files(repo).files
+
+
 def write(repo: Path, rel: str, text: str) -> None:
+    (repo / rel).parent.mkdir(parents=True, exist_ok=True)
     (repo / rel).write_text(text, encoding="utf-8")
 
 
@@ -208,6 +242,70 @@ def test_capture_writes_the_route_table_of_an_app_a_factory_builds_through_a_lib
     ]
     assert table["routes"][1]["library"] == {"dist": "fakehost", "file": "fakehost/__init__.py", "line": 8}
     assert table["mounts"] == [] and table["redirect_slashes"] is True
+
+
+MIXED_SERVER = """\
+import fakehost
+from starlette.applications import Starlette
+from starlette.responses import PlainTextResponse
+
+from pkg.api import router
+
+
+def plain(request):
+    return PlainTextResponse("plain")
+
+
+def create_app():
+    app = fakehost.AppHost([router]).build_app()
+    app.add_route("/plain", plain, methods=["GET"])
+
+    @app.websocket("/ws/{room}")
+    async def room(websocket, room: str):
+        await websocket.close()
+
+    @app.get("/after")
+    def after():
+        return 1
+
+    app.mount("/legacy", Starlette())
+    return app
+"""
+
+
+def test_plain_routes_websockets_and_mounts_keep_their_dispatch_order(repo: Path) -> None:
+    write(repo, "backend/pkg/server.py", MIXED_SERVER)
+    capture_and_commit(repo)
+    table = captured(repo)
+    assert [(r["method"], r["path"]) for r in table["routes"]] == [
+        ("GET", "/jobs"),
+        ("GET", "/jobs/{job_id}/runs/{run_id}"),
+        ("GET", "/api/items"),
+        ("DELETE", "/api/items/{item_id}"),
+        ("GET", "/plain"),
+        ("HEAD", "/plain"),
+        ("WS", "/ws/{room}"),
+        ("GET", "/after"),
+    ]
+    assert table["mounts"] == [{"path": "/legacy", "app": "Starlette"}]
+    runtime = AnalysisRuntime(repo, ConfigFile.locate(repo), [])
+    loaded = app_routes.load(repo, runtime.config().require_backend(), frozenset(visible_files(repo)))
+    assert {r.path: r.kind for r in loaded.routes if r.method == "WS"} == {"/ws/{room}": "websocket"}
+    mounts = [lim for lim in runtime.get_doc_report().report.route_limitations if lim["kind"] == "asgi_mount"]
+    assert [(lim["prefix"], lim["stage"]) for lim in mounts] == [("/legacy", app_routes.STAGE)]
+
+
+def test_a_mention_under_a_mount_of_a_captured_app_is_not_checked(repo: Path) -> None:
+    write(repo, "backend/pkg/server.py", MIXED_SERVER)
+    write(repo, "docs/guide.md", GUIDE + "- `GET /legacy/status` and `GET /legacyx` and `WS /ws/7`.\n")
+    capture_and_commit(repo)
+    verdicts = route_verdicts(repo)
+    assert verdicts["GET /legacy/status"] == (
+        "not_checked",
+        "under /legacy, where the app mounts an application that is not a FastAPI app, whose routes are not captured",
+    )
+    assert verdicts["GET /legacyx"][0] == "missing"
+    assert verdicts["WS /ws/7"][0] == "ok"
 
 
 def test_a_second_capture_writes_the_same_bytes_and_check_passes(repo: Path) -> None:
@@ -235,11 +333,35 @@ def test_if_stale_does_not_start_the_app_while_the_inputs_are_unchanged(repo: Pa
     code, out, _ = run_capture(repo, "--if-stale")
     assert (code, out) == (0, f"capture: {CAPTURE_FILE} is up to date (its inputs are unchanged)\n")
     write(repo, "backend/pkg/api.py", API + "\n# edited\n")
+    test_verify.git(repo, "add", "-A")
     code, out, err = run_capture(repo, "--if-stale")
     assert code == 0 and "route capture is stale" in err and out.startswith("capture: wrote")
 
 
-def test_a_handler_in_a_file_git_ignores_is_not_located_in_the_repository(repo: Path) -> None:
+def test_if_stale_refuses_inputs_the_index_does_not_hold(repo: Path) -> None:
+    capture_and_commit(repo)
+    committed = (repo / CAPTURE_FILE).read_bytes()
+    write(repo, "backend/pkg/api.py", API + "\n# edited\n")
+    write(repo, "backend/pkg/extra.py", "")
+    code, out, err = run_capture(repo, "--if-stale")
+    assert (code, out) == (2, "")
+    assert "backend/pkg/api.py, backend/pkg/extra.py differ from the index" in err
+    assert "stage or stash them" in err
+    assert (repo / CAPTURE_FILE).read_bytes() == committed
+
+
+def test_a_plain_capture_of_unstaged_inputs_warns(repo: Path) -> None:
+    capture_and_commit(repo)
+    write(repo, "backend/pkg/api.py", API + "\n# edited\n")
+    code, out, err = run_capture(repo)
+    assert code == 0 and out.startswith("capture: wrote")
+    assert "the table reflects changes the index does not hold (backend/pkg/api.py)" in err
+    test_verify.git(repo, "add", "-A")
+    code, _, err = run_capture(repo)
+    assert (code, err) == (0, "")
+
+
+def test_a_module_git_ignores_that_the_import_loads_is_refused(repo: Path) -> None:
     write(repo, ".gitignore", ".venv/\ngenerated.py\n")
     write(repo, "backend/pkg/generated.py", "def health():\n    return 'ok'\n")
     write(
@@ -247,9 +369,173 @@ def test_a_handler_in_a_file_git_ignores_is_not_located_in_the_repository(repo: 
         "backend/pkg/api.py",
         API + "\nfrom pkg.generated import health\n\nrouter.add_api_route('/health', health)\n",
     )
+    code, _, err = run_capture(repo)
+    assert code == 2
+    assert "backend/pkg/generated.py (git ignores it)" in err
+    assert not (repo / CAPTURE_FILE).exists()
+
+
+SHARED = """\
+from fastapi import APIRouter
+
+shared = APIRouter()
+
+
+@shared.get("/alpha")
+def alpha():
+    return 1
+"""
+
+
+def with_shared_router(repo: Path, where: Path) -> None:
+    """``shared_routes``, a router in ``where`` that the import reaches through ``PYTHONPATH``."""
+    where.mkdir(parents=True, exist_ok=True)
+    (where / "shared_routes.py").write_text(SHARED, encoding="utf-8")
+    config = repo / ".stack-intel" / "config.toml"
+    env = f'env = {{ APP_OFFLINE = "1", PYTHONPATH = {json.dumps(str(where))} }}'
+    config.write_text(config.read_text(encoding="utf-8").replace('env = { APP_OFFLINE = "1" }', env), "utf-8")
+    write(repo, "backend/pkg/server.py", SERVER + "\nfrom shared_routes import shared\n")
+    write(repo, "backend/pkg/api.py", API + "\nfrom shared_routes import shared\n\nrouter.include_router(shared)\n")
+
+
+def test_a_module_outside_the_root_that_the_import_reads_is_part_of_the_digest(repo: Path) -> None:
+    with_shared_router(repo, repo / "shared")
     capture_and_commit(repo)
-    (health,) = (route for route in captured(repo)["routes"] if route["path"] == "/api/health")
-    assert (health["handler"], health["file"], health["line"]) == ("pkg.generated:health", None, None)
+    assert captured(repo)["input_files"] == ["shared/shared_routes.py"]
+    assert route_verdicts(repo)["GET /api/items"][0] == "ok"
+    write(repo, "shared/shared_routes.py", SHARED.replace("/alpha", "/beta"))
+    assert_stale(repo)
+    test_verify.git(repo, "add", "-A")
+    code, out, err = run_capture(repo, "--if-stale")
+    assert code == 0 and out.startswith("capture: wrote"), err
+    assert "GET /api/beta" in {f"{r['method']} {r['path']}" for r in captured(repo)["routes"]}
+
+
+def test_a_module_outside_the_repository_that_the_import_reads_is_refused(repo: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "elsewhere"
+    with_shared_router(repo, outside)
+    code, _, err = run_capture(repo)
+    assert code == 2
+    assert f"{(outside / 'shared_routes.py').resolve()} (outside the repository)" in err
+    assert "[backend.capture] env" in err
+    assert not (repo / CAPTURE_FILE).exists()
+
+
+def test_an_ignored_env_file_the_build_reads_is_refused(repo: Path) -> None:
+    write(repo, ".gitignore", ".venv/\n.env\n")
+    write(repo, ".env", "APP_MODE=full\n")
+    reads_env = "import pathlib\n\npathlib.Path(__file__).parents[2].joinpath('.env').read_text()\n"
+    write(repo, "backend/pkg/server.py", reads_env + SERVER)
+    code, _, err = run_capture(repo)
+    assert code == 2
+    assert ".env (git ignores it)" in err
+
+
+def test_a_tracked_data_file_the_build_reads_is_part_of_the_digest(repo: Path) -> None:
+    write(repo, "config/routes.txt", "/api\n")
+    reads_data = "import pathlib\n\npathlib.Path(__file__).parents[2].joinpath('config/routes.txt').read_text()\n"
+    write(repo, "backend/pkg/server.py", reads_data + SERVER)
+    capture_and_commit(repo)
+    assert captured(repo)["input_files"] == ["config/routes.txt"]
+    write(repo, "config/routes.txt", "/v2\n")
+    assert_stale(repo)
+
+
+def test_a_reused_analysis_sees_an_edit_to_a_file_outside_the_root_the_import_read(repo: Path) -> None:
+    write(repo, "config/routes.txt", "/api\n")
+    reads_data = "import pathlib\n\npathlib.Path(__file__).parents[2].joinpath('config/routes.txt').read_text()\n"
+    write(repo, "backend/pkg/server.py", reads_data + SERVER)
+    capture_and_commit(repo)
+    # Settled stamps, so the cache is reused unless its fingerprint names the edited file.
+    past = time.time() - 100
+    for path in repo.rglob("*"):
+        if path.is_file() and ".git" not in path.parts:
+            os.utime(path, (past, past))
+    runtime = AnalysisRuntime(repo, ConfigFile.locate(repo), [])
+    assert runtime.get_doc_report().report.route_limitations == ()
+    data = repo / "config" / "routes.txt"
+    data.write_text("/v2\n", encoding="utf-8")
+    os.utime(data, (past + 50, past + 50))
+    kinds = [lim["kind"] for lim in runtime.get_doc_report().report.route_limitations]
+    assert kinds == ["routes_capture_stale"]
+
+
+def test_a_file_the_import_read_that_git_now_ignores_makes_the_table_stale(repo: Path) -> None:
+    with_shared_router(repo, repo / "shared")
+    capture_and_commit(repo)
+    write(repo, ".gitignore", ".venv/\nshared/\n")
+    test_verify.git(repo, "rm", "-q", "--cached", "shared/shared_routes.py")
+    verdicts = route_verdicts(repo)
+    assert {status for status, _ in verdicts.values()} == {"not_checked"}
+    assert all(
+        "shared/shared_routes.py, which the import read, is no longer a file git lists" in (detail or "")
+        for _, detail in verdicts.values()
+    )
+
+
+def test_doc_impact_counts_a_file_outside_the_root_the_import_read_as_an_input(repo: Path) -> None:
+    with_shared_router(repo, repo / "shared")
+    committed_capture(repo)
+    write(repo, "shared/shared_routes.py", SHARED + "\n# a comment\n")
+    capture_and_commit(repo)
+    assert "this change edits what it was captured from" in doc_impact_notes(repo)["routes_captured"]
+
+
+def test_distribution_metadata_the_import_reads_is_not_an_input(repo: Path) -> None:
+    write(repo, ".gitignore", ".venv/\n*.egg-info/\n")
+    write(repo, "backend/pkg.egg-info/PKG-INFO", "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n")
+    reads_version = "import importlib.metadata\n\nimportlib.metadata.version('pkg')\n"
+    write(repo, "backend/pkg/server.py", reads_version + SERVER)
+    capture_and_commit(repo)
+    assert captured(repo)["input_files"] == []
+
+
+def test_the_reads_are_sorted_into_inputs_refusals_and_what_is_not_an_input(tmp_path: Path) -> None:
+    repo = (tmp_path / "repo").resolve()
+    reads = {
+        "files": [
+            {"path": str(repo / "backend/app.py"), "sha256": "a"},
+            {"path": str(repo / "shared/x.py"), "sha256": "b"},
+            {"path": str(repo / ".env"), "sha256": "c"},
+            {"path": str(repo / "backend/.venv/lib/site-packages/m.py"), "sha256": None},
+            {"path": str(repo / "backend/pkg.egg-info/PKG-INFO"), "sha256": "d"},
+            {"path": "/opt/python/lib/os.py", "sha256": None},
+            {"path": "/private/tmp/run/tmp/state.db", "sha256": None},
+            {"path": "/etc/mime.types", "sha256": None},
+            {"path": "/usr/share/zoneinfo/UTC", "sha256": None},
+            {"path": "/home/someone/.config/app.toml", "sha256": None},
+        ],
+        "prefixes": [str(repo / "backend/.venv"), "/opt/python"],
+        "private": ["/private/tmp/run/tmp"],
+    }
+    found = app_routes.import_reads(repo, reads, frozenset({"backend/app.py", "shared/x.py"}))
+    assert found.inputs == {"backend/app.py": "a", "shared/x.py": "b"}
+    assert found.refused == (".env (git ignores it)", "/home/someone/.config/app.toml (outside the repository)")
+
+
+def test_input_files_must_be_sorted_repository_paths() -> None:
+    for files in (["b.py", "a.py"], ["/abs.py"], ["../up.py"]):
+        bad = {
+            **library_capture.empty("pkg.server:create_app()"),
+            "app_routes": {"inputs": "x", "input_files": files, "redirect_slashes": True, "routes": [], "mounts": []},
+        }
+        with pytest.raises(library_capture.CaptureFormatError, match="input_files"):
+            library_capture.from_json(bad)
+
+
+def test_a_file_outside_the_root_edited_while_the_app_is_imported_writes_nothing(repo: Path) -> None:
+    write(repo, "config/routes.txt", "/api\n")
+    edits = (
+        "import pathlib\n\n"
+        "data = pathlib.Path(__file__).parents[2].joinpath('config/routes.txt')\n"
+        "data.read_text()\n"
+        "data.write_text('/v2\\n')\n"
+    )
+    write(repo, "backend/pkg/server.py", edits + SERVER)
+    code, _, err = run_capture(repo)
+    assert code == 2
+    assert "changed while the app was imported" in err
+    assert not (repo / CAPTURE_FILE).exists()
 
 
 def test_an_edit_while_the_app_is_imported_writes_nothing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -290,6 +576,14 @@ def test_a_capture_interpreter_without_pyvenv_cfg_is_refused(repo: Path, tmp_pat
     code, _, err = run_cli("capture", "--repo-root", str(repo), "--python", str(bare))
     assert code == 2
     assert "has no pyvenv.cfg" in err
+    assert not (repo / CAPTURE_FILE).exists()
+
+
+def test_a_python_of_another_version_than_the_configured_one_is_refused(repo: Path) -> None:
+    write(repo, "backend/.venv/pyvenv.cfg", "version_info = 3.99.0\n")
+    code, _, err = run_capture(repo)
+    assert code == 2
+    assert "but [backend.capture] python backend/.venv/bin/python is Python 3.99" in err
     assert not (repo / CAPTURE_FILE).exists()
 
 
@@ -363,6 +657,16 @@ def test_another_interpreter_version_makes_the_table_stale(repo: Path) -> None:
     capture_and_commit(repo)
     write(repo, "backend/.venv/pyvenv.cfg", "version_info = 3.99\n")
     assert_stale(repo)
+
+
+def test_a_job_without_the_capture_interpreter_says_why_the_table_is_not_fresh(repo: Path) -> None:
+    capture_and_commit(repo)
+    (repo / "backend" / ".venv" / "pyvenv.cfg").unlink()
+    details = {detail for _, detail in route_verdicts(repo).values()}
+    assert details == {
+        "the capture interpreter backend/.venv/bin/python does not exist here (no pyvenv.cfg beside it), so the "
+        "table cannot be shown fresh: run `uv sync` in this job before the docs check"
+    }
 
 
 def test_an_edit_to_the_lock_makes_the_table_stale(repo: Path) -> None:

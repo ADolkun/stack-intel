@@ -499,9 +499,10 @@ class _Analysis:
         if backend is None or backend.source != "capture" or backend.capture is None:
             return
         table = backend.capture.file
+        recorded = frozenset(app_routes.recorded_inputs(self.repo_root, backend))
         if stale is not None:
             message = f"route mentions were not checked: {stale}"
-        elif any(app_routes.is_input(path, backend) for change in self.changes for path in change.paths):
+        elif any(app_routes.is_input(path, backend, recorded) for change in self.changes for path in change.paths):
             message = (
                 f"the routes come from the captured table {table}, and this change edits what it was captured "
                 "from, so a route impact of the change may not be listed; run stack-intel capture --if-stale "

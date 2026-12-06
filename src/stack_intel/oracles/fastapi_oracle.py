@@ -46,7 +46,10 @@ by what it wraps, a closure ``X.<locals>.Y`` by ``X``, and a lambda as
 
 ``--routes-only`` is the first mode without the dependency keys of each route,
 plus ``versions``: the version of ``fastapi`` and of each distribution a handler
-is attributed to. ``stack-intel capture`` records an app's route table with it.
+is attributed to, and ``reads``: every file the import read (``files``, with
+the sha256 of those inside the repository as first read), the interpreter's
+``prefixes`` and the ``private`` working and temporary directories.
+``stack-intel capture`` records an app's route table with it.
 
 ``--capture`` imports the app like the first mode, and instead of the routes
 records what installed code contributed to the places REQUEST.json names
@@ -72,6 +75,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import hashlib
 import importlib
 import inspect
 import json
@@ -737,6 +741,72 @@ def capture_library(request: dict, sites: _IncludeSites, installed: _Installed) 
     return {"includes": includes, "dependencies": dependencies, "versions": installed.versions}
 
 
+# ── Reads ────────────────────────────────────────────────────────────────
+
+
+class _Reads:
+    """Every regular file the import of the app reads: opened for reading (``open`` audit events,
+    which ``io.open_code`` raises for source files too) or loaded as a module. A file inside
+    ``repo_root`` is hashed when first opened, so an edit while the app is imported is seen. The
+    oracle's own files are left out; bytecode caches are, since their source is a module file."""
+
+    def __init__(self, repo_root: Path) -> None:
+        self.repo_root = repo_root
+        self.found: dict[str, str | None] = {}
+        self.active = False
+        self._busy = False
+
+    def install(self) -> None:
+        self.active = True
+        sys.addaudithook(self._hook)
+
+    def _hook(self, event: str, args: tuple) -> None:
+        if not self.active or self._busy or event != "open" or not args:
+            return
+        path, flags = args[0], args[2] if len(args) > 2 else 0
+        if isinstance(path, int) or path is None:
+            return
+        if isinstance(flags, int) and flags & os.O_ACCMODE == os.O_WRONLY:
+            return
+        self._busy = True
+        try:
+            self._add(os.fsdecode(path))
+        finally:
+            self._busy = False
+
+    def _add(self, path: str) -> None:
+        real = os.path.realpath(os.path.abspath(path))
+        if real in self.found or not os.path.isfile(real):
+            return
+        parts = Path(real).parts
+        if real.endswith(".pyc") and "__pycache__" in parts or Path(real).is_relative_to(ORACLES_DIR):
+            return
+        digest = None
+        if Path(real).is_relative_to(self.repo_root):
+            try:
+                with open(real, "rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            except OSError:
+                pass
+        self.found[real] = digest
+
+    def stop(self) -> dict:
+        """The files read, with the places the import may read without them being inputs: the
+        interpreter's prefixes and the private working and temporary directories."""
+        self.active = False
+        for module in list(sys.modules.values()):
+            file = getattr(module, "__file__", None)
+            if isinstance(file, str):
+                self._add(file)
+        prefixes = {sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix}
+        private = {os.getcwd(), tempfile.gettempdir()}
+        return {
+            "files": [{"path": path, "sha256": digest} for path, digest in sorted(self.found.items())],
+            "prefixes": sorted(os.path.realpath(p) for p in prefixes),
+            "private": sorted(os.path.realpath(p) for p in private),
+        }
+
+
 # ── Environment ──────────────────────────────────────────────────────────
 
 
@@ -983,10 +1053,14 @@ def main(argv: list[str] | None = None) -> int:
         result = run_cases(root, repo_root)
     elif args.routes_only:
         sys.path.insert(0, str(args.import_root.resolve()))
+        reads = _Reads(repo_root or Path.cwd())
+        reads.install()
         app = load_app(args.app)
+        read = reads.stop()
         installed = _Installed(args.package)
         result = {"app": args.app, **walk_app(app, repo_root, installed, dependencies=False)}
         result["versions"] = installed.versions
+        result["reads"] = read
     else:
         sys.path.insert(0, str(args.import_root.resolve()))
         app = load_app(args.app)
