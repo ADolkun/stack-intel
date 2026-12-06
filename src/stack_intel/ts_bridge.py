@@ -62,6 +62,9 @@ MIN_TYPESCRIPT = (7, 1)
 RUNTIME_PROBE_TIMEOUT_S = 5.0
 FACTS_TIMEOUT_S = 120.0
 ROUTES_TIMEOUT_S = 180.0
+# Variables a runtime reads its own options, preloads and module paths from. A helper started
+# without them answers the same however the process that asked was launched.
+RUNTIME_OPTION_PREFIXES = ("NODE_", "TS_NODE_", "BUN_", "TSC_", "TSS_", "TSGO_")
 # The helper exits 2, with {"protocol_error": ...} on stdout, when it rejects a request.
 PROTOCOL_ERROR_EXIT = 2
 
@@ -90,7 +93,7 @@ ProblemCode = Literal[
 ]
 RuntimeKind = Literal["node", "bun"]
 Installer = Literal["npm", "bun"]
-HelperMode = Literal["facts", "routes"]
+HelperMode = Literal["facts", "routes", "nav"]
 HelperStep = Literal["start", "write request", "timeout", "exit", "decode output", "protocol"]
 
 # subprocess.CREATE_NO_WINDOW exists only on Windows; the value is fixed by the Win32 API.
@@ -720,8 +723,20 @@ def helper_digest() -> str:
 # ── Running the helper ───────────────────────────────────────────────────
 
 
+def neutral_environment(env: Mapping[str, str] = os.environ) -> dict[str, str]:
+    """``env`` without the variables of ``RUNTIME_OPTION_PREFIXES``: no ``NODE_OPTIONS`` preload, no
+    ``NODE_PATH``, no ``TS_NODE_*`` or ``BUN_*`` setting reaches the runtime."""
+    return {name: value for name, value in env.items() if not name.upper().startswith(RUNTIME_OPTION_PREFIXES)}
+
+
 def run_in_own_session(
-    cmd: list[str], *, input: bytes | None = None, timeout: float, cwd: str | None = None, creationflags: int = 0
+    cmd: list[str],
+    *,
+    input: bytes | None = None,
+    timeout: float,
+    cwd: str | None = None,
+    creationflags: int = 0,
+    env: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """``subprocess.run`` with the output captured, for a process that starts
     processes of its own: the helper and the oracles run the TypeScript compiler
@@ -744,7 +759,7 @@ def run_in_own_session(
         stderr=subprocess.PIPE,
         cwd=cwd,
         creationflags=creationflags,
-        env={**os.environ, PARENT_PID_ENV: str(os.getpid())},
+        env={**(os.environ if env is None else env), PARENT_PID_ENV: str(os.getpid())},
         start_new_session=True,
     ) as proc:
         try:
@@ -779,8 +794,9 @@ def run_helper(
     """Run one helper batch and return its parsed response.
 
     ``protocol``, ``mode`` and ``typescript_dir`` are filled in from the
-    arguments. Raises ``ToolchainUnavailable`` when the toolchain is not
-    available and ``HelperError`` naming the failed step otherwise.
+    arguments. The helper gets ``neutral_environment``. Raises
+    ``ToolchainUnavailable`` when the toolchain is not available and
+    ``HelperError`` naming the failed step otherwise.
     """
     if not toolchain.available or toolchain.runtime_kind is None or toolchain.typescript_dir is None:
         raise ToolchainUnavailable(incomplete_toolchain_problem(toolchain))
@@ -797,6 +813,7 @@ def run_helper(
             timeout=timeout_s,
             cwd=str(NEUTRAL_DIR),
             creationflags=_creationflags(),
+            env=neutral_environment(),
         )
     except subprocess.TimeoutExpired as exc:
         raise HelperError(mode, "timeout", f"no response within {timeout_s:g} s") from exc

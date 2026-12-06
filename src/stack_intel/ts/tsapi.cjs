@@ -87,7 +87,9 @@ async function loadTypeScript(dir, { withFS = false } = {}) {
   const [api, ast, is] = modules;
   if (typeof api.API !== "function") throw new LoadError(`${resolved}: typescript/async does not export API`);
   requireClientInternals(resolved, version, api.API);
-  return makeFacade(version, api, ast, is, withFS ? await loadServerFS(requireFrom) : null);
+  const facade = makeFacade(version, api, ast, is, withFS ? await loadServerFS(requireFrom) : null);
+  facade.navigationProblem = navigationProblem(resolved, version, api);
+  return facade;
 }
 
 // openApi reads the client's `process` and `connection`, which the package
@@ -107,6 +109,20 @@ function requireClientInternals(resolved, version, API) {
         'connection the helper relies on; run "stack-intel setup" to install the version the helper is pinned to',
     );
   }
+}
+
+// `nav` mode asks the language service for references and resolves the node
+// handles it answers with; neither call is part of what the other modes use.
+// Null when the package has both, else what is missing, so that only
+// navigation is refused on a package that lacks them.
+function navigationProblem(resolved, version, api) {
+  const has = (cls, method) => typeof cls === "function" && typeof cls.prototype[method] === "function";
+  const missing = [
+    has(api.LanguageService, "getReferencedSymbolsForNode") ? null : "LanguageService.getReferencedSymbolsForNode",
+    has(api.NodeHandle, "resolve") ? null : "NodeHandle.resolve",
+  ].filter(Boolean);
+  if (missing.length === 0) return null;
+  return `${resolved}: typescript ${version} has no ${missing.join(" and no ")}, which navigation relies on`;
 }
 
 const liveCompilers = new Set();
@@ -514,6 +530,63 @@ async function openCompiler(ts, req, failures) {
   return { compiler, configReads };
 }
 
+// ── Projects (nav mode) ──────────────────────────────────────────────────
+
+// The config a `references` entry names: a file, or a directory's tsconfig.json.
+function referencedConfig(from, ref) {
+  const target = path.resolve(path.dirname(from), String(ref.path));
+  return target.toLowerCase().endsWith(".json") ? target : path.join(target, "tsconfig.json");
+}
+
+// `configs` and every config they reference, however deep, each once and in
+// the order found. A config that cannot be read is left in: opening it is what
+// reports it.
+async function withReferencedConfigs(api, configs) {
+  const found = new Map();
+  const queue = [...configs];
+  while (queue.length > 0) {
+    const file = queue.shift();
+    const key = path.resolve(file);
+    if (found.has(key)) continue;
+    found.set(key, file);
+    const read = await api.readConfigFile(file);
+    const references = read.config && Array.isArray(read.config.references) ? read.config.references : [];
+    for (const ref of references) {
+      if (ref && typeof ref.path === "string") queue.push(referencedConfig(file, ref));
+    }
+  }
+  return [...found.values()];
+}
+
+// The real projects of `configs`, with the libraries and packages their
+// configs name: `{ api, projects: [{ project, config, names }] }`, a project
+// with no files left out. Unlike the routes program this is not hermetic: a
+// reference typed through the standard library or a package is found only in
+// the program the config describes.
+//
+// Every referenced config is opened by name, because opening a solution file
+// (`files: []` and `references`) alone yields one project with no files.
+async function openProjects(ts, frontendRoot, configs) {
+  const api = await ts.openApi({ cwd: frontendRoot });
+  try {
+    const wanted = (await withReferencedConfigs(api, configs)).filter((file) => fs.existsSync(file));
+    const snapshot = await api.createSnapshot({ openProjects: wanted });
+    const configured = snapshot.getProjects().filter((project) => project.configFileName);
+    const names = await Promise.all(configured.map((project) => project.program.getSourceFileNames()));
+    const projects = configured
+      .map((project, i) => ({ project, config: project.configFileName, names: names[i] }))
+      .filter((entry) => entry.names.length > 0);
+    return { api, projects, configs: wanted };
+  } catch (err) {
+    try {
+      await api.close();
+    } catch {
+      // the compiler may already be gone
+    }
+    throw requestFailure(api, err);
+  }
+}
+
 // ── Checker ──────────────────────────────────────────────────────────────
 
 // A symbol as the extractors read it: `name`, `flags` and its declarations as
@@ -641,10 +714,13 @@ async function parseStandalone(ts, api, fileName, text, scriptKind) {
 }
 
 module.exports = {
+  CheckerView,
   LoadError,
   loadTypeScript,
   isCompilerWriteError,
   killCompilers,
   openCompiler,
+  openProjects,
   parseStandalone,
+  requestFailure,
 };
