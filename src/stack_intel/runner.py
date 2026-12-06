@@ -5,7 +5,9 @@ commands: ``capture``, ``verify`` (its ``library-capture`` check) and
 ``runtime-check``. The oracle runs in a subprocess from an empty temporary
 directory, with a timeout, and with a clean environment: ``PATH``, ``HOME``,
 ``LANG`` and ``LC_ALL`` when set, ``TMPDIR``, ``TMP`` and ``TEMP`` naming a
-directory removed after the run, plus the configured ``env``.
+directory removed after the run, plus the configured ``env``. It runs in a
+process group of its own, killed when it exits, times out, or this process
+gets SIGTERM, SIGHUP or SIGINT.
 """
 
 from __future__ import annotations
@@ -15,9 +17,11 @@ import os
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from stack_intel.config import CaptureConfig
 from stack_intel.oracles import fastapi_oracle
@@ -31,6 +35,17 @@ OUTPUT_TAIL_BYTES = 16384
 
 class OracleRunError(Exception):
     """The oracle could not run or failed; the message says why."""
+
+
+class _Interrupted(BaseException):
+    """This process got a signal that ends it while the oracle ran; its process group is killed first."""
+
+    def __init__(self, signum: int) -> None:
+        super().__init__(signum)
+        self.signum = signum
+
+
+ENDING_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 
 
 def clean_environment(env: Mapping[str, str], temp: Path) -> dict[str, str]:
@@ -68,16 +83,34 @@ def _run(command: Sequence[str], cwd: Path, logs: Path, env: Mapping[str, str]) 
     cannot keep this call waiting. Once it exits or times out, its process group is killed: a child
     the app started in it does not outlive the run (one that left the group, through ``setsid``,
     ``setpgid`` or a double fork, does)."""
-    with (logs / "stdout.txt").open("wb") as stdout, (logs / "stderr.txt").open("wb") as stderr:
-        process = subprocess.Popen(
-            command, stdout=stdout, stderr=stderr, cwd=cwd, env=dict(env), start_new_session=True
-        )
+    previous = _catch_ending_signals()
     try:
-        _wait_unreaped(process.pid, command)
+        with (logs / "stdout.txt").open("wb") as stdout, (logs / "stderr.txt").open("wb") as stderr:
+            process = subprocess.Popen(
+                command, stdout=stdout, stderr=stderr, cwd=cwd, env=dict(env), start_new_session=True
+            )
+        try:
+            _wait_unreaped(process.pid, command)
+        finally:
+            _kill_group(process.pid)
+            process.wait()
     finally:
-        _kill_group(process.pid)
-        process.wait()
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
     return process.returncode
+
+
+def _catch_ending_signals() -> dict[int, Any]:
+    """While the oracle runs in a session of its own, a signal that ends this process would leave it
+    running: such a signal raises `_Interrupted` instead, so the group is killed on the way out, and
+    `run_oracle` delivers it again. Only the main thread can set handlers."""
+
+    def interrupted(signum: int, _frame: object) -> None:
+        raise _Interrupted(signum)
+
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+    return {signum: signal.signal(signum, interrupted) for signum in ENDING_SIGNALS}
 
 
 def _wait_unreaped(pid: int, command: Sequence[str]) -> None:
@@ -111,6 +144,15 @@ def run_oracle(
     python: Path, arguments: Sequence[str], env: Mapping[str, str], *, request: object | None = None
 ) -> dict:
     """The oracle's ``--out`` JSON for ``arguments``. ``request`` is written as JSON and passed as ``--capture``."""
+    try:
+        return _run_oracle(python, arguments, env, request)
+    except _Interrupted as exc:
+        # The group is killed and the temporary directory removed: now the signal does what it would have.
+        signal.raise_signal(exc.signum)
+        raise
+
+
+def _run_oracle(python: Path, arguments: Sequence[str], env: Mapping[str, str], request: object | None) -> dict:
     with tempfile.TemporaryDirectory(prefix="stack-intel-oracle-") as tmp:
         root = Path(tmp)
         out = root / "result.json"
