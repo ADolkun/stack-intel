@@ -1604,6 +1604,14 @@ def test_the_deadline_covers_the_scan_and_a_scan_it_stops_starts_no_helper(
     assert "more sites that spell the name are not listed" in answer.detail
 
 
+def test_a_scan_stops_inside_a_long_file_and_leaves_it_unscanned(fresh: Callable[..., Path]) -> None:
+    lines = nav_ts.LINES_PER_CHECK + 10
+    root = fresh({"src/a.ts": "target();\n", "src/b.ts": "target();\n" * lines, "src/c.ts": "target();\n"})
+    asked = iter([False, False, True])
+    scanned = nav_ts.scan(root, ["src/a.ts", "src/b.ts", "src/c.ts"], "target", lambda: next(asked))
+    assert (list(scanned.files), scanned.stopped_after) == (["src/a.ts"], 1)
+
+
 def test_the_helper_gets_the_time_the_scan_left_and_stops_itself_before_it(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -70,6 +70,7 @@ FIX_INDEX = (
 FIX_UNSUPPORTED = f'run "stack-intel setup": the helper is tested with the TypeScript it installs ({ts_bridge.TS_DIR_ENV} overrides it)'
 
 FLAG_ATTRIBUTE, FLAG_IMPORT, FLAG_CALL, FLAG_LISTED = 1, 2, 4, 8
+LINES_PER_CHECK = 4096
 
 # The word rule of `ts/nav.cjs`, which the count of words here is checked against: a word is made of
 # ECMAScript's identifier characters, `$`, `_`, ID_Continue, and the two zero-width joiners. The
@@ -203,13 +204,19 @@ def _line_words(text: str, word: str) -> list[int]:
     return found
 
 
-def _positions(lines: Sequence[str], word: str) -> list[Position]:
-    return [
-        (number, column)
-        for number, text in enumerate(lines, start=1)
-        if word in text or "\\u" in text
-        for column in _line_words(text, word)
-    ]
+class _Expired(Exception):
+    pass
+
+
+def _positions(lines: Sequence[str], word: str, expired: Callable[[], bool] = lambda: False) -> list[Position]:
+    """Where ``lines`` hold ``word``. Raises ``_Expired`` when ``expired`` says so before the last line."""
+    found = []
+    for number, text in enumerate(lines, start=1):
+        if number % LINES_PER_CHECK == 0 and expired():
+            raise _Expired
+        if word in text or "\\u" in text:
+            found.extend((number, column) for column in _line_words(text, word))
+    return found
 
 
 def _decode(data: bytes) -> tuple[str, bool]:
@@ -261,7 +268,8 @@ def _read(root: Path, rel: str, needle: bytes | None = None) -> _File | None:
 
 def scan(root: Path, files: Collection[str], leaf: str, expired: Callable[[], bool] = lambda: False) -> _Scan:
     """The files among ``files`` that spell ``leaf``, of the kinds the compiler reads and of the
-    kinds it does not. ``expired`` is asked before each file."""
+    kinds it does not. ``expired`` is asked before each file and every ``LINES_PER_CHECK`` lines of
+    one; a file it stops in is not scanned."""
     needle = leaf.encode()
     candidates = sorted(rel for rel in files if rel.endswith((*TS_SUFFIXES, *UNREAD_SUFFIXES)))
     found = _Scan({}, (), len(candidates))
@@ -273,7 +281,13 @@ def scan(root: Path, files: Collection[str], leaf: str, expired: Callable[[], bo
         entry = _read(root, rel, needle)
         if entry is None:
             unread.append(rel)
-        elif entry.lines and words(entry, leaf):
+            continue
+        try:
+            entry._words = _positions(entry.lines, leaf, expired)
+        except _Expired:
+            found.stopped_after = number
+            break
+        if entry._words:
             found.files[rel] = entry
     found.unread = tuple(unread)
     return found
