@@ -419,6 +419,35 @@ def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(re
             os.kill(pid, 0)
 
 
+def test_the_hooks_start_no_fsmonitor_daemon(repo: Path) -> None:
+    status = subprocess.run(["git", "fsmonitor--daemon", "status"], cwd=repo, capture_output=True, text=True)
+    if status.returncode == 128 or "not supported" in status.stderr:
+        pytest.skip("git has no builtin fsmonitor here")
+    _git(repo, "config", "core.fsmonitor", "true")
+    try:
+        outputs = []
+        for event, payload in [
+            ("session-start", _payload(repo, "SessionStart")),
+            ("post-edit", _payload(repo, "PostToolUse", tool_input={"file_path": str(repo / "docs/api.md")})),
+            ("stop", _payload(repo, "Stop")),
+        ]:
+            if event == "post-edit":
+                _remove_render_page(repo)
+            done = subprocess.run(
+                [sys.executable, "-m", "stack_intel.cli", "hook", event],
+                input=json.dumps(payload).encode(),
+                capture_output=True,
+                timeout=30,
+                check=True,
+            )
+            outputs.append(done.stdout)
+        assert b'"decision": "block"' in outputs[-1]
+        status = subprocess.run(["git", "fsmonitor--daemon", "status"], cwd=repo, capture_output=True, text=True)
+        assert status.returncode != 0, status.stdout
+    finally:
+        subprocess.run(["git", "fsmonitor--daemon", "stop"], cwd=repo, capture_output=True, check=False)
+
+
 # ── route-context ───────────────────────────────────────────────────────
 
 

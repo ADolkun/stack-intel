@@ -63,7 +63,7 @@ import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -105,6 +105,10 @@ _COMMIT_ENV = {
     "GIT_COMMITTER_EMAIL": "stack-intel@localhost",
     "GIT_COMMITTER_DATE": "@0 +0000",
 }
+# Git settings for every git this process starts: none may leave a process behind (an fsmonitor
+# daemon) or start work in the background (an automatic gc or maintenance). The hooks never fetch,
+# so `fetch.writeCommitGraph` never applies.
+_GIT_SETTINGS = {"core.fsmonitor": "false", "gc.auto": "0", "maintenance.auto": "false"}
 _giving_up = threading.Event()
 
 
@@ -120,6 +124,7 @@ def run(args: argparse.Namespace, context: object) -> int:
     event: str = args.subcommand
     debug = os.environ.get(DEBUG_ENV) == "1"
     _give_up_after(GIVE_UP_S[event])
+    os.environ.update(_git_settings(os.environ))
     err = sys.stderr
     if not debug:
         sys.stderr = io.StringIO()
@@ -133,6 +138,19 @@ def run(args: argparse.Namespace, context: object) -> int:
     finally:
         sys.stderr = err
     return 0
+
+
+def _git_settings(env: Mapping[str, str]) -> dict[str, str]:
+    """``_GIT_SETTINGS`` as the variables git reads them from, after any ``GIT_CONFIG_COUNT`` ones."""
+    try:
+        count = int(env.get("GIT_CONFIG_COUNT", "0"))
+    except ValueError:
+        count = 0
+    out = {"GIT_CONFIG_COUNT": str(count + len(_GIT_SETTINGS))}
+    for index, (key, value) in enumerate(_GIT_SETTINGS.items(), start=count):
+        out[f"GIT_CONFIG_KEY_{index}"] = key
+        out[f"GIT_CONFIG_VALUE_{index}"] = value
+    return out
 
 
 def _print(out: dict[str, Any]) -> None:
