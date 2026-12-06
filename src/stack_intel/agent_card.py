@@ -151,7 +151,9 @@ PROVIDES: Mapping[str, Mapping[str, Provider]] = {
     "nav.definition": {"python": "stack-intel", "typescript": "stack-intel", "*": "lsp"},
     "nav.references": _TY,
     "nav.callers": _TY,
-    "nav.rename_impact": _TY,
+    # At LSP until `symbol_refs` tells an override from an unrelated same-named method and one real
+    # rename has been checked against it.
+    "nav.rename_impact": _LSP,
     "nav.rename_edits": _LSP,
     "nav.type": _LSP,
     "nav.diagnostics": _LSP,

@@ -110,9 +110,11 @@ def test_a_language_without_a_stack_intel_analyzer_stays_with_lsp() -> None:
 def test_navigation_rows_cover_python_and_typescript() -> None:
     nav = [capability for capability in CAPABILITIES if capability.key.startswith("nav.")]
     assert {capability.languages for capability in nav} == {("python", "typescript")}
-    assert {key: PROVIDES[key]["python"] for key in ("nav.definition", "nav.references")} == {
+    assert {key: PROVIDES[key]["python"] for key in ("nav.definition", *NAV_KEYS)} == {
         "nav.definition": "stack-intel",
         "nav.references": "stack-intel",
+        "nav.callers": "stack-intel",
+        "nav.rename_impact": "lsp",
     }
     assert {PROVIDES[key]["typescript"] for key in NAV_KEYS} == {"lsp"}
 
@@ -128,7 +130,7 @@ ROUTING_FULL = """\
 - Which guards a route has, and which routes a dependency guards: stack-intel `di_deps`, `di_reverse`.
 - Whether docs and agent files still match the code: `stack-intel doc-check`.
 - What a change touches in docs and agent files: `stack-intel doc-impact`.
-- Definitions, references, callers and rename impact of a Python name in repository files: stack-intel `symbol_resolve`, `symbol_refs`. For a Python name, types of expressions and errors while editing: LSP.
+- Definitions, references and callers of a Python name in repository files: stack-intel `symbol_resolve`, `symbol_refs`. For a Python name, rename impact, types of expressions and errors while editing: LSP.
 - Definitions of a TypeScript name in repository files: stack-intel `symbol_resolve`. For a TypeScript name, references, callers, rename impact, types of expressions and errors while editing: LSP. Every other language and installed packages: LSP.
 - LSP needs the Claude Code code-intelligence plugins for Python and TypeScript; confirm a no-references answer with `rg`.
 - A known identifier or literal: `rg` with a path.
@@ -154,8 +156,8 @@ def test_a_backend_only_repository_names_python_and_no_route_match() -> None:
     block = agent_card.render_routing(config("backend-only"))
     assert "`di_deps`" in block and "route_match" not in block
     assert (
-        "Definitions, references, callers and rename impact of a Python name in repository files: "
-        "stack-intel `symbol_resolve`, `symbol_refs`." in block
+        "Definitions, references and callers of a Python name in repository files: "
+        "stack-intel `symbol_resolve`, `symbol_refs`. Rename impact, types of expressions" in block
     )
     assert "TypeScript" not in block
     assert "plugins for Python;" in block
@@ -219,8 +221,8 @@ def test_the_session_card_is_markdown_under_a_heading() -> None:
     assert text.startswith("## Which tool answers what\n\n- ") and text.endswith("\n")
     assert "- Frontend call to handler, orphan routes: `route_match`, `route_unmatched`." in text
     assert (
-        "- Definitions, references, callers, rename impact (Python, repository files): `symbol_resolve`, "
-        "`symbol_refs`. Types, errors (Python): LSP." in text
+        "- Definitions, references, callers (Python, repository files): `symbol_resolve`, "
+        "`symbol_refs`. Rename impact, types, errors (Python): LSP." in text
     )
     assert "- Definitions (TypeScript, repository files): `symbol_resolve`. References, callers" in text
 
@@ -277,7 +279,7 @@ def test_the_instructions_of_a_docs_only_repository_name_no_analysis_tool() -> N
 
 def test_the_instructions_are_honest_about_what_stays_with_lsp() -> None:
     text = agent_card.render_instructions(FULL)
-    assert "Types, errors (Python): LSP." in text
+    assert "Rename impact, types, errors (Python): LSP." in text
     assert "References, callers, rename impact, types, errors (TypeScript): LSP." in text
     assert "Other languages, installed packages: LSP." in text
     assert "(Python, repository files): `symbol_resolve`, `symbol_refs`." in text
