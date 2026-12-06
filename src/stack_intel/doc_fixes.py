@@ -346,8 +346,6 @@ class FixBuilder:
         if mention.kind == "file":
             return f"create {mention.name}, or remove the mention"
         name = strip_dot_slash(mention.name) if mention.runner == "make" else mention.name
-        if mention.runner == "make" and not self.ctx.makefiles:
-            return "the repository has no Makefile; write the command this repository uses"
         names, place = self.commands.definitions(draft.doc, mention)
         close = _close(name, names, count=1, cutoff=_CLOSE_NAME)
         if close:

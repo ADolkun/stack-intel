@@ -29,9 +29,7 @@ from stack_intel.code_words import BUILTIN_WORDS, CodeWords, ModuleBindings, bou
 from stack_intel.definition_files import Unreadable
 from stack_intel.doc_claims import (
     STRONG_FORMS,
-    Prose,
     calls_at_import,
-    command_doubt,
     history_doc,
     holds_word,
     implicit_member,
@@ -1740,10 +1738,8 @@ class CommandResolver:
         npmrc: NpmrcReader,
         workspaces: WorkspacesReader,
         pyproject: PyprojectReader,
-        remotes: RemotesReader = frozenset,
     ) -> None:
         self.ctx = ctx
-        self.remotes = remotes
         self.scripts = scripts
         self.make = make
         self.mise = mise
@@ -1755,9 +1751,7 @@ class CommandResolver:
         self._tasks: dict[tuple[str, frozenset[str]], _Tasks] = {}
         self._folded: dict[str, str] | None = None
 
-    def command(
-        self, doc: str, mention: CommandMention, line: int, context: str, prose: Prose | None = None
-    ) -> Draft | None:
+    def command(self, doc: str, mention: CommandMention, line: int, context: str) -> Draft | None:
         draft = Draft(doc, line, "command", mention.text, context)
         if mention.verdict == "skipped":
             return draft.set("skipped", mention.reason, checked=False)
@@ -1775,7 +1769,7 @@ class CommandResolver:
             return self._script(draft, mention)
         if mention.runner == "make":
             if not self.ctx.makefiles:
-                return self._without_makefile(draft, mention, prose)
+                return draft.set("not_checked", "the repository has no makefile", checked=False)
             return self._target(draft, mention)
         if not self.ctx.mise_configs and not self.ctx.mise_task_files:
             return draft.set("not_checked", "the repository has no mise config", checked=False)
@@ -2120,63 +2114,6 @@ class CommandResolver:
                 return _Selection("unknown", scripts.reason)
             members.append(_Member(directory, manifest, info.name, scripts))
         return _Root(root, tuple(members))
-
-    def _without_makefile(self, draft: Draft, mention: CommandMention, prose: Prose | None) -> Draft:
-        """``make X`` in a repository with no tracked makefile. An agent file tells the agent what
-        to run in this repository, and make reads no makefile above the directory it runs in, so
-        there the goal is ``missing``: unless the doc may generate a makefile or something may
-        satisfy the goal without one (a file or directory of that name, or a source such as
-        ``X.c``, which make's built-in rules build), or the sentence makes the command a condition,
-        an example, a denial or another repository's. Any other doc may describe another project."""
-        ctx = self.ctx
-        detail = "the repository has no makefile"
-        if draft.doc not in ctx.config.agent_files:
-            return draft.set("not_checked", detail, checked=False)
-        if mention.generates:
-            return draft.set("not_checked", "an earlier command of the doc may generate the makefile", checked=False)
-        if ctx.makefile_source is not None:
-            return draft.set("not_checked", f"{ctx.makefile_source} may generate the makefile", checked=False)
-        name = strip_dot_slash(mention.name)
-        if not name.strip("/"):
-            return draft.set("not_checked", "an empty goal names no target", checked=False)
-        places = self._working_directories(draft.doc, mention)
-        if mention.directory is not None and not places:
-            return draft.set("skipped", f"no directory {mention.directory} in the repository", checked=False)
-        if kept := next(
-            (path for n in MAKEFILE_NAMES for path in ctx.by_basename.get(n, ()) if path in ctx.repo.files), None
-        ):
-            return draft.set("not_checked", f"{kept} is not tracked, but make would read it", checked=False)
-        if (source := self._goal_source(name)) is not None:
-            return draft.set(
-                "not_checked", f"{source} exists, so make may build or skip {name} without a makefile", checked=False
-            )
-        if prose is not None and (why := self._not_a_statement(prose)) is not None:
-            return draft.set("not_checked", why, checked=False)
-        missed = self._unproven(draft, mention, name, detail)
-        if missed.status != "missing":
-            return missed
-        return mark_missing(ctx, missed, [posixpath.join(d, n) for d in places for n in MAKEFILE_NAMES], detail)
-
-    def _not_a_statement(self, prose: Prose) -> str | None:
-        """Why the sentence of a command does not tell the reader to run it here: a doubt word
-        (a condition on the makefile existing, an example, a denial of the command, the past or
-        another project; ``doc_claims.command_doubt``) or a link to another repository."""
-        if (word := command_doubt(prose.sentence)) is not None:
-            return f"the sentence says {word!r}: it may not tell the reader to run this here"
-        if other_repository("", prose.links, self.remotes):
-            return "the sentence links to another repository"
-        return None
-
-    def _goal_source(self, name: str) -> str | None:
-        """A git-visible file or directory make may satisfy the goal ``name`` from with no makefile:
-        one of that name (in any letter case), or a source of the built-in rules (``name.c``,
-        ``name,v``, ``s.name``)."""
-        goal = posixpath.basename(name.rstrip("/")).lower()
-        for path in self.ctx.paths:
-            base = posixpath.basename(path).lower()
-            if base == goal or base == "s." + goal or base.startswith((goal + ".", goal + ",")):
-                return path
-        return None
 
     def _target(self, draft: Draft, mention: CommandMention) -> Draft:
         makefiles = self.ctx.makefiles

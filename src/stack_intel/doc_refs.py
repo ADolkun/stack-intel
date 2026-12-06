@@ -58,7 +58,7 @@ from stack_intel.code_words import (
 )
 from stack_intel.config import DocIgnore
 from stack_intel.definition_files import Unreadable, unreadable
-from stack_intel.doc_claims import STRONG_FORMS, Prose
+from stack_intel.doc_claims import STRONG_FORMS
 from stack_intel.doc_commands import (
     PACKAGE_MANIFEST,
     CommandMention,
@@ -489,24 +489,22 @@ class DocIndex:
 _CREATING_LEAD_RE = re.compile(r"\b(?:creat|writ|sav|add|mak|generat|touch|scaffold|copy|download|new|nam|call)")
 
 
-def _command_mentions(facts: DocFacts) -> list[tuple[CommandMention, int, str, Prose]]:
-    """Every command mention of a doc as ``(mention, line, context, prose)``, read in
+def _command_mentions(facts: DocFacts) -> list[tuple[CommandMention, int, str]]:
+    """Every command mention of a doc as ``(mention, line, context)``, read in
     document order so each is told what the doc has created before it, in any
     section: a tutorial's later step runs what an earlier one made."""
     created = Creations()
     reads: list[tuple[int, CodeSpan | Fence]] = [(span.line, span) for span in facts.code_spans]
     reads.extend((fence.line, fence) for fence in facts.fences if is_shell_fence(fence.info))
-    found: list[tuple[CommandMention, int, str, Prose]] = []
+    found: list[tuple[CommandMention, int, str]] = []
     for _, read in sorted(reads, key=lambda item: item[0]):
         if isinstance(read, Fence):
-            intro = Prose(read.intro, read.intro_links)
             found.extend(
-                (mention, read.content_line + offset, "fence", intro)
+                (mention, read.content_line + offset, "fence")
                 for offset, mention in fence_command_mentions(read.lines, created)
             )
             continue
-        prose = Prose(read.sentence, read.links_before)
-        found.extend((mention, read.line, read.context, prose) for mention in command_mentions(read.text, created))
+        found.extend((mention, read.line, read.context) for mention in command_mentions(read.text, created))
         if " " not in read.text and _CREATING_LEAD_RE.search(read.lead):
             created.add_path(read.text)
     return found
@@ -622,7 +620,6 @@ class _Run:
             self.npmrc_if_present,
             self.package_workspaces,
             self.pyproject_scripts,
-            self.remotes,
         )
 
     # Inputs ----------------------------------------------------------------
@@ -986,9 +983,7 @@ class _Run:
             out.extend(self.claims.claim(doc, claim, facts.external_host_at(claim.line)) for claim in facts.file_claims)
         if "commands" in checks:
             found = _command_mentions(facts)
-            drafts = (
-                self.commands.command(doc, mention, line, context, prose) for mention, line, context, prose in found
-            )
+            drafts = (self.commands.command(doc, mention, line, context) for mention, line, context in found)
             out.extend(draft for draft in drafts if draft is not None)
         return out
 

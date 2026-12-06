@@ -141,17 +141,13 @@ class FileClaim:
 class Fence:
     """A fenced (``indented=False``) or indented code block. ``line`` is the
     opening fence line, ``content_line`` the line of ``lines[0]``; for an
-    indented block both are its first line. ``intro`` is the plain text of the
-    paragraph right before the block (code spans in backticks, empty when
-    something else comes first) and ``intro_links`` the destinations of its links."""
+    indented block both are its first line."""
 
     info: str
     line: int
     content_line: int
     lines: tuple[str, ...]
     indented: bool = False
-    intro: str = ""
-    intro_links: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -375,12 +371,6 @@ def _flow(children: Sequence[Token]) -> list[tuple[int, _Piece]]:
     return out
 
 
-def _plain_text(flow: Sequence[tuple[int, _Piece]]) -> tuple[str, tuple[str, ...]]:
-    """The prose of one inline block (code spans in backticks) and its link destinations."""
-    text = "".join(f"`{p.text}`" if p.kind == "code" else p.text if p.kind == "text" else "" for _, p in flow)
-    return " ".join(text.split()), tuple(p.text for _, p in flow if p.kind == "link")
-
-
 def _words(text: str) -> list[str]:
     return [word for raw in text.split() if (word := raw.strip(_WORD_EDGES))]
 
@@ -533,7 +523,6 @@ class _Collector:
         self.links: list[Link] = []
         self.code_spans: list[CodeSpan] = []
         self.file_claims: list[FileClaim] = []
-        self.latest_prose: tuple[str, tuple[str, ...]] | None = None
         self.fences: list[Fence] = []
         self.text_runs: list[TextRun] = []
         self.slugger = Slugger()
@@ -558,8 +547,6 @@ class _Collector:
         flow = _flow(children)
         contexts = _span_contexts(flow)
         row_links = tuple(self.row_links) if context == "table" else ()
-        if context == "prose":
-            self.latest_prose = _plain_text(flow)
         extents: dict[int, tuple[int, int]] | None = None
         for position, (index, piece) in enumerate(flow):
             if piece.kind != "code":
@@ -717,11 +704,6 @@ def _content_lines(content: str) -> tuple[str, ...]:
     return tuple(lines)
 
 
-_PROSE_FRAME = frozenset(
-    {"inline", "paragraph_open", "paragraph_close", "list_item_open", "bullet_list_open", "ordered_list_open"}
-)
-
-
 def parse_markdown(text: str) -> DocFacts:
     """Facts of one Markdown document. Raises whatever the parser raises."""
     collector = _Collector()
@@ -729,9 +711,6 @@ def parse_markdown(text: str) -> DocFacts:
     in_cell = False
     for token in _parser().parse(text):
         kind = token.type
-        intro, intro_links = collector.latest_prose or ("", ())
-        if kind not in _PROSE_FRAME:
-            collector.latest_prose = None
         if kind == "heading_open":
             heading_level = int(token.tag[1:])
         elif kind == "heading_close":
@@ -759,8 +738,6 @@ def parse_markdown(text: str) -> DocFacts:
                 content_line=start + 1 if fenced else start,
                 lines=_content_lines(token.content),
                 indented=not fenced,
-                intro=intro,
-                intro_links=intro_links,
             )
             collector.fences.append(fence)
             collector.fence_cues(fence.info, fence.lines, start)
