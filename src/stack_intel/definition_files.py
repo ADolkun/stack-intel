@@ -13,6 +13,18 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
+class Target:
+    """One command a definition file defines. The ordered readers (``ordered_targets``,
+    ``ordered_tasks``, ``ordered_scripts``) list them in the order the file defines them.
+    ``description`` is the definition's own text, None when it has none; ``private`` says
+    the definition keeps it out of listings."""
+
+    name: str
+    description: str | None = None
+    private: bool = False
+
+
+@dataclass(frozen=True)
 class Unreadable:
     file: str
     error: str

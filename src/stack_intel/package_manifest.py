@@ -8,7 +8,7 @@ import json
 import tomllib
 from dataclasses import dataclass
 
-from stack_intel.definition_files import Unreadable, unreadable
+from stack_intel.definition_files import Target, Unreadable, unreadable
 
 
 def package_scripts_from_bytes(rel: str, data: bytes) -> frozenset[str] | Unreadable:
@@ -19,6 +19,27 @@ def package_scripts_from_bytes(rel: str, data: bytes) -> frozenset[str] | Unread
         return unreadable(rel, exc)
     scripts = manifest.get("scripts") if isinstance(manifest, dict) else None
     return frozenset(scripts if isinstance(scripts, dict) else ())
+
+
+def ordered_scripts(rel: str, data: bytes) -> list[Target] | Unreadable:
+    """The manifest's ``scripts`` in the order it writes them. A manifest holds no
+    description or privacy for a script, so each is public with none."""
+    try:
+        manifest = json.loads(data)
+    except (ValueError, RecursionError) as exc:
+        return unreadable(rel, exc)
+    scripts = manifest.get("scripts") if isinstance(manifest, dict) else None
+    return [Target(name) for name in scripts] if isinstance(scripts, dict) else []
+
+
+def package_manager_field(rel: str, data: bytes) -> str | None | Unreadable:
+    """The package manager the manifest's ``packageManager`` names (``bun@1.4.5`` is ``bun``), None without one."""
+    try:
+        manifest = json.loads(data)
+    except (ValueError, RecursionError) as exc:
+        return unreadable(rel, exc)
+    declared = manifest.get("packageManager") if isinstance(manifest, dict) else None
+    return declared.partition("@")[0] or None if isinstance(declared, str) else None
 
 
 def npmrc_sets_if_present(rel: str, data: bytes) -> bool | Unreadable:
