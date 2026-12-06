@@ -3544,6 +3544,22 @@ def test_a_literal_before_the_catch_all_keeps_every_stage(tmp_path: Path) -> Non
     }
 
 
+def test_a_tail_names_the_route_that_ends_with_it_over_a_prefixed_catch_all(tmp_path: Path) -> None:
+    routes: list[dict[str, Any]] = [
+        {"kind": "http", "file": "backend/app.py", "handler": h, "line": n, "method": "GET", "path": p}
+        for h, n, p in (
+            ("files", 1, "/files/{p:path}"),
+            ("queue", 2, "/queue/{p:path}"),
+            ("actions", 3, "/runs/{run_id}/actions"),
+        )
+    ]
+    report = build(tmp_path, {"docs/a.md": "`GET .../{run_id}/actions` `GET .../steps`\n"}, routes=routes)
+    assert {r.text: (r.status, r.target) for r in refs(report, kind="route")} == {
+        "GET .../{run_id}/actions": ("suffix", "GET /runs/{run_id}/actions"),
+        "GET .../steps": ("ambiguous", None),
+    }
+
+
 def test_without_a_root_catch_all_nothing_changes(tmp_path: Path) -> None:
     found = one(build(tmp_path, {"docs/a.md": "`PUT /settings`\n"}), "route")
     assert (found.status, str(found.detail).startswith("not in the analyzed")) == ("missing", True)

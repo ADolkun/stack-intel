@@ -746,13 +746,16 @@ def strict_suffix(mention: Sequence[str], route: Sequence[str]) -> bool:
     return all(_strict_equal(m, r) for m, r in zip(mention, route[len(route) - len(mention) :], strict=True))
 
 
-def match_suffix(tail: Sequence[str], route: Sequence[str]) -> MatchKind | None:
+def match_suffix(tail: Sequence[str], route: Sequence[str], *, in_catch_all: bool = True) -> MatchKind | None:
     """How a route tail's segments fit the end of a route: the best
     ``match_segments`` fit against the route or the route without some of its
     leading segments. The whole route counts, because the ellipsis may stand
-    for the ``/api`` prefix a doc leaves out."""
+    for the ``/api`` prefix a doc leaves out. Without ``in_catch_all`` the
+    tail may not start at a catch-all segment, which every tail fits."""
     best: MatchKind | None = None
     for start in range(len(route)):
+        if not in_catch_all and route[start] in _CATCHES:
+            continue
         best = _better(best, match_segments(tail, route[start:], root=start == 0))
         if best == "exact":
             break

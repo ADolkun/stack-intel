@@ -1391,7 +1391,11 @@ class RouteResolver:
 
         # A tail names one route only while one path ends with it: once two
         # do (`.../approve`), it would keep passing after either is removed.
+        # A catch-all under a prefix (`/files/{path:path}`) ends with every
+        # tail, so it counts only when no route ends with the tail's segments.
         rows = [row for row in self.live_routes if fits(segments, row)]
+        literal = [row for row in rows if match_suffix(segments, row.segments, in_catch_all=False) == "exact"]
+        rows = literal or rows
         if len({row.path for row in rows}) > 1:
             ordered = sorted(rows, key=lambda r: (r.path, r.method, r.file, r.line))
             names = list(dict.fromkeys(r.display for r in ordered))
