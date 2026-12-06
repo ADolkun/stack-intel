@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fixture_repo import git_init, hermetic_git
+from fixture_repo import git_init, hermetic_git, partial_clone
 
 from stack_intel import cli, doc_impact, doc_impact_facts, git_history, ts_bridge
 from stack_intel.analysis_runtime import DocReportResult
@@ -383,6 +384,99 @@ def test_a_shallow_clone_without_the_base_is_a_limitation_and_exit_zero(
     assert code == 0
     assert document["impacts"] == []
     assert document["limitations"][0]["kind"] == "history_unavailable"
+
+
+def _impacts(root: Path, *args: str, capsys: pytest.CaptureFixture[str]) -> tuple[int, dict[str, Any]]:
+    capsys.readouterr()
+    code = cli.main(["doc-impact", "--repo-root", str(root), *args, "--json"])
+    out = capsys.readouterr().out
+    return code, json.loads(out) if out else {"impacts": [], "limitations": []}
+
+
+def test_a_partial_clone_without_its_remote_reads_the_base_as_limited_and_never_fetches(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = _git(repo, "rev-parse", "HEAD")
+    grown = MODELS + "\n\ndef extra():\n    return 4\n"
+    _put(repo, "backend/svc/models.py", grown)
+    _commit(repo, "grow")
+    subprocess.run(["git", "clone", "-q", "--no-local", f"file://{repo}", str(tmp_path / "full")], check=True)
+    clone = partial_clone(repo, tmp_path / "partial")
+    repo.rename(tmp_path / "gone")
+    trace = tmp_path / "trace"
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+
+    plain = {key: value for key, value in os.environ.items() if key != "GIT_NO_LAZY_FETCH"}
+    lazy = subprocess.run(
+        ["git", "-C", str(clone), "cat-file", "blob", f"{first}:backend/svc/models.py"], env=plain, capture_output=True
+    )
+    assert lazy.returncode != 0 and re.search(r"\bfetch\b", trace.read_text())
+    trace.write_text("")
+
+    code, document = _impacts(tmp_path / "full", "--base", first, capsys=capsys)
+    assert code == 0 and document["limitations"] == []
+    code, limited = _impacts(clone, "--base", first, capsys=capsys)
+    assert code == 0 and limited["impacts"] == []
+    assert [note["kind"] for note in limited["limitations"]] == ["history_unavailable"]
+    assert "partial clone" in limited["limitations"][0]["message"]
+
+    removed = grown.replace('def render_page():\n    return "page"\n', "")
+    verdicts = []
+    for root in (tmp_path / "full", clone):
+        _put(root, "backend/svc/models.py", removed)
+        code, document = _impacts(root, "--fail-on-broken", capsys=capsys)
+        verdicts.append(
+            [(impact["doc"], impact["line"], impact["class"], impact["text"]) for impact in document["impacts"]]
+        )
+        assert (code, document["limitations"]) == (1, [])
+    assert verdicts[0] == verdicts[1] and verdicts[0]
+    assert not re.search(r"\bfetch\b", trace.read_text())
+
+
+def test_a_makefile_a_sparse_partial_clone_lacks_is_unknown_and_never_a_removed_target(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _put(repo, "sub/GNUmakefile", "lint:\n\techo gnu\n")
+    _put(repo, "sub/Makefile", "lint:\n\techo plain\n\nbuild:\n\techo b\n")
+    _put(repo, "docs/run.md", "# Run\n\nRun `make -C sub lint` before a commit.\n")
+    _commit(repo, "makefiles")
+    subprocess.run(["git", "config", "uploadpack.allowFilter", "true"], cwd=repo, check=True)
+    clone = tmp_path / "clone"
+    subprocess.run(
+        ["git", "clone", "-q", "--filter=blob:none", "--no-checkout", "--no-local", f"file://{repo}", str(clone)],
+        check=True,
+    )
+    patterns = ["/.stack-intel/", "/backend/", "/docs/", "/AGENTS.md", "/sub/Makefile"]
+    _git(clone, "sparse-checkout", "set", "--no-cone", *patterns)
+    _git(clone, "checkout", "-q", "HEAD")
+    assert not (clone / "sub" / "GNUmakefile").exists()
+    repo.rename(tmp_path / "gone")
+    trace = tmp_path / "trace"
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+
+    _put(clone, "sub/Makefile", "build:\n\techo b\n")
+    _git(clone, "add", "sub/Makefile")
+    capsys.readouterr()
+    code = cli.main(["doc-impact", "--repo-root", str(clone), "--staged", "--fail-on-broken", "--json"])
+    out = capsys.readouterr().out
+    document = json.loads(out) if out else {"impacts": []}
+    assert code == 0
+    assert [impact for impact in document["impacts"] if impact["class"] == "broken"] == []
+    assert not re.search(r"\bfetch\b", trace.read_text())
+
+
+def test_a_failed_check_of_the_partial_clone_is_its_own_limitation(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = _git(repo, "rev-parse", "HEAD")
+    _put(repo, "later.md", "x\n")
+    _commit(repo, "later")
+    monkeypatch.setattr(git_history, "partial_clone", lambda root: True)
+    monkeypatch.setattr(git_history, "lacks_objects", lambda root, base: None)
+    scope, note = doc_impact.resolve_scope(repo, "base", first)
+    assert scope is None and note is not None and note["kind"] == "history_unavailable"
+    assert "could not check" in note["message"] and "has not downloaded" not in note["message"]
+    monkeypatch.setattr(git_history, "lacks_objects", lambda root, base: False)
+    scope, note = doc_impact.resolve_scope(repo, "base", first)
+    assert scope is not None and scope.base == first and note is None
 
 
 def test_an_unknown_base_is_a_limitation_too(run: Run) -> None:

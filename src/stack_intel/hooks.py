@@ -148,16 +148,12 @@ def _serve(event: str, *, experimental: bool) -> None:
 
 
 def _git_settings(env: Mapping[str, str]) -> dict[str, str]:
-    """``_GIT_SETTINGS`` as the variables git reads them from, after any ``GIT_CONFIG_COUNT`` ones."""
-    try:
-        count = int(env.get("GIT_CONFIG_COUNT", "0"))
-    except ValueError:
-        count = 0
-    out = {"GIT_CONFIG_COUNT": str(count + len(_GIT_SETTINGS))}
-    for index, (key, value) in enumerate(_GIT_SETTINGS.items(), start=count):
-        out[f"GIT_CONFIG_KEY_{index}"] = key
-        out[f"GIT_CONFIG_VALUE_{index}"] = value
-    return out
+    """``GIT_CONFIG_PARAMETERS`` with ``_GIT_SETTINGS`` after the entries it holds. It is where ``git -c``
+    writes, and git reads it after ``GIT_CONFIG_COUNT``, so a later entry wins over both; the values here
+    contain no character git's quoting escapes."""
+    entries = [env.get("GIT_CONFIG_PARAMETERS", "")]
+    entries += [f"'{key}'='{value}'" for key, value in _GIT_SETTINGS.items()]
+    return {"GIT_CONFIG_PARAMETERS": " ".join(entry for entry in entries if entry)}
 
 
 def _print(out: dict[str, Any]) -> None:
@@ -376,10 +372,12 @@ class Start:
         return cls(commit, head, reflog, frozenset(path for path in out if isinstance(path, str)))
 
 
-def _hooks_dir() -> Path:
-    from stack_intel.ts_bridge import cache_dir
+def _hooks_dir(root: Path) -> Path | None:
+    """The sessions' folder: in the cache directory, or in the default one when the configured one is
+    inside the repository, and None when that is too."""
+    from stack_intel.ts_bridge import repo_cache_dir
 
-    return cache_dir() / "hooks"
+    return repo_cache_dir(root, "hooks") or repo_cache_dir(root, "hooks", {})
 
 
 @dataclass
@@ -398,7 +396,8 @@ class Session:
     def open(cls, session_id: object, repo: Repo) -> Session | None:
         if not isinstance(session_id, str) or not _SESSION_ID_RE.fullmatch(session_id):
             return None
-        return cls(_hooks_dir() / session_id, repo)
+        hooks_dir = _hooks_dir(repo.root)
+        return None if hooks_dir is None else cls(hooks_dir / session_id, repo)
 
     @property
     def root(self) -> Path:

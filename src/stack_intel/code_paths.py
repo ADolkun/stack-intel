@@ -14,7 +14,7 @@ import posixpath
 import re
 import subprocess
 import tokenize
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,6 +49,15 @@ PARSE_ERRORS: tuple[type[BaseException], ...] = (SyntaxError, ValueError, Recurs
 # Without CREATE_NO_WINDOW every `git` call flashes a console window on Windows;
 # the constant exists only there, and its value is fixed by the Win32 API.
 GIT_CREATIONFLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
+
+
+def git_environment(overrides: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The environment of every ``git`` stack-intel starts: messages in English (some are matched), and
+    no lazy fetch from a promisor remote, so an object a partial clone lacks reads as absent instead
+    of starting a download. Git older than 2.45 ignores ``GIT_NO_LAZY_FETCH``, which is why a partial
+    clone is also treated as limited history (``git_history.history_state``)."""
+    return {**os.environ, **(overrides or {}), "LC_ALL": "C", "GIT_NO_LAZY_FETCH": "1"}
+
 
 _TEST_DIR_SEGMENTS = frozenset({"__tests__", "__mocks__", "test", "tests", "e2e"})
 _TEST_FILE_RES = (

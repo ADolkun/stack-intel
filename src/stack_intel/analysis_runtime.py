@@ -53,7 +53,7 @@ from stack_intel import (
 from stack_intel import include_model as include_models
 from stack_intel.code_paths import GIT_CREATIONFLAGS as _GIT_CREATIONFLAGS
 from stack_intel.code_paths import GIT_ERRORS as _GIT_ERRORS
-from stack_intel.code_paths import FileStamp, SourceFile
+from stack_intel.code_paths import FileStamp, SourceFile, git_environment
 from stack_intel.config import (
     AgentsConfig,
     BackendConfig,
@@ -1123,6 +1123,7 @@ class AnalysisRuntime:
             out = subprocess.run(
                 ["git", "rev-parse", "HEAD"],
                 cwd=str(self.repo_root),
+                env=git_environment(),
                 capture_output=True,
                 text=True,
                 timeout=2,
