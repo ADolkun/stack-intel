@@ -433,6 +433,38 @@ def test_a_partial_clone_without_its_remote_reads_the_base_as_limited_and_never_
     assert not re.search(r"\bfetch\b", trace.read_text())
 
 
+def test_a_makefile_a_sparse_partial_clone_lacks_is_unknown_and_never_a_removed_target(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _put(repo, "sub/GNUmakefile", "lint:\n\techo gnu\n")
+    _put(repo, "sub/Makefile", "lint:\n\techo plain\n\nbuild:\n\techo b\n")
+    _put(repo, "docs/run.md", "# Run\n\nRun `make -C sub lint` before a commit.\n")
+    _commit(repo, "makefiles")
+    subprocess.run(["git", "config", "uploadpack.allowFilter", "true"], cwd=repo, check=True)
+    clone = tmp_path / "clone"
+    subprocess.run(
+        ["git", "clone", "-q", "--filter=blob:none", "--no-checkout", "--no-local", f"file://{repo}", str(clone)],
+        check=True,
+    )
+    patterns = ["/.stack-intel/", "/backend/", "/docs/", "/AGENTS.md", "/sub/Makefile"]
+    _git(clone, "sparse-checkout", "set", "--no-cone", *patterns)
+    _git(clone, "checkout", "-q", "HEAD")
+    assert not (clone / "sub" / "GNUmakefile").exists()
+    repo.rename(tmp_path / "gone")
+    trace = tmp_path / "trace"
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+
+    _put(clone, "sub/Makefile", "build:\n\techo b\n")
+    _git(clone, "add", "sub/Makefile")
+    capsys.readouterr()
+    code = cli.main(["doc-impact", "--repo-root", str(clone), "--staged", "--fail-on-broken", "--json"])
+    out = capsys.readouterr().out
+    document = json.loads(out) if out else {"impacts": []}
+    assert code == 0
+    assert [impact for impact in document["impacts"] if impact["class"] == "broken"] == []
+    assert not re.search(r"\bfetch\b", trace.read_text())
+
+
 def test_a_failed_check_of_the_partial_clone_is_its_own_limitation(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     first = _git(repo, "rev-parse", "HEAD")
     _put(repo, "later.md", "x\n")

@@ -905,22 +905,41 @@ def changed_lines(
 
 
 def show(repo_root: Path, rev: str, path: str, *, budget: Budget | None = None) -> bytes | None:
-    """The bytes ``path`` had at ``rev`` (no filter or text conversion), None when it had none."""
+    """The bytes ``path`` had at ``rev`` (no filter or text conversion), None when it had none or the clone
+    lacks the blob. Callers take None as no evidence, never as proof of absence: ``object_type`` says
+    whether the path was there."""
     code, data = git_bytes(repo_root, "cat-file", "blob", f"{rev}:{path}", budget=budget)
     return data if code == 0 else None
 
 
+def _tree_entry(repo_root: Path, rev: str, path: str, budget: Budget | None) -> str | None:
+    """The type ``ls-tree`` gives the entry ``rev`` has at ``path`` (``blob``, ``tree``, ``commit`` for a submodule),
+    None when it has none or git cannot say. Only trees are read, so an object a partial clone lacks
+    still has its type: it is not mistaken for an absent path."""
+    code, out = git_bytes(repo_root, "ls-tree", "-z", rev, "--", path, budget=budget)
+    if code != 0:
+        return None
+    for entry in out.split(b"\0"):
+        meta, _, name = entry.partition(b"\t")
+        if name.decode("utf-8", "surrogateescape") == path:
+            return meta.split(b" ")[1].decode("ascii", "replace")
+    return None
+
+
 def exists_at(repo_root: Path, rev: str, path: str, *, budget: Budget | None = None) -> bool:
     """Whether ``rev`` had a file or directory at ``path``."""
-    code, _ = git_bytes(repo_root, "cat-file", "-e", f"{rev}:{path}", budget=budget)
-    return code == 0
+    return object_type(repo_root, rev, path, budget=budget) is not None
 
 
 def object_type(repo_root: Path, rev: str, path: str, *, budget: Budget | None = None) -> str | None:
-    """``blob`` or ``tree`` for what ``rev`` had at ``path`` (``""`` is the root), None when it had nothing."""
-    code, out = git_bytes(repo_root, "cat-file", "-t", f"{rev}:{path}", budget=budget)
-    kind = out.strip().decode("ascii", "replace")
-    return kind if code == 0 and kind in ("blob", "tree") else None
+    """``blob`` or ``tree`` for what ``rev`` had at ``path`` (``""`` is the root), None when it had nothing. A
+    blob a partial clone has not downloaded is still a ``blob``."""
+    path = path.rstrip("/")
+    if path == "":
+        code, _ = git_bytes(repo_root, "cat-file", "-e", f"{rev}^{{tree}}", budget=budget)
+        return "tree" if code == 0 else None
+    kind = _tree_entry(repo_root, rev, path, budget)
+    return kind if kind in ("blob", "tree") else None
 
 
 def tree_files(

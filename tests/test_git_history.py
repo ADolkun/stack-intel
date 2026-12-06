@@ -363,6 +363,28 @@ def test_a_snapshot_lacks_the_blobs_of_the_paths_that_changed_since_it(repo: Pat
     assert git_history.show(partial, first, "a.py") is None
 
 
+def test_a_blob_a_sparse_partial_clone_lacks_is_still_a_blob_and_never_an_absent_path(
+    repo: Path, tmp_path: Path
+) -> None:
+    _put(repo, "sub/GNUmakefile", "lint:\n")
+    _put(repo, "sub/Makefile", "build:\n")
+    _put(repo, "docs/a.md", "x\n")
+    _commit(repo)
+    subprocess.run(["git", "config", "uploadpack.allowFilter", "true"], cwd=repo, check=True)
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", "--filter=blob:none", "--no-checkout", "--no-local", f"file://{repo}", str(clone))
+    _git(clone, "sparse-checkout", "set", "--no-cone", "/docs/", "/sub/Makefile")
+    _git(clone, "checkout", "-q", "HEAD")
+    repo.rename(tmp_path / "gone")
+    assert not (clone / "sub" / "GNUmakefile").exists()
+    assert git_history.show(clone, "HEAD", "sub/GNUmakefile") is None
+    assert git_history.object_type(clone, "HEAD", "sub/GNUmakefile") == "blob"
+    assert git_history.exists_at(clone, "HEAD", "sub/GNUmakefile")
+    assert git_history.object_type(clone, "HEAD", "sub/") == "tree"
+    assert git_history.object_type(clone, "HEAD", "sub/nope") is None
+    assert git_history.object_type(clone, "HEAD", "") == "tree"
+
+
 def test_every_git_stack_intel_starts_refuses_a_lazy_fetch(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
