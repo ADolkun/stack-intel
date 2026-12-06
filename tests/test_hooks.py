@@ -385,6 +385,28 @@ def test_debug_prints_the_error_to_stderr(
     assert "JSONDecodeError" in captured.err
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads thread signal masks from /proc")
+def test_sigterm_can_reach_only_the_main_thread_of_a_hook_run(tmp_path: Path) -> None:
+    out = tmp_path / "masks"
+    script = (
+        "import os, signal, sys, threading\n"
+        "from stack_intel import hooks\n"
+        "def work():\n"
+        "    masks = []\n"
+        "    for tid in os.listdir('/proc/self/task'):\n"
+        "        if int(tid) == threading.get_native_id():\n"
+        "            continue\n"
+        "        with open(f'/proc/self/task/{tid}/status') as status:\n"
+        "            blocked = next(line for line in status if line.startswith('SigBlk:')).split()[1]\n"
+        "        masks.append(str(int(blocked, 16) >> (signal.SIGTERM - 1) & 1))\n"
+        "    with open(sys.argv[1], 'w') as f:\n"
+        "        f.write(','.join(masks))\n"
+        "hooks._watch(5, work)\n"
+    )
+    subprocess.run([sys.executable, "-c", script, str(out)], check=True, timeout=30)
+    assert out.read_text(encoding="utf-8") == "1"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="process groups")
 def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(repo: Path, tmp_path: Path) -> None:
     bin_dir = tmp_path / "fake-bin"

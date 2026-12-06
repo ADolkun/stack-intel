@@ -189,7 +189,11 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
             os.setpgid(0, 0)
             signal.signal(signal.SIGALRM, signal.SIG_DFL)
             signal.alarm(math.ceil(seconds) + 2)
+            # The lifeline thread inherits a mask blocking SIGTERM, so the kernel delivers SIGTERM to the
+            # main thread, where `_uninterrupted` can hold it back; on any other thread it would end the run.
+            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
             threading.Thread(target=_end_with_parent, args=(lifeline,), daemon=True).start()
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
             if os.environ.get(DEBUG_ENV) != "1":
                 os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
             work()
