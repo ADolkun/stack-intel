@@ -1015,6 +1015,37 @@ def test_a_class_that_cannot_reach_settings_does_not_block(tmp_path: Path, sourc
     assert lines(found)[2:] == ["| `OK` | `ok.py` |"]
 
 
+def test_a_submodule_named_by_its_package_is_followed(tmp_path: Path) -> None:
+    files = {
+        "app/__init__.py": "",
+        "app/models.py": HEADER + "class Base(BaseSettings):\n    shared: int\n",
+        "app/x.py": "from app import models\n\n\nclass S(models.Base):\n    own: int\n",
+    }
+    found = [line.split("|")[1].strip() for line in lines(env(tmp_path, files))[2:]]
+    assert found == ["`OWN`", "`SHARED`"]
+
+
+def test_a_name_in_a_class_body_is_not_visible_to_a_method(tmp_path: Path) -> None:
+    source = (
+        HEADER + "\n\nclass Outer:\n    BaseSettings = object\n\n    def f(self):\n"
+        "        class Inner(BaseSettings):\n            token: str\n"
+    )
+    found = reason(env(tmp_path, {"app/__init__.py": "", "app/m.py": source, "ok.py": PLAIN}))
+    assert "app/m.py:8" in found and "is not at the top of its module" in found
+
+
+def test_a_class_passed_to_an_external_call_decides_whether_the_base_is_settings(tmp_path: Path) -> None:
+    files = {
+        "app/__init__.py": "",
+        "app/p.py": HEADER + "class Plain:\n    pass\n\n\nclass Real(BaseSettings):\n    a: int\n",
+        "app/m.py": "from external import make\nfrom .p import Plain\n\n\nclass S(make(Plain)):\n    b: int = 1\n",
+        "ok.py": PLAIN,
+    }
+    assert [line.split("|")[1].strip() for line in lines(env(tmp_path, files))[2:]] == ["`A`", "`OK`"]
+    files["app/m.py"] = "from external import make\nfrom .p import Real\n\n\nclass S(make(Real)):\n    b: int = 1\n"
+    assert "app/m.py:5" in reason(env(tmp_path, files))
+
+
 def test_a_settings_class_in_a_file_outside_every_import_root_blocks_the_table(tmp_path: Path) -> None:
     put(tmp_path, {"scripts/x.py": HEADER + "class S(BaseSettings):\n    a: int\n", "ok.py": PLAIN})
     given = Sources(tmp_path, repo_files_on_disk(tmp_path), ("src",))
