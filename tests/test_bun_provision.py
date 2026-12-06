@@ -151,7 +151,10 @@ def test_a_lock_whose_hash_does_not_match_fails_even_with_the_package_in_bun_s_c
     assert failed.value.summary.startswith("bun install exited with code 1 (error: Integrity check failed")
     assert not ts_bridge.install_dir(env).exists(), "nothing is renamed into place"
     assert [p for p in cache.rglob("*") if p.name == "typescript"] == [], "no TypeScript is left in the cache"
-    assert not ts_bridge.find_toolchain(tmp_path, env=env, which=_only(bun)).available
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    # A repository beside the cache: one around it would make the probe skip the cache for another reason.
+    assert not ts_bridge.find_toolchain(repo, env=env, which=_only(bun)).available
 
 
 def test_a_home_bunfig_asking_for_linked_installs_still_gets_real_directories(
