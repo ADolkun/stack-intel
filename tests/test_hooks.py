@@ -8,7 +8,6 @@ import os
 import shutil
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -364,7 +363,7 @@ def test_an_error_in_any_entry_point_exits_zero_with_no_output(
     def fail(*args: object, **kwargs: object) -> None:
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(hooks, "_give_up_after", lambda seconds: None)
+    monkeypatch.setattr(hooks, "_watch", lambda seconds, work: work())
     monkeypatch.setattr(hooks, "respond", fail)
     for stdin in (json.dumps(_payload(repo, "X")).encode(), b"{not json"):
         monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin)))
@@ -376,7 +375,7 @@ def test_an_error_in_any_entry_point_exits_zero_with_no_output(
 def test_debug_prints_the_error_to_stderr(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(hooks, "_give_up_after", lambda seconds: None)
+    monkeypatch.setattr(hooks, "_watch", lambda seconds, work: work())
     monkeypatch.setenv(hooks.DEBUG_ENV, "1")
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"{not json")))
     assert cli.main(["hook", "stop"]) == 0
@@ -447,6 +446,26 @@ def test_the_hooks_start_no_fsmonitor_daemon(repo: Path) -> None:
         assert status.returncode != 0, status.stdout
     finally:
         subprocess.run(["git", "fsmonitor--daemon", "stop"], cwd=repo, capture_output=True, check=False)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups")
+def test_a_hook_stuck_in_one_call_that_holds_the_gil_is_ended_silently(repo: Path) -> None:
+    # A backtracking regex holds the GIL for its whole match, so no thread of the run could end it.
+    stuck = (
+        "import re, sys; from stack_intel import cli, hooks; "
+        "hooks.respond = lambda *a, **k: re.match('(a*)*b', 'a' * 40); "
+        "sys.exit(cli.main(['hook', 'session-start']))"
+    )
+    started = time.monotonic()
+    proc = subprocess.run(
+        ["sh", "-c", f'"{sys.executable}" -c "{stuck}"; exit 0'],
+        input=json.dumps(_payload(repo, "SessionStart")).encode(),
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
+    assert time.monotonic() - started < hooks.GIVE_UP_S["session-start"] + hooks.GRACE_S + 1.0
 
 
 # ── route-context ───────────────────────────────────────────────────────
@@ -715,18 +734,5 @@ def test_an_untracked_file_outside_a_sparse_checkout_leaves_the_hooks_working(re
     _put(repo, "tools/later.py", "print(3)\n")
     _put(repo, "docs/api.md", DOC + BROKEN_LINE)
     assert "docs/api.md:6" in _context(edit(repo, "docs/api.md"))
-    out = stop(repo)
-    assert out is not None and out["decision"] == "block"
-
-
-def test_a_block_held_back_by_giving_up_is_not_recorded(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    giving_up = threading.Event()
-    monkeypatch.setattr(hooks, "_giving_up", giving_up)
-    start(repo)
-    _remove_render_page(repo)
-    giving_up.set()
-    hooks.respond("stop", _payload(repo, "Stop"), emit=hooks._print)
-    giving_up.clear()
-    _put(repo, "docs/other.md", "# Other\n\nA later edit.\n")
     out = stop(repo)
     assert out is not None and out["decision"] == "block"

@@ -182,7 +182,7 @@ Budgets, with the time measured warm on this repository and on a large FastAPI a
 | Stop, after a doc edit | 1.5 s | 0.6 s | 1.1 s |
 | Stop, after a route decorator changed | 4.5 s | n/a | 1.1 s |
 
-A PostToolUse on a doc costs what [`doc-check --files`](commands.md) costs for that doc, which grows with the references it holds. A run that reaches its own limit (5 s for PostToolUse, 8 s for Stop, 2 s for SessionStart) stops its git processes, those that ignore SIGTERM too, and ends silently, before the snippet's `timeout`.
+A PostToolUse on a doc costs what [`doc-check --files`](commands.md) costs for that doc, which grows with the references it holds. Each hook runs in a child process that a small parent watches. When the child reaches its limit (5 s for PostToolUse, 8 s for Stop, 2 s for SessionStart), the parent ends it and its git processes, those that ignore SIGTERM too, and exits 0 with no output, before the snippet's `timeout`; what the child did not print is not recorded as shown.
 
 **Errors never reach the session.** A hook that fails exits 0 and prints nothing; set `STACK_INTEL_HOOK_DEBUG=1` in Claude Code's environment to print the error to standard error, which `claude --debug` shows. The hooks never write the repository: they read git through a copy of its index, so a `git add` or `git commit` running at the same time never finds the index locked; they run git with `core.fsmonitor`, automatic gc and automatic maintenance off, so they leave no process behind; and they keep the session's state, the copy of your changed files included, under `~/.cache/stack-intel/hooks/` (or `$STACK_INTEL_CACHE_DIR`). A session's folder is deleted 7 days after its last write.
 

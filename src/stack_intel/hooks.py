@@ -36,11 +36,11 @@ Claude into a worktree; ``CLAUDE_PROJECT_DIR`` does not. A repository without a
 stack-intel config gets nothing.
 
 A hook never fails a session: every error ends in exit 0 with nothing printed
-(``STACK_INTEL_HOOK_DEBUG=1`` prints it to standard error). A run that reaches
-its ``GIVE_UP_S`` sends its process group SIGTERM, then SIGKILL, itself
-included; the documented command's ``exit 0`` hides the status. The TypeScript
-helper runs in a session of its own and ends with this process
-(``ts_bridge.PARENT_PID_ENV``).
+(``STACK_INTEL_HOOK_DEBUG=1`` prints it to standard error). The hook runs in a
+child process, in a process group of its own; at ``GIVE_UP_S`` the parent sends
+that group SIGTERM, then SIGKILL, and exits 0 itself, so the shell that runs it
+has no killed process to report. The TypeScript helper runs in a session of its
+own and ends with the child (``ts_bridge.PARENT_PID_ENV``).
 
 Session state lives in ``<cache dir>/hooks/<session_id>/``: one start per work
 tree, the objects, and ``events.jsonl``, appended one line per write so
@@ -56,6 +56,7 @@ import io
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import sys
@@ -109,7 +110,6 @@ _COMMIT_ENV = {
 # daemon) or start work in the background (an automatic gc or maintenance). The hooks never fetch,
 # so `fetch.writeCommitGraph` never applies.
 _GIT_SETTINGS = {"core.fsmonitor": "false", "gc.auto": "0", "maintenance.auto": "false"}
-_giving_up = threading.Event()
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -122,22 +122,25 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace, context: object) -> int:
     event: str = args.subcommand
-    debug = os.environ.get(DEBUG_ENV) == "1"
-    _give_up_after(GIVE_UP_S[event])
     os.environ.update(_git_settings(os.environ))
+    _watch(GIVE_UP_S[event], lambda: _serve(event, experimental=args.experimental))
+    return 0
+
+
+def _serve(event: str, *, experimental: bool) -> None:
+    debug = os.environ.get(DEBUG_ENV) == "1"
     err = sys.stderr
     if not debug:
         sys.stderr = io.StringIO()
     try:
         payload = json.loads(sys.stdin.buffer.read() or b"{}")
         if isinstance(payload, dict):
-            respond(event, payload, experimental=args.experimental, emit=_print)
+            respond(event, payload, experimental=experimental, emit=_print)
     except Exception:
         if debug:
             traceback.print_exc(file=err)
     finally:
         sys.stderr = err
-    return 0
 
 
 def _git_settings(env: Mapping[str, str]) -> dict[str, str]:
@@ -154,46 +157,53 @@ def _git_settings(env: Mapping[str, str]) -> dict[str, str]:
 
 
 def _print(out: dict[str, Any]) -> None:
-    if _giving_up.is_set():
+    # One write: a run ended at its limit has printed all of its reply or none of it.
+    os.write(1, (json.dumps(out, ensure_ascii=True) + "\n").encode("ascii"))
+
+
+def _watch(seconds: float, work: Callable[[], None]) -> None:
+    """Run ``work`` in a child process, in a process group of its own, and end that group (SIGTERM,
+    then SIGKILL) if it runs past ``seconds``. This process never kills itself and prints nothing,
+    so a shell running it has nothing to report; the child is killed whether or not it holds the GIL.
+    Without ``fork`` (Windows) the run only exits at ``seconds``."""
+    if not hasattr(os, "fork"):
+        timer = threading.Timer(seconds, os._exit, args=(0,))
+        timer.daemon = True
+        timer.start()
+        work()
         return
-    stream = sys.__stdout__ or sys.stdout
-    stream.write(json.dumps(out, ensure_ascii=True) + "\n")
-    stream.flush()
-
-
-def _give_up_after(seconds: float) -> None:
-    """End this run silently after ``seconds``, with the git processes it started.
-
-    The run leads a process group of its own when it can (a session leader
-    already does), so the group holds only it and its children; a run that
-    leads a group it did not make (a shell job) only exits."""
-    own_group = False
-    if os.name != "nt":
-        if os.getsid(0) == os.getpid():
-            own_group = True
-        elif os.getpgrp() != os.getpid():
-            try:
-                os.setpgid(0, 0)
-                own_group = True
-            except OSError:
-                pass
-    if own_group:
-        # The group's SIGTERM is for the children; this process waits for the SIGKILL.
-        signal.signal(signal.SIGTERM, lambda *_: None)
-    timer = threading.Timer(seconds, _give_up, args=(own_group,))
-    timer.daemon = True
-    timer.start()
-
-
-def _give_up(own_group: bool) -> None:
-    _giving_up.set()
-    if own_group:
-        group = os.getpgrp()
-        # SIGTERM lets git remove its lock files; SIGKILL then ends whatever ignored it, this process too.
-        os.killpg(group, signal.SIGTERM)
+    done, held = os.pipe()
+    child = os.fork()
+    if child == 0:
+        try:
+            os.close(done)
+            os.setpgid(0, 0)
+            if os.environ.get(DEBUG_ENV) != "1":
+                os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+            work()
+        finally:
+            os._exit(0)
+    os.close(held)
+    try:
+        # Both set the group, so it exists whichever runs first.
+        os.setpgid(child, child)
+    except OSError:
+        pass
+    # The pipe reads as closed once the child has exited: its git processes do not inherit it.
+    ready, _, _ = select.select([done], [], [], seconds)
+    os.close(done)
+    if not ready:
+        _kill_group(child, signal.SIGTERM)
         time.sleep(GRACE_S)
-        os.killpg(group, signal.SIGKILL)
-    os._exit(0)
+        _kill_group(child, signal.SIGKILL)
+    os.waitpid(child, 0)
+
+
+def _kill_group(group: int, sig: signal.Signals) -> None:
+    try:
+        os.killpg(group, sig)
+    except OSError:
+        pass
 
 
 def respond(
@@ -227,8 +237,7 @@ def respond(
             out = stop(config, session)
     if out is not None and emit is not None:
         emit(out)
-    # A run giving up printed nothing, whatever ``emit`` was handed.
-    if session is not None and not _giving_up.is_set():
+    if session is not None:
         session.flush()
     return out
 
