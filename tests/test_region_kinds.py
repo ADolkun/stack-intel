@@ -589,3 +589,20 @@ def test_a_react_router_module_that_is_not_tracked_means_the_pages_are_not_gener
     code, _, err = sync(root, "docs/api.md")
     assert code == 0 and "routes region not generated: the frontend's pages cannot all be listed (read_failed at" in err
     assert sync(root, "docs/api.md", strict=True)[0] == 3
+
+
+def test_doc_check_still_fails_on_a_backend_that_cannot_be_analyzed(tmp_path: Path) -> None:
+    root = make_repo(tmp_path, {CONFIG_REL: CONFIG.replace('root = "backend"', 'root = "missing"')})
+    code, out, err = check(root)
+    assert code == 2 and out == "" and "failed" in err
+
+
+def test_a_python_older_than_the_backends_fails_the_routes_region_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = make_repo(tmp_path)
+    monkeypatch.setattr(AnalysisRuntime, "runtime_compatible", lambda self: False)
+    monkeypatch.setattr(AnalysisRuntime, "runtime_versions", lambda self: ("3.12", "3.14"))
+    code, out, err = sync(root, "docs/api.md")
+    assert code == 2 and "the route analysis failed: Python 3.12 is older than the backend's 3.14" in err
+    assert region_text(root, "routes") == "\n" and region_text(root, "commands").strip() and "updated" in out
