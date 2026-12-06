@@ -43,6 +43,7 @@ from stack_intel.doc_claims import (
 )
 from stack_intel.doc_commands import PACKAGE_MANIFEST, PACKAGE_RUNNERS, UNKNOWN_DIR, CommandMention, command_directories
 from stack_intel.doc_context import other_repository
+from stack_intel.doc_history import history_context, is_adr
 from stack_intel.doc_report import Reference, RouteRow, SymbolRow
 from stack_intel.doc_rules import (
     BROKEN_STATUSES,
@@ -967,9 +968,16 @@ class FileClaimResolver:
     section is ``not_checked``, as is a path that is not exactly one file. Where the name is
     defined elsewhere, the finding says where."""
 
-    def __init__(self, ctx: ResolutionContext, texts: TextReader, remotes: RemotesReader = frozenset) -> None:
+    def __init__(
+        self,
+        ctx: ResolutionContext,
+        texts: TextReader,
+        facts: Callable[[str], DocFacts | None],
+        remotes: RemotesReader = frozenset,
+    ) -> None:
         self.ctx = ctx
         self.texts = texts
+        self.facts = facts
         self.remotes = remotes
 
     def claim(self, doc: str, claim: FileClaim, external_host: str | None = None) -> Draft:
@@ -996,7 +1004,7 @@ class FileClaimResolver:
             return unchecked(f"the sentence says {word!r}: it may not state where the name is now")
         if (why := sentence_alternatives(claim.sentence, claim.path)) is not None:
             return unchecked(f"{why}: it may not mean this file alone")
-        if (why := history_doc(doc, claim.headings)) is not None:
+        if (why := self._history(doc, claim)) is not None:
             return unchecked(f"{why}: it may describe what was or what is planned")
         found, why_not = self._locate(doc, claim.path)
         if found is None:
@@ -1027,6 +1035,19 @@ class FileClaimResolver:
         )
         draft.defined_in = tuple(elsewhere)
         return draft.set("wrong_file", detail)
+
+    def _history(self, doc: str, claim: FileClaim) -> str | None:
+        """Why the doc or the section of the claim may describe what was: an ADR, whatever its status, or
+        a section ``doc_history`` gives a history or proposal role (neither applies to an agent file or a
+        doc a ``[[docs.rules]]`` entry covers, as for the other kinds), else ``history_doc``'s places."""
+        config = self.ctx.config
+        facts = self.facts(doc) if doc not in config.agent_files and config.user_rule(doc) is None else None
+        if facts is not None:
+            if is_adr(doc, facts.adr):
+                return "an ADR"
+            if (context := history_context(doc, facts, claim.line)) is not None:
+                return context.reason
+        return history_doc(doc, claim.headings)
 
     def _locate(self, doc: str, path: str) -> tuple[str | None, str]:
         """The one tracked file ``path`` names, read from the repository root, the doc's directory, a

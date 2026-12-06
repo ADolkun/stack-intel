@@ -306,27 +306,65 @@ def test_a_claim_in_a_section_about_another_host_is_not_checked(tmp_path: Path) 
 
 
 @pytest.mark.parametrize(
-    ("doc", "why"),
+    "doc",
     [
-        ("docs/adr/0007-x.md", "adr directory"),
-        ("docs/decisions/x.md", "decisions directory"),
-        ("docs/archive/x.md", "archive directory"),
+        "docs/adr/0007-x.md",
+        "docs/decisions/x.md",
+        "docs/archive/x.md",
+        "docs/plans/x.md",
+        "docs/rfcs/x.md",
     ],
 )
-def test_a_decision_record_or_archive_is_not_checked(tmp_path: Path, doc: str, why: str) -> None:
+def test_a_decision_record_or_archive_is_not_checked(tmp_path: Path, doc: str) -> None:
     result = report(tmp_path, {doc: "`resolve_workspace` lives in `app/api/accounts.py`.\n", **SOURCES})
     (ref,) = [r for r in result.docs[doc].references if r.kind == "file_claim"]
-    assert (ref.status, ref.detail) == ("not_checked", f"{why}: it may describe what was or what is planned")
+    assert ref.status == "not_checked"
+    assert "it may describe what was or what is planned" in (ref.detail or "")
 
 
-@pytest.mark.parametrize(
-    "heading", ["Context", "Background", "Changelog", "Migration guide", "Removed in 2.0", "History"]
-)
-def test_a_context_or_history_section_is_not_checked(tmp_path: Path, heading: str) -> None:
+SUPERSEDED_ADR = """\
+# 1. Workspaces
+
+Status: Superseded by 0002
+
+## Context
+
+We needed a workspace.
+
+## Decision
+
+`resolve_workspace` lives in `app/api/accounts.py`.
+"""
+
+
+def test_a_claim_in_a_superseded_adr_outside_an_adr_directory_is_not_checked(tmp_path: Path) -> None:
+    result = report(tmp_path, {"notes/0001-workspaces.md": SUPERSEDED_ADR, **SOURCES})
+    (ref,) = [r for r in result.docs["notes/0001-workspaces.md"].references if r.kind == "file_claim"]
+    assert (ref.status, ref.detail) == ("not_checked", "an ADR: it may describe what was or what is planned")
+
+
+def test_a_claim_in_an_accepted_structured_adr_is_not_checked_whatever_its_status(tmp_path: Path) -> None:
+    doc = SUPERSEDED_ADR.replace("Superseded by 0002", "Accepted")
+    result = report(tmp_path, {"notes/0001-workspaces.md": doc, **SOURCES})
+    (ref,) = [r for r in result.docs["notes/0001-workspaces.md"].references if r.kind == "file_claim"]
+    assert ref.status == "not_checked"
+    assert ref.detail is not None and ref.detail.startswith("an ADR")
+
+
+@pytest.mark.parametrize("heading", ["Breaking changes", "History", "Changelog", "Roadmap", "Planned work"])
+def test_a_history_or_planned_section_of_a_normal_doc_is_not_checked(tmp_path: Path, heading: str) -> None:
     doc = f"# Design\n\n## {heading}\n\n`resolve_workspace` lives in `app/api/accounts.py`.\n"
     (found,) = claims(tmp_path, doc)
     assert found[1] == "not_checked"
-    assert heading in (found[2] or "")
+
+
+@pytest.mark.parametrize(
+    "heading", ["Context", "Background", "Database migrations", "Deprecation policy", "Price history", "How to run it"]
+)
+def test_a_normal_how_to_section_is_checked(tmp_path: Path, heading: str) -> None:
+    doc = f"# Design\n\n## {heading}\n\n`resolve_workspace` lives in `app/api/accounts.py`.\n"
+    (found,) = claims(tmp_path, doc)
+    assert found[1] == "wrong_file"
 
 
 def test_a_claim_in_a_skill_file_may_describe_another_project(tmp_path: Path) -> None:

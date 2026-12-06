@@ -237,13 +237,12 @@ def sentence_alternatives(sentence: str, path: str) -> str | None:
     return None
 
 
+# What ``doc_history`` does not give a history role: directories of records kept as they were, and
+# sections about what is planned or only an example. ADRs and the history, changelog, breaking
+# changes and migration titles are ``doc_history``'s, which the claim resolver asks first.
 _HISTORY_DIRS = frozenset(
     {
-        "adr",
-        "adrs",
         "decision",
-        "decisions",
-        "decision-records",
         "archive",
         "archives",
         "archived",
@@ -259,23 +258,21 @@ _HISTORY_DIRS = frozenset(
         "release-notes",
     }
 )
-_HISTORY_HEADING_RE = re.compile(
-    r"context|background|problem|status|considered options?|\boptions?\b|alternatives?|pros and cons|history|historical"
-    r"|changelog|change log|release notes|breaking changes?|migrat|upgrad|renam|remov|deprecat|legacy|superseded"
-    r"|roadmap|todo|future|planned|proposal|proposed|non-goals?|example|timeline|incident|post-?mortem",
+_PLANNED_HEADING_RE = re.compile(
+    r"roadmap|todo|future|planned|proposal|proposed|non-goals?|example|timeline|incident|post-?mortem",
     re.IGNORECASE,
 )
 
 
 def history_doc(doc: str, headings: Sequence[str]) -> str | None:
-    """Why a claim in ``doc`` under ``headings`` may describe what was, or what is planned: the
-    doc sits in a decision-record, archive or plan directory, or a heading above the claim names
-    a context, a history, a migration or a proposal. None otherwise."""
+    """Why a claim in ``doc`` under ``headings`` may describe what was, or what is planned, in a
+    place ``doc_history`` has no role for: the doc sits in an archive, plan, RFC or changelog
+    directory, or a heading above the claim names a roadmap, a proposal or an example. None otherwise."""
     for part in doc.lower().split("/")[:-1]:
         if part in _HISTORY_DIRS:
             return f"{part} directory"
     for heading in headings:
-        if _HISTORY_HEADING_RE.search(heading):
+        if _PLANNED_HEADING_RE.search(heading):
             return f'the "{heading}" section'
     return None
 
