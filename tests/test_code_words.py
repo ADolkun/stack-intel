@@ -10,6 +10,7 @@ import pytest
 from stack_intel.code_words import (
     BUILTIN_WORDS,
     IMPORT_ROOTS,
+    LOCKFILE_NAMES,
     MAX_DOTTED_PARTS,
     BoundModule,
     TopLevel,
@@ -195,6 +196,8 @@ def test_non_python_bytes_tolerate_undecodable_bytes() -> None:
         ("frontend/package-lock.json", False),
         ("backend/uv.lock", False),
         ("pnpm-lock.yaml", False),
+        ("bun.lock", False),
+        ("web/bun.lockb", False),
         ("docs/guide.md", False),
         ("assets/logo.png", False),
         (".env", False),
@@ -202,6 +205,10 @@ def test_non_python_bytes_tolerate_undecodable_bytes() -> None:
 )
 def test_code_file_selection(rel: str, expected: bool) -> None:
     assert is_code_file(rel) is expected
+
+
+def test_bun_lockfiles_are_lockfiles() -> None:
+    assert {"bun.lock", "bun.lockb"} <= LOCKFILE_NAMES
 
 
 def test_builtins_are_known_words() -> None:

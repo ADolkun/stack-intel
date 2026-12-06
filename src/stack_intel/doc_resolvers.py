@@ -27,13 +27,29 @@ from stack_intel.agent_names import NO_NAMES, AgentNames
 from stack_intel.code_paths import is_under
 from stack_intel.code_words import BUILTIN_WORDS, CodeWords, ModuleBindings, bound_by_module, open_module
 from stack_intel.definition_files import Unreadable
+from stack_intel.doc_claims import (
+    STRONG_FORMS,
+    calls_at_import,
+    history_doc,
+    holds_word,
+    implicit_member,
+    is_claim_file,
+    last_identifier,
+    opens_names,
+    qualifier_open,
+    qualifiers,
+    sentence_alternatives,
+    sentence_doubt,
+)
 from stack_intel.doc_commands import PACKAGE_MANIFEST, PACKAGE_RUNNERS, UNKNOWN_DIR, CommandMention, command_directories
 from stack_intel.doc_context import other_repository
+from stack_intel.doc_history import history_context, is_adr
 from stack_intel.doc_report import Reference, RouteRow, SymbolRow
 from stack_intel.doc_rules import (
     BROKEN_STATUSES,
     CLASS_KINDS,
     FRAMEWORK_PATHS,
+    KNOWN_FILE_NAMES,
     NO_BINDINGS,
     NO_PAGES,
     WILD,
@@ -79,7 +95,7 @@ from stack_intel.doc_rules import (
     symbol_tier,
 )
 from stack_intel.make_targets import MAKEFILE_NAMES, MakeTargets, strip_dot_slash
-from stack_intel.markdown_facts import CodeSpan, DocFacts, Link, match_anchor
+from stack_intel.markdown_facts import CodeSpan, DocFacts, FileClaim, Link, match_anchor
 from stack_intel.mise_tasks import MiseFile, config_file, config_owner, file_task_names, task_dir_entry
 from stack_intel.package_manifest import Workspaces
 from stack_intel.repo_files import RepoFiles
@@ -106,6 +122,8 @@ NpmrcReader = Callable[[str], "bool | Unreadable"]
 WorkspacesReader = Callable[[str], "Workspaces | Unreadable"]
 # The `[project.scripts]` and `[project.gui-scripts]` names of a pyproject.toml.
 PyprojectReader = Callable[[str], "frozenset[str] | Unreadable"]
+# The text of a tracked file, None when it cannot be read as text.
+TextReader = Callable[[str], "str | None"]
 # The slugs of the repository's own remotes (`git_history.remote_slugs`).
 RemotesReader = Callable[[], Collection[str]]
 # Whether git has ever had a repository path in this repository (full history only).
@@ -159,6 +177,8 @@ class Draft:
     raw_text: str | None = None
     # Paths to ask `git check-ignore` about before a `missing` verdict stands.
     pending: tuple[str, ...] = field(default=())
+    # Every path a `missing` path or link was looked for at, in the order tried.
+    tried: tuple[str, ...] = field(default=())
     fix: str | None = None
 
     def set(self, status: str, detail: str | None = None, *, checked: bool | None = None) -> Draft:
@@ -249,6 +269,8 @@ class ResolutionContext:
     files_by_dir: Mapping[str, tuple[str, ...]]
     # Directory → the tracked pyproject.toml in it.
     pyprojects: Mapping[str, str]
+    # A tracked file a makefile may be generated from (configure, CMakeLists.txt, Makefile.in).
+    makefile_source: str | None
 
     @classmethod
     def build(
@@ -331,6 +353,7 @@ class ResolutionContext:
             mise_configs=definitions.mise_configs,
             mise_task_files=definitions.mise_task_files,
             files_by_dir=definitions.files_by_dir,
+            makefile_source=definitions.makefile_source,
             pyprojects=MappingProxyType(
                 {
                     posixpath.dirname(path): path
@@ -354,6 +377,37 @@ class _DefinitionFiles(NamedTuple):
     mise_configs: Mapping[str, tuple[str, ...]]
     mise_task_files: Mapping[str, tuple[str, ...]]
     files_by_dir: Mapping[str, tuple[str, ...]]
+    makefile_source: str | None
+
+
+_MAKEFILE_SOURCE_NAMES = frozenset(
+    {
+        "configure",
+        "Makevars",
+        "configure.ac",
+        "configure.in",
+        "configure.sh",
+        "autogen.sh",
+        "bootstrap",
+        "bootstrap.sh",
+        "CMakeLists.txt",
+        "meson.build",
+        "Build.PL",
+        "extconf.rb",
+        "premake4.lua",
+        "premake5.lua",
+    }
+)
+_MAKEFILE_SOURCE_PREFIXES = ("Makefile.", "makefile.", "GNUmakefile.", "Makevars.")
+_MAKEFILE_SOURCE_SUFFIXES = (".mk", ".pro", ".cmake")
+
+
+def _makefile_source(name: str) -> bool:
+    return (
+        name in _MAKEFILE_SOURCE_NAMES
+        or name.startswith(_MAKEFILE_SOURCE_PREFIXES)
+        or name.endswith(_MAKEFILE_SOURCE_SUFFIXES)
+    )
 
 
 def _definition_files(repo: RepoFiles) -> _DefinitionFiles:
@@ -365,10 +419,13 @@ def _definition_files(repo: RepoFiles) -> _DefinitionFiles:
     for path in sorted(repo.files):
         directory, name = posixpath.split(path)
         by_dir.setdefault(directory, []).append(name)
+    source: str | None = None
     # Tracked files count wherever they are: a SKIP_DIRS name such as `dist` is
     # local-only only when git does not track it.
     for path in sorted(repo.tracked):
         directory, name = posixpath.split(path)
+        if source is None and _makefile_source(name):
+            source = path
         if name in MAKEFILE_NAMES:
             current = makefiles.get(directory)
             if current is None or MAKEFILE_NAMES.index(name) < MAKEFILE_NAMES.index(posixpath.basename(current)):
@@ -382,6 +439,7 @@ def _definition_files(repo: RepoFiles) -> _DefinitionFiles:
         MappingProxyType({key: tuple(value) for key, value in configs.items()}),
         MappingProxyType({key: tuple(value) for key, value in task_files.items()}),
         MappingProxyType({key: tuple(value) for key, value in by_dir.items()}),
+        source,
     )
 
 
@@ -403,7 +461,7 @@ def mark_missing(
         return draft.set("local_only", "local-only directory, never in git")
     if example_of is not None and is_example_path(example_of):
         return draft.set("skipped", "example name", checked=False)
-    draft.pending = tuple(tries)
+    draft.pending = draft.tried = tuple(tries)
     return draft.set("missing", detail)
 
 
@@ -643,7 +701,8 @@ class PathResolver:
             _, fallback = self.classify(doc, path, False, form) if "/" in path else (None, [])
             return "doc-rel", [doc_dir, *(base for base in fallback if base != doc_dir)]
         if "/" not in path:
-            return None, []
+            # Wherever the repository has such a file: a Makefile or .nvmrc may sit in any project directory.
+            return ("other", [doc_dir]) if form == "span" and path in KNOWN_FILE_NAMES else (None, [])
         bases: list[str] = []
         cls: str | None = None
         if first in self.ctx.top:
@@ -803,7 +862,13 @@ class PathResolver:
                 if _ends_inside(expansion, sub):
                     return draft.set("not_checked", f"submodule {sub} is not checked out", checked=False)
             draft.target = expansion
-            return mark_missing(self.ctx, draft, [], f"no repository file path ends with {expansion}", example_of=path)
+            bare = path in KNOWN_FILE_NAMES
+            if bare and path in MAKEFILE_NAMES and (source := self.ctx.makefile_source) is not None:
+                return draft.set("not_checked", f"{source} may generate it", checked=False)
+            asked = [*tries, expansion] if bare else []
+            return mark_missing(
+                self.ctx, draft, asked, f"no repository file path ends with {expansion}", example_of=path
+            )
         draft.target = tries[0]
         where = (
             f"{tries[0]} does not exist"
@@ -886,6 +951,131 @@ def _join_or(items: Sequence[str]) -> str:
     if len(items) <= 1:
         return "".join(items)
     return ", ".join(items[:-1]) + " or " + items[-1]
+
+
+# ── File claims ──────────────────────────────────────────────────────────
+
+_SHOWN_DEFINITIONS = 3
+
+
+class FileClaimResolver:
+    """A doc saying a name is in a file (``FileClaim``). Only the strong wordings can fail, and
+    only on a proof: the path names one tracked Python, TypeScript or JavaScript file, the
+    name's last identifier does not occur in it as a whole word, and the file is closed
+    (``doc_claims.opens_names`` and the rules next to it list what can expose a name the file does
+    not spell). A sentence that denies the claim, puts it in the past or in a condition, offers
+    other files, or speaks of another repository, a decision record's context or a history
+    section is ``not_checked``, as is a path that is not exactly one file. Where the name is
+    defined elsewhere, the finding says where."""
+
+    def __init__(
+        self,
+        ctx: ResolutionContext,
+        texts: TextReader,
+        facts: Callable[[str], DocFacts | None],
+        remotes: RemotesReader = frozenset,
+    ) -> None:
+        self.ctx = ctx
+        self.texts = texts
+        self.facts = facts
+        self.remotes = remotes
+
+    def claim(self, doc: str, claim: FileClaim, external_host: str | None = None) -> Draft:
+        last = last_identifier(claim.name)
+        draft = Draft(doc, claim.line, "file_claim", claim.text, claim.context, target=f"{claim.path}::{last}")
+
+        def unchecked(reason: str) -> Draft:
+            return draft.set("not_checked", reason, checked=False)
+
+        if claim.form not in STRONG_FORMS:
+            return unchecked(
+                'only a node id (path::name) or "lives in" / "defined in" / "declared in" says where a name is'
+            )
+        mention = SymbolMention(claim.name, claim.name.replace("::", "."), False, False)
+        if is_placeholder_path(claim.path) or has_glob(claim.path):
+            return draft.set("skipped", "placeholder", checked=False)
+        if is_example_path(claim.path) or is_example_symbol(mention):
+            return draft.set("skipped", "example name", checked=False)
+        if external_host is not None:
+            return unchecked(f"the section shows requests to {external_host}")
+        if claim.links_before and other_repository("", claim.links_before, self.remotes):
+            return unchecked("the sentence links to another repository")
+        if (word := sentence_doubt(claim.sentence)) is not None:
+            return unchecked(f"the sentence says {word!r}: it may not state where the name is now")
+        if (why := sentence_alternatives(claim.sentence, claim.path)) is not None:
+            return unchecked(f"{why}: it may not mean this file alone")
+        if (why := self._history(doc, claim)) is not None:
+            return unchecked(f"{why}: it may describe what was or what is planned")
+        found, why_not = self._locate(doc, claim.path)
+        if found is None:
+            return unchecked(why_not)
+        if last in {posixpath.splitext(part)[0] for part in found.split("/")}:
+            return unchecked(f"{last} is a module or package name, which its file need not spell out")
+        if not is_claim_file(found):
+            return unchecked("only the names in a Python, TypeScript or JavaScript file are checked")
+        if found not in self.ctx.repo.tracked:
+            return unchecked(f"{found} is not tracked")
+        text = self.texts(found)
+        if text is None:
+            return unchecked(f"{found} cannot be read as text")
+        draft.target = f"{found}::{last}"
+        if holds_word(text, last):
+            return draft.set("ok", f"{found} mentions {last}")
+        detail = f"{found} does not contain {last}"
+        closed_by = (
+            opens_names(found, text),
+            calls_at_import(found, text) if claim.form == "node_id" and found.endswith((".py", ".pyi")) else None,
+            f"every class or module has {last} without spelling it" if implicit_member(claim.name) else None,
+            qualifier_open(found, text, qualifiers(claim.name)),
+        )
+        if (why := next((reason for reason in closed_by if reason is not None), None)) is not None:
+            return unchecked(why)
+        elsewhere = sorted(
+            {row.location for row in self.ctx.by_name.get(last, ()) if row.scope != "local" and row.file != found}
+        )
+        draft.defined_in = tuple(elsewhere)
+        return draft.set("wrong_file", detail)
+
+    def _history(self, doc: str, claim: FileClaim) -> str | None:
+        """Why the doc or the section of the claim may describe what was, what is planned or an option: an
+        ADR, whatever its status, or a section ``doc_history`` gives a history or proposal role (neither
+        applies to an agent file or a doc a ``[[docs.rules]]`` entry covers, as for the other kinds), else
+        ``history_doc``'s directories and headings, which apply to every doc."""
+        config = self.ctx.config
+        facts = self.facts(doc) if doc not in config.agent_files and config.user_rule(doc) is None else None
+        if facts is not None:
+            if is_adr(doc, facts.adr):
+                return "an ADR"
+            if (context := history_context(doc, facts, claim.line)) is not None:
+                return context.reason
+        return history_doc(doc, claim.headings)
+
+    def _locate(self, doc: str, path: str) -> tuple[str | None, str]:
+        """The one tracked file ``path`` names, read from the repository root, the doc's directory, a
+        path root or the doc's skill, or as the end of a longer path; else None and why. Two
+        files that fit are no file."""
+        repo = self.ctx.repo
+        config = self.ctx.config
+        skill = config.skill_dir(doc)
+        bases = ["", posixpath.dirname(doc), *(root.prefix for root in config.path_roots), *([skill] if skill else [])]
+        wanted = path.rstrip("/")
+        base = posixpath.basename(wanted)
+        found = {full for start in dict.fromkeys(bases) if (full := _repo_path(posixpath.join(start, wanted)))}
+        found.update(
+            candidate
+            for candidate in self.ctx.by_basename.get(base, ())
+            if candidate == wanted or candidate.endswith("/" + wanted)
+        )
+        files = found & repo.files
+        dirs = found & repo.dirs
+        if path.endswith("/") or (dirs and not files):
+            return None, f"{path} is a directory"
+        if len(files) > 1:
+            shown = ", ".join(sorted(files)[:2])
+            return None, f"{len(files)} files fit {path} ({shown} …)"
+        if not files:
+            return None, f"no file {path} (the path check reports it)"
+        return next(iter(files)), ""
 
 
 # ── Routes ───────────────────────────────────────────────────────────────

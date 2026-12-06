@@ -969,7 +969,8 @@ def _fits(mention: Sequence[str], fragment: Sequence[str], start: int, param: st
 
 
 def _display(impact: Impact) -> str:
-    return impact.text if impact.kind in ("route", "link") else f"`{impact.text}`"
+    written = impact.kind in ("route", "link") or (impact.kind == "file_claim" and impact.text.startswith("`"))
+    return impact.text if written else f"`{impact.text}`"
 
 
 def text_lines(report: ImpactReport) -> list[str]:

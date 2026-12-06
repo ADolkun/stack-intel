@@ -375,6 +375,25 @@ def test_every_fact_of_this_repository_is_stored_and_reads_back_equal(path: Path
     assert (warm.hits, warm.misses) == (3 * len(sources) + len(docs), 0)
 
 
+def test_markdown_facts_with_file_claims_read_back_equal(path: Path, tmp_path: Path) -> None:
+    doc = tmp_path / "a.md"
+    doc.write_text(
+        "# Layout\n\n`Settings` is defined in `./app/config.py`, e.g. here.\n\n"
+        "See `app/x.py::test_a` and [infra](https://github.com/acme/infra): `Box` (`web/box.ts`).\n\n"
+        "```sh\nmake lint\n```\n",
+        encoding="utf-8",
+    )
+    expected, _, _ = markdown_facts.read_doc_facts(doc, "a.md")
+    assert expected is not None
+    assert {claim.form for claim in expected.file_claims} >= {"lives_in", "node_id", "parens"}
+    cold = open_store(path)
+    assert markdown_facts.read_doc_facts(doc, "a.md", store=cold)[0] == expected
+    cold.close()
+    warm = open_store(path)
+    assert markdown_facts.read_doc_facts(doc, "a.md", store=warm)[0] == expected
+    assert (warm.hits, warm.misses) == (1, 0)
+
+
 SUPERSEDED_ADR = """\
 # Ledger sync
 

@@ -250,9 +250,10 @@ def test_a_skill_path_missing_from_every_base_is_still_missing(tmp_path: Path) -
     assert out == [
         f"{GUIDE}:1: stale path: ./scripts/gone.py (not found under .claude/skills/x/, "
         ".claude/skills/x/references/ or the repository root). "
-        "Fix: remove the mention, or restore .claude/skills/x/scripts/gone.py",
+        "Fix: remove the mention, or restore .claude/skills/x/scripts/gone.py "
+        "(the check also tried .claude/skills/x/references/scripts/gone.py, scripts/gone.py)",
         f"{GUIDE}:1: stale path: scripts/gone.py (not found under .claude/skills/x/ or the repository root). "
-        "Fix: remove the mention, or restore .claude/skills/x/scripts/gone.py",
+        "Fix: remove the mention, or restore .claude/skills/x/scripts/gone.py (the check also tried scripts/gone.py)",
     ]
 
 

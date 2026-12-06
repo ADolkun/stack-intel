@@ -115,6 +115,7 @@ class FixBuilder:
             ("route", "unmounted"): self._unmounted,
             ("route", "ambiguous"): self._ambiguous,
             ("symbol", "missing"): self._symbol,
+            ("file_claim", "wrong_file"): self._wrong_file,
             ("command", "missing"): self._command,
             ("region", "stale"): lambda draft: draft.fix or DEFAULT_STALE_FIX,
             ("region", "invalid_region"): lambda draft: draft.fix or "fix or delete the marker",
@@ -186,6 +187,9 @@ class FixBuilder:
             return (
                 f"the only tracked {base} is {self._written_path(draft, same[0])}; check, then point the mention there"
             )
+        if elsewhere := [tried for tried in dict.fromkeys(draft.tried) if tried != path]:
+            also = ", ".join(elsewhere)
+            return f"remove the mention, or restore {path} (the check also tried {also})"
         return f"remove the mention, or restore {path}"
 
     def _candidates(self, draft: Draft, path: str) -> list[str]:
@@ -363,6 +367,15 @@ class FixBuilder:
         if names:
             return f"did you mean {' or '.join(names)}?"
         return _REMOVE_OR_IGNORE
+
+    @staticmethod
+    def _wrong_file(draft: Draft) -> str:
+        path, _, name = (draft.target or "").rpartition("::")
+        if draft.defined_in:
+            shown = ", ".join(draft.defined_in[:_SHOWN_CANDIDATES])
+            more = len(draft.defined_in) - _SHOWN_CANDIDATES
+            return f"{name} is defined in {shown}{f' and {more} more' if more > 0 else ''}; point the mention there"
+        return f"{path} does not contain {name}; name the file that holds it, or remove the mention"
 
     def _command(self, draft: Draft) -> str:
         mention = next(iter(command_mentions(draft.text)), None)

@@ -67,7 +67,16 @@ CODE_SUFFIXES: tuple[str, ...] = (
 CODE_FILE_NAMES = frozenset({".env.example"})
 CODE_FILE_PREFIXES: tuple[str, ...] = ("Dockerfile",)
 LOCKFILE_NAMES = frozenset(
-    {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "uv.lock", "poetry.lock"}
+    {
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "uv.lock",
+        "poetry.lock",
+        "bun.lock",
+        "bun.lockb",
+    }
 )
 
 BUILTIN_WORDS: frozenset[str] = frozenset(dir(builtins))
