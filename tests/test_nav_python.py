@@ -593,7 +593,7 @@ def test_a_plain_name_means_the_module_level_definition_and_file_hint_narrows(
 def test_an_unknown_name_is_not_found(ask: Callable[..., nav.NavAnswer]) -> None:
     answer = ask("no_such_name")
     assert answer.status == "not_found" and answer.requests == 0
-    assert text_of(answer) == "No Python definition of 'no_such_name' found."
+    assert text_of(answer) == "No definition of 'no_such_name' found."
 
 
 # ── Limits and budgets ───────────────────────────────────────────────────

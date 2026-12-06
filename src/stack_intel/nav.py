@@ -1,7 +1,7 @@
 """The answer of a navigation question: where a name is used, who calls it, what a rename touches.
 
-An engine (``nav_python`` runs ``ty``) proves sites; this module holds what every engine's answer
-has in common:
+An engine (``nav_python`` runs ``ty``, ``nav_ts`` the TypeScript helper) proves sites; this module
+holds what every engine's answer has in common:
 
 - ``NavAnswer``: the target, the proven sites, and a ``Residual`` for every other place that
   spells the name, so nothing is dropped;
@@ -54,12 +54,17 @@ Reason = Literal[
     "calls_unread",
     "another_definition",
     "possible_override",
+    # Another definition in a test file that replaces the definition's module with a mock.
+    "module_mock",
     "string",
     "engine",
     "syntax_error",
     "encoding",
     "symlink",
     "notebook",
+    # A source file no project of the engine includes, and a file kind the engine does not read.
+    "no_project",
+    "unsupported_file",
     "engine_error",
     "too_common",
 ]
@@ -108,6 +113,8 @@ class Site:
     role: Role = "other code"
     # Inside a string literal, as an annotation written in quotes is.
     in_string: bool = False
+    # The name written there when it is another one: the local name of `import { api as accountsApi }`.
+    alias: str = ""
 
 
 @dataclass(frozen=True)
@@ -137,7 +144,8 @@ class NavAnswer:
     every identifier that spells the name in the files git lists, the definition included.
     ``unlisted`` counts engine sites in files git does not list, and ``engine_added`` the proven
     sites the engine's reference list lacked but its definition lookup gave. ``unread`` are the files
-    that could not be read, so nobody knows whether they spell the name."""
+    that could not be read, so nobody knows whether they spell the name. ``unchecked`` says what else
+    the engine could not look at, where no site can be named."""
 
     name: str
     view: View
@@ -156,6 +164,7 @@ class NavAnswer:
     unlisted: int = 0
     engine_added: int = 0
     unread: tuple[str, ...] = ()
+    unchecked: tuple[str, ...] = ()
     cause: Cause | None = None
     detail: str = ""
     fix: str = ""
@@ -166,10 +175,10 @@ class NavAnswer:
 
     @property
     def proven_identifiers(self) -> int:
-        """Proven sites written as identifiers, the definition included."""
+        """Proven sites written as identifiers that spell the name, the definition included."""
         if self.status != "proven":
             return 0
-        return 1 + sum(1 for site in self.sites if not site.in_string)
+        return 1 + sum(1 for site in self.sites if not site.in_string and not site.alias)
 
     def residual_count(self, status: ResidualStatus) -> int:
         return sum(len(r.sites) for r in self.residuals if r.status == status and r.reason != "string")
@@ -204,6 +213,7 @@ def failure(
     strings: Iterable[Site],
     comments: int,
     unread: Iterable[str] = (),
+    unchecked: Iterable[str] = (),
     requests: int = 0,
 ) -> NavAnswer:
     """The answer when the engine could not be trusted or did not answer: every identifier that
@@ -222,6 +232,7 @@ def failure(
         identifier_sites=len(spelled),
         comments=comments,
         unread=tuple(unread),
+        unchecked=tuple(unchecked),
         cause=cause,
         detail=detail,
         fix=fix,
@@ -276,7 +287,7 @@ def _limit(value: str) -> int | None:
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("name", help='a Python name: "current_user", "Store.call"')
+    parser.add_argument("name", help='a Python or TypeScript name: "current_user", "Store.call", "accounts.list"')
     parser.add_argument("--callers", action="store_true", help="who calls it, instead of where it is used")
     parser.add_argument("--at", metavar="PATH:LINE", help="the line of its definition or of one use; picks the symbol")
     parser.add_argument("--file-hint", metavar="GLOB", help="part of the path of the file that defines it")

@@ -1635,30 +1635,87 @@ class AnalysisRuntime:
     def symbol_refs(
         self, name: str, *, view: nav.View, at: str | None, file_hint: str | None, side: str
     ) -> nav.NavAnswer:
-        """Where the Python name is used or who calls it (`nav_python.navigate`). The lock is held
-        for the index lookup and released before the engine starts, which can run to its deadline."""
-        from stack_intel import nav_python, symbol_resolve
+        """Where the name is used or who calls it: `nav_python.navigate` for a Python definition,
+        `nav_ts.navigate` for a TypeScript one. With ``side="both"`` a name both languages define is
+        ambiguous until ``at``, ``file_hint`` or ``side`` picks one. The lock is held for the index
+        lookup and released before the engine starts, which can run to its deadline."""
+        from stack_intel import nav_python, nav_ts, symbol_resolve
+
+        owner, leaf = nav.split_name(name)
+        problems: list[Any] = []
+        python: list[nav.Candidate] = []
+        typescript: list[nav.Candidate] = []
+        owners: list[nav.Candidate] = []
+        toolchain: Toolchain | None = None
+
+        def candidates(found: Any) -> list[nav.Candidate]:
+            problems.extend(found.problems)
+            return [
+                nav.Candidate(c.file, c.start_line, c.kind, c.scope, c.container, c.signature) for c in found.candidates
+            ]
+
+        def narrowed(options: Sequence[nav.Candidate], of: str | None) -> list[nav.Candidate]:
+            hinted = [c for c in options if not file_hint or symbol_resolve.file_hint_matches(c.file, file_hint)]
+            return nav.narrow(hinted, of)
 
         with self._lock, one_listing():
             config = self.config("symbol_refs")
             searched, _ = symbol_resolve.configured_side(config, side)
-            if searched == "frontend":
-                return nav.NavAnswer(name=name, view=view, status="not_found")
             index = self._symbol_index(config)
             visible = self._repo_files("symbol_refs").files
             with self._step("symbol_refs", STEP_RESOLVE_SYMBOL):
-                found = index.resolve(nav.split_name(name)[1], side="backend")
-        candidates = [
-            nav.Candidate(c.file, c.start_line, c.kind, c.scope, c.container, c.signature) for c in found.candidates
-        ]
-        unparsed = {p.file for p in found.problems if p.kind == "parse_failed" and p.file is not None}
+                if searched != "frontend":
+                    python = candidates(index.resolve(leaf, side="backend"))
+                if searched != "backend":
+                    toolchain = self.toolchain()
+                    try:
+                        typescript = candidates(index.resolve(leaf, side="frontend"))
+                        # The index holds no property of an interface: the owner is asked for it.
+                        if owner is not None and not narrowed(typescript, owner):
+                            owners = candidates(index.resolve(nav.split_name(owner)[1], side="frontend"))
+                    except ToolchainUnavailable:
+                        # `nav_ts` answers for a missing toolchain: not proven, with the sites that spell the name.
+                        pass
+                    except ts_bridge.HelperError as exc:
+                        raise self._helper_failed("symbol_refs", exc) from exc
+        frontend = config.frontend
+        in_python = narrowed(python, owner)
+        in_typescript = narrowed(typescript, owner) or narrowed(owners, nav.split_name(owner or "")[0])
+        place = nav.parse_at(at) if at is not None else None
+        if frontend is None or toolchain is None:
+            use_typescript = False
+        elif searched == "frontend":
+            use_typescript = True
+        elif place is not None:
+            use_typescript = place[0].endswith(code_paths.TS_SUFFIXES)
+        elif in_python and in_typescript:
+            return nav.NavAnswer(name=name, view=view, status="ambiguous", candidates=(*in_python, *in_typescript))
+        else:
+            # Without a toolchain the index holds no TypeScript definition, and the name may still be one.
+            use_typescript = bool(in_typescript) or (not in_python and not toolchain.available)
+        unparsed = {p.file for p in problems if p.kind == "parse_failed" and p.file is not None}
         with self._step("symbol_refs", STEP_NAVIGATE):
-            answer = nav_python.navigate(
-                self.repo_root, name, candidates, visible, unparsed, view=view, at=at, file_hint=file_hint
-            )
+            if use_typescript and frontend is not None and toolchain is not None:
+                answer = nav_ts.navigate(
+                    self.repo_root,
+                    name,
+                    typescript,
+                    owners,
+                    visible,
+                    toolchain=toolchain,
+                    frontend_root=frontend.root,
+                    tsconfig=frontend.tsconfig,
+                    view=view,
+                    at=at,
+                    file_hint=file_hint,
+                )
+            else:
+                answer = nav_python.navigate(
+                    self.repo_root, name, python, visible, unparsed, view=view, at=at, file_hint=file_hint
+                )
         # A file that does not parse is in the answer as not checked when it spells the name, and
         # says nothing about it otherwise.
-        kept = tuple(p for p in found.problems if p.kind != "parse_failed")
+        kept = tuple(p for p in problems if p.kind != "parse_failed")
         return dataclasses.replace(answer, problems=kept)
 
     def navigation_status(self) -> dict[str, Any]:

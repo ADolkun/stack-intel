@@ -54,8 +54,8 @@ def test_the_first_lines_map_questions_to_tools_and_say_what_stays_with_lsp() ->
     text = mcp_server.mcp.instructions or ""
     assert text.splitlines()[0] == "Call these by exact name:"
     assert "- Frontend call to handler, orphan routes: `route_match`, `route_unmatched`." in text
-    assert "References, callers, rename impact, types, errors (TypeScript): LSP." in text
-    assert "Other languages, installed packages: LSP." in text
+    assert "(Python or TypeScript, repository files): `symbol_resolve`, `symbol_refs`." in text
+    assert "- Rename impact, types, errors, other languages, installed packages: LSP." in text
 
 
 def test_set_instructions_replaces_what_the_client_receives(restore_instructions: None) -> None:
