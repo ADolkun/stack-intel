@@ -224,7 +224,7 @@ The first line names the definition the answer is about: with `at` on a line of 
 | --- | --- |
 | `not proven: N sites where the receiver has no known type` | an attribute (`value.name`) for which the engine knows no definition: the value is untyped, such as an untyped pytest fixture |
 | `not proven: N sites the engine names no definition for` | any other identifier without a definition, such as the capture of a `case name:` |
-| `not proven: N sites that may be this or another definition` | the engine names several definitions there, this one among them: a use after a redefinition, an overloaded function or a property with a setter, a name imported in a `try` and defined in its `except`, a name two star imports bring, a receiver typed `A \| B` |
+| `not proven: N sites that may be this or another definition` | the engine names several definitions there, this one among them: a use after a redefinition, a name imported in a `try` and defined in its `except`, a name two star imports bring, a receiver typed `A \| B`. The overloads of a function and the accessors of a property are one definition, not several |
 | `not proven: N sites the engine lists and defines elsewhere` | in the engine's references, and its definition lookup there names another definition or none |
 | `possible overrides: N sites of … in other classes` | when the name is a method: the same-named methods of other classes and their uses. One of them may override this method or implement the same Protocol, and stack-intel does not tell which, so renaming one may break the other. Each class is named with its count, then the sites |
 | `other definitions: N sites of another …` | belongs to another definition of the same name (a nested function that shadows it, a module of the same name, a definition outside the repository), named with its count, then the sites |
@@ -244,7 +244,7 @@ Every answer is counted before it is returned: proven + other definitions + not 
 
 A site is proven only when the engine lists it as a reference and its definition lookup there names this definition and no other, or when the lookup alone does. `complete` in JSON is true only when every place that spells the name is a proven reference: any line of the table above, a string that mentions the name included, makes it false.
 
-**When the engine cannot be trusted** the answer proves nothing. Its first line is `not proven: <cause>: <what happened>. Fix: <fix>.`, and it lists every identifier that spells the name as not proven. In JSON `status` is `not_proven`, `cause` is the code, and `complete` is `false`. The fix says to run the call again only where a second run can differ.
+**When the engine cannot be trusted** the answer proves nothing. Its first line is `not proven: <cause>: <what happened>. Fix: <fix>.`, and it lists every identifier that spells the name as not proven, with any site the engine named where the scan found no such name, so the list is never shorter than what either side saw. In JSON `status` is `not_proven`, `cause` is the code, and `complete` is `false`. The fix says to run the call again only where a second run can differ.
 
 | `cause` | When |
 | --- | --- |

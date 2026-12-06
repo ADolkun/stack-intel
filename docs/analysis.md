@@ -212,7 +212,7 @@ A class matches a Protocol when it names it as a base, or when every member the 
 
 **The engine.** `ty` is a dependency of the package, pinned to one exact version (`nav_python.TESTED_TY`), and the binary that runs is the one installed beside stack-intel, never one on `PATH`, so a repository's own ty does not answer. Each call:
 
-1. reads every git-visible Python file, stub (`.pyi`) and notebook, and tokenizes the Python files and stubs that spell the name: identifiers, string literals and comments are told apart;
+1. reads every git-visible Python file (`.py`, `.pyw`), stub (`.pyi`), script (a file without an extension whose first line is a Python shebang) and notebook, and tokenizes those that spell the name, apart from notebooks: identifiers, string literals and comments are told apart. An identifier is compared in its NFKC form, as Python reads it, so `ﬁnd` written with a ligature is `find`;
 2. starts `ty server` in the repository root, without the environment variables that would point it at another Python environment (below), and checks its `initialize` reply: the tested version, the references, call-hierarchy and definition capabilities, and a UTF-32 or UTF-16 position encoding;
 3. asks for the references of the definition, which must contain the definition itself;
 4. asks for the definition of every identifier, in the references or not: it belongs to this definition alone, to this one and others, to another, or to none the engine knows;
@@ -221,7 +221,9 @@ A class matches a Protocol when it names it as a base, or when every member the 
 
 **What "proven" means.** A site is listed as a reference only when ty names the asked definition, and no other, as the definition of the name written there, in a git-visible UTF-8 file that parses. ty's reference list alone is not enough: it holds a use after a redefinition for each of the definitions, a call on a value of two classes for the method of each, and every use of an overloaded function for each overload. Everything else that spells the name is listed with its reason (see [`symbol_refs`](tools.md#symbol_refs)). A failed check in steps 2, 3 or 5, a crash, an error reply or the 10 s deadline gives the same answer shape: nothing proven, every spelled site listed. A partial list is never shown as complete.
 
-**One deadline.** The 10 s cover the scan, the wait for one of four engine slots, and the engine. A scan that the deadline stops lists what it read and says `scanned N of M files`.
+**One definition under several `def`s.** The `@overload` signatures of a function with its implementation, and a property with its `@name.setter`, `.getter` and `.deleter`, are one definition: the name alone picks it, and a site ty attributes only to those functions is proven. The decorators of the same-named functions of one block decide this and nothing else, so two plain functions of one name stay two definitions.
+
+**One deadline.** The 10 s cover the scan, the wait for one of four engine slots, the engine, and stack-intel's own work on the replies. A scan that the deadline stops lists what it read and says `scanned N of M files`. A failure may take up to 0.3 s more to list the spelled sites, and says how many it left out when that is not enough.
 
 **Lines and columns.** Positions are counted as LSP counts them: a line ends at `\r\n`, `\n` or `\r` (and not at a form feed), and ty counts a byte order mark as the first character of line 1, which stack-intel's own columns leave out.
 
@@ -241,7 +243,9 @@ A class matches a Protocol when it names it as a base, or when every member the 
 - A file that does not parse on the running Python is never a source of proven sites, even where ty recovers from the error.
 - A site is asked by position, so a name ty cannot type (an untyped parameter, a pytest fixture) is `not proven`, not a reference.
 - A name written more than 5,000 times is counted past that, not asked.
-- An overloaded function, a property with a setter, and a name defined twice in one scope have several definitions at every use, so their uses are `not proven`.
+- A name defined twice in one scope by plain functions, or imported and then defined, has several definitions at every use, so its uses are `not proven`.
+- A name rebound through `global` inside a function (`def swap(): global handler; handler = other`) keeps its uses proven for the original definition, because ty names that one alone. A rename stays consistent; what the name holds at run time is not what the answer says.
+- A script is asked by position like any file; ty does not list its sites among the references by itself, so they show as `engine disagreed: N sites added from definition lookups`.
 - A method's override in a subclass and an unrelated method of the same name are both `possible overrides`.
 - The scan reads every file that holds the name's bytes on each call; nothing of it is cached.
 
