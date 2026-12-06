@@ -375,6 +375,43 @@ def test_every_fact_of_this_repository_is_stored_and_reads_back_equal(path: Path
     assert (warm.hits, warm.misses) == (3 * len(sources) + len(docs), 0)
 
 
+SUPERSEDED_ADR = """\
+# Ledger sync
+
+Status: Superseded
+
+## Context
+
+The ledger synced nightly.
+
+## Decision
+
+Sync on write.
+"""
+
+
+def test_adr_marks_and_a_type_alias_binding_are_stored_and_read_back_equal(path: Path, tmp_path: Path) -> None:
+    doc = tmp_path / "ledger-decision.md"
+    doc.write_text(SUPERSEDED_ADR, encoding="utf-8")
+
+    def read(store: FactStore) -> list:
+        return [
+            code_words.code_words_from_bytes("mods/kinds.py", b"type RowId = int\n", store=store),
+            markdown_facts.read_doc_facts(doc, "docs/ledger-decision.md", store=store),
+        ]
+
+    expected = read(NO_STORE)
+    (words, _), (facts, _, _) = expected
+    assert words.top is not None and "RowId" in words.top.names
+    assert (facts.adr.structured, facts.adr.status) == (True, "superseded")
+    cold = open_store(path)
+    assert read(cold) == expected
+    cold.close()
+    warm = open_store(path)
+    assert read(warm) == expected
+    assert (warm.hits, warm.misses) == (2, 0)
+
+
 @pytest.mark.parametrize(
     "stored",
     [{}, [], ["a"], ["a", [["x", "3"]], [], [], False], ["z", [], [], [], False], ["a", [], [], [], False, 1], "text"],

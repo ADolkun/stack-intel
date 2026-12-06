@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fact_cache_repo import BACKEND_LAYOUT, EXTRA, ITEMS, MAIN, TOOL, Checkout, git, make_checkout, run_check
+from fact_cache_repo import BACKEND_LAYOUT, EXTRA, FILES, ITEMS, MAIN, TOOL, Checkout, git, make_checkout, run_check
 from fixture_repo import hermetic_git
 from mcp_fixtures import CONFIG_FILE
 
@@ -741,3 +741,84 @@ def test_the_real_helpers_facts_are_stored_in_that_fixture(beside: Checkout) -> 
     beside.check()
     stored = "ts_facts.file_facts" in stored_extractors()
     assert stored == (beside.toolchain is not None)
+
+
+# ── Removed names and history ────────────────────────────────────────────
+
+
+LEDGER = """\
+def sync_ledger():
+    return None
+
+
+def keep_ledger():
+    return None
+"""
+LEDGER_WITHOUT_SYNC = LEDGER.replace("def sync_ledger():\n    return None\n\n\n", "")
+HOWTO = "docs/howto.md"
+DECISION = "docs/ledger-decision.md"
+HISTORY_FILES = {
+    **FILES,
+    "docs/README.md": FILES["docs/README.md"] + "- [How to](howto.md)\n- [Decision](ledger-decision.md)\n",
+    "tools/__init__.py": "",
+    "tools/ledger.py": LEDGER,
+    "tools/kinds.py": "type RowId = int\n",
+    HOWTO: "# How to\n\nCall `sync_ledger` once a day. Rows are keyed by `tools.kinds.RowId`.\n",
+    DECISION: (
+        "# Ledger sync\n\nStatus: Superseded\n\n## Context\n\n`sync_ledger` ran nightly.\n\n"
+        "## Decision\n\nSync on write.\n"
+    ),
+}
+
+
+@pytest.fixture
+def history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Checkout:
+    """A first commit defines ``sync_ledger``, which a how-to and a
+    superseded ADR name; ``remove_sync`` commits its removal."""
+    hermetic_git(monkeypatch, tmp_path / "home")
+    checkout = make_checkout(tmp_path / "repo", monkeypatch, HISTORY_FILES, layout=BACKEND_LAYOUT)
+    git(checkout.root, "commit", "-q", "-m", "first")
+    return checkout
+
+
+def remove_sync(checkout: Checkout) -> None:
+    checkout.write("tools/ledger.py", LEDGER_WITHOUT_SYNC)
+    git(checkout.root, "commit", "-q", "-a", "-m", "remove sync_ledger")
+
+
+def symbol_refs(report: Any, doc: str) -> dict[str, tuple[str, str | None, str | None]]:
+    return {ref.text: (ref.status, ref.detail, ref.fix) for ref in report.docs[doc].references if ref.kind == "symbol"}
+
+
+def test_after_a_commit_removes_a_definition_the_warm_report_is_the_uncached_one(history: Checkout) -> None:
+    before = history.check()
+    remove_sync(history)
+    after = history.check()
+    reference = history.uncached()
+    assert (after.code, after.out) == (reference.code, reference.out), after.err
+    assert after.out != before.out
+    assert findings(after) == findings(before)
+    assert history.check().out == reference.out
+    with history.process() as server:
+        assert run_check(server).out == reference.out
+
+
+@pytest.mark.parametrize("docs", [[HOWTO], [DECISION], [HOWTO, DECISION]], ids=str)
+def test_a_scoped_report_gives_each_doc_the_full_reports_removal_hints_and_roles(
+    history: Checkout, docs: list[str]
+) -> None:
+    remove_sync(history)
+    with history.process(store=False) as runtime:
+        full = runtime.get_doc_report().report
+    how_to, decision = symbol_refs(full, HOWTO), symbol_refs(full, DECISION)
+    assert how_to["sync_ledger"][0] == "unresolved"
+    assert str(how_to["sync_ledger"][2]).startswith("git shows a definition of sync_ledger removed in ")
+    assert how_to["tools.kinds.RowId"][0] == "ok"
+    assert decision["sync_ledger"][0] == "historical"
+    assert str(decision["sync_ledger"][1]).startswith("git shows a definition of sync_ledger removed in ")
+    for store in (False, True, True):
+        with history.process(store=store) as runtime:
+            scoped = runtime.get_doc_report(docs).report
+        assert set(scoped.docs) == set(docs)
+        for doc in docs:
+            assert scoped.docs[doc] == full.docs[doc]

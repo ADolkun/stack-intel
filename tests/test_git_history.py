@@ -400,6 +400,30 @@ def test_a_cut_short_pass_keeps_what_it_found_and_is_not_paid_for_again_at_the_s
     assert len(runs) == 2
 
 
+def test_a_capped_search_stops_at_its_cap_and_is_tried_once_per_head(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(repo, "a.py", "def early():\n    pass\n")
+    _commit(repo)
+    runs: list[list[str]] = []
+    _stall(monkeypatch, runs)
+    cache = tmp_path / "cache"
+    groups = [["*.py"], ["*.js"]]
+    reader = git_history.HistoryReader(repo, cache_dir=cache, budget=git_history.Budget(30.0))
+    started = time.monotonic()
+    reader.find_removed(["early", "other"], groups, seconds=0.5)
+    assert time.monotonic() - started < 5
+    assert (reader.removed("early") is not None, len(runs)) == (True, 1)
+    assert not reader.budget.expired
+    again = git_history.HistoryReader(repo, cache_dir=cache, budget=git_history.Budget(30.0))
+    again.find_removed(["early", "other"], groups, seconds=0.5)
+    assert (again.removed("early") is not None, len(runs)) == (True, 1)
+    _put(repo, "a.py", "def early():\n    pass\n# more\n")
+    _commit(repo, "next head")
+    git_history.HistoryReader(repo, cache_dir=cache).find_removed(["other"], groups, seconds=0.5)
+    assert len(runs) == 2
+
+
 def test_the_scan_never_runs_a_text_conversion_or_an_external_diff(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _put(repo, "a.py", "def x():\n    pass\n")
     _commit(repo)
