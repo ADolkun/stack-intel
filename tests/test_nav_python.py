@@ -14,6 +14,8 @@ import re
 import shutil
 import statistics
 import subprocess
+import sys
+import threading
 import time
 import tomllib
 from collections.abc import Callable
@@ -51,15 +53,26 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return nav_fixture.build(tmp_path / "repo").resolve()
 
 
-@pytest.fixture
-def ask(repo: Path) -> Callable[..., nav.NavAnswer]:
-    runtime = AnalysisRuntime(repo, ConfigFile.locate(repo), [])
+def asker(root: Path) -> Callable[..., nav.NavAnswer]:
+    runtime = AnalysisRuntime(root, ConfigFile.locate(root), [])
 
     def answer(name: str, view: nav.View = "references", **arguments: Any) -> nav.NavAnswer:
         arguments = {"at": None, "file_hint": None, "side": "both", **arguments}
         return runtime.symbol_refs(name, view=view, **arguments)
 
     return answer
+
+
+@pytest.fixture
+def ask(repo: Path) -> Callable[..., nav.NavAnswer]:
+    return asker(repo)
+
+
+@pytest.fixture
+def case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Path]:
+    """Builds the repository of one group of ``nav_fixture.CASES``."""
+    hermetic_git(monkeypatch, tmp_path / "home")
+    return lambda group: nav_fixture.build(tmp_path / group, nav_fixture.CASES[group]).resolve()
 
 
 def real_engine() -> list[str]:
@@ -86,6 +99,12 @@ def residual(answer: nav.NavAnswer, status: str, reason: str) -> Sites:
 
 def text_of(answer: nav.NavAnswer, limit: int | None = nav.DEFAULT_FILES, budget: int | None = None) -> str:
     return presenters.navigation(queries.symbol_refs(answer, limit=limit), budget=budget).text
+
+
+def location(file: Path, line: int, character: int, length: int = 1) -> dict[str, Any]:
+    """An LSP ``Location`` of ``length`` characters; ``line`` and ``character`` are 0-based."""
+    end = {"line": line, "character": character + length}
+    return {"uri": file.as_uri(), "range": {"start": {"line": line, "character": character}, "end": end}}
 
 
 def children() -> list[int]:
@@ -151,23 +170,22 @@ def test_a_name_shadowed_in_a_nested_scope_and_a_method_of_the_same_name_are_oth
 
 def test_a_method_on_a_typed_receiver_an_untyped_fixture_and_another_class(ask: Callable[..., nav.NavAnswer]) -> None:
     answer = ask("Basket.total")
-    # `either.py` calls it on a value that is a Basket or a Ledger: the engine lists the site for both.
-    assert lines(answer.sites) == {("shop/typed.py", 5), ("shop/classes.py", 14), ("shop/either.py", 5)}
+    assert lines(answer.sites) == {("shop/typed.py", 5), ("shop/classes.py", 14)}
     assert residual(answer, "not_proven", "unknown_receiver") == {("tests/test_basket.py", 2)}
-    assert residual(answer, "other_definition", "another_definition") == {("shop/pricing.py", 20), ("shop/typed.py", 9)}
+    assert residual(answer, "other_definition", "possible_override") == {("shop/pricing.py", 20), ("shop/typed.py", 9)}
     assert nav.counts_add_up(answer) and answer.identifier_sites == 7
 
 
-def test_a_site_that_may_be_this_or_another_definition_is_not_proven_by_a_definition_lookup(
-    ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_a_receiver_of_two_classes_is_a_reference_of_both_methods_and_proven_for_neither(
+    ask: Callable[..., nav.NavAnswer],
 ) -> None:
-    """With the union site left out of the references, its definitions are both methods."""
-    drop = {"drop": {"suffix": "shop/either.py", "line": 4}}
-    use_fake(monkeypatch, tmp_path, actions={"textDocument/references": drop})
-    answer = ask("Basket.total")
-    assert ("shop/either.py", 5) not in lines(answer.sites) and answer.engine_added == 0
-    assert residual(answer, "not_proven", "several_definitions") == {("shop/either.py", 5)}
-    assert "not proven: 1 site that may be this or another definition" in text_of(answer)
+    """`either.py` calls it on a value that is a Basket or a Ledger, and the engine lists the site
+    as a reference of each method."""
+    for name in ("Basket.total", "Ledger.total"):
+        answer = ask(name)
+        assert ("shop/either.py", 5) not in lines(answer.sites)
+        assert residual(answer, "not_proven", "several_definitions") == {("shop/either.py", 5)}
+        assert "not proven: 1 site that may be this or another definition" in text_of(answer)
 
 
 def test_a_class_as_constructor_annotation_isinstance_argument_and_quoted_annotation(
@@ -208,11 +226,11 @@ def test_callers_name_each_caller_and_a_call_through_another_name(ask: Callable[
         ("cheapest", "shop/alias_use.py"): (5,),  # calls it as `price_of`
         ("later", "shop/local_import.py"): (4,),
         ("total", "shop/pricing.py"): (16,),
-        ("twice", "shop/reexport_use.py"): (5,),
+        ("twice", "shop/reexport_use.py"): (5, 5),
         ("starred", "shop/star_use.py"): (5,),
     }
     assert answer.not_calls == 4  # the four imports
-    assert "5 callers, 5 call sites" in text_of(answer)
+    assert "5 callers, 6 call sites" in text_of(answer)
     # The broken file's caller is the engine's guess from a file that does not parse.
     assert "unfinished" not in text_of(answer)
 
@@ -234,7 +252,9 @@ def test_the_text_of_an_answer(ask: Callable[..., nav.NavAnswer]) -> None:
         "not proven: 1 site where the receiver has no known type:\n"
         "    shop/dynamic.py: 9\n"
         "other definitions: 4 sites of another `total_price`: Report.total_price shop/report.py:2 (2), "
-        "total_price shop/shadow.py:2 (2)\n"
+        "total_price shop/shadow.py:2 (2):\n"
+        "    shop/report.py: 2,7\n"
+        "    shop/shadow.py: 2,5\n"
         "not proven: 3 strings mention `total_price` (rename by hand):\n"
         "    shop/__init__.py: 3\n"
         "    shop/dynamic.py: 5\n"
@@ -250,6 +270,185 @@ def test_an_answer_with_nothing_unproven_has_no_such_line(ask: Callable[..., nav
     assert "not proven" not in text and "not checked" not in text and "other definitions" not in text
 
 
+# ── A name the engine attributes to more than one thing ──────────────────
+
+
+def test_a_module_of_the_same_name_is_never_a_site_of_the_variable(case: Callable[[str], Path]) -> None:
+    """The engine answers a module with an empty range at the top of its file, which is where the
+    variable is written."""
+    answer = asker(case("module"))("version")
+    assert lines(answer.sites) == {("pkg/by_name.py", 1), ("pkg/by_name.py", 3)}
+    (others,) = [r for r in answer.residuals if r.status == "other_definition"]
+    assert lines(others.sites) == {("pkg/by_module.py", 1), ("pkg/by_module.py", 2), ("pkg/by_name.py", 1)}
+    assert dict(others.owners) == {"the module pkg/version.py": 3}
+    assert nav.counts_add_up(answer)
+
+
+@pytest.mark.parametrize("line", [1, 8])
+def test_a_use_after_a_redefinition_is_proven_for_neither_definition(case: Callable[[str], Path], line: int) -> None:
+    answer = asker(case("redefined"))("twice", at=f"lib/redef.py:{line}")
+    assert answer.status == "proven" and answer.sites == ()
+    assert residual(answer, "not_proven", "several_definitions") == {("lib/redef.py", 5), ("lib/redef.py", 12)}
+    assert residual(answer, "other_definition", "another_definition") == {("lib/redef.py", 9 - line)}
+
+
+def test_a_name_imported_or_defined_or_starred_twice_is_not_proven(case: Callable[[str], Path]) -> None:
+    ask = asker(case("redefined"))
+    fallback = ask("loads")
+    assert fallback.sites == () and residual(fallback, "not_proven", "several_definitions") == {("lib/fallback.py", 7)}
+    helper = ask("helper", at="lib/a.py:1")
+    # The plain import is this definition alone; after a second definition or a second star import it is not.
+    assert lines(helper.sites) == {("lib/plain.py", 1), ("lib/plain.py", 3), ("lib/shadow.py", 1)}
+    assert residual(helper, "not_proven", "several_definitions") == {
+        ("lib/shadow.py", 3),
+        ("lib/shadow.py", 10),
+        ("lib/star.py", 4),
+    }
+    assert nav.counts_add_up(helper)
+
+
+def test_an_overloaded_function_is_several_definitions(case: Callable[[str], Path]) -> None:
+    answer = asker(case("redefined"))("convert", at="lib/overloads.py:5")
+    assert answer.sites == ()
+    assert residual(answer, "not_proven", "several_definitions") == {
+        ("lib/overloads.py", 7),
+        ("lib/overloads.py", 8),
+        ("lib/overloads.py", 12),
+    }
+
+
+# ── Stubs and notebooks ──────────────────────────────────────────────────
+
+
+def test_a_stub_beside_its_module_is_listed_and_its_callers_are_found(case: Callable[[str], Path]) -> None:
+    ask = asker(case("stubs"))
+    answer = ask("stubbed")
+    assert lines(answer.sites) == {("lib/stubbed.pyi", 1), ("lib/use_stub.py", 1), ("lib/use_stub.py", 5)}
+    assert residual(answer, "not_checked", "notebook") == {("notes/explore.ipynb", 1)}
+    assert "not checked: 3 sites in 1 file that are notebooks" in text_of(answer)
+    callers = ask("stubbed", "callers")
+    assert [(c.name, c.file, c.lines) for c in callers.callers] == [("caller", "lib/use_stub.py", (5,))]
+    assert callers.not_calls == 2
+
+
+def test_a_stub_that_only_uses_the_name_is_a_reference(
+    case: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    ask = asker(case("stubs"))
+    answer = ask("Gadget")
+    assert answer.status == "proven", answer.detail
+    assert lines(answer.sites) == {("lib/stubbed.pyi", 3), ("lib/native.pyi", 1), ("lib/native.pyi", 3)}
+    use_fake(monkeypatch, tmp_path, version="9.9.0")
+    assert residual(ask("Gadget"), "not_proven", "engine") >= {("lib/native.pyi", 3), ("lib/stubbed.pyi", 3)}
+
+
+def test_a_notebook_alone_is_not_zero_references(case: Callable[[str], Path]) -> None:
+    root = case("stubs")
+    (root / "lib" / "use_stub.py").unlink()
+    (root / "lib" / "stubbed.pyi").unlink()
+    result = queries.symbol_refs(asker(root)("stubbed"), limit=nav.DEFAULT_FILES)
+    assert result.answer.sites == () and result.analysis["complete"] is False
+    assert "    notes/explore.ipynb: 1,1,1" in presenters.navigation(result).text
+
+
+# ── Same-named methods ───────────────────────────────────────────────────
+
+
+def test_same_named_methods_of_other_classes_are_possible_overrides_and_listed(case: Callable[[str], Path]) -> None:
+    answer = asker(case("classes"))("Base.step")
+    assert lines(answer.sites) == {("app/shapes.py", 19)}
+    assert len(answer.sites) == 1
+    assert residual(answer, "other_definition", "possible_override") == {
+        ("app/shapes.py", 10),  # the override
+        ("app/shapes.py", 15),  # a Protocol the class satisfies
+        ("app/shapes.py", 19),
+    }
+    assert text_of(answer).endswith(
+        "possible overrides: 4 sites of `step` in other classes (renaming one breaks an override): "
+        "Child.step app/shapes.py:10 (2), Runner.step app/shapes.py:15 (2):\n"
+        "    app/shapes.py: 10,15,19,19"
+    )
+
+
+def test_file_hint_is_applied_before_the_module_level_preference(case: Callable[[str], Path]) -> None:
+    ask = asker(case("classes"))
+    assert ask("process").target == ask("process", file_hint="helpers").target
+    hinted = ask("process", file_hint="service.py")
+    assert hinted.status == "proven" and hinted.target is not None
+    assert (hinted.target.name, hinted.target.file, hinted.target.line) == ("Service.process", "app/service.py", 2)
+
+
+def test_the_answer_is_headed_by_the_definition_at_names(case: Callable[[str], Path]) -> None:
+    answer = asker(case("classes"))("Base.step", at="app/shapes.py:10")
+    assert answer.target is not None and answer.target.name == "Child.step"
+    assert text_of(answer).startswith("Child.step  app/shapes.py:10\n")
+    # A use picks its definition, and the answer is headed by that definition's own name.
+    by_use = asker(case("classes"))("step", at="app/service.py:7")
+    assert by_use.status == "not_found"
+    by_use = asker(case("classes"))("Service.process", at="tests/test_service.py:1")
+    assert by_use.target is not None and by_use.target.name == "process"
+
+
+def test_each_unresolved_site_has_its_own_reason(case: Callable[[str], Path]) -> None:
+    answer = asker(case("classes"))("process", file_hint="helpers")
+    assert residual(answer, "not_proven", "unknown_receiver") == {("tests/test_service.py", 5)}
+    # A capture of a `case` has no receiver.
+    assert residual(answer, "not_proven", "unresolved") == {("tests/test_service.py", 10)}
+    assert "not proven: 1 site the engine names no definition for" in text_of(answer)
+
+
+# ── Lines and columns as the engine counts them ──────────────────────────
+
+
+def test_a_byte_order_mark_old_line_ends_and_a_form_feed_do_not_move_a_site(case: Callable[[str], Path]) -> None:
+    root = case("text")
+    os.symlink("../outside/real.py", root / "pkg" / "linked.py")
+    answer = asker(root)("widget")
+    assert answer.status == "proven", answer.detail
+    assert [(s.file, s.line, s.column) for s in answer.sites] == [
+        ("outside/real.py", 1, 22),
+        ("outside/real.py", 2, 1),
+        ("pkg/astral.py", 1, 22),
+        ("pkg/astral.py", 2, 10),
+        ("pkg/bom.py", 1, 22),
+        ("pkg/bom.py", 1, 30),
+        ("pkg/crlf.py", 1, 22),
+        ("pkg/crlf.py", 3, 1),
+        ("pkg/form_feed.py", 1, 22),
+        ("pkg/form_feed.py", 3, 1),
+        ("pkg/old_mac.py", 1, 22),
+        ("pkg/old_mac.py", 2, 1),
+    ]
+    assert residual(answer, "not_checked", "encoding") == {
+        ("pkg/latin.py", 2),
+        ("pkg/latin.py", 3),
+        ("pkg/bad_utf8.py", 1),
+        ("pkg/bad_utf8.py", 3),
+    }
+    assert residual(answer, "not_checked", "symlink") == {("pkg/linked.py", 1), ("pkg/linked.py", 2)}
+    text = text_of(answer, limit=None)
+    assert "not checked: 4 sites in 2 files not in UTF-8" in text
+    assert "not checked: 2 sites in 1 file that are symbolic links" in text
+    assert "no known type" not in text
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+def test_a_file_that_cannot_be_read_is_listed_as_not_checked(repo: Path, ask: Callable[..., nav.NavAnswer]) -> None:
+    (repo / "shop" / "star_use.py").chmod(0)
+    result = queries.symbol_refs(ask("PricingError"), limit=nav.DEFAULT_FILES)
+    assert result.answer.status == "proven" and result.answer.unread == ("shop/star_use.py",)
+    assert result.analysis["complete"] is False
+    assert "not checked: 1 file could not be read: shop/star_use.py" in presenters.navigation(result).text
+
+
+def test_complete_is_true_only_when_every_site_is_a_proven_reference(ask: Callable[..., nav.NavAnswer]) -> None:
+    assert queries.symbol_refs(ask("PricingError"), limit=None).analysis["complete"] is True
+    assert queries.symbol_refs(ask("total_price"), limit=None).analysis["complete"] is False
+    # A string that mentions the name is a place a rename would miss.
+    assert ask("Basket").residuals == ()
+    assert queries.symbol_refs(ask("no_such_name"), limit=None).analysis["complete"] is True
+
+
 # ── Which definition ─────────────────────────────────────────────────────
 
 
@@ -262,8 +461,8 @@ def test_a_name_with_several_definitions_is_ambiguous_until_narrowed(ask: Callab
     ]
     assert all(c.header.startswith("def total(self) -> int") for c in answer.candidates)
     assert "has 2 definitions" in text_of(answer)
-    assert lines(ask("total", at="shop/pricing.py:20").sites) == {("shop/typed.py", 9), ("shop/either.py", 5)}
-    assert lines(ask("Ledger.total").sites) == {("shop/typed.py", 9), ("shop/either.py", 5)}
+    assert lines(ask("total", at="shop/pricing.py:20").sites) == {("shop/typed.py", 9)}
+    assert lines(ask("Ledger.total").sites) == {("shop/typed.py", 9)}
 
 
 def test_at_on_a_use_picks_the_definition_that_use_means(ask: Callable[..., nav.NavAnswer]) -> None:
@@ -341,10 +540,11 @@ def test_sites_past_the_cap_are_not_checked(
 ) -> None:
     monkeypatch.setattr(nav_python, "MAX_RESIDUAL", 3)
     answer = ask("total_price")
-    # Five identifiers of files that parse are in no reference: three are asked, two are counted as unasked.
-    assert len(residual(answer, "not_checked", "too_common")) == 2
+    # Fourteen identifiers of files that parse are asked, the nine the engine lists first: three are
+    # asked and proven, and the rest are counted as unasked, listed or not.
+    assert len(answer.sites) == 3 and len(answer.residuals[-1].sites) == 11
     assert answer.requests == 1 + 3 and nav.counts_add_up(answer)
-    assert "not checked: 2 more sites (name too common; pass at=)" in text_of(answer)
+    assert "not checked: 11 more sites (name too common; pass at=)" in text_of(answer)
 
 
 # ── Every engine failure is "not proven" ─────────────────────────────────
@@ -364,7 +564,7 @@ def assert_not_proven(answer: nav.NavAnswer, cause: str) -> None:
     assert "Traceback" not in text and "references in" not in text
     payload = presenters.navigation(queries.symbol_refs(answer, limit=None)).payload
     assert (payload["status"], payload["cause"], payload["sites"]) == ("not_proven", cause, [])
-    assert queries.symbol_refs(answer, limit=None).analysis["complete"] is None
+    assert queries.symbol_refs(answer, limit=None).analysis["complete"] is False
 
 
 def test_a_missing_engine_binary(ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -427,7 +627,7 @@ def test_an_engine_that_never_answers_is_stopped_at_the_deadline(
     before = children()
     answer = ask("total_price")
     assert_not_proven(answer, "engine_timeout")
-    assert "stopped after 0.6 s" in answer.detail and "at=" in answer.fix
+    assert "stopped at the 0.6 s deadline" in answer.detail and "at=" in answer.fix
     assert children() == before
 
 
@@ -442,7 +642,17 @@ def test_an_engine_that_dies_or_answers_what_is_not_an_answer(
     assert children() == before
 
 
-@pytest.mark.parametrize("reply", [{"sites": []}, [{"uri": 5}], [{"uri": "file:///x.py", "range": {"start": {}}}], "x"])
+WRONG_SHAPES = [
+    {"sites": []},
+    [{"uri": 5}],
+    [{"uri": "file:///x.py", "range": {"start": {}}}],
+    [{"uri": "file:///x.py", "range": {"start": {"line": "4", "character": 4}, "end": {"line": 4, "character": 15}}}],
+    [{"uri": "file:///x.py", "range": {"start": {"line": 4, "character": 4}}}],
+    "x",
+]
+
+
+@pytest.mark.parametrize("reply", WRONG_SHAPES)
 def test_references_of_another_shape_are_not_read_as_sites(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reply: object
 ) -> None:
@@ -484,12 +694,14 @@ def test_an_engine_site_where_the_name_is_not_written_breaks_the_count(
     line: int,
     character: int,
 ) -> None:
-    start = {"line": line, "character": character}
-    extra = {"uri": (repo / file).as_uri(), "range": {"start": start, "end": start}}
-    use_fake(monkeypatch, tmp_path, actions={"textDocument/references": {"append": extra}})
+    use_fake(
+        monkeypatch, tmp_path, actions={"textDocument/references": {"append": location(repo / file, line, character)}}
+    )
     answer = ask("total_price")
     assert_not_proven(answer, "engine_inconsistent")
     assert "do not add up" in answer.detail
+    # The same files give the same failure, so the fix does not say to run it again.
+    assert "again" not in answer.fix and "by hand" in answer.fix
 
 
 def test_counts_that_do_not_add_up_are_refused() -> None:
@@ -520,8 +732,9 @@ def test_an_error_reply_for_a_residual_site_is_not_checked_and_never_no_definiti
 ) -> None:
     use_fake(monkeypatch, tmp_path, actions={"textDocument/definition": "error"})
     answer = ask("total_price")
-    assert answer.status == "proven" and lines(answer.sites) == TOTAL_PRICE_PROVEN
-    assert residual(answer, "not_checked", "engine_error") == {
+    # No site is proven on the reference list alone.
+    assert answer.status == "proven" and answer.sites == ()
+    assert residual(answer, "not_checked", "engine_error") == TOTAL_PRICE_PROVEN | {
         ("shop/dynamic.py", 9),
         ("shop/shadow.py", 2),
         ("shop/shadow.py", 5),
@@ -529,7 +742,7 @@ def test_an_error_reply_for_a_residual_site_is_not_checked_and_never_no_definiti
         ("shop/report.py", 7),
     }
     assert residual(answer, "not_proven", "unknown_receiver") == set()
-    assert "not checked: 5 sites the engine answered with an error" in text_of(answer)
+    assert "not checked: 14 sites the engine answered with an error" in text_of(answer)
 
 
 def test_a_reference_the_engine_left_out_is_found_by_its_definition_and_counted(
@@ -548,8 +761,7 @@ def test_engine_sites_in_files_git_does_not_list_are_counted_and_not_listed(
 ) -> None:
     (repo / ".gitignore").write_text("build/\n", encoding="utf-8")
     shutil.copytree(repo / "shop", repo / "build" / "shop")
-    start = {"line": 4, "character": 11}
-    copy = {"uri": (repo / "build/shop/star_use.py").as_uri(), "range": {"start": start, "end": start}}
+    copy = location(repo / "build/shop/star_use.py", 4, 11)
     use_fake(monkeypatch, tmp_path, actions={"textDocument/references": {"append": copy}})
     answer = ask("total_price")
     assert answer.status == "proven" and lines(answer.sites) == TOTAL_PRICE_PROVEN
@@ -564,15 +776,12 @@ def test_utf_16_columns_are_converted_both_ways(tmp_path: Path, monkeypatch: pyt
     root.mkdir()
     (root / "wide.py").write_text('x = "𝒳"; target = 1\nprint("𝒳", target)\n', encoding="utf-8")
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    uri = (root / "wide.py").as_uri()
-
-    def location(line: int, character: int) -> dict[str, Any]:
-        start = {"line": line, "character": character}
-        return {"uri": uri, "range": {"start": start, "end": start}}
-
+    file = root / "wide.py"
     # In UTF-16 the astral character is two units, so both sites are one further right than in code points.
-    references = {"expect": {"line": 0, "character": 10}, "result": [location(0, 10), location(1, 12)]}
-    use_fake(monkeypatch, tmp_path, upstream=False, encoding="utf-16", actions={"textDocument/references": references})
+    references = {"expect": {"line": 0, "character": 10}, "result": [location(file, 0, 10), location(file, 1, 12)]}
+    definition = {"expect": {"line": 1, "character": 12}, "result": [location(file, 0, 10)]}
+    actions = {"textDocument/references": references, "textDocument/definition": definition}
+    use_fake(monkeypatch, tmp_path, upstream=False, encoding="utf-16", actions=actions)
     candidate = nav.Candidate("wide.py", 1, "variable", "module", None, "target = 1")
     answer = nav_python.navigate(root, "target", [candidate], {"wide.py"})
     assert answer.status == "proven", answer.detail
@@ -598,7 +807,7 @@ def test_the_real_engine_leaves_no_process_behind(ask: Callable[..., nav.NavAnsw
     assert children() == before
 
 
-def test_one_engine_process_per_call_and_two_requests_plus_one_per_residual_site(
+def test_one_engine_process_per_call_and_one_request_per_identifier(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     started: list[lsp_session.LspSession] = []
@@ -610,15 +819,100 @@ def test_one_engine_process_per_call_and_two_requests_plus_one_per_residual_site
 
     monkeypatch.setattr(nav_python, "LspSession", counted)
     answer = ask("total_price")
-    asked = answer.residual_count("not_proven") + answer.residual_count("other_definition")
-    assert len(started) == 1 and asked == 5
-    assert answer.requests == 1 + asked <= 2 + asked
+    # The references, then the definition of every identifier of a file that parses but the target's own.
+    asked = answer.identifier_sites - 1 - answer.residual_count("not_checked")
+    assert len(started) == 1 and asked == 14
+    assert answer.requests == 1 + asked
     callers = ask("Basket.total", "callers")
     assert len(started) == 2
-    # references, prepareCallHierarchy and incomingCalls, then one per residual site.
-    assert callers.requests == 3 + 3
-    # The definition of the use, the references, then one per residual site.
-    assert ask("total", at="shop/typed.py:9").requests == 2 + 4
+    # references, prepareCallHierarchy and incomingCalls, then one per other identifier.
+    assert callers.requests == 3 + 6
+    # The definition of the use, the references, then one per other identifier.
+    assert ask("total", at="shop/typed.py:9").requests == 2 + 6
+
+
+def test_the_answer_does_not_depend_on_the_environment_stack_intel_was_started_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A launcher sets VIRTUAL_ENV to stack-intel's own environment. Here a package of such an
+    environment re-exports the repository's function, which makes the use resolve when the engine
+    reads that environment."""
+    hermetic_git(monkeypatch, tmp_path / "home")
+    files = {"mod.py": "def target():\n    return 1\n", "use.py": "from extpkg import target\n\ntarget()\n"}
+    root = nav_fixture.build(tmp_path / "repo", files).resolve()
+    other = tmp_path / "other-venv"
+    package = other / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages" / "extpkg"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("from mod import target as target\n", encoding="utf-8")
+    (other / "pyvenv.cfg").write_text(f"home = {Path(sys.executable).parent}\n", encoding="utf-8")
+    answers = []
+    for value in (str(other), str(tmp_path / "no-such-venv"), None):
+        for name in nav_python.ENVIRONMENT_VARIABLES:
+            monkeypatch.delenv(name, raising=False)
+        if value is not None:
+            monkeypatch.setenv("VIRTUAL_ENV", value)
+        answers.append(asker(root)("target"))
+    assert answers[0] == answers[1] == answers[2]
+    assert answers[0].status == "proven" and answers[0].sites == ()
+
+
+def test_the_deadline_covers_the_scan_and_a_scan_it_stops_proves_nothing(
+    repo: Path, ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("an engine was started after the deadline")
+
+    ticks = iter(range(1000))
+    # Each look at the clock is one second later: the deadline falls while the files are read.
+    monkeypatch.setattr(nav_python.time, "monotonic", lambda: float(next(ticks)))
+    monkeypatch.setattr(nav_python, "DEADLINE_S", 5.0)
+    monkeypatch.setattr(nav_python, "LspSession", refuse)
+    result = queries.symbol_refs(ask("total_price"), limit=None)
+    answer = result.answer
+    assert (answer.status, answer.cause) == ("not_proven", "scan_timeout")
+    assert f"scanned 4 of {len(nav_fixture.FILES)} files" in answer.detail and "again" not in answer.fix
+    assert result.analysis["complete"] is False and answer.sites == ()
+    assert 0 < sum(len(r.sites) for r in answer.residuals) < ALL_SPELLED
+
+
+def test_the_engine_gets_the_time_the_scan_left(
+    ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[float] = []
+    real = lsp_session.LspSession
+
+    def timed(*args: Any, **kwargs: Any) -> lsp_session.LspSession:
+        given.append(kwargs["deadline_s"])
+        return real(*args, **kwargs)
+
+    real_scan = nav_python.scan
+
+    def slow_scan(*args: Any, **kwargs: Any) -> Any:
+        time.sleep(0.3)
+        return real_scan(*args, **kwargs)
+
+    monkeypatch.setattr(nav_python, "LspSession", timed)
+    monkeypatch.setattr(nav_python, "scan", slow_scan)
+    assert ask("PricingError").status == "proven"
+    assert 0 < given[0] <= nav_python.DEADLINE_S - 0.3
+
+
+def test_a_call_that_waits_out_its_deadline_for_an_engine_is_busy_and_starts_none(
+    ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(nav_python, "_engines", held)
+    monkeypatch.setattr(nav_python, "DEADLINE_S", 0.3)
+    assert held.acquire()
+    before = children()
+    answer = ask("total_price")
+    assert_not_proven(answer, "engine_busy")
+    assert answer.detail.startswith("busy: ") and answer.requests == 0 and children() == before
+    held.release()
+    monkeypatch.setattr(nav_python, "DEADLINE_S", 10.0)
+    assert ask("total_price").status == "proven"
+    # The slot is given back after an answer and after a failure.
+    assert held.acquire(blocking=False)
 
 
 def test_the_status_block_names_the_engine_and_starts_no_process(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -671,7 +965,7 @@ def test_the_tool_answers_in_text_and_json_and_refuses_a_malformed_at(served: Pa
     text = mcp_server.symbol_refs("total_price")
     assert text.startswith("total_price  shop/pricing.py:5\n") and "9 references in 6 files" in text
     payload = json.loads(mcp_server.symbol_refs("Basket.total", view="callers", output_format="json"))
-    assert payload["status"] == "proven" and payload["caller_count"] == 3 and payload["complete"] is True
+    assert payload["status"] == "proven" and payload["caller_count"] == 2
     assert payload["counts"]["identifier_sites"] == sum(
         payload["counts"][key] for key in ("proven", "other_definition", "not_proven", "not_checked")
     )
@@ -691,9 +985,9 @@ def test_the_command_exits_0_for_an_answer_1_without_one_and_2_for_a_usage_error
     code, out = refs("total_price")
     assert code == 0 and out.startswith("total_price  shop/pricing.py:5\n")
     code, out = refs("Basket.total", "--callers", "--json")
-    assert code == 0 and json.loads(out)["caller_count"] == 3
+    assert code == 0 and json.loads(out)["caller_count"] == 2
     code, out = refs("total_price", "--limit", "all", "--at", "shop/reexport_use.py:5")
-    assert code == 0 and "more file" not in out and "9 references" in out
+    assert code == 0 and "more file" not in out and "9 references" in out, out
     assert refs("total")[0] == 1
     assert refs("no_such_name")[0] == 1
     assert refs("total_price", "--at", "nowhere")[0] == 2

@@ -1,16 +1,18 @@
 """Navigation for Python: ``ty server`` proves the sites, one process per call.
 
-``navigate`` answers for one name:
+``navigate`` answers for one name, under one deadline:
 
-1. **Scan.** Every Python file git lists is read, and those that spell the name are tokenized: the
-   identifiers, the string literals and the comments that hold it. A file that does not parse
-   contributes its whole-word matches, which are never proven.
+1. **Scan.** Every Python file, stub and notebook git lists is read, and the Python files that
+   spell the name are tokenized: the identifiers, the string literals and the comments that hold
+   it. A file the engine cannot be trusted on (it does not parse, is not UTF-8, is a symbolic
+   link or a notebook) contributes its whole-word matches, which are never proven.
 2. **Engine.** A new ``ty server`` reads the disk. Its ``initialize`` reply must name the tested
    version, the three capabilities used and a position encoding this module converts. Its
    references of the definition must contain the definition.
-3. **Residual.** Each identifier the references lack is asked with ``textDocument/definition``: it
-   belongs to another definition, to this one (the engine disagreed with itself, and the site is
-   counted), or to none the engine knows.
+3. **Attribution.** Every identifier, listed as a reference or not, is asked with
+   ``textDocument/definition``. A site is proven only when the engine names the definition asked
+   about and no other. One that it names with others (a redefinition, an overload, a receiver of
+   two classes) is not proven; one of another definition is listed under that definition.
 4. **Count.** ``nav.counts_add_up`` must hold, so an engine site where the name is not written
    turns the whole answer into a failure.
 
@@ -22,17 +24,19 @@ from __future__ import annotations
 
 import importlib.metadata
 import io
+import os
 import re
+import threading
+import time
 import tokenize
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import unquote, urlsplit
 
 from stack_intel import nav
-from stack_intel.code_paths import PY_SUFFIXES
 from stack_intel.lsp_session import (
     POSITION_ENCODINGS,
     LspDied,
@@ -50,11 +54,19 @@ TESTED_TY = "1.2.0"
 DEADLINE_S = 10.0
 # Identifiers asked one by one; a name written more often than this is narrowed with `at`.
 MAX_RESIDUAL = 5_000
+MAX_ENGINES = 4
 REQUIRED_CAPABILITIES = ("referencesProvider", "callHierarchyProvider", "definitionProvider")
+SOURCE_SUFFIXES = (".py", ".pyi")
+NOTEBOOK_SUFFIX = ".ipynb"
+# ty reads these to find an environment. Without them it looks in the repository, as an editor
+# opened there does; with them the answer would depend on how stack-intel itself was started.
+ENVIRONMENT_VARIABLES = ("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONPATH", "PYTHONHOME")
 
 FIX_INSTALL = f"run `uv sync` in the project that installs stack-intel, which pins ty=={TESTED_TY}"
 FIX_TIMEOUT = "pass at= or a narrower name"
 FIX_RETRY = "run it again; if it repeats, the sites below are all there is to go on"
+FIX_NONE = "none, and a second run gives the same: check the sites below by hand"
+FIX_COMMON_NAME = "ask about a less common name; at= does not shorten the scan"
 
 _STRING_TOKENS = frozenset(
     getattr(tokenize, name) for name in ("STRING", "FSTRING_MIDDLE", "TSTRING_MIDDLE") if hasattr(tokenize, name)
@@ -62,8 +74,13 @@ _STRING_TOKENS = frozenset(
 _SKIPPED_TOKENS = frozenset({tokenize.NL, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT, tokenize.ENCODING})
 _OPENERS = frozenset("([{")
 _CLOSERS = frozenset(")]}")
+_BOM = b"\xef\xbb\xbf"
+_UTF8 = ("utf-8", "utf-8-sig")
+
+_engines = threading.BoundedSemaphore(MAX_ENGINES)
 
 Position = tuple[int, int]  # 1-based line, 0-based code point column
+SitePosition = tuple[str, Position]
 
 
 class EngineProblem(Exception):
@@ -92,33 +109,72 @@ def engine_command() -> list[str]:
         raise EngineProblem("engine_unavailable", "ty is not installed beside stack-intel", FIX_INSTALL) from exc
 
 
+def engine_environment() -> dict[str, str]:
+    return {name: value for name, value in os.environ.items() if name not in ENVIRONMENT_VARIABLES}
+
+
 # ── Scan ─────────────────────────────────────────────────────────────────
 
 
 @dataclass
 class _FileScan:
-    """Where one file spells the name. ``parsed`` is False for a file that does not parse or
-    tokenize: its ``identifiers`` are then every whole-word match."""
+    """Where one file spells the name. ``lines`` and every position count lines as LSP does (ended
+    by ``\\r\\n``, ``\\n`` or ``\\r``) and leave a byte order mark out of line 1. ``unchecked`` says why
+    no site of the file can be proven; its ``identifiers`` are then whole-word matches unless the
+    file tokenized."""
 
     lines: list[str]
-    parsed: bool = True
+    unchecked: nav.Reason | None = None
+    bom: bool = False
     identifiers: list[Position] = field(default_factory=list)
+    # Identifiers written after a dot.
+    attributes: set[Position] = field(default_factory=set)
     strings: list[Position] = field(default_factory=list)
     comments: int = 0
     import_lines: set[int] = field(default_factory=set)
+
+
+@dataclass
+class _Scan:
+    """``unread`` could not be read. ``stopped_after`` is the number of files read when the deadline
+    stopped the scan, out of ``candidates``."""
+
+    files: dict[str, _FileScan]
+    unread: tuple[str, ...]
+    candidates: int
+    stopped_after: int | None = None
 
 
 def _word(leaf: str) -> re.Pattern[str]:
     return re.compile(rf"(?<!\w){re.escape(leaf)}(?!\w)")
 
 
-def _scan_tokens(data: bytes, leaf: str, word: re.Pattern[str]) -> _FileScan:
+def _source(data: bytes) -> tuple[bytes, bool]:
+    """(the bytes with every line end as ``\\n`` and without a byte order mark, whether it had one)."""
+    bom = data.startswith(_BOM)
+    return data.removeprefix(_BOM).replace(b"\r\n", b"\n").replace(b"\r", b"\n"), bom
+
+
+def _lines(text: str) -> list[str]:
+    # Not `splitlines`, which also ends a line at a form feed and at other characters LSP does not.
+    return re.findall(r"[^\n]*\n|[^\n]+", text)
+
+
+def _decodes(source: bytes) -> bool:
+    try:
+        source.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _scan_tokens(source: bytes, leaf: str, word: re.Pattern[str]) -> _FileScan:
     """Raises ``SyntaxError`` or ``tokenize.TokenError`` for a file that does not tokenize."""
     raw: list[bytes] = []
-    source = io.BytesIO(data)
+    stream = io.BytesIO(source)
 
     def readline() -> bytes:
-        line = source.readline()
+        line = stream.readline()
         raw.append(line)
         return line
 
@@ -129,6 +185,7 @@ def _scan_tokens(data: bytes, leaf: str, word: re.Pattern[str]) -> _FileScan:
     at_start = True
     lazy = False
     importing = False
+    after_dot = False
     for token in tokenize.tokenize(readline):
         kind = token.type
         if kind == tokenize.ENCODING:
@@ -154,11 +211,17 @@ def _scan_tokens(data: bytes, leaf: str, word: re.Pattern[str]) -> _FileScan:
         elif kind == tokenize.NAME:
             if token.string == leaf:
                 found.identifiers.append(token.start)
+                if after_dot and not importing:
+                    found.attributes.add(token.start)
                 if importing:
                     found.import_lines.add(token.start[0])
         elif kind in _STRING_TOKENS and leaf in token.string:
             string_spans.append((token.start, token.end))
+        after_dot = kind == tokenize.OP and token.string == "."
     found.lines = [line.decode(encoding, "replace") for line in raw]
+    # The tokenizer passes bytes that are not UTF-8 inside a string or a comment; the engine does not read them.
+    if encoding not in _UTF8 or not _decodes(source):
+        found.unchecked = "encoding"
     for (first, start), (last, end) in string_spans:
         for number in range(first, last + 1):
             text = found.lines[number - 1]
@@ -168,62 +231,97 @@ def _scan_tokens(data: bytes, leaf: str, word: re.Pattern[str]) -> _FileScan:
     return found
 
 
-def _scan_words(data: bytes, word: re.Pattern[str]) -> _FileScan:
-    lines = data.decode("utf-8", "replace").splitlines(keepends=True)
-    found = _FileScan(lines, parsed=False)
-    for number, text in enumerate(lines, start=1):
+def _scan_words(source: bytes, word: re.Pattern[str], reason: nav.Reason) -> _FileScan:
+    found = _FileScan(_lines(source.decode("utf-8", "replace")), unchecked=reason)
+    for number, text in enumerate(found.lines, start=1):
         found.identifiers.extend((number, match.start()) for match in word.finditer(text))
     return found
 
 
-def scan(root: Path, files: Collection[str], leaf: str, unparsed: Collection[str]) -> dict[str, _FileScan]:
-    """The files of ``files`` that spell ``leaf``. ``unparsed`` are those the symbol index could not parse."""
+def scan(
+    root: Path,
+    files: Collection[str],
+    leaf: str,
+    unparsed: Collection[str] = (),
+    expired: Callable[[], bool] = lambda: False,
+) -> _Scan:
+    """Where the sources, stubs and notebooks among ``files`` spell ``leaf``. ``unparsed`` are the
+    files the symbol index could not parse. ``expired`` is asked before each file."""
     needle = leaf.encode()
     word = _word(leaf)
-    found: dict[str, _FileScan] = {}
-    for rel in sorted(files):
+    candidates = sorted(rel for rel in files if rel.endswith((*SOURCE_SUFFIXES, NOTEBOOK_SUFFIX)))
+    found = _Scan({}, (), len(candidates))
+    unread: list[str] = []
+    for number, rel in enumerate(candidates):
+        if expired():
+            found.stopped_after = number
+            break
         path = root / rel
         try:
-            if path.is_symlink():
-                continue
+            linked = path.is_symlink()
             data = path.read_bytes()
         except OSError:
+            unread.append(rel)
             continue
         if needle not in data:
             continue
-        if rel in unparsed:
-            result = _scan_words(data, word)
+        source, bom = _source(data)
+        if rel.endswith(NOTEBOOK_SUFFIX):
+            result = _scan_words(source, word, "notebook")
+        elif linked:
+            # The engine may list the file under this path, under the one it points to, or both.
+            result = _scan_words(source, word, "symlink")
+        elif rel in unparsed:
+            result = _scan_words(source, word, "syntax_error")
         else:
             try:
-                result = _scan_tokens(data, leaf, word)
+                result = _scan_tokens(source, leaf, word)
             except SyntaxError, tokenize.TokenError, ValueError, LookupError:
-                result = _scan_words(data, word)
+                result = _scan_words(source, word, "syntax_error")
+        result.bom = bom
         if result.identifiers or result.strings or result.comments:
-            found[rel] = result
+            found.files[rel] = result
+    found.unread = tuple(unread)
     return found
 
 
 # ── Engine replies ───────────────────────────────────────────────────────
 
 
+class _Place(NamedTuple):
+    """Where the engine points. ``file`` is None outside the repository. ``module`` is an empty
+    range, which is the engine's way of naming a file as a module: never a place a name is written."""
+
+    file: str | None
+    position: Position
+    module: bool = False
+
+
 def _garbage(method: str, reply: object) -> EngineProblem:
     return EngineProblem("engine_failed", f"ty answered {method} with what is not its result: {str(reply)[:80]}")
 
 
-def _location(method: str, item: object) -> tuple[str, int, int]:
-    """(uri, 0-based line, character) of a ``Location`` or a ``LocationLink``."""
+def _point(value: object) -> tuple[int, int] | None:
+    if isinstance(value, Mapping):
+        line, character = value.get("line"), value.get("character")
+        if type(line) is int and type(character) is int and line >= 0 and character >= 0:
+            return line, character
+    return None
+
+
+def _location(method: str, item: object) -> tuple[str, int, int, bool]:
+    """(uri, 0-based line, character, whether the range is empty) of a ``Location`` or a ``LocationLink``."""
     if isinstance(item, Mapping):
         uri = item.get("uri", item.get("targetUri"))
         span = item.get("range", item.get("targetSelectionRange"))
-        start = span.get("start") if isinstance(span, Mapping) else None
-        if isinstance(uri, str) and isinstance(start, Mapping):
-            line, character = start.get("line"), start.get("character")
-            if type(line) is int and type(character) is int and line >= 0 and character >= 0:
-                return uri, line, character
+        if isinstance(uri, str) and isinstance(span, Mapping):
+            start, end = _point(span.get("start")), _point(span.get("end"))
+            if start is not None and end is not None:
+                return uri, *start, start == end
     raise _garbage(method, item)
 
 
-def _locations(method: str, reply: object) -> list[tuple[str, int, int]]:
+def _locations(method: str, reply: object) -> list[tuple[str, int, int, bool]]:
     if reply is None:
         return []
     if isinstance(reply, Mapping):
@@ -234,13 +332,13 @@ def _locations(method: str, reply: object) -> list[tuple[str, int, int]]:
 
 
 class _Engine:
-    """One ty session over a repository: positions in, repository sites out."""
+    """One ty session over a repository: positions in, repository places out."""
 
     def __init__(self, session: LspSession, root: Path, scans: Mapping[str, _FileScan]) -> None:
         self.session = session
         self.root = root
         self._scans = scans
-        self._lines: dict[str, list[str]] = {}
+        self._texts: dict[str, tuple[list[str], bool]] = {}
         self.version = ""
 
     def start(self) -> None:
@@ -263,28 +361,29 @@ class _Engine:
             detail = f"ty {found} counts columns in {self.session.encoding or 'no stated encoding'}"
             raise EngineProblem("engine_capability", detail, FIX_INSTALL)
 
-    def _line(self, rel: str, line: int) -> str:
+    def _line(self, rel: str, line: int) -> tuple[str, int]:
+        """(the text of the line, 1 where the engine counts a byte order mark before it)."""
         scanned = self._scans.get(rel)
-        lines = scanned.lines if scanned is not None else self._lines.get(rel)
-        if lines is None:
+        text = (scanned.lines, scanned.bom) if scanned is not None else self._texts.get(rel)
+        if text is None:
             try:
-                lines = (self.root / rel).read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+                source, bom = _source((self.root / rel).read_bytes())
             except OSError:
-                lines = []
-            self._lines[rel] = lines
-        return lines[line - 1] if 0 < line <= len(lines) else ""
+                source, bom = b"", False
+            text = self._texts[rel] = (_lines(source.decode("utf-8", "replace")), bom)
+        lines, bom = text
+        return (lines[line - 1] if 0 < line <= len(lines) else ""), int(bom and line == 1)
 
     def at(self, rel: str, position: Position) -> dict[str, Any]:
         line, column = position
-        character = wire_column(self._line(rel, line), column, self.session.encoding)
+        text, mark = self._line(rel, line)
         return {
             "textDocument": {"uri": (self.root / rel).as_uri()},
-            "position": {"line": line - 1, "character": character},
+            "position": {"line": line - 1, "character": wire_column(text, column, self.session.encoding) + mark},
         }
 
-    def site(self, location: tuple[str, int, int]) -> tuple[str | None, Position]:
-        """(repository path or None for a file outside it, position)."""
-        uri, line, character = location
+    def place(self, location: tuple[str, int, int, bool]) -> _Place:
+        uri, line, character, empty = location
         parts = urlsplit(uri)
         rel = None
         if parts.scheme == "file":
@@ -293,30 +392,30 @@ class _Engine:
             except ValueError:
                 rel = None
         if rel is None:
-            return None, (line + 1, character)
-        return rel, (line + 1, code_point_column(self._line(rel, line + 1), character, self.session.encoding))
+            return _Place(None, (line + 1, character), empty)
+        text, mark = self._line(rel, line + 1)
+        column = code_point_column(text, max(character - mark, 0), self.session.encoding)
+        return _Place(rel, (line + 1, column), empty)
 
-    def open(self, rel: str) -> None:
-        text = "".join(self._scans[rel].lines)
-        document = {"uri": (self.root / rel).as_uri(), "languageId": "python", "version": 1, "text": text}
-        self.session.notify("textDocument/didOpen", {"textDocument": document})
+    def _places(self, method: str, reply: object) -> list[_Place]:
+        return list(dict.fromkeys(self.place(location) for location in _locations(method, reply)))
 
-    def references(self, rel: str, position: Position) -> list[tuple[str | None, Position]]:
+    def references(self, rel: str, position: Position) -> list[_Place]:
         method = "textDocument/references"
         reply = self.session.request(method, {**self.at(rel, position), "context": {"includeDeclaration": True}})
-        return list(dict.fromkeys(self.site(location) for location in _locations(method, reply)))
+        return self._places(method, reply)
 
-    def definitions(self, sites: Sequence[tuple[str, Position]]) -> list[list[tuple[str | None, Position]] | None]:
+    def definitions(self, sites: Sequence[SitePosition]) -> list[list[_Place] | None]:
         """Per site, where the engine says the name there is defined; None where it answered with an
         error or with what is not a result."""
         method = "textDocument/definition"
-        out: list[list[tuple[str | None, Position]] | None] = []
+        out: list[list[_Place] | None] = []
         for reply in self.session.request_many(method, [self.at(rel, position) for rel, position in sites]):
             if isinstance(reply, LspReplyError):
                 out.append(None)
                 continue
             try:
-                out.append(list(dict.fromkeys(self.site(location) for location in _locations(method, reply))))
+                out.append(self._places(method, reply))
             except EngineProblem:
                 out.append(None)
         return out
@@ -342,11 +441,9 @@ class _Engine:
                 if not isinstance(origin, Mapping) or not isinstance(ranges, list):
                     raise _garbage(incoming, call)
                 uri = origin.get("uri")
-                caller_rel, (line, _) = self.site(
-                    _location(incoming, {"uri": uri, "range": origin.get("selectionRange")})
-                )
-                calls_at = [self.site(_location(incoming, {"uri": uri, "range": span}))[1] for span in ranges]
-                found.append((str(origin.get("name")), caller_rel, line, calls_at))
+                caller = self.place(_location(incoming, {"uri": uri, "range": origin.get("selectionRange")}))
+                calls_at = [self.place(_location(incoming, {"uri": uri, "range": span})).position for span in ranges]
+                found.append((str(origin.get("name")), caller.file, caller.position[0], calls_at))
         return found
 
 
@@ -379,12 +476,12 @@ def _spelled(scans: Mapping[str, _FileScan]) -> _Spelled:
     )
 
 
-def _target(candidate: nav.Candidate, name: str, scans: Mapping[str, _FileScan]) -> nav.Target:
+def _target(candidate: nav.Candidate, leaf: str, scans: Mapping[str, _FileScan]) -> nav.Target:
     scanned = scans.get(candidate.file)
     column = next(
         (
             column
-            for line, column in (scanned.identifiers if scanned and scanned.parsed else ())
+            for line, column in (scanned.identifiers if scanned and scanned.unchecked is None else ())
             if line == candidate.line
         ),
         None,
@@ -392,13 +489,9 @@ def _target(candidate: nav.Candidate, name: str, scans: Mapping[str, _FileScan])
     if column is None:
         detail = f"{candidate.file} changed while it was read: its line {candidate.line} no longer defines the name"
         raise EngineProblem("engine_failed", detail)
-    return nav.Target(name, candidate.file, candidate.line, column + 1, candidate.kind, candidate.header)
-
-
-def _owner_labels(candidates: Sequence[nav.Candidate], leaf: str) -> dict[tuple[str, int], str]:
-    return {
-        (c.file, c.line): f"{f'{c.container}.{leaf}' if c.container else leaf} {c.file}:{c.line}" for c in candidates
-    }
+    return nav.Target(
+        candidate.qualified(leaf), candidate.file, candidate.line, column + 1, candidate.kind, candidate.header
+    )
 
 
 def navigate(
@@ -414,18 +507,48 @@ def navigate(
     deadline_s: float | None = None,
 ) -> nav.NavAnswer:
     """``candidates``: the index's definitions of the name's last part. ``visible``: the files git
-    lists. ``unparsed``: the Python files among them that the index could not parse."""
+    lists. ``unparsed``: the Python files among them that the index could not parse. ``deadline_s``
+    covers the scan, the wait for one of ``MAX_ENGINES`` engines, and the engine."""
     root = root.resolve()
     deadline_s = DEADLINE_S if deadline_s is None else deadline_s
+    deadline = time.monotonic() + deadline_s
+
+    def left() -> float:
+        return deadline - time.monotonic()
+
     owner, leaf = nav.split_name(name)
-    scans = scan(root, [rel for rel in visible if rel.endswith(PY_SUFFIXES)], leaf, unparsed)
+    scanned = scan(root, visible, leaf, unparsed, expired=lambda: left() <= 0)
+    scans = scanned.files
     spelled = _spelled(scans)
 
     def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:
         return nav.NavAnswer(name=name, view=view, status=status, **fields)
 
+    def failed(problem: EngineProblem, target: nav.Target | None = None, engine: str = ENGINE, requests: int = 0):
+        return nav.failure(
+            name,
+            view,
+            problem.cause,
+            problem.detail,
+            problem.fix,
+            target=target,
+            engine=engine,
+            identifiers=spelled.identifiers,
+            strings=spelled.strings,
+            comments=spelled.comments,
+            unread=scanned.unread,
+            requests=requests,
+        )
+
+    if scanned.stopped_after is not None:
+        detail = (
+            f"the {deadline_s:g} s ran out while reading the files: "
+            f"scanned {scanned.stopped_after} of {scanned.candidates} files"
+        )
+        return failed(EngineProblem("scan_timeout", detail, FIX_COMMON_NAME))
+
     chosen: nav.Candidate | None = None
-    use: tuple[str, Position] | None = None
+    use: SitePosition | None = None
     if at is not None:
         place = nav.parse_at(at)
         if place is None:
@@ -433,17 +556,18 @@ def navigate(
         rel, line = PurePosixPath(place[0]).as_posix().removeprefix("./"), place[1]
         chosen = next((c for c in candidates if (c.file, c.line) == (rel, line)), None)
         if chosen is None:
-            scanned = scans.get(rel)
+            in_file = scans.get(rel)
             on_line = [
-                p for p in (scanned.identifiers if scanned is not None and scanned.parsed else ()) if p[0] == line
+                p
+                for p in (in_file.identifiers if in_file is not None and in_file.unchecked is None else ())
+                if p[0] == line
             ]
             if not on_line:
                 return answer("not_found", detail=f"`{leaf}` is not written on {rel}:{line}")
             use = (rel, on_line[0])
     else:
-        options = nav.narrow(candidates, owner)
-        if file_hint:
-            options = [c for c in options if file_hint_matches(c.file, file_hint)]
+        hinted = [c for c in candidates if not file_hint or file_hint_matches(c.file, file_hint)]
+        options = nav.narrow(hinted, owner)
         if not options:
             return answer("not_found")
         if len(options) > 1:
@@ -455,29 +579,37 @@ def navigate(
     requests = 0
     try:
         if chosen is not None:
-            target = _target(chosen, name, scans)
-        with LspSession(engine_command(), root, deadline_s=deadline_s) as session:
-            try:
-                engine = _Engine(session, root, scans)
-                engine.start()
-                engine_label = f"{ENGINE} {engine.version}"
-                if use is not None:
-                    found = _target_at_use(engine, use, name, view, candidates, scans)
-                    if isinstance(found, nav.NavAnswer):
-                        return found
-                    target = found
-                assert target is not None
-                proven = _prove(engine, target, leaf, candidates, scans, visible, unparsed, view)
-            finally:
-                requests = max(session.requests - 1, 0)
+            target = _target(chosen, leaf, scans)
+        if not _engines.acquire(timeout=max(left(), 0.0)):
+            detail = f"{MAX_ENGINES} other questions held the engine for the whole {deadline_s:g} s"
+            raise EngineProblem("engine_busy", f"busy: {detail}", "ask again when they have answered")
+        try:
+            with LspSession(engine_command(), root, deadline_s=left(), env=engine_environment()) as session:
+                try:
+                    engine = _Engine(session, root, scans)
+                    engine.start()
+                    engine_label = f"{ENGINE} {engine.version}"
+                    if use is not None:
+                        found = _target_at_use(engine, use, name, view, candidates, scans)
+                        if isinstance(found, nav.NavAnswer):
+                            return found
+                        target = found
+                    assert target is not None
+                    proven = _prove(engine, target, leaf, candidates, scanned, visible, unparsed, view)
+                finally:
+                    requests = max(session.requests - 1, 0)
+        finally:
+            _engines.release()
     except LspTimeout:
-        problem = EngineProblem("engine_timeout", f"ty was stopped after {deadline_s:g} s", FIX_TIMEOUT)
+        problem = EngineProblem("engine_timeout", f"ty was stopped at the {deadline_s:g} s deadline", FIX_TIMEOUT)
     except EngineProblem as exc:
         problem = exc
     except (LspDied, LspReplyError, OSError) as exc:
         problem = EngineProblem("engine_failed", f"ty did not answer: {exc}")
     else:
-        result = answer("proven", target=target, engine=engine_label, requests=requests, **proven)
+        result = answer(
+            "proven", target=target, engine=engine_label, requests=requests, unread=scanned.unread, **proven
+        )
         if nav.counts_add_up(result):
             return result
         detail = (
@@ -486,25 +618,13 @@ def navigate(
             f"{result.residual_count('not_proven')} not proven + {result.residual_count('not_checked')} not checked "
             f"is not the {result.identifier_sites} places `{leaf}` is written"
         )
-        problem = EngineProblem("engine_inconsistent", detail)
-    return nav.failure(
-        name,
-        view,
-        problem.cause,
-        problem.detail,
-        problem.fix,
-        target=target,
-        engine=engine_label,
-        identifiers=spelled.identifiers,
-        strings=spelled.strings,
-        comments=spelled.comments,
-        requests=requests,
-    )
+        problem = EngineProblem("engine_inconsistent", detail, FIX_NONE)
+    return failed(problem, target, engine_label, requests)
 
 
 def _target_at_use(
     engine: _Engine,
-    use: tuple[str, Position],
+    use: SitePosition,
     name: str,
     view: nav.View,
     candidates: Sequence[nav.Candidate],
@@ -517,19 +637,26 @@ def _target_at_use(
     definitions = engine.definitions([use])[0]
     if definitions is None:
         raise EngineProblem("engine_failed", f"ty did not say what `{leaf}` on {rel}:{position[0]} is")
-    places = [(file, where) for file, where in definitions if file is not None]
-    if len(places) != 1 or len(definitions) != 1:
-        detail = f"ty names {len(definitions)} definitions in the repository for `{leaf}` on {rel}:{position[0]}"
+
+    def not_found(detail: str) -> nav.NavAnswer:
         return nav.NavAnswer(name=name, view=view, status="not_found", detail=detail)
-    file, (line, column) = places[0]
+
+    if len(definitions) != 1 or definitions[0].file is None:
+        inside = sum(1 for place in definitions if place.file is not None)
+        return not_found(
+            f"ty names {len(definitions)} definitions for `{leaf}` on {rel}:{position[0]}, {inside} of them in the repository"
+        )
+    file, (line, column), module = definitions[0]
+    assert file is not None
+    if module:
+        return not_found(f"`{leaf}` on {rel}:{position[0]} is the module {file}, not a name defined in a file")
     scanned = scans.get(file)
-    if scanned is None or not scanned.parsed or (line, column) not in scanned.identifiers:
-        detail = f"`{leaf}` on {rel}:{position[0]} is defined at {file}:{line} under another name"
-        return nav.NavAnswer(name=name, view=view, status="not_found", detail=detail)
+    if scanned is None or scanned.unchecked is not None or (line, column) not in scanned.identifiers:
+        return not_found(f"`{leaf}` on {rel}:{position[0]} is defined at {file}:{line} under another name")
     for candidate in candidates:
         if (candidate.file, candidate.line) == (file, line):
-            return nav.Target(name, file, line, column + 1, candidate.kind, candidate.header)
-    return nav.Target(name, file, line, column + 1, "name", scanned.lines[line - 1].strip())
+            return nav.Target(candidate.qualified(leaf), file, line, column + 1, candidate.kind, candidate.header)
+    return nav.Target(leaf, file, line, column + 1, "name", scanned.lines[line - 1].strip())
 
 
 def _prove(
@@ -537,115 +664,158 @@ def _prove(
     target: nav.Target,
     leaf: str,
     candidates: Sequence[nav.Candidate],
-    scans: Mapping[str, _FileScan],
+    scanned: _Scan,
     visible: Collection[str],
     broken: Collection[str],
     view: nav.View,
 ) -> dict[str, Any]:
     """The fields of a proven answer. Raises ``EngineProblem`` when the engine's reply lacks the definition."""
-    declaration = (target.file, (target.line, target.column - 1))
-    engine.open(target.file)
-    identifiers = {(rel, position) for rel, found in scans.items() if found.parsed for position in found.identifiers}
-    strings = {(rel, position) for rel, found in scans.items() if found.parsed for position in found.strings}
-    unparsed = {rel for rel, found in scans.items() if not found.parsed}
+    scans = scanned.files
+    at_target: SitePosition = (target.file, (target.line, target.column - 1))
+    declaration = _Place(*at_target)
+    unchecked = {rel for rel, found in scans.items() if found.unchecked is not None}
+    identifiers = {(rel, p) for rel, found in scans.items() if rel not in unchecked for p in found.identifiers}
+    strings = {(rel, p) for rel, found in scans.items() if rel not in unchecked for p in found.strings}
 
-    proven: set[tuple[str, Position]] = set()
-    in_strings: set[tuple[str, Position]] = set()
+    listed: set[SitePosition] = set()
+    listed_strings: set[SitePosition] = set()
     unlisted = 0
-    for rel, position in engine.references(target.file, declaration[1]):
-        if rel is None or rel not in visible:
-            unlisted += 1
-        elif rel in unparsed:
+    for file, position, module in engine.references(*at_target):
+        if module:
             continue
-        elif (rel, position) in strings:
-            in_strings.add((rel, position))
+        if file is None or file not in visible:
+            unlisted += 1
+        elif file in unchecked or file in scanned.unread:
+            continue
+        elif (file, position) in strings:
+            listed_strings.add((file, position))
         else:
-            # Kept even where the name is not written: the count then fails, and with it the answer.
-            proven.add((rel, position))
-    if declaration not in proven:
+            listed.add((file, position))
+    if at_target not in listed:
         raise EngineProblem(
             "engine_failed", f"ty's references of `{leaf}` lack its definition at {target.file}:{target.line}"
         )
 
-    rest = sorted(identifiers - proven)
-    asked, beyond = rest[:MAX_RESIDUAL], rest[MAX_RESIDUAL:]
-    labels = _owner_labels(candidates, leaf)
-    added: list[tuple[str, Position]] = []
-    unknown: list[tuple[str, Position]] = []
-    several: list[tuple[str, Position]] = []
-    errors: list[tuple[str, Position]] = []
-    others: list[tuple[str, Position]] = []
-    owners: Counter[str] = Counter()
+    # A listed site where the name is not written is kept as proven: the count then fails, and with it the answer.
+    proven = {at_target} | (listed - identifiers)
+    proven_strings: set[SitePosition] = set()
+    # Listed sites first, so that the cap leaves out the ones that could only be other definitions.
+    wanted = [*sorted((listed & identifiers) - {at_target}), *sorted(listed_strings), *sorted(identifiers - listed)]
+    asked, beyond = wanted[:MAX_RESIDUAL], [site for site in wanted[MAX_RESIDUAL:] if site in identifiers]
+    owned = {(c.file, c.line): c for c in candidates}
+    in_class = (own := owned.get((target.file, target.line))) is not None and own.container is not None
+    added = 0
+    groups: dict[nav.Reason, list[SitePosition]] = {}
+    owners: dict[nav.Reason, Counter[str]] = {"another_definition": Counter(), "possible_override": Counter()}
     for site, definitions in zip(asked, engine.definitions(asked), strict=True):
+        if site in listed_strings:
+            if definitions == [declaration]:
+                proven_strings.add(site)
+            continue
+        reason: nav.Reason
         if definitions is None:
-            errors.append(site)
-        elif not definitions:
-            unknown.append(site)
+            reason = "engine_error"
         elif definitions == [declaration]:
-            added.append(site)
+            proven.add(site)
+            added += site not in listed
+            continue
         elif declaration in definitions:
-            several.append(site)
+            reason = "several_definitions"
+        elif site in listed:
+            reason = "unconfirmed"
+        elif not definitions:
+            reason = "unknown_receiver" if site[1] in scans[site[0]].attributes else "unresolved"
         else:
-            others.append(site)
-            file, (line, _) = definitions[0]
-            owners["outside the repository" if file is None else labels.get((file, line), f"{file}:{line}")] += 1
+            file, (line, _), module = definitions[0]
+            other = owned.get((file, line)) if file is not None and not module else None
+            reason = "possible_override" if in_class and other is not None and other.container else "another_definition"
+            if file is None:
+                label = "outside the repository"
+            elif module:
+                label = f"the module {file}"
+            else:
+                label = f"{other.qualified(leaf)} {file}:{line}" if other is not None else f"{file}:{line}"
+            owners[reason][label] += 1
+        groups.setdefault(reason, []).append(site)
+    groups["too_common"] = beyond
 
-    def sites(found: Iterable[tuple[str, Position]], *, in_string: bool = False) -> tuple[nav.Site, ...]:
+    def sites(found: Iterable[SitePosition], *, in_string: bool = False) -> tuple[nav.Site, ...]:
         return tuple(_site(scans, rel, position, in_string=in_string) for rel, position in sorted(found))
 
+    def residual(status: nav.ResidualStatus, reason: nav.Reason) -> nav.Residual:
+        return nav.Residual(
+            status, reason, sites(groups.get(reason, ())), tuple(owners.get(reason, Counter()).most_common())
+        )
+
+    for rel in sorted(unchecked):
+        why = scans[rel].unchecked
+        assert why is not None
+        groups.setdefault(why, []).extend((rel, position) for position in scans[rel].identifiers)
+    every_string = {(rel, p) for rel, found in scans.items() for p in found.strings}
     residuals = [
-        nav.Residual("not_proven", "unknown_receiver", sites(unknown)),
-        nav.Residual("not_proven", "several_definitions", sites(several)),
-        nav.Residual("other_definition", "another_definition", sites(others), tuple(owners.most_common())),
-        nav.Residual("not_proven", "string", sites(strings - in_strings, in_string=True)),
-        nav.Residual(
-            "not_checked",
-            "syntax_error",
-            tuple(_site(scans, rel, position) for rel in sorted(unparsed) for position in scans[rel].identifiers),
-        ),
-        nav.Residual("not_checked", "engine_error", sites(errors)),
-        nav.Residual("not_checked", "too_common", sites(beyond)),
+        residual("not_proven", "unknown_receiver"),
+        residual("not_proven", "unresolved"),
+        residual("not_proven", "several_definitions"),
+        residual("not_proven", "unconfirmed"),
+        residual("other_definition", "possible_override"),
+        residual("other_definition", "another_definition"),
+        nav.Residual("not_proven", "string", sites(every_string - proven_strings, in_string=True)),
+        residual("not_checked", "syntax_error"),
+        residual("not_checked", "encoding"),
+        residual("not_checked", "symlink"),
+        residual("not_checked", "notebook"),
+        residual("not_checked", "engine_error"),
+        residual("not_checked", "too_common"),
     ]
+    references = proven - {at_target}
     fields: dict[str, Any] = {
         "sites": tuple(
             sorted(
-                (*sites((proven | set(added)) - {declaration}), *sites(in_strings, in_string=True)),
+                (*sites(references), *sites(proven_strings, in_string=True)),
                 key=lambda site: (site.file, site.line, site.column),
             )
         ),
-        "residuals": tuple(residual for residual in residuals if residual.sites),
+        "residuals": tuple(found for found in residuals if found.sites),
         "identifier_sites": sum(len(found.identifiers) for found in scans.values()),
         "comments": sum(found.comments for found in scans.values()),
         "unlisted": unlisted,
-        "engine_added": len(added),
+        "engine_added": added,
     }
     if view == "callers":
-        fields.update(_callers(engine, declaration, (proven | set(added)) - {declaration}, visible, broken))
+        stubs = [site for site in sorted(references) if site[0].endswith(".pyi")]
+        unproven = identifiers - proven
+        fields.update(_callers(engine, [at_target, *stubs], references, unproven, visible, {*broken, *unchecked}))
     return fields
 
 
 def _callers(
     engine: _Engine,
-    declaration: tuple[str, Position],
-    references: Collection[tuple[str, Position]],
+    declarations: Sequence[SitePosition],
+    references: Collection[SitePosition],
+    unproven: Collection[SitePosition],
     visible: Collection[str],
     broken: Collection[str],
 ) -> dict[str, Any]:
-    """Callers in files git does not list, or that do not parse, are counted and not named."""
-    calls_by_caller: dict[tuple[str, int, str], set[int]] = {}
-    call_sites: set[tuple[str, Position]] = set()
-    unlisted = 0
-    for caller, rel, line, calls in engine.callers(*declaration):
-        if rel is None or rel not in visible or rel in broken:
-            unlisted += 1
-            continue
-        call_sites.update((rel, position) for position in calls)
-        calls_by_caller.setdefault((rel, line, caller), set()).update(position[0] for position in calls)
+    """``declarations``: the definition and its sites in stubs, since the engine files the calls of a
+    stubbed function under the stub. A call where the name is written counts only at a proven
+    reference; a call under another name (an import alias) has no such site and counts. Callers
+    left with no call, in files git does not list, or in files that are not checked, are counted
+    and not named."""
+    calls_by_caller: dict[tuple[str, int, str], set[Position]] = {}
+    hidden: set[tuple[str | None, int, str]] = set()
+    for declaration in declarations:
+        for caller, rel, line, calls in engine.callers(*declaration):
+            kept = [] if rel is None else [position for position in calls if (rel, position) not in unproven]
+            if rel is None or rel not in visible or rel in broken or not kept:
+                hidden.add((rel, line, caller))
+            else:
+                calls_by_caller.setdefault((rel, line, caller), set()).update(kept)
+    call_sites = {(rel, position) for (rel, _, _), calls in calls_by_caller.items() for position in calls}
     return {
         "callers": tuple(
-            nav.Caller(caller, rel, line, tuple(sorted(lines)))
-            for (rel, line, caller), lines in sorted(calls_by_caller.items())
+            nav.Caller(caller, rel, line, tuple(sorted(position[0] for position in calls)))
+            for (rel, line, caller), calls in sorted(calls_by_caller.items())
         ),
         "not_calls": sum(1 for site in references if site not in call_sites),
-        "unlisted_callers": unlisted,
+        "unlisted_callers": len(hidden),
     }

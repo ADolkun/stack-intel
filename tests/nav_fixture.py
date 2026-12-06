@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -181,16 +182,161 @@ from shop.pricing import Basket
 def restock(basket: "Basket") -> "Basket":
     return basket
 """,
-    ".stack-intel/config.toml": "[docs]\n",
 }
 
 
-def build(root: Path) -> Path:
-    """Write the package under ``root`` and make it a git work tree."""
-    for rel, text in FILES.items():
+CONFIG = ".stack-intel/config.toml"
+
+# One small repository per group of cases; a test asks about the names of one group.
+CASES: dict[str, dict[str, str | bytes]] = {
+    # `version` is a variable, and a module of the same name.
+    "module": {
+        "pkg/__init__.py": "",
+        "pkg/version.py": 'version = "1.0"\n',
+        "pkg/by_module.py": "import pkg.version\nfrom pkg import version as module\n\nprint(module)\n",
+        "pkg/by_name.py": "from pkg.version import version\n\nprint(version)\n",
+    },
+    # Names with more than one definition where they are used.
+    "redefined": {
+        "lib/__init__.py": "",
+        "lib/redef.py": """\
+def twice():
+    return 1
+
+
+first = twice()
+
+
+def twice():
+    return 2
+
+
+second = twice()
+""",
+        "lib/fallback.py": """\
+try:
+    from json import loads
+except ImportError:
+    def loads(text):
+        return text
+
+loads("1")
+""",
+        "lib/a.py": "def helper():\n    return 'a'\n",
+        "lib/b.py": "def helper():\n    return 'b'\n",
+        "lib/star.py": "from lib.a import *\nfrom lib.b import *\n\nhelper()\n",
+        "lib/shadow.py": """\
+from lib.a import helper
+
+before = helper()
+
+
+def helper():
+    return "local"
+
+
+after = helper()
+""",
+        "lib/plain.py": "from lib.a import helper\n\nhelper()\n",
+        "lib/overloads.py": """\
+from typing import overload
+
+
+@overload
+def convert(value: int) -> int: ...
+@overload
+def convert(value: str) -> str: ...
+def convert(value):
+    return value
+
+
+convert(1)
+""",
+    },
+    # A stub beside its module, a stub that only uses a name, and a notebook.
+    "stubs": {
+        "lib/__init__.py": "",
+        "lib/stubbed.py": "def stubbed(value):\n    return value\n\n\nclass Gadget:\n    pass\n",
+        "lib/stubbed.pyi": "def stubbed(value: int) -> int: ...\n\nclass Gadget: ...\n",
+        "lib/use_stub.py": "from lib.stubbed import stubbed\n\n\ndef caller() -> int:\n    return stubbed(1)\n",
+        "lib/native.pyi": "from lib.stubbed import Gadget\n\ndef make() -> Gadget: ...\n",
+        "notes/explore.ipynb": json.dumps(
+            {
+                "cells": [{"cell_type": "code", "source": ["from lib.stubbed import stubbed\n", "stubbed(2)\n"]}],
+                "nbformat": 4,
+            }
+        ),
+    },
+    # Same-named methods: an override, a Protocol and its implementation, an unrelated class.
+    "classes": {
+        "app/__init__.py": "",
+        "app/shapes.py": """\
+from typing import Protocol
+
+
+class Base:
+    def step(self) -> int:
+        return 1
+
+
+class Child(Base):
+    def step(self) -> int:
+        return 2
+
+
+class Runner(Protocol):
+    def step(self) -> int: ...
+
+
+def drive(base: Base, child: Child, runner: Runner) -> int:
+    return base.step() + child.step() + runner.step()
+""",
+        "app/service.py": """\
+class Service:
+    def process(self, value):
+        return value
+
+
+def run(service: Service):
+    return service.process(1)
+""",
+        "tests/helpers.py": "def process(value):\n    return value\n",
+        "tests/test_service.py": """\
+from tests.helpers import process
+
+
+def test_it(service):
+    assert process(1) == service.process(1)
+
+
+def test_match(command):
+    match command:
+        case process:
+            pass
+""",
+    },
+    # Files whose lines and columns a client and a server can count differently.
+    "text": {
+        "pkg/__init__.py": "",
+        "pkg/core.py": "def widget(value=1):\n    return value\n",
+        "pkg/bom.py": b"\xef\xbb\xbffrom pkg.core import widget; widget()\n",
+        "pkg/old_mac.py": b"from pkg.core import widget\rwidget()\r",
+        "pkg/crlf.py": b"from pkg.core import widget\r\n\r\nwidget()\r\n",
+        "pkg/form_feed.py": b"from pkg.core import widget\n\x0c\nwidget()\n",
+        "pkg/astral.py": 'from pkg.core import widget\ns = "\U0001f600"; widget()\n',
+        "pkg/latin.py": b"# -*- coding: latin-1 -*-\nfrom pkg.core import widget\ns = 'caf\xe9'; widget()\n",
+        "pkg/bad_utf8.py": b"from pkg.core import widget\ns = 'caf\xe9'\nwidget()\n",
+        "outside/real.py": "from pkg.core import widget\nwidget()\n",
+    },
+}
+
+
+def build(root: Path, files: Mapping[str, str | bytes] = FILES) -> Path:
+    """Write ``files`` under ``root`` and make it a git work tree."""
+    for rel, content in {CONFIG: "[docs]\n", **files}.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(content if isinstance(content, bytes) else content.encode())
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     return root
 

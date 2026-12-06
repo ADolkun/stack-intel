@@ -38,6 +38,8 @@ Cause = Literal[
     "engine_timeout",
     "engine_failed",
     "engine_inconsistent",
+    "engine_busy",
+    "scan_timeout",
 ]
 Role = Literal["other code", "tests", "imports"]
 ROLES: tuple[Role, ...] = ("other code", "tests", "imports")
@@ -45,11 +47,17 @@ ResidualStatus = Literal["not_proven", "not_checked", "other_definition"]
 # Why a site is not proven. `string` sites are not identifiers and stay out of the count invariant.
 Reason = Literal[
     "unknown_receiver",
+    "unresolved",
     "several_definitions",
+    "unconfirmed",
     "another_definition",
+    "possible_override",
     "string",
     "engine",
     "syntax_error",
+    "encoding",
+    "symlink",
+    "notebook",
     "engine_error",
     "too_common",
 ]
@@ -71,14 +79,14 @@ class Candidate:
     container: str | None
     header: str
 
-    @property
-    def label(self) -> str:
-        return f"{self.file}:{self.line}"
+    def qualified(self, leaf: str) -> str:
+        return f"{self.container}.{leaf}" if self.container else leaf
 
 
 @dataclass(frozen=True)
 class Target:
-    """The definition asked about. ``column`` is 1-based, in code points, at the name."""
+    """The definition asked about, under its own name: ``Other.call`` when ``at`` points there, whatever
+    name was asked. ``column`` is 1-based, in code points, at the name."""
 
     name: str
     file: str
@@ -126,7 +134,8 @@ class NavAnswer:
     """``sites`` are the proven references, without the definition itself. ``identifier_sites`` counts
     every identifier that spells the name in the files git lists, the definition included.
     ``unlisted`` counts engine sites in files git does not list, and ``engine_added`` the proven
-    sites the engine's reference list lacked but its definition lookup gave."""
+    sites the engine's reference list lacked but its definition lookup gave. ``unread`` are the files
+    that could not be read, so nobody knows whether they spell the name."""
 
     name: str
     view: View
@@ -136,7 +145,7 @@ class NavAnswer:
     engine: str = ""
     sites: tuple[Site, ...] = ()
     callers: tuple[Caller, ...] = ()
-    # References that are not calls, and callers in files git does not list or that do not parse.
+    # References that are not calls, and callers that are not named (`nav_python._callers`).
     not_calls: int = 0
     unlisted_callers: int = 0
     residuals: tuple[Residual, ...] = ()
@@ -144,6 +153,7 @@ class NavAnswer:
     comments: int = 0
     unlisted: int = 0
     engine_added: int = 0
+    unread: tuple[str, ...] = ()
     cause: Cause | None = None
     detail: str = ""
     fix: str = ""
@@ -191,6 +201,7 @@ def failure(
     identifiers: Iterable[Site],
     strings: Iterable[Site],
     comments: int,
+    unread: Iterable[str] = (),
     requests: int = 0,
 ) -> NavAnswer:
     """The answer when the engine could not be trusted or did not answer: every identifier that
@@ -208,6 +219,7 @@ def failure(
         residuals=tuple(residuals),
         identifier_sites=len(spelled),
         comments=comments,
+        unread=tuple(unread),
         cause=cause,
         detail=detail,
         fix=fix,
@@ -231,7 +243,8 @@ def narrow(candidates: Sequence[Candidate], owner: str | None) -> list[Candidate
     """The candidates a name can mean. ``Class.method`` means a definition in that class (the last
     part of a nested class's name is enough). A plain name means the one module-level definition when
     there is exactly one, so a method or a nested function of the same name does not make it
-    ambiguous; ``at`` reaches those."""
+    ambiguous; ``at`` reaches those. The caller applies ``file_hint`` before this, so the preference
+    is among the files the hint leaves."""
     if owner is not None:
         return [
             c

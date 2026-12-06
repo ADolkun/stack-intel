@@ -48,6 +48,8 @@ class Body:
     limitations line points only at the JSON. ``relevance`` says which of the
     limitations belong to this answer; without it all do. ``named_kinds`` are
     the kinds the text already names, which the limitations line leaves out.
+    ``says_what_it_lacks`` is for a text that lists what it could not establish
+    itself (`symbol_refs`): incomplete without diagnostics, it gets no banner.
     """
 
     text: str
@@ -56,6 +58,7 @@ class Body:
     limitations_in_status: bool = True
     relevance: queries.Relevance | None = None
     named_kinds: frozenset[str] = frozenset()
+    says_what_it_lacks: bool = False
 
 
 # ── Errors ───────────────────────────────────────────────────────────────
@@ -276,7 +279,7 @@ def envelope(
                     phrases=[phrase for _, phrase in shown],
                 )
                 text = f"{note}\n\n{text}"
-            if complete is False:
+            if complete is False and (diagnostics or not body.says_what_it_lacks):
                 text = f"{incomplete_banner(diagnostics)}\n\n{text}"
     payload["analyzer_code_stale"] = True if stale else (None if unconfirmed else False)
     payload["analyzer_code_unconfirmed"] = [dict(item) for item in unconfirmed]
@@ -1250,9 +1253,18 @@ _NAV_LINES = 20
 _NAV_RESIDUAL_FILES = (3, 1, 0)
 _NAV_RESIDUAL_TITLES = {
     ("not_proven", "unknown_receiver"): "not proven: {n} {sites} where the receiver has no known type",
+    ("not_proven", "unresolved"): "not proven: {n} {sites} the engine names no definition for",
     ("not_proven", "several_definitions"): "not proven: {n} {sites} that may be this or another definition",
+    ("not_proven", "unconfirmed"): "not proven: {n} {sites} the engine lists and defines elsewhere",
+    ("other_definition", "possible_override"): (
+        "possible overrides: {n} {sites} of `{leaf}` in other classes (renaming one breaks an override): {owners}"
+    ),
+    ("other_definition", "another_definition"): "other definitions: {n} {sites} of another `{leaf}`: {owners}",
     ("not_proven", "string"): "not proven: {n} {strings} {mention} `{leaf}` (rename by hand)",
     ("not_checked", "syntax_error"): "not checked: {n} {sites} in {files} with a syntax error",
+    ("not_checked", "encoding"): "not checked: {n} {sites} in {files} not in UTF-8",
+    ("not_checked", "symlink"): "not checked: {n} {sites} in {files} that are symbolic links",
+    ("not_checked", "notebook"): "not checked: {n} {sites} in {files} that are notebooks",
     ("not_checked", "engine_error"): "not checked: {n} {sites} the engine answered with an error",
     ("not_checked", "too_common"): "not checked: {n} more {sites} (name too common; pass at=)",
 }
@@ -1300,14 +1312,13 @@ def _nav_residual_lines(answer: Any, files: int | None, capped: bool) -> list[st
         count = len(residual.sites)
         if residual.reason == "engine":
             continue
-        if residual.status == "other_definition":
-            owners = ", ".join(f"{owner} ({sites})" for owner, sites in residual.owners[:3])
-            more = f", … {len(residual.owners) - 3} more" if len(residual.owners) > 3 else ""
-            lines.append(f"other definitions: {_plural(count, 'site')} of another `{leaf}`: {owners}{more}")
-            continue
+        owners = ", ".join(f"{owner} ({sites})" for owner, sites in residual.owners[:3])
+        if len(residual.owners) > 3:
+            owners += f", … {len(residual.owners) - 3} more"
         title = _NAV_RESIDUAL_TITLES[residual.status, residual.reason].format(
             n=count,
             leaf=leaf,
+            owners=owners,
             sites="site" if count == 1 else "sites",
             strings="string" if count == 1 else "strings",
             mention="mentions" if count == 1 else "mention",
@@ -1324,6 +1335,9 @@ def _nav_residual_lines(answer: Any, files: int | None, capped: bool) -> list[st
         lines.extend(rows)
         if (left_out := _nav_left_out(residual.sites, len(rows))) is not None:
             lines.append(left_out)
+    if answer.unread:
+        shown = ", ".join(answer.unread[:3]) + (f", … {len(answer.unread) - 3} more" if len(answer.unread) > 3 else "")
+        lines.append(f"not checked: {_plural(len(answer.unread), 'file')} could not be read: {shown}")
     if answer.engine_added:
         lines.append(f"engine disagreed: {_plural(answer.engine_added, 'site')} added from definition lookups")
     if answer.unlisted:
@@ -1357,6 +1371,7 @@ def _nav_payload(result: queries.NavResult) -> dict[str, Any]:
         "target": None
         if target is None
         else {
+            "name": target.name,
             "file": target.file,
             "line": target.line,
             "column": target.column,
@@ -1407,6 +1422,7 @@ def _nav_payload(result: queries.NavResult) -> dict[str, Any]:
             "unlisted_callers": answer.unlisted_callers,
             "engine_added": answer.engine_added,
         },
+        "unread": list(answer.unread),
         "requests": answer.requests,
     }
 
@@ -1434,7 +1450,7 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
     if answer.status == "not_proven":
         head.append(f"not proven: {answer.cause}: {answer.detail}. Fix: {answer.fix}.")
     if answer.target is not None:
-        head.append(f"{answer.name}  {answer.target.file}:{answer.target.line}")
+        head.append(f"{answer.target.name}  {answer.target.file}:{answer.target.line}")
         if answer.target.header:
             head.append(f"  {answer.target.header}")
     after: list[str] = []
@@ -1455,7 +1471,8 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
             after.append(f'{references}, {answer.not_calls} of them not calls (view="references" lists them)')
             if answer.unlisted_callers:
                 after.append(
-                    f"{_plural(answer.unlisted_callers, 'more caller')} in files git does not list or that do not parse"
+                    f"{_plural(answer.unlisted_callers, 'more caller')} not named: the call is not a proven "
+                    "reference, or the file is not listed by git or not checked"
                 )
         else:
             head.append(f"{references} {scope}")
@@ -1492,7 +1509,7 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
     else:
         left_out = _nav_left_out(spelled, len(shown))
     lines = [*head, *shown, *([left_out] if left_out else []), *tail]
-    return Body("\n".join(lines), payload)
+    return Body("\n".join(lines), payload, says_what_it_lacks=True)
 
 
 # ── Status and refresh ───────────────────────────────────────────────────
