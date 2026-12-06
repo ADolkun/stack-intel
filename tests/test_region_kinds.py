@@ -4,6 +4,7 @@ region whose inputs are incomplete is left alone and never fails the check."""
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import subprocess
 from pathlib import Path
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 from fixture_repo import hermetic_git
 
-from stack_intel import doc_check, doc_generate, doc_sync
+from stack_intel import doc_check, doc_generate, doc_regions, doc_sync, ts_bridge
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import CONFIG_REL, ConfigFile, parse_config
 
@@ -123,8 +124,12 @@ def check(root: Path, *files: str) -> tuple[int, str, str]:
 
 
 def region_text(root: Path, kind: str) -> str:
+    return region_text_of(root, REGIONS[kind])
+
+
+def region_text_of(root: Path, args: str) -> str:
     text = (root / "docs/api.md").read_text()
-    return text.split(BEGIN.format(REGIONS[kind]))[1].split(END.format(kind))[0]
+    return text.split(BEGIN.format(args))[1].split(END.format(args.split()[0]))[0]
 
 
 def findings(out: str) -> list[str]:
@@ -606,3 +611,90 @@ def test_a_python_older_than_the_backends_fails_the_routes_region_only(
     code, out, err = sync(root, "docs/api.md")
     assert code == 2 and "the route analysis failed: Python 3.12 is older than the backend's 3.14" in err
     assert region_text(root, "routes") == "\n" and region_text(root, "commands").strip() and "updated" in out
+
+
+ROUTER_APP = """\
+import { Route, Routes } from "react-router-dom";
+import { P } from "./paths";
+
+export function App() {
+  return (
+    <Routes>
+      <Route path="/home" element={<Home />} />
+      <Route path={P.admin} element={<Admin />} />
+    </Routes>
+  );
+}
+"""
+
+
+def router_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, toolchain: ts_bridge.Toolchain) -> Path:
+    monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(toolchain.typescript_dir))
+    config = CONFIG + FRONTEND.format(pages='kind = "react-router"\nmodules = ["frontend/src/App.tsx"]')
+    return make_repo(
+        tmp_path,
+        {
+            CONFIG_REL: config,
+            "docs/api.md": PAGES_DOC,
+            "frontend/src/App.tsx": ROUTER_APP,
+            "frontend/tsconfig.json": "{}\n",
+            "frontend/package-lock.json": "{}\n",
+        },
+    )
+
+
+def test_a_react_router_route_with_a_computed_path_means_the_pages_are_not_generated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
+    root = router_repo(tmp_path, monkeypatch, typescript_toolchain)
+    code, out, err = sync(root, "docs/api.md")
+    assert code == 0 and "docs/api.md" in err and "routes region not generated" in err and "App.tsx" in err, err
+    assert region_text_of(root, "routes side=frontend") == "\n" and "updated" not in out
+    assert sync(root, "docs/api.md", strict=True)[0] == 3
+    code, out, _ = check(root)
+    assert code == 0 and "stale" not in out
+
+
+def sources_of(root: Path, monkeypatch: pytest.MonkeyPatch) -> doc_generate.Sources:
+    seen: list[doc_generate.Sources] = []
+    real = doc_generate.generate
+
+    def spy(region: doc_regions.Region, sources: doc_generate.Sources) -> str | doc_regions.Unavailable:
+        seen.append(sources)
+        return real(region, sources)
+
+    monkeypatch.setattr(doc_generate, "generate", spy)
+    AnalysisRuntime(root, ConfigFile.locate(root), []).get_doc_report(["docs/api.md"], keep_going=True)
+    assert seen
+    return seen[0]
+
+
+def test_every_field_of_the_sources_is_filled_from_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
+    both = f"{BEGIN.format('routes prefix=/api/v1')}\n{END.format('routes')}\n{PAGES_DOC}"
+    full = router_repo(tmp_path / "full", monkeypatch, typescript_toolchain)
+    (full / "docs/api.md").write_text(both)
+    (full / "backend/service_backend/broken.py").write_text("def (:\n")
+    stage(full)
+    runs = [sources_of(full, monkeypatch)]
+    monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(tmp_path / "no-typescript"))
+    no_backend = make_repo(
+        tmp_path / "bare",
+        {
+            CONFIG_REL: '[docs]\nscope = ["docs/**/*.md"]\n[frontend]\nroot = "frontend"\ntsconfig = "frontend/tsconfig.json"\n'
+            'lockfile = "frontend/package-lock.json"\n[frontend.pages]\nkind = "react-router"\nmodules = ["frontend/src/App.tsx"]\n',
+            "docs/api.md": PAGES_DOC,
+            "frontend/src/App.tsx": ROUTER_APP,
+        },
+    )
+    runs.append(sources_of(no_backend, monkeypatch))
+    unreadable = make_repo(
+        tmp_path / "bad", {CONFIG_REL: CONFIG.replace('root = "backend"', 'root = "missing"'), "docs/api.md": both}
+    )
+    runs.append(sources_of(unreadable, monkeypatch))
+    for field in dataclasses.fields(doc_generate.Sources):
+        default = None if field.default is dataclasses.MISSING else field.default
+        assert any(getattr(run, field.name) != default for run in runs), (
+            f"Sources.{field.name} keeps its default in every report"
+        )

@@ -582,6 +582,7 @@ class _Run:
         self.route_diagnostics = route_diagnostics
         self.routes_error = routes_error
         self.page_problems = page_set.problems
+        self.page_skipped = page_set.skipped
         self.only = only
         self.repo = repo
         self.config = config
@@ -877,6 +878,7 @@ class _Run:
             pages_available=self.ctx.pages_available,
             pages_kind=self.config.frontend_pages,
             page_problems=self.page_problems,
+            page_skipped=self.page_skipped,
         )
 
     def _generated_body(
