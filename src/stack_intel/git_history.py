@@ -426,6 +426,26 @@ def removed_definitions(
     return {name: change for name, change in answers.items() if change is not None}
 
 
+def mark_cut_short(
+    repo_root: Path, names: Iterable[str], pathspecs: Collection[str], *, cache_dir: Path | None
+) -> None:
+    """Keep ``names`` as cut short at this ``HEAD`` in the cache of
+    ``pathspecs`` (``removed_definitions``), each with the removal it already
+    has, so a run at the same ``HEAD`` does not search for them there."""
+    head = run_git(repo_root, "rev-parse", "HEAD")
+    if cache_dir is None or head is None or not head.strip():
+        return
+    cache_file = _cache_path(cache_dir, repo_root, pathspecs)
+    cached = _load_cache(cache_file)
+    updated = dict(cached)
+    for name in names:
+        entry = cached.get(name)
+        if _NAME_RE.fullmatch(name) and (entry is None or entry.sha != head.strip()):
+            updated[name] = _Cached(head.strip(), None if entry is None else entry.change, partial=True)
+    if updated != cached:
+        _save_cache(cache_file, updated)
+
+
 def history_cache_dir() -> Path:
     """Where the per-name removal answers are kept: the user's cache, never the audited repository."""
     from stack_intel.ts_bridge import cache_dir
@@ -454,17 +474,29 @@ class HistoryReader:
     def renamed_path(self, path: str) -> Rename | None:
         return renamed_path(self.repo_root, path, budget=self.budget) if self.full else None
 
-    def find_removed(self, names: Iterable[str], groups: Sequence[Collection[str]]) -> None:
+    def find_removed(
+        self, names: Iterable[str], groups: Sequence[Collection[str]], *, seconds: float | None = None
+    ) -> None:
         """Search each group of pathspecs in turn for the names still unfound, so a
-        slow group (committed bundles) comes last and cannot starve the others."""
+        slow group (committed bundles) comes last and cannot starve the others.
+        ``seconds`` caps this search below what the run's budget has left."""
+        budget = self.budget
+        if seconds is not None:
+            remaining = budget.remaining()
+            budget = Budget(seconds if remaining is None else min(seconds, remaining))
         pending = set(names)
-        for pathspecs in groups if self.full else ():
-            found = removed_definitions(
-                self.repo_root, pending, pathspecs, cache_dir=self.cache_dir, budget=self.budget
-            )
+        for index, pathspecs in enumerate(groups if self.full else ()):
+            found = removed_definitions(self.repo_root, pending, pathspecs, cache_dir=self.cache_dir, budget=budget)
             self._removed.update(found)
             pending -= found.keys()
-            if not pending or self.budget.expired:
+            if not pending:
+                return
+            if budget.expired:
+                # A capped search gets one try per HEAD: without the marks the groups it did not reach
+                # would each cost a capped pass in the runs after it.
+                if seconds is not None:
+                    for rest in groups[index:]:
+                        mark_cut_short(self.repo_root, pending, rest, cache_dir=self.cache_dir)
                 return
 
     def removed(self, name: str) -> Change | None:

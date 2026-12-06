@@ -973,6 +973,8 @@ def is_markdown(rel: str) -> bool:
 
 _SYMBOL_RE = re.compile(r"(<\s*)?([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)(\(\))?(\s*/?\s*>)?")
 _HUMP_RE = re.compile(r"[A-Z][a-z0-9]+|[A-Z]+(?![a-z])")
+_ID_DIGITS = 4
+_HEX_RUN_RE = re.compile(r"[0-9A-Fa-f]{8,}")
 CLASS_KINDS = frozenset({"class", "enum"})
 
 
@@ -1042,12 +1044,30 @@ def slash_command(span: str) -> str | None:
     return agent_name(text[1:]) if text.startswith("/") else None
 
 
+def is_id_like(part: str) -> bool:
+    """A part that reads as an identifier value rather than a name: four or more
+    digits, or a run of eight or more hex digits holding a digit
+    (``ABCD00112233445566``, ``c0ffee12``)."""
+    if sum(ch.isdigit() for ch in part) >= _ID_DIGITS:
+        return True
+    return any(any(ch.isdigit() for ch in run) for run in _HEX_RUN_RE.findall(part))
+
+
 def is_camel_case(word: str) -> bool:
     """Two or more humps (``AppointmentStatus``, ``HTTPException``); a single
-    capitalized word, an acronym or UPPER_SNAKE is not."""
+    capitalized word, an acronym, UPPER_SNAKE or an identifier value is not."""
     return (
-        word[:1].isupper() and "_" not in word and any(ch.islower() for ch in word) and len(_HUMP_RE.findall(word)) >= 2
+        word[:1].isupper()
+        and "_" not in word
+        and any(ch.islower() for ch in word)
+        and len(_HUMP_RE.findall(word)) >= 2
+        and not is_id_like(word)
     )
+
+
+_CASE_STYLES = frozenset(
+    {"upper_snake_case", "screaming_snake_case", "snake_case", "camelcase", "pascalcase", "kebab-case"}
+)
 
 
 def is_dunder(name: str) -> bool:
@@ -1151,10 +1171,13 @@ def is_upper_fragment(name: str) -> bool:
 
 def is_example_symbol(mention: SymbolMention) -> bool:
     """A part that is an illustration rather than a name: ``X``/``XXX``/``Xxx``,
-    or ``my_…``/``MY_…``/``example…``/``Example…`` (``AuditAction.MY_NEW_ACTION``)."""
+    ``my_…``/``MY_…``/``example…``/``Example…`` (``AuditAction.MY_NEW_ACTION``),
+    or the name of a case style (``PascalCase``, ``UPPER_SNAKE_CASE``)."""
     for part in mention.parts:
         lowered = part.lower()
         if lowered in ("x", "xx", "xxx", "xxxx") or lowered.startswith(("my_", "example")):
+            return True
+        if lowered in _CASE_STYLES:
             return True
     return False
 

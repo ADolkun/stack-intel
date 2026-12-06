@@ -20,7 +20,7 @@ from urllib.parse import quote, unquote
 from stack_intel.code_words import CodeWords
 from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
 from stack_intel.doc_regions import DEFAULT_STALE_FIX
-from stack_intel.doc_resolvers import CommandResolver, Draft, ResolutionContext, RouteResolver
+from stack_intel.doc_resolvers import NO_DEFINITION, CommandResolver, Draft, ResolutionContext, RouteResolver
 from stack_intel.doc_rules import (
     BROKEN_STATUSES,
     PARAM,
@@ -45,6 +45,9 @@ CODE_PATHSPEC_GROUPS: tuple[tuple[str, ...], ...] = (
     ("*.js", "*.jsx", "*.cjs", "*.mjs"),
 )
 
+# Hints cover every unresolved single name, far more names than the failures a fix covers. On a long
+# history that search does not finish and starts over at each new HEAD, so it gets a small share.
+_HINT_SECONDS = 2.0
 _CLOSE_NAME = 0.75
 _CLOSE_ADDED_NAME = 0.6
 _CLOSE_HEADING = 0.6
@@ -61,7 +64,9 @@ class History(Protocol):
 
     def renamed_path(self, path: str) -> Rename | None: ...
 
-    def find_removed(self, names: Iterable[str], groups: Sequence[Collection[str]]) -> None: ...
+    def find_removed(
+        self, names: Iterable[str], groups: Sequence[Collection[str]], *, seconds: float | None = None
+    ) -> None: ...
 
     def removed(self, name: str) -> Change | None: ...
 
@@ -78,10 +83,20 @@ def _close(word: str, pool: Iterable[str], *, count: int, cutoff: float) -> list
     return difflib.get_close_matches(word, near, n=count, cutoff=cutoff)
 
 
+def removal_fix(name: str, change: Change) -> str:
+    """The fix of a symbol whose definition ``change`` removed: the name it added
+    that is closest to ``name`` as a hint, else when it went."""
+    added = _close(name, change.added, count=1, cutoff=_CLOSE_ADDED_NAME)
+    if added:
+        return f"removed in {change.sha}, which added {added[0]}; check whether the mention should name {added[0]}"
+    return f"removed in {change.sha} ({change.date}); remove the mention"
+
+
 class FixBuilder:
-    """Sets ``Draft.fix`` on the failing drafts of one report. ``routes`` and
-    ``commands`` are the report's own resolvers, so a fix reads the sets the
-    verdict was reached with."""
+    """Sets ``Draft.fix`` on the failing drafts of one report, and a removal
+    hint on the names that pass (``apply``). ``routes`` and ``commands`` are
+    the report's own resolvers, so a fix reads the sets the verdict was
+    reached with."""
 
     def __init__(
         self,
@@ -115,7 +130,12 @@ class FixBuilder:
         }
 
     def apply(self, drafts: Iterable[Draft]) -> None:
-        """Symbols go last: their history pass is the slow one, and a path's rename costs little."""
+        """Symbols go last: their history pass is the slow one, and a path's
+        rename costs little. Then a name that passes gets the commit that
+        removed its definition as a hint (``_hint``), within ``_HINT_SECONDS``
+        of what the budget leaves: an ``unresolved`` single name in the fix, a
+        ``historical`` one in the detail."""
+        drafts = list(drafts)
         broken = [draft for draft in drafts if draft.status in BROKEN_STATUSES]
         symbols = [draft for draft in broken if (draft.kind, draft.status) == ("symbol", "missing")]
         for draft in broken:
@@ -125,6 +145,31 @@ class FixBuilder:
             self.history.find_removed({self._symbol_name(draft) for draft in symbols}, CODE_PATHSPEC_GROUPS)
             for draft in symbols:
                 draft.fix = self._symbol(draft)
+        hinted = [draft for draft in drafts if self._hinted(draft)]
+        if hinted:
+            self.history.find_removed(
+                {self._symbol_name(draft) for draft in hinted}, CODE_PATHSPEC_GROUPS, seconds=_HINT_SECONDS
+            )
+            for draft in hinted:
+                self._hint(draft)
+
+    @staticmethod
+    def _hinted(draft: Draft) -> bool:
+        if draft.kind != "symbol":
+            return False
+        if draft.status == "historical":
+            return True
+        return draft.status == "unresolved" and draft.detail == NO_DEFINITION and "." not in (draft.target or "")
+
+    def _hint(self, draft: Draft) -> None:
+        name = self._symbol_name(draft)
+        change = self.history.removed(name)
+        if change is None:
+            return
+        if draft.status == "historical":
+            draft.detail = f"removed in {change.sha}; {draft.detail}"
+        else:
+            draft.fix = removal_fix(name, change)
 
     def _generic(self, draft: Draft) -> str:
         return _REMOVE_OR_IGNORE
@@ -313,12 +358,7 @@ class FixBuilder:
         name = self._symbol_name(draft)
         change = self.history.removed(name)
         if change is not None:
-            added = _close(name, change.added, count=1, cutoff=_CLOSE_ADDED_NAME)
-            if added:
-                return (
-                    f"removed in {change.sha}, which added {added[0]}; check whether the mention should name {added[0]}"
-                )
-            return f"removed in {change.sha} ({change.date}); remove the mention"
+            return removal_fix(name, change)
         names = _close(name, self.ctx.by_name, count=2, cutoff=_CLOSE_NAME) or _close(
             name, self.words().words, count=2, cutoff=_CLOSE_NAME
         )
