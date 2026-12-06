@@ -5,11 +5,13 @@
 ``app_routes`` key, with ``inputs``: a digest of everything that can change the
 table while the table's own text stays the same:
 
-- every ``.py`` file under ``backend.root`` that git lists (tracked, or
-  untracked and not ignored), read from the work tree, so an unstaged edit
-  counts, and what else in the repository the import read (``Recorded``):
-  every other git-visible file (``input_files``: a module reached through
-  ``PYTHONPATH``, a data file), the names git lists in each directory it listed
+- every repository file the import read that git lists (tracked, or untracked
+  and not ignored; ``input_files``: a module of the package, one reached
+  through ``PYTHONPATH``, a data file), read from the work tree, so an unstaged
+  edit counts; the names of the package's module files (``package_modules``),
+  so a module added or removed counts while an edit to one the import did not
+  read (or to a test) does not; and what else in the repository the import
+  read (``Recorded``): the names git lists in each directory it listed
   (``input_dirs``), and, for each repository project whose installed metadata
   it read (``entry_points``, by directory), the entry-point tables its
   ``pyproject.toml`` declares statically, or else the whole of its
@@ -63,7 +65,7 @@ from stack_intel.library_capture import AppRoute, AppRoutes, CaptureFormatError,
 from stack_intel.problems import Problem
 
 # Part of the digest: a change to what the table records or how it is read makes every older table stale.
-SCHEMA = 5
+SCHEMA = 6
 STAGE = "captured routes"
 FIX = "run stack-intel capture"
 
@@ -106,14 +108,24 @@ def interpreter_version(python: Path) -> str:
     )
 
 
-def _is_source(rel: str, backend: BackendConfig) -> bool:
-    root = posixpath.normpath(backend.root)
-    return rel.endswith(".py") and (root == "." or rel == root or rel.startswith(root + "/"))
+def _package_path(backend: BackendConfig) -> str:
+    """``backend.root``/the package's directory: ``[backend] package``, else the top of ``app``'s module."""
+    package = backend.package or backend.app.partition(":")[0].split(".")[0]
+    return posixpath.normpath(posixpath.join(backend.root, *package.split(".")))
 
 
-def input_files(backend: BackendConfig, visible: AbstractSet[str]) -> list[str]:
-    """The ``.py`` files under ``backend.root`` the digest reads, sorted."""
-    return sorted(rel for rel in visible if _is_source(rel, backend))
+def _in_package(rel: str, backend: BackendConfig) -> bool:
+    package = _package_path(backend)
+    return rel == package + ".py" or (rel.endswith(".py") and rel.startswith(package + "/"))
+
+
+def package_modules(backend: BackendConfig, visible: AbstractSet[str]) -> list[str]:
+    """The git-visible module files of the backend package, sorted: those under its directory, or the
+    module file itself. The digest reads their names, so a module added or removed makes the table
+    stale; their content counts only for the modules the import read."""
+    package = _package_path(backend)
+    inside = sorted(rel for rel in visible if rel.endswith(".py") and rel.startswith(package + "/"))
+    return inside or ([package + ".py"] if package + ".py" in visible else [])
 
 
 @dataclass(frozen=True)
@@ -146,12 +158,12 @@ def _under(rel: str, directory: str) -> bool:
 
 
 def is_input(rel: str, backend: BackendConfig, recorded: Recorded = Recorded()) -> bool:
-    """Whether a change to ``rel`` can make the table stale or replace it: a source the digest
-    reads, a file the table records reading or in a directory it records listing, the lock or the
+    """Whether a change to ``rel`` can make the table stale or replace it: a module file of the
+    package, a file the table records reading or in a directory it records listing, the lock or the
     capture file."""
     capture = backend.capture
     return (
-        _is_source(rel, backend)
+        _in_package(rel, backend)
         or rel in recorded.files
         or rel in recorded.project_files
         or any(_under(rel, directory) for directory in recorded.dirs)
@@ -382,7 +394,8 @@ class Index(Snapshot):
 @dataclass(frozen=True)
 class Inputs:
     """``digest``, of everything that can change the table, and ``ids``, the blob id of each file it reads
-    whole, so that a stale table can say which changed."""
+    whole and ``module`` for each other module file of the package, so that a stale table can say which
+    changed."""
 
     digest: str
     ids: dict[str, str]
@@ -401,7 +414,7 @@ def inputs_digest(
             digest.update(f"{len(data)}:".encode())
             digest.update(data)
 
-    sources = input_files(backend, tree.files)
+    modules = package_modules(backend, tree.files)
     for rel in recorded.files:
         if rel not in tree.files:
             raise InputsUnknown(f"{rel}, which the import read, is no longer a file git lists")
@@ -414,8 +427,8 @@ def inputs_digest(
     pyprojects = [metadata_sources(project)[0] for project in metadata]
     tables = {rel: entry_point_tables(content) for rel, content in tree.read(pyprojects).items()}
     whole = [rel for project, found in metadata.items() for rel in found if tables.get(found[0]) is None]
-    ids = tree.ids([*lock, *sources, *recorded.files, *whole])
-    if lost := [rel for rel in (*sources, *recorded.files, *whole) if rel not in ids]:
+    ids = tree.ids([*lock, *recorded.files, *whole])
+    if lost := [rel for rel in (*recorded.files, *whole) if rel not in ids]:
         raise InputsUnknown(f"{lost[0]} is listed by git but does not exist")
 
     add("schema", str(SCHEMA), "app", backend.app, "package", backend.package)
@@ -424,8 +437,7 @@ def inputs_digest(
     add("python", interpreter_version(python))
     for rel in lock:
         add("lock", rel, ids.get(rel, "absent"))
-    for rel in sources:
-        add("source", rel, ids[rel])
+    add("modules", *modules)
     for rel in recorded.files:
         add("read", rel, ids[rel])
     for directory, names in listings(tree.files, recorded.dirs, set(recorded.module_dirs)).items():
@@ -437,7 +449,9 @@ def inputs_digest(
             # Entry points from a build backend's own table or setup script: any edit of their sources counts.
             for rel in found:
                 add("metadata", rel, ids[rel])
-    return Inputs(digest.hexdigest(), dict(sorted(ids.items())))
+    # A module the import did not read counts by its name alone, so the stale reason can say it came or went.
+    named = {rel: "module" for rel in modules if rel not in ids}
+    return Inputs(digest.hexdigest(), dict(sorted({**ids, **named}.items())))
 
 
 def changed_inputs(before: Mapping[str, str], now: Mapping[str, str], tree: Snapshot) -> str:
@@ -688,7 +702,7 @@ def fingerprint_files(repo_root: Path, backend: BackendConfig, visible: Abstract
     listed = [rel for rel in visible if any(_under(rel, directory) for directory in recorded.dirs)]
     extras = [
         *([backend.lock] if backend.lock else []),
-        *input_files(backend, visible),
+        *package_modules(backend, visible),
         *recorded.files,
         *recorded.project_files,
         *listed,

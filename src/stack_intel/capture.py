@@ -480,9 +480,8 @@ def capture_app_routes(
     for rel, seen in reads.files.items():
         if seen is not None and hashlib.sha256(_bytes(repo_root, rel)).hexdigest() != seen:
             raise changed
-    under_root = set(app_routes.input_files(backend, tree.files))
     recorded = app_routes.Recorded(
-        tuple(sorted(rel for rel in reads.files if rel not in under_root)),
+        tuple(sorted(reads.files)),
         reads.dirs,
         reads.projects,
         reads.module_dirs,
@@ -637,8 +636,8 @@ def not_staged_message(differ: Sequence[str]) -> str:
     )
 
 
-def _digested(backend: BackendConfig, config_file: str, files: AbstractSet[str]) -> list[str]:
-    return [*app_routes.input_files(backend, files), *([backend.lock] if backend.lock else []), config_file]
+def _digested(backend: BackendConfig, config_file: str) -> list[str]:
+    return [*([backend.lock] if backend.lock else []), config_file]
 
 
 def _run_app_routes(
@@ -659,9 +658,9 @@ def _run_app_routes(
             if loaded.stale is None:
                 print(f"capture: {capture_config.file} is up to date (its staged inputs are unchanged)")
                 return 0
-            # A submodule's files under the root are sources the work tree lists and the index does not.
-            in_submodules = [rel for rel in app_routes.input_files(backend, files) if index.submodule_of(rel)]
-            if differ := unstaged(index, files, [*_digested(backend, config_file, index.files), *in_submodules]):
+            # A submodule's module files are names the work tree lists and the index does not.
+            in_submodules = [rel for rel in app_routes.package_modules(backend, files) if index.submodule_of(rel)]
+            if differ := unstaged(index, files, [*_digested(backend, config_file), *in_submodules]):
                 print(printable(f"capture: {not_staged_message(differ)}"), file=sys.stderr)
                 return 2
             print(
@@ -673,7 +672,7 @@ def _run_app_routes(
         different = compare(path, capture, repo_root) if args.check else []
         if index is not None and not args.if_stale:
             recorded = app_routes.Recorded.of(capture["app_routes"])
-            read = [*_digested(backend, config_file, files), *recorded.files, *recorded.project_files]
+            read = [*_digested(backend, config_file), *recorded.files, *recorded.project_files]
             warn = unstaged(index, files, read, recorded)
     except (CaptureError, runner.OracleRunError, RepoFilesError, app_routes.InputsUnknown) as exc:
         print(printable(f"capture: {exc}"), file=sys.stderr)

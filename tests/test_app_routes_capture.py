@@ -219,6 +219,14 @@ def visible_files(repo: Path) -> frozenset[str]:
     return list_repo_files(repo).files
 
 
+PACKAGE_READS = ["backend/pkg/__init__.py", "backend/pkg/api.py", "backend/pkg/server.py"]
+
+
+def other_reads(repo: Path) -> list[str]:
+    """The table's ``input_files`` besides the package modules every capture of the fixture app reads."""
+    return [rel for rel in captured(repo)["input_files"] if rel not in PACKAGE_READS]
+
+
 def write(repo: Path, rel: str, text: str) -> None:
     (repo / rel).parent.mkdir(parents=True, exist_ok=True)
     (repo / rel).write_text(text, encoding="utf-8")
@@ -431,11 +439,12 @@ def captured_then_cloned_check(repo: Path, tmp_path: Path) -> None:
 
 
 def test_a_file_whose_name_starts_with_a_quote_is_hashed_as_itself(repo: Path) -> None:
-    at_the_repository_root(repo)
-    write(repo, "x.py", "a = 1\n")
-    write(repo, '"x.py', "b = 1\n")
+    write(repo, "backend/pkg/x.txt", "a\n")
+    write(repo, 'backend/pkg/"x.txt', "b\n")
+    reads_quoted = "import pathlib\n\npathlib.Path(__file__).with_name('\"x.txt').read_text()\n"
+    write(repo, "backend/pkg/server.py", reads_quoted + SERVER)
     capture_and_commit(repo)
-    write(repo, '"x.py', "b = 2\n")
+    write(repo, 'backend/pkg/"x.txt', "c\n")
     assert_stale(repo)
 
 
@@ -546,7 +555,7 @@ def with_shared_router(repo: Path, where: Path) -> None:
 def test_a_module_outside_the_root_that_the_import_reads_is_part_of_the_digest(repo: Path) -> None:
     with_shared_router(repo, repo / "shared")
     capture_and_commit(repo)
-    assert captured(repo)["input_files"] == ["shared/shared_routes.py"]
+    assert other_reads(repo) == ["shared/shared_routes.py"]
     assert route_verdicts(repo)["GET /api/items"][0] == "ok"
     write(repo, "shared/shared_routes.py", SHARED.replace("/alpha", "/beta"))
     assert_stale(repo)
@@ -581,7 +590,7 @@ def test_a_tracked_data_file_the_build_reads_is_part_of_the_digest(repo: Path) -
     reads_data = "import pathlib\n\npathlib.Path(__file__).parents[2].joinpath('config/routes.txt').read_text()\n"
     write(repo, "backend/pkg/server.py", reads_data + SERVER)
     capture_and_commit(repo)
-    assert captured(repo)["input_files"] == ["config/routes.txt"]
+    assert other_reads(repo) == ["config/routes.txt"]
     write(repo, "config/routes.txt", "/v2\n")
     assert_stale(repo)
 
@@ -632,7 +641,7 @@ def test_distribution_metadata_the_import_reads_is_not_an_input(repo: Path) -> N
     reads_version = "import importlib.metadata\n\nimportlib.metadata.version('pkg')\n"
     write(repo, "backend/pkg/server.py", reads_version + SERVER)
     capture_and_commit(repo)
-    assert captured(repo)["input_files"] == []
+    assert other_reads(repo) == []
 
 
 def reads_of(files: Sequence[str | tuple[str, str]], **other: list[Any]) -> dict[str, Any]:
@@ -810,7 +819,7 @@ def test_a_directory_a_plugin_loader_lists_is_an_input(repo: Path) -> None:
     write(repo, "shared/plugins/a.py", PLUGIN.replace("{name}", "a"))
     capture_and_commit(repo)
     assert captured(repo)["input_dirs"] == ["shared/plugins"]
-    assert captured(repo)["input_files"] == ["shared/plugins/a.py"]
+    assert other_reads(repo) == ["shared/plugins/a.py"]
     write(repo, "shared/plugins/b.py", PLUGIN.replace("{name}", "b"))
     # Untracked, b.py is in no commit, so the table still describes the index.
     assert run_capture(repo, "--if-stale")[0:2] == (
@@ -841,13 +850,15 @@ def test_if_stale_refuses_sources_in_a_submodule_the_index_does_not_read(repo: P
     test_verify.git(vendor, "init", "-q")
     test_verify.git(vendor, "add", "-A")
     test_verify.git(vendor, "commit", "-q", "-m", "lib")
-    test_verify.git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(vendor), "backend/vendor")
+    test_verify.git(
+        repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(vendor), "backend/pkg/vendor"
+    )
     capture_and_commit(repo)
     write(repo, "backend/pkg/api.py", ROUTE_EDIT)
     test_verify.git(repo, "add", "-A")
     code, _, err = run_capture(repo, "--if-stale")
     assert code == 2
-    assert "backend/vendor/lib.py (in the submodule backend/vendor) differ between" in err
+    assert "backend/pkg/vendor/lib.py (in the submodule backend/pkg/vendor) differ between" in err
 
 
 def test_the_index_refuses_what_it_cannot_read_as_the_work_tree_does(repo: Path) -> None:
@@ -988,7 +999,7 @@ def test_an_ignored_document_in_a_listed_directory_refuses_the_capture(repo: Pat
 def test_an_import_lists_no_directory_of_its_own(repo: Path) -> None:
     capture_and_commit(repo)
     assert captured(repo)["input_dirs"] == []
-    assert captured(repo)["input_files"] == []
+    assert other_reads(repo) == []
 
 
 def test_a_time_zone_the_app_loads_at_import_is_the_systems(repo: Path) -> None:
@@ -1020,7 +1031,7 @@ def test_a_file_opened_through_a_link_in_an_excluded_directory_is_not_an_input(
     )
     write(repo, "backend/pkg/server.py", reads_link + SERVER)
     capture_and_commit(repo)
-    assert captured(repo)["input_files"] == []
+    assert other_reads(repo) == []
 
 
 def test_a_read_on_another_thread_while_one_is_recorded_is_recorded(tmp_path: Path) -> None:
@@ -1165,11 +1176,11 @@ def test_a_file_outside_the_root_edited_while_the_app_is_imported_writes_nothing
     assert not (repo / CAPTURE_FILE).exists()
 
 
-def test_an_edit_while_the_app_is_imported_writes_nothing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_module_added_while_the_app_is_imported_writes_nothing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real = runner.run_oracle
 
     def editing(python: Path, arguments: Sequence[str], env: Mapping[str, str]) -> dict:
-        write(repo, "backend/pkg/api.py", API + "\n")
+        write(repo, "backend/pkg/late.py", "")
         return real(python, arguments, env)
 
     monkeypatch.setattr(runner, "run_oracle", editing)
@@ -1260,23 +1271,72 @@ def test_an_unstaged_edit_to_a_tracked_file_makes_the_table_stale(repo: Path) ->
     assert_stale(repo)
 
 
-def test_a_new_untracked_python_file_under_the_root_makes_the_table_stale(repo: Path) -> None:
+def test_an_edit_to_a_test_beside_a_package_at_the_repository_root_leaves_the_table_fresh(repo: Path) -> None:
+    at_the_repository_root(repo)
+    write(repo, "tests/test_api.py", "def test_x():\n    pass\n")
     capture_and_commit(repo)
-    write(repo, "backend/sitecustomize.py", "")
+    write(repo, "tests/test_api.py", "def test_x():\n    assert True\n")
+    assert route_verdicts(repo)["GET /api/items"][0] == "ok"
+
+
+def test_an_edit_to_a_module_of_the_package_the_import_does_not_read_leaves_the_table_fresh(repo: Path) -> None:
+    write(repo, "backend/pkg/cli.py", "def main():\n    pass\n")
+    capture_and_commit(repo)
+    assert "backend/pkg/cli.py" not in captured(repo)["input_files"]
+    write(repo, "backend/pkg/cli.py", "def main():\n    return 1\n")
+    assert route_verdicts(repo)["GET /api/items"][0] == "ok"
+
+
+def test_an_edit_to_a_module_the_import_reads_makes_the_table_stale(repo: Path) -> None:
+    capture_and_commit(repo)
+    write(repo, "backend/pkg/server.py", SERVER + "\n# edited\n")
+    assert_stale(repo)
+
+
+def test_a_module_an_optional_import_missed_makes_the_table_stale_once_it_exists(repo: Path) -> None:
+    optional = "try:\n    from pkg import extra\nexcept ImportError:\n    extra = None\n\n"
+    write(repo, "backend/pkg/server.py", optional + SERVER)
+    capture_and_commit(repo)
+    write(repo, "backend/pkg/extra.py", "")
+    assert_stale(repo)
+
+
+def test_removing_a_module_the_import_does_not_read_makes_the_table_stale(repo: Path) -> None:
+    write(repo, "backend/pkg/cli.py", "")
+    capture_and_commit(repo)
+    (repo / "backend/pkg/cli.py").unlink()
+    assert_stale(repo)
+
+
+def test_the_package_is_a_module_file_or_comes_from_the_app_when_not_configured() -> None:
+    from stack_intel.config import BackendConfig
+
+    def backend(package: str) -> BackendConfig:
+        return BackendConfig(root="src", package=package, app="app.main:app", lock=None, python_version_file=None)
+
+    visible = frozenset({"src/mod.py", "src/other.py", "src/app/a.py", "src/app/sub/b.py", "src/b.py"})
+    assert app_routes.package_modules(backend("mod"), visible) == ["src/mod.py"]
+    assert app_routes.package_modules(backend(""), visible) == ["src/app/a.py", "src/app/sub/b.py"]
+
+
+def test_a_new_untracked_module_in_the_package_makes_the_table_stale(repo: Path) -> None:
+    capture_and_commit(repo)
+    write(repo, "backend/pkg/sitecustomize.py", "")
     assert_stale(repo)
 
 
 def test_a_stale_table_names_the_inputs_that_changed(repo: Path) -> None:
+    write(repo, "backend/pkg/unused.py", "")
     capture_and_commit(repo)
     write(repo, "backend/pkg/api.py", API + "# edited\n")
     write(repo, "backend/pkg/new.py", "")
-    (repo / "backend/pkg/__init__.py").unlink()
+    (repo / "backend/pkg/unused.py").unlink()
     detail = route_verdicts(repo)["GET /api/items"][1] or ""
     assert (
-        "(backend/pkg/__init__.py (removed), backend/pkg/api.py, backend/pkg/new.py (untracked) changed since" in detail
+        "(backend/pkg/api.py, backend/pkg/new.py (untracked), backend/pkg/unused.py (removed) changed since" in detail
     )
     write(repo, "backend/pkg/more.py", "")
-    assert "backend/pkg/more.py (untracked) and 1 more changed since" in (
+    assert "backend/pkg/new.py (untracked) and 1 more changed since" in (
         route_verdicts(repo)["GET /api/items"][1] or ""
     )
 
