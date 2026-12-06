@@ -99,6 +99,15 @@ def test_the_stream_reads_a_command_split_across_writes(pieces: list[str], shown
     assert target.getvalue() == shown
 
 
+def test_flushing_onto_a_closed_stream_is_quiet() -> None:
+    target = io.StringIO()
+    stream = EscapingStream(target)
+    stream.write("issue ##")
+    target.close()
+    stream.flush()
+    stream.close()
+
+
 def test_flush_writes_a_held_tail() -> None:
     target = io.StringIO()
     stream = EscapingStream(target)
