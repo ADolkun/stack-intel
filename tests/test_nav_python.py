@@ -307,14 +307,68 @@ def test_a_name_imported_or_defined_or_starred_twice_is_not_proven(case: Callabl
     assert nav.counts_add_up(helper)
 
 
-def test_an_overloaded_function_is_several_definitions(case: Callable[[str], Path]) -> None:
-    answer = asker(case("redefined"))("convert", at="lib/overloads.py:5")
-    assert answer.sites == ()
-    assert residual(answer, "not_proven", "several_definitions") == {
-        ("lib/overloads.py", 7),
-        ("lib/overloads.py", 8),
-        ("lib/overloads.py", 12),
+# ── One definition under several `def`s ──────────────────────────────────
+
+
+def test_an_overloaded_function_is_one_definition_and_its_calls_are_proven(case: Callable[[str], Path]) -> None:
+    ask = asker(case("groups"))
+    # The overloads and the implementation are not three candidates to choose from.
+    answer = ask("convert", file_hint="overloads")
+    assert answer.status == "proven" and answer.target is not None and answer.target.line == 6
+    assert lines(answer.sites) >= {("lib/overloads.py", 8), ("lib/overloads.py", 9), ("lib/overloads.py", 13)}
+    assert ("lib/local.py", 1) in lines(answer.sites)
+    # In `local.py` a function of the same name follows the import: its uses are of either.
+    assert residual(answer, "not_proven", "several_definitions") == {("lib/local.py", 3), ("lib/local.py", 10)}
+    assert residual(answer, "other_definition", "another_definition") == {("lib/local.py", 6)}
+    assert nav.counts_add_up(answer)
+    assert ask("convert", at="lib/overloads.py:13").target == answer.target
+    assert lines(ask("convert", at="lib/overloads.py:9").sites) >= {("lib/overloads.py", 6), ("lib/overloads.py", 13)}
+
+
+def test_a_property_read_and_a_setter_write_are_proven(case: Callable[[str], Path]) -> None:
+    answer = asker(case("groups"))("Gauge.level")
+    assert answer.status == "proven" and answer.target is not None and answer.target.line == 3
+    assert lines(answer.sites) == {
+        ("lib/gauge.py", 6),  # `@level.setter`
+        ("lib/gauge.py", 7),
+        ("lib/gauge.py", 12),  # the write
+        ("lib/gauge.py", 13),  # the read
     }
+    assert answer.residuals == ()
+
+
+def test_two_plain_functions_of_one_name_are_not_a_group(case: Callable[[str], Path]) -> None:
+    answer = asker(case("redefined"))("twice")
+    assert answer.status == "ambiguous" and len(answer.candidates) == 2
+
+
+# ── Python that is not `*.py`, and other spellings of a name ─────────────
+
+
+def test_a_pyw_file_a_shebang_script_and_a_ligature_spelling_are_sites(case: Callable[[str], Path]) -> None:
+    result = queries.symbol_refs(asker(case("spellings"))("find"), limit=None)
+    answer = result.answer
+    assert answer.status == "proven", answer.detail
+    assert lines(answer.sites) == {
+        *((file, line) for file in ("pkg/gui.pyw", "pkg/ligature.py") for line in (1, 2)),
+        *((file, line) for file in ("bin/tool", "bin/runner") for line in (2, 3)),
+    }
+    # A shell script and a file of prose without an extension are not Python.
+    assert answer.residuals == () and answer.identifier_sites == 9
+    assert result.analysis["complete"] is True
+
+
+def test_a_failure_lists_the_engines_sites_beside_the_spelled_ones(
+    case: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    root = case("spellings")
+    extra = location(root / "pkg/__init__.py", 0, 0, 4)
+    use_fake(monkeypatch, tmp_path, actions={"textDocument/references": {"append": extra}})
+    answer = asker(root)("find")
+    assert (answer.status, answer.cause) == ("not_proven", "engine_inconsistent")
+    listed = residual(answer, "not_proven", "engine")
+    assert ("pkg/__init__.py", 1) in listed and {("pkg/gui.pyw", 2), ("bin/tool", 3), ("pkg/core.py", 1)} <= listed
+    assert answer.identifier_sites == 10 and nav.counts_add_up(answer)
 
 
 # ── Stubs and notebooks ──────────────────────────────────────────────────
@@ -552,15 +606,15 @@ def test_sites_past_the_cap_are_not_checked(
 ALL_SPELLED = 17  # identifiers that spell `total_price`, the definition included
 
 
-def assert_not_proven(answer: nav.NavAnswer, cause: str) -> None:
+def assert_not_proven(answer: nav.NavAnswer, cause: str, listed: int = ALL_SPELLED) -> None:
     assert (answer.status, answer.cause) == ("not_proven", cause)
     assert answer.sites == () and answer.callers == ()
     assert residual(answer, "not_proven", "engine") >= TOTAL_PRICE_PROVEN | {("shop/pricing.py", 5)}
-    assert sum(len(r.sites) for r in answer.residuals if r.reason == "engine") == ALL_SPELLED == answer.identifier_sites
+    assert sum(len(r.sites) for r in answer.residuals if r.reason == "engine") == listed == answer.identifier_sites
     assert nav.counts_add_up(answer)
     text = text_of(answer)
     assert text.startswith(f"not proven: {cause}: ") and " Fix: " in text.splitlines()[0]
-    assert f"{ALL_SPELLED} sites spell `total_price` in 10 files; none is proven:" in text
+    assert f"{listed} sites spell `total_price` in " in text and "; none is proven:" in text
     assert "Traceback" not in text and "references in" not in text
     payload = presenters.navigation(queries.symbol_refs(answer, limit=None)).payload
     assert (payload["status"], payload["cause"], payload["sites"]) == ("not_proven", cause, [])
@@ -698,7 +752,9 @@ def test_an_engine_site_where_the_name_is_not_written_breaks_the_count(
         monkeypatch, tmp_path, actions={"textDocument/references": {"append": location(repo / file, line, character)}}
     )
     answer = ask("total_price")
-    assert_not_proven(answer, "engine_inconsistent")
+    # The engine's own site is in the list too: it is never shorter than what either side saw.
+    assert_not_proven(answer, "engine_inconsistent", ALL_SPELLED + 1)
+    assert (file, line + 1) in residual(answer, "not_proven", "engine")
     assert "do not add up" in answer.detail
     # The same files give the same failure, so the fix does not say to run it again.
     assert "again" not in answer.fix and "by hand" in answer.fix
@@ -872,7 +928,50 @@ def test_the_deadline_covers_the_scan_and_a_scan_it_stops_proves_nothing(
     assert (answer.status, answer.cause) == ("not_proven", "scan_timeout")
     assert f"scanned 4 of {len(nav_fixture.FILES)} files" in answer.detail and "again" not in answer.fix
     assert result.analysis["complete"] is False and answer.sites == ()
-    assert 0 < sum(len(r.sites) for r in answer.residuals) < ALL_SPELLED
+    # By this clock the time to list sites is over as well, and the answer says how many it left out.
+    assert answer.residuals == () and "5 more sites that spell the name are not listed" in answer.detail
+
+
+def test_the_deadline_is_checked_in_the_work_after_the_engines_last_reply(
+    ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_clock = time.monotonic
+    real_definitions = nav_python._Engine.definitions
+    late = [0.0]
+
+    def definitions_then_the_deadline_passes(self: Any, sites: Any) -> Any:
+        replies = real_definitions(self, sites)
+        late[0] = 100.0
+        return replies
+
+    monkeypatch.setattr(nav_python, "TICK_EVERY", 1)
+    monkeypatch.setattr(nav_python._Engine, "definitions", definitions_then_the_deadline_passes)
+    monkeypatch.setattr(nav_python.time, "monotonic", lambda: real_clock() + late[0])
+    result = queries.symbol_refs(ask("total_price"), limit=None)
+    answer = result.answer
+    assert (answer.status, answer.cause) == ("not_proven", "engine_timeout")
+    assert answer.sites == () and result.analysis["complete"] is False
+    assert "more sites that spell the name are not listed" in answer.detail
+
+
+@pytest.mark.budget
+def test_a_call_on_a_large_tree_ends_within_half_a_second_of_its_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = (tmp_path / "big").resolve()
+    root.mkdir()
+    body = "def target():\n    return 1\n" + "value = target() + target()\n" * 20_000
+    files = [f"m{number:03}.py" for number in range(90)]
+    for rel in files:
+        (root / rel).write_text(body, encoding="utf-8")
+    candidate = nav.Candidate(files[0], 1, "function", "module", None, "def target():")
+    started = time.perf_counter()
+    answer = nav_python.navigate(root, "target", [candidate], set(files), deadline_s=2.0)
+    seconds = time.perf_counter() - started
+    print(f"\n{seconds:.2f}s for a 2 s deadline on {len(body) * len(files) >> 20} MB")
+    assert seconds <= 2.5
+    assert answer.status == "not_proven" and queries.symbol_refs(answer, limit=None).analysis["complete"] is False
 
 
 def test_the_engine_gets_the_time_the_scan_left(

@@ -22,15 +22,18 @@ site listed.
 
 from __future__ import annotations
 
+import ast
 import importlib.metadata
 import io
+import itertools
 import os
 import re
 import threading
 import time
 import tokenize
+import unicodedata
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
@@ -55,8 +58,12 @@ DEADLINE_S = 10.0
 # Identifiers asked one by one; a name written more often than this is narrowed with `at`.
 MAX_RESIDUAL = 5_000
 MAX_ENGINES = 4
+# A loop over sites looks at the clock once in this many, and a failure may spend this long past
+# the deadline listing the sites it found.
+TICK_EVERY = 256
+LISTING_GRACE_S = 0.3
 REQUIRED_CAPABILITIES = ("referencesProvider", "callHierarchyProvider", "definitionProvider")
-SOURCE_SUFFIXES = (".py", ".pyi")
+SOURCE_SUFFIXES = (".py", ".pyi", ".pyw")
 NOTEBOOK_SUFFIX = ".ipynb"
 # ty reads these to find an environment. Without them it looks in the repository, as an editor
 # opened there does; with them the answer would depend on how stack-intel itself was started.
@@ -75,12 +82,36 @@ _SKIPPED_TOKENS = frozenset({tokenize.NL, tokenize.COMMENT, tokenize.INDENT, tok
 _OPENERS = frozenset("([{")
 _CLOSERS = frozenset(")]}")
 _BOM = b"\xef\xbb\xbf"
+_SHEBANG = re.compile(rb"#!.*python")
+_WORD = re.compile(r"\w+")
 _UTF8 = ("utf-8", "utf-8-sig")
 
 _engines = threading.BoundedSemaphore(MAX_ENGINES)
 
 Position = tuple[int, int]  # 1-based line, 0-based code point column
 SitePosition = tuple[str, Position]
+
+
+class _Deadline:
+    """The one deadline of a call. ``tick`` is called once per site by every loop over sites and
+    raises ``LspTimeout`` past the deadline."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.at = time.monotonic() + seconds
+        self._ticks = 0
+
+    def left(self) -> float:
+        return self.at - time.monotonic()
+
+    def tick(self) -> None:
+        self._ticks += 1
+        if self._ticks % TICK_EVERY == 0:
+            self.check()
+
+    def check(self) -> None:
+        if self.left() <= 0:
+            raise LspTimeout
 
 
 class EngineProblem(Exception):
@@ -168,6 +199,31 @@ def _decodes(source: bytes) -> bool:
     return True
 
 
+def _same_identifier(written: str, leaf: str) -> bool:
+    """Python reads an identifier in its NFKC form, so a fullwidth or ligature spelling is the same name."""
+    return unicodedata.normalize("NFKC", written) == leaf
+
+
+def _spells(data: bytes, needle: bytes, leaf: str) -> bool:
+    """Whether the file can hold the name: its bytes, or in a file that is not ASCII, any spelling
+    that normalizes to it."""
+    if needle in data:
+        return True
+    return not data.isascii() and leaf in unicodedata.normalize("NFKC", data.decode("utf-8", "replace"))
+
+
+def _is_script(rel: str, path: Path) -> bool:
+    """A file without an extension whose first line is a Python shebang."""
+    if "." in PurePosixPath(rel).name:
+        return False
+    try:
+        with path.open("rb") as stream:
+            first = stream.readline(256)
+    except OSError:
+        return False
+    return _SHEBANG.match(first) is not None
+
+
 def _scan_tokens(source: bytes, leaf: str, word: re.Pattern[str]) -> _FileScan:
     """Raises ``SyntaxError`` or ``tokenize.TokenError`` for a file that does not tokenize."""
     raw: list[bytes] = []
@@ -209,7 +265,7 @@ def _scan_tokens(source: bytes, leaf: str, word: re.Pattern[str]) -> _FileScan:
             elif token.string == ";" and depth == 0:
                 at_start, importing = True, False
         elif kind == tokenize.NAME:
-            if token.string == leaf:
+            if token.string == leaf or (not token.string.isascii() and _same_identifier(token.string, leaf)):
                 found.identifiers.append(token.start)
                 if after_dot and not importing:
                     found.attributes.add(token.start)
@@ -231,10 +287,15 @@ def _scan_tokens(source: bytes, leaf: str, word: re.Pattern[str]) -> _FileScan:
     return found
 
 
-def _scan_words(source: bytes, word: re.Pattern[str], reason: nav.Reason) -> _FileScan:
+def _scan_words(source: bytes, leaf: str, word: re.Pattern[str], reason: nav.Reason) -> _FileScan:
     found = _FileScan(_lines(source.decode("utf-8", "replace")), unchecked=reason)
     for number, text in enumerate(found.lines, start=1):
-        found.identifiers.extend((number, match.start()) for match in word.finditer(text))
+        if text.isascii():
+            found.identifiers.extend((number, match.start()) for match in word.finditer(text))
+        else:
+            found.identifiers.extend(
+                (number, match.start()) for match in _WORD.finditer(text) if _same_identifier(match[0], leaf)
+            )
     return found
 
 
@@ -245,11 +306,13 @@ def scan(
     unparsed: Collection[str] = (),
     expired: Callable[[], bool] = lambda: False,
 ) -> _Scan:
-    """Where the sources, stubs and notebooks among ``files`` spell ``leaf``. ``unparsed`` are the
-    files the symbol index could not parse. ``expired`` is asked before each file."""
+    """Where the sources, stubs, scripts and notebooks among ``files`` spell ``leaf``. ``unparsed``
+    are the files the symbol index could not parse. ``expired`` is asked before each file."""
     needle = leaf.encode()
     word = _word(leaf)
-    candidates = sorted(rel for rel in files if rel.endswith((*SOURCE_SUFFIXES, NOTEBOOK_SUFFIX)))
+    candidates = sorted(
+        rel for rel in files if rel.endswith((*SOURCE_SUFFIXES, NOTEBOOK_SUFFIX)) or _is_script(rel, root / rel)
+    )
     found = _Scan({}, (), len(candidates))
     unread: list[str] = []
     for number, rel in enumerate(candidates):
@@ -263,21 +326,21 @@ def scan(
         except OSError:
             unread.append(rel)
             continue
-        if needle not in data:
+        if not _spells(data, needle, leaf):
             continue
         source, bom = _source(data)
         if rel.endswith(NOTEBOOK_SUFFIX):
-            result = _scan_words(source, word, "notebook")
+            result = _scan_words(source, leaf, word, "notebook")
         elif linked:
             # The engine may list the file under this path, under the one it points to, or both.
-            result = _scan_words(source, word, "symlink")
+            result = _scan_words(source, leaf, word, "symlink")
         elif rel in unparsed:
-            result = _scan_words(source, word, "syntax_error")
+            result = _scan_words(source, leaf, word, "syntax_error")
         else:
             try:
                 result = _scan_tokens(source, leaf, word)
             except SyntaxError, tokenize.TokenError, ValueError, LookupError:
-                result = _scan_words(source, word, "syntax_error")
+                result = _scan_words(source, leaf, word, "syntax_error")
         result.bom = bom
         if result.identifiers or result.strings or result.comments:
             found.files[rel] = result
@@ -321,23 +384,28 @@ def _location(method: str, item: object) -> tuple[str, int, int, bool]:
     raise _garbage(method, item)
 
 
-def _locations(method: str, reply: object) -> list[tuple[str, int, int, bool]]:
+def _locations(method: str, reply: object) -> Iterator[tuple[str, int, int, bool]]:
     if reply is None:
-        return []
+        return
     if isinstance(reply, Mapping):
-        return [_location(method, reply)]
-    if isinstance(reply, list):
-        return [_location(method, item) for item in reply]
-    raise _garbage(method, reply)
+        yield _location(method, reply)
+    elif isinstance(reply, list):
+        for item in reply:
+            yield _location(method, item)
+    else:
+        raise _garbage(method, reply)
 
 
 class _Engine:
     """One ty session over a repository: positions in, repository places out."""
 
-    def __init__(self, session: LspSession, root: Path, scans: Mapping[str, _FileScan]) -> None:
+    def __init__(
+        self, session: LspSession, root: Path, scans: Mapping[str, _FileScan], tick: Callable[[], None] = lambda: None
+    ) -> None:
         self.session = session
         self.root = root
         self._scans = scans
+        self._tick = tick
         self._texts: dict[str, tuple[list[str], bool]] = {}
         self.version = ""
 
@@ -400,10 +468,13 @@ class _Engine:
     def _places(self, method: str, reply: object) -> list[_Place]:
         return list(dict.fromkeys(self.place(location) for location in _locations(method, reply)))
 
-    def references(self, rel: str, position: Position) -> list[_Place]:
+    def references(self, rel: str, position: Position) -> Iterator[_Place]:
+        """One by one and with repeats: the reply of a common name is too large to hold twice."""
         method = "textDocument/references"
         reply = self.session.request(method, {**self.at(rel, position), "context": {"includeDeclaration": True}})
-        return self._places(method, reply)
+        for location in _locations(method, reply):
+            self._tick()
+            yield self.place(location)
 
     def definitions(self, sites: Sequence[SitePosition]) -> list[list[_Place] | None]:
         """Per site, where the engine says the name there is defined; None where it answered with an
@@ -466,14 +537,73 @@ def _site(scans: Mapping[str, _FileScan], rel: str, position: Position, *, in_st
     return nav.Site(rel, line, column + 1, role, in_string)
 
 
-def _spelled(scans: Mapping[str, _FileScan]) -> _Spelled:
-    return _Spelled(
-        tuple(_site(scans, rel, position) for rel, found in scans.items() for position in found.identifiers),
-        tuple(
-            _site(scans, rel, position, in_string=True) for rel, found in scans.items() for position in found.strings
-        ),
-        sum(found.comments for found in scans.values()),
-    )
+def _spelled(
+    scans: Mapping[str, _FileScan], until: float, engine_sites: Iterable[nav.Site] = ()
+) -> tuple[_Spelled, int]:
+    """(the sites built before the clock passed ``until``, how many were left out). ``engine_sites``
+    are sites the engine named where the scan found nothing; they come first."""
+    built: tuple[list[nav.Site], list[nav.Site]] = (list(engine_sites), [])
+    left_out = 0
+    for in_string, into in enumerate(built):
+        for rel, found in scans.items():
+            positions = found.strings if in_string else found.identifiers
+            for number, position in enumerate(positions):
+                if number % TICK_EVERY == 0 and time.monotonic() > until:
+                    left_out += len(positions) - number
+                    break
+                into.append(_site(scans, rel, position, in_string=bool(in_string)))
+    return _Spelled(tuple(built[0]), tuple(built[1]), sum(found.comments for found in scans.values())), left_out
+
+
+_ACCESSORS = ("setter", "getter", "deleter")
+
+
+def _decorated(node: ast.FunctionDef | ast.AsyncFunctionDef, leaf: str) -> str | None:
+    for decorator in node.decorator_list:
+        if isinstance(decorator, ast.Name) and decorator.id in ("overload", "property"):
+            return decorator.id
+        if isinstance(decorator, ast.Attribute):
+            if decorator.attr == "overload":
+                return "overload"
+            if decorator.attr in _ACCESSORS and isinstance(decorator.value, ast.Name) and decorator.value.id == leaf:
+                return "accessor"
+    return None
+
+
+def _group_lines(source: str, leaf: str, line: int) -> set[int]:
+    """The lines of the functions that are one definition with the function on ``line``: the
+    ``@overload`` siblings of a function and its implementation, or a property and its
+    ``@name.setter``, ``.getter`` and ``.deleter``. Only the decorators of the same-named functions
+    of one block decide; any other function of the name among them means there is no group."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError, ValueError:
+        return {line}
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if not isinstance(body, list):
+            continue
+        members = [n for n in body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == leaf]
+        if line not in {member.lineno for member in members}:
+            continue
+        kinds = [_decorated(member, leaf) for member in members]
+        overloads = kinds.count("overload")
+        overloaded = overloads >= max(len(members) - 1, 1) and set(kinds) <= {"overload", None}
+        accessed = kinds.count("property") == 1 and set(kinds) <= {"property", "accessor"}
+        return {member.lineno for member in members} if overloaded or accessed else {line}
+    return {line}
+
+
+def _group(scans: Mapping[str, _FileScan], leaf: str, file: str, line: int) -> dict[int, _Place]:
+    """Line -> place of the name, for every function of the definition group of ``file``:``line``."""
+    scanned = scans.get(file)
+    if scanned is None or scanned.unchecked is not None:
+        return {}
+    firsts: dict[int, Position] = {}
+    for position in scanned.identifiers:
+        firsts.setdefault(position[0], position)
+    lines = _group_lines("".join(scanned.lines), leaf, line)
+    return {number: _Place(file, firsts[number]) for number in sorted(lines) if number in firsts}
 
 
 def _target(candidate: nav.Candidate, leaf: str, scans: Mapping[str, _FileScan]) -> nav.Target:
@@ -511,25 +641,31 @@ def navigate(
     covers the scan, the wait for one of ``MAX_ENGINES`` engines, and the engine."""
     root = root.resolve()
     deadline_s = DEADLINE_S if deadline_s is None else deadline_s
-    deadline = time.monotonic() + deadline_s
-
-    def left() -> float:
-        return deadline - time.monotonic()
-
+    deadline = _Deadline(deadline_s)
+    left = deadline.left
     owner, leaf = nav.split_name(name)
     scanned = scan(root, visible, leaf, unparsed, expired=lambda: left() <= 0)
     scans = scanned.files
-    spelled = _spelled(scans)
 
     def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:
         return nav.NavAnswer(name=name, view=view, status=status, **fields)
 
-    def failed(problem: EngineProblem, target: nav.Target | None = None, engine: str = ENGINE, requests: int = 0):
+    def failed(
+        problem: EngineProblem,
+        target: nav.Target | None = None,
+        engine: str = ENGINE,
+        requests: int = 0,
+        engine_sites: Iterable[nav.Site] = (),
+    ) -> nav.NavAnswer:
+        spelled, left_out = _spelled(scans, deadline.at + LISTING_GRACE_S, engine_sites)
+        detail = problem.detail
+        if left_out:
+            detail += f"; {left_out} more sites that spell the name are not listed, for lack of time"
         return nav.failure(
             name,
             view,
             problem.cause,
-            problem.detail,
+            detail,
             problem.fix,
             target=target,
             engine=engine,
@@ -571,7 +707,12 @@ def navigate(
         if not options:
             return answer("not_found")
         if len(options) > 1:
-            return answer("ambiguous", candidates=tuple(options))
+            first = min(options, key=lambda c: (c.file, c.line))
+            members = _group(scans, leaf, first.file, first.line)
+            # An overloaded function or a property with its setter is one definition under several `def`s.
+            if not all(c.file == first.file and c.line in members for c in options):
+                return answer("ambiguous", candidates=tuple(options))
+            options = [first]
         chosen = options[0]
 
     target: nav.Target | None = None
@@ -586,7 +727,7 @@ def navigate(
         try:
             with LspSession(engine_command(), root, deadline_s=left(), env=engine_environment()) as session:
                 try:
-                    engine = _Engine(session, root, scans)
+                    engine = _Engine(session, root, scans, deadline.tick)
                     engine.start()
                     engine_label = f"{ENGINE} {engine.version}"
                     if use is not None:
@@ -595,7 +736,7 @@ def navigate(
                             return found
                         target = found
                     assert target is not None
-                    proven = _prove(engine, target, leaf, candidates, scanned, visible, unparsed, view)
+                    proven = _prove(engine, target, leaf, candidates, scanned, visible, unparsed, view, deadline)
                 finally:
                     requests = max(session.requests - 1, 0)
         finally:
@@ -607,6 +748,7 @@ def navigate(
     except (LspDied, LspReplyError, OSError) as exc:
         problem = EngineProblem("engine_failed", f"ty did not answer: {exc}")
     else:
+        unspelled = proven.pop("unspelled")
         result = answer(
             "proven", target=target, engine=engine_label, requests=requests, unread=scanned.unread, **proven
         )
@@ -618,7 +760,8 @@ def navigate(
             f"{result.residual_count('not_proven')} not proven + {result.residual_count('not_checked')} not checked "
             f"is not the {result.identifier_sites} places `{leaf}` is written"
         )
-        problem = EngineProblem("engine_inconsistent", detail, FIX_NONE)
+        # What either side saw is listed: the engine's sites where the scan found no such name too.
+        return failed(EngineProblem("engine_inconsistent", detail, FIX_NONE), target, engine_label, requests, unspelled)
     return failed(problem, target, engine_label, requests)
 
 
@@ -641,6 +784,12 @@ def _target_at_use(
     def not_found(detail: str) -> nav.NavAnswer:
         return nav.NavAnswer(name=name, view=view, status="not_found", detail=detail)
 
+    if len(definitions) > 1 and all(place.file is not None and not place.module for place in definitions):
+        first = min(definitions, key=lambda place: (place.file, place.position))
+        assert first.file is not None
+        members = _group(scans, leaf, first.file, first.position[0]).values()
+        if all(place in members for place in definitions):
+            definitions = [first]
     if len(definitions) != 1 or definitions[0].file is None:
         inside = sum(1 for place in definitions if place.file is not None)
         return not_found(
@@ -668,17 +817,37 @@ def _prove(
     visible: Collection[str],
     broken: Collection[str],
     view: nav.View,
+    deadline: _Deadline,
 ) -> dict[str, Any]:
-    """The fields of a proven answer. Raises ``EngineProblem`` when the engine's reply lacks the definition."""
+    """The fields of a proven answer, and under ``unspelled`` the engine's sites where the scan found
+    no such name. Raises ``EngineProblem`` when the engine's reply lacks the definition, and
+    ``LspTimeout`` past the deadline, which every loop over sites or files looks at. A name can be
+    written millions of times, so no step here holds a second copy of every site."""
+    tick = deadline.tick
     scans = scanned.files
     at_target: SitePosition = (target.file, (target.line, target.column - 1))
-    declaration = _Place(*at_target)
+    # The target and the functions that are one definition with it: its overloads, its property accessors.
+    group = {_Place(*at_target), *_group(scans, leaf, target.file, target.line).values()}
     unchecked = {rel for rel, found in scans.items() if found.unchecked is not None}
-    identifiers = {(rel, p) for rel, found in scans.items() if rel not in unchecked for p in found.identifiers}
-    strings = {(rel, p) for rel, found in scans.items() if rel not in unchecked for p in found.strings}
+    checked = sorted(rel for rel in scans if rel not in unchecked)
+    identifiers: dict[str, set[Position]] = {}
+    strings: dict[str, set[Position]] = {}
+    for rel in checked:
+        deadline.check()
+        identifiers[rel], strings[rel] = set(scans[rel].identifiers), set(scans[rel].strings)
+    nowhere: set[Position] = set()
+
+    def ordered(wanted: Callable[[SitePosition], bool], *, in_strings: bool = False) -> Iterator[SitePosition]:
+        """The identifiers (or strings) of the checked files that ``wanted`` accepts, in file and position order."""
+        for rel in checked:
+            for position in scans[rel].strings if in_strings else scans[rel].identifiers:
+                tick()
+                if wanted((rel, position)):
+                    yield rel, position
 
     listed: set[SitePosition] = set()
     listed_strings: set[SitePosition] = set()
+    unspelled: set[SitePosition] = set()
     unlisted = 0
     for file, position, module in engine.references(*at_target):
         if module:
@@ -687,39 +856,47 @@ def _prove(
             unlisted += 1
         elif file in unchecked or file in scanned.unread:
             continue
-        elif (file, position) in strings:
+        elif position in strings.get(file, nowhere):
             listed_strings.add((file, position))
-        else:
+        elif position in identifiers.get(file, nowhere):
             listed.add((file, position))
+        else:
+            unspelled.add((file, position))
     if at_target not in listed:
         raise EngineProblem(
             "engine_failed", f"ty's references of `{leaf}` lack its definition at {target.file}:{target.line}"
         )
 
-    # A listed site where the name is not written is kept as proven: the count then fails, and with it the answer.
-    proven = {at_target} | (listed - identifiers)
+    proven = {at_target}
     proven_strings: set[SitePosition] = set()
     # Listed sites first, so that the cap leaves out the ones that could only be other definitions.
-    wanted = [*sorted((listed & identifiers) - {at_target}), *sorted(listed_strings), *sorted(identifiers - listed)]
-    asked, beyond = wanted[:MAX_RESIDUAL], [site for site in wanted[MAX_RESIDUAL:] if site in identifiers]
+    wanted = itertools.chain(
+        ordered(lambda site: site in listed and site != at_target),
+        ordered(listed_strings.__contains__, in_strings=True),
+        ordered(lambda site: site not in listed),
+    )
+    asked = list(itertools.islice(wanted, MAX_RESIDUAL))
+    was_asked = {at_target, *asked}
     owned = {(c.file, c.line): c for c in candidates}
     in_class = (own := owned.get((target.file, target.line))) is not None and own.container is not None
     added = 0
-    groups: dict[nav.Reason, list[SitePosition]] = {}
+    groups: dict[nav.Reason, set[SitePosition]] = {}
     owners: dict[nav.Reason, Counter[str]] = {"another_definition": Counter(), "possible_override": Counter()}
     for site, definitions in zip(asked, engine.definitions(asked), strict=True):
+        tick()
+        of_target = bool(definitions) and all(place in group for place in definitions or ())
         if site in listed_strings:
-            if definitions == [declaration]:
+            if of_target:
                 proven_strings.add(site)
             continue
         reason: nav.Reason
         if definitions is None:
             reason = "engine_error"
-        elif definitions == [declaration]:
+        elif of_target:
             proven.add(site)
             added += site not in listed
             continue
-        elif declaration in definitions:
+        elif any(place in group for place in definitions):
             reason = "several_definitions"
         elif site in listed:
             reason = "unconfirmed"
@@ -736,22 +913,33 @@ def _prove(
             else:
                 label = f"{other.qualified(leaf)} {file}:{line}" if other is not None else f"{file}:{line}"
             owners[reason][label] += 1
-        groups.setdefault(reason, []).append(site)
-    groups["too_common"] = beyond
+        groups.setdefault(reason, set()).add(site)
 
-    def sites(found: Iterable[SitePosition], *, in_string: bool = False) -> tuple[nav.Site, ...]:
-        return tuple(_site(scans, rel, position, in_string=in_string) for rel, position in sorted(found))
+    def sites(found: Collection[SitePosition], *, in_string: bool = False) -> tuple[nav.Site, ...]:
+        kept = ordered(found.__contains__, in_strings=in_string) if found else ()
+        return tuple(_site(scans, rel, position, in_string=in_string) for rel, position in kept)
 
     def residual(status: nav.ResidualStatus, reason: nav.Reason) -> nav.Residual:
-        return nav.Residual(
-            status, reason, sites(groups.get(reason, ())), tuple(owners.get(reason, Counter()).most_common())
-        )
+        if reason == "too_common":
+            unasked = ordered(lambda site: site not in was_asked) if len(asked) == MAX_RESIDUAL else ()
+            listing = tuple(_site(scans, rel, position) for rel, position in unasked)
+        elif reason in groups:
+            listing = sites(groups[reason])
+        else:
+            listing = tuple(
+                _site(scans, rel, position)
+                for rel in sorted(unchecked)
+                if scans[rel].unchecked == reason
+                for position in scans[rel].identifiers
+            )
+        return nav.Residual(status, reason, listing, tuple(owners.get(reason, Counter()).most_common()))
 
-    for rel in sorted(unchecked):
-        why = scans[rel].unchecked
-        assert why is not None
-        groups.setdefault(why, []).extend((rel, position) for position in scans[rel].identifiers)
-    every_string = {(rel, p) for rel, found in scans.items() for p in found.strings}
+    mentions = tuple(
+        _site(scans, rel, position, in_string=True)
+        for rel in sorted(scans)
+        for position in scans[rel].strings
+        if (rel, position) not in proven_strings
+    )
     residuals = [
         residual("not_proven", "unknown_receiver"),
         residual("not_proven", "unresolved"),
@@ -759,7 +947,7 @@ def _prove(
         residual("not_proven", "unconfirmed"),
         residual("other_definition", "possible_override"),
         residual("other_definition", "another_definition"),
-        nav.Residual("not_proven", "string", sites(every_string - proven_strings, in_string=True)),
+        nav.Residual("not_proven", "string", mentions),
         residual("not_checked", "syntax_error"),
         residual("not_checked", "encoding"),
         residual("not_checked", "symlink"),
@@ -768,22 +956,27 @@ def _prove(
         residual("not_checked", "too_common"),
     ]
     references = proven - {at_target}
+    # An engine site where the name is not written stays among the sites: the count then fails, and with it the answer.
+    phantoms = tuple(_site(scans, rel, position) for rel, position in sorted(unspelled))
+    found_sites = sites(references)
+    if proven_strings or phantoms:
+        merged = (*found_sites, *sites(proven_strings, in_string=True), *phantoms)
+        found_sites = tuple(sorted(merged, key=lambda site: (site.file, site.line, site.column)))
     fields: dict[str, Any] = {
-        "sites": tuple(
-            sorted(
-                (*sites(references), *sites(proven_strings, in_string=True)),
-                key=lambda site: (site.file, site.line, site.column),
-            )
-        ),
+        "sites": found_sites,
         "residuals": tuple(found for found in residuals if found.sites),
         "identifier_sites": sum(len(found.identifiers) for found in scans.values()),
         "comments": sum(found.comments for found in scans.values()),
         "unlisted": unlisted,
         "engine_added": added,
+        "unspelled": phantoms,
     }
     if view == "callers":
-        stubs = [site for site in sorted(references) if site[0].endswith(".pyi")]
-        unproven = identifiers - proven
+        stubs = sorted(site for site in references if site[0].endswith(".pyi"))
+
+        def unproven(site: SitePosition) -> bool:
+            return site not in proven and site[1] in identifiers.get(site[0], nowhere)
+
         fields.update(_callers(engine, [at_target, *stubs], references, unproven, visible, {*broken, *unchecked}))
     return fields
 
@@ -792,7 +985,7 @@ def _callers(
     engine: _Engine,
     declarations: Sequence[SitePosition],
     references: Collection[SitePosition],
-    unproven: Collection[SitePosition],
+    unproven: Callable[[SitePosition], bool],
     visible: Collection[str],
     broken: Collection[str],
 ) -> dict[str, Any]:
@@ -805,7 +998,7 @@ def _callers(
     hidden: set[tuple[str | None, int, str]] = set()
     for declaration in declarations:
         for caller, rel, line, calls in engine.callers(*declaration):
-            kept = [] if rel is None else [position for position in calls if (rel, position) not in unproven]
+            kept = [] if rel is None else [position for position in calls if not unproven((rel, position))]
             if rel is None or rel not in visible or rel in broken or not kept:
                 hidden.add((rel, line, caller))
             else:

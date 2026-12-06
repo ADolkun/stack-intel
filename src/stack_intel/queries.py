@@ -1517,7 +1517,8 @@ class NavResult:
         not read, and for an engine failure."""
         found = problem_dicts(self.answer.problems)
         diagnostics = [p for p in found if p.get("category")]
-        complete = not (diagnostics or self.answer.residuals or self.answer.unread)
+        answer = self.answer
+        complete = not (diagnostics or answer.residuals or answer.unread or answer.status == "not_proven")
         limitations = [p for p in found if not p.get("category")]
         return {"complete": complete, "diagnostics": diagnostics, "analysis_limitations": limitations}
 

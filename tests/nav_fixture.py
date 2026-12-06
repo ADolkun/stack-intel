@@ -315,6 +315,63 @@ def test_match(command):
             pass
 """,
     },
+    # One definition under several `def`s, and a function of the same name in another scope.
+    "groups": {
+        "lib/__init__.py": "",
+        "lib/overloads.py": """\
+import typing
+from typing import overload
+
+
+@overload
+def convert(value: int) -> int: ...
+@typing.overload
+def convert(value: str) -> str: ...
+def convert(value):
+    return value
+
+
+convert(1)
+""",
+        "lib/gauge.py": """\
+class Gauge:
+    @property
+    def level(self) -> int:
+        return 1
+
+    @level.setter
+    def level(self, value: int) -> None:
+        pass
+
+
+def read(gauge: Gauge) -> int:
+    gauge.level = 3
+    return gauge.level
+""",
+        "lib/local.py": """\
+from lib.overloads import convert
+
+first = convert(1)
+
+
+def convert(value):
+    return value
+
+
+second = convert(2)
+""",
+    },
+    # Python files that are not `*.py`, and a name written in another spelling of the same identifier.
+    "spellings": {
+        "pkg/__init__.py": "",
+        "pkg/core.py": "def find(value=1):\n    return value\n",
+        "pkg/gui.pyw": "from pkg.core import find\nfind()\n",
+        "pkg/ligature.py": "from pkg.core import \ufb01nd\n\ufb01nd()\n",
+        "bin/tool": "#!/usr/bin/env python3\nfrom pkg.core import find\nfind()\n",
+        "bin/runner": "#!/usr/bin/env -S python3 -u\nfrom pkg.core import find\nfind()\n",
+        "bin/shell": "#!/bin/sh\nfind . -name x\n",
+        "NOTES": "find the notes here\n",
+    },
     # Files whose lines and columns a client and a server can count differently.
     "text": {
         "pkg/__init__.py": "",
