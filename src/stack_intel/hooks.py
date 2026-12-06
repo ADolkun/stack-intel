@@ -3,31 +3,45 @@
 Each reads the hook's JSON from standard input and prints nothing, or one JSON
 object Claude Code reads:
 
-- ``session-start`` records the session baseline: ``HEAD`` and the state of
-  the paths already changed, so that what the session changes can be told
-  apart from the work it started on. It prints nothing.
+- ``session-start`` records the session's start: ``HEAD``, and a snapshot of
+  the files already changed then. It prints nothing.
 - ``post-edit`` (PostToolUse on Write and Edit) reports, as
   ``additionalContext``, the doc references the edited file broke since the
-  baseline, each once per session.
-- ``stop`` (Stop) checks what the session changed since its baseline, committed
+  session started, each once per session.
+- ``stop`` (Stop) checks what the session changed since it started, committed
   or not, made by any tool. A ``broken`` reference sends the turn back once per
   finding set (``decision: block``); a ``changed`` one is one line to the user
   (``systemMessage``).
 - ``route-context --experimental`` (PreToolUse on Grep and ``rg``) adds the
   handler and the frontend call sites of a route path the search names.
 
+Only what the session itself did is reported. Its start is a commit of its own,
+``HEAD`` with the changed files as they were then (at most ``SNAPSHOT_FILES``
+files and ``SNAPSHOT_BYTES``; a file past that is left out of every report),
+written to an object directory in the session folder, and every analysis
+compares the work tree with it. A work tree the session has no start for gets
+one at its first hook, which says nothing. Commits count as the session's only
+while every commit since its start was made after it started and its start is
+still an ancestor of ``HEAD``; a branch switch, a merge of older commits or a
+reset starts the session again there, silently.
+
+git is read through a copy of the index (``GIT_INDEX_FILE``) and with the
+session's object directory, so the hooks never write the repository: not its
+index, which a concurrent ``git add`` locks, and not its objects.
+
 The analysis root is the git work tree of the hook's ``cwd``, which follows
 Claude into a worktree; ``CLAUDE_PROJECT_DIR`` does not. A repository without a
 stack-intel config gets nothing.
 
 A hook never fails a session: every error ends in exit 0 with nothing printed
-(``STACK_INTEL_HOOK_DEBUG=1`` prints it to standard error), and a run that
-reaches its ``GIVE_UP_S`` kills the git processes it started and exits 0
-silently. The TypeScript helper runs in a session of its own and ends with
-this process (``ts_bridge.PARENT_PID_ENV``).
+(``STACK_INTEL_HOOK_DEBUG=1`` prints it to standard error). A run that reaches
+its ``GIVE_UP_S`` sends its process group SIGTERM, then SIGKILL, itself
+included; the documented command's ``exit 0`` hides the status. The TypeScript
+helper runs in a session of its own and ends with this process
+(``ts_bridge.PARENT_PID_ENV``).
 
-Session state lives in ``<cache dir>/hooks/<session_id>/``: one baseline per
-work tree, created once, and ``events.jsonl``, appended one line per write so
+Session state lives in ``<cache dir>/hooks/<session_id>/``: one start per work
+tree, the objects, and ``events.jsonl``, appended one line per write so
 concurrent hooks lose nothing. Folders older than ``SESSION_DAYS`` are deleted
 at session start.
 """
@@ -42,13 +56,14 @@ import os
 import re
 import shutil
 import signal
-import stat
 import sys
+import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Generator, Iterable, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -63,6 +78,7 @@ DEBUG_ENV = "STACK_INTEL_HOOK_DEBUG"
 # Wall-clock seconds after which a run gives up silently, under the `timeout`
 # the documented settings give each hook.
 GIVE_UP_S = {"session-start": 2.0, "post-edit": 5.0, "stop": 8.0, "route-context": 2.0}
+GRACE_S = 0.5
 
 POST_EDIT_FINDINGS = 5
 POST_EDIT_CHARS = 1_200
@@ -71,12 +87,23 @@ STOP_CHARS = 1_500
 MESSAGE_CHARS = 300
 ROUTE_CHARS = 600
 SESSION_DAYS = 7
-# Bigger dirty files are compared by size and mtime only.
-HASH_LIMIT_BYTES = 8 << 20
+# The changed files a session's start keeps: docs, code and command definition files first.
+SNAPSHOT_FILES = 200
+SNAPSHOT_BYTES = 4 << 20
 
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 # A URL path in a search pattern: two or more segments, or one of at least three letters.
 _ROUTE_PATH_RE = re.compile(r"(?<![\w./\\-])/(?:[A-Za-z0-9_{}:.-]+/)*[A-Za-z0-9_{}:.-]+")
+# A fixed identity and date for the start commit, which no one else sees.
+_COMMIT_ENV = {
+    "GIT_AUTHOR_NAME": "stack-intel",
+    "GIT_AUTHOR_EMAIL": "stack-intel@localhost",
+    "GIT_AUTHOR_DATE": "@0 +0000",
+    "GIT_COMMITTER_NAME": "stack-intel",
+    "GIT_COMMITTER_EMAIL": "stack-intel@localhost",
+    "GIT_COMMITTER_DATE": "@0 +0000",
+}
+_giving_up = threading.Event()
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -96,18 +123,22 @@ def run(args: argparse.Namespace, context: object) -> int:
         sys.stderr = io.StringIO()
     try:
         payload = json.loads(sys.stdin.buffer.read() or b"{}")
-        out = respond(event, payload, experimental=args.experimental) if isinstance(payload, dict) else None
+        if isinstance(payload, dict):
+            respond(event, payload, experimental=args.experimental, emit=_print)
     except Exception:
         if debug:
             traceback.print_exc(file=err)
-        return 0
     finally:
         sys.stderr = err
-    if out is not None:
-        stream = sys.__stdout__ or sys.stdout
-        stream.write(json.dumps(out, ensure_ascii=True) + "\n")
-        stream.flush()
     return 0
+
+
+def _print(out: dict[str, Any]) -> None:
+    if _giving_up.is_set():
+        return
+    stream = sys.__stdout__ or sys.stdout
+    stream.write(json.dumps(out, ensure_ascii=True) + "\n")
+    stream.flush()
 
 
 def _give_up_after(seconds: float) -> None:
@@ -127,54 +158,88 @@ def _give_up_after(seconds: float) -> None:
             except OSError:
                 pass
     if own_group:
-        signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+        # The group's SIGTERM is for the children; this process waits for the SIGKILL.
+        signal.signal(signal.SIGTERM, lambda *_: None)
     timer = threading.Timer(seconds, _give_up, args=(own_group,))
     timer.daemon = True
     timer.start()
 
 
 def _give_up(own_group: bool) -> None:
+    _giving_up.set()
     if own_group:
         group = os.getpgrp()
-        # SIGTERM reaches this process's handler once its main thread runs Python
-        # again, which a child's death allows; SIGKILL covers one that does not.
+        # SIGTERM lets git remove its lock files; SIGKILL then ends whatever ignored it, this process too.
         os.killpg(group, signal.SIGTERM)
-        time.sleep(0.5)
+        time.sleep(GRACE_S)
         os.killpg(group, signal.SIGKILL)
     os._exit(0)
 
 
-def respond(event: str, payload: dict[str, Any], *, experimental: bool = False) -> dict[str, Any] | None:
-    """What the hook prints for ``payload``, None for nothing."""
-    root = _work_tree(payload.get("cwd"))
-    if root is None:
+def respond(
+    event: str,
+    payload: dict[str, Any],
+    *,
+    experimental: bool = False,
+    emit: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any] | None:
+    """What the hook prints for ``payload``, None for nothing. ``emit`` prints it; what the session
+    records about it (a block, a reported finding) is written afterwards, so nothing is recorded as
+    shown that was not."""
+    repo = Repo.find(payload.get("cwd"))
+    if repo is None:
         return None
-    config = _config(root)
+    config = _config(repo.root)
     if config is None:
         return None
+    out = None
+    session = None
     if event == "route-context":
-        return route_context(payload, root, config) if experimental else None
-    session = Session.open(payload.get("session_id"), root)
-    if session is None:
-        return None
-    if event == "session-start":
-        session.start()
-        return None
-    if event == "post-edit":
-        return post_edit(payload, root, config, session)
-    if event == "stop":
-        return stop(root, config, session)
-    return None
+        out = route_context(payload, repo.root, config) if experimental else None
+    else:
+        session = Session.open(payload.get("session_id"), repo)
+    if session is not None:
+        if event == "session-start":
+            session.start(config)
+        elif event == "post-edit":
+            out = post_edit(payload, config, session)
+        elif event == "stop":
+            out = stop(config, session)
+    if out is not None and emit is not None:
+        emit(out)
+    if session is not None:
+        session.flush()
+    return out
 
 
-def _work_tree(cwd: object) -> Path | None:
-    from stack_intel import git_history
+@dataclass(frozen=True)
+class Repo:
+    """A work tree, with where its index and its objects are."""
 
-    if not isinstance(cwd, str) or not cwd or not Path(cwd).is_dir():
-        return None
-    code, out = git_history.git(Path(cwd), "rev-parse", "--show-toplevel")
-    top = out.removesuffix("\n")
-    return Path(top) if code == 0 and top else None
+    root: Path
+    index: Path
+    objects: Path
+
+    @classmethod
+    def find(cls, cwd: object) -> Repo | None:
+        from stack_intel import git_history
+
+        if not isinstance(cwd, str) or not cwd or not Path(cwd).is_dir():
+            return None
+        code, out = git_history.git(
+            Path(cwd),
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-path",
+            "index",
+            "--git-path",
+            "objects",
+        )
+        lines = out.split("\n")
+        if code != 0 or len(lines) < 3 or not all(lines[:3]):
+            return None
+        return cls(Path(lines[0]), Path(lines[1]), Path(lines[2]))
 
 
 def _config(root: Path) -> Config | None:
@@ -190,66 +255,29 @@ def _config(root: Path) -> Config | None:
 
 
 @dataclass(frozen=True)
-class PathState:
-    """A path as it was: absent (``size`` None), or its size, mtime and content digest
-    (None for a file over ``HASH_LIMIT_BYTES``)."""
+class Start:
+    """Where a session started in one work tree: ``commit``, a commit in the session's objects whose
+    tree is the work tree then (``HEAD`` with the changed files as they were); ``head``, ``HEAD`` then;
+    ``time``, when, in seconds; ``out``, the changed files the snapshot left out."""
 
-    size: int | None
-    mtime_ns: int = 0
-    digest: str | None = None
-
-    @classmethod
-    def read(cls, path: Path, *, hash_content: bool = True) -> PathState:
-        try:
-            st = path.lstat()
-        except OSError:
-            return cls(None)
-        digest = None
-        if hash_content and st.st_size <= HASH_LIMIT_BYTES:
-            digest = _digest(path, st)
-        return cls(st.st_size, st.st_mtime_ns, digest)
-
-    def same_content(self, path: Path) -> bool:
-        """Whether ``path`` still holds what this state recorded."""
-        try:
-            st = path.lstat()
-        except OSError:
-            return self.size is None
-        if self.size is None or st.st_size != self.size:
-            return False
-        if st.st_mtime_ns == self.mtime_ns:
-            return True
-        return self.digest is not None and _digest(path, st) == self.digest
-
-    def as_json(self) -> list[Any]:
-        return [self.size, self.mtime_ns, self.digest]
-
-    @classmethod
-    def from_json(cls, value: object) -> PathState | None:
-        if not isinstance(value, list) or len(value) != 3:
-            return None
-        size, mtime_ns, digest = value
-        if size is not None and not isinstance(size, int):
-            return None
-        if not isinstance(mtime_ns, int) or (digest is not None and not isinstance(digest, str)):
-            return None
-        return cls(size, mtime_ns, digest)
-
-
-def _digest(path: Path, st: os.stat_result) -> str | None:
-    try:
-        if stat.S_ISLNK(st.st_mode):
-            return "link:" + os.readlink(path)
-        with path.open("rb") as handle:
-            return hashlib.file_digest(handle, "sha256").hexdigest()
-    except OSError:
-        return None
-
-
-@dataclass(frozen=True)
-class Baseline:
+    commit: str
     head: str | None
-    dirty: dict[str, PathState]
+    time: int
+    out: frozenset[str]
+
+    def as_json(self) -> dict[str, Any]:
+        return {"commit": self.commit, "head": self.head, "time": self.time, "out": sorted(self.out)}
+
+    @classmethod
+    def from_json(cls, data: object) -> Start | None:
+        if not isinstance(data, dict):
+            return None
+        commit, head, when, out = data.get("commit"), data.get("head"), data.get("time"), data.get("out")
+        if not isinstance(commit, str) or not isinstance(when, int) or not isinstance(out, list):
+            return None
+        if head is not None and not isinstance(head, str):
+            return None
+        return cls(commit, head, when, frozenset(path for path in out if isinstance(path, str)))
 
 
 def _hooks_dir() -> Path:
@@ -258,59 +286,64 @@ def _hooks_dir() -> Path:
     return cache_dir() / "hooks"
 
 
+@dataclass
 class Session:
     """One session's state for one work tree. A file that cannot be read counts as empty."""
 
-    def __init__(self, folder: Path, root: Path) -> None:
-        self.folder = folder
-        self.root = root
-        self.tree = hashlib.sha256(os.fsencode(root)).hexdigest()[:16]
+    folder: Path
+    repo: Repo
+    tree: str = field(init=False)
+    _deferred: list[tuple[str, object]] = field(init=False, default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.tree = hashlib.sha256(os.fsencode(self.repo.root)).hexdigest()[:16]
 
     @classmethod
-    def open(cls, session_id: object, root: Path) -> Session | None:
+    def open(cls, session_id: object, repo: Repo) -> Session | None:
         if not isinstance(session_id, str) or not _SESSION_ID_RE.fullmatch(session_id):
             return None
-        return cls(_hooks_dir() / session_id, root)
+        return cls(_hooks_dir() / session_id, repo)
 
     @property
-    def _baseline_path(self) -> Path:
-        return self.folder / f"baseline-{self.tree}.json"
+    def root(self) -> Path:
+        return self.repo.root
 
-    def start(self) -> None:
-        """Record the baseline unless one exists (SessionStart fires again on resume and compaction),
+    @property
+    def _start_path(self) -> Path:
+        return self.folder / f"start-{self.tree}.json"
+
+    def start(self, config: Config) -> None:
+        """Record the start unless one exists (SessionStart fires again on resume and compaction),
         and delete the folders of sessions older than ``SESSION_DAYS``."""
-        self.folder.mkdir(parents=True, exist_ok=True)
-        if not self._baseline_path.exists():
-            self._write_baseline(_take_baseline(self.root))
+        if self.read_start() is None:
+            self.record_start(config, replace=False)
         _delete_old_sessions(self.folder.parent, keep=self.folder)
 
-    def _write_baseline(self, baseline: Baseline) -> None:
-        data = {"head": baseline.head, "dirty": {path: state.as_json() for path, state in baseline.dirty.items()}}
-        temporary = self.folder / f".baseline-{self.tree}-{os.getpid()}.tmp"
-        temporary.write_text(json.dumps(data), encoding="utf-8")
+    def record_start(self, config: Config, *, replace: bool) -> None:
+        """Take the start now. ``replace``: over the one there (the session moved), else only when there is none.
+        The file appears whole or not at all, so a run killed while taking it leaves none."""
+        with view(self):
+            start = _take_start(self.root, config)
+        if start is None:
+            return
+        temporary = self.folder / f".start-{self.tree}-{os.getpid()}.tmp"
+        temporary.write_text(json.dumps(start.as_json()), encoding="utf-8")
         try:
-            # A hard link either creates the baseline whole or finds one there.
-            os.link(temporary, self._baseline_path)
+            if replace:
+                os.replace(temporary, self._start_path)
+            else:
+                # A hard link either creates the file whole or finds one there.
+                os.link(temporary, self._start_path)
         except FileExistsError:
             pass
         finally:
             temporary.unlink(missing_ok=True)
 
-    def baseline(self) -> Baseline | None:
+    def read_start(self) -> Start | None:
         try:
-            data = json.loads(self._baseline_path.read_text(encoding="utf-8", errors="replace"))
+            return Start.from_json(json.loads(self._start_path.read_text(encoding="utf-8", errors="replace")))
         except OSError, ValueError:
             return None
-        if not isinstance(data, dict) or not isinstance(data.get("dirty"), dict):
-            return None
-        head = data.get("head")
-        dirty = {}
-        for path, value in data["dirty"].items():
-            state = PathState.from_json(value)
-            if state is None:
-                return None
-            dirty[path] = state
-        return Baseline(head if isinstance(head, str) else None, dirty)
 
     def append(self, kind: str, value: object) -> None:
         line = json.dumps({"tree": self.tree, "kind": kind, "value": value}, ensure_ascii=True) + "\n"
@@ -320,6 +353,15 @@ class Session:
             os.write(fd, line.encode("ascii"))
         finally:
             os.close(fd)
+
+    def defer(self, kind: str, value: object) -> None:
+        """Append after the output is printed (``flush``)."""
+        self._deferred.append((kind, value))
+
+    def flush(self) -> None:
+        deferred, self._deferred = self._deferred, []
+        for kind, value in deferred:
+            self.append(kind, value)
 
     def events(self, kind: str) -> list[Any]:
         """The values written under ``kind`` for this work tree, oldest first."""
@@ -338,19 +380,105 @@ class Session:
         return out
 
 
-def _take_baseline(root: Path) -> Baseline:
+@contextmanager
+def view(session: Session) -> Generator[None]:
+    """Run this module's and ``git_history``'s git commands on a copy of the index, with the session's
+    object directory in front of the repository's, so nothing they do writes the repository."""
     from stack_intel import git_history
 
+    objects = session.folder / "objects"
+    objects.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix="stack-intel-hook-"))
+    try:
+        index = scratch / "index"
+        try:
+            shutil.copyfile(session.repo.index, index)
+        except FileNotFoundError:
+            pass
+        env = {
+            "GIT_INDEX_FILE": str(index),
+            "GIT_OBJECT_DIRECTORY": str(objects),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(session.repo.objects),
+            "GIT_OPTIONAL_LOCKS": "0",
+        }
+        with git_history.environment(env):
+            yield
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _worktree_changes(root: Path) -> tuple[list[str], list[str]] | None:
+    """``(changed, untracked)``: the tracked paths whose work tree differs from the index, deleted
+    ones included, and the untracked paths. None when git cannot say."""
+    from stack_intel import git_history
+
+    code, changed = git_history.git_bytes(root, "diff", "--name-only", "-z", "--no-renames")
+    if code != 0:
+        return None
+    code, untracked = git_history.git_bytes(root, "ls-files", "-z", "--others", "--exclude-standard")
+    if code != 0:
+        return None
+    # A nested repository is listed as its directory, which is not a file to compare.
+    return _split(changed), [path for path in _split(untracked) if not path.endswith("/")]
+
+
+def _stage(root: Path, paths: Sequence[str]) -> bool:
+    """Put ``paths`` as the work tree has them into the (copied) index."""
+    from stack_intel import git_history
+
+    if not paths:
+        return True
+    stdin = b"".join(os.fsencode(path) + b"\0" for path in paths)
+    code, _ = git_history.git_bytes(
+        root, "--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul", stdin=stdin
+    )
+    return code == 0
+
+
+def _take_start(root: Path, config: Config) -> Start | None:
+    """The work tree now, as a commit: the files changed since the index and the untracked ones, within
+    the snapshot's limits, staged over a copy of the index and committed with ``HEAD`` as parent."""
+    from stack_intel import git_history
+    from stack_intel.definition_files import is_definition_file
+    from stack_intel.doc_impact import Relevance
+
+    when = int(time.time())
     head = git_history.head_commit(root)
-    paths: set[str] = set()
-    if head is not None:
-        code, out = git_history.git_bytes(root, "diff", "--name-only", "-z", "--no-renames", head)
-        if code == 0:
-            paths.update(_split(out))
-    code, out = git_history.git_bytes(root, "ls-files", "-z", "--others", "--exclude-standard")
-    if code == 0:
-        paths.update(_split(out))
-    return Baseline(head, {path: PathState.read(root / path) for path in sorted(paths)})
+    listed = _worktree_changes(root)
+    if listed is None:
+        return None
+    changed, untracked = listed
+    relevance = Relevance(config)
+
+    def first(path: str) -> tuple[bool, str]:
+        return not (relevance.is_doc(path) or relevance.is_code(path) or is_definition_file(path)), path
+
+    kept: list[str] = []
+    out: set[str] = set()
+    count = size = 0
+    for path in sorted({*changed, *untracked}, key=first):
+        try:
+            st = (root / path).lstat()
+        except OSError:
+            kept.append(path)
+            continue
+        if count + 1 > SNAPSHOT_FILES or size + st.st_size > SNAPSHOT_BYTES:
+            out.add(path)
+            continue
+        count += 1
+        size += st.st_size
+        kept.append(path)
+    if not _stage(root, kept):
+        return None
+    code, tree = git_history.git(root, "write-tree")
+    if code != 0:
+        return None
+    parents = ["-p", head] if head is not None else []
+    with git_history.environment(_COMMIT_ENV):
+        code, commit = git_history.git(root, "commit-tree", tree.strip(), *parents, "-m", "stack-intel session start")
+    if code != 0 or not commit.strip():
+        return None
+    return Start(commit.strip(), head, when, frozenset(out))
 
 
 def _split(data: bytes) -> list[str]:
@@ -375,53 +503,94 @@ def _delete_old_sessions(hooks_dir: Path, *, keep: Path) -> None:
 # ── What the session changed ─────────────────────────────────────────────
 
 
-def _session_base(root: Path, session: Session) -> tuple[str, Baseline | None] | None:
-    """The commit the session's changes are measured from: the baseline's ``HEAD``
-    (where this branch forked from it), or ``HEAD`` without a baseline."""
+def _current_start(session: Session, config: Config) -> Start | None:
+    """The session's start in this work tree, None after taking one: there was none (the first hook
+    there), or the session moved off it (a branch switch, a merge of older commits, a reset)."""
+    start = session.read_start()
+    if start is None or _moved(session.root, start):
+        session.record_start(config, replace=start is not None)
+        return None
+    return start
+
+
+def _moved(root: Path, start: Start) -> bool:
+    """Whether ``HEAD`` holds commits the session did not make: the start's ``HEAD`` is no longer an
+    ancestor, or a commit since it was made before the session started."""
     from stack_intel import git_history
 
-    baseline = session.baseline()
-    rev = baseline.head if baseline is not None and baseline.head is not None else "HEAD"
-    base = git_history.resolve_base(root, rev)
-    return None if base is None else (base, baseline)
-
-
-def _left_as_found(root: Path, change: FileChange, baseline: Baseline | None) -> bool:
-    """Whether every path of ``change`` was already changed at the baseline and still holds what it held."""
-    if baseline is None:
+    head = git_history.head_commit(root)
+    if head == start.head:
         return False
-    return all(path in baseline.dirty and baseline.dirty[path].same_content(root / path) for path in change.paths)
+    if head is None:
+        return True
+    if start.head is not None:
+        code, _ = git_history.git(root, "merge-base", "--is-ancestor", start.head, head)
+        if code != 0:
+            return True
+    span = head if start.head is None else f"{start.head}..{head}"
+    code, out = git_history.git(root, "log", "--format=%ct", span, "--")
+    if code != 0:
+        return True
+    return any(int(stamp) < start.time for stamp in out.split())
 
 
-def session_changes(root: Path, base: str, baseline: Baseline | None) -> list[FileChange] | None:
-    """The changes since ``base`` (committed, staged, unstaged and untracked), less the paths
-    the session found changed and left as they were. None when git cannot list them."""
+def session_changes(session: Session, start: Start) -> list[FileChange] | None:
+    """What the session changed since ``start`` (committed, staged, unstaged and untracked), less every
+    change that touches a file the start left out. Runs inside ``view``. None when git cannot say."""
     from stack_intel import git_history
 
-    listed = git_history.changed_files(root, git_history.Scope("base", base))
+    listed = _worktree_changes(session.root)
     if listed is None:
         return None
-    return [change for change in listed if not _left_as_found(root, change, baseline)]
+    changed, untracked = listed
+    if not _stage(session.root, [path for path in (*changed, *untracked) if path not in start.out]):
+        return None
+    found = git_history.changed_files(session.root, git_history.Scope("base", start.commit))
+    if found is None:
+        return None
+    return [change for change in found if not start.out.intersection(change.paths)]
 
 
-def _changes_digest(root: Path, base: str, changes: Sequence[FileChange]) -> str:
-    digest = hashlib.sha256(base.encode())
+def _changes_digest(root: Path, start: Start, changes: Sequence[FileChange]) -> str:
+    digest = hashlib.sha256(start.commit.encode())
     for change in changes:
         for path in change.paths:
-            state = PathState.read(root / path, hash_content=False)
-            digest.update(json.dumps([change.status, path, state.size, state.mtime_ns]).encode())
+            try:
+                st = (root / path).lstat()
+                stamp = [st.st_size, st.st_mtime_ns]
+            except OSError:
+                stamp = None
+            digest.update(json.dumps([change.status, path, stamp]).encode())
     return digest.hexdigest()
 
 
-def _analyze(root: Path, config: Config, base: str, changes: Sequence[FileChange], *, broken_only: bool) -> Any:
+def _analyze(root: Path, config: Config, start: Start, changes: Sequence[FileChange], *, broken_only: bool) -> Any:
     from stack_intel import doc_impact
 
     head = doc_impact.RuntimeHead(root, None)
-    return doc_impact.analyze(root, config, "base", base, head, changes=changes, broken_only=broken_only)
+    return doc_impact.analyze(
+        root, config, "base", "HEAD", head, changes=changes, broken_only=broken_only, base_commit=start.commit
+    )
+
+
+def _in_scope(impacts: Iterable[Impact], start: Start) -> list[Impact]:
+    return [impact for impact in impacts if impact.doc not in start.out]
 
 
 def _key(impact: Impact) -> str:
     return "\0".join((impact.doc, impact.kind, impact.text))
+
+
+def _occurrence_keys(impacts: Sequence[Impact]) -> list[str]:
+    """A key per impact that tells apart the same text failing twice in one doc (its occurrence number),
+    and stays when an edit above it moves its line."""
+    seen: dict[str, int] = {}
+    keys = []
+    for impact in sorted(impacts, key=lambda i: (i.doc, i.line)):
+        base = _key(impact)
+        seen[base] = seen.get(base, 0) + 1
+        keys.append(f"{base}\0{seen[base]}")
+    return keys
 
 
 def _set_key(impacts: Iterable[Impact]) -> str:
@@ -455,37 +624,42 @@ def _fit(head: str, lines: Sequence[str], max_lines: int, max_chars: int, more: 
 # ── Hooks ────────────────────────────────────────────────────────────────
 
 
-def post_edit(payload: dict[str, Any], root: Path, config: Config, session: Session) -> dict[str, Any] | None:
+def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict[str, Any] | None:
     from stack_intel.definition_files import is_definition_file
     from stack_intel.doc_impact import Relevance
+    from stack_intel.terminal import printable
 
     tool_input = payload.get("tool_input")
     file_path = tool_input.get("file_path") if isinstance(tool_input, dict) else None
     if not isinstance(file_path, str) or not file_path:
         return None
-    rel = _relative(root, Path(str(payload.get("cwd"))), file_path)
+    rel = _relative(session.root, Path(str(payload.get("cwd"))), file_path)
     if rel is None:
         return None
     relevance = Relevance(config)
     if not (relevance.is_doc(rel) or relevance.is_code(rel) or is_definition_file(rel)):
+        if session.read_start() is None:
+            session.record_start(config, replace=False)
         return None
-    found = _session_base(root, session)
-    if found is None:
+    start = _current_start(session, config)
+    if start is None or rel in start.out:
         return None
-    base, baseline = found
-    changes = session_changes(root, base, baseline)
-    edited = [change for change in changes or () if rel in change.paths]
-    if not edited:
-        return None
-    report = _analyze(root, config, base, edited, broken_only=True)
+    with view(session):
+        changes = session_changes(session, start)
+        edited = [change for change in changes or () if rel in change.paths]
+        if not edited:
+            return None
+        report = _analyze(session.root, config, start, edited, broken_only=True)
+    impacts = sorted(_in_scope(report.impacts, start), key=lambda i: (i.doc, i.line))
     reported = {key for value in session.events("reported") if isinstance(value, list) for key in value}
-    new = [impact for impact in report.impacts if _key(impact) not in reported]
+    new = [(impact, key) for impact, key in zip(impacts, _occurrence_keys(impacts), strict=True) if key not in reported]
     if not new:
         return None
-    session.append("reported", sorted({_key(impact) for impact in new}))
-    head = f"stack-intel: this edit of {rel} broke {len(new)} doc reference{'s' if len(new) != 1 else ''}:"
+    session.defer("reported", sorted(key for _, key in new))
+    count = len(new)
+    head = printable(f"stack-intel: this edit of {rel} broke {count} doc reference{'s' if count != 1 else ''}:")
     more = "- … {} more: `stack-intel doc-impact` lists them"
-    text = _fit(head, [_finding(impact) for impact in new], POST_EDIT_FINDINGS + 1, POST_EDIT_CHARS, more)
+    text = _fit(head, [_finding(impact) for impact, _ in new], POST_EDIT_FINDINGS + 1, POST_EDIT_CHARS, more)
     return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}
 
 
@@ -503,50 +677,55 @@ def _relative(root: Path, cwd: Path, file_path: str) -> str | None:
     return rel.as_posix() if rel.parts and ".git" not in rel.parts[:1] else None
 
 
-def stop(root: Path, config: Config, session: Session) -> dict[str, Any] | None:
-    found = _session_base(root, session)
-    if found is None:
+def stop(config: Config, session: Session) -> dict[str, Any] | None:
+    start = _current_start(session, config)
+    if start is None:
         return None
-    base, baseline = found
-    changes = session_changes(root, base, baseline)
-    if changes is None:
-        return None
-    digest = _changes_digest(root, base, changes)
-    previous = session.events("stop_digest")
-    if previous and previous[-1] == digest:
-        return None
-    report = _analyze(root, config, base, changes, broken_only=False) if changes else None
+    with view(session):
+        changes = session_changes(session, start)
+        if changes is None:
+            return None
+        digest = _changes_digest(session.root, start, changes)
+        done = session.events("stop_digest")
+        pending = session.events("stop_pending")
+        # The same changes as the last Stop, or as one that never finished (it ran out of time).
+        if (done and done[-1] == digest) or (pending and pending[-1] == digest and digest not in done):
+            return None
+        session.append("stop_pending", digest)
+        report = _analyze(session.root, config, start, changes, broken_only=False) if changes else None
     session.append("stop_digest", digest)
     if report is None:
         return None
-    broken = [impact for impact in report.impacts if impact.cls == "broken"]
-    changed = [impact for impact in report.impacts if impact.cls != "broken"]
+    impacts = _in_scope(report.impacts, start)
+    broken = [impact for impact in impacts if impact.cls == "broken"]
+    changed = [impact for impact in impacts if impact.cls != "broken"]
+    since = start.head or "HEAD"
     out: dict[str, Any] = {}
     if broken and (key := _set_key(broken)) not in session.events("blocked"):
-        session.append("blocked", key)
+        session.defer("blocked", key)
         out["decision"] = "block"
-        out["reason"] = _block_reason(broken, base)
+        out["reason"] = _block_reason(broken, since)
     if changed and (key := _set_key(changed)) not in session.events("told"):
-        session.append("told", key)
-        out["systemMessage"] = _changed_message(changed, base)
+        session.defer("told", key)
+        out["systemMessage"] = _changed_message(changed, since)
     return out or None
 
 
-def _block_reason(broken: Sequence[Impact], base: str) -> str:
+def _block_reason(broken: Sequence[Impact], since: str) -> str:
     head = (
         f"stack-intel: the changes of this session broke {len(broken)} doc reference"
         f"{'s' if len(broken) != 1 else ''}. Fix each, or tell the user why it stays:"
     )
-    more = f"- … {{}} more: `stack-intel doc-impact --base {base[:12]}` lists them"
+    more = f"- … {{}} more: `stack-intel doc-impact --base {since[:12]}` lists them"
     return _fit(head, [_finding(impact) for impact in broken], STOP_LINES, STOP_CHARS, more)
 
 
-def _changed_message(changed: Sequence[Impact], base: str) -> str:
+def _changed_message(changed: Sequence[Impact], since: str) -> str:
     from stack_intel.terminal import printable
 
     places = ", ".join(dict.fromkeys(f"{impact.doc}:{impact.line}" for impact in changed))
     noun = "reference" if len(changed) == 1 else "references"
-    tail = f" (`stack-intel doc-impact --base {base[:12]}`)"
+    tail = f" (`stack-intel doc-impact --base {since[:12]}`)"
     text = f"stack-intel: {len(changed)} doc {noun} name code this session changed: {places}"
     if len(text) + len(tail) > MESSAGE_CHARS:
         text = text[: MESSAGE_CHARS - len(tail) - 1] + "…"

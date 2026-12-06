@@ -251,10 +251,30 @@ def test_a_changed_signature_only_tells_the_user(repo: Path) -> None:
     assert "\n" not in message and len(message) <= hooks.MESSAGE_CHARS
 
 
-def test_without_a_baseline_the_stop_measures_from_head(repo: Path) -> None:
+def test_without_a_start_the_first_hook_takes_one_and_says_nothing(repo: Path) -> None:
     _remove_render_page(repo)
+    assert stop(repo) is None
+    assert edit(repo, "backend/svc/models.py") is None
+    _put(repo, "backend/svc/models.py", "class Printer:\n    def save(self, force: bool = False):\n        return 1\n")
     out = stop(repo)
-    assert out is not None and out["decision"] == "block"
+    assert out is not None and "render_list" in out["reason"] and "render_page" not in out["reason"]
+
+
+def test_a_stop_in_another_repository_with_uncommitted_work_is_silent(repo: Path, tmp_path: Path) -> None:
+    other = git_init(tmp_path / "other")
+    for rel, text in (
+        (".stack-intel/config.toml", CONFIG),
+        ("backend/svc/__init__.py", ""),
+        ("backend/svc/models.py", MODELS),
+        ("docs/api.md", DOC),
+    ):
+        _put(other, rel, text)
+    _commit(other)
+    start(repo)
+    _remove_render_page(other)
+    other_root = Path(_git(other, "rev-parse", "--show-toplevel"))
+    assert stop(other_root) is None
+    assert stop(other_root) is None
 
 
 def test_the_analysis_root_is_the_worktree_the_hook_runs_in(
@@ -263,8 +283,11 @@ def test_the_analysis_root_is_the_worktree_the_hook_runs_in(
     worktree = tmp_path / "wt"
     _git(repo, "worktree", "add", "-q", "--detach", str(worktree))
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(repo))
+    worktree = Path(_git(worktree, "rev-parse", "--show-toplevel"))
+    start(repo)
+    start(worktree)
     _remove_render_page(worktree)
-    out = stop(Path(_git(worktree, "rev-parse", "--show-toplevel")))
+    out = stop(worktree)
     assert out is not None and out["decision"] == "block"
     assert stop(repo) is None
 
@@ -282,28 +305,42 @@ def test_a_baseline_is_kept_through_resume(repo: Path) -> None:
 
 def test_concurrent_writers_lose_no_event(repo: Path, tmp_path: Path) -> None:
     script = (
-        "import sys\nfrom pathlib import Path\nfrom stack_intel.hooks import Session\n"
-        "s = Session(Path(sys.argv[1]), Path(sys.argv[2]))\n"
+        "import sys\nfrom pathlib import Path\nfrom stack_intel.hooks import Repo, Session\n"
+        "s = Session(Path(sys.argv[1]), Repo.find(sys.argv[2]))\n"
         "for i in range(50):\n    s.append('reported', [f'{sys.argv[3]}-{i}' * 40])\n"
     )
     folder = tmp_path / "session"
     procs = [subprocess.Popen([sys.executable, "-c", script, str(folder), str(repo), str(n)]) for n in range(8)]
     assert all(proc.wait(timeout=60) == 0 for proc in procs)
-    values = hooks.Session(folder, repo).events("reported")
+    found = hooks.Repo.find(str(repo))
+    assert found is not None
+    values = hooks.Session(folder, found).events("reported")
     assert len(values) == 400
     assert len({value[0] for value in values}) == 400
 
 
-def test_an_unreadable_state_file_counts_as_empty(repo: Path, tmp_path: Path) -> None:
-    start(repo)
-    session = hooks.Session.open("s1", repo)
+def _session(repo: Path) -> hooks.Session:
+    found = hooks.Repo.find(str(repo))
+    assert found is not None
+    session = hooks.Session.open("s1", found)
     assert session is not None
-    (session.folder / "events.jsonl").write_bytes(b"\xff{not json\n")
-    for baseline in session.folder.glob("baseline-*.json"):
-        baseline.write_text("[", encoding="utf-8")
+    return session
+
+
+def test_unreadable_events_count_as_none(repo: Path) -> None:
+    start(repo)
+    (_session(repo).folder / "events.jsonl").write_bytes(b"\xff{not json\n")
     _remove_render_page(repo)
     out = stop(repo)
     assert out is not None and out["decision"] == "block"
+
+
+def test_an_unreadable_start_is_taken_again_silently(repo: Path) -> None:
+    start(repo)
+    for recorded in _session(repo).folder.glob("start-*.json"):
+        recorded.write_text("[", encoding="utf-8")
+    _remove_render_page(repo)
+    assert stop(repo) is None
 
 
 def test_old_session_folders_are_deleted_at_session_start(repo: Path, tmp_path: Path) -> None:
@@ -347,18 +384,22 @@ def test_debug_prints_the_error_to_stderr(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="process groups")
-def test_a_hung_git_is_killed_and_the_hook_exits_zero_in_time(repo: Path, tmp_path: Path) -> None:
+def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(repo: Path, tmp_path: Path) -> None:
     bin_dir = tmp_path / "fake-bin"
     bin_dir.mkdir()
     pids = tmp_path / "pids"
     fake = bin_dir / "git"
-    fake.write_text(f'#!/bin/sh\necho $$ >> "{pids}"\nexec sleep 60\n', encoding="utf-8")
+    fake.write_text(
+        f'#!/bin/sh\ntrap \'\' TERM\necho $$ >> "{pids}"\nsleep 30 &\necho $! >> "{pids}"\nwait\n',
+        encoding="utf-8",
+    )
     fake.chmod(0o755)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
     event = "session-start"
     started = time.monotonic()
+    # As the documented command runs it: its `exit 0` hides the SIGKILL the run ends with.
     proc = subprocess.run(
-        [sys.executable, "-m", "stack_intel.cli", "hook", event],
+        ["sh", "-c", f'"{sys.executable}" -m stack_intel.cli hook {event}; exit 0'],
         input=json.dumps(_payload(repo, "SessionStart")).encode(),
         capture_output=True,
         env=env,
@@ -368,10 +409,10 @@ def test_a_hung_git_is_killed_and_the_hook_exits_zero_in_time(repo: Path, tmp_pa
     elapsed = time.monotonic() - started
     assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
     # The interpreter's start comes on top of the hook's own allowance.
-    assert elapsed < hooks.GIVE_UP_S[event] + 0.5 + 1.0
+    assert elapsed < hooks.GIVE_UP_S[event] + hooks.GRACE_S + 1.0
     started_pids = [int(line) for line in pids.read_text(encoding="utf-8").split()]
-    assert started_pids
-    time.sleep(0.2)
+    assert len(started_pids) >= 2
+    time.sleep(1.0)
     for pid in started_pids:
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
@@ -425,3 +466,133 @@ def test_route_context_gives_the_match_within_its_cap(repo: Path, monkeypatch: p
     assert asked == ["/api/printers"]
     assert text.startswith("stack-intel route_match:\nGET /api/printers\n  Backend:")
     assert len(text) <= hooks.ROUTE_CHARS
+
+
+# ── Only what the session did ───────────────────────────────────────────
+
+BROKEN_LINE = "- Settings are read in `backend/svc/settings.py`.\n"
+
+
+def test_a_users_broken_line_in_a_doc_the_agent_edits_is_not_the_agents(repo: Path) -> None:
+    _put(repo, "docs/api.md", DOC + BROKEN_LINE)
+    start(repo)
+    _put(repo, "docs/api.md", DOC.replace("stores a printer", "stores one printer") + BROKEN_LINE)
+    assert edit(repo, "docs/api.md") is None
+    assert stop(repo) is None
+
+
+def test_a_users_removal_in_a_file_the_agent_edits_is_not_the_agents(repo: Path) -> None:
+    _remove_render_page(repo)
+    start(repo)
+    _put(repo, "backend/svc/models.py", "class Printer:\n    def save(self, force: bool = False):\n        return 1\n")
+    text = _context(edit(repo, "backend/svc/models.py"))
+    assert "render_list" in text and "render_page" not in text
+    out = stop(repo)
+    assert out is not None and "render_list" in out["reason"] and "render_page" not in out["reason"]
+
+
+def test_a_changed_file_past_the_snapshot_is_never_reported(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hooks, "SNAPSHOT_FILES", 0)
+    _put(repo, "docs/api.md", DOC + BROKEN_LINE)
+    _remove_render_page(repo)
+    start(repo)
+    _put(repo, "docs/api.md", DOC + BROKEN_LINE + "- And `backend/svc/missing.py`.\n")
+    _put(repo, "backend/svc/models.py", "class Printer:\n    def save(self, force: bool = False):\n        return 1\n")
+    assert edit(repo, "docs/api.md") is None
+    assert edit(repo, "backend/svc/models.py") is None
+    assert stop(repo) is None
+
+
+def test_the_same_broken_text_written_again_on_another_line_is_reported_again(repo: Path) -> None:
+    start(repo)
+    _put(repo, "docs/api.md", DOC + BROKEN_LINE)
+    assert "docs/api.md:6" in _context(edit(repo, "docs/api.md"))
+    _put(repo, "docs/api.md", DOC + BROKEN_LINE + "\nAgain: " + BROKEN_LINE)
+    assert "docs/api.md:8" in _context(edit(repo, "docs/api.md"))
+    _put(repo, "docs/api.md", "# Moved down\n\n" + DOC + BROKEN_LINE + "\nAgain: " + BROKEN_LINE)
+    assert edit(repo, "docs/api.md") is None
+
+
+def _commit_before_the_session(repo: Path, message: str) -> None:
+    _git(repo, "add", "-A")
+    env = {**os.environ, "GIT_COMMITTER_DATE": "2001-01-01T00:00:00Z", "GIT_AUTHOR_DATE": "2001-01-01T00:00:00Z"}
+    subprocess.run(["git", "commit", "-q", "-m", message], cwd=repo, check=True, env=env)
+
+
+def test_a_fast_forward_to_older_commits_is_not_the_sessions(repo: Path) -> None:
+    _git(repo, "switch", "-q", "-c", "teammate")
+    _remove_render_page(repo)
+    _commit_before_the_session(repo, "teammate removes render_page")
+    _git(repo, "switch", "-q", "-")
+    start(repo)
+    _git(repo, "merge", "-q", "--ff-only", "teammate")
+    assert stop(repo) is None
+    assert stop(repo) is None
+
+
+def test_a_checkout_of_another_branch_is_not_the_sessions(repo: Path) -> None:
+    _git(repo, "switch", "-q", "-c", "feature")
+    _remove_render_page(repo)
+    _commit_before_the_session(repo, "remove render_page")
+    _git(repo, "switch", "-q", "-")
+    _put(repo, "docs/other.md", "# Other\n\nMain moved on.\n")
+    _commit(repo, "main moves")
+    start(repo)
+    _git(repo, "switch", "-q", "feature")
+    assert stop(repo) is None
+
+
+class Killed(BaseException):
+    pass
+
+
+def test_a_stop_that_ran_out_of_time_is_not_run_again_on_the_same_changes(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    analyze = hooks._analyze
+    calls = []
+
+    def killed(*args: Any, **kwargs: Any) -> Any:
+        raise Killed
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        calls.append(args)
+        return analyze(*args, **kwargs)
+
+    start(repo)
+    _remove_render_page(repo)
+    monkeypatch.setattr(hooks, "_analyze", killed)
+    with pytest.raises(Killed):
+        stop(repo)
+    monkeypatch.setattr(hooks, "_analyze", counted)
+    assert stop(repo) is None
+    assert calls == []
+    _put(repo, "docs/other.md", "# Other\n\nA later edit.\n")
+    out = stop(repo)
+    assert out is not None and out["decision"] == "block"
+    assert len(calls) == 1
+
+
+def test_a_block_that_was_never_printed_is_not_recorded(repo: Path) -> None:
+    def broken_pipe(out: dict[str, Any]) -> None:
+        raise BrokenPipeError
+
+    start(repo)
+    _remove_render_page(repo)
+    with pytest.raises(BrokenPipeError):
+        hooks.respond("stop", _payload(repo, "Stop"), emit=broken_pipe)
+    _put(repo, "docs/other.md", "# Other\n\nA later edit.\n")
+    out = stop(repo)
+    assert out is not None and out["decision"] == "block"
+
+
+def test_the_hooks_never_write_the_index(repo: Path) -> None:
+    index = repo / ".git" / "index"
+    os.utime(repo / "backend" / "svc" / "main.py", (2_000_000_000, 2_000_000_000))
+    before = (index.stat().st_mtime_ns, index.read_bytes())
+    start(repo)
+    _remove_render_page(repo)
+    assert edit(repo, "backend/svc/models.py") is not None
+    assert stop(repo) is not None
+    assert (index.stat().st_mtime_ns, index.read_bytes()) == before
+    assert not (repo / ".git" / "index.lock").exists()
