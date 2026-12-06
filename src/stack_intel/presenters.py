@@ -689,8 +689,8 @@ def route_match(
     """``consumers``: who uses the wrappers of the matched calls (`route_match consumers=true`); with
     None the reply is what it is without the argument."""
     if isinstance(result, queries.RouteMatches):
-        return _route_matches(result, budget, consumers)
-    if isinstance(result, queries.RouteSummary):
+        body = _route_matches(result, budget, consumers)
+    elif isinstance(result, queries.RouteSummary):
         body = _route_summary(result)
     elif isinstance(result, queries.RouteOrphans):
         body = _route_orphans(result, budget)
@@ -700,12 +700,14 @@ def route_match(
         body = _route_no_match(result)
     if consumers is None:
         return body
-    tail = _consumer_tail(consumers, budget, len(body.text))
-    if not consumers.earlier and consumers.not_checked is None:
-        tail.insert(0, "Consumers: no matched frontend call in this answer to follow.")
-    payload = {**body.payload, "consumers": _consumers_payload(consumers)}
+    if not isinstance(result, queries.RouteMatches):
+        tail = _consumer_tail(consumers, budget, len(body.text))
+        if not consumers.earlier and consumers.not_checked is None:
+            tail.insert(0, "Consumers: no matched frontend call in this answer to follow.")
+        payload = {**body.payload, "consumers": _consumers_payload(consumers)}
+        body = dataclasses.replace(body, text="\n".join([body.text, "", *tail]), payload=payload)
     relevance = None if body.relevance is None else body.relevance.joined(consumers.relevance)
-    return dataclasses.replace(body, text="\n".join([body.text, "", *tail]), payload=payload, relevance=relevance)
+    return dataclasses.replace(body, relevance=relevance)
 
 
 _ROUTE_NARROW = "path, handler or frontend_func"
@@ -920,7 +922,6 @@ def _match_block(m: Mapping[str, Any], relevance: queries.Relevance) -> str:
 def _route_matches(result: queries.RouteMatches, budget: int | None, consumers: queries.Consumers | None) -> Body:
     matches = result.matches
     blocks = [_match_block(m, result.relevance) for m in matches.items]
-    relevance = result.relevance
     unfollowed = 0
     if consumers is not None:
         for i, m in enumerate(matches.items):
@@ -938,7 +939,6 @@ def _route_matches(result: queries.RouteMatches, budget: int | None, consumers: 
     if consumers is not None:
         if tail := _consumer_tail(consumers, budget, sum(len(line) + 1 for line in lines), unfollowed):
             lines.extend(["", *tail])
-        relevance = relevance.joined(consumers.relevance)
     payload = _route_query_payload(
         result.query,
         matches=matches.items,
@@ -948,7 +948,7 @@ def _route_matches(result: queries.RouteMatches, budget: int | None, consumers: 
     )
     if consumers is not None:
         payload["consumers"] = _consumers_payload(consumers)
-    return Body("\n".join(lines), payload, relevance=relevance)
+    return Body("\n".join(lines), payload, relevance=result.relevance)
 
 
 _CONSUMER_CALLERS = 3

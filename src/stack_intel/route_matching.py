@@ -516,8 +516,8 @@ class CompiledRoutes:
         kept = exact or rows
         earlier = [
             Match(c.route, conf, reason)
-            for c, conf, reason, results in rows
-            if exact and conf != EXACT and self._literal_reaches(url, c, results)
+            for c, conf, reason, _ in rows
+            if exact and conf != EXACT and self._literal_reaches(url, c)
         ]
         spanned = self._spanned(url)
         if not spanned:
@@ -531,12 +531,10 @@ class CompiledRoutes:
             reached.setdefault(match.route.order, match)
         return [reached[order] for order in sorted(reached)], [m for m in earlier if m.route.order not in reached]
 
-    def _literal_reaches(self, url: FrontendUrl, compiled: CompiledRoute, results: Sequence[_SegmentResult]) -> bool:
+    def _literal_reaches(self, url: FrontendUrl, compiled: CompiledRoute) -> bool:
         """Whether the request of a possible reading whose holes face literal segments, each hole holding
         its literal, goes to the reading's route: the route Starlette takes first, in registration order,
-        for that path and method. A reading of another kind is not claimed."""
-        if any(r.confidence == POSSIBLE and r.reason != "hole_on_literal" for r in results):
-            return False
+        for that path and method; with holes left, any route the filled request may reach."""
         front, back = url.segments, compiled.segments
         # A `{name:path}` segment absorbs the frontend segments between those before it and those after.
         cut = next((i for i, segment in enumerate(back) if _is_path_param(segment)), len(back))

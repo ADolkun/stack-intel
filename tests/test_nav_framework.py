@@ -410,6 +410,14 @@ def test_a_function_of_an_object_literal_lists_only_the_calls_in_its_own_body(re
     assert "calls GET /api/items → list_items() api/app/main.py:26\n" in refs("items.c")
 
 
+def test_a_class_field_function_is_known_by_its_name(repo: Path) -> None:
+    write(
+        repo / "web" / "lib" / "more.ts",
+        'import { api } from "./client";\nexport class Api {\n  static load = () => api.get("/notes");\n}\n',
+    )
+    assert "calls GET /api/notes → list_notes() api/app/main.py:11\n" in refs("Api.load")
+
+
 def test_functions_whose_calls_cannot_be_told_apart_get_no_calls_line(repo: Path) -> None:
     write(
         repo / "web" / "lib" / "more.ts",
@@ -498,6 +506,25 @@ def test_an_earlier_pair_keeps_its_mount_condition(repo: Path) -> None:
     )
     text = mcp_server.route_match(path="/api/items/copy-month", consumers=True)
     assert "  Backend:  copy_month()  [api/app/main.py:41]  (mounted only when ITEMS_ON)\n" in text
+
+
+def test_the_limitations_of_an_earlier_pairs_route_join_the_reply(repo: Path) -> None:
+    apart = MAIN_PY.replace('@items.post("/copy-month")', '@later.post("/copy-month")').replace(
+        'items = APIRouter(prefix="/api/items")\n',
+        'items = APIRouter(prefix="/api/items")\nlater = APIRouter(prefix="/api/items")\n',
+    )
+    write(
+        repo / "api" / "app" / "main.py",
+        apart.replace(
+            "app.include_router(items)\n",
+            "import os\n\nif os.environ.get('LATER_ON'):\n    app.include_router(later)\napp.include_router(items)\n",
+        ),
+    )
+    plain = mcp_server.route_match(frontend_func="act")
+    text = mcp_server.route_match(frontend_func="act", consumers=True)
+    assert "LATER_ON" not in plain
+    assert "LATER_ON" in text.splitlines()[0]
+    assert "  Backend:  copy_month()  [api/app/main.py:42]  (mounted only when LATER_ON)\n" in text
 
 
 def test_two_answers_over_one_analysis_show_the_limitations_of_either() -> None:
@@ -898,6 +925,28 @@ def test_an_earlier_reading_of_a_path_route_fills_the_segments_around_the_path()
     )
 
 
+def test_a_filled_request_with_holes_left_may_reach_the_route_it_fits() -> None:
+    from test_route_matching import compile_, hole, routes, text, url
+
+    compiled = compile_(routes(("GET", "/r/copy/v{n:int}"), ("GET", "/r/{a:int}/{b}")))
+    found, earlier = compiled.readings(url(text("/r/"), hole("x"), text("/"), hole("y")))
+    assert ([m.route.path for m in found], [(m.route.path, m.reason) for m in earlier]) == (
+        ["/r/{a:int}/{b}"],
+        [("/r/copy/v{n:int}", "hole_on_literal")],
+    )
+
+
+def test_an_earlier_reading_fills_a_hole_after_a_path_segment() -> None:
+    from test_route_matching import compile_, hole, routes, text, url
+
+    compiled = compile_(routes(("GET", "/f/{p:path}/copy"), ("GET", "/f/{a}/{b}/{c}")))
+    found, earlier = compiled.readings(url(text("/f/a/b/"), hole("x")))
+    assert ([m.route.path for m in found], [m.route.path for m in earlier]) == (
+        ["/f/{a}/{b}/{c}"],
+        ["/f/{p:path}/copy"],
+    )
+
+
 def test_an_earlier_reading_a_spanning_hole_also_reaches_is_listed_once(monkeypatch: pytest.MonkeyPatch) -> None:
     from stack_intel import route_matching
 
@@ -1023,6 +1072,19 @@ def test_a_batch_the_deadline_stops_keeps_the_answers_it_finished(repo: Path, mo
     text = mcp_server.route_match(path="/api/items/{item_id}", consumers=True)
     assert "  Used by:  2 sites in 2 files: showItem() web/pages/a.ts:4, refresh() web/pages/b.ts:4\n" in text
     assert text.count("  Used by:  not checked: engine_timeout: ") == 2
+
+
+def test_a_stopped_batch_that_names_no_answers_leaves_every_wrapper_timed_out(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def run(toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict, **arguments: Any) -> dict:
+        return {"status": "timeout", "detail": "opening the projects"}
+
+    held = mcp_server._runtime().get_routes()
+    monkeypatch.setattr(ts_bridge, "run_helper", run)
+    monkeypatch.setattr(mcp_server._runtime(), "get_routes", lambda: held)
+    text = mcp_server.route_match(path="/api/items/{item_id}", consumers=True)
+    assert text.count("  Used by:  not checked: engine_timeout: ") == 3
 
 
 def test_the_helper_answers_a_batch_it_stops_with_the_answers_it_finished(
