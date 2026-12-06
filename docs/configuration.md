@@ -146,7 +146,7 @@ Some apps are built at run time by code the static analysis cannot follow: a fac
 
 ```toml
 [backend]
-root = "."
+root = "service"                      # the directory that holds the app's code, not the repository root
 package = "service"
 app = "service.server:create_app()"   # a factory the served app is built by too
 lock = "uv.lock"
@@ -161,7 +161,16 @@ Each route is recorded in dispatch order with its method, path, handler (`module
 
 The table also records `inputs`, a digest of everything that can change it: the content of every `.py` file under `root` that git lists (tracked, or untracked and not ignored; read from the work tree, so an unstaged edit counts), the lock's content, `app`, `package`, the `[backend.capture] env` names and values, the `major.minor` version the interpreter's `pyvenv.cfg` records, and the table's schema version. Every analysis compares it with the inputs now. When the capture file has no table, the digests differ, or (for the docs check) git does not track the capture file, there are no routes and a `routes_capture_stale` limitation says why: every route reference is `not_checked` with that reason, a generated routes region is not generated, and no unmatched route or call is confirmed. A fresh table is the backend side of `route_match`, `route_unmatched` and the docs check; a route whose handler is outside the repository is listed with the library routes and is never backend-only. `di_deps` and `di_reverse` answer `not_analysed`: dependencies are not analysed for a captured app.
 
-Commit the capture file, refresh it with `stack-intel capture --if-stale` (it imports the app only when the digest differs) and check it in CI with `capture --check` ([verification](verification.md#captured-route-table)).
+Set `root` to the directory that holds the app's code. The digest reads every `.py` file under it, so with `root = "."` an edit to any Python file in the repository (a script, a test, another service) makes the table stale until it is captured again.
+
+Commit the capture file, refresh it with `stack-intel capture --if-stale` (it imports the app only when the digest differs) and check it in CI with `capture --check` ([verification](verification.md#captured-route-table)). A [lefthook](agents.md#git-hooks-lefthook) pre-commit command refreshes it on every commit that changes its inputs and stages the result:
+
+```yaml
+pre-commit:
+  commands:
+    stack-intel-capture:
+      run: uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel capture --if-stale && git add .stack-intel/library-capture.json
+```
 
 ## `[frontend]`
 
