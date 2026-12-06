@@ -703,3 +703,16 @@ def test_the_hooks_never_write_the_index(repo: Path) -> None:
     assert stop(repo) is not None
     assert (index.stat().st_mtime_ns, index.read_bytes()) == before
     assert not (repo / ".git" / "index.lock").exists()
+
+
+def test_an_untracked_file_outside_a_sparse_checkout_leaves_the_hooks_working(repo: Path) -> None:
+    _put(repo, "tools/run.py", "print(1)\n")
+    _commit(repo, "tools")
+    _git(repo, "sparse-checkout", "set", "--cone", ".stack-intel", "backend", "docs")
+    _put(repo, "tools/extra.py", "print(2)\n")
+    start(repo)
+    _put(repo, "tools/later.py", "print(3)\n")
+    _put(repo, "docs/api.md", DOC + BROKEN_LINE)
+    assert "docs/api.md:6" in _context(edit(repo, "docs/api.md"))
+    out = stop(repo)
+    assert out is not None and out["decision"] == "block"

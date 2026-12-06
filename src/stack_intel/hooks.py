@@ -456,14 +456,22 @@ def _worktree_changes(root: Path) -> tuple[list[str], list[str]] | None:
 
 
 def _stage(root: Path, paths: Sequence[str]) -> bool:
-    """Put ``paths`` as the work tree has them into the (copied) index."""
+    """Put ``paths`` as the work tree has them into the (copied) index; ``--sparse`` takes a path
+    outside a sparse checkout's cone too, which git otherwise refuses with the whole command."""
     from stack_intel import git_history
 
     if not paths:
         return True
     stdin = b"".join(os.fsencode(path) + b"\0" for path in paths)
     code, _ = git_history.git_bytes(
-        root, "--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul", stdin=stdin
+        root,
+        "--literal-pathspecs",
+        "add",
+        "-A",
+        "--sparse",
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+        stdin=stdin,
     )
     return code == 0
 
