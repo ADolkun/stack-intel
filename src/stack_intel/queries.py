@@ -1509,12 +1509,14 @@ class NavResult:
 
     answer: Any  # nav.NavAnswer
     limit: int | None
+    framework: Framework | None = None
 
     @property
     def analysis(self) -> dict[str, Any]:
         """``complete`` is true only when every place that spells the name is a proven reference:
         false with any site not proven, not checked or of another definition, with a file that was
-        not read, with anything else the engine could not look at, and for an engine failure."""
+        not read, with anything else the engine could not look at, and for an engine failure. The
+        limitations are the symbol index's and those that can change the framework lines."""
         found = problem_dicts(self.answer.problems)
         diagnostics = [p for p in found if p.get("category")]
         answer = self.answer
@@ -1522,12 +1524,14 @@ class NavResult:
             diagnostics or answer.residuals or answer.unread or answer.unchecked or answer.status == "not_proven"
         )
         limitations = [p for p in found if not p.get("category")]
+        if self.framework is not None:
+            limitations.extend(dict(lim) for lim in self.framework.limitations)
         return {"complete": complete, "diagnostics": diagnostics, "analysis_limitations": limitations}
 
 
-def symbol_refs(answer: Any, *, limit: int | None) -> NavResult:
+def symbol_refs(answer: Any, *, limit: int | None, framework: Framework | None = None) -> NavResult:
     """``answer`` is a `nav.NavAnswer`."""
-    return NavResult(answer, limit)
+    return NavResult(answer, limit, framework)
 
 
 def sites_by_file(sites: Iterable[Any]) -> list[tuple[str, list[int]]]:
@@ -1536,3 +1540,331 @@ def sites_by_file(sites: Iterable[Any]) -> list[tuple[str, list[int]]]:
     for site in sites:
         by_file.setdefault(site.file, []).append(site.line)
     return sorted(((file, sorted(lines)) for file, lines in by_file.items()), key=lambda row: (-len(row[1]), row[0]))
+
+
+# ── Framework lines: what a navigation answer's sites mean in the application ──
+
+PYTHON_SUFFIXES = (".py", ".pyi")
+# Rows of matched frontend calls whose wrappers `route_match consumers=true` follows.
+CONSUMER_ROWS = 10
+
+
+@dataclass(frozen=True)
+class Guarded:
+    """A dependency and the routes it guards, as `di_reverse` counts them."""
+
+    dep_id: str
+    label: str
+    file: str | None
+    line: int | None
+    routes: int
+    transitive: int
+
+    @property
+    def direct(self) -> int:
+        return self.routes - self.transitive
+
+
+@dataclass(frozen=True)
+class DependencyLines:
+    """A dependency target, and its proven sites grouped by the definition that holds them: route
+    handlers, dependencies that use it (each with the sites in it), and router or app
+    ``dependencies=[…]`` lists."""
+
+    guarded: Guarded
+    handler_sites: int
+    handler_routes: int
+    through: tuple[tuple[Guarded, int], ...]
+    router_sites: tuple[tuple[str, int], ...]
+
+
+@dataclass(frozen=True)
+class RouteLine:
+    """A route the target handles or calls. ``calls``: the matched frontend calls of a route the
+    target handles, None when they were not counted; ``earlier``: calls that may reach it only
+    because it is registered before the route they match exactly (`CompiledRoutes.readings`)."""
+
+    method: str
+    path: str
+    handler: str
+    file: str
+    line: int
+    mount: str | None = None
+    possible: str | None = None
+    calls: int | None = None
+    earlier: int = 0
+
+
+@dataclass(frozen=True)
+class Framework:
+    """The framework lines of a proven navigation answer. ``not_checked`` names each side that could
+    not be joined, with its cause; ``limitations`` are the analysis limitations that can change these
+    lines, by U17's relevance rule."""
+
+    dependencies: tuple[DependencyLines, ...] = ()
+    handles: tuple[RouteLine, ...] = ()
+    calls: tuple[RouteLine, ...] = ()
+    not_checked: tuple[str, ...] = ()
+    limitations: tuple[Mapping, ...] = ()
+    phrases: tuple[str | None, ...] = ()
+
+
+# A model, the text of why it could not be read, or None when the config has no such analysis.
+Model = Mapping[str, Any] | str | None
+
+
+def is_python(target: Any) -> bool:
+    """``target`` is a `nav.Target`."""
+    return str(target.file).endswith(PYTHON_SUFFIXES)
+
+
+def dependency_ids(di: Mapping, target: Any) -> list[str]:
+    """The DI model's dependency targets defined where ``target`` (a `nav.Target`) is."""
+    return sorted(
+        dep_id
+        for dep_id, info in di["dependency_functions"].items()
+        if (info.get("file"), info.get("line")) == (target.file, target.line)
+    )
+
+
+def handled_routes(di: Mapping, target: Any) -> list[Mapping]:
+    """The live routes whose handler ``target`` (a `nav.Target`) is."""
+    return [r for r in di["routes"] if (r["file"], r["line"]) == (target.file, target.line)]
+
+
+def _guarded(di: Mapping, dep_id: str, labels: Mapping[str, str], conditions: Conditions) -> tuple[Guarded, Relevance]:
+    usage = di_reverse(di, dep_id, limit=0, conditions=conditions)
+    assert isinstance(usage, DependencyUsage)
+    group = usage.groups[0]
+    info = di["dependency_functions"][dep_id]
+    guarded = Guarded(
+        dep_id,
+        labels.get(dep_id, dep_id),
+        info.get("file"),
+        info.get("line"),
+        group.route_count,
+        group.via_counts.get("transitive", 0),
+    )
+    return guarded, usage.relevance
+
+
+def _dependency_lines(
+    di: Mapping,
+    dep_id: str,
+    sites: Sequence[Any],
+    enclosing: Mapping[tuple[str, int, int], tuple[int, ...]],
+    conditions: Conditions,
+) -> tuple[DependencyLines, Relevance]:
+    """``enclosing``: for a site (file, line, column), the `def` and `class` lines that hold it, the
+    innermost first; a site at module level has none, and a site of a file that was not read is absent."""
+    labels = dep_labels(di["dependency_functions"])
+    guarded, relevance = _guarded(di, dep_id, labels, conditions)
+    handlers: dict[tuple[str, int], list[tuple]] = {}
+    for r in di["routes"]:
+        handlers.setdefault((r["file"], r["line"]), []).append(_row_key(r))
+    holders = {
+        (info["file"], info["line"]): other
+        for other, info in di["dependency_functions"].items()
+        if info.get("file") and info.get("line") and other != dep_id
+    }
+    layers = {
+        (d["file"], d["line"])
+        for r in di["routes"]
+        for d in r["deps"]
+        if d["id"] == dep_id and d["via"] in ("router", "app")
+    }
+    handler_sites = 0
+    handled: set[tuple] = set()
+    through: dict[str, int] = {}
+    router_sites: list[tuple[str, int]] = []
+    for site in sites:
+        if site.in_string:
+            continue
+        chain = enclosing.get((site.file, site.line, site.column))
+        if chain is None:
+            continue
+        if not chain:
+            if (site.file, site.line) in layers:
+                router_sites.append((site.file, site.line))
+            continue
+        for line in chain:
+            if (site.file, line) in handlers:
+                handler_sites += 1
+                handled.update(handlers[site.file, line])
+                break
+            if (holder := holders.get((site.file, line))) is not None:
+                through[holder] = through.get(holder, 0) + 1
+                break
+    via = [(_guarded(di, other, labels, conditions)[0], count) for other, count in through.items()]
+    via.sort(key=lambda item: (-item[0].routes, item[0].label))
+    return DependencyLines(
+        guarded, handler_sites, len(handled), tuple(via), tuple(sorted(set(router_sites)))
+    ), relevance
+
+
+def _frontend_problem(routes: Mapping) -> str | None:
+    diag = frontend_unavailable_diagnostic(routes)
+    return None if diag is None else frontend_problem_text(diag)
+
+
+def _same_route(a: Mapping, b: Mapping) -> bool:
+    return (a["method"], a["path"], a["file"], a["line"]) == (b["method"], b["path"], b["file"], b["line"])
+
+
+def framework(
+    answer: Any,
+    *,
+    di: Model,
+    routes: Model,
+    enclosing: Mapping[tuple[str, int, int], tuple[int, ...]],
+    conditions: Conditions,
+) -> Framework:
+    """The framework lines of ``answer`` (a proven `nav.NavAnswer`): for a Python target the DI model
+    knows as a dependency, the routes it guards and what its sites are; for a route handler, its
+    routes and their matched frontend calls; for a TypeScript target, the routes of the matched calls
+    in its body. Each line joins the answer's proven sites with a model's own answer."""
+    target = answer.target
+    if answer.status != "proven" or target is None:
+        return Framework()
+    dependencies: list[DependencyLines] = []
+    handles: list[RouteLine] = []
+    calls: list[RouteLine] = []
+    notes: list[str] = []
+    relevances: list[Relevance] = []
+    if is_python(target):
+        if isinstance(di, str):
+            return Framework(not_checked=(f"FastAPI lines: {di}",))
+        if di is None:
+            return Framework()
+        for dep_id in dependency_ids(di, target):
+            lines, relevance = _dependency_lines(di, dep_id, answer.sites, enclosing, conditions)
+            dependencies.append(lines)
+            relevances.append(relevance)
+        handled = handled_routes(di, target)
+        if handled:
+            found = scoped(di, route_scope(di, {ROUTE}, handled, paths=[r["path"] for r in handled]), conditions)
+            relevances.append(found)
+            unread = routes if isinstance(routes, str) else (_frontend_problem(routes) if routes is not None else None)
+            if unread is not None:
+                notes.append(f"frontend calls: {unread}")
+            for route in handled:
+                counted: int | None = None
+                earlier = 0
+                if isinstance(routes, Mapping) and unread is None:
+                    counted = len({_call_key(m) for m in routes["matches"] if _same_route(m["backend"], route)})
+                    earlier = len({_call_key(m) for m in routes["earlier_matches"] if _same_route(m["backend"], route)})
+                handles.append(
+                    RouteLine(
+                        route["method"],
+                        route["path"],
+                        route["handler"],
+                        route["file"],
+                        route["line"],
+                        mount=found.mount_text(route),
+                        calls=counted,
+                        earlier=earlier,
+                    )
+                )
+    elif isinstance(routes, str):
+        notes.append(f"route lines: {routes}")
+    elif routes is not None:
+        if (unread := _frontend_problem(routes)) is not None:
+            notes.append(f"route lines: {unread}")
+        else:
+            inside = [m for m in routes["matches"] if _holds(target, m)]
+            inside += [
+                {**m, "confidence": "possible", "reason": f"{m['reason']}, registered first"}
+                for m in routes["earlier_matches"]
+                if _holds(target, m)
+            ]
+            backends = _backend_rows(routes, [m["backend"] for m in inside])
+            paths = [b["path"] for b in backends]
+            found = scoped(routes, route_scope(routes, {ROUTE}, backends, {target.file}, paths), conditions)
+            relevances.append(found)
+            seen: set[tuple] = set()
+            for m, row in zip(inside, backends, strict=True):
+                b = m["backend"]
+                key = (b["method"], b["path"], b["file"], b["line"], m["confidence"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                possible = m["reason"] if m["confidence"] == "possible" else None
+                calls.append(
+                    RouteLine(
+                        b["method"], b["path"], b["handler"], b["file"], b["line"], found.mount_text(row), possible
+                    )
+                )
+    limitations: dict[tuple, tuple[Mapping, str | None]] = {}
+    for relevance in relevances:
+        for i, (lim, flag) in enumerate(zip(relevance.limitations, relevance.flags, strict=True)):
+            if flag:
+                limitations.setdefault(
+                    (lim.get("kind"), lim.get("file"), lim.get("line")), (lim, relevance.phrases.get(i))
+                )
+    return Framework(
+        tuple(dependencies),
+        tuple(handles),
+        tuple(calls),
+        tuple(notes),
+        tuple(lim for lim, _ in limitations.values()),
+        tuple(phrase for _, phrase in limitations.values()),
+    )
+
+
+def _call_key(m: Mapping) -> tuple:
+    f = m["frontend"]
+    return (f["file"], f["line"])
+
+
+def _holds(target: Any, m: Mapping) -> bool:
+    """Whether the frontend call of match row ``m`` is in the body of ``target`` (a `nav.Target`):
+    the route scan's enclosing definition starts on the target's line."""
+    f = m["frontend"]
+    return (f["file"], f.get("def_line")) == (target.file, target.line)
+
+
+# ── route_match consumers ────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Wrapper:
+    """The frontend function that holds a matched call: its name and its ``def_line``."""
+
+    function: str
+    file: str
+    line: int
+
+
+def wrapper_of(m: Mapping) -> Wrapper | None:
+    f = m["frontend"]
+    if not f.get("function") or not f.get("def_line"):
+        return None
+    return Wrapper(f["function"], f["file"], f["def_line"])
+
+
+@dataclass(frozen=True)
+class Consumers:
+    """Who uses the wrappers of a `route_match` answer's matched calls. ``followed``: how many of the
+    shown rows were followed (at most `CONSUMER_ROWS`); ``earlier``: pairs the answer leaves out for
+    an exact one, at a route registered before it, that fit the query (`CompiledRoutes.readings`);
+    ``answers``: each wrapper's `nav.NavAnswer` in the callers view; ``not_checked``: why no wrapper
+    was followed."""
+
+    followed: int = 0
+    earlier: tuple[Mapping, ...] = ()
+    answers: Mapping[Wrapper, Any] = field(default_factory=dict)
+    not_checked: str | None = None
+
+
+def consumer_rows(result: RouteMatchResult, data: Mapping) -> tuple[list[Mapping], list[Mapping]]:
+    """(the shown match rows whose wrappers are followed, the earlier pairs that fit the query)."""
+    query = getattr(result, "query", None)
+    if query is None or frontend_unavailable_diagnostic(data) is not None:
+        return [], []
+    followed: list[Mapping] = list(result.matches.items[:CONSUMER_ROWS]) if isinstance(result, RouteMatches) else []
+    earlier = [m for m in data["earlier_matches"] if _pair_matches(m, query)][:CONSUMER_ROWS]
+    return followed, earlier
+
+
+def wrappers(rows: Iterable[Mapping]) -> list[Wrapper]:
+    return list(dict.fromkeys(w for m in rows if (w := wrapper_of(m)) is not None))

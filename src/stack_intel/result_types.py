@@ -366,6 +366,8 @@ class RoutesResult(TypedDict):
     library_routes: list[BackendRouteRow]
     frontend_calls: list[FrontendCallRow]
     matches: list[MatchRow]
+    # Possible pairs `matches` leaves out for an exact one at a route registered after theirs.
+    earlier_matches: list[MatchRow]
     backend_only: list[BackendOnlyRow]
     backend_only_string_referenced: list[StringReferencedRow]
     frontend_only: list[FrontendOnlyRow]

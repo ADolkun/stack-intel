@@ -40,6 +40,7 @@ from typing import Any, NamedTuple
 from urllib.parse import unquote, urlsplit
 
 from stack_intel import nav
+from stack_intel.file_reads import read_regular_text
 from stack_intel.lsp_session import (
     POSITION_ENCODINGS,
     LspDied,
@@ -1079,3 +1080,45 @@ def _callers(
         "not_calls": sum(1 for site in references if site not in call_sites),
         "unlisted_callers": len(hidden),
     }
+
+
+# ── Enclosing definitions ────────────────────────────────────────────────
+
+_DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+def enclosing_definitions(root: Path, sites: Iterable[nav.Site]) -> dict[tuple[str, int, int], tuple[int, ...]]:
+    """For each site (file, line, column), the lines of the ``def`` and ``class`` statements that hold
+    it, the innermost first. A statement holds its decorators, its parameters and its body; a site at
+    module level has none. A site whose file cannot be read or parsed is left out: nothing is said
+    about it."""
+    by_file: dict[str, list[nav.Site]] = {}
+    for site in sites:
+        by_file.setdefault(site.file, []).append(site)
+    out: dict[tuple[str, int, int], tuple[int, ...]] = {}
+    for rel, found in by_file.items():
+        try:
+            text = read_regular_text(root / rel, root, encoding="utf-8-sig")
+            tree = ast.parse(text)
+        except OSError, UnicodeDecodeError, SyntaxError, ValueError, RecursionError, MemoryError:
+            continue
+        lines = text.split("\n")
+        spans = []
+        for node in ast.walk(tree):
+            if isinstance(node, _DEFINITIONS) and node.end_lineno is not None and node.end_col_offset is not None:
+                first = min([node, *node.decorator_list], key=lambda n: (n.lineno, n.col_offset))
+                start = _code_point(lines, first.lineno, first.col_offset)
+                spans.append((start, _code_point(lines, node.end_lineno, node.end_col_offset), node.lineno))
+        for site in found:
+            position = (site.line, site.column)
+            holding = sorted(
+                ((start, end, line) for start, end, line in spans if start <= position < end), key=lambda s: s[0]
+            )
+            out[site.file, site.line, site.column] = tuple(line for _, _, line in reversed(holding))
+    return out
+
+
+def _code_point(lines: Sequence[str], line: int, offset: int) -> tuple[int, int]:
+    """(line, 1-based code point column) of an ``ast`` position, whose offset counts UTF-8 bytes."""
+    source = lines[line - 1] if 0 < line <= len(lines) else ""
+    return line, len(source.encode()[:offset].decode(errors="ignore")) + 1

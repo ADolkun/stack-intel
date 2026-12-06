@@ -1835,6 +1835,28 @@ class AnalysisRuntime:
         kept = tuple(p for p in problems if p.kind != "parse_failed")
         return dataclasses.replace(answer, problems=kept)
 
+    def consumers(self, definitions: Sequence[Any]) -> list[nav.NavAnswer] | FrontendProblem:
+        """Who uses each of ``definitions`` (`nav_ts.Definition`: TypeScript functions named by their
+        place), in the callers view: one `nav` helper request for all, under `symbol_refs`'s deadline.
+        The problem when the toolchain cannot run the helper."""
+        from stack_intel import nav_ts
+
+        with self._lock:
+            frontend = self.config("route_map").require_frontend()
+            visible = self._repo_files("route_map").files
+            toolchain = self.toolchain()
+        if not toolchain.available:
+            return FrontendProblem.from_toolchain(ts_bridge.incomplete_toolchain_problem(toolchain))
+        return nav_ts.navigate_many(
+            self.repo_root,
+            definitions,
+            visible,
+            toolchain=toolchain,
+            frontend_root=frontend.root,
+            tsconfig=frontend.tsconfig,
+            view="callers",
+        )
+
     def _spelled_unlocked(self, name: str, side: str, until: float) -> tuple[nav.Site, ...]:
         """Every place a file of ``side`` spells the name, read without the lock and without the
         config: what a call that never gets the lock can still say."""

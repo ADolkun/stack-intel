@@ -668,12 +668,44 @@ def navigate(
     elif owners:
         request["owners"] = [{"file": absolute(c.file), "line": c.line, "name": owner_leaf} for c in owners]
 
-    target: nav.Target | None = None
     try:
         # The wall clock, which the helper reads too: its start and the compiler's count against the deadline.
         request["deadline_at_ms"] = int((time.time() + left() - HELPER_MARGIN_S) * 1000)
         with ts_bridge.helper_deadline(deadline.at):
             response = ts_bridge.run_helper(toolchain, "nav", request, timeout_s=max(left(), 0.01))
+    except (ts_bridge.ToolchainUnavailable, ts_bridge.HelperError) as exc:
+        return failed(problem_of(exc, deadline_s, FIX_NONE))
+    return _conclude(root, name, view, response, started, candidates, options, label, visible, frontend_root)
+
+
+def _conclude(
+    root: Path,
+    name: str,
+    view: nav.View,
+    response: Mapping[str, Any],
+    started: Started,
+    candidates: Sequence[nav.Candidate],
+    options: Sequence[nav.Candidate],
+    label: str,
+    visible: Collection[str],
+    frontend_root: str,
+) -> nav.NavAnswer:
+    """The answer the helper's ``response`` gives for ``name``: proven when its sites add up, else a
+    failure that lists every site that spells the name."""
+    deadline, scanned = started.deadline, started.scanned
+    deadline_s = deadline.seconds
+    leaf = started.leaf
+
+    def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:
+        return nav.NavAnswer(name=name, view=view, status=status, **fields)
+
+    def failed(
+        problem: EngineProblem, target: nav.Target | None = None, extra: Iterable[nav.Site] = (), requests: int = 0
+    ) -> nav.NavAnswer:
+        return failure(name, view, started, problem, engine=label, target=target, extra=extra, requests=requests)
+
+    target: nav.Target | None = None
+    try:
         _shape(response)
         reply = _Reply(root, leaf, response, scanned, visible)
         status = response["status"]
@@ -703,8 +735,6 @@ def navigate(
         )
     except EngineProblem as exc:
         problem = exc
-    except (ts_bridge.ToolchainUnavailable, ts_bridge.HelperError) as exc:
-        problem = problem_of(exc, deadline_s, FIX_NONE)
     else:
         result = answer("proven", target=target, engine=label, unread=scanned.unread, **proven)
         if not unspelled and nav.counts_add_up(result):
@@ -719,6 +749,106 @@ def navigate(
         every = (*result.sites, *(site for residual in result.residuals for site in residual.sites), *unspelled)
         return failed(EngineProblem("engine_inconsistent", detail, FIX_NONE), target, every, result.requests)
     return failed(problem, target)
+
+
+@dataclass(frozen=True)
+class Definition:
+    """A definition named by its place: a frontend function a route match names, at its ``def_line``."""
+
+    name: str
+    file: str
+    line: int
+
+
+def navigate_many(
+    root: Path,
+    definitions: Sequence[Definition],
+    visible: Collection[str],
+    *,
+    toolchain: ts_bridge.Toolchain,
+    frontend_root: str,
+    tsconfig: str,
+    view: nav.View = "callers",
+    deadline_s: float | None = None,
+) -> list[nav.NavAnswer]:
+    """`navigate` for each of ``definitions``, under one deadline and one helper process (a batch
+    request): the answers, in order. Each is proven or a failure on its own terms, as alone."""
+    root = root.resolve()
+    deadline = _Deadline(DEADLINE_S if deadline_s is None else deadline_s)
+    label = engine_label(toolchain)
+    begun = [begin(root, visible, d.name, until=deadline.at) for d in definitions]
+    answers: dict[int, nav.NavAnswer] = {}
+    asked: list[int] = []
+    items: list[dict[str, Any]] = []
+    absolute = lambda rel: str(root / rel)  # noqa: E731
+    for i, (wanted, started) in enumerate(zip(definitions, begun, strict=True)):
+        if started.scanned.stopped_after is not None:
+            detail = f"the {deadline.seconds:g} s ran out while reading the files that spell `{started.leaf}`"
+            problem = EngineProblem("scan_timeout", detail, FIX_COMMON_NAME)
+            answers[i] = failure(wanted.name, view, started, problem, engine=label)
+            continue
+        asked.append(i)
+        items.append(
+            {
+                "name": started.leaf,
+                "targets": [{"file": absolute(wanted.file), "line": wanted.line}],
+                "files": [absolute(rel) for rel, found in started.scanned.files.items() if found.unchecked is None],
+                "view": view,
+                "max_sites": MAX_RESIDUAL,
+            }
+        )
+    if items:
+        request = {
+            "frontendRoot": absolute(frontend_root),
+            "repoRoot": str(root),
+            "configs": [absolute(rel) for rel in config_files(root, frontend_root, tsconfig, visible)],
+            "batch": items,
+            "deadline_at_ms": int((time.time() + deadline.left() - HELPER_MARGIN_S) * 1000),
+        }
+        replies: list[Mapping[str, Any]] | EngineProblem
+        try:
+            with ts_bridge.helper_deadline(deadline.at):
+                response = ts_bridge.run_helper(toolchain, "nav", request, timeout_s=max(deadline.left(), 0.01))
+            replies = _batch_replies(response, len(items), deadline.seconds)
+        except (ts_bridge.ToolchainUnavailable, ts_bridge.HelperError) as exc:
+            replies = problem_of(exc, deadline.seconds, FIX_NONE)
+        except EngineProblem as exc:
+            replies = exc
+        for n, i in enumerate(asked):
+            wanted, started = definitions[i], begun[i]
+            if isinstance(replies, EngineProblem):
+                answers[i] = failure(wanted.name, view, started, replies, engine=label)
+            else:
+                answers[i] = _conclude(
+                    root, wanted.name, view, replies[n], started, (), (), label, visible, frontend_root
+                )
+    return [answers[i] for i in range(len(definitions))]
+
+
+def _batch_replies(response: Mapping[str, Any], count: int, deadline_s: float) -> list[Mapping[str, Any]]:
+    """The answers of a batch response, one per item asked; raises ``EngineProblem`` for a batch the
+    helper did not answer whole."""
+    status = response.get("status")
+    if status == "timeout":
+        detail = f"the helper stopped at the {deadline_s:g} s deadline while {response.get('detail')}"
+        raise EngineProblem("engine_timeout", detail, FIX_TIMEOUT)
+    if status == "unsupported":
+        raise EngineProblem("engine_capability", str(response.get("detail")), FIX_UNSUPPORTED)
+    answers = response.get("answers")
+    if status != "ok" or not isinstance(answers, list) or len(answers) != count:
+        detail = (
+            f"the helper's answer is not one this version reads: a batch of {count} answered with status {status!r}"
+        )
+        raise EngineProblem("engine_failed", detail, FIX_NONE)
+    typescript = response.get("typescript")
+    out = []
+    for found in answers:
+        if not isinstance(found, Mapping):
+            raise EngineProblem(
+                "engine_failed", f"the helper's answer is not one this version reads: {found!r:.60}", FIX_NONE
+            )
+        out.append({"typescript": typescript, **found} if isinstance(typescript, str) else found)
+    return out
 
 
 def _target(

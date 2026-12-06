@@ -10,6 +10,7 @@ query result, so the two formats cannot drift apart.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -18,6 +19,7 @@ from pathlib import PurePath
 from typing import Any
 
 from stack_intel import problems, queries, route_strings, ts_bridge
+from stack_intel.code_paths import is_test_path
 from stack_intel.config import NotConfigured, table_names
 from stack_intel.nav import ROLES
 from stack_intel.result_types import ERROR_FIELDS, SCHEMA_VERSION, ErrorCode, library_text, route_where
@@ -681,16 +683,28 @@ def _via_text(row: Mapping[str, Any], info: Mapping[str, Any]) -> str:
 # ── Routes ───────────────────────────────────────────────────────────────
 
 
-def route_match(result: queries.RouteMatchResult, *, budget: int | None = None) -> Body:
-    if isinstance(result, queries.RouteSummary):
-        return _route_summary(result)
+def route_match(
+    result: queries.RouteMatchResult, *, budget: int | None = None, consumers: queries.Consumers | None = None
+) -> Body:
+    """``consumers``: who uses the wrappers of the matched calls (`route_match consumers=true`); with
+    None the reply is what it is without the argument."""
     if isinstance(result, queries.RouteMatches):
-        return _route_matches(result, budget)
-    if isinstance(result, queries.RouteOrphans):
-        return _route_orphans(result, budget)
-    if isinstance(result, queries.RouteFrontendMissing):
-        return _route_frontend_missing(result, budget)
-    return _route_no_match(result)
+        return _route_matches(result, budget, consumers)
+    if isinstance(result, queries.RouteSummary):
+        body = _route_summary(result)
+    elif isinstance(result, queries.RouteOrphans):
+        body = _route_orphans(result, budget)
+    elif isinstance(result, queries.RouteFrontendMissing):
+        body = _route_frontend_missing(result, budget)
+    else:
+        body = _route_no_match(result)
+    if consumers is None:
+        return body
+    tail = _consumer_tail(consumers, followed_all=True)
+    if not consumers.earlier and consumers.not_checked is None:
+        tail.insert(0, "Consumers: no matched frontend call in this answer to follow.")
+    payload = {**body.payload, "consumers": _consumers_payload(consumers)}
+    return dataclasses.replace(body, text="\n".join([body.text, "", *tail]), payload=payload)
 
 
 _ROUTE_NARROW = "path, handler or frontend_func"
@@ -892,21 +906,31 @@ def _frontend_line(f: Mapping) -> str:
     return f"{f.get('function') or '(module)'}()  {call_site(f['file'], f['line'], f.get('def_line'))}{client}"
 
 
-def _route_matches(result: queries.RouteMatches, budget: int | None) -> Body:
+def _match_block(m: Mapping[str, Any], relevance: queries.Relevance) -> str:
+    b, f = m["backend"], m["frontend"]
+    possible = f"  (possible: {m['reason']})" if m["confidence"] == "possible" else ""
+    return (
+        f"{b['method']} {b['path']}{possible}\n"
+        f"  Backend:  {b['handler']}()  [{route_where(b)}]{_mounted(relevance, b)}\n"
+        f"  Frontend: {f['method']} {f['raw_path']}  {_frontend_line(f)}"
+    )
+
+
+def _route_matches(result: queries.RouteMatches, budget: int | None, consumers: queries.Consumers | None) -> Body:
     matches = result.matches
-    blocks = []
-    for m in matches.items:
-        b, f = m["backend"], m["frontend"]
-        possible = f"  (possible: {m['reason']})" if m["confidence"] == "possible" else ""
-        blocks.append(
-            f"{b['method']} {b['path']}{possible}\n"
-            f"  Backend:  {b['handler']}()  [{route_where(b)}]{_mounted(result.relevance, b)}\n"
-            f"  Frontend: {f['method']} {f['raw_path']}  {_frontend_line(f)}"
-        )
-    shown = fit_rows(blocks, budget)
+    blocks = [_match_block(m, result.relevance) for m in matches.items]
+    tail: list[str] = []
+    if consumers is not None:
+        for i, m in enumerate(matches.items[: consumers.followed]):
+            if (line := _used_by(m, consumers)) is not None:
+                blocks[i] += f"\n{line}"
+        tail = _consumer_tail(consumers, followed_all=consumers.followed >= matches.total)
+    shown = fit_rows(blocks, budget, sum(len(line) + 1 for line in tail))
     lines = list(shown)
     if len(shown) < matches.total:
         lines.append(omitted_note(len(shown), matches.total, "matches", narrow_with=_ROUTE_NARROW))
+    if tail:
+        lines.extend(["", *tail])
     payload = _route_query_payload(
         result.query,
         matches=matches.items,
@@ -914,7 +938,91 @@ def _route_matches(result: queries.RouteMatches, budget: int | None) -> Body:
         match_count_bound=result.gaps.bound("match_rows", matches.total),
         omitted=matches.omitted,
     )
+    if consumers is not None:
+        payload["consumers"] = _consumers_payload(consumers)
     return Body("\n".join(lines), payload, relevance=result.relevance)
+
+
+_CONSUMER_CALLERS = 3
+_CONSUMER_DETAIL_CHARS = 160
+
+
+def _used_by(m: Mapping[str, Any], consumers: queries.Consumers) -> str | None:
+    """`  Used by:  N sites in M files: caller() file:line, …` for the wrapper of a match row, from its
+    proven sites only; None when no wrapper was followed (no helper)."""
+    wrapper = queries.wrapper_of(m)
+    if wrapper is None:
+        return "  Used by:  not followed: the call is not inside a named function"
+    answer = consumers.answers.get(wrapper)
+    if answer is None:
+        return None
+    if answer.status != "proven":
+        detail = _short_text(f"{answer.cause}: {answer.detail}", _CONSUMER_DETAIL_CHARS)
+        return f"  Used by:  not checked: {detail}. Fix: {answer.fix}"
+    used = [site for site in answer.sites if site.role != "imports"]
+    callers = sorted(answer.callers, key=lambda c: (is_test_path(c.file), c.file, c.line, c.name))
+    named = ", ".join(f"{c.name}() {c.file}:{c.lines[0]}" for c in callers[:_CONSUMER_CALLERS])
+    if len(callers) > _CONSUMER_CALLERS:
+        named += f", … {_plural(len(callers) - _CONSUMER_CALLERS, 'more caller')}"
+    text = f"  Used by:  {_plural(len(used), 'site')} in {_plural(len({s.file for s in used}), 'file')}"
+    if named:
+        text += f": {named}"
+    unproven = answer.residual_count("not_proven") + answer.residual_count("not_checked")
+    if unproven:
+        text += f'; {_plural(unproven, "more site")} not proven (symbol_refs "{wrapper.function}" at="{wrapper.file}:{wrapper.line}")'
+    return text
+
+
+def _short_text(text: str, limit: int) -> str:
+    text = printable(text)
+    return text if len(text) <= limit else f"{text[: limit - 1]}…"
+
+
+def _consumer_tail(consumers: queries.Consumers, *, followed_all: bool) -> list[str]:
+    """The lines after the matches: pairs a route registered first may take, what was not followed."""
+    lines: list[str] = []
+    if consumers.earlier:
+        lines.append("Possible callers of a route registered before the one their call matches exactly:")
+        for m in consumers.earlier:
+            block = _match_block({**m, "confidence": "possible"}, queries.Relevance())
+            if (line := _used_by(m, consumers)) is not None:
+                block += f"\n{line}"
+            lines.append(block)
+    if consumers.not_checked is not None:
+        lines.append(f"not checked: {printable(consumers.not_checked)}")
+    elif not followed_all:
+        lines.append(f"Consumers followed for the first {queries.CONSUMER_ROWS} matches; narrow with {_ROUTE_NARROW}.")
+    return lines
+
+
+def _consumers_payload(consumers: queries.Consumers) -> dict[str, Any]:
+    wrappers = []
+    for wrapper, answer in consumers.answers.items():
+        proven = answer.status == "proven"
+        used = [site for site in answer.sites if site.role != "imports"]
+        wrappers.append(
+            {
+                "function": wrapper.function,
+                "file": wrapper.file,
+                "line": wrapper.line,
+                "status": answer.status,
+                "cause": answer.cause,
+                "detail": answer.detail or None,
+                "fix": answer.fix or None,
+                "sites": len(used) if proven else None,
+                "files": len({s.file for s in used}) if proven else None,
+                "callers": [
+                    {"name": c.name, "file": c.file, "line": c.line, "lines": list(c.lines)} for c in answer.callers
+                ],
+                "not_proven": answer.residual_count("not_proven") + answer.residual_count("not_checked"),
+            }
+        )
+    return {
+        "followed": consumers.followed,
+        "earlier_matches": list(consumers.earlier),
+        "wrappers": wrappers,
+        "not_checked": consumers.not_checked,
+    }
 
 
 def _route_frontend_missing(result: queries.RouteFrontendMissing, budget: int | None) -> Body:
@@ -1441,6 +1549,107 @@ def _nav_payload(result: queries.NavResult) -> dict[str, Any]:
         "unread": list(answer.unread),
         "unchecked": list(answer.unchecked),
         "requests": answer.requests,
+        "framework": _framework_payload(result.framework),
+    }
+
+
+# Rows of one kind a framework block lists before it counts the rest.
+_FRAMEWORK_ROWS = 3
+
+
+def _more(count: int, noun: str) -> str:
+    return f"… {_plural(count, noun)} more" if count > 0 else ""
+
+
+def _route_text(row: queries.RouteLine, counted: str = "") -> str:
+    possible = f"  (possible: {row.possible})" if row.possible else ""
+    mount = f"  ({row.mount})" if row.mount else ""
+    return f"{row.method} {row.path}{possible}{counted}{mount}"
+
+
+def framework_lines(found: queries.Framework, name: str) -> list[str]:
+    """What the target's sites mean in the application: the routes a dependency guards and where its
+    sites are, the routes a handler handles, the routes a frontend function calls."""
+    lines: list[str] = []
+    for dep in found.dependencies:
+        g = dep.guarded
+        lines.append(
+            f"FastAPI dependency: guards {_plural(g.routes, 'route')} ({g.direct} direct, {g.transitive} transitive); "
+            f'di_reverse "{g.label}" lists them'
+        )
+        lines.append(f"  route handlers: {_plural(dep.handler_sites, 'site')}, {_plural(dep.handler_routes, 'route')}")
+        if dep.through:
+            named = ", ".join(
+                f"{other.label} {other.file}:{other.line} ({_plural(sites, 'site')}, {_plural(other.routes, 'route')})"
+                for other, sites in dep.through[:_FRAMEWORK_ROWS]
+            )
+            more = _more(len(dep.through) - _FRAMEWORK_ROWS, "dependency")
+            lines.append(f"  dependencies using it: {named}{', ' + more if more else ''}")
+        if dep.router_sites:
+            places = ", ".join(f"{file}:{line}" for file, line in dep.router_sites[:_FRAMEWORK_ROWS])
+            more = _more(len(dep.router_sites) - _FRAMEWORK_ROWS, "site")
+            lines.append(f"  router or app dependencies=[…]: {places}{', ' + more if more else ''}")
+    for row in found.handles[:_FRAMEWORK_ROWS]:
+        counted = ""
+        if row.calls is not None:
+            counted = f" ({_plural(row.calls, 'matched frontend call')}"
+            counted += f", {row.earlier} more possible)" if row.earlier else ")"
+        lines.append(f"FastAPI route handler: handles {_route_text(row, counted)}")
+    if len(found.handles) > _FRAMEWORK_ROWS:
+        lines.append(f"  {_more(len(found.handles) - _FRAMEWORK_ROWS, 'route')}")
+    for row in found.calls[:_FRAMEWORK_ROWS]:
+        lines.append(f"calls {_route_text(row)} → {row.handler}() {row.file}:{row.line}")
+    if len(found.calls) > _FRAMEWORK_ROWS:
+        lines.append(
+            f'  {_more(len(found.calls) - _FRAMEWORK_ROWS, "route")} (route_match frontend_func="{name.rpartition(".")[2]}" lists them)'
+        )
+    lines.extend(f"not checked: {printable(note)}" for note in found.not_checked)
+    return lines
+
+
+def _route_line_payload(row: queries.RouteLine) -> dict[str, Any]:
+    return {
+        "method": row.method,
+        "path": row.path,
+        "handler": row.handler,
+        "file": row.file,
+        "line": row.line,
+        "mount": row.mount,
+        "possible": row.possible,
+        "frontend_calls": row.calls,
+        "earlier_calls": row.earlier,
+    }
+
+
+def _guarded_payload(g: queries.Guarded) -> dict[str, Any]:
+    return {
+        "id": g.dep_id,
+        "name": g.label,
+        "file": g.file,
+        "line": g.line,
+        "routes": g.routes,
+        "direct": g.direct,
+        "transitive": g.transitive,
+    }
+
+
+def _framework_payload(found: queries.Framework | None) -> dict[str, Any] | None:
+    if found is None:
+        return None
+    return {
+        "dependencies": [
+            {
+                **_guarded_payload(dep.guarded),
+                "handler_sites": dep.handler_sites,
+                "handler_routes": dep.handler_routes,
+                "through": [{**_guarded_payload(other), "sites": sites} for other, sites in dep.through],
+                "router_sites": [{"file": file, "line": line} for file, line in dep.router_sites],
+            }
+            for dep in found.dependencies
+        ],
+        "handles": [_route_line_payload(row) for row in found.handles],
+        "calls": [_route_line_payload(row) for row in found.calls],
+        "not_checked": list(found.not_checked),
     }
 
 
@@ -1471,6 +1680,8 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
         head.append(f"{answer.target.name}  {answer.target.file}:{answer.target.line}")
         if answer.target.header:
             head.append(f"  {answer.target.header}")
+    if result.framework is not None:
+        head.extend(framework_lines(result.framework, answer.name))
     after: list[str] = []
     rows: list[str] = []
     spelled: list[Any] = []
