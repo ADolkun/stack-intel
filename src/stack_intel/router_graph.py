@@ -638,7 +638,8 @@ class _Builder:
         self._escape_cuts = 0
         self._reported: set[tuple] = set()
         # An include whose router did not resolve, by (call, frame key): the key of its limitation and the
-        # prefix the include itself gives. ``include_prefixes`` collects the full prefix each emission of it has.
+        # prefix the include itself gives. ``include_prefixes`` collects the full prefix each emission of it has,
+        # and of an ASGI mount the path it is mounted at.
         self._unresolved_includes: dict[tuple, tuple[tuple, str | Unknown]] = {}
         self.include_prefixes: dict[tuple, set[str | None]] = {}
         self._event_modules: dict[int, str] = {}
@@ -1956,7 +1957,7 @@ class _Builder:
         return key
 
     def with_include_prefixes(self) -> list[Problem]:
-        """The problems, with the full prefix on each unresolved include that every emission of it agrees on."""
+        """The problems, with the full prefix on each unresolved include and each ASGI mount that every emission of it agrees on."""
         out = []
         for problem in self.problems:
             prefixes = self.include_prefixes.get((problem.kind, problem.file, problem.line, problem.message))
@@ -3154,12 +3155,16 @@ class _Emitter:
         sub = apps[0] if len(apps) == 1 and apps[0].ctor.kind == "FastAPI" else None
         if sub is None:
             text = b.sources.text(module, router_bases.call_argument(event.call, 1, "app") or event.call, 60)
-            b._limit(
+            key = b._limit(
                 "asgi_mount",
                 file,
                 event.call.lineno,
                 f"{node.id}.mount(..., {text}) mounts an application that is not a FastAPI app the analysis can "
                 "follow; its routes are not analyzed",
+            )
+            full = None if isinstance(path, Unknown) or not self.recording else prefix + path.rstrip("/")
+            b.include_prefixes.setdefault(key, set()).add(
+                None if full is None or UNRESOLVED_PATH_PART in full else full
             )
             return
         if isinstance(path, Unknown):
