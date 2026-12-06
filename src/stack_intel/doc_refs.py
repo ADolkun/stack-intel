@@ -755,8 +755,10 @@ class _Run:
 
     @staticmethod
     def _captured_mounts(route_limitations: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
-        """The prefix of each non-FastAPI application a captured app mounts. Only a captured app's: its
-        prefix is what the running app has, where a static mount's may hide a dynamic part."""
+        """The prefix of each application a captured app mounts that is neither a FastAPI app nor
+        StaticFiles. Only a captured app's: its prefix is what the running app has, where a static
+        mount's may hide a dynamic part. StaticFiles adds no route, and an SPA served from `/` would
+        otherwise take every path."""
         from stack_intel import app_routes
 
         return tuple(
@@ -765,6 +767,7 @@ class _Run:
             if lim.get("kind") == "asgi_mount"
             and lim.get("stage") == app_routes.STAGE
             and lim.get("prefix") is not None
+            and not lim.get("static_files")
         )
 
     def build(

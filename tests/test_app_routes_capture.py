@@ -308,6 +308,31 @@ def test_a_mention_under_a_mount_of_a_captured_app_is_not_checked(repo: Path) ->
     assert verdicts["WS /ws/7"][0] == "ok"
 
 
+SPA_SERVER = """\
+import fakehost
+from fastapi.staticfiles import StaticFiles
+
+from pkg.api import router
+
+
+def create_app():
+    app = fakehost.AppHost([router]).build_app()
+    app.mount("/", StaticFiles(directory=__file__.rsplit("/", 1)[0], html=True))
+    return app
+"""
+
+
+def test_a_static_files_mount_at_the_root_leaves_unmatched_mentions_missing(repo: Path) -> None:
+    write(repo, "backend/pkg/server.py", SPA_SERVER)
+    write(repo, "docs/guide.md", GUIDE + "- `POST /api/nope` and `GET /api/nope`.\n")
+    capture_and_commit(repo)
+    assert captured(repo)["mounts"] == [{"path": "", "app": "StaticFiles"}]
+    verdicts = route_verdicts(repo)
+    assert verdicts["POST /api/nope"][0] == "missing"
+    assert verdicts["GET /api/nope"][0] == "missing"
+    assert verdicts["GET /api/items"][0] == "ok"
+
+
 def test_a_second_capture_writes_the_same_bytes_and_check_passes(repo: Path) -> None:
     capture_and_commit(repo)
     before = (repo / CAPTURE_FILE).read_bytes()

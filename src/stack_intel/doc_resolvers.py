@@ -1164,7 +1164,7 @@ class RouteResolver:
     ``not_checked``. ``unknown`` says the same of a configured backend whose
     routes are not known (a stale or missing route capture), with its reason.
     ``mounts``: the exact path prefix of each application a captured app mounts
-    that is not a FastAPI app: a mention under one that no route matches is
+    that is neither a FastAPI app nor StaticFiles: a mention under one that no route matches is
     ``not_checked``, since that application may serve it."""
 
     def __init__(
