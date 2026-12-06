@@ -11,6 +11,7 @@ query result, so the two formats cannot drift apart.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePath
@@ -1255,6 +1256,9 @@ _NAV_RESIDUAL_TITLES = {
     ("not_proven", "unknown_receiver"): "not proven: {n} {sites} where the receiver has no known type",
     ("not_proven", "unresolved"): "not proven: {n} {sites} the engine names no definition for",
     ("not_proven", "several_definitions"): "not proven: {n} {sites} that may be this or another definition",
+    ("not_proven", "projects_disagree"): (
+        "not proven: {n} {sites} the tsconfig projects that hold the file do not agree on"
+    ),
     ("not_proven", "unconfirmed"): "not proven: {n} {sites} the engine lists and defines elsewhere",
     ("not_proven", "calls_unread"): (
         "not proven: {n} {sites} in {files} the engine's call hierarchy does not read (each may be a call)"
@@ -1263,11 +1267,18 @@ _NAV_RESIDUAL_TITLES = {
         "possible overrides: {n} {sites} of `{leaf}` in other classes (renaming one breaks an override): {owners}"
     ),
     ("other_definition", "another_definition"): "other definitions: {n} {sites} of another `{leaf}`: {owners}",
+    ("not_proven", "module_mock"): (
+        "not proven: {n} {sites} in {files} that replace the module with a mock (stand-ins for `{leaf}`)"
+    ),
     ("not_proven", "string"): "not proven: {n} {strings} {mention} `{leaf}` (rename by hand)",
     ("not_checked", "syntax_error"): "not checked: {n} {sites} in {files} with a syntax error",
     ("not_checked", "encoding"): "not checked: {n} {sites} in {files} not in UTF-8",
     ("not_checked", "symlink"): "not checked: {n} {sites} in {files} that are symbolic links",
     ("not_checked", "notebook"): "not checked: {n} {sites} in {files} that are notebooks",
+    ("not_checked", "no_project"): "not checked: {n} {sites} in {files} no tsconfig project includes",
+    ("not_checked", "unsupported_file"): (
+        "not checked: {n} {sites} in {files} the engine does not read (.vue, .svelte, .astro, .mdx, HTML)"
+    ),
     ("not_checked", "engine_error"): "not checked: {n} {sites} the engine answered with an error",
     ("not_checked", "too_common"): "not checked: {n} more {sites} (name too common; pass at=)",
 }
@@ -1284,6 +1295,7 @@ def _nav_site(site: Any) -> dict[str, Any]:
         "column": site.column,
         "role": site.role,
         "in_string": site.in_string,
+        "alias": site.alias or None,
     }
 
 
@@ -1341,6 +1353,7 @@ def _nav_residual_lines(answer: Any, files: int | None, capped: bool) -> list[st
     if answer.unread:
         shown = ", ".join(answer.unread[:3]) + (f", … {len(answer.unread) - 3} more" if len(answer.unread) > 3 else "")
         lines.append(f"not checked: {_plural(len(answer.unread), 'file')} could not be read: {shown}")
+    lines.extend(f"not checked: {note}" for note in answer.unchecked)
     if answer.engine_added:
         lines.append(f"engine disagreed: {_plural(answer.engine_added, 'site')} added from definition lookups")
     if answer.unlisted:
@@ -1426,6 +1439,7 @@ def _nav_payload(result: queries.NavResult) -> dict[str, Any]:
             "engine_added": answer.engine_added,
         },
         "unread": list(answer.unread),
+        "unchecked": list(answer.unchecked),
         "requests": answer.requests,
     }
 
@@ -1437,8 +1451,8 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
     payload = _nav_payload(result)
     capped = budget is not None
     if answer.status == "not_found":
-        text = answer.detail or f"No Python definition of '{answer.name}' found."
-        return Body(text, payload)
+        text = answer.detail or f"No definition of '{answer.name}' found."
+        return Body("\n".join([text, *(f"not checked: {note}" for note in answer.unchecked)]), payload)
     if answer.status == "ambiguous":
         lines = [
             f"'{answer.name}' has {len(answer.candidates)} definitions; pass at=\"file:line\" of one, or file_hint:"
@@ -1447,6 +1461,7 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
             lines.append(f"  {c.kind:<10} {c.file}:{c.line}{f' in {c.container}' if c.container else ''}")
             if c.header:
                 lines.append(f"     {c.header}")
+        lines.extend(f"not checked: {note}" for note in answer.unchecked)
         return Body("\n".join(lines), payload)
 
     head: list[str] = []
@@ -1484,6 +1499,10 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
                 if not sites:
                     continue
                 head.append(f"  {role}: {_plural(len(sites), 'site')}, {_plural(len({s.file for s in sites}), 'file')}")
+            if aliases := Counter(site.alias for site in answer.sites if site.alias):
+                named = ", ".join(f"{alias} ({count})" for alias, count in aliases.most_common(3))
+                more = f", … {len(aliases) - 3} more" if len(aliases) > 3 else ""
+                head.append(f"  under another name: {_plural(sum(aliases.values()), 'site')}: {named}{more}")
             if answer.sites:
                 head.append("  files:")
             rows = _nav_file_rows(answer.sites, result.limit, capped)

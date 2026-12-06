@@ -54,7 +54,8 @@ FULL = config("backend-and-frontend")
 
 
 def flipped(*keys: str, language: str = "python") -> Mapping[str, Mapping[str, Provider]]:
-    changed = {key: dict(by_language) for key, by_language in PROVIDES.items()}
+    """The registry with only ``keys`` of ``language`` at stack-intel, among the reference questions."""
+    changed = {key: dict(by_language) for key, by_language in unflipped().items()}
     for key in keys:
         changed[key][language] = "stack-intel"
     return changed
@@ -74,7 +75,7 @@ def unflipped() -> Mapping[str, Mapping[str, Provider]]:
     """The registry with every reference question at LSP, as it was before `symbol_refs`."""
     changed = {key: dict(by_language) for key, by_language in PROVIDES.items()}
     for key in NAV_KEYS:
-        changed[key]["python"] = "lsp"
+        changed[key]["python"] = changed[key]["typescript"] = "lsp"
     return changed
 
 
@@ -116,7 +117,11 @@ def test_navigation_rows_cover_python_and_typescript() -> None:
         "nav.callers": "stack-intel",
         "nav.rename_impact": "lsp",
     }
-    assert {PROVIDES[key]["typescript"] for key in NAV_KEYS} == {"lsp"}
+    assert {key: PROVIDES[key]["typescript"] for key in NAV_KEYS} == {
+        "nav.references": "stack-intel",
+        "nav.callers": "stack-intel",
+        "nav.rename_impact": "lsp",
+    }
 
 
 # ── The routing block ────────────────────────────────────────────────────
@@ -130,8 +135,7 @@ ROUTING_FULL = """\
 - Which guards a route has, and which routes a dependency guards: stack-intel `di_deps`, `di_reverse`.
 - Whether docs and agent files still match the code: `stack-intel doc-check`.
 - What a change touches in docs and agent files: `stack-intel doc-impact`.
-- Definitions, references and callers of a Python name in repository files: stack-intel `symbol_resolve`, `symbol_refs`. For a Python name, rename impact, types of expressions and errors while editing: LSP.
-- Definitions of a TypeScript name in repository files: stack-intel `symbol_resolve`. For a TypeScript name, references, callers, rename impact, types of expressions and errors while editing: LSP. Every other language and installed packages: LSP.
+- Definitions, references and callers of a Python or TypeScript name in repository files: stack-intel `symbol_resolve`, `symbol_refs`. Rename impact, types of expressions, errors while editing, every other language and installed packages: LSP.
 - LSP needs the Claude Code code-intelligence plugins for Python and TypeScript; confirm a no-references answer with `rg`.
 - A known identifier or literal: `rg` with a path.
 
@@ -166,7 +170,11 @@ def test_a_backend_only_repository_names_python_and_no_route_match() -> None:
 def test_a_frontend_only_repository_names_typescript_and_no_di() -> None:
     block = agent_card.render_routing(config("frontend-only"))
     assert "di_deps" not in block and "route_match" not in block
-    assert "Definitions of a TypeScript name" in block and "Python" not in block
+    assert (
+        "Definitions, references and callers of a TypeScript name in repository files: "
+        "stack-intel `symbol_resolve`, `symbol_refs`. Rename impact, types of expressions" in block
+    )
+    assert "Python" not in block
 
 
 @pytest.mark.parametrize("shape", SHAPES)
@@ -221,10 +229,9 @@ def test_the_session_card_is_markdown_under_a_heading() -> None:
     assert text.startswith("## Which tool answers what\n\n- ") and text.endswith("\n")
     assert "- Frontend call to handler, orphan routes: `route_match`, `route_unmatched`." in text
     assert (
-        "- Definitions, references, callers (Python, repository files): `symbol_resolve`, "
-        "`symbol_refs`. Rename impact, types, errors (Python): LSP." in text
+        "- Definitions, references, callers (Python or TypeScript, repository files): `symbol_resolve`, "
+        "`symbol_refs`. Rename impact, types, errors, other languages, installed packages: LSP." in text
     )
-    assert "- Definitions (TypeScript, repository files): `symbol_resolve`. References, callers" in text
 
 
 def test_the_subagent_card_is_the_json_a_hook_prints() -> None:
@@ -279,10 +286,8 @@ def test_the_instructions_of_a_docs_only_repository_name_no_analysis_tool() -> N
 
 def test_the_instructions_are_honest_about_what_stays_with_lsp() -> None:
     text = agent_card.render_instructions(FULL)
-    assert "Rename impact, types, errors (Python): LSP." in text
-    assert "References, callers, rename impact, types, errors (TypeScript): LSP." in text
-    assert "Other languages, installed packages: LSP." in text
-    assert "(Python, repository files): `symbol_resolve`, `symbol_refs`." in text
+    assert "- Rename impact, types, errors, other languages, installed packages: LSP." in text
+    assert "(Python or TypeScript, repository files): `symbol_resolve`, `symbol_refs`." in text
     assert 'A "confirmed" orphan is evidence, not proof' in text
     assert "confirmed" not in agent_card.render_instructions(config("docs-only"))
 

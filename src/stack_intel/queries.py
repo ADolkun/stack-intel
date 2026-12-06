@@ -1516,11 +1516,13 @@ class NavResult:
     def analysis(self) -> dict[str, Any]:
         """``complete`` is true only when every place that spells the name is a proven reference:
         false with any site not proven, not checked or of another definition, with a file that was
-        not read, and for an engine failure."""
+        not read, with anything else the engine could not look at, and for an engine failure."""
         found = problem_dicts(self.answer.problems)
         diagnostics = [p for p in found if p.get("category")]
         answer = self.answer
-        complete = not (diagnostics or answer.residuals or answer.unread or answer.status == "not_proven")
+        complete = not (
+            diagnostics or answer.residuals or answer.unread or answer.unchecked or answer.status == "not_proven"
+        )
         limitations = [p for p in found if not p.get("category")]
         return {"complete": complete, "diagnostics": diagnostics, "analysis_limitations": limitations}
 
