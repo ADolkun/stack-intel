@@ -154,20 +154,63 @@ def history_state(repo_root: Path) -> Literal["full", "shallow", "partial"]:
     return "partial" if partial_clone(repo_root) else "full"
 
 
+def _promisor_remotes(repo_root: Path) -> list[str]:
+    names: list[str] = []
+    listing = run_git(repo_root, "config", "--type=bool", "--get-regexp", r"^remote\..*\.promisor$")
+    for line in (listing or "").splitlines():
+        key, _, value = line.partition(" ")
+        if value == "true":
+            names.append(key.removeprefix("remote.").removesuffix(".promisor"))
+    named = run_git(repo_root, "config", "--get", "extensions.partialclone")
+    if named is not None and named.strip():
+        names.append(named.strip())
+    return names
+
+
 def partial_clone(repo_root: Path) -> bool:
     """Whether objects were left on a promisor remote, as ``git clone --filter`` does."""
-    listing = run_git(repo_root, "config", "--get-regexp", r"^(remote\..*\.promisor|extensions\.partialclone)$")
-    return any(
-        key == "extensions.partialclone" or value == "true"
-        for key, _, value in (line.partition(" ") for line in (listing or "").splitlines())
-    )
+    return bool(_promisor_remotes(repo_root))
 
 
-def lacks_objects(repo_root: Path, rev: str) -> bool:
-    """Whether the snapshot ``rev`` holds has an object this clone does not (a partial clone's), or
-    git cannot say; the files it names then read as absent."""
-    code, out = git(repo_root, "rev-list", "--objects", "--missing=print", "--no-walk", rev)
-    return code != 0 or any(line.startswith("?") for line in out.splitlines())
+def keeps_trees(repo_root: Path) -> bool:
+    """Whether every promisor remote's filter omits blobs only (``blob:none``, ``blob:limit=``), so that every
+    commit and tree is here and a path's history can be read. An absent or other filter may omit trees."""
+    for name in _promisor_remotes(repo_root):
+        selected = (run_git(repo_root, "config", "--get", f"remote.{name}.partialclonefilter") or "").strip()
+        if selected != "blob:none" and not selected.startswith("blob:limit="):
+            return False
+    return True
+
+
+def path_history_readable(repo_root: Path) -> bool:
+    """Whether ``path_in_history`` can be answered: not in a shallow clone, nor in a partial one whose
+    filter may omit trees."""
+    state = history_state(repo_root)
+    return state == "full" or (state == "partial" and keeps_trees(repo_root))
+
+
+def lacks_objects(repo_root: Path, base: str) -> bool | None:
+    """Whether a path that differs between ``base`` and ``HEAD`` has, at ``base``, a blob this clone does not
+    hold (a partial clone's), so that the path reads as absent there; None when git cannot say. Only trees are
+    read to find the paths, and one ``cat-file --batch-check`` asks for their base-side blobs."""
+    code, listing = git_bytes(repo_root, "diff", "--raw", "--no-renames", "--no-abbrev", "-z", base, "HEAD")
+    if code != 0:
+        return None
+    fields = iter(listing.split(b"\0"))
+    ids: list[bytes] = []
+    for meta in fields:
+        if not meta.startswith(b":"):
+            continue
+        next(fields, b"")
+        old_mode, _, old_id, *_ = meta[1:].split(b" ")
+        if old_mode != b"160000" and old_id.strip(b"0"):
+            ids.append(old_id)
+    if not ids:
+        return False
+    code, out = git_bytes(repo_root, "cat-file", "--batch-check", stdin=b"\n".join(ids) + b"\n")
+    if code != 0:
+        return None
+    return any(line.endswith(b" missing") for line in out.splitlines())
 
 
 def path_in_history(repo_root: Path, path: str) -> bool:
@@ -489,8 +532,7 @@ def history_cache_dir(repo_root: Path) -> Path | None:
     (None there: the answers are not kept)."""
     from stack_intel.ts_bridge import repo_cache_dir
 
-    cache = repo_cache_dir(repo_root)
-    return None if cache is None else cache / "history"
+    return repo_cache_dir(repo_root, "history")
 
 
 class HistoryReader:

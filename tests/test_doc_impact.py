@@ -433,6 +433,20 @@ def test_a_partial_clone_without_its_remote_reads_the_base_as_limited_and_never_
     assert not re.search(r"\bfetch\b", trace.read_text())
 
 
+def test_a_failed_check_of_the_partial_clone_is_its_own_limitation(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = _git(repo, "rev-parse", "HEAD")
+    _put(repo, "later.md", "x\n")
+    _commit(repo, "later")
+    monkeypatch.setattr(git_history, "partial_clone", lambda root: True)
+    monkeypatch.setattr(git_history, "lacks_objects", lambda root, base: None)
+    scope, note = doc_impact.resolve_scope(repo, "base", first)
+    assert scope is None and note is not None and note["kind"] == "history_unavailable"
+    assert "could not check" in note["message"] and "has not downloaded" not in note["message"]
+    monkeypatch.setattr(git_history, "lacks_objects", lambda root, base: False)
+    scope, note = doc_impact.resolve_scope(repo, "base", first)
+    assert scope is not None and scope.base == first and note is None
+
+
 def test_an_unknown_base_is_a_limitation_too(run: Run) -> None:
     code, out, err = run("--base", "no-such-branch", "--fail-on-broken")
     assert (code, out) == (0, "")

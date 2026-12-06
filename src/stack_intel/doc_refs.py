@@ -632,9 +632,10 @@ class _Run:
         return self._remotes
 
     def known_path(self, path: str) -> bool:
-        """Git has had ``path`` in this repository. A shallow clone cannot say, and then nothing is known."""
+        """Git has had ``path`` in this repository. Where the history may be missing (a shallow clone, a partial
+        one whose filter may omit trees) git cannot say, and then nothing is known."""
         if self._full_history is None:
-            self._full_history = git_history.history_state(self.repo.repo_root) == "full"
+            self._full_history = git_history.path_history_readable(self.repo.repo_root)
         if path not in self._known:
             self._known[path] = self._full_history and git_history.path_in_history(self.repo.repo_root, path)
         return self._known[path]

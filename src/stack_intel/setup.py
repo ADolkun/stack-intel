@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from stack_intel import ts_bridge
+from stack_intel import git_history, ts_bridge
 
 # `stack-intel setup` works without a repository or a config file.
 NEEDS_CONFIG = False
@@ -266,14 +266,18 @@ def install(
     *,
     which: Callable[[str], str | None] = shutil.which,
     run: Callable[..., Any] = subprocess.run,
+    repo_root: Path | None = None,
 ) -> tuple[ts_bridge.Toolchain, bool]:
     """Make the cache install usable. Returns the toolchain and whether the
     installer ran (not when another run installed it while this one waited for the lock).
 
-    Raises ``SetupError`` when no runtime is found or it is too old, no
-    installer is found or it fails, or the install does not pass the toolchain
-    probe afterwards.
+    Raises ``SetupError`` when the cache directory is inside ``repo_root``, no runtime is
+    found or it is too old, no installer is found or it fails, or the install does not
+    pass the toolchain probe afterwards.
     """
+    if repo_root is not None and ts_bridge.inside_repository(ts_bridge.install_dir(env), repo_root):
+        problem = ts_bridge.cache_inside_repository(ts_bridge.cache_dir(env))
+        raise SetupError(f"{problem.message}. Fix: {problem.fix}")
     toolchain = _toolchain(env, which, run)
     if toolchain.available:
         return toolchain, False
@@ -312,8 +316,9 @@ def install(
 
 def run(args: argparse.Namespace, context: object = None) -> int:
     del args, context
+    top = git_history.run_git(Path.cwd(), "rev-parse", "--show-toplevel")
     try:
-        toolchain, installed = install()
+        toolchain, installed = install(repo_root=Path(top.removesuffix("\n")) if top else None)
     except (SetupError, OSError) as exc:
         print(f"stack-intel setup: {exc}", file=sys.stderr)
         return 1

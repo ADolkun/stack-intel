@@ -627,6 +627,29 @@ def test_a_sentence_about_another_repository_never_hides_a_path_this_repository_
     assert found["docs/never.md"] == ("not_checked", "the sentence places it in another repository")
 
 
+@pytest.mark.parametrize(
+    ("filter_spec", "verdict"),
+    [("blob:none", "missing"), ("blob:limit=1", "missing"), ("tree:0", "not_checked")],
+)
+def test_a_partial_clone_judges_a_path_this_repository_had_like_a_full_one_where_it_keeps_the_trees(
+    checkout: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, filter_spec: str, verdict: str
+) -> None:
+    subprocess.run(["git", "rm", "-q", "docs/install.md"], cwd=checkout, check=True)
+    (checkout / "docs" / "a.md").write_text("The upstream project's `docs/install.md`.\n", encoding="utf-8")
+    _commit(checkout, "delete")
+    subprocess.run(["git", "config", "uploadpack.allowFilter", "true"], cwd=checkout, check=True)
+    clone = tmp_path / "clone"
+    subprocess.run(
+        ["git", "clone", "-q", f"--filter={filter_spec}", "--no-local", f"file://{checkout}", str(clone)], check=True
+    )
+    assert _path_statuses(_real_report(checkout))["docs/install.md"][0] == "missing"
+    checkout.rename(tmp_path / "gone")
+    trace = tmp_path / "trace"
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+    assert _path_statuses(_real_report(clone))["docs/install.md"][0] == verdict
+    assert not re.search(r"\bfetch\b", trace.read_text())
+
+
 def test_a_shallow_clone_cannot_tell_so_the_sentence_still_explains_the_path_away(
     checkout: Path, tmp_path: Path
 ) -> None:

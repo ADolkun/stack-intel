@@ -380,8 +380,7 @@ def _hooks_dir(root: Path) -> Path | None:
     inside the repository, and None when that is too."""
     from stack_intel.ts_bridge import repo_cache_dir
 
-    cache = repo_cache_dir(root) or repo_cache_dir(root, {})
-    return None if cache is None else cache / "hooks"
+    return repo_cache_dir(root, "hooks") or repo_cache_dir(root, "hooks", {})
 
 
 @dataclass

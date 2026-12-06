@@ -135,11 +135,33 @@ def test_an_opt_out_or_an_explicit_override_is_never_provisioned_over(tmp_path: 
 def test_a_cache_directory_inside_the_repository_is_never_provisioned_into(tmp_path: Path) -> None:
     npm = FakeInstaller()
     repo = tmp_path / "repo"
+    repo.mkdir()
     env = {ts_bridge.CACHE_ENV: str(repo / ".cache")}
     toolchain = provision.find_toolchain(repo, env=env, which=which, run=npm)
-    assert toolchain.problem is not None and toolchain.problem.code == "typescript_not_found"
+    assert toolchain.problem is not None and toolchain.problem.code == "cache_dir_inside_repository"
+    assert str(repo / ".cache") in toolchain.problem.message
+    assert ts_bridge.CACHE_ENV in toolchain.problem.fix and ts_bridge.TS_DIR_ENV in toolchain.problem.fix
+    assert "stack-intel setup" not in toolchain.problem.fix
     assert npm.calls == []
-    assert not repo.exists()
+    assert not (repo / ".cache").exists()
+
+
+def test_a_typescript_a_checkout_planted_in_the_cache_directory_is_not_run(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {ts_bridge.CACHE_ENV: str(repo / ".cache")}
+    planted = ts_bridge.install_dir(env) / "node_modules" / "typescript"
+    write(planted / "package.json", json.dumps({"name": "typescript", "version": "7.1.0-beta"}))
+    found = ts_bridge.find_toolchain(repo, env=env, which=which, run=FakeInstaller())
+    assert not found.available and found.typescript_dir is None
+    assert found.problem is not None and found.problem.code == "cache_dir_inside_repository"
+
+    elsewhere = tmp_path / "elsewhere" / "typescript"
+    write(elsewhere / "package.json", json.dumps({"name": "typescript", "version": "7.1.0-beta"}))
+    chosen = ts_bridge.find_toolchain(
+        repo, env={**env, ts_bridge.TS_DIR_ENV: str(elsewhere)}, which=which, run=FakeInstaller()
+    )
+    assert chosen.available and chosen.typescript_dir == elsewhere
 
 
 def test_an_explicit_node_is_still_provisioned_with_the_npm_beside_it(tmp_path: Path) -> None:

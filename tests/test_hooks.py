@@ -475,11 +475,13 @@ def test_hooks_with_no_cache_directory_outside_the_repository_do_nothing(
 ) -> None:
     monkeypatch.setenv(ts_bridge.CACHE_ENV, str(repo / ".stack-cache"))
     monkeypatch.setenv("HOME", str(repo))
-    start(repo)
-    _remove_render_page(repo)
     before = _status(repo)
+    start(repo)
     assert [edit(repo, "backend/svc/models.py"), stop(repo)] == [None, None]
-    assert _status(repo) == before
+    _remove_render_page(repo)
+    assert [edit(repo, "backend/svc/models.py"), stop(repo)] == [None, None]
+    assert not (repo / ".stack-cache").exists() and not (repo / ".cache").exists()
+    assert [line for line in _status(repo).splitlines() if "models.py" not in line] == before.splitlines()
 
 
 def test_the_hooks_git_settings_win_over_git_dash_c_and_keep_the_other_entries(repo: Path) -> None:

@@ -568,7 +568,7 @@ def shared(repo_root: Path | None = None) -> FactStore:
     untracked files (a checkout could plant them, and writing them changes
     what git lists), so nothing there is read or written."""
     path = default_path()
-    inside = repo_root is not None and ts_bridge.repo_cache_dir(repo_root) is None
+    inside = repo_root is not None and ts_bridge.inside_repository(path.parent, repo_root)
     with _shared_lock:
         store = _shared.get((path, inside))
         if store is None:

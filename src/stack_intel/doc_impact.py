@@ -254,13 +254,22 @@ def resolve_scope(repo_root: Path, kind: str, rev: str) -> tuple[Scope | None, d
         return Scope("staged", base), None
     base = git_history.resolve_base(repo_root, rev)
     if base is not None:
-        if rev != "HEAD" and git_history.partial_clone(repo_root) and git_history.lacks_objects(repo_root, base):
+        if rev == "HEAD" or not git_history.partial_clone(repo_root):
+            return Scope("base", base), None
+        lacking = git_history.lacks_objects(repo_root, base)
+        if lacking is False:
+            return Scope("base", base), None
+        if lacking is None:
+            message = (
+                f"git could not check whether this partial clone holds the files of the base {rev!r}, "
+                "so the change cannot be measured"
+            )
+        else:
             message = (
                 f"the base {rev!r} has files this partial clone has not downloaded, so the change cannot be "
                 "measured; download them (git backfill) or use a full clone"
             )
-            return None, _note("history_unavailable", message)
-        return Scope("base", base), None
+        return None, _note("history_unavailable", message)
     if git_history.history_state(repo_root) == "shallow":
         message = (
             f"the base {rev!r} is not in this shallow clone, so the change cannot be measured; "

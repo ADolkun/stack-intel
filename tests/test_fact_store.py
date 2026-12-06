@@ -804,7 +804,7 @@ def test_a_cache_directory_inside_the_repository_is_not_used(tmp_path: Path, mon
     (tmp_path / "link").symlink_to(repo / ".cache", target_is_directory=True)
 
     def store_for(cache: Path) -> FactStore:
-        monkeypatch.setenv(ts_bridge.CACHE_ENV, str(cache))
+        monkeypatch.setattr(fact_store, "default_path", lambda: cache / fact_store.FILE_NAME)
         return fact_store.shared(repo)
 
     for cache in (repo / ".cache", repo, tmp_path / "link"):

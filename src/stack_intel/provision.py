@@ -8,8 +8,8 @@ and answers with a ``frontend_provisioning`` problem until it finishes.
 Each process makes one attempt per install directory (which the packaged
 lockfile's digest names), so a failure is not retried in a loop; the failure
 becomes the toolchain problem, with ``stack-intel setup`` as the way to retry.
-An explicit ``STACK_INTEL_TYPESCRIPT_DIR``, ``STACK_INTEL_NO_AUTO_SETUP=1``, or a
-cache directory inside the analyzed repository leaves the toolchain as the probe found it; ``STACK_INTEL_NODE`` only picks the
+An explicit ``STACK_INTEL_TYPESCRIPT_DIR``, or ``STACK_INTEL_NO_AUTO_SETUP=1``,
+leaves the toolchain as the probe found it; ``STACK_INTEL_NODE`` only picks the
 runtime (Node.js or Bun).
 """
 
@@ -44,12 +44,9 @@ _lock = threading.Lock()
 _attempts: dict[Path, _Attempt] = {}
 
 
-def _install_problem(toolchain: Toolchain, env: Mapping[str, str], repo_root: Path) -> ToolchainProblem | None:
-    """The problem an automatic install would fix, or None when there is none or it is not ours to fix
-    (an install inside the analyzed repository would add untracked files to it)."""
+def _install_problem(toolchain: Toolchain, env: Mapping[str, str]) -> ToolchainProblem | None:
+    """The problem an automatic install would fix, or None when there is none or it is not ours to fix."""
     if env.get(NO_AUTO_ENV, "") not in ("", "0") or env.get(ts_bridge.TS_DIR_ENV):
-        return None
-    if ts_bridge.repo_cache_dir(repo_root, env) is None:
         return None
     problem = toolchain.problem
     return problem if problem is not None and problem.code in _INSTALLABLE else None
@@ -88,7 +85,7 @@ def find_toolchain(
         return ts_bridge.find_toolchain(repo_root, env=env, which=which, run=run)
 
     toolchain = probe()
-    problem = _install_problem(toolchain, env, repo_root)
+    problem = _install_problem(toolchain, env)
     if problem is None:
         return toolchain
     target = ts_bridge.install_dir(env)

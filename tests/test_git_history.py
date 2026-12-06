@@ -303,15 +303,63 @@ def test_a_partial_clone_is_its_own_history_state(repo: Path, tmp_path: Path) ->
     assert git_history.history_state(both) == "shallow" and git_history.partial_clone(both)
 
 
-def test_a_snapshot_lacks_the_objects_a_partial_clone_left_on_its_remote(repo: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("value", "partial"), [("yes", True), ("on", True), ("1", True), ("true", True), ("no", False)]
+)
+def test_any_boolean_spelling_of_promisor_makes_a_partial_clone(repo: Path, value: str, partial: bool) -> None:
+    assert git_history.history_state(repo) == "full"
+    _git(repo, "config", "remote.origin.promisor", value)
+    assert git_history.partial_clone(repo) is partial
+    assert git_history.history_state(repo) == ("partial" if partial else "full")
+
+
+@pytest.mark.parametrize(
+    ("chosen", "trees"),
+    [
+        ("blob:none", True),
+        ("blob:limit=1m", True),
+        ("tree:0", False),
+        ("combine:blob:none+tree:1", False),
+        (None, False),
+    ],
+)
+def test_only_a_blob_filter_keeps_the_trees_a_path_history_needs(
+    repo: Path, tmp_path: Path, chosen: str | None, trees: bool
+) -> None:
+    _put(repo, "a.py", "x\n")
+    _commit(repo)
+    partial = partial_clone(repo, tmp_path / "partial")
+    _git(partial, "config", "--unset", "remote.origin.partialclonefilter")
+    if chosen is not None:
+        _git(partial, "config", "remote.origin.partialclonefilter", chosen)
+    assert git_history.keeps_trees(partial) is trees
+    assert git_history.path_history_readable(partial) is trees
+    assert git_history.path_history_readable(repo)
+    assert git_history.keeps_trees(repo)
+
+
+def test_a_shallow_clone_cannot_read_a_path_history_even_when_it_keeps_trees(repo: Path, tmp_path: Path) -> None:
+    _put(repo, "a.py", "x\n")
+    _commit(repo)
+    both = tmp_path / "both"
+    _git(tmp_path, "clone", "-q", "--filter=blob:none", "--depth", "1", "--no-local", f"file://{repo}", str(both))
+    assert git_history.keeps_trees(both) and not git_history.path_history_readable(both)
+
+
+def test_a_snapshot_lacks_the_blobs_of_the_paths_that_changed_since_it(repo: Path, tmp_path: Path) -> None:
     _put(repo, "a.py", "one\n")
+    _put(repo, "b.py", "same\n")
     first = _commit(repo)
     _put(repo, "a.py", "two\n")
+    _put(repo, "c.py", "new\n")
     _commit(repo, "edit")
+    _git(repo, "rm", "-q", "b.py")
+    _commit(repo, "delete")
     partial = partial_clone(repo, tmp_path / "partial")
-    assert git_history.lacks_objects(partial, first)
-    assert not git_history.lacks_objects(partial, "HEAD")
-    assert not git_history.lacks_objects(repo, first)
+    assert git_history.lacks_objects(partial, first) is True
+    assert git_history.lacks_objects(partial, "HEAD") is False
+    assert git_history.lacks_objects(repo, first) is False
+    assert git_history.lacks_objects(partial, "no-such-revision") is None
     assert git_history.show(partial, first, "a.py") is None
 
 
