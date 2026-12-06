@@ -67,14 +67,22 @@ function stringAttributeValue(ts, attribute) {
   return value !== undefined && ts.isStringLiteralLike(value) ? wellFormed(value.text) : undefined;
 }
 
+// The attributes whose value is a string literal, by name, and the names of the others
+// (`...` for a spread), which no fact holds a value for.
 function stringAttributes(ts, sf, opening) {
-  const out = {};
+  const attributes = {};
+  const dynamic = [];
   for (const attribute of children(ts, opening.attributes)) {
-    if (!ts.isJsxAttribute(attribute)) continue;
+    if (!ts.isJsxAttribute(attribute)) {
+      dynamic.push("...");
+      continue;
+    }
+    const name = wellFormed(attribute.name.getText(sf));
     const value = stringAttributeValue(ts, attribute);
-    if (value !== undefined) out[wellFormed(attribute.name.getText(sf))] = value;
+    if (value === undefined) dynamic.push(name);
+    else attributes[name] = value;
   }
-  return out;
+  return { attributes, dynamic };
 }
 
 // Stack entry that opens the scope of an element's children.
@@ -86,10 +94,11 @@ class Enter {
   }
 }
 
-// extractJsx(ts, sf, ctx) -> [{tag, line, column, kind, parent, snippet, attributes?, ancestor?}]
+// extractJsx(ts, sf, ctx) -> [{tag, line, column, kind, parent, snippet, attributes?, dynamic?, ancestor?}]
 //
 // An element whose tag is in ctx.attributeTags also carries `attributes` (its
-// string-literal attributes by name) and `ancestor` ({line, column} of the
+// string-literal attributes by name), `dynamic` (the names of its other attributes)
+// and `ancestor` ({line, column} of the
 // nearest enclosing element with the same tag, or null; the opening element's
 // own attributes are not "inside" it).
 //
@@ -138,7 +147,7 @@ function extractJsx(ts, sf, ctx) {
         snippet,
       };
       if (ctx.attributeTags.has(tag)) {
-        element.attributes = stringAttributes(ts, sf, node);
+        Object.assign(element, stringAttributes(ts, sf, node));
         const outer = tagged.findLast((entry) => entry.tag === tag);
         element.ancestor = outer === undefined ? null : { line: outer.line, column: outer.column };
       }

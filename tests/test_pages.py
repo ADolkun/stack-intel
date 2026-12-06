@@ -15,7 +15,7 @@ from mcp_fixtures import LAYOUT, toolchain, write
 from stack_intel import ts_bridge
 from stack_intel.config import parse_config
 from stack_intel.doc_rules import CATCH_OPT, PARAM, FrontendPage
-from stack_intel.pages import ReactRouterPages, page_provider, route_pages
+from stack_intel.pages import ReactRouterPages, page_provider, route_pages, skipped_routes
 from stack_intel.ts_facts import FactsCache, JsxElement
 
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
@@ -24,7 +24,9 @@ NOW = 1_000_000_000_000_000_000
 MODULE = "frontend/src/App.tsx"
 
 
-def route(line: int, path: str | None = None, *, ancestor: int | None = None, column: int = 1) -> JsxElement:
+def route(
+    line: int, path: str | None = None, *, ancestor: int | None = None, column: int = 1, dynamic: tuple[str, ...] = ()
+) -> JsxElement:
     return JsxElement(
         tag="Route",
         line=line,
@@ -33,6 +35,7 @@ def route(line: int, path: str | None = None, *, ancestor: int | None = None, co
         parent=None,
         snippet="<Route>",
         attributes={} if path is None else {"path": path},
+        dynamic=dynamic,
         ancestor=None if ancestor is None else (ancestor, 1),
     )
 
@@ -85,6 +88,19 @@ def test_one_url_declared_twice_keeps_the_first_declaration() -> None:
 
 def test_an_enclosing_route_that_is_not_in_the_list_is_the_top() -> None:
     assert pages_of(route(2, "x", ancestor=1)) == [(("x",), "/x", 2)]
+
+
+def test_a_route_whose_path_is_not_a_literal_or_may_be_spread_in_is_reported_as_skipped() -> None:
+    routes = [
+        route(1, "/a"),
+        route(2, dynamic=("path", "element")),
+        route(3, dynamic=("...",)),
+        route(4, dynamic=("element", "index")),
+    ]
+    assert skipped_routes(MODULE, routes) == [
+        f"{MODULE}:2 a <Route> whose path is not a string literal",
+        f"{MODULE}:3 a <Route> whose path is set by spread props",
+    ]
 
 
 # ── The provider over a facts cache ──────────────────────────────────────
@@ -202,6 +218,13 @@ def test_a_syntax_error_in_the_route_module_is_a_diagnostic_and_the_pages_stay(r
     assert [p.display for p in found.pages][:2] == ["/", "/items"]
 
 
+def test_a_route_with_a_path_the_facts_hold_no_value_for_is_in_skipped(repo: Path) -> None:
+    routes = [*ROUTES, {"line": 8, "attributes": {}, "dynamic": ["path"], "ancestor": None}]
+    found = provider(repo, FakeHelper(routes)).pages(TRACKED)
+    assert found.skipped == (f"{MODULE}:8 a <Route> whose path is not a string literal",)
+    assert provider(repo, FakeHelper(ROUTES)).pages(TRACKED).skipped == ()
+
+
 def test_without_a_public_dir_only_the_routes_are_pages(repo: Path) -> None:
     found = provider(repo, FakeHelper(ROUTES), public_dir=None).pages(TRACKED)
     assert [p.display for p in found.pages] == ["/", "/items"]
@@ -242,6 +265,32 @@ def test_the_real_helper_gives_the_joined_pages(tmp_path: Path, typescript_toolc
         (("admin", "users"), "/admin/users/:id?", 11),
         (("admin", "users", PARAM), "/admin/users/:id?", 11),
     ]
+
+
+DYNAMIC = """\
+const base = "/x";
+export const App = () => (
+  <Routes>
+    <Route path={base} element={<A />} />
+    <Route path="/b" {...props} />
+    <Route path={`/c`} element={<C />} />
+    <Route path="/d" element={<D />} />
+  </Routes>
+);
+"""
+
+
+def test_the_real_helper_reports_a_route_whose_path_is_not_a_literal(
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
+    write(tmp_path / MODULE, DYNAMIC)
+    cache = FactsCache(tmp_path, lambda: typescript_toolchain, attribute_tags=("Route",))
+    found = ReactRouterPages(tmp_path, (MODULE,), None, cache).pages(frozenset({MODULE}))
+    assert [p.display for p in found.pages] == ["/b", "/c", "/d"]
+    assert found.skipped == (
+        f"{MODULE}:4 a <Route> whose path is not a string literal",
+        f"{MODULE}:5 a <Route> whose path is set by spread props",
+    )
 
 
 # ── The provider for each kind ───────────────────────────────────────────

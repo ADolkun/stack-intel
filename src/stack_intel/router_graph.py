@@ -98,6 +98,7 @@ FRAME_BUDGET = 4096
 # How many name lookups may nest (an import, a call's result, a parameter): a
 # deeper chain is reported instead of exhausting Python's stack.
 NAME_MAX_DEPTH = 100
+_STATIC_FILES = frozenset({"starlette.staticfiles.StaticFiles", "fastapi.staticfiles.StaticFiles"})
 _FASTAPI_CTORS: dict[str, RouterKind] = {
     "fastapi.APIRouter": "APIRouter",
     "fastapi.routing.APIRouter": "APIRouter",
@@ -638,9 +639,12 @@ class _Builder:
         self._escape_cuts = 0
         self._reported: set[tuple] = set()
         # An include whose router did not resolve, by (call, frame key): the key of its limitation and the
-        # prefix the include itself gives. ``include_prefixes`` collects the full prefix each emission of it has.
+        # prefix the include itself gives. ``include_prefixes`` collects the full prefix each emission of it has,
+        # and of an ASGI mount the path it is mounted at.
         self._unresolved_includes: dict[tuple, tuple[tuple, str | Unknown]] = {}
         self.include_prefixes: dict[tuple, set[str | None]] = {}
+        # The limitations of mounts that serve static files, which can never add a route.
+        self.static_mounts: set[tuple] = set()
         self._event_modules: dict[int, str] = {}
         self.prefilter = prefilter
 
@@ -1518,7 +1522,7 @@ class _Builder:
         if isinstance(target, Def) and isinstance(target.node, ast.ClassDef):
             kind = self._router_class_kind(target)
             if kind is None:
-                return [("other",)]
+                return [("other", "static_files")] if self._is_static_files_class(target) else [("other",)]
         elif isinstance(target, External) and target.dotted in _FASTAPI_CTORS:
             kind = _FASTAPI_CTORS[target.dotted]
         elif isinstance(target, External):
@@ -1642,6 +1646,29 @@ class _Builder:
                     if kind is not None:
                         return kind
         return None
+
+    def _is_static_files_class(self, cls: Def, seen: frozenset[int] = frozenset()) -> bool:
+        """Whether a package class is StaticFiles in everything it adds to it: every base is StaticFiles or such a
+        class, and nothing in it can define ``__call__`` (which would make it an app that serves routes)."""
+        node = cls.node
+        assert isinstance(node, ast.ClassDef)
+        if id(node) in seen or not node.bases or node.keywords or node.decorator_list:
+            return False
+        if any(_binds_call(n) for n in ast.walk(node)):
+            return False
+        for base in node.bases:
+            targets = self.ev.resolve_expr(Located(cls.module, base, None))
+            if not targets or not all(
+                (isinstance(t, External) and t.dotted in _STATIC_FILES)
+                or (
+                    isinstance(t, Def)
+                    and isinstance(t.node, ast.ClassDef)
+                    and self._is_static_files_class(t, seen | {id(node)})
+                )
+                for t in targets
+            ):
+                return False
+        return True
 
     def _router_class_overrides(self, module: str, call: ast.Call) -> tuple[str, list[str]] | None:
         """``(class qualname, overridden methods)`` when ``call`` builds a router
@@ -1956,12 +1983,14 @@ class _Builder:
         return key
 
     def with_include_prefixes(self) -> list[Problem]:
-        """The problems, with the full prefix on each unresolved include that every emission of it agrees on."""
+        """The problems, with the full prefix on each unresolved include and each ASGI mount that every emission of it agrees on."""
         out = []
         for problem in self.problems:
             prefixes = self.include_prefixes.get((problem.kind, problem.file, problem.line, problem.message))
             if prefixes is not None and len(prefixes) == 1 and None not in prefixes:
                 problem = replace(problem, prefix=next(iter(prefixes)))
+            if (problem.kind, problem.file, problem.line, problem.message) in self.static_mounts:
+                problem = replace(problem, static_files=True)
             out.append(problem)
         return out
 
@@ -3154,12 +3183,18 @@ class _Emitter:
         sub = apps[0] if len(apps) == 1 and apps[0].ctor.kind == "FastAPI" else None
         if sub is None:
             text = b.sources.text(module, router_bases.call_argument(event.call, 1, "app") or event.call, 60)
-            b._limit(
+            key = b._limit(
                 "asgi_mount",
                 file,
                 event.call.lineno,
                 f"{node.id}.mount(..., {text}) mounts an application that is not a FastAPI app the analysis can "
                 "follow; its routes are not analyzed",
+            )
+            full = None if isinstance(path, Unknown) or not self.recording else prefix + path.rstrip("/")
+            if _rest and not apps and all(_serves_static_files(res) for res in _rest):
+                b.static_mounts.add(key)
+            b.include_prefixes.setdefault(key, set()).add(
+                None if full is None or UNRESOLVED_PATH_PART in full else full
             )
             return
         if isinstance(path, Unknown):
@@ -3861,6 +3896,21 @@ def _edge_row(edge: _Edge) -> IncludeEdge:
         seq=edge.event.seq,
         mount=edge.mount,
     )
+
+
+def _serves_static_files(res: _Res) -> bool:
+    """Whether a resolution of a mounted app is a StaticFiles instance (``fastapi`` re-exports Starlette's)."""
+    if res[0] == "external":
+        return str(res[1]).removesuffix("()") in _STATIC_FILES
+    return res == ("other", "static_files")
+
+
+def _binds_call(node: ast.AST) -> bool:
+    """Whether ``node`` defines or assigns a name ``__call__``."""
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        return node.name == "__call__"
+    targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
+    return any(isinstance(t, ast.Name) and t.id == "__call__" for t in targets)
 
 
 def _nested_defs(fn: ast.AST, name: str) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:

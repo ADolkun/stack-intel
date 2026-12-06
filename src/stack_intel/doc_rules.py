@@ -28,6 +28,7 @@ from stack_intel.config import (
     DocIgnore,
     DocRule,
     DocsConfig,
+    PageKind,
     Reachability,
 )
 from stack_intel.doc_regions import Generated
@@ -141,7 +142,8 @@ class DocRefsConfig:
     may name a path relative to it. ``docs_configured``: False for a config
     without ``[docs]`` or whose ``[docs]`` has no scope, which checks the agent files only.
     ``generated``: what stack-intel generates for this config (``agent_card``), which
-    the regions and the card files are compared with.
+    the regions and the card files are compared with. ``frontend_pages``: the
+    ``[frontend.pages] kind``, None without ``[frontend]``.
     """
 
     scope: tuple[str, ...]
@@ -158,6 +160,7 @@ class DocRefsConfig:
     skill_roots: tuple[str, ...] = ()
     docs_configured: bool = True
     generated: Generated = Generated()
+    frontend_pages: PageKind | None = None
 
     @classmethod
     def from_config(
@@ -219,6 +222,7 @@ class DocRefsConfig:
             skill_roots=skill_roots,
             docs_configured=docs is not None and bool(docs.scope),
             generated=agent_card.generated(config),
+            frontend_pages=None if frontend is None else frontend.pages.kind,
         )
 
     def in_scope(self, rel: str) -> bool:
@@ -535,11 +539,14 @@ class PageSet:
     """What a ``PageProvider`` found. ``available`` is False when the pages
     could not be read at all (for example the TypeScript toolchain is missing):
     a method-less path that only a page could satisfy is then ``not_checked``
-    instead of ``missing``. ``problems`` are carried into the report."""
+    instead of ``missing``. ``problems`` are carried into the report. ``skipped`` says, in a
+    sentence each, what the provider read but could not make a page of; a page list that
+    is meant to be complete (a generated table) must not be written while it is not empty."""
 
     pages: tuple[FrontendPage, ...] = ()
     available: bool = True
     problems: tuple[Problem, ...] = field(default=())
+    skipped: tuple[str, ...] = ()
 
 
 NO_PAGES = PageSet()

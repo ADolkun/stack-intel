@@ -24,7 +24,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
-from stack_intel.definition_files import Unreadable, unreadable
+from stack_intel.definition_files import Target, Unreadable, unreadable
 
 # For a prefix P: P.toml and P.local.toml always, P.<env>.toml and
 # P.<env>.local.toml for that environment; mise/mise.toml and .mise/mise.toml
@@ -132,6 +132,27 @@ class MiseFile:
     declares_includes: bool = False
     monorepo_root: bool = False
     config_roots: tuple[str, ...] | None = None
+    ordered: tuple[Target, ...] = field(default=(), compare=False)
+
+
+def ordered_tasks(data: Mapping[str, object]) -> list[Target]:
+    """The tasks of a parsed config's ``[tasks]`` table in file order, with their
+    ``description``; ``hide = true`` makes a task private."""
+    tasks = data.get("tasks")
+    if not isinstance(tasks, dict):
+        return []
+    found: list[Target] = []
+    for name, value in tasks.items():
+        table = value if isinstance(value, dict) else {}
+        description = table.get("description")
+        found.append(
+            Target(
+                name,
+                " ".join(description.split()) or None if isinstance(description, str) else None,
+                table.get("hide") is True,
+            )
+        )
+    return found
 
 
 def _task_names(table: Mapping[str, object], where: str) -> tuple[set[str], str | None]:
@@ -198,6 +219,7 @@ def read_mise_file(data: Mapping[str, object], rel: str, *, task_file: bool) -> 
         declares_includes=isinstance(task_config, dict) and "includes" in task_config,
         monorepo_root=data.get("monorepo_root") is True or data.get("experimental_monorepo_root") is True,
         config_roots=config_roots or None,
+        ordered=tuple(ordered_tasks(data)),
     )
 
 

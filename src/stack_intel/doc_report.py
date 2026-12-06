@@ -10,8 +10,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, NamedTuple
 
+from stack_intel.doc_regions import Unavailable
 from stack_intel.doc_rules import BROKEN_STATUSES, NO_BINDINGS, DocRefsConfig, backend_route_segments, is_root_catch_all
 from stack_intel.markdown_facts import Heading
 from stack_intel.problems import Problem, partition
@@ -109,6 +111,7 @@ class RouteRow:
     line: int
     segments: tuple[str, ...] = ()
     library: str = ""  # where installed code defines the handler; ``file``/``line`` are then the include that mounts it
+    handler_id: str = ""  # ``module:qualname``; ``handler`` is the short name
 
     @property
     def display(self) -> str:
@@ -136,6 +139,9 @@ class SymbolRow:
     @property
     def location(self) -> str:
         return f"{self.file}:{self.line}"
+
+
+NO_BODIES: Mapping[tuple[str, str, tuple[str, ...], int], str | Unavailable] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
@@ -171,6 +177,9 @@ class DocReport:
     only: frozenset[str] | None = None
     # References of the generated files (the agent cards), which are not docs of the report.
     file_references: tuple[Reference, ...] = ()
+    # What each region of a kind ``doc_generate`` writes should hold, by (doc, kind, arguments, begin line),
+    # or why it is not generated: what ``doc-sync`` writes and ``doc-check`` compares.
+    region_bodies: Mapping[tuple[str, str, tuple[str, ...], int], str | Unavailable] = NO_BODIES
 
     @property
     def diagnostics(self) -> list[Problem]:
@@ -261,6 +270,7 @@ def route_rows(rows: Iterable[Mapping[str, Any]]) -> tuple[RouteRow, ...]:
             line=int(row.get("line") or 0),
             segments=backend_route_segments(str(row["path"])),
             library=library_text(row["library"]) if row.get("library") else "",
+            handler_id=str(row.get("handler_id", "")),
         )
         for row in rows
     )

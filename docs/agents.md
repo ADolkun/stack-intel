@@ -75,6 +75,7 @@ stack-intel answers definitions of a Python or TypeScript name in repository fil
 ```sh
 stack-intel doc-sync            # write the card files and every region
 stack-intel doc-sync --check    # fail when something would change
+stack-intel doc-sync --check --strict   # a CI with the full toolchain: also fail when a region cannot be generated
 stack-intel doc-check           # also reports a stale region or card as `stale`
 ```
 

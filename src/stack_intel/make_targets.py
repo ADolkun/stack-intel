@@ -22,14 +22,21 @@ which a command line or the environment may set.
 Of the special targets only ``.PHONY`` makes its prerequisites goals make
 accepts without a rule. A target-specific variable line (``t: X = 1``)
 defines nothing unless a rule names the target too.
+
+``MakeTargets.ordered`` lists the targets a rule line defines in the order
+their first rule appears, each with the text after ``##`` on its rule line
+(``lint: ## Run ruff``). A name that starts with ``_`` or ``.`` is private.
+It leaves out a goal that only ``.PHONY`` names and every special target.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
+
+from stack_intel.definition_files import Target
 
 # GNU make's lookup order when no -f is given.
 MAKEFILE_NAMES: tuple[str, ...] = ("GNUmakefile", "makefile", "Makefile")
@@ -64,6 +71,7 @@ class MakeTargets:
     targets: frozenset[str]
     opaque: str | None = None
     variables: frozenset[str] = frozenset()
+    ordered: tuple[Target, ...] = field(default=(), compare=False)
 
 
 def strip_dot_slash(name: str) -> str:
@@ -87,6 +95,12 @@ def _logical_lines(text: str) -> Iterator[tuple[int, str]]:
         pending = []
     if pending:
         yield start, " ".join(pending)
+
+
+def _description(line: str) -> str | None:
+    """The text after ``##`` on a rule line, whitespace folded; None when there is none."""
+    _, marker, text = line.partition("##")
+    return " ".join(text.split()) or None if marker else None
 
 
 def _strip_comment(line: str) -> str:
@@ -198,6 +212,8 @@ class _Variables:
 class _Reader:
     def __init__(self, lines: list[tuple[int, str]]) -> None:
         self.targets: set[str] = set()
+        self.described: dict[str, str | None] = {}
+        self.description: str | None = None
         self.used: set[str] = set()
         self.opaque: str | None = None
         self.depth = 0
@@ -244,7 +260,10 @@ class _Reader:
     def finish(self) -> MakeTargets:
         if self.variables.budget < 0:
             self.opaque = "has variables too large to expand"
-        return MakeTargets(frozenset(self.targets), self.opaque, frozenset(self.used))
+        ordered = tuple(
+            Target(name, description, name.startswith(("_", "."))) for name, description in self.described.items()
+        )
+        return MakeTargets(frozenset(self.targets), self.opaque, frozenset(self.used), ordered)
 
     def line(self, number: int, raw: str) -> None:
         if self.in_define:
@@ -275,6 +294,7 @@ class _Reader:
         if split.kind == "assign":
             self.assign(number, split)
         else:
+            self.description = _description(raw)
             self.rule(number, split.head, split.rest)
 
     def assign(self, number: int, split: _Split) -> None:
@@ -309,7 +329,9 @@ class _Reader:
             elif self.is_suffix_rule(name):
                 self.unknowable(number, f"an old-style suffix rule {name}")
             else:
-                self.targets.add(strip_dot_slash(name))
+                name = strip_dot_slash(name)
+                self.targets.add(name)
+                self.described[name] = self.described.get(name) or self.description
 
     def is_suffix_rule(self, name: str) -> bool:
         match = _SUFFIX_RULE_RE.fullmatch(name)
@@ -332,6 +354,11 @@ class _Reader:
 def read_make_targets(text: str) -> MakeTargets:
     lines = list(_logical_lines(text))
     return _Reader(lines).read(lines)
+
+
+def ordered_targets(text: str) -> list[Target]:
+    """The targets of a makefile in definition order, with descriptions and privacy."""
+    return list(read_make_targets(text).ordered)
 
 
 def make_targets_from_bytes(data: bytes) -> MakeTargets:

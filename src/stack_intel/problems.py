@@ -201,6 +201,9 @@ BACKEND_ROUTE_GAP_KINDS: frozenset[str] = frozenset(
     }
 )
 
+# The limitations that name the path their routes would have or the path they sit at.
+PREFIXED_KINDS: frozenset[str] = frozenset({"unresolved_include", "asgi_mount"})
+
 
 @dataclass(frozen=True)
 class Problem:
@@ -226,8 +229,11 @@ class Problem:
     # frontend_unavailable only: the cause code (a toolchain probe code,
     # ``helper_failed`` or ``frontend_not_found``).
     problem: str | None = None
-    # unresolved_include only: the full path prefix its routes would have, when every part of it is known.
+    # unresolved_include: the full path prefix its routes would have; asgi_mount: the path it is mounted at.
+    # None when any part of it is not known.
     prefix: str | None = None
+    # asgi_mount only: the mounted app is StaticFiles, which serves files and adds no route.
+    static_files: bool = False
 
     @property
     def is_diagnostic(self) -> bool:
@@ -246,8 +252,10 @@ class Problem:
         }
         if self.fix is not None:
             out["fix"] = self.fix
-        if self.kind == "unresolved_include":
+        if self.kind in PREFIXED_KINDS:
             out["prefix"] = self.prefix
+        if self.static_files:
+            out["static_files"] = True
         return out
 
     def as_diagnostic(self) -> DiagnosticDict:

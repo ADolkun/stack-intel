@@ -54,8 +54,10 @@ class LimitationDict(TypedDict):
     line: int | None
     message: str
     fix: NotRequired[str]  # what removes the limitation, when one thing does
-    # unresolved_include: the full path prefix of the routes it would add; None when any part is not known
+    # unresolved_include: the full path prefix of the routes it would add; asgi_mount: the path it is mounted at;
+    # None when any part is not known
     prefix: NotRequired[str | None]
+    static_files: NotRequired[bool]  # asgi_mount: the mounted app is StaticFiles, which adds no route
 
 
 # ── Error bodies (presenters.error_body) ─────────────────────────────────
