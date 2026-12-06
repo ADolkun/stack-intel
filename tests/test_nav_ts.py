@@ -28,7 +28,7 @@ from fixture_repo import hermetic_git
 from processes import alive
 from test_helper_async import PIDS_ENV, _assert_compilers_gone, _compiler_pids, _wrapped_typescript
 
-from stack_intel import agent_card, cli, nav, nav_python, nav_ts, presenters, queries, ts_bridge
+from stack_intel import agent_card, cli, fact_store, nav, nav_python, nav_ts, presenters, queries, ts_bridge
 from stack_intel import server as mcp_server
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile
@@ -366,12 +366,43 @@ def reasons(answer: nav.NavAnswer) -> dict[str, int]:
     return {r.reason: len(r.sites) for r in answer.residuals}
 
 
+def settled(root: Path) -> Path:
+    """The repository with every file older than the racy window, so that the fact store keeps
+    what is read from it (`code_paths.is_racy`)."""
+    old = time.time() - 60
+    for path in root.rglob("*"):
+        if path.is_file() and ".git" not in path.relative_to(root).parts:
+            os.utime(path, (old, old))
+    return root
+
+
 def text_of(answer: nav.NavAnswer, limit: int | None = nav.DEFAULT_FILES, budget: int | None = None) -> str:
     return presenters.navigation(queries.symbol_refs(answer, limit=limit), budget=budget).text
 
 
 def complete(answer: nav.NavAnswer) -> bool:
     return queries.symbol_refs(answer, limit=None).analysis["complete"]
+
+
+def within(seconds: float, call: Callable[[], Any]) -> Any:
+    """``call()`` in a daemon thread, so that a call that never returns fails the test after
+    ``seconds`` instead of hanging it."""
+    returned: list[Any] = []
+    raised: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            returned.append(call())
+        except BaseException as exc:
+            raised.append(exc)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    assert not thread.is_alive(), f"the call had not returned after {seconds:g} s"
+    if raised:
+        raise raised[0]
+    return returned[0]
 
 
 def children() -> list[int]:
@@ -692,13 +723,32 @@ def test_a_name_nothing_defines(ask: Callable[..., nav.NavAnswer]) -> None:
     assert ask("accounts.list", side="backend").status == "not_found"
 
 
+@pytest.mark.usefixtures("ctime_follows_mtime")
 def test_a_name_python_and_typescript_both_define_is_ambiguous_until_a_side_is_named(
     fresh: Callable[..., Path],
 ) -> None:
-    root = fresh({"tool.py": "def target():\n    return 1\n\n\ntarget()\n"})
+    root = settled(fresh({"tool.py": "def target():\n    return 1\n\n\ntarget()\n"}))
+    # Python answers, and TypeScript is taken only as far as its index is built: here, not at all.
+    cold = asker(root)("target")
+    assert cold.status == "proven" and cold.engine.startswith("ty ") and not complete(cold)
+    (note,) = cold.unchecked
+    assert note == (
+        "TypeScript: its index is not built for 2 of the 2 files that spell `target`. Fix: run "
+        "`stack-intel dump symbols target --side frontend` once: it reads the TypeScript files without a "
+        "deadline and keeps what it read for every later call"
+    )
+    # The command the note names keeps what it reads where the next process finds it.
+    assert cli.main(["dump", "symbols", "--repo-root", str(root), "target", "--side", "frontend"]) == 0
+    fact_store.close_shared()
     ask = asker(root)
     both = ask("target")
-    assert both.status == "ambiguous"
+    assert both.status == "ambiguous" and both.unchecked == ()
+    # A file the index has not read yet may hold a third definition: the answer says so.
+    (root / "src" / "more.ts").write_text("export const more = 'target';\n", encoding="utf-8")
+    more = asker(root)("target")
+    assert more.status == "ambiguous" and len(more.candidates) == 2
+    assert more.unchecked == (note.replace("2 of the 2", "1 of the 3"),)
+    assert f"not checked: {note.replace('2 of the 2', '1 of the 3')}" in text_of(more)
     assert {c.file for c in both.candidates} == {"tool.py", "src/def.ts"}
     assert ask("target", side="frontend").engine.startswith("typescript")
     assert ask("target", side="backend").engine.startswith("ty ")
@@ -952,13 +1002,18 @@ def test_a_site_the_projects_disagree_about_is_not_proven(fresh: Callable[..., P
         "shim/def.ts": "export function target(): void {}\n",
         "extra/a.ts": "export const a = 1;\n",
         "extra/b.ts": "export const b = 2;\n",
-        "src/use.ts": "import { target } from '@/def';\ntarget();\n",
+        "src/use.ts": "import { target } from '@/def';\ntarget();\nt\\u0061rget();\n",
         "src/same.ts": "import { target } from './def';\ntarget();\n",
     }
     answer = asker(fresh(files))("target", at="src/def.ts:1")
     assert answer.status == "proven", answer.detail
     assert places(answer.sites) == [("src/same.ts", 1, 10), ("src/same.ts", 2, 1)]
-    assert residual(answer, "not_proven", "projects_disagree") == [("src/use.ts", 1, 10), ("src/use.ts", 2, 1)]
+    # The escaped spelling, which no references list holds, like the plain one.
+    assert residual(answer, "not_proven", "projects_disagree") == [
+        ("src/use.ts", 1, 10),
+        ("src/use.ts", 2, 1),
+        ("src/use.ts", 3, 1),
+    ]
     assert residual(answer, "other_definition", "another_definition") == [("shim/def.ts", 1, 17)]
     assert nav.counts_add_up(answer) and not complete(answer)
 
@@ -1126,11 +1181,12 @@ def test_an_import_merged_with_a_declaration_of_the_file_is_both(fresh: Callable
     ]
     by_use = ask("Foo", at="src/merge.ts:3")
     assert by_use.status == "not_found" and "may be one of 2 definitions" in by_use.detail
-    # The constant's symbol holds the import beside it; its uses may be the interface.
+    # The constant's symbol holds the import beside it, which is never the constant; its uses may be either.
     local = ask("Foo", at="src/merge.ts:2")
-    assert local.target is not None and local.target.file == "src/merge.ts"
-    assert places(local.sites) == [("src/merge.ts", 1, 10)]
+    assert local.target is not None and local.target.file == "src/merge.ts" and local.sites == ()
     assert residual(local, "not_proven", "several_definitions") == [("src/merge.ts", 3, 13), ("src/merge.ts", 4, 8)]
+    assert residual(local, "other_definition", "another_definition") == [("src/merge.ts", 1, 10)]
+    assert nav.counts_add_up(local) and not complete(local)
 
 
 SCRIPTS = {
@@ -1166,6 +1222,56 @@ def test_declarations_that_merge_by_meaning_are_one_definition(ask: Callable[...
         in_file = [site for site in answer.sites if site.file == (answer.target.file if answer.target else "")]
         assert len(in_file) == declarations - 1, name
         assert "several_definitions" not in reasons(answer), name
+
+
+def test_names_a_var_destructures_in_two_scripts_are_two_definitions(fresh: Callable[..., Path]) -> None:
+    pages = {
+        "src/page-a.js": "var { init } = { init() { return 'a'; } };\ninit();\n",
+        "src/page-b.js": "var { init } = { init() { return 'b'; } };\ninit();\n",
+    }
+    ask = asker(fresh(pages))
+    assert ask("init").status == "ambiguous"
+    answer = ask("init", at="src/page-a.js:1")
+    assert answer.status == "proven" and answer.sites == ()
+    assert residual(answer, "not_proven", "several_definitions") == [("src/page-a.js", 2, 1), ("src/page-b.js", 2, 1)]
+    assert ("src/page-b.js", 1, 7) in residual(answer, "other_definition", "another_definition")
+    assert nav.counts_add_up(answer)
+
+
+ZOD = {
+    "src/zod.ts": "export function object<T>(shape: T): { parse(x: unknown): T; shape: T } {\n"
+    "  return { parse: (x) => x as T, shape };\n}\n"
+    'export type infer<S extends { shape: unknown }> = S["shape"];\n',
+    "src/user.ts": 'import * as z from "./zod";\nexport const User = z.object({ id: "" });\n'
+    "export type User = z.infer<typeof User>;\n",
+    "src/use-user.ts": 'import { User } from "./user";\nconst u: User = User.parse({});\nexport { u };\n',
+    "src/pair.ts": "export function pair(a: number) { return a; }\nexport interface pair { x: number }\n"
+    "const p: pair = { x: pair(1) };\nexport { p };\n",
+}
+
+
+def test_a_value_and_a_type_of_one_name_prove_only_what_the_asked_ones_references_list(
+    fresh: Callable[..., Path],
+) -> None:
+    """The checker merges `const User` and `type User` into one symbol, which may be two unrelated things."""
+    ask = asker(fresh(ZOD))
+    value = ask("User", at="src/user.ts:2")
+    assert value.status == "proven", value.detail
+    assert places(value.sites) == [("src/use-user.ts", 1, 10), ("src/use-user.ts", 2, 17), ("src/user.ts", 3, 35)]
+    assert residual(value, "not_proven", "several_definitions") == [("src/use-user.ts", 2, 10), ("src/user.ts", 3, 13)]
+    assert nav.counts_add_up(value) and not complete(value)
+    kind = ask("User", at="src/user.ts:3")
+    assert places(kind.sites) == [("src/use-user.ts", 1, 10), ("src/use-user.ts", 2, 10)]
+    assert residual(kind, "not_proven", "several_definitions") == [
+        ("src/use-user.ts", 2, 17),
+        ("src/user.ts", 2, 14),
+        ("src/user.ts", 3, 35),
+    ]
+    # Without `at`, the two declarations are one definition, read as the value.
+    assert ask("User") == value
+    function = ask("pair", at="src/pair.ts:1")
+    assert places(function.sites) == [("src/pair.ts", 3, 22)]
+    assert residual(function, "not_proven", "several_definitions") == [("src/pair.ts", 2, 18), ("src/pair.ts", 3, 10)]
 
 
 ALIASED = '"strict": true, "module": "esnext", "moduleResolution": "bundler", "noEmit": true, "baseUrl": "."'
@@ -1272,13 +1378,16 @@ def test_every_identifier_of_another_name_the_file_has_it_under_is_a_site(fresh:
     assert [(s.line, s.column, s.alias) for s in answer.sites if s.file == "src/schema-use.ts"] == [
         (1, 10, ""),
         (1, 18, "S"),
-        (2, 10, "S"),
         (2, 14, "S"),
     ]
-    # The name, its other declaration, and the four above. `S` in the other file is another thing.
-    assert answer.identifier_sites == 6 == answer.proven_identifiers and nav.counts_add_up(answer)
-    assert "src/unrelated.ts" not in {site.file for site in answer.sites} and answer.residuals == ()
-    assert "under another name: 3 sites: S (3)" in text_of(answer)
+    # The type, and the type use of `S`, may be the constant's twin and not the constant.
+    several = [(s.file, s.line, s.column, s.alias) for r in answer.residuals for s in r.sites]
+    assert several == [("src/schema-use.ts", 2, 10, "S"), ("src/schema.ts", 2, 13, "")]
+    assert reasons(answer) == {"several_definitions": 2}
+    # `S` in the other file is another thing.
+    assert answer.identifier_sites == 6 and answer.proven_identifiers == 4 and nav.counts_add_up(answer)
+    assert "src/unrelated.ts" not in {site.file for site in answer.sites}
+    assert "under another name: 2 sites: S (2)" in text_of(answer)
 
 
 def test_a_site_under_another_name_that_is_not_proven_is_listed(fresh: Callable[..., Path]) -> None:
@@ -1354,6 +1463,9 @@ MOCKS = {
     "const api = vi.hoisted(() => ({ accounts: { list: vi.fn() }, spare: { list: vi.fn() } }));\n"
     "const loose = vi.hoisted(() => ({ list: vi.fn() }));\n"
     'vi.mock("../src/api", () => ({ accounts: api.accounts, list: loose.list }));\napi.accounts.list();\n',
+    "tests/body.test.ts": 'import { vi } from "./vi";\nimport { accounts } from "../src/api";\n'
+    'vi.mock("../src/api", () => {\n  const cfg = { accounts: { list: 2 } };\n'
+    "  function list() { return cfg.accounts.list; }\n  return { accounts: { list } };\n});\naccounts.list();\n",
 }
 
 
@@ -1362,6 +1474,7 @@ def test_a_stand_in_is_a_member_of_the_object_a_mock_gives_as_the_module(fresh: 
     member = ask("accounts.list", file_hint="src/api.ts")
     assert member.status == "proven", member.detail
     assert residual(member, "not_proven", "module_mock") == [
+        ("tests/body.test.ts", 6, 24),  # in the object the factory's body returns
         ("tests/inline.test.ts", 3, 44),  # written in the factory
         ("tests/part.test.ts", 2, 45),  # given under its name: `accounts: api.accounts`
         ("tests/part.test.ts", 5, 14),  # and a use of that member
@@ -1374,6 +1487,9 @@ def test_a_stand_in_is_a_member_of_the_object_a_mock_gives_as_the_module(fresh: 
         assert site in others
     assert ("tests/part.test.ts", 2, 71) in others and ("tests/part.test.ts", 3, 35) in others
     assert ("tests/inline.test.ts", 5, 10) in places(member.sites)
+    # An object the factory's body builds is not what it gives, even when shaped like the module.
+    assert ("tests/body.test.ts", 4, 29) in others and ("tests/body.test.ts", 5, 41) in others
+    assert ("tests/body.test.ts", 8, 10) in places(member.sites)
     # The module's own `list` has the factory's `list` as its stand-in, and no member of `accounts`.
     plain = ask("list", at="src/api.ts:4")
     assert residual(plain, "not_proven", "module_mock") == [
@@ -1669,7 +1785,7 @@ def test_a_call_that_waits_out_its_deadline_for_a_helper_is_busy_and_starts_none
     monkeypatch.setattr(nav_python, "DEADLINE_S", 0.3)
     before = children()
     assert held.acquire()
-    answer = ask("accounts.list")
+    answer = within(5, lambda: ask("accounts.list"))
     assert_not_proven(answer, "engine_busy")
     # The wait that happened, not the deadline's length.
     assert re.fullmatch(r"busy: waited 0\.[0-3] s for one of the 2 helpers that run at once", answer.detail)
@@ -1704,14 +1820,19 @@ def test_helpers_of_every_mode_share_the_slots(
 
     done: list[str] = []
     modes: tuple[ts_bridge.HelperMode, ...] = ("facts", "routes", "nav", "facts", "routes")
-    threads = [threading.Thread(target=helper, args=(mode, done)) for mode in modes]
+    threads = [threading.Thread(target=helper, args=(mode, done), daemon=True) for mode in modes]
     for thread in threads:
         thread.start()
     time.sleep(0.2)
+
+    def busy() -> ts_bridge.HelperError:
+        with ts_bridge.helper_deadline(time.monotonic() + 0.2), pytest.raises(ts_bridge.HelperError) as failed:
+            ts_bridge.run_helper(typescript_toolchain, "nav", {}, timeout_s=5, run=run)
+        return failed.value
+
     # A `nav` helper gives up at its deadline, saying how long it waited; the others wait on.
-    with ts_bridge.helper_deadline(time.monotonic() + 0.2), pytest.raises(ts_bridge.HelperError) as busy:
-        ts_bridge.run_helper(typescript_toolchain, "nav", {}, timeout_s=5, run=run)
-    assert busy.value.step == "busy" and "waited 0.2 s for one of the 2 helpers" in busy.value.detail
+    error = within(3, busy)
+    assert error.step == "busy" and "waited 0.2 s for one of the 2 helpers" in error.detail
     assert most[0] == ts_bridge.MAX_HELPERS == running[0] and done == []
     release.set()
     for thread in threads:
@@ -1719,7 +1840,7 @@ def test_helpers_of_every_mode_share_the_slots(
     assert most[0] == ts_bridge.MAX_HELPERS and len(done) == 5 and "busy" not in done
     # A run that ends in an error gives its slot back.
     for _ in range(ts_bridge.MAX_HELPERS + 1):
-        helper("nav", done)
+        within(3, lambda: helper("nav", done))
 
 
 # ── Python and TypeScript in one repository ──────────────────────────────
@@ -1747,6 +1868,12 @@ def runtime_of(root: Path) -> AnalysisRuntime:
     return AnalysisRuntime(root, ConfigFile.locate(root), [])
 
 
+def built(runtime: AnalysisRuntime) -> AnalysisRuntime:
+    """The runtime with its TypeScript index read, as `symbol_resolve` reads it: without a deadline."""
+    runtime.resolve_symbol("anything", side="frontend", kind=None, file_hint=None)
+    return runtime
+
+
 def refs(runtime: AnalysisRuntime, name: str, side: str = "both", at: str | None = None) -> nav.NavAnswer:
     return runtime.symbol_refs(name, view="references", at=at, file_hint=None, side=side)
 
@@ -1767,12 +1894,13 @@ def test_a_name_no_typescript_file_spells_starts_no_helper(fresh: Callable[..., 
 def test_an_owner_of_the_same_name_without_the_member_is_no_second_definition(fresh: Callable[..., Path]) -> None:
     """Python has `Store.call`, TypeScript an `interface Store` and, elsewhere, the word `call`."""
     root = fresh({**BOTH, "src/calls.ts": "declare const phone: { call(): void };\nphone.call();\n"})
-    answer = refs(runtime_of(root), "Store.call")
+    runtime = built(runtime_of(root))
+    answer = refs(runtime, "Store.call")
     assert answer.status == "proven" and places(answer.sites) == [("app/store.py", 7, 20)]
     assert answer.unchecked == () and complete(answer)
     # With the member, the name is two definitions.
     (root / "src" / "store.ts").write_text("export interface Store { call(): void }\n", encoding="utf-8")
-    both = refs(runtime_of(root), "Store.call")
+    both = refs(built(runtime), "Store.call")
     assert both.status == "ambiguous"
     assert [(c.file, c.line, c.container) for c in both.candidates] == [
         ("app/store.py", 2, "Store"),
@@ -1782,16 +1910,15 @@ def test_an_owner_of_the_same_name_without_the_member_is_no_second_definition(fr
 
 def test_definitions_that_cannot_be_read_keep_what_python_proves(fresh: Callable[..., Path]) -> None:
     runtime = runtime_of(fresh(BOTH))
-    began = time.monotonic()
     tries = broken_index(runtime)
     # Python defines it, and a TypeScript file spells it: Python's answer, and what was not looked at.
+    # No helper is started for TypeScript's index then: only what is built is read.
     answer = refs(runtime, "helper")
     assert answer.status == "proven" and answer.engine.startswith("ty ") and answer.sites == ()
     (note,) = answer.unchecked
-    assert note.startswith("TypeScript: the helper did not answer: boom (step 'exit'). Fix: ")
-    assert not complete(answer) and f"not checked: {note}" in text_of(answer)
-    # The helper ran inside the call's deadline.
-    assert len(tries) == 1 and tries[0] is not None and 0 < tries[0] - began <= nav_python.DEADLINE_S + 1
+    assert note.startswith("TypeScript: its index is not built for 1 of the 1 files that spell `helper`. Fix: ")
+    assert not complete(answer) and f"not checked: {note}" in text_of(answer) and tries == []
+    began = time.monotonic()
     # Asked of TypeScript: the failure answer, with every place the name is spelled.
     asked = refs(runtime, "target", side="frontend")
     text = assert_not_proven(asked, "engine_failed", 3)
@@ -1802,6 +1929,8 @@ def test_definitions_that_cannot_be_read_keep_what_python_proves(fresh: Callable
     nowhere = refs(runtime, "target")
     assert_not_proven(nowhere, "engine_failed", 3)
     assert nowhere.detail.startswith("no definition in Python; TypeScript not checked: the helper did not answer")
+    # Each helper ran inside its call's deadline.
+    assert len(tries) == 3 and all(t is not None and 0 < t - began <= nav_python.DEADLINE_S + 1 for t in tries)
 
 
 def test_definitions_not_read_by_the_deadline_name_the_command_that_reads_them(fresh: Callable[..., Path]) -> None:
@@ -1810,15 +1939,56 @@ def test_definitions_not_read_by_the_deadline_name_the_command_that_reads_them(f
     answer = refs(runtime, "target", side="frontend")
     assert_not_proven(answer, "engine_timeout", 3)
     assert answer.detail == "the TypeScript definitions were not read within the 10 s deadline"
-    assert 'run "stack-intel dump symbols <name> --side frontend" once' in answer.fix
+    assert answer.fix.startswith("run `stack-intel dump symbols target --side frontend` once: ")
     broken_index(runtime, "busy")
-    assert refs(runtime, "target", side="frontend").cause == "engine_busy"
+    busy = refs(runtime, "target", side="frontend")
+    assert busy.cause == "engine_busy" and busy.fix == answer.fix
+
+
+def test_a_name_python_defines_is_answered_whatever_the_state_of_typescripts_index(
+    fresh: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A TypeScript file spells the name, every helper slot is taken, and the index is not built:
+    the answer is Python's, at once, with what was not looked at."""
+    root = fresh({"tool.py": "def pyonly():\n    return 1\n\n\npyonly()\n", "src/note.ts": "// pyonly\nexport {};\n"})
+    held = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(ts_bridge, "_slots", held)
+    assert held.acquire()
+    runtime = runtime_of(root)
+    began = time.monotonic()
+    answer = within(5, lambda: refs(runtime, "pyonly"))
+    assert time.monotonic() - began < 3
+    assert answer.status == "proven" and places(answer.sites) == [("tool.py", 5, 1)] and not complete(answer)
+    (note,) = answer.unchecked
+    assert note.startswith(
+        "TypeScript: its index is not built for 1 of the 1 files that spell `pyonly`. "
+        "Fix: run `stack-intel dump symbols pyonly --side frontend` once: "
+    )
+    # Built, the index is read without a helper, so the slots being taken changes nothing.
+    held.release()
+    built(runtime)
+    assert held.acquire()
+    warm = within(5, lambda: refs(runtime, "pyonly"))
+    assert warm.status == "proven" and warm.unchecked == () and complete(warm)
+    held.release()
+
+
+def test_python_definitions_keep_the_note_when_typescripts_runtime_cannot_start(
+    fresh: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shop = "class Shop:\n    def call(self):\n        return 2\n"
+    root = fresh({**BOTH, "app/shop.py": shop, "src/klass.ts": "export class Shop { call() { return 1; } }\n"})
+    monkeypatch.setenv(ts_bridge.NODE_ENV, str(root / "no-such-node"))
+    answer = refs(runtime_of(root), "call")
+    assert answer.status == "ambiguous" and [c.file for c in answer.candidates] == ["app/shop.py", "app/store.py"]
+    (note,) = answer.unchecked
+    assert note.startswith(f"TypeScript: {ts_bridge.NODE_ENV}=") and f"not checked: {note}" in text_of(answer)
 
 
 def test_a_call_waits_for_another_analysis_no_longer_than_its_deadline(
     fresh: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    runtime = runtime_of(fresh())
+    runtime = runtime_of(fresh({"tool.py": "print(target)\n"}))
     assert refs(runtime, "target").status == "proven"
     holding, done = threading.Event(), threading.Event()
 
@@ -1837,8 +2007,11 @@ def test_a_call_waits_for_another_analysis_no_longer_than_its_deadline(
     done.set()
     other.join()
     assert (answer.status, answer.cause) == ("not_proven", "engine_busy") and 0.2 <= waited < 2
-    assert answer.detail == "busy: another analysis of this repository ran for the whole 0.2 s; no file was read"
+    assert answer.detail == "busy: another analysis of this repository ran for the whole 0.2 s; no engine was asked"
     assert not complete(answer) and "again" in answer.fix
+    # The files were read while it waited, so the places that spell the name are listed.
+    spelled = [("tool.py", 1, 7), ("src/def.ts", 1, 17), ("src/use.ts", 1, 10), ("src/use.ts", 2, 1)]
+    assert places(answer.residuals[0].sites) == spelled and nav.counts_add_up(answer)
     monkeypatch.setattr(nav_python, "DEADLINE_S", 10.0)
     assert refs(runtime, "target").status == "proven"
 

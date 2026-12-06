@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import time
 import unicodedata
 from collections import Counter
@@ -63,10 +64,23 @@ CONFIG_NAME = re.compile(r"tsconfig(\.[^/]+)?\.json")
 FIX_NO_PROJECT = (
     "add the file to the `include` of a tsconfig beside the [frontend] tsconfig, or name its tsconfig there"
 )
-FIX_INDEX = (
-    'run "stack-intel dump symbols <name> --side frontend" once: it reads the TypeScript files without a deadline, '
-    "and the next call finds what it read"
-)
+
+
+def fix_index(leaf: str, *, kept: bool) -> str:
+    """What reads the TypeScript definitions without a deadline into the facts `symbol_refs` reads.
+    ``kept``: facts outlive the process (`FactsCache.keeps`), so another command can read them."""
+    if kept:
+        return (
+            f"run `stack-intel dump symbols {shlex.quote(leaf)} --side frontend` once: it reads the TypeScript "
+            "files without a deadline and keeps what it read for every later call"
+        )
+    return (
+        f'call `symbol_resolve` with name "{leaf}" and side "frontend" once on this server: it reads the '
+        "TypeScript files without a deadline and the server keeps what it read (this toolchain's facts are "
+        "not kept between processes)"
+    )
+
+
 FIX_UNSUPPORTED = f'run "stack-intel setup": the helper is tested with the TypeScript it installs ({ts_bridge.TS_DIR_ENV} overrides it)'
 
 FLAG_ATTRIBUTE, FLAG_IMPORT, FLAG_CALL, FLAG_LISTED = 1, 2, 4, 8
@@ -502,20 +516,32 @@ def begin(
     return Started(deadline, leaf, scan(root.resolve(), visible, leaf, expired=lambda: deadline.left() <= 0))
 
 
+def spelled_sites(root: Path, visible: Collection[str], name: str, until: float) -> tuple[nav.Site, ...]:
+    """Every whole word of the TypeScript and JavaScript files that spells the name, as far as the
+    files are read by ``until`` (``time.monotonic``)."""
+    started = begin(root, visible, name, until=until)
+    return _fallback(started.scanned, started.leaf, until + LISTING_GRACE_S)[0]
+
+
 def engine_label(toolchain: ts_bridge.Toolchain) -> str:
     return f"{ENGINE} {toolchain.typescript_version}" if toolchain.typescript_version else ENGINE
 
 
-def problem_of(exc: ts_bridge.ToolchainUnavailable | ts_bridge.HelperError, deadline_s: float) -> EngineProblem:
+def problem_of(
+    exc: ts_bridge.ToolchainUnavailable | ts_bridge.HelperError, deadline_s: float, index_fix: str
+) -> EngineProblem:
+    """``index_fix``: the fix when the TypeScript definitions were not read in time (`fix_index`)."""
     if isinstance(exc, ts_bridge.ToolchainUnavailable):
         return EngineProblem("engine_unavailable", exc.problem.message, exc.problem.fix)
-    if exc.step == "busy":
+    if exc.step == "busy" and exc.mode == "nav":
         return EngineProblem("engine_busy", f"busy: {exc.detail}", "ask again when they have answered")
+    if exc.step == "busy":
+        return EngineProblem("engine_busy", f"busy: {exc.detail}", index_fix)
     if exc.step == "timeout" and exc.mode == "nav":
         return EngineProblem("engine_timeout", f"the helper was stopped at the {deadline_s:g} s deadline", FIX_TIMEOUT)
     if exc.step == "timeout":
         detail = f"the TypeScript definitions were not read within the {deadline_s:g} s deadline"
-        return EngineProblem("engine_timeout", detail, FIX_INDEX)
+        return EngineProblem("engine_timeout", detail, index_fix)
     return EngineProblem("engine_failed", f"the helper did not answer: {exc.detail} (step '{exc.step}')")
 
 
@@ -678,7 +704,7 @@ def navigate(
     except EngineProblem as exc:
         problem = exc
     except (ts_bridge.ToolchainUnavailable, ts_bridge.HelperError) as exc:
-        problem = problem_of(exc, deadline_s)
+        problem = problem_of(exc, deadline_s, FIX_NONE)
     else:
         result = answer("proven", target=target, engine=label, unread=scanned.unread, **proven)
         if not unspelled and nav.counts_add_up(result):

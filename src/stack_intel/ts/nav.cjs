@@ -220,6 +220,29 @@ function tables(ts) {
     imports: kinds(ts, ["ImportDeclaration", "ImportEqualsDeclaration", "ExportDeclaration"]),
     bodied: kinds(ts, ["FunctionDeclaration", "FunctionExpression", "MethodDeclaration"]),
     classes: kinds(ts, ["ClassDeclaration", "ClassExpression"]),
+    aliases: kinds(ts, [
+      "ImportSpecifier",
+      "ImportClause",
+      "NamespaceImport",
+      "ImportEqualsDeclaration",
+      "ExportSpecifier",
+      "NamespaceExport",
+    ]),
+    // What a declaration declares, for telling a merge of one meaning from one of several.
+    meanings: new Map(
+      [
+        ["VariableDeclaration", "value"],
+        ["BindingElement", "value"],
+        ["FunctionDeclaration", "value"],
+        ["ClassDeclaration", "class"],
+        ["EnumDeclaration", "enum"],
+        ["InterfaceDeclaration", "type"],
+        ["TypeAliasDeclaration", "type"],
+        ["ModuleDeclaration", "namespace"],
+      ]
+        .filter(([kind]) => ts.SyntaxKind[kind] !== undefined)
+        .map(([kind, meaning]) => [ts.SyntaxKind[kind], meaning]),
+    ),
     kindNames: new Map(
       [
         ["FunctionDeclaration", "function"],
@@ -461,6 +484,23 @@ function mockObjects(ts, call) {
   return given;
 }
 
+// Whether `object` is a member's value in the object `factory` returns: `{ list }` in
+// `() => ({ accounts: { list } })`, and not an object a statement of the factory's body holds.
+function isReturnedBy(ts, object, factory) {
+  let value = object;
+  for (let up = object.parent; up; [value, up] = [up, up.parent]) {
+    if (ts.isParenthesizedExpression(up) || ts.isAsExpression(up) || ts.isSatisfiesExpression(up)) continue;
+    if (ts.isAwaitExpression(up) || ts.isObjectLiteralExpression(up)) continue;
+    if (ts.isPropertyAssignment(up) && up.initializer === value) continue;
+    if (ts.isReturnStatement(up)) {
+      for (up = up.parent; up && !ts.isFunctionLike(up); up = up.parent);
+      return up === factory;
+    }
+    return up === factory && ts.isArrowFunction(up) && up.body === value;
+  }
+  return false;
+}
+
 // The file whose module the `vi.mock` or `jest.mock` call around a declaration replaces; null outside one.
 async function mockedModule(ts, projects, at) {
   for (let up = at.node.parent; up && !ts.isSourceFile(up); up = up.parent) {
@@ -670,11 +710,13 @@ function describe(ts, t, projects, sf, nameNode) {
 // the language lets one name be declared twice (script files share one global scope, sloppy
 // JavaScript redeclares a function), and they are two things all the same. Everything else merges
 // by meaning: interfaces, enums, namespaces, overload signatures, ambient declarations. `var`s of
-// one file are one binding, as the language has it.
+// one file are one binding, as the language has it, and a name a `var` destructures is a `var`.
 function bodyOf(ts, t, declaration, key, id) {
   if (t.bodied.has(declaration.kind)) return declaration.body ? `body ${id}` : null;
   if (t.classes.has(declaration.kind)) return `class ${id}`;
-  if (ts.isVariableDeclaration(declaration) && (declaration.flags & ts.NodeFlags.Ambient) === 0) return `var ${key}`;
+  let root = declaration;
+  while (ts.isBindingElement(root)) root = root.parent.parent;
+  if (ts.isVariableDeclaration(root) && (root.flags & ts.NodeFlags.Ambient) === 0) return `var ${key}`;
   return null;
 }
 
@@ -682,15 +724,22 @@ function bodyOf(ts, t, declaration, key, id) {
 // definition, and its declarations in the repository as `describe` gives them (`spelled`: under
 // `name`). One, unless the symbol has two bodies (`bodyOf`): then one per body, and a declaration
 // without a body (an overload signature, a namespace) is one by itself, since nothing says whose it is.
+// An import or export specifier the checker merged with a declaration of the file is never part of
+// that declaration's definition: it is one by itself. `mixed`: the definition merges declarations of
+// different meanings (`const X` beside `type X`, a function beside a namespace, a declaration outside
+// the repository), which may be unrelated things of one name.
 async function definitionsOf(ts, t, projects, entry, symbol, name) {
   const rows = [];
   for (const handle of symbol.declarations) {
     const id = `${handle.path}#${handle.index}`;
-    const row = { id, body: null, described: null };
+    const row = { id, body: null, described: null, alias: false, meaning: "outside" };
     rows.push(row);
     if (!projects.inRepository(handle.path)) continue;
     const declaration = await handle.resolve(entry.project);
+    row.meaning = null;
     if (!declaration) continue;
+    row.alias = t.aliases.has(declaration.kind);
+    row.meaning = t.meanings.get(declaration.kind) ?? null;
     row.body = bodyOf(ts, t, declaration, handle.path, id);
     const nameNode = declaration.name;
     if (!nameNode || !t.names.has(nameNode.kind)) continue;
@@ -701,11 +750,18 @@ async function definitionsOf(ts, t, projects, entry, symbol, name) {
   const definition = (members) => ({
     keys: members.map((row) => row.id),
     declared: members.map((row) => row.described).filter(Boolean).sort(order),
+    mixed: new Set(members.map((row) => row.meaning).filter(Boolean)).size > 1,
   });
-  const bodies = new Set(rows.map((row) => row.body).filter(Boolean));
-  if (bodies.size < 2) return [definition(rows)];
-  const out = [...bodies].map((body) => definition(rows.filter((row) => row.body === body)));
-  for (const row of rows) if (row.body === null) out.push(definition([row]));
+  const imported = rows.filter((row) => row.alias);
+  const local = imported.length < rows.length ? rows.filter((row) => !row.alias) : rows;
+  const out = [];
+  const bodies = new Set(local.map((row) => row.body).filter(Boolean));
+  if (bodies.size < 2) out.push(definition(local));
+  else {
+    for (const body of bodies) out.push(definition(local.filter((row) => row.body === body)));
+    for (const row of local) if (row.body === null) out.push(definition([row]));
+  }
+  if (local !== rows) for (const row of imported) out.push(definition([row]));
   return out;
 }
 
@@ -911,7 +967,7 @@ async function references(ts, t, projects, definition, name, clock) {
     const definitions = await definitionsOf(ts, t, projects, entry, symbol, name);
     const own = definitions.find((found) => holds(found, definition.key, definition.start));
     if (!own) return { failed: `the checker's declarations lack the definition in ${entry.config}` };
-    const target = { keys: new Set(own.keys), own: new Set(), apart: new Map() };
+    const target = { keys: new Set(own.keys), own: new Set(), apart: new Map(), mixed: own.mixed };
     for (const found of definitions) {
       for (const declared of found.declared) {
         if (found === own) target.own.add(placeKey(declared.key, declared.start));
@@ -959,8 +1015,9 @@ async function references(ts, t, projects, definition, name, clock) {
     }
     if (lacking) return { lacking: entry.config };
   }
-  const everywhere = { keys: new Set(), own: new Set(), apart: new Map() };
+  const everywhere = { keys: new Set(), own: new Set(), apart: new Map(), mixed: false };
   for (const target of targets.values()) {
+    everywhere.mixed ||= target.mixed;
     for (const key of target.keys) everywhere.keys.add(key);
     for (const place of target.own) everywhere.own.add(place);
     for (const [place, declared] of target.apart) everywhere.apart.set(place, declared);
@@ -1040,7 +1097,11 @@ class Classifier {
   async judge(entry, key, start, node, symbol, listed) {
     const target = this.targetOf(entry);
     const place = placeKey(key, start);
-    if (target.own.has(place)) return { state: "within" };
+    // A value and a type of one name may be unrelated: of such a pair, only what the references
+    // of the asked declaration list is its own, and the rest may be the other's.
+    const asked = key === this.definition.key && start === this.definition.start;
+    const mine = asked || listed || !target.mixed ? "within" : "touches";
+    if (target.own.has(place)) return { state: mine };
     if (target.apart.has(place)) return { state: "apart", declared: target.apart.get(place) };
     const checker = entry.project.checker;
     const real = await resolved(this.ts, checker, symbol);
@@ -1048,7 +1109,7 @@ class Classifier {
     const touches = (keys) => keys.some((declared) => target.keys.has(declared));
     let all = [real.keys];
     if (!within(real.keys) && listed) all = [real.keys, ...(await this.roles(checker, node))];
-    if (all.some(within)) return { state: "within" };
+    if (all.some(within)) return { state: mine };
     if (all.some(touches)) return { state: "touches" };
     return real.keys.length === 0 ? { state: "none" } : { state: "other", symbol: real.symbol || symbol };
   }
@@ -1081,7 +1142,8 @@ class Classifier {
       const container = this.definition.container;
       for (let up = object.parent; up && !ts.isSourceFile(up) && !found; up = up.parent) {
         if (ts.isCallExpression(up)) {
-          found = holder === container && mocks.some((mock) => mock.pos === up.pos && mock.end === up.end);
+          const given = holder === container && isReturnedBy(ts, object, up.arguments[1]);
+          found = given && mocks.some((mock) => mock.pos === up.pos && mock.end === up.end);
         } else if (ts.isVariableDeclaration(up) && ts.isIdentifier(up.name)) {
           const variable = up.name.text;
           const under = (part) => part.variable === variable && part.member === holder && part.as === container;
@@ -1244,7 +1306,14 @@ class Classifier {
   // resolve one import to two files. So the other projects are asked about the sites this one
   // proves, and about those it does not while a references list holds them.
   async agree(entry, key, asked, verdicts) {
-    const open = asked.filter((site) => ["proven", "unconfirmed"].includes(verdicts.get(site.start).verdict));
+    // A project's references list every plain site it resolves to the definition, so a site none
+    // lists needs no second opinion, unless it is written with an escape: the references skip those.
+    const escaped = (site) => site.node.end - site.start !== site.node.text.length;
+    const settles = (site) => {
+      const verdict = verdicts.get(site.start).verdict;
+      return ["proven", "unconfirmed"].includes(verdict) || (["other", "none"].includes(verdict) && escaped(site));
+    };
+    const open = asked.filter(settles);
     if (open.length === 0) return;
     for (const other of this.projects.holding(key)) {
       if (other === entry) continue;
@@ -1255,7 +1324,7 @@ class Classifier {
       for (const [i, site] of open.entries()) {
         const found = verdicts.get(site.start);
         if (symbols === null) found.verdict = "error";
-        if (found.verdict !== "proven" && found.verdict !== "unconfirmed") continue;
+        if (!settles(site)) continue;
         const listed = (found.flags & FLAG_LISTED) !== 0;
         const within = (await this.judge(other, key, site.start, site.node, symbols[i], listed)).state === "within";
         if (within !== (found.verdict === "proven")) found.verdict = "disagree";

@@ -1452,7 +1452,7 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
     capped = budget is not None
     if answer.status == "not_found":
         text = answer.detail or f"No definition of '{answer.name}' found."
-        return Body(text, payload)
+        return Body("\n".join([text, *(f"not checked: {note}" for note in answer.unchecked)]), payload)
     if answer.status == "ambiguous":
         lines = [
             f"'{answer.name}' has {len(answer.candidates)} definitions; pass at=\"file:line\" of one, or file_hint:"
@@ -1461,6 +1461,7 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
             lines.append(f"  {c.kind:<10} {c.file}:{c.line}{f' in {c.container}' if c.container else ''}")
             if c.header:
                 lines.append(f"     {c.header}")
+        lines.extend(f"not checked: {note}" for note in answer.unchecked)
         return Body("\n".join(lines), payload)
 
     head: list[str] = []

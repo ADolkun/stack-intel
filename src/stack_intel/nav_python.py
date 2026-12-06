@@ -558,6 +558,13 @@ def _spelled(
     return _Spelled(tuple(built[0]), tuple(built[1]), sum(found.comments for found in scans.values())), left_out
 
 
+def spelled_sites(root: Path, visible: Collection[str], name: str, until: float) -> tuple[nav.Site, ...]:
+    """Every identifier of the Python files that spells the name, as far as the files are read by
+    ``until`` (``time.monotonic``)."""
+    scanned = scan(root.resolve(), visible, nav.split_name(name)[1], expired=lambda: time.monotonic() >= until)
+    return _spelled(scanned.files, until + LISTING_GRACE_S)[0].identifiers
+
+
 _ACCESSORS = ("setter", "getter", "deleter")
 
 
