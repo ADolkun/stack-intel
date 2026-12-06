@@ -50,6 +50,8 @@ Reason = Literal[
     "unresolved",
     "several_definitions",
     "unconfirmed",
+    # view="callers" only: a proven reference in a file whose calls the engine does not look for.
+    "calls_unread",
     "another_definition",
     "possible_override",
     "string",

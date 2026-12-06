@@ -307,7 +307,8 @@ def scan(
     expired: Callable[[], bool] = lambda: False,
 ) -> _Scan:
     """Where the sources, stubs, scripts and notebooks among ``files`` spell ``leaf``. ``unparsed``
-    are the files the symbol index could not parse. ``expired`` is asked before each file."""
+    are the ``.py`` files the symbol index could not parse; the index reads no other kind, so those
+    are parsed here. ``expired`` is asked before each file."""
     needle = leaf.encode()
     word = _word(leaf)
     candidates = sorted(
@@ -338,6 +339,8 @@ def scan(
             result = _scan_words(source, leaf, word, "syntax_error")
         else:
             try:
+                if not rel.endswith(".py"):
+                    ast.parse(source)
                 result = _scan_tokens(source, leaf, word)
             except SyntaxError, tokenize.TokenError, ValueError, LookupError:
                 result = _scan_words(source, leaf, word, "syntax_error")
@@ -558,14 +561,56 @@ def _spelled(
 _ACCESSORS = ("setter", "getter", "deleter")
 
 
-def _decorated(node: ast.FunctionDef | ast.AsyncFunctionDef, leaf: str) -> str | None:
+_TYPING = ("typing", "typing_extensions")
+
+
+def _overload_names(tree: ast.Module) -> tuple[set[str], set[str]]:
+    """The names that mean ``typing.overload`` in the module, and the names that mean the ``typing``
+    module (or ``typing_extensions``). A name the module binds in any other way, in any scope, is
+    left out: a group joined on a decorator that only looks like ``overload`` would prove wrong sites."""
+    functions: set[str] = set()
+    modules: set[str] = set()
+    other: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                typed = node.level == 0 and node.module in _TYPING and alias.name == "overload"
+                (functions if typed else other).add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in _TYPING:
+                    modules.add(alias.asname or alias.name)
+                else:
+                    other.add(alias.asname or alias.name.partition(".")[0])
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            other.add(node.name)
+        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            other.add(node.id)
+        elif isinstance(node, ast.arg):
+            other.add(node.arg)
+        elif isinstance(node, ast.Global | ast.Nonlocal):
+            other.update(node.names)
+        elif isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar | ast.MatchMapping | ast.TypeVar):
+            name = node.rest if isinstance(node, ast.MatchMapping) else node.name
+            if name is not None:
+                other.add(name)
+    return functions - other - modules, modules - other - functions
+
+
+def _decorated(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, leaf: str, overloads: tuple[set[str], set[str]]
+) -> str | None:
+    functions, modules = overloads
     for decorator in node.decorator_list:
-        if isinstance(decorator, ast.Name) and decorator.id in ("overload", "property"):
-            return decorator.id
-        if isinstance(decorator, ast.Attribute):
-            if decorator.attr == "overload":
+        if isinstance(decorator, ast.Name):
+            if decorator.id in functions:
                 return "overload"
-            if decorator.attr in _ACCESSORS and isinstance(decorator.value, ast.Name) and decorator.value.id == leaf:
+            if decorator.id == "property":
+                return "property"
+        elif isinstance(decorator, ast.Attribute) and isinstance(decorator.value, ast.Name):
+            if decorator.attr == "overload" and decorator.value.id in modules:
+                return "overload"
+            if decorator.attr in _ACCESSORS and decorator.value.id == leaf:
                 return "accessor"
     return None
 
@@ -574,11 +619,13 @@ def _group_lines(source: str, leaf: str, line: int) -> set[int]:
     """The lines of the functions that are one definition with the function on ``line``: the
     ``@overload`` siblings of a function and its implementation, or a property and its
     ``@name.setter``, ``.getter`` and ``.deleter``. Only the decorators of the same-named functions
-    of one block decide; any other function of the name among them means there is no group."""
+    of one block decide; any other function of the name among them means there is no group.
+    ``overload`` is the one the module imports from ``typing`` or ``typing_extensions``."""
     try:
         tree = ast.parse(source)
     except SyntaxError, ValueError:
         return {line}
+    overloads = _overload_names(tree)
     for node in ast.walk(tree):
         body = getattr(node, "body", None)
         if not isinstance(body, list):
@@ -586,9 +633,8 @@ def _group_lines(source: str, leaf: str, line: int) -> set[int]:
         members = [n for n in body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == leaf]
         if line not in {member.lineno for member in members}:
             continue
-        kinds = [_decorated(member, leaf) for member in members]
-        overloads = kinds.count("overload")
-        overloaded = overloads >= max(len(members) - 1, 1) and set(kinds) <= {"overload", None}
+        kinds = [_decorated(member, leaf, overloads) for member in members]
+        overloaded = kinds.count("overload") >= max(len(members) - 1, 1) and set(kinds) <= {"overload", None}
         accessed = kinds.count("property") == 1 and set(kinds) <= {"property", "accessor"}
         return {member.lineno for member in members} if overloaded or accessed else {line}
     return {line}
@@ -934,6 +980,20 @@ def _prove(
             )
         return nav.Residual(status, reason, listing, tuple(owners.get(reason, Counter()).most_common()))
 
+    references = proven - {at_target}
+    calls: dict[str, Any] = {}
+    if view == "callers":
+        # ty answers a definition lookup in a script without an extension and leaves the script out of
+        # its call hierarchy, so whether a reference there is a call is not known.
+        groups["calls_unread"] = {site for site in references if not site[0].endswith(SOURCE_SUFFIXES)}
+        references -= groups["calls_unread"]
+        stubs = sorted(site for site in references if site[0].endswith(".pyi"))
+
+        def unproven(site: SitePosition) -> bool:
+            return site not in proven and site[1] in identifiers.get(site[0], nowhere)
+
+        calls = _callers(engine, [at_target, *stubs], references, unproven, visible, {*broken, *unchecked})
+
     mentions = tuple(
         _site(scans, rel, position, in_string=True)
         for rel in sorted(scans)
@@ -945,6 +1005,7 @@ def _prove(
         residual("not_proven", "unresolved"),
         residual("not_proven", "several_definitions"),
         residual("not_proven", "unconfirmed"),
+        residual("not_proven", "calls_unread"),
         residual("other_definition", "possible_override"),
         residual("other_definition", "another_definition"),
         nav.Residual("not_proven", "string", mentions),
@@ -955,14 +1016,13 @@ def _prove(
         residual("not_checked", "engine_error"),
         residual("not_checked", "too_common"),
     ]
-    references = proven - {at_target}
     # An engine site where the name is not written stays among the sites: the count then fails, and with it the answer.
     phantoms = tuple(_site(scans, rel, position) for rel, position in sorted(unspelled))
     found_sites = sites(references)
     if proven_strings or phantoms:
         merged = (*found_sites, *sites(proven_strings, in_string=True), *phantoms)
         found_sites = tuple(sorted(merged, key=lambda site: (site.file, site.line, site.column)))
-    fields: dict[str, Any] = {
+    return {
         "sites": found_sites,
         "residuals": tuple(found for found in residuals if found.sites),
         "identifier_sites": sum(len(found.identifiers) for found in scans.values()),
@@ -970,15 +1030,8 @@ def _prove(
         "unlisted": unlisted,
         "engine_added": added,
         "unspelled": phantoms,
+        **calls,
     }
-    if view == "callers":
-        stubs = sorted(site for site in references if site[0].endswith(".pyi"))
-
-        def unproven(site: SitePosition) -> bool:
-            return site not in proven and site[1] in identifiers.get(site[0], nowhere)
-
-        fields.update(_callers(engine, [at_target, *stubs], references, unproven, visible, {*broken, *unchecked}))
-    return fields
 
 
 def _callers(

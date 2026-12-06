@@ -342,6 +342,18 @@ def test_two_plain_functions_of_one_name_are_not_a_group(case: Callable[[str], P
     assert answer.status == "ambiguous" and len(answer.candidates) == 2
 
 
+@pytest.mark.parametrize("name", ["twice", "thrice", "once", "again"])
+def test_a_decorator_named_overload_that_is_not_typings_groups_nothing(case: Callable[[str], Path], name: str) -> None:
+    answer = asker(case("lookalikes"))(name)
+    assert answer.status == "ambiguous" and len(answer.candidates) == 2
+
+
+def test_typings_overload_under_another_name_groups(case: Callable[[str], Path]) -> None:
+    answer = asker(case("lookalikes"))("conv")
+    assert answer.status == "proven", answer.detail
+    assert lines(answer.sites) == {("lib/alias.py", line) for line in (8, 9, 13)} and answer.residuals == ()
+
+
 # ── Python that is not `*.py`, and other spellings of a name ─────────────
 
 
@@ -356,6 +368,39 @@ def test_a_pyw_file_a_shebang_script_and_a_ligature_spelling_are_sites(case: Cal
     # A shell script and a file of prose without an extension are not Python.
     assert answer.residuals == () and answer.identifier_sites == 9
     assert result.analysis["complete"] is True
+
+
+def test_a_script_a_pyw_file_and_a_stub_that_do_not_parse_are_not_checked(case: Callable[[str], Path]) -> None:
+    result = queries.symbol_refs(asker(case("unparsed"))("helper", at="pkg/core.py:1"), limit=None)
+    answer = result.answer
+    assert answer.status == "proven", answer.detail
+    assert answer.sites == ()
+    assert residual(answer, "not_checked", "syntax_error") == {
+        ("pkg/gui.pyw", 1),
+        ("pkg/gui.pyw", 2),
+        ("pkg/core.pyi", 1),
+        ("pkg/core.pyi", 2),
+        ("bin/old", 2),
+        ("bin/old", 3),
+    }
+    assert nav.counts_add_up(answer) and result.analysis["complete"] is False
+
+
+def test_a_reference_in_a_script_is_an_unproven_caller_and_never_a_reference_that_is_no_call(
+    case: Callable[[str], Path],
+) -> None:
+    result = queries.symbol_refs(asker(case("spellings"))("find", "callers"), limit=None)
+    answer = result.answer
+    assert {(caller.file, caller.lines) for caller in answer.callers} == {
+        ("pkg/gui.pyw", (2,)),
+        ("pkg/ligature.py", (2,)),
+    }
+    in_scripts = {(file, line) for file in ("bin/tool", "bin/runner") for line in (2, 3)}
+    assert residual(answer, "not_proven", "calls_unread") == in_scripts
+    assert not in_scripts & lines(answer.sites)
+    assert answer.not_calls == 2  # the imports of the two files the engine reads
+    assert nav.counts_add_up(answer) and result.analysis["complete"] is False
+    assert "4 sites in 2 files the engine's call hierarchy does not read" in presenters.navigation(result).text
 
 
 def test_a_failure_lists_the_engines_sites_beside_the_spelled_ones(

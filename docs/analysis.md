@@ -221,7 +221,7 @@ A class matches a Protocol when it names it as a base, or when every member the 
 
 **What "proven" means.** A site is listed as a reference only when ty names the asked definition, and no other, as the definition of the name written there, in a git-visible UTF-8 file that parses. ty's reference list alone is not enough: it holds a use after a redefinition for each of the definitions, a call on a value of two classes for the method of each, and every use of an overloaded function for each overload. Everything else that spells the name is listed with its reason (see [`symbol_refs`](tools.md#symbol_refs)). A failed check in steps 2, 3 or 5, a crash, an error reply or the 10 s deadline gives the same answer shape: nothing proven, every spelled site listed. A partial list is never shown as complete.
 
-**One definition under several `def`s.** The `@overload` signatures of a function with its implementation, and a property with its `@name.setter`, `.getter` and `.deleter`, are one definition: the name alone picks it, and a site ty attributes only to those functions is proven. The decorators of the same-named functions of one block decide this and nothing else, so two plain functions of one name stay two definitions.
+**One definition under several `def`s.** The `@overload` signatures of a function with its implementation, and a property with its `@name.setter`, `.getter` and `.deleter`, are one definition: the name alone picks it, and a site ty attributes only to those functions is proven. The decorators of the same-named functions of one block decide this and nothing else, so two plain functions of one name stay two definitions. `overload` counts only as the name the module imports from `typing` or `typing_extensions` (`from typing import overload`, also `as` another name, or `typing.overload` after `import typing`) and binds in no other way; a function decorated by another `overload` is a plain function.
 
 **One deadline.** The 10 s cover the scan, the wait for one of four engine slots, the engine, and stack-intel's own work on the replies. A scan that the deadline stops lists what it read and says `scanned N of M files`. A failure may take up to 0.3 s more to list the spelled sites, and says how many it left out when that is not enough.
 
@@ -245,7 +245,8 @@ A class matches a Protocol when it names it as a base, or when every member the 
 - A name written more than 5,000 times is counted past that, not asked.
 - A name defined twice in one scope by plain functions, or imported and then defined, has several definitions at every use, so its uses are `not proven`.
 - A name rebound through `global` inside a function (`def swap(): global handler; handler = other`) keeps its uses proven for the original definition, because ty names that one alone. A rename stays consistent; what the name holds at run time is not what the answer says.
-- A script is asked by position like any file; ty does not list its sites among the references by itself, so they show as `engine disagreed: N sites added from definition lookups`.
+- A script is asked by position like any file; ty does not list its sites among the references by itself, so they show as `engine disagreed: N sites added from definition lookups`. ty's call hierarchy leaves a script out, so `view="callers"` lists a script's references as not proven: each may be a call.
+- A script, a `.pyw` file or a stub that does not parse on the running Python (a Python 2 script) is not checked, like a `.py` file with a syntax error.
 - A method's override in a subclass and an unrelated method of the same name are both `possible overrides`.
 - The scan reads every file that holds the name's bytes on each call; nothing of it is cached.
 

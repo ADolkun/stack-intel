@@ -372,6 +372,88 @@ second = convert(2)
         "bin/shell": "#!/bin/sh\nfind . -name x\n",
         "NOTES": "find the notes here\n",
     },
+    # Files that are not `*.py`, tokenize, and do not parse.
+    "unparsed": {
+        "pkg/__init__.py": "",
+        "pkg/core.py": "def helper():\n    return 1\n",
+        "pkg/gui.pyw": "from pkg.core import helper\nx = = helper()\n",
+        "pkg/core.pyi": "def helper() -> int: ...\nx = = helper()\n",
+        "bin/old": '#!/usr/bin/python2\nfrom pkg.core import helper\nprint "x", helper()\n',
+    },
+    # Decorators that are named `overload` and are not typing's.
+    "lookalikes": {
+        "lib/__init__.py": "",
+        "lib/alias.py": """\
+import typing as t
+from typing_extensions import overload as ov
+
+
+@ov
+def conv(x: int) -> int: ...
+@t.overload
+def conv(x: str) -> str: ...
+def conv(x):
+    return x
+
+
+conv(1)
+""",
+        "lib/fake.py": """\
+def overload(fn):
+    return fn
+
+
+@overload
+def twice(x):
+    return 1
+
+
+def twice(x):
+    return 2
+
+
+twice(1)
+""",
+        "lib/attribute.py": """\
+class registry:
+    @staticmethod
+    def overload(fn):
+        return fn
+
+
+@registry.overload
+def thrice(x):
+    return 1
+
+
+def thrice(x):
+    return 2
+
+
+thrice(1)
+""",
+        "lib/rebound.py": """\
+import typing
+from typing import overload
+
+overload = typing = print
+
+
+@overload
+def once(x): ...
+def once(x):
+    return x
+
+
+@typing.overload
+def again(x): ...
+def again(x):
+    return x
+
+
+once(1), again(1)
+""",
+    },
     # Files whose lines and columns a client and a server can count differently.
     "text": {
         "pkg/__init__.py": "",
