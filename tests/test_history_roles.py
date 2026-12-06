@@ -216,9 +216,9 @@ def test_a_failing_name_after_a_cut_short_hint_at_the_same_head_gets_the_cold_fi
     """The hint search runs out before it starts and marks every group; a fix
     for a name that fails later at the same HEAD still searches them."""
     failing = {HOWTO: "Call `fetch_report_rows()` for a day.\n"}
-    monkeypatch.setattr(git_history, "history_cache_dir", lambda: tmp_path / "cold")
+    monkeypatch.setattr(git_history, "history_cache_dir", lambda root: tmp_path / "cold")
     cold = _refs(_report(repo.root, failing), HOWTO)["fetch_report_rows()"]
-    monkeypatch.setattr(git_history, "history_cache_dir", lambda: tmp_path / "warm")
+    monkeypatch.setattr(git_history, "history_cache_dir", lambda root: tmp_path / "warm")
     with monkeypatch.context() as patch:
         patch.setattr(doc_fixes, "_HINT_SECONDS", 0.0)
         assert _refs(_report(repo.root, {HOWTO: MENTION}), HOWTO)["fetch_report_rows"][2] is None

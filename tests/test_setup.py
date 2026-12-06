@@ -74,6 +74,59 @@ def test_the_install_directory_is_named_by_the_lock_digest(tmp_path: Path) -> No
     assert ts_bridge.cache_dir({}) == Path.home() / ".cache" / "stack-intel"
 
 
+def test_a_cache_directory_inside_the_repository_is_not_the_repository_cache_directory(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "sub").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(repo / "sub", target_is_directory=True)
+
+    def found(cache: Path, sub: str = "") -> Path | None:
+        return ts_bridge.repo_cache_dir(repo, sub, {ts_bridge.CACHE_ENV: str(cache)})
+
+    assert [found(path) for path in (repo, repo / "sub", repo / "not-yet" / "deeper", tmp_path / "link")] == [None] * 4
+    assert found(tmp_path / "link", "hooks") is None
+    for outside in (tmp_path / "cache", tmp_path, tmp_path / "repo-cache"):
+        assert found(outside) == outside
+        assert found(outside, "hooks") == outside / "hooks"
+    (tmp_path / "cache").mkdir()
+    (tmp_path / "cache" / "history").symlink_to(repo / "sub", target_is_directory=True)
+    assert found(tmp_path / "cache") == tmp_path / "cache"
+    assert found(tmp_path / "cache", "history") is None
+
+
+def test_a_spelling_of_the_repository_that_differs_in_case_is_still_the_repository(tmp_path: Path) -> None:
+    (tmp_path / "Repo").mkdir()
+    if not (tmp_path / "repo").exists():
+        pytest.skip("the filesystem is case-sensitive")
+    assert ts_bridge.inside_repository(tmp_path / "repo" / ".cache" / "later", tmp_path / "Repo")
+    assert ts_bridge.inside_repository(tmp_path / "Repo" / ".cache", tmp_path / "repo")
+    assert not ts_bridge.inside_repository(tmp_path / "other", tmp_path / "Repo")
+
+
+def test_a_repository_that_is_gone_contains_nothing(tmp_path: Path) -> None:
+    assert not ts_bridge.inside_repository(tmp_path / "cache", tmp_path / "missing")
+
+
+def test_the_install_is_refused_inside_the_repository_with_the_probe_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {ts_bridge.CACHE_ENV: str(repo / ".cache")}
+    npm = FakeInstaller()
+    with pytest.raises(setup.SetupError, match="neither installs nor runs TypeScript from it") as refused:
+        setup.install(env, which=which, run=npm, repo_root=repo)
+    assert ts_bridge.CACHE_ENV in str(refused.value) and ts_bridge.TS_DIR_ENV in str(refused.value)
+    assert npm.calls == [] and not (repo / ".cache").exists()
+
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (repo / "sub").mkdir()
+    monkeypatch.chdir(repo / "sub")
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(repo / ".cache"))
+    assert cli.main(["setup"]) == 1
+    assert "is inside the analyzed repository" in capsys.readouterr().err
+    assert not (repo / ".cache").exists()
+
+
 def test_the_typescript_dir_override_does_not_redirect_the_install(tmp_path: Path) -> None:
     other = tmp_path / "other"
     other.mkdir()
@@ -205,19 +258,19 @@ def test_the_command_needs_no_repository_or_config(tmp_path: Path, monkeypatch: 
         runtime_version="1.4.5",
         install=ts_bridge.InstallRecord("bun", "1.4.5", "0" * 64),
     )
-    monkeypatch.setattr(setup, "install", lambda: (installed, True))
+    monkeypatch.setattr(setup, "install", lambda **_: (installed, True))
     assert cli.main(["setup"]) == 0
     assert capsys.readouterr().out == (
         "ok: typescript 7.1.0-beta installed at /cache/typescript with bun 1.4.5 (runtime: bun 1.4.5)\n"
     )
     installed.install = None
-    monkeypatch.setattr(setup, "install", lambda: (installed, False))
+    monkeypatch.setattr(setup, "install", lambda **_: (installed, False))
     assert cli.main(["setup"]) == 0
     assert capsys.readouterr().out == (
         "ok: typescript 7.1.0-beta already installed at /cache/typescript (runtime: bun 1.4.5)\n"
     )
 
-    def fail():
+    def fail(**_: object) -> None:
         raise setup.SetupError("no package installer on PATH")
 
     monkeypatch.setattr(setup, "install", fail)

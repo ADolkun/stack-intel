@@ -1263,9 +1263,12 @@ def test_jsx_usage_cli_scans_the_configured_frontend_root(typescript_toolchain, 
     assert [e["file"] for e in body["elements"]] == ["web/app/src/a.tsx"]
 
 
-def test_jsx_usage_cli_without_a_toolchain_says_how_to_set_it_up(tmp_path: Path) -> None:
+def test_jsx_usage_cli_without_a_toolchain_says_how_to_set_it_up(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
     repo = _cli_repo(tmp_path, {"a.tsx": "export const A = () => <X />;\n"})
-    env = {**os.environ, ts_bridge.CACHE_ENV: str(tmp_path / "empty-cache")}
+    # Outside the repository: a cache directory inside it is refused for another reason.
+    env = {**os.environ, ts_bridge.CACHE_ENV: str(tmp_path_factory.mktemp("empty-cache"))}
     env.pop(ts_bridge.TS_DIR_ENV, None)
     done = _cli(repo, "--all", "--json", env=env)
     assert done.returncode == 2

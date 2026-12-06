@@ -4,6 +4,7 @@ git repository for the renames."""
 
 from __future__ import annotations
 
+import re
 import subprocess
 from collections.abc import Callable, Collection, Iterable, Sequence
 from pathlib import Path
@@ -11,14 +12,15 @@ from typing import Any
 
 import pytest
 from doc_config import doc_config
-from fixture_repo import hermetic_git
+from fixture_repo import hermetic_git, partial_clone
 from test_doc_refs import PAGES, ROUTES, UNMOUNTED, build, disk_config, ref_findings, refs
 
-from stack_intel import doc_queries, doc_refs, git_history
+from stack_intel import doc_queries, doc_refs, git_history, ts_bridge
 from stack_intel.doc_fixes import CODE_PATHSPEC_GROUPS, FixBuilder
 from stack_intel.doc_refs import DocIndex
 from stack_intel.doc_rules import BROKEN_STATUSES
 from stack_intel.git_history import Change, Rename
+from stack_intel.git_history import history_cache_dir as real_history_cache_dir
 from stack_intel.repo_files import list_repo_files
 
 MAKEFILE = ".PHONY: lint format\nlint:\n\techo lint\nformat:\n\techo format\n"
@@ -509,11 +511,42 @@ def test_a_shallow_clone_and_a_spent_budget_keep_every_status_and_lose_only_the_
     assert statuses(full) == statuses(spent)
 
 
+def test_a_partial_clone_without_its_remote_gives_the_fix_without_git_and_never_fetches(
+    checkout: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (checkout / "docs" / "a.md").write_text("`docs/install.md` `fetch_user()`\n", encoding="utf-8")
+    (checkout / "docs" / "code.py").write_text("def fetch_user():\n    pass\n", encoding="utf-8")
+    _commit(checkout, "add")
+    (checkout / "docs" / "code.py").write_text("", encoding="utf-8")
+    dropped = _commit(checkout, "drop")
+    (checkout / "docs" / "setup").mkdir()
+    subprocess.run(["git", "mv", "docs/install.md", "docs/setup/install.md"], cwd=checkout, check=True)
+    moved = _commit(checkout, "move")
+    full = _real_report(checkout)
+    assert _fix_texts(full) == [
+        f"renamed to docs/setup/install.md in {moved}; point the mention at docs/setup/install.md",
+        f"removed in {dropped} ({_today(checkout)}); remove the mention",
+    ]
+
+    clone = partial_clone(checkout, tmp_path / "partial")
+    assert git_history.history_state(clone) == "partial"
+    checkout.rename(tmp_path / "gone")
+    trace = tmp_path / "trace"
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+    partial = _real_report(clone)
+    assert _fix_texts(partial) == [
+        "the only tracked install.md is docs/setup/install.md; check, then point the mention there",
+        "remove the mention, or ignore it with a reason in [[docs.ignore]]",
+    ]
+    assert statuses(full) == statuses(partial)
+    assert trace.read_text() and not re.search(r"\bfetch\b", trace.read_text())
+
+
 def test_the_history_cache_lives_outside_the_repository(
     checkout: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cache = tmp_path / "elsewhere"
-    monkeypatch.setattr(git_history, "history_cache_dir", lambda: cache)
+    monkeypatch.setattr(git_history, "history_cache_dir", lambda root: cache)
     (checkout / "docs" / "a.md").write_text("`fetch_user()`\n", encoding="utf-8")
     (checkout / "docs" / "code.py").write_text("def fetch_user():\n    pass\n", encoding="utf-8")
     _commit(checkout, "add")
@@ -523,6 +556,33 @@ def test_the_history_cache_lives_outside_the_repository(
     assert _fix_texts(report) == [f"removed in {sha} ({_today(checkout)}); remove the mention"]
     assert list(cache.glob("removed-*.json"))
     assert not list((checkout / ".git").glob("removed-*"))
+
+
+def _status(root: Path) -> str:
+    return subprocess.run(
+        ["git", "status", "--porcelain", "--ignored"], cwd=root, check=True, capture_output=True, text=True
+    ).stdout
+
+
+def test_a_history_cache_inside_the_repository_is_not_written(
+    checkout: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (checkout / "docs" / "a.md").write_text("`fetch_user()`\n", encoding="utf-8")
+    (checkout / "docs" / "code.py").write_text("def fetch_user():\n    pass\n", encoding="utf-8")
+    _commit(checkout, "add")
+    (checkout / "docs" / "code.py").write_text("", encoding="utf-8")
+    _commit(checkout, "drop")
+    before = _status(checkout)
+
+    monkeypatch.setattr(git_history, "history_cache_dir", real_history_cache_dir)
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "elsewhere"))
+    uncached_fixes = _fix_texts(_real_report(checkout))
+    assert list((tmp_path / "elsewhere" / "history").glob("removed-*.json"))
+
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(checkout / ".stack-cache"))
+    assert _fix_texts(_real_report(checkout)) == uncached_fixes
+    assert not (checkout / ".stack-cache").exists()
+    assert _status(checkout) == before
 
 
 def _today(root: Path) -> str:
@@ -565,6 +625,29 @@ def test_a_sentence_about_another_repository_never_hides_a_path_this_repository_
     found = _path_statuses(_real_report(checkout))
     assert found["docs/install.md"][0] == "missing"
     assert found["docs/never.md"] == ("not_checked", "the sentence places it in another repository")
+
+
+@pytest.mark.parametrize(
+    ("filter_spec", "verdict"),
+    [("blob:none", "missing"), ("blob:limit=1", "missing"), ("tree:0", "not_checked")],
+)
+def test_a_partial_clone_judges_a_path_this_repository_had_like_a_full_one_where_it_keeps_the_trees(
+    checkout: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, filter_spec: str, verdict: str
+) -> None:
+    subprocess.run(["git", "rm", "-q", "docs/install.md"], cwd=checkout, check=True)
+    (checkout / "docs" / "a.md").write_text("The upstream project's `docs/install.md`.\n", encoding="utf-8")
+    _commit(checkout, "delete")
+    subprocess.run(["git", "config", "uploadpack.allowFilter", "true"], cwd=checkout, check=True)
+    clone = tmp_path / "clone"
+    subprocess.run(
+        ["git", "clone", "-q", f"--filter={filter_spec}", "--no-local", f"file://{checkout}", str(clone)], check=True
+    )
+    assert _path_statuses(_real_report(checkout))["docs/install.md"][0] == "missing"
+    checkout.rename(tmp_path / "gone")
+    trace = tmp_path / "trace"
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+    assert _path_statuses(_real_report(clone))["docs/install.md"][0] == verdict
+    assert not re.search(r"\bfetch\b", trace.read_text())
 
 
 def test_a_shallow_clone_cannot_tell_so_the_sentence_still_explains_the_path_away(

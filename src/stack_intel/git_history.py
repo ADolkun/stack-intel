@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple
 from urllib.parse import urlsplit
 
-from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS
+from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, git_environment
 
 _GIT_TIMEOUT_S = 10
 _REPOSITORY_HOSTS = frozenset({"github.com", "gitlab.com", "codeberg.org", "bitbucket.org"})
@@ -76,10 +76,6 @@ def environment(values: Mapping[str, str]) -> Generator[None]:
         _OVERRIDES.update(previous)
 
 
-def _environment() -> dict[str, str]:
-    return {**os.environ, **_OVERRIDES, "LC_ALL": "C"}
-
-
 def git_bytes(
     repo_root: Path,
     *args: str,
@@ -94,7 +90,7 @@ def git_bytes(
     try:
         out = subprocess.run(
             ["git", "-C", str(repo_root), *args],
-            env=_environment(),
+            env=git_environment(_OVERRIDES),
             capture_output=True,
             input=stdin,
             timeout=limit,
@@ -148,10 +144,73 @@ def remote_slugs(repo_root: Path) -> frozenset[str]:
     return frozenset(slug for slug in slugs if slug)
 
 
-def history_state(repo_root: Path) -> Literal["full", "shallow"]:
+def history_state(repo_root: Path) -> Literal["full", "shallow", "partial"]:
     """``shallow`` for a shallow clone, and when git cannot say: history that
-    may be cut off proves nothing."""
-    return "full" if run_git(repo_root, "rev-parse", "--is-shallow-repository") == "false\n" else "shallow"
+    may be cut off proves nothing. ``partial`` for a clone that left objects on
+    a promisor remote (``--filter``): they are never fetched here, so what
+    needs them is cut off too."""
+    if run_git(repo_root, "rev-parse", "--is-shallow-repository") != "false\n":
+        return "shallow"
+    return "partial" if partial_clone(repo_root) else "full"
+
+
+def _promisor_remotes(repo_root: Path) -> list[str]:
+    names: list[str] = []
+    listing = run_git(repo_root, "config", "--type=bool", "--get-regexp", r"^remote\..*\.promisor$")
+    for line in (listing or "").splitlines():
+        key, _, value = line.partition(" ")
+        if value == "true":
+            names.append(key.removeprefix("remote.").removesuffix(".promisor"))
+    named = run_git(repo_root, "config", "--get", "extensions.partialclone")
+    if named is not None and named.strip():
+        names.append(named.strip())
+    return names
+
+
+def partial_clone(repo_root: Path) -> bool:
+    """Whether objects were left on a promisor remote, as ``git clone --filter`` does."""
+    return bool(_promisor_remotes(repo_root))
+
+
+def keeps_trees(repo_root: Path) -> bool:
+    """Whether every promisor remote's filter omits blobs only (``blob:none``, ``blob:limit=``), so that every
+    commit and tree is here and a path's history can be read. An absent or other filter may omit trees."""
+    for name in _promisor_remotes(repo_root):
+        selected = (run_git(repo_root, "config", "--get", f"remote.{name}.partialclonefilter") or "").strip()
+        if selected != "blob:none" and not selected.startswith("blob:limit="):
+            return False
+    return True
+
+
+def path_history_readable(repo_root: Path) -> bool:
+    """Whether ``path_in_history`` can be answered: not in a shallow clone, nor in a partial one whose
+    filter may omit trees."""
+    state = history_state(repo_root)
+    return state == "full" or (state == "partial" and keeps_trees(repo_root))
+
+
+def lacks_objects(repo_root: Path, base: str) -> bool | None:
+    """Whether a path that differs between ``base`` and ``HEAD`` has, at ``base``, a blob this clone does not
+    hold (a partial clone's), so that the path reads as absent there; None when git cannot say. Only trees are
+    read to find the paths, and one ``cat-file --batch-check`` asks for their base-side blobs."""
+    code, listing = git_bytes(repo_root, "diff", "--raw", "--no-renames", "--no-abbrev", "-z", base, "HEAD")
+    if code != 0:
+        return None
+    fields = iter(listing.split(b"\0"))
+    ids: list[bytes] = []
+    for meta in fields:
+        if not meta.startswith(b":"):
+            continue
+        next(fields, b"")
+        old_mode, _, old_id, *_ = meta[1:].split(b" ")
+        if old_mode != b"160000" and old_id.strip(b"0"):
+            ids.append(old_id)
+    if not ids:
+        return False
+    code, out = git_bytes(repo_root, "cat-file", "--batch-check", stdin=b"\n".join(ids) + b"\n")
+    if code != 0:
+        return None
+    return any(line.endswith(b" missing") for line in out.splitlines())
 
 
 def path_in_history(repo_root: Path, path: str) -> bool:
@@ -271,7 +330,7 @@ def _scan(
             argv,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            env=_environment(),
+            env=git_environment(_OVERRIDES),
             creationflags=GIT_CREATIONFLAGS,
         )
     except GIT_ERRORS:
@@ -468,11 +527,12 @@ def _mark_capped(repo_root: Path, names: Iterable[str], pathspecs: Collection[st
         _save_cache(cache_file, updated)
 
 
-def history_cache_dir() -> Path:
-    """Where the per-name removal answers are kept: the user's cache, never the audited repository."""
-    from stack_intel.ts_bridge import cache_dir
+def history_cache_dir(repo_root: Path) -> Path | None:
+    """Where the per-name removal answers are kept: the user's cache, never the audited repository
+    (None there: the answers are not kept)."""
+    from stack_intel.ts_bridge import repo_cache_dir
 
-    return cache_dir() / "history"
+    return repo_cache_dir(repo_root, "history")
 
 
 class HistoryReader:
@@ -845,22 +905,41 @@ def changed_lines(
 
 
 def show(repo_root: Path, rev: str, path: str, *, budget: Budget | None = None) -> bytes | None:
-    """The bytes ``path`` had at ``rev`` (no filter or text conversion), None when it had none."""
+    """The bytes ``path`` had at ``rev`` (no filter or text conversion), None when it had none or the clone
+    lacks the blob. Callers take None as no evidence, never as proof of absence: ``object_type`` says
+    whether the path was there."""
     code, data = git_bytes(repo_root, "cat-file", "blob", f"{rev}:{path}", budget=budget)
     return data if code == 0 else None
 
 
+def _tree_entry(repo_root: Path, rev: str, path: str, budget: Budget | None) -> str | None:
+    """The type ``ls-tree`` gives the entry ``rev`` has at ``path`` (``blob``, ``tree``, ``commit`` for a submodule),
+    None when it has none or git cannot say. Only trees are read, so an object a partial clone lacks
+    still has its type: it is not mistaken for an absent path."""
+    code, out = git_bytes(repo_root, "ls-tree", "-z", rev, "--", path, budget=budget)
+    if code != 0:
+        return None
+    for entry in out.split(b"\0"):
+        meta, _, name = entry.partition(b"\t")
+        if name.decode("utf-8", "surrogateescape") == path:
+            return meta.split(b" ")[1].decode("ascii", "replace")
+    return None
+
+
 def exists_at(repo_root: Path, rev: str, path: str, *, budget: Budget | None = None) -> bool:
     """Whether ``rev`` had a file or directory at ``path``."""
-    code, _ = git_bytes(repo_root, "cat-file", "-e", f"{rev}:{path}", budget=budget)
-    return code == 0
+    return object_type(repo_root, rev, path, budget=budget) is not None
 
 
 def object_type(repo_root: Path, rev: str, path: str, *, budget: Budget | None = None) -> str | None:
-    """``blob`` or ``tree`` for what ``rev`` had at ``path`` (``""`` is the root), None when it had nothing."""
-    code, out = git_bytes(repo_root, "cat-file", "-t", f"{rev}:{path}", budget=budget)
-    kind = out.strip().decode("ascii", "replace")
-    return kind if code == 0 and kind in ("blob", "tree") else None
+    """``blob`` or ``tree`` for what ``rev`` had at ``path`` (``""`` is the root), None when it had nothing. A
+    blob a partial clone has not downloaded is still a ``blob``."""
+    path = path.rstrip("/")
+    if path == "":
+        code, _ = git_bytes(repo_root, "cat-file", "-e", f"{rev}^{{tree}}", budget=budget)
+        return "tree" if code == 0 else None
+    kind = _tree_entry(repo_root, rev, path, budget)
+    return kind if kind in ("blob", "tree") else None
 
 
 def tree_files(

@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 import pytest
-from fixture_repo import git_init, hermetic_git
+from fixture_repo import git_init, hermetic_git, partial_clone
+from mcp_fixtures import FakeAnalyzers, make_runtime
 
-from stack_intel import git_history
+from stack_intel import cli, git_history, repo_files
 
 
 @pytest.mark.parametrize(
@@ -277,6 +279,141 @@ def test_a_shallow_clone_gives_no_history(repo: Path, tmp_path: Path) -> None:
     assert reader.renamed_path("a.py") is None
     reader.find_removed(["gone"], [["*.py"]])
     assert reader.removed("gone") is None
+
+
+def test_a_partial_clone_is_its_own_history_state(repo: Path, tmp_path: Path) -> None:
+    _put(repo, "a.py", "def gone():\n    pass\n")
+    _commit(repo)
+    _put(repo, "a.py", "")
+    _commit(repo, "drop")
+    partial = partial_clone(repo, tmp_path / "partial")
+    assert git_history.partial_clone(partial) and not git_history.partial_clone(repo)
+    assert git_history.history_state(partial) == "partial"
+    reader = git_history.HistoryReader(partial)
+    assert reader.renamed_path("a.py") is None
+    reader.find_removed(["gone"], [["*.py"]])
+    assert reader.removed("gone") is None
+    _git(partial, "config", "extensions.partialClone", "origin")
+    _git(partial, "config", "remote.origin.promisor", "false")
+    assert git_history.history_state(partial) == "partial"
+    _git(partial, "config", "--unset", "extensions.partialClone")
+    assert git_history.history_state(partial) == "full"
+    both = tmp_path / "both"
+    _git(tmp_path, "clone", "-q", "--filter=blob:none", "--depth", "1", "--no-local", f"file://{repo}", str(both))
+    assert git_history.history_state(both) == "shallow" and git_history.partial_clone(both)
+
+
+@pytest.mark.parametrize(
+    ("value", "partial"), [("yes", True), ("on", True), ("1", True), ("true", True), ("no", False)]
+)
+def test_any_boolean_spelling_of_promisor_makes_a_partial_clone(repo: Path, value: str, partial: bool) -> None:
+    assert git_history.history_state(repo) == "full"
+    _git(repo, "config", "remote.origin.promisor", value)
+    assert git_history.partial_clone(repo) is partial
+    assert git_history.history_state(repo) == ("partial" if partial else "full")
+
+
+@pytest.mark.parametrize(
+    ("chosen", "trees"),
+    [
+        ("blob:none", True),
+        ("blob:limit=1m", True),
+        ("tree:0", False),
+        ("combine:blob:none+tree:1", False),
+        (None, False),
+    ],
+)
+def test_only_a_blob_filter_keeps_the_trees_a_path_history_needs(
+    repo: Path, tmp_path: Path, chosen: str | None, trees: bool
+) -> None:
+    _put(repo, "a.py", "x\n")
+    _commit(repo)
+    partial = partial_clone(repo, tmp_path / "partial")
+    _git(partial, "config", "--unset", "remote.origin.partialclonefilter")
+    if chosen is not None:
+        _git(partial, "config", "remote.origin.partialclonefilter", chosen)
+    assert git_history.keeps_trees(partial) is trees
+    assert git_history.path_history_readable(partial) is trees
+    assert git_history.path_history_readable(repo)
+    assert git_history.keeps_trees(repo)
+
+
+def test_a_shallow_clone_cannot_read_a_path_history_even_when_it_keeps_trees(repo: Path, tmp_path: Path) -> None:
+    _put(repo, "a.py", "x\n")
+    _commit(repo)
+    both = tmp_path / "both"
+    _git(tmp_path, "clone", "-q", "--filter=blob:none", "--depth", "1", "--no-local", f"file://{repo}", str(both))
+    assert git_history.keeps_trees(both) and not git_history.path_history_readable(both)
+
+
+def test_a_snapshot_lacks_the_blobs_of_the_paths_that_changed_since_it(repo: Path, tmp_path: Path) -> None:
+    _put(repo, "a.py", "one\n")
+    _put(repo, "b.py", "same\n")
+    first = _commit(repo)
+    _put(repo, "a.py", "two\n")
+    _put(repo, "c.py", "new\n")
+    _commit(repo, "edit")
+    _git(repo, "rm", "-q", "b.py")
+    _commit(repo, "delete")
+    partial = partial_clone(repo, tmp_path / "partial")
+    assert git_history.lacks_objects(partial, first) is True
+    assert git_history.lacks_objects(partial, "HEAD") is False
+    assert git_history.lacks_objects(repo, first) is False
+    assert git_history.lacks_objects(partial, "no-such-revision") is None
+    assert git_history.show(partial, first, "a.py") is None
+
+
+def test_a_blob_a_sparse_partial_clone_lacks_is_still_a_blob_and_never_an_absent_path(
+    repo: Path, tmp_path: Path
+) -> None:
+    _put(repo, "sub/GNUmakefile", "lint:\n")
+    _put(repo, "sub/Makefile", "build:\n")
+    _put(repo, "docs/a.md", "x\n")
+    _commit(repo)
+    subprocess.run(["git", "config", "uploadpack.allowFilter", "true"], cwd=repo, check=True)
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", "--filter=blob:none", "--no-checkout", "--no-local", f"file://{repo}", str(clone))
+    _git(clone, "sparse-checkout", "set", "--no-cone", "/docs/", "/sub/Makefile")
+    _git(clone, "checkout", "-q", "HEAD")
+    repo.rename(tmp_path / "gone")
+    assert not (clone / "sub" / "GNUmakefile").exists()
+    assert git_history.show(clone, "HEAD", "sub/GNUmakefile") is None
+    assert git_history.object_type(clone, "HEAD", "sub/GNUmakefile") == "blob"
+    assert git_history.exists_at(clone, "HEAD", "sub/GNUmakefile")
+    assert git_history.object_type(clone, "HEAD", "sub/") == "tree"
+    assert git_history.object_type(clone, "HEAD", "sub/nope") is None
+    assert git_history.object_type(clone, "HEAD", "") == "tree"
+
+
+def test_every_git_stack_intel_starts_refuses_a_lazy_fetch(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(repo, "a.py", "def gone():\n    pass\n")
+    _commit(repo)
+    _put(repo, "a.py", "")
+    _commit(repo, "drop")
+    monkeypatch.delenv("GIT_NO_LAZY_FETCH", raising=False)
+    environments: list[dict[str, str]] = []
+    run, popen = subprocess.run, subprocess.Popen
+
+    def spy_run(argv, *args, **kwargs):
+        environments.append(kwargs.get("env") or dict(os.environ))
+        return run(argv, *args, **kwargs)
+
+    def spy_popen(argv, *args, **kwargs):
+        environments.append(kwargs.get("env") or dict(os.environ))
+        return popen(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy_run)
+    monkeypatch.setattr(subprocess, "Popen", spy_popen)
+    monkeypatch.chdir(repo)
+    git_history.git(repo, "status")
+    git_history.removed_definitions(repo, ["gone"], ["*.py"])
+    repo_files.list_repo_files(repo)
+    cli.resolve_repo_root(None)
+    make_runtime(repo, FakeAnalyzers(), code_files=[]).git_sha()
+    assert len(environments) >= 5
+    assert [env.get("GIT_NO_LAZY_FETCH") for env in environments] == ["1"] * len(environments)
 
 
 def test_a_spent_budget_runs_no_git(repo: Path) -> None:

@@ -82,6 +82,7 @@ ProblemCode = Literal[
     "typescript_not_found",
     "typescript_unreadable",
     "typescript_unsupported",
+    "cache_dir_inside_repository",
     "toolchain_incomplete",
     "frontend_provisioning",
     "helper_failed",
@@ -492,7 +493,10 @@ def find_toolchain(
     runtime, runtime_source, runtime_problem = _find_runtime(env, which, repo_root)
     probe, probe_problem = _probe_runtime(runtime, runtime_source, env.get(NODE_ENV, ""), run)
     ts_dir, source, raw = _typescript_dir(env, repo_root)
-    typescript_version, ts_problem = _typescript_package(ts_dir, repo_root, source, raw)
+    if source == "helper" and inside_repository(ts_dir, repo_root):
+        typescript_version, ts_problem = None, cache_inside_repository(cache_dir(env))
+    else:
+        typescript_version, ts_problem = _typescript_package(ts_dir, repo_root, source, raw)
     lockfile_version, warnings = _lockfile_warnings(repo_root, ts_dir, typescript_version)
     problems = [p for p in (runtime_problem, probe_problem, ts_problem) if p is not None]
     return Toolchain(
@@ -563,6 +567,33 @@ def cache_dir(env: Mapping[str, str] = os.environ) -> Path:
     return Path(override).expanduser().absolute() if override else Path.home() / ".cache" / "stack-intel"
 
 
+def inside_repository(path: Path, repo_root: Path) -> bool:
+    """Whether ``path`` (which may not exist yet) is ``repo_root`` or under it, found by file
+    identity: a symlink, or a spelling of the repository's path that differs in case on a
+    case-insensitive filesystem, still names the same directory."""
+    try:
+        root = repo_root.stat()
+    except OSError:
+        return False
+    resolved = Path(os.path.realpath(path))
+    for candidate in (resolved, *resolved.parents):
+        try:
+            found = candidate.stat()
+        except OSError:
+            continue
+        if (found.st_dev, found.st_ino) == (root.st_dev, root.st_ino):
+            return True
+    return False
+
+
+def repo_cache_dir(repo_root: Path, sub: str = "", env: Mapping[str, str] = os.environ) -> Path | None:
+    """``cache_dir`` (or its ``sub`` directory) when it is outside ``repo_root``, else None: whatever is
+    written there is the repository's own untracked files (a checkout could plant them, and writing them
+    changes what git lists), so every cache writer treats it as absent."""
+    path = cache_dir(env) / sub
+    return None if inside_repository(path, repo_root) else path
+
+
 def install_dir(env: Mapping[str, str] = os.environ) -> Path:
     """Where ``stack-intel setup`` installs the helper's TypeScript: a directory
     named by the packaged lockfile's digest, so every checkout, worktree and
@@ -574,6 +605,16 @@ def install_dir(env: Mapping[str, str] = os.environ) -> Path:
     the frontend's own ``tsc`` for the .bin link."""
     digest = hashlib.sha256(toolchain_pins.HELPER_LOCK.read_bytes()).hexdigest()[:16]
     return cache_dir(env) / "ts" / digest
+
+
+def cache_inside_repository(cache: Path) -> ToolchainProblem:
+    return ToolchainProblem(
+        "cache_dir_inside_repository",
+        f"the cache directory {cache} is inside the analyzed repository, so stack-intel neither installs "
+        "nor runs TypeScript from it",
+        str(cache),
+        f"set {CACHE_ENV} to a directory outside the repository, or {TS_DIR_ENV} to a typescript package directory",
+    )
 
 
 def _typescript_dir(env: Mapping[str, str], repo_root: Path) -> tuple[Path, Literal["env", "helper"], str]:

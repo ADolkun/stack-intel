@@ -442,11 +442,85 @@ def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(re
             os.kill(pid, 0)
 
 
-def test_the_hooks_start_no_fsmonitor_daemon(repo: Path) -> None:
+def _status(repo: Path) -> str:
+    return _git(repo, "status", "--porcelain", "--ignored")
+
+
+def _sequence(repo: Path) -> list[dict[str, Any] | None]:
+    start(repo)
+    _remove_render_page(repo)
+    return [edit(repo, "backend/svc/models.py"), stop(repo)]
+
+
+def test_a_cache_directory_inside_the_repository_keeps_the_session_state_outside_it(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = _sequence(repo)
+    assert all(out is not None for out in outside)
+    _put(repo, "backend/svc/models.py", MODELS)
+
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(repo / ".stack-cache"))
+    start(repo)
+    _remove_render_page(repo)
+    before = _status(repo)
+    inside = [edit(repo, "backend/svc/models.py"), stop(repo)]
+    assert inside == outside
+    assert _status(repo) == before
+    assert not (repo / ".stack-cache").exists()
+    assert (tmp_path / "home" / ".cache" / "stack-intel" / "hooks" / "s1").is_dir()
+
+
+def test_hooks_with_no_cache_directory_outside_the_repository_do_nothing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(repo / ".stack-cache"))
+    monkeypatch.setenv("HOME", str(repo))
+    before = _status(repo)
+    start(repo)
+    assert [edit(repo, "backend/svc/models.py"), stop(repo)] == [None, None]
+    _remove_render_page(repo)
+    assert [edit(repo, "backend/svc/models.py"), stop(repo)] == [None, None]
+    assert not (repo / ".stack-cache").exists() and not (repo / ".cache").exists()
+    assert [line for line in _status(repo).splitlines() if "models.py" not in line] == before.splitlines()
+
+
+def test_the_hooks_git_settings_win_over_git_dash_c_and_keep_the_other_entries(repo: Path) -> None:
+    env = {
+        **os.environ,
+        "GIT_CONFIG_PARAMETERS": "'core.fsmonitor'='true' 'gc.auto'='5' 'user.name'='it'\\''s me' 'legacy.key=old'",
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "core.fsmonitor",
+        "GIT_CONFIG_VALUE_0": "true",
+        "GIT_CONFIG_KEY_1": "from.count",
+        "GIT_CONFIG_VALUE_1": "kept",
+    }
+    env.update(hooks._git_settings(env))
+
+    def seen(key: str) -> list[str]:
+        out = subprocess.run(["git", "config", "--get-all", key], cwd=repo, env=env, capture_output=True, text=True)
+        return out.stdout.splitlines()
+
+    assert seen("core.fsmonitor")[-1] == "false"
+    assert seen("gc.auto")[-1] == "0"
+    assert seen("maintenance.auto") == ["false"]
+    assert seen("user.name") == ["it's me"]
+    assert seen("legacy.key") == ["old"]
+    assert seen("from.count") == ["kept"]
+    assert hooks._git_settings({}) == {
+        "GIT_CONFIG_PARAMETERS": "'core.fsmonitor'='false' 'gc.auto'='0' 'maintenance.auto'='false'"
+    }
+
+
+@pytest.mark.parametrize("how", ["repository config", "git -c"])
+def test_the_hooks_start_no_fsmonitor_daemon(repo: Path, how: str) -> None:
     status = subprocess.run(["git", "fsmonitor--daemon", "status"], cwd=repo, capture_output=True, text=True)
     if status.returncode == 128 or "not supported" in status.stderr:
         pytest.skip("git has no builtin fsmonitor here")
-    _git(repo, "config", "core.fsmonitor", "true")
+    env = dict(os.environ)
+    if how == "git -c":
+        env["GIT_CONFIG_PARAMETERS"] = "'core.fsmonitor'='true'"
+    else:
+        _git(repo, "config", "core.fsmonitor", "true")
     try:
         outputs = []
         for event, payload in [
@@ -462,6 +536,7 @@ def test_the_hooks_start_no_fsmonitor_daemon(repo: Path) -> None:
                 capture_output=True,
                 timeout=30,
                 check=True,
+                env=env,
             )
             outputs.append(done.stdout)
         assert b'"decision": "block"' in outputs[-1]
