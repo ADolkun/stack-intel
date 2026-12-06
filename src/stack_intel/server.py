@@ -531,6 +531,9 @@ def route_match(
 
 def _consumers(result: queries.RouteMatchResult, data: Mapping[str, Any]) -> queries.Consumers:
     """Who uses the function around each matched call the reply shows: one `nav` request for all."""
+    if (diag := queries.frontend_unavailable_diagnostic(data)) is not None:
+        why = queries.frontend_problem_text(diag)
+        return queries.Consumers(not_checked=f"consumers need the TypeScript helper ({why})")
     followed, earlier = queries.consumer_rows(result, data)
     wanted = queries.wrappers([*followed, *earlier])
     if not wanted:

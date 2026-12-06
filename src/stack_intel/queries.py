@@ -1859,7 +1859,7 @@ class Consumers:
 def consumer_rows(result: RouteMatchResult, data: Mapping) -> tuple[list[Mapping], list[Mapping]]:
     """(the shown match rows whose wrappers are followed, the earlier pairs that fit the query)."""
     query = getattr(result, "query", None)
-    if query is None or frontend_unavailable_diagnostic(data) is not None:
+    if query is None:
         return [], []
     followed: list[Mapping] = list(result.matches.items[:CONSUMER_ROWS]) if isinstance(result, RouteMatches) else []
     earlier = [m for m in data["earlier_matches"] if _pair_matches(m, query)][:CONSUMER_ROWS]
