@@ -13,7 +13,8 @@ Every reference to an environment source in a file is exactly one of:
 - a write, which reads nothing: a store or ``del`` of ``E["A"]``, ``E.update``,
   ``E.clear``, ``putenv``, ``unsetenv``, an assignment to ``process.env.A``,
   ``delete``;
-- the whole environment handed to a child process: Python ``env=E``,
+- the whole environment handed to a function that starts a process (``subprocess``, ``os.exec*``, ``os.spawn*``,
+  ``child_process``, ``execa``, ``Bun.spawn``, found through the imports; any other callee is ``unseen``): Python ``env=E``,
   ``env={**E, ...}``, ``env=dict(E, ...)`` or ``env=E.copy()`` written in the
   call, and JavaScript ``env: process.env`` or ``env: {...process.env, ...}``;
 - anything else, which is ``unseen`` with its line: a computed name, iteration,
@@ -48,10 +49,10 @@ EMBEDDED_SUFFIXES = (".vue", ".svelte", ".astro")
 UNREAD_SUFFIXES = (".go", ".rs")
 
 _PY_WORDS = re.compile(
-    rb"environ|getenv|decouple|starlette|click|typer|envvar|import_module|__import__|modules|posix|\bnt\b"
+    rb"environ|getenv|decouple|starlette|click|typer|envvar|dynaconf|expandvars|import_module|__import__|modules|posix|\bnt\b"
 )
 _SCRIPT_WORDS = (b"process", b"Bun", b"import", b"global")
-_OTHER_PYTHON_READERS = frozenset({"environs", "decouple", "environ"})
+_OTHER_PYTHON_READERS = frozenset({"environs", "decouple", "environ", "dynaconf"})
 _OS_MODULES = frozenset({"os", "posix", "nt"})
 _CLICK_OPTIONS = frozenset(
     {
@@ -71,6 +72,34 @@ _CLICK_OPTIONS = frozenset(
 )
 _IMPORT_MODULE = frozenset({"importlib.import_module", "importlib.__import__", "__import__"})
 _PATCH_DICT = frozenset({"unittest.mock.patch.dict", "mock.patch.dict"})
+# Functions that start a process, with the position of the positional environment argument (-1 the last one)
+# for those that take one; every one also takes it as the keyword ``env``.
+_STARTERS: dict[str, int | None] = {
+    **dict.fromkeys(
+        (
+            "subprocess.run",
+            "subprocess.Popen",
+            "subprocess.call",
+            "subprocess.check_call",
+            "subprocess.check_output",
+            "asyncio.create_subprocess_exec",
+            "asyncio.create_subprocess_shell",
+        ),
+        None,
+    ),
+    "os.execve": 2,
+    "os.execvpe": 2,
+    "os.execle": -1,
+    "os.execlpe": -1,
+    "os.spawnve": 3,
+    "os.spawnvpe": 3,
+    "os.spawnle": -1,
+    "os.spawnlpe": -1,
+    "os.posix_spawn": 2,
+    "os.posix_spawnp": 2,
+}
+_EXPANDVARS = frozenset({"os.path.expandvars", "posixpath.expandvars", "ntpath.expandvars"})
+_VARIABLE = re.compile(r"\$(\w+|\{[^}]*\})|%([^%]+)%", re.ASCII)
 _ENVIRON = frozenset({"environ", "environb"})
 _GETENV = frozenset({"getenv", "getenvb"})
 _NOT_READ_YET = "reads the environment, and Go and Rust reads are not read yet"
@@ -244,6 +273,8 @@ class _PythonReads:
             self.whole(node, "sets auto_envvar_prefix, which derives environment variable names")
         if name in _CLICK_OPTIONS:
             self.option(node)
+        elif name in _EXPANDVARS:
+            self.expand(node)
         elif name in _IMPORT_MODULE and node.args:
             module = _literal(node.args[0])
             if isinstance(module, str) and module.split(".")[0] in _OS_MODULES:
@@ -253,6 +284,16 @@ class _PythonReads:
                 module = _literal(node.args[0])
                 if isinstance(module, str) and module in _OS_MODULES:
                     self.whole(node, f"takes {module} out of sys.modules, which this reader does not follow")
+
+    def expand(self, node: ast.Call) -> None:
+        """``os.path.expandvars("$A/${B}")``: the names in a literal string are variables it reads."""
+        text = _literal(node.args[0]) if len(node.args) == 1 and not node.keywords else None
+        if not isinstance(text, str):
+            self.whole(node, "expands variables in a string that is not a literal")
+            return
+        for match in _VARIABLE.finditer(text):
+            name = match.group(1) or match.group(2)
+            self.names.add(name[1:-1] if name.startswith("{") else name)
 
     def option(self, node: ast.Call) -> None:
         """A click or typer option or argument: its ``envvar=`` names are variables it reads."""
@@ -279,10 +320,17 @@ class _PythonReads:
             self.whole(node, "sets auto_envvar_prefix, which derives environment variable names")
 
     def patch_dict(self, call: ast.AST | None, node: ast.AST) -> bool:
-        """Whether ``node`` is the dictionary a ``mock.patch.dict`` call changes, which is a write."""
+        """Whether ``node`` is the dictionary a ``patch.dict`` call changes (``mock.patch.dict``, pytest-mock's
+        ``mocker.patch.dict``), which is a write."""
         if not (isinstance(call, ast.Call) and call.args and call.args[0] is node):
             return False
-        return self.qualified(call.func) in _PATCH_DICT
+        func = call.func
+        return self.qualified(func) in _PATCH_DICT or (
+            isinstance(func, ast.Attribute)
+            and func.attr == "dict"
+            and isinstance(func.value, ast.Attribute)
+            and func.value.attr == "patch"
+        )
 
     def source(self, node: ast.AST) -> str | None:
         """``environ`` or ``getenv`` when ``node`` names that source of the environment."""
@@ -296,7 +344,7 @@ class _PythonReads:
     def visit(self, node: ast.Name | ast.Attribute) -> None:
         if isinstance(node, ast.Attribute) and node.attr == "auto_envvar_prefix" and not isinstance(node.ctx, ast.Load):
             self.whole(node, "sets auto_envvar_prefix, which derives environment variable names")
-        if self.qualified(node) in _CLICK_OPTIONS and isinstance(node.ctx, ast.Load):
+        if self.qualified(node) in _CLICK_OPTIONS | _EXPANDVARS and isinstance(node.ctx, ast.Load):
             parent = self.parents.get(id(node))
             if not (isinstance(parent, ast.Call) and parent.func is node):
                 self.whole(node, f"uses {self.qualified(node)} as a value, which may set envvar")
@@ -332,8 +380,8 @@ class _PythonReads:
             self.names.add(literal)
 
     def child_env(self, node: ast.AST) -> bool:
-        """Whether ``node`` is, written directly, the value of an ``env=`` argument."""
-        return self.is_env_keyword(node)
+        """Whether ``node`` is, written directly, the environment a process is started with."""
+        return self.is_child_env(node)
 
     def environ(self, node: ast.AST) -> None:
         parent = self.parents.get(id(node))
@@ -434,19 +482,29 @@ class _PythonReads:
         uses = [
             node for node in nodes if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load)
         ]
-        if not any(self.is_env_keyword(use) for use in uses):
+        if not any(self.is_child_env(use) for use in uses):
             return False
         for use in uses:
             self.copy_use(use)
         return True
 
-    def is_env_keyword(self, node: ast.AST) -> bool:
+    def is_child_env(self, node: ast.AST) -> bool:
+        """Whether ``node`` is the environment argument of a call that starts a process."""
         parent = self.parents.get(id(node))
-        return isinstance(parent, ast.keyword) and parent.arg == "env"
+        if isinstance(parent, ast.keyword):
+            call = self.parents.get(id(parent))
+            return parent.arg == "env" and isinstance(call, ast.Call) and self.qualified(call.func) in _STARTERS
+        if not (isinstance(parent, ast.Call) and node in parent.args):
+            return False
+        name = self.qualified(parent.func)
+        position = _STARTERS.get(name) if name is not None else None
+        if position is None:
+            return False
+        return node is parent.args[-1 if position == -1 else position] if len(parent.args) > max(position, 0) else False
 
     def copy_use(self, node: ast.Name) -> None:
         parent = self.parents.get(id(node))
-        if self.is_env_keyword(node):
+        if self.is_child_env(node):
             return
         if isinstance(parent, ast.Subscript) and parent.value is node:
             if isinstance(parent.ctx, ast.Store | ast.Del):
@@ -489,6 +547,9 @@ _CLOSERS = frozenset("})]")
 _GLOBALS = frozenset({"globalThis", "global", "window", "self"})
 _ROOTS = frozenset({"process", "Bun"})
 _ENV_MODULES = frozenset({"process", "node:process", "bun"})
+_CHILD_PROCESS = frozenset({"child_process", "node:child_process"})
+_SPAWNERS = frozenset({"spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"})
+_EXECA = frozenset({"execa", "execaSync"})
 _ENV_LIBRARIES = ("astro:env", "envalid", "env-var", "std-env")
 _ENV_LIBRARY_PREFIXES = ("$env/", "@t3-oss/env-")
 _PROTOTYPE = frozenset(
@@ -697,6 +758,108 @@ class _Classifier:
         self.names: set[str] = set()
         self.unseen: list[tuple[int, str]] = []
         self.copies: dict[str, bool] = {}
+        self.imported = self.process_imports()
+
+    def process_imports(self) -> dict[str, tuple[str, str | None]]:
+        """Local name -> (``child_process`` or ``execa``, the member it is, None for the module itself)."""
+        found: dict[str, tuple[str, str | None]] = {}
+        for index, token in enumerate(self.tokens):
+            if token.kind != "s" or token.value is None:
+                continue
+            module = "child_process" if token.value in _CHILD_PROCESS else "execa" if token.value == "execa" else None
+            if module is not None:
+                found.update({local: (module, member) for local, member in self.bound(index)})
+        return found
+
+    def bound(self, index: int) -> list[tuple[str, str | None]]:
+        """The names the import or require of the module string at ``index`` binds, with the member each is."""
+        if self.is_word(index - 1, "from"):
+            start = index - 2
+            while start >= 0 and not self.is_word(start, "import") and not self.is_punct(start, ";"):
+                start -= 1
+            if start < 0 or not self.is_word(start, "import"):
+                return []
+            return self.import_clause(start + 1, index - 1)
+        if self.is_punct(index - 1, "(") and self.is_word(index - 2, "require") and self.is_punct(index - 3, "="):
+            if self.is_word(index - 4):
+                return [(self.tokens[index - 4].text, None)]
+            opener = self.opening.get(index - 4)
+            if opener is not None and self.is_punct(index - 4, "}"):
+                return self.members(opener, ":")
+        return []
+
+    def import_clause(self, start: int, end: int) -> list[tuple[str, str | None]]:
+        found: list[tuple[str, str | None]] = []
+        index = start
+        while index < end:
+            if self.is_punct(index, "{"):
+                found += self.members(index, "as")
+                index = self.closing.get(index, end)
+            elif self.is_punct(index, "*") and self.is_word(index + 1, "as") and self.is_word(index + 2):
+                found.append((self.tokens[index + 2].text, None))
+                index += 2
+            elif self.is_word(index) and not self.is_word(index, "type", "as") and not self.is_punct(index - 1, "*"):
+                found.append((self.tokens[index].text, "default"))
+            index += 1
+        return found
+
+    def members(self, opener: int, rename: str) -> list[tuple[str, str | None]]:
+        """The ``a``, ``a as b`` (``a: b`` in a destructuring) items of the braces opened at ``opener``."""
+        close = self.closing.get(opener)
+        if close is None:
+            return []
+        found: list[tuple[str, str | None]] = []
+        index = opener + 1
+        while index < close:
+            if self.is_word(index, "type") and self.is_word(index + 1):
+                index += 1
+            if self.is_word(index):
+                member = self.tokens[index].text
+                renamed = self.is_word(index + 1, rename) if rename == "as" else self.is_punct(index + 1, rename)
+                found.append((self.tokens[index + 2].text if renamed and self.is_word(index + 2) else member, member))
+            while index < close and not self.is_punct(index, ","):
+                index += 1
+            index += 1
+        return found
+
+    def starter_object(self, opener: int | None) -> bool:
+        """Whether the object literal opened at ``opener`` is an argument of a call that starts a process."""
+        if opener is None or not self.is_punct(opener, "{"):
+            return False
+        paren = (
+            opener - 1
+            if self.is_punct(opener - 1, "(")
+            else self.enclosing[opener]
+            if self.is_punct(opener - 1, ",")
+            else None
+        )
+        if paren is None or not self.is_punct(paren, "("):
+            return False
+        chain: list[str] = []
+        index = paren - 1
+        while self.is_word(index):
+            chain.insert(0, self.tokens[index].text)
+            if not self.is_dot(index - 1):
+                break
+            index -= 2
+        return self.is_starter(chain)
+
+    def is_starter(self, chain: list[str]) -> bool:
+        if not chain:
+            return False
+        if chain[0] in _GLOBALS and len(chain) > 1 and chain[1] == "Bun":
+            chain = chain[1:]
+        if chain[0] == "Bun":
+            return len(chain) == 2 and chain[1] in ("spawn", "spawnSync")
+        bound = self.imported.get(chain[0])
+        if bound is None:
+            return False
+        module, member = bound
+        names = _SPAWNERS if module == "child_process" else _EXECA
+        if len(chain) == 1:
+            return member in names or (module == "execa" and member == "default")
+        namespace = member is None or (module == "child_process" and member == "default")
+        return len(chain) == 2 and namespace and chain[1] in names
 
     def at(self, index: int) -> _Token | None:
         return self.tokens[index] if 0 <= index < len(self.tokens) else None
@@ -894,13 +1057,19 @@ class _Classifier:
         return opener is not None and self.is_punct(opener, "{") and not self.is_word(opener - 1, "const", "let", "var")
 
     def handed(self, index: int, name: str) -> bool:
-        """``env: name``, or ``{ env }`` when the variable is called ``env``, in an object that is a call's argument."""
+        """``env: name``, or ``{ env }`` when the variable is called ``env``, in an object that is an argument
+        of a call that starts a process."""
         if self.is_punct(index - 1, ":"):
-            return self.env_key(index - 2) and self.is_punct(index - 3, "{", ",") and self.is_punct(index + 1, ",", "}")
+            return (
+                self.env_key(index - 2)
+                and self.is_punct(index - 3, "{", ",")
+                and self.is_punct(index + 1, ",", "}")
+                and self.starter_object(self.enclosing[index])
+            )
         if name != "env" or not (self.is_punct(index - 1, "{", ",") and self.is_punct(index + 1, ",", "}")):
             return False
         opener = self.enclosing[index]
-        if opener is None or not self.is_punct(opener, "{") or not self.is_punct(opener - 1, "(", ","):
+        if not self.starter_object(opener) or opener is None:
             return False
         close = self.closing.get(opener)
         if close is None or not self.is_punct(close + 1, ")", ","):
@@ -963,7 +1132,11 @@ class _Classifier:
         if not self.is_punct(after, ",", "}", ")"):
             return False
         if self.is_punct(start - 1, ":"):
-            return self.env_key(start - 2) and self.is_punct(start - 3, "{", ",")
+            return (
+                self.env_key(start - 2)
+                and self.is_punct(start - 3, "{", ",")
+                and self.starter_object(self.enclosing[start])
+            )
         if self.is_punct(start - 1, "..."):
             opener = self.enclosing[start]
             return (
@@ -972,6 +1145,7 @@ class _Classifier:
                 and self.is_punct(opener - 1, ":")
                 and self.env_key(opener - 2)
                 and self.is_punct(opener - 3, "{", ",")
+                and self.starter_object(self.enclosing[opener])
             )
         return False
 

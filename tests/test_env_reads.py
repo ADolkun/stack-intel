@@ -96,7 +96,7 @@ PY_UNSEEN = [
     ("import os\nrun(env=f(os.environ))\n", "uses the whole environment"),
     ("import os\nrun(env=[os.environ])\n", "uses the whole environment"),
     ("import os\nrun(env=dict(A=1, **os.environ))\n", "uses the whole environment"),
-    ("import os\nos.execve('x', [], os.environ)\n", "uses the whole environment"),
+    ("import os\nf('x', [], os.environ)\n", "uses the whole environment"),
     ("import os\nenv = os.environ\nrun(env=env)\n", "uses the whole environment"),
     ("import os\nf = os.getenv\n", "uses getenv as a value"),
     ("import os\nmap(os.getenv, names)\n", "uses getenv as a value"),
@@ -192,12 +192,12 @@ JS_IGNORED = [
     "delete process.env.A;",
     "delete process.env['A'];",
     "process.env.A=1;",
-    "spawn('x', [], { env: process.env });",
-    "spawn('x', [], { cwd: '.', env: process.env, stdio: 'inherit' });",
-    "spawn('x', { env: { ...process.env, A: '1' } });",
-    "spawn('x', { env: { A: '1', ...process.env } });",
-    "spawn('x', { 'env': process.env });",
-    "spawn('x', { env: Bun.env });",
+    "import { spawn, execFile } from 'node:child_process'; spawn('x', [], { env: process.env });",
+    "import { spawn, execFile } from 'node:child_process'; spawn('x', [], { cwd: '.', env: process.env, stdio: 'inherit' });",
+    "import { spawn, execFile } from 'node:child_process'; spawn('x', { env: { ...process.env, A: '1' } });",
+    "import { spawn, execFile } from 'node:child_process'; spawn('x', { env: { A: '1', ...process.env } });",
+    "import { spawn, execFile } from 'node:child_process'; spawn('x', { 'env': process.env });",
+    "import { spawn, execFile } from 'node:child_process'; spawn('x', { env: Bun.env });",
     "const x = typeof process !== 'undefined' && process.argv; process.exit(1);",
     "Bun.serve({}); Bun.file('x');",
     "const s = 'process.env.A'; const t = `process.env.B`; // process.env.C\n/* process.env.D */",
@@ -558,12 +558,12 @@ def test_other_modules_by_name_are_fine(source: str) -> None:
 # ── JavaScript and TypeScript: a copy handed to a child ──────────────────
 
 JS_COPIES = [
-    'const env = { ...process.env };\nspawn("x", [], { env });\n',
-    'const env = { ...process.env, A: "1" };\nspawn("x", [], { env: env });\n',
-    'let childEnv = { ...process.env };\nchildEnv.PATH = "x";\nchildEnv["B"] = "y";\ndelete childEnv.C;\nexecFile("x", { env: childEnv, cwd });\n',
-    'const env: Record<string, string | undefined> = { ...process.env };\nspawn("x", { env });\n',
-    'const env = { ...process.env };\nenv.A = "1";\nspawn("x", { cwd, env }, cb);\nspawn("y", { env });\n',
-    'var env = { ...globalThis.process.env };\nspawn("x", { env });\n',
+    'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", [], { env });\n',
+    'import { spawn, execFile } from "node:child_process"; const env = { ...process.env, A: "1" };\nspawn("x", [], { env: env });\n',
+    'import { spawn, execFile } from "node:child_process"; let childEnv = { ...process.env };\nchildEnv.PATH = "x";\nchildEnv["B"] = "y";\ndelete childEnv.C;\nexecFile("x", { env: childEnv, cwd });\n',
+    'import { spawn, execFile } from "node:child_process"; const env: Record<string, string | undefined> = { ...process.env };\nspawn("x", { env });\n',
+    'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nenv.A = "1";\nspawn("x", { cwd, env }, cb);\nspawn("y", { env });\n',
+    'import { spawn, execFile } from "node:child_process"; var env = { ...globalThis.process.env };\nspawn("x", { env });\n',
 ]
 
 
@@ -575,15 +575,42 @@ def test_a_copy_of_process_env_used_only_for_writes_and_as_a_childs_env_is_a_han
 @pytest.mark.parametrize(
     ("source", "line"),
     [
-        ('const env = { ...process.env };\nspawn("x", { env });\nconsole.log(env.A);\n', 3),
-        ('const env = { ...process.env };\nspawn("x", { env });\nconst a = env["A"];\n', 3),
-        ('const env = { ...process.env };\nspawn("x", { env });\nreturn env;\n', 3),
-        ('const env = { ...process.env };\nspawn("x", { env });\nf(env);\n', 3),
-        ('const env = { ...process.env };\nspawn("x", { env });\nObject.keys(env);\n', 3),
-        ('const env = { ...process.env };\nspawn("x", { env });\nenv.A += "x";\n', 3),
-        ('const env = { ...process.env };\nspawn("x", { env });\nconst { A } = env;\n', 3),
-        ('const env = { ...process.env };\nspawn("x", { env });\nconst x = `${env}`;\n', 3),
-        ('const base = { ...process.env };\nspawn("x", { env: base });\nlog(base);\n', 3),
+        (
+            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nconsole.log(env.A);\n',
+            3,
+        ),
+        (
+            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nconst a = env["A"];\n',
+            3,
+        ),
+        (
+            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nreturn env;\n',
+            3,
+        ),
+        (
+            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nf(env);\n',
+            3,
+        ),
+        (
+            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nObject.keys(env);\n',
+            3,
+        ),
+        (
+            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nenv.A += "x";\n',
+            3,
+        ),
+        (
+            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nconst { A } = env;\n',
+            3,
+        ),
+        (
+            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nconst x = `${env}`;\n',
+            3,
+        ),
+        (
+            'import { spawn, execFile } from "node:child_process"; const base = { ...process.env };\nspawn("x", { env: base });\nlog(base);\n',
+            3,
+        ),
     ],
 )
 def test_any_other_use_of_a_copy_in_javascript_blocks_the_table_at_that_line(source: str, line: int) -> None:
@@ -595,12 +622,12 @@ def test_any_other_use_of_a_copy_in_javascript_blocks_the_table_at_that_line(sou
     [
         "const env = { ...process.env };\n",
         'const env = { ...process.env };\nenv.A = "1";\n',
-        'const env = { ...process.env };\nconst env2 = { ...process.env };\nspawn("x", { env });\n',
-        'const env = { ...process.env };\nfunction f() { const env = {}; }\nspawn("x", { env });\n',
+        'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nconst env2 = { ...process.env };\nspawn("x", { env });\n',
+        'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nfunction f() { const env = {}; }\nspawn("x", { env });\n',
         "const env = { ...process.env };\nconst f = ({ env }) => 1;\n",
-        'const env = { ...process.env };\nfunction g({ env }) { return env; }\nspawn("x", { env });\n',
-        'x = { ...process.env };\nspawn("y", { env: x });\n',
-        'const a = 1\nb = { ...process.env };\nspawn("y", { env: b });\n',
+        'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nfunction g({ env }) { return env; }\nspawn("x", { env });\n',
+        'import { spawn, execFile } from "node:child_process"; x = { ...process.env };\nspawn("y", { env: x });\n',
+        'import { spawn, execFile } from "node:child_process"; const a = 1\nb = { ...process.env };\nspawn("y", { env: b });\n',
     ],
 )
 def test_a_copy_that_is_declared_twice_or_never_handed_on_blocks_the_table_in_javascript(source: str) -> None:
@@ -636,3 +663,171 @@ def test_indexing_a_global_by_another_name_is_fine() -> None:
         )
         == []
     )
+
+
+# ── The callee of an environment hand-off ────────────────────────────────
+
+PY_STARTERS = [
+    "import subprocess\nsubprocess.run(['x'], env=os.environ)\n",
+    "import subprocess\nsubprocess.Popen(['x'], env=os.environ)\n",
+    "import subprocess\nsubprocess.call(['x'], env=os.environ)\n",
+    "import subprocess\nsubprocess.check_call(['x'], env=os.environ)\n",
+    "import subprocess\nsubprocess.check_output(['x'], env=os.environ)\n",
+    "import subprocess as sp\nsp.run(['x'], env=os.environ)\n",
+    "from subprocess import run as go\ngo(['x'], env=os.environ)\n",
+    "import asyncio\nasyncio.create_subprocess_exec('x', env=os.environ)\n",
+    "import asyncio\nasyncio.create_subprocess_shell('x', env=os.environ)\n",
+    "os.execve('x', [], os.environ)\n",
+    "os.execvpe('x', [], os.environ)\n",
+    "os.execle('x', 'a', 'b', os.environ)\n",
+    "os.execlpe('x', 'a', os.environ)\n",
+    "os.spawnve(os.P_WAIT, 'x', [], os.environ)\n",
+    "os.spawnvpe(os.P_WAIT, 'x', [], os.environ)\n",
+    "os.spawnle(os.P_WAIT, 'x', 'a', os.environ)\n",
+    "os.spawnlpe(os.P_WAIT, 'x', 'a', os.environ)\n",
+    "os.posix_spawn('x', [], env=os.environ)\n",
+    "os.posix_spawnp('x', [], os.environ)\n",
+    "from os import execve\nexecve('x', [], os.environ)\n",
+    "import subprocess\nenv = os.environ.copy()\nsubprocess.run(['x'], env=env)\n",
+    "import subprocess\nsubprocess.run(['x'], env={**os.environ, 'A': '1'})\n",
+    "import subprocess\nsubprocess.run(['x'], env=dict(os.environ))\n",
+    "env = os.environ.copy()\nos.execve('x', [], env)\n",
+]
+
+
+@pytest.mark.parametrize("source", PY_STARTERS)
+def test_the_environment_given_to_a_function_that_starts_a_process_is_a_hand_off(source: str) -> None:
+    assert names("a.py", "import os\n" + source) == []
+
+
+PY_NOT_STARTERS = [
+    "f(env=os.environ)\n",
+    "Config(env=os.environ)\n",
+    "import subprocess\nenv = os.environ.copy()\nf(env=env)\n",
+    "import subprocess\nsubprocess.getoutput(os.environ)\n",
+    "os.execve(os.environ, [], {})\n",
+    "os.execve('x', os.environ, [])\n",
+    "os.execle(os.environ, 'a')\n",
+    "def run(*a, env): ...\nrun(['x'], env=os.environ)\n",
+    "import mine\nmine.run(['x'], env=os.environ)\n",
+    "from mine import run\nrun(['x'], env=os.environ)\n",
+    "env = os.environ.copy()\nConfig(env=env)\n",
+    "import subprocess\nclass C:\n    def run(self):\n        self.run(env=os.environ)\n",
+]
+
+
+@pytest.mark.parametrize("source", PY_NOT_STARTERS)
+def test_the_environment_given_to_any_other_callee_blocks_the_table(source: str) -> None:
+    assert unseen("a.py", "import os\n" + source)
+
+
+# ── pytest-mock and os.path.expandvars ───────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def test(mocker):\n    mocker.patch.dict(os.environ, {'A': '1'})\n",
+        "def test(mocker):\n    mocker.patch.dict(os.environ, {'A': '1'}, clear=True)\n",
+        "def test(self):\n    self.mocker.patch.dict(os.environ, A='1')\n",
+        "def test(m):\n    with m.patch.dict(os.environ, {}):\n        pass\n",
+    ],
+)
+def test_patching_the_environment_through_any_receiver_is_a_write(source: str) -> None:
+    assert names("a.py", "import os\n" + source) == []
+
+
+def test_patch_dict_of_another_dictionary_with_the_environment_still_blocks() -> None:
+    assert unseen("a.py", "import os\nmocker.patch.dict(other, os.environ)\n")[0][0] == 2
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ('import os\nos.path.expandvars("$A/${B}")\n', ["A", "B"]),
+        ('import os\nos.path.expandvars("%C%/$D_E")\n', ["C", "D_E"]),
+        ('from os.path import expandvars\nexpandvars("${HOME_DIR}/x")\n', ["HOME_DIR"]),
+        ('import os\nos.path.expandvars(b"$A")\n', ["A"]),
+        ('import ntpath\nntpath.expandvars("%USERPROFILE%")\n', ["USERPROFILE"]),
+        ('import posixpath as pp\npp.expandvars("$A")\n', ["A"]),
+        ('from os import path\npath.expandvars("$A")\n', ["A"]),
+        ('import os\nos.path.expandvars("no variables, 50%")\n', []),
+    ],
+)
+def test_the_names_in_a_literal_expandvars_are_variables_it_reads(source: str, expected: list[str]) -> None:
+    assert names("a.py", source) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import os\nos.path.expandvars(path)\n",
+        "import os\nos.path.expandvars(f'${name}')\n",
+        "import os\nos.path.expandvars('$A' + suffix)\n",
+        "import os\nos.path.expandvars()\n",
+        "import os\nlist(map(os.path.expandvars, paths))\n",
+        "from os.path import expandvars\nx = expandvars\n",
+    ],
+)
+def test_an_expandvars_that_is_not_a_literal_blocks_the_table(source: str) -> None:
+    assert unseen("a.py", source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["import dynaconf\n", "from dynaconf import Dynaconf\nsettings = Dynaconf()\n", "from dynaconf.utils import x\n"],
+)
+def test_dynaconf_blocks_the_table(source: str) -> None:
+    found = unseen("a.py", source)
+    assert "imports dynaconf" in found[0][1]
+
+
+# ── JavaScript and TypeScript: the callee of a hand-off ──────────────────
+
+JS_STARTERS = [
+    'import { spawn } from "node:child_process";\nspawn("x", [], { env: process.env });',
+    'import { spawnSync } from "child_process";\nspawnSync("x", { env: { ...process.env, A: "1" } });',
+    'import { exec, execSync, execFile, execFileSync, fork } from "child_process";\nexec("x", { env: process.env });\nexecSync("x", { env: process.env });\nexecFile("x", [], { env: process.env });\nexecFileSync("x", { env: process.env });\nfork("m", [], { env: process.env });',
+    'import * as cp from "node:child_process";\ncp.spawn("x", { env: process.env });',
+    'import cp from "child_process";\ncp.execSync("x", { env: process.env });',
+    'const cp = require("child_process");\ncp.spawn("x", { env: process.env });',
+    'const { spawn: run } = require("node:child_process");\nrun("x", { env: process.env });',
+    'const { exec } = require("child_process");\nexec("x", { env: process.env });',
+    'import { execa, execaSync } from "execa";\nawait execa("x", [], { env: process.env });\nexecaSync("x", { env: process.env });',
+    'import execa from "execa";\nawait execa("x", { env: process.env });',
+    'const { execa } = require("execa");\nexeca("x", { env: process.env });',
+    'Bun.spawn(["x"], { env: process.env });',
+    'Bun.spawnSync({ cmd: ["x"], env: { ...process.env, A: "1" } });',
+    'const env = { ...process.env };\nimport { spawn } from "child_process";\nspawn("x", { env });',
+    'import { spawn } from "child_process";\nconst env = { ...process.env };\nspawn("x", [], { cwd, env: env });',
+]
+
+
+@pytest.mark.parametrize("source", JS_STARTERS)
+def test_the_environment_given_to_a_function_that_starts_a_process_is_a_hand_off_in_javascript(source: str) -> None:
+    assert names("a.ts", source) == []
+
+
+JS_NOT_STARTERS = [
+    "new Config({ env: process.env });",
+    "const c = new Config({ env: process.env });",
+    'spawn("x", { env: process.env });',
+    'import { spawn } from "./mine";\nspawn("x", { env: process.env });',
+    'import { spawn } from "child_process";\nother.spawn("x", { env: process.env });',
+    'import { spawn } from "child_process";\nspawn.call(null, "x", { env: process.env });',
+    'import { spawn } from "child_process";\nlog(spawn, { env: process.env });',
+    'import { kill } from "child_process";\nkill("x", { env: process.env });',
+    'import cp from "child_process";\ncp.kill({ env: process.env });',
+    'import { spawn } from "child_process";\nconst env = { ...process.env };\nconfigure({ env });',
+    'import { spawn } from "child_process";\nconst env = { ...process.env };\nconst f = spawn(({ env }) => 1);',
+    'import { execa } from "other";\nexeca("x", { env: process.env });',
+    "foo.Bun.spawn({ env: process.env });",
+    'new Config({ env: { ...process.env, A: "1" } });',
+    'import { spawn } from "child_process";\nconst base = { ...process.env };\nnew Config({ env: base });',
+    "Bun.file({ env: process.env });",
+]
+
+
+@pytest.mark.parametrize("source", JS_NOT_STARTERS)
+def test_the_environment_given_to_any_other_callee_blocks_the_table_in_javascript(source: str) -> None:
+    assert unseen("a.ts", source)
