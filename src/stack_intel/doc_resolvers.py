@@ -31,6 +31,7 @@ from stack_intel.doc_claims import (
     STRONG_FORMS,
     Prose,
     calls_at_import,
+    command_doubt,
     history_doc,
     holds_word,
     implicit_member,
@@ -2158,9 +2159,9 @@ class CommandResolver:
 
     def _not_a_statement(self, prose: Prose) -> str | None:
         """Why the sentence of a command does not tell the reader to run it here: a doubt word
-        (a condition, an example, a denial, a past or another repository) or a link to another
-        repository."""
-        if (word := sentence_doubt(prose.sentence)) is not None:
+        (a condition on the makefile existing, an example, a denial of the command, the past or
+        another project; ``doc_claims.command_doubt``) or a link to another repository."""
+        if (word := command_doubt(prose.sentence)) is not None:
             return f"the sentence says {word!r}: it may not tell the reader to run this here"
         if other_repository("", prose.links, self.remotes):
             return "the sentence links to another repository"

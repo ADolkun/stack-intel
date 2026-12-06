@@ -216,7 +216,7 @@ def test_a_uninitialized_submodule_may_hold_the_makefile(tmp_path: Path) -> None
         "Run the checks (e.g. `make lint`).",
         "Targets such as `make lint` exist in some projects.",
         "When there is a Makefile run `make lint`.",
-        "Unless a Makefile is missing, use `make lint`.",
+        "Unless there is a Makefile, use `make lint`.",
         "There is no Makefile here, so do not run `make lint`.",
         "[infra](https://github.com/acme/infra): `make lint`",
         "Which one: `make lint`?",
@@ -229,6 +229,64 @@ def test_a_make_command_in_a_sentence_that_is_no_instruction_for_here_is_not_che
 
 
 @pytest.mark.parametrize(
+    "doc",
+    [
+        "Run `make lint` before committing.",
+        "You must run `make test` after every change.",
+        "Always run `make lint` first.",
+        "You should run `make lint`, and it will check the code.",
+        "If tests fail, run `make lint`.",
+        "When you change the API, run `make gen`.",
+        "In this repository, run `make lint`.",
+    ],
+)
+def test_time_and_obligation_words_and_other_conditions_leave_a_make_instruction_missing(
+    tmp_path: Path, doc: str
+) -> None:
+    ((_, status, _),) = commands(tmp_path, doc + "\n")
+    assert status == "missing"
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        "If the project has a Makefile, run `make lint`.",
+        "When there is a Makefile, run `make lint`.",
+        "If a Makefile exists, run `make lint`.",
+        "Run `make lint` if any.",
+        "Run `make lint` where available.",
+        "When make is installed, run `make lint`.",
+        "For example, run `make lint`.",
+        "For instance `make lint` runs the linters.",
+        "A sample `make lint` run.",
+        "Don't run `make lint`.",
+        "Do not run `make lint`.",
+        "Never run `make lint` here.",
+        "Avoid `make lint`.",
+        "Use `npm test` instead of `make lint`.",
+        "Use `npm test` rather than `make lint`.",
+        "In the infra repository, run `make deploy`.",
+        "In the other project, run `make deploy`.",
+        "[infra](https://github.com/acme/infra): `make deploy`",
+        "We used to run `make lint`.",
+        "Formerly `make lint` did it.",
+        "Previously you ran `make lint`.",
+        "`make lint` no longer works.",
+        "The old `make lint` target.",
+    ],
+)
+def test_each_doubt_of_a_make_command_makes_it_not_checked(tmp_path: Path, doc: str) -> None:
+    ((_, status, detail),) = [c for c in commands(tmp_path, doc + "\n") if c[0].startswith("make")]
+    assert status == "not_checked"
+    assert "the sentence" in (detail or "")
+
+
+def test_a_negation_after_the_command_is_not_a_negation_of_it(tmp_path: Path) -> None:
+    ((_, status, _),) = commands(tmp_path, "Run `make lint`, not by hand.\n")
+    assert status == "missing"
+
+
+@pytest.mark.parametrize(
     ("intro", "expected"),
     [
         ("If you have a Makefile:", "not_checked"),
@@ -236,6 +294,8 @@ def test_a_make_command_in_a_sentence_that_is_no_instruction_for_here_is_not_che
         ("For example:", "not_checked"),
         ("[infra](https://github.com/acme/infra):", "not_checked"),
         ("Run the linters:", "missing"),
+        ("Before pushing, run:", "missing"),
+        ("You must run this after every change:", "missing"),
         ("", "missing"),
     ],
 )

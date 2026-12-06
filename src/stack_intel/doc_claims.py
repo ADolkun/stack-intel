@@ -228,6 +228,52 @@ def sentence_doubt(sentence: str) -> str | None:
     return None
 
 
+# ── Cues that a sentence is no instruction to run a command here ─────────
+
+_TOOLING_CONDITION_RE = re.compile(
+    r"\b(?:if|when|whenever|unless)\b(?:\W+[\w'-]+){0,4}?\W+(?:has|have|had|there is|there's|there are|exists?|available|present"
+    r"|uses|installed|provides|defines|ships|contains)\b|\bif any\b|\bwhere (?:available|present)\b"
+)
+_EXAMPLE_RE = re.compile(r"\bfor (?:example|instance)\b|\be\.g\b|\bsuch as\b|\bsamples?\b")
+_NEGATION_RE = re.compile(r"\b(?:do not|never|avoid|instead of|rather than|not)\b|n't\b")
+_COMMAND_SPAN_RE = re.compile(r"`[^`]*\b(?:g?make)\b[^`]*`")
+_COMMAND_HISTORY_RE = re.compile(r"\bused to\b|\bformerly\b|\bpreviously\b|\bno longer\b|\bold\b")
+_PROJECT_NOUN = r"(?:repository|repo|repos|repositories|project|projects|monorepo|checkout|submodule)"
+_OTHER_PROJECT_RE = re.compile(
+    rf"\b(?:upstream|downstream|sibling|other|another|external|vendored|forks?|forked|remote|third-party)\b(?:[ -][\w'-]+){{0,2}} {_PROJECT_NOUN}\b"
+    rf"|\bin the (?P<name>(?:[\w'-]+ ){{1,3}}){_PROJECT_NOUN}\b"
+)
+_THIS_PROJECT = frozenset({"this", "our", "current", "same", "root", "main", "whole", "entire", "your", "my"})
+
+
+def command_doubt(sentence: str) -> str | None:
+    """The cue that the sentence of a ``make`` command does not tell the reader to run it in this
+    repository: a condition on the makefile or the tooling existing (``if the project has a
+    Makefile``, ``if any``), an example, a negation before the command (``do not``, ``instead of``),
+    another project (``in the infra repository``), a question or the past (``used to``, ``no longer``).
+    A condition on anything else (``if tests fail``) and time or obligation words (``before``,
+    ``must``, ``always``) do not count. None for a plain instruction."""
+    flat = sentence.replace("\u2019", "'")
+    if "?" in flat:
+        return "a question"
+    command = _COMMAND_SPAN_RE.search(flat)
+    plain = _CODE_SPAN_RE.sub(" ", flat).lower()
+    before = _CODE_SPAN_RE.sub(" ", flat[: command.start()] if command else flat).lower()
+    for pattern, text in (
+        (_TOOLING_CONDITION_RE, plain),
+        (_EXAMPLE_RE, plain),
+        (_NEGATION_RE, before),
+        (_COMMAND_HISTORY_RE, plain),
+    ):
+        if (match := pattern.search(text)) is not None:
+            return match.group(0)
+    for match in _OTHER_PROJECT_RE.finditer(plain):
+        owner = (match.group("name") or "").split() if "name" in match.groupdict() else []
+        if not owner or not set(owner) <= _THIS_PROJECT:
+            return match.group(0)
+    return None
+
+
 _ALTERNATIVES = frozenset({"either", "depending", "depends", "alternatively", "varies"})
 
 
