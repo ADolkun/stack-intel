@@ -564,7 +564,7 @@ _PROTOTYPE = frozenset(
         "__proto__",
     }
 )
-_SCRIPT_BLOCK = re.compile(r"<script\b[^>]*>(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
+_SCRIPT_BLOCK = re.compile(r"<script\b[^>]*>(.*?)</script\b[^>]*>", re.IGNORECASE | re.DOTALL)
 _MARKUP_SOURCE = re.compile(r"process\s*\??\.\s*env\b|Bun\s*\??\.\s*env\b|import\s*\.\s*meta\s*\.\s*env\b")
 
 

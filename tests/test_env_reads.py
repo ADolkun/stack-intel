@@ -293,6 +293,14 @@ def test_the_script_blocks_of_a_vue_or_svelte_file_are_read() -> None:
     assert names("a.svelte", "<script>\n  const a = import.meta.env.B;\n</script>\n<p>x</p>\n") == ["B"]
 
 
+@pytest.mark.parametrize("end", ["</script>", "</SCRIPT >", "</script\t\n bar>"])
+def test_a_script_block_ends_at_any_end_tag_html_accepts(end: str) -> None:
+    source = f"<script>\nconst a = process.env.A\n{end}\n<p>{{process.env.B}}</p>\n"
+    found = read("a.svelte", source)
+    assert sorted(found.names) == ["A"]
+    assert [line for line, _ in found.unseen] == [source.count("\n", 0, source.index("<p>")) + 1]
+
+
 def test_the_frontmatter_and_the_scripts_of_an_astro_file_are_read() -> None:
     source = "---\nconst a = import.meta.env.A;\n---\n<h1>x</h1>\n<script>\n  const b = process.env.B;\n</script>\n"
     assert names("a.astro", source) == ["A", "B"]
