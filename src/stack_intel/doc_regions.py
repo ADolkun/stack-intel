@@ -100,9 +100,11 @@ KINDS: dict[str, Kind] = {
 @dataclass(frozen=True)
 class Unavailable:
     """What a generator answers when what it reads is incomplete: ``reason`` completes
-    "not generated: ..." and says what to do about it."""
+    "not generated: ..." and says what to do about it. ``failed`` is for an analysis that raised,
+    which ``doc-sync`` reports as a failure, unlike an input that is incomplete by nature."""
 
     reason: str
+    failed: bool = False
 
 
 @dataclass(frozen=True)

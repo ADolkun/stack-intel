@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+import shlex
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,9 +43,9 @@ from stack_intel.doc_rules import FrontendPage
 from stack_intel.file_reads import read_regular_file
 from stack_intel.make_targets import MAKEFILE_NAMES, read_make_targets
 from stack_intel.package_manifest import ordered_scripts, package_manager_field
-from stack_intel.problems import BACKEND_ROUTE_GAP_KINDS, PREFIXED_KINDS
+from stack_intel.problems import BACKEND_ROUTE_GAP_KINDS, PREFIXED_KINDS, Problem
 from stack_intel.repo_files import RepoFiles
-from stack_intel.settings_class import SettingsClasses
+from stack_intel.settings_class import COMPUTED, REQUIRED, SettingsClasses
 
 # Kinds the route analysis reports that leave every listed route where it is.
 _KEEPS_ROUTES = frozenset({"mount_shadows_route"})
@@ -58,14 +59,17 @@ _LOCKFILES = {
 }
 _PACKAGE_MANAGERS = frozenset({"npm", "pnpm", "yarn", "bun"})
 _REASONS_SHOWN = 3
+_CHARACTER_REFERENCE = re.compile(r"&(?=(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);)")
 
 
 @dataclass(frozen=True)
 class Sources:
     """What the generators read, as one report holds it. ``routes`` are the backend routes of the
     analysis (tracked files only) and ``route_gaps`` the limitations and diagnostics that can hide, move or change
-    one; ``pages`` are the frontend's pages, ``pages_kind`` its ``[frontend.pages] kind`` (None
-    without ``[frontend]``); ``import_roots`` are the directories an absolute import resolves from."""
+    one, or ``routes_error`` when that analysis raised; ``pages`` are the frontend's pages with the
+    ``page_problems`` and ``page_skipped`` that say what the reader could not list, ``pages_kind``
+    its ``[frontend.pages] kind`` (None without ``[frontend]``); ``import_roots`` are the directories
+    an absolute import resolves from."""
 
     root: Path
     files: RepoFiles
@@ -73,16 +77,26 @@ class Sources:
     backend_configured: bool = True
     routes: tuple[RouteRow, ...] = ()
     route_gaps: tuple[Mapping[str, Any], ...] = ()
+    routes_error: str | None = None
     pages: tuple[FrontendPage, ...] = ()
     pages_available: bool = True
     pages_kind: str | None = None
+    page_problems: tuple[Problem, ...] = ()
+    page_skipped: tuple[str, ...] = ()
 
 
 def generate(region: Region, sources: Sources) -> str | Unavailable:
     """The body of ``region`` (a region of a kind this module generates), lines joined with ``\\n``,
     with one blank line inside each marker."""
     body = _GENERATORS[region.kind](options(region.args), sources)
-    return body if isinstance(body, Unavailable) else f"\n{body}\n"
+    if isinstance(body, Unavailable):
+        return body
+    try:
+        body.encode("utf-8")
+    except UnicodeEncodeError:
+        # A name written as an escape in the code (`"\ud800"`) is a lone surrogate, which no file can hold.
+        return Unavailable("the text holds a character that cannot be written as UTF-8; find it in the code it reads")
+    return f"\n{body}\n"
 
 
 # ── Escaping ─────────────────────────────────────────────────────────────
@@ -103,8 +117,9 @@ def cell(text: str) -> str:
 
 
 def prose(text: str) -> str:
-    """A definition's own sentence as one line of Markdown that cannot open a comment or a tag."""
-    return " ".join(text.split()).replace("<", "&lt;")
+    """A definition's own sentence as one line of Markdown that cannot open a comment or a tag
+    or turn an ``&name;`` into a character."""
+    return _CHARACTER_REFERENCE.sub("&amp;", " ".join(text.split())).replace("<", "&lt;")
 
 
 def _table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
@@ -132,19 +147,24 @@ def _under(path: str, prefix: str | None) -> bool:
 
 def _blocks(gap: Mapping[str, Any], prefix: str | None) -> bool:
     kind = gap.get("kind")
-    if kind in _KEEPS_ROUTES or kind not in BACKEND_ROUTE_GAP_KINDS:
+    if kind in _KEEPS_ROUTES or kind not in BACKEND_ROUTE_GAP_KINDS or gap.get("static_files") is True:
         return False
     named = gap.get("prefix") if kind in PREFIXED_KINDS else None
     return prefix is None or not isinstance(named, str) or _overlaps(prefix, named)
 
 
+def _listed(items: Sequence[str]) -> str:
+    more = f" and {len(items) - _REASONS_SHOWN} more" if len(items) > _REASONS_SHOWN else ""
+    return ", ".join(items[:_REASONS_SHOWN]) + more
+
+
 def _gap_text(gaps: Sequence[Mapping[str, Any]]) -> str:
-    shown = [
-        f"{gap.get('kind')} at {gap.get('file')}:{gap.get('line')}" if gap.get("line") else f"{gap.get('kind')}"
-        for gap in gaps[:_REASONS_SHOWN]
-    ]
-    more = f" and {len(gaps) - _REASONS_SHOWN} more" if len(gaps) > _REASONS_SHOWN else ""
-    return ", ".join(shown) + more
+    return _listed(
+        [
+            f"{gap.get('kind')} at {gap.get('file')}:{gap.get('line')}" if gap.get("line") else f"{gap.get('kind')}"
+            for gap in gaps
+        ]
+    )
 
 
 def routes(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
@@ -153,6 +173,8 @@ def routes(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
         return _pages(prefix, sources)
     if not sources.backend_configured:
         return Unavailable("the config has no [backend] table, so no routes are analyzed; add [backend]")
+    if sources.routes_error is not None:
+        return Unavailable(f"the route analysis failed: {sources.routes_error}", failed=True)
     blocking = sorted(
         (gap for gap in sources.route_gaps if _blocks(gap, prefix)),
         key=lambda gap: (str(gap.get("file")), gap.get("line") or 0, str(gap.get("kind"))),
@@ -174,12 +196,28 @@ def routes(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
     )
 
 
+def _problem_text(problem: Problem) -> str:
+    where = (
+        f" at {problem.file}:{problem.line}"
+        if problem.file and problem.line
+        else f" at {problem.file}"
+        if problem.file
+        else ""
+    )
+    return f"{problem.kind}{where}"
+
+
 def _pages(prefix: str | None, sources: Sources) -> str | Unavailable:
     if sources.pages_kind is None:
         return Unavailable("the config has no [frontend] table, so there are no pages to list; add [frontend]")
     if sources.pages_kind == "none":
         return Unavailable(
             "[frontend.pages] kind is `none`, so the pages are not read; set it to next-app or react-router"
+        )
+    gaps = sorted(_problem_text(problem) for problem in sources.page_problems) + sorted(sources.page_skipped)
+    if gaps:
+        return Unavailable(
+            f"the frontend's pages cannot all be listed ({_listed(gaps)}); fix them or narrow the region with prefix="
         )
     if not sources.pages_available:
         return Unavailable("the frontend's pages could not be read (see the limitation doc-check prints)")
@@ -200,9 +238,13 @@ def commands(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
         data = read_regular_file(sources.root / rel, sources.root)
     except OSError as exc:
         return Unavailable(f"{rel} could not be read ({exc.strerror or type(exc).__name__})")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return Unavailable(f"{rel} is not UTF-8")
     name = posixpath.basename(rel)
     if name in MAKEFILE_NAMES:
-        result = _make(rel, data)
+        result = _make(rel, text)
     elif name == "package.json":
         result = _package(rel, data, sources)
     elif mise_tasks.config_file(rel) is not None:
@@ -213,7 +255,7 @@ def commands(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
         return result
     prefix, targets = result
     directory = posixpath.dirname(rel)
-    lead = f"cd {directory} && " if directory else ""
+    lead = f"cd {shlex.quote(directory)} && " if directory else ""
     lines = [
         f"- {code_span(lead + prefix + target.name)}" + (f": {prose(target.description)}" if target.description else "")
         for target in targets
@@ -222,8 +264,8 @@ def commands(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
     return "\n".join(lines) if lines else Unavailable(f"{rel} defines no public commands")
 
 
-def _make(rel: str, data: bytes) -> tuple[str, list[Target]] | Unavailable:
-    read = read_make_targets(data.decode("utf-8", "surrogateescape"))
+def _make(rel: str, text: str) -> tuple[str, list[Target]] | Unavailable:
+    read = read_make_targets(text)
     if read.opaque is not None:
         return Unavailable(f"{rel} {read.opaque}, so its targets may not all be listed")
     return "make ", list(read.ordered)
@@ -236,21 +278,48 @@ def _package(rel: str, data: bytes, sources: Sources) -> tuple[str, list[Target]
         return Unavailable(scripts.reason)
     if isinstance(declared, Unreadable):
         return Unavailable(declared.reason)
-    directory = posixpath.dirname(rel)
-    manager = declared
-    if manager is None:
+    manager = _manager(rel, declared, sources)
+    return manager if isinstance(manager, Unavailable) else (f"{manager} run ", scripts)
+
+
+def _manager(rel: str, declared: str | None, sources: Sources) -> str | Unavailable:
+    """The package manager of ``rel``: the ``packageManager`` field or the one lockfile of its own
+    directory, else of the nearest directory above it (a workspace package) that has either."""
+    start = directory = posixpath.dirname(rel)
+    while True:
+        field = declared
+        if directory != start:
+            manifest = posixpath.join(directory, "package.json")
+            field = None
+            if manifest in sources.files.tracked and manifest in sources.files.files:
+                try:
+                    field = package_manager_field(manifest, read_regular_file(sources.root / manifest, sources.root))
+                except OSError as exc:
+                    return Unavailable(f"{manifest} could not be read ({exc.strerror or type(exc).__name__})")
+                if isinstance(field, Unreadable):
+                    return Unavailable(field.reason)
+        if field is not None:
+            return field if field in _PACKAGE_MANAGERS else _no_manager(rel)
         locks = {
             _LOCKFILES[posixpath.basename(path)]
             for path in sources.files.tracked
             if posixpath.dirname(path) == directory and posixpath.basename(path) in _LOCKFILES
         }
-        manager = next(iter(locks)) if len(locks) == 1 else None
-    if manager not in _PACKAGE_MANAGERS:
-        return Unavailable(
-            f'{rel} does not say which package manager runs its scripts; set "packageManager" in it '
-            "(`bun@1.4.5`, `npm@11`, `pnpm@10`, `yarn@4`), or keep one lockfile beside it"
-        )
-    return f"{manager} run ", scripts
+        if len(locks) > 1:
+            where = directory or "the repository root"
+            return Unavailable(f"{where} holds lockfiles of {' and '.join(sorted(locks))}, so {rel} may run on either")
+        if locks:
+            return next(iter(locks))
+        if not directory:
+            return _no_manager(rel)
+        directory = posixpath.dirname(directory)
+
+
+def _no_manager(rel: str) -> Unavailable:
+    return Unavailable(
+        f'{rel} does not say which package manager runs its scripts; set "packageManager" in it or in a package.json '
+        "above it (`bun@1.4.5`, `npm@11`, `pnpm@10`, `yarn@4`), or keep one lockfile beside it"
+    )
 
 
 def _mise(rel: str, data: bytes, sources: Sources) -> tuple[str, list[Target]] | Unavailable:
@@ -282,7 +351,7 @@ def settings(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
             (
                 cell(setting.variable),
                 cell(setting.type),
-                setting.default if setting.default.startswith("(") else cell(setting.default),
+                setting.default if setting.default in (REQUIRED, COMPUTED) else cell(setting.default),
             )
             for setting in found
         ],
@@ -297,22 +366,27 @@ def env(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
     prefix = None if under is None else posixpath.normpath(under).rstrip("/") + "/"
     read_in: dict[str, set[str]] = {}
     unseen: list[str] = []
-    for rel in sorted(sources.files.tracked & sources.files.files):
-        if not env_reads.is_scanned(rel) or (prefix is not None and not rel.startswith(prefix)):
-            continue
+    scanned = [
+        rel
+        for rel in sorted(sources.files.tracked & sources.files.files)
+        if env_reads.is_scanned(rel) and (prefix is None or rel.startswith(prefix))
+    ]
+    contents: dict[str, bytes] = {}
+    for rel in scanned:
         try:
             data = read_regular_file(sources.root / rel, sources.root)
         except OSError as exc:
             unseen.append(f"{rel} could not be read ({exc.strerror or type(exc).__name__})")
             continue
+        contents[rel] = data
         reads = env_reads.env_reads(rel, data)
         for name in reads.names:
             read_in.setdefault(name, set()).add(rel)
         unseen.extend(f"{rel}:{line} {why}" for line, why in reads.unseen)
+    unseen.extend(_settings_reads(sources, contents, read_in))
     if unseen:
-        more = f" and {len(unseen) - _REASONS_SHOWN} more" if len(unseen) > _REASONS_SHOWN else ""
         return Unavailable(
-            f"the table would leave out reads it cannot name ({'; '.join(unseen[:_REASONS_SHOWN])}{more}); "
+            f"the table would leave out reads it cannot name ({_listed(unseen)}); "
             "narrow the region with under=<directory>, or name the variable in a literal"
         )
     if not read_in:
@@ -321,6 +395,37 @@ def env(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
         ("Variable", "Read in"),
         [(cell(name), ", ".join(cell(rel) for rel in sorted(read_in[name]))) for name in sorted(read_in)],
     )
+
+
+def _settings_reads(sources: Sources, contents: Mapping[str, bytes], read_in: dict[str, set[str]]) -> list[str]:
+    """Adds the variables of the pydantic-settings classes of the Python files in ``contents`` to
+    ``read_in``, with the file that defines each; what stops a class from being read is returned."""
+    classes = SettingsClasses(sources.root, sources.files.tracked, sources.import_roots)
+    pending = [rel for rel in contents if rel.endswith(".py")]
+    known: list[bytes] = []
+    problems: list[str] = []
+    progress = True
+    while progress:
+        progress = False
+        for rel in list(pending):
+            data = contents[rel]
+            if b"BaseSettings" not in data and not any(name in data for name in known):
+                continue
+            pending.remove(rel)
+            found = classes.declared(rel)
+            if isinstance(found, Unavailable):
+                problems.append(f"{rel} {found.reason}")
+                continue
+            known.extend(name.encode() for name in found)
+            progress = progress or bool(found)
+            for name in found:
+                read = classes.read(f"{classes.module_of(rel)}:{name}")
+                if isinstance(read, Unavailable):
+                    problems.append(f"{rel} {read.reason}")
+                    continue
+                for setting in read:
+                    read_in.setdefault(setting.variable, set()).add(rel)
+    return problems
 
 
 _GENERATORS: Mapping[str, Callable[[Mapping[str, str], Sources], str | Unavailable]] = {

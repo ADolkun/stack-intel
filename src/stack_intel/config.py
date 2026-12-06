@@ -23,7 +23,7 @@ _RENAME_HINT = (
     ".stack-intel/ and the CODE_INTEL_* environment variables to STACK_INTEL_*"
 )
 
-DOC_CHECKS: tuple[str, ...] = ("links", "paths", "routes", "symbols", "commands", "regions")
+DOC_CHECKS: tuple[str, ...] = ("links", "paths", "routes", "symbols", "commands")
 REFERENCE_KINDS: tuple[str, ...] = ("link", "path", "route", "symbol", "command", "file_claim")
 PageKind = Literal["next-app", "react-router", "none"]
 PAGE_KINDS: tuple[PageKind, ...] = ("next-app", "react-router", "none")

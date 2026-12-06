@@ -33,6 +33,17 @@ from stack_intel.py_sources import bound_name, resolve_relative
 
 _SETTINGS_MODULES = frozenset({"pydantic_settings", "pydantic"})
 _MAX_DEPTH = 8
+# model_config keys that add or rename the names a class reads, which a table of its fields would not show.
+_NAME_CONFIG = frozenset(
+    {
+        "alias_generator",
+        "env_nested_delimiter",
+        "env_nested_max_split",
+        "env_prefix_target",
+        "populate_by_name",
+        "validate_by_name",
+    }
+)
 REQUIRED = "(required)"
 COMPUTED = "(computed)"
 
@@ -61,7 +72,9 @@ class _Stop(Exception):
 
 @dataclass(frozen=True)
 class _Class:
-    fields: dict[str, tuple[str, str, str | None]]  # name -> (type, default, literal variable name or None)
+    fields: dict[
+        str, tuple[str, str, tuple[str, ...] | None]
+    ]  # name -> (type, default, literal variable names or None)
     config: dict[str, object]
 
 
@@ -80,15 +93,73 @@ class SettingsClasses:
             found = self._class(module, name, frozenset(), 0)
         except _Stop as stop:
             return Unavailable(stop.reason)
+        if renaming := sorted(_NAME_CONFIG & found.config.keys()):
+            return Unavailable(
+                f"{spec} sets {renaming[0]} in its model_config, which changes the names it reads beyond its fields"
+            )
         prefix = found.config.get("env_prefix", "")
         sensitive = found.config.get("case_sensitive") is True
         settings = []
-        for field_name, (annotation, default, alias) in found.fields.items():
-            variable = alias if alias is not None else f"{prefix}{field_name}"
-            settings.append(Setting(variable if sensitive else variable.upper(), annotation, default))
+        for field_name, (annotation, default, aliases) in found.fields.items():
+            for variable in aliases if aliases is not None else (f"{prefix}{field_name}",):
+                settings.append(Setting(variable if sensitive else variable.upper(), annotation, default))
         if not settings:
             return Unavailable(f"{spec} has no fields")
         return settings
+
+    def module_of(self, rel: str) -> str | None:
+        """The module a tracked ``.py`` file is imported as from its longest import root, None under none."""
+        roots = [root for root in self.roots if not root or rel.startswith(f"{root}/")]
+        if not roots:
+            return None
+        root = max(roots, key=len)
+        path = rel[len(root) + 1 :] if root else rel
+        return path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+
+    def declared(self, rel: str) -> list[str] | Unavailable:
+        """The top-level classes of the tracked file ``rel`` that derive from ``BaseSettings`` through
+        classes this reader can follow; a base it cannot follow is not a settings class, and
+        ``Unavailable`` says the file itself cannot be read."""
+        module = self.module_of(rel)
+        if module is None:
+            return Unavailable(f"{rel} is not under an import root, so its settings classes cannot be found")
+        try:
+            where = self._module(module)
+            return [
+                node.name
+                for node in where.tree.body
+                if isinstance(node, ast.ClassDef) and self._derives(where, node, frozenset(), 0)
+            ]
+        except _Stop as stop:
+            return Unavailable(stop.reason)
+
+    def _derives(self, where: _Located, node: ast.ClassDef, seen: frozenset[tuple[str, str]], depth: int) -> bool:
+        if depth > _MAX_DEPTH or (where.module, node.name) in seen:
+            return False
+        seen = seen | {(where.module, node.name)}
+        imports = _imports(where)
+        for base in node.bases:
+            if isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name) and base.attr == "BaseSettings":
+                if imports.get(base.value.id) in _SETTINGS_MODULES:
+                    return True
+            elif isinstance(base, ast.Name):
+                source = imports.get(base.id)
+                if isinstance(source, tuple):
+                    origin, original = source
+                    if original == "BaseSettings" and origin in _SETTINGS_MODULES:
+                        return True
+                    try:
+                        found, name = self._module(origin), original
+                    except _Stop:
+                        continue
+                elif source is None:
+                    found, name = where, base.id
+                else:
+                    continue
+                parent = next((n for n in found.tree.body if isinstance(n, ast.ClassDef) and n.name == name), None)
+                if parent is not None and self._derives(found, parent, seen, depth + 1):
+                    return True
+        return False
 
     def _module(self, module: str) -> _Located:
         if module in self._modules:
@@ -129,7 +200,7 @@ class SettingsClasses:
             raise _Stop(f"{name} in {where.rel} has a decorator or class keyword, which may change its fields")
         if _assigned_elsewhere(where.tree, name):
             raise _Stop(f"{where.rel} assigns to attributes of {name} outside its body")
-        fields: dict[str, tuple[str, str, str | None]] = {}
+        fields: dict[str, tuple[str, str, tuple[str, ...] | None]] = {}
         config: dict[str, object] = {}
         for base in reversed(node.bases):
             inherited = self._base(where, base, seen | {(module, name)}, depth)
@@ -223,11 +294,15 @@ def _statement(
     where: _Located,
     owner: str,
     statement: ast.stmt,
-    fields: dict[str, tuple[str, str, str | None]],
+    fields: dict[str, tuple[str, str, tuple[str, ...] | None]],
     config: dict[str, object],
 ) -> None:
     if isinstance(statement, ast.ClassDef) and statement.name == "Config":
         raise _Stop(f"{owner} in {where.rel} has an inner Config class; use a literal model_config")
+    if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and statement.name == "settings_customise_sources":
+        raise _Stop(
+            f"{owner} in {where.rel} defines settings_customise_sources, which may change where values come from"
+        )
     if isinstance(statement, ast.If | ast.Try | ast.For | ast.While | ast.With | ast.Match):
         if any(isinstance(n, ast.AnnAssign) for n in ast.walk(statement)):
             raise _Stop(f"{owner} in {where.rel} declares fields under a condition or loop")
@@ -248,11 +323,11 @@ def _statement(
     if name.startswith("_") or _is_class_var(statement.annotation):
         return
     _check_annotated(where, owner, name, statement.annotation)
-    alias = None
+    aliases = None
     default = REQUIRED
     if statement.value is not None:
-        default, alias = _default(where, owner, name, statement.value)
-    fields[name] = (_text(where, statement.annotation), default, alias)
+        default, aliases = _default(where, owner, name, statement.value)
+    fields[name] = (_text(where, statement.annotation), default, aliases)
 
 
 def _is_class_var(annotation: ast.expr) -> bool:
@@ -294,11 +369,12 @@ def _literal(node: ast.expr) -> object:
         return _NOT_LITERAL
 
 
-def _default(where: _Located, owner: str, name: str, value: ast.expr) -> tuple[str, str | None]:
+def _default(where: _Located, owner: str, name: str, value: ast.expr) -> tuple[str, tuple[str, ...] | None]:
     if not (isinstance(value, ast.Call) and _call_name(value) == "Field"):
         return (_text(where, value) if _literal(value) is not _NOT_LITERAL else COMPUTED), None
-    alias = None
     default = REQUIRED
+    alias: tuple[str, ...] | None = None
+    validation: tuple[str, ...] | None = None
     if value.args:
         first = value.args[0]
         default = REQUIRED if isinstance(first, ast.Constant) and first.value is ... else _shown(where, first)
@@ -313,12 +389,25 @@ def _default(where: _Located, owner: str, name: str, value: ast.expr) -> tuple[s
             )
         elif keyword.arg == "default_factory":
             default = COMPUTED
-        elif keyword.arg in ("alias", "validation_alias", "env"):
-            literal = _literal(keyword.value)
-            if not isinstance(literal, str):
-                raise _Stop(f"{owner}.{name} in {where.rel} has a {keyword.arg} that is not a string literal")
-            alias = literal
-    return default, alias
+        elif keyword.arg == "alias":
+            alias = _alias_names(where, owner, name, keyword.arg, keyword.value)
+        elif keyword.arg == "validation_alias":
+            validation = _alias_names(where, owner, name, keyword.arg, keyword.value)
+        elif keyword.arg == "env":
+            raise _Stop(f"{owner}.{name} in {where.rel} sets env=, which pydantic-settings 1 reads and 2 ignores")
+    return default, validation if validation is not None else alias
+
+
+def _alias_names(where: _Located, owner: str, name: str, key: str, value: ast.expr) -> tuple[str, ...]:
+    """The names an alias argument reads: a string, or an ``AliasChoices`` of strings."""
+    literal = _literal(value)
+    if isinstance(literal, str):
+        return (literal,)
+    if isinstance(value, ast.Call) and _call_name(value) == "AliasChoices" and key == "validation_alias":
+        choices = [_literal(arg) for arg in value.args]
+        if choices and not value.keywords and all(isinstance(choice, str) for choice in choices):
+            return tuple(str(choice) for choice in choices)
+    raise _Stop(f"{owner}.{name} in {where.rel} has {key}= that is not a string or an AliasChoices of strings")
 
 
 def _shown(where: _Located, node: ast.expr) -> str:
@@ -341,7 +430,9 @@ def _model_config(where: _Located, owner: str, value: ast.expr) -> dict[str, obj
         raise _Stop(f"model_config of {owner} in {where.rel} is not a literal")
     found: dict[str, object] = {}
     for key, item in pairs:
-        if key in ("env_prefix", "case_sensitive"):
+        if key in _NAME_CONFIG:
+            found[key] = True
+        elif key in ("env_prefix", "case_sensitive"):
             literal = _literal(item)
             if not isinstance(literal, str if key == "env_prefix" else bool):
                 raise _Stop(f"{key} in the model_config of {owner} in {where.rel} is not a literal")

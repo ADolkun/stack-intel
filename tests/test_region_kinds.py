@@ -108,10 +108,10 @@ def edit(root: Path, rel: str, old: str, new: str) -> None:
     stage(root)
 
 
-def sync(root: Path, *docs: str, check: bool = False) -> tuple[int, str, str]:
+def sync(root: Path, *docs: str, check: bool = False, strict: bool = False) -> tuple[int, str, str]:
     config = parse_config((root / CONFIG_REL).read_text(), CONFIG_REL)
     out, err = io.StringIO(), io.StringIO()
-    code = doc_sync.sync(root, config, list(docs), check=check, out=out, err=err)
+    code = doc_sync.sync(root, config, list(docs), check=check, out=out, err=err, strict=strict)
     return code, out.getvalue(), err.getvalue()
 
 
@@ -205,18 +205,46 @@ def test_doc_sync_writes_nothing_outside_the_markers_and_keeps_bom_and_crlf(tmp_
     assert kept == doc
 
 
-def test_an_unavailable_region_is_left_as_it_is_named_on_stderr_and_exits_3(tmp_path: Path) -> None:
+def test_an_unavailable_region_is_left_as_it_is_and_named_on_stderr_without_failing(tmp_path: Path) -> None:
     main = MAIN + "\nos.getenv(key)\n"
     root = make_repo(tmp_path, {"backend/service_backend/main.py": main})
     before = (root / "docs/api.md").read_bytes()
     code, out, err = sync(root, "docs/api.md")
     after = (root / "docs/api.md").read_bytes()
-    assert code == 3
-    assert "docs/api.md:" in err and "not generated: the table would leave out reads it cannot name" in err
+    assert code == 0
+    assert "docs/api.md:" in err and "env region not generated: the table would leave out reads it cannot name" in err
     assert region_text(root, "env") == "\n" and b"LOG_LEVEL" not in after
     assert [k for k in REGIONS if region_text(root, k).strip()] == ["routes", "commands", "settings"]
     assert after != before and "updated" in out
-    assert sync(root, "docs/api.md")[0] == 3
+    assert sync(root, "docs/api.md")[0] == 0
+    assert sync(root, "docs/api.md", check=True)[0] == 0
+
+
+def test_strict_exits_3_for_a_region_that_is_not_generated_and_nothing_else_failed(tmp_path: Path) -> None:
+    main = MAIN + "\nos.getenv(key)\n"
+    root = make_repo(tmp_path, {"backend/service_backend/main.py": main})
+    assert sync(root, "docs/api.md", strict=True)[0] == 3
+    assert sync(root, "docs/api.md", check=True, strict=True)[0] == 3
+    edit(root, "Makefile", "test:\n", "test: ## Run tests\n")
+    assert sync(root, "docs/api.md", check=True, strict=True)[0] == 1
+    assert sync(root, "docs/api.md", strict=True)[0] == 3
+
+
+def test_strict_exits_0_when_every_region_is_generated(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    assert sync(root, strict=True)[0] == 0
+    assert sync(root, check=True, strict=True)[0] == 0
+
+
+def test_a_refused_target_beats_strict(tmp_path: Path) -> None:
+    root = make_repo(
+        tmp_path,
+        {
+            "backend/service_backend/main.py": MAIN + "\nos.getenv(key)\n",
+            "docs/bad.md": f"{BEGIN.format('env')}\n{BEGIN.format('env')}\n{END.format('env')}\n",
+        },
+    )
+    assert sync(root, strict=True)[0] == 2
 
 
 def test_an_incomplete_analysis_never_fails_the_check_and_never_looks_fresh(tmp_path: Path) -> None:
@@ -232,7 +260,11 @@ def test_an_incomplete_analysis_never_fails_the_check_and_never_looks_fresh(tmp_
     assert code == 0 and findings(out) == []
     assert "stale" not in out
     result = sync(root, "docs/api.md", check=True)
-    assert result[0] == 3 and "not generated: the route analysis cannot see every route under /api/v1" in result[2]
+    assert (
+        result[0] == 0
+        and "routes region not generated: the route analysis cannot see every route under /api/v1" in result[2]
+    )
+    assert sync(root, "docs/api.md", check=True, strict=True)[0] == 3
 
 
 def test_a_gap_elsewhere_does_not_block_the_routes_region(tmp_path: Path) -> None:
@@ -244,8 +276,10 @@ def test_a_gap_elsewhere_does_not_block_the_routes_region(tmp_path: Path) -> Non
 def test_check_exits_1_for_a_stale_region_even_when_another_is_unavailable(tmp_path: Path) -> None:
     root = make_repo(tmp_path, {"backend/service_backend/main.py": MAIN + "\nos.getenv(key)\n"})
     assert sync(root, "docs/api.md", check=True)[0] == 1
+    assert sync(root, "docs/api.md", check=True, strict=True)[0] == 1
     sync(root, "docs/api.md")
-    assert sync(root, "docs/api.md", check=True)[0] == 3
+    assert sync(root, "docs/api.md", check=True)[0] == 0
+    assert sync(root, "docs/api.md", check=True, strict=True)[0] == 3
 
 
 def test_a_doc_check_of_one_doc_builds_the_routes_for_its_routes_region(tmp_path: Path) -> None:
@@ -269,14 +303,32 @@ def test_a_doc_without_a_region_of_these_kinds_runs_no_generator(
     assert sync(root)[0] == 0
 
 
-def test_a_rule_that_leaves_out_regions_turns_the_check_and_the_writer_off_for_a_doc(tmp_path: Path) -> None:
+def test_a_rule_that_lists_other_checks_still_has_its_regions_compared_and_written(tmp_path: Path) -> None:
     rule = '\n[[docs.rules]]\npaths = ["docs/api.md"]\nchecks = ["links"]\nreason = "r"\n'
     root = make_repo(tmp_path, {CONFIG_REL: CONFIG + rule})
-    before = (root / "docs/api.md").read_bytes()
+    code, out, _ = check(root)
+    assert code == 1 and "stale generated text" in out
+    assert sync(root, "docs/api.md")[0] == 0
+    assert all(region_text(root, kind).strip() for kind in REGIONS)
     assert check(root)[:2] == (0, "")
-    code, out, err = sync(root)
-    assert (root / "docs/api.md").read_bytes() == before and "docs/api.md" not in out
-    assert sync(root, "docs/api.md")[2].startswith("doc-sync: docs/api.md: its [[docs.rules]] entry turns regions off")
+
+
+def test_an_agents_region_is_compared_whatever_checks_the_rule_lists(tmp_path: Path) -> None:
+    rule = '\n[[docs.rules]]\npaths = ["docs/api.md"]\nchecks = ["links"]\nreason = "r"\n'
+    doc = f"{BEGIN.format('agents')}\nstale\n{END.format('agents')}\n"
+    root = make_repo(tmp_path, {CONFIG_REL: CONFIG + rule, "docs/api.md": doc})
+    code, out, _ = check(root)
+    assert code == 1 and "agents region" in out
+    assert sync(root, "docs/api.md", check=True)[0] == 1
+
+
+def test_a_routes_region_makes_the_backend_model_be_built_whatever_the_rule_checks(tmp_path: Path) -> None:
+    rule = '\n[[docs.rules]]\npaths = ["docs/api.md"]\nchecks = ["links"]\nreason = "r"\n'
+    root = make_repo(tmp_path, {CONFIG_REL: CONFIG + rule})
+    sync(root)
+    edit(root, "backend/service_backend/main.py", "def list_items", "def list_things")
+    code, out, _ = check(root, "docs/api.md")
+    assert code == 1 and "routes prefix=/api/v1 region" in out
 
 
 @pytest.mark.parametrize(
@@ -309,7 +361,8 @@ def test_a_marker_with_a_missing_or_malformed_argument_is_an_invalid_region_with
 def test_a_doc_outside_the_scope_has_no_text_and_is_named_not_written(tmp_path: Path) -> None:
     root = make_repo(tmp_path, {"notes/api.md": "x\n" + BEGIN.format("env") + "\n" + END.format("env") + "\n"})
     code, out, err = sync(root, "notes/api.md")
-    assert code == 3 and "notes/api.md:2: not generated: doc-check reads no text for this region" in err
+    assert code == 0 and "notes/api.md:2: env region not generated: doc-check reads no text for this region" in err
+    assert sync(root, "notes/api.md", strict=True)[0] == 3
     assert (root / "notes/api.md").read_text().count("LOG_LEVEL") == 0
 
 
@@ -330,7 +383,7 @@ def test_the_new_kinds_are_known_to_the_marker_core() -> None:
 # ── What the report hands the routes generator ───────────────────────────
 
 
-def report_of(root: Path, *, gaps: tuple[dict, ...] = (), extra: tuple = ()):
+def report_of(root: Path, *, gaps: tuple[dict, ...] = (), diagnostics: tuple[dict, ...] = (), extra: tuple = ()):
     from doc_config import doc_config
     from fake_repo_files import repo_files_on_disk
 
@@ -339,7 +392,16 @@ def report_of(root: Path, *, gaps: tuple[dict, ...] = (), extra: tuple = ()):
 
     row = {"method": "GET", "path": "/api/v1/x", "handler": "h", "handler_id": "m:h", "file": "m.py", "line": 1}
     return DocIndex(root).report(
-        repo_files_on_disk(root), [row], [], list(gaps), [], True, doc_config(), list(extra), pages=NoPages()
+        repo_files_on_disk(root),
+        [row],
+        [],
+        list(gaps),
+        [],
+        True,
+        doc_config(),
+        list(extra),
+        pages=NoPages(),
+        route_diagnostics=diagnostics,
     )
 
 
@@ -349,14 +411,12 @@ def routes_doc(root: Path, text: str = "") -> None:
 
 
 def test_a_gap_or_a_diagnostic_of_the_route_analysis_makes_the_routes_region_not_checked(tmp_path: Path) -> None:
-    from stack_intel.problems import diagnostic
-
     routes_doc(tmp_path, "stale text\n")
     stale = report_of(tmp_path)
     assert [ref.status for ref in stale.docs["docs/api.md"].references] == ["stale"]
     gap = {"kind": "opaque_router_call", "file": "m.py", "line": 3}
-    read_failed = diagnostic("read_failed", stage="load backend sources", step="read file", file="m.py", message="m")
-    for report in (report_of(tmp_path, gaps=(gap,)), report_of(tmp_path, extra=(read_failed,))):
+    read_failed = {"kind": "read_failed", "file": "m.py", "line": None}
+    for report in (report_of(tmp_path, gaps=(gap,)), report_of(tmp_path, diagnostics=(read_failed,))):
         (ref,) = report.docs["docs/api.md"].references
         assert (ref.status, ref.checked, ref.fix) == ("not_checked", False, None)
         assert ref.detail is not None and ref.detail.startswith("not generated: the route analysis cannot see")
@@ -364,13 +424,19 @@ def test_a_gap_or_a_diagnostic_of_the_route_analysis_makes_the_routes_region_not
 
 
 def test_a_diagnostic_that_cannot_hide_a_route_does_not_block_the_routes_region(tmp_path: Path) -> None:
+
+    routes_doc(tmp_path, "stale text\n")
+    other = {"kind": "typescript_syntax_error", "file": "web/a.ts", "line": None}
+    report = report_of(tmp_path, diagnostics=(other,))
+    assert [ref.status for ref in report.docs["docs/api.md"].references] == ["stale"]
+
+
+def test_a_parse_failure_of_the_symbol_index_does_not_block_the_routes_region(tmp_path: Path) -> None:
     from stack_intel.problems import diagnostic
 
     routes_doc(tmp_path, "stale text\n")
-    other = diagnostic(
-        "typescript_syntax_error", stage="frontend routes", step="parse file", file="web/a.ts", message="m"
-    )
-    report = report_of(tmp_path, extra=(other,))
+    unrelated = diagnostic("parse_failed", stage="symbols", step="parse file", file="tests/broken.py", message="m")
+    report = report_of(tmp_path, extra=(unrelated,))
     assert [ref.status for ref in report.docs["docs/api.md"].references] == ["stale"]
 
 
@@ -382,3 +448,144 @@ def test_two_regions_of_one_kind_with_different_arguments_are_generated_apart(tm
     statuses = [(ref.text, ref.status) for ref in report.docs["docs/api.md"].references]
     assert statuses == [("routes prefix=/api/v1 region", "stale"), ("routes prefix=/other region", "not_checked")]
     assert len({key[:3] for key in report.region_bodies}) == 2
+
+
+# ── An analysis that raised, input that is not UTF-8, and one set of inputs ──
+
+
+def test_a_backend_that_cannot_be_analyzed_fails_its_region_only_and_the_rest_is_written(tmp_path: Path) -> None:
+    bad = CONFIG.replace('root = "backend"', 'root = "missing"')
+    root = make_repo(tmp_path, {CONFIG_REL: bad})
+    code, out, err = sync(root, "docs/api.md")
+    assert code == 2
+    assert "docs/api.md:" in err and "routes region not generated: the route analysis failed" in err
+    assert region_text(root, "routes") == "\n"
+    assert all(region_text(root, kind).strip() for kind in ("commands", "env"))
+    assert "updated" in out
+    assert sync(root, "docs/api.md", check=True)[0] == 2
+
+
+def test_a_backend_that_cannot_be_analyzed_still_writes_the_cards(tmp_path: Path) -> None:
+    root = make_repo(tmp_path, {CONFIG_REL: CONFIG.replace('root = "backend"', 'root = "missing"')})
+    code, out, _ = sync(root)
+    assert code == 2 and ".stack-intel/agent-card.md: updated file" in out
+    assert (root / ".stack-intel/agent-card.md").is_file()
+
+
+def test_a_bad_backend_root_without_a_routes_region_does_not_fail_the_sync(tmp_path: Path) -> None:
+    doc = f"{BEGIN.format('commands file=Makefile')}\n{END.format('commands')}\n"
+    root = make_repo(tmp_path, {CONFIG_REL: CONFIG.replace('root = "backend"', 'root = "missing"'), "docs/api.md": doc})
+    assert sync(root, "docs/api.md")[0] == 0
+
+
+def test_a_makefile_that_is_not_utf8_is_not_generated_and_nothing_crashes(tmp_path: Path) -> None:
+    root = make_repo(tmp_path, {"Makefile": b"lint: ## Caf\xe9\n\truff check\n"})
+    code, out, err = sync(root, "docs/api.md")
+    assert code == 0 and "commands region not generated: Makefile is not UTF-8" in err
+    assert region_text(root, "commands") == "\n"
+    assert check(root)[0] == 0
+    assert sync(root, "docs/api.md", strict=True)[0] == 3
+
+
+UNRELATED = {"tests/broken_fixture.py": "def (:\n"}
+
+
+def bodies(root: Path, *docs: str) -> dict:
+    runtime = AnalysisRuntime(root, ConfigFile.locate(root), [])
+    return dict(runtime.get_doc_report(list(docs) or None).report.region_bodies)
+
+
+@pytest.mark.parametrize("kind", REGIONS)
+def test_the_full_check_the_one_doc_check_and_doc_sync_agree_on_every_kind(tmp_path: Path, kind: str) -> None:
+    doc = f"{BEGIN.format(REGIONS[kind])}\n{END.format(kind)}\n"
+    root = make_repo(tmp_path, {**UNRELATED, "docs/api.md": doc})
+    full, one = bodies(root), bodies(root, "docs/api.md")
+    assert full == one and len(full) == 1 and isinstance(next(iter(full.values())), str)
+    assert sync(root, "docs/api.md", check=True)[0] == 1
+    assert sync(root, "docs/api.md")[0] == 0
+    written = region_text(root, kind)
+    assert written.strip() == next(iter(full.values())).strip()
+    for files in ((), ("docs/api.md",)):
+        assert "stale generated" not in check(root, *files)[1], files
+    assert sync(root, "docs/api.md", check=True)[0] == 0
+    edit(root, *CHANGES[kind])
+    full_check, one_check = check(root), check(root, "docs/api.md")
+    assert full_check[1] == one_check[1] and f"{kind} " in full_check[1]
+    assert sync(root, "docs/api.md", check=True)[0] == 1
+
+
+def test_a_parse_failure_in_a_file_the_backend_reads_blocks_all_three_the_same_way(tmp_path: Path) -> None:
+    root = make_repo(tmp_path, {"backend/service_backend/broken.py": "def (:\n"})
+    edit(
+        root,
+        "backend/service_backend/main.py",
+        "app.include_router(router)",
+        "app.include_router(router)\nfrom . import broken",
+    )
+    full, one = bodies(root), bodies(root, "docs/api.md")
+    key = next(k for k in full if k[1] == "routes")
+    assert full[key] == one[key] and not isinstance(full[key], str)
+    assert "routes region not generated" in sync(root, "docs/api.md", check=True)[2]
+
+
+def test_a_static_files_mount_at_the_root_does_not_block_a_routes_region(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    edit(
+        root,
+        "backend/service_backend/main.py",
+        'app.mount("/assets", StaticFiles(directory="x"))',
+        'app.mount("/", StaticFiles(directory="x", html=True))',
+    )
+    code, _, err = sync(root, "docs/api.md")
+    assert code == 0 and "routes region not generated" not in err
+    assert "`/api/v1/items`" in region_text(root, "routes")
+    assert sync(root, "docs/api.md") == (0, "", "")
+    assert check(root)[:2] == (0, "")
+
+
+def test_a_mount_that_is_not_static_files_still_blocks_the_routes_region(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    edit(
+        root,
+        "backend/service_backend/main.py",
+        'app.mount("/assets", StaticFiles(directory="x"))',
+        'app.mount("/", other_app())',
+    )
+    code, _, err = sync(root, "docs/api.md")
+    assert code == 0 and "routes region not generated: the route analysis cannot see every route" in err
+    assert sync(root, "docs/api.md", strict=True)[0] == 3
+
+
+FRONTEND = """
+[frontend]
+root = "frontend"
+tsconfig = "frontend/tsconfig.json"
+lockfile = "frontend/package-lock.json"
+
+[frontend.pages]
+{pages}
+"""
+PAGES_DOC = f"{BEGIN.format('routes side=frontend')}\n{END.format('routes')}\n"
+
+
+def test_the_frontend_pages_of_a_next_app_are_a_table_that_doc_sync_writes_and_the_check_keeps(tmp_path: Path) -> None:
+    config = CONFIG + FRONTEND.format(pages='kind = "next-app"')
+    files: dict[str, str | bytes] = {
+        CONFIG_REL: config,
+        "docs/api.md": PAGES_DOC,
+        "frontend/app/page.tsx": "export default function P() { return null }\n",
+        "frontend/app/items/page.tsx": "export default function P() { return null }\n",
+    }
+    root = make_repo(tmp_path, files)
+    assert sync(root, "docs/api.md")[0] == 0
+    text = (root / "docs/api.md").read_text()
+    assert "| `/items` | `frontend/app/items/page.tsx` |" in text and "| Path | File |" in text
+    assert check(root)[:2] == (0, "")
+
+
+def test_a_react_router_module_that_is_not_tracked_means_the_pages_are_not_generated(tmp_path: Path) -> None:
+    config = CONFIG + FRONTEND.format(pages='kind = "react-router"\nmodules = ["frontend/src/App.tsx"]')
+    root = make_repo(tmp_path, {CONFIG_REL: config, "docs/api.md": PAGES_DOC})
+    code, _, err = sync(root, "docs/api.md")
+    assert code == 0 and "routes region not generated: the frontend's pages cannot all be listed (read_failed at" in err
+    assert sync(root, "docs/api.md", strict=True)[0] == 3

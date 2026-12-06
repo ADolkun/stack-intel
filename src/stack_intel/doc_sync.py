@@ -22,12 +22,15 @@ holds what was read.
 A region of a kind ``doc_generate`` writes (``routes``, ``commands``, ``settings``,
 ``env``) gets the text the docs check compares it with: both read it from one
 doc report. A region whose inputs are not complete is left as it is and named
-on standard error (``not generated: <reason>``).
+on standard error (``<doc>:<line>: <kind> region not generated: <reason>``); so is
+one whose analysis raised (a bad ``backend.root``), and every other region and
+both cards are still written.
 
-Exit codes: 0 when everything is current or was written; 1 with ``--check``
-when something would change; 2 when a target was refused or the command could
-not run; 3 when a region is not generated and nothing else failed, so a CI step
-can tell "stale" from "cannot generate here".
+Exit codes: 0 when everything is current or was written, whether or not a region
+was not generated (that can depend on the machine); 1 with ``--check`` when
+something would change; 2 when a target was refused, an analysis a region needs
+raised, or the command could not run; 3 with ``--strict`` when a region is not
+generated and nothing else failed, for a CI that has the full toolchain.
 """
 
 from __future__ import annotations
@@ -47,7 +50,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 
 from stack_intel import agent_card, agent_files, doc_generate, markdown_facts
-from stack_intel.config import DOC_CHECKS, AgentsConfig, Config
+from stack_intel.config import AgentsConfig, Config
 from stack_intel.doc_regions import (
     DEFAULT_STALE_FIX,
     MARKER_PREFIX,
@@ -57,7 +60,7 @@ from stack_intel.doc_regions import (
     same_file,
     same_lines,
 )
-from stack_intel.doc_rules import default_rule_for, is_markdown, matches_any
+from stack_intel.doc_rules import is_markdown, matches_any
 from stack_intel.file_reads import RefusedFile, read_regular_file
 from stack_intel.repo_files import RepoFiles, RepoFilesError, list_repo_files
 from stack_intel.terminal import printable
@@ -92,6 +95,15 @@ type Bodies = Mapping[tuple[str, str, tuple[str, ...], int], str | Unavailable]
 
 
 @dataclass(frozen=True)
+class NotGenerated:
+    rel: str
+    line: int
+    kind: str
+    reason: str
+    failed: bool
+
+
+@dataclass(frozen=True)
 class Plan:
     """One file to write: ``before`` is None when it does not exist yet.
     ``changes`` are the ``(line, what)`` that differ."""
@@ -113,6 +125,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="a Markdown file whose regions to sync, or a card file (default: the card files and every doc in scope)",
     )
     parser.add_argument("--check", action="store_true", help="write nothing; exit 1 when something would change")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit 3 when a region could not be generated and nothing else failed (for a CI with the full toolchain)",
+    )
 
 
 def _locate(root: Path, rel: str) -> tuple[Path, bytes]:
@@ -177,11 +194,11 @@ def read_doc(root: Path, rel: str) -> Doc:
 
 
 def plan_doc(
-    doc: Doc, generated: Generated, bodies: Bodies | None = None, unavailable: list[tuple[str, int, str]] | None = None
+    doc: Doc, generated: Generated, bodies: Bodies | None = None, unavailable: list[NotGenerated] | None = None
 ) -> Plan | None:
     """The write that brings the regions of ``doc`` up to date, or None when they are current.
     ``bodies``: the text of the regions of the ``doc_generate`` kinds; a region it holds no text for
-    is added to ``unavailable`` as ``(doc, line, reason)`` and left as it is."""
+    is added to ``unavailable`` and left as it is."""
     lines = doc.text.split("\n")
     changes: list[tuple[int, str]] = []
     for region in sorted(doc.regions, key=lambda region: region.begin, reverse=True):
@@ -193,7 +210,7 @@ def plan_doc(
                 )
             if isinstance(found, Unavailable):
                 if unavailable is not None:
-                    unavailable.append((doc.rel, region.begin, found.reason))
+                    unavailable.append(NotGenerated(doc.rel, region.begin, region.kind, found.reason, found.failed))
                 continue
             body: str | None = found
         else:
@@ -285,23 +302,13 @@ def _holds_markers(root: Path, rel: str) -> bool:
         return False
 
 
-def _regions_on(config: Config, rel: str) -> bool:
-    """Whether the rule that covers ``rel`` keeps the ``regions`` check, as ``doc-check`` decides."""
-    rule = next((r for r in config.docs.rules if matches_any(rel, r.paths)), None) if config.docs else None
-    rule = rule or default_rule_for(rel)
-    return "regions" in (rule.checks if rule is not None else DOC_CHECKS)
-
-
 def _generated_bodies(root: Path, config_path: Path | None, docs: Sequence[str]) -> Bodies:
     """The text of the regions of ``docs`` that ``doc_generate`` writes, from the doc report ``doc-check`` builds."""
     from stack_intel.analysis_runtime import AnalysisRuntime
     from stack_intel.config import ConfigFile
 
     runtime = AnalysisRuntime(root, ConfigFile.locate(root, config_path), [])
-    if not runtime.runtime_compatible():
-        running, required = runtime.runtime_versions()
-        raise CannotRun(f"Python {running} is older than the backend's {required}; run with Python >={required}")
-    return runtime.get_doc_report(docs).report.region_bodies
+    return runtime.get_doc_report(docs, keep_going=True).report.region_bodies
 
 
 @dataclass(frozen=True)
@@ -309,11 +316,7 @@ class Planned:
     plans: list[Plan]
     refused: list[Refused]
     has_agents_region: bool
-    unavailable: list[tuple[str, int, str]]
-
-
-class CannotRun(Exception):
-    pass
+    unavailable: list[NotGenerated]
 
 
 def _plans(
@@ -327,7 +330,6 @@ def _plans(
     cards = dict(generated.files)
     plans: dict[Path, Plan] = {}
     refused: list[Refused] = []
-    named = bool(docs)
     if not docs:
         files = list_repo_files(root)
         docs = [*cards, *(rel for rel in _candidates(root, files, config) if _holds_markers(root, rel))]
@@ -335,10 +337,6 @@ def _plans(
     read: dict[str, Doc] = {}
     for rel in docs:
         if rel in cards:
-            continue
-        if not _regions_on(config, rel):
-            if named:
-                print(f"{PROG}: {rel}: its [[docs.rules]] entry turns regions off; skipped", file=err)
             continue
         try:
             doc = read_doc(root, rel)
@@ -349,7 +347,7 @@ def _plans(
         read[rel] = doc
     wanting = [rel for rel, doc in read.items() if any(region.kind in doc_generate.KINDS for region in doc.regions)]
     bodies = _generated_bodies(root, config_path, wanting) if wanting else {}
-    unavailable: list[tuple[str, int, str]] = []
+    unavailable: list[NotGenerated] = []
     for rel in docs:
         try:
             if rel in cards:
@@ -403,15 +401,13 @@ def sync(
     out: TextIO,
     err: TextIO,
     config_path: Path | None = None,
+    strict: bool = False,
 ) -> int:
     """``config_path``: the config file the doc report reads, for the regions that need analysis (default: the repository's)."""
     generated = agent_card.generated(config)
     try:
         planned = _plans(root, config, generated, _normalize_docs(root, docs), err, config_path)
     except RepoFilesError as exc:
-        print(f"{PROG}: {exc}", file=err)
-        return EXIT_REFUSED
-    except CannotRun as exc:
         print(f"{PROG}: {exc}", file=err)
         return EXIT_REFUSED
     except Exception as exc:
@@ -433,8 +429,8 @@ def sync(
             print(f"{plan.rel}: updated {', '.join(what for _, what in plan.changes)}", file=out)
     for exc in refused:
         print(f"{exc.rel}:{exc.line}: {exc.reason}. Fix: {exc.fix}", file=err)
-    for rel, line, reason in planned.unavailable:
-        print(printable(f"{rel}:{line}: not generated: {reason}"), file=err)
+    for gap in planned.unavailable:
+        print(printable(f"{gap.rel}:{gap.line}: {gap.kind} region not generated: {gap.reason}"), file=err)
     for warning in _budget_warnings(config):
         print(f"{PROG}: {warning}", file=err)
     if plans and not docs and not check and not planned.has_agents_region and not refused:
@@ -446,11 +442,11 @@ def sync(
                 "where the routing block belongs, then run doc-sync again",
                 file=err,
             )
-    if refused:
+    if refused or any(gap.failed for gap in planned.unavailable):
         return EXIT_REFUSED
     if check and plans:
         return EXIT_STALE
-    return EXIT_UNAVAILABLE if planned.unavailable else EXIT_OK
+    return EXIT_UNAVAILABLE if strict and planned.unavailable else EXIT_OK
 
 
 def _is_analysis_failure(exc: Exception) -> bool:
@@ -469,4 +465,5 @@ def run(args: argparse.Namespace, context: Context) -> int:
         out=sys.stdout,
         err=sys.stderr,
         config_path=args.config,
+        strict=args.strict,
     )
