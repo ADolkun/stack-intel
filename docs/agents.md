@@ -81,6 +81,147 @@ Run `doc-sync` after upgrading stack-intel: a new version can change the text, a
 
 `[agents] launcher` sets the command prefix the texts show for the CLI (default `stack-intel`); see [Configuration](configuration.md#agents).
 
+## Claude Code hooks
+
+Claude Code hooks put the docs check where the agent acts, on the same turn:
+
+- **SubagentStart** gives Explore and Plan the [subagent card](#the-agent-cards). They are the subagents that start without `CLAUDE.md` and `AGENTS.md`; every other subagent reads them.
+- **PostToolUse** after a `Write` or `Edit` reports the doc references that edit broke, each with its fix.
+- **Stop** sends the turn back once when what the session changed broke a doc reference: edits, Bash commands (`sed`, `git mv`) and the agent's own commits alike.
+- **SessionStart** records where the session started, so the work the session found in the tree is not the agent's to fix. It prints nothing.
+
+Each hook is silent when nothing broke, and capped when something did. Hooks are opt-in: add them to `.claude/settings.json` (shared with the repository) or `.claude/settings.local.json` (yours only):
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook session-start; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "matcher": "Explore|Plan",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat \"$CLAUDE_PROJECT_DIR/.stack-intel/agent-card-subagent.json\" 2>/dev/null; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook post-edit; exit 0",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook stop; exit 0",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+**The launcher.** Each line runs a stack-intel that is already on disk, behind a guard, and ends with `exit 0`: when stack-intel is missing (a fresh worktree has no `.venv`), the hook prints nothing and blocks nothing. The snippet is for a repository that has stack-intel in its own virtual environment (`uv add --dev stack-intel`). With stack-intel installed as a tool (`uv tool install stack-intel` or `pipx install stack-intel`), use these commands instead:
+
+```sh
+command -v stack-intel >/dev/null 2>&1 && stack-intel hook session-start; exit 0
+command -v stack-intel >/dev/null 2>&1 && stack-intel hook post-edit; exit 0
+command -v stack-intel >/dev/null 2>&1 && stack-intel hook stop; exit 0
+```
+
+The `uv run --with-requirements` launcher from [Install](install.md#install-and-launch) is not used for hooks. It starts uv on every edit and every turn end, and the first run after the pin changes installs stack-intel, which can take longer than the hook's `timeout`. It also has no file a guard can test, so a hook cannot tell a missing tool from a failing one.
+
+**The repository analysed** is the git work tree of the directory Claude Code reports to the hook (`cwd`), which follows Claude into a worktree. `$CLAUDE_PROJECT_DIR` stays where the session started, so it only locates the launcher and the card. A repository without `.stack-intel/config.toml` gets nothing.
+
+What each hook says, and when:
+
+| Hook | When it speaks | What it gives |
+| --- | --- | --- |
+| SubagentStart | an Explore or Plan subagent starts | the subagent card (500 characters at most) as `additionalContext` |
+| PostToolUse | the edited file broke a reference, compared with the session's start | `additionalContext` to Claude: at most 5 findings and 1,200 characters, each reported once per session |
+| Stop | a `broken` reference in what the session changed | `decision: "block"` with the findings (at most 8 lines, 1,500 characters); the same set of findings is never blocked twice |
+| Stop | only `changed` references (a declaration a doc names was edited) | one `systemMessage` line to you; Claude gets nothing |
+
+`broken` and `changed` are the classes of [`doc-impact`](docs-check.md#docs-impact): a reference is `broken` only when it resolved when the session started and fails now, or when the session wrote it and it fails. What the session changed is the work tree, the index and the commits since its start, less the files that were already changed then and still hold the same content. A Stop with nothing changed since the last one ends after reading git.
+
+Budgets, with the time measured warm on this repository and on a large FastAPI and React repository (62 docs, about 1,700 tracked files), on an Apple M-series laptop, through the venv launcher:
+
+| Hook | Budget (warm) | This repository | Large repository |
+| --- | --- | --- | --- |
+| SessionStart | 150 ms | 0.08 s | 0.08 s |
+| SubagentStart | 20 ms | under 0.01 s | under 0.01 s |
+| PostToolUse, a file that is neither a doc nor code | 100 ms | 0.09 s | 0.09 s |
+| PostToolUse, a code file, no name removed | 150 ms | 0.19 s | 0.19 s |
+| PostToolUse, a code file, a documented name removed | 800 ms | 0.20 s | 1.0 s |
+| PostToolUse, a doc | 600 ms | 0.5 s | 1.0 s |
+| Stop, nothing changed since the last Stop | 150 ms | 0.10 s | 0.10 s |
+| Stop, after a doc edit | 1.5 s | 0.5 s | 1.1 s |
+| Stop, after a route decorator changed | 4.5 s | n/a | 1.8 s |
+
+A PostToolUse on a doc costs what [`doc-check --files`](commands.md) costs for that doc, which grows with the references it holds. A run that reaches its own limit (5 s for PostToolUse, 8 s for Stop, 2 s for SessionStart) stops its git processes and exits silently, before the snippet's `timeout`.
+
+**Errors never reach the session.** A hook that fails exits 0 and prints nothing; set `STACK_INTEL_HOOK_DEBUG=1` in Claude Code's environment to print the error to standard error, which `claude --debug` shows. Session state is kept under `~/.cache/stack-intel/hooks/` (or `$STACK_INTEL_CACHE_DIR`), never in the repository, and a session's folder is deleted 7 days after its last write.
+
+**Turning one off.** Delete its entry from the settings file. `"disableAllHooks": true` in a settings file turns off every hook, and the `/hooks` menu in Claude Code lists the ones in effect.
+
+**Experimental: route context.** `stack-intel hook route-context --experimental`, as a PreToolUse hook on `Grep` and on `rg` through Bash, adds the handler and the frontend call sites of a route path the search names (at most 600 characters). It builds the route model in the hook, so it is not in the snippet above:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook route-context --experimental; exit 0",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(rg *)",
+            "command": "b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook route-context --experimental; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The fields used here are those of the [Claude Code hooks reference](https://code.claude.com/docs/en/hooks), checked against Claude Code 2.1.337: the input's `session_id`, `cwd`, `tool_input.file_path` and `stop_hook_active`, and the outputs `hookSpecificOutput.additionalContext` (PostToolUse, SubagentStart, PreToolUse), `decision` with `reason` and `systemMessage` (Stop). Claude Code caps each of those strings at 10,000 characters and ends a run of Stop blocks after 8 in a row; the budgets above stay far below both. That Explore and Plan skip `CLAUDE.md` is in [Create custom subagents](https://code.claude.com/docs/en/sub-agents).
+
 ## Git hooks (lefthook)
 
 A hook stops the break before it is committed, which an agent's reminder cannot. [lefthook](https://lefthook.dev) runs two commands:

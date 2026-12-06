@@ -1,0 +1,143 @@
+"""The Claude Code hook lines in docs/agents.md, run exactly as documented: without stack-intel
+they print nothing and exit 0, and with it they run the hook they name."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+from markdown_it import MarkdownIt
+
+from stack_intel import hooks
+
+ROOT = Path(__file__).resolve().parent.parent
+AGENTS_DOC = ROOT / "docs" / "agents.md"
+SECTION = "Claude Code hooks"
+SYSTEM_PATH = "/usr/bin:/bin"
+EVENTS = {"SessionStart": "session-start", "PostToolUse": "post-edit", "Stop": "stop", "PreToolUse": "route-context"}
+
+
+def _fences() -> list[tuple[str, str]]:
+    tokens = MarkdownIt("commonmark").parse(AGENTS_DOC.read_text(encoding="utf-8"))
+    heading = ""
+    fences = []
+    for index, token in enumerate(tokens):
+        if token.type == "heading_open" and token.tag == "h2":
+            heading = tokens[index + 1].content
+        elif heading == SECTION and token.type == "fence":
+            fences.append((token.info.strip(), token.content))
+    return fences
+
+
+def _settings() -> list[dict[str, Any]]:
+    return [json.loads(content) for info, content in _fences() if info == "json"]
+
+
+def _handlers() -> list[tuple[str, str | None, dict[str, Any]]]:
+    """``(event, matcher, handler)`` for every handler of every documented settings snippet."""
+    return [
+        (event, group.get("matcher"), handler)
+        for settings in _settings()
+        for event, groups in settings["hooks"].items()
+        for group in groups
+        for handler in group["hooks"]
+    ]
+
+
+def _lines() -> list[str]:
+    commands = [handler["command"] for _, _, handler in _handlers()]
+    shell = [line for info, content in _fences() if info == "sh" for line in content.splitlines() if line.strip()]
+    return [*commands, *shell]
+
+
+def _run(line: str, project: Path, path: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["sh", "-c", line],
+        input="{}",
+        capture_output=True,
+        text=True,
+        cwd=cwd,
+        env={"PATH": path, "CLAUDE_PROJECT_DIR": str(project), "HOME": str(cwd)},
+        timeout=30,
+        check=False,
+    )
+
+
+def _fake(directory: Path, body: str) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    binary = directory / "stack-intel"
+    binary.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    binary.chmod(0o755)
+    return binary
+
+
+def test_the_default_snippet_has_the_four_hooks_with_their_matchers_and_timeouts() -> None:
+    default = _settings()[0]["hooks"]
+    assert set(default) == {"SessionStart", "SubagentStart", "PostToolUse", "Stop"}
+    assert default["SubagentStart"][0]["matcher"] == "Explore|Plan"
+    assert default["PostToolUse"][0]["matcher"] == "Write|Edit"
+    for event, _, handler in _handlers():
+        if event in EVENTS:
+            assert handler["timeout"] > hooks.GIVE_UP_S[EVENTS[event]], event
+
+
+def test_the_route_context_entry_runs_only_for_rg() -> None:
+    entries = [(matcher, handler) for event, matcher, handler in _handlers() if event == "PreToolUse"]
+    assert [matcher for matcher, _ in entries] == ["Grep", "Bash"]
+    assert entries[1][1]["if"] == "Bash(rg *)"
+    assert all("--experimental" in handler["command"] for _, handler in entries)
+
+
+@pytest.mark.parametrize("state", ["no venv", "no project directory", "a binary that exits 3"])
+@pytest.mark.parametrize("line", _lines())
+def test_every_line_is_silent_and_exits_zero_without_a_working_stack_intel(
+    line: str, state: str, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    path = SYSTEM_PATH
+    if state == "no project directory":
+        project = tmp_path / "missing"
+    elif state == "a binary that exits 3":
+        _fake(project / ".venv" / "bin", "exit 3")
+        _fake(tmp_path / "tools", "exit 3")
+        path = f"{tmp_path / 'tools'}:{SYSTEM_PATH}"
+    proc = _run(line, project, path, tmp_path)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
+
+
+@pytest.mark.parametrize("line", [line for line in _lines() if "stack-intel hook" in line or '"$b" hook' in line])
+def test_every_line_runs_the_hook_it_names(line: str, tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    calls = tmp_path / "calls"
+    record = f'printf "%s\\n" "$*" >> "{calls}"'
+    _fake(project / ".venv" / "bin", record)
+    _fake(tmp_path / "tools", record)
+    proc = _run(line, project, f"{tmp_path / 'tools'}:{SYSTEM_PATH}", tmp_path)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
+    argv = calls.read_text(encoding="utf-8").split()
+    assert argv[0] == "hook" and argv[1] in hooks.GIVE_UP_S
+    assert argv[2:] == (["--experimental"] if argv[1] == "route-context" else [])
+
+
+def test_the_subagent_line_prints_the_card(tmp_path: Path) -> None:
+    (line,) = [handler["command"] for event, _, handler in _handlers() if event == "SubagentStart"]
+    project = tmp_path / "project"
+    (project / ".stack-intel").mkdir(parents=True)
+    card = ROOT / ".stack-intel" / "agent-card-subagent.json"
+    shutil.copy(card, project / ".stack-intel" / card.name)
+    proc = _run(line, project, SYSTEM_PATH, tmp_path)
+    assert proc.returncode == 0 and proc.stderr == ""
+    assert json.loads(proc.stdout)["hookSpecificOutput"]["hookEventName"] == "SubagentStart"
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not on PATH")
+def test_a_uv_run_launcher_would_fail_the_guard(tmp_path: Path) -> None:
+    """The check above has teeth: the ``uv run --no-sync`` form fails without an environment."""
+    uv_dir = str(Path(shutil.which("uv") or "").parent)
+    proc = _run("uv run --no-sync stack-intel hook stop", tmp_path, f"{uv_dir}:{SYSTEM_PATH}", tmp_path)
+    assert (proc.returncode, proc.stdout, proc.stderr) != (0, "", "")
