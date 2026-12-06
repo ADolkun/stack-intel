@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import io
 import json
+from collections.abc import Callable
+from typing import TextIO, cast
 
 import pytest
 
@@ -99,13 +101,34 @@ def test_the_stream_reads_a_command_split_across_writes(pieces: list[str], shown
     assert target.getvalue() == shown
 
 
-def test_flushing_onto_a_closed_stream_is_quiet() -> None:
-    target = io.StringIO()
+@pytest.mark.parametrize("tail", ["issue ##", ""])
+@pytest.mark.parametrize("make", [io.StringIO, lambda: io.TextIOWrapper(io.BytesIO())])
+def test_flushing_onto_a_closed_stream_is_quiet(tail: str, make: Callable[[], TextIO]) -> None:
+    target = make()
     stream = EscapingStream(target)
-    stream.write("issue ##")
+    stream.write(tail)
     target.close()
     stream.flush()
     stream.close()
+
+
+def test_a_stream_without_a_closed_attribute_is_flushed() -> None:
+    class Bare:
+        def __init__(self) -> None:
+            self.text = ""
+
+        def write(self, text: str) -> int:
+            self.text += text
+            return len(text)
+
+        def flush(self) -> None:
+            pass
+
+    target = Bare()
+    stream = EscapingStream(cast("TextIO", target))
+    stream.write("issue ##")
+    stream.flush()
+    assert target.text == "issue ##"
 
 
 def test_flush_writes_a_held_tail() -> None:

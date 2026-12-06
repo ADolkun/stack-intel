@@ -72,7 +72,7 @@ class EscapingStream(io.TextIOBase):
     def flush(self) -> None:
         held, self._held = self._held, ""
         # IOBase's finalizer flushes too, and by then the wrapped stream may be closed.
-        if self._stream.closed:
+        if getattr(self._stream, "closed", False):
             return
         self._emit(held)
         self._stream.flush()
