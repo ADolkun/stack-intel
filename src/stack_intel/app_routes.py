@@ -88,14 +88,21 @@ def interpreter_version(python: Path) -> str:
     )
 
 
-def _under(rel: str, root: str) -> bool:
-    return root == "." or rel == root or rel.startswith(root + "/")
+def _is_source(rel: str, backend: BackendConfig) -> bool:
+    root = posixpath.normpath(backend.root)
+    return rel.endswith(".py") and (root == "." or rel == root or rel.startswith(root + "/"))
 
 
 def input_files(backend: BackendConfig, visible: AbstractSet[str]) -> list[str]:
     """The ``.py`` files under ``backend.root`` the digest reads, sorted."""
-    root = posixpath.normpath(backend.root)
-    return sorted(rel for rel in visible if rel.endswith(".py") and _under(rel, root))
+    return sorted(rel for rel in visible if _is_source(rel, backend))
+
+
+def is_input(rel: str, backend: BackendConfig) -> bool:
+    """Whether a change to ``rel`` can make the table stale or replace it: a source the digest
+    reads, the lock or the capture file."""
+    capture = backend.capture
+    return _is_source(rel, backend) or rel == backend.lock or (capture is not None and rel == capture.file)
 
 
 def inputs_digest(

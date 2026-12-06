@@ -132,7 +132,8 @@ A reference that already failed at the base is never `broken`, so it is not list
 | `definitions_not_read` | A changed code file could not be read or parsed, so what it removed is unknown. |
 | `frontend_unavailable` | TypeScript is not installed, so removed frontend definitions are unknown. |
 | `analysis_unavailable` | The docs analysis could not run; the cause is in the message. |
-| `base_routes_unavailable` | The routes at the base could not be analyzed (git could not read the base, the app did not build, or the base tree names a path outside its directory, such as a `..` entry, which is never written), so a failing route mention is `broken` only as new text. |
+| `base_routes_unavailable` | The routes at the base could not be analyzed (git could not read the base, the app did not build, the base tree names a path outside its directory, such as a `..` entry, which is never written, or the app is a [captured one](configuration.md#captured-route-table), whose table is not read at the base), so a failing route mention is `broken` only as new text. |
+| `routes_captured` | The app's routes come from a [captured table](configuration.md#captured-route-table), and either the table is stale (the route mentions were `not_checked`, so none is listed) or the change edits a file it was captured from (a `.py` file under `backend.root`, the lock or the capture file), so a route impact of the change may not be listed. Run `capture --if-stale` and `doc-impact` again. |
 | `move_pairing_skipped` | So many files were deleted and added (more than 100,000 pairs) that an unstaged move could not be matched to its new path. A failing reference in a new doc is then not `broken`, since the doc may be a moved one. |
 | `unstaged_changes_present` | `--staged --fail-on-broken` found a broken impact while unstaged or untracked changes exist, so the work tree is not what the commit will hold. Not failed. |
 

@@ -840,6 +840,9 @@ CHECKS: tuple[Check, ...] = (
 )
 
 
+CAPTURED_SKIP = 'captured app ([backend] source = "capture")'
+
+
 def run_check(check: Check, subject: Subject) -> Outcome:
     try:
         if missing := subject.config.missing(*check.needs):
@@ -847,8 +850,8 @@ def run_check(check: Check, subject: Subject) -> Outcome:
         verdict = check.run(subject)
     except NotConfigured as exc:
         return Outcome(check.name, "skipped", f"the config has no {table_names(exc.tables, 'or')} table")
-    except NotAnalysed as exc:
-        return Outcome(check.name, "skipped", str(exc))
+    except NotAnalysed:
+        return Outcome(check.name, "skipped", CAPTURED_SKIP)
     except CannotRun as exc:
         return Outcome(check.name, "error", str(exc))
     except FrontendFailed as exc:
@@ -882,6 +885,12 @@ def render(outcomes: Sequence[Outcome]) -> str:
         if len(outcome.rows) > SHOWN:
             lines.append(f"          ... {len(outcome.rows) - SHOWN} more")
         lines.extend(f"          {extra}" for extra in outcome.detail.splitlines()[1:])
+    captured = [o.name for o in outcomes if o.status == "skipped" and o.detail == CAPTURED_SKIP]
+    if captured:
+        lines.append(
+            f"verify: skipped {', '.join(captured)}: they check the static backend analysis, which a captured app "
+            "does not build (library-capture checks the captured route table)"
+        )
     counts = {status: sum(1 for o in outcomes if o.status == status) for status in ("pass", "fail", "error", "skipped")}
     lines.append(
         f"verify: {len(outcomes)} checks, {counts['pass']} passed, {counts['fail']} failed, "

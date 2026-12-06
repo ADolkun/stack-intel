@@ -49,6 +49,7 @@ from stack_intel.agent_globs import path_glob
 from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, is_under
 from stack_intel.definition_files import is_definition_file
 from stack_intel.git_history import FileChange, Scope
+from stack_intel.problems import ROUTES_CAPTURE_STALE
 from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
@@ -389,6 +390,7 @@ class _Analysis:
         changed = [d for defs in delta.head.values() for d in defs if _intersects(d.header, lines.get(d.file, ()))]
         candidates = self._candidates([c.path for c in docs], delta, changed, changes)
         if not candidates:
+            self._note_captured_routes(None)
             return ImpactReport(kind, self.scope.base, limitations=tuple(self.limitations))
         impacts = self._classify(candidates, docs, lines, delta, changed)
         if self.broken_only:
@@ -481,7 +483,33 @@ class _Analysis:
         except AnalysisFailed as exc:
             self.limitations.append(_note("analysis_unavailable", exc.message))
             return []
+        stale = next(
+            (lim["message"] for lim in result.report.route_limitations if lim.get("kind") == ROUTES_CAPTURE_STALE),
+            None,
+        )
+        self._note_captured_routes(stale)
         return _Classifier(self, result, candidates, docs, lines, delta, changed).impacts()
+
+    def _note_captured_routes(self, stale: str | None) -> None:
+        """A captured app's routes are a committed table, not the code: say so whenever the table is
+        stale or the change edits what it was captured from, so no route impact is ever implied absent."""
+        from stack_intel import app_routes
+
+        backend = self.config.backend
+        if backend is None or backend.source != "capture" or backend.capture is None:
+            return
+        table = backend.capture.file
+        if stale is not None:
+            message = f"route mentions were not checked: {stale}"
+        elif any(app_routes.is_input(path, backend) for change in self.changes for path in change.paths):
+            message = (
+                f"the routes come from the captured table {table}, and this change edits what it was captured "
+                "from, so a route impact of the change may not be listed; run stack-intel capture --if-stale "
+                "and doc-impact again"
+            )
+        else:
+            return
+        self.limitations.append(_note("routes_captured", message, table))
 
 
 @dataclass(frozen=True)
@@ -901,10 +929,21 @@ class _Classifier:
 
         if self._routes is None:
             backend = self.analysis.config.backend
-            found = base_routes(self.analysis.repo_root, backend, self._base) if backend is not None else None
+            captured = backend is not None and backend.source == "capture"
+            found = (
+                base_routes(self.analysis.repo_root, backend, self._base)
+                if backend is not None and not captured
+                else None
+            )
             if found is None:
                 found = ()
-                message = "the routes at the base could not be analyzed, so a failing route mention is broken only as new text"
+                message = (
+                    "the routes come from a captured table, which is not read at the base, so a failing route "
+                    "mention is broken only as new text"
+                    if captured
+                    else "the routes at the base could not be analyzed, so a failing route mention is broken only "
+                    "as new text"
+                )
                 self.analysis.limitations.append(_note("base_routes_unavailable", message))
             prefixes = self.result.report.config.route_prefixes
             rows = ((method, backend_route_segments(path), path) for method, path in found)

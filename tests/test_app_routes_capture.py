@@ -266,6 +266,23 @@ def test_an_edit_while_the_app_is_imported_writes_nothing(repo: Path, monkeypatc
     assert not (repo / CAPTURE_FILE).exists()
 
 
+def test_what_the_app_writes_to_the_temp_directory_is_removed_after_the_capture(repo: Path) -> None:
+    record = repo / "backend" / "temp-record.txt"
+    write(
+        repo,
+        "backend/pkg/server.py",
+        "import pathlib, tempfile\n"
+        "made = tempfile.mkdtemp(prefix='app-build-')\n"
+        "pathlib.Path(made, 'state.db').write_text('x')\n"
+        f"pathlib.Path({str(record)!r}).write_text(made)\n" + SERVER,
+    )
+    code, _, err = run_capture(repo)
+    assert code == 0, err
+    made = Path(record.read_text(encoding="utf-8"))
+    assert made.name.startswith("app-build-")
+    assert not made.exists()
+
+
 def test_a_capture_interpreter_without_pyvenv_cfg_is_refused(repo: Path, tmp_path: Path) -> None:
     bare = tmp_path / "bare" / "python"
     bare.parent.mkdir()
@@ -389,6 +406,52 @@ def test_doc_check_exits_0_with_a_stale_table(repo: Path) -> None:
 
 
 # ── Route tools ──────────────────────────────────────────────────────────
+
+
+def doc_impact_notes(repo: Path) -> dict[str, str]:
+    code, out, err = run_cli("doc-impact", "--repo-root", str(repo), "--json")
+    assert code == 0, err
+    # A change that touches nothing prints nothing.
+    return {note["kind"]: note["message"] for note in json.loads(out)["limitations"]} if out else {}
+
+
+def committed_capture(repo: Path) -> None:
+    capture_and_commit(repo)
+    test_verify.git(repo, "commit", "-q", "-m", "base")
+
+
+def test_doc_impact_says_route_mentions_were_not_checked_when_the_change_makes_the_table_stale(repo: Path) -> None:
+    committed_capture(repo)
+    write(repo, "backend/pkg/api.py", API.replace('@router.delete("/items/{item_id}")', '@router.delete("/gone")'))
+    write(repo, "docs/guide.md", GUIDE + "- `GET /api/items/{item_id}` reads one.\n")
+    notes = doc_impact_notes(repo)
+    assert notes["routes_captured"].startswith("route mentions were not checked: the route capture is stale")
+
+
+def test_doc_impact_says_a_route_impact_may_be_missing_when_the_change_edits_what_was_captured(repo: Path) -> None:
+    committed_capture(repo)
+    write(repo, "backend/pkg/api.py", API.replace('@router.delete("/items/{item_id}")', '@router.delete("/gone")'))
+    capture_and_commit(repo)
+    notes = doc_impact_notes(repo)
+    assert "this change edits what it was captured from" in notes["routes_captured"]
+    assert "the routes come from a captured table" in notes.get("base_routes_unavailable", ""), notes
+
+
+def test_doc_impact_has_no_captured_routes_note_for_a_change_outside_the_inputs(repo: Path) -> None:
+    committed_capture(repo)
+    write(repo, "docs/guide.md", GUIDE + "- `GET /api/items` again.\n")
+    assert "routes_captured" not in doc_impact_notes(repo)
+
+
+def test_verify_names_the_checks_a_captured_app_skips_and_why(repo: Path) -> None:
+    committed_capture(repo)
+    checks = ("backend-content", "handler-locations", "docs-routes-are-live", "docs-lookups")
+    code, out, err = run_cli("verify", "--repo-root", str(repo), *checks)
+    assert code == 0, out + err
+    assert out.splitlines()[-2] == (
+        "verify: skipped backend-content, handler-locations, docs-routes-are-live: they check the static backend "
+        "analysis, which a captured app does not build (library-capture checks the captured route table)"
+    )
 
 
 @pytest.fixture
