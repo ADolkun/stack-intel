@@ -20,6 +20,7 @@ from stack_intel import toolchain_pins
 from stack_intel.backend_model import IncludeModel
 
 if TYPE_CHECKING:
+    from stack_intel.app_routes import CapturedApp
     from stack_intel.backend_model import BackendModel
     from stack_intel.result_types import DiApp
 
@@ -53,7 +54,7 @@ def read(repo_root: Path, lock_rel: str | None) -> IncludeModel:
     return for_version(version, source=lock_rel)
 
 
-def app_block(model: BackendModel) -> DiApp:
+def app_block(model: BackendModel | CapturedApp) -> DiApp:
     """The ``app`` block the DI and routes JSON share."""
     return {
         "id": model.app_id,

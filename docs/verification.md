@@ -40,7 +40,7 @@ stack-intel runtime-check --python backend/.venv/bin/python \
   --set FEATURE_FLAG=true --env-file .env.test
 ```
 
-`--python` defaults to `python` in `[backend.capture]`; without either the check cannot run. A relative `--python` is taken from the current directory, then the repository root; it is not resolved through links, so a virtual environment's interpreter is found. `--set KEY=VALUE` (repeatable) and `--env-file FILE` (`KEY=VALUE` lines; an existing variable wins) add to the `env` of `[backend.capture]`; together they set what the app needs to import and mount its routers; give the flags and synthetic secrets the routes depend on, never real secrets. The app is imported from an empty temporary working directory with a clean environment: only `PATH`, `HOME`, `LANG` and `LC_ALL` (when set) are inherited, and `TMPDIR`, `TMP` and `TEMP` name a directory removed after the run, so a local `.env`, a stray file or an ambient variable cannot change the routes. Version 0.1 inherited the whole environment; since 0.2 it does not.
+`--python` defaults to `python` in `[backend.capture]`; without either the check cannot run. A relative `--python` is taken from the current directory, then the repository root; it is not resolved through links, so a virtual environment's interpreter is found. `--set KEY=VALUE` (repeatable) and `--env-file FILE` (`KEY=VALUE` lines; an existing variable wins) add to the `env` of `[backend.capture]`; together they set what the app needs to import and mount its routers; give the flags and synthetic secrets the routes depend on, never real secrets. The app is imported from an empty temporary working directory with a clean environment: only `PATH`, `HOME`, `LANG` and `LC_ALL` (when set) are inherited, and `TMPDIR`, `TMP` and `TEMP` name a directory removed after the run, so a local `.env`, a stray file or an ambient variable cannot change the routes. The app runs in a process group of its own, which is killed when the run ends, times out, or the command gets SIGTERM, SIGHUP or SIGINT (an interrupted CI job leaves nothing running); a signal the command ignores (SIGHUP under `nohup`) stays ignored. Version 0.1 inherited the whole environment; since 0.2 it does not.
 
 It compares routes, handlers and their `def` locations, dispatch order, route-level and parameter dependencies, dependency closures and `redirect_slashes`, and prints the differences by class: `route_missing`, `route_extra`, `order_mismatch`, `handler_mismatch`, `location_mismatch`, `route_deps_mismatch`, `via_mismatch`, `param_deps_mismatch`, `closure_mismatch` and `redirect_slashes_mismatch`. A note appears when the app ran on a different FastAPI version than the one the analysis follows (the locked one), because the include model may differ.
 
@@ -52,6 +52,20 @@ Some differences are known blind spots of a static analysis; they are listed as 
 What the capture fills is compared like everything else: an installed handler's location compares as (distribution, file inside it, line) against the route's `library`, and an external binding the capture filled stands for the id FastAPI reports for it (`runtime_id`; several bindings can share one, as `current_user(active=True)` and `current_user(superuser=True)` do).
 
 Everything else is **unexplained**: an extra route, a changed handler or location, a different order, a dependency that differs where the analysis can see. Exit code: 0 when nothing is unexplained, 1 otherwise, 2 when the check could not run (no usable interpreter, the app did not import — the error is shown —, or the analysis is incomplete).
+
+## Captured route table
+
+For an app configured with `[backend] source = "capture"` ([Captured route table](configuration.md#captured-route-table)), CI checks that the committed table is the app's:
+
+```yaml
+- run: uv sync --locked
+- run: uv run stack-intel capture --check
+- run: uv run stack-intel doc-check
+```
+
+Run the docs check in the same job, after `uv sync`: the table is shown fresh only against the capture interpreter's `pyvenv.cfg`, so a docs job without the environment treats it as stale and checks no route. doc-check still exits 0 then, and its `routes_capture_stale` limitation says so ("the capture interpreter … does not exist here …: run `uv sync` in this job before the docs check").
+
+`capture --check` imports the app again under the locked environment and compares the routes, the mounts, `redirect_slashes` and the inputs digest with the committed file. It exits 0 when they are equal, 1 when they differ (each added, removed or changed route on its own line, or `app_routes inputs: …` when only the code, lock, config or interpreter changed) and 2 when the app could not be imported or the environment differs from the lock. A digest that differs fails the step even when the routes are the same, because the docs check would then treat the table as stale and leave every route reference unchecked. The `library-capture` check of `verify` runs the same comparison. Locally, `stack-intel capture --if-stale` (for example in a lefthook `pre-commit` step) imports the app only when the digest differs from the inputs now, and refuses while a file the digest reads differs from the index.
 
 ## Tests and oracles
 

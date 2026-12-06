@@ -470,7 +470,19 @@ def mention_segments(path: str) -> tuple[str, ...]:
     ``:x*``, ``{x:path}`` → CATCH). The query and fragment are dropped; a
     trailing slash stays as an empty last segment because it is significant."""
     parts = _strip_route_extras(path).split("/")[1:]
-    return tuple(_mention_segment(seg, index == len(parts) - 1) for index, seg in enumerate(parts))
+    segments = tuple(_mention_segment(seg, index == len(parts) - 1) for index, seg in enumerate(parts))
+    if has_segment_glob(path):
+        # `/actions*` names `/actions` and the routes under it, as `/actions/*` does.
+        return (*segments[:-1], parts[-1].rstrip("*"), WILD)
+    return segments
+
+
+_SEGMENT_GLOB_RE = re.compile(r"[^*{}<>\[\]:]+\*{1,2}")
+
+
+def has_segment_glob(path: str) -> bool:
+    """The last segment is a word with a wildcard glued to it (``/actions*``)."""
+    return _SEGMENT_GLOB_RE.fullmatch(_strip_route_extras(path).rsplit("/", 1)[-1]) is not None
 
 
 def backend_route_segments(path: str) -> tuple[str, ...]:
@@ -726,6 +738,41 @@ def strict_prefix(mention: Sequence[str], route: Sequence[str]) -> bool:
     return all(_strict_equal(m, r) for m, r in zip(stem, route, strict=False))
 
 
+def strict_window(mention: Sequence[str], route: Sequence[str]) -> bool:
+    """A ``.../tail/*`` mention: the tail's segments (wildcard dropped) are consecutive segments of
+    the route, literal for literal and parameter for parameter."""
+    stem = [seg for seg in mention if seg != WILD]
+    n = len(stem)
+    return n > 0 and any(
+        all(_strict_equal(m, r) for m, r in zip(stem, route[start : start + n], strict=True))
+        for start in range(len(route) - n + 1)
+    )
+
+
+def glob_could_fit(mention: Sequence[str], route: Sequence[str], *, anywhere: bool) -> bool:
+    """Whether a route could be what a wildcard glued to the last segment names (``/item*``,
+    ``(…, "item", WILD)``): its segments up to there fit as ``strict_prefix`` fits them, and its next
+    segment starts with the glued text, or is a parameter the text could fill (it holds a digit, as a
+    filled parameter must), or a catch-all. ``anywhere``: the mention is a ``.../tail``, which may
+    start at any segment of the route."""
+    *before, partial = [seg for seg in mention if seg != WILD]
+    for start in range(len(route)) if anywhere else (0,):
+        window = route[start:]
+        for index, m in enumerate(before):
+            if index >= len(window) or window[index] in _CATCHES or not _strict_equal(m, window[index]):
+                break
+        else:
+            index = len(before)
+        if index < len(window) and window[index] in _CATCHES:
+            return True  # a catch-all from here on takes whatever the mention goes on with
+        if index < len(before) or index >= len(window):
+            continue
+        nxt = window[index]
+        if nxt.startswith(partial) or (nxt == PARAM and any(ch.isdigit() for ch in partial)):
+            return True
+    return False
+
+
 def strict_suffix(mention: Sequence[str], route: Sequence[str]) -> bool:
     """The mention's segments are the last segments of a longer route
     (a parameter literal must contain a digit)."""
@@ -734,13 +781,16 @@ def strict_suffix(mention: Sequence[str], route: Sequence[str]) -> bool:
     return all(_strict_equal(m, r) for m, r in zip(mention, route[len(route) - len(mention) :], strict=True))
 
 
-def match_suffix(tail: Sequence[str], route: Sequence[str]) -> MatchKind | None:
+def match_suffix(tail: Sequence[str], route: Sequence[str], *, in_catch_all: bool = True) -> MatchKind | None:
     """How a route tail's segments fit the end of a route: the best
     ``match_segments`` fit against the route or the route without some of its
     leading segments. The whole route counts, because the ellipsis may stand
-    for the ``/api`` prefix a doc leaves out."""
+    for the ``/api`` prefix a doc leaves out. Without ``in_catch_all`` the
+    tail may not start at a catch-all segment, which every tail fits."""
     best: MatchKind | None = None
     for start in range(len(route)):
+        if not in_catch_all and route[start] in _CATCHES:
+            continue
         best = _better(best, match_segments(tail, route[start:], root=start == 0))
         if best == "exact":
             break

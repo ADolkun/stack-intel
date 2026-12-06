@@ -28,6 +28,13 @@ matches no gap. Otherwise it exits 0. It cannot see a change to anything the
 library call's result depends on other than the text of the include's router
 argument or the binding's expression; ``--check`` can.
 
+With ``[backend] source = "capture"`` the app is one the static analysis cannot
+assemble, so there are no gaps to fill: the command records the app's whole
+route table under the file's ``app_routes`` key instead (``app_routes.py``),
+with the digest of its inputs. ``--if-stale`` then compares that digest with
+the inputs now, importing nothing, and ``--check`` imports the app again and
+compares the tables and the digest.
+
 It refuses (exit 2, nothing written) when an installed version of ``fastapi``
 or of a captured distribution differs from the repository's lock, since the
 file would describe code the lock does not install. ``--check`` exit codes:
@@ -37,13 +44,15 @@ file would describe code the lock does not install. ``--check`` exit codes:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from stack_intel import library_capture, library_view, problems, runner, toolchain_pins
+from stack_intel import app_routes, library_capture, library_view, problems, runner, toolchain_pins
 from stack_intel.config import BackendConfig, CaptureConfig
 from stack_intel.file_reads import read_regular_text
 from stack_intel.library_capture import CaptureFormatError, LibraryCapture
@@ -53,6 +62,7 @@ from stack_intel.terminal import printable
 if TYPE_CHECKING:
     from stack_intel.backend_model import BackendModel
     from stack_intel.cli import Context
+    from stack_intel.repo_files import RepoFiles
     from stack_intel.result_types import DiResult
 
 
@@ -366,6 +376,153 @@ def make_capture(
     return capture, recorded.notes
 
 
+def _app_route(row: Mapping[str, Any], method: str) -> library_capture.AppRoute:
+    """A route of the oracle's dump as the table records it: located in the repository when the oracle
+    found its ``def`` there (a module the import read, so git lists it, or the capture is refused),
+    and attributed to installed code when the oracle could."""
+    file, line, library = row.get("file"), row.get("line"), row.get("library")
+    inside = library is None and isinstance(file, str) and isinstance(line, int)
+    handler = str(row["handler_id"])
+    route: library_capture.AppRoute = {
+        "method": method,
+        "path": str(row["path"]),
+        "name": str(row.get("handler") or handler.rpartition(":")[2].rpartition(".")[2]),
+        "handler": handler,
+        "file": file if inside else None,
+        "line": line if inside else None,
+    }
+    if library is not None:
+        route["library"] = {"dist": library["dist"], "file": library["file"], "line": library["line"]}
+    return route
+
+
+def _route_table(
+    result: Mapping[str, Any], inputs: app_routes.Inputs, recorded: app_routes.Recorded
+) -> library_capture.AppRoutes:
+    """The ``app_routes`` table of the oracle's ``--routes-only`` dump, in dispatch order."""
+    ordered: list[tuple[tuple[int, int, int], library_capture.AppRoute]] = []
+    mounts: list[library_capture.AppMount] = [
+        {"path": mount["path"], "app": mount["app"]} for mount in result["mounts"] if mount["app"] != "FastAPI"
+    ]
+    for index, row in enumerate(result["routes"]):
+        ordered.append(((row["order"], 1, index), _app_route(row, row["method"])))
+    for index, row in enumerate(result["other_routes"]):
+        if "handler_id" not in row:
+            mounts.append({"path": row["path"], "app": row["kind"]})
+            continue
+        methods = ["WS"] if row["kind"] == "WebSocketRoute" else row["methods"]
+        if not methods:
+            mounts.append({"path": row["path"], "app": f"{row['kind']} of any method"})
+        for method in methods:
+            ordered.append(((row["order"], 0, index), _app_route(row, method)))
+    return {
+        "inputs": inputs.digest,
+        "input_ids": inputs.ids,
+        "input_files": list(recorded.files),
+        "input_dirs": list(recorded.dirs),
+        "input_module_dirs": list(recorded.module_dirs),
+        "entry_points": list(recorded.projects),
+        "redirect_slashes": bool(result["redirect_slashes"]),
+        "routes": [route for _, route in sorted(ordered, key=lambda item: item[0])],
+        "mounts": mounts,
+    }
+
+
+def capture_app_routes(
+    repo_root: Path,
+    backend: BackendConfig,
+    capture_config: CaptureConfig,
+    python: Path,
+    index: app_routes.Index | None = None,
+) -> LibraryCapture:
+    """Runs the app under ``python`` and returns a capture file holding its route table (``app_routes``),
+    whose digest reads the work tree, or ``index`` when given: then everything the import read must be
+    staged as it is in the work tree."""
+    from stack_intel.repo_files import RepoFilesError, list_repo_files
+
+    def work_tree(recorded: app_routes.Recorded) -> tuple[RepoFiles, app_routes.Inputs]:
+        try:
+            files = list_repo_files(repo_root)
+            tree = app_routes.WorkTree(repo_root, files.files)
+            return files, app_routes.inputs_digest(backend, capture_config, python, tree, recorded)
+        except (RepoFilesError, app_routes.InputsUnknown) as exc:
+            raise CaptureError(str(exc)) from exc
+
+    try:
+        have = app_routes.interpreter_version(python)
+        want = app_routes.interpreter_version(repo_root / capture_config.python)
+    except app_routes.InputsUnknown as exc:
+        raise CaptureError(str(exc)) from exc
+    if have != want:
+        # The analysis reads the configured interpreter's version, so such a table would never be fresh.
+        raise CaptureError(
+            f"{python} is Python {have}, but [backend.capture] python {capture_config.python} is Python {want}; "
+            "capture with an interpreter of the configured version"
+        )
+    changed = CaptureError("the code, lock or config changed while the app was imported; capture again")
+    tree, before = work_tree(app_routes.Recorded())
+    arguments = ["--import-root", str(repo_root / backend.root), "--repo-root", str(repo_root)]
+    arguments += ["--package", backend.package, "--app", backend.app, "--routes-only"]
+    try:
+        result = runner.run_oracle(python, arguments, dict(capture_config.env))
+    except runner.OracleRunError as exc:
+        raise CaptureError(str(exc)) from exc
+    try:
+        reads = app_routes.import_reads(repo_root, result["reads"], tree.files, tree.ignored)
+    except RepoFilesError as exc:
+        raise CaptureError(str(exc)) from exc
+    if reads.refused:
+        raise CaptureError(
+            "the import read what the table's digest cannot cover, so a change to it could not make the table "
+            f"stale: {', '.join(reads.refused)}. Make the build independent of it (for example through "
+            "[backend.capture] env), or let git track it"
+        )
+    for rel, seen in reads.files.items():
+        if seen is not None and hashlib.sha256(_bytes(repo_root, rel)).hexdigest() != seen:
+            raise changed
+    under_root = set(app_routes.input_files(backend, tree.files))
+    recorded = app_routes.Recorded(
+        tuple(sorted(rel for rel in reads.files if rel not in under_root)),
+        reads.dirs,
+        reads.projects,
+        reads.module_dirs,
+    )
+    after, digest = work_tree(recorded)
+    modules = set(reads.module_dirs)
+    if work_tree(app_routes.Recorded())[1].digest != before.digest or app_routes.listings(
+        after.files, reads.dirs, modules
+    ) != app_routes.listings(tree.files, reads.dirs, modules):
+        raise changed
+    if index is not None:
+        if differ := unstaged(index, after.files, [*reads.files, *recorded.project_files], recorded):
+            raise CaptureError(not_staged_message(differ))
+        try:
+            digest = app_routes.inputs_digest(backend, capture_config, python, index, recorded)
+        except app_routes.InputsUnknown as exc:
+            raise CaptureError(str(exc)) from exc
+    table = _route_table(result, digest, recorded)
+    used = {"fastapi", *(route["library"]["dist"] for route in table["routes"] if "library" in route)}
+    try:
+        capture = library_capture.from_json(
+            {
+                **library_capture.empty(backend.app),
+                "distributions": {name: result["versions"][name] for name in sorted(used)},
+                "app_routes": table,
+            }
+        )
+    except CaptureFormatError as exc:
+        raise CaptureError(str(exc)) from exc
+    check_versions(capture, repo_root, backend)
+    return capture
+
+
+def _bytes(repo_root: Path, rel: str) -> bytes:
+    try:
+        return (repo_root / rel).read_bytes()
+    except OSError as exc:
+        raise CaptureError(f"{rel}, which the import read, cannot be read ({type(exc).__name__})") from exc
+
+
 def compare(path: Path, capture: LibraryCapture, root: Path) -> list[str]:
     """What differs between the file at ``path``, in the repository ``root``,
     and ``capture``; empty when they are equal."""
@@ -415,6 +572,8 @@ def run(args: argparse.Namespace, context: Context) -> int:
     if capture_config is None:
         print(f"capture: {context.config.display}: needs a [backend.capture] table with python = ...", file=sys.stderr)
         return 2
+    if backend.source == "capture":
+        return _run_app_routes(args, repo_root, backend, capture_config, context.config.display)
     try:
         if args.if_stale:
             if not (reasons := stale_reasons(repo_root, backend, capture_config)):
@@ -445,4 +604,100 @@ def run(args: argparse.Namespace, context: Context) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(library_capture.dumps(capture), encoding="utf-8")
     print(f"capture: wrote {capture_config.file}: {summary}")
+    return 0
+
+
+def unstaged(
+    index: app_routes.Index,
+    visible: AbstractSet[str],
+    rels: Iterable[str],
+    listed: app_routes.Recorded | None = None,
+) -> list[str]:
+    """Which of ``rels``, and of the directories ``listed`` records, the work tree holds otherwise than
+    the index: an unstaged edit or deletion, a file git does not track, or other names in a directory."""
+    found: list[str] = []
+    rels = sorted(set(rels))
+    changed = index.differing(rels)
+    for rel in rels:
+        if rel in changed:
+            found.append(rel)
+        elif rel in visible and rel not in index.files:
+            submodule = index.submodule_of(rel)
+            found.append(f"{rel} (in the submodule {submodule})" if submodule else f"{rel} (untracked)")
+    dirs, modules = (listed.dirs, set(listed.module_dirs)) if listed else ((), set())
+    work, staged = app_routes.listings(visible, dirs, modules), app_routes.listings(index.files, dirs, modules)
+    found += [f"{directory}/ (the names in it)" for directory in dirs if work[directory] != staged[directory]]
+    return found
+
+
+def not_staged_message(differ: Sequence[str]) -> str:
+    return (
+        f"{', '.join(differ)} differ between the work tree and the index, so a table captured now would not "
+        "describe the index; stage or stash them, then run capture --if-stale again"
+    )
+
+
+def _digested(backend: BackendConfig, config_file: str, files: AbstractSet[str]) -> list[str]:
+    return [*app_routes.input_files(backend, files), *([backend.lock] if backend.lock else []), config_file]
+
+
+def _run_app_routes(
+    args: argparse.Namespace, repo_root: Path, backend: BackendConfig, capture_config: CaptureConfig, config_file: str
+) -> int:
+    """``--if-stale`` decides against the index, the commit being made: a table that matches it is up to
+    date whatever else the work tree holds, and a stale one is captured again only from inputs the index
+    holds as they are. ``--check`` and a plain capture read the work tree."""
+    from stack_intel.repo_files import RepoFilesError, list_repo_files
+
+    path = repo_root / capture_config.file
+    warn: list[str] = []
+    try:
+        files = list_repo_files(repo_root).files
+        index = None if args.check else app_routes.Index(repo_root)
+        if args.if_stale and index is not None:
+            loaded = app_routes.load(repo_root, backend, index)
+            if loaded.stale is None:
+                print(f"capture: {capture_config.file} is up to date (its staged inputs are unchanged)")
+                return 0
+            # A submodule's files under the root are sources the work tree lists and the index does not.
+            in_submodules = [rel for rel in app_routes.input_files(backend, files) if index.submodule_of(rel)]
+            if differ := unstaged(index, files, [*_digested(backend, config_file, index.files), *in_submodules]):
+                print(printable(f"capture: {not_staged_message(differ)}"), file=sys.stderr)
+                return 2
+            print(
+                printable(f"capture: {loaded.stale.removesuffix(': ' + app_routes.FIX)}; starting the app"),
+                file=sys.stderr,
+            )
+        python = runner.interpreter(args.python, capture_config, repo_root)
+        capture = capture_app_routes(repo_root, backend, capture_config, python, index if args.if_stale else None)
+        different = compare(path, capture, repo_root) if args.check else []
+        if index is not None and not args.if_stale:
+            recorded = app_routes.Recorded.of(capture["app_routes"])
+            read = [*_digested(backend, config_file, files), *recorded.files, *recorded.project_files]
+            warn = unstaged(index, files, read, recorded)
+    except (CaptureError, runner.OracleRunError, RepoFilesError, app_routes.InputsUnknown) as exc:
+        print(printable(f"capture: {exc}"), file=sys.stderr)
+        return 2
+    routes = capture["app_routes"]["routes"] if "app_routes" in capture else []
+    installed = sum(1 for route in routes if route["file"] is None)
+    summary = f"{len(routes)} routes ({installed} with a handler outside the repository)"
+    if args.check:
+        if different:
+            print(f"capture: {capture_config.file} is out of date; run stack-intel capture", file=sys.stderr)
+            for line in different:
+                print(printable(f"  {line}"))
+            return 1
+        print(f"capture: {capture_config.file} is up to date ({summary})")
+        return 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(library_capture.dumps(capture), encoding="utf-8")
+    print(f"capture: wrote {capture_config.file}: {summary}")
+    if warn:
+        print(
+            printable(
+                f"capture: the table reflects changes the index does not hold ({', '.join(warn)}); "
+                "commit them with it, or CI's capture --check will differ"
+            ),
+            file=sys.stderr,
+        )
     return 0

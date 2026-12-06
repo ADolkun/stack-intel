@@ -22,7 +22,7 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from stack_intel import include_model as include_models
 from stack_intel import provision, queries, route_matching, route_strings, ts_bridge
@@ -54,6 +54,9 @@ from stack_intel.result_types import (
     route_where,
 )
 from stack_intel.terminal import printable
+
+if TYPE_CHECKING:
+    from stack_intel.app_routes import CapturedApp
 
 STAGE = "frontend routes"
 WEBSOCKET_MARKER = "/ws/"
@@ -296,7 +299,7 @@ def _scan_from_response(response: dict, repo_root: Path, files_scanned: int, pro
 # ── Routes JSON v3 ───────────────────────────────────────────────────────
 
 
-def _backend_row(route: LiveRoute) -> BackendRouteRow:
+def backend_row(route: LiveRoute) -> BackendRouteRow:
     return {
         "method": route.method,
         "path": route.path,
@@ -432,7 +435,7 @@ def _coverage(matched_routes: int, backend_routes: int) -> float:
     return round(matched_routes / backend_routes * 100, 1) if backend_routes else 0.0
 
 
-def build_routes(model: BackendModel, scan: FrontendScan | FrontendUnavailable) -> RoutesResult:
+def build_routes(model: BackendModel | CapturedApp, scan: FrontendScan | FrontendUnavailable) -> RoutesResult:
     """Routes JSON v3 from the backend model and a frontend scan.
 
     Test-file calls are counted in ``summary.test_calls_skipped`` and left out
@@ -460,7 +463,7 @@ def build_routes(model: BackendModel, scan: FrontendScan | FrontendUnavailable) 
     installed = [r for r in ordered if r.library is not None]
     matched_installed = {r.order for r in installed} & matched.orders
     matched_repository = matched.orders - matched_installed
-    backend_routes = [_backend_row(r) for r in repository]
+    backend_routes = [backend_row(r) for r in repository]
     backend_only = [_backend_side(r) for r in repository if r.order not in matched.orders]
     call_ids = {(row["file"], row["line"], row["column"]) for row, _ in rows}
     coverage = _coverage(len(matched_repository), len(backend_routes)) if complete else None
@@ -471,14 +474,14 @@ def build_routes(model: BackendModel, scan: FrontendScan | FrontendUnavailable) 
         "diagnostics": diagnostics,
         "analysis_limitations": limitations,
         "backend_routes": backend_routes,
-        "library_routes": [_backend_row(r) for r in installed],
+        "library_routes": [backend_row(r) for r in installed],
         "frontend_calls": [row for row, _ in rows],
         "matches": [m for _, m in matched.matches],
         "earlier_matches": [m for _, m in matched.earlier],
         "backend_only": backend_only,
         "backend_only_string_referenced": [],
         "frontend_only": matched.frontend_only,
-        "unmounted_routes": [_backend_row(r) for r in model.unmounted_routes],
+        "unmounted_routes": [backend_row(r) for r in model.unmounted_routes],
         "summary": {
             "backend_routes": len(backend_routes),
             "library_routes": len(installed),
@@ -496,11 +499,16 @@ def build_routes(model: BackendModel, scan: FrontendScan | FrontendUnavailable) 
     }
 
 
-def build_backend_model(repo_root: Path, backend: BackendConfig) -> BackendModel:
+def build_backend_model(repo_root: Path, backend: BackendConfig) -> BackendModel | CapturedApp:
     """The live backend model for the configured app, from the git-visible
-    files. Raises ``RepoFilesError`` when git cannot list them."""
+    files, or with ``source = "capture"`` the captured route table. Raises
+    ``RepoFilesError`` when git cannot list them."""
     from stack_intel import router_graph  # deferred: the CLI is the only caller that builds its own model
 
+    if backend.source == "capture":
+        from stack_intel import app_routes
+
+        return app_routes.load(repo_root, backend, app_routes.WorkTree(repo_root, list_repo_files(repo_root).files))
     return router_graph.build_backend_model(
         repo_root / backend.root,
         backend.package,
@@ -518,7 +526,7 @@ def compute_routes(
     config: Config,
     *,
     toolchain: ts_bridge.Toolchain | None = None,
-    model_builder: Callable[[Path, BackendConfig], BackendModel] | None = None,
+    model_builder: Callable[[Path, BackendConfig], BackendModel | CapturedApp] | None = None,
 ) -> RoutesResult:
     """Build the backend model and scan the frontend concurrently, then match.
 

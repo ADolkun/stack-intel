@@ -131,6 +131,10 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "the library capture does not match the code: an installed version differs from the lock, or an entry "
         "matches nothing the analysis finds; run stack-intel capture"
     ),
+    "routes_capture_stale": (
+        'with [backend] source = "capture", the captured route table is missing or was captured from other code, '
+        "lock, config or interpreter, so no route is known; run stack-intel capture"
+    ),
     "frontend_pages_unavailable": (
         "the frontend pages could not be read (the JavaScript runtime or TypeScript is unavailable), so a path "
         "that only a page "
@@ -155,6 +159,9 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "TypeScript is being installed in the background (first use), so frontend results are n/a until it is ready"
     ),
 }
+
+# With `[backend] source = "capture"`: no route is known, so every route reference is not checked (`app_routes`).
+ROUTES_CAPTURE_STALE = "routes_capture_stale"
 
 # The limitations that explain a route's `mount` state, by the state: the
 # routes they concern carry it, so `queries.relevant_limitations` shows them
@@ -198,6 +205,7 @@ BACKEND_ROUTE_GAP_KINDS: frozenset[str] = frozenset(
         "unimported_router_change",
         "unresolved_lazy_modules",
         "library_capture_stale",
+        "routes_capture_stale",
     }
 )
 

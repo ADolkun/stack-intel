@@ -69,6 +69,7 @@ ErrorCode = Literal[
     "analysis_failed",
     "frontend_unavailable",
     "not_configured",
+    "not_analysed",
     "internal_error",
 ]
 
@@ -81,6 +82,7 @@ ERROR_FIELDS: dict[ErrorCode, tuple[str, ...]] = {
     "analysis_failed": ("analyzer", "step", "missing?"),
     "frontend_unavailable": ("missing", "fix", "problem"),
     "not_configured": ("tables", "config", "fix"),
+    "not_analysed": (),
     "internal_error": ("tool",),
 }
 

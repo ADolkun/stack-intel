@@ -141,6 +141,17 @@ class AnalysisFailed(RuntimeError):
         return cls(analyzer, step, message, missing)
 
 
+class NotAnalysed(RuntimeError):
+    """The backend's routes come from the captured route table (``[backend] source = "capture"``),
+    so there is no backend model to read dependencies or definitions from."""
+
+    def __init__(self, config: str) -> None:
+        super().__init__(
+            f'DI is not analysed for a captured app ({config} sets [backend] source = "capture"); '
+            "route tools use the captured table"
+        )
+
+
 class InvalidRoot(ValueError):
     """A JSX root that is not a directory inside the repository."""
 
@@ -220,6 +231,10 @@ def _real_backend_builder() -> Callable[[Path, BackendConfig, Any, AbstractSet[s
     def build(repo_root: Path, backend: BackendConfig, previous_sources: Any, visible: AbstractSet[str]) -> Any:
         from stack_intel import router_graph
 
+        if backend.source == "capture":
+            from stack_intel import app_routes
+
+            return app_routes.load(repo_root, backend, app_routes.WorkTree(repo_root, visible))
         key = (repo_root, backend)
         builder = builders.get(key)
         if builder is None or previous_sources is None or builder.sources is not previous_sources:
@@ -820,6 +835,11 @@ def _backend_extras(backend: BackendConfig) -> list[str]:
     extras += [rel for rel in (backend.python_version_file, backend.lock) if rel]
     if backend.capture is not None:
         extras.append(backend.capture.file)
+        if backend.source == "capture":
+            from stack_intel import app_routes
+
+            # The captured table is fresh only for the interpreter version its pyvenv.cfg records.
+            extras += app_routes.pyvenv_candidates(backend.capture.python)
     return list(dict.fromkeys(_normalize_rel(rel) for rel in extras))
 
 
@@ -1298,6 +1318,11 @@ class AnalysisRuntime:
                     rel,
                 )
             extras = _backend_extras(backend)
+            if backend.source == "capture":
+                from stack_intel import app_routes
+
+                # The table's digest reads every Python file under the root, not only the package.
+                extras += app_routes.fingerprint_files(self.repo_root, backend, visible)
             return self._fingerprint(package, code_paths.PY_SUFFIXES, extras, "fingerprint backend sources", visible)
 
     def _frontend_fingerprint(self, analyzer: str, config: Config, visible: AbstractSet[str]) -> _Fingerprint:
@@ -1338,6 +1363,7 @@ class AnalysisRuntime:
     def get_backend_model(self) -> Any:
         with self._lock:
             config = self.config("di_map")
+            self._require_static(config)
             visible = self._repo_files("di_map").files
             return self._backend_model("di_map", config, self._backend_fingerprint("di_map", config, visible), visible)
 
@@ -1345,12 +1371,17 @@ class AnalysisRuntime:
         with self._lock:
             return self._get_di(None)
 
+    def _require_static(self, config: Config) -> None:
+        if config.backend is not None and config.backend.source == "capture":
+            raise NotAnalysed(config.display)
+
     def _get_di(self, visible: AbstractSet[str] | None) -> dict:
         """`get_di`, reusing ``visible`` when the caller already listed the files."""
         started = time.perf_counter()
         try:
             config = self.config("di_map")
             config.require(*ANALYZER_TABLES["di_map"])
+            self._require_static(config)
             if visible is None:
                 visible = self._repo_files("di_map").files
             key = self._backend_fingerprint("di_map", config, visible)
@@ -1359,7 +1390,7 @@ class AnalysisRuntime:
                 return self._di
             with self._step("di_map", STEP_RESOLVE_DEPS):
                 result = self.analyzers.build_di(model)
-        except NotConfigured:
+        except NotConfigured, NotAnalysed:
             raise
         except Exception as exc:
             self._record_failure("di_map", exc)
@@ -1971,7 +2002,11 @@ class AnalysisRuntime:
                     )
                 else:
                     try:
-                        di = self._doc_di(config, files.files)
+                        di = (
+                            self._captured_doc_di(config, files)
+                            if config.backend.source == "capture"
+                            else self._doc_di(config, files.files)
+                        )
                     except AnalysisFailed as exc:
                         if not keep_going:
                             raise
@@ -2060,6 +2095,24 @@ class AnalysisRuntime:
         if after.digest == key.digest and self._route_inputs_digest(config.require_backend(), after) == digest:
             self._store.put(DOC_DI_ROWS, digest, rows)
         return rows
+
+    def _captured_doc_di(self, config: Config, files: RepoFiles) -> Mapping[str, list]:
+        """`_doc_di`'s lists from the captured route table. A capture file git does not track is no table:
+        CI's checkout has none, and its library routes are located at it, so the report would drop them."""
+        from stack_intel import app_routes, route_map
+
+        backend = config.require_backend()
+        key = self._backend_fingerprint("doc_refs", config, files.files)
+        captured = self._backend_model("doc_refs", config, key, files.files)
+        capture_file = backend.capture.file if backend.capture is not None else ""
+        if captured.stale is None and capture_file not in files.tracked:
+            captured = app_routes.stale(backend, f"the route capture {capture_file} is not tracked by git; commit it")
+        return {
+            "routes": [dict(route_map.backend_row(route)) for route in captured.routes],
+            "unmounted_routes": [],
+            "diagnostics": [],
+            "analysis_limitations": [dict(problem.as_limitation()) for problem in captured.limitations],
+        }
 
     def _route_inputs_digest(self, backend: BackendConfig, key: _Fingerprint) -> str | None:
         """A digest of everything the backend model is built from, by content:
@@ -2221,7 +2274,7 @@ class AnalysisRuntime:
             self.reset()
             config = self.config()
             missing = config.missing(*ANALYZER_TABLES["route_map"])
-            di = self.get_di() if config.backend is not None else None
+            di = self.get_di() if config.backend is not None and config.backend.source == "static" else None
             routes = self.get_routes() if not missing else None
             built = [result for result in (di, routes) if result is not None]
             return RefreshResult(
@@ -2256,6 +2309,9 @@ class AnalysisRuntime:
             except NotConfigured as exc:
                 analyzer = "di_map" if name == "di" else "route_map"
                 errors[name] = {"error": "not_configured", "message": exc.describe(analyzer), **exc.fields()}
+                continue
+            except NotAnalysed as exc:
+                errors[name] = {"error": "not_analysed", "message": str(exc)}
                 continue
             except AnalysisFailed as exc:
                 errors[name] = {
