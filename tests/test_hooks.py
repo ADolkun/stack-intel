@@ -504,6 +504,26 @@ def test_a_changed_file_past_the_snapshot_is_never_reported(repo: Path, monkeypa
     assert stop(repo) is None
 
 
+def test_big_untracked_binaries_are_not_copied_and_a_doc_break_beside_them_is_reported(
+    repo: Path, tmp_path: Path
+) -> None:
+    def binaries(name: str) -> None:
+        for index in range(4):
+            (repo / f"{name}-{index}.bin").write_bytes(os.urandom(3 << 20))
+
+    binaries("before")
+    start(repo)
+    binaries("during")
+    _put(repo, "docs/api.md", DOC + BROKEN_LINE)
+    started = time.monotonic()
+    assert "docs/api.md:6" in _context(edit(repo, "docs/api.md"))
+    out = stop(repo)
+    assert time.monotonic() - started < hooks.GIVE_UP_S["post-edit"]
+    assert out is not None and out["decision"] == "block" and "docs/api.md:6" in out["reason"]
+    folder = tmp_path / "cache" / "hooks" / "s1"
+    assert sum(path.stat().st_size for path in folder.rglob("*") if path.is_file()) < 1 << 20
+
+
 def test_the_same_broken_text_written_again_on_another_line_is_reported_again(repo: Path) -> None:
     start(repo)
     _put(repo, "docs/api.md", DOC + BROKEN_LINE)

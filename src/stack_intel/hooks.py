@@ -16,10 +16,11 @@ object Claude Code reads:
   handler and the frontend call sites of a route path the search names.
 
 Only what the session itself did is reported. Its start is a commit of its own,
-``HEAD`` with the changed files as they were then (at most ``SNAPSHOT_FILES``
-files and ``SNAPSHOT_BYTES``; a file past that is left out of every report),
-written to an object directory in the session folder, and every analysis
-compares the work tree with it. A work tree the session has no start for gets
+``HEAD`` with the changed docs, code and definition files as they were then (at
+most ``SNAPSHOT_FILES`` files and ``SNAPSHOT_BYTES``; any other file changed then,
+and one past that, is left out of every report), written to an object directory
+in the session folder, and every analysis compares the work tree with it, within
+the same limits. A work tree the session has no start for gets
 one at its first hook, which says nothing. Commits count as the session's only
 while the ``HEAD`` reflog records every commit since its start as made there (a
 commit, an amend, a cherry-pick, a revert); a merge or fast-forward, a pull, a
@@ -449,12 +450,40 @@ def _stage(root: Path, paths: Sequence[str]) -> bool:
     return code == 0
 
 
-def _take_start(repo: Repo, config: Config) -> Start | None:
-    """The work tree now, as a commit: the files changed since the index and the untracked ones, within
-    the snapshot's limits, staged over a copy of the index and committed with ``HEAD`` as parent."""
-    from stack_intel import git_history
+def _select(root: Path, config: Config, paths: Iterable[str]) -> tuple[list[str], set[str], set[str]]:
+    """``(staged, past, other)`` of the changed ``paths``: the docs, code and definition files within
+    ``SNAPSHOT_FILES`` and ``SNAPSHOT_BYTES`` (and the deleted paths, which cost nothing to stage), the
+    ones past that, and the other files, which a comparison sees by name only."""
     from stack_intel.definition_files import is_definition_file
     from stack_intel.doc_impact import Relevance
+
+    relevance = Relevance(config)
+    staged: list[str] = []
+    past: set[str] = set()
+    other: set[str] = set()
+    count = size = 0
+    for path in sorted(paths):
+        try:
+            st = (root / path).lstat()
+        except OSError:
+            staged.append(path)
+            continue
+        if not (relevance.is_doc(path) or relevance.is_code(path) or is_definition_file(path)):
+            other.add(path)
+        elif count + 1 > SNAPSHOT_FILES or size + st.st_size > SNAPSHOT_BYTES:
+            past.add(path)
+        else:
+            count += 1
+            size += st.st_size
+            staged.append(path)
+    return staged, past, other
+
+
+def _take_start(repo: Repo, config: Config) -> Start | None:
+    """The work tree now, as a commit: the changed and untracked docs, code and definition files within
+    the snapshot's limits, staged over a copy of the index and committed with ``HEAD`` as parent. Every
+    other changed file is left out of the session's reports."""
+    from stack_intel import git_history
 
     root = repo.root
     reflog = repo.read_reflog()
@@ -463,27 +492,8 @@ def _take_start(repo: Repo, config: Config) -> Start | None:
     if listed is None:
         return None
     changed, untracked = listed
-    relevance = Relevance(config)
-
-    def first(path: str) -> tuple[bool, str]:
-        return not (relevance.is_doc(path) or relevance.is_code(path) or is_definition_file(path)), path
-
-    kept: list[str] = []
-    out: set[str] = set()
-    count = size = 0
-    for path in sorted({*changed, *untracked}, key=first):
-        try:
-            st = (root / path).lstat()
-        except OSError:
-            kept.append(path)
-            continue
-        if count + 1 > SNAPSHOT_FILES or size + st.st_size > SNAPSHOT_BYTES:
-            out.add(path)
-            continue
-        count += 1
-        size += st.st_size
-        kept.append(path)
-    if not _stage(root, kept):
+    staged, past, other = _select(root, config, {*changed, *untracked})
+    if not _stage(root, staged):
         return None
     code, tree = git_history.git(root, "write-tree")
     if code != 0:
@@ -493,7 +503,7 @@ def _take_start(repo: Repo, config: Config) -> Start | None:
         code, commit = git_history.git(root, "commit-tree", tree.strip(), *parents, "-m", "stack-intel session start")
     if code != 0 or not commit.strip():
         return None
-    return Start(commit.strip(), head, reflog[-1] if reflog else None, frozenset(out))
+    return Start(commit.strip(), head, reflog[-1] if reflog else None, frozenset(past | other))
 
 
 def _split(data: bytes) -> list[str]:
@@ -594,21 +604,25 @@ def _made_since(repo: Repo, start: Start) -> dict[str, str] | None:
     return made
 
 
-def session_changes(session: Session, start: Start) -> list[FileChange] | None:
+def session_changes(session: Session, config: Config, start: Start) -> list[FileChange] | None:
     """What the session changed since ``start`` (committed, staged, unstaged and untracked), less every
-    change that touches a file the start left out. Runs inside ``view``. None when git cannot say."""
+    change that touches a file the start left out or one past the snapshot's limits now. Only docs, code
+    and definition files are staged; the others are compared by name. Runs inside ``view``. None when
+    git cannot say."""
     from stack_intel import git_history
 
     listed = _worktree_changes(session.root)
     if listed is None:
         return None
     changed, untracked = listed
-    if not _stage(session.root, [path for path in (*changed, *untracked) if path not in start.out]):
+    staged, past, _ = _select(session.root, config, {*changed, *untracked} - start.out)
+    if not _stage(session.root, staged):
         return None
     found = git_history.changed_files(session.root, git_history.Scope("base", start.commit))
     if found is None:
         return None
-    return [change for change in found if not start.out.intersection(change.paths)]
+    out = start.out | past
+    return [change for change in found if not out.intersection(change.paths)]
 
 
 def _changes_digest(root: Path, start: Start, changes: Sequence[FileChange]) -> str:
@@ -705,7 +719,7 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
     if start is None or rel in start.out:
         return None
     with view(session):
-        changes = session_changes(session, start)
+        changes = session_changes(session, config, start)
         edited = [change for change in changes or () if rel in change.paths]
         if not edited:
             return None
@@ -742,7 +756,7 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
     if start is None:
         return None
     with view(session):
-        changes = session_changes(session, start)
+        changes = session_changes(session, config, start)
         if changes is None:
             return None
         digest = _changes_digest(session.root, start, changes)
