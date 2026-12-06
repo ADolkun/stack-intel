@@ -7,6 +7,8 @@ Run modes:
                       [--env-file F] [--set K=V ...] --out OUT.json
     fastapi_oracle.py --import-root DIR --app module:attr --repo-root R
                       --capture REQUEST.json [--env-file F] [--set K=V ...] --out OUT.json
+    fastapi_oracle.py --import-root DIR --app module:attr --package P --routes-only
+                      [--repo-root R] [--env-file F] [--set K=V ...] --out OUT.json
     fastapi_oracle.py --cases DIR [--repo-root R] --out OUT.json
     fastapi_oracle.py --compare RUNTIME.json DI.json
 
@@ -41,6 +43,10 @@ method bound to an instance as ``C().m`` (FastAPI skips its first parameter)
 and through the class or bound to the class as ``C.m``, a ``functools.partial``
 by what it wraps, a closure ``X.<locals>.Y`` by ``X``, and a lambda as
 ``<lambda>@L<line>``.
+
+``--routes-only`` is the first mode without the dependency keys of each route,
+plus ``versions``: the version of ``fastapi`` and of each distribution a handler
+is attributed to. ``stack-intel capture`` records an app's route table with it.
 
 ``--capture`` imports the app like the first mode, and instead of the routes
 records what installed code contributed to the places REQUEST.json names
@@ -321,9 +327,10 @@ def _served_routes(route_list):
             yield original, effective.starlette_route or original
 
 
-def walk_app(app, repo_root: Path | None, installed: _Installed | None = None) -> dict:
+def walk_app(app, repo_root: Path | None, installed: _Installed | None = None, *, dependencies: bool = True) -> dict:
     """Every route of ``app`` in dispatch order, entering mounted applications.
-    ``installed`` attributes a handler of installed code to its distribution."""
+    ``installed`` attributes a handler of installed code to its distribution.
+    Without ``dependencies`` the rows have no dependency keys (``--routes-only``)."""
     from fastapi import FastAPI, routing
     from starlette.routing import Mount, Route, WebSocketRoute
 
@@ -335,13 +342,18 @@ def walk_app(app, repo_root: Path | None, installed: _Installed | None = None) -
         for original, route in _served_routes(route_list):
             if isinstance(original, (routing.APIRoute, routing.APIWebSocketRoute)):
                 is_ws = isinstance(original, routing.APIWebSocketRoute)
-                routes.extend(_api_route_rows(route, is_ws, prefix, n_app, app_id, repo_root, len(routes), installed))
+                routes.extend(
+                    _api_route_rows(
+                        route, is_ws, prefix, n_app, app_id, repo_root, len(routes), installed, dependencies
+                    )
+                )
             elif isinstance(route, Mount):
                 visit_mount(route, prefix, app_id)
             elif isinstance(route, (Route, WebSocketRoute)):
                 row = _plain_route_row(route, prefix, repo_root)
                 if row is not None:
-                    other.append(row)
+                    # Dispatch order: the plain route comes before the API route of this index.
+                    other.append({**row, "order": len(routes)})
             else:
                 other.append({"path": prefix + getattr(route, "path", "?"), "kind": type(route).__name__})
 
@@ -378,12 +390,12 @@ def _api_route_rows(
     repo_root: Path | None,
     order: int,
     installed: _Installed | None,
+    dependencies: bool = True,
 ) -> list[dict]:
     """One row per method of a FastAPI route (``WS`` for a WebSocket route)."""
     endpoint = route.endpoint
     file, line = def_location(endpoint, repo_root)
-    route_deps, param_deps = _route_dependencies(route, endpoint, n_app, is_ws)
-    row = {
+    row: dict[str, Any] = {
         "path": prefix + route.path,
         "kind": "websocket" if is_ws else "http",
         "handler": getattr(endpoint, "__name__", "?"),
@@ -392,10 +404,10 @@ def _api_route_rows(
         "line": line,
         "library": _library_of(endpoint, installed),
         "app": app_id,
-        "route_deps": route_deps,
-        "param_deps": param_deps,
-        "closure": _closure([*route_deps, *param_deps]),
     }
+    if dependencies:
+        route_deps, param_deps = _route_dependencies(route, endpoint, n_app, is_ws)
+        row.update(route_deps=route_deps, param_deps=param_deps, closure=_closure([*route_deps, *param_deps]))
     methods = ["WS"] if is_ws else sorted(route.methods or ())
     return [{"method": method, "order": order + k, **row} for k, method in enumerate(methods)]
 
@@ -925,6 +937,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--capture", type=Path)
+    parser.add_argument("--routes-only", action="store_true")
     parser.add_argument("--compare", nargs=2, type=Path, metavar=("RUNTIME", "DI"))
     args = parser.parse_args(argv)
     if args.compare is None and args.out is None:
@@ -933,6 +946,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         parser.error("give --cases DIR, or --import-root DIR with --app module:attr")
     if args.capture is not None and (args.cases is not None or args.repo_root is None):
         parser.error("--capture needs --import-root, --app and --repo-root, and no --cases")
+    if args.routes_only and (args.capture is not None or args.cases is not None or args.package is None):
+        parser.error("--routes-only needs --import-root, --app and --package, and no --capture or --cases")
     return args
 
 
@@ -966,6 +981,12 @@ def main(argv: list[str] | None = None) -> int:
         root = args.cases.resolve()
         sys.path.insert(0, str(root))
         result = run_cases(root, repo_root)
+    elif args.routes_only:
+        sys.path.insert(0, str(args.import_root.resolve()))
+        app = load_app(args.app)
+        installed = _Installed(args.package)
+        result = {"app": args.app, **walk_app(app, repo_root, installed, dependencies=False)}
+        result["versions"] = installed.versions
     else:
         sys.path.insert(0, str(args.import_root.resolve()))
         app = load_app(args.app)

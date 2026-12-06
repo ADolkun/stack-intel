@@ -125,7 +125,8 @@ Optional ([Partial configs](#partial-configs)); without it there is no DI, route
 | --- | --- | --- |
 | `root` | yes | The import root: the directory holding the package. `.` when the package sits at the repository root. |
 | `package` | yes | The Python package to analyze, without importing it. |
-| `app` | yes | The FastAPI app as `module:attribute`, or `module:factory()` for an app factory. A factory validates but is not analysed yet: it is reported as `unresolved_app`, and `runtime-check` can still import it. |
+| `app` | yes | The FastAPI app as `module:attribute`, or `module:factory()` for an app factory. A factory validates but is not analysed yet: it is reported as `unresolved_app`, and `runtime-check` can still import it. With `source = "capture"` the app is imported instead of read. |
+| `source` | no | Where the routes come from: `static` (default) reads them from the source, `capture` from the route table `stack-intel capture` records by importing the app (see [Captured route table](#captured-route-table)). Needs `[backend.capture]`. |
 | `lock` | no | A `uv.lock` (or any file in that format) whose locked `fastapi` version picks the [include model](analysis.md#how-the-backend-analysis-works). Without it the model is `unknown`. |
 | `python_version_file` | no | A `.python-version` file. `config-check` fails when it is missing. Backend analysis is refused (`runtime_incompatible`) on an interpreter older than the version it names. Its first line that is not a comment counts, in any form uv or pyenv writes (`3.15`, `3.15.2`, `3.15t`, `3.15+freethreaded`, `cpython@3.15`, `cpython-3.15`, `python3.15`, with or without a UTF-8 BOM); only the major and minor version matter. A missing or unparseable file leaves the floor at the tool's own 3.14, and one that exists but cannot be read (a symlink to a FIFO, a device or a file outside the repository, say) does too, with the reason in `status` (`runtime.python_version_file`). |
 
@@ -138,6 +139,29 @@ Optional. Its presence turns on the [library capture](analysis.md#library-router
 | `python` | yes | An interpreter with the app's dependencies installed (a virtual environment's, for example). Repository-relative; it need not exist for `config-check`. |
 | `file` | no | The capture file. Default `.stack-intel/library-capture.json`. |
 | `env` | no | Environment variables the import sees besides `PATH`, `HOME`, `LANG`, `LC_ALL` and the run's `TMPDIR`, `TMP` and `TEMP`; a value here wins. Synthetic values only: the file is committed and shown in messages. |
+
+## Captured route table
+
+Some apps are built at run time by code the static analysis cannot follow: a factory that hands the repository's routers to an installed library, which builds the FastAPI app and adds routes of its own. Static analysis reports such an app as `unresolved_app` and finds no live route. With `source = "capture"`, `stack-intel capture` imports the app once, the way `runtime-check` does (an empty working directory, a clean environment plus `[backend.capture] env`, its own process group and a timeout), and writes its whole route table to the capture file's `app_routes` key:
+
+```toml
+[backend]
+root = "."
+package = "service"
+app = "service.server:create_app()"   # a factory the served app is built by too
+lock = "uv.lock"
+source = "capture"
+
+[backend.capture]
+python = ".venv/bin/python"           # a virtual environment's interpreter: its pyvenv.cfg gives the version
+env = { SERVICE_OFFLINE = "1" }       # build the app without network or credentials
+```
+
+Each route is recorded in dispatch order with its method, path, handler (`module:qualname`) and, for a handler inside the repository, its `def` file and line; a handler of installed code records its distribution, file and line instead. An application mounted that is not a FastAPI app is recorded by path and reported as `asgi_mount`.
+
+The table also records `inputs`, a digest of everything that can change it: the content of every `.py` file under `root` that git lists (tracked, or untracked and not ignored; read from the work tree, so an unstaged edit counts), the lock's content, `app`, `package`, the `[backend.capture] env` names and values, the `major.minor` version the interpreter's `pyvenv.cfg` records, and the table's schema version. Every analysis compares it with the inputs now. When the capture file has no table, the digests differ, or (for the docs check) git does not track the capture file, there are no routes and a `routes_capture_stale` limitation says why: every route reference is `not_checked` with that reason, a generated routes region is not generated, and no unmatched route or call is confirmed. A fresh table is the backend side of `route_match`, `route_unmatched` and the docs check; a route whose handler is outside the repository is listed with the library routes and is never backend-only. `di_deps` and `di_reverse` answer `not_analysed`: dependencies are not analysed for a captured app.
+
+Commit the capture file, refresh it with `stack-intel capture --if-stale` (it imports the app only when the digest differs) and check it in CI with `capture --check` ([verification](verification.md#captured-route-table)).
 
 ## `[frontend]`
 

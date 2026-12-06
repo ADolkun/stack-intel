@@ -52,7 +52,14 @@ from stack_intel import (
     provision,
     queries,
 )
-from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime, FrontendFailed, FrontendProblem, InvalidRoot
+from stack_intel.analysis_runtime import (
+    AnalysisFailed,
+    AnalysisRuntime,
+    FrontendFailed,
+    FrontendProblem,
+    InvalidRoot,
+    NotAnalysed,
+)
 from stack_intel.cli import Context as CliContext
 from stack_intel.config import ConfigFile, NotConfigured
 from stack_intel.ts_bridge import ToolchainUnavailable
@@ -261,6 +268,8 @@ def _run(tool: str, output_format: str, body: Callable[[], str]) -> str:
         return body()
     except NotConfigured as exc:
         return _respond(presenters.not_configured(tool, exc), output_format)
+    except NotAnalysed as exc:
+        return _respond(presenters.error_body("not_analysed", str(exc)), output_format)
     except AnalysisFailed as exc:
         error = presenters.error_body(
             "analysis_failed", exc.message, analyzer=exc.analyzer, step=exc.step, missing=exc.missing

@@ -1158,11 +1158,19 @@ class RouteResolver:
     Without ``[backend]`` (``DocRefsConfig.backend_configured``) the routes
     are unknown, so only a page match resolves; every other verdict, failing
     or not, would be a guess about a backend that lives elsewhere and becomes
-    ``not_checked``."""
+    ``not_checked``. ``unknown`` says the same of a configured backend whose
+    routes are not known (a stale or missing route capture), with its reason."""
 
-    def __init__(self, ctx: ResolutionContext, hint: str = "", declared_roots: frozenset[str] = frozenset()) -> None:
+    def __init__(
+        self,
+        ctx: ResolutionContext,
+        hint: str = "",
+        declared_roots: frozenset[str] = frozenset(),
+        unknown: str | None = None,
+    ) -> None:
         self.ctx = ctx
         self.hint = hint
+        self.unknown = unknown if ctx.config.backend_configured else "no [backend] table"
         self.gate_roots = ctx.gate_roots | declared_roots
         prefixes = ctx.config.route_prefixes
         self.live_routes = tuple(row for row in ctx.routes if not is_root_catch_all(row.segments, prefixes))
@@ -1204,9 +1212,9 @@ class RouteResolver:
         else:
             draft = self.match(draft, mention.method, mention.path)
         draft = self._defer_to_catch_all(draft, mention.method, mention.path)
-        if not self.ctx.config.backend_configured and draft.status != "frontend":
+        if self.unknown is not None and draft.status != "frontend":
             draft.target, draft.defined_in = None, ()
-            return draft.set("not_checked", "no [backend] table", checked=False)
+            return draft.set("not_checked", self.unknown, checked=False)
         return draft
 
     @staticmethod

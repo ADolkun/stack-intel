@@ -51,7 +51,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote, unquote
 
 from stack_intel import code_paths, problems
-from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime, FrontendFailed, InvalidRoot
+from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime, FrontendFailed, InvalidRoot, NotAnalysed
 from stack_intel.config import Config, ConfigFile, NotConfigured, table_names
 from stack_intel.file_reads import read_regular_file, read_regular_text
 from stack_intel.oracles import compare_facts
@@ -595,10 +595,15 @@ def check_library_capture(s: Subject) -> Verdict:
             f"`uv sync --locked` in {backend.root}"
         ) from exc
     try:
-        made, _ = capture.make_capture(s.repo_root, backend, configured, python)
+        if backend.source == "capture":
+            made = capture.capture_app_routes(s.repo_root, backend, configured, python)
+        else:
+            made, _ = capture.make_capture(s.repo_root, backend, configured, python)
         different = capture.compare(s.repo_root / configured.file, made, s.repo_root)
     except (capture.CaptureError, runner.OracleRunError) as exc:
         raise CannotRun(str(exc)) from exc
+    if "app_routes" in made:
+        return Verdict(f"{configured.file}: {len(made['app_routes']['routes'])} captured app routes", different)
     routes = sum(len(include["routes"]) for include in made["includes"])
     detail = f"{configured.file}: {len(made['includes'])} includes ({routes} routes), {len(made['dependencies'])} dependencies"
     return Verdict(detail, different)
@@ -839,6 +844,8 @@ def run_check(check: Check, subject: Subject) -> Outcome:
         verdict = check.run(subject)
     except NotConfigured as exc:
         return Outcome(check.name, "skipped", f"the config has no {table_names(exc.tables, 'or')} table")
+    except NotAnalysed as exc:
+        return Outcome(check.name, "skipped", str(exc))
     except CannotRun as exc:
         return Outcome(check.name, "error", str(exc))
     except FrontendFailed as exc:

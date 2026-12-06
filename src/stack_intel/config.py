@@ -28,6 +28,8 @@ REFERENCE_KINDS: tuple[str, ...] = ("link", "path", "route", "symbol", "command"
 PageKind = Literal["next-app", "react-router", "none"]
 PAGE_KINDS: tuple[PageKind, ...] = ("next-app", "react-router", "none")
 HTTP_METHODS: tuple[str, ...] = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
+RouteSource = Literal["static", "capture"]
+ROUTE_SOURCES: tuple[RouteSource, ...] = ("static", "capture")
 
 _APP_RE = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_]\w*(?:\(\))?")
 
@@ -62,6 +64,8 @@ class BackendConfig:
     lock: str | None  # the locked FastAPI decides the include model
     python_version_file: str | None
     capture: CaptureConfig | None = None
+    # "capture": the routes come from the table `stack-intel capture` records (app_routes.py), not from the source.
+    source: RouteSource = "static"
 
 
 @dataclass(frozen=True)
@@ -372,8 +376,11 @@ def _parse_backend(table: _Table) -> BackendConfig:
         lock=table.opt_relpath("lock"),
         python_version_file=table.opt_relpath("python_version_file"),
         capture=_parse_capture(capture) if (capture := table.table("capture")) is not None else None,
+        source=table.opt_choice("source", ROUTE_SOURCES, "static"),
     )
     table.done()
+    if config.source == "capture" and config.capture is None:
+        raise table.fail(f'source = "capture" in {table.where} needs [backend.capture] with python')
     return config
 
 

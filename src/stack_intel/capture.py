@@ -28,6 +28,13 @@ matches no gap. Otherwise it exits 0. It cannot see a change to anything the
 library call's result depends on other than the text of the include's router
 argument or the binding's expression; ``--check`` can.
 
+With ``[backend] source = "capture"`` the app is one the static analysis cannot
+assemble, so there are no gaps to fill: the command records the app's whole
+route table under the file's ``app_routes`` key instead (``app_routes.py``),
+with the digest of its inputs. ``--if-stale`` then compares that digest with
+the inputs now, importing nothing, and ``--check`` imports the app again and
+compares the tables and the digest.
+
 It refuses (exit 2, nothing written) when an installed version of ``fastapi``
 or of a captured distribution differs from the repository's lock, since the
 file would describe code the lock does not install. ``--check`` exit codes:
@@ -366,6 +373,89 @@ def make_capture(
     return capture, recorded.notes
 
 
+def _app_route(row: Mapping[str, Any], method: str, visible: frozenset[str]) -> library_capture.AppRoute:
+    """A route of the oracle's dump as the table records it: located in the repository only when its
+    ``def`` is in a file git lists, and attributed to installed code when the oracle could."""
+    file, line, library = row.get("file"), row.get("line"), row.get("library")
+    inside = library is None and file in visible and isinstance(line, int)
+    handler = str(row["handler_id"])
+    route: library_capture.AppRoute = {
+        "method": method,
+        "path": str(row["path"]),
+        "name": str(row.get("handler") or handler.rpartition(":")[2].rpartition(".")[2]),
+        "handler": handler,
+        "file": str(file) if inside else None,
+        "line": line if inside else None,
+    }
+    if library is not None:
+        route["library"] = {"dist": library["dist"], "file": library["file"], "line": library["line"]}
+    return route
+
+
+def _route_table(result: Mapping[str, Any], visible: frozenset[str], inputs: str) -> library_capture.AppRoutes:
+    """The ``app_routes`` table of the oracle's ``--routes-only`` dump, in dispatch order."""
+    ordered: list[tuple[tuple[int, int, int], library_capture.AppRoute]] = []
+    mounts: list[library_capture.AppMount] = [
+        {"path": mount["path"], "app": mount["app"]} for mount in result["mounts"] if mount["app"] != "FastAPI"
+    ]
+    for index, row in enumerate(result["routes"]):
+        ordered.append(((row["order"], 1, index), _app_route(row, row["method"], visible)))
+    for index, row in enumerate(result["other_routes"]):
+        if "handler_id" not in row:
+            mounts.append({"path": row["path"], "app": row["kind"]})
+            continue
+        methods = ["WS"] if row["kind"] == "WebSocketRoute" else row["methods"]
+        if not methods:
+            mounts.append({"path": row["path"], "app": f"{row['kind']} of any method"})
+        for method in methods:
+            ordered.append(((row["order"], 0, index), _app_route(row, method, visible)))
+    return {
+        "inputs": inputs,
+        "redirect_slashes": bool(result["redirect_slashes"]),
+        "routes": [route for _, route in sorted(ordered, key=lambda item: item[0])],
+        "mounts": mounts,
+    }
+
+
+def capture_app_routes(
+    repo_root: Path, backend: BackendConfig, capture_config: CaptureConfig, python: Path
+) -> LibraryCapture:
+    """Runs the app under ``python`` and returns a capture file holding its route table (``app_routes``)."""
+    from stack_intel import app_routes
+    from stack_intel.repo_files import RepoFilesError, list_repo_files
+
+    def inputs() -> tuple[frozenset[str], str]:
+        try:
+            visible = list_repo_files(repo_root).files
+            return visible, app_routes.inputs_digest(repo_root, backend, capture_config, python, visible)
+        except (RepoFilesError, app_routes.InputsUnknown) as exc:
+            raise CaptureError(str(exc)) from exc
+
+    visible, before = inputs()
+    arguments = ["--import-root", str(repo_root / backend.root), "--repo-root", str(repo_root)]
+    arguments += ["--package", backend.package, "--app", backend.app, "--routes-only"]
+    try:
+        result = runner.run_oracle(python, arguments, dict(capture_config.env))
+    except runner.OracleRunError as exc:
+        raise CaptureError(str(exc)) from exc
+    if inputs()[1] != before:
+        raise CaptureError("the code, lock or config changed while the app was imported; capture again")
+    table = _route_table(result, visible, before)
+    used = {"fastapi", *(route["library"]["dist"] for route in table["routes"] if "library" in route)}
+    try:
+        capture = library_capture.from_json(
+            {
+                **library_capture.empty(backend.app),
+                "distributions": {name: result["versions"][name] for name in sorted(used)},
+                "app_routes": table,
+            }
+        )
+    except CaptureFormatError as exc:
+        raise CaptureError(str(exc)) from exc
+    check_versions(capture, repo_root, backend)
+    return capture
+
+
 def compare(path: Path, capture: LibraryCapture, root: Path) -> list[str]:
     """What differs between the file at ``path``, in the repository ``root``,
     and ``capture``; empty when they are equal."""
@@ -415,6 +505,8 @@ def run(args: argparse.Namespace, context: Context) -> int:
     if capture_config is None:
         print(f"capture: {context.config.display}: needs a [backend.capture] table with python = ...", file=sys.stderr)
         return 2
+    if backend.source == "capture":
+        return _run_app_routes(args, repo_root, backend, capture_config)
     try:
         if args.if_stale:
             if not (reasons := stale_reasons(repo_root, backend, capture_config)):
@@ -434,6 +526,46 @@ def run(args: argparse.Namespace, context: Context) -> int:
         print(printable(f"capture: not captured, {note}"), file=sys.stderr)
     routes = sum(len(include["routes"]) for include in capture["includes"])
     summary = f"{len(capture['includes'])} includes ({routes} routes), {len(capture['dependencies'])} dependencies"
+    if args.check:
+        if different:
+            print(f"capture: {capture_config.file} is out of date; run stack-intel capture", file=sys.stderr)
+            for line in different:
+                print(printable(f"  {line}"))
+            return 1
+        print(f"capture: {capture_config.file} is up to date ({summary})")
+        return 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(library_capture.dumps(capture), encoding="utf-8")
+    print(f"capture: wrote {capture_config.file}: {summary}")
+    return 0
+
+
+def _run_app_routes(
+    args: argparse.Namespace, repo_root: Path, backend: BackendConfig, capture_config: CaptureConfig
+) -> int:
+    from stack_intel import app_routes
+    from stack_intel.repo_files import RepoFilesError, list_repo_files
+
+    path = repo_root / capture_config.file
+    try:
+        if args.if_stale:
+            loaded = app_routes.load(repo_root, backend, list_repo_files(repo_root).files)
+            if loaded.stale is None:
+                print(f"capture: {capture_config.file} is up to date (its inputs are unchanged)")
+                return 0
+            print(
+                printable(f"capture: {loaded.stale.removesuffix(': ' + app_routes.FIX)}; starting the app"),
+                file=sys.stderr,
+            )
+        python = runner.interpreter(args.python, capture_config, repo_root)
+        capture = capture_app_routes(repo_root, backend, capture_config, python)
+        different = compare(path, capture, repo_root) if args.check else []
+    except (CaptureError, runner.OracleRunError, RepoFilesError) as exc:
+        print(printable(f"capture: {exc}"), file=sys.stderr)
+        return 2
+    routes = capture["app_routes"]["routes"] if "app_routes" in capture else []
+    installed = sum(1 for route in routes if route["file"] is None)
+    summary = f"{len(routes)} routes ({installed} with a handler outside the repository)"
     if args.check:
         if different:
             print(f"capture: {capture_config.file} is out of date; run stack-intel capture", file=sys.stderr)

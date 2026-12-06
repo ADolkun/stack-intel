@@ -122,7 +122,7 @@ from stack_intel.package_manifest import (
     pyproject_scripts_from_bytes,
     workspaces_from_bytes,
 )
-from stack_intel.problems import Problem, diagnostic, limitation
+from stack_intel.problems import ROUTES_CAPTURE_STALE, Problem, diagnostic, limitation
 from stack_intel.repo_files import RepoFiles
 
 # A limitation, not the `frontend_unavailable` diagnostic: existence still
@@ -765,7 +765,10 @@ class _Run:
             else ""
         )
         scope = self.checked
-        routes = RouteResolver(self.ctx, hint, self._declared_roots())
+        unknown = next(
+            (str(lim.get("message")) for lim in route_limitations if lim.get("kind") == ROUTES_CAPTURE_STALE), None
+        )
+        routes = RouteResolver(self.ctx, hint, self._declared_roots(), unknown)
         drafts: dict[str, list[Draft]] = {}
         for doc in scope:
             facts = self.facts(doc)

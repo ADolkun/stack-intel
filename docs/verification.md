@@ -53,6 +53,17 @@ What the capture fills is compared like everything else: an installed handler's 
 
 Everything else is **unexplained**: an extra route, a changed handler or location, a different order, a dependency that differs where the analysis can see. Exit code: 0 when nothing is unexplained, 1 otherwise, 2 when the check could not run (no usable interpreter, the app did not import — the error is shown —, or the analysis is incomplete).
 
+## Captured route table
+
+For an app configured with `[backend] source = "capture"` ([Captured route table](configuration.md#captured-route-table)), CI checks that the committed table is the app's:
+
+```yaml
+- run: uv sync --locked
+- run: uv run stack-intel capture --check
+```
+
+`capture --check` imports the app again under the locked environment and compares the routes, the mounts, `redirect_slashes` and the inputs digest with the committed file. It exits 0 when they are equal, 1 when they differ (each added, removed or changed route on its own line, or `app_routes inputs: …` when only the code, lock, config or interpreter changed) and 2 when the app could not be imported or the environment differs from the lock. A digest that differs fails the step even when the routes are the same, because the docs check would then treat the table as stale and leave every route reference unchecked. The `library-capture` check of `verify` runs the same comparison. Locally, `stack-intel capture --if-stale` (for example in a lefthook `pre-commit` step) imports the app only when the digest differs from the inputs now.
+
 ## Tests and oracles
 
 The tests compare the analyzers with the tools they model instead of with hand-written expectations:

@@ -12,6 +12,15 @@ app (``format: 1``); the analysis reads it without running anything.
   text of the expression it is bound to) and of installed callables named in the
   package (``external``, a dotted name).
 - ``callables``: where each installed dependency callable is defined.
+- ``app_routes`` (optional; written for ``[backend] source = "capture"``): the
+  route table of an app the static analysis cannot assemble, in dispatch order
+  (``app_routes.py``). Each route has ``method``, ``path``, ``name`` (the
+  handler's own name), ``handler`` (``module:qualname``), and ``file`` and
+  ``line`` (the ``def``) only for a handler inside the repository, else null; a
+  handler of installed code has ``library`` (distribution, file, line). Beside
+  them: ``redirect_slashes``, ``mounts`` (each application mounted that is not a
+  FastAPI app, by path and class name) and ``inputs``, the digest of everything
+  that can change the table, which tells whether it is still fresh.
 - ``unfilled`` (optional, never empty): the gaps the capture tried and could not
   fill, or filled with something the analysis does not apply, so that
   ``capture --if-stale`` does not start the app again for them. It has
@@ -107,6 +116,28 @@ class Unfilled(TypedDict):
     dependencies: list[UnfilledDependency]
 
 
+class AppRoute(TypedDict):
+    method: str
+    path: str
+    name: str
+    handler: str  # module:qualname
+    file: str | None  # repository-relative, for a handler inside the repository only
+    line: int | None
+    library: NotRequired[Location]
+
+
+class AppMount(TypedDict):
+    path: str
+    app: str  # the class name of the mounted application
+
+
+class AppRoutes(TypedDict):
+    inputs: str
+    redirect_slashes: bool
+    routes: list[AppRoute]
+    mounts: list[AppMount]
+
+
 class LibraryCapture(TypedDict):
     format: int
     app: str
@@ -115,6 +146,7 @@ class LibraryCapture(TypedDict):
     dependencies: list[CapturedDependency]
     callables: dict[str, Location]
     unfilled: NotRequired[Unfilled]
+    app_routes: NotRequired[AppRoutes]
 
 
 def empty(app: str) -> LibraryCapture:
@@ -333,6 +365,56 @@ def _unfilled(value: object) -> Unfilled:
     return unfilled
 
 
+def _app_route(value: object, where: str) -> AppRoute:
+    data = _object(value, where, ("method", "path", "name", "handler", "file", "line"), ("library",))
+    method = _text(data["method"], f"{where}.method")
+    if method not in ROUTE_METHODS:
+        raise _fail(f"{where}.method", f"must be one of {', '.join(ROUTE_METHODS)}")
+    if not isinstance(data["path"], str):
+        raise _fail(f"{where}.path", "must be a string")
+    file, line = data["file"], data["line"]
+    if (file is None) != (line is None):
+        raise _fail(where, "needs both 'file' and 'line', or neither")
+    if file is not None and "library" in data:
+        raise _fail(where, "has a 'file' in the repository and a 'library'")
+    route: AppRoute = {
+        "method": method,
+        "path": data["path"],
+        "name": _text(data["name"], f"{where}.name"),
+        "handler": _text(data["handler"], f"{where}.handler"),
+        "file": None if file is None else _text(file, f"{where}.file"),
+        "line": None if line is None else _number(line, f"{where}.line"),
+    }
+    if "library" in data:
+        route["library"] = _location(data["library"], f"{where}.library")
+    return route
+
+
+def _app_mount(value: object, where: str) -> AppMount:
+    data = _object(value, where, ("path", "app"))
+    if not isinstance(data["path"], str):
+        raise _fail(f"{where}.path", "must be a string")
+    return {"path": data["path"], "app": _text(data["app"], f"{where}.app")}
+
+
+def _app_routes(value: object) -> AppRoutes:
+    data = _object(value, "app_routes", ("inputs", "redirect_slashes", "routes", "mounts"))
+    if not isinstance(data["redirect_slashes"], bool):
+        raise _fail("app_routes.redirect_slashes", "must be true or false")
+    return {
+        "inputs": _text(data["inputs"], "app_routes.inputs"),
+        "redirect_slashes": data["redirect_slashes"],
+        "routes": [
+            _app_route(item, f"app_routes.routes[{k}]")
+            for k, item in enumerate(_items(data["routes"], "app_routes.routes"))
+        ],
+        "mounts": [
+            _app_mount(item, f"app_routes.mounts[{k}]")
+            for k, item in enumerate(_items(data["mounts"], "app_routes.mounts"))
+        ],
+    }
+
+
 def _library_ids(nodes: list[DepNode]) -> set[str]:
     ids: set[str] = set()
     for node in nodes:
@@ -377,6 +459,8 @@ def from_json(data: object) -> LibraryCapture:
     }
     if "unfilled" in top:
         capture["unfilled"] = _unfilled(top["unfilled"])
+    if "app_routes" in top:
+        capture["app_routes"] = _app_routes(top["app_routes"])
     _check_consistent(capture)
     return capture
 
@@ -396,6 +480,8 @@ def _check_consistent(capture: LibraryCapture) -> None:
     dists = {entry["dist"] for entry in capture["callables"].values()}
     for include in capture["includes"]:
         dists.update(route["location"]["dist"] for route in include["routes"])
+    if "app_routes" in capture:
+        dists.update(route["library"]["dist"] for route in capture["app_routes"]["routes"] if "library" in route)
     named = named_callables(capture["includes"], capture["dependencies"])
     missing = sorted(named - set(capture["callables"]))
     if missing:
@@ -466,8 +552,43 @@ def differences(old: LibraryCapture, new: LibraryCapture) -> list[str]:
     new_gap_deps = {dependency_key(d): d for d in new_unfilled["dependencies"]}
     for key in sorted(old_gap_deps.keys() | new_gap_deps.keys()):
         lines.extend(_entry_change(f"unfilled dependency {key}", old_gap_deps.get(key), new_gap_deps.get(key)))
+    lines.extend(_app_routes_change(old.get("app_routes"), new.get("app_routes")))
     if not lines and old != new:
         lines.append("callables or entry order changed")
+    return lines
+
+
+def _route_label(route: AppRoute) -> str:
+    return f"route {route['method']} {route['path']}"
+
+
+def _by_label(routes: list[AppRoute]) -> dict[str, list[AppRoute]]:
+    grouped: dict[str, list[AppRoute]] = {}
+    for route in routes:
+        grouped.setdefault(_route_label(route), []).append(route)
+    return grouped
+
+
+def _app_routes_change(old: AppRoutes | None, new: AppRoutes | None) -> list[str]:
+    if old is None or new is None:
+        return [] if old is new else [f"app_routes: {'added' if old is None else 'removed'}"]
+    lines: list[str] = []
+    if old["inputs"] != new["inputs"]:
+        lines.append("app_routes inputs: the code, lock, config or interpreter the table was captured from changed")
+    if old["redirect_slashes"] != new["redirect_slashes"]:
+        lines.append(f"app_routes redirect_slashes: {old['redirect_slashes']} -> {new['redirect_slashes']}")
+    before, after = _by_label(old["routes"]), _by_label(new["routes"])
+    lines += [f"{label}: removed" for label in before if label not in after]
+    lines += [f"{label}: added" for label in after if label not in before]
+    lines += [f"{label}: changed" for label, rows in before.items() if label in after and after[label] != rows]
+    if not lines and old["routes"] != new["routes"]:
+        lines.append("app_routes: the dispatch order changed")
+    for mount in old["mounts"]:
+        if mount not in new["mounts"]:
+            lines.append(f"mount {mount['path']} ({mount['app']}): removed")
+    for mount in new["mounts"]:
+        if mount not in old["mounts"]:
+            lines.append(f"mount {mount['path']} ({mount['app']}): added")
     return lines
 
 

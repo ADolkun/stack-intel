@@ -408,6 +408,7 @@ def test_rel_posix_inside_and_outside_repo(tmp_path: Path) -> None:
 
 EXPECTED_LIMITATIONS = {
     "library_capture_stale",
+    "routes_capture_stale",
     "unmounted_router",
     "unresolved_include",
     "unresolved_include_prefix",
@@ -788,6 +789,7 @@ def test_error_fields_cover_every_error_code() -> None:
         "frontend_unavailable",
         "internal_error",
         "not_configured",
+        "not_analysed",
     }
     assert result_types.ERROR_FIELDS["not_configured"] == ("tables", "config", "fix")
 
