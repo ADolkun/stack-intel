@@ -1101,15 +1101,27 @@ def create_app():
 
 
 @pytest.fixture
-def installed_editable(repo: Path, capture_python: Path) -> Iterator[None]:
+def through_a_link(repo: Path, tmp_path: Path) -> Path:
+    """The repository as reached through a symlinked parent directory (macOS's ``/tmp`` and ``/var``)."""
+    link = tmp_path.parent / f"{tmp_path.name}-link"
+    link.symlink_to(tmp_path, target_is_directory=True)
+    return link / repo.name
+
+
+@pytest.fixture
+def installed_editable(repo: Path, capture_python: Path, request: pytest.FixtureRequest) -> Iterator[None]:
     """The repository's ``backend`` project installed in the capture interpreter as ``uv sync`` installs
-    a project: its metadata in site-packages, with a ``direct_url.json`` that points at the project."""
+    a project: its metadata in site-packages, with a ``direct_url.json`` that points at the project, by
+    the symlinked path when the test also asks for ``through_a_link``."""
+    project = (
+        request.getfixturevalue("through_a_link") if "through_a_link" in request.fixturenames else repo
+    ) / "backend"
     site = capture_python.parents[1] / "lib" / f"python{interpreter_version()}" / "site-packages"
     info = site / "pkg-1.0.dist-info"
     info.mkdir()
     (info / "METADATA").write_text("Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n", encoding="utf-8")
     (info / "entry_points.txt").write_text("[pkg.routers]\nextra = pkg.extra:router\n", encoding="utf-8")
-    url = (repo / "backend").resolve().as_uri()
+    url = project.absolute().as_uri()
     (info / "direct_url.json").write_text(json.dumps({"url": url, "dir_info": {"editable": True}}), encoding="utf-8")
     yield
     shutil.rmtree(info)
@@ -1133,6 +1145,31 @@ def test_a_router_registered_through_static_entry_points_is_tracked_by_those_tab
     assert route_verdicts(repo)["GET /api/items"][0] == "ok"
     write(repo, "backend/pyproject.toml", PYPROJECT + 'other = "pkg.other:router"\n')
     assert_stale(repo, because="the entry points of backend changed")
+
+
+def test_a_project_installed_through_a_symlinked_path_is_recorded_as_through_the_real_one(
+    repo: Path, through_a_link: Path, installed_editable: None
+) -> None:
+    write(repo, "backend/pyproject.toml", PYPROJECT)
+    write(repo, "backend/pkg/extra.py", SHARED.replace("shared", "router"))
+    write(repo, "backend/pkg/server.py", ENTRY_POINT_SERVER)
+    code, _, err = run_capture(through_a_link)
+    assert code == 0, err
+    test_verify.git(repo, "add", "-A")
+    assert captured(repo)["entry_points"] == ["backend"]
+    assert run_capture(repo, "--check")[0] == 0
+    assert run_capture(through_a_link, "--check")[0] == 0
+
+
+def test_a_module_read_through_a_symlinked_path_is_recorded_as_through_the_real_one(
+    repo: Path, through_a_link: Path
+) -> None:
+    with_shared_router(repo, through_a_link / "shared")
+    code, _, err = run_capture(through_a_link)
+    assert code == 0, err
+    test_verify.git(repo, "add", "-A")
+    assert other_reads(repo) == ["shared/shared_routes.py"]
+    assert run_capture(repo, "--check")[0] == 0
 
 
 POETRY = """\
