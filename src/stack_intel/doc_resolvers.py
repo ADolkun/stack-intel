@@ -146,7 +146,7 @@ def untracked_path(repo: RepoFiles, file: str | None) -> bool:
     if "/" in file and posixpath.dirname(file) in repo.dirs:
         return True
     try:
-        return (repo.repo_root / file).exists()
+        return repo.on_disk(file)
     except _EXISTS_ERRORS:
         return False
 

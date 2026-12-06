@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from stack_intel import doc_queries, problems
-from stack_intel.presenters import Body, incomplete_banner, omitted_note
+from stack_intel.presenters import Body, fit_rows, incomplete_banner, omitted_note
 from stack_intel.queries import Page
 from stack_intel.terminal import printable
 
@@ -38,8 +38,8 @@ def doc_check_lines(result: doc_queries.DocCheck) -> tuple[list[str], list[str]]
                 loc = f"{loc}:{p['line']}"
             fix = f" Fix: {p['fix']}" if p.get("fix") else ""
             notes.append(printable(f"  [{p.get('kind')}] {loc}: {p.get('message')}{fix}"))
-    if result.limitations:
-        notes.append(problems.limitations_banner(result.limitations))
+    if shown := result.relevance.relevant:
+        notes.append(problems.limitations_banner(shown, total=len(result.limitations)))
     return findings, notes
 
 
@@ -69,10 +69,14 @@ def doc_check(result: doc_queries.DocCheck) -> Body:
             "findings": result.agent_files.findings,
         },
     }
-    return Body("\n".join(_finding_line(f) for f in result.findings), payload)
+    return Body("\n".join(_finding_line(f) for f in result.findings), payload, relevance=result.relevance)
 
 
 # ── Docs lookup ──────────────────────────────────────────────────────────
+
+
+# What selects fewer rows in a docs lookup.
+_NARROW = "a more specific file, route, symbol or doc"
 
 
 def _doc_ref_line(row: Mapping[str, Any]) -> str:
@@ -89,11 +93,11 @@ def _page_fields(name: str, rows: Page[Any] | None, *, plural: str | None = None
     return {key: rows.items, f"{name}_count": rows.total, f"{name}_omitted": rows.omitted}
 
 
-def _rows_block(title: str, rows: Page[Any], noun: str, render: Any) -> list[str]:
-    lines = [f"{title} ({rows.total}):"]
-    lines.extend(render(row) for row in rows.items)
-    if rows.omitted:
-        lines.append(omitted_note(len(rows.items), rows.total, noun, "  "))
+def _rows_block(title: str, rows: Page[Any], noun: str, render: Any, budget: int | None = None) -> list[str]:
+    shown = fit_rows([render(row) for row in rows.items], budget)
+    lines = [f"{title} ({rows.total}):", *shown]
+    if len(shown) < rows.total:
+        lines.append(omitted_note(len(shown), rows.total, noun, "  ", narrow_with=_NARROW))
     return lines
 
 
@@ -105,7 +109,7 @@ def _definition_line(result: doc_queries.DocRefs, row: Mapping[str, Any]) -> str
     return f"  {row['kind']:<10} {row['file']}:{row['line']}{container}"
 
 
-def _doc_refs_definitions(result: doc_queries.DocRefs) -> list[str]:
+def _doc_refs_definitions(result: doc_queries.DocRefs, budget: int | None) -> list[str]:
     rows = result.definitions
     if rows is None:
         return [] if result.not_analyzed is None else [result.not_analyzed, ""]
@@ -114,11 +118,17 @@ def _doc_refs_definitions(result: doc_queries.DocRefs) -> list[str]:
             return [f"No live route matches {result.query_text}.", ""]
         return [f"No definition of {result.value} in the symbol index.", ""]
     if result.kind == "route":
-        lines = [_definition_line(result, row) for row in rows.items]
-        if rows.omitted:
-            lines.append(omitted_note(len(rows.items), rows.total, "routes"))
+        lines = fit_rows([_definition_line(result, row) for row in rows.items], budget // 2 if budget else budget)
+        if len(lines) < rows.total:
+            lines.append(omitted_note(len(lines), rows.total, "routes", narrow_with=_NARROW))
         return [*lines, ""]
-    block = _rows_block(f"Definitions of {result.value}", rows, "definitions", lambda r: _definition_line(result, r))
+    block = _rows_block(
+        f"Definitions of {result.value}",
+        rows,
+        "definitions",
+        lambda r: _definition_line(result, r),
+        budget // 2 if budget else budget,
+    )
     return [*block, ""]
 
 
@@ -141,19 +151,19 @@ def _ambiguity_note(result: doc_queries.DocRefs) -> list[str]:
     ]
 
 
-def _doc_refs_mentions(result: doc_queries.DocRefs) -> list[str]:
+def _doc_refs_mentions(result: doc_queries.DocRefs, budget: int | None) -> list[str]:
     rows = result.mentions
     assert rows is not None
     if not rows.total:
         return [f"No doc mentions {result.query_text}."]
-    lines = [f"{rows.total} mention(s) of {result.query_text} in {result.doc_count} doc(s):"]
-    lines.extend(_doc_ref_line(row) for row in rows.items)
-    if rows.omitted:
-        lines.append(omitted_note(len(rows.items), rows.total, "mentions", "  "))
+    shown = fit_rows([_doc_ref_line(row) for row in rows.items], budget)
+    lines = [f"{rows.total} mention(s) of {result.query_text} in {result.doc_count} doc(s):", *shown]
+    if len(shown) < rows.total:
+        lines.append(omitted_note(len(shown), rows.total, "mentions", "  ", narrow_with=_NARROW))
     return lines
 
 
-def _doc_refs_doc(result: doc_queries.DocRefs) -> list[str]:
+def _doc_refs_doc(result: doc_queries.DocRefs, budget: int | None) -> list[str]:
     assert result.links is not None and result.references is not None and result.inbound is not None
     if result.in_scope:
         lines = [f"{result.value}: checks {', '.join(result.checks or []) or '(none)'}"]
@@ -165,21 +175,26 @@ def _doc_refs_doc(result: doc_queries.DocRefs) -> list[str]:
         word = "reachable" if result.reachable else "NOT reachable"
         lines.append(f"Reachability: {word} from {result.reachability_root}.")
     lines.append("")
-    lines += _rows_block("Links", result.links, "links", _doc_ref_line)
+    share = None if budget is None else budget // 3
+    lines += _rows_block("Links", result.links, "links", _doc_ref_line, share)
     lines.append("")
-    lines += _rows_block("References", result.references, "references", _doc_ref_line)
+    lines += _rows_block("References", result.references, "references", _doc_ref_line, share)
     lines.append("")
-    lines += _rows_block("Linked from", result.inbound, "links", lambda r: f"  {r['file']}:{r['line']}")
+    lines += _rows_block("Linked from", result.inbound, "links", lambda r: f"  {r['file']}:{r['line']}", share)
     return lines
 
 
-def doc_refs(result: doc_queries.DocRefs) -> Body:
+def doc_refs(result: doc_queries.DocRefs, *, budget: int | None = None) -> Body:
     """Every reply has the same keys whatever the query kind; a list the kind
     does not use is null, with its count and omitted."""
     if result.kind == "doc":
-        lines = _doc_refs_doc(result)
+        lines = _doc_refs_doc(result, budget)
     else:
-        lines = [*_doc_refs_definitions(result), *_ambiguity_note(result), *_doc_refs_mentions(result)]
+        lines = [
+            *_doc_refs_definitions(result, budget),
+            *_ambiguity_note(result),
+            *_doc_refs_mentions(result, budget // 2 if budget else budget),
+        ]
     payload: dict[str, Any] = {
         "query": {"kind": result.kind, "value": result.value, "method": result.method},
         **_page_fields("definition", result.definitions),
@@ -198,4 +213,4 @@ def doc_refs(result: doc_queries.DocRefs) -> Body:
     payload["omitted"] = sum(p.omitted for p in pages if p is not None)
     # Most of a lookup's limitations are the docs check's own, which
     # status does not list.
-    return Body("\n".join(lines), payload, limitations_in_status=False)
+    return Body("\n".join(lines), payload, limitations_in_status=False, relevance=result.relevance)

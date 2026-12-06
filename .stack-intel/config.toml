@@ -30,6 +30,12 @@ text = ".stack-intel/requirements.txt"
 reason = "Names the version pin an analyzed repository keeps; this repository does not launch stack-intel through a pin."
 
 [[docs.ignore]]
+file = "docs/agents.md"
+kind = "path"
+text = ".stack-intel/requirements.txt"
+reason = "Names the version pin an analyzed repository keeps; this repository does not launch stack-intel through a pin."
+
+[[docs.ignore]]
 file = "docs/analysis.md"
 kind = "path"
 text = ".stack-intel/library-capture.json"

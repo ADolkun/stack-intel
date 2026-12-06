@@ -20,14 +20,17 @@ fakes; `Analyzers.real()` binds this package's own modules.
 
 from __future__ import annotations
 
+import contextvars
 import dataclasses
 import hashlib
+import json
 import posixpath
+import stat
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -35,7 +38,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from stack_intel import code_paths, doc_rules, library_view, loaded_code, problems, provision, route_strings, ts_bridge
+from stack_intel import (
+    code_paths,
+    doc_rules,
+    fact_store,
+    library_view,
+    loaded_code,
+    problems,
+    provision,
+    route_strings,
+    ts_bridge,
+)
 from stack_intel import include_model as include_models
 from stack_intel.code_paths import GIT_CREATIONFLAGS as _GIT_CREATIONFLAGS
 from stack_intel.code_paths import GIT_ERRORS as _GIT_ERRORS
@@ -50,8 +63,8 @@ from stack_intel.config import (
     NotConfigured,
     PagesConfig,
 )
-from stack_intel.file_reads import read_regular_file
-from stack_intel.repo_files import RepoFiles, RepoFilesError
+from stack_intel.file_reads import RefusedFile, read_regular_file
+from stack_intel.repo_files import ProbeLog, RepoFiles, RepoFilesError, one_listing
 from stack_intel.ts_bridge import Toolchain, ToolchainProblem, ToolchainUnavailable
 
 PACKAGE_DIR = loaded_code.PACKAGE_DIR
@@ -247,7 +260,7 @@ def _real_build_routes(model: Any, scan: Any) -> dict:
 def _real_facts_cache(repo_root: Path, toolchain: Callable[[], Toolchain], clock: Callable[[], int]) -> Any:
     from stack_intel import ts_facts
 
-    return ts_facts.FactsCache(repo_root, toolchain, clock=clock)
+    return ts_facts.FactsCache(repo_root, toolchain, clock=clock, store=fact_store.shared(repo_root))
 
 
 def _real_find_jsx_usage(component: str, root: Path, **kwargs: Any) -> list:
@@ -262,7 +275,8 @@ def _real_find_jsx_usage(component: str, root: Path, **kwargs: Any) -> list:
 def _real_symbol_index(repo_root: Path, facts: Any, config: Config, clock: Callable[[], int]) -> Any:
     from stack_intel import symbol_resolve
 
-    return symbol_resolve.SymbolIndex(repo_root, facts, symbol_resolve.SymbolLayout.from_config(config), clock=clock)
+    layout = symbol_resolve.SymbolLayout.from_config(config)
+    return symbol_resolve.SymbolIndex(repo_root, facts, layout, clock=clock, store=fact_store.shared(repo_root))
 
 
 def _real_list_repo_files(repo_root: Path) -> RepoFiles:
@@ -274,7 +288,7 @@ def _real_list_repo_files(repo_root: Path) -> RepoFiles:
 def _real_doc_index(repo_root: Path, clock: Callable[[], int]) -> Any:
     from stack_intel import doc_refs
 
-    return doc_refs.DocIndex(repo_root, clock=clock)
+    return doc_refs.DocIndex(repo_root, clock=clock, store=fact_store.shared(repo_root))
 
 
 def _real_page_provider(
@@ -282,7 +296,7 @@ def _real_page_provider(
 ) -> doc_rules.PageProvider:
     from stack_intel import pages
 
-    return pages.page_provider(repo_root, config, toolchain, clock)
+    return pages.page_provider(repo_root, config, toolchain, clock, store=fact_store.shared(repo_root))
 
 
 @dataclass(frozen=True)
@@ -610,6 +624,8 @@ class _Fingerprint:
     # content confirms a cache built from them (git's racy-clean check).
     racy_paths: tuple[Path, ...] = ()
     racy_digest: str | None = None
+    # The walk could not list or stat something, so `files` may lack files.
+    walk_failed: bool = False
 
 
 def settled(built: _Fingerprint, current: _Fingerprint) -> bool:
@@ -653,6 +669,22 @@ def _file_digest(path: Path) -> str | None:
         return None
 
 
+def _extra_state(repo_root: Path, rel: str) -> str:
+    """What the backend model gets when it reads ``rel``, one of the files
+    beside its sources: the digest of the bytes, or why there are none. Read
+    as the model reads it (``read_regular_file`` with the repository as the
+    root), so a file it refuses (a symlink out of the repository, a FIFO, one
+    too large) is not the file's content, and not an absent file either."""
+    try:
+        return "content " + code_paths.bytes_digest(read_regular_file(repo_root / rel, repo_root))
+    except FileNotFoundError:
+        return "absent"
+    except RefusedFile as exc:
+        return f"refused {type(exc).__name__}: {exc}"
+    except OSError as exc:
+        return f"unreadable {type(exc).__name__} {exc.errno}"
+
+
 def _path_stamp(path: Path) -> FileStamp | None:
     try:
         return FileStamp.from_stat(path.stat())
@@ -689,8 +721,111 @@ class _ScanConfigs:
         return True
 
 
+@dataclass(frozen=True)
+class _ReportInputs:
+    """What a doc report was built from, apart from the file listing, the
+    docs settings and the probes, which `_KeptReport.holds` compares itself.
+
+    ``stamps`` covers every git-visible file and the files the backend and
+    frontend analyses read beside their sources; ``racy`` says one of them
+    changed too recently for its stamp to prove anything. ``git`` is what the history questions depend on
+    (`_git_state`), None when git did not answer."""
+
+    config_digest: str
+    stamps: str
+    racy: bool
+    git: tuple[str, str] | None
+    toolchain: tuple[str, ...]
+
+
+def _git_state(repo_root: Path) -> tuple[str, str] | None:
+    """``HEAD`` with whether the clone is shallow, and the remotes: a report
+    asks git which paths and names the history holds and which hosts are the
+    repository's own."""
+    from stack_intel import git_history
+
+    head = git_history.run_git(repo_root, "rev-parse", "--is-shallow-repository", "HEAD")
+    remotes = git_history.git(repo_root, "config", "--get-regexp", r"^remote\..*\.url$")
+    if head is None or remotes[0] is None:
+        return None
+    return head, remotes[1]
+
+
+@dataclass(frozen=True)
+class _KeptReport:
+    """A full doc report and what it was built from. It is returned again
+    only while all of that is unchanged (`holds`); a report that lacks
+    something (a diagnostic, an unavailable frontend) is not kept, so the
+    next call tries again."""
+
+    result: DocReportResult
+    inputs: _ReportInputs
+    files: RepoFiles
+    probes: ProbeLog
+    # The paths the report read that git does not list, with the stamp each had (None: no regular file).
+    unlisted: Mapping[str, FileStamp | None]
+
+    @classmethod
+    def of(
+        cls,
+        result: DocReportResult,
+        inputs: _ReportInputs,
+        files: RepoFiles,
+        probes: ProbeLog,
+        read: Mapping[str, FileStamp | None],
+        now: int,
+    ) -> _KeptReport | None:
+        """``inputs`` were taken before the report was built, so a change
+        made while it was built shows the next time they are taken."""
+        from stack_intel import pages
+
+        report = result.report
+        lacking = result.frontend_problems or not report.complete
+        unread = any(p.kind == pages.PAGES_UNAVAILABLE for p in report.problems)
+        unlisted = {rel: stamp for rel, stamp in read.items() if rel not in files.files}
+        racy = inputs.racy or any(stamp is not None and code_paths.is_racy(stamp, now) for stamp in unlisted.values())
+        if lacking or unread or racy or inputs.git is None:
+            return None
+        return cls(result, inputs, dataclasses.replace(files, probes=None), probes, unlisted)
+
+    def holds(self, inputs: _ReportInputs, files: RepoFiles, doc_config: Any, index: Any) -> bool:
+        try:
+            return (
+                inputs == self.inputs
+                and files == self.files
+                and doc_config == self.result.report.config
+                and all(index.stamp_of(rel) == stamp for rel, stamp in self.unlisted.items())
+                and self.probes.still_hold(files)
+            )
+        except RepoFilesError, OSError, ValueError:
+            return False
+
+
 # What the docs check reads from DI when the config has no backend: nothing.
 _NO_DI: Mapping[str, list] = {"routes": [], "unmounted_routes": [], "diagnostics": [], "analysis_limitations": []}
+# The fact store's name for those four lists of a DI result, kept under `_route_inputs_digest`.
+DOC_DI_ROWS = "analysis_runtime.doc_di_rows"
+
+
+def _backend_extras(backend: BackendConfig) -> list[str]:
+    """The files beside the package's sources that the backend model reads.
+    The lock decides the include_router model (include_model.py), the version
+    file whether the backend may be analyzed at all, the library capture which
+    routes and dependencies installed code adds."""
+    extras = [posixpath.join(backend.root, "pyproject.toml")]
+    extras += [rel for rel in (backend.python_version_file, backend.lock) if rel]
+    if backend.capture is not None:
+        extras.append(backend.capture.file)
+    return list(dict.fromkeys(_normalize_rel(rel) for rel in extras))
+
+
+def _doc_di_rows(value: Any) -> Mapping[str, list] | None:
+    """``value`` when it has the shape of the stored DI rows, else None."""
+    if not isinstance(value, dict) or set(value) != set(_NO_DI):
+        return None
+    if not all(isinstance(rows, list) and all(isinstance(row, dict) for row in rows) for rows in value.values()):
+        return None
+    return value
 
 
 @dataclass(frozen=True)
@@ -837,10 +972,16 @@ class AnalysisRuntime:
         version_info: tuple[int, int] | None = None,
         code_loaded_at_ns: int | None = None,
         code_imported: Mapping[Path, str] | None = None,
+        store: fact_store.FactStore | None = None,
     ) -> None:
+        """``store``: where the docs check's DI rows are kept between
+        processes. By default the shared one for the package's own analyzers
+        and none for injected ones, whose results the store's code digest
+        does not describe."""
         self.repo_root = repo_root
         self.config_file = config_file
         self.tool_dir = tool_dir
+        self._given_store = store if store is not None or analyzers is None else fact_store.NO_STORE
         self.analyzers = analyzers or Analyzers.real()
         self._clock = clock
         self._find_toolchain = find_toolchain
@@ -867,6 +1008,8 @@ class AnalysisRuntime:
         # The backend digest DI was built from: a racy rebuild replaces the model
         # object without changing the sources DI describes.
         self._di_digest: str | None = None
+        # The DI result the docs check last read, and its rows as JSON gives them back.
+        self._doc_di_from: tuple[dict, Mapping[str, list]] | None = None
         self._routes: dict | None = None
         # The cached routes result with its string-named routes split off; its
         # own stamps cover the text files the search reads, which the routes
@@ -892,6 +1035,7 @@ class AnalysisRuntime:
         self._helper_failures: dict[str, FrontendProblem] = {}
         # The docs check's per-file Markdown facts and code words; created on first use.
         self._doc_index: Any = None
+        self._kept_report: _KeptReport | None = None
         # The frontend page provider, made for the frontend root and pages table it was built from.
         self._pages: Any = None
         self._pages_key: tuple[str, PagesConfig] | None = None
@@ -927,6 +1071,10 @@ class AnalysisRuntime:
                 missing = self.config_file.display if isinstance(exc.__cause__, FileNotFoundError) else None
                 raise AnalysisFailed.build(analyzer, STEP_READ_CONFIG, str(exc), self.repo_root, missing) from exc
             return self._config.config
+
+    @property
+    def _store(self) -> fact_store.FactStore:
+        return self._given_store if self._given_store is not None else fact_store.shared(self.repo_root)
 
     def _config_digest(self) -> str:
         """The digest of the config `config()` last read; call `config()` first."""
@@ -1122,7 +1270,14 @@ class AnalysisRuntime:
         # the digest changes.
         digest.update(repr(sorted(p.message for p in walk_problems)).encode("utf-8", "surrogateescape"))
         racy_digest = content_digest(racy_paths) if racy else None
-        return _Fingerprint(digest.hexdigest(), racy, tuple(files), racy_paths=racy_paths, racy_digest=racy_digest)
+        return _Fingerprint(
+            digest.hexdigest(),
+            racy,
+            tuple(files),
+            racy_paths=racy_paths,
+            racy_digest=racy_digest,
+            walk_failed=bool(walk_problems),
+        )
 
     def _backend_fingerprint(self, analyzer: str, config: Config, visible: AbstractSet[str]) -> _Fingerprint:
         backend = config.require_backend()
@@ -1137,13 +1292,7 @@ class AnalysisRuntime:
                     self.repo_root,
                     rel,
                 )
-            # The lock decides the include_router model (include_model.py), the
-            # version file whether the backend may be analyzed at all, the
-            # library capture which routes and dependencies installed code adds.
-            extras = [posixpath.join(backend.root, "pyproject.toml")]
-            extras += [rel for rel in (backend.python_version_file, backend.lock) if rel]
-            if backend.capture is not None:
-                extras.append(backend.capture.file)
+            extras = _backend_extras(backend)
             return self._fingerprint(package, code_paths.PY_SUFFIXES, extras, "fingerprint backend sources", visible)
 
     def _frontend_fingerprint(self, analyzer: str, config: Config, visible: AbstractSet[str]) -> _Fingerprint:
@@ -1480,7 +1629,7 @@ class AnalysisRuntime:
 
     # ── Docs check ───────────────────────────────────────────────────────
 
-    def get_doc_report(self) -> DocReportResult:
+    def get_doc_report(self, docs: Collection[str] | None = None, *, symbols: bool = False) -> DocReportResult:
         """The docs-vs-code report (`doc_refs.DocReport`) for the current
         checkout, with its frontend problems (`DocReportResult`).
 
@@ -1509,8 +1658,21 @@ class AnalysisRuntime:
         name, no file) is kept. Only the DI limitations that can hide a live
         route (`problems.BACKEND_ROUTE_GAP_KINDS`) reach the report: the others
         say nothing about whether a route exists.
+
+        ``docs`` limits the report to those docs (repo-relative POSIX paths;
+        one that is not a checked doc is left out): each of them gets the
+        references and verdicts the full report gives it, and what is a
+        verdict over every doc (`DocReport.only`) is left out. The routes and
+        pages are read only when one of those docs names a route under the
+        routes check, and the symbols only when one runs the symbols check,
+        so a doc without route references never builds the backend model.
+        ``symbols=True`` reads the symbols whatever those docs check, for a
+        caller that reads ``report.symbols`` and ``frontend_problems`` itself.
+
+        The full report is kept in memory and returned again while nothing it
+        was built from has changed (`_ReportInputs`).
         """
-        with self._lock:
+        with self._lock, one_listing():
             from stack_intel import agent_files, agent_json, doc_refs
 
             config = self.config("doc_refs")
@@ -1528,8 +1690,19 @@ class AnalysisRuntime:
                 )
                 doc_config = build(config, self.repo_root, instruction, roots)
             index = self._doc_index_cache()
-            di = self._get_di(files.files) if config.backend is not None else _NO_DI
-            symbols, symbol_problems, frontend_problems, frontend_available = self._doc_symbols(config)
+            inputs = self._report_inputs(config, files) if docs is None else None
+            kept_report = self._kept_report
+            if inputs is not None and kept_report is not None and kept_report.holds(inputs, files, doc_config, index):
+                return kept_report.result
+            probes = ProbeLog()
+            files = dataclasses.replace(files, probes=probes)
+            only = None if docs is None else frozenset(docs)
+            needs_routes, needs_symbols = (True, True) if only is None else index.needs(files, doc_config, only)
+            needs_symbols = needs_symbols or symbols
+            di = self._doc_di(config, files.files) if config.backend is not None and needs_routes else _NO_DI
+            symbol_rows, symbol_problems, frontend_problems, frontend_available = (
+                self._doc_symbols(config) if needs_symbols else ([], [], [], True)
+            )
 
             def kept(file: Any) -> bool:
                 return not doc_refs.untracked_path(files, file if isinstance(file, str) else None)
@@ -1550,17 +1723,112 @@ class AnalysisRuntime:
                         di["routes"],
                         di["unmounted_routes"],
                         route_gaps,
-                        symbols,
+                        symbol_rows,
                         frontend_available,
                         doc_config,
                         list(dict.fromkeys(extra)),
-                        pages=self._page_provider(config),
+                        pages=self._page_provider(config) if needs_routes else None,
+                        only=only,
                     )
                 except RepoFilesError as exc:
                     raise AnalysisFailed.build(
                         "doc_refs", STEP_RESOLVE_DOC_REFS, str(exc), self.repo_root, None
                     ) from exc
-            return DocReportResult(report, frontend_problems)
+            result = DocReportResult(report, frontend_problems)
+            if inputs is not None:
+                read = getattr(index, "last_read", None)
+                self._kept_report = (
+                    None if read is None else _KeptReport.of(result, inputs, files, probes, read, self._clock())
+                )
+            return result
+
+    def _doc_di(self, config: Config, visible: AbstractSet[str]) -> Mapping[str, list]:
+        """The four lists of the DI result that the docs check reads (`_NO_DI`'s keys).
+
+        They are kept in the fact store under `_route_inputs_digest`, so a
+        process that finds them there never builds the backend model. Every
+        caller gets them as JSON gives them back, whether they were just built
+        or read from the store. A result is stored only when it has no
+        diagnostic (one may be a failure that clears), does not name this
+        checkout's absolute path, and no source changed while it was built."""
+        key = self._backend_fingerprint("di_map", config, visible)
+        in_memory = (
+            self._di is not None
+            and self._di_model is self._model
+            and self._model_key is not None
+            and settled(self._model_key, key)
+        )
+        digest = None if in_memory else self._route_inputs_digest(config.require_backend(), key)
+        if digest is not None:
+            stored = _doc_di_rows(self._store.get(DOC_DI_ROWS, digest))
+            if stored is not None:
+                return stored
+        di = self._get_di(visible)
+        if self._doc_di_from is not None and self._doc_di_from[0] is di:
+            return self._doc_di_from[1]
+        rows: Mapping[str, list] = {name: di[name] for name in _NO_DI}
+        try:
+            text = json.dumps(rows, allow_nan=False)
+        except TypeError, ValueError:
+            return rows
+        rows = json.loads(text)
+        self._doc_di_from = (di, rows)
+        if digest is None or rows["diagnostics"] or key.racy:
+            return rows
+        if any(json.dumps(str(root))[1:-1] in text for root in {self.repo_root, self.repo_root.resolve()}):
+            return rows
+        after = self._backend_fingerprint("di_map", config, visible)
+        if after.digest == key.digest and self._route_inputs_digest(config.require_backend(), after) == digest:
+            self._store.put(DOC_DI_ROWS, digest, rows)
+        return rows
+
+    def _route_inputs_digest(self, backend: BackendConfig, key: _Fingerprint) -> str | None:
+        """A digest of everything the backend model is built from, by content:
+        the ``[backend]`` table and, with its path, every source file of the
+        package (``key.files``: the git-visible ones, tracked or not) and
+        every file of `_backend_extras` as the model reads it (`_extra_state`). A new router file, a rename or an edit changes it. None
+        when the walk failed or a source cannot be read: then nothing is known
+        to describe the result."""
+        if key.walk_failed:
+            return None
+        digest = hashlib.sha256(usedforsecurity=False)
+        digest.update(repr(backend).encode("utf-8", "surrogateescape"))
+        for file in key.files:
+            content = _file_digest(file.path)
+            if content is None:
+                return None
+            digest.update(f"\0{file.rel}\0{content}".encode("utf-8", "surrogateescape"))
+        for rel in _backend_extras(backend):
+            digest.update(f"\0\0{rel}\0{_extra_state(self.repo_root, rel)}".encode("utf-8", "surrogateescape"))
+        return digest.hexdigest()
+
+    def _report_inputs(self, config: Config, files: RepoFiles) -> _ReportInputs:
+        extras: list[str] = []
+        if config.backend is not None:
+            extras += _backend_extras(config.backend)
+        if config.frontend is not None:
+            frontend = config.frontend
+            extras += [rel for rel in (frontend.tsconfig, frontend.lockfile) if rel]
+            extras.append(posixpath.join(frontend.root, "package.json"))
+        now = self._clock()
+        racy = False
+        digest = hashlib.sha256(usedforsecurity=False)
+        for rel in sorted({*files.files, *(_normalize_rel(rel) for rel in extras)}):
+            path = self.repo_root / rel
+            try:
+                entry = path.lstat()
+                # A symlink's own stamp does not change when its target does.
+                target = path.stat() if stat.S_ISLNK(entry.st_mode) else None
+            except OSError:
+                digest.update(f"{rel}\0absent\n".encode("utf-8", "surrogateescape"))
+                continue
+            for st in (entry, target):
+                if st is not None:
+                    stamp = FileStamp.from_stat(st)
+                    racy = racy or code_paths.is_racy(stamp, now)
+                    digest.update(f"{rel}\0{stamp}\n".encode("utf-8", "surrogateescape"))
+        toolchain = self._toolchain_key(self.toolchain()) if config.frontend is not None else ()
+        return _ReportInputs(self._config_digest(), digest.hexdigest(), racy, _git_state(self.repo_root), toolchain)
 
     def _page_provider(self, config: Config) -> doc_rules.PageProvider:
         """The page provider for ``config``'s frontend, kept while its root and
@@ -1603,7 +1871,9 @@ class AnalysisRuntime:
         unavailable: FrontendProblem | None = None
         rows: list[Any] = []
         with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(index.typescript_decls, frontend) if config.frontend is not None else None
+            # With this call's context, so the worker reads the report's own git listing (`one_listing`).
+            run = contextvars.copy_context().run
+            future = pool.submit(run, index.typescript_decls, frontend) if config.frontend is not None else None
             with self._step("doc_refs", STEP_INDEX_DOC_SYMBOLS):
                 doc_index = self._doc_index_cache()
                 symbols, code_words = index.python_index(backend)
@@ -1658,6 +1928,8 @@ class AnalysisRuntime:
             if self._doc_index is not None:
                 self._doc_index.clear()
             self._doc_index = None
+            self._kept_report = None
+            self._doc_di_from = None
             self._pages = self._pages_key = None
             with self._toolchain_lock:
                 self._toolchain = None
@@ -1840,6 +2112,7 @@ class AnalysisRuntime:
                     "backend_model": {"loaded": self._model is not None},
                     "di": {"loaded": self._di is not None, "fresh": di_fresh},
                     "routes": {"loaded": self._routes is not None, "fresh": routes_fresh},
+                    "fact_store": self._store.stats(),
                 },
                 toolchain=(
                     toolchain_not_configured()

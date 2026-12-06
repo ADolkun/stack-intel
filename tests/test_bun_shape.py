@@ -283,9 +283,13 @@ def _without_timings(value: Any) -> Any:
 
 
 def _comparable(run: Run) -> dict[str, Any]:
-    """A run with what names the runtime, and every clock reading, taken out."""
+    """A run with what names the runtime, every clock reading and the fact store's counters taken out."""
     status = run.tool("status")
     del status["toolchain"]["runtime"]
+    # Both runs share one store, so the second reuses rows the first wrote (TypeScript facts are keyed
+    # by runtime, so those miss): the answers must agree, the counters cannot.
+    for counter in ("hits", "misses", "written"):
+        del status["cache"]["fact_store"][counter]
     summary = re.sub(r"\d+(\.\d+)? ms", "N ms", run.cli["summary"]["stdout"])
     summary = re.sub(r"\(typescript (\S+), (node|bun) [\d.]+\)", r"(typescript \1)", summary)
     return {

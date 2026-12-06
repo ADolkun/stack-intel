@@ -146,6 +146,13 @@ class DocReport:
     reaching it (a directory link reaches its README/index). ``reachable``:
     every Markdown file reached from the reachability root. ``problems`` holds
     diagnostics (``complete`` turns False) and limitations apart.
+
+    ``only``: the docs a scoped report was limited to, None for a full one. A
+    scoped report gives each of those docs the entry the full report gives
+    it. It leaves out what is a verdict over every doc (``orphans``,
+    ``inbound`` and ``reachable`` are empty) and the unused ignore entries of
+    the other docs. Its ``routes`` and ``symbols`` are empty when none of its
+    docs' checks read them.
     """
 
     docs: Mapping[str, DocEntry]
@@ -161,6 +168,7 @@ class DocReport:
     # Package directory → the names its `__init__.py` binds, as the check
     # used them, so the lookup qualifies dotted names the same way.
     package_bindings: Mapping[str, frozenset[str]] = NO_BINDINGS
+    only: frozenset[str] | None = None
     # References of the generated files (the agent cards), which are not docs of the report.
     file_references: tuple[Reference, ...] = ()
 

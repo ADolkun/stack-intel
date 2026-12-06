@@ -25,12 +25,15 @@ from stack_intel.doc_rules import (
     PageSet,
     public_pages,
 )
+from stack_intel.fact_store import FactStore
 from stack_intel.file_reads import regular_file_stat
 from stack_intel.problems import Problem, diagnostic, limitation
 from stack_intel.ts_bridge import HelperError, Toolchain, ToolchainUnavailable
 from stack_intel.ts_facts import FactsCache, JsxElement, facts_problems
 
 ROUTE_TAG = "Route"
+# The limitation of a report whose react-router pages could not be read.
+PAGES_UNAVAILABLE = "frontend_pages_unavailable"
 
 
 def _join(base: str, path: str) -> str:
@@ -151,7 +154,7 @@ class ReactRouterPages:
     def _unavailable(public: list[FrontendPage], problems: list[Problem], message: str, fix: str) -> PageSet:
         problems.append(
             limitation(
-                "frontend_pages_unavailable",
+                PAGES_UNAVAILABLE,
                 stage=STAGE,
                 file=None,
                 line=None,
@@ -162,14 +165,19 @@ class ReactRouterPages:
 
 
 def page_provider(
-    repo_root: Path, config: Config, toolchain: Callable[[], Toolchain], clock: Callable[[], int]
+    repo_root: Path,
+    config: Config,
+    toolchain: Callable[[], Toolchain],
+    clock: Callable[[], int],
+    store: FactStore | None = None,
 ) -> PageProvider:
-    """The provider for ``config.frontend.pages``; public files only (none) without ``[frontend]``."""
+    """The provider for ``config.frontend.pages``; public files only (none) without ``[frontend]``.
+    ``store``: where the route modules' facts are kept between processes (default: nowhere)."""
     if config.frontend is None:
         return NoPages(None)
     pages = config.frontend.pages
     if pages.kind == "react-router":
-        cache = FactsCache(repo_root, toolchain, clock=clock, attribute_tags=(ROUTE_TAG,))
+        cache = FactsCache(repo_root, toolchain, clock=clock, attribute_tags=(ROUTE_TAG,), store=store)
         return ReactRouterPages(repo_root, pages.modules, pages.public_dir, cache)
     if pages.kind == "next-app":
         return NextAppPages(posixpath.join(config.frontend.root, "app"), pages.public_dir)

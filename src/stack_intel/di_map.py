@@ -37,6 +37,7 @@ from stack_intel.result_types import (
     DiRouter,
     library_row,
     library_text,
+    mount_site_rows,
     route_where,
 )
 from stack_intel.terminal import printable, printable_lines
@@ -73,6 +74,7 @@ def _route_row(route: LiveRoute, uses: list[DepUse], closure: list[DepTarget]) -
         "file": route.file,
         "line": route.line,
         "mount": route.mount,
+        "mount_sites": mount_site_rows(route.sites),
         "order": route.order,
         "library": library_row(route.library),
         "chain": list(route.chain),
@@ -308,12 +310,19 @@ def dep_label(row: DiDepRow) -> str:
     return f"{row['display']} [as {row['alias']}]" if row["alias"] else row["display"]
 
 
+def _relevant_limitations(result: DiResult) -> Sequence[Mapping]:
+    from stack_intel import queries
+
+    types = {queries.ROUTE_LIST, queries.DEPENDENCY, queries.REVERSE_DEPENDENCY}
+    return queries.report_limitations(result, types, result["routes"])
+
+
 def format_text(result: DiResult) -> str:
     banners: list[str] = []
     if result["diagnostics"]:
         banners.append(problems.incomplete_banner(result["diagnostics"]))
-    if result["analysis_limitations"]:
-        banners.append(problems.limitations_banner(result["analysis_limitations"]))
+    if shown := _relevant_limitations(result):
+        banners.append(problems.limitations_banner(shown, total=len(result["analysis_limitations"])))
     lines: list[str] = []
     funcs = result["dependency_functions"]
     names: dict[str, int] = {}

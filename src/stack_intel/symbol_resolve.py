@@ -59,8 +59,9 @@ from stack_intel.code_paths import (
     read_python_source_with_digest,
     split_source_lines,
 )
-from stack_intel.code_words import PARALLEL_WORKERS, CodeWords, python_tree_facts
+from stack_intel.code_words import PARALLEL_WORKERS, PYTHON_WORDS, CodeWords, python_tree_facts
 from stack_intel.config import Config, NotConfigured
+from stack_intel.fact_store import NO_STORE, Fact, FactStore
 from stack_intel.problems import Problem, diagnostic, limitation, partition
 from stack_intel.protocol_match import BaseRef, ClassRec, ClassTable, MemberRec, ProtocolMatch
 from stack_intel.provision import find_toolchain
@@ -773,6 +774,18 @@ def _resolve_base(path: str, module: str, is_package: bool, entry: _PyEntry) -> 
     return BaseRef(path, f"{'.'.join([source_module, imported.attr, *rest[:-1]])}:{rest[-1]}", source_module)
 
 
+@dataclass(frozen=True)
+class _PyFacts:
+    """What ``_index_python_file`` keeps in a fact store for a file that parsed:
+    its symbols by name and its imports, both in the order they were found."""
+
+    symbols: tuple[tuple[str, tuple[PySymbol, ...]], ...]
+    imports: tuple[tuple[str, _Import], ...]
+
+
+PY_FACTS = Fact("symbol_resolve.index_python_file", _PyFacts)
+
+
 class _Indexed(NamedTuple):
     by_name: dict[str, list[PySymbol]]
     problem: Problem | None
@@ -781,17 +794,29 @@ class _Indexed(NamedTuple):
     words: CodeWords | None
 
 
-def _index_python_file(source: SourceFile, *, digest: bool = False, words: bool = False) -> _Indexed:
-    """The file's symbols by name, problem and imports; with ``digest``, the
-    SHA-256 of exactly the bytes indexed, from the same read (None when the read failed). With
+def _index_python_file(
+    source: SourceFile, *, digest: bool = False, words: bool = False, store: FactStore = NO_STORE
+) -> _Indexed:
+    """The file's symbols by name, problem and imports; with ``digest`` or a
+    ``store``, the SHA-256 of exactly the bytes indexed, from the same read (None when the read failed). With
     ``words``, the code words come from the same parse, so the docs check does not parse the file
-    again; they are None when the file did not parse or was not asked for."""
-    if digest:
+    again; they are None when the file did not parse or was not asked for.
+
+    With a ``store``, the index of a file that parsed is kept there under that
+    digest, and its words under the same digest in the row the docs check
+    reads (``code_words.PYTHON_WORDS``); a file whose rows are both there is
+    not parsed."""
+    if digest or store is not NO_STORE:
         text, content_hash, problem = read_python_source_with_digest(source.path, source.rel, stage=STAGE)
     else:
         (text, problem), content_hash = read_python_source(source.path, source.rel, stage=STAGE), None
     if text is None:
         return _Indexed({}, problem, content_hash, {}, None)
+    stored = PY_FACTS.load(store, content_hash) if content_hash is not None else None
+    stored_words = PYTHON_WORDS.load(store, content_hash) if words and content_hash is not None else None
+    if stored is not None and (stored_words is not None or not words):
+        by_name = {name: list(symbols) for name, symbols in stored.symbols}
+        return _Indexed(by_name, None, content_hash, dict(stored.imports), stored_words)
     try:
         tree = ast.parse(text, filename=source.rel)
     except PARSE_ERRORS as exc:
@@ -800,13 +825,14 @@ def _index_python_file(source: SourceFile, *, digest: bool = False, words: bool 
     by_name: dict[str, list[PySymbol]] = {}
     for symbol in index_python_module(tree, text):
         by_name.setdefault(symbol.name, []).append(symbol)
-    return _Indexed(
-        by_name,
-        None,
-        content_hash,
-        _module_imports(tree),
-        python_tree_facts(tree) if words else None,
-    )
+    imports = _module_imports(tree)
+    found_words = python_tree_facts(tree) if words else None
+    if content_hash is not None:
+        facts = _PyFacts(tuple((name, tuple(symbols)) for name, symbols in by_name.items()), tuple(imports.items()))
+        PY_FACTS.save(store, content_hash, facts)
+        if found_words is not None:
+            PYTHON_WORDS.save(store, content_hash, found_words)
+    return _Indexed(by_name, None, content_hash, imports, found_words)
 
 
 # ── Ranking ──────────────────────────────────────────────────────────────
@@ -892,12 +918,20 @@ class SymbolIndex:
     """
 
     def __init__(
-        self, repo_root: Path, facts: FactsCache, layout: SymbolLayout, *, clock: Callable[[], int] = time.time_ns
+        self,
+        repo_root: Path,
+        facts: FactsCache,
+        layout: SymbolLayout,
+        *,
+        clock: Callable[[], int] = time.time_ns,
+        store: FactStore | None = None,
     ) -> None:
+        """``store``: where each Python file's index is kept between processes (default: nowhere)."""
         self.repo_root = repo_root.resolve()
         self.facts = facts
         self.layout = layout
         self._clock = clock
+        self._store = store if store is not None else NO_STORE
         self._lock = threading.RLock()
         self._py: dict[str, _PyEntry] = {}
 
@@ -922,8 +956,8 @@ class SymbolIndex:
         if entry is not None and self._entry_still_valid(entry, source) and (entry.words_attempted or not words):
             return entry
         racy = is_racy(source.stamp, self._clock())
-        indexed = _index_python_file(source, digest=racy, words=words)
-        content_hash = indexed.content_hash
+        indexed = _index_python_file(source, digest=racy, words=words, store=self._store)
+        content_hash = indexed.content_hash if racy else None
         entry = _PyEntry(
             source.stamp,
             racy,

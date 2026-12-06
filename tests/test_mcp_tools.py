@@ -345,17 +345,10 @@ def test_tool_schemas_advertise_enums_bounds_and_defaults() -> None:
     assert "namespace" in kinds and "none" in kinds
     assert tools["di_reverse"]["limit"]["anyOf"][0]["minimum"] == 0
     assert tools["di_reverse"]["dep_function"]["minLength"] == 1
-    for name in (
-        "di_reverse",
-        "route_match",
-        "route_unmatched",
-        "jsx_usage",
-        "symbol_resolve",
-        "doc_refs",
-    ):
+    for name in ("di_deps", "di_reverse", "route_match", "route_unmatched", "jsx_usage", "doc_refs"):
         assert tools[name]["limit"]["default"] == 50, name
+    assert tools["symbol_resolve"]["limit"]["default"] == 20
     assert tools["doc_refs"]["limit"]["anyOf"][0]["minimum"] == 0
-    assert tools["di_deps"]["limit"]["default"] is None
 
 
 @pytest.mark.parametrize(
@@ -636,7 +629,7 @@ def _dep_routes(n: int = 0) -> DiResult:
 
 def test_di_reverse_labels_how_each_route_gets_the_dependency(server: SimpleNamespace) -> None:
     server.fakes.di = _dep_routes()
-    text = mcp_server.di_reverse("require_permission(AUDIT_VIEW)")
+    text = mcp_server.di_reverse("require_permission(AUDIT_VIEW)", detail=True)
     assert "Unknown dependency" not in text
     assert "Matched on name 'require_permission'; factory arguments are not filtered." in text
     f = "backend/service_backend/api/routes/r.py"
@@ -724,7 +717,10 @@ def test_di_deps_shows_route_decorator_guards_with_alias(server: SimpleNamespace
 
 def test_di_reverse_and_deps_print_handler_def_lines(server: SimpleNamespace) -> None:
     server.fakes.di = _dep_routes()
-    assert "GET /x  →  x()  [backend/service_backend/users.py:166]  (direct)" in mcp_server.di_reverse("get_db")
+    assert "GET /x  →  x()  [backend/service_backend/users.py:166]  (direct)" in mcp_server.di_reverse(
+        "get_db", detail=True
+    )
+    assert "GET /x  ← direct" in mcp_server.di_reverse("get_db")
     reverse = j(mcp_server.di_reverse("get_db", output_format="json"))
     row = reverse["groups"][0]["routes"][0]
     assert (row["file"], row["line"]) == ("backend/service_backend/users.py", 166)
@@ -839,7 +835,7 @@ def test_orphan_fallback_says_when_rows_were_cut(server: SimpleNamespace) -> Non
     )
     text = mcp_server.route_match(path="/admin", match="contains", limit=10)
     assert "Backend routes with no frontend consumer (12):" in text
-    assert "showing 10 of 12 routes; pass limit=12 (or null) to see all" in text
+    assert "… 2 more routes; pass limit=12 (or null) to see all, or narrow with path, handler or frontend_func" in text
     payload = j(mcp_server.route_match(path="/admin", match="contains", limit=10, output_format="json"))
     assert (len(payload["backend_only"]), payload["backend_only_count"], payload["backend_omitted"]) == (10, 12, 2)
 
@@ -917,7 +913,7 @@ def test_list_tools_default_to_fifty_rows_with_explicit_note(server: SimpleNames
 
     reverse = j(mcp_server.di_reverse("get_db", output_format="json"))
     assert (len(reverse["groups"][0]["routes"]), reverse["route_count"], reverse["omitted"]) == (50, n, 10)
-    assert f"showing 50 of {n} routes; pass limit={n}" in mcp_server.di_reverse("get_db")
+    assert f"… 10 more routes; pass limit={n}" in mcp_server.di_reverse("get_db")
     assert len(j(mcp_server.di_reverse("get_db", limit=None, output_format="json"))["groups"][0]["routes"]) == n
 
     contains = j(mcp_server.route_match(path="/api", match="contains", output_format="json"))
@@ -926,30 +922,31 @@ def test_list_tools_default_to_fifty_rows_with_explicit_note(server: SimpleNames
     assert (len(unmatched["backend_only"]), unmatched["backend_omitted"]) == (50, 10)
     jsx = j(mcp_server.jsx_usage("div", output_format="json"))
     assert (len(jsx["usages"]), jsx["usage_count"], jsx["omitted"]) == (50, n, 10)
-    assert f"showing 50 of {n} usages" in mcp_server.jsx_usage("div")
+    assert "… " in mcp_server.jsx_usage("div") and "more usages; pass limit=" in mcp_server.jsx_usage("div")
     sym = j(mcp_server.symbol_resolve("div", output_format="json"))
-    assert (len(sym["candidates"]), sym["candidate_count"], sym["omitted"]) == (50, n, 10)
-    assert len(j(mcp_server.di_deps(path="/r", match="contains", output_format="json"))["matches"]) == n, (
-        "di_deps has no default limit"
-    )
+    assert (len(sym["candidates"]), sym["candidate_count"], sym["omitted"]) == (20, n, 40)
+    deps = j(mcp_server.di_deps(path="/r", match="contains", output_format="json"))
+    assert (len(deps["matches"]), deps["match_count"], deps["omitted"]) == (50, n, 10)
+    assert len(j(mcp_server.di_deps(path="/r", match="contains", limit=None, output_format="json"))["matches"]) == n
 
 
 def test_limitations_are_one_line_in_text_and_full_in_json_and_status(server: SimpleNamespace) -> None:
-    lims = [limitation("conditional_router_mount", "m" * 200), limitation("unresolved_http_method", "n" * 200)]
+    lims = [limitation("opaque_router_call", "m" * 200), limitation("unplaced_hole_call", "n" * 200)]
     server.fakes.routes = routes_result(limitations=lims)
     server.fakes.di = di_result(limitations=[lims[0]])
     text = mcp_server.route_unmatched()
     first = text.splitlines()[0]
-    assert first.startswith("ⓘ 2 analysis limitation(s) (conditional_router_mount, unresolved_http_method)")
-    assert "m" * 200 not in text, "the full limitation text belongs in status and JSON"
-    assert j(mcp_server.route_unmatched(output_format="json"))["analysis_limitations"] == lims
+    assert first.startswith("ⓘ may affect this answer: opaque_router_call at backend/service_backend/main.py:764")
+    assert len(first) <= presenters.NOTE_CHARS
+    assert "m" * 200 not in text, "the full limitation text belongs in JSON"
+    shown = j(mcp_server.route_unmatched(output_format="json"))["analysis_limitations"]
+    assert [{k: v for k, v in lim.items() if k != "relevant"} for lim in shown] == lims
+    assert all(lim["relevant"] for lim in shown)
     mcp_server.di_deps()
-    assert "m" * 200 in mcp_server.status()
+    status_text = mcp_server.status()
+    assert "opaque_router_call ×1: backend/service_backend/main.py:764" in status_text
     status = j(mcp_server.status(output_format="json"))
-    assert [lim["kind"] for lim in status["analysis_limitations"]] == [
-        "conditional_router_mount",
-        "unresolved_http_method",
-    ]
+    assert [lim["kind"] for lim in status["analysis_limitations"]] == ["opaque_router_call", "unplaced_hole_call"]
 
 
 @pytest.mark.parametrize(
@@ -960,16 +957,16 @@ def test_limitations_reach_every_analyzer_tool(server: SimpleNamespace, tool: st
     """A limitation survives the envelope into JSON and text without flipping
     `complete` or raising the incomplete banner."""
     if attr == "di":
-        server.fakes.di = di_result([dep(GET_DB)], limitations=[limitation("conditional_router_mount")])
+        server.fakes.di = di_result([dep(GET_DB)], limitations=[limitation("opaque_router_call")])
     else:
-        server.fakes.routes = routes_result(limitations=[limitation("conditional_router_mount")])
+        server.fakes.routes = routes_result(limitations=[limitation("opaque_router_call")])
     call = getattr(mcp_server, tool)
     args = ("get_db",) if tool == "di_reverse" else ()
     payload = j(call(*args, output_format="json"))
     assert payload["complete"] is True
-    assert [lim["kind"] for lim in payload["analysis_limitations"]] == ["conditional_router_mount"]
+    assert [lim["kind"] for lim in payload["analysis_limitations"]] == ["opaque_router_call"]
     text = call(*args)
-    assert "conditional_router_mount" in text
+    assert "opaque_router_call" in text
     assert "INCOMPLETE" not in text
 
 
@@ -1043,7 +1040,7 @@ def test_status_reports_caches_git_sha_runtime_and_toolchain(server: SimpleNames
     assert "git_sha" in payload
     assert payload["schema_version"] == 3
     assert payload["complete"] is None
-    assert set(payload["cache"]) == {"backend_model", "di", "routes"}
+    assert set(payload["cache"]) == {"backend_model", "di", "routes", "fact_store"}
     assert payload["runtime"]["runtime_compatible"] is True
     assert payload["toolchain"]["state"] == "ok"
     assert payload["analyzers"]["di_map"]["state"] == "not_run"
@@ -1446,7 +1443,7 @@ def test_di_reverse_omitted_note_suggests_the_limit_that_shows_every_group(serve
         ],
     )
     text = mcp_server.di_reverse("_get_heartbeat_manager", limit=1)
-    assert "showing 0 of 1 routes; pass limit=2 (or null) to see all" in text
+    assert "… 1 more route; pass limit=2 (or null) to see all" in text
     assert "pass limit=1 " not in text
 
 
@@ -2135,7 +2132,7 @@ def test_doc_refs_replies_share_one_key_set(docs: SimpleNamespace) -> None:
 def test_doc_refs_route_gap_limitations_keep_the_reply_complete(docs: SimpleNamespace) -> None:
     docs.fakes.di = di_result(routes=[doc_lookup_route()], limitations=[limitation()])
     text = mcp_server.doc_refs(route="/items/{id}/checkout")
-    assert text.startswith("ⓘ 1 analysis limitation(s) (opaque_router_call)")
+    assert text.startswith("ⓘ may affect this answer: opaque_router_call at backend/service_backend/main.py:764")
     assert "INCOMPLETE" not in text
     payload = j(mcp_server.doc_refs(route="/items/{id}/checkout", output_format="json"))
     assert payload["complete"] is True

@@ -664,3 +664,15 @@ def test_status_has_no_capture_block_without_the_table(verified: Path) -> None:
     config.write_text(text[: text.index("[backend.capture]")] + text[text.index("[frontend]") :], encoding="utf-8")
     stage(verified)
     assert AnalysisRuntime(verified, ConfigFile.locate(verified), []).status().library_capture is None
+
+
+def fixes(di: Any) -> list[str | None]:
+    return [row.get("fix") for row in di["analysis_limitations"] if row["kind"] == "unresolved_include"]
+
+
+def test_an_unresolved_include_names_the_capture_as_its_fix_until_the_capture_has_tried_it(repo: Path) -> None:
+    before = fixes(di_of(repo))
+    assert before and set(before) == {library_view.FIX}
+    code, _, err = run_capture(repo)
+    assert code == 0, err
+    assert fixes(di_of(repo)) == [None], "the capture could not fill the mixed router, so capturing again does not help"

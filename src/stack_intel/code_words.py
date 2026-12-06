@@ -35,8 +35,9 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import NamedTuple
 
-from stack_intel.code_paths import PARSE_ERRORS
+from stack_intel.code_paths import PARSE_ERRORS, bytes_digest
 from stack_intel.doc_rules import STAGE
+from stack_intel.fact_store import NO_STORE, Fact, FactStore
 from stack_intel.problems import Problem, diagnostic
 
 # More threads stopped helping at 4 on a 14-core Mac.
@@ -275,11 +276,32 @@ def code_words(rel: str, text: str, *, stage: str = STAGE) -> tuple[CodeWords, l
     return plain_words(text), []
 
 
-def code_words_from_bytes(rel: str, data: bytes, *, stage: str = STAGE) -> tuple[CodeWords, list[Problem]]:
+def code_words_from_bytes(
+    rel: str, data: bytes, *, stage: str = STAGE, store: FactStore = NO_STORE, digest: str | None = None
+) -> tuple[CodeWords, list[Problem]]:
     """``code_words`` on raw bytes. Python is decoded the way the interpreter
     does (PEP 263, BOM) and a failure is a ``decode_failed`` diagnostic. Other
     files are read as UTF-8 with undecodable bytes replaced: identifier words
-    are ASCII, so a stray byte cannot hide one."""
+    are ASCII, so a stray byte cannot hide one.
+
+    With a ``store``, the words are kept there under ``digest`` (the SHA-256 of
+    ``data``, taken here when not given) and read from it the next time. Each
+    reader has its own rows (``PYTHON_WORDS``, ``PLAIN_WORDS``), so the same
+    bytes under ``.py`` and under another suffix never share one, and a result
+    with a problem is not kept."""
+    fact = PYTHON_WORDS if is_python_file(rel) else PLAIN_WORDS
+    if store is not NO_STORE:
+        digest = digest if digest is not None else bytes_digest(data)
+        stored = fact.load(store, digest)
+        if stored is not None:
+            return stored, []
+    words, problems = _words_from_bytes(rel, data, stage)
+    if store is not NO_STORE and digest is not None and not problems:
+        fact.save(store, digest, words)
+    return words, problems
+
+
+def _words_from_bytes(rel: str, data: bytes, stage: str) -> tuple[CodeWords, list[Problem]]:
     if not is_python_file(rel):
         return plain_words(data.decode("utf-8", "replace")), []
     try:
@@ -388,6 +410,11 @@ def top_level(tree: ast.Module) -> TopLevel:
         tuple(scan.stars),
         scan.getattr,
     )
+
+
+# What `code_words_from_bytes` keeps in a fact store, by the function that read the bytes.
+PYTHON_WORDS = Fact("code_words.python_words", CodeWords)
+PLAIN_WORDS = Fact("code_words.plain_words", CodeWords)
 
 
 def package_bindings_from_bytes(rel: str, data: bytes, *, stage: str = STAGE) -> tuple[frozenset[str], list[Problem]]:

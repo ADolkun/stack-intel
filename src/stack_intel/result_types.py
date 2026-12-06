@@ -12,7 +12,16 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, NotRequired, TypedDict
 
-from stack_intel.backend_model import DepKind, DepMarker, DepVia, IncludeModelKind, Library, MountState, RouteKind
+from stack_intel.backend_model import (
+    DepKind,
+    DepMarker,
+    DepVia,
+    IncludeModelKind,
+    Library,
+    MountSite,
+    MountState,
+    RouteKind,
+)
 
 SCHEMA_VERSION = 3
 FACTS_SCHEMA = 1
@@ -44,6 +53,9 @@ class LimitationDict(TypedDict):
     file: str | None
     line: int | None
     message: str
+    fix: NotRequired[str]  # what removes the limitation, when one thing does
+    # unresolved_include: the full path prefix of the routes it would add; None when any part is not known
+    prefix: NotRequired[str | None]
 
 
 # ── Error bodies (presenters.error_body) ─────────────────────────────────
@@ -93,6 +105,20 @@ class LibraryRow(TypedDict):
     version: str
     file: str  # relative to the distribution's install directory
     line: int
+
+
+class MountSiteRow(TypedDict):
+    """A place that decides whether a conditional or deferred route runs (``backend_model.MountSite``)."""
+
+    file: str
+    line: int
+    why: NotRequired[str]  # a site that defers the route: why the code there may run later or never
+
+
+def mount_site_rows(sites: tuple[MountSite, ...]) -> list[MountSiteRow]:
+    return [
+        {"file": s.file, "line": s.line, "why": s.why} if s.why else {"file": s.file, "line": s.line} for s in sites
+    ]
 
 
 def library_row(library: Library | None) -> LibraryRow | None:
@@ -154,6 +180,8 @@ class DiRoute(TypedDict):
     file: str
     line: int
     mount: MountState
+    # Empty for a static route; see ``backend_model.LiveRoute.sites``.
+    mount_sites: list[MountSiteRow]
     order: int
     # Installed code defines the handler: ``file``/``line`` are then the include_router call that mounts it.
     library: LibraryRow | None
@@ -238,6 +266,7 @@ class BackendRouteRow(TypedDict):
     file: str
     line: int
     mount: MountState
+    mount_sites: list[MountSiteRow]  # as in ``DiRoute``
     order: int
     library: LibraryRow | None  # as in ``DiRoute``
 

@@ -134,7 +134,8 @@ class ImpactReport:
 
 class Head(Protocol):
     """The work tree's doc report. ``docs`` are the docs that need checking; an
-    implementation may check only those (``AnalysisRuntime`` builds the whole report)."""
+    implementation may check only those (``RuntimeHead`` does), but its symbol
+    rows, settings and frontend problems are those of the whole report."""
 
     def report(self, docs: Sequence[str]) -> DocReportResult: ...
 
@@ -159,7 +160,8 @@ class RuntimeHead:
         return self._runtime
 
     def report(self, docs: Sequence[str]) -> DocReportResult:
-        return self.runtime.get_doc_report()
+        # The symbols too: a removed definition is confirmed against the index whatever the docs check.
+        return self.runtime.get_doc_report(docs, symbols=True)
 
     def facts_cache(self) -> FactsCache:
         return self.runtime.facts_cache()
@@ -979,10 +981,12 @@ def text_lines(report: ImpactReport) -> list[str]:
     return _capped(lines)
 
 
-def _capped(lines: list[str]) -> list[str]:
+def _capped(lines: list[str], *, markdown: bool = False) -> list[str]:
     if len(lines) <= MAX_LINES:
         return lines
-    return [*lines[:MAX_LINES], f"… {len(lines) - MAX_LINES} more (--json for all)"]
+    more = f"… {len(lines) - MAX_LINES} more (--json for all)"
+    # A line right after a table would render as one more row.
+    return [*lines[:MAX_LINES], *([""] if markdown else []), more]
 
 
 def _cell(text: str) -> str:
@@ -999,7 +1003,7 @@ def markdown_lines(report: ImpactReport) -> list[str]:
         f"{_cell(impact.fix or '')} |"
         for impact in report.impacts
     ]
-    shown = _capped(rows)
+    shown = _capped(rows, markdown=True)
     heading = f"### Docs impact: {broken} broken, {len(report.impacts) - broken} changed"
     return [heading, "", "| Class | Where | Reference | Cause | Fix |", "| --- | --- | --- | --- | --- |", *shown]
 

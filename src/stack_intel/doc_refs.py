@@ -26,7 +26,7 @@ import re
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -100,12 +100,15 @@ from stack_intel.doc_rules import (
     PageSet,
     PathForm,
     RouteMention,
+    agent_name,
     bare_route_mention,
     is_markdown,
     is_shell_fence,
     method_route_mentions,
+    slash_command,
     symbol_mention,
 )
+from stack_intel.fact_store import NO_STORE, FactStore
 from stack_intel.file_reads import NotRegularFile, read_regular_file, read_regular_text, regular_file_stat
 from stack_intel.git_history import HistoryReader, remote_slugs
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
@@ -143,16 +146,16 @@ class _Entry:
 _Loader = Callable[[Path, str], tuple[Any, "str | None", list[Problem], bool]]
 
 
-def _load_doc(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
-    facts, digest, problem = read_doc_facts(path, rel, stage=STAGE)
+def _load_doc(path: Path, rel: str, store: FactStore) -> tuple[Any, str | None, list[Problem], bool]:
+    facts, digest, problem = read_doc_facts(path, rel, stage=STAGE, store=store)
     return facts, digest, [problem] if problem is not None else [], digest is None
 
 
-def _load_words(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+def _load_words(path: Path, rel: str, store: FactStore) -> tuple[Any, str | None, list[Problem], bool]:
     data, digest, problem = read_bytes_with_digest(path, rel, stage=STAGE)
     if data is None:
         return EMPTY, None, [problem] if problem is not None else [], True
-    words, problems = code_words_from_bytes(rel, data, stage=STAGE)
+    words, problems = code_words_from_bytes(rel, data, stage=STAGE, store=store, digest=digest)
     return words, digest, problems, False
 
 
@@ -223,10 +226,16 @@ class DocIndex:
     ``not_checked``.
     """
 
-    def __init__(self, repo_root: Path, *, clock: Callable[[], int] = time.time_ns) -> None:
+    def __init__(
+        self, repo_root: Path, *, clock: Callable[[], int] = time.time_ns, store: FactStore | None = None
+    ) -> None:
+        """``store``: where parsed docs and code words are kept between processes (default: nowhere)."""
         self.repo_root = repo_root
         self._clock = clock
         self._lock = threading.RLock()
+        self._store = store if store is not None else NO_STORE
+        # Every path the last report read through this index, with the stamp it had (None: no regular file).
+        self.last_read: dict[str, FileStamp | None] = {}
         self._docs: dict[str, _Entry] = {}
         self._words: dict[str, _Entry] = {}
         self._bindings: dict[str, _Entry] = {}
@@ -249,13 +258,19 @@ class DocIndex:
             self._workspaces.clear()
             self._pyprojects.clear()
 
+    def _load_doc(self, path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+        return _load_doc(path, rel, self._store)
+
+    def _load_words(self, path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+        return _load_words(path, rel, self._store)
+
     def doc_facts(self, rel: str, problems: list[Problem]) -> DocFacts | None:
         with self._lock:
-            return self._cached(self._docs, rel, _load_doc, problems, None)
+            return self._cached(self._docs, rel, self._load_doc, problems, None)
 
     def code_words(self, rel: str, problems: list[Problem]) -> CodeWords:
         with self._lock:
-            return self._cached(self._words, rel, _load_words, problems, EMPTY)
+            return self._cached(self._words, rel, self._load_words, problems, EMPTY)
 
     def package_bindings(self, rel: str, problems: list[Problem]) -> frozenset[str]:
         with self._lock:
@@ -345,8 +360,8 @@ class DocIndex:
         them cached; the walk still collects their problems from the cache.
         The loads run in parallel only on a free-threaded Python (CI's docs
         check uses one). The caller holds the lock for the whole report."""
-        jobs = [(self._docs, rel, _load_doc, None) for rel in docs]
-        jobs += [(self._words, rel, _load_words, EMPTY) for rel in code]
+        jobs = [(self._docs, rel, self._load_doc, None) for rel in docs]
+        jobs += [(self._words, rel, self._load_words, EMPTY) for rel in code]
         with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
             for _ in pool.map(lambda job: self._cached(job[0], job[1], job[2], [], job[3]), jobs):
                 pass
@@ -361,6 +376,7 @@ class DocIndex:
         absent: Callable[[str, NotRegularFile], Any] | None = None,
     ) -> Any:
         path = self.repo_root / rel
+        self.last_read[rel] = None
         try:
             stamp = FileStamp.from_stat(regular_file_stat(path, self.repo_root))
         except NotRegularFile as exc:
@@ -370,6 +386,7 @@ class DocIndex:
             cache.pop(rel, None)
             problems.append(diagnostic("stat_failed", stage=STAGE, step="stat file", file=rel, exc=exc))
             return failed
+        self.last_read[rel] = stamp
         entry = cache.get(rel)
         if entry is not None and self._still_valid(entry, path, stamp):
             problems.extend(entry.problems)
@@ -382,6 +399,13 @@ class DocIndex:
         else:
             cache[rel] = _Entry(stamp, racy, digest if racy else None, value, tuple(found))
         return value
+
+    def stamp_of(self, rel: str) -> FileStamp | None:
+        """The stamp `last_read` would hold for ``rel`` now."""
+        try:
+            return FileStamp.from_stat(regular_file_stat(self.repo_root / rel, self.repo_root))
+        except _STAT_ERRORS:
+            return None
 
     def _still_valid(self, entry: _Entry, path: Path, stamp: FileStamp) -> bool:
         """Same stamp, and for an entry stored inside the racy window, same
@@ -408,19 +432,54 @@ class DocIndex:
         config: DocRefsConfig,
         extra_problems: Sequence[Problem] = (),
         pages: PageProvider | None = None,
+        only: Collection[str] | None = None,
     ) -> DocReport:
-        """Resolve every scope doc. ``extra_problems`` (DI diagnostics, symbol
-        table problems) are carried into the report as they are. ``pages`` finds
-        the frontend's pages; without one only the backend routes are known."""
+        """Resolve every scope doc, or with ``only`` just those of them
+        (``DocReport.only`` says what such a report leaves out; the caller may
+        pass no routes or symbols when ``needs`` says they are not read).
+        ``extra_problems`` (DI diagnostics, symbol table problems) are carried
+        into the report as they are. ``pages`` finds the frontend's pages;
+        without one only the backend routes are known."""
         with self._lock:
+            self.last_read = {}
             page_set = (pages or NoPages()).pages(repo.tracked)
             run = _Run(
-                self, repo, config, route_rows(routes), route_rows(unmounted_routes), symbol_rows(symbols), page_set
+                self,
+                repo,
+                config,
+                route_rows(routes),
+                route_rows(unmounted_routes),
+                symbol_rows(symbols),
+                page_set,
+                None if only is None else frozenset(only),
             )
-            self._prefetch(run.scope, run.code_files() if run.checks_symbols else ())
+            self._prefetch(run.checked, run.code_files() if run.checks_symbols else ())
             report = run.build(tuple(route_limitations), frontend_available, [*extra_problems, *page_set.problems])
-            self.prune(run.facts_read, run.words_read if run.words_used else None, run.inits_read, run.definitions_read)
+            # A scoped report reads only some of the files, which says nothing about the others.
+            if only is None:
+                self.prune(
+                    run.facts_read, run.words_read if run.words_used else None, run.inits_read, run.definitions_read
+                )
             return report
+
+    def needs(self, repo: RepoFiles, config: DocRefsConfig, only: Collection[str]) -> tuple[bool, bool]:
+        """``(routes, symbols)``: whether a report limited to ``only`` reads
+        the routes and pages (one of its docs names a route under the routes
+        check) and the symbol table with the code words (one of them holds a
+        span the symbols check resolves, `_names_symbol`)."""
+        with self._lock:
+            routes = symbols = False
+            for doc in sorted(only):
+                if doc not in repo.files or not config.in_scope(doc):
+                    continue
+                checks = config.checks_for(doc)
+                facts = self.doc_facts(doc, [])
+                if facts is None:
+                    continue
+                symbols = symbols or ("symbols" in checks and _names_symbol(facts, doc in config.agent_files))
+                if not routes and "routes" in checks:
+                    routes = next(iter(_route_mentions(facts)), None) is not None
+            return routes, symbols
 
 
 # ── Report ───────────────────────────────────────────────────────────────
@@ -450,6 +509,18 @@ def _command_mentions(facts: DocFacts) -> list[tuple[CommandMention, int, str, P
         if " " not in read.text and _CREATING_LEAD_RE.search(read.lead):
             created.add_path(read.text)
     return found
+
+
+def _names_symbol(facts: DocFacts, agent_file: bool) -> bool:
+    """Whether the symbols check finds a span to resolve in the doc: one shaped
+    like a symbol or, in an agent file, like the name of a subagent, skill or
+    command. Only those spans read the symbol table and the code words, so a
+    doc without one needs neither."""
+    return any(
+        symbol_mention(span.text) is not None
+        or (agent_file and (slash_command(span.text) is not None or agent_name(span.text) is not None))
+        for span in facts.code_spans
+    )
 
 
 def _route_mentions(facts: DocFacts) -> Iterator[tuple[RouteMention, int, str, bool]]:
@@ -489,8 +560,10 @@ class _Run:
         unmounted: tuple[RouteRow, ...],
         symbols: tuple[SymbolRow, ...],
         page_set: PageSet,
+        only: frozenset[str] | None = None,
     ) -> None:
         self.index = index
+        self.only = only
         self.repo = repo
         self.config = config
         self.problems: list[Problem] = []
@@ -501,12 +574,26 @@ class _Run:
         self.ctx = ResolutionContext.build(repo, config, routes, unmounted, symbols, bindings, page_set)
         self.scope = sorted(rel for rel in repo.files if config.in_scope(rel))
         in_scope = set(self.scope)
-        self.json_docs = [rel for rel in agent_json.reference_files(repo.files) if rel not in in_scope]
-        self.checks_symbols = any("symbols" in config.checks_for(doc) for doc in self.scope)
+        # The docs this report resolves: all of `scope`, or the ones a scoped report names.
+        self.checked = self.scope if only is None else [doc for doc in self.scope if doc in only]
+        self.json_docs = [
+            rel
+            for rel in agent_json.reference_files(repo.files)
+            if rel not in in_scope and (only is None or rel in only)
+        ]
         self.facts_read: set[str] = set()
         self.words_read: set[str] = set()
         self.definitions_read: set[str] = set()
         self._facts: dict[str, DocFacts | None] = {}
+        symbol_docs = [doc for doc in self.checked if "symbols" in config.checks_for(doc)]
+        # Whether to load every code file's words ahead of the walk. A scoped report asks its docs.
+        self.checks_symbols = bool(symbol_docs) and (
+            only is None
+            or any(
+                (facts := self.facts(doc)) is not None and _names_symbol(facts, doc in config.agent_files)
+                for doc in symbol_docs
+            )
+        )
         self._words: CodeWords | None = None
         self._remotes: frozenset[str] | None = None
         self._full_history: bool | None = None
@@ -654,8 +741,8 @@ class _Run:
             if route_limitations
             else ""
         )
-        scope = self.scope
-        routes = RouteResolver(self.ctx, hint, self._declared_roots(scope))
+        scope = self.checked
+        routes = RouteResolver(self.ctx, hint, self._declared_roots())
         drafts: dict[str, list[Draft]] = {}
         for doc in scope:
             facts = self.facts(doc)
@@ -702,14 +789,18 @@ class _Run:
                 agent=True,
             )
 
-        inbound = self._inbound(scope)
-        reachable = self._reachable()
-        orphans = tuple(
-            sorted(
-                rel
-                for rel in self.repo.files
-                if self.config.in_orphan_scope(rel) and is_markdown(rel) and rel not in reachable
+        inbound = self._inbound(scope) if self.only is None else {}
+        reachable = self._reachable() if self.only is None else set()
+        orphans = (
+            tuple(
+                sorted(
+                    rel
+                    for rel in self.repo.files
+                    if self.config.in_orphan_scope(rel) and is_markdown(rel) and rel not in reachable
+                )
             )
+            if self.only is None
+            else ()
         )
         problems: list[Problem] = [
             *self.repo.submodule_limitations(STAGE),
@@ -745,6 +836,7 @@ class _Run:
             problems=tuple(problems),
             config=self.config,
             package_bindings=self.ctx.package_bindings,
+            only=None if self.only is None else frozenset(docs),
             file_references=self._generated_files(),
         )
 
@@ -790,7 +882,7 @@ class _Run:
         root = self.repo.repo_root
         found: list[Reference] = []
         for rel, expected in self.config.generated.files:
-            if rel not in self.repo.files:
+            if rel not in self.repo.files or (self.only is not None and rel not in self.only):
                 continue
             try:
                 same = doc_regions.same_file(read_regular_file(root / rel, root), expected)
@@ -947,12 +1039,16 @@ class _Run:
                 return draft.set("not_checked", f"the allowed prefix may match {longer!r}", checked=False)
         return draft
 
-    def _declared_roots(self, scope: Sequence[str]) -> frozenset[str]:
+    def _declared_roots(self) -> frozenset[str]:
         """The roots the route-checked docs declare with an un-gated
         ``METHOD /path``, read before any bare ``/path`` is judged so the
-        verdict does not depend on the order the docs are walked in."""
+        verdict does not depend on the order the docs are walked in. Every
+        scope doc counts, also for a scoped report, whose verdicts must be the
+        full report's; one that names no route itself needs none of them."""
+        if self.only is not None and not any(self._names_route(doc) for doc in self.checked):
+            return frozenset()
         roots: set[str] = set()
-        for doc in scope:
+        for doc in self.scope:
             facts = self.facts(doc)
             if facts is None or "routes" not in self.config.checks_for(doc):
                 continue
@@ -961,6 +1057,12 @@ class _Run:
                 if root is not None:
                     roots.add(root)
         return frozenset(roots)
+
+    def _names_route(self, doc: str) -> bool:
+        facts = self.facts(doc)
+        if facts is None or "routes" not in self.config.checks_for(doc):
+            return False
+        return next(iter(_route_mentions(facts)), None) is not None
 
     def _settle_pending(self, drafts: Sequence[Draft]) -> None:
         pending = [d for d in drafts if d.pending]
@@ -1022,6 +1124,9 @@ class _Run:
         entry unused."""
         findings: list[ConfigFinding] = []
         for index, entry in enumerate(self.config.ignore):
+            # Whether an entry for a doc this report did not resolve is used is not known here.
+            if self.only is not None and entry.file not in drafts:
+                continue
             used = False
             for draft in drafts.get(entry.file, ()):
                 if draft.kind != entry.kind or not self._names(entry, draft):

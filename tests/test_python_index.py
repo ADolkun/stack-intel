@@ -10,6 +10,7 @@ import ast
 import collections
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fixture_repo import DOCS_ONLY_CONFIG, hermetic_git, write
@@ -633,7 +634,7 @@ def test_a_file_that_does_not_parse_is_read_once_until_it_changes(
     builds: list[str] = []
     real = symbol_resolve._index_python_file
 
-    def counting(source: symbol_resolve.SourceFile, **kwargs: bool) -> symbol_resolve._Indexed:
+    def counting(source: symbol_resolve.SourceFile, **kwargs: Any) -> symbol_resolve._Indexed:
         builds.append(source.rel)
         return real(source, **kwargs)
 
