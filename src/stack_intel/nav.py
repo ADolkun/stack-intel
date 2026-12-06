@@ -123,6 +123,18 @@ class Site:
 
 
 @dataclass(frozen=True)
+class Enclosing:
+    """Where a Python site sits. ``definitions``: the lines of the ``def`` and ``class`` statements
+    that hold it, the innermost first, none at module level; ``header``: the site is on a line of the
+    innermost one's decorators or signature that holds none of its body; ``binds``: the name a
+    module-level ``name = <the site>`` assigns."""
+
+    definitions: tuple[int, ...]
+    header: bool = False
+    binds: str | None = None
+
+
+@dataclass(frozen=True)
 class Residual:
     """Sites that spell the name and are not proven references, with why. ``owners``: for sites that
     belong to another definition, each definition and how many of the sites are its."""

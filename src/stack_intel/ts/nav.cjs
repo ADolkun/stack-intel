@@ -1550,16 +1550,38 @@ async function answer(ts, request, opened, clock) {
   };
 }
 
+// A request with `batch` asks for several definitions over the projects it opens once: each item
+// holds what names one definition (`name`, `targets`, `files`, ...), and the rest is the request's.
+// The response's `answers` are, in order, what each would answer alone; a batch the deadline stops
+// has status `timeout` and the answers of the items before the one it stopped in.
+function readBatch(request) {
+  const { batch, ...shared } = request;
+  if (batch === undefined) return null;
+  if (!Array.isArray(batch) || batch.length === 0 || !batch.every((item) => item && typeof item === "object")) {
+    throw new ProtocolError("batch must be a non-empty array of objects");
+  }
+  return batch.map((item) => readRequest({ ...shared, ...item }));
+}
+
 async function run(ts, request) {
-  const read = readRequest(request);
+  const batch = readBatch(request);
+  const read = batch === null ? readRequest(request) : batch[0];
   const response = { protocol: request.protocol, mode: "nav", schema: NAV_SCHEMA };
   if (ts.navigationProblem) return { ...response, status: "unsupported", detail: ts.navigationProblem };
   const clock = new Clock(read.stopAt);
   const opened = await openProjects(ts, read.frontendRoot, read.configs);
+  const answers = [];
   try {
+    if (batch !== null) {
+      for (const item of batch) answers.push(await answer(ts, item, opened, clock));
+      return { ...response, typescript: ts.version, status: "ok", answers };
+    }
     return { ...response, ...(await answer(ts, read, opened, clock)) };
   } catch (err) {
-    if (err instanceof Stopped) return { ...response, typescript: ts.version, status: "timeout", detail: err.message };
+    if (err instanceof Stopped) {
+      const done = batch === null ? {} : { answers };
+      return { ...response, typescript: ts.version, status: "timeout", detail: err.message, ...done };
+    }
     throw requestFailure(opened.api, err);
   } finally {
     try {

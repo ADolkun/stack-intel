@@ -286,6 +286,9 @@ class FrontendCallRow(TypedDict):
     file: str
     line: int
     def_line: int | None
+    # Where `function`'s name is written (1-based, code points); None without a name node.
+    name_line: int | None
+    name_column: int | None
     column: int
     confidence: Confidence
     origin: UrlOrigin
@@ -368,6 +371,8 @@ class RoutesResult(TypedDict):
     library_routes: list[BackendRouteRow]
     frontend_calls: list[FrontendCallRow]
     matches: list[MatchRow]
+    # Possible pairs `matches` leaves out for an exact one at a route registered after theirs.
+    earlier_matches: list[MatchRow]
     backend_only: list[BackendOnlyRow]
     backend_only_string_referenced: list[StringReferencedRow]
     frontend_only: list[FrontendOnlyRow]
@@ -565,6 +570,8 @@ class RoutesCallJson(TypedDict):
     builder: str | None
     function: str | None
     def_line: int | None
+    name_line: int | None
+    name_column: int | None
     method: FrontendMethod
     method_source: Literal["default", "init", "member", "unresolved"]
     urls: list[UrlVariantJson]
