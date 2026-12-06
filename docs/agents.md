@@ -172,15 +172,15 @@ Budgets, with the time measured warm on this repository and on a large FastAPI a
 
 | Hook | Budget (warm) | This repository | Large repository |
 | --- | --- | --- | --- |
-| SessionStart | 150 ms | 0.08 s | 0.08 s |
+| SessionStart | 150 ms | 0.09 s | 0.09 s |
 | SubagentStart | 20 ms | under 0.01 s | under 0.01 s |
-| PostToolUse, a file that is neither a doc nor code | 100 ms | 0.09 s | 0.09 s |
-| PostToolUse, a code file, no name removed | 150 ms | 0.19 s | 0.19 s |
-| PostToolUse, a code file, a documented name removed | 800 ms | 0.20 s | 1.0 s |
-| PostToolUse, a doc | 600 ms | 0.5 s | 1.0 s |
-| Stop, nothing changed since the last Stop | 150 ms | 0.10 s | 0.10 s |
-| Stop, after a doc edit | 1.5 s | 0.5 s | 1.1 s |
-| Stop, after a route decorator changed | 4.5 s | n/a | 1.8 s |
+| PostToolUse, a file that is neither a doc nor code | 100 ms | 0.10 s | 0.10 s |
+| PostToolUse, a code file, no name removed | 150 ms | 0.21 s | 0.22 s |
+| PostToolUse, a code file, a documented name removed | 800 ms | 0.24 s | 1.1 s |
+| PostToolUse, a doc | 600 ms | 0.6 s | 1.2 s |
+| Stop, nothing changed since the last Stop | 150 ms | 0.12 s | 0.14 s |
+| Stop, after a doc edit | 1.5 s | 0.6 s | 1.1 s |
+| Stop, after a route decorator changed | 4.5 s | n/a | 1.1 s |
 
 A PostToolUse on a doc costs what [`doc-check --files`](commands.md) costs for that doc, which grows with the references it holds. A run that reaches its own limit (5 s for PostToolUse, 8 s for Stop, 2 s for SessionStart) stops its git processes, those that ignore SIGTERM too, and ends silently, before the snippet's `timeout`.
 
