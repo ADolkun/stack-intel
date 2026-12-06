@@ -9,15 +9,22 @@ SHA-256 of the exact bytes it was compiled from, by resolved path.
 is imported. From then on every ``stack_intel.*`` module is compiled by
 ``_RecordingLoader`` from bytes it hashes itself. The default loader may run a
 ``.pyc`` validated only by the source's mtime and size, and reads the source
-again to compile it, so neither says which bytes run. The two modules that run
-before the recorder exists (``__init__`` and this one) are recorded by
-comparing their running code with the code compiled from the file on disk.
+again to compile it, so neither says which bytes run. The recorder takes its
+code from a checked hash-based ``.pyc`` (PEP 552) only when the hash in it is
+that of the bytes it just read, and otherwise compiles those bytes and writes
+that ``.pyc``. The two modules that run before the recorder exists (``__init__``
+and this one) are recorded by comparing their running code with the code
+compiled from the file on disk.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.machinery
+import importlib.util
+import marshal
+import os
 import sys
 import time
 from collections.abc import Sequence
@@ -42,10 +49,60 @@ PARTIALLY_RELOADED = "partially reloaded"
 # Reading a file again (OSError) or compiling it (SyntaxError, or ValueError
 # for a NUL byte).
 _OWN_SOURCE_ERRORS: tuple[type[Exception], ...] = (OSError, SyntaxError, ValueError)
+# PEP 552 flags: hash-based, and the source's hash is checked at import.
+_HASH_CHECKED_FLAGS = (0b11).to_bytes(4, "little")
+_PYC_HEADER_SIZE = 16
+# A truncated or corrupt body.
+_PYC_BODY_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError, EOFError, TypeError)
 
 
 def digest(data: bytes) -> str:
     return hashlib.sha256(data, usedforsecurity=False).hexdigest()
+
+
+def _pyc_header(source: bytes) -> bytes:
+    return importlib.util.MAGIC_NUMBER + _HASH_CHECKED_FLAGS + importlib.util.source_hash(source)
+
+
+def _with_filename(code: CodeType, filename: str) -> CodeType:
+    """A pyc keeps the path it was compiled from, which is stale once the
+    package moved; the code of a nested function or class has its own."""
+    if code.co_filename == filename:
+        return code
+    consts = tuple(_with_filename(c, filename) if isinstance(c, CodeType) else c for c in code.co_consts)
+    return code.replace(co_filename=filename, co_consts=consts)
+
+
+def load_cached_code(pyc: str, source: bytes, filename: str) -> CodeType | None:
+    """The code in the checked hash-based ``pyc`` when its header says it was
+    compiled from exactly ``source`` by this interpreter, else None."""
+    try:
+        with open(pyc, "rb") as f:
+            raw = f.read()
+        if raw[:_PYC_HEADER_SIZE] != _pyc_header(source):
+            return None
+        code = marshal.loads(memoryview(raw)[_PYC_HEADER_SIZE:])
+    except _PYC_BODY_ERRORS:
+        return None
+    return _with_filename(code, filename) if isinstance(code, CodeType) else None
+
+
+def store_cached_code(pyc: str, source: bytes, code: CodeType) -> None:
+    """Writes ``pyc`` atomically, so a process importing at the same time reads
+    the old file or the whole new one. Failing to write only costs the next
+    import a compile."""
+    if sys.dont_write_bytecode:
+        return
+    temp = f"{pyc}.{os.getpid()}.{time.time_ns()}"
+    try:
+        os.makedirs(os.path.dirname(pyc), exist_ok=True)
+        with open(temp, "xb") as f:
+            f.write(_pyc_header(source))
+            f.write(marshal.dumps(code))
+        os.replace(temp, pyc)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
 
 
 class _RecordingLoader(importlib.machinery.SourceFileLoader):
@@ -56,7 +113,11 @@ class _RecordingLoader(importlib.machinery.SourceFileLoader):
     def get_code(self, fullname: str) -> CodeType:
         path = self.get_filename(fullname)
         data = self.get_data(path)
-        code = self.source_to_code(data, path)
+        pyc = importlib.util.cache_from_source(path)
+        code = load_cached_code(pyc, data, path)
+        if code is None:
+            code = self.source_to_code(data, path)
+            store_cached_code(pyc, data, code)
         self._compiled_digest = digest(data)
         return code
 
