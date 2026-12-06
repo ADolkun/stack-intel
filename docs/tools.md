@@ -191,7 +191,7 @@ Where a Python, TypeScript or JavaScript name is used, who calls it, and what a 
 | `view` | `references` (default) or `callers`. |
 | `at` | `path:line` of the definition or of one use: picks one of several same-named definitions, and reaches a nested function. For a member the symbol index does not hold (a property of an interface), the line of its owner works too. |
 | `file_hint` | Part of the path of the file that defines it. |
-| `side` | `backend` searches Python, `frontend` TypeScript and JavaScript, `both` (default) the two: a name both define is `ambiguous` until `side`, `at` or `file_hint` picks one. |
+| `side` | `backend` searches Python, `frontend` TypeScript and JavaScript, `both` (default) the two: a name both define is `ambiguous` until `side`, `at` or `file_hint` picks one. With `both`, TypeScript is asked only when a TypeScript or JavaScript file spells the name. |
 | `limit` | Files listed, or callers for `view="callers"`; default 12, `null` for every site. Rename impact is `view="references"` with `limit=null`. |
 
 ```text
@@ -237,16 +237,18 @@ The first line names the definition the answer is about: with `at` on a line of 
 | `not checked: N files could not be read: …` | a listed file that could not be opened, so nobody knows whether it spells the name |
 | `not checked: N sites the engine answered with an error` | the engine's lookup of that site failed |
 | `not checked: N more sites (name too common; pass at=)` | past 5,000 identifiers asked, the rest are counted and not asked, including ones in the engine's references |
-| `under another name: N sites: …` | TypeScript: proven references written under an import or export alias (`import { accounts as accountsApi }`), by alias with a count. They are in the reference count and the file list, and outside the count of identifiers below |
-| `not proven: N sites in F files that replace the module with a mock` | TypeScript: definitions of the name inside a test file that replaces the definition's module (`vi.mock`, `jest.mock`): stand-ins, never references |
+| `not proven: N sites the tsconfig projects that hold the file do not agree on` | TypeScript: the file is in several projects, and the name there is this definition in one and another, several or none in another (two `paths` mappings, two declarations of one module) |
+| `under another name: N sites: …` | TypeScript: proven references written under an import or export alias (`import { accounts as accountsApi }`), by alias with a count. They are in the reference count, the file list and the count of identifiers below; a use of the alias that is not proven is in the line of its reason |
+| `not proven: N sites in F files that replace the module with a mock` | TypeScript: the members a module mock's factory gives for the definition's module (`vi.mock`, `jest.mock`) under the definition's owner, and the uses of them: stand-ins, never references. Any other same-named definition in the file is an `other definition` |
 | `not checked: N sites in F files no tsconfig project includes` | TypeScript: every whole-word match in a source file that is in none of the opened projects |
 | `not checked: N sites in F files the engine does not read` | TypeScript: every whole-word match in a `.vue`, `.svelte`, `.astro`, `.mdx` or HTML file |
 | `not checked: the packages package.json names are not installed (no node_modules)` | TypeScript: no site can be named; a reference typed through a package is among the `not proven` sites |
+| `not checked: TypeScript: <cause>. Fix: <fix>` | `side="both"`, the answer is Python's, and TypeScript files spell the name but could not be asked whether they define it |
 | `engine disagreed: N sites added from definition lookups` | proven sites the engine's reference list lacked and its definition lookup gave, as for a function with a stub beside it |
 | `N more sites in files git does not list` | engine sites in ignored files (a `build/` copy); never listed |
 | `N comments mention it` | a count only |
 
-Every answer is counted before it is returned: proven + other definitions + not proven + not checked must equal the identifiers that spell the name in git-visible files (`counts` in JSON, where `strings` and `comments` are apart because they are not identifiers).
+Every answer is counted before it is returned: proven + other definitions + not proven + not checked must equal the identifiers that spell the name in git-visible files, and for TypeScript the uses of its import aliases in the files that bind them (`counts` in JSON, where `strings` and `comments` are apart because they are not identifiers).
 
 A site is proven only when the engine lists it as a reference and its definition lookup there names this definition and no other, or when the lookup alone does. `complete` in JSON is true only when every place that spells the name is a proven reference: any line of the table above, a string that mentions the name included, makes it false.
 
@@ -257,17 +259,17 @@ A site is proven only when the engine lists it as a reference and its definition
 | `engine_unavailable` | ty's binary is not installed beside stack-intel; for TypeScript, no runtime or no TypeScript install (the fix names `stack-intel setup`) |
 | `engine_version` | the engine reports a version other than the tested one |
 | `engine_capability` | the engine does not offer references, call hierarchy or definitions, or counts columns in an encoding other than UTF-32 and UTF-16; the installed TypeScript lacks a call navigation relies on |
-| `engine_timeout` | no answer by the 10 s deadline, which starts with the scan; the engine is killed |
+| `engine_timeout` | no answer by the 10 s deadline, which starts with the call; the engine is killed. For TypeScript also: the symbol index was not read in time (the fix names `stack-intel dump symbols`) |
 | `scan_timeout` | the 10 s ran out while the files were read; the detail says `scanned N of M files`, and only their sites are listed |
-| `engine_busy` | four other calls (two for TypeScript) held an engine for the whole 10 s; none was started for this one |
-| `engine_failed` | the engine exited, sent what is not an answer, answered the main request with an error, or its references lack the definition; a file changed while it was read; no tsconfig project includes the definition's file |
+| `engine_busy` | four other calls held ty for the whole 10 s, or two TypeScript helpers of any mode ran for the rest of the deadline, or another analysis of the repository held the server for the whole 10 s; no engine was started for this one, and the detail says how long it waited |
+| `engine_failed` | the engine exited, sent what is not an answer (for TypeScript: any field of another type or shape than the protocol's), answered the main request with an error, or its references lack the definition; a file changed while it was read; no tsconfig project includes the definition's file |
 | `engine_inconsistent` | the counts above do not add up, as when the engine lists a site where the name is not written, names a site twice, or reads another number of words in a file than stack-intel does |
 
-Other `status` values: `proven`; `ambiguous` (several definitions fit: the reply lists them with their headers, and `at` or `file_hint` picks one); `not_found`.
+Other `status` values: `proven`; `ambiguous` (several definitions fit: the reply lists them with their headers, and `at` or `file_hint` picks one); `not_found`. With `side="both"`, a name Python does not define while TypeScript could not be asked is `not proven` with `no definition in Python; TypeScript not checked: <cause>`.
 
 JSON keys: `name`, `view`, `status`, `cause`, `detail`, `fix`, `engine`, `target` (`name`, `file`, `line`, `column`, `kind`, `header`), `candidates`, `reference_count`, `file_count`, `roles`, `sites` (`file`, `line`, `column` in code points, `role`, `in_string` for an annotation written in quotes or a quoted property name, `alias` for the name written there when it is another one, else `null`; the sites of the listed files), `omitted_files`, `callers` (`name`, `file`, `line`, `lines`), `caller_count`, `residuals` (`status`, `reason`, `count`, `sites`, `owners`), `counts`, `unread` (files that could not be read), `unchecked` (what else the engine could not look at, as sentences: installed packages that are missing) and `requests` (engine requests after `initialize`; for TypeScript, the symbol requests, one per file).
 
-**Budgets.** A default reply is at most 2,000 characters (1,500 for callers): files with the most sites come first, and the lists of unproven sites shrink to counts before the reply would pass its budget. The tool's schema is at most 1,500 characters. One engine process runs per call, and at most four at a time. It gets one request for the references, two more for callers (and two per stub that declares the name), one for an `at` that names a use, and one definition lookup per identifier in a file that is checked.
+**Budgets.** A default reply is at most 2,000 characters (1,500 for callers): files with the most sites come first, and the lists of unproven sites shrink to counts before the reply would pass its budget. The tool's schema is at most 1,500 characters. One engine process runs per call, and at most four of ty at a time; the TypeScript helper runs at most twice at a time, whatever the mode (`facts` and `routes` wait for a turn, navigation waits until its deadline). It gets one request for the references, two more for callers (and two per stub that declares the name), one for an `at` that names a use, and one definition lookup per identifier in a file that is checked.
 
 ## `doc_refs`
 
