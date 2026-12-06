@@ -63,6 +63,7 @@ from stack_intel.doc_rules import (
     agent_kinds,
     agent_name,
     expand_braces,
+    glob_could_fit,
     has_glob,
     has_known_extension,
     has_route_placeholder,
@@ -93,6 +94,7 @@ from stack_intel.doc_rules import (
     split_path_token,
     strict_prefix,
     strict_suffix,
+    strict_window,
     symbol_tier,
 )
 from stack_intel.make_targets import MAKEFILE_NAMES, MakeTargets, strip_dot_slash
@@ -1160,7 +1162,10 @@ class RouteResolver:
     are unknown, so only a page match resolves; every other verdict, failing
     or not, would be a guess about a backend that lives elsewhere and becomes
     ``not_checked``. ``unknown`` says the same of a configured backend whose
-    routes are not known (a stale or missing route capture), with its reason."""
+    routes are not known (a stale or missing route capture), with its reason.
+    ``mounts``: the exact path prefix of each application a captured app mounts
+    that is not a FastAPI app: a mention under one that no route matches is
+    ``not_checked``, since that application may serve it."""
 
     def __init__(
         self,
@@ -1168,9 +1173,11 @@ class RouteResolver:
         hint: str = "",
         declared_roots: frozenset[str] = frozenset(),
         unknown: str | None = None,
+        mounts: Sequence[str] = (),
     ) -> None:
         self.ctx = ctx
         self.hint = hint
+        self.mounts = mounts
         self.unknown = unknown if ctx.config.backend_configured else "no [backend] table"
         self.gate_roots = ctx.gate_roots | declared_roots
         prefixes = ctx.config.route_prefixes
@@ -1212,9 +1219,16 @@ class RouteResolver:
             draft = self.match_tail(draft, mention.method, tail)
         else:
             draft = self.match(draft, mention.method, mention.path)
-            if draft.status == "missing" and has_segment_glob(mention.path):
-                # `/action*` may also name `/actions`: only the routes under the stem are known not to exist.
-                draft.set("not_checked", "no live route starts with the path before its wildcard", checked=False)
+        if draft.status == "missing" and tail is None and (mount := self._mount_of(mention.path)) is not None:
+            draft.set(
+                "not_checked",
+                f"under {mount or '/'}, where the app mounts an application that is not a FastAPI app, whose "
+                "routes are not captured",
+                checked=False,
+            )
+        if draft.status == "missing" and has_segment_glob(mention.path) and self._glob_could_fit(mention, tail):
+            # `/item*` may name `/items`, which is no route under `/item`.
+            draft.set("not_checked", "a route could start with the text before the wildcard", checked=False)
         draft = self._defer_to_catch_all(draft, mention.method, mention.path)
         if self.unknown is not None and draft.status != "frontend":
             draft.target, draft.defined_in = None, ()
@@ -1229,6 +1243,26 @@ class RouteResolver:
         if bare or mention.gated or route_tail(mention.path) is not None or has_route_placeholder(mention.path):
             return None
         return route_root(mention_segments(mention.path), prefixes)
+
+    def _mount_of(self, path: str) -> str | None:
+        written = [path, *omitted_prefix_variants(path, self.ctx.config.route_prefixes)]
+        written += added_prefix_variants(path, self.ctx.config.route_prefixes)
+        bare = [variant.split("?", 1)[0].split("#", 1)[0] for variant in written]
+        return next(
+            (prefix for prefix in self.mounts for v in bare if not prefix or v == prefix or v.startswith(prefix + "/")),
+            None,
+        )
+
+    def _glob_could_fit(self, mention: RouteMention, tail: str | None) -> bool:
+        variants = (
+            [mention_segments(tail)] if tail is not None else [v for vs in self._variants(mention.path) for v in vs]
+        )
+        return any(
+            methods_compatible(mention.method, row.method)
+            and glob_could_fit(variant, row.segments, anywhere=tail is not None)
+            for row in self.ctx.routes
+            for variant in variants
+        )
 
     def _variants(self, path: str) -> tuple[list[tuple[str, ...]], list[tuple[str, ...]]]:
         """``path`` as written and without a configured prefix it starts with,
@@ -1389,6 +1423,15 @@ class RouteResolver:
         def weak(variant: tuple[str, ...], row: RouteRow) -> bool:
             return methods_compatible(method, row.method) and match_suffix(variant, row.segments) == "weak"
 
+        if segments and segments[-1] == WILD:
+            rows = [
+                r
+                for r in self.live_routes
+                if methods_compatible(method, r.method) and strict_window(segments, r.segments)
+            ]
+            if rows:
+                return _route_hit(draft, rows, "suffix", "a part of a live route")
+            return self._missing(draft, method, f"no live route holds {tail}" + self.hint)
         # A tail names one route only while one path ends with it: once two
         # do (`.../approve`), it would keep passing after either is removed.
         # A catch-all under a prefix (`/files/{path:path}`) ends with every

@@ -738,6 +738,41 @@ def strict_prefix(mention: Sequence[str], route: Sequence[str]) -> bool:
     return all(_strict_equal(m, r) for m, r in zip(stem, route, strict=False))
 
 
+def strict_window(mention: Sequence[str], route: Sequence[str]) -> bool:
+    """A ``.../tail/*`` mention: the tail's segments (wildcard dropped) are consecutive segments of
+    the route, literal for literal and parameter for parameter."""
+    stem = [seg for seg in mention if seg != WILD]
+    n = len(stem)
+    return n > 0 and any(
+        all(_strict_equal(m, r) for m, r in zip(stem, route[start : start + n], strict=True))
+        for start in range(len(route) - n + 1)
+    )
+
+
+def glob_could_fit(mention: Sequence[str], route: Sequence[str], *, anywhere: bool) -> bool:
+    """Whether a route could be what a wildcard glued to the last segment names (``/item*``,
+    ``(…, "item", WILD)``): its segments up to there fit as ``strict_prefix`` fits them, and its next
+    segment starts with the glued text, or is a parameter the text could fill (it holds a digit, as a
+    filled parameter must), or a catch-all. ``anywhere``: the mention is a ``.../tail``, which may
+    start at any segment of the route."""
+    *before, partial = [seg for seg in mention if seg != WILD]
+    for start in range(len(route)) if anywhere else (0,):
+        window = route[start:]
+        for index, m in enumerate(before):
+            if index >= len(window) or window[index] in _CATCHES or not _strict_equal(m, window[index]):
+                break
+        else:
+            index = len(before)
+        if index < len(window) and window[index] in _CATCHES:
+            return True  # a catch-all from here on takes whatever the mention goes on with
+        if index < len(before) or index >= len(window):
+            continue
+        nxt = window[index]
+        if nxt.startswith(partial) or (nxt == PARAM and any(ch.isdigit() for ch in partial)):
+            return True
+    return False
+
+
 def strict_suffix(mention: Sequence[str], route: Sequence[str]) -> bool:
     """The mention's segments are the last segments of a longer route
     (a parameter literal must contain a digit)."""

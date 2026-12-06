@@ -649,7 +649,12 @@ def test_a_long_token_of_suffix_characters_is_split_in_linear_time(token: str, p
         ("`/appointments*`", "prefix", "GET /appointments/{appointment_id}"),
         ("`GET /health*`", "prefix", "GET /health"),
         ("`GET /appoint*`", "not_checked", None),
-        ("`POST /health*`", "not_checked", None),
+        ("`GET /zzz*`", "missing", None),
+        ("`POST /health*`", "missing", None),
+        ("`POST .../checkout*`", "suffix", "POST /appointments/{appointment_id}/checkout"),
+        ("`POST .../checkout/*`", "suffix", "POST /appointments/{appointment_id}/checkout"),
+        ("`POST .../check*`", "not_checked", None),
+        ("`POST .../nowhere*`", "missing", None),
         ("`/api/gateway`", "frontend", "/api/gateway/[...path]"),
         ("`/api/gateway/*`", "frontend", "/api/gateway/[...path]"),
         ("See [POST /appointments/{id}/checkout] first.", "ok", "POST /appointments/{appointment_id}/checkout"),
@@ -3541,6 +3546,23 @@ def test_a_literal_before_the_catch_all_keeps_every_stage(tmp_path: Path) -> Non
         "POST /files/a/b": "method_differs",
         "GET /files": "missing",
         "POST .../raw": "method_differs",
+    }
+
+
+def test_a_glued_wildcard_a_catch_all_could_take_is_not_missing(tmp_path: Path) -> None:
+    routes: list[dict[str, Any]] = [
+        {"kind": "http", "file": "backend/app.py", "handler": "files", "line": 1, "method": "GET", "path": p}
+        for p in ("/files/{p:path}", "/items/{item_id}")
+    ]
+    doc = "`GET /files/a/b/c*` `GET /filez*` `GET /items/4*` `GET /items/x*` `GET /items/4/y*` `GET .../b/c*`\n"
+    report = build(tmp_path, {"docs/a.md": doc}, routes=routes)
+    assert {r.text: r.status for r in refs(report, kind="route")} == {
+        "GET /files/a/b/c*": "not_checked",
+        "GET /filez*": "missing",
+        "GET /items/4*": "prefix",
+        "GET /items/x*": "missing",
+        "GET /items/4/y*": "missing",
+        "GET .../b/c*": "not_checked",
     }
 
 
