@@ -35,7 +35,8 @@ For a repository with `[backend]`, `[frontend]` and `[docs]` the block is:
 - Which guards a route has, and which routes a dependency guards: stack-intel `di_deps`, `di_reverse`.
 - Whether docs and agent files still match the code: `stack-intel doc-check`.
 - What a change touches in docs and agent files: `stack-intel doc-impact`.
-- Definitions of a Python or TypeScript name in repository files: stack-intel `symbol_resolve`. References, callers, rename impact, types of expressions, errors while editing, every other language and installed packages: LSP.
+- Definitions, references, callers and rename impact of a Python name in repository files: stack-intel `symbol_resolve`, `symbol_refs`. For a Python name, types of expressions and errors while editing: LSP.
+- Definitions of a TypeScript name in repository files: stack-intel `symbol_resolve`. For a TypeScript name, references, callers, rename impact, types of expressions and errors while editing: LSP. Every other language and installed packages: LSP.
 - LSP needs the Claude Code code-intelligence plugins for Python and TypeScript; confirm a no-references answer with `rg`.
 - A known identifier or literal: `rg` with a path.
 
@@ -67,7 +68,7 @@ Commit them. `doc-check` compares each with what `doc-sync` would write and fail
 
 ## Navigation
 
-References, callers, rename impact, the type at a position and errors while editing are LSP's, for every language; so is everything in a language other than Python and TypeScript, and so is a definition inside an installed package. stack-intel answers definitions of a name in repository files (`symbol_resolve`). The texts do not route rename edits: Claude Code's LSP tool has none, so an agent renames by editing and checks the old name with `rg`. Which provider answers which question is one table in the registry (`PROVIDES`): moving a question changes the generated lines and nothing else. The block tells the agent to install the Claude Code code-intelligence plugins for the languages the config has, and to confirm a no-references answer with `rg`.
+stack-intel answers definitions of a Python or TypeScript name in repository files (`symbol_resolve`), and references, callers and rename impact of a Python name (`symbol_refs`; see [Navigation](analysis.md#navigation)). The type at a position and errors while editing are LSP's, for every language; so are references, callers and rename impact of a TypeScript name, everything in a language other than Python and TypeScript, and a definition inside an installed package. The texts do not route rename edits: Claude Code's LSP tool has none, so an agent renames by editing and checks the old name with `rg`. Which provider answers which question is one table in the registry (`PROVIDES`): moving a question changes the generated lines and nothing else. The block tells the agent to install the Claude Code code-intelligence plugins for the languages the config has, and to confirm a no-references answer with `rg`.
 
 ## Keeping it current
 

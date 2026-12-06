@@ -8,6 +8,7 @@
 | `route_unmatched` | Backend routes with no frontend caller, and frontend calls with no backend route. | 50 per side |
 | `jsx_usage` | Every JSX render site of a component. | 50 |
 | `symbol_resolve` | Ranked definitions of a same-name symbol across the repository's Python and frontend TypeScript/JavaScript. | 20 |
+| `symbol_refs` | Where a Python name is used, who calls it, and what a rename would touch: the sites `ty` proves, then every other place that spells the name. | 12 files |
 | `doc_refs` | Docs that mention a file, route or symbol, each mention with its line and docs-check status; or, for a doc, its links, code references, the docs linking to it and whether the reachability root reaches it. | 50 per list |
 | `status` | Health: completeness, cache freshness, stale analyzer code, git SHA, Python, the config, the frontend toolchain (the JavaScript runtime and TypeScript), diagnostics, limitations; `load_counts=true` adds DI and routes counts. | |
 | `refresh` | Drop every cache and rebuild DI and routes. Troubleshooting only: caches refresh themselves, and refresh does not reload analyzer code. | |
@@ -34,6 +35,7 @@ Every tool returns text by default and accepts `output_format: "json"`. Tools ar
 | `di_reverse` | 50 | 6,000 |
 | `jsx_usage` | 50 | 3,000 |
 | `symbol_resolve` | 20 | 2,000 |
+| `symbol_refs` | 12 files, or 12 callers | 2,000; 1,500 for `view="callers"` |
 | `doc_refs` | 50 per list | 5,000 |
 | `status` | | 3,000 |
 
@@ -179,6 +181,75 @@ Returns ranked candidates with `name`, `file`, `line`, `end_line`, `kind`, `scop
 
 (trimmed: the envelope fields of the [response contract](#response-contract) are left out.)
 
+## `symbol_refs`
+
+Where a Python name is used, who calls it, and what a rename would touch, for the whole repository with its tests. `ty` proves the sites, and every other place that spells the name is listed with why it is not proven; nothing that spells the name is left out. How it works: [Navigation](analysis.md#navigation).
+
+| Argument | Meaning |
+| --- | --- |
+| `name` | A name (`current_user`), or `Class.method` for a method. A plain name means the module-level definition when there is exactly one. |
+| `view` | `references` (default) or `callers`. |
+| `at` | `path:line` of the definition or of one use: picks one of several same-named definitions, and reaches a nested function. |
+| `file_hint` | Part of the path of the file that defines it. |
+| `side` | `backend` and `both` (default) search Python. |
+| `limit` | Files listed, or callers for `view="callers"`; default 12, `null` for every site. Rename impact is `view="references"` with `limit=null`. |
+
+```text
+total_price  shop/pricing.py:5
+  def total_price(items: list[int]) -> int:
+9 references in 6 files (whole project, from disk; ty 1.2.0)
+  other code: 5 sites, 4 files
+  imports: 4 sites, 4 files
+  files:
+    shop/reexport_use.py: 1,5,5
+    shop/local_import.py: 2,4
+    … 4 more files, 4 sites (limit=null lists all)
+not proven: 1 site where the receiver has no known type:
+    shop/dynamic.py: 9
+other definitions: 4 sites of another `total_price`: Report.total_price shop/report.py:2 (2), total_price shop/shadow.py:2 (2)
+not proven: 3 strings mention `total_price` (rename by hand):
+    shop/__init__.py: 3
+not checked: 2 sites in 1 file with a syntax error:
+    shop/broken.py: 1,4
+1 comment mentions it
+```
+
+The count leaves out the definition itself. Roles are `other code`, `tests` (a test path) and `imports` (the name on an import statement). A line number appears once per site, so two uses on line 5 read `5,5`. `view="callers"` lists each calling function with the lines of its calls (`5 callers, 5 call sites`), including a call through an import under another name, then how many references are not calls.
+
+**What is not proven.** A reply with nothing unproven has none of these lines.
+
+| Line | The site |
+| --- | --- |
+| `not proven: N sites where the receiver has no known type` | an identifier spelled like the name for which the engine knows no definition: an attribute of an untyped value, such as an untyped pytest fixture |
+| `not proven: N sites that may be this or another definition` | the engine names several definitions there, this one among them, and did not list the site as a reference |
+| `other definitions: N sites of another …` | belongs to another definition of the same name (a method of another class, a nested function that shadows it), named with its count |
+| `not proven: N strings mention …` | a string literal that holds the name: `getattr(module, "name")`, `mock.patch.object(module, "name")`, `__all__` |
+| `not checked: N sites in F files with a syntax error` | every whole-word match in a file that does not parse on the running Python; such a file's sites are never proven, whatever the engine says |
+| `not checked: N sites the engine answered with an error` | the engine's lookup of that site failed |
+| `not checked: N more sites (name too common; pass at=)` | past 5,000 unproven identifiers, the rest are counted and not asked |
+| `engine disagreed: N sites added from definition lookups` | proven sites the engine's reference list lacked and its definition lookup gave |
+| `N more sites in files git does not list` | engine sites in ignored files (a `build/` copy); never listed |
+| `N comments mention it` | a count only |
+
+Every answer is counted before it is returned: proven + other definitions + not proven + not checked must equal the identifiers that spell the name in git-visible files (`counts` in JSON, where `strings` and `comments` are apart because they are not identifiers).
+
+**When the engine cannot be trusted** the answer proves nothing. Its first line is `not proven: <cause>: <what happened>. Fix: <fix>.`, and it lists every identifier that spells the name as not proven. In JSON `status` is `not_proven`, `cause` is the code, and `complete` is `null`.
+
+| `cause` | When |
+| --- | --- |
+| `engine_unavailable` | ty's binary is not installed beside stack-intel |
+| `engine_version` | the engine reports a version other than the tested one |
+| `engine_capability` | the engine does not offer references, call hierarchy or definitions, or counts columns in an encoding other than UTF-32 and UTF-16 |
+| `engine_timeout` | no answer after 10 s; the engine is killed |
+| `engine_failed` | the engine exited, sent what is not an answer, answered the main request with an error, or its references lack the definition |
+| `engine_inconsistent` | the counts above do not add up, as when the engine lists a site where the name is not written |
+
+Other `status` values: `proven`; `ambiguous` (several definitions fit: the reply lists them with their headers, and `at` or `file_hint` picks one); `not_found`.
+
+JSON keys: `name`, `view`, `status`, `cause`, `detail`, `fix`, `engine`, `target` (`file`, `line`, `column`, `kind`, `header`), `candidates`, `reference_count`, `file_count`, `roles`, `sites` (`file`, `line`, `column` in code points, `role`, `in_string` for an annotation written in quotes; the sites of the listed files), `omitted_files`, `callers` (`name`, `file`, `line`, `lines`), `caller_count`, `residuals` (`status`, `reason`, `count`, `sites`, `owners`), `counts` and `requests` (engine requests after `initialize`).
+
+**Budgets.** A default reply is at most 2,000 characters (1,500 for callers): files with the most sites come first, and the lists of unproven sites shrink to counts before the reply would pass its budget. The tool's schema is at most 1,500 characters. One engine process runs per call, with one request for the references, two more for callers, one for an `at` that names a use, and one per unproven identifier.
+
 ## `doc_refs`
 
 Takes exactly one of `file`, `route`, `symbol` or `doc`, plus `limit` and `output_format`; none or two of them is an `invalid_argument`. `file` and `doc` are repository-relative paths (an absolute path inside the repository is converted, one outside it is refused, and `doc` must end in `.md`), `route` is `METHOD /path` or `/path`, and `symbol` is a name or a dotted name. The answer comes from the [docs check](docs-check.md)'s own extraction and resolution, so a mention's `status` is the one `doc-check` gives it.
@@ -205,7 +276,7 @@ Without the frontend toolchain no frontend definitions are indexed, so a `symbol
 
 ## `status`
 
-Reports the FastAPI version `backend.lock` locks and the include model it gives (`fastapi`: `fastapi_version`, `include_model`, `include_model_reason`, `source`, `summary`), `complete`, per-analyzer state (`not_run`, `complete`, `incomplete` or `failed`, with the failed step and error, or `not_configured` when the config lacks a table the analyzer reads: `[backend]` for `di_map`, both sides for `route_map`), the configured tables (`config.tables`), cache freshness (`backend_model`, `di`, `routes`) and [the fact store](analysis.md#the-fact-store)'s state for this process (`cache.fact_store`: `path`, `state`, `reason`, `hits`, `misses`, `written`, `busy`, `resets`; the text adds a `Fact store:` line only when the store was reset or turned itself off), the toolchain probe, the deduplicated diagnostics and limitations of the loaded analyses and, with `[backend.capture]`, the `library_capture` block (the file, its app and distributions, how many includes, routes and dependencies it holds and, once DI is built, how many were applied, and the stale findings; the status never builds anything or starts the app). The text lists every limitation, whether or not it can affect an answer, grouped by kind with the places each sits (as many as fit the status budget; the JSON has them all). `runtime.python_version_file` is `{"file", "error"}` when `backend.python_version_file` exists but cannot be read, else `null`. A cache whose sources were modified within the last two seconds stays loaded but is not `fresh` until the window has passed (see [Freshness](analysis.md#freshness-and-the-restart-rule)).
+Reports the FastAPI version `backend.lock` locks and the include model it gives (`fastapi`: `fastapi_version`, `include_model`, `include_model_reason`, `source`, `summary`), `complete`, per-analyzer state (`not_run`, `complete`, `incomplete` or `failed`, with the failed step and error, or `not_configured` when the config lacks a table the analyzer reads: `[backend]` for `di_map`, both sides for `route_map`), the configured tables (`config.tables`), cache freshness (`backend_model`, `di`, `routes`) and [the fact store](analysis.md#the-fact-store)'s state for this process (`cache.fact_store`: `path`, `state`, `reason`, `hits`, `misses`, `written`, `busy`, `resets`; the text adds a `Fact store:` line only when the store was reset or turned itself off), the navigation engine (`navigation`: `engine`, `installed`, `tested`, `usable`; read from the installed package, no process is started), the toolchain probe, the deduplicated diagnostics and limitations of the loaded analyses and, with `[backend.capture]`, the `library_capture` block (the file, its app and distributions, how many includes, routes and dependencies it holds and, once DI is built, how many were applied, and the stale findings; the status never builds anything or starts the app). The text lists every limitation, whether or not it can affect an answer, grouped by kind with the places each sits (as many as fit the status budget; the JSON has them all). `runtime.python_version_file` is `{"file", "error"}` when `backend.python_version_file` exists but cannot be read, else `null`. A cache whose sources were modified within the last two seconds stays loaded but is not `fresh` until the window has passed (see [Freshness](analysis.md#freshness-and-the-restart-rule)).
 
 `complete` counts only the configured analyzers, and is `null` when none is configured. The toolchain state is `ok`, `unavailable` (the probe found a problem), `helper_failed` (the probe is fine, but the last TypeScript helper run in some mode crashed) or `not_configured` (no `[frontend]`: nothing needs the toolchain, so it is never probed or installed). `helper_failures` maps each helper mode whose last run crashed (`facts`, `routes`) to its problem; an entry clears when a run in that mode succeeds. The probe itself never runs the helper:
 

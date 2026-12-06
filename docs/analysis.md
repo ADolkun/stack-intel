@@ -206,6 +206,34 @@ Python language servers resolve a call on a variable typed as a `typing.Protocol
 
 A class matches a Protocol when it names it as a base, or when every member the Protocol declares is a member of the class. A base counts as naming the Protocol only when it resolves to the Protocol's `module:qualname`, directly or through the bases of an in-repo base class; an unrelated imported class that shares the Protocol's short name does not. Members are methods, annotated or assigned class attributes and nested classes, plus attributes assigned on `self` in `__init__` and `__post_init__`, of the class and of its in-repo base classes. The match is by names only, as runtime Protocol checks are: no signature, annotation or return type is compared. Attributes set elsewhere than `__init__` and `__post_init__`, `__getattr__` and `__slots__` are not seen.
 
+## Navigation
+
+`symbol_refs` and `stack-intel refs` answer three questions about a Python name: where it is used, who calls it, and what a rename would touch. stack-intel has no resolver of its own for this. It runs [ty](https://github.com/astral-sh/ty)'s language server once per call and adds what a language server does not say: every place that spells the name and is not a proven reference.
+
+**The engine.** `ty` is a dependency of the package, pinned to one exact version (`nav_python.TESTED_TY`), and the binary that runs is the one installed beside stack-intel, never one on `PATH`, so a repository's own ty does not answer. Each call:
+
+1. reads every git-visible Python file and tokenizes those that spell the name: identifiers, string literals and comments are told apart;
+2. starts `ty server` in the repository root and checks its `initialize` reply: the tested version, the references, call-hierarchy and definition capabilities, and a UTF-32 or UTF-16 position encoding;
+3. asks for the references of the definition, which must contain the definition itself;
+4. asks for the definition of every identifier the references lack: it belongs to another definition, to none the engine knows, or to this one;
+5. checks that proven + other definitions + not proven + not checked equals the identifiers found in step 1;
+6. shuts the engine down.
+
+**What "proven" means.** A site is listed as a reference only when ty returned it, in a git-visible file that parses, at a position where the name is written. Everything else that spells the name is listed with its reason (see [`symbol_refs`](tools.md#symbol_refs)). A failed check in steps 2, 3 or 5, a crash, an error reply or the 10 s deadline gives the same answer shape: nothing proven, every spelled site listed. A partial list is never shown as complete.
+
+**A new process per call.** A language server that is not told about a change on disk keeps answering from what it read before. A new process reads the disk, so the answer is current after any edit, checkout or code generation, and nothing stays resident: the MCP server starts no process until `symbol_refs` is called. The cost is 0.1 to 0.6 s per call where a warm language server answers in milliseconds.
+
+**The process.** The engine runs in a process group of its own, with a guard process that holds a pipe from stack-intel. After the answer, or at the deadline, the group gets SIGTERM, then SIGKILL, and is reaped. If stack-intel itself is killed, the pipe closes and the guard kills the group, so an engine that is stuck does not stay behind.
+
+**Left to a language server:** rename edits, the type of an expression at a position, errors while editing, completions, definitions inside installed packages, and every language other than Python. TypeScript references are a language server's too, for now. stack-intel replaces a language server for the three navigation questions only.
+
+**Known limits.**
+
+- A call through an import under another name (`from m import f as g`, then `g()`) is in the callers and not in the references: it does not spell the name, and a rename need not touch it.
+- A file that does not parse on the running Python is never a source of proven sites, even where ty recovers from the error.
+- A site is asked by position, so a name ty cannot type (an untyped parameter, a pytest fixture) is `not proven`, not a reference.
+- A name written more than 5,000 times outside its references is counted past that, not asked.
+
 ## React Router limits
 
 The `react-router` page provider reads only what the TypeScript parser sees in the configured `modules`:

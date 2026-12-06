@@ -1,0 +1,45 @@
+name: ty canary
+
+# The newest ty against the navigation tests. stack-intel pins one exact ty; a green run on a newer
+# one is the cue to move the pin, and a red run shows what changed before a user meets it. Nothing
+# requires this job.
+on:
+  schedule:
+    - cron: "43 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UV_LINK_MODE: copy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          save-cache: false
+
+      - run: uv sync --locked
+
+      - name: Install the newest ty over the lock
+        # The canary exists to test the newest release, which no lockfile can hold.
+        run: | # zizmor: ignore[adhoc-packages]
+          uv pip install --upgrade ty
+          uv run --no-sync ty version
+
+      - name: Test against it
+        env:
+          STACK_INTEL_TY_CANARY: "1"
+        run: uv run --no-sync pytest tests/test_nav_python.py tests/test_lsp_session.py

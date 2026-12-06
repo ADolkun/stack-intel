@@ -127,7 +127,7 @@ In the repository's `.mcp.json`:
 }
 ```
 
-The git alias starts the server from the top level of the work tree, wherever the client was started. The tools are `di_deps`, `di_reverse`, `route_match`, `route_unmatched`, `jsx_usage`, `symbol_resolve`, `doc_refs`, `status` and `refresh`; see [Tools](https://github.com/ADolkun/stack-intel/blob/main/docs/tools.md). After changing the pin, restart the server in your client.
+The git alias starts the server from the top level of the work tree, wherever the client was started. The tools are `di_deps`, `di_reverse`, `route_match`, `route_unmatched`, `jsx_usage`, `symbol_resolve`, `symbol_refs`, `doc_refs`, `status` and `refresh`; see [Tools](https://github.com/ADolkun/stack-intel/blob/main/docs/tools.md). After changing the pin, restart the server in your client.
 
 ## Requirements
 
