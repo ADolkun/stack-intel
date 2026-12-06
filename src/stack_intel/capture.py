@@ -418,6 +418,7 @@ def _route_table(
     return {
         "inputs": inputs.digest,
         "input_ids": inputs.ids,
+        "input_parts": inputs.parts,
         "input_files": list(recorded.files),
         "input_dirs": list(recorded.dirs),
         "input_module_dirs": list(recorded.module_dirs),
@@ -640,6 +641,19 @@ def _digested(backend: BackendConfig, config_file: str) -> list[str]:
     return [*([backend.lock] if backend.lock else []), config_file]
 
 
+def _explained(
+    line: str, repo_root: Path, capture_config: CaptureConfig, capture: LibraryCapture, files: AbstractSet[str]
+) -> str:
+    """``line`` of ``--check``'s differences, saying what changed when it is the inputs' line."""
+    committed = app_routes.read_capture(repo_root, capture_config)
+    if not line.startswith(library_capture.INPUTS_CHANGED) or isinstance(committed, str) or "app_routes" not in capture:
+        return line
+    table = capture["app_routes"]
+    now = app_routes.Inputs(table["inputs"], table.get("input_ids", {}), table.get("input_parts", {}))
+    what = app_routes.what_changed(committed["app_routes"], now, app_routes.WorkTree(repo_root, files))
+    return f"{library_capture.INPUTS_CHANGED}: {what}"
+
+
 def _run_app_routes(
     args: argparse.Namespace, repo_root: Path, backend: BackendConfig, capture_config: CaptureConfig, config_file: str
 ) -> int:
@@ -670,6 +684,7 @@ def _run_app_routes(
         python = runner.interpreter(args.python, capture_config, repo_root)
         capture = capture_app_routes(repo_root, backend, capture_config, python, index if args.if_stale else None)
         different = compare(path, capture, repo_root) if args.check else []
+        different = [_explained(line, repo_root, capture_config, capture, files) for line in different]
         if index is not None and not args.if_stale:
             recorded = app_routes.Recorded.of(capture["app_routes"])
             read = [*_digested(backend, config_file), *recorded.files, *recorded.project_files]

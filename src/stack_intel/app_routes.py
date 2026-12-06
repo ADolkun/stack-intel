@@ -393,12 +393,15 @@ class Index(Snapshot):
 
 @dataclass(frozen=True)
 class Inputs:
-    """``digest``, of everything that can change the table, and ``ids``, the blob id of each file it reads
-    whole and ``module`` for each other module file of the package, so that a stale table can say which
-    changed."""
+    """``digest``, of everything that can change the table; ``ids``, the blob id of each file it reads
+    whole and ``module`` for each other module file of the package; and ``parts``, what else it is built
+    from (``schema``, ``app``, ``package``, ``python``, ``env:NAME`` by a hash of the value,
+    ``listing:DIR`` by the names joined with ``/``, ``entry points:PROJECT`` by a hash of the tables),
+    so that a stale table can say what changed (``what_changed``)."""
 
     digest: str
     ids: dict[str, str]
+    parts: dict[str, str]
 
 
 def inputs_digest(
@@ -431,10 +434,13 @@ def inputs_digest(
     if lost := [rel for rel in (*recorded.files, *whole) if rel not in ids]:
         raise InputsUnknown(f"{lost[0]} is listed by git but does not exist")
 
+    python_version = interpreter_version(python)
+    parts = {"schema": str(SCHEMA), "app": backend.app, "package": backend.package, "python": python_version}
     add("schema", str(SCHEMA), "app", backend.app, "package", backend.package)
     for name, value in capture.env:
         add("env", name, value)
-    add("python", interpreter_version(python))
+        parts[f"env:{name}"] = _short_hash(value)
+    add("python", python_version)
     for rel in lock:
         add("lock", rel, ids.get(rel, "absent"))
     add("modules", *modules)
@@ -442,16 +448,51 @@ def inputs_digest(
         add("read", rel, ids[rel])
     for directory, names in listings(tree.files, recorded.dirs, set(recorded.module_dirs)).items():
         add("listing", directory, *names)
+        parts[f"listing:{directory}"] = "/".join(names)
     for project, found in metadata.items():
         if (static := tables.get(found[0])) is not None:
             add("entry points", project, static)
+            parts[f"entry points:{project}"] = _short_hash(static)
         else:
             # Entry points from a build backend's own table or setup script: any edit of their sources counts.
             for rel in found:
                 add("metadata", rel, ids[rel])
     # A module the import did not read counts by its name alone, so the stale reason can say it came or went.
     named = {rel: "module" for rel in modules if rel not in ids}
-    return Inputs(digest.hexdigest(), dict(sorted({**ids, **named}.items())))
+    return Inputs(digest.hexdigest(), dict(sorted({**ids, **named}.items())), dict(sorted(parts.items())))
+
+
+def _short_hash(text: str) -> str:
+    # A hash, not the value: an env value may be a token.
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape"), usedforsecurity=False).hexdigest()[:16]
+
+
+_PART_LABELS = {"schema": "the table's schema", "app": "app", "package": "package", "python": "the interpreter"}
+
+
+def what_changed(table: AppRoutes, now: Inputs, tree: Snapshot) -> str:
+    """What differs between the inputs ``table`` was captured from and ``now``, as the user knows it."""
+    causes: list[str] = []
+    if files := changed_inputs(table.get("input_ids", {}), now.ids, tree):
+        causes.append(f"{files} changed")
+    before = table.get("input_parts", {})
+    for key in sorted({*before, *now.parts}):
+        old, new = before.get(key), now.parts.get(key)
+        if old == new:
+            continue
+        kind, _, name = key.partition(":")
+        if kind == "listing":
+            was, is_ = set((old or "").split("/")) - {""}, set((new or "").split("/")) - {""}
+            moved = [f"+{n}" for n in sorted(is_ - was)] + [f"-{n}" for n in sorted(was - is_)]
+            causes.append(f"the names in {name}/ changed ({', '.join(moved)})")
+        elif kind == "env":
+            state = "was added" if old is None else "was removed" if new is None else "changed"
+            causes.append(f"the capture env {name} {state}")
+        elif kind == "entry points":
+            causes.append(f"the entry points of {name} changed")
+        else:
+            causes.append(f"{_PART_LABELS.get(kind, kind)} changed ({old or 'none'} -> {new or 'none'})")
+    return "; ".join(causes) or "the code, lock, config or interpreter changed"
 
 
 def changed_inputs(before: Mapping[str, str], now: Mapping[str, str], tree: Snapshot) -> str:
@@ -680,9 +721,8 @@ def load(repo_root: Path, backend: BackendConfig, tree: Snapshot) -> CapturedApp
     except InputsUnknown as exc:
         return stale(backend, f"the route capture cannot be shown fresh: {exc}")
     if table["inputs"] != current.digest:
-        changed = changed_inputs(table.get("input_ids", {}), current.ids, tree)
-        what = f"{changed} changed" if changed else "the config, the interpreter or a listed directory changed"
-        return stale(backend, f"the route capture is stale ({what} since {capture.file} was written)")
+        what = what_changed(table, current, tree)
+        return stale(backend, f"the route capture is stale (since {capture.file} was written: {what})")
     versions = data["distributions"]
     return CapturedApp(
         backend.app,

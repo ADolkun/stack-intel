@@ -351,6 +351,25 @@ def test_a_second_capture_writes_the_same_bytes_and_check_passes(repo: Path) -> 
     assert out == f"capture: {CAPTURE_FILE} is up to date (4 routes (2 with a handler outside the repository))\n"
 
 
+def test_check_and_if_stale_say_what_changed(repo: Path) -> None:
+    write(repo, "backend/pkg/server.py", PLUGIN_LOADER)
+    write(repo, "shared/plugins/a.py", PLUGIN.replace("{name}", "a"))
+    capture_and_commit(repo)
+    write(repo, "shared/plugins/b.py", PLUGIN.replace("{name}", "b"))
+    config = repo / ".stack-intel" / "config.toml"
+    config.write_text(config.read_text(encoding="utf-8").replace('"1"', '"0"'), encoding="utf-8")
+    code, out, _ = run_capture(repo, "--check")
+    assert code == 1
+    assert (
+        "  app_routes inputs: shared/plugins/b.py (untracked) changed; the capture env APP_OFFLINE changed; "
+        "the names in shared/plugins/ changed (+b.py)\n"
+    ) in out
+    test_verify.git(repo, "add", "-A")
+    code, _, err = run_capture(repo, "--if-stale")
+    assert code == 0
+    assert "the capture env APP_OFFLINE changed; the names in shared/plugins/ changed (+b.py)); starting the app" in err
+
+
 def test_check_detects_a_route_change(repo: Path) -> None:
     capture_and_commit(repo)
     write(repo, "backend/pkg/api.py", API.replace('"/items/{item_id}"', '"/things/{item_id}"'))
@@ -903,7 +922,7 @@ def test_a_glob_of_data_files_under_the_root_is_an_input(repo: Path) -> None:
     capture_and_commit(repo)
     assert captured(repo)["input_dirs"] == ["backend/pkg/routes"]
     write(repo, "backend/pkg/routes/two.yaml", "two\n")
-    assert_stale(repo)
+    assert_stale(repo, because="the names in backend/pkg/routes/ changed (+two.yaml)")
 
 
 def test_an_ignored_file_in_a_listed_directory_refuses_the_capture(repo: Path) -> None:
@@ -1113,7 +1132,7 @@ def test_a_router_registered_through_static_entry_points_is_tracked_by_those_tab
     write(repo, "backend/pyproject.toml", PYPROJECT.replace('version = "1.0"', 'version = "1.1"'))
     assert route_verdicts(repo)["GET /api/items"][0] == "ok"
     write(repo, "backend/pyproject.toml", PYPROJECT + 'other = "pkg.other:router"\n')
-    assert_stale(repo)
+    assert_stale(repo, because="the entry points of backend changed")
 
 
 POETRY = """\
@@ -1254,10 +1273,11 @@ def test_without_capture_the_route_mentions_are_not_checked(repo: Path) -> None:
 # ── Staleness: no route finding from a stale table ──────────────────────
 
 
-def assert_stale(repo: Path) -> None:
+def assert_stale(repo: Path, because: str = "") -> None:
     verdicts = route_verdicts(repo)
     assert {status for status, _ in verdicts.values()} == {"not_checked"}, verdicts
     assert all("route capture is stale" in (detail or "") for _, detail in verdicts.values())
+    assert all(because in (detail or "") for _, detail in verdicts.values()), verdicts
     runtime = AnalysisRuntime(repo, ConfigFile.locate(repo), [])
     report = runtime.get_doc_report().report
     assert [lim["kind"] for lim in report.route_limitations] == ["routes_capture_stale"]
@@ -1333,12 +1353,11 @@ def test_a_stale_table_names_the_inputs_that_changed(repo: Path) -> None:
     (repo / "backend/pkg/unused.py").unlink()
     detail = route_verdicts(repo)["GET /api/items"][1] or ""
     assert (
-        "(backend/pkg/api.py, backend/pkg/new.py (untracked), backend/pkg/unused.py (removed) changed since" in detail
+        "written: backend/pkg/api.py, backend/pkg/new.py (untracked), backend/pkg/unused.py (removed) changed)"
+        in detail
     )
     write(repo, "backend/pkg/more.py", "")
-    assert "backend/pkg/new.py (untracked) and 1 more changed since" in (
-        route_verdicts(repo)["GET /api/items"][1] or ""
-    )
+    assert "backend/pkg/new.py (untracked) and 1 more changed)" in (route_verdicts(repo)["GET /api/items"][1] or "")
 
 
 def test_an_ignored_python_file_does_not_make_the_table_stale(repo: Path) -> None:
@@ -1352,13 +1371,15 @@ def test_an_edit_to_the_capture_env_makes_the_table_stale(repo: Path) -> None:
     capture_and_commit(repo)
     config = repo / ".stack-intel" / "config.toml"
     config.write_text(config.read_text(encoding="utf-8").replace('"1"', '"0"'), encoding="utf-8")
-    assert_stale(repo)
+    assert_stale(repo, because="the capture env APP_OFFLINE changed")
+    config.write_text(config.read_text(encoding="utf-8").replace('"0" }', '"0", EXTRA = "1" }'), encoding="utf-8")
+    assert_stale(repo, because="the capture env EXTRA was added")
 
 
 def test_another_interpreter_version_makes_the_table_stale(repo: Path) -> None:
     capture_and_commit(repo)
     write(repo, "backend/.venv/pyvenv.cfg", "version_info = 3.99\n")
-    assert_stale(repo)
+    assert_stale(repo, because=f"the interpreter changed ({interpreter_version()} -> 3.99)")
 
 
 def test_a_job_without_the_capture_interpreter_says_why_the_table_is_not_fresh(repo: Path) -> None:
@@ -1374,7 +1395,7 @@ def test_a_job_without_the_capture_interpreter_says_why_the_table_is_not_fresh(r
 def test_an_edit_to_the_lock_makes_the_table_stale(repo: Path) -> None:
     capture_and_commit(repo)
     write(repo, "backend/uv.lock", lock_text() + "\n")
-    assert_stale(repo)
+    assert_stale(repo, because="backend/uv.lock changed")
 
 
 @pytest.mark.parametrize(
@@ -1386,13 +1407,14 @@ def test_another_app_or_package_makes_the_table_stale(repo: Path, old: str, new:
     (repo / "backend" / "pkg" / "sub").mkdir()
     config = repo / ".stack-intel" / "config.toml"
     config.write_text(config.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
-    assert_stale(repo)
+    key, _, value = new.partition(" = ")
+    assert_stale(repo, because=f"{key} changed ({old.partition(' = ')[2].strip(chr(34))} -> {value.strip(chr(34))})")
 
 
 def test_a_new_schema_version_makes_the_table_stale(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     capture_and_commit(repo)
     monkeypatch.setattr(app_routes, "SCHEMA", app_routes.SCHEMA + 1)
-    assert_stale(repo)
+    assert_stale(repo, because=f"the table's schema changed ({app_routes.SCHEMA - 1} -> {app_routes.SCHEMA})")
 
 
 def test_a_capture_file_git_does_not_track_is_no_table_for_the_docs_check(repo: Path) -> None:

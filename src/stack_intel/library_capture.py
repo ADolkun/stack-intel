@@ -21,7 +21,8 @@ app (``format: 1``); the analysis reads it without running anything.
   them: ``redirect_slashes``, ``mounts`` (each application mounted that is not a
   FastAPI app, by path and class name), ``inputs``, the digest of everything
   that can change the table, which tells whether it is still fresh, with
-  ``input_ids``, the git blob id of each file it reads whole, and what
+  ``input_ids``, the git blob id of each file it reads whole, ``input_parts``,
+  the other values it is built from (to say what changed), and what
   else the import read that the digest covers: ``input_files``, the repository
   files outside ``backend.root``; ``input_dirs``, the repository directories it
   listed (``.`` for the root), by the names git lists in each (``input_module_dirs``:
@@ -142,6 +143,8 @@ class AppRoutes(TypedDict):
     inputs: str
     # The blob id of each repository file the digest reads whole, so a stale table can say which changed.
     input_ids: NotRequired[dict[str, str]]
+    # The other values `inputs` is built from (interpreter, env hashes, listings, entry points), to say what changed.
+    input_parts: NotRequired[dict[str, str]]
     # Repository files outside backend.root the import read; their content is part of `inputs`.
     input_files: NotRequired[list[str]]
     # Repository directories the import listed; the names git lists in each are part of `inputs`.
@@ -414,7 +417,13 @@ def _app_mount(value: object, where: str) -> AppMount:
     return {"path": data["path"], "app": _text(data["app"], f"{where}.app")}
 
 
-_READ_KEYS = ("input_ids", "input_files", "input_dirs", "input_module_dirs", "entry_points")
+def _text_map(value: object, where: str) -> dict[str, str]:
+    if not isinstance(value, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()):
+        raise _fail(where, "must map names to strings")
+    return dict(value)
+
+
+_READ_KEYS = ("input_ids", "input_parts", "input_files", "input_dirs", "input_module_dirs", "entry_points")
 
 
 def _repository_paths(data: dict, key: str) -> list[str]:
@@ -442,10 +451,9 @@ def _app_routes(value: object) -> AppRoutes:
         ],
     }
     if "input_ids" in data:
-        ids = data["input_ids"]
-        if not isinstance(ids, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in ids.items()):
-            raise _fail("app_routes.input_ids", "must map repository paths to blob ids")
-        table["input_ids"] = dict(ids)
+        table["input_ids"] = _text_map(data["input_ids"], "app_routes.input_ids")
+    if "input_parts" in data:
+        table["input_parts"] = _text_map(data["input_parts"], "app_routes.input_parts")
     if "input_files" in data:
         table["input_files"] = _repository_paths(data, "input_files")
     if "input_dirs" in data:
@@ -611,12 +619,15 @@ def _by_label(routes: list[AppRoute]) -> dict[str, list[AppRoute]]:
     return grouped
 
 
+INPUTS_CHANGED = "app_routes inputs"
+
+
 def _app_routes_change(old: AppRoutes | None, new: AppRoutes | None) -> list[str]:
     if old is None or new is None:
         return [] if old is new else [f"app_routes: {'added' if old is None else 'removed'}"]
     lines: list[str] = []
     if old["inputs"] != new["inputs"]:
-        lines.append("app_routes inputs: the code, lock, config or interpreter the table was captured from changed")
+        lines.append(f"{INPUTS_CHANGED}: the code, lock, config or interpreter the table was captured from changed")
     if old["redirect_slashes"] != new["redirect_slashes"]:
         lines.append(f"app_routes redirect_slashes: {old['redirect_slashes']} -> {new['redirect_slashes']}")
     before, after = _by_label(old["routes"]), _by_label(new["routes"])
