@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -714,5 +715,18 @@ def test_an_untracked_file_outside_a_sparse_checkout_leaves_the_hooks_working(re
     _put(repo, "tools/later.py", "print(3)\n")
     _put(repo, "docs/api.md", DOC + BROKEN_LINE)
     assert "docs/api.md:6" in _context(edit(repo, "docs/api.md"))
+    out = stop(repo)
+    assert out is not None and out["decision"] == "block"
+
+
+def test_a_block_held_back_by_giving_up_is_not_recorded(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    giving_up = threading.Event()
+    monkeypatch.setattr(hooks, "_giving_up", giving_up)
+    start(repo)
+    _remove_render_page(repo)
+    giving_up.set()
+    hooks.respond("stop", _payload(repo, "Stop"), emit=hooks._print)
+    giving_up.clear()
+    _put(repo, "docs/other.md", "# Other\n\nA later edit.\n")
     out = stop(repo)
     assert out is not None and out["decision"] == "block"

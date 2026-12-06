@@ -227,7 +227,8 @@ def respond(
             out = stop(config, session)
     if out is not None and emit is not None:
         emit(out)
-    if session is not None:
+    # A run giving up printed nothing, whatever ``emit`` was handed.
+    if session is not None and not _giving_up.is_set():
         session.flush()
     return out
 
