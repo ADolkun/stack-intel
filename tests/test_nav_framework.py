@@ -555,6 +555,16 @@ def test_without_the_di_model_the_answer_says_so_and_keeps_its_sites(
     assert "5 references in 2 files" in text
 
 
+def test_a_captured_app_has_no_framework_lines_and_no_note(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def captured() -> dict:
+        raise analysis_runtime.NotAnalysed(".stack-intel/config.toml")
+
+    monkeypatch.setattr(mcp_server._runtime(), "get_di", captured)
+    text = refs("current_space")
+    assert "FastAPI" not in text and "not checked" not in text
+    assert "5 references in 2 files" in text
+
+
 def test_without_the_frontend_a_handler_says_its_calls_are_not_checked(
     repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:

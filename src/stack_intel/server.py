@@ -560,10 +560,11 @@ def _consumers(result: queries.RouteMatchResult, data: Mapping[str, Any], budget
 
 
 def _model(get: Callable[[], Mapping[str, Any]]) -> queries.Model:
-    """The model ``get`` reads, the text of why it could not be read, or None when the config has no such analysis."""
+    """The model ``get`` reads, the text of why it could not be read, or None when the config has no such
+    analysis (a captured app has no DI model)."""
     try:
         return get()
-    except NotConfigured:
+    except NotConfigured, NotAnalysed:
         return None
     except AnalysisFailed as exc:
         return exc.message
