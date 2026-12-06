@@ -435,6 +435,17 @@ def test_if_stale_refuses_a_stale_table_while_an_input_differs_from_the_index(re
     assert (repo / CAPTURE_FILE).read_bytes() == committed
 
 
+def test_if_stale_captures_again_beside_an_unstaged_edit_to_a_module_read_by_name_only(repo: Path) -> None:
+    write(repo, "backend/pkg/cli.py", "print('cli')\n")
+    capture_and_commit(repo)
+    write(repo, "backend/pkg/api.py", ROUTE_EDIT)
+    test_verify.git(repo, "add", "-A")
+    write(repo, "backend/pkg/cli.py", "print('cli, edited')\n")
+    code, _, err = run_capture(repo, "--if-stale")
+    assert code == 0, err
+    assert "starting the app" in err
+
+
 def test_if_stale_captures_again_when_an_input_only_changed_its_mode(repo: Path) -> None:
     capture_and_commit(repo)
     write(repo, "backend/pkg/api.py", ROUTE_EDIT)
@@ -1189,6 +1200,25 @@ def test_a_stray_egg_info_at_the_import_root_leaves_the_table_as_it_is(repo: Pat
     assert (repo / CAPTURE_FILE).read_bytes() == with_leftover
 
 
+def test_installed_metadata_that_differs_from_the_declared_entry_points_is_refused(
+    repo: Path, installed_editable: None
+) -> None:
+    write(repo, ".gitignore", ".venv/\n*.egg-info/\n")
+    write(repo, "backend/pyproject.toml", PYPROJECT)
+    write(repo, "backend/pkg/extra.py", SHARED.replace("shared", "router"))
+    write(repo, "backend/pkg/other.py", SHARED.replace("shared", "router").replace("/alpha", "/omega"))
+    write(repo, "backend/pkg/server.py", ENTRY_POINT_SERVER)
+    write(repo, "backend/pkg.egg-info/PKG-INFO", "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n")
+    write(
+        repo,
+        "backend/pkg.egg-info/entry_points.txt",
+        "[pkg.routers]\nextra = pkg.extra:router\nother = pkg.other:router\n",
+    )
+    code, _, err = run_capture(repo)
+    assert code == 2
+    assert "the installed metadata of pkg is stale; run `uv sync`" in err
+
+
 def test_the_own_projects_entry_points_count_though_the_import_reads_no_metadata(repo: Path) -> None:
     write(repo, "pyproject.toml", '[project]\nname = "app"\nversion = "1.0"\n')
     capture_and_commit(repo)
@@ -1201,12 +1231,14 @@ def test_the_own_projects_entry_points_count_though_the_import_reads_no_metadata
     assert_stale(repo, because="the entry points of . changed")
 
 
-def test_a_poetry_style_own_project_counts_by_its_whole_pyproject(repo: Path) -> None:
-    write(repo, "backend/pyproject.toml", POETRY)
+def test_a_pyproject_of_tool_settings_alone_is_no_project(repo: Path) -> None:
+    write(repo, "pyproject.toml", "[tool.ruff]\nline-length = 100\n")
     capture_and_commit(repo)
-    assert captured(repo)["entry_points"] == ["backend"]
-    write(repo, "backend/pyproject.toml", POETRY.replace('version = "1.0"', 'version = "1.1"'))
-    assert_stale(repo, because="backend/pyproject.toml changed")
+    assert captured(repo)["entry_points"] == []
+    write(repo, "pyproject.toml", "[tool.ruff]\nline-length = 120\n")
+    assert route_verdicts(repo)["GET /api/items"][0] == "ok"
+    write(repo, "pyproject.toml", '[build-system]\nrequires = ["setuptools"]\n\n[tool.ruff]\nline-length = 120\n')
+    assert_stale(repo, because="pyproject.toml changed")
 
 
 PLUGIN_ENTRY_POINT_SERVER = ENTRY_POINT_SERVER.replace('"pkg.routers"', '"plugin.routers"')
@@ -1242,6 +1274,10 @@ def test_an_own_project_added_after_the_capture_makes_the_table_stale(repo: Path
 
 
 POETRY = """\
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+
 [tool.poetry]
 name = "pkg"
 version = "1.0"
@@ -1251,12 +1287,13 @@ extra = "pkg.extra:router"
 """
 
 
-def test_a_poetry_project_without_a_project_table_is_tracked_by_its_whole_pyproject(
-    repo: Path, installed_editable: None
-) -> None:
+def test_a_poetry_project_is_tracked_by_its_plugins_and_scripts(repo: Path, installed_editable: None) -> None:
     with_entry_point_app(repo, {"pyproject.toml": POETRY})
-    write(repo, "backend/pyproject.toml", POETRY.replace('version = "1.0"', 'version = "1.1"'))
-    assert_stale(repo)
+    edited = POETRY.replace('version = "1.0"', 'version = "1.1"') + '\n[tool.poetry.dependencies]\nhttpx = "*"\n'
+    write(repo, "backend/pyproject.toml", edited)
+    assert route_verdicts(repo)["GET /api/items"][0] == "ok"
+    write(repo, "backend/pyproject.toml", edited.replace("pkg.extra:router", "pkg.other:router"))
+    assert_stale(repo, because="the entry points of backend changed")
 
 
 def test_entry_points_a_pyproject_lists_as_dynamic_are_tracked_by_setup_cfg(
@@ -1265,15 +1302,40 @@ def test_entry_points_a_pyproject_lists_as_dynamic_are_tracked_by_setup_cfg(
     dynamic = '[project]\nname = "pkg"\nversion = "1.0"\ndynamic = ["entry-points"]\n'
     setup = "[options.entry_points]\npkg.routers =\n    extra = pkg.extra:router\n"
     with_entry_point_app(repo, {"pyproject.toml": dynamic, "setup.cfg": setup})
+    write(repo, "backend/setup.cfg", "[metadata]\nlicense = MIT\n\n" + setup)
+    assert route_verdicts(repo)["GET /api/items"][0] == "ok"
     write(repo, "backend/setup.cfg", setup + "    other = pkg.other:router\n")
-    assert_stale(repo)
+    assert_stale(repo, because="the entry points of backend changed")
 
 
-def test_entry_point_tables_are_read_only_where_the_pyproject_declares_them_itself() -> None:
-    static = app_routes.entry_point_tables(PYPROJECT.encode())
-    assert static is not None and json.loads(static)["entry-points"] == {"pkg.routers": {"extra": "pkg.extra:router"}}
-    assert app_routes.entry_point_tables(b'[project]\nname = "pkg"\ndynamic = ["entry-points"]\n') is None
-    assert app_routes.entry_point_tables(POETRY.encode()) is None
+def source_of(tmp_path: Path, metadata: Mapping[str, str]) -> app_routes.EntryPointSource | None:
+    for name, text in metadata.items():
+        write(tmp_path, name, text)
+    return app_routes.entry_point_source(".", app_routes.WorkTree(tmp_path, frozenset(metadata)))
+
+
+def test_where_a_projects_entry_points_are_read_from(tmp_path: Path) -> None:
+    assert source_of(tmp_path / "tools", {"pyproject.toml": "[tool.ruff]\n"}) is None
+    scripts = PYPROJECT + '\n[project.scripts]\napp = "pkg.cli:main"\n'
+    static = source_of(tmp_path / "static", {"pyproject.toml": scripts, "setup.py": "setup()\n"})
+    assert static is not None and static.whole == () and static.name == "pkg"
+    installed = "[console_scripts]\napp = pkg.cli:main\n\n[pkg.routers]\nextra = pkg.extra:router\n"
+    assert static.declared == app_routes.installed_entry_points(installed)
+    assert static.declared == {"console_scripts": {"app": "pkg.cli:main"}, "pkg.routers": {"extra": "pkg.extra:router"}}
+    poetry = source_of(tmp_path / "poetry", {"pyproject.toml": POETRY})
+    assert poetry is not None and poetry.whole == () and poetry.declared is None
+    assert json.loads(poetry.tables or "") == {
+        "tool.poetry": {"plugins": {"pkg.routers": {"extra": "pkg.extra:router"}}, "scripts": {}}
+    }
+    dynamic = '[project]\nname = "pkg"\ndynamic = ["entry-points"]\n'
+    cfg = "[options.entry_points]\npkg.routers =\n    extra = pkg.extra : router\n"
+    by_cfg = source_of(tmp_path / "dynamic", {"pyproject.toml": dynamic, "setup.cfg": cfg, "setup.py": "setup()\n"})
+    assert by_cfg is not None and by_cfg.whole == ("setup.py",)
+    assert json.loads(by_cfg.tables or "") == {"setup.cfg": {"pkg.routers": {"extra": "pkg.extra:router"}}}
+    built = source_of(tmp_path / "built", {"pyproject.toml": '[build-system]\nrequires = ["hatchling"]\n'})
+    assert built == app_routes.EntryPointSource(None, ("pyproject.toml",))
+    legacy = source_of(tmp_path / "legacy", {"setup.cfg": "[metadata]\nname = pkg\n"})
+    assert legacy == app_routes.EntryPointSource(None, ("setup.cfg",))
 
 
 def test_input_files_must_be_sorted_repository_paths() -> None:
@@ -1502,7 +1564,7 @@ def test_if_stale_refuses_a_staged_module_the_work_tree_deleted(repo: Path) -> N
     (repo / "backend/pkg/opt.py").unlink()
     code, _, err = run_capture(repo, "--if-stale")
     assert code == 2
-    assert "backend/pkg/opt.py differ between the work tree and the index" in err
+    assert "backend/pkg/opt.py (removed) differ between the work tree and the index" in err
     assert "starting the app" not in err
 
 

@@ -481,10 +481,17 @@ def capture_app_routes(
     for rel, seen in reads.files.items():
         if seen is not None and hashlib.sha256(_bytes(repo_root, rel)).hexdigest() != seen:
             raise changed
+    sources = app_routes.WorkTree(repo_root, tree.files)
+    try:
+        if stale := installed_stale(reads, sources):
+            raise CaptureError(f"the installed metadata of {stale} is stale; run `uv sync`")
+        own = app_routes.own_project(backend, sources)
+    except app_routes.InputsUnknown as exc:
+        raise CaptureError(str(exc)) from exc
     recorded = app_routes.Recorded(
         tuple(sorted(reads.files)),
         reads.dirs,
-        tuple(sorted({*reads.projects, *filter(None, [app_routes.own_project(backend, tree.files)])})),
+        tuple(sorted({*reads.projects, *filter(None, [own])})),
         reads.module_dirs,
     )
     after, digest = work_tree(recorded)
@@ -494,8 +501,8 @@ def capture_app_routes(
     ) != app_routes.listings(tree.files, reads.dirs, modules):
         raise changed
     if index is not None:
-        named = [rel for rel in app_routes.named_paths(backend, index.files, recorded.files) if not rel.endswith("/")]
-        if differ := unstaged(index, after.files, [*reads.files, *recorded.project_files, *named], recorded):
+        named = named_files(backend, index, after.files, recorded.files)
+        if differ := unstaged(index, after.files, [*reads.files, *recorded.project_files], recorded, named):
             raise CaptureError(not_staged_message(differ))
         try:
             digest = app_routes.inputs_digest(backend, capture_config, python, index, recorded)
@@ -608,23 +615,56 @@ def run(args: argparse.Namespace, context: Context) -> int:
     return 0
 
 
+def installed_stale(reads: app_routes.ImportReads, tree: app_routes.Snapshot) -> str | None:
+    """The name of a repository project whose installed metadata the import read and whose entry points
+    differ from the static ``[project]`` tables it declares: a leftover ``.egg-info`` could otherwise
+    put routes in the table that a fresh install lacks."""
+    for project, copies in reads.installed.items():
+        source = app_routes.entry_point_source(project, tree)
+        if source is not None and source.declared is not None and any(c != source.declared for c in copies):
+            return source.name
+    return None
+
+
+def named_files(
+    backend: BackendConfig, index: app_routes.Index, visible: AbstractSet[str], read: Iterable[str]
+) -> list[str]:
+    """The module files the index's digest reads by name, and those in a submodule, whose files the index
+    does not list. An untracked one elsewhere does not count: the import found it only if it read it."""
+    read = tuple(read)
+    staged = app_routes.named_paths(backend, index.files, read)
+    in_submodules = [rel for rel in app_routes.named_paths(backend, visible, read) if index.submodule_of(rel)]
+    return sorted({rel for rel in (*staged, *in_submodules) if not rel.endswith("/")})
+
+
 def unstaged(
     index: app_routes.Index,
     visible: AbstractSet[str],
     rels: Iterable[str],
     listed: app_routes.Recorded | None = None,
+    named: Iterable[str] = (),
 ) -> list[str]:
     """Which of ``rels``, and of the directories ``listed`` records, the work tree holds otherwise than
-    the index: an unstaged edit or deletion, a file git does not track, or other names in a directory."""
+    the index: an unstaged edit or deletion, a file git does not track, or other names in a directory.
+    Of ``named``, read by name only, just one that is there on one side alone counts."""
     found: list[str] = []
+
+    def untracked(rel: str) -> str:
+        submodule = index.submodule_of(rel)
+        return f"{rel} (in the submodule {submodule})" if submodule else f"{rel} (untracked)"
+
     rels = sorted(set(rels))
     changed = index.differing(rels)
     for rel in rels:
         if rel in changed:
             found.append(rel)
         elif rel in visible and rel not in index.files:
-            submodule = index.submodule_of(rel)
-            found.append(f"{rel} (in the submodule {submodule})" if submodule else f"{rel} (untracked)")
+            found.append(untracked(rel))
+    for rel in sorted(set(named) - set(rels)):
+        if rel in index.files and not (index.repo_root / rel).is_file():
+            found.append(f"{rel} (removed)")
+        elif rel in visible and rel not in index.files:
+            found.append(untracked(rel))
     dirs, modules = (listed.dirs, set(listed.module_dirs)) if listed else ((), set())
     work, staged = app_routes.listings(visible, dirs, modules), app_routes.listings(index.files, dirs, modules)
     found += [f"{directory}/ (the names in it)" for directory in dirs if work[directory] != staged[directory]]
@@ -673,15 +713,8 @@ def _run_app_routes(
             if loaded.stale is None:
                 print(f"capture: {capture_config.file} is up to date (its staged inputs are unchanged)")
                 return 0
-            # Names the digest reads must be staged as they are; a submodule's are ones the index does not list.
-            before = app_routes.recorded_inputs(repo_root, backend).files
-            named = [rel for rel in app_routes.named_paths(backend, index.files, before) if not rel.endswith("/")]
-            in_submodules = [
-                rel
-                for rel in app_routes.named_paths(backend, files, before)
-                if not rel.endswith("/") and index.submodule_of(rel)
-            ]
-            if differ := unstaged(index, files, [*_digested(backend, config_file), *named, *in_submodules]):
+            named = named_files(backend, index, files, app_routes.recorded_inputs(repo_root, backend).files)
+            if differ := unstaged(index, files, _digested(backend, config_file), named=named):
                 print(printable(f"capture: {not_staged_message(differ)}"), file=sys.stderr)
                 return 2
             print(

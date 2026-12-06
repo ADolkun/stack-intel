@@ -40,6 +40,7 @@ repository) are never backend-only.
 
 from __future__ import annotations
 
+import configparser
 import dataclasses
 import fnmatch
 import functools
@@ -284,16 +285,17 @@ def listings(
 
 
 _ENTRY_POINT_TABLES = ("entry-points", "scripts", "gui-scripts")
+_SCRIPT_GROUPS = {"scripts": "console_scripts", "gui-scripts": "gui_scripts"}
 _METADATA_SOURCES = ("pyproject.toml", "setup.cfg", "setup.py")
 
 
-def own_project(backend: BackendConfig, files: AbstractSet[str]) -> str | None:
-    """The backend's own project: the nearest directory at or above ``backend.root`` holding a metadata
-    source git lists. Its entry points always count, since whether the import finds its installed
+def own_project(backend: BackendConfig, tree: Snapshot) -> str | None:
+    """The backend's own project: the nearest directory at or above ``backend.root`` that is a project
+    (``entry_point_source``). Its entry points always count, since whether the import finds its installed
     metadata or an ignored ``.egg-info`` left by a build is a matter of the machine."""
     directory = posixpath.normpath(backend.root)
     while True:
-        if any(source in files for source in metadata_sources(directory)):
+        if entry_point_source(directory, tree) is not None:
             return directory
         if directory == ".":
             return None
@@ -305,17 +307,121 @@ def metadata_sources(project: str) -> tuple[str, ...]:
     return tuple(posixpath.normpath(posixpath.join(project, name)) for name in _METADATA_SOURCES)
 
 
-def entry_point_tables(content: bytes) -> str | None:
-    """The ``[project]`` entry-point tables of a ``pyproject.toml``, canonicalised; None when the file does
-    not declare them itself (no ``[project]`` table, as in a Poetry 1 project, or the tables listed in
-    ``dynamic``), or is not TOML."""
+EntryPoints = dict[str, dict[str, str]]
+
+
+@dataclass(frozen=True)
+class EntryPointSource:
+    """Where the entry points of a repository project come from: ``tables``, the canonical text of what
+    its sources declare, where they declare it in a form read here, and ``whole``, the files digested
+    whole instead. ``declared``, by group, and ``name`` when they are static ``[project]`` tables, which
+    the installed metadata must match."""
+
+    tables: str | None
+    whole: tuple[str, ...] = ()
+    declared: EntryPoints | None = None
+    name: str = ""
+
+
+def entry_point_source(project: str, tree: Snapshot) -> EntryPointSource | None:
+    """The entry points of the repository directory ``project`` as ``tree`` holds it; None when it is no
+    project: a ``pyproject.toml`` with neither ``[project]`` nor ``[build-system]`` (tool settings of an
+    app installed from a requirements file) and no ``setup.cfg`` or ``setup.py``. Static ``[project]``
+    tables count; then Poetry's ``plugins`` and ``scripts`` when there are none; then, for entry points
+    listed in ``dynamic``, ``setup.cfg``'s ``[options.entry_points]`` and the whole ``setup.py``; else
+    every metadata file whole."""
+    pyproject_rel, cfg_rel, setup_rel = metadata_sources(project)
+    found = tuple(rel for rel in metadata_sources(project) if rel in tree.files)
+    if not found:
+        return None
+    content = tree.read([rel for rel in (pyproject_rel, cfg_rel) if rel in found])
     try:
-        project = tomllib.loads(content.decode("utf-8")).get("project")
+        pyproject = tomllib.loads(content[pyproject_rel].decode("utf-8")) if pyproject_rel in content else {}
     except UnicodeDecodeError, tomllib.TOMLDecodeError:
+        return EntryPointSource(None, found)
+    meta, tool = pyproject.get("project"), pyproject.get("tool")
+    poetry = tool.get("poetry") if isinstance(tool, dict) else None
+    if not isinstance(meta, dict) and "build-system" not in pyproject and found == (pyproject_rel,):
         return None
-    if not isinstance(project, dict) or set(project.get("dynamic", ())) & set(_ENTRY_POINT_TABLES):
+    if isinstance(meta, dict) and set(meta.get("dynamic", ())) & set(_ENTRY_POINT_TABLES):
+        if found == (pyproject_rel,):
+            return EntryPointSource(None, found)
+        section = _setup_cfg_entry_points(content[cfg_rel]) if cfg_rel in content else {}
+        if section is None:
+            return EntryPointSource(None, found)
+        return EntryPointSource(_canonical({"setup.cfg": section}), tuple(rel for rel in found if rel == setup_rel))
+    tables = {name: meta.get(name, {}) for name in _ENTRY_POINT_TABLES} if isinstance(meta, dict) else {}
+    if isinstance(poetry, dict) and not any(tables.values()):
+        return EntryPointSource(_canonical({"tool.poetry": {k: poetry.get(k, {}) for k in ("plugins", "scripts")}}))
+    if isinstance(meta, dict):
+        return EntryPointSource(_canonical({"project": tables}), (), _groups(tables), str(meta.get("name", project)))
+    return EntryPointSource(None, found)
+
+
+def _canonical(value: object) -> str:
+    return json.dumps(value, sort_keys=True)
+
+
+def _value(text: object) -> str:
+    return "".join(str(text).split())
+
+
+def _groups(tables: Mapping[str, Any]) -> EntryPoints | None:
+    """Static ``[project]`` entry-point tables as ``entry_points.txt`` groups them; None when malformed."""
+    named = {_SCRIPT_GROUPS[name]: tables[name] for name in _SCRIPT_GROUPS}
+    groups = tables["entry-points"]
+    if not isinstance(groups, dict) or not all(
+        isinstance(points, dict) for points in [*groups.values(), *named.values()]
+    ):
         return None
-    return json.dumps({name: project.get(name, {}) for name in _ENTRY_POINT_TABLES}, sort_keys=True)
+    return {
+        group: {name: _value(target) for name, target in points.items()}
+        for group, points in {**groups, **named}.items()
+        if points
+    }
+
+
+class _CaseKept(configparser.ConfigParser):
+    def optionxform(self, optionstr: str) -> str:
+        return optionstr
+
+
+def _ini(text: str) -> configparser.ConfigParser | None:
+    parser = _CaseKept(interpolation=None, delimiters=("=",))
+    try:
+        parser.read_string(text)
+    except configparser.Error:
+        return None
+    return parser
+
+
+def _setup_cfg_entry_points(content: bytes) -> EntryPoints | None:
+    try:
+        parser = _ini(content.decode("utf-8"))
+    except UnicodeDecodeError:
+        return None
+    if parser is None:
+        return None
+    if not parser.has_section("options.entry_points"):
+        return {}
+    found: EntryPoints = {}
+    for group, lines in parser.items("options.entry_points", raw=True):
+        points = dict(line.split("=", 1) for line in lines.splitlines() if "=" in line)
+        if points:
+            found[group] = {name.strip(): _value(target) for name, target in points.items()}
+    return found
+
+
+def installed_entry_points(text: str) -> EntryPoints | None:
+    """The groups of an installed ``entry_points.txt``; None when it does not parse."""
+    parser = _ini(text)
+    if parser is None:
+        return None
+    return {
+        group: {name: _value(target) for name, target in parser.items(group, raw=True)}
+        for group in parser.sections()
+        if parser.items(group, raw=True)
+    }
 
 
 def blob_ids(repo_root: Path, rels: Sequence[str]) -> dict[str, str]:
@@ -480,14 +586,17 @@ def inputs_digest(
         if rel not in tree.files:
             raise InputsUnknown(f"{rel}, which the import read, is no longer a file git lists")
     lock = [backend.lock] if backend.lock is not None else []
-    own = own_project(backend, tree.files)
-    projects = sorted({*recorded.projects, *([own] if own is not None else [])})
-    metadata = {project: [rel for rel in metadata_sources(project) if rel in tree.files] for project in projects}
-    if bare := [project for project, found in metadata.items() if not found]:
-        raise InputsUnknown(f"the installed project {bare[0]}, whose metadata the import read, has no file git lists")
-    pyprojects = [metadata_sources(project)[0] for project in metadata]
-    tables = {rel: entry_point_tables(content) for rel, content in tree.read(pyprojects).items()}
-    whole = [rel for project, found in metadata.items() for rel in found if tables.get(found[0]) is None]
+    own = own_project(backend, tree)
+    sources: dict[str, EntryPointSource] = {}
+    for project in sorted({*recorded.projects, *([own] if own is not None else [])}):
+        found = tuple(rel for rel in metadata_sources(project) if rel in tree.files)
+        if not found:
+            raise InputsUnknown(
+                f"the installed project {project}, whose metadata the import read, has no file git lists"
+            )
+        # A project the import read the metadata of, though its sources no longer make one.
+        sources[project] = entry_point_source(project, tree) or EntryPointSource(None, found)
+    whole = [rel for source in sources.values() for rel in source.whole]
     ids = tree.ids([*lock, *recorded.files, *whole])
     if lost := [rel for rel in (*recorded.files, *whole) if rel not in ids]:
         raise InputsUnknown(f"{lost[0]} is listed by git but does not exist")
@@ -507,14 +616,12 @@ def inputs_digest(
     for directory, names in listings(tree.files, recorded.dirs, set(recorded.module_dirs)).items():
         add("listing", directory, *names)
         parts[f"listing:{directory}"] = "/".join(names)
-    for project, found in metadata.items():
-        if (static := tables.get(found[0])) is not None:
-            add("entry points", project, static)
-            parts[f"entry points:{project}"] = _short_hash(static)
-        else:
-            # Entry points from a build backend's own table or setup script: any edit of their sources counts.
-            for rel in found:
-                add("metadata", rel, ids[rel])
+    for project, source in sources.items():
+        if source.tables is not None:
+            add("entry points", project, source.tables)
+            parts[f"entry points:{project}"] = _short_hash(source.tables)
+        for rel in source.whole:
+            add("metadata", rel, ids[rel])
     # A module the import did not read counts by its name alone, so the stale reason can say it came or went.
     named = {rel: "name" for rel in modules if rel not in ids}
     return Inputs(digest.hexdigest(), dict(sorted({**ids, **named}.items())), dict(sorted(parts.items())))
@@ -586,14 +693,17 @@ class ImportReads:
     """What the import read that the digest covers, as repository paths: ``files``, git-visible files
     with the sha256 the oracle saw when it first read each; ``dirs``, the directories it listed, and
     ``module_dirs``, those it listed only to discover modules;
-    ``projects``, the directory of each repository project whose installed metadata it read. ``refused``:
-    what the digest cannot cover, as the user knows it."""
+    ``projects``, the directory of each repository project whose installed metadata it read, and
+    ``installed``, the entry points each copy of that metadata holds (empty without an
+    ``entry_points.txt``, None when it does not parse). ``refused``: what the digest cannot cover, as the
+    user knows it."""
 
     files: dict[str, str | None]
     dirs: tuple[str, ...]
     projects: tuple[str, ...]
     refused: tuple[str, ...]
     module_dirs: tuple[str, ...] = ()
+    installed: Mapping[str, tuple[EntryPoints | None, ...]] = dataclasses.field(default_factory=dict)
 
 
 def import_reads(
@@ -614,7 +724,7 @@ def import_reads(
     interpreters = [PurePosixPath(p) for p in reads["interpreters"] if PurePosixPath(p).is_relative_to(root)]
     files: dict[str, str | None] = {}
     dirs: set[str] = set()
-    projects: set[str] = set()
+    installed: dict[str, list[EntryPoints | None]] = {}
     refused: list[str] = []
 
     def repository_path(real: PurePosixPath, opened: PurePosixPath, what: str) -> str | None:
@@ -657,15 +767,22 @@ def import_reads(
         for path in sorted(ignored(unlisted))
     ]
     # A project outside the repository is installed code like any other: the lock pins it.
-    for project in reads["projects"]:
-        if PurePosixPath(project).is_relative_to(root):
-            rel = PurePosixPath(project).relative_to(root).as_posix()
+    for item in reads["projects"]:
+        project = PurePosixPath(item["path"])
+        if project.is_relative_to(root):
+            rel = project.relative_to(root).as_posix()
             if any(source in visible for source in metadata_sources(rel)):
-                projects.add(rel)
+                text = item["entry_points"]
+                installed.setdefault(rel, []).append({} if text is None else installed_entry_points(text))
             else:
                 refused.append(f"{rel}/ (an installed project whose metadata files git does not list)")
     return ImportReads(
-        files, tuple(sorted(dirs)), tuple(sorted(projects)), tuple(refused), tuple(sorted(dirs - generic))
+        files,
+        tuple(sorted(dirs)),
+        tuple(sorted(installed)),
+        tuple(dict.fromkeys(refused)),
+        tuple(sorted(dirs - generic)),
+        {rel: tuple(found) for rel, found in sorted(installed.items())},
     )
 
 
