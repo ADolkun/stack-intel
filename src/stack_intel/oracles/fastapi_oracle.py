@@ -847,7 +847,8 @@ class _Reads:
         inputs: the interpreter's library directories (``libraries``) and the private working and
         temporary directories, both as given and as realpaths; the interpreter's prefixes
         (``interpreters``), so one inside the repository is known; and ``projects``, the directories
-        that the ``direct_url.json`` of a distribution whose metadata the import read points at."""
+        that the ``direct_url.json`` of a distribution whose metadata the import read points at, or that
+        hold an ``.egg-info`` it read."""
         self.active = False
         for module in list(sys.modules.values()):
             file = getattr(module, "__file__", None)
@@ -880,6 +881,12 @@ class _Reads:
 
         found: set[str] = set()
         for info in {Path(real).parent for real, _ in self.files.values()}:
+            if info.name.endswith(".egg-info"):
+                # A project's own build metadata: its directory, or the one above a src/ layout.
+                project = next((d for d in (info.parent, info.parent.parent) if _holds_metadata_sources(d)), None)
+                if project is not None:
+                    found.add(os.path.realpath(project))
+                continue
             if not info.name.endswith(".dist-info"):
                 continue
             try:
@@ -889,6 +896,10 @@ class _Reads:
             if isinstance(url, str) and url.startswith("file://"):
                 found.add(os.path.realpath(url2pathname(urlsplit(url).path)))
         return found
+
+
+def _holds_metadata_sources(directory: Path) -> bool:
+    return any((directory / name).is_file() for name in ("pyproject.toml", "setup.cfg", "setup.py"))
 
 
 def _both_forms(paths: set[str]) -> list[str]:

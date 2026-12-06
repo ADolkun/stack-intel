@@ -484,7 +484,7 @@ def capture_app_routes(
     recorded = app_routes.Recorded(
         tuple(sorted(reads.files)),
         reads.dirs,
-        reads.projects,
+        tuple(sorted({*reads.projects, *filter(None, [app_routes.own_project(backend, tree.files)])})),
         reads.module_dirs,
     )
     after, digest = work_tree(recorded)

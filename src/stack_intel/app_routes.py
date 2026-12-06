@@ -287,6 +287,19 @@ _ENTRY_POINT_TABLES = ("entry-points", "scripts", "gui-scripts")
 _METADATA_SOURCES = ("pyproject.toml", "setup.cfg", "setup.py")
 
 
+def own_project(backend: BackendConfig, files: AbstractSet[str]) -> str | None:
+    """The backend's own project: the nearest directory at or above ``backend.root`` holding a metadata
+    source git lists. Its entry points always count, since whether the import finds its installed
+    metadata or an ignored ``.egg-info`` left by a build is a matter of the machine."""
+    directory = posixpath.normpath(backend.root)
+    while True:
+        if any(source in files for source in metadata_sources(directory)):
+            return directory
+        if directory == ".":
+            return None
+        directory = posixpath.dirname(directory) or "."
+
+
 def metadata_sources(project: str) -> tuple[str, ...]:
     """The files of the project in the repository directory ``project`` its metadata may come from."""
     return tuple(posixpath.normpath(posixpath.join(project, name)) for name in _METADATA_SOURCES)
@@ -467,9 +480,9 @@ def inputs_digest(
         if rel not in tree.files:
             raise InputsUnknown(f"{rel}, which the import read, is no longer a file git lists")
     lock = [backend.lock] if backend.lock is not None else []
-    metadata = {
-        project: [rel for rel in metadata_sources(project) if rel in tree.files] for project in recorded.projects
-    }
+    own = own_project(backend, tree.files)
+    projects = sorted({*recorded.projects, *([own] if own is not None else [])})
+    metadata = {project: [rel for rel in metadata_sources(project) if rel in tree.files] for project in projects}
     if bare := [project for project, found in metadata.items() if not found]:
         raise InputsUnknown(f"the installed project {bare[0]}, whose metadata the import read, has no file git lists")
     pyprojects = [metadata_sources(project)[0] for project in metadata]

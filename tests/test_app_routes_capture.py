@@ -1172,6 +1172,75 @@ def test_a_module_read_through_a_symlinked_path_is_recorded_as_through_the_real_
     assert run_capture(repo, "--check")[0] == 0
 
 
+def test_a_stray_egg_info_at_the_import_root_leaves_the_table_as_it_is(repo: Path, installed_editable: None) -> None:
+    write(repo, ".gitignore", ".venv/\n*.egg-info/\n")
+    write(repo, "backend/pyproject.toml", PYPROJECT)
+    write(repo, "backend/pkg/extra.py", SHARED.replace("shared", "router"))
+    write(repo, "backend/pkg/server.py", ENTRY_POINT_SERVER)
+    # What a local editable build leaves: found first on sys.path, so the site-packages metadata is never read.
+    write(repo, "backend/pkg.egg-info/PKG-INFO", "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n")
+    write(repo, "backend/pkg.egg-info/entry_points.txt", "[pkg.routers]\nextra = pkg.extra:router\n")
+    capture_and_commit(repo)
+    with_leftover = (repo / CAPTURE_FILE).read_bytes()
+    assert captured(repo)["entry_points"] == ["backend"]
+    shutil.rmtree(repo / "backend/pkg.egg-info")
+    assert run_capture(repo, "--check")[0] == 0
+    assert run_capture(repo)[0] == 0
+    assert (repo / CAPTURE_FILE).read_bytes() == with_leftover
+
+
+def test_the_own_projects_entry_points_count_though_the_import_reads_no_metadata(repo: Path) -> None:
+    write(repo, "pyproject.toml", '[project]\nname = "app"\nversion = "1.0"\n')
+    capture_and_commit(repo)
+    assert captured(repo)["entry_points"] == ["."]
+    write(repo, "pyproject.toml", '[project]\nname = "app"\nversion = "1.1"\n')
+    assert route_verdicts(repo)["GET /api/items"][0] == "ok"
+    write(
+        repo, "pyproject.toml", '[project]\nname = "app"\nversion = "1.1"\n\n[project.scripts]\napp = "pkg.cli:main"\n'
+    )
+    assert_stale(repo, because="the entry points of . changed")
+
+
+def test_a_poetry_style_own_project_counts_by_its_whole_pyproject(repo: Path) -> None:
+    write(repo, "backend/pyproject.toml", POETRY)
+    capture_and_commit(repo)
+    assert captured(repo)["entry_points"] == ["backend"]
+    write(repo, "backend/pyproject.toml", POETRY.replace('version = "1.0"', 'version = "1.1"'))
+    assert_stale(repo, because="backend/pyproject.toml changed")
+
+
+PLUGIN_ENTRY_POINT_SERVER = ENTRY_POINT_SERVER.replace('"pkg.routers"', '"plugin.routers"')
+
+
+@pytest.mark.parametrize("layout", ["", "src/"])
+def test_another_project_in_the_repository_is_found_through_its_egg_info(repo: Path, layout: str) -> None:
+    write(repo, ".gitignore", ".venv/\n*.egg-info/\n")
+    code = repo / "plugins" / layout
+    write(
+        repo,
+        "plugins/setup.cfg",
+        "[metadata]\nname = plugin\n\n[options.entry_points]\nplugin.routers =\n    a = plugin_routes:shared\n",
+    )
+    write(code, "plugin_routes.py", SHARED)
+    write(code, "plugin.egg-info/PKG-INFO", "Metadata-Version: 2.1\nName: plugin\nVersion: 1.0\n")
+    write(code, "plugin.egg-info/entry_points.txt", "[plugin.routers]\na = plugin_routes:shared\n")
+    config = repo / ".stack-intel" / "config.toml"
+    env = f'env = {{ APP_OFFLINE = "1", PYTHONPATH = {json.dumps(str(code))} }}'
+    config.write_text(config.read_text(encoding="utf-8").replace('env = { APP_OFFLINE = "1" }', env), "utf-8")
+    write(repo, "backend/pkg/server.py", PLUGIN_ENTRY_POINT_SERVER)
+    capture_and_commit(repo)
+    assert captured(repo)["entry_points"] == ["plugins"]
+    assert "GET /alpha" in {f"{r['method']} {r['path']}" for r in captured(repo)["routes"]}
+    write(repo, "plugins/setup.cfg", (repo / "plugins/setup.cfg").read_text(encoding="utf-8") + "    b = x:y\n")
+    assert_stale(repo, because="plugins/setup.cfg changed")
+
+
+def test_an_own_project_added_after_the_capture_makes_the_table_stale(repo: Path) -> None:
+    capture_and_commit(repo)
+    write(repo, "backend/setup.cfg", "[metadata]\nname = pkg\n")
+    assert_stale(repo, because="backend/setup.cfg (untracked) changed")
+
+
 POETRY = """\
 [tool.poetry]
 name = "pkg"
