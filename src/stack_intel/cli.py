@@ -6,8 +6,9 @@ below that provides two functions:
 - ``add_arguments(parser)``: its options. The common ``--repo-root`` and
   ``--config`` are already on the parser.
 - ``run(args, context) -> int``: the exit code. ``context`` is a ``Context``.
-  A module with ``NEEDS_CONFIG = False`` (``setup``) is run without a
-  repository or config file, and ``context`` is ``None``. A module with
+  A module with ``NEEDS_CONFIG = False`` (``setup``, and ``hooks``, which
+  finds its repository in the hook's input) is run without a repository or
+  config file, and ``context`` is ``None``. A module with
   ``CONFIG_OPTIONAL = True`` (``doc-impact``, which a hook runs in every
   repository) exits 0 with a note when the default config file does not exist;
   a ``--config`` that does not exist is still an error.
@@ -51,6 +52,10 @@ COMMANDS: dict[str, tuple[str, str]] = {
     "summary": ("summary", "counts and coverage of this repository's analysis"),
     "runtime-check": ("runtime_check", "compare the static route analysis with the running app"),
     "capture": ("capture", "record what installed code contributes to the app, for the analysis to apply"),
+    "hook session-start": ("hooks", "Claude Code SessionStart: record the session baseline"),
+    "hook post-edit": ("hooks", "Claude Code PostToolUse: the doc references an edit broke"),
+    "hook stop": ("hooks", "Claude Code Stop: the doc references the session broke"),
+    "hook route-context": ("hooks", "Claude Code PreToolUse (experimental): the route a search names"),
 }
 
 

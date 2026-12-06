@@ -1,0 +1,942 @@
+"""``stack-intel hook``: the Claude Code hook entry points.
+
+Each reads the hook's JSON from standard input and prints nothing, or one JSON
+object Claude Code reads:
+
+- ``session-start`` records the session's start: ``HEAD``, and a snapshot of
+  the files already changed then. It prints nothing.
+- ``post-edit`` (PostToolUse on Write and Edit) reports, as
+  ``additionalContext``, the doc references the edited file broke since the
+  session started, each once per session.
+- ``stop`` (Stop) checks what the session changed since it started, committed
+  or not, made by any tool. A ``broken`` reference sends the turn back once per
+  finding set (``decision: block``); a ``changed`` one is one line to the user
+  (``systemMessage``).
+- ``route-context --experimental`` (PreToolUse on Grep and ``rg``) adds the
+  handler and the frontend call sites of a route path the search names.
+
+Only what the session itself did is reported. Its start is a commit of its own,
+``HEAD`` with the changed docs, code and definition files as they were then (at
+most ``SNAPSHOT_FILES`` files and ``SNAPSHOT_BYTES``; any other file changed then,
+and one past that, is left out of every report), written to an object directory
+in the session folder, and every analysis compares the work tree with it, within
+the same limits. A work tree the session has no start for gets
+one at its first hook, which says nothing. Commits count as the session's only
+while the ``HEAD`` reflog records every commit since its start as made there (a
+commit, an amend, a cherry-pick, a revert); a merge or fast-forward, a pull, a
+rebase, a reset or a branch switch starts the session again there, silently, and
+so does a work tree with no reflog.
+
+git is read through a copy of the index (``GIT_INDEX_FILE``) and with the
+session's object directory, so the hooks never write the repository: not its
+index, which a concurrent ``git add`` locks, and not its objects.
+
+The analysis root is the git work tree of the hook's ``cwd``, which follows
+Claude into a worktree; ``CLAUDE_PROJECT_DIR`` does not. A repository without a
+stack-intel config gets nothing.
+
+A hook never fails a session: every error ends in exit 0 with nothing printed
+(``STACK_INTEL_HOOK_DEBUG=1`` prints it to standard error). The hook runs in a
+child process, in a process group of its own; at ``GIVE_UP_S``, or on SIGTERM,
+SIGHUP or SIGINT, the parent sends that group SIGTERM, then SIGKILL, and exits 0
+itself, so the shell that runs it has no killed process to report. A parent that
+is killed takes the group with it (``_watch``). The TypeScript helper runs in a session of its
+own and ends with the child (``ts_bridge.PARENT_PID_ENV``).
+
+Session state lives in ``<cache dir>/hooks/<session_id>/``: one start per work
+tree, the objects, and ``events.jsonl``, appended one line per write so
+concurrent hooks lose nothing. Folders older than ``SESSION_DAYS`` are deleted
+at session start.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import math
+import os
+import re
+import select
+import shutil
+import signal
+import sys
+import tempfile
+import threading
+import time
+import traceback
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from stack_intel.config import Config
+    from stack_intel.doc_impact import Impact
+    from stack_intel.git_history import FileChange
+
+NEEDS_CONFIG = False
+DEBUG_ENV = "STACK_INTEL_HOOK_DEBUG"
+
+# Wall-clock seconds after which a run gives up silently, under the `timeout`
+# the documented settings give each hook.
+GIVE_UP_S = {"session-start": 2.0, "post-edit": 5.0, "stop": 8.0, "route-context": 2.0}
+GRACE_S = 0.5
+
+POST_EDIT_FINDINGS = 5
+POST_EDIT_CHARS = 1_200
+STOP_LINES = 8
+STOP_CHARS = 1_500
+MESSAGE_CHARS = 300
+ROUTE_CHARS = 600
+SESSION_DAYS = 7
+# The changed files a session's start keeps: docs, code and command definition files first.
+SNAPSHOT_FILES = 200
+SNAPSHOT_BYTES = 4 << 20
+
+_SESSION_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+# A URL path in a search pattern: two or more segments, or one of at least three letters.
+_ROUTE_PATH_RE = re.compile(r"(?<![\w./\\-])/(?:[A-Za-z0-9_{}:.-]+/)*[A-Za-z0-9_{}:.-]+")
+# A fixed identity and date for the start commit, which no one else sees.
+_COMMIT_ENV = {
+    "GIT_AUTHOR_NAME": "stack-intel",
+    "GIT_AUTHOR_EMAIL": "stack-intel@localhost",
+    "GIT_AUTHOR_DATE": "@0 +0000",
+    "GIT_COMMITTER_NAME": "stack-intel",
+    "GIT_COMMITTER_EMAIL": "stack-intel@localhost",
+    "GIT_COMMITTER_DATE": "@0 +0000",
+}
+# Git settings for every git this process starts: none may leave a process behind (an fsmonitor
+# daemon) or start work in the background (an automatic gc or maintenance). The hooks never fetch,
+# so `fetch.writeCommitGraph` never applies.
+_GIT_SETTINGS = {"core.fsmonitor": "false", "gc.auto": "0", "maintenance.auto": "false"}
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--experimental",
+        action="store_true",
+        help="turn on route-context, which is experimental (other hooks ignore it)",
+    )
+
+
+def run(args: argparse.Namespace, context: object) -> int:
+    event: str = args.subcommand
+    os.environ.update(_git_settings(os.environ))
+    _watch(GIVE_UP_S[event], lambda: _serve(event, experimental=args.experimental))
+    return 0
+
+
+def _serve(event: str, *, experimental: bool) -> None:
+    debug = os.environ.get(DEBUG_ENV) == "1"
+    err = sys.stderr
+    if not debug:
+        sys.stderr = io.StringIO()
+    try:
+        payload = json.loads(sys.stdin.buffer.read() or b"{}")
+        if isinstance(payload, dict):
+            respond(event, payload, experimental=experimental, emit=_print)
+    except Exception:
+        if debug:
+            traceback.print_exc(file=err)
+    finally:
+        sys.stderr = err
+
+
+def _git_settings(env: Mapping[str, str]) -> dict[str, str]:
+    """``_GIT_SETTINGS`` as the variables git reads them from, after any ``GIT_CONFIG_COUNT`` ones."""
+    try:
+        count = int(env.get("GIT_CONFIG_COUNT", "0"))
+    except ValueError:
+        count = 0
+    out = {"GIT_CONFIG_COUNT": str(count + len(_GIT_SETTINGS))}
+    for index, (key, value) in enumerate(_GIT_SETTINGS.items(), start=count):
+        out[f"GIT_CONFIG_KEY_{index}"] = key
+        out[f"GIT_CONFIG_VALUE_{index}"] = value
+    return out
+
+
+def _print(out: dict[str, Any]) -> None:
+    # One write: a run ended at its limit has printed all of its reply or none of it.
+    os.write(1, (json.dumps(out, ensure_ascii=True) + "\n").encode("ascii"))
+
+
+def _watch(seconds: float, work: Callable[[], None]) -> None:
+    """Run ``work`` in a child process, in a process group of its own, and end that group (SIGTERM,
+    then SIGKILL) if it runs past ``seconds`` or this process is sent SIGTERM, SIGHUP or SIGINT. This
+    process never kills itself and prints nothing, so a shell running it has nothing to report.
+
+    The group also ends when this process does, SIGKILL included: the child's lifeline thread reads a
+    pipe only this process writes to, and kills the group when it closes. A child stuck in one call
+    that holds the GIL, where that thread cannot run, is ended by its alarm (and runs no git then).
+    Without ``fork`` (Windows) the run only exits at ``seconds``."""
+    if not hasattr(os, "fork"):
+        timer = threading.Timer(seconds, os._exit, args=(0,))
+        timer.daemon = True
+        timer.start()
+        work()
+        return
+    # Neither pipe is inheritable, so no git the child starts holds one open.
+    done, held = os.pipe()
+    lifeline, line = os.pipe()
+    child = os.fork()
+    if child == 0:
+        try:
+            os.close(done)
+            os.close(line)
+            os.setpgid(0, 0)
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            signal.alarm(math.ceil(seconds) + 2)
+            # The lifeline thread inherits a mask blocking SIGTERM, so the kernel delivers SIGTERM to the
+            # main thread, where `_uninterrupted` can hold it back; on any other thread it would end the run.
+            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+            threading.Thread(target=_end_with_parent, args=(lifeline,), daemon=True).start()
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+            if os.environ.get(DEBUG_ENV) != "1":
+                os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+            work()
+        finally:
+            os._exit(0)
+    os.close(held)
+    os.close(lifeline)
+    try:
+        # Both set the group, so it exists whichever runs first.
+        os.setpgid(child, child)
+    except OSError:
+        pass
+
+    def forward(signum: int, frame: object) -> None:
+        for sig in _FORWARDED:
+            signal.signal(sig, signal.SIG_IGN)
+        _end_group(child)
+        os._exit(0)
+
+    for sig in _FORWARDED:
+        signal.signal(sig, forward)
+    # The pipe reads as closed once the child has exited.
+    ready, _, _ = select.select([done], [], [], seconds)
+    os.close(done)
+    if ready:
+        os.waitpid(child, 0)
+    else:
+        _end_group(child)
+
+
+_FORWARDED = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT) if os.name != "nt" else ()
+
+
+def _end_with_parent(lifeline: int) -> None:
+    while os.read(lifeline, 1):
+        pass
+    os.killpg(0, signal.SIGKILL)
+
+
+def _end_group(group: int) -> None:
+    """SIGTERM lets git remove its lock files; SIGKILL then ends whatever ignored it."""
+    for sig, wait in ((signal.SIGTERM, GRACE_S), (signal.SIGKILL, 0.0)):
+        try:
+            os.killpg(group, sig)
+        except OSError:
+            pass
+        time.sleep(wait)
+    try:
+        os.waitpid(group, 0)
+    except ChildProcessError:
+        pass
+
+
+@contextmanager
+def _uninterrupted() -> Generator[None]:
+    """Hold SIGTERM back while the block runs, so a run ended at its limit has shown its reply and
+    recorded it, or neither; only the SIGKILL ``GRACE_S`` later can cut the block."""
+    if not hasattr(signal, "pthread_sigmask"):
+        yield
+        return
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+
+
+def respond(
+    event: str,
+    payload: dict[str, Any],
+    *,
+    experimental: bool = False,
+    emit: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any] | None:
+    """What the hook prints for ``payload``, None for nothing. ``emit`` prints it; what the session
+    records about it (a block, a reported finding, the changes a Stop answered) is written right
+    after, with SIGTERM held back, so what is recorded as shown is what was shown."""
+    repo = Repo.find(payload.get("cwd"))
+    if repo is None:
+        return None
+    config = _config(repo.root)
+    if config is None:
+        return None
+    out = None
+    session = None
+    if event == "route-context":
+        out = route_context(payload, repo.root, config) if experimental else None
+    else:
+        session = Session.open(payload.get("session_id"), repo)
+    if session is not None:
+        if event == "session-start":
+            session.start(config)
+        elif event == "post-edit":
+            out = post_edit(payload, config, session)
+        elif event == "stop":
+            out = stop(config, session)
+    with _uninterrupted():
+        if out is not None and emit is not None:
+            emit(out)
+        if session is not None:
+            session.flush()
+    return out
+
+
+@dataclass(frozen=True)
+class Repo:
+    """A work tree, with where its index and its objects are."""
+
+    root: Path
+    index: Path
+    objects: Path
+    reflog: Path
+
+    @classmethod
+    def find(cls, cwd: object) -> Repo | None:
+        from stack_intel import git_history
+
+        if not isinstance(cwd, str) or not cwd or not Path(cwd).is_dir():
+            return None
+        code, out = git_history.git(
+            Path(cwd),
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-path",
+            "index",
+            "--git-path",
+            "objects",
+            "--git-path",
+            "logs/HEAD",
+        )
+        lines = out.split("\n")
+        if code != 0 or len(lines) < 4 or not all(lines[:4]):
+            return None
+        return cls(*(Path(line) for line in lines[:4]))
+
+    def read_reflog(self) -> list[str] | None:
+        """The lines of the ``HEAD`` reflog, oldest first; none when there is none, None when it cannot be read."""
+        try:
+            return self.reflog.read_bytes().decode("utf-8", "surrogateescape").splitlines()
+        except FileNotFoundError:
+            return []
+        except OSError:
+            return None
+
+
+def _config(root: Path) -> Config | None:
+    from stack_intel.config import ConfigError, load_config
+
+    try:
+        return load_config(root)
+    except ConfigError:
+        return None
+
+
+# ── Session state ────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Start:
+    """Where a session started in one work tree: ``commit``, a commit in the session's objects whose
+    tree is the work tree then (``HEAD`` with the changed files as they were); ``head``, ``HEAD`` then;
+    ``reflog``, the last line of the ``HEAD`` reflog then (None: it had none); ``out``, the changed
+    files the snapshot left out."""
+
+    commit: str
+    head: str | None
+    reflog: str | None
+    out: frozenset[str]
+
+    def as_json(self) -> dict[str, Any]:
+        return {"commit": self.commit, "head": self.head, "reflog": self.reflog, "out": sorted(self.out)}
+
+    @classmethod
+    def from_json(cls, data: object) -> Start | None:
+        if not isinstance(data, dict):
+            return None
+        commit, head, reflog, out = data.get("commit"), data.get("head"), data.get("reflog"), data.get("out")
+        if not isinstance(commit, str) or not isinstance(out, list) or "reflog" not in data:
+            return None
+        if not all(value is None or isinstance(value, str) for value in (head, reflog)):
+            return None
+        return cls(commit, head, reflog, frozenset(path for path in out if isinstance(path, str)))
+
+
+def _hooks_dir() -> Path:
+    from stack_intel.ts_bridge import cache_dir
+
+    return cache_dir() / "hooks"
+
+
+@dataclass
+class Session:
+    """One session's state for one work tree. A file that cannot be read counts as empty."""
+
+    folder: Path
+    repo: Repo
+    tree: str = field(init=False)
+    _deferred: list[tuple[str, object]] = field(init=False, default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.tree = hashlib.sha256(os.fsencode(self.repo.root)).hexdigest()[:16]
+
+    @classmethod
+    def open(cls, session_id: object, repo: Repo) -> Session | None:
+        if not isinstance(session_id, str) or not _SESSION_ID_RE.fullmatch(session_id):
+            return None
+        return cls(_hooks_dir() / session_id, repo)
+
+    @property
+    def root(self) -> Path:
+        return self.repo.root
+
+    @property
+    def _start_path(self) -> Path:
+        return self.folder / f"start-{self.tree}.json"
+
+    def start(self, config: Config) -> None:
+        """Record the start unless one exists (SessionStart fires again on resume and compaction),
+        and delete the folders of sessions older than ``SESSION_DAYS``."""
+        if self.read_start() is None:
+            self.record_start(config, replace=False)
+        _delete_old_sessions(self.folder.parent, keep=self.folder)
+
+    def record_start(self, config: Config, *, replace: bool) -> None:
+        """Take the start now. ``replace``: over the one there (the session moved), else only when there is none.
+        The file appears whole or not at all, so a run killed while taking it leaves none."""
+        with view(self):
+            start = _take_start(self.repo, config)
+        if start is None:
+            return
+        temporary = self.folder / f".start-{self.tree}-{os.getpid()}.tmp"
+        temporary.write_text(json.dumps(start.as_json()), encoding="utf-8")
+        try:
+            if replace:
+                os.replace(temporary, self._start_path)
+            else:
+                # A hard link either creates the file whole or finds one there.
+                os.link(temporary, self._start_path)
+        except FileExistsError:
+            pass
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def read_start(self) -> Start | None:
+        try:
+            return Start.from_json(json.loads(self._start_path.read_text(encoding="utf-8", errors="replace")))
+        except OSError, ValueError:
+            return None
+
+    def append(self, kind: str, value: object) -> None:
+        line = json.dumps({"tree": self.tree, "kind": kind, "value": value}, ensure_ascii=True) + "\n"
+        self.folder.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.folder / "events.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, line.encode("ascii"))
+        finally:
+            os.close(fd)
+
+    def defer(self, kind: str, value: object) -> None:
+        """Append after the output is printed (``flush``)."""
+        self._deferred.append((kind, value))
+
+    def flush(self) -> None:
+        deferred, self._deferred = self._deferred, []
+        for kind, value in deferred:
+            self.append(kind, value)
+
+    def events(self, kind: str) -> list[Any]:
+        """The values written under ``kind`` for this work tree, oldest first."""
+        try:
+            text = (self.folder / "events.jsonl").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return []
+        out = []
+        for line in text.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("tree") == self.tree and event.get("kind") == kind:
+                out.append(event.get("value"))
+        return out
+
+
+@contextmanager
+def view(session: Session) -> Generator[None]:
+    """Run this module's and ``git_history``'s git commands on a copy of the index, with the session's
+    object directory in front of the repository's, so nothing they do writes the repository."""
+    from stack_intel import git_history
+
+    objects = session.folder / "objects"
+    objects.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix="stack-intel-hook-"))
+    try:
+        index = scratch / "index"
+        try:
+            shutil.copyfile(session.repo.index, index)
+        except FileNotFoundError:
+            pass
+        env = {
+            "GIT_INDEX_FILE": str(index),
+            "GIT_OBJECT_DIRECTORY": str(objects),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(session.repo.objects),
+            "GIT_OPTIONAL_LOCKS": "0",
+        }
+        with git_history.environment(env):
+            yield
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _worktree_changes(root: Path) -> tuple[list[str], list[str]] | None:
+    """``(changed, untracked)``: the tracked paths whose work tree differs from the index, deleted
+    ones included, and the untracked paths. None when git cannot say."""
+    from stack_intel import git_history
+
+    code, changed = git_history.git_bytes(root, "diff", "--name-only", "-z", "--no-renames")
+    if code != 0:
+        return None
+    code, untracked = git_history.git_bytes(root, "ls-files", "-z", "--others", "--exclude-standard")
+    if code != 0:
+        return None
+    # A nested repository is listed as its directory, which is not a file to compare.
+    return _split(changed), [path for path in _split(untracked) if not path.endswith("/")]
+
+
+def _stage(root: Path, paths: Sequence[str]) -> bool:
+    """Put ``paths`` as the work tree has them into the (copied) index; ``--sparse`` takes a path
+    outside a sparse checkout's cone too, which git otherwise refuses with the whole command."""
+    from stack_intel import git_history
+
+    if not paths:
+        return True
+    stdin = b"".join(os.fsencode(path) + b"\0" for path in paths)
+    code, _ = git_history.git_bytes(
+        root,
+        "--literal-pathspecs",
+        "add",
+        "-A",
+        "--sparse",
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+        stdin=stdin,
+    )
+    return code == 0
+
+
+def _select(root: Path, config: Config, paths: Iterable[str]) -> tuple[list[str], set[str], set[str]]:
+    """``(staged, past, other)`` of the changed ``paths``: the docs, code and definition files within
+    ``SNAPSHOT_FILES`` and ``SNAPSHOT_BYTES`` (and the deleted paths, which cost nothing to stage), the
+    ones past that, and the other files, which a comparison sees by name only."""
+    from stack_intel.definition_files import is_definition_file
+    from stack_intel.doc_impact import Relevance
+
+    relevance = Relevance(config)
+    staged: list[str] = []
+    past: set[str] = set()
+    other: set[str] = set()
+    count = size = 0
+    for path in sorted(paths):
+        try:
+            st = (root / path).lstat()
+        except OSError:
+            staged.append(path)
+            continue
+        if not (relevance.is_doc(path) or relevance.is_code(path) or is_definition_file(path)):
+            other.add(path)
+        elif count + 1 > SNAPSHOT_FILES or size + st.st_size > SNAPSHOT_BYTES:
+            past.add(path)
+        else:
+            count += 1
+            size += st.st_size
+            staged.append(path)
+    return staged, past, other
+
+
+def _take_start(repo: Repo, config: Config) -> Start | None:
+    """The work tree now, as a commit: the changed and untracked docs, code and definition files within
+    the snapshot's limits, staged over a copy of the index and committed with ``HEAD`` as parent. Every
+    other changed file is left out of the session's reports."""
+    from stack_intel import git_history
+
+    root = repo.root
+    reflog = repo.read_reflog()
+    head = git_history.head_commit(root)
+    listed = _worktree_changes(root)
+    if listed is None:
+        return None
+    changed, untracked = listed
+    staged, past, other = _select(root, config, {*changed, *untracked})
+    if not _stage(root, staged):
+        return None
+    code, tree = git_history.git(root, "write-tree")
+    if code != 0:
+        return None
+    parents = ["-p", head] if head is not None else []
+    with git_history.environment(_COMMIT_ENV):
+        code, commit = git_history.git(root, "commit-tree", tree.strip(), *parents, "-m", "stack-intel session start")
+    if code != 0 or not commit.strip():
+        return None
+    return Start(commit.strip(), head, reflog[-1] if reflog else None, frozenset(past | other))
+
+
+def _split(data: bytes) -> list[str]:
+    return [item.decode("utf-8", "surrogateescape") for item in data.split(b"\0") if item]
+
+
+def _delete_old_sessions(hooks_dir: Path, *, keep: Path) -> None:
+    cutoff = time.time() - SESSION_DAYS * 86_400
+    try:
+        folders = [entry for entry in hooks_dir.iterdir() if entry.is_dir() and entry != keep]
+    except OSError:
+        return
+    for folder in folders:
+        try:
+            newest = max([folder.stat().st_mtime, *(entry.stat().st_mtime for entry in folder.iterdir())])
+        except OSError:
+            continue
+        if newest < cutoff:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+# ── What the session changed ─────────────────────────────────────────────
+
+
+def _current_start(session: Session, config: Config) -> Start | None:
+    """The session's start in this work tree, None after taking one: there was none (the first hook
+    there), or the session moved off it (a branch switch, a merge of older commits, a reset)."""
+    start = session.read_start()
+    if start is None or _moved(session.repo, start):
+        session.record_start(config, replace=start is not None)
+        return None
+    return start
+
+
+def _moved(repo: Repo, start: Start) -> bool:
+    """Whether ``HEAD`` holds a commit the session did not make. The session's commits are those the
+    ``HEAD`` reflog records since the start as made in this work tree, each on the start or on another
+    of them (an amend on the start's parents); without a reflog to tell, it moved."""
+    from stack_intel import git_history
+
+    root = repo.root
+    head = git_history.head_commit(root)
+    if head == start.head:
+        return False
+    if head is None:
+        return True
+    made = _made_since(repo, start)
+    if made is None:
+        return True
+    span = head if start.head is None else f"{start.head}..{head}"
+    code, out = git_history.git(root, "rev-list", "--parents", span, "--")
+    listed = [line.split() for line in out.splitlines()]
+    if code != 0 or not listed:
+        return True
+    based = {start.head, *(commit for commit, *_ in listed)}
+    amend_bases: set[str] | None = None
+    for commit, *parents in listed:
+        kind = made.get(commit)
+        if kind is None:
+            return True
+        allowed = based
+        if kind == "commit (amend)" and start.head is not None:
+            if amend_bases is None:
+                code, out = git_history.git(root, "rev-list", "--parents", "-n", "1", start.head, "--")
+                amend_bases = set(out.split()[1:]) if code == 0 else set()
+            allowed = based | amend_bases
+        if not allowed.issuperset(parents):
+            return True
+    return False
+
+
+# The reflog entries of commits made in the work tree, from the message before its ": ".
+_MADE_HERE = frozenset({"commit", "commit (initial)", "commit (amend)", "commit (merge)", "cherry-pick", "revert"})
+
+
+def _made_since(repo: Repo, start: Start) -> dict[str, str] | None:
+    """The commits the ``HEAD`` reflog records as made in the work tree since the start, with the
+    entry's kind; None when the reflog cannot tell (none, unreadable, or its start line is gone)."""
+    lines = repo.read_reflog()
+    if lines is None:
+        return None
+    if start.reflog is None:
+        if start.head is not None:
+            return None
+        since = lines
+    else:
+        at = next((index for index in range(len(lines) - 1, -1, -1) if lines[index] == start.reflog), None)
+        if at is None:
+            return None
+        since = lines[at + 1 :]
+    made = {}
+    for line in since:
+        refs, _, message = line.partition("\t")
+        kind = message.partition(": ")[0]
+        fields = refs.split(" ", 2)
+        if kind in _MADE_HERE and len(fields) >= 2:
+            made[fields[1]] = kind
+    return made
+
+
+def session_changes(session: Session, config: Config, start: Start) -> list[FileChange] | None:
+    """What the session changed since ``start`` (committed, staged, unstaged and untracked), less every
+    change that touches a file the start left out or one past the snapshot's limits now. Only docs, code
+    and definition files are staged; the others are compared by name. Runs inside ``view``. None when
+    git cannot say."""
+    from stack_intel import git_history
+
+    listed = _worktree_changes(session.root)
+    if listed is None:
+        return None
+    changed, untracked = listed
+    staged, past, _ = _select(session.root, config, {*changed, *untracked} - start.out)
+    if not _stage(session.root, staged):
+        return None
+    found = git_history.changed_files(session.root, git_history.Scope("base", start.commit))
+    if found is None:
+        return None
+    out = start.out | past
+    return [change for change in found if not out.intersection(change.paths)]
+
+
+def _changes_digest(root: Path, start: Start, changes: Sequence[FileChange]) -> str:
+    digest = hashlib.sha256(start.commit.encode())
+    for change in changes:
+        for path in change.paths:
+            try:
+                st = (root / path).lstat()
+                stamp = [st.st_size, st.st_mtime_ns]
+            except OSError:
+                stamp = None
+            digest.update(json.dumps([change.status, path, stamp]).encode())
+    return digest.hexdigest()
+
+
+def _analyze(root: Path, config: Config, start: Start, changes: Sequence[FileChange], *, broken_only: bool) -> Any:
+    from stack_intel import doc_impact
+
+    head = doc_impact.RuntimeHead(root, None)
+    return doc_impact.analyze(
+        root, config, "base", "HEAD", head, changes=changes, broken_only=broken_only, base_commit=start.commit
+    )
+
+
+def _in_scope(impacts: Iterable[Impact], start: Start) -> list[Impact]:
+    return [impact for impact in impacts if impact.doc not in start.out]
+
+
+def _key(impact: Impact) -> str:
+    return "\0".join((impact.doc, impact.kind, impact.text))
+
+
+def _occurrence_keys(impacts: Sequence[Impact]) -> list[str]:
+    """A key per impact that tells apart the same text failing twice in one doc (its occurrence number),
+    and stays when an edit above it moves its line."""
+    seen: dict[str, int] = {}
+    keys = []
+    for impact in sorted(impacts, key=lambda i: (i.doc, i.line)):
+        base = _key(impact)
+        seen[base] = seen.get(base, 0) + 1
+        keys.append(f"{base}\0{seen[base]}")
+    return keys
+
+
+def _set_key(impacts: Iterable[Impact]) -> str:
+    return hashlib.sha256("\n".join(sorted({_key(i) for i in impacts})).encode()).hexdigest()
+
+
+def _finding(impact: Impact) -> str:
+    from stack_intel.terminal import printable
+
+    text = impact.text if impact.kind in ("route", "link") else f"`{impact.text}`"
+    fix = impact.fix or "correct or remove the reference"
+    return printable(f"- {impact.doc}:{impact.line}: {text} ({impact.cause}). Fix: {fix}")
+
+
+def _fit(head: str, lines: Sequence[str], max_lines: int, max_chars: int, more: str) -> str:
+    """``head`` and the leading ``lines`` within ``max_lines`` lines and ``max_chars`` characters,
+    with ``more`` (given the count left out) when some are."""
+    shown: list[str] = []
+    for index, line in enumerate(lines):
+        rest = len(lines) - index - 1
+        tail = [more.format(rest)] if rest else []
+        candidate = [head, *shown, line, *tail]
+        if len(candidate) > max_lines or len("\n".join(candidate)) > max_chars:
+            break
+        shown.append(line)
+    left = len(lines) - len(shown)
+    text = "\n".join([head, *shown, *([more.format(left)] if left else [])])
+    return text[:max_chars]
+
+
+# ── Hooks ────────────────────────────────────────────────────────────────
+
+
+def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict[str, Any] | None:
+    from stack_intel.definition_files import is_definition_file
+    from stack_intel.doc_impact import Relevance
+    from stack_intel.terminal import printable
+
+    tool_input = payload.get("tool_input")
+    file_path = tool_input.get("file_path") if isinstance(tool_input, dict) else None
+    if not isinstance(file_path, str) or not file_path:
+        return None
+    rel = _relative(session.root, Path(str(payload.get("cwd"))), file_path)
+    if rel is None:
+        return None
+    relevance = Relevance(config)
+    if not (relevance.is_doc(rel) or relevance.is_code(rel) or is_definition_file(rel)):
+        if session.read_start() is None:
+            session.record_start(config, replace=False)
+        return None
+    start = _current_start(session, config)
+    if start is None or rel in start.out:
+        return None
+    with view(session):
+        changes = session_changes(session, config, start)
+        edited = [change for change in changes or () if rel in change.paths]
+        if not edited:
+            return None
+        report = _analyze(session.root, config, start, edited, broken_only=True)
+    impacts = sorted(_in_scope(report.impacts, start), key=lambda i: (i.doc, i.line))
+    reported = {key for value in session.events("reported") if isinstance(value, list) for key in value}
+    new = [(impact, key) for impact, key in zip(impacts, _occurrence_keys(impacts), strict=True) if key not in reported]
+    if not new:
+        return None
+    session.defer("reported", sorted(key for _, key in new))
+    count = len(new)
+    head = printable(f"stack-intel: this edit of {rel} broke {count} doc reference{'s' if count != 1 else ''}:")
+    more = "- … {} more: `stack-intel doc-impact` lists them"
+    text = _fit(head, [_finding(impact) for impact, _ in new], POST_EDIT_FINDINGS + 1, POST_EDIT_CHARS, more)
+    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}
+
+
+def _relative(root: Path, cwd: Path, file_path: str) -> str | None:
+    """``file_path`` relative to ``root`` (both through their real paths), None outside it."""
+    path = Path(file_path)
+    if not path.is_absolute():
+        path = cwd / path
+    real_root = Path(os.path.realpath(root))
+    real = Path(os.path.realpath(path.parent)) / path.name
+    try:
+        rel = real.relative_to(real_root)
+    except ValueError:
+        return None
+    return rel.as_posix() if rel.parts and ".git" not in rel.parts[:1] else None
+
+
+def stop(config: Config, session: Session) -> dict[str, Any] | None:
+    start = _current_start(session, config)
+    if start is None:
+        return None
+    with view(session):
+        changes = session_changes(session, config, start)
+        if changes is None:
+            return None
+        digest = _changes_digest(session.root, start, changes)
+        done = session.events("stop_digest")
+        pending = session.events("stop_pending")
+        analyzed = session.events("stop_analyzed")
+        # The same changes as the last Stop that answered, or as one that ran out of time analyzing them.
+        if (done and done[-1] == digest) or (pending and pending[-1] == digest and digest not in analyzed):
+            return None
+        session.append("stop_pending", digest)
+        report = _analyze(session.root, config, start, changes, broken_only=False) if changes else None
+    session.append("stop_analyzed", digest)
+    session.defer("stop_digest", digest)
+    if report is None:
+        return None
+    impacts = _in_scope(report.impacts, start)
+    broken = [impact for impact in impacts if impact.cls == "broken"]
+    changed = [impact for impact in impacts if impact.cls != "broken"]
+    since = start.head or "HEAD"
+    out: dict[str, Any] = {}
+    if broken and (key := _set_key(broken)) not in session.events("blocked"):
+        session.defer("blocked", key)
+        out["decision"] = "block"
+        out["reason"] = _block_reason(broken, since)
+    if changed and (key := _set_key(changed)) not in session.events("told"):
+        session.defer("told", key)
+        out["systemMessage"] = _changed_message(changed, since)
+    return out or None
+
+
+def _block_reason(broken: Sequence[Impact], since: str) -> str:
+    head = (
+        f"stack-intel: the changes of this session broke {len(broken)} doc reference"
+        f"{'s' if len(broken) != 1 else ''}. Fix each, or tell the user why it stays:"
+    )
+    more = f"- … {{}} more: `stack-intel doc-impact --base {since[:12]}` lists them"
+    return _fit(head, [_finding(impact) for impact in broken], STOP_LINES, STOP_CHARS, more)
+
+
+def _changed_message(changed: Sequence[Impact], since: str) -> str:
+    from stack_intel.terminal import printable
+
+    places = ", ".join(dict.fromkeys(f"{impact.doc}:{impact.line}" for impact in changed))
+    noun = "reference" if len(changed) == 1 else "references"
+    tail = f" (`stack-intel doc-impact --base {since[:12]}`)"
+    text = f"stack-intel: {len(changed)} doc {noun} name code this session changed: {places}"
+    if len(text) + len(tail) > MESSAGE_CHARS:
+        text = text[: MESSAGE_CHARS - len(tail) - 1] + "…"
+    return printable(text + tail)
+
+
+def route_context(payload: dict[str, Any], root: Path, config: Config) -> dict[str, Any] | None:
+    if config.backend is None or config.frontend is None:
+        return None
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return None
+    field_name = {"Grep": "pattern", "Bash": "command"}.get(str(payload.get("tool_name")))
+    text = tool_input.get(field_name) if field_name else None
+    if not isinstance(text, str):
+        return None
+    paths = route_paths(text)
+    if not paths:
+        return None
+    from stack_intel import presenters, queries
+    from stack_intel.analysis_runtime import AnalysisRuntime
+    from stack_intel.config import ConfigFile
+    from stack_intel.terminal import printable
+
+    data = AnalysisRuntime(root, ConfigFile.locate(root), []).get_routes()
+    blocks = []
+    for path in paths:
+        result = queries.route_match(data, path=path, handler=None, frontend_func=None, match="exact", limit=3)
+        if isinstance(result, queries.RouteMatches):
+            blocks.append(presenters.route_match(result, budget=ROUTE_CHARS).text)
+    if not blocks:
+        return None
+    lines = ["stack-intel route_match:", *(line for block in blocks for line in block.splitlines())]
+    text = "\n".join(printable(line) for line in lines)[:ROUTE_CHARS]
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text}}
+
+
+def route_paths(text: str) -> list[str]:
+    """The URL paths a search names, regex escapes removed, at most three."""
+    found: list[str] = []
+    for match in _ROUTE_PATH_RE.finditer(text.replace("\\", "")):
+        path = match.group(0).rstrip(".")
+        literals = [s for s in path.split("/") if s and not s.startswith(("{", ":"))]
+        if (len(path.split("/")) > 2 or any(len(s) >= 3 for s in literals)) and path not in found:
+            found.append(path)
+    return found[:3]

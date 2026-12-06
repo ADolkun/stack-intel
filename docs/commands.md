@@ -1,6 +1,6 @@
 # Commands
 
-Every command takes `--repo-root PATH` (default: the git work tree containing the current directory) and `--config PATH` (default: `<repo-root>/.stack-intel/config.toml`), except `setup`, which needs neither.
+Every command takes `--repo-root PATH` (default: the git work tree containing the current directory) and `--config PATH` (default: `<repo-root>/.stack-intel/config.toml`), except `setup`, which needs neither, and `hook`, which reads its repository from the hook's input.
 
 | Command | Does | Exit codes |
 | --- | --- | --- |
@@ -10,6 +10,7 @@ Every command takes `--repo-root PATH` (default: the git work tree containing th
 | `doc-check [--json] [--files PATH …]` | Check the [docs](docs-check.md) and the agent instruction files against the code. Without `[docs]` it checks the agent files only. With `--files`, only the named docs and agent files. | 0 no findings, 1 findings, 2 could not run, incomplete, or nothing to check |
 | `doc-impact [--base REV \| --staged] [--json] [--format text\|markdown] [--fail-on-broken]` | List the docs and agent-file references a change touches, `broken` or `changed`; see [Docs impact](docs-check.md#docs-impact). Silent when the change touches none; with no default config file it prints a note and exits 0. | 0, 1 `--fail-on-broken` and a broken impact, 2 usage error, or a `--config` that does not exist |
 | `doc-sync [DOC …] [--check]` | Write what stack-intel generates: the [generated regions](docs-check.md#generated-regions) of the docs in scope and of the agent instruction files, and the two [agent cards](agents.md#the-agent-cards). See [`doc-sync`](#doc-sync). | 0 current or written, 1 `--check` found something stale, 2 a target was refused or it could not run |
+| `hook (session-start \| post-edit \| stop \| route-context --experimental)` | The [Claude Code hooks](agents.md#claude-code-hooks): read the hook's JSON on standard input and print nothing, or the JSON Claude Code reads. | always 0 |
 | `verify [CHECK …]` | Check the analyzers against each other and against the source; see [Verification](verification.md). Its `library-capture` check starts the app. A check whose tables the config lacks is skipped. | 0 passed, 1 a check failed, 2 a check could not run, or every check was skipped |
 | `summary` | Markdown counts and coverage of the analysis, one table per analyzer. A section whose tables the config lacks prints `Skipped`. | 0, 1 a section failed |
 | `runtime-check [--python PYTHON] [--set K=V …] [--env-file FILE]` | Compare the static route analysis with the running app. Needs `[backend]`. | 0, 1 unexplained difference, 2 could not run or no `[backend]` |
