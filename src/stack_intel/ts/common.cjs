@@ -158,8 +158,9 @@ function callerName(ts, fn) {
   return place === undefined ? undefined : place.name;
 }
 
-// `callerName` and the node that spells it: the identifier, the property or
-// method name, the member an assignment sets; null for `export default`.
+// `callerName` and the node that declares it: the identifier, the property or
+// method name; null for an assignment and for `export default`, which declare
+// no name the checker can take as a definition.
 function callerPlace(ts, fn) {
   const own = readmeFunctionNode(ts, fn);
   if (own !== undefined) return { name: own.text, node: own };
@@ -185,7 +186,7 @@ function assignedPlace(ts, fn) {
     return { name: p.name.getText(), node: p.name };
   }
   if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.right === c) {
-    return { name: p.left.getText(), node: ts.isPropertyAccessExpression(p.left) ? p.left.name : p.left };
+    return { name: p.left.getText(), node: null };
   }
   if (ts.isExportAssignment(p)) return { name: "default", node: null };
   return undefined;

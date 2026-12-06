@@ -523,19 +523,22 @@ def route_match(
             limit=limit,
             conditions=_conditions(data),
         )
-        found = _consumers(result, data) if consumers else None
-        body = presenters.route_match(result, budget=_budget("route_match", limit), consumers=found)
+        budget = _budget("route_match", limit)
+        found = _consumers(result, data, budget) if consumers else None
+        body = presenters.route_match(result, budget=budget, consumers=found)
         return _respond(body, output_format, data)
 
     return _run("route_match", output_format, body)
 
 
-def _consumers(result: queries.RouteMatchResult, data: Mapping[str, Any]) -> queries.Consumers:
-    """Who uses the functions around the pairs the reply shows: one `nav` request for all."""
+def _consumers(result: queries.RouteMatchResult, data: Mapping[str, Any], budget: int | None) -> queries.Consumers:
+    """Who uses the functions around the pairs that fit the reply: one `nav` request for all."""
     if (diag := queries.frontend_unavailable_diagnostic(data)) is not None:
         why = queries.frontend_problem_text(diag)
         return queries.Consumers(not_checked=f"consumers need the TypeScript helper ({why})")
-    plan, wanted = queries.consumers_plan(result, data, _conditions(data))
+    plan = queries.consumers_plan(result, data, _conditions(data))
+    wanted, fits = presenters.followed_functions(result, plan, budget)
+    plan = dataclasses.replace(plan, fits=fits)
     if not wanted:
         return plan
     from stack_intel import nav_ts

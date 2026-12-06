@@ -308,14 +308,14 @@ def test_a_route_decorators_dependencies_are_route_handler_sites(repo: Path) -> 
 def test_a_module_level_alias_is_its_own_group(repo: Path) -> None:
     aliased = MAIN_PY.replace(
         "items = APIRouter(",
-        "_read = current_space\nitems = APIRouter(",
-    ).replace("def export_notes():", "def export_notes(space=Depends(_read)):")
+        "_space = current_space\nitems = APIRouter(",
+    ).replace("def export_notes():", "def export_notes(space=Depends(_space)):")
     write(repo / "api" / "app" / "main.py", aliased)
     text = refs("current_space")
     assert "  route handlers: 2 sites, 2 routes\n" in text
-    assert "  aliases: _read api/app/main.py:7 (1 route of its file)\n" in text
+    assert "  aliases: _space api/app/main.py:7 (1 route of its file)\n" in text
     found = j(refs("current_space", output_format="json"))["framework"]["dependencies"][0]
-    assert found["aliases"] == [{"alias": "_read", "file": "api/app/main.py", "line": 7, "routes": 1}]
+    assert found["aliases"] == [{"alias": "_space", "file": "api/app/main.py", "line": 7, "routes": 1}]
 
 
 def test_an_annotated_alias_is_where_its_routes_use_it_and_a_use_inside_the_dependency_is_in_no_group(
@@ -718,10 +718,10 @@ def test_one_nav_request_per_route_match_call(repo: Path, monkeypatch: pytest.Mo
 def test_consumers_follow_at_most_ten_functions(repo: Path) -> None:
     many = "".join(f'export const call{i} = () => api.get("/items");\n' for i in range(12))
     write(repo / "web" / "lib" / "many.ts", 'import { api } from "./client";\n' + many)
-    found = j(mcp_server.route_match(path="/api/items", consumers=True, output_format="json"))
+    found = j(mcp_server.route_match(path="/api/items", consumers=True, limit=None, output_format="json"))
     assert found["consumers"]["followed"] == queries.CONSUMER_WRAPPERS
     assert len(found["consumers"]["wrappers"]) == queries.CONSUMER_WRAPPERS
-    text = mcp_server.route_match(path="/api/items", consumers=True)
+    text = mcp_server.route_match(path="/api/items", consumers=True, limit=None)
     assert text.count("  Used by:  ") == 10
     assert text.endswith(
         "Used by: followed for the first 10 functions the pairs name; 3 more pairs not followed; "
@@ -734,13 +734,94 @@ def test_the_cap_counts_the_functions_of_earlier_pairs_too(repo: Path, monkeypat
     write(repo / "web" / "lib" / "many.ts", 'import { api } from "./client";\n' + many)
     mcp_server._runtime().get_routes()
     made = nav_requests(monkeypatch)
-    text = mcp_server.route_match(path="/api/items/copy-month", consumers=True)
+    text = mcp_server.route_match(path="/api/items/copy-month", consumers=True, limit=None)
     assert len(made[0]["batch"]) == queries.CONSUMER_WRAPPERS
-    found = j(mcp_server.route_match(path="/api/items/copy-month", consumers=True, output_format="json"))
-    assert (found["consumers"]["followed"], len(found["consumers"]["earlier_matches"])) == (10, 13)
-    assert len(text) <= 3_000
     assert text.count("  Used by:  ") == 10
-    assert text.endswith("… 3 more possible pairs; narrow with path, handler or frontend_func")
+    assert "; 3 more pairs not followed;" in text
+
+
+def test_only_the_functions_of_the_pairs_that_fit_are_followed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    many = "".join(f"export const act{i} = (x: string) => api.post(`/items/${{x}}`);\n" for i in range(12))
+    write(repo / "web" / "lib" / "many.ts", 'import { api } from "./client";\n' + many)
+    mcp_server._runtime().get_routes()
+    made = nav_requests(monkeypatch)
+    text = mcp_server.route_match(path="/api/items/copy-month", consumers=True)
+    followed = len(made[0]["batch"])
+    assert 0 < followed < queries.CONSUMER_WRAPPERS
+    assert len(text) <= 3_000
+    assert text.count("  Used by:  ") == followed
+    shown = text.count("\nPOST /api/items/copy-month  (possible: hole_on_literal)\n")
+    assert (shown, "not followed" in text) == (followed, False)
+    assert text.endswith(f"\n… {13 - shown} more possible pairs; narrow with path, handler or frontend_func")
+    found = j(mcp_server.route_match(path="/api/items/copy-month", consumers=True, output_format="json"))
+    assert (found["consumers"]["followed"], len(found["consumers"]["earlier_matches"])) == (followed, 13)
+
+
+def test_a_function_assigned_to_a_member_is_not_followed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write(
+        repo / "web" / "lib" / "more.ts",
+        'import { api } from "./client";\n'
+        "export const host: { list?: () => unknown } = {};\n"
+        'host.list = () => api.get("/notes/export");\n',
+    )
+    mcp_server._runtime().get_routes()
+    made = nav_requests(monkeypatch)
+    text = mcp_server.route_match(path="/api/notes/export", consumers=True)
+    assert "  Used by:  not followed: the function is assigned to a member, which the checker cannot name" in text
+    assert made == []
+
+
+def test_a_function_assigned_to_a_member_in_checked_javascript_is_not_followed(repo: Path) -> None:
+    write(
+        repo / "web" / "tsconfig.json",
+        '{"compilerOptions": {"strict": true, "noEmit": true, "target": "es2022", "allowJs": true, "checkJs": true}}\n',
+    )
+    write(
+        repo / "web" / "lib" / "more.js",
+        'import { api } from "./client";\nexport const client = {};\nclient.list = () => api.get("/notes/export");\n',
+    )
+    text = mcp_server.route_match(path="/api/notes/export", consumers=True)
+    assert "list()  [web/lib/more.js:3] via api\n" in text
+    assert "  Used by:  not followed: the function is assigned to a member, which the checker cannot name" in text
+
+
+def test_a_used_by_line_names_fewer_callers_rather_than_pass_its_length() -> None:
+    from types import SimpleNamespace
+
+    from stack_intel import presenters
+
+    wrapper = queries.Wrapper("list", "web/lib/api.ts", 3, 14)
+    callers = [nav.Caller(f"caller{i}", "web/pages/" + "p" * 40 + f"{i}.ts", 1, (2,)) for i in range(4)]
+    answer = SimpleNamespace(
+        status="proven",
+        sites=tuple(nav.Site(c.file, 2, 1) for c in callers),
+        callers=tuple(callers),
+        residual_count=lambda status: 1 if status == "not_proven" else 0,
+    )
+
+    class Holding(queries.Consumers):
+        def holder(self, m: Any) -> queries.Wrapper:
+            return wrapper
+
+    line, left_out = presenters._used_by({}, Holding(answers={wrapper: answer}))
+    assert line is not None and not left_out
+    assert len(line) <= 200
+    assert line.startswith("  Used by:  4 sites in 4 files: caller0() ")
+    assert ", … 3 more callers; 1 more site not proven (symbol_refs" in line
+    failed = SimpleNamespace(status="not_proven", cause="engine_failed", detail="d" * 200, fix="f" * 400)
+    line, _ = presenters._used_by({}, Holding(answers={wrapper: failed}))
+    assert line is not None and len(line) == 200
+
+
+def test_only_the_functions_of_the_matches_that_fit_are_followed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    many = "".join(f'export const call{i} = () => api.get("/items");\n' for i in range(12))
+    write(repo / "web" / "lib" / "many.ts", 'import { api } from "./client";\n' + many)
+    mcp_server._runtime().get_routes()
+    made = nav_requests(monkeypatch)
+    text = mcp_server.route_match(path="/api/items", consumers=True)
+    assert 0 < len(made[0]["batch"]) < queries.CONSUMER_WRAPPERS
+    assert text.count("  Used by:  ") == text.count("\nGET /api/items\n") + 1 == len(made[0]["batch"])
+    assert "not followed" not in text
 
 
 # ── What stays as it was ─────────────────────────────────────────────────

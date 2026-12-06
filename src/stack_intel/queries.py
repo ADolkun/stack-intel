@@ -1584,7 +1584,7 @@ class DependencyLines:
     """A dependency target and its proven sites by what they are: in a route handler's ``Depends`` or
     its decorator's ``dependencies=[…]`` (the DI model's direct and route-decorator uses), in the
     signature of a dependency that has it as a sub-dependency (each with the sites in it), in a
-    router or app ``dependencies=[…]`` list, or a module-level alias (``_read = target``, with the
+    router or app ``dependencies=[…]`` list, or a module-level alias (``_space = target``, with the
     routes of its file that use it through the alias)."""
 
     guarded: Guarded
@@ -1775,7 +1775,11 @@ class CallIndex:
         if not function:
             return "the call is not inside a named function"
         if line is None or column is None:
-            return "the function's name is not written in the source (`export default`)"
+            if function == "default":
+                return "the function's name is not written in the source (`export default`)"
+            if "." in function or "[" in function:
+                return "the function is assigned to a member, which the checker cannot name"
+            return "the function is assigned to a name declared elsewhere, which the checker cannot name"
         return Wrapper(function, file, line, column)
 
 
@@ -1910,27 +1914,20 @@ class Consumers:
     calls: CallIndex | None = None
     answers: Mapping[Wrapper, Any] = field(default_factory=dict)
     not_checked: str | None = None
+    # How many pairs and earlier pairs the reply shows, decided before following (`presenters.followed_functions`).
+    fits: tuple[int, int] | None = None
 
     def holder(self, m: Mapping) -> Wrapper | str | None:
         return None if self.calls is None else self.calls.holder(m)
 
 
-def consumers_plan(
-    result: RouteMatchResult, data: Mapping, conditions: Conditions | None = None
-) -> tuple[Consumers, list[Wrapper]]:
-    """The consumers of ``result`` before any is followed, and the functions to follow."""
+def consumers_plan(result: RouteMatchResult, data: Mapping, conditions: Conditions | None = None) -> Consumers:
+    """The consumers of ``result`` before any function is followed."""
     query = getattr(result, "query", None)
     if query is None:
-        return Consumers(), []
-    calls = CallIndex(data)
+        return Consumers()
     earlier = [m for m in data["earlier_matches"] if _pair_matches(m, query)]
     rows = _backend_rows(data, (m["backend"] for m in earlier))
     files = {m["frontend"]["file"] for m in earlier}
     relevance = scoped(data, route_scope(data, {ROUTE}, rows, files, [b["path"] for b in rows]), conditions)
-    shown = list(result.matches.items) if isinstance(result, RouteMatches) else []
-    wanted: list[Wrapper] = []
-    for m in [*shown, *earlier]:
-        held = calls.holder(m)
-        if isinstance(held, Wrapper) and held not in wanted and len(wanted) < CONSUMER_WRAPPERS:
-            wanted.append(held)
-    return Consumers(tuple(earlier), relevance, calls), wanted
+    return Consumers(tuple(earlier), relevance, CallIndex(data))

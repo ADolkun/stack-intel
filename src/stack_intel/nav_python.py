@@ -1126,7 +1126,7 @@ def enclosing_definitions(root: Path, sites: Iterable[nav.Site]) -> dict[tuple[s
 
 
 def _bindings(tree: ast.Module, lines: Sequence[str]) -> dict[tuple[int, int], str]:
-    """For each one-line name or attribute assigned to a single name (``_read = deps.current``), where
+    """For each one-line name or attribute assigned to a single name (``_space = deps.current``), where
     its last name is written (line, column in code points) and the name it is assigned to."""
     out: dict[tuple[int, int], str] = {}
     for node in ast.walk(tree):

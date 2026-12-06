@@ -13,7 +13,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePath
 from typing import Any
@@ -701,7 +701,7 @@ def route_match(
     if consumers is None:
         return body
     if not isinstance(result, queries.RouteMatches):
-        tail = _consumer_tail(consumers, budget, len(body.text))
+        tail, _ = _consumer_tail(consumers, lambda m: _used_by(m, consumers), budget, len(body.text))
         if not consumers.earlier and consumers.not_checked is None:
             tail.insert(0, "Consumers: no matched frontend call in this answer to follow.")
         payload = {**body.payload, "consumers": _consumers_payload(consumers)}
@@ -921,24 +921,12 @@ def _match_block(m: Mapping[str, Any], relevance: queries.Relevance) -> str:
 
 def _route_matches(result: queries.RouteMatches, budget: int | None, consumers: queries.Consumers | None) -> Body:
     matches = result.matches
-    blocks = [_match_block(m, result.relevance) for m in matches.items]
-    unfollowed = 0
-    if consumers is not None:
-        for i, m in enumerate(matches.items):
-            line, left_out = _used_by(m, consumers)
-            blocks[i] += f"\n{line}" if line else ""
-            unfollowed += left_out
-        reserve = _consumer_tail(consumers, 0, 0, unfollowed)
-        shown = fit_rows(blocks, budget, sum(len(line) + 1 for line in reserve))
-        unfollowed = sum(_used_by(m, consumers)[1] for m in matches.items[: len(shown)])
+    if consumers is None:
+        lines = list(fit_rows([_match_block(m, result.relevance) for m in matches.items], budget))
+        if len(lines) < matches.total:
+            lines.append(omitted_note(len(lines), matches.total, "matches", narrow_with=_ROUTE_NARROW))
     else:
-        shown = fit_rows(blocks, budget)
-    lines = list(shown)
-    if len(shown) < matches.total:
-        lines.append(omitted_note(len(shown), matches.total, "matches", narrow_with=_ROUTE_NARROW))
-    if consumers is not None:
-        if tail := _consumer_tail(consumers, budget, sum(len(line) + 1 for line in lines), unfollowed):
-            lines.extend(["", *tail])
+        lines, _, _ = _matches_layout(result, budget, consumers, lambda m: _used_by(m, consumers))
     payload = _route_query_payload(
         result.query,
         matches=matches.items,
@@ -951,14 +939,79 @@ def _route_matches(result: queries.RouteMatches, budget: int | None, consumers: 
     return Body("\n".join(lines), payload, relevance=result.relevance)
 
 
+# A pair's `Used by` line, or None; whether the cap on followed functions left the pair out.
+UsedBy = Callable[[Mapping[str, Any]], tuple[str | None, bool]]
+
+
+def _matches_layout(
+    result: queries.RouteMatches, budget: int | None, consumers: queries.Consumers, used_by: UsedBy
+) -> tuple[list[str], int, int]:
+    """(the lines of a `route_match consumers=true` answer with pairs, how many of its pairs are shown,
+    how many of its earlier pairs)."""
+    matches = result.matches
+    blocks = [_match_block(m, result.relevance) for m in matches.items]
+    unfollowed = 0
+    for i, m in enumerate(matches.items):
+        line, left_out = used_by(m)
+        blocks[i] += f"\n{line}" if line else ""
+        unfollowed += left_out
+    reserve, _ = _consumer_tail(consumers, used_by, 0, 0, unfollowed)
+    shown = fit_rows(blocks, budget, sum(len(line) + 1 for line in reserve))
+    if consumers.fits is not None:
+        shown = shown[: consumers.fits[0]]
+    unfollowed = sum(used_by(m)[1] for m in matches.items[: len(shown)])
+    lines = list(shown)
+    if len(shown) < matches.total:
+        lines.append(omitted_note(len(shown), matches.total, "matches", narrow_with=_ROUTE_NARROW))
+    tail, taken = _consumer_tail(consumers, used_by, budget, sum(len(line) + 1 for line in lines), unfollowed)
+    if tail:
+        lines.extend(["", *tail])
+    return lines, len(shown), taken
+
+
+def followed_functions(
+    result: queries.RouteMatchResult, consumers: queries.Consumers, budget: int | None
+) -> tuple[list[queries.Wrapper], tuple[int, int]]:
+    """(the functions `route_match consumers=true` follows: those of the pairs and earlier pairs that
+    fit the reply, at most `queries.CONSUMER_WRAPPERS`, in order; how many pairs and earlier pairs fit).
+    Each followed pair's `Used by` line is fitted as if it took `_USED_BY_CHARS`, the most it can, so
+    that the reply shows these rows whatever the lines say."""
+    order: list[queries.Wrapper] = []
+
+    def planned(m: Mapping[str, Any]) -> tuple[str | None, bool]:
+        held = consumers.holder(m)
+        if isinstance(held, str):
+            return f"  Used by:  not followed: {held}", False
+        if held is None:
+            return None, False
+        if held not in order and len(order) < queries.CONSUMER_WRAPPERS:
+            order.append(held)
+        return ("x" * _USED_BY_CHARS, False) if held in order else (None, True)
+
+    shown = 0
+    if isinstance(result, queries.RouteMatches):
+        _, shown, taken = _matches_layout(result, budget, consumers, planned)
+        rows = [*result.matches.items[:shown], *consumers.earlier[:taken]]
+    else:
+        _, taken = _consumer_tail(consumers, planned, budget, len(route_match(result, budget=budget).text))
+        rows = list(consumers.earlier[:taken])
+    wanted: list[queries.Wrapper] = []
+    for m in rows:
+        held = consumers.holder(m)
+        if isinstance(held, queries.Wrapper) and held in order and held not in wanted:
+            wanted.append(held)
+    return wanted, (shown, taken)
+
+
 _CONSUMER_CALLERS = 3
 _CONSUMER_DETAIL_CHARS = 160
+_USED_BY_CHARS = 200
 
 
 def _used_by(m: Mapping[str, Any], consumers: queries.Consumers) -> tuple[str | None, bool]:
     """(`  Used by:  N sites in M files: caller() file:line, …` for the function that holds a pair's
-    call, from its proven sites only, or None when it was not followed; whether it was left out for
-    `queries.CONSUMER_WRAPPERS`)."""
+    call, from its proven sites only, at most `_USED_BY_CHARS` (fewer callers are named to fit), or
+    None when it was not followed; whether the cap on followed functions left it out)."""
     held = consumers.holder(m)
     if held is None:
         return None, False
@@ -969,19 +1022,22 @@ def _used_by(m: Mapping[str, Any], consumers: queries.Consumers) -> tuple[str | 
         return None, consumers.not_checked is None
     if answer.status != "proven":
         detail = _short_text(f"{answer.cause}: {answer.detail}", _CONSUMER_DETAIL_CHARS)
-        return f"  Used by:  not checked: {detail}. Fix: {answer.fix}", False
+        return _short_text(f"  Used by:  not checked: {detail}. Fix: {answer.fix}", _USED_BY_CHARS), False
     used = [site for site in answer.sites if site.role != "imports"]
     callers = sorted(answer.callers, key=lambda c: (is_test_path(c.file), c.file, c.line, c.name))
-    named = ", ".join(f"{c.name}() {c.file}:{c.lines[0]}" for c in callers[:_CONSUMER_CALLERS])
-    if len(callers) > _CONSUMER_CALLERS:
-        named += f", … {_plural(len(callers) - _CONSUMER_CALLERS, 'more caller')}"
-    text = f"  Used by:  {_plural(len(used), 'site')} in {_plural(len({s.file for s in used}), 'file')}"
-    if named:
-        text += f": {named}"
+    head = f"  Used by:  {_plural(len(used), 'site')} in {_plural(len({s.file for s in used}), 'file')}"
     unproven = answer.residual_count("not_proven") + answer.residual_count("not_checked")
+    rest = ""
     if unproven:
-        text += f'; {_plural(unproven, "more site")} not proven (symbol_refs "{held.function}" at="{held.file}:{held.line}")'
-    return text, False
+        rest = f'; {_plural(unproven, "more site")} not proven (symbol_refs "{held.function}" at="{held.file}:{held.line}")'
+    texts = []
+    for count in range(min(len(callers), _CONSUMER_CALLERS), -1, -1):
+        named = ", ".join(f"{c.name}() {c.file}:{c.lines[0]}" for c in callers[:count])
+        if len(callers) > count:
+            named += f"{', ' if count else ''}… {_plural(len(callers) - count, 'more caller')}"
+        texts.append(f"{head}: {named}{rest}" if named else f"{head}{rest}")
+    fitting = next((text for text in texts if len(text) <= _USED_BY_CHARS), texts[-1])
+    return _short_text(fitting, _USED_BY_CHARS), False
 
 
 def _short_text(text: str, limit: int) -> str:
@@ -992,24 +1048,27 @@ def _short_text(text: str, limit: int) -> str:
 _EARLIER_HEAD = "Possible callers of a route their call reaches when a hole holds the route's literal segment:"
 
 
-def _consumer_tail(consumers: queries.Consumers, budget: int | None, used: int, unfollowed: int = 0) -> list[str]:
-    """The lines after the matches: the earlier pairs that fit in what ``budget`` leaves once ``used``
-    characters are spent, then why functions were not followed. ``unfollowed``: the shown matches
-    whose function the cap left out. With no room, the reserve the lines need at least."""
+def _consumer_tail(
+    consumers: queries.Consumers, used_by: UsedBy, budget: int | None, used: int, unfollowed: int = 0
+) -> tuple[list[str], int]:
+    """(the lines after the matches: the earlier pairs that fit in what ``budget`` leaves once ``used``
+    characters are spent, then why functions were not followed; how many earlier pairs are shown).
+    ``unfollowed``: the shown matches whose function the cap left out. With no room, the lines are
+    the reserve they need at least."""
     rows: list[tuple[str, bool]] = []
     for m in consumers.earlier:
-        line, left_out = _used_by(m, consumers)
+        line, left_out = used_by(m)
         block = _match_block({**m, "confidence": "possible"}, consumers.relevance)
         rows.append((f"{block}\n{line}" if line else block, left_out))
     closing = _consumer_closing(consumers, unfollowed + sum(left_out for _, left_out in rows))
     if not rows:
-        return closing
+        return closing, 0
     more = f"… {_plural(len(rows), 'more possible pair')}; narrow with {_ROUTE_NARROW}"
     room = None
     if budget is not None:
         room = budget - _REPLY_RESERVE - used - sum(len(line) + 1 for line in [_EARLIER_HEAD, more, *closing])
     taken: list[tuple[str, bool]] = []
-    for text, left_out in rows:
+    for text, left_out in rows[: None if consumers.fits is None else consumers.fits[1]]:
         if room is not None:
             room -= len(text) + 1
             if room < 0:
@@ -1017,11 +1076,11 @@ def _consumer_tail(consumers: queries.Consumers, budget: int | None, used: int, 
         taken.append((text, left_out))
     closing = _consumer_closing(consumers, unfollowed + sum(left_out for _, left_out in taken))
     if not taken:
-        return [f"{_EARLIER_HEAD} {_plural(len(rows), 'pair')}, not shown; narrow with {_ROUTE_NARROW}", *closing]
+        return [f"{_EARLIER_HEAD} {_plural(len(rows), 'pair')}, not shown; narrow with {_ROUTE_NARROW}", *closing], 0
     lines = [_EARLIER_HEAD, *(text for text, _ in taken)]
     if len(taken) < len(rows):
         lines.append(f"… {_plural(len(rows) - len(taken), 'more possible pair')}; narrow with {_ROUTE_NARROW}")
-    return [*lines, *closing]
+    return [*lines, *closing], len(taken)
 
 
 def _consumer_closing(consumers: queries.Consumers, unfollowed: int) -> list[str]:
