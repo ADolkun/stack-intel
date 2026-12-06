@@ -28,7 +28,18 @@ from fixture_repo import hermetic_git
 from processes import alive
 from test_helper_async import PIDS_ENV, _assert_compilers_gone, _compiler_pids, _wrapped_typescript
 
-from stack_intel import agent_card, cli, fact_store, nav, nav_python, nav_ts, presenters, queries, ts_bridge
+from stack_intel import (
+    agent_card,
+    cli,
+    fact_store,
+    nav,
+    nav_python,
+    nav_ts,
+    presenters,
+    provision,
+    queries,
+    ts_bridge,
+)
 from stack_intel import server as mcp_server
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile
@@ -1204,9 +1215,13 @@ def test_two_bodies_the_checker_merged_are_two_definitions(fresh: Callable[..., 
     assert both.status == "ambiguous" and [c.file for c in both.candidates] == ["src/page-a.js", "src/page-b.js"]
     answer = ask("init", view="callers", at="src/page-a.js:1")
     assert answer.status == "proven" and answer.sites == () and answer.callers == ()
-    assert residual(answer, "not_proven", "several_definitions") == [("src/page-a.js", 2, 1), ("src/page-b.js", 2, 1)]
-    assert residual(answer, "other_definition", "another_definition") == [("src/page-b.js", 1, 10)]
-    assert answer.residuals[1].owners == (("init src/page-b.js:1", 1),) and nav.counts_add_up(answer)
+    # The other script's function is a declaration of the one global binding, which either may hold.
+    assert residual(answer, "not_proven", "several_definitions") == [
+        ("src/page-a.js", 2, 1),
+        ("src/page-b.js", 1, 10),
+        ("src/page-b.js", 2, 1),
+    ]
+    assert answer.residuals[0].owners == () and nav.counts_add_up(answer)
     by_use = ask("init", at="src/page-b.js:2")
     assert by_use.status == "not_found" and "may be one of 2 definitions" in by_use.detail
     # `var` of two files: two definitions. `var` twice in one function: one binding, as the language has it.
@@ -1233,9 +1248,159 @@ def test_names_a_var_destructures_in_two_scripts_are_two_definitions(fresh: Call
     assert ask("init").status == "ambiguous"
     answer = ask("init", at="src/page-a.js:1")
     assert answer.status == "proven" and answer.sites == ()
-    assert residual(answer, "not_proven", "several_definitions") == [("src/page-a.js", 2, 1), ("src/page-b.js", 2, 1)]
-    assert ("src/page-b.js", 1, 7) in residual(answer, "other_definition", "another_definition")
+    assert residual(answer, "not_proven", "several_definitions") == [
+        ("src/page-a.js", 2, 1),
+        ("src/page-b.js", 1, 7),
+        ("src/page-b.js", 2, 1),
+    ]
     assert nav.counts_add_up(answer)
+
+
+GLOBALS = {
+    "var": ("var init = 1;\n", "var init = 2;\n"),
+    "function": ("function init() { return 1; }\n", "function init() { return 2; }\n"),
+    "const": ("const init = () => 1;\n", "const init = () => 2;\n"),
+    "let": ("let init = 1;\n", "let init = 2;\n"),
+    "class": ("class init {}\n", "class init {}\n"),
+}
+
+
+@pytest.mark.parametrize("kind", GLOBALS)
+@pytest.mark.parametrize("suffix", [".js", ".ts"])
+def test_a_name_two_scripts_declare_at_top_level_is_proven_nowhere(
+    fresh: Callable[..., Path], kind: str, suffix: str
+) -> None:
+    """Script files share one global scope: which declaration a use reads depends on the order they run in."""
+    first, second = GLOBALS[kind]
+    files = {
+        f"src/page-a{suffix}": first + "init;\n",
+        f"src/page-b{suffix}": second + "init;\n",
+        f"src/reader{suffix}": "export const read = () => init;\n",
+        f"src/own{suffix}": "const init = 3;\nexport const mine = init;\n",
+    }
+    ask = asker(fresh(files))
+    assert ask("init", file_hint="page").status == "ambiguous"
+    answer = ask("init", at=f"src/page-a{suffix}:1")
+    assert answer.status == "proven" and answer.sites == (), kind
+    assert answer.target is not None and (answer.target.file, answer.target.line) == (f"src/page-a{suffix}", 1)
+    # Every other site of the global, in the scripts and in a module that reads it, may be either.
+    assert residual(answer, "not_proven", "several_definitions") == [
+        (f"src/page-a{suffix}", 2, 1),
+        (f"src/page-b{suffix}", 1, second.index("init") + 1),
+        (f"src/page-b{suffix}", 2, 1),
+        (f"src/reader{suffix}", 1, 27),
+    ], kind
+    # A module's own `init` is another binding.
+    assert ("src/own" + suffix, 1, 7) in residual(answer, "other_definition", "another_definition")
+    assert nav.counts_add_up(answer) and not complete(answer)
+
+
+def test_a_script_declaration_no_other_script_repeats_is_proven(fresh: Callable[..., Path]) -> None:
+    """A `const` in a block or a function, and a module's own top-level `const`, are no globals."""
+    files = {
+        "src/page-a.js": "const init = () => 1;\ninit();\n",
+        "src/page-b.js": "init();\nfunction other() { const init = 2; return init; }\nif (other()) { const init = 3; }\n",
+        "src/mod.js": "export const init = 3;\ninit;\n",
+    }
+    ask = asker(fresh(files))
+    answer = ask("init", at="src/page-a.js:1")
+    assert places(answer.sites) == [("src/page-a.js", 2, 1), ("src/page-b.js", 1, 1)]
+    assert residual(answer, "not_proven", "several_definitions") == []
+    # Asked of the module, the scripts' global is another binding.
+    module = ask("init", at="src/mod.js:1")
+    assert (
+        places(module.sites) == [("src/mod.js", 2, 1)] and residual(module, "not_proven", "several_definitions") == []
+    )
+
+
+def test_a_var_and_a_function_of_one_name_in_one_scope_are_one_binding(fresh: Callable[..., Path]) -> None:
+    """The checker gives the two symbols of their own; the language one binding, whose value depends on order."""
+    files = {
+        "src/vars.js": "var W = 1; function W() {}\nW;\n",
+        "src/inner.js": "export function f() {\n  var Q = 1;\n  function Q() {}\n  return Q;\n}\n",
+    }
+    ask = asker(fresh(files))
+    for name, at, several in (
+        ("W", "src/vars.js:1", [("src/vars.js", 1, 21), ("src/vars.js", 2, 1)]),
+        ("Q", "src/inner.js:2", [("src/inner.js", 3, 12), ("src/inner.js", 4, 10)]),
+    ):
+        answer = ask(name, at=at)
+        assert answer.sites == () and residual(answer, "not_proven", "several_definitions") == several, name
+        assert residual(answer, "other_definition", "another_definition") == [] and nav.counts_add_up(answer)
+
+
+JSDOC = {
+    "tsconfig.json": SMALL["tsconfig.json"].replace('"allowJs": true', '"allowJs": true, "checkJs": true')
+    if isinstance(SMALL["tsconfig.json"], str)
+    else "",
+    "src/user.js": "/** @typedef {{ id: string }} User */\nexport const User = { parse(x) { return x; } };\n"
+    "/** @type {User} */\nexport const one = { id: '1' };\nUser.parse(1);\n",
+    "src/user-use.js": "import { User } from './user.js';\n/** @param {User} u */\n"
+    "export function f(u) { return User.parse(u); }\n",
+    "src/cb.js": "/** @callback Done @param {string} x @returns {void} */\nexport const Done = (x) => x;\n"
+    "/** @type {Done} */\nexport const d = Done;\n",
+    "src/kinds.js": "/** @enum {string} */\nexport const Kind = { A: 'a' };\n/** @type {Kind} */\n"
+    "export const k = Kind.A;\n",
+    "src/imported.js": "/** @import { User } from './user.js' */\nconst User = 1;\n/** @type {User} */\n"
+    "export const u = { id: String(User) };\n",
+}
+
+
+def test_a_jsdoc_type_merged_with_a_value_of_its_name_proves_only_what_the_asked_ones_references_list(
+    fresh: Callable[..., Path],
+) -> None:
+    ask = asker(fresh(JSDOC))
+    value = ask("User", at="src/user.js:2")
+    assert value.status == "proven", value.detail
+    assert places(value.sites) == [("src/user-use.js", 1, 10), ("src/user-use.js", 3, 31), ("src/user.js", 5, 1)]
+    # The type uses, the typedef, and the file where an `@import` of it meets a local of its name.
+    assert residual(value, "not_proven", "several_definitions") == [
+        ("src/imported.js", 1, 15),
+        ("src/imported.js", 2, 7),
+        ("src/imported.js", 3, 12),
+        ("src/imported.js", 4, 31),
+        ("src/user-use.js", 2, 13),
+        ("src/user.js", 1, 31),
+        ("src/user.js", 3, 12),
+    ]
+    typedef = ask("User", at="src/user.js:1")
+    assert places(typedef.sites) == [("src/user-use.js", 1, 10), ("src/user-use.js", 2, 13), ("src/user.js", 3, 12)]
+    assert ("src/user.js", 5, 1) in residual(typedef, "not_proven", "several_definitions")
+    callback = ask("Done", at="src/cb.js:2")
+    assert places(callback.sites) == [("src/cb.js", 4, 18)]
+    assert residual(callback, "not_proven", "several_definitions") == [("src/cb.js", 1, 15), ("src/cb.js", 3, 12)]
+    # `@enum` makes one declaration both a value and a type: nothing else shares the name.
+    kind = ask("Kind", at="src/kinds.js:2")
+    assert places(kind.sites) == [("src/kinds.js", 4, 18)] and reasons(kind) == {"unresolved": 1}
+    # An `@import` merged with a local of its name is a definition apart, as an import specifier is.
+    local = ask("User", at="src/imported.js:2")
+    assert local.sites == () and residual(local, "other_definition", "another_definition") == [
+        ("src/imported.js", 1, 15)
+    ]
+    assert residual(local, "not_proven", "several_definitions") == [
+        ("src/imported.js", 3, 12),
+        ("src/imported.js", 4, 31),
+    ]
+    assert nav.counts_add_up(local)
+
+
+@pytest.mark.parametrize("type_first", [True, False])
+def test_without_at_a_value_and_a_type_of_one_name_is_asked_as_the_value(
+    fresh: Callable[..., Path], type_first: bool
+) -> None:
+    kind, value = (
+        "export type Rev = { id: string };\n",
+        "export const Rev = { parse(x: unknown) { return x as Rev; } };\n",
+    )
+    files = {
+        "src/rev.ts": kind + value if type_first else value + kind,
+        "src/rev-use.ts": "import { Rev } from './rev';\nconst r: Rev = Rev.parse(1);\nexport { r };\n",
+    }
+    ask = asker(fresh(files))
+    answer = ask("Rev")
+    assert answer.target is not None and answer.target.kind == "const"
+    assert answer == ask("Rev", at=f"src/rev.ts:{2 if type_first else 1}")
+    assert ("src/rev-use.ts", 2, 16) in places(answer.sites)
 
 
 ZOD = {
@@ -1983,6 +2148,26 @@ def test_python_definitions_keep_the_note_when_typescripts_runtime_cannot_start(
     assert answer.status == "ambiguous" and [c.file for c in answer.candidates] == ["app/shop.py", "app/store.py"]
     (note,) = answer.unchecked
     assert note.startswith(f"TypeScript: {ts_bridge.NODE_ENV}=") and f"not checked: {note}" in text_of(answer)
+
+
+def test_the_command_installs_no_typescript_and_names_the_command_that_does(
+    fresh: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A first-use install runs past the deadline, so `refs` answers without it, Python's question included."""
+    root = fresh({"tool.py": "def pyonly():\n    return 1\n\n\npyonly()\n", "src/note.ts": "// pyonly\nexport {};\n"})
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "no-install-yet"))
+    monkeypatch.delenv(ts_bridge.TS_DIR_ENV, raising=False)
+    monkeypatch.delenv(provision.NO_AUTO_ENV, raising=False)
+    monkeypatch.setattr(provision, "_install", lambda *_arguments: pytest.fail("refs started an install"))
+    assert cli.main(["refs", "--repo-root", str(root), "pyonly", "--json"]) == 0
+    python = json.loads(capsys.readouterr().out)
+    assert python["status"] == "proven" and python["reference_count"] == 1
+    (note,) = python["unchecked"]
+    assert note.startswith("TypeScript: ") and "stack-intel setup" in note
+    assert cli.main(["refs", "--repo-root", str(root), "target", "--side", "frontend", "--json"]) == 0
+    typescript = json.loads(capsys.readouterr().out)
+    assert (typescript["status"], typescript["cause"]) == ("not_proven", "engine_unavailable")
+    assert "stack-intel setup" in typescript["fix"]
 
 
 def test_a_call_waits_for_another_analysis_no_longer_than_its_deadline(

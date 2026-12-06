@@ -16,6 +16,8 @@ holds what every engine's answer has in common:
 from __future__ import annotations
 
 import argparse
+import functools
+import os
 import re
 import sys
 from collections.abc import Iterable, Mapping, Sequence
@@ -304,7 +306,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace, context: Context) -> int:
     """Exit 0 for an answer, proven or not; 1 when the name is not found or ambiguous; 2 for a usage error."""
-    from stack_intel import presenters, queries
+    from stack_intel import presenters, provision, queries
     from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime
     from stack_intel.config import ConfigFile
     from stack_intel.terminal import printable
@@ -313,7 +315,13 @@ def run(args: argparse.Namespace, context: Context) -> int:
         print(printable(f"stack-intel: refs: --at {args.at!r} is not PATH:LINE"), file=sys.stderr)
         return 2
     view: View = "callers" if args.callers else "references"
-    runtime = AnalysisRuntime(context.repo_root, ConfigFile.locate(context.repo_root, args.config), [])
+    # A first-use install of TypeScript runs far past the deadline, so `refs` never starts one: without
+    # TypeScript a question answers as it does without a runtime, naming `stack-intel setup`.
+    environment = {**os.environ, provision.NO_AUTO_ENV: "1"}
+    find = functools.partial(provision.find_toolchain, env=environment)
+    runtime = AnalysisRuntime(
+        context.repo_root, ConfigFile.locate(context.repo_root, args.config), [], find_toolchain=find
+    )
     try:
         answer = runtime.symbol_refs(args.name, view=view, at=args.at, file_hint=args.file_hint, side=args.side)
     except AnalysisFailed as exc:

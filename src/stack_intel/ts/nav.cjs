@@ -238,6 +238,10 @@ function tables(ts) {
         ["EnumDeclaration", "enum"],
         ["InterfaceDeclaration", "type"],
         ["TypeAliasDeclaration", "type"],
+        // `@typedef` and `@callback` in JavaScript, under TypeScript 7's name and TypeScript 6's.
+        ["JSTypeAliasDeclaration", "type"],
+        ["JSDocTypedefTag", "type"],
+        ["JSDocCallbackTag", "type"],
         ["ModuleDeclaration", "namespace"],
       ]
         .filter(([kind]) => ts.SyntaxKind[kind] !== undefined)
@@ -251,6 +255,9 @@ function tables(ts) {
         ["ClassExpression", "class"],
         ["InterfaceDeclaration", "interface"],
         ["TypeAliasDeclaration", "type_alias"],
+        ["JSTypeAliasDeclaration", "type_alias"],
+        ["JSDocTypedefTag", "type_alias"],
+        ["JSDocCallbackTag", "type_alias"],
         ["EnumDeclaration", "enum"],
         ["EnumMember", "enum_member"],
         ["ModuleDeclaration", "namespace"],
@@ -266,7 +273,9 @@ function tables(ts) {
         ["PropertyAssignment", "property"],
         ["ShorthandPropertyAssignment", "property"],
         ["TypeParameter", "type_parameter"],
-      ].map(([name, label]) => [ts.SyntaxKind[name], label]),
+      ]
+        .filter(([name]) => ts.SyntaxKind[name] !== undefined)
+        .map(([name, label]) => [ts.SyntaxKind[name], label]),
     ),
   };
 }
@@ -720,6 +729,79 @@ function bodyOf(ts, t, declaration, key, id) {
   return null;
 }
 
+// The node whose scope the binding `nameNode` declares lives in: the function, namespace or file
+// around a `var` or a function declaration, the block or file around a `let`, `const` or class.
+// Null for any other declaration, and for an ambient one, which describes a binding and makes none.
+function bindingScope(ts, nameNode) {
+  let declaration = nameNode.parent;
+  if (!declaration || declaration.name !== nameNode) return null;
+  while (ts.isBindingElement(declaration)) declaration = declaration.parent.parent;
+  if ((declaration.flags & ts.NodeFlags.Ambient) !== 0) return null;
+  const functionScope = (node) => {
+    let up = node.parent;
+    while (!ts.isSourceFile(up) && !ts.isFunctionLike(up) && !ts.isModuleBlock(up) && !ts.isClassStaticBlockDeclaration(up)) {
+      up = up.parent;
+    }
+    return up;
+  };
+  if (ts.isVariableDeclaration(declaration)) {
+    const list = declaration.parent;
+    if ((list.flags & ts.NodeFlags.BlockScoped) === 0) return functionScope(declaration);
+    return ts.isVariableStatement(list.parent) ? list.parent.parent : list.parent;
+  }
+  if (ts.isFunctionDeclaration(declaration)) return functionScope(declaration);
+  if (ts.isClassDeclaration(declaration)) return declaration.parent;
+  return null;
+}
+
+// The declarations of the name that make one binding with the definition although the checker
+// gave them symbols of their own or kept them apart: the top-level declarations of every script
+// file, which share one global scope, and a `var` beside a function of the name in one scope. Which
+// of them a use reads depends on the order they run in, so when there are any, none of the name's
+// sites is proven. `{ keys, places }` (their declaration keys and name places), or null.
+async function sharedBinding(ts, t, projects, classifier, definition, scans, name) {
+  const read = scans.get(definition.key);
+  const asked = read ? findName(t, read.sf, definition.start, name) : null;
+  const scope = asked ? bindingScope(ts, asked) : null;
+  if (scope === null) return null;
+  const scripts = new Map();
+  const isScript = async (key, sf) => {
+    if (!scripts.has(key)) {
+      let script = false;
+      for (const entry of projects.holding(key)) script ||= !(await entry.project.checker.getSymbolAtLocation(sf));
+      scripts.set(key, script);
+    }
+    return scripts.get(key);
+  };
+  const global = ts.isSourceFile(scope) && (await isScript(definition.key, read.sf));
+  const binding = [];
+  for (const [key, { sf, scan }] of scans) {
+    for (const [start, node] of scan.names) {
+      if (key === definition.key && start === definition.start) continue;
+      const other = bindingScope(ts, node);
+      if (other === null) continue;
+      const shared = other === scope || (global && ts.isSourceFile(other) && key !== definition.key && (await isScript(key, sf)));
+      if (shared) binding.push({ key, start, node });
+    }
+  }
+  if (binding.length === 0) return null;
+  const entry = (key) => classifier.projectFor(key);
+  const own = await entry(definition.key).project.checker.getSymbolAtLocation(asked);
+  const ownKeys = own ? declarationKeys(own) : [];
+  const keys = new Set(ownKeys);
+  const places = new Set();
+  let split = false;
+  for (const found of binding) {
+    const symbol = await entry(found.key).project.checker.getSymbolAtLocation(found.node);
+    const theirs = symbol ? declarationKeys(symbol) : [];
+    split ||= !sameKeys(theirs, ownKeys) || found.key !== definition.key;
+    for (const declared of theirs) keys.add(declared);
+    places.add(placeKey(found.key, found.start));
+  }
+  // `var`s of one name in one scope are one declaration list of one symbol, as the language has it.
+  return split ? { keys, places } : null;
+}
+
 // The definitions `symbol` holds, each `{ keys, declared }`: the declaration keys that are one
 // definition, and its declarations in the repository as `describe` gives them (`spelled`: under
 // `name`). One, unless the symbol has two bodies (`bodyOf`): then one per body, and a declaration
@@ -873,10 +955,15 @@ async function findDefinition(ts, t, projects, request) {
     return { status: "ok", definition: spelled };
   }
   const groups = [];
-  const add = (definition, keys, candidate) => {
+  // Of one definition's declarations, a value is the one asked (`const X` beside `type X`),
+  // whichever is written first.
+  const add = (definition, keys, candidate, valued = false) => {
     const group = groups.find((seen) => sameKeys(seen.keys, keys));
-    if (group) group.candidates.push(candidate);
-    else groups.push({ keys, definition, candidates: [candidate] });
+    if (group === undefined) groups.push({ keys, definition, valued, candidates: [candidate] });
+    else {
+      group.candidates.push(candidate);
+      if (valued && !group.valued) Object.assign(group, { definition, valued });
+    }
   };
   if (request.targets.length > 0) {
     for (const [index, target] of request.targets.entries()) {
@@ -893,7 +980,8 @@ async function findDefinition(ts, t, projects, request) {
       definition.mocks = await mockedModule(ts, projects, at);
       const definitions = await definitionsOf(ts, t, projects, at.entry, at.symbol, name);
       const own = definitions.find((found) => holds(found, definition.key, definition.start));
-      add(definition, own ? own.keys : [placeKey(definition.key, definition.start)], index);
+      const valued = ["value", "class", "enum"].includes(t.meanings.get(at.node.parent.kind));
+      add(definition, own ? own.keys : [placeKey(definition.key, definition.start)], index, valued);
     }
     // A member of a module mock's factory stands in for the module's own, which is the definition.
     const real = groups.filter((group) => !groups.some((other) => other.definition.key === group.definition.mocks));
@@ -1038,6 +1126,7 @@ class Classifier {
     this.callerIndex = new Map();
     this.budget = request.maxSites;
     this.batches = 0;
+    this.shared = null;
   }
 
   // The widest project that holds the file, among those that hold the definition when one does.
@@ -1100,8 +1189,10 @@ class Classifier {
     // A value and a type of one name may be unrelated: of such a pair, only what the references
     // of the asked declaration list is its own, and the rest may be the other's.
     const asked = key === this.definition.key && start === this.definition.start;
+    const shared = asked ? null : this.shared;
+    if (shared && shared.places.has(place)) return { state: "touches" };
     const mine = asked || listed || !target.mixed ? "within" : "touches";
-    if (target.own.has(place)) return { state: mine };
+    if (target.own.has(place)) return { state: shared ? "touches" : mine };
     if (target.apart.has(place)) return { state: "apart", declared: target.apart.get(place) };
     const checker = entry.project.checker;
     const real = await resolved(this.ts, checker, symbol);
@@ -1109,6 +1200,7 @@ class Classifier {
     const touches = (keys) => keys.some((declared) => target.keys.has(declared));
     let all = [real.keys];
     if (!within(real.keys) && listed) all = [real.keys, ...(await this.roles(checker, node))];
+    if (shared && all.some((keys) => keys.some((declared) => shared.keys.has(declared)))) return { state: "touches" };
     if (all.some(within)) return { state: mine };
     if (all.some(touches)) return { state: "touches" };
     return real.keys.length === 0 ? { state: "none" } : { state: "other", symbol: real.symbol || symbol };
@@ -1429,6 +1521,7 @@ async function answer(ts, request, opened, clock) {
       else scans.set(key, { sf: trees[j], scan: scanFile(ts, t, trees[j], request.name, aliases.get(key) || [], clock) });
     }
   }
+  classifier.shared = await sharedBinding(ts, t, projects, classifier, definition, scans, request.name);
   done = 0;
   for (const key of keys) {
     done += 1;
