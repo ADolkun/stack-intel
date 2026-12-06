@@ -254,6 +254,22 @@ class Relevance:
         """``mounted only when FEATURE_X_ENABLED`` for a route on a conditional mount, else None."""
         return self.mounts.get(_row_key(row))
 
+    def joined(self, other: Relevance) -> Relevance:
+        """What two answers over the same analysis show together."""
+        if not other.limitations:
+            return self
+        if not self.limitations:
+            return other
+        every = (True,) * len(self.limitations)
+        mine = self.flags if len(self.flags) == len(self.limitations) else every
+        theirs = other.flags if len(other.flags) == len(other.limitations) else every
+        return Relevance(
+            self.limitations,
+            tuple(a or b for a, b in zip(mine, theirs, strict=True)),
+            {**other.mounts, **self.mounts},
+            {**other.phrases, **self.phrases},
+        )
+
 
 def _site_keys(row: Mapping) -> set[tuple[str, int]]:
     return {(site["file"], site["line"]) for site in row.get("mount_sites") or ()}
@@ -1545,44 +1561,46 @@ def sites_by_file(sites: Iterable[Any]) -> list[tuple[str, list[int]]]:
 # ── Framework lines: what a navigation answer's sites mean in the application ──
 
 PYTHON_SUFFIXES = (".py", ".pyi")
-# Rows of matched frontend calls whose wrappers `route_match consumers=true` follows.
-CONSUMER_ROWS = 10
+# The most functions around matched calls `route_match consumers=true` follows, earlier pairs included.
+CONSUMER_WRAPPERS = 10
 
 
 @dataclass(frozen=True)
 class Guarded:
-    """A dependency and the routes it guards, as `di_reverse` counts them."""
+    """A dependency and the routes it guards, as `di_reverse` counts them: ``via`` is its breakdown
+    of how the routes get the dependency (``direct``, ``route decorator``, ``router``, ``app``,
+    ``transitive``), sorted by label."""
 
     dep_id: str
     label: str
     file: str | None
     line: int | None
     routes: int
-    transitive: int
-
-    @property
-    def direct(self) -> int:
-        return self.routes - self.transitive
+    via: tuple[tuple[str, int], ...]
 
 
 @dataclass(frozen=True)
 class DependencyLines:
-    """A dependency target, and its proven sites grouped by the definition that holds them: route
-    handlers, dependencies that use it (each with the sites in it), and router or app
-    ``dependencies=[…]`` lists."""
+    """A dependency target and its proven sites by what they are: in a route handler's ``Depends`` or
+    its decorator's ``dependencies=[…]`` (the DI model's direct and route-decorator uses), in the
+    signature of a dependency that has it as a sub-dependency (each with the sites in it), in a
+    router or app ``dependencies=[…]`` list, or a module-level alias (``_read = target``, with the
+    routes of its file that use it through the alias)."""
 
     guarded: Guarded
     handler_sites: int
     handler_routes: int
     through: tuple[tuple[Guarded, int], ...]
     router_sites: tuple[tuple[str, int], ...]
+    aliases: tuple[tuple[str, str, int, int], ...] = ()
 
 
 @dataclass(frozen=True)
 class RouteLine:
-    """A route the target handles or calls. ``calls``: the matched frontend calls of a route the
-    target handles, None when they were not counted; ``earlier``: calls that may reach it only
-    because it is registered before the route they match exactly (`CompiledRoutes.readings`)."""
+    """A route the target handles or calls. ``calls``: the frontend calls matched exactly to a route
+    the target handles, None when they were not counted; ``more_possible``: the calls that may reach
+    it besides (possible pairs, and those a hole holding its literal sends to it,
+    `CompiledRoutes.readings`)."""
 
     method: str
     path: str
@@ -1592,7 +1610,7 @@ class RouteLine:
     mount: str | None = None
     possible: str | None = None
     calls: int | None = None
-    earlier: int = 0
+    more_possible: int = 0
 
 
 @dataclass(frozen=True)
@@ -1643,61 +1661,73 @@ def _guarded(di: Mapping, dep_id: str, labels: Mapping[str, str], conditions: Co
         info.get("file"),
         info.get("line"),
         group.route_count,
-        group.via_counts.get("transitive", 0),
+        tuple(sorted(group.via_counts.items())),
     )
     return guarded, usage.relevance
+
+
+_HANDLER_VIAS = ("direct", "route decorator")
+_LAYER_VIAS = ("router", "app")
 
 
 def _dependency_lines(
     di: Mapping,
     dep_id: str,
     sites: Sequence[Any],
-    enclosing: Mapping[tuple[str, int, int], tuple[int, ...]],
+    enclosing: Mapping[tuple[str, int, int], Any],
     conditions: Conditions,
 ) -> tuple[DependencyLines, Relevance]:
-    """``enclosing``: for a site (file, line, column), the `def` and `class` lines that hold it, the
-    innermost first; a site at module level has none, and a site of a file that was not read is absent."""
-    labels = dep_labels(di["dependency_functions"])
+    """``enclosing``: where each site (file, line, column) sits, a `nav.Enclosing`; a site of a file
+    that was not read is absent, and nothing is said about it."""
+    functions = di["dependency_functions"]
+    labels = dep_labels(functions)
     guarded, relevance = _guarded(di, dep_id, labels, conditions)
-    handlers: dict[tuple[str, int], list[tuple]] = {}
+    declared: dict[tuple[str, int], set[tuple]] = {}
+    layers: set[tuple[str, int]] = set()
+    aliased: dict[tuple[str, str], set[tuple]] = {}
     for r in di["routes"]:
-        handlers.setdefault((r["file"], r["line"]), []).append(_row_key(r))
+        for d in r["deps"]:
+            if d["id"] != dep_id:
+                continue
+            if d["via"] in _HANDLER_VIAS:
+                declared.setdefault((d["file"], d["line"]), set()).add(_row_key(r))
+            elif d["via"] in _LAYER_VIAS:
+                layers.add((d["file"], d["line"]))
+            if d.get("alias"):
+                aliased.setdefault((d["file"], d["alias"]), set()).add(_row_key(r))
     holders = {
         (info["file"], info["line"]): other
-        for other, info in di["dependency_functions"].items()
-        if info.get("file") and info.get("line") and other != dep_id
-    }
-    layers = {
-        (d["file"], d["line"])
-        for r in di["routes"]
-        for d in r["deps"]
-        if d["id"] == dep_id and d["via"] in ("router", "app")
+        for other, info in functions.items()
+        if info.get("file") and info.get("line") and dep_id in info.get("sub_deps", ())
     }
     handler_sites = 0
     handled: set[tuple] = set()
     through: dict[str, int] = {}
-    router_sites: list[tuple[str, int]] = []
+    router_sites: set[tuple[str, int]] = set()
+    aliases: set[tuple[str, str, int, int]] = set()
     for site in sites:
-        chain = enclosing.get((site.file, site.line, site.column))
-        if chain is None:
+        where = enclosing.get((site.file, site.line, site.column))
+        if where is None:
             continue
-        if not chain:
-            if (site.file, site.line) in layers:
-                router_sites.append((site.file, site.line))
-            continue
-        for line in chain:
-            if (site.file, line) in handlers:
-                handler_sites += 1
-                handled.update(handlers[site.file, line])
-                break
-            if (holder := holders.get((site.file, line))) is not None:
+        place = (site.file, site.line)
+        if place in declared:
+            handler_sites += 1
+            handled.update(declared[place])
+        elif not where.definitions:
+            if place in layers:
+                router_sites.add(place)
+            elif where.binds is not None and (using := aliased.get((site.file, where.binds))):
+                aliases.add((where.binds, site.file, site.line, len(using)))
+        elif where.header:
+            holder = next((h for line in where.definitions if (h := holders.get((site.file, line)))), None)
+            if holder is not None:
                 through[holder] = through.get(holder, 0) + 1
-                break
     via = [(_guarded(di, other, labels, conditions)[0], count) for other, count in through.items()]
     via.sort(key=lambda item: (-item[0].routes, item[0].label))
-    return DependencyLines(
-        guarded, handler_sites, len(handled), tuple(via), tuple(sorted(set(router_sites)))
-    ), relevance
+    lines = DependencyLines(
+        guarded, handler_sites, len(handled), tuple(via), tuple(sorted(router_sites)), tuple(sorted(aliases))
+    )
+    return lines, relevance
 
 
 def _frontend_problem(routes: Mapping) -> str | None:
@@ -1709,12 +1739,63 @@ def _same_route(a: Mapping, b: Mapping) -> bool:
     return (a["method"], a["path"], a["file"], a["line"]) == (b["method"], b["path"], b["file"], b["line"])
 
 
+@dataclass(frozen=True)
+class Wrapper:
+    """A frontend function that holds matched calls, by where its name is written."""
+
+    function: str
+    file: str
+    line: int
+    column: int
+
+
+class CallIndex:
+    """The frontend calls behind the routes JSON's pairs. A pair names its call by file, line, method
+    and path, so calls that share all four (`{ a: () => api.get("/x"), b: () => api.get("/x") }`)
+    are one pair's calls together."""
+
+    def __init__(self, routes: Mapping) -> None:
+        self._calls: dict[tuple, list[Mapping]] = {}
+        for c in routes["frontend_calls"]:
+            self._calls.setdefault((c["file"], c["line"], c["method"], c["path"]), []).append(c)
+
+    def _of(self, m: Mapping) -> list[Mapping]:
+        f = m["frontend"]
+        return self._calls.get((f["file"], f["line"], f["method"], f["path"]), [])
+
+    def keys(self, m: Mapping) -> set[tuple[str, int, int]]:
+        return {(c["file"], c["line"], c["column"]) for c in self._of(m)}
+
+    def holder(self, m: Mapping) -> Wrapper | str:
+        """The function that holds pair ``m``'s call, or why there is none to name."""
+        held = {(c["function"], c["file"], c.get("name_line"), c.get("name_column")) for c in self._of(m)}
+        if len(held) != 1:
+            return "calls in two functions share this line and path, so they cannot be told apart"
+        function, file, line, column = held.pop()
+        if not function:
+            return "the call is not inside a named function"
+        if line is None or column is None:
+            return "the function's name is not written in the source (`export default`)"
+        return Wrapper(function, file, line, column)
+
+
+def _holds(target: Any, m: Mapping, calls: CallIndex) -> bool:
+    """Whether the frontend call of pair ``m`` is in the body of ``target`` (a `nav.Target`): the
+    function that holds it has its name where the target's is."""
+    held = calls.holder(m)
+    return isinstance(held, Wrapper) and (held.file, held.line, held.column) == (
+        target.file,
+        target.line,
+        target.column,
+    )
+
+
 def framework(
     answer: Any,
     *,
     di: Model,
     routes: Model,
-    enclosing: Mapping[tuple[str, int, int], tuple[int, ...]],
+    enclosing: Mapping[tuple[str, int, int], Any],
     conditions: Conditions,
 ) -> Framework:
     """The framework lines of ``answer``, a proven `nav.NavAnswer`: for a Python target the DI model
@@ -1745,12 +1826,18 @@ def framework(
             unread = routes if isinstance(routes, str) else (_frontend_problem(routes) if routes is not None else None)
             if unread is not None:
                 notes.append(f"frontend calls: {unread}")
+            index = CallIndex(routes) if isinstance(routes, Mapping) and unread is None else None
             for route in handled:
-                counted: int | None = None
-                earlier = 0
-                if isinstance(routes, Mapping) and unread is None:
-                    counted = len({_call_key(m) for m in routes["matches"] if _same_route(m["backend"], route)})
-                    earlier = len({_call_key(m) for m in routes["earlier_matches"] if _same_route(m["backend"], route)})
+                exact: set[tuple] | None = None
+                maybe: set[tuple] = set()
+                if index is not None and isinstance(routes, Mapping):
+                    exact = set()
+                    for m in routes["matches"]:
+                        if _same_route(m["backend"], route):
+                            (exact if m["confidence"] == "exact" else maybe).update(index.keys(m))
+                    for m in routes["earlier_matches"]:
+                        if _same_route(m["backend"], route):
+                            maybe.update(index.keys(m))
                 handles.append(
                     RouteLine(
                         route["method"],
@@ -1759,8 +1846,8 @@ def framework(
                         route["file"],
                         route["line"],
                         mount=found.mount_text(route),
-                        calls=counted,
-                        earlier=earlier,
+                        calls=None if exact is None else len(exact),
+                        more_possible=len(maybe - (exact or set())),
                     )
                 )
     elif isinstance(routes, str):
@@ -1769,12 +1856,9 @@ def framework(
         if (unread := _frontend_problem(routes)) is not None:
             notes.append(f"route lines: {unread}")
         else:
-            inside = [m for m in routes["matches"] if _holds(target, m)]
-            inside += [
-                {**m, "confidence": "possible", "reason": f"{m['reason']}, registered first"}
-                for m in routes["earlier_matches"]
-                if _holds(target, m)
-            ]
+            index = CallIndex(routes)
+            inside = [m for m in routes["matches"] if _holds(target, m, index)]
+            inside += [{**m, "confidence": "possible"} for m in routes["earlier_matches"] if _holds(target, m, index)]
             backends = _backend_rows(routes, [m["backend"] for m in inside])
             paths = [b["path"] for b in backends]
             found = scoped(routes, route_scope(routes, {ROUTE}, backends, {target.file}, paths), conditions)
@@ -1809,60 +1893,44 @@ def framework(
     )
 
 
-def _call_key(m: Mapping) -> tuple:
-    f = m["frontend"]
-    return (f["file"], f["line"])
-
-
-def _holds(target: Any, m: Mapping) -> bool:
-    """Whether the frontend call of match row ``m`` is in the body of ``target`` (a `nav.Target`):
-    the route scan's enclosing definition starts on the target's line."""
-    f = m["frontend"]
-    return (f["file"], f.get("def_line")) == (target.file, target.line)
-
-
 # ── route_match consumers ────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
-class Wrapper:
-    """The frontend function that holds a matched call: its name and its ``def_line``."""
-
-    function: str
-    file: str
-    line: int
-
-
-def wrapper_of(m: Mapping) -> Wrapper | None:
-    f = m["frontend"]
-    if not f.get("function") or not f.get("def_line"):
-        return None
-    return Wrapper(f["function"], f["file"], f["def_line"])
-
-
-@dataclass(frozen=True)
 class Consumers:
-    """Who uses the wrappers of a `route_match` answer's matched calls. ``followed``: how many of the
-    shown rows were followed (at most `CONSUMER_ROWS`); ``earlier``: pairs the answer leaves out for
-    an exact one, at a route registered before it, that fit the query (`CompiledRoutes.readings`);
-    ``answers``: each wrapper's `nav.NavAnswer` in the callers view; ``not_checked``: why no wrapper
-    was followed."""
+    """Who uses the functions around a `route_match` answer's pairs. ``earlier``: the pairs that fit
+    the query and that the answer leaves out for an exact one, although a hole holding the route's
+    literal reaches it (`CompiledRoutes.readings`), with ``relevance`` for their routes; ``calls``
+    names the function of each pair; ``answers``: the functions followed (the first
+    `CONSUMER_WRAPPERS` the pairs name, in order), each with its `nav.NavAnswer` in the callers view;
+    ``not_checked``: why none was followed."""
 
-    followed: int = 0
     earlier: tuple[Mapping, ...] = ()
+    relevance: Relevance = field(default_factory=Relevance)
+    calls: CallIndex | None = None
     answers: Mapping[Wrapper, Any] = field(default_factory=dict)
     not_checked: str | None = None
 
+    def holder(self, m: Mapping) -> Wrapper | str | None:
+        return None if self.calls is None else self.calls.holder(m)
 
-def consumer_rows(result: RouteMatchResult, data: Mapping) -> tuple[list[Mapping], list[Mapping]]:
-    """(the shown match rows whose wrappers are followed, the earlier pairs that fit the query)."""
+
+def consumers_plan(
+    result: RouteMatchResult, data: Mapping, conditions: Conditions | None = None
+) -> tuple[Consumers, list[Wrapper]]:
+    """The consumers of ``result`` before any is followed, and the functions to follow."""
     query = getattr(result, "query", None)
     if query is None:
-        return [], []
-    followed: list[Mapping] = list(result.matches.items[:CONSUMER_ROWS]) if isinstance(result, RouteMatches) else []
-    earlier = [m for m in data["earlier_matches"] if _pair_matches(m, query)][:CONSUMER_ROWS]
-    return followed, earlier
-
-
-def wrappers(rows: Iterable[Mapping]) -> list[Wrapper]:
-    return list(dict.fromkeys(w for m in rows if (w := wrapper_of(m)) is not None))
+        return Consumers(), []
+    calls = CallIndex(data)
+    earlier = [m for m in data["earlier_matches"] if _pair_matches(m, query)]
+    rows = _backend_rows(data, (m["backend"] for m in earlier))
+    files = {m["frontend"]["file"] for m in earlier}
+    relevance = scoped(data, route_scope(data, {ROUTE}, rows, files, [b["path"] for b in rows]), conditions)
+    shown = list(result.matches.items) if isinstance(result, RouteMatches) else []
+    wanted: list[Wrapper] = []
+    for m in [*shown, *earlier]:
+        held = calls.holder(m)
+        if isinstance(held, Wrapper) and held not in wanted and len(wanted) < CONSUMER_WRAPPERS:
+            wanted.append(held)
+    return Consumers(tuple(earlier), relevance, calls), wanted

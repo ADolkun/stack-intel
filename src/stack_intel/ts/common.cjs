@@ -124,7 +124,12 @@ function wellFormed(s) {
 // initializes a variable directly or as a direct call argument (through
 // transparent wrappers).
 function readmeFunctionName(ts, fn) {
-  if ((ts.isFunctionDeclaration(fn) || ts.isFunctionExpression(fn)) && fn.name) return fn.name.text;
+  const node = readmeFunctionNode(ts, fn);
+  return node === undefined ? undefined : node.text;
+}
+
+function readmeFunctionNode(ts, fn) {
+  if ((ts.isFunctionDeclaration(fn) || ts.isFunctionExpression(fn)) && fn.name) return fn.name;
   if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) {
     let c = fn;
     let p = fn.parent;
@@ -141,7 +146,7 @@ function readmeFunctionName(ts, fn) {
       }
       break;
     }
-    if (p && ts.isVariableDeclaration(p) && ts.isIdentifier(p.name) && p.initializer === c) return p.name.text;
+    if (p && ts.isVariableDeclaration(p) && ts.isIdentifier(p.name) && p.initializer === c) return p.name;
   }
   return undefined;
 }
@@ -149,19 +154,26 @@ function readmeFunctionName(ts, fn) {
 // The parent rule, then method/accessor name, property-assignment name,
 // class-field name, assignment target or "default" for `export default`.
 function callerName(ts, fn) {
-  const readme = readmeFunctionName(ts, fn);
-  if (readme !== undefined) return readme;
+  const place = callerPlace(ts, fn);
+  return place === undefined ? undefined : place.name;
+}
+
+// `callerName` and the node that spells it: the identifier, the property or
+// method name, the member an assignment sets; null for `export default`.
+function callerPlace(ts, fn) {
+  const own = readmeFunctionNode(ts, fn);
+  if (own !== undefined) return { name: own.text, node: own };
   if ((ts.isMethodDeclaration(fn) || ts.isGetAccessor(fn) || ts.isSetAccessor(fn)) && fn.name) {
-    return fn.name.getText();
+    return { name: fn.name.getText(), node: fn.name };
   }
-  if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) return assignedName(ts, fn);
+  if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) return assignedPlace(ts, fn);
   return undefined;
 }
 
 // The name a function expression is stored under, seen through wrappers and
 // the calls it is an argument of: a property, a class field, an assignment
 // target, or "default" for `export default`.
-function assignedName(ts, fn) {
+function assignedPlace(ts, fn) {
   let c = fn;
   let p = fn.parent;
   while (isTransparent(ts, p) || (p && ts.isCallExpression(p) && p.arguments.includes(c))) {
@@ -169,11 +181,13 @@ function assignedName(ts, fn) {
     p = p.parent;
   }
   if (!p) return undefined;
-  if ((ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p)) && p.initializer === c) return p.name.getText();
-  if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.right === c) {
-    return p.left.getText();
+  if ((ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p)) && p.initializer === c) {
+    return { name: p.name.getText(), node: p.name };
   }
-  if (ts.isExportAssignment(p)) return "default";
+  if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.right === c) {
+    return { name: p.left.getText(), node: ts.isPropertyAccessExpression(p.left) ? p.left.name : p.left };
+  }
+  if (ts.isExportAssignment(p)) return { name: "default", node: null };
   return undefined;
 }
 
@@ -338,6 +352,7 @@ module.exports = {
   wellFormed,
   readmeFunctionName,
   callerName,
+  callerPlace,
   isComponentName,
   containsJsxOutsideNestedFunctions,
   truncate,

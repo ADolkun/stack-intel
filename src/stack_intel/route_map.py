@@ -369,6 +369,8 @@ def frontend_rows(calls: Sequence[dict]) -> list[_CallRow]:
                 "file": call["file"],
                 "line": call["line"],
                 "def_line": call.get("def_line"),
+                "name_line": call.get("name_line"),
+                "name_column": call.get("name_column"),
                 "column": call["column"],
                 "confidence": variant.get("confidence", "exact"),
                 "origin": variant.get("origin", "literal"),

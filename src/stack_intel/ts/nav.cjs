@@ -1552,7 +1552,8 @@ async function answer(ts, request, opened, clock) {
 
 // A request with `batch` asks for several definitions over the projects it opens once: each item
 // holds what names one definition (`name`, `targets`, `files`, ...), and the rest is the request's.
-// The response's `answers` are, in order, what each would answer alone.
+// The response's `answers` are, in order, what each would answer alone; a batch the deadline stops
+// has status `timeout` and the answers of the items before the one it stopped in.
 function readBatch(request) {
   const { batch, ...shared } = request;
   if (batch === undefined) return null;
@@ -1569,15 +1570,18 @@ async function run(ts, request) {
   if (ts.navigationProblem) return { ...response, status: "unsupported", detail: ts.navigationProblem };
   const clock = new Clock(read.stopAt);
   const opened = await openProjects(ts, read.frontendRoot, read.configs);
+  const answers = [];
   try {
     if (batch !== null) {
-      const answers = [];
       for (const item of batch) answers.push(await answer(ts, item, opened, clock));
       return { ...response, typescript: ts.version, status: "ok", answers };
     }
     return { ...response, ...(await answer(ts, read, opened, clock)) };
   } catch (err) {
-    if (err instanceof Stopped) return { ...response, typescript: ts.version, status: "timeout", detail: err.message };
+    if (err instanceof Stopped) {
+      const done = batch === null ? {} : { answers };
+      return { ...response, typescript: ts.version, status: "timeout", detail: err.message, ...done };
+    }
     throw requestFailure(opened.api, err);
   } finally {
     try {

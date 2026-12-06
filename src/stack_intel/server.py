@@ -24,6 +24,7 @@ Architecture notes:
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import functools
 import logging
 import os
@@ -530,23 +531,20 @@ def route_match(
 
 
 def _consumers(result: queries.RouteMatchResult, data: Mapping[str, Any]) -> queries.Consumers:
-    """Who uses the function around each matched call the reply shows: one `nav` request for all."""
+    """Who uses the functions around the pairs the reply shows: one `nav` request for all."""
     if (diag := queries.frontend_unavailable_diagnostic(data)) is not None:
         why = queries.frontend_problem_text(diag)
         return queries.Consumers(not_checked=f"consumers need the TypeScript helper ({why})")
-    followed, earlier = queries.consumer_rows(result, data)
-    wanted = queries.wrappers([*followed, *earlier])
+    plan, wanted = queries.consumers_plan(result, data, _conditions(data))
     if not wanted:
-        return queries.Consumers(len(followed), tuple(earlier))
+        return plan
     from stack_intel import nav_ts
 
     answers = _runtime().consumers([nav_ts.Definition(w.function, w.file, w.line) for w in wanted])
     if isinstance(answers, FrontendProblem):
         why = f"{answers.message}. Fix: {answers.fix}"
-        return queries.Consumers(
-            len(followed), tuple(earlier), not_checked=f"consumers need the TypeScript helper ({why})"
-        )
-    return queries.Consumers(len(followed), tuple(earlier), dict(zip(wanted, answers, strict=True)))
+        return dataclasses.replace(plan, not_checked=f"consumers need the TypeScript helper ({why})")
+    return dataclasses.replace(plan, answers=dict(zip(wanted, answers, strict=True)))
 
 
 def _model(get: Callable[[], Mapping[str, Any]]) -> queries.Model:
@@ -571,7 +569,7 @@ def _framework(answer: nav.NavAnswer) -> queries.Framework | None:
         return None
     rt = _runtime()
     routes: queries.Model = None
-    enclosing: Mapping[tuple[str, int, int], tuple[int, ...]] = {}
+    enclosing: Mapping[tuple[str, int, int], nav.Enclosing] = {}
     if queries.is_python(target):
         di = _model(rt.get_di)
         if isinstance(di, Mapping):

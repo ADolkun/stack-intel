@@ -16,6 +16,7 @@ const {
   unwrap,
   lineColumn,
   callerName,
+  callerPlace,
   isComponentName,
   containsJsxOutsideNestedFunctions,
   utf8DecodeError,
@@ -808,14 +809,22 @@ class RoutesAnalyzer {
     return false;
   }
 
+  // `nameAt` is where the function's name is written, [line, column], which
+  // tells apart functions that start on one line (`{ a: () => ..., b: () => ... }`).
   enclosingCaller(node, sf) {
     for (let p = node.parent; p; p = p.parent) {
       if (this.ts.isFunctionLike(p) && this.ts.bodyOf(p)) {
-        const name = callerName(this.ts, p);
-        if (name !== undefined) return { name, defLine: lineColumn(sf, p.getStart(sf))[0] };
+        const place = callerPlace(this.ts, p);
+        if (place !== undefined) {
+          return {
+            name: place.name,
+            defLine: lineColumn(sf, p.getStart(sf))[0],
+            nameAt: place.node === null ? [null, null] : lineColumn(sf, place.node.getStart(sf)),
+          };
+        }
       }
     }
-    return { name: null, defLine: null };
+    return { name: null, defLine: null, nameAt: [null, null] };
   }
 
   location(node, src) {
@@ -1080,6 +1089,8 @@ class RoutesAnalyzer {
       builder: info.builder,
       function: caller.name,
       def_line: caller.defLine,
+      name_line: caller.nameAt[0],
+      name_column: caller.nameAt[1],
       method: info.method.method,
       method_source: info.method.source,
       urls: paths.map((v) => variantJson(v)),
@@ -1343,6 +1354,8 @@ class RoutesAnalyzer {
         builder: null,
         function: caller.name,
         def_line: caller.defLine,
+        name_line: caller.nameAt[0],
+        name_column: caller.nameAt[1],
         method: "WS",
         method_source: "default",
         urls: c.variants.map((v) => variantJson(v)),

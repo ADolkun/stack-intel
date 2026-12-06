@@ -457,10 +457,12 @@ class CompiledRoutes:
         return self.readings(url)[0]
 
     def readings(self, url: FrontendUrl) -> tuple[list[Match], list[Match]]:
-        """(`match`; the possible readings it drops for an exact one although their route is registered
-        before the exact one's). Starlette tries that route first, so a hole holding its literal reaches it:
-        `` `/budgets/${action}` `` and a `/budgets/copy-month` registered before `/budgets/{budget_id}`.
-        `match` keeps the exact reading alone, so its pairs and orphan lists stay as they are."""
+        """(`match`; the possible readings it drops for an exact one that a request still takes). A hole
+        that can hold a literal segment matches a parameter route exactly, and `match` keeps that reading
+        alone, so its pairs and orphan lists stay as they are; but when the hole holds the literal, Starlette
+        sends the request to the first route, in registration order, whose path and method fit, which can be
+        the literal's (`` `/budgets/${action}` `` and a `/budgets/copy-month` registered before
+        `/budgets/{budget_id}`, or after `/budgets/{budget_id:int}`)."""
         found, earlier = self._match(url)
         if not found and self.redirect_slashes:
             toggled = _toggle_slash(url)
@@ -512,11 +514,10 @@ class CompiledRoutes:
                 break
         exact = [r for r in rows if r[1] == EXACT]
         kept = exact or rows
-        first = exact[0][0].route.order if exact else None
         earlier = [
             Match(c.route, conf, reason)
-            for c, conf, reason, _ in rows
-            if first is not None and conf != EXACT and c.route.order < first
+            for c, conf, reason, results in rows
+            if exact and conf != EXACT and self._literal_reaches(url, c, results)
         ]
         spanned = self._spanned(url)
         if not spanned:
@@ -529,6 +530,27 @@ class CompiledRoutes:
         for match in spanned:
             reached.setdefault(match.route.order, match)
         return [reached[order] for order in sorted(reached)], [m for m in earlier if m.route.order not in reached]
+
+    def _literal_reaches(self, url: FrontendUrl, compiled: CompiledRoute, results: Sequence[_SegmentResult]) -> bool:
+        """Whether the request of a possible reading whose holes face literal segments, each hole holding
+        its literal, goes to the reading's route: the route Starlette takes first, in registration order,
+        for that path and method. A reading of another kind is not claimed."""
+        if any(r.confidence == POSSIBLE and r.reason != "hole_on_literal" for r in results):
+            return False
+        front, back = url.segments, compiled.segments
+        # A `{name:path}` segment absorbs the frontend segments between those before it and those after.
+        cut = next((i for i, segment in enumerate(back) if _is_path_param(segment)), len(back))
+        aligned = [(j, j) for j in range(cut)] + [(len(front) - len(back) + j, j) for j in range(cut + 1, len(back))]
+        filled = list(front)
+        for i, j in aligned:
+            if back[j].kind == "literal" and len(front[i]) == 1 and isinstance(front[i][0], Hole):
+                filled[i] = (back[j].text,)
+        if filled == list(front):
+            return False
+        request = FrontendUrl(url.method, url.kind, tuple(filled), url.trailing, EXACT)
+        found = self._match(request)[0]
+        reached = found[:1] if request.literal is not None else found
+        return any(m.route.order == compiled.route.order for m in reached)
 
     def _spanned(self, url: FrontendUrl) -> list[Match]:
         """The routes a reading with a hole over several param segments reaches,

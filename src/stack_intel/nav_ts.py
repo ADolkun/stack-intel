@@ -805,40 +805,49 @@ def navigate_many(
             "batch": items,
             "deadline_at_ms": int((time.time() + deadline.left() - HELPER_MARGIN_S) * 1000),
         }
-        replies: list[Mapping[str, Any]] | EngineProblem
+        replies: list[Mapping[str, Any]] = []
+        rest: EngineProblem | None = None
         try:
             with ts_bridge.helper_deadline(deadline.at):
                 response = ts_bridge.run_helper(toolchain, "nav", request, timeout_s=max(deadline.left(), 0.01))
-            replies = _batch_replies(response, len(items), deadline.seconds)
+            replies, rest = _batch_replies(response, len(items), deadline.seconds)
         except (ts_bridge.ToolchainUnavailable, ts_bridge.HelperError) as exc:
-            replies = problem_of(exc, deadline.seconds, FIX_NONE)
+            rest = problem_of(exc, deadline.seconds, FIX_NONE)
         except EngineProblem as exc:
-            replies = exc
+            rest = exc
         for n, i in enumerate(asked):
             wanted, started = definitions[i], begun[i]
-            if isinstance(replies, EngineProblem):
-                answers[i] = failure(wanted.name, view, started, replies, engine=label)
-            else:
+            if n < len(replies):
                 answers[i] = _conclude(
                     root, wanted.name, view, replies[n], started, (), (), label, visible, frontend_root
                 )
+            else:
+                assert rest is not None
+                answers[i] = failure(wanted.name, view, started, rest, engine=label)
     return [answers[i] for i in range(len(definitions))]
 
 
-def _batch_replies(response: Mapping[str, Any], count: int, deadline_s: float) -> list[Mapping[str, Any]]:
-    """The answers of a batch response, one per item asked; raises ``EngineProblem`` for a batch the
-    helper did not answer whole."""
+def _batch_replies(
+    response: Mapping[str, Any], count: int, deadline_s: float
+) -> tuple[list[Mapping[str, Any]], EngineProblem | None]:
+    """(the answers of a batch response, in order; the problem of the items after them, None when
+    every item of the ``count`` asked has its answer). A batch the deadline stopped keeps the answers
+    it finished. Raises ``EngineProblem`` for a response this version cannot read."""
     status = response.get("status")
-    if status == "timeout":
-        detail = f"the helper stopped at the {deadline_s:g} s deadline while {response.get('detail')}"
-        raise EngineProblem("engine_timeout", detail, FIX_TIMEOUT)
     if status == "unsupported":
         raise EngineProblem("engine_capability", str(response.get("detail")), FIX_UNSUPPORTED)
-    answers = response.get("answers")
-    if status != "ok" or not isinstance(answers, list) or len(answers) != count:
+    answers = response.get("answers", [] if status == "timeout" else None)
+    if status not in ("ok", "timeout") or not isinstance(answers, list) or len(answers) > count:
         detail = (
             f"the helper's answer is not one this version reads: a batch of {count} answered with status {status!r}"
         )
+        raise EngineProblem("engine_failed", detail, FIX_NONE)
+    rest = None
+    if status == "timeout":
+        detail = f"the helper stopped at the {deadline_s:g} s deadline while {response.get('detail')}"
+        rest = EngineProblem("engine_timeout", detail, FIX_TIMEOUT)
+    elif len(answers) != count:
+        detail = f"the helper's answer is not one this version reads: {len(answers)} answers to a batch of {count}"
         raise EngineProblem("engine_failed", detail, FIX_NONE)
     typescript = response.get("typescript")
     out = []
@@ -848,7 +857,7 @@ def _batch_replies(response: Mapping[str, Any], count: int, deadline_s: float) -
                 "engine_failed", f"the helper's answer is not one this version reads: {found!r:.60}", FIX_NONE
             )
         out.append({"typescript": typescript, **found} if isinstance(typescript, str) else found)
-    return out
+    return out, rest
 
 
 def _target(

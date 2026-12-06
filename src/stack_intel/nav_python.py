@@ -1087,27 +1087,60 @@ def _callers(
 _DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
-def enclosing_definitions(root: Path, sites: Iterable[nav.Site]) -> dict[tuple[str, int, int], tuple[int, ...]]:
-    """For each site (file, line, column), the lines of the ``def`` and ``class`` statements that hold
-    it, the innermost first. A statement holds its decorators, its parameters and its body; a site at
-    module level has none. A site whose file cannot be read or parsed is left out: nothing is said
-    about it. Lines are enough: no statement starts on a line a definition ends on, or ends on one
-    it starts on, outside that definition."""
+def enclosing_definitions(root: Path, sites: Iterable[nav.Site]) -> dict[tuple[str, int, int], nav.Enclosing]:
+    """Where each site (file, line, column) sits (`nav.Enclosing`). A statement holds its decorators,
+    its parameters and its body. A site whose file cannot be read or parsed is left out: nothing is
+    said about it. Lines are enough: no statement starts on a line a definition ends on, or ends on
+    one it starts on, outside that definition."""
     by_file: dict[str, list[nav.Site]] = {}
     for site in sites:
         by_file.setdefault(site.file, []).append(site)
-    out: dict[tuple[str, int, int], tuple[int, ...]] = {}
+    out: dict[tuple[str, int, int], nav.Enclosing] = {}
     for rel, found in by_file.items():
         try:
-            tree = ast.parse(read_regular_text(root / rel, root, encoding="utf-8-sig"))
+            text = read_regular_text(root / rel, root, encoding="utf-8-sig")
+            tree = ast.parse(text)
         except OSError, UnicodeDecodeError, SyntaxError, ValueError, RecursionError, MemoryError:
             continue
+        lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
         spans = [
-            (min(n.lineno for n in [node, *node.decorator_list]), node.end_lineno or node.lineno, node.lineno)
+            (min(n.lineno for n in [node, *node.decorator_list]), node.end_lineno or node.lineno, node.lineno, node)
             for node in ast.walk(tree)
             if isinstance(node, _DEFINITIONS)
         ]
+        binds = _bindings(tree, lines)
         for site in found:
-            holding = sorted((start, line) for start, end, line in spans if start <= site.line <= end)
-            out[site.file, site.line, site.column] = tuple(line for _, line in reversed(holding))
+            holding = sorted(
+                ((start, line, node) for start, end, line, node in spans if start <= site.line <= end),
+                key=lambda held: held[:2],
+            )
+            if not holding:
+                out[site.file, site.line, site.column] = nav.Enclosing((), binds=binds.get((site.line, site.column)))
+                continue
+            start, _, node = holding[-1]
+            header = start <= site.line < node.body[0].lineno
+            out[site.file, site.line, site.column] = nav.Enclosing(
+                tuple(line for _, line, _ in reversed(holding)), header
+            )
+    return out
+
+
+def _bindings(tree: ast.Module, lines: Sequence[str]) -> dict[tuple[int, int], str]:
+    """For each one-line name or attribute assigned to a single name (``_read = deps.current``), where
+    its last name is written (line, column in code points) and the name it is assigned to."""
+    out: dict[tuple[int, int], str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target, value = node.targets[0], node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            target, value = node.target, node.value
+        else:
+            continue
+        if not isinstance(target, ast.Name) or not isinstance(value, (ast.Name, ast.Attribute)):
+            continue
+        if value.lineno != value.end_lineno or value.end_col_offset is None:
+            continue
+        offset = value.col_offset if isinstance(value, ast.Name) else value.end_col_offset - len(value.attr.encode())
+        written = lines[value.lineno - 1].encode()[:offset].decode(errors="replace")
+        out[value.lineno, len(written) + 1] = target.id
     return out

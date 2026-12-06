@@ -284,6 +284,9 @@ class FrontendCallRow(TypedDict):
     file: str
     line: int
     def_line: int | None
+    # Where `function`'s name is written (1-based, code points); None without a name node.
+    name_line: int | None
+    name_column: int | None
     column: int
     confidence: Confidence
     origin: UrlOrigin
@@ -565,6 +568,8 @@ class RoutesCallJson(TypedDict):
     builder: str | None
     function: str | None
     def_line: int | None
+    name_line: int | None
+    name_column: int | None
     method: FrontendMethod
     method_source: Literal["default", "init", "member", "unresolved"]
     urls: list[UrlVariantJson]

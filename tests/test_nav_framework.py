@@ -153,24 +153,32 @@ export function refresh() {
 
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain) -> Path:
-    hermetic_git(monkeypatch, tmp_path / "home")
-    root = git_init(tmp_path / "repo")
     files = {
-        ".stack-intel/config.toml": CONFIG,
-        ".python-version": "3.14\n",
-        "api/pyproject.toml": "[project]\nname = 'x'\n",
-        "api/app/__init__.py": "",
         "api/app/deps.py": DEPS_PY,
         "api/app/main.py": MAIN_PY,
-        "web/tsconfig.json": '{"compilerOptions": {"strict": true, "noEmit": true, "target": "es2022"}}\n',
-        "web/lib/client.ts": CLIENT_TS,
         "web/lib/calls.ts": CALLS_TS,
         "web/pages/a.ts": PAGE_A_TS,
         "web/pages/b.ts": PAGE_B_TS,
     }
-    for rel, text in files.items():
+    return make_repo(tmp_path, monkeypatch, typescript_toolchain, files)
+
+
+def make_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, toolchain: ts_bridge.Toolchain, files: dict[str, str]
+) -> Path:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    common = {
+        ".stack-intel/config.toml": CONFIG,
+        ".python-version": "3.14\n",
+        "api/pyproject.toml": "[project]\nname = 'x'\n",
+        "api/app/__init__.py": "",
+        "web/tsconfig.json": '{"compilerOptions": {"strict": true, "noEmit": true, "target": "es2022"}}\n',
+        "web/lib/client.ts": CLIENT_TS,
+    }
+    for rel, text in {**common, **files}.items():
         write(root / rel, text)
-    use(monkeypatch, root, typescript_toolchain)
+    use(monkeypatch, root, toolchain)
     return root
 
 
@@ -215,30 +223,31 @@ def test_a_dependency_counts_its_routes_and_groups_its_sites_by_what_holds_them(
     assert (
         "current_space  api/app/deps.py:4\n"
         "  def current_space():\n"
-        'FastAPI dependency: guards 6 routes (5 direct, 1 transitive); di_reverse "current_space" lists them\n'
+        'FastAPI dependency: guards 6 routes (2 direct, 3 router, 1 transitive); di_reverse "current_space" lists them\n'
         "  route handlers: 2 sites, 2 routes\n"
         "  dependencies using it: writable_space api/app/deps.py:8 (1 site, 2 routes)\n"
         "  router or app dependencies=[…]: api/app/main.py:6\n"
         "5 references in 2 files"
     ) in text
     found = j(refs("current_space", output_format="json"))["framework"]["dependencies"]
-    assert [(d["routes"], d["direct"], d["transitive"], d["handler_sites"], d["handler_routes"]) for d in found] == [
-        (6, 5, 1, 2, 2)
+    assert [(d["routes"], d["via_counts"], d["handler_sites"], d["handler_routes"]) for d in found] == [
+        (6, {"direct": 2, "router": 3, "transitive": 1}, 2, 2)
     ]
     assert [(t["name"], t["sites"], t["routes"]) for t in found[0]["through"]] == [("writable_space", 1, 2)]
     assert found[0]["router_sites"] == [{"file": "api/app/main.py", "line": 6}]
 
 
-def test_the_route_count_is_the_di_models_own(repo: Path) -> None:
-    di = j(mcp_server.di_reverse("current_space", output_format="json"))
+def test_the_route_count_and_its_breakdown_are_di_reverses_own(repo: Path) -> None:
+    di = j(mcp_server.di_reverse("current_space", output_format="json"))["groups"][0]
     framework = j(refs("current_space", output_format="json"))["framework"]["dependencies"][0]
-    assert framework["routes"] == di["groups"][0]["route_count"]
+    assert (framework["routes"], framework["via_counts"]) == (di["route_count"], di["via_counts"])
+    assert "Routes using it (6: 2 direct, 3 router, 1 transitive):" in mcp_server.di_reverse("current_space")
 
 
 def test_a_dependency_used_only_by_handlers_has_no_other_group(repo: Path) -> None:
     text = refs("writable_space")
     assert (
-        'guards 2 routes (2 direct, 0 transitive); di_reverse "writable_space" lists them\n  route handlers: 2 sites, 2 routes\n3 references'
+        'guards 2 routes (2 direct); di_reverse "writable_space" lists them\n  route handlers: 2 sites, 2 routes\n3 references'
         in text
     )
 
@@ -253,7 +262,65 @@ def test_a_site_in_a_function_the_di_model_does_not_know_is_in_no_group(repo: Pa
     assert "7 references in 3 files" in text
 
 
-def test_an_annotated_alias_and_a_use_inside_the_dependency_itself_are_in_no_group(repo: Path) -> None:
+def test_a_plain_call_in_a_handler_or_a_dependency_body_is_in_no_group(repo: Path) -> None:
+    write(
+        repo / "api" / "app" / "main.py",
+        MAIN_PY.replace(
+            "def list_items(space=Depends(current_space)):\n    return []",
+            "def list_items(space=Depends(current_space)):\n    return [current_space()]",
+        )
+        .replace(
+            "from app.deps import current_space, writable_space",
+            "from app.deps import current_space, peek, writable_space",
+        )
+        .replace(
+            "app.include_router(notes)\n",
+            '@items.patch("")\ndef patch_items(fn=Depends(peek)):\n    return None\n\n\napp.include_router(notes)\n',
+        ),
+    )
+    write(
+        repo / "api" / "app" / "deps.py",
+        DEPS_PY.replace("    return space\n", "    return space or current_space()\n")
+        + "\n\ndef peek(fn=current_space):\n    return fn\n",
+    )
+    text = refs("current_space")
+    assert "  route handlers: 2 sites, 2 routes\n" in text
+    assert "  dependencies using it: writable_space api/app/deps.py:8 (1 site, 2 routes)\n" in text
+    assert "8 references in 2 files" in text
+    functions = mcp_server._runtime().get_di()["dependency_functions"].values()
+    assert [f["sub_deps"] for f in functions if f["name"] == "peek"] == [[]]
+
+
+def test_a_route_decorators_dependencies_are_route_handler_sites(repo: Path) -> None:
+    write(
+        repo / "api" / "app" / "main.py",
+        MAIN_PY.replace(
+            "app.include_router(notes)\n",
+            '@items.put("/x", dependencies=[Depends(current_space)])\ndef put_x():\n    return None\n\n\n'
+            "app.include_router(notes)\n",
+        ),
+    )
+    text = refs("current_space")
+    assert "FastAPI dependency: guards 7 routes (2 direct, 1 route decorator, 3 router, 1 transitive)" in text
+    assert "  route handlers: 3 sites, 3 routes\n" in text
+
+
+def test_a_module_level_alias_is_its_own_group(repo: Path) -> None:
+    aliased = MAIN_PY.replace(
+        "items = APIRouter(",
+        "_read = current_space\nitems = APIRouter(",
+    ).replace("def export_notes():", "def export_notes(space=Depends(_read)):")
+    write(repo / "api" / "app" / "main.py", aliased)
+    text = refs("current_space")
+    assert "  route handlers: 2 sites, 2 routes\n" in text
+    assert "  aliases: _read api/app/main.py:7 (1 route of its file)\n" in text
+    found = j(refs("current_space", output_format="json"))["framework"]["dependencies"][0]
+    assert found["aliases"] == [{"alias": "_read", "file": "api/app/main.py", "line": 7, "routes": 1}]
+
+
+def test_an_annotated_alias_is_where_its_routes_use_it_and_a_use_inside_the_dependency_is_in_no_group(
+    repo: Path,
+) -> None:
     aliased = MAIN_PY.replace(
         "items = APIRouter(",
         "from typing import Annotated\nSpace = Annotated[str, Depends(current_space)]\nitems = APIRouter(",
@@ -264,7 +331,8 @@ def test_an_annotated_alias_and_a_use_inside_the_dependency_itself_are_in_no_gro
     )
     write(repo / "api" / "app" / "deps.py", DEPS_PY.replace('    return "space"', "    return current_space.__name__"))
     text = refs("current_space")
-    # The alias line is a `direct` use in the DI model, at module level: not a router's `dependencies=[…]`.
+    # The DI model's direct use of `put_items` is at the alias line.
+    assert "  route handlers: 3 sites, 3 routes\n" in text
     assert "  router or app dependencies=[…]: api/app/main.py:6\n" in text
     assert "  dependencies using it: writable_space api/app/deps.py:8 (1 site, 2 routes)\n" in text
     assert "7 references in 2 files" in text
@@ -295,6 +363,27 @@ def test_a_handler_a_call_reaches_only_by_registration_order_counts_it_as_possib
     assert "handles POST /api/items/copy-month (0 matched frontend calls, 1 more possible)" in refs("copy_month")
 
 
+def test_a_handler_counts_exact_and_possible_calls_apart(repo: Path) -> None:
+    write(
+        repo / "web" / "lib" / "more.ts",
+        'import { api } from "./client";\n'
+        "export const pick = (what: string) => api.get(`/notes/${what}`);\n"
+        'export const exportAll = () => api.get("/notes/export");\n'
+        'export const either = (on: boolean, what: string) => api.get(on ? "/notes/export" : `/notes/${what}`);\n',
+    )
+    assert "handles GET /api/notes/export (2 matched frontend calls, 1 more possible)" in refs("export_notes")
+    rows = j(refs("export_notes", output_format="json"))["framework"]["handles"]
+    assert [(r["frontend_calls"], r["more_possible_calls"]) for r in rows] == [(2, 1)]
+
+
+def test_two_calls_on_one_line_count_as_two(repo: Path) -> None:
+    write(
+        repo / "web" / "lib" / "more.ts",
+        'import { api } from "./client";\nexport const both = () => [api.get("/items"), api.get("/items")];\n',
+    )
+    assert "handles GET /api/items (3 matched frontend calls)" in refs("list_items")
+
+
 def test_a_frontend_function_lists_the_routes_of_the_calls_in_its_body(repo: Path) -> None:
     text = refs("loadAll")
     assert (
@@ -302,11 +391,66 @@ def test_a_frontend_function_lists_the_routes_of_the_calls_in_its_body(repo: Pat
     ) in text
 
 
-def test_a_route_registered_before_the_exact_one_is_a_possible_call(repo: Path) -> None:
+def test_a_route_a_hole_holding_its_literal_reaches_is_a_possible_call(repo: Path) -> None:
     assert (
         "calls POST /api/items/{item_id} → act_on_item() api/app/main.py:46\n"
-        "calls POST /api/items/copy-month  (possible: hole_on_literal, registered first) → copy_month() api/app/main.py:41\n"
+        "calls POST /api/items/copy-month  (possible: hole_on_literal) → copy_month() api/app/main.py:41\n"
     ) in refs("act")
+
+
+def test_a_function_of_an_object_literal_lists_only_the_calls_in_its_own_body(repo: Path) -> None:
+    write(
+        repo / "web" / "lib" / "more.ts",
+        'import { api } from "./client";\n'
+        'export const items = { a: () => api.get("/notes"), c: () => api.get("/items") };\n',
+    )
+    text = refs("items.a")
+    assert "calls GET /api/notes → list_notes() api/app/main.py:11\n" in text
+    assert "calls GET /api/items" not in text
+    assert "calls GET /api/items → list_items() api/app/main.py:26\n" in refs("items.c")
+
+
+def test_functions_whose_calls_cannot_be_told_apart_get_no_calls_line(repo: Path) -> None:
+    write(
+        repo / "web" / "lib" / "more.ts",
+        'import { api } from "./client";\n'
+        'export const twin = { a: () => api.get("/notes"), b: () => api.get("/notes") };\n',
+    )
+    assert "calls " not in refs("twin.a")
+    assert "calls " not in refs("twin.b")
+    text = mcp_server.route_match(path="/api/notes", consumers=True)
+    assert "  Used by:  not followed: calls in two functions share this line and path" in text
+
+
+def test_a_call_in_an_export_default_function_is_not_followed(repo: Path) -> None:
+    write(
+        repo / "web" / "lib" / "more.ts",
+        'import { api } from "./client";\nexport default () => api.get("/notes/export");\n',
+    )
+    text = mcp_server.route_match(path="/api/notes/export", consumers=True)
+    assert "  Used by:  not followed: the function's name is not written in the source (`export default`)" in text
+
+
+def test_a_function_declared_over_two_lines_gets_its_calls_line(repo: Path) -> None:
+    write(
+        repo / "web" / "lib" / "more.ts",
+        'import { api } from "./client";\nexport const fetchB =\n  () => api.get("/notes/export");\n',
+    )
+    assert "calls GET /api/notes/export → export_notes() api/app/main.py:21\n" in refs("fetchB")
+
+
+def test_more_routes_than_shown_are_counted_without_a_pointer(repo: Path) -> None:
+    write(
+        repo / "web" / "lib" / "more.ts",
+        'import { api } from "./client";\n'
+        "export async function sweep(id: number, x: string) {\n"
+        '  await api.get("/items");\n  await api.get("/notes");\n  await api.get("/notes/export");\n'
+        "  await api.delete(`/items/${id}`);\n  return api.post(`/items/${x}`);\n}\n",
+    )
+    text = refs("sweep")
+    assert text.count("\ncalls ") == 3
+    assert "\n  … 3 routes more (1 possible)\n" in text
+    assert "route_match" not in text
 
 
 def test_a_literal_route_registered_after_the_parameter_route_is_shadowed(repo: Path) -> None:
@@ -342,6 +486,28 @@ def test_a_conditional_mount_shows_on_the_route_line(repo: Path) -> None:
         ),
     )
     assert "calls GET /api/notes  (mounted only when NOTES_ON) → list_notes()" in refs("loadAll")
+
+
+def test_an_earlier_pair_keeps_its_mount_condition(repo: Path) -> None:
+    write(
+        repo / "api" / "app" / "main.py",
+        MAIN_PY.replace(
+            "app.include_router(items)\n",
+            "import os\n\nif os.environ.get('ITEMS_ON'):\n    app.include_router(items)\n",
+        ),
+    )
+    text = mcp_server.route_match(path="/api/items/copy-month", consumers=True)
+    assert "  Backend:  copy_month()  [api/app/main.py:41]  (mounted only when ITEMS_ON)\n" in text
+
+
+def test_two_answers_over_one_analysis_show_the_limitations_of_either() -> None:
+    limitations = ({"kind": "a"}, {"kind": "b"}, {"kind": "c"})
+    left = queries.Relevance(limitations, (True, False, False), {("k",): "x"})
+    right = queries.Relevance(limitations, (False, True, False), {("j",): "y"})
+    joined = left.joined(right)
+    assert (joined.flags, dict(joined.mounts)) == ((True, True, False), {("k",): "x", ("j",): "y"})
+    assert left.joined(queries.Relevance()) is left
+    assert queries.Relevance().joined(right) is right
 
 
 # ── symbol_refs: one side unavailable ────────────────────────────────────
@@ -440,10 +606,10 @@ def test_a_wrapper_site_that_is_not_proven_is_counted_apart(repo: Path) -> None:
     ) in text
 
 
-def test_consumers_of_a_route_a_call_reaches_by_registration_order(repo: Path) -> None:
+def test_consumers_of_a_route_a_hole_holding_its_literal_reaches(repo: Path) -> None:
     text = mcp_server.route_match(path="/api/items/copy-month", consumers=True)
     assert (
-        "Possible callers of a route registered before the one their call matches exactly:\n"
+        "Possible callers of a route their call reaches when a hole holds the route's literal segment:\n"
         "POST /api/items/copy-month  (possible: hole_on_literal)\n"
         "  Backend:  copy_month()  [api/app/main.py:41]\n"
         "  Frontend: POST `/items/${action}`  act()  [web/lib/calls.ts def 12 · call 13] via api\n"
@@ -522,14 +688,32 @@ def test_one_nav_request_per_route_match_call(repo: Path, monkeypatch: pytest.Mo
     assert len(made) == 1
 
 
-def test_consumers_follow_at_most_ten_rows(repo: Path) -> None:
+def test_consumers_follow_at_most_ten_functions(repo: Path) -> None:
     many = "".join(f'export const call{i} = () => api.get("/items");\n' for i in range(12))
     write(repo / "web" / "lib" / "many.ts", 'import { api } from "./client";\n' + many)
     found = j(mcp_server.route_match(path="/api/items", consumers=True, output_format="json"))
-    assert found["consumers"]["followed"] == queries.CONSUMER_ROWS
-    assert len(found["consumers"]["wrappers"]) == queries.CONSUMER_ROWS
+    assert found["consumers"]["followed"] == queries.CONSUMER_WRAPPERS
+    assert len(found["consumers"]["wrappers"]) == queries.CONSUMER_WRAPPERS
     text = mcp_server.route_match(path="/api/items", consumers=True)
-    assert "Consumers followed for the first 10 matches; narrow with path, handler or frontend_func." in text
+    assert text.count("  Used by:  ") == 10
+    assert text.endswith(
+        "Used by: followed for the first 10 functions the pairs name; 3 more pairs not followed; "
+        "narrow with path, handler or frontend_func."
+    )
+
+
+def test_the_cap_counts_the_functions_of_earlier_pairs_too(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    many = "".join(f"export const act{i} = (x: string) => api.post(`/items/${{x}}`);\n" for i in range(12))
+    write(repo / "web" / "lib" / "many.ts", 'import { api } from "./client";\n' + many)
+    mcp_server._runtime().get_routes()
+    made = nav_requests(monkeypatch)
+    text = mcp_server.route_match(path="/api/items/copy-month", consumers=True)
+    assert len(made[0]["batch"]) == queries.CONSUMER_WRAPPERS
+    found = j(mcp_server.route_match(path="/api/items/copy-month", consumers=True, output_format="json"))
+    assert (found["consumers"]["followed"], len(found["consumers"]["earlier_matches"])) == (10, 13)
+    assert len(text) <= 3_000
+    assert text.count("  Used by:  ") == 10
+    assert text.endswith("… 3 more possible pairs; narrow with path, handler or frontend_func")
 
 
 # ── What stays as it was ─────────────────────────────────────────────────
@@ -576,6 +760,17 @@ def test_the_route_match_schema_grows_by_at_most_200_characters() -> None:
 
 def test_the_replies_stay_within_their_budgets(repo: Path) -> None:
     assert len(mcp_server.route_match(path="/api/items", match="contains", consumers=True)) <= 3_000
+    many = "".join(f"export const act{i} = (x: string) => api.post(`/items/${{x}}`);\n" for i in range(30))
+    write(repo / "web" / "lib" / "many.ts", 'import { api } from "./client";\n' + many)
+    text = mcp_server.route_match(path="/api/items", match="contains", consumers=True)
+    assert len(text) <= 3_000
+    earlier = j(mcp_server.route_match(path="/api/items", match="contains", consumers=True, output_format="json"))
+    assert f"literal segment: {len(earlier['consumers']['earlier_matches'])} pairs, not shown; narrow with" in text
+    text = mcp_server.route_match(path="/api/items/copy-month", consumers=True)
+    assert len(text) <= 3_000
+    listed = text.count("\nPOST /api/items/copy-month  (possible: hole_on_literal)\n")
+    assert 0 < listed < 31
+    assert f"\n… {31 - listed} more possible pairs; narrow with" in text
     for name in ("current_space", "get_item", "loadAll", "act"):
         assert len(refs(name)) <= 2_000, name
 
@@ -596,7 +791,27 @@ def test_a_definition_holds_its_decorators_parameters_and_body(tmp_path: Path) -
         nav.Site("m.py", 8, 5),
     ]
     found = nav_python.enclosing_definitions(tmp_path, sites)
-    assert [found["m.py", s.line, s.column] for s in sites] == [(2,), (2,), (3, 2), (3, 2), ()]
+    assert [found["m.py", s.line, s.column] for s in sites] == [
+        nav.Enclosing((2,), header=True),
+        nav.Enclosing((2,), header=True),
+        nav.Enclosing((3, 2), header=True),
+        nav.Enclosing((3, 2)),
+        nav.Enclosing((), binds="X"),
+    ]
+
+
+def test_a_signature_line_that_holds_the_body_is_not_a_header(tmp_path: Path) -> None:
+    write(tmp_path / "m.py", "def f(a=x): return x\n")
+    found = nav_python.enclosing_definitions(tmp_path, [nav.Site("m.py", 1, 9)])
+    assert found["m.py", 1, 9] == nav.Enclosing((1,))
+
+
+def test_a_binding_is_named_at_the_last_name_of_its_value_only(tmp_path: Path) -> None:
+    write(tmp_path / "m.py", "é = deps.x\nY: T = x\nZ = x()\nA = B = x\n")
+    sites = [nav.Site("m.py", 1, 10), nav.Site("m.py", 1, 5), nav.Site("m.py", 2, 8), nav.Site("m.py", 3, 5)]
+    sites.append(nav.Site("m.py", 4, 9))
+    found = nav_python.enclosing_definitions(tmp_path, sites)
+    assert [found["m.py", s.line, s.column].binds for s in sites] == ["é", None, "Y", None, None]
 
 
 def test_a_file_that_does_not_parse_says_nothing_about_its_sites(tmp_path: Path) -> None:
@@ -633,10 +848,54 @@ def test_a_literal_route_registered_first_is_an_earlier_reading() -> None:
     assert _readings(("POST", "/items/copy-month"), ("POST", "/items/{id}")) == (["/items/{id}"], ["/items/copy-month"])
 
 
-def test_a_literal_route_after_an_exact_one_is_not_an_earlier_reading() -> None:
-    # `{id:int}` does not take every value, so `copy-month` is reachable after it; the reading stays
-    # dropped, as the exact-wins rule drops it: fewer possible consumers, never a false one.
-    assert _readings(("POST", "/items/{id:int}"), ("POST", "/items/copy-month")) == (["/items/{id:int}"], [])
+def test_a_literal_route_after_a_convertor_that_refuses_it_is_an_earlier_reading() -> None:
+    assert _readings(("POST", "/items/{id:int}"), ("POST", "/items/copy-month")) == (
+        ["/items/{id:int}"],
+        ["/items/copy-month"],
+    )
+
+
+def test_a_literal_route_after_a_parameter_route_that_takes_it_is_not_an_earlier_reading() -> None:
+    assert _readings(("POST", "/items/{id}"), ("POST", "/items/copy-month")) == (["/items/{id}"], [])
+
+
+def test_a_literal_another_route_takes_first_is_not_that_literals_reading() -> None:
+    from test_route_matching import compile_, hole, routes, text, url
+
+    compiled = compile_(
+        routes(("POST", "/s3/{kind}/copy-month"), ("POST", "/s3/items/copy-month"), ("POST", "/s3/items/{id}"))
+    )
+    found, earlier = compiled.readings(url(text("/s3/items/"), hole("x"), method="POST"))
+    assert ([m.route.path for m in found], [m.route.path for m in earlier]) == (
+        ["/s3/items/{id}"],
+        ["/s3/{kind}/copy-month"],
+    )
+
+
+def test_a_literal_route_of_another_method_is_not_an_earlier_reading() -> None:
+    assert _readings(("GET", "/items/copy-month"), ("POST", "/items/{id}")) == (["/items/{id}"], [])
+
+
+def test_a_reading_with_no_exact_one_beside_it_is_a_pair_and_not_an_earlier_reading() -> None:
+    assert _readings(("POST", "/items/copy-month")) == (["/items/copy-month"], [])
+
+
+def test_a_route_for_every_method_registered_first_takes_the_literal() -> None:
+    assert _readings(("ANY", "/items/{any}"), ("POST", "/items/copy-month"), ("POST", "/items/{id}")) == (
+        ["/items/{id}"],
+        [],
+    )
+
+
+def test_an_earlier_reading_of_a_path_route_fills_the_segments_around_the_path() -> None:
+    from test_route_matching import compile_, hole, routes, text, url
+
+    compiled = compile_(routes(("GET", "/f/copy/{p:path}"), ("GET", "/f/{a}/{b}/{c}")))
+    found, earlier = compiled.readings(url(text("/f/"), hole("x"), text("/a/b")))
+    assert ([m.route.path for m in found], [m.route.path for m in earlier]) == (
+        ["/f/{a}/{b}/{c}"],
+        ["/f/copy/{p:path}"],
+    )
 
 
 def test_an_earlier_reading_a_spanning_hole_also_reaches_is_listed_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -654,6 +913,83 @@ def test_an_earlier_reading_a_spanning_hole_also_reaches_is_listed_once(monkeypa
     assert earlier == []
 
 
+# Each `sN` scenario's `POST /api/sN/copy-month`, as FastAPI 0.120 / Starlette dispatched it through
+# TestClient: the handler that answered (`s8_par` answers 422, its parameter is an int).
+STARLETTE_APP = """\
+from fastapi import APIRouter, FastAPI
+
+app = FastAPI()
+r = APIRouter(prefix="/api")
+
+
+@r.post("/s1/copy-month")
+def s1_lit(): return "s1_lit"
+@r.post("/s1/{id}")
+def s1_par(id: str): return "s1_par"
+@r.post("/s2/{id:int}")
+def s2_int(id: int): return "s2_int"
+@r.post("/s2/copy-month")
+def s2_lit(): return "s2_lit"
+@r.post("/s2/{id}")
+def s2_par(id: str): return "s2_par"
+@r.post("/s3/{kind}/copy-month")
+def s3_kind(kind: str): return "s3_kind"
+@r.post("/s3/items/copy-month")
+def s3_lit(): return "s3_lit"
+@r.post("/s3/items/{id}")
+def s3_par(id: str): return "s3_par"
+@r.get("/s5/copy-month")
+def s5_get(): return "s5_get"
+@r.post("/s5/{id}")
+def s5_par(id: str): return "s5_par"
+@r.post("/s8/{id}")
+def s8_par(id: int): return "s8_par"
+@r.post("/s8/copy-month")
+def s8_lit(): return "s8_lit"
+
+b7 = APIRouter(prefix="/api/s7")
+a7 = APIRouter(prefix="/api/s7")
+@a7.post("/copy-month")
+def s7_lit(): return "s7_lit"
+@b7.post("/{id}")
+def s7_par(id: str): return "s7_par"
+
+app.include_router(r)
+app.include_router(b7)
+app.include_router(a7)
+"""
+STARLETTE_ANSWERS = {
+    "s1": "s1_lit",
+    "s2": "s2_lit",
+    "s3": "s3_kind",
+    "s5": "s5_par",
+    "s7": "s7_par",
+    "s8": "s8_par",
+}
+
+
+def test_earlier_readings_are_the_handlers_starlette_dispatches_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
+    prefix = {"s3": "/s3/items"}
+    calls = "".join(
+        f"export const {key} = (x: string) => api.post(`{prefix.get(key, '/' + key)}/${{x}}`);\n"
+        for key in STARLETTE_ANSWERS
+    )
+    make_repo(
+        tmp_path,
+        monkeypatch,
+        typescript_toolchain,
+        {"api/app/main.py": STARLETTE_APP, "web/lib/calls.ts": 'import { api } from "./client";\n' + calls},
+    )
+    data = mcp_server._runtime().get_routes()
+    exact = {m["frontend"]["function"]: m["backend"]["handler"] for m in data["matches"]}
+    earlier = {m["frontend"]["function"]: m["backend"]["handler"] for m in data["earlier_matches"]}
+    reached = {key: earlier.get(key, exact.get(key)) for key in STARLETTE_ANSWERS}
+    assert reached == STARLETTE_ANSWERS
+    assert sorted(earlier) == ["s1", "s2", "s3"]
+
+
 # ── The batch request ────────────────────────────────────────────────────
 
 
@@ -669,6 +1005,40 @@ def test_a_batch_whose_scan_ran_out_of_time_answers_each_definition_as_not_prove
         repo, wanted, visible, toolchain=toolchain, frontend_root="web", tsconfig="web/tsconfig.json", deadline_s=0
     )
     assert [(a.status, a.cause) for a in answers] == [("not_proven", "scan_timeout")] * 2
+
+
+def test_a_batch_the_deadline_stops_keeps_the_answers_it_finished(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = ts_bridge.run_helper
+
+    def run(toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict, **arguments: Any) -> dict:
+        response = real(toolchain, mode, request, **arguments)
+        if mode == "nav":
+            first = response["answers"][0]
+            return {**response, "status": "timeout", "detail": "reading web/pages/b.ts", "answers": [first]}
+        return response
+
+    held = mcp_server._runtime().get_routes()
+    monkeypatch.setattr(ts_bridge, "run_helper", run)
+    monkeypatch.setattr(mcp_server._runtime(), "get_routes", lambda: held)
+    text = mcp_server.route_match(path="/api/items/{item_id}", consumers=True)
+    assert "  Used by:  2 sites in 2 files: showItem() web/pages/a.ts:4, refresh() web/pages/b.ts:4\n" in text
+    assert text.count("  Used by:  not checked: engine_timeout: ") == 2
+
+
+def test_the_helper_answers_a_batch_it_stops_with_the_answers_it_finished(
+    repo: Path, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
+    toolchain = dataclasses.replace(typescript_toolchain, repo_root=repo)
+    item = {"name": "getItem", "targets": [{"file": str(repo / "web/lib/calls.ts"), "line": 3}], "files": []}
+    request = {
+        "frontendRoot": str(repo / "web"),
+        "repoRoot": str(repo),
+        "configs": [str(repo / "web/tsconfig.json")],
+        "batch": [item, item],
+        "deadline_at_ms": 1,
+    }
+    response = ts_bridge.run_helper(toolchain, "nav", request, timeout_s=30)
+    assert (response["status"], response["answers"]) == ("timeout", [])
 
 
 def test_the_helper_refuses_an_empty_batch(repo: Path, typescript_toolchain: ts_bridge.Toolchain) -> None:
