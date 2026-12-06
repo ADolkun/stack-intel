@@ -494,7 +494,8 @@ def capture_app_routes(
     ) != app_routes.listings(tree.files, reads.dirs, modules):
         raise changed
     if index is not None:
-        if differ := unstaged(index, after.files, [*reads.files, *recorded.project_files], recorded):
+        named = [rel for rel in app_routes.named_paths(backend, index.files, recorded.files) if not rel.endswith("/")]
+        if differ := unstaged(index, after.files, [*reads.files, *recorded.project_files, *named], recorded):
             raise CaptureError(not_staged_message(differ))
         try:
             digest = app_routes.inputs_digest(backend, capture_config, python, index, recorded)
@@ -672,9 +673,15 @@ def _run_app_routes(
             if loaded.stale is None:
                 print(f"capture: {capture_config.file} is up to date (its staged inputs are unchanged)")
                 return 0
-            # A submodule's module files are names the work tree lists and the index does not.
-            in_submodules = [rel for rel in app_routes.package_modules(backend, files) if index.submodule_of(rel)]
-            if differ := unstaged(index, files, [*_digested(backend, config_file), *in_submodules]):
+            # Names the digest reads must be staged as they are; a submodule's are ones the index does not list.
+            before = app_routes.recorded_inputs(repo_root, backend).files
+            named = [rel for rel in app_routes.named_paths(backend, index.files, before) if not rel.endswith("/")]
+            in_submodules = [
+                rel
+                for rel in app_routes.named_paths(backend, files, before)
+                if not rel.endswith("/") and index.submodule_of(rel)
+            ]
+            if differ := unstaged(index, files, [*_digested(backend, config_file), *named, *in_submodules]):
                 print(printable(f"capture: {not_staged_message(differ)}"), file=sys.stderr)
                 return 2
             print(

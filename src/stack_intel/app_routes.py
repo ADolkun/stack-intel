@@ -8,7 +8,9 @@ table while the table's own text stays the same:
 - every repository file the import read that git lists (tracked, or untracked
   and not ignored; ``input_files``: a module of the package, one reached
   through ``PYTHONPATH``, a data file), read from the work tree, so an unstaged
-  edit counts; the names of the package's module files (``package_modules``),
+  edit counts; the names of the package's module files and of what the import
+  root and each directory the import read a module from could load
+  (``named_paths``),
   so a module added or removed counts while an edit to one the import did not
   read (or to a test) does not; and what else in the repository the import
   read (``Recorded``): the names git lists in each directory it listed
@@ -42,6 +44,7 @@ import dataclasses
 import fnmatch
 import functools
 import hashlib
+import importlib.machinery
 import inspect
 import json
 import posixpath
@@ -114,9 +117,17 @@ def _package_path(backend: BackendConfig) -> str:
     return posixpath.normpath(posixpath.join(backend.root, *package.split(".")))
 
 
+# What the import system loads as a module: source, sourceless bytecode and extension modules.
+MODULE_SUFFIXES = (".py", ".pyc", *importlib.machinery.EXTENSION_SUFFIXES)
+
+
+def is_module_file(rel: str) -> bool:
+    return rel.endswith(MODULE_SUFFIXES) and "__pycache__" not in rel.split("/")
+
+
 def _in_package(rel: str, backend: BackendConfig) -> bool:
     package = _package_path(backend)
-    return rel == package + ".py" or (rel.endswith(".py") and rel.startswith(package + "/"))
+    return is_module_file(rel) and (rel.startswith(package + "/") or posixpath.splitext(rel)[0] == package)
 
 
 def package_modules(backend: BackendConfig, visible: AbstractSet[str]) -> list[str]:
@@ -124,8 +135,42 @@ def package_modules(backend: BackendConfig, visible: AbstractSet[str]) -> list[s
     module file itself. The digest reads their names, so a module added or removed makes the table
     stale; their content counts only for the modules the import read."""
     package = _package_path(backend)
-    inside = sorted(rel for rel in visible if rel.endswith(".py") and rel.startswith(package + "/"))
-    return inside or ([package + ".py"] if package + ".py" in visible else [])
+    inside = sorted(rel for rel in visible if is_module_file(rel) and rel.startswith(package + "/"))
+    return inside or sorted(rel for rel in visible if is_module_file(rel) and posixpath.splitext(rel)[0] == package)
+
+
+def module_dirs(backend: BackendConfig, read: Iterable[str]) -> list[str]:
+    """The directories whose module names the digest reads besides the package's: the import root and
+    each directory the import read a module from (a sibling package, one on ``PYTHONPATH``), where a
+    module added later (an optional import, one shadowing a library) would be found."""
+    package = _package_path(backend)
+    found = {posixpath.normpath(backend.root), *(posixpath.dirname(rel) or "." for rel in read if is_module_file(rel))}
+    return sorted(d for d in found if d != package and not d.startswith(package + "/"))
+
+
+def module_names(files: AbstractSet[str], dirs: Sequence[str]) -> list[str]:
+    """What each of ``dirs`` holds that the import system could load: module files, and directories
+    whose name is an identifier (a namespace package needs no ``__init__.py``), as ``dir/``."""
+    wanted = set(dirs)
+    found: set[str] = set()
+    for rel in files:
+        parts = rel.split("/")
+        for depth in range(len(parts)):
+            directory = "/".join(parts[:depth]) or "."
+            if directory not in wanted:
+                continue
+            name, prefix = parts[depth], "" if directory == "." else directory + "/"
+            if depth == len(parts) - 1:
+                if is_module_file(rel):
+                    found.add(rel)
+            elif name.isidentifier() and name != "__pycache__":
+                found.add(f"{prefix}{name}/")
+    return sorted(found)
+
+
+def named_paths(backend: BackendConfig, files: AbstractSet[str], read: Iterable[str]) -> list[str]:
+    """Every path the digest reads by name: the package's modules and ``module_names`` of ``module_dirs``."""
+    return sorted({*package_modules(backend, files), *module_names(files, module_dirs(backend, read))})
 
 
 @dataclass(frozen=True)
@@ -394,7 +439,7 @@ class Index(Snapshot):
 @dataclass(frozen=True)
 class Inputs:
     """``digest``, of everything that can change the table; ``ids``, the blob id of each file it reads
-    whole and ``module`` for each other module file of the package; and ``parts``, what else it is built
+    whole and ``name`` for each other path it reads by name (``named_paths``); and ``parts``, what else it is built
     from (``schema``, ``app``, ``package``, ``python``, ``env:NAME`` by a hash of the value,
     ``listing:DIR`` by the names joined with ``/``, ``entry points:PROJECT`` by a hash of the tables),
     so that a stale table can say what changed (``what_changed``)."""
@@ -417,7 +462,7 @@ def inputs_digest(
             digest.update(f"{len(data)}:".encode())
             digest.update(data)
 
-    modules = package_modules(backend, tree.files)
+    modules = named_paths(backend, tree.files, recorded.files)
     for rel in recorded.files:
         if rel not in tree.files:
             raise InputsUnknown(f"{rel}, which the import read, is no longer a file git lists")
@@ -458,7 +503,7 @@ def inputs_digest(
             for rel in found:
                 add("metadata", rel, ids[rel])
     # A module the import did not read counts by its name alone, so the stale reason can say it came or went.
-    named = {rel: "module" for rel in modules if rel not in ids}
+    named = {rel: "name" for rel in modules if rel not in ids}
     return Inputs(digest.hexdigest(), dict(sorted({**ids, **named}.items())), dict(sorted(parts.items())))
 
 
@@ -471,7 +516,10 @@ _PART_LABELS = {"schema": "the table's schema", "app": "app", "package": "packag
 
 
 def what_changed(table: AppRoutes, now: Inputs, tree: Snapshot) -> str:
-    """What differs between the inputs ``table`` was captured from and ``now``, as the user knows it."""
+    """What differs between the inputs ``table`` was captured from and ``now``, as the user knows it. A
+    new schema is all it says then: the rest of an older table is recorded differently, if at all."""
+    if (old_schema := _schema_of(table)) != now.parts["schema"]:
+        return f"the table's schema changed ({old_schema} -> {now.parts['schema']})"
     causes: list[str] = []
     if files := changed_inputs(table.get("input_ids", {}), now.ids, tree):
         causes.append(f"{files} changed")
@@ -493,6 +541,14 @@ def what_changed(table: AppRoutes, now: Inputs, tree: Snapshot) -> str:
         else:
             causes.append(f"{_PART_LABELS.get(kind, kind)} changed ({old or 'none'} -> {new or 'none'})")
     return "; ".join(causes) or "the code, lock, config or interpreter changed"
+
+
+def _schema_of(table: AppRoutes) -> str:
+    """The schema a table was written with: recorded since 6, and told by the keys it added before."""
+    if "input_parts" in table:
+        return table["input_parts"].get("schema", "?")
+    added = (("input_module_dirs", 5), ("input_ids", 4), ("input_dirs", 3), ("input_files", 2))
+    return str(next((schema for key, schema in added if key in table), 1))
 
 
 def changed_inputs(before: Mapping[str, str], now: Mapping[str, str], tree: Snapshot) -> str:
@@ -742,7 +798,7 @@ def fingerprint_files(repo_root: Path, backend: BackendConfig, visible: Abstract
     listed = [rel for rel in visible if any(_under(rel, directory) for directory in recorded.dirs)]
     extras = [
         *([backend.lock] if backend.lock else []),
-        *package_modules(backend, visible),
+        *(rel.rstrip("/") for rel in named_paths(backend, visible, recorded.files)),
         *recorded.files,
         *recorded.project_files,
         *listed,

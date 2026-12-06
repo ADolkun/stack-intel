@@ -1339,6 +1339,78 @@ def test_the_package_is_a_module_file_or_comes_from_the_app_when_not_configured(
     assert app_routes.package_modules(backend(""), visible) == ["src/app/a.py", "src/app/sub/b.py"]
 
 
+OPTIONAL_TOP_LEVEL = "try:\n    import extra_routes\nexcept ImportError:\n    extra_routes = None\n\n"
+
+
+def test_a_module_an_optional_import_missed_at_the_import_root_makes_the_table_stale(repo: Path) -> None:
+    write(repo, "backend/pkg/server.py", OPTIONAL_TOP_LEVEL + SERVER)
+    capture_and_commit(repo)
+    write(repo, "backend/extra_routes.py", SHARED.replace("/alpha", "/beta"))
+    test_verify.git(repo, "add", "-A")
+    code, out, err = run_capture(repo, "--if-stale")
+    assert code == 0 and out.startswith("capture: wrote"), err
+    assert "backend/extra_routes.py changed" in err
+
+
+def test_a_new_top_level_module_that_could_shadow_a_library_makes_the_table_stale(repo: Path) -> None:
+    capture_and_commit(repo)
+    write(repo, "backend/yaml.py", "")
+    assert_stale(repo, because="backend/yaml.py (untracked) changed")
+
+
+def test_a_submodule_an_optional_import_missed_in_a_sibling_package_makes_the_table_stale(repo: Path) -> None:
+    write(repo, "backend/contrib/__init__.py", "try:\n    import contrib.extra\nexcept ImportError:\n    pass\n")
+    write(repo, "backend/pkg/server.py", "import contrib\n\n" + SERVER)
+    capture_and_commit(repo)
+    write(repo, "backend/contrib/extra.py", "")
+    assert_stale(repo, because="backend/contrib/extra.py (untracked) changed")
+
+
+def test_a_new_namespace_package_at_the_import_root_makes_the_table_stale(repo: Path) -> None:
+    capture_and_commit(repo)
+    write(repo, "backend/plugins/x.txt", "")
+    assert_stale(repo, because="backend/plugins/ (untracked) changed")
+
+
+def test_tests_beside_the_package_under_the_import_root_leave_the_table_fresh(repo: Path) -> None:
+    write(repo, "backend/tests/test_api.py", "def test_x():\n    pass\n")
+    capture_and_commit(repo)
+    write(repo, "backend/tests/test_api.py", "def test_x():\n    assert True\n")
+    write(repo, "backend/tests/test_more.py", "")
+    write(repo, "backend/notes.md", "")
+    assert route_verdicts(repo)["GET /api/items"][0] == "ok"
+
+
+def test_an_extension_module_beside_a_source_module_makes_the_table_stale(repo: Path) -> None:
+    import importlib.machinery
+
+    capture_and_commit(repo)
+    write(repo, f"backend/pkg/api{importlib.machinery.EXTENSION_SUFFIXES[0]}", "")
+    assert_stale(repo)
+
+
+def test_if_stale_refuses_a_staged_module_the_work_tree_deleted(repo: Path) -> None:
+    capture_and_commit(repo)
+    write(repo, "backend/pkg/opt.py", SHARED)
+    test_verify.git(repo, "add", "-A")
+    (repo / "backend/pkg/opt.py").unlink()
+    code, _, err = run_capture(repo, "--if-stale")
+    assert code == 2
+    assert "backend/pkg/opt.py differ between the work tree and the index" in err
+    assert "starting the app" not in err
+
+
+def test_a_table_from_an_older_schema_says_only_that(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    capture_and_commit(repo)
+    data = json.loads((repo / CAPTURE_FILE).read_text(encoding="utf-8"))
+    del data["app_routes"]["input_parts"]
+    (repo / CAPTURE_FILE).write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(app_routes, "SCHEMA", app_routes.SCHEMA + 1)
+    assert_stale(
+        repo, because=f"(since {CAPTURE_FILE} was written: the table's schema changed (5 -> {app_routes.SCHEMA}))"
+    )
+
+
 def test_a_new_untracked_module_in_the_package_makes_the_table_stale(repo: Path) -> None:
     capture_and_commit(repo)
     write(repo, "backend/pkg/sitecustomize.py", "")
