@@ -327,7 +327,7 @@ def entry_point_source(project: str, tree: Snapshot) -> EntryPointSource | None:
     """The entry points of the repository directory ``project`` as ``tree`` holds it; None when it is no
     project: a ``pyproject.toml`` with neither ``[project]`` nor ``[build-system]`` (tool settings of an
     app installed from a requirements file) and no ``setup.cfg`` or ``setup.py``. Static ``[project]``
-    tables count; then Poetry's ``plugins`` and ``scripts`` when there are none; then, for entry points
+    tables count, each falling back to Poetry's ``scripts`` and ``plugins`` as poetry-core does; then, for entry points
     listed in ``dynamic``, ``setup.cfg``'s ``[options.entry_points]`` and the whole ``setup.py``; else
     every metadata file whole."""
     pyproject_rel, cfg_rel, setup_rel = metadata_sources(project)
@@ -350,11 +350,18 @@ def entry_point_source(project: str, tree: Snapshot) -> EntryPointSource | None:
         if section is None:
             return EntryPointSource(None, found)
         return EntryPointSource(_canonical({"setup.cfg": section}), tuple(rel for rel in found if rel == setup_rel))
-    tables = {name: meta.get(name, {}) for name in _ENTRY_POINT_TABLES} if isinstance(meta, dict) else {}
-    if isinstance(poetry, dict) and not any(tables.values()):
-        return EntryPointSource(_canonical({"tool.poetry": {k: poetry.get(k, {}) for k in ("plugins", "scripts")}}))
+    declared = meta if isinstance(meta, dict) else {}
+    # poetry-core takes each table from [project] where it is declared there, else from [tool.poetry].
+    fallback = (
+        {"scripts": poetry.get("scripts", {}), "entry-points": poetry.get("plugins", {})}
+        if isinstance(poetry, dict)
+        else {}
+    )
+    tables = {name: declared[name] if name in declared else fallback.get(name, {}) for name in _ENTRY_POINT_TABLES}
     if isinstance(meta, dict):
         return EntryPointSource(_canonical({"project": tables}), (), _groups(tables), str(meta.get("name", project)))
+    if isinstance(poetry, dict):
+        return EntryPointSource(_canonical({"tool.poetry": tables}))
     return EntryPointSource(None, found)
 
 
@@ -367,12 +374,12 @@ def _value(text: object) -> str:
 
 
 def _groups(tables: Mapping[str, Any]) -> EntryPoints | None:
-    """Static ``[project]`` entry-point tables as ``entry_points.txt`` groups them; None when malformed."""
+    """Entry-point tables as ``entry_points.txt`` groups them; None when one is malformed or not a string."""
     named = {_SCRIPT_GROUPS[name]: tables[name] for name in _SCRIPT_GROUPS}
     groups = tables["entry-points"]
-    if not isinstance(groups, dict) or not all(
-        isinstance(points, dict) for points in [*groups.values(), *named.values()]
-    ):
+    every = [*groups.values(), *named.values()] if isinstance(groups, dict) else [None]
+    # Poetry also writes a script as a table (a file script, or one with extras): left unchecked.
+    if not all(isinstance(points, dict) and all(isinstance(t, str) for t in points.values()) for points in every):
         return None
     return {
         group: {name: _value(target) for name, target in points.items()}

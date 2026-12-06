@@ -1200,21 +1200,55 @@ def test_a_stray_egg_info_at_the_import_root_leaves_the_table_as_it_is(repo: Pat
     assert (repo / CAPTURE_FILE).read_bytes() == with_leftover
 
 
-def test_installed_metadata_that_differs_from_the_declared_entry_points_is_refused(
-    repo: Path, installed_editable: None
-) -> None:
+def with_egg_info(repo: Path, pyproject: str, entry_points: str) -> tuple[int, str, str]:
+    """An entry-point app whose project metadata the import reads from a hand-made ``.egg-info``."""
     write(repo, ".gitignore", ".venv/\n*.egg-info/\n")
-    write(repo, "backend/pyproject.toml", PYPROJECT)
+    write(repo, "backend/pyproject.toml", pyproject)
     write(repo, "backend/pkg/extra.py", SHARED.replace("shared", "router"))
     write(repo, "backend/pkg/other.py", SHARED.replace("shared", "router").replace("/alpha", "/omega"))
     write(repo, "backend/pkg/server.py", ENTRY_POINT_SERVER)
     write(repo, "backend/pkg.egg-info/PKG-INFO", "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n")
-    write(
-        repo,
-        "backend/pkg.egg-info/entry_points.txt",
-        "[pkg.routers]\nextra = pkg.extra:router\nother = pkg.other:router\n",
-    )
-    code, _, err = run_capture(repo)
+    write(repo, "backend/pkg.egg-info/entry_points.txt", entry_points)
+    return run_capture(repo)
+
+
+def test_installed_metadata_that_differs_from_the_declared_entry_points_is_refused(repo: Path) -> None:
+    code, _, err = with_egg_info(repo, PYPROJECT, "[pkg.routers]\nextra = pkg.extra:router\nother = pkg.other:router\n")
+    assert code == 2
+    assert "the installed metadata of pkg is stale; run `uv sync`" in err
+
+
+# Poetry 2 keeps reading [tool.poetry] for each table [project] does not declare.
+MIXED_POETRY = """\
+[project]
+name = "pkg"
+version = "1.0"
+
+[tool.poetry.scripts]
+app = "pkg.cli:main"
+
+[tool.poetry.plugins."pkg.routers"]
+extra = "pkg.extra:router"
+
+[build-system]
+requires = ["poetry-core>=2"]
+build-backend = "poetry.core.masonry.api"
+"""
+# What poetry-core 2.5 writes for MIXED_POETRY.
+MIXED_INSTALLED = "[console_scripts]\napp=pkg.cli:main\n\n[pkg.routers]\nextra=pkg.extra:router\n"
+
+
+def test_a_poetry_2_project_with_tool_poetry_entry_points_matches_what_poetry_installs(repo: Path) -> None:
+    code, _, err = with_egg_info(repo, MIXED_POETRY, MIXED_INSTALLED)
+    assert code == 0, err
+    test_verify.git(repo, "add", "-A")
+    assert "GET /alpha" in {f"{r['method']} {r['path']}" for r in captured(repo)["routes"]}
+    write(repo, "backend/pyproject.toml", MIXED_POETRY.replace("pkg.cli:main", "pkg.cli:run"))
+    assert_stale(repo, because="the entry points of backend changed")
+
+
+def test_a_poetry_2_project_whose_installed_metadata_holds_another_plugin_is_refused(repo: Path) -> None:
+    code, _, err = with_egg_info(repo, MIXED_POETRY, MIXED_INSTALLED + "other=pkg.other:router\n")
     assert code == 2
     assert "the installed metadata of pkg is stale; run `uv sync`" in err
 
@@ -1325,13 +1359,28 @@ def test_where_a_projects_entry_points_are_read_from(tmp_path: Path) -> None:
     poetry = source_of(tmp_path / "poetry", {"pyproject.toml": POETRY})
     assert poetry is not None and poetry.whole == () and poetry.declared is None
     assert json.loads(poetry.tables or "") == {
-        "tool.poetry": {"plugins": {"pkg.routers": {"extra": "pkg.extra:router"}}, "scripts": {}}
+        "tool.poetry": {
+            "entry-points": {"pkg.routers": {"extra": "pkg.extra:router"}},
+            "gui-scripts": {},
+            "scripts": {},
+        }
     }
     dynamic = '[project]\nname = "pkg"\ndynamic = ["entry-points"]\n'
     cfg = "[options.entry_points]\npkg.routers =\n    extra = pkg.extra : router\n"
     by_cfg = source_of(tmp_path / "dynamic", {"pyproject.toml": dynamic, "setup.cfg": cfg, "setup.py": "setup()\n"})
     assert by_cfg is not None and by_cfg.whole == ("setup.py",)
     assert json.loads(by_cfg.tables or "") == {"setup.cfg": {"pkg.routers": {"extra": "pkg.extra:router"}}}
+    both = POETRY.replace(
+        "[tool.poetry]", '[project]\nname = "pkg"\n\n[project.scripts]\napp = "pkg.cli:main"\n\n[tool.poetry]'
+    )
+    mixed = source_of(tmp_path / "mixed", {"pyproject.toml": both + '\n[tool.poetry.scripts]\nold = "pkg.cli:old"\n'})
+    assert mixed is not None and mixed.declared == {
+        "console_scripts": {"app": "pkg.cli:main"},
+        "pkg.routers": {"extra": "pkg.extra:router"},
+    }
+    file_script = MIXED_POETRY.replace('"pkg.cli:main"', '{ reference = "bin/app", type = "file" }')
+    unchecked = source_of(tmp_path / "file", {"pyproject.toml": file_script})
+    assert unchecked is not None and unchecked.declared is None
     built = source_of(tmp_path / "built", {"pyproject.toml": '[build-system]\nrequires = ["hatchling"]\n'})
     assert built == app_routes.EntryPointSource(None, ("pyproject.toml",))
     legacy = source_of(tmp_path / "legacy", {"setup.cfg": "[metadata]\nname = pkg\n"})
