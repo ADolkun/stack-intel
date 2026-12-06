@@ -300,6 +300,29 @@ class FactsCache:
                 self._evict(root, suffixes, files if walked is None else walked)
             return result
 
+    def held(self, files: Sequence[SourceFile]) -> dict[str, FileFacts]:
+        """The facts this cache or the store already has for ``files``, keyed by ``SourceFile.rel``;
+        a file without them is left out. Starts no helper and waits for none: while another thread
+        fetches, nothing is held. Raises ``ToolchainUnavailable``."""
+        if not self._lock.acquire(blocking=False):
+            return {}
+        try:
+            toolchain = self.toolchain()
+            if (FACTS_SCHEMA, toolchain.stamp()) != self._stamp:
+                return self._kept(toolchain, list(files))
+            found = {source.rel: facts for source in files if (facts := self._cached(source)) is not None}
+            return {**found, **self._kept(toolchain, [source for source in files if source.rel not in found])}
+        finally:
+            self._lock.release()
+
+    def keeps(self) -> bool:
+        """Whether facts outlive this process, so that another command can read them ahead."""
+        return self._reader(self.toolchain()) is not None
+
+    def _kept(self, toolchain: Toolchain, files: list[SourceFile]) -> dict[str, FileFacts]:
+        reader = self._reader(toolchain)
+        return self._stored(reader, files, self._digests(files)) if reader is not None and files else {}
+
     def _cached(self, source: SourceFile) -> FileFacts | None:
         key = cache_key(source.path)
         entry = self._entries.get(key)

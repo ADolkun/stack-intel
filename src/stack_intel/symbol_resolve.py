@@ -36,13 +36,14 @@ import threading
 import time
 import typing
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal, NamedTuple
 
+from stack_intel import fact_store
 from stack_intel.cli import Context
 from stack_intel.code_paths import (
     PARSE_ERRORS,
@@ -1222,9 +1223,21 @@ class SymbolIndex:
     # TypeScript ------------------------------------------------------------
 
     def _typescript_files(self, problems: list[Problem]) -> list[tuple[SourceFile, tuple[TsDecl, ...]]]:
+        if self.layout.frontend_root is None:
+            return []
+        root, files = self._typescript_sources(problems)
+        by_rel = self.facts.facts_for(files, root=root, suffixes=TS_SUFFIXES)
+        out = []
+        for source in files:
+            file_facts = by_rel[source.rel]
+            problems.extend(facts_problems(file_facts, stage=STAGE))
+            out.append((source, file_facts.decls))
+        return out
+
+    def _typescript_sources(self, problems: list[Problem]) -> tuple[Path, list[SourceFile]]:
         frontend_root = self.layout.frontend_root
         if frontend_root is None:
-            return []
+            return self.repo_root, []
         missing_root = frontend_not_found_problem(self.repo_root, frontend_root)
         if missing_root is not None:
             raise ToolchainUnavailable(missing_root)
@@ -1238,38 +1251,54 @@ class SymbolIndex:
             generated_parent=root,
             visible=self._visible_files(),
         )
-        by_rel = self.facts.facts_for(files, root=root, suffixes=TS_SUFFIXES)
-        out = []
-        for source in files:
-            file_facts = by_rel[source.rel]
-            problems.extend(facts_problems(file_facts, stage=STAGE))
-            out.append((source, file_facts.decls))
-        return out
+        return root, files
+
+    @staticmethod
+    def _typescript_named(
+        name: str, kind_filter: str | None, files: Iterable[tuple[SourceFile, tuple[TsDecl, ...]]]
+    ) -> list[SymbolCandidate]:
+        return [
+            SymbolCandidate(
+                name=decl.name,
+                file=source.rel,
+                start_line=decl.line,
+                end_line=decl.end_line,
+                kind=decl.kind,
+                signature=decl.signature,
+                language="typescript",
+                scope=decl.scope,
+                container=decl.container,
+                exported=decl.exported,
+                is_test=is_test_path(source.rel),
+            )
+            for source, decls in files
+            for decl in decls
+            if decl.name == name and (kind_filter is None or decl.kind == kind_filter)
+        ]
 
     def typescript_candidates(
         self, name: str, kind_filter: str | None, problems: list[Problem]
     ) -> list[SymbolCandidate]:
-        out = []
-        for source, decls in self._typescript_files(problems):
-            for decl in decls:
-                if decl.name != name or (kind_filter is not None and decl.kind != kind_filter):
-                    continue
-                out.append(
-                    SymbolCandidate(
-                        name=decl.name,
-                        file=source.rel,
-                        start_line=decl.line,
-                        end_line=decl.end_line,
-                        kind=decl.kind,
-                        signature=decl.signature,
-                        language="typescript",
-                        scope=decl.scope,
-                        container=decl.container,
-                        exported=decl.exported,
-                        is_test=is_test_path(source.rel),
-                    )
-                )
-        return out
+        return self._typescript_named(name, kind_filter, self._typescript_files(problems))
+
+    def typescript_held(
+        self, names: Collection[str], among: Collection[str]
+    ) -> tuple[dict[str, list[SymbolCandidate]], list[str]]:
+        """(the definitions of each of ``names`` in the frontend files ``among`` whose facts are
+        already held, the files of ``among`` whose facts are not). Starts no helper and waits for
+        none: while another thread reads the index, no file is held (`FactsCache.held`). Raises
+        ``ToolchainUnavailable``."""
+        if not self._lock.acquire(blocking=False):
+            return {name: [] for name in names}, sorted(among)
+        try:
+            _, files = self._typescript_sources([])
+            wanted = [source for source in files if source.rel in among]
+            held = self.facts.held(wanted)
+            read = [(source, held[source.rel].decls) for source in wanted if source.rel in held]
+            found = {name: self._typescript_named(name, None, read) for name in names}
+            return found, [source.rel for source in wanted if source.rel not in held]
+        finally:
+            self._lock.release()
 
     def typescript_decls(self, problems: list[Problem]) -> list[tuple[str, TsDecl]]:
         """Every TypeScript declaration as ``(rel, decl)``."""
@@ -1427,7 +1456,9 @@ def run(args: argparse.Namespace, context: Context) -> int:
     repo_root = context.repo_root
     config = context.config
     toolchain = functools.cache(functools.partial(find_toolchain, repo_root))
-    index = SymbolIndex(repo_root, FactsCache(repo_root, toolchain), SymbolLayout.from_config(config))
+    # The shared store, so that what this reads is there for `symbol_refs` (`nav_ts.fix_index`).
+    facts = FactsCache(repo_root, toolchain, store=fact_store.shared(repo_root))
+    index = SymbolIndex(repo_root, facts, SymbolLayout.from_config(config), store=fact_store.shared(repo_root))
     try:
         body, problems = _cli_body(args, index, config)
     except NotConfigured as exc:

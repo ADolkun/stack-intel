@@ -558,6 +558,13 @@ def _spelled(
     return _Spelled(tuple(built[0]), tuple(built[1]), sum(found.comments for found in scans.values())), left_out
 
 
+def spelled_sites(root: Path, visible: Collection[str], name: str, until: float) -> tuple[nav.Site, ...]:
+    """Every identifier of the Python files that spells the name, as far as the files are read by
+    ``until`` (``time.monotonic``)."""
+    scanned = scan(root.resolve(), visible, nav.split_name(name)[1], expired=lambda: time.monotonic() >= until)
+    return _spelled(scanned.files, until + LISTING_GRACE_S)[0].identifiers
+
+
 _ACCESSORS = ("setter", "getter", "deleter")
 
 
@@ -684,13 +691,17 @@ def navigate(
     at: str | None = None,
     file_hint: str | None = None,
     deadline_s: float | None = None,
+    until: float | None = None,
 ) -> nav.NavAnswer:
     """``candidates``: the index's definitions of the name's last part. ``visible``: the files git
     lists. ``unparsed``: the Python files among them that the index could not parse. ``deadline_s``
-    covers the scan, the wait for one of ``MAX_ENGINES`` engines, and the engine."""
+    covers the scan, the wait for one of ``MAX_ENGINES`` engines, and the engine; ``until``
+    (``time.monotonic``) is where a deadline that began before this call ends."""
     root = root.resolve()
     deadline_s = DEADLINE_S if deadline_s is None else deadline_s
     deadline = _Deadline(deadline_s)
+    if until is not None:
+        deadline.at = until
     left = deadline.left
     owner, leaf = nav.split_name(name)
     scanned = scan(root, visible, leaf, unparsed, expired=lambda: left() <= 0)

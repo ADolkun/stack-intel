@@ -13,7 +13,7 @@ const { ProtocolError, loadTypeScript } = require("./common.cjs");
 const { isCompilerWriteError, killCompilers } = require("./tsapi.cjs");
 
 const PROTOCOL = 1;
-const MODES = { facts: "facts.cjs", routes: "routes.cjs" };
+const MODES = { facts: "facts.cjs", routes: "routes.cjs", nav: "nav.cjs" };
 const PARENT_CHECK_MS = 500;
 
 // Writes `text` and exits with `code` once the stream has taken it. Every path
@@ -88,7 +88,7 @@ async function handle(raw) {
     throw new ProtocolError(`unsupported protocol ${JSON.stringify(request.protocol)}, expected ${PROTOCOL}`);
   }
   if (!Object.prototype.hasOwnProperty.call(MODES, request.mode)) {
-    throw new ProtocolError(`unknown mode ${JSON.stringify(request.mode)}, expected "facts" or "routes"`);
+    throw new ProtocolError(`unknown mode ${JSON.stringify(request.mode)}, expected "facts", "routes" or "nav"`);
   }
   const ts = await loadTypeScript(request.typescript_dir, { withFS: request.mode === "routes" });
   return loadMode(request.mode).run(ts, request);

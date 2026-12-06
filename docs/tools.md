@@ -8,7 +8,7 @@
 | `route_unmatched` | Backend routes with no frontend caller, and frontend calls with no backend route. | 50 per side |
 | `jsx_usage` | Every JSX render site of a component. | 50 |
 | `symbol_resolve` | Ranked definitions of a same-name symbol across the repository's Python and frontend TypeScript/JavaScript. | 20 |
-| `symbol_refs` | Where a Python name is used, who calls it, and what a rename would touch: the sites `ty` proves, then every other place that spells the name. | 12 files |
+| `symbol_refs` | Where a Python, TypeScript or JavaScript name is used, who calls it, and what a rename would touch: the sites `ty` or the TypeScript compiler proves, then every other place that spells the name. | 12 files |
 | `doc_refs` | Docs that mention a file, route or symbol, each mention with its line and docs-check status; or, for a doc, its links, code references, the docs linking to it and whether the reachability root reaches it. | 50 per list |
 | `status` | Health: completeness, cache freshness, stale analyzer code, git SHA, Python, the config, the frontend toolchain (the JavaScript runtime and TypeScript), diagnostics, limitations; `load_counts=true` adds DI and routes counts. | |
 | `refresh` | Drop every cache and rebuild DI and routes. Troubleshooting only: caches refresh themselves, and refresh does not reload analyzer code. | |
@@ -183,15 +183,15 @@ Returns ranked candidates with `name`, `file`, `line`, `end_line`, `kind`, `scop
 
 ## `symbol_refs`
 
-Where a Python name is used, who calls it, and what a rename would touch, for the whole repository with its tests. `ty` proves the sites, and every other place that spells the name is listed with why it is not proven; nothing that spells the name is left out. How it works: [Navigation](analysis.md#navigation).
+Where a Python, TypeScript or JavaScript name is used, who calls it, and what a rename would touch, for the whole repository with its tests. `ty` proves the sites of a Python name and the TypeScript compiler those of a frontend name; every other place that spells the name is listed with why it is not proven, and nothing that spells the name is left out. How it works: [Navigation](analysis.md#navigation), and for the frontend [TypeScript and JavaScript names](analysis.md#typescript-and-javascript-names), which also lists the limits there.
 
 | Argument | Meaning |
 | --- | --- |
-| `name` | A name (`current_user`), or `Class.method` for a method. A plain name means the module-level definition when there is exactly one. |
+| `name` | A name (`current_user`), or `Owner.member`: `Class.method`, a member of an object (`accounts.list`), a property of an interface (`Account.display_name`). A plain name means the module-level definition when there is exactly one. |
 | `view` | `references` (default) or `callers`. |
-| `at` | `path:line` of the definition or of one use: picks one of several same-named definitions, and reaches a nested function. |
+| `at` | `path:line` of the definition or of one use: picks one of several same-named definitions, and reaches a nested function. For a member the symbol index does not hold (a property of an interface), the line of its owner works too. |
 | `file_hint` | Part of the path of the file that defines it. |
-| `side` | `backend` and `both` (default) search Python. |
+| `side` | `backend` searches Python, `frontend` TypeScript and JavaScript, `both` (default) the two: a name both define is `ambiguous` until `side`, `at` or `file_hint` picks one. With `both`, TypeScript is asked only when a TypeScript or JavaScript file spells the name. |
 | `limit` | Files listed, or callers for `view="callers"`; default 12, `null` for every site. Rename impact is `view="references"` with `limit=null`. |
 
 ```text
@@ -224,7 +224,7 @@ The first line names the definition the answer is about: with `at` on a line of 
 | --- | --- |
 | `not proven: N sites where the receiver has no known type` | an attribute (`value.name`) for which the engine knows no definition: the value is untyped, such as an untyped pytest fixture |
 | `not proven: N sites the engine names no definition for` | any other identifier without a definition, such as the capture of a `case name:` |
-| `not proven: N sites that may be this or another definition` | the engine names several definitions there, this one among them: a use after a redefinition, a name imported in a `try` and defined in its `except`, a name two star imports bring, a receiver typed `A \| B`. The overloads of a function (by `typing`'s `overload`) and the accessors of a property are one definition, not several |
+| `not proven: N sites that may be this or another definition` | the engine names several definitions there, this one among them: a use after a redefinition, a name imported in a `try` and defined in its `except`, a name two star imports bring, a receiver typed `A \| B`. The overloads of a function (by `typing`'s `overload`) and the accessors of a property are one definition, not several. For TypeScript also: a site of a name that merges declarations of different meanings (`const User` beside `type User` or a JSDoc `@typedef`, a function beside an interface) that the asked declaration's references do not list; every site of a global two script files declare at top level, and of a `var` beside a function of its name in one scope, since which declaration holds it depends on the order they run in |
 | `not proven: N sites the engine lists and defines elsewhere` | in the engine's references, and its definition lookup there names another definition or none |
 | `not proven: N sites in F files the engine's call hierarchy does not read` | `view="callers"` only: proven references in scripts without an extension. Each may be a call; the engine does not say |
 | `possible overrides: N sites of … in other classes` | when the name is a method: the same-named methods of other classes and their uses. One of them may override this method or implement the same Protocol, and stack-intel does not tell which, so renaming one may break the other. Each class is named with its count, then the sites |
@@ -237,11 +237,18 @@ The first line names the definition the answer is about: with `at` on a line of 
 | `not checked: N files could not be read: …` | a listed file that could not be opened, so nobody knows whether it spells the name |
 | `not checked: N sites the engine answered with an error` | the engine's lookup of that site failed |
 | `not checked: N more sites (name too common; pass at=)` | past 5,000 identifiers asked, the rest are counted and not asked, including ones in the engine's references |
+| `not proven: N sites the tsconfig projects that hold the file do not agree on` | TypeScript: the file is in several projects, and the name there is this definition in one and another, several or none in another (two `paths` mappings, two declarations of one module) |
+| `under another name: N sites: …` | TypeScript: proven references written under an import or export alias (`import { accounts as accountsApi }`), by alias with a count. They are in the reference count, the file list and the count of identifiers below; a use of the alias that is not proven is in the line of its reason |
+| `not proven: N sites in F files that replace the module with a mock` | TypeScript: the members a module mock's factory gives for the definition's module (`vi.mock`, `jest.mock`) under the definition's owner, and the uses of them: stand-ins, never references. Only the object the factory returns, or a `vi.hoisted` object it returns by name, counts; any other same-named definition in the file, an object the factory's body builds included, is an `other definition` |
+| `not checked: N sites in F files no tsconfig project includes` | TypeScript: every whole-word match in a source file that is in none of the opened projects |
+| `not checked: N sites in F files the engine does not read` | TypeScript: every whole-word match in a `.vue`, `.svelte`, `.astro`, `.mdx` or HTML file |
+| `not checked: the packages package.json names are not installed (no node_modules)` | TypeScript: no site can be named; a reference typed through a package is among the `not proven` sites |
+| `not checked: TypeScript: <cause>. Fix: <fix>` | `side="both"`, the answer is Python's (or lists Python's definitions), and TypeScript files spell the name but could not be asked whether they define it. When Python defines the name, TypeScript's index is read only as far as it is built, with no helper started: `its index is not built for N of the M files that spell <name>`, and the fix runs `stack-intel dump symbols <name> --side frontend`, which reads it without a deadline into the store the next call reads |
 | `engine disagreed: N sites added from definition lookups` | proven sites the engine's reference list lacked and its definition lookup gave, as for a function with a stub beside it |
 | `N more sites in files git does not list` | engine sites in ignored files (a `build/` copy); never listed |
 | `N comments mention it` | a count only |
 
-Every answer is counted before it is returned: proven + other definitions + not proven + not checked must equal the identifiers that spell the name in git-visible files (`counts` in JSON, where `strings` and `comments` are apart because they are not identifiers).
+Every answer is counted before it is returned: proven + other definitions + not proven + not checked must equal the identifiers that spell the name in git-visible files, and for TypeScript the uses of its import aliases in the files that bind them (`counts` in JSON, where `strings` and `comments` are apart because they are not identifiers).
 
 A site is proven only when the engine lists it as a reference and its definition lookup there names this definition and no other, or when the lookup alone does. `complete` in JSON is true only when every place that spells the name is a proven reference: any line of the table above, a string that mentions the name included, makes it false.
 
@@ -249,20 +256,20 @@ A site is proven only when the engine lists it as a reference and its definition
 
 | `cause` | When |
 | --- | --- |
-| `engine_unavailable` | ty's binary is not installed beside stack-intel |
+| `engine_unavailable` | ty's binary is not installed beside stack-intel; for TypeScript, no runtime or no TypeScript install (the fix names `stack-intel setup`) |
 | `engine_version` | the engine reports a version other than the tested one |
-| `engine_capability` | the engine does not offer references, call hierarchy or definitions, or counts columns in an encoding other than UTF-32 and UTF-16 |
-| `engine_timeout` | no answer by the 10 s deadline, which starts with the scan; the engine is killed |
+| `engine_capability` | the engine does not offer references, call hierarchy or definitions, or counts columns in an encoding other than UTF-32 and UTF-16; the installed TypeScript lacks a call navigation relies on |
+| `engine_timeout` | no answer by the 10 s deadline, which starts with the call; the engine is killed. For TypeScript also: the symbol index was not read in time (the fix names `stack-intel dump symbols <name> --side frontend`, which reads it without a deadline and keeps it for the next call) |
 | `scan_timeout` | the 10 s ran out while the files were read; the detail says `scanned N of M files`, and only their sites are listed |
-| `engine_busy` | four other calls held an engine for the whole 10 s; none was started for this one |
-| `engine_failed` | the engine exited, sent what is not an answer, answered the main request with an error, or its references lack the definition |
-| `engine_inconsistent` | the counts above do not add up, as when the engine lists a site where the name is not written |
+| `engine_busy` | four other calls held ty for the whole 10 s, or two TypeScript helpers of any mode ran for the rest of the deadline, or another analysis of the repository held the server for the whole 10 s; no engine was started for this one, and the detail says how long it waited. The spelled sites are listed all the same: the files are read while the call waits. When the TypeScript symbol index waited for a helper slot, the fix names the command that reads it without a deadline |
+| `engine_failed` | the engine exited, sent what is not an answer (for TypeScript: any field of another type or shape than the protocol's), answered the main request with an error, or its references lack the definition; a file changed while it was read; no tsconfig project includes the definition's file |
+| `engine_inconsistent` | the counts above do not add up, as when the engine lists a site where the name is not written, names a site twice, or reads another number of words in a file than stack-intel does |
 
-Other `status` values: `proven`; `ambiguous` (several definitions fit: the reply lists them with their headers, and `at` or `file_hint` picks one); `not_found`.
+Other `status` values: `proven`; `ambiguous` (several definitions fit: the reply lists them with their headers, and `at` or `file_hint` picks one); `not_found`. With `side="both"`, a name Python does not define while TypeScript could not be asked is `not proven` with `no definition in Python; TypeScript not checked: <cause>`.
 
-JSON keys: `name`, `view`, `status`, `cause`, `detail`, `fix`, `engine`, `target` (`name`, `file`, `line`, `column`, `kind`, `header`), `candidates`, `reference_count`, `file_count`, `roles`, `sites` (`file`, `line`, `column` in code points, `role`, `in_string` for an annotation written in quotes; the sites of the listed files), `omitted_files`, `callers` (`name`, `file`, `line`, `lines`), `caller_count`, `residuals` (`status`, `reason`, `count`, `sites`, `owners`), `counts`, `unread` (files that could not be read) and `requests` (engine requests after `initialize`).
+JSON keys: `name`, `view`, `status`, `cause`, `detail`, `fix`, `engine`, `target` (`name`, `file`, `line`, `column`, `kind`, `header`), `candidates`, `reference_count`, `file_count`, `roles`, `sites` (`file`, `line`, `column` in code points, `role`, `in_string` for an annotation written in quotes or a quoted property name, `alias` for the name written there when it is another one, else `null`; the sites of the listed files), `omitted_files`, `callers` (`name`, `file`, `line`, `lines`), `caller_count`, `residuals` (`status`, `reason`, `count`, `sites`, `owners`), `counts`, `unread` (files that could not be read), `unchecked` (what else the engine could not look at, as sentences: installed packages that are missing) and `requests` (engine requests after `initialize`; for TypeScript, the symbol requests, one per file).
 
-**Budgets.** A default reply is at most 2,000 characters (1,500 for callers): files with the most sites come first, and the lists of unproven sites shrink to counts before the reply would pass its budget. The tool's schema is at most 1,500 characters. One engine process runs per call, and at most four at a time. It gets one request for the references, two more for callers (and two per stub that declares the name), one for an `at` that names a use, and one definition lookup per identifier in a file that is checked.
+**Budgets.** A default reply is at most 2,000 characters (1,500 for callers): files with the most sites come first, and the lists of unproven sites shrink to counts before the reply would pass its budget. The tool's schema is at most 1,500 characters. One engine process runs per call, and at most four of ty at a time; the TypeScript helper runs at most twice at a time, whatever the mode (`facts` and `routes` wait for a turn, navigation waits until its deadline). It gets one request for the references, two more for callers (and two per stub that declares the name), one for an `at` that names a use, and one definition lookup per identifier in a file that is checked.
 
 ## `doc_refs`
 

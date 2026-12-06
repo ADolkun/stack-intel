@@ -630,7 +630,14 @@ def _lost_promises(toolchain: ts_bridge.Toolchain, files: list[Path]) -> list[di
 
 # Session.api keeps the promise of the compiler it is starting, so that every
 # file of a window waits for the same one.
-_PROMISES_KEPT_ON_PURPOSE = {"ts": [("facts.cjs", "this.ts.openApi({ cwd: process.cwd() })")]}
+# The last two answer at once: a snapshot holds its projects, a program its options.
+_PROMISES_KEPT_ON_PURPOSE = {
+    "ts": [
+        ("facts.cjs", "this.ts.openApi({ cwd: process.cwd() })"),
+        ("nav.cjs", "entry.project.program.getCompilerOptions()"),
+        ("tsapi.cjs", "snapshot.getProjects()"),
+    ]
+}
 
 
 @pytest.mark.parametrize("unit", ["ts", "jsx_oracle", "decl_oracle"])
