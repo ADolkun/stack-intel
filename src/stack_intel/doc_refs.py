@@ -792,7 +792,7 @@ class _Run:
                 continue
             prefix = lim.get("prefix")
             prefix = prefix if isinstance(prefix, str) else None
-            mounts.append((prefix, prefix or "/" if prefix is not None else f"{lim.get('file')}:{lim.get('line')}"))
+            mounts.append((prefix, (prefix or "/") if prefix is not None else f"{lim.get('file')}:{lim.get('line')}"))
         return tuple(mounts)
 
     def build(

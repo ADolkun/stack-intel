@@ -212,7 +212,6 @@ BACKEND_ROUTE_GAP_KINDS: frozenset[str] = frozenset(
 # The limitations that name the path their routes would have or the path they sit at.
 PREFIXED_KINDS: frozenset[str] = frozenset({"unresolved_include", "asgi_mount"})
 
-# Route gaps that leave every route where it is: they hide none.
 ROUTE_GAPS_KEEPING_ROUTES: frozenset[str] = frozenset({"mount_shadows_route"})
 
 

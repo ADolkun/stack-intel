@@ -305,14 +305,14 @@ def test_plain_routes_websockets_and_mounts_keep_their_dispatch_order(repo: Path
 
 def test_a_mention_under_a_mount_of_a_captured_app_is_not_checked(repo: Path) -> None:
     write(repo, "backend/pkg/server.py", MIXED_SERVER)
-    write(repo, "docs/guide.md", GUIDE + "- `GET /legacy/status` and `GET /legacyx` and `WS /ws/7`.\n")
+    write(repo, "docs/guide.md", GUIDE + "- `GET /legacy/status` and `GET /jobs/nope` and `WS /ws/7`.\n")
     capture_and_commit(repo)
     verdicts = route_verdicts(repo)
     assert verdicts["GET /legacy/status"] == (
         "not_checked",
         "under /legacy, where the app mounts an application that is not a FastAPI app, whose routes are not captured",
     )
-    assert verdicts["GET /legacyx"][0] == "missing"
+    assert verdicts["GET /jobs/nope"][0] == "missing"
     assert verdicts["WS /ws/7"][0] == "ok"
 
 

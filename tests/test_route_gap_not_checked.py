@@ -10,15 +10,31 @@ from typing import Any
 import pytest
 from doc_config import doc_config
 from test_doc_refs import BASE_FILES, PAGES, ROUTES, SYMBOLS, UNMOUNTED, make_repo
+from test_doc_resolvers import _context, _route
 
 from stack_intel import app_routes
 from stack_intel.doc_generate import Sources, generate
 from stack_intel.doc_refs import DocIndex, Reference
 from stack_intel.doc_regions import Region, Unavailable
 from stack_intel.doc_report import route_rows
-from stack_intel.doc_rules import DocRefsConfig
+from stack_intel.doc_resolvers import RouteResolver
+from stack_intel.doc_rules import BROKEN_STATUSES, DocRefsConfig, RouteMention
 from stack_intel.problems import BACKEND_ROUTE_GAP_KINDS, ROUTES_CAPTURE_STALE
 
+BILLING = {
+    "kind": "http",
+    "file": "backend/app.py",
+    "method": "GET",
+    "path": "/billing/ping",
+    "handler": "b",
+    "line": 5,
+}
+LEGACY_ROOT = [
+    {"kind": "http", "file": "backend/app.py", "method": "GET", "path": "/legacy/ping", "handler": "l", "line": 6}
+]
+TENANT_ROUTES = [
+    {"kind": "http", "file": "backend/app.py", "method": "GET", "path": "/tenants/{t}/ping", "handler": "t", "line": 7}
+]
 CATCH_ALL = {
     "kind": "http",
     "file": "backend/app.py",
@@ -73,7 +89,7 @@ def test_a_mention_under_an_unresolved_include_prefix_is_not_checked_and_names_t
     under = gap(prefix="/billing")
     not_checked(verdict(tmp_path, "GET /billing/invoices", under), "unresolved_include at backend/main.py:7")
     not_checked(verdict(tmp_path / "at", "GET /billing", under))
-    elsewhere = verdict(tmp_path / "elsewhere", "GET /reports/daily", under)
+    elsewhere = verdict(tmp_path / "elsewhere", "GET /health/gone", under)
     assert (elsewhere.status, elsewhere.detail) == ("missing", "not in the analyzed backend routes")
 
 
@@ -85,7 +101,7 @@ def test_a_gap_never_turns_a_passing_route_or_a_page_into_not_checked(tmp_path: 
 def test_a_non_static_asgi_mount_covers_its_prefix_in_static_mode(tmp_path: Path) -> None:
     mount = gap("asgi_mount", "/admin")
     not_checked(verdict(tmp_path, "GET /admin/users", mount), "asgi_mount at backend/main.py:7")
-    assert verdict(tmp_path / "other", "GET /users", mount).status == "missing"
+    assert verdict(tmp_path / "other", "GET /health/gone", mount).status == "missing"
 
 
 def test_a_gap_without_a_prefix_covers_every_unmatched_mention(tmp_path: Path) -> None:
@@ -120,13 +136,15 @@ def test_a_word_in_a_parameter_is_not_checked_under_a_covering_gap(tmp_path: Pat
 
 def test_the_catch_all_verdict_that_names_another_method_is_not_checked_under_a_covering_gap(tmp_path: Path) -> None:
     routes = [*ROUTES, CATCH_ALL]
-    found = verdict(tmp_path, "POST /zzz", routes=routes)
+    found = verdict(tmp_path, "POST /health/zzz", routes=routes)
     assert (found.status, found.detail) == (
         "missing",
         "no route but the catch-all GET /{rest:path} takes this path, and it serves only GET",
     )
-    not_checked(verdict(tmp_path / "under", "POST /zzz", gap(prefix="/zzz"), routes=routes))
-    assert verdict(tmp_path / "elsewhere", "POST /zzz", gap(prefix="/billing"), routes=routes).status == "missing"
+    not_checked(verdict(tmp_path / "under", "POST /health/zzz", gap(prefix="/health"), routes=routes))
+    assert (
+        verdict(tmp_path / "elsewhere", "POST /health/zzz", gap(prefix="/billing"), routes=routes).status == "missing"
+    )
 
 
 @pytest.mark.parametrize("prefix", ["/api/billing", "/billing"])
@@ -144,15 +162,37 @@ def test_a_parameter_segment_in_the_gap_prefix_matches_any_segment(tmp_path: Pat
     ):
         not_checked(verdict(tmp_path / str(number), mention, tenant))
     for number, mention in enumerate(("GET /tenants/acme/shipping", "GET /tenants/acme/billings")):
-        assert verdict(tmp_path / f"no{number}", mention, tenant).status == "missing"
+        assert verdict(tmp_path / f"no{number}", mention, tenant, routes=TENANT_ROUTES).status == "missing"
 
 
-def test_a_mention_above_the_gap_prefix_is_still_missing(tmp_path: Path) -> None:
-    deep = gap("asgi_mount", "/api/v1/x")
-    for number, mention in enumerate(("GET /api", "GET /api/v1", "GET /api/v2", "GET /api/v1/xy", "GET /api/v1/other")):
-        assert verdict(tmp_path / str(number), mention, deep).status == "missing", mention
-    not_checked(verdict(tmp_path / "at", "GET /api/v1/x", deep))
-    not_checked(verdict(tmp_path / "below", "GET /api/v1/x/y", deep))
+def test_a_mention_with_a_method_above_the_gap_prefix_is_still_missing(tmp_path: Path) -> None:
+    deep = gap("asgi_mount", "/legacy/v1/x")
+    for number, mention in enumerate(
+        ("GET /legacy", "GET /legacy/v1", "GET /legacy/v2", "GET /legacy/v1/xy", "GET /legacy/v1/other")
+    ):
+        assert verdict(tmp_path / str(number), mention, deep, routes=LEGACY_ROOT).status == "missing", mention
+    not_checked(verdict(tmp_path / "at", "GET /legacy/v1/x", deep, routes=LEGACY_ROOT))
+    not_checked(verdict(tmp_path / "below", "GET /legacy/v1/x/y", deep, routes=LEGACY_ROOT))
+
+
+def test_a_mention_without_a_method_that_a_hidden_route_below_could_continue_is_covered(tmp_path: Path) -> None:
+    deep = gap("asgi_mount", "/legacy/v1/x")
+    not_checked(verdict(tmp_path / "bare", "/legacy/v1", deep, routes=LEGACY_ROOT))
+    not_checked(verdict(tmp_path / "slash", "/legacy/v1/", deep, routes=LEGACY_ROOT))
+    not_checked(verdict(tmp_path / "wild", "GET /legacy/v1/*", deep, routes=LEGACY_ROOT))
+    assert verdict(tmp_path / "other", "/legacy/v2", deep, routes=LEGACY_ROOT).status == "missing"
+    assert verdict(tmp_path / "longer", "/legacy/v1/xy", deep, routes=LEGACY_ROOT).status == "missing"
+    param = gap(prefix="/legacy/{version}/x")
+    not_checked(verdict(tmp_path / "param", "/legacy/v1", param, routes=LEGACY_ROOT))
+    served = verdict(tmp_path / "static", "/legacy/v1", static("/legacy/v1/x"), routes=LEGACY_ROOT)
+    assert served.status == "missing"
+
+
+def test_a_catch_all_segment_in_the_gap_prefix_covers_the_rest(tmp_path: Path) -> None:
+    files = gap(prefix="/legacy/{p:path}")
+    for number, mention in enumerate(("GET /legacy/a/b", "GET /legacy/a")):
+        not_checked(verdict(tmp_path / str(number), mention, files, routes=LEGACY_ROOT))
+    assert verdict(tmp_path / "no", "GET /health/a", files).status == "missing"
 
 
 def test_a_wildcard_mention_may_reach_the_gap_prefix_below_it(tmp_path: Path) -> None:
@@ -184,7 +224,7 @@ def test_a_captured_apps_mounts_keep_their_own_rule(tmp_path: Path) -> None:
         "not_checked",
         "under /admin, where the app mounts an application that is not a FastAPI app, whose routes are not captured",
     )
-    assert verdict(tmp_path / "elsewhere", "GET /users", mount).status == "missing"
+    assert verdict(tmp_path / "elsewhere", "GET /health/gone", mount).status == "missing"
     served = verdict(tmp_path / "static", "POST /admin/users", {**mount, "static_files": True})
     assert served.status == "missing"
 
@@ -224,7 +264,7 @@ def test_the_routes_region_and_a_mention_under_it_agree_on_which_gaps_hide_route
     row = gap(kind, prefix, **({"static_files": True} if static_files else {}))
     region_prefix = "/billing/invoices"
     blocked = _region_blocked(tmp_path, region_prefix, row)
-    checked = verdict(tmp_path, f"POST {region_prefix}/x", row)
+    checked = verdict(tmp_path, f"POST {region_prefix}/x", row, routes=[*ROUTES, BILLING])
     assert blocked == (checked.status == "not_checked"), (kind, static_files, prefix)
 
 
@@ -339,3 +379,113 @@ def test_an_ambiguous_tail_stays_failing_under_a_gap_and_a_static_files_mount(tm
     assert verdict(tmp_path / "plain", "GET .../run", routes=TAILS).status == "ambiguous"
     assert verdict(tmp_path / "gap", "GET .../run", gap("opaque_router_call"), routes=TAILS).status == "ambiguous"
     assert verdict(tmp_path / "static", "GET .../run", static(""), routes=TAILS).status == "ambiguous"
+
+
+# ── ambiguous: only a tail that a hidden route could outrank ─────────────
+
+PAGES_ENDING_ALIKE = ["frontend/app/articles/compare/page.tsx", "frontend/app/items/compare/page.tsx"]
+CATCH_ALLS = [
+    {"kind": "http", "file": "backend/app.py", "method": "GET", "path": "/files/{p:path}", "handler": "f", "line": 1},
+    {"kind": "http", "file": "backend/app.py", "method": "GET", "path": "/docs2/{p:path}", "handler": "d", "line": 2},
+]
+
+
+def tail_verdict(
+    tmp_path: Path,
+    text: str,
+    *,
+    pages: Sequence[str] = (),
+    routes: list[dict[str, Any]],
+    gaps: Sequence[dict[str, Any]] = (),
+    static_mounts: Sequence[tuple[str | None, str]] = (),
+) -> Any:
+    method, _, path = text.rpartition(" ")
+    resolver = RouteResolver(_context(tmp_path, list(pages), routes=routes), gaps=gaps, static_mounts=static_mounts)
+    return resolver.route("docs/a.md", RouteMention(text, method or None, path), 1, "code", bare=False)
+
+
+def test_a_tail_that_catch_alls_share_is_not_checked_under_a_covering_gap(tmp_path: Path) -> None:
+    assert tail_verdict(tmp_path / "a", "GET .../report", routes=CATCH_ALLS).status == "ambiguous"
+    found = tail_verdict(tmp_path / "b", "GET .../report", routes=CATCH_ALLS, gaps=[gap("opaque_router_call")])
+    assert (found.status, found.checked, found.defined_in) == ("not_checked", False, ())
+    covered = tail_verdict(tmp_path / "c", "GET .../report", routes=CATCH_ALLS, gaps=[gap(prefix="/svc")])
+    assert covered.status == "not_checked"
+    assert (
+        tail_verdict(tmp_path / "d", "GET .../report", routes=CATCH_ALLS, static_mounts=[("", "/")]).status
+        == "ambiguous"
+    )
+
+
+def test_a_tail_that_two_pages_share_is_not_checked_under_a_covering_gap(tmp_path: Path) -> None:
+    other = [_route("GET", "/other", 1)]
+    plain = tail_verdict(tmp_path / "a", ".../compare", pages=PAGES_ENDING_ALIKE, routes=other)
+    assert plain.status == "ambiguous"
+    gapped = tail_verdict(
+        tmp_path / "b", ".../compare", pages=PAGES_ENDING_ALIKE, routes=other, gaps=[gap("opaque_router_call")]
+    )
+    assert gapped.status == "not_checked"
+
+
+def test_a_tail_that_literal_routes_share_stays_ambiguous_under_a_gap(tmp_path: Path) -> None:
+    routes = [_route("GET", "/a/run", 1), _route("GET", "/b/run", 2)]
+    found = tail_verdict(tmp_path, "GET .../run", routes=routes, gaps=[gap("opaque_router_call")])
+    assert found.status == "ambiguous"
+
+
+# ── The end of a route and a hidden route outside the gap prefix ─────────
+
+
+def test_a_mention_that_could_be_the_end_of_a_hidden_route_is_covered_by_every_gap(tmp_path: Path) -> None:
+    assert verdict(tmp_path / "plain", "GET /zz/items").status == "missing"
+    under = verdict(tmp_path / "gap", "GET /zz/items", gap(prefix="/svc"))
+    not_checked(under, "unresolved_include")
+    visible = [*ROUTES, {**BILLING, "path": "/svc/zz/items"}]
+    assert verdict(tmp_path / "visible", "GET /zz/items", routes=visible).status == "suffix"
+    assert verdict(tmp_path / "kept", "GET /zz/items", gap("mount_shadows_route")).status == "missing"
+    root_known = verdict(tmp_path / "known", "GET /health/gone", gap(prefix="/svc"))
+    assert root_known.status == "missing"
+
+
+@pytest.mark.parametrize(
+    "mention",
+    ["GET /static/{name}", "GET /zz/app.css", "GET /static/app.css", "GET /svc/static/app.css", "GET /app.css"],
+)
+def test_a_static_files_mount_and_the_route_it_stands_for_agree_on_the_end_of_a_path(
+    tmp_path: Path, mention: str
+) -> None:
+    catch_all = {**BILLING, "path": "/svc/static/{p:path}", "handler": "files"}
+    by_route = verdict(tmp_path / "route", mention, routes=[*ROUTES, catch_all])
+    by_mount = verdict(tmp_path / "mount", mention, static("/svc/static"))
+    assert (by_route.status in BROKEN_STATUSES) == (by_mount.status in BROKEN_STATUSES), (by_route, by_mount)
+
+
+# ── A captured app's mounts use the same cover ───────────────────────────
+
+
+def captured_mount(prefix: str) -> dict[str, Any]:
+    return gap("asgi_mount", prefix, stage=app_routes.STAGE, file=None, line=None)
+
+
+def test_a_captured_mount_covers_the_other_failing_statuses_and_keeps_its_text(tmp_path: Path) -> None:
+    routes = [{**BILLING, "method": "POST", "path": "/admin/users"}, *ROUTES]
+    mount = captured_mount("/admin")
+    assert verdict(tmp_path / "plain", "GET /admin/users", routes=routes).status == "method_differs"
+    text = "under /admin, where the app mounts an application that is not a FastAPI app, whose routes are not captured"
+    for number, mention in enumerate(("GET /admin/users", "POST /admin/nope", "GET .../refund", "GET /zz/items")):
+        found = verdict(tmp_path / str(number), mention, mount, routes=routes)
+        assert (found.status, found.detail, found.target) == ("not_checked", text, None), mention
+    assert verdict(tmp_path / "elsewhere", "GET /health/gone", mount, routes=routes).status == "missing"
+
+
+def test_a_captured_mount_with_a_parameter_in_its_path_covers_what_is_under_it(tmp_path: Path) -> None:
+    routes = [*ROUTES, {**BILLING, "path": "/t/{tenant}/ping"}]
+    mount = captured_mount("/t/{tenant}")
+    assert verdict(tmp_path / "under", "GET /t/acme/x", mount, routes=routes).status == "not_checked"
+    assert verdict(tmp_path / "other", "GET /health/gone", mount, routes=routes).status == "missing"
+
+
+def test_a_captured_mount_leaves_a_literal_ambiguity_failing(tmp_path: Path) -> None:
+    routes = [{**BILLING, "path": "/a/run"}, {**BILLING, "path": "/b/run", "line": 6}]
+    assert verdict(tmp_path / "literal", "GET .../run", captured_mount("/admin"), routes=routes).status == "ambiguous"
+    found = verdict(tmp_path / "catch", "GET .../report", captured_mount("/admin"), routes=CATCH_ALLS)
+    assert found.status == "not_checked"

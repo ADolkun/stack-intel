@@ -47,9 +47,11 @@ class DocCheck:
     name and ``checked_count`` the ones whose status decides the verdict
     (skipped, not-checked and Tier B references are not). ``limitations``
     are the report's own plus the DI route gaps the runtime passed in
-    (`queries.BACKEND_ROUTE_GAP_KINDS`): a route reference they could serve is
-    `not_checked`, and the others say what the analysis cannot see. ``docs_configured`` is False when the
-    config has no ``[docs]`` table or it has no scope: only the agent files were checked.
+    (`queries.BACKEND_ROUTE_GAP_KINDS`): a failing route reference that a gap
+    `problems.may_hide_routes` accepts could serve is `not_checked`. A
+    `mount_shadows_route` gap never does, and a StaticFiles mount only for
+    `GET` and `HEAD`. ``docs_configured`` is False when the config has no
+    ``[docs]`` table or it has no scope: only the agent files were checked.
     ``rule_docs`` lists each doc a rule narrowed (``doc``, ``checks``,
     ``reason``, ``default``: a built-in rule, not the config's).
     ``agent_files``: the part of the above that lies in agent files."""
