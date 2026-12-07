@@ -671,16 +671,15 @@ def _rewrite(reader: str, module: str, change: Callable[[Any], Any]) -> None:
     assert rows, (reader, module)
     for extractor, content in rows:
         store = fact_store.shared()
-        value = store.get(extractor, content)
-        store.put(extractor, content, change(value))
+        changed = change(store.get(extractor, content))
+        store.put(extractor, content, changed)
+        fact_store.close_shared()
+        assert fact_store.shared().get(extractor, content) == changed
     fact_store.close_shared()
 
 
 def _deep(depth: int) -> Any:
-    value: Any = 0
-    for _ in range(depth):
-        value = [value]
-    return value
+    return json.loads("[" * depth + "0" + "]" * depth)
 
 
 def _retarget_first_node(value: Any) -> Any:
