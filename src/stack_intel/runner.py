@@ -20,11 +20,12 @@ import tempfile
 import threading
 import time
 from collections.abc import Mapping, Sequence
+from contextlib import ExitStack, suppress
 from pathlib import Path
-from typing import Any
 
 from stack_intel.config import CaptureConfig
 from stack_intel.oracles import fastapi_oracle
+from stack_intel.process_group import REAP_S
 
 ORACLE = Path(fastapi_oracle.__file__).resolve()
 TIMEOUT_S = 300
@@ -83,44 +84,60 @@ def _run(command: Sequence[str], cwd: Path, logs: Path, env: Mapping[str, str]) 
     cannot keep this call waiting. Once it exits or times out, its process group is killed: a child
     the app started in it does not outlive the run (one that left the group, through ``setsid``,
     ``setpgid`` or a double fork, does)."""
-    previous = _catch_ending_signals()
+    pending: list[int] = []
     try:
-        with (logs / "stdout.txt").open("wb") as stdout, (logs / "stderr.txt").open("wb") as stderr:
-            process = subprocess.Popen(
-                command, stdout=stdout, stderr=stderr, cwd=cwd, env=dict(env), start_new_session=True
-            )
-        try:
-            _wait_unreaped(process.pid, command)
-        finally:
-            _kill_group(process.pid)
-            process.wait()
+        with ExitStack() as restore:
+            _defer_ending_signals(pending, restore)
+            _raise_pending(pending)
+            with (logs / "stdout.txt").open("wb") as stdout, (logs / "stderr.txt").open("wb") as stderr:
+                process = subprocess.Popen(
+                    command, stdout=stdout, stderr=stderr, cwd=cwd, env=dict(env), start_new_session=True
+                )
+                try:
+                    _wait_unreaped(process.pid, command, pending)
+                finally:
+                    _kill_group(process.pid)
+                    with suppress(subprocess.TimeoutExpired):
+                        process.wait(REAP_S)
+        if process.returncode is None:
+            raise subprocess.SubprocessError(f"{command[0]} exited but was not reaped within {REAP_S} s")
+        return process.returncode
     finally:
-        for signum, handler in previous.items():
-            signal.signal(signum, handler)
-    return process.returncode
+        _raise_pending(pending)
 
 
-def _catch_ending_signals() -> dict[int, Any]:
+def _defer_ending_signals(pending: list[int], restore: ExitStack) -> None:
     """While the oracle runs in a session of its own, a signal that ends this process would leave it
-    running: such a signal raises `_Interrupted` instead, so the group is killed on the way out, and
-    `run_oracle` delivers it again. A signal this process ignores (SIGHUP under ``nohup``) ends nothing
-    and stays ignored. Only the main thread can set handlers."""
-
-    def interrupted(signum: int, _frame: object) -> None:
-        raise _Interrupted(signum)
-
+    running: such a signal is only appended to ``pending``, and `_raise_pending` turns it into
+    `_Interrupted` where the group is sure to be killed on the way out; `run_oracle` then delivers it
+    again. A handler that raised could fire between the fork and the ``try`` that kills the group.
+    A signal this process ignores (SIGHUP under ``nohup``) ends nothing and stays ignored. Only the
+    main thread can set handlers."""
     if threading.current_thread() is not threading.main_thread():
-        return {}
-    ending = [signum for signum in ENDING_SIGNALS if signal.getsignal(signum) is not signal.SIG_IGN]
-    return {signum: signal.signal(signum, interrupted) for signum in ending}
+        return
+    for signum in ENDING_SIGNALS:
+        previous = signal.getsignal(signum)
+        # None is a handler set outside Python, which signal.signal cannot put back.
+        if previous is signal.SIG_IGN or previous is None:
+            continue
+        # Registered before the swap, so no handler of ours is ever left without its restore.
+        restore.callback(signal.signal, signum, previous)
+        signal.signal(signum, lambda signum, _frame: pending.append(signum))
 
 
-def _wait_unreaped(pid: int, command: Sequence[str]) -> None:
-    """Waits for ``pid`` to exit without reaping it: while it is unreaped its id, which is also the
-    process group's, cannot be reused, so the group kill cannot reach an unrelated process."""
+def _raise_pending(pending: list[int]) -> None:
+    if pending:
+        raise _Interrupted(pending[0])
+
+
+def _wait_unreaped(pid: int, command: Sequence[str], pending: list[int]) -> None:
+    """Waits for ``pid`` to exit, or for a signal in ``pending``, without reaping it: while it is
+    unreaped its id, which is also the process group's, cannot be reused, so the group kill cannot
+    reach an unrelated process."""
     deadline = time.monotonic() + TIMEOUT_S
     delay = 0.001
     while os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is None:
+        _raise_pending(pending)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise subprocess.TimeoutExpired(command, TIMEOUT_S)

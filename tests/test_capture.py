@@ -21,6 +21,7 @@ import test_verify
 from fixture_repo import BACKEND_ONLY_CONFIG, FRONTEND_ONLY_CONFIG, hermetic_git
 from library_fixture import checkout, lock_text
 from mcp_fixtures import write
+from oracle_group import outlived
 from test_runtime_check import LEFTOVERS, assert_left_nothing
 
 from stack_intel import capture, cli, library_capture, runner, ts_bridge, verify
@@ -659,34 +660,26 @@ def test_the_clean_environment_keeps_only_the_inherited_names_the_run_temp_dir_a
 def test_a_timeout_kills_the_whole_process_group_so_a_child_holding_the_pipe_cannot_block(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pid_file = tmp_path / "child.pid"
+    pid_file = tmp_path / "oracle.pids"
     fake = tmp_path / "python"
-    fake.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > {pid_file}\nsleep 30\n", encoding="utf-8")
+    fake.write_text(f"#!/bin/sh\nsleep 30 &\necho $$ $! > {pid_file}\nsleep 30\n", encoding="utf-8")
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setattr(runner, "TIMEOUT_S", 1)
     began = time.monotonic()
     with pytest.raises(runner.OracleRunError, match="TimeoutExpired"):
         runner.run_oracle(fake, [], {})
-    assert time.monotonic() - began < 10
-    child = int(pid_file.read_text(encoding="utf-8"))
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.05)
-    else:
-        os.kill(child, signal.SIGKILL)
-        pytest.fail("the child that held the pipe outlived the timeout")
+    took = time.monotonic() - began
+    group, child = map(int, pid_file.read_text(encoding="utf-8").split())
+    assert not outlived(group, child), "the child that held the pipe outlived the timeout"
+    assert took < 10
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the fake interpreter is a shell script")
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
 def test_a_signal_that_ends_the_caller_kills_the_oracle_group_first(tmp_path: Path, signum: int) -> None:
-    pid_file = tmp_path / "child.pid"
+    pid_file = tmp_path / "oracle.pids"
     fake = tmp_path / "python"
-    fake.write_text(f"#!/bin/sh\nsleep 60 &\necho $! > {pid_file}\nsleep 60\n", encoding="utf-8")
+    fake.write_text(f"#!/bin/sh\nsleep 60 &\necho $$ $! > {pid_file}\nsleep 60\n", encoding="utf-8")
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     temp = tmp_path / "temp"
     temp.mkdir()
@@ -702,19 +695,12 @@ def test_a_signal_that_ends_the_caller_kills_the_oracle_group_first(tmp_path: Pa
     while not (pid_file.exists() and pid_file.read_text(encoding="utf-8").strip()):
         assert time.monotonic() < deadline, "the oracle did not start"
         time.sleep(0.05)
-    child = int(pid_file.read_text(encoding="utf-8"))
+    group, child = map(int, pid_file.read_text(encoding="utf-8").split())
     caller.send_signal(signum)
-    assert caller.wait(timeout=20) == -signum
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.05)
-    else:
-        os.kill(child, signal.SIGKILL)
-        pytest.fail("the oracle's process group outlived the caller")
+    returncode = caller.wait(timeout=20)
+    survived = outlived(group, child)
+    assert returncode == -signum
+    assert not survived, "the oracle's process group outlived the caller"
     assert list(temp.iterdir()) == [], "the oracle's temporary directory was left behind"
 
 
