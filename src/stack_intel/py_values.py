@@ -206,7 +206,11 @@ class ValueEvaluator:
             if source is None:
                 return [Unknown("relative import above the package", name)]
             if self.sources.module(source) is None:
-                where = "a namespace package" if self.sources.has_module(source) else "outside the package"
+                where = (
+                    "a package with no analyzed __init__.py"
+                    if self.sources.has_module(source)
+                    else "outside the package"
+                )
                 return [Unknown(f"star import from {where}", f"{source}.*")]
             exports = self.sources.scope(source).exports()
             if exports is not None and name not in exports and not self.sources.changed_elsewhere(source, "__all__"):
