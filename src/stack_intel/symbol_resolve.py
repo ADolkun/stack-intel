@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextvars
 import copy
 import fnmatch
 import functools
@@ -68,7 +69,7 @@ from stack_intel.problems import Problem, diagnostic, limitation, partition
 from stack_intel.protocol_match import BaseRef, ClassRec, ClassTable, MemberRec, ProtocolMatch
 from stack_intel.provision import find_toolchain
 from stack_intel.py_sources import module_name_for, resolve_relative
-from stack_intel.repo_files import RepoFilesError, list_repo_files
+from stack_intel.repo_files import RepoFilesError, list_repo_files, one_listing
 from stack_intel.result_types import SCHEMA_VERSION
 from stack_intel.terminal import printable
 from stack_intel.ts_bridge import HelperError, ToolchainProblem, frontend_not_found_problem
@@ -953,6 +954,8 @@ class SymbolIndex:
         self._lock = threading.RLock()
         self._py: dict[str, _PyEntry] = {}
         self._plain: dict[str, _PlainEntry] = {}
+        # ``module_name_for`` by normalized path, with the path and import root it was computed from.
+        self._modules: dict[str, tuple[str, str, str | None]] = {}
 
     @property
     def backend_root(self) -> Path | None:
@@ -967,6 +970,7 @@ class SymbolIndex:
         with self._lock:
             self._py.clear()
             self._plain.clear()
+            self._modules.clear()
 
     # Python ----------------------------------------------------------------
 
@@ -1027,7 +1031,12 @@ class SymbolIndex:
             while directory and directory in package_dirs:
                 directory = posixpath.dirname(directory)
             import_root = self.repo_root / directory
-        return module_name_for(source.path, import_root) or source.rel
+        key = cache_key(source.path)
+        path, root = str(source.path), str(import_root)
+        held = self._modules.get(key)
+        if held is None or held[0] != path or held[1] != root:
+            held = self._modules[key] = (path, root, module_name_for(source.path, import_root))
+        return held[2] or source.rel
 
     def _python_sources(self, problems: list[Problem]) -> list[SourceFile]:
         return iter_source_files(
@@ -1050,7 +1059,7 @@ class SymbolIndex:
     def _forget_others(self, files: list[SourceFile]) -> None:
         """Drops the entries of files the walk no longer returned."""
         seen = {cache_key(source.path) for source in files}
-        for held in (self._py, self._plain):
+        for held in (self._py, self._plain, self._modules):
             for key in [k for k in held if k not in seen]:
                 del held[key]
 
@@ -1416,7 +1425,9 @@ class SymbolIndex:
         frontend_problem: ToolchainProblem | None = None
         # The helper is a separate process, so the Python index builds while it runs.
         with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(self.typescript_candidates, name, kind, frontend_problems)
+            # With this call's context, so the worker reads the caller's git listing (`one_listing`).
+            run = contextvars.copy_context().run
+            future = pool.submit(run, self.typescript_candidates, name, kind, frontend_problems)
             candidates.extend(self.python_candidates(name, kind, problems))
             try:
                 candidates.extend(future.result())
@@ -1466,7 +1477,7 @@ class SymbolIndex:
         problems: list[Problem] = []
         candidates: list[SymbolCandidate] = []
         frontend_problem: ToolchainProblem | None = None
-        with self._lock:
+        with self._lock, one_listing():
             if side == "backend":
                 candidates.extend(self.python_candidates(name, kind, problems))
             elif side == "frontend":

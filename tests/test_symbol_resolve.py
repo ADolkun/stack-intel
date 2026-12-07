@@ -26,7 +26,7 @@ from fixture_repo import (
     write,
 )
 
-from stack_intel import cli, code_paths, symbol_resolve, ts_bridge, ts_facts
+from stack_intel import cli, code_paths, repo_files, symbol_resolve, ts_bridge, ts_facts
 from stack_intel.config import parse_config
 from stack_intel.oracles import compare_facts
 from stack_intel.repo_files import RepoFilesError
@@ -2255,6 +2255,38 @@ def test_a_directory_that_git_cannot_list_is_an_error_not_a_filesystem_walk(tmp_
     index = symbol_resolve.SymbolIndex(tmp_path, ts_facts.FactsCache(tmp_path, lambda: toolchain), LAYOUT)
     with pytest.raises(RepoFilesError):
         index.resolve("current", side="backend")
+
+
+def test_one_resolve_of_both_sides_lists_the_repository_once(symbols: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The frontend worker reads the call's own listing; the next call lists again, since no stat
+    proves a listing still holds."""
+    listed: list[Path] = []
+    real = repo_files._list_repo_files
+
+    def listing(root: Path) -> repo_files.RepoFiles:
+        listed.append(root)
+        return real(root)
+
+    monkeypatch.setattr(repo_files, "_list_repo_files", listing)
+    first = symbols.resolve("Appointment", side="both")
+    assert len(listed) == 1
+    assert {c.language for c in first.candidates} == {"python", "typescript"}
+    assert symbols.resolve("Appointment", side="both") == first
+    assert len(listed) == 2
+
+
+def test_both_sides_in_a_directory_git_cannot_list_raise_the_backend_listings_error(
+    typescript_toolchain, tmp_path: Path
+) -> None:
+    _write_tree(tmp_path / "backend", {"m.py": "def current(): ...\n"})
+    _write_tree(tmp_path / "frontend", {"a.ts": "export const current = 1;\n"})
+    index = symbol_resolve.SymbolIndex(tmp_path, ts_facts.FactsCache(tmp_path, lambda: typescript_toolchain), LAYOUT)
+    with pytest.raises(RepoFilesError) as both:
+        index.resolve("current", side="both")
+    with pytest.raises(RepoFilesError) as backend:
+        index.resolve("current", side="backend")
+    assert both.value.argv == repo_files._GIT_COMMANDS["ls_tracked_top"]
+    assert str(both.value) == str(backend.value)
 
 
 def test_generated_output_directly_under_frontend_is_skipped(typescript_toolchain, tmp_path: Path) -> None:
