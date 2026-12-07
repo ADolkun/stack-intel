@@ -1167,6 +1167,10 @@ def _page_hit(
 _HIDDEN_ROUTE_OVERTURNS = frozenset({"missing", "method_differs", "weak_param", "unmounted"})
 # What a catch-all that answers `GET` would turn into a pass (`_defer_to_catch_all`), and `missing`.
 _STATIC_FILES_SERVES = frozenset({"missing", "method_differs", "weak_param"})
+# A route hidden outside the mention's path or its prefix can only win at the last stages of `match`
+# (the start or the end of a route), so only these verdicts can be overturned by one; a visible route
+# decided `weak_param` and `method_differs` at an earlier stage.
+_OUTSIDE_PREFIX_OVERTURNS = frozenset({"missing", "unmounted", "ambiguous"})
 
 
 @dataclass(frozen=True)
@@ -1180,6 +1184,7 @@ class _Reach:
     glob: bool = False
     above: bool = False
     suffix_stage: bool = False
+    root: str | None = None
 
 
 def _is_under_prefix(mention: Sequence[str], prefix: Sequence[str], glob: bool, above: bool = False) -> bool:
@@ -1288,7 +1293,7 @@ class RouteResolver:
         if (self.mounts or self.gaps) and (
             draft.status in _HIDDEN_ROUTE_OVERTURNS or (draft.status == "ambiguous" and not draft.literal)
         ):
-            reach = self._reach(mention, tail)
+            reach = self._reach(mention, tail, draft.status)
             if mounts := self._covering([(prefix, prefix) for prefix in self.mounts], reach, hidden=True):
                 draft.target, draft.defined_in = None, ()
                 draft.set(
@@ -1310,7 +1315,7 @@ class RouteResolver:
             draft.set("not_checked", "a route could start with the text before the wildcard", checked=False)
         draft = self._defer_to_catch_all(draft, mention.method, mention.path)
         if self.static_mounts and draft.status in _STATIC_FILES_SERVES and methods_compatible(mention.method, "GET"):
-            reach = reach or self._reach(mention, tail)
+            reach = reach or self._reach(mention, tail, draft.status)
             if files := self._covering(self.static_mounts, reach, hidden=False):
                 draft.target, draft.defined_in = None, ()
                 draft.set(
@@ -1333,17 +1338,20 @@ class RouteResolver:
             return None
         return route_root(mention_segments(mention.path), prefixes)
 
-    def _reach(self, mention: RouteMention, tail: str | None) -> _Reach:
+    def _reach(self, mention: RouteMention, tail: str | None, status: str) -> _Reach:
         if tail is not None:
             return _Reach(tail=True)
         prefixes = self.ctx.config.route_prefixes
         segments = mention_segments(mention.path)
+        root = route_root(segments, prefixes)
+        outside = status in _OUTSIDE_PREFIX_OVERTURNS
         return _Reach(
             variants=tuple(mention_segments(variant) for variant in route_path_variants(mention.path, prefixes)),
             segments=segments,
             glob=has_segment_glob(mention.path),
-            above=mention.method is None or segments[-1:] == (WILD,),
-            suffix_stage=WILD not in segments and route_root(segments, prefixes) not in self.ctx.backend_roots,
+            above=outside and (mention.method is None or segments[-1:] == (WILD,)),
+            suffix_stage=outside and WILD not in segments and root not in self.ctx.backend_roots,
+            root=root,
         )
 
     def _covering[Served](
@@ -1353,13 +1361,19 @@ class RouteResolver:
         has no known root, so every scope could. ``hidden``: the scope holds routes that are not visible
         (a gap, a captured app's mount), which could also continue a mention that is the start of a
         route, or be the longer route a mention is the end of. A StaticFiles mount (not ``hidden``)
-        serves what a route ``<prefix>/{path:path}`` would."""
+        serves what a route ``<prefix>/{path:path}`` would. A scope whose prefix has the mention's own
+        known root is no cover for the end of a route: a route under it would make that root a backend
+        root, and the suffix stage does not run for one."""
+        prefixes = self.ctx.config.route_prefixes
         found = []
         for prefix, served in scopes:
-            if prefix is None or reach.tail or (hidden and reach.suffix_stage):
+            if prefix is None or reach.tail:
                 found.append(served)
                 continue
             wanted = mention_segments(prefix.rstrip("/"))
+            if hidden and reach.suffix_stage and (reach.root is None or route_root(wanted, prefixes) != reach.root):
+                found.append(served)
+                continue
             if (not hidden and reach.suffix_stage and strict_suffix(reach.segments, (*wanted, CATCH))) or any(
                 _is_under_prefix(variant, wanted, reach.glob, hidden and reach.above) for variant in reach.variants
             ):

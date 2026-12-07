@@ -448,7 +448,16 @@ def test_a_mention_that_could_be_the_end_of_a_hidden_route_is_covered_by_every_g
 
 @pytest.mark.parametrize(
     "mention",
-    ["GET /static/{name}", "GET /zz/app.css", "GET /static/app.css", "GET /svc/static/app.css", "GET /app.css"],
+    [
+        "GET /static/{name}",
+        "GET /zz/app.css",
+        "GET /static/app.css",
+        "GET /svc/static/app.css",
+        "GET /app.css",
+        "POST /svc/static/app.css",
+        "POST /static/{name}",
+        "GET /svc/static/x/y",
+    ],
 )
 def test_a_static_files_mount_and_the_route_it_stands_for_agree_on_the_end_of_a_path(
     tmp_path: Path, mention: str
@@ -489,3 +498,43 @@ def test_a_captured_mount_leaves_a_literal_ambiguity_failing(tmp_path: Path) -> 
     assert verdict(tmp_path / "literal", "GET .../run", captured_mount("/admin"), routes=routes).status == "ambiguous"
     found = verdict(tmp_path / "catch", "GET .../report", captured_mount("/admin"), routes=CATCH_ALLS)
     assert found.status == "not_checked"
+
+
+# ── What a hidden route outside the prefix cannot overturn ───────────────
+
+
+def test_a_word_in_a_parameter_stays_failing_when_the_gap_is_elsewhere(tmp_path: Path) -> None:
+    routes = [{**BILLING, "path": "/{slug}"}]
+    assert verdict(tmp_path / "plain", "GET /about", routes=routes).status == "weak_param"
+    assert verdict(tmp_path / "gap", "GET /about", gap(prefix="/billing"), routes=routes).status == "weak_param"
+    mount = captured_mount("/metrics")
+    assert verdict(tmp_path / "mount", "GET /about", mount, routes=routes).status == "weak_param"
+    not_checked(verdict(tmp_path / "under", "GET /billing/about", gap(prefix="/billing"), routes=routes))
+
+
+def test_a_method_that_differs_stays_failing_when_the_gap_is_elsewhere(tmp_path: Path) -> None:
+    routes = [{**BILLING, "method": "POST", "path": "/{ver}/x"}]
+    assert verdict(tmp_path / "plain", "GET /v2/x", routes=routes).status == "method_differs"
+    assert verdict(tmp_path / "gap", "GET /v2/x", gap(prefix="/billing"), routes=routes).status == "method_differs"
+    assert (
+        verdict(tmp_path / "mount", "GET /v2/x", captured_mount("/metrics"), routes=routes).status == "method_differs"
+    )
+
+
+def test_a_bare_word_in_a_parameter_stays_failing_below_a_gap_prefix(tmp_path: Path) -> None:
+    assert verdict(tmp_path / "plain", "/articles/camo-types").status == "weak_param"
+    deep = gap(prefix="/articles/camo-types/v1")
+    assert verdict(tmp_path / "gap", "/articles/camo-types", deep).status == "weak_param"
+    assert verdict(tmp_path / "missing", "/legacy/v2", deep, routes=LEGACY_ROOT).status == "missing"
+    not_checked(verdict(tmp_path / "start", "/legacy/v1", gap(prefix="/legacy/v1/x"), routes=LEGACY_ROOT))
+
+
+def test_a_gap_below_the_mentions_own_root_cannot_make_it_the_end_of_a_route(tmp_path: Path) -> None:
+    assert verdict(tmp_path / "same", "GET /zz/items", gap(prefix="/zz/v1")).status == "missing"
+    assert verdict(tmp_path / "prefixed", "GET /api/zz/items", gap(prefix="/zz/v1")).status == "missing"
+    assert verdict(tmp_path / "added", "GET /zz/items", gap(prefix="/api/zz/v1")).status == "missing"
+    assert verdict(tmp_path / "mount", "GET /zz/items", captured_mount("/zz/v1")).status == "missing"
+    not_checked(verdict(tmp_path / "other", "GET /zz/items", gap(prefix="/yy/v1")))
+    not_checked(verdict(tmp_path / "param", "GET /zz/items", gap(prefix="/{tenant}/v1")))
+    not_checked(verdict(tmp_path / "unknown", "GET /zz/items", gap(prefix=None)))
+    not_checked(verdict(tmp_path / "under", "GET /zz/v1/items", gap(prefix="/zz/v1")))
