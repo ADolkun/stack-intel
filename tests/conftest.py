@@ -69,6 +69,10 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
     scaling_check.running_a_scaling_test = item.get_closest_marker("scaling") is not None
 
 
+def pytest_runtest_teardown(item: pytest.Item) -> None:
+    scaling_check.running_a_scaling_test = False
+
+
 @pytest.fixture(autouse=True)
 def no_automatic_setup(monkeypatch: pytest.MonkeyPatch) -> None:
     """A test that finds no toolchain must not start an npm install; the tests of the install pass their own env."""

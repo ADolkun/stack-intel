@@ -430,10 +430,11 @@ def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(re
         check=False,
     )
     # Counted from the fake git's start, which comes after the deadline's, so the interpreter's start-up on a
-    # slow runner is not in it.
+    # slow runner is not in it. The slack must stay under the run's own alarm, `ceil(GIVE_UP_S) + 2` s after the
+    # fork: a run that only the alarm ends would otherwise pass this bound.
     since_git_started = time.time() - pids.stat().st_mtime
     assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
-    assert since_git_started < hooks.GIVE_UP_S[event] + hooks.GRACE_S + 2.0
+    assert since_git_started < hooks.GIVE_UP_S[event] + hooks.GRACE_S + 1.0
     started_pids = [int(line) for line in pids.read_text(encoding="utf-8").split()]
     assert len(started_pids) >= 2
     time.sleep(1.0)

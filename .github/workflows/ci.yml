@@ -143,8 +143,10 @@ jobs:
           STACK_INTEL_TEST_BUN: ${{ steps.bun.outputs.bun }}
 
       # Alone: parallel workers share cache, memory bandwidth and hyper-threads, and that inflates the larger side of
-      # a timing ratio even in CPU time (a linear run measured 3.4x to 3.9x on a runner).
+      # a timing ratio even in CPU time (a linear run measured 3.2x to 3.9x on a runner).
+      # It also runs after a failed parallel step, so one failure does not hide the other.
       - name: Scaling tests
+        if: ${{ !cancelled() }}
         run: uv run --no-sync pytest -m scaling
 
   wheel:
