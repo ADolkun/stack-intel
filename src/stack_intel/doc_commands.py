@@ -24,6 +24,7 @@ it cannot name, an option it does not know, a variable the command sets.
 
 from __future__ import annotations
 
+import bisect
 import posixpath
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -1330,8 +1331,9 @@ def _in_environment(mention: CommandMention, env: Mapping[str, str | None], list
 
 def _line_mentions(
     line: str, state: _LineState, *, fence: bool, created: Creations | None = None
-) -> list[CommandMention]:
-    out: list[CommandMention] = []
+) -> list[tuple[int, CommandMention]]:
+    """Each mention with the position in ``line`` where its command word starts."""
+    out: list[tuple[int, CommandMention]] = []
     if created is not None:
         created.add(line)
     for command in _commands(line, state):
@@ -1345,7 +1347,10 @@ def _line_mentions(
         mentions = parse(arguments, command.cwd, command.text_from(index))
         listing = fence and command.words[index] in ("make", "gmake") and len(mentions) > 1
         out.extend(
-            _after_creation(_in_environment(mention, {**state.env, **assigned}, listing), created)
+            (
+                command.spans[index][0],
+                _after_creation(_in_environment(mention, {**state.env, **assigned}, listing), created),
+            )
             for mention in mentions
         )
     return out
@@ -1371,20 +1376,25 @@ def command_directories(line: str) -> list[tuple[int, str | None]]:
 def command_mentions(text: str, created: Creations | None = None) -> list[CommandMention]:
     """Every script, target or task a code span runs. ``created`` holds what the
     commands before it may have made, and takes what this one may make."""
-    return _line_mentions(_end_of_input(text), _LineState(), fence=False, created=created)
+    return [mention for _, mention in _line_mentions(_end_of_input(text), _LineState(), fence=False, created=created)]
 
 
-def _joined(lines: Sequence[str]) -> Iterator[tuple[int, str]]:
-    """``(offset of the first line, line)`` with backslash-continued lines joined."""
+def _joined(lines: Sequence[str]) -> Iterator[tuple[int, str, list[int]]]:
+    """``(offset of the first line, line, breaks)`` with backslash-continued lines
+    joined; ``breaks`` holds the position in ``line`` where each continuation
+    line starts."""
     index = 0
     while index < len(lines):
         start = index
         line = lines[index]
+        breaks: list[int] = []
         while _continues(line) and index + 1 < len(lines):
             index += 1
-            line = line[:-1].rstrip() + " " + lines[index].lstrip()
+            line = line[:-1].rstrip() + " "
+            breaks.append(len(line))
+            line += lines[index].lstrip()
         index += 1
-        yield start, _end_of_input(line) if index == len(lines) else line
+        yield start, _end_of_input(line) if index == len(lines) else line, breaks
 
 
 def fence_command_mentions(lines: Sequence[str], created: Creations | None = None) -> list[tuple[int, CommandMention]]:
@@ -1395,12 +1405,12 @@ def fence_command_mentions(lines: Sequence[str], created: Creations | None = Non
     the reader cannot tell. ``created`` is as for ``command_mentions``."""
     prompt = _PROMPT_RE
     joined = list(_joined(lines))
-    prompted = any(prompt.match(line) for _, line in joined)
+    prompted = any(prompt.match(line) for _, line, _ in joined)
     out: list[tuple[int, CommandMention]] = []
     env: dict[str, str | None] = {}
     moved = False
     heredocs: list[str] = []
-    for offset, line in joined:
+    for offset, line, breaks in joined:
         if heredocs:
             if line.strip() == heredocs[0]:
                 heredocs.pop(0)
@@ -1410,8 +1420,12 @@ def fence_command_mentions(lines: Sequence[str], created: Creations | None = Non
             if match is None:
                 continue
             line = line[match.end() :]
+            breaks = [position - match.end() for position in breaks]
         heredocs = [match.group(2) for match in _HEREDOC_RE.finditer(line)]
         state = _LineState(cwd=_LOST if moved else None, env=env)
-        out.extend((offset, mention) for mention in _line_mentions(line, state, fence=not prompted, created=created))
+        out.extend(
+            (offset + bisect.bisect_right(breaks, position), mention)
+            for position, mention in _line_mentions(line, state, fence=not prompted, created=created)
+        )
         moved = moved or state.moved
     return out

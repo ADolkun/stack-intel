@@ -151,6 +151,9 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A mise config that does not parse on Python 3.14 now says to run stack-intel with Python 3.15 in case the file uses TOML 1.1 syntax.
 - An identifier value in a code span (`ABCD00112233445566`, `c0ffee12`: a run of eight or more hex digits with a digit outside its CamelCase words, or four or more digits with no CamelCase word) is `skipped`, not a missing CamelCase symbol; `InlineChartPanel`, `ISO8601Parser` and `Rfc3339Date` are still symbols. A case-style name (`PascalCase`, `UPPER_SNAKE_CASE`) is a placeholder.
 - A breaking-changes section naming a class the release removed no longer fails: the class is `historical`.
+- `stack-intel verify` no longer reports a generated region (`doc-check`'s `region` reference) as misplaced: the check compares it with its begin marker. It also accepts a command whose text continues on the next lines after a backslash.
+- A command after continued environment assignments in a shell fence (`A=1 \` then `  uv run ...`) is reported at the line where its command word starts, not at the first line of the continuation; a command whose own arguments continue keeps its first line.
+- The MCP server watches the project that owns its virtual environment (`pyproject.toml` and `uv.lock`, for `uv run --project <dir> --frozen stack-intel mcp`) for a bump of the pinned version, besides `.stack-intel/requirements.txt`. The restart warning no longer names one file.
 
 ## 0.2.3 - 2026-11-05
 

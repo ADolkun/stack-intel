@@ -26,8 +26,8 @@ from stack_intel.result_types import ERROR_FIELDS, SCHEMA_VERSION, ErrorCode, li
 from stack_intel.terminal import printable
 
 STALE_CODE_WARNING = (
-    "⚠ stack-intel changed since this server started (its code, or the version pinned in "
-    ".stack-intel/requirements.txt); restart the stack-intel MCP server in your client to load it. "
+    "⚠ stack-intel changed since this server started (its code, or the version pinned for it); "
+    "restart the stack-intel MCP server in your client to load it. "
     "These results come from the old code."
 )
 

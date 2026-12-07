@@ -95,6 +95,7 @@ def _raise_unexpected(*_args: object, **_kwargs: object) -> NoReturn:
 def test_configure_watches_the_package_and_the_pin_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = make_repo(tmp_path / "repo")
     monkeypatch.setattr(mcp_server, "runtime", None)
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "env"))
     rt = mcp_server.configure(repo, ConfigFile.locate(repo))
     assert mcp_server.runtime is rt
     assert rt.code_watch.modules == tuple(analysis_runtime.watched_files())

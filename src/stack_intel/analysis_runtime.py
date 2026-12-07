@@ -70,8 +70,9 @@ from stack_intel.ts_bridge import Toolchain, ToolchainProblem, ToolchainUnavaila
 
 PACKAGE_DIR = loaded_code.PACKAGE_DIR
 
-# The consumer's pin of this package. Its digest at start is compared on every
-# reply: a bump after the server started means the client should restart it.
+# The consumer's pin of this package in the legacy layout. Its digest at start is
+# compared on every reply: a bump after the server started means the client
+# should restart it.
 PIN_REL = ".stack-intel/requirements.txt"
 
 ANALYZERS = ("di_map", "route_map")
@@ -363,6 +364,20 @@ def watched_files(package_dir: Path = PACKAGE_DIR) -> list[Path]:
     return sorted({path.resolve() for path in package_dir.rglob("*.py")})
 
 
+def watched_pins(repo_root: Path) -> list[Path]:
+    """The files a bump of the pinned version shows in: the legacy
+    ``.stack-intel/requirements.txt`` and, when the server runs from a virtual
+    environment that sits in a project's directory (a uv project's ``.venv``),
+    that project's ``pyproject.toml`` and ``uv.lock``. ``uv run --project``
+    syncs that environment on start, so the bump is on disk before the code in
+    the environment changes."""
+    pins = [repo_root / PIN_REL]
+    project = Path(sys.prefix).parent
+    if sys.prefix != sys.base_prefix and (project / "pyproject.toml").is_file():
+        pins.extend([project / "pyproject.toml", project / "uv.lock"])
+    return pins
+
+
 def stat_signature(paths: Sequence[Path]) -> tuple[FileStamp | None, ...]:
     """Each file's stamp, None when it cannot be stat'ed. The stamp carries
     ctime, so a rewrite whose mtime was set back still changes it."""
@@ -442,8 +457,8 @@ class CodeWatch:
     one is compared with its content when the watch started. When ``imported``
     is given, a file that has no record and no module in ``sys.modules`` has not
     been loaded yet, so nothing old runs from it; without ``imported`` every
-    file counts as loaded. ``pins`` (the consumer's requirements file) are
-    never loaded as code: their content at start is the reference, exactly,
+    file counts as loaded. ``pins`` (the files that hold the consumer's pinned
+    version) are never loaded as code: their content at start is the reference, exactly,
     and one that appears or disappears later is a change.
 
     Replies are rendered on the MCP SDK's worker threads, so ``state`` holds a
