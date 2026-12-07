@@ -3680,7 +3680,8 @@ class BackendBuilder:
     def build(self, visible: AbstractSet[str] | None = None) -> BackendModel:
         """``visible``: the git-visible files the build may read (``PySources.load``)."""
         model = self._build_shared(visible)
-        if self._modules is not None:
+        # A model built without the cache, after a lazy parse failed, has none of its modules.
+        if self._modules is not None and model.sources is self.sources:
             self._modules.retain(model.sources.modules.values())
         return model
 

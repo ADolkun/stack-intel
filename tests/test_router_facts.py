@@ -829,6 +829,7 @@ def test_a_module_that_does_not_parse_when_read_is_built_without_the_store(
     assert signature(model) == expected
     assert builder._modules is not None and builder._modules.failures > 0, "that build was made without the cache"
     assert builder.sources is sources, "only that build"
+    assert builder._modules._by_key, "the cache keeps its records"
     assert signature(builder.build()) == expected
 
 
