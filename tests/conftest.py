@@ -104,6 +104,27 @@ def fact_store_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.
 
 
 @pytest.fixture
+def analysis_fails(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Make parts of the docs analysis raise when they are built: ``_doc_symbols`` (the symbol index),
+    ``_doc_di`` (the backend model, with the routes)."""
+    from stack_intel import analysis_runtime
+
+    def failing(part: str) -> Callable[..., NoReturn]:
+        def fail(self: analysis_runtime.AnalysisRuntime, *args: object, **kwargs: object) -> NoReturn:
+            raise analysis_runtime.AnalysisFailed.build(
+                "doc_refs", analysis_runtime.STEP_RESOLVE_DOC_REFS, f"{part} failed", self.repo_root, None
+            )
+
+        return fail
+
+    def fail_parts(*parts: str) -> None:
+        for part in parts:
+            monkeypatch.setattr(analysis_runtime.AnalysisRuntime, part, failing(part))
+
+    return fail_parts
+
+
+@pytest.fixture
 def ctime_follows_mtime(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """File stamps take their ctime from mtime.
 

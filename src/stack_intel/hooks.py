@@ -740,8 +740,17 @@ def _analyze(root: Path, config: Config, start: Start, changes: Sequence[FileCha
     from stack_intel import doc_impact
 
     head = doc_impact.RuntimeHead(root, None)
+    # The hooks print impacts and no limitation, so the analysis may focus on what the change can touch.
     return doc_impact.analyze(
-        root, config, "base", "HEAD", head, changes=changes, broken_only=broken_only, base_commit=start.commit
+        root,
+        config,
+        "base",
+        "HEAD",
+        head,
+        changes=changes,
+        broken_only=broken_only,
+        base_commit=start.commit,
+        focus=True,
     )
 
 

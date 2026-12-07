@@ -308,7 +308,7 @@ def _generated_bodies(root: Path, config_path: Path | None, docs: Sequence[str])
     from stack_intel.config import ConfigFile
 
     runtime = AnalysisRuntime(root, ConfigFile.locate(root, config_path), [])
-    return runtime.get_doc_report(docs, keep_going=True).report.region_bodies
+    return runtime.get_doc_report(docs, keep_going=True, hints=False).report.region_bodies
 
 
 @dataclass(frozen=True)
