@@ -33,7 +33,7 @@ import traceback
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, overload
+from typing import Any, NoReturn, overload
 
 from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, GIT_TIMEOUT_S, git_environment
 from stack_intel.config import CONFIG_REL, Config, ConfigError, ConfigFile, load_config
@@ -186,7 +186,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     return _main(build_parser().parse_args(argv))
 
 
-def entry() -> None:
+def entry() -> NoReturn:
     """The console script: ``main`` for one process that ends with the command.
 
     A command other than ``mcp`` collects garbage less often (its millions of
