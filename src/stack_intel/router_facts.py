@@ -191,6 +191,7 @@ class ContentModule(PyModule):
 
 @dataclasses.dataclass
 class Stats:
+    shared: int = 0
     summaries_loaded: int = 0
     analyses_loaded: int = 0
     analyzed: int = 0
@@ -225,6 +226,8 @@ class ModuleContents:
                 self.stats.summaries_loaded += 1
             with self._lock:
                 content = self._by_key.setdefault(key, ModuleContent(self, key, text, tree, summary))
+        else:
+            self.stats.shared += 1
         return ContentModule(content, file.path, file.rel, file.stamp)
 
     def scope(self, mod: PyModule) -> ModuleScope | None:
