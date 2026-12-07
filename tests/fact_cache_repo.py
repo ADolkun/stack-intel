@@ -185,6 +185,8 @@ class Counts:
     python_indexes: int = 0
     backend_models: int = 0
     di_builds: int = 0
+    # Stored symbol and word rows decoded into dataclasses, where the docs check reads them plainly.
+    typed_rows: int = 0
 
     @property
     def extractors(self) -> int:
@@ -305,3 +307,13 @@ def count(checkout: Checkout, monkeypatch: pytest.MonkeyPatch) -> None:
     counting(code_words, "_words_from_bytes", "code_words")
     counting(markdown_facts, "doc_facts_from_bytes", "doc_facts")
     counting(symbol_resolve, "index_python_module", "python_indexes")
+    universe = {symbol_resolve.PY_FACTS.extractor, code_words.PYTHON_WORDS.extractor, code_words.PLAIN_WORDS.extractor}
+    load = fact_store.Fact.load
+
+    def typed_load(fact: fact_store.Fact, store: fact_store.FactStore, content: str) -> Any:
+        found = load(fact, store, content)
+        if found is not None and (fact.extractor in universe or fact.extractor.startswith("ts_facts.")):
+            checkout.counts.typed_rows += 1
+        return found
+
+    monkeypatch.setattr(fact_store.Fact, "load", typed_load)
