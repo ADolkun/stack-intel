@@ -24,7 +24,6 @@ from __future__ import annotations
 import argparse
 import gc
 import importlib
-import importlib.metadata
 import importlib.util
 import os
 import subprocess
@@ -103,6 +102,8 @@ def _available() -> dict[str, tuple[str, str]]:
 
 
 def version_text() -> str:
+    import importlib.metadata
+
     try:
         return f"stack-intel {importlib.metadata.version('stack-intel')}"
     except importlib.metadata.PackageNotFoundError:

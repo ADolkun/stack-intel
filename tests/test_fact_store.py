@@ -18,7 +18,7 @@ from typing import Any, Literal
 import pytest
 
 from stack_intel import code_paths, code_words, fact_store, markdown_facts, symbol_resolve, ts_bridge, ts_facts
-from stack_intel.code_paths import bytes_digest
+from stack_intel.code_paths import RACY_WINDOW_NS, bytes_digest
 from stack_intel.fact_store import NO_STORE, CodeIdentity, Fact, FactStore
 
 DAY = 86_400
@@ -1101,3 +1101,153 @@ def test_typescript_facts_of_a_file_written_just_now_are_not_kept(frontend: Path
     os.utime(source, ns=(NOW_NS - 1, NOW_NS - 1))
     assert read_facts(frontend, path)[1] == ["a.tsx"]
     assert read_facts(frontend, path)[1] == ["a.tsx"]
+
+
+# ── TypeScript facts read from the store, kept in memory ─────────────────
+
+
+class Process:
+    """One long-lived process over a store another process filled: a facts cache with its own clock."""
+
+    def __init__(self, repo: Path, path: Path, clock: Any = lambda: NOW_NS) -> None:
+        self.repo = repo
+        self.helper = CountingHelper()
+        self.store = open_store(path)
+        chain = helper_toolchain()
+        self.cache = ts_facts.FactsCache(repo, lambda: chain, clock=clock, run_helper=self.helper, store=self.store)
+
+    def tags(self) -> dict[str, str]:
+        problems: list = []
+        files = code_paths.iter_source_files(self.repo / "frontend", code_paths.TS_SUFFIXES, self.repo, problems)
+        assert problems == []
+        return {rel: facts.elements[0].tag for rel, facts in self.cache.facts_for(files).items()}
+
+
+@pytest.fixture
+def stored(frontend: Path, path: Path) -> Path:
+    """``frontend``, its facts written to the store by another process."""
+    assert read_facts(frontend, path)[1] == ["a.tsx"]
+    return frontend
+
+
+@pytest.fixture
+def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """How many store reads and file reads (``content_digest`` among them) happen from here on."""
+    counts = {"store": 0, "file": 0}
+    get, read = FactStore.get, code_paths.read_file_bytes
+
+    def counted_get(store: FactStore, extractor: str, content: str) -> Any:
+        counts["store"] += 1
+        return get(store, extractor, content)
+
+    def counted_read(target: Path) -> bytes:
+        counts["file"] += 1
+        return read(target)
+
+    monkeypatch.setattr(FactStore, "get", counted_get)
+    monkeypatch.setattr(code_paths, "read_file_bytes", counted_read)
+    return counts
+
+
+def keep_stamp_rewrite(source: Path, text: str) -> None:
+    """Same size, same mtime and inode; ctime follows mtime here, as within one ctime tick."""
+    before = source.stat()
+    source.write_text(text, encoding="utf-8")
+    os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+
+def test_typescript_facts_read_from_the_store_are_kept_by_stamp(
+    stored: Path, path: Path, reads: dict[str, int]
+) -> None:
+    process = Process(stored, path)
+    assert process.tags() == {"frontend/a.tsx": "Alpha"}
+    assert reads == {"store": 1, "file": 1}
+    assert process.tags() == {"frontend/a.tsx": "Alpha"}
+    assert reads == {"store": 1, "file": 1}
+    assert process.helper.files == []
+
+
+def test_a_racy_file_is_read_from_the_store_on_every_call_and_a_same_stamp_edit_is_seen(
+    stored: Path, path: Path, reads: dict[str, int]
+) -> None:
+    source = stored / "frontend" / "a.tsx"
+    process = Process(stored, path, clock=lambda: source.stat().st_mtime_ns + RACY_WINDOW_NS // 2)
+    assert process.tags() == {"frontend/a.tsx": "Alpha"}
+    assert process.tags() == {"frontend/a.tsx": "Alpha"}
+    assert reads == {"store": 2, "file": 2}
+    keep_stamp_rewrite(source, "Gamma")
+    assert process.tags() == {"frontend/a.tsx": "Gamma"}
+    assert process.helper.files == [str(source)]
+
+
+def test_a_file_edited_after_it_was_kept_is_read_again(stored: Path, path: Path) -> None:
+    process = Process(stored, path)
+    assert process.tags() == {"frontend/a.tsx": "Alpha"}
+    source = stored / "frontend" / "a.tsx"
+    source.write_text("Other", encoding="utf-8")
+    os.utime(source, ns=(2_000_000_000, 2_000_000_000))
+    assert process.tags() == {"frontend/a.tsx": "Other"}
+
+
+def test_a_file_replaced_by_a_rename_is_read_again(stored: Path, path: Path) -> None:
+    """Same size and mtime, so only the inode tells the new file from the kept one."""
+    process = Process(stored, path)
+    assert process.tags() == {"frontend/a.tsx": "Alpha"}
+    source = stored / "frontend" / "a.tsx"
+    before = source.stat()
+    replacement = source.with_name("a.tsx.new")
+    replacement.write_text("Gamma", encoding="utf-8")
+    os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+    replacement.replace(source)
+    after = source.stat()
+    assert (after.st_mtime_ns, after.st_size) == (before.st_mtime_ns, before.st_size)
+    assert after.st_ino != before.st_ino
+    assert process.tags() == {"frontend/a.tsx": "Gamma"}
+
+
+@pytest.mark.real_ctime
+def test_a_same_size_rewrite_with_its_mtime_restored_is_read_again(
+    tmp_path: Path, path: Path, rewrite_keeping_mtime: Any
+) -> None:
+    source = tmp_path / "repo" / "frontend" / "a.tsx"
+    source.parent.mkdir(parents=True)
+    source.write_text("Alpha", encoding="utf-8")
+    clock = {"now": 0}
+
+    def settle() -> None:
+        st = source.stat()
+        clock["now"] = max(st.st_mtime_ns, st.st_ctime_ns) + 2 * RACY_WINDOW_NS
+
+    settle()
+    repo = tmp_path / "repo"
+    first = Process(repo, path, clock=lambda: clock["now"])
+    assert first.tags() == {"frontend/a.tsx": "Alpha"}
+    first.store.close()
+    process = Process(repo, path, clock=lambda: clock["now"])
+    assert process.tags() == {"frontend/a.tsx": "Alpha"}
+    assert process.helper.files == []
+    rewrite_keeping_mtime(source, "Gamma")
+    settle()
+    assert process.tags() == {"frontend/a.tsx": "Gamma"}
+
+
+def test_the_clock_is_read_before_the_digest(stored: Path, path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The file is rewritten right after its digest is read, within its stamp's tick, and time moves
+    on past the racy window. Measured before the read the stamp was racy, so the store hit is not
+    kept; measured after it, the old facts would be served for the new bytes."""
+    source = stored / "frontend" / "a.tsx"
+    mtime = source.stat().st_mtime_ns
+    clock = {"now": mtime + RACY_WINDOW_NS // 2}
+    real = code_paths.read_file_bytes
+
+    def read_then_rewrite(target: Path) -> bytes:
+        data = real(target)
+        if target == source and data == b"Alpha":
+            keep_stamp_rewrite(source, "Gamma")
+            clock["now"] = mtime + 10 * RACY_WINDOW_NS
+        return data
+
+    monkeypatch.setattr(code_paths, "read_file_bytes", read_then_rewrite)
+    process = Process(stored, path, clock=lambda: clock["now"])
+    assert process.tags() == {"frontend/a.tsx": "Alpha"}
+    assert process.tags() == {"frontend/a.tsx": "Gamma"}

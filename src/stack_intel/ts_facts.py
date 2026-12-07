@@ -10,8 +10,10 @@ is dropped when ``FACTS_SCHEMA`` or the toolchain stamp (node, TypeScript, the
 helper's own code) changes. A failed helper run caches nothing.
 
 With a fact store, a file's facts are also kept between processes, by the
-SHA-256 of its bytes (``FactsCache._stored`` and ``_store`` say when). The docs
-check reads only the declarations, as symbol rows straight from those stored
+SHA-256 of its bytes (``FactsCache._stored`` and ``_store`` say when). Facts read
+back from the store are kept in memory by stamp only when the stamp was not racy
+at a clock read taken before the bytes were digested; a racy file is read from
+the store again on every call. The docs check reads only the declarations, as symbol rows straight from those stored
 facts (``FactsCache.decl_rows_for``).
 """
 
@@ -413,8 +415,18 @@ class FactsCache:
 
     def _fetch(self, toolchain: Toolchain, misses: list[SourceFile]) -> dict[str, FileFacts]:
         reader = self._reader(toolchain)
-        digests = self._digests(misses) if reader is not None else {}
-        stored = self._stored(reader, misses, digests) if reader is not None else {}
+        digests: dict[str, str] = {}
+        stored: dict[str, FileFacts] = {}
+        if reader is not None:
+            # Read before the digests: a stamp that is not racy at this time changes on any later
+            # write, so the bytes digested afterwards are the bytes the stamp describes.
+            before = self._clock()
+            digests = self._digests(misses)
+            stored = self._stored(reader, misses, digests)
+            for source in misses:
+                facts = stored.get(source.rel)
+                if facts is not None and not is_racy(source.stamp, before):
+                    self._entries[cache_key(source.path)] = _Entry(source.stamp, False, None, facts)
         misses = [source for source in misses if source.rel not in stored]
         if not misses:
             return stored

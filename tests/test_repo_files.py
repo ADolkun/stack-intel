@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -452,3 +453,74 @@ def test_git_missing_raises(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None
         list_repo_files(repo)
     assert info.value.returncode is None
     assert "FileNotFoundError" in str(info.value)
+
+
+def test_dirs_are_every_parent_of_the_files_and_submodules(repo: Path) -> None:
+    """The parents are climbed once per path, stopping at one already found; the set is the full one."""
+    sha = git(repo, "rev-parse", "HEAD").strip()
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{sha},vendor/deep/sub")
+    write(repo, {"backend/app/extra/new.py": "x = 2\n", "tools/scratch/a.md": "a\n"})
+    nested = repo / "scratch_repo" / "inner"
+    nested.mkdir(parents=True)
+    git(nested, "init", "-q")
+    write(nested, {"a.md": "a\n"})
+    files = list_repo_files(repo)
+    listed = files.files | {"vendor/deep/sub", "scratch_repo/inner"}
+    parents = {parent for path in listed for parent in repo_files._parents(path)}
+    assert files.dirs == parents | {"vendor/deep/sub", "scratch_repo/inner"}
+    assert {"vendor", "vendor/deep", "scratch_repo", "backend/app/extra", "tools/scratch"} <= files.dirs
+
+
+SUBMODULE_COMMANDS = ("ls_tracked_top", "ls_tracked_recursive", "ls_untracked", "ls_deleted")
+
+
+@pytest.mark.parametrize(
+    ("failing", "raised"),
+    [
+        (("ls_untracked", "ls_deleted"), "ls_untracked"),
+        (("ls_tracked_top", "ls_untracked", "ls_deleted"), "ls_tracked_top"),
+        (("ls_tracked_recursive", "ls_untracked", "ls_deleted"), "ls_tracked_recursive"),
+        (("ls_deleted",), "ls_deleted"),
+        (("ls_untracked", "ls_tracked_top"), "ls_tracked_top"),
+    ],
+)
+def test_a_failing_listing_raises_the_error_the_listings_one_after_another_would(
+    tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, failing: tuple[str, ...], raised: str
+) -> None:
+    """The untracked and deleted listings run beside the tracked ones. The earlier listing of the
+    old order fails slowly and the later ones at once, so raising whichever failed first would
+    raise another error. Every listing has finished when the error is raised."""
+    add_submodule(repo, committed_repo(tmp_path / "sub", {"a.md": "a\n"}), "ext")
+    real_run = subprocess.run
+    finished: list[str] = []
+
+    def run(argv, **kwargs):
+        name = next((n for n in SUBMODULE_COMMANDS if repo_files._GIT_COMMANDS[n] == tuple(argv)), None)
+        if kwargs["cwd"] != str(repo) or name not in failing:
+            return real_run(argv, **kwargs)
+        if name == failing[0]:
+            time.sleep(0.05)
+        finished.append(name)
+        return subprocess.CompletedProcess(argv, 128, b"", f"fatal: {name} failed\n".encode())
+
+    monkeypatch.setattr(repo_files.subprocess, "run", run)
+    with pytest.raises(RepoFilesError) as info:
+        list_repo_files(repo)
+    assert info.value.argv == repo_files._GIT_COMMANDS[raised]
+    assert info.value.stderr == f"fatal: {raised} failed\n"
+    assert sorted(finished) == sorted(failing)
+
+
+def test_a_directory_that_is_no_repository_raises_the_tracked_listings_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    calls = _recorded_git_commands(monkeypatch)
+    with pytest.raises(RepoFilesError) as info:
+        list_repo_files(plain)
+    assert info.value.argv == repo_files._GIT_COMMANDS["ls_tracked_top"]
+    assert sorted(calls) == sorted(
+        repo_files._GIT_COMMANDS[n] for n in ("ls_tracked_top", "ls_untracked", "ls_deleted")
+    )

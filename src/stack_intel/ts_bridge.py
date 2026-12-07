@@ -796,8 +796,8 @@ _deadline: ContextVar[float | None] = ContextVar("stack_intel_helper_deadline", 
 
 @contextmanager
 def helper_deadline(at: float) -> Generator[None]:
-    """Inside the block, a helper this thread runs must be done by ``at`` (``time.monotonic``): the
-    wait for one of the ``MAX_HELPERS`` slots and the run both end there, the first as a
+    """Inside the block, a helper this thread runs, or a worker thread started with a copy of its
+    context (``contextvars.copy_context``), must be done by ``at`` (``time.monotonic``): the wait for one of the ``MAX_HELPERS`` slots and the run both end there, the first as a
     ``HelperError`` at step ``busy`` and the second at step ``timeout``. Without it a helper waits
     for a slot as long as it takes, and then has its own timeout."""
     token = _deadline.set(at)
