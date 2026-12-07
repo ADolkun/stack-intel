@@ -344,6 +344,8 @@ A row is the result of one reader on one file's bytes. Its key is:
 
 No path is in the key or in the value: the same bytes at two paths, in two worktrees or after a `git mv` are one row, and the reader attaches its own path.
 
+The docs check reads the rows it needs from every code file (Python definitions, identifier words, TypeScript declarations) as plain JSON lists, without building the reader's objects. It takes a row only in exactly the shape the store's decoder accepts, and only under the digest of the bytes it read in this run; any other row is a miss, and the file is read as without the store. A long-running process keeps what it read for each file by its stamp, under the racy-clean rule of the caches above, except for a TypeScript file that changed in the last two seconds, which it reads from the store again on every call.
+
 | Kept | Reader |
 | --- | --- |
 | Identifier words of every tracked file | Python tokens and `ast`, or the text scan |

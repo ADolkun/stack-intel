@@ -310,9 +310,9 @@ class FactsCache:
         """``facts_for`` over a whole walk (``root``, ``suffixes``), except that a file whose stored
         facts read back plainly (``doc_universe.typescript_rows``) is its declarations' symbol rows.
 
-        Those come only from the row stored under the digest of the bytes read here, and are kept
-        in memory by stamp, never for a racy file: a racy file can change again without changing
-        its stamp, so the rows go with no stamp."""
+        Those come only from the row stored under the digest of the bytes read here. They are kept
+        in memory by stamp, but never for a racy file, which can change again without changing its
+        stamp: its rows are read again on every call."""
         with self._lock:
             toolchain = self.toolchain()
             self._follow(toolchain)
