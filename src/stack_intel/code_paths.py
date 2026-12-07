@@ -166,6 +166,15 @@ def iter_source_files(
     """
     found: list[SourceFile] = []
     generated_key = _real_key(generated_parent) if generated_parent is not None else None
+    prefix = str(repo_root) + os.sep
+
+    def rel_of(path: Path) -> str:
+        # `rel_posix` without pathlib for a path spelled under `repo_root`, the walk's usual case.
+        spelled = str(path)
+        if spelled.startswith(prefix):
+            return spelled[len(prefix) :].replace(os.sep, "/")
+        return rel_posix(path, repo_root)
+
     wanted = _directories_of(rel for rel in visible if rel.endswith(suffixes)) if visible is not None else None
     stack: list[str] = [str(root)]
     while stack:
@@ -179,7 +188,7 @@ def iter_source_files(
                     "list_failed",
                     stage=stage,
                     step="list directory",
-                    file=rel_posix(Path(current), repo_root),
+                    file=rel_of(Path(current)),
                     exc=exc,
                 )
             )
@@ -194,7 +203,7 @@ def iter_source_files(
                         "stat_failed",
                         stage=stage,
                         step="stat file",
-                        file=rel_posix(Path(entry.path), repo_root),
+                        file=rel_of(Path(entry.path)),
                         exc=exc,
                     )
                 )
@@ -207,13 +216,13 @@ def iter_source_files(
                 )
                 if entry.name in SKIP_DIRS or entry.name.startswith(".") or generated:
                     continue
-                if wanted is None or rel_posix(Path(entry.path), repo_root) in wanted:
+                if wanted is None or rel_of(Path(entry.path)) in wanted:
                     stack.append(entry.path)
                 continue
             if not is_file or not entry.name.endswith(suffixes):
                 continue
             path = Path(entry.path)
-            rel = rel_posix(path, repo_root)
+            rel = rel_of(path)
             if visible is not None and rel not in visible:
                 continue
             try:

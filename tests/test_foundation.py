@@ -53,6 +53,32 @@ def test_iter_source_files_filters_sorts_and_skips(tmp_path: Path) -> None:
     assert first.stamp == code_paths.FileStamp(st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
 
 
+@pytest.mark.parametrize("walked", ["the repository", "a subdirectory", "a symlinked spelling", "outside"])
+def test_iter_source_files_relative_paths_are_rel_posixs(tmp_path: Path, walked: str) -> None:
+    """The walk takes a path spelled under the repository root apart as a string, and leaves every
+    other spelling to ``rel_posix``."""
+    repo = tmp_path / "repo"
+    for rel in ("frontend/a/z.ts", "frontend/b.tsx", "top.ts"):
+        _write(repo / rel)
+    _write(tmp_path / "outside" / "o.ts")
+    (tmp_path / "link").symlink_to(repo, target_is_directory=True)
+    root = {
+        "the repository": repo,
+        "a subdirectory": repo / "frontend",
+        "a symlinked spelling": tmp_path / "link" / "frontend",
+        "outside": tmp_path / "outside",
+    }[walked]
+    found: list[problems.Problem] = []
+    plain = code_paths.iter_source_files(root, code_paths.TS_SUFFIXES, repo, found)
+    rels = [f.rel for f in plain]
+    assert rels and rels == [code_paths.rel_posix(f.path, repo) for f in plain]
+    seen = code_paths.iter_source_files(root, code_paths.TS_SUFFIXES, repo, found, visible=frozenset(rels))
+    assert [f.rel for f in seen] == rels
+    assert found == []
+    if walked == "a symlinked spelling":
+        assert rels == ["frontend/a/z.ts", "frontend/b.tsx"]
+
+
 def test_generated_output_is_skipped_only_directly_under_its_parent(tmp_path: Path) -> None:
     frontend = tmp_path / "frontend"
     for name in sorted(code_paths.FRONTEND_GENERATED_DIRS):
