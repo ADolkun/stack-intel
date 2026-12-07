@@ -659,7 +659,8 @@ def _bindings_before(block: str) -> Callable[[int], str]:
 
 # Every ``if`` and ``try`` copied the whole name state (10,000 assignments took
 # 6-12 s). ``nonlocal`` writes and per-branch bindings stay cheap too. Each case
-# is its own test so the workers can run them side by side.
+# is its own test so a failure names the shape.
+@pytest.mark.scaling
 @pytest.mark.parametrize(
     ("make", "n"),
     [

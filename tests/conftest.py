@@ -47,6 +47,10 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers", "budget: a wall-clock limit, which depends on the machine; runs only under `-m budget`"
     )
+    config.addinivalue_line(
+        "markers",
+        "scaling: compares two timings, which other workers' load skews; CI runs it alone, after the parallel run",
+    )
     if not hasattr(config, "workerinput"):  # xdist workers inherit the controller's environment
         _pin_real_runtime()
 

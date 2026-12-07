@@ -138,9 +138,14 @@ jobs:
       - run: uv run --no-sync stack-intel setup
 
       # Empty without Bun, and the tests that need a real Bun skip.
-      - run: uv run --no-sync pytest -n auto --dist worksteal
+      - run: uv run --no-sync pytest -n auto --dist worksteal -m "not scaling"
         env:
           STACK_INTEL_TEST_BUN: ${{ steps.bun.outputs.bun }}
+
+      # Alone: parallel workers share cache, memory bandwidth and hyper-threads, and that inflates the larger side of
+      # a timing ratio even in CPU time (a linear run measured 3.4x to 3.9x on a runner).
+      - name: Scaling tests
+        run: uv run --no-sync pytest -m scaling
 
   wheel:
     strategy:
