@@ -424,6 +424,57 @@ def test_stored_di_rows_are_what_the_build_returned(checkout: Checkout) -> None:
     assert stored == [rows]
 
 
+def _route_rows() -> int:
+    fact_store.close_shared()
+    db = sqlite3.connect(fact_store.default_path())
+    try:
+        return db.execute("SELECT COUNT(*) FROM facts WHERE extractor = ?", (analysis_runtime.DOC_DI_ROWS,)).fetchone()[
+            0
+        ]
+    finally:
+        db.close()
+
+
+def _check_with(checkout: Checkout, before_build: Callable[[], None], after_build: Callable[[], None]) -> None:
+    """One docs check whose DI build runs between ``before_build`` and ``after_build``."""
+    real = analysis_runtime.AnalysisRuntime._get_di
+
+    def get_di(runtime: analysis_runtime.AnalysisRuntime, visible: Any) -> dict:
+        before_build()
+        try:
+            return real(runtime, visible)
+        finally:
+            after_build()
+
+    with checkout.monkeypatch.context() as patch:
+        patch.setattr(analysis_runtime.AnalysisRuntime, "_get_di", get_di)
+        checkout.check()
+
+
+def test_no_route_rows_when_a_source_is_edited_and_put_back_while_the_docs_check_builds(
+    checkout: Checkout,
+) -> None:
+    original = (checkout.root / EXTRA_FILE).read_text(encoding="utf-8")
+    _check_with(
+        checkout,
+        lambda: checkout.write(EXTRA_FILE, original.replace('"/ping"', '"/pong"')),
+        lambda: checkout.write(EXTRA_FILE, original),
+    )
+    assert _route_rows() == 0
+    assert checkout.check().out == checkout.uncached().out
+
+
+def test_no_route_rows_when_the_config_changes_while_the_docs_check_builds(checkout: Checkout) -> None:
+    """The build reads the config again, so it may build from a newer ``[backend]`` table than the key holds."""
+    original = (checkout.root / CONFIG_FILE).read_text(encoding="utf-8")
+    edited = original.replace('app = "service_backend.main:app"', 'app = "service_backend.api.extra:router"')
+    assert edited != original
+    _check_with(checkout, lambda: checkout.write(CONFIG_FILE, edited), lambda: None)
+    checkout.write(CONFIG_FILE, original)
+    assert _route_rows() == 0
+    assert checkout.check().out == checkout.uncached().out
+
+
 # ── The scoped report ────────────────────────────────────────────────────
 
 

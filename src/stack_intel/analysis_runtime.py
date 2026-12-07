@@ -2257,8 +2257,13 @@ class AnalysisRuntime:
         self._doc_di_from = (di, rows)
         if before is None or before.digest is None or not storable or before.racy:
             return rows
-        after = self._backend_fingerprint("di_map", config, visible).walk
-        if after is not None and RouteInputs.of(self.repo_root, backend, after, self._clock()) == before:
+        # The key's digest holds the config: the build reads it again and may have met a newer one.
+        after = self._backend_fingerprint("di_map", config, visible)
+        if (
+            after.digest == key.digest
+            and after.walk is not None
+            and RouteInputs.of(self.repo_root, backend, after.walk, self._clock()) == before
+        ):
             self._store.put(DOC_DI_ROWS, before.digest, rows)
         return rows
 
