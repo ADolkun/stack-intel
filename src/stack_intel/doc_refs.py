@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+import sys
 import threading
 import time
 from collections import deque
@@ -246,6 +247,9 @@ class DocIndex:
         self._npmrc: dict[str, _Entry] = {}
         self._workspaces: dict[str, _Entry] = {}
         self._pyprojects: dict[str, _Entry] = {}
+        # This report's code words as its prefetch read them, with their problems: the words pass
+        # takes each once instead of statting the file again.
+        self._report_words: dict[str, tuple[Any, list[Problem]]] = {}
 
     def clear(self) -> None:
         with self._lock:
@@ -271,6 +275,10 @@ class DocIndex:
 
     def code_words(self, rel: str, problems: list[Problem]) -> CodeWords:
         with self._lock:
+            read = self._report_words.pop(rel, None)
+            if read is not None:
+                problems.extend(read[1])
+                return read[0]
             return self._cached(self._words, rel, self._load_words, problems, EMPTY)
 
     def package_bindings(self, rel: str, problems: list[Problem]) -> frozenset[str]:
@@ -363,9 +371,21 @@ class DocIndex:
         check uses one). The caller holds the lock for the whole report."""
         jobs = [(self._docs, rel, self._load_doc, None) for rel in docs]
         jobs += [(self._words, rel, self._load_words, EMPTY) for rel in code]
-        with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
-            for _ in pool.map(lambda job: self._cached(job[0], job[1], job[2], [], job[3]), jobs):
-                pass
+
+        def load(job: tuple[dict[str, _Entry], str, _Loader, Any]) -> None:
+            cache, rel, loader, failed = job
+            found: list[Problem] = []
+            value = self._cached(cache, rel, loader, found, failed)
+            if cache is self._words:
+                self._report_words[rel] = (value, found)
+
+        if sys._is_gil_enabled():
+            for job in jobs:
+                load(job)
+        else:
+            with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
+                for _ in pool.map(load, jobs):
+                    pass
 
     def _cached(
         self,
@@ -460,8 +480,12 @@ class DocIndex:
                 tuple(route_diagnostics),
                 routes_error,
             )
-            self._prefetch(run.checked, run.code_files() if run.checks_symbols else ())
-            report = run.build(tuple(route_limitations), frontend_available, [*extra_problems, *page_set.problems])
+            self._report_words.clear()
+            try:
+                self._prefetch(run.checked, run.code_files() if run.checks_symbols else ())
+                report = run.build(tuple(route_limitations), frontend_available, [*extra_problems, *page_set.problems])
+            finally:
+                self._report_words.clear()
             # A scoped report reads only some of the files, which says nothing about the others.
             if only is None:
                 self.prune(
