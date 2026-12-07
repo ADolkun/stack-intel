@@ -1076,8 +1076,17 @@ def odd_changes(checkout: Checkout) -> dict[str, Callable[[Callable[[], None]], 
         checkout.write("tools/twin_one.py", "def twin_other():\n    return 2\n")
 
     def edit_the_racy_frontend_file(between: Callable[[], None]) -> None:
-        checkout.write(RACY_TS, "export function racyGadget(): number {\n  return 1;\n}\n")
+        # The bytes of `steady.ts`, whose facts are stored: a store hit while the stamp is racy.
+        steady = ODD_FILES["frontend/src/steady.ts"]
+        assert isinstance(steady, str)
+        checkout.write(RACY_TS, steady)
         keep_racy(checkout)
+        between()
+        racy = root / RACY_TS
+        before = racy.stat()
+        racy.write_text(steady.replace("steadyWidget", "steadyGadget"), encoding="utf-8")
+        os.utime(racy, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert racy.stat().st_mtime_ns == before.st_mtime_ns and racy.stat().st_size == before.st_size
 
     def narrow_the_doc_scope(between: Callable[[], None]) -> None:
         checkout.write(CONFIG_FILE, config_toml(E2E_LAYOUT, scope=["docs/odd.md", "docs/a.md"]))

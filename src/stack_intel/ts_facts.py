@@ -10,8 +10,10 @@ is dropped when ``FACTS_SCHEMA`` or the toolchain stamp (node, TypeScript, the
 helper's own code) changes. A failed helper run caches nothing.
 
 With a fact store, a file's facts are also kept between processes, by the
-SHA-256 of its bytes (``FactsCache._stored`` and ``_store`` say when). The docs
-check reads only the declarations, as symbol rows straight from those stored
+SHA-256 of its bytes (``FactsCache._stored`` and ``_store`` say when). Facts read
+back from the store are kept in memory by stamp only when the stamp was not racy
+at a clock read taken before the bytes were digested; a racy file is read from
+the store again on every call. The docs check reads only the declarations, as symbol rows straight from those stored
 facts (``FactsCache.decl_rows_for``).
 """
 

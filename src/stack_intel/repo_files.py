@@ -31,7 +31,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, GIT_TIMEOUT_S, git_environment, is_under
+from stack_intel.code_paths import (
+    GIT_CREATIONFLAGS,
+    GIT_ERRORS,
+    GIT_TIMEOUT_S,
+    directories_of,
+    git_environment,
+    is_under,
+)
 from stack_intel.doc_rules import STAGE
 from stack_intel.problems import Problem, limitation
 
@@ -118,17 +125,6 @@ def _parents(path: str) -> Iterable[str]:
     while parent:
         yield parent
         parent = posixpath.dirname(parent)
-
-
-def _ancestors(paths: Iterable[str], found: set[str]) -> set[str]:
-    """``found`` with every parent of ``paths`` added. ``found`` must already hold the parents of
-    each directory in it, so a climb stops at the first parent it holds."""
-    for path in paths:
-        parent = posixpath.dirname(path)
-        while parent and parent not in found:
-            found.add(parent)
-            parent = posixpath.dirname(parent)
-    return found
 
 
 @dataclass
@@ -395,8 +391,8 @@ def _list_repo_files(repo_root: Path) -> RepoFiles:
             dirs.add(path.rstrip("/"))
         else:
             files.add(path)
-    tracked_dirs = _ancestors(tracked, set())
-    dirs |= _ancestors((files - tracked) | dirs, set(tracked_dirs))
+    tracked_dirs = directories_of(tracked)
+    dirs |= directories_of((files - tracked) | dirs, set(tracked_dirs))
     uninitialized = (gitlinks | unexpanded) - tracked_dirs
     return RepoFiles(
         repo_root=repo_root,

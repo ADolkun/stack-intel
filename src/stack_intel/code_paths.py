@@ -175,7 +175,7 @@ def iter_source_files(
             return spelled[len(prefix) :].replace(os.sep, "/")
         return rel_posix(path, repo_root)
 
-    wanted = _directories_of(rel for rel in visible if rel.endswith(suffixes)) if visible is not None else None
+    wanted = directories_of(rel for rel in visible if rel.endswith(suffixes)) if visible is not None else None
     stack: list[str] = [str(root)]
     while stack:
         current = stack.pop()
@@ -235,9 +235,11 @@ def iter_source_files(
     return found
 
 
-def _directories_of(rels: Iterable[str]) -> set[str]:
-    """Every directory above the repo-relative POSIX paths ``rels``."""
-    found: set[str] = set()
+def directories_of(rels: Iterable[str], found: set[str] | None = None) -> set[str]:
+    """Every directory above the repo-relative POSIX paths ``rels``, added to ``found`` when given.
+    ``found`` must already hold the parents of each directory in it, since a climb stops at the
+    first parent it holds."""
+    found = set() if found is None else found
     for rel in rels:
         parent = posixpath.dirname(rel)
         while parent and parent not in found:
