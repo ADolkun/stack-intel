@@ -25,14 +25,13 @@ from pathlib import Path
 
 from stack_intel.config import CaptureConfig
 from stack_intel.oracles import fastapi_oracle
+from stack_intel.process_group import REAP_S
 
 ORACLE = Path(fastapi_oracle.__file__).resolve()
 TIMEOUT_S = 300
 INHERITED_ENV = ("PATH", "HOME", "LANG", "LC_ALL")
 TEMP_ENV = ("TMPDIR", "TMP", "TEMP")
 OUTPUT_TAIL_BYTES = 16384
-# A killed process is reaped at once; the bound is for a kernel that does not deliver the signal.
-REAP_S = 5.0
 
 
 class OracleRunError(Exception):
@@ -112,13 +111,14 @@ def _defer_ending_signals(pending: list[int], restore: ExitStack) -> None:
     running: such a signal is only appended to ``pending``, and `_raise_pending` turns it into
     `_Interrupted` where the group is sure to be killed on the way out; `run_oracle` then delivers it
     again. A handler that raised could fire between the fork and the ``try`` that kills the group.
-    Each previous handler is put back by ``restore``. A signal this process ignores (SIGHUP under
-    ``nohup``) ends nothing and stays ignored. Only the main thread can set handlers."""
+    A signal this process ignores (SIGHUP under ``nohup``) ends nothing and stays ignored. Only the
+    main thread can set handlers."""
     if threading.current_thread() is not threading.main_thread():
         return
     for signum in ENDING_SIGNALS:
         previous = signal.getsignal(signum)
-        if previous is signal.SIG_IGN:
+        # None is a handler set outside Python, which signal.signal cannot put back.
+        if previous is signal.SIG_IGN or previous is None:
             continue
         # Registered before the swap, so no handler of ours is ever left without its restore.
         restore.callback(signal.signal, signum, previous)

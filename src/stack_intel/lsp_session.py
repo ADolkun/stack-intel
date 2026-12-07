@@ -26,15 +26,13 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from stack_intel.process_group import end_group
+from stack_intel.process_group import REAP_S, end_group
 
 MAX_IN_FLIGHT = 500
 # A reply of every reference of a common name is a few MB; nothing a server sends is near this.
 MAX_FRAME_BYTES = 256 << 20
 SHUTDOWN_S = 1.0
 GRACE_S = 0.2
-# A killed process is reaped at once; the bound is for a kernel that does not deliver the signal.
-REAP_S = 5.0
 POSITION_ENCODINGS = ("utf-32", "utf-16")
 
 _HEADER_END = b"\r\n\r\n"

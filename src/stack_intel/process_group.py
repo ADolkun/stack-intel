@@ -6,6 +6,9 @@ import os
 import signal
 import time
 
+# A killed process is reaped at once; the bound is for a kernel that does not deliver the signal.
+REAP_S = 5.0
+
 
 def end_group(group: int, grace_s: float) -> None:
     """SIGTERM to every process of ``group``, then SIGKILL ``grace_s`` later to whatever ignored it.
