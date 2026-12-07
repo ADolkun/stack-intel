@@ -25,6 +25,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -810,8 +811,14 @@ def test_parse_and_read_failures_among_good_files(tmp_path: Path, bad: dict[str,
     assert expected[6], "the failure is a diagnostic"
 
 
-def test_one_tree_per_module_whatever_reads_it_first(tmp_path: Path) -> None:
+def test_one_tree_per_module_whatever_reads_it_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root, _ = _cold(tmp_path)
+    parse = ast.parse
+
+    def slow_parse(*args: Any, **kwargs: Any) -> ast.Module:
+        time.sleep(0.005)
+        return parse(*args, **kwargs)
+
     for _ in range(5):
         builder = BACKEND.builder(root, fact_store.shared(root))
         sources = builder.sources.load(None, builder._contents)
@@ -819,16 +826,29 @@ def test_one_tree_per_module_whatever_reads_it_first(tmp_path: Path) -> None:
         assert mods and not any(m.content.parsed for m in mods)
         barrier = threading.Barrier(8)
         seen: list[list[int]] = []
+        errors: list[BaseException] = []
 
-        def read(barrier: threading.Barrier, mods: list[router_facts.ContentModule], seen: list[list[int]]) -> None:
-            barrier.wait()
-            seen.append([id(m.content.tree) for m in mods] + [id(m.tree) for m in mods])
+        def read(
+            barrier: threading.Barrier,
+            mods: list[router_facts.ContentModule],
+            seen: list[list[int]],
+            errors: list[BaseException],
+        ) -> None:
+            try:
+                barrier.wait()
+                seen.append([id(m.content.tree) for m in mods] + [id(m.tree) for m in mods])
+            except BaseException as exc:  # noqa: BLE001 - reported by the test thread
+                errors.append(exc)
 
-        threads = [threading.Thread(target=read, args=(barrier, mods, seen)) for _ in range(8)]
+        monkeypatch.setattr(router_facts.ast, "parse", slow_parse)
+        threads = [threading.Thread(target=read, args=(barrier, mods, seen, errors)) for _ in range(8)]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join()
+        monkeypatch.setattr(router_facts.ast, "parse", parse)
+        assert errors == []
+        assert len(seen) == 8
         assert len({tuple(row) for row in seen}) == 1
         assert seen[0][: len(mods)] == seen[0][len(mods) :]
         assert builder._contents is not None and builder._contents.stats.parsed_lazily == len(mods)
@@ -875,9 +895,18 @@ def _child(tmp_path: Path, root: Path, mode: str, seed: str = "0") -> subprocess
 
 
 def _result(child: subprocess.Popen) -> list:
-    out, err = child.communicate(timeout=120)
+    try:
+        out, err = child.communicate(timeout=120)
+    finally:
+        _reap(child)
     assert child.returncode == 0, err
     return json.loads(out)
+
+
+def _reap(*children: subprocess.Popen) -> None:
+    for child in children:
+        child.kill()
+        child.wait()
 
 
 def test_another_process_with_another_hash_seed_reads_what_one_wrote(tmp_path: Path) -> None:
@@ -896,7 +925,11 @@ def test_a_process_killed_while_writing_changes_nothing(tmp_path: Path) -> None:
     child = _child(tmp_path, root, "store")
     _result(child)
     killed = _child(tmp_path, root, "killed")
-    killed.communicate(timeout=120)
+    try:
+        killed.communicate(timeout=120)
+    except subprocess.TimeoutExpired:
+        _reap(killed)
+        raise
     assert killed.returncode == -signal.SIGKILL
     got, stats = _warm(root)
     assert got == BACKEND.fresh(root)
@@ -908,7 +941,10 @@ def test_two_writers_at_once(tmp_path: Path) -> None:
     root = write_tree(tmp_path / "tree", BASE)
     expected = digest_of(BACKEND.fresh(root))
     children = [_child(tmp_path, root, "store") for _ in range(3)]
-    assert {_result(child)[0] for child in children} == {expected}
+    try:
+        assert {_result(child)[0] for child in children} == {expected}
+    finally:
+        _reap(*children)
     got, stats = _warm(root)
     assert digest_of(got) == expected and stats.summaries_loaded > 0
 
