@@ -511,12 +511,16 @@ def view(session: Session) -> Generator[None]:
 def _worktree_changes(root: Path) -> tuple[list[str], list[str]] | None:
     """``(changed, untracked)``: the tracked paths whose work tree differs from the index, deleted
     ones included, and the untracked paths. None when git cannot say."""
+    from concurrent.futures import ThreadPoolExecutor
+
     from stack_intel import git_history
 
-    code, changed = git_history.git_bytes(root, "diff", "--name-only", "-z", "--no-renames")
-    if code != 0:
-        return None
-    code, untracked = git_history.git_bytes(root, "ls-files", "-z", "--others", "--exclude-standard")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        untracked_job = pool.submit(git_history.git_bytes, root, "ls-files", "-z", "--others", "--exclude-standard")
+        code, changed = git_history.git_bytes(root, "diff", "--name-only", "-z", "--no-renames")
+        if code != 0:
+            return None
+        code, untracked = untracked_job.result()
     if code != 0:
         return None
     # A nested repository is listed as its directory, which is not a file to compare.

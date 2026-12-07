@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from mcp_fixtures import CONFIG_FILE, E2E_LAYOUT, config_toml, toolchain
 
-from stack_intel import analysis_runtime, code_words, doc_check, fact_store, markdown_facts, symbol_resolve
+from stack_intel import analysis_runtime, code_words, doc_check, fact_store, markdown_facts, py_index, symbol_resolve
 from stack_intel.config import ConfigFile
 from stack_intel.ts_bridge import Toolchain
 
@@ -307,6 +307,7 @@ def count(checkout: Checkout, monkeypatch: pytest.MonkeyPatch) -> None:
     counting(code_words, "_words_from_bytes", "code_words")
     counting(markdown_facts, "doc_facts_from_bytes", "doc_facts")
     counting(symbol_resolve, "index_python_module", "python_indexes")
+    counting(py_index, "index_python_module", "python_indexes")
     universe = {symbol_resolve.PY_FACTS.extractor, code_words.PYTHON_WORDS.extractor, code_words.PLAIN_WORDS.extractor}
     load = fact_store.Fact.load
 

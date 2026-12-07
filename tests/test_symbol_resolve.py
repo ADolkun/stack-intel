@@ -26,7 +26,7 @@ from fixture_repo import (
     write,
 )
 
-from stack_intel import cli, code_paths, repo_files, symbol_resolve, ts_bridge, ts_facts
+from stack_intel import cli, code_paths, py_index, repo_files, symbol_resolve, ts_bridge, ts_facts
 from stack_intel.config import parse_config
 from stack_intel.oracles import compare_facts
 from stack_intel.repo_files import RepoFilesError
@@ -2135,14 +2135,14 @@ def test_instance_attributes_include_nested_functions() -> None:
         "        key = lambda: setattr(self, 'q', 1)\n"
     )
     [cls] = [n for n in ast.parse(source).body if isinstance(n, ast.ClassDef)]
-    attrs = symbol_resolve._instance_attributes(cls, symbol_resolve.loop_receivers(source))
+    attrs = py_index._instance_attributes(cls, py_index.loop_receivers(source))
     assert sorted(attrs) == ["x", "y", "z"]
 
 
 def test_a_store_in_a_comprehension_target_is_still_an_instance_attribute() -> None:
     source = "class C:\n    def m(self, rows):\n        return [1 for self.last in rows]\n"
     [cls] = [n for n in ast.parse(source).body if isinstance(n, ast.ClassDef)]
-    assert symbol_resolve._instance_attributes(cls, symbol_resolve.loop_receivers(source)) == ("last",)
+    assert py_index._instance_attributes(cls, py_index.loop_receivers(source)) == ("last",)
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────

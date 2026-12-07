@@ -25,7 +25,7 @@ from fixture_repo import (
 )
 
 from stack_intel import cli, config, config_paths
-from stack_intel.result_types import ClientSpec
+from stack_intel.config import ClientSpec
 
 
 def parse(text: str) -> config.Config:
