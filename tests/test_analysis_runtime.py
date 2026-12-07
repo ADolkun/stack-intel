@@ -1713,7 +1713,7 @@ def test_get_doc_report_runs_on_the_injected_analyzers(docs: Path) -> None:
         "make_facts_cache": 1,
         "make_symbol_index": 1,
         "python_symbols": 1,
-        "typescript_decls": 1,
+        "typescript_universe": 1,
         "make_pages": 1,
     }
 
@@ -2269,9 +2269,9 @@ def test_symbol_search_of_an_unconfigured_side_is_not_configured(
 @pytest.mark.parametrize(
     ("config", "sides", "skipped"),
     [
-        (BACKEND_ONLY_CONFIG, ["frontend"], {"typescript_decls", "make_pages"}),
+        (BACKEND_ONLY_CONFIG, ["frontend"], {"typescript_universe", "make_pages"}),
         (FRONTEND_ONLY_CONFIG, ["backend"], {"build_di"}),
-        (DOCS_ONLY_CONFIG, ["backend", "frontend"], {"build_di", "typescript_decls", "make_pages"}),
+        (DOCS_ONLY_CONFIG, ["backend", "frontend"], {"build_di", "typescript_universe", "make_pages"}),
     ],
     ids=["backend-only", "frontend-only", "docs-only"],
 )

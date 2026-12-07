@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from stack_intel import agent_json, doc_generate, doc_regions, git_history
+from stack_intel import agent_json, doc_generate, doc_regions, doc_universe, git_history
 from stack_intel.agent_names import NO_NAMES, AgentNames, read_names
 from stack_intel.code_paths import (
     FileStamp,
@@ -49,11 +49,14 @@ from stack_intel.code_words import (
     IMPORT_ROOTS,
     NO_MODULES,
     PARALLEL_WORKERS,
+    PLAIN_WORDS,
+    PYTHON_WORDS,
     CodeWords,
     ModuleBindings,
     TopLevel,
     code_words_from_bytes,
     is_code_file,
+    is_python_file,
     module_bindings,
     package_bindings_from_bytes,
 )
@@ -110,6 +113,7 @@ from stack_intel.doc_rules import (
     slash_command,
     symbol_mention,
 )
+from stack_intel.doc_universe import PlainWords
 from stack_intel.fact_store import NO_STORE, FactStore
 from stack_intel.file_reads import NotRegularFile, read_regular_file, read_regular_text, regular_file_stat
 from stack_intel.git_history import HistoryReader, remote_slugs
@@ -154,9 +158,17 @@ def _load_doc(path: Path, rel: str, store: FactStore) -> tuple[Any, str | None, 
 
 
 def _load_words(path: Path, rel: str, store: FactStore) -> tuple[Any, str | None, list[Problem], bool]:
+    """A code file's words: a stored row as it reads back plainly (``doc_universe.plain_words``),
+    else ``code_words_from_bytes``."""
     data, digest, problem = read_bytes_with_digest(path, rel, stage=STAGE)
     if data is None:
         return EMPTY, None, [problem] if problem is not None else [], True
+    if store is not NO_STORE and digest is not None:
+        fact = PYTHON_WORDS if is_python_file(rel) else PLAIN_WORDS
+        stored = store.get(fact.extractor, digest)
+        plain = None if stored is None else doc_universe.plain_words(stored)
+        if plain is not None:
+            return plain, digest, [], False
     words, problems = code_words_from_bytes(rel, data, stage=STAGE, store=store, digest=digest)
     return words, digest, problems, False
 
@@ -247,8 +259,8 @@ class DocIndex:
         self._npmrc: dict[str, _Entry] = {}
         self._workspaces: dict[str, _Entry] = {}
         self._pyprojects: dict[str, _Entry] = {}
-        # This report's code words as its prefetch read them, with their problems: the words pass
-        # takes each once instead of statting the file again.
+        # Each code file's words and problems as the running report's prefetch read them: the words
+        # pass takes them from here, so a file is statted and gated once per report.
         self._report_words: dict[str, tuple[Any, list[Problem]]] = {}
 
     def clear(self) -> None:
@@ -273,7 +285,7 @@ class DocIndex:
         with self._lock:
             return self._cached(self._docs, rel, self._load_doc, problems, None)
 
-    def code_words(self, rel: str, problems: list[Problem]) -> CodeWords:
+    def code_words(self, rel: str, problems: list[Problem]) -> CodeWords | PlainWords:
         with self._lock:
             read = self._report_words.pop(rel, None)
             if read is not None:
@@ -351,7 +363,7 @@ class DocIndex:
                 for key in [k for k in self._words if k not in keep_words]:
                     del self._words[key]
 
-    def seed_words(self, rel: str, stamp: FileStamp, words: CodeWords) -> None:
+    def seed_words(self, rel: str, stamp: FileStamp, words: CodeWords | PlainWords) -> None:
         """Code words another reader built from this stamp's content (the symbol
         index, from the tree it parsed), unless a valid entry is there already.
         A package's ``__init__.py`` gets its bindings from the same words."""
@@ -365,10 +377,11 @@ class DocIndex:
                     self._bindings[rel] = _Entry(stamp, False, None, words.top.names, ())
 
     def _prefetch(self, docs: Iterable[str], code: Iterable[str]) -> None:
-        """Loads a report's docs and code words on threads, so its walk finds
-        them cached; the walk still collects their problems from the cache.
-        The loads run in parallel only on a free-threaded Python (CI's docs
-        check uses one). The caller holds the lock for the whole report."""
+        """Loads a report's docs and code words ahead of its walk. The walk
+        finds the docs cached and takes the words, with their problems, from
+        ``_report_words``. The loads run on threads only on a free-threaded
+        Python (CI's docs check uses one): under the GIL, threads only contend
+        for it. The caller holds the lock for the whole report."""
         jobs = [(self._docs, rel, self._load_doc, None) for rel in docs]
         jobs += [(self._words, rel, self._load_words, EMPTY) for rel in code]
 

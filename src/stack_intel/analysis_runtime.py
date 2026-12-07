@@ -2273,10 +2273,10 @@ class AnalysisRuntime:
         with ThreadPoolExecutor(max_workers=1) as pool:
             # With this call's context, so the worker reads the report's own git listing (`one_listing`).
             run = contextvars.copy_context().run
-            future = pool.submit(run, index.typescript_decls, frontend) if config.frontend is not None else None
+            future = pool.submit(run, index.typescript_universe, frontend) if config.frontend is not None else None
             with self._step("doc_refs", STEP_INDEX_DOC_SYMBOLS):
                 doc_index = self._doc_index_cache()
-                symbols, code_words = index.python_index(backend)
+                symbols, code_words = index.python_universe(backend)
                 for rel, stamp, words in code_words:
                     doc_index.seed_words(rel, stamp, words)
                 rows.extend(symbols)

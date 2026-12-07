@@ -41,7 +41,7 @@ from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from stack_intel import fact_store
 from stack_intel.cli import Context
@@ -51,11 +51,13 @@ from stack_intel.code_paths import (
     TS_SUFFIXES,
     FileStamp,
     SourceFile,
+    bytes_digest,
     cache_key,
     content_digest,
     is_racy,
     is_test_path,
     iter_source_files,
+    read_file_bytes,
     read_python_source,
     read_python_source_with_digest,
     split_source_lines,
@@ -71,7 +73,11 @@ from stack_intel.repo_files import RepoFilesError, list_repo_files
 from stack_intel.result_types import SCHEMA_VERSION
 from stack_intel.terminal import printable
 from stack_intel.ts_bridge import HelperError, ToolchainProblem, frontend_not_found_problem
-from stack_intel.ts_facts import FactsCache, ToolchainUnavailable, TsDecl, facts_problems
+from stack_intel.ts_facts import FactsCache, FileFacts, ToolchainUnavailable, TsDecl, facts_problems
+
+if TYPE_CHECKING:
+    from stack_intel.doc_report import SymbolRow
+    from stack_intel.doc_universe import PlainWords
 
 Language = Literal["python", "typescript"]
 SymbolKind = Literal[
@@ -306,6 +312,18 @@ class _PyEntry:
     words_attempted: bool = False
     # Headers built for answers so far, by ``PySymbol.node``; they go with the entry.
     signatures: dict[tuple[int, int], str] = field(default_factory=dict)
+
+
+@dataclass
+class _PlainEntry:
+    """A file's symbol rows and code words for the docs check, read from its stored facts
+    (``doc_universe``) and checked by stamp and racy hash as a ``_PyEntry`` is."""
+
+    stamp: FileStamp
+    racy: bool
+    content_hash: str | None
+    rows: list[SymbolRow]
+    words: PlainWords
 
 
 # ── Python ───────────────────────────────────────────────────────────────
@@ -935,6 +953,7 @@ class SymbolIndex:
         self._store = store if store is not None else NO_STORE
         self._lock = threading.RLock()
         self._py: dict[str, _PyEntry] = {}
+        self._plain: dict[str, _PlainEntry] = {}
 
     @property
     def backend_root(self) -> Path | None:
@@ -948,6 +967,7 @@ class SymbolIndex:
     def clear(self) -> None:
         with self._lock:
             self._py.clear()
+            self._plain.clear()
 
     # Python ----------------------------------------------------------------
 
@@ -977,7 +997,7 @@ class SymbolIndex:
             self._py[key] = entry
         return entry
 
-    def _entry_still_valid(self, entry: _PyEntry, source: SourceFile) -> bool:
+    def _entry_still_valid(self, entry: _PyEntry | _PlainEntry, source: SourceFile) -> bool:
         """Same stamp, and for an entry stored inside the racy window, same
         content; an entry confirmed after the window drops its hash."""
         if entry.stamp != source.stamp:
@@ -1010,13 +1030,12 @@ class SymbolIndex:
             import_root = self.repo_root / directory
         return module_name_for(source.path, import_root) or source.rel
 
-    def _python_files(self, problems: list[Problem], *, words: bool = False) -> list[tuple[SourceFile, _PyEntry]]:
-        root = self.repo_root
-        files = iter_source_files(
-            root, PY_SUFFIXES, self.repo_root, problems, stage=STAGE, visible=self._visible_files()
+    def _python_sources(self, problems: list[Problem]) -> list[SourceFile]:
+        return iter_source_files(
+            self.repo_root, PY_SUFFIXES, self.repo_root, problems, stage=STAGE, visible=self._visible_files()
         )
-        package_dirs = {posixpath.dirname(f.rel) for f in files if f.path.name == "__init__.py"}
 
+    def _build(self, files: list[SourceFile], *, words: bool) -> list[_PyEntry | Problem]:
         def build(source: SourceFile) -> _PyEntry | Problem:
             try:
                 return self._python_entry(source, words=words)
@@ -1025,10 +1044,21 @@ class SymbolIndex:
 
         # Threads only on a free-threaded Python: under the GIL the parse and walk are serial anyway.
         if sys._is_gil_enabled():
-            built = list(map(build, files))
-        else:
-            with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
-                built = list(pool.map(build, files))
+            return list(map(build, files))
+        with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
+            return list(pool.map(build, files))
+
+    def _forget_others(self, files: list[SourceFile]) -> None:
+        """Drops the entries of files the walk no longer returned."""
+        seen = {cache_key(source.path) for source in files}
+        for held in (self._py, self._plain):
+            for key in [k for k in held if k not in seen]:
+                del held[key]
+
+    def _python_files(self, problems: list[Problem], *, words: bool = False) -> list[tuple[SourceFile, _PyEntry]]:
+        files = self._python_sources(problems)
+        package_dirs = {posixpath.dirname(f.rel) for f in files if f.path.name == "__init__.py"}
+        built = self._build(files, words=words)
         entries = []
         for source, entry in zip(files, built, strict=True):
             if isinstance(entry, Problem):
@@ -1040,9 +1070,7 @@ class SymbolIndex:
             if entry.module != module:
                 entry.module, entry.classes = module, None
             entries.append((source, entry))
-        seen = {cache_key(source.path) for source in files}
-        for key in [k for k in self._py if k not in seen]:
-            del self._py[key]
+        self._forget_others(files)
         return entries
 
     def _class_records(self, source: SourceFile, entry: _PyEntry) -> list[ClassRec]:
@@ -1178,19 +1206,79 @@ class SymbolIndex:
         self._annotate_protocols(out, entries)
         return out
 
-    def python_index(
+    def python_universe(
         self, problems: list[Problem]
-    ) -> tuple[list[tuple[str, PySymbol]], list[tuple[str, FileStamp, CodeWords]]]:
-        """``python_symbols`` plus the code words of every indexed file that parses and whose stamp is
-        settled, as ``(rel, stamp, words)``: both come from one parse and one walk of the repository."""
+    ) -> tuple[list[SymbolRow], list[tuple[str, FileStamp, CodeWords | PlainWords]]]:
+        """What the docs check takes from the Python index: every symbol as a ``SymbolRow``, and the
+        code words of every indexed file that parses and whose stamp is settled, as ``(rel, stamp,
+        words)``. Both come from one walk and, for a file not stored yet, one parse.
+
+        A file whose stored facts read back plainly (``doc_universe``) builds no ``PySymbol``; its
+        rows and words are kept by stamp beside ``_py``, under the same racy rule."""
+        from stack_intel.doc_report import symbol_rows
+
         with self._lock:
-            entries = self._python_files(problems, words=True)
-            words = [
-                (source.rel, source.stamp, entry.words)
-                for source, entry in entries
-                if entry.words is not None and not entry.racy
-            ]
-            return self._symbols(entries), words
+            files = self._python_sources(problems)
+            held = [self._universe_entry(source) for source in files]
+            misses = [source for source, entry in zip(files, held, strict=True) if entry is None]
+            built = iter(self._build(misses, words=True))
+            rows: list[SymbolRow] = []
+            words: list[tuple[str, FileStamp, CodeWords | PlainWords]] = []
+            for source, entry in zip(files, held, strict=True):
+                found = next(built) if entry is None else entry
+                if isinstance(found, Problem):
+                    problems.append(found)
+                    continue
+                if isinstance(found, _PlainEntry):
+                    rows.extend(found.rows)
+                else:
+                    if found.problem is not None:
+                        problems.append(found.problem)
+                    rows.extend(
+                        symbol_rows((source.rel, symbol) for group in found.by_name.values() for symbol in group)
+                    )
+                if found.words is not None and not found.racy:
+                    words.append((source.rel, source.stamp, found.words))
+            self._forget_others(files)
+            return rows, words
+
+    def _universe_entry(self, source: SourceFile) -> _PyEntry | _PlainEntry | None:
+        """The file's entry with its words when one is still valid, else one read from its stored facts;
+        None when it has to be indexed."""
+        key = cache_key(source.path)
+        entry = self._py.get(key)
+        if entry is not None and entry.words_attempted and self._entry_still_valid(entry, source):
+            return entry
+        plain = self._plain.get(key)
+        if plain is not None and self._entry_still_valid(plain, source):
+            return plain
+        plain = self._read_plain(source)
+        if plain is None:
+            self._plain.pop(key, None)
+        else:
+            self._plain[key] = plain
+        return plain
+
+    def _read_plain(self, source: SourceFile) -> _PlainEntry | None:
+        if self._store is NO_STORE:
+            return None
+        racy = is_racy(source.stamp, self._clock())
+        try:
+            data = read_file_bytes(source.path)
+        except OSError:
+            return None
+        digest = bytes_digest(data)
+        facts = self._store.get(PY_FACTS.extractor, digest)
+        stored_words = self._store.get(PYTHON_WORDS.extractor, digest) if facts is not None else None
+        if stored_words is None:
+            return None
+        from stack_intel import doc_universe
+
+        rows = doc_universe.python_rows(facts, source.rel)
+        words = doc_universe.plain_words(stored_words) if rows is not None else None
+        if rows is None or words is None:
+            return None
+        return _PlainEntry(source.stamp, racy, digest if racy else None, rows, words)
 
     def python_symbols(self, problems: list[Problem]) -> list[tuple[str, PySymbol]]:
         """Every indexed Python symbol as ``(rel, symbol)``."""
@@ -1299,6 +1387,25 @@ class SymbolIndex:
             return found, [source.rel for source in wanted if source.rel not in held]
         finally:
             self._lock.release()
+
+    def typescript_universe(self, problems: list[Problem]) -> list[SymbolRow]:
+        """``typescript_decls`` as symbol rows, most read straight from stored facts
+        (``FactsCache.decl_rows_for``)."""
+        from stack_intel.doc_report import symbol_rows
+
+        if self.layout.frontend_root is None:
+            return []
+        root, files = self._typescript_sources(problems)
+        by_rel = self.facts.decl_rows_for(files, root=root, suffixes=TS_SUFFIXES)
+        rows: list[SymbolRow] = []
+        for source in files:
+            found = by_rel[source.rel]
+            if isinstance(found, FileFacts):
+                problems.extend(facts_problems(found, stage=STAGE))
+                rows.extend(symbol_rows((source.rel, decl) for decl in found.decls))
+            else:
+                rows.extend(found)
+        return rows
 
     def typescript_decls(self, problems: list[Problem]) -> list[tuple[str, TsDecl]]:
         """Every TypeScript declaration as ``(rel, decl)``."""
