@@ -20,8 +20,8 @@ import tempfile
 import threading
 import time
 from collections.abc import Mapping, Sequence
+from contextlib import ExitStack, suppress
 from pathlib import Path
-from typing import Any
 
 from stack_intel.config import CaptureConfig
 from stack_intel.oracles import fastapi_oracle
@@ -31,6 +31,8 @@ TIMEOUT_S = 300
 INHERITED_ENV = ("PATH", "HOME", "LANG", "LC_ALL")
 TEMP_ENV = ("TMPDIR", "TMP", "TEMP")
 OUTPUT_TAIL_BYTES = 16384
+# A killed process is reaped at once; the bound is for a kernel that does not deliver the signal.
+REAP_S = 5.0
 
 
 class OracleRunError(Exception):
@@ -84,36 +86,43 @@ def _run(command: Sequence[str], cwd: Path, logs: Path, env: Mapping[str, str]) 
     the app started in it does not outlive the run (one that left the group, through ``setsid``,
     ``setpgid`` or a double fork, does)."""
     pending: list[int] = []
-    previous = _defer_ending_signals(pending)
     try:
-        _raise_pending(pending)
-        with (logs / "stdout.txt").open("wb") as stdout, (logs / "stderr.txt").open("wb") as stderr:
-            process = subprocess.Popen(
-                command, stdout=stdout, stderr=stderr, cwd=cwd, env=dict(env), start_new_session=True
-            )
-            try:
-                _wait_unreaped(process.pid, command, pending)
-            finally:
-                _kill_group(process.pid)
-                process.wait()
+        with ExitStack() as restore:
+            _defer_ending_signals(pending, restore)
+            _raise_pending(pending)
+            with (logs / "stdout.txt").open("wb") as stdout, (logs / "stderr.txt").open("wb") as stderr:
+                process = subprocess.Popen(
+                    command, stdout=stdout, stderr=stderr, cwd=cwd, env=dict(env), start_new_session=True
+                )
+                try:
+                    _wait_unreaped(process.pid, command, pending)
+                finally:
+                    _kill_group(process.pid)
+                    with suppress(subprocess.TimeoutExpired):
+                        process.wait(REAP_S)
+        if process.returncode is None:
+            raise subprocess.SubprocessError(f"{command[0]} exited but was not reaped within {REAP_S} s")
         return process.returncode
     finally:
-        for signum, handler in previous.items():
-            signal.signal(signum, handler)
         _raise_pending(pending)
 
 
-def _defer_ending_signals(pending: list[int]) -> dict[int, Any]:
+def _defer_ending_signals(pending: list[int], restore: ExitStack) -> None:
     """While the oracle runs in a session of its own, a signal that ends this process would leave it
     running: such a signal is only appended to ``pending``, and `_raise_pending` turns it into
     `_Interrupted` where the group is sure to be killed on the way out; `run_oracle` then delivers it
-    again. A handler that raised could fire between the fork and the ``try`` that kills the group. A
-    signal this process ignores (SIGHUP under ``nohup``) ends nothing and stays ignored. Only the main
-    thread can set handlers."""
+    again. A handler that raised could fire between the fork and the ``try`` that kills the group.
+    Each previous handler is put back by ``restore``. A signal this process ignores (SIGHUP under
+    ``nohup``) ends nothing and stays ignored. Only the main thread can set handlers."""
     if threading.current_thread() is not threading.main_thread():
-        return {}
-    ending = [signum for signum in ENDING_SIGNALS if signal.getsignal(signum) is not signal.SIG_IGN]
-    return {signum: signal.signal(signum, lambda signum, _frame: pending.append(signum)) for signum in ending}
+        return
+    for signum in ENDING_SIGNALS:
+        previous = signal.getsignal(signum)
+        if previous is signal.SIG_IGN:
+            continue
+        # Registered before the swap, so no handler of ours is ever left without its restore.
+        restore.callback(signal.signal, signum, previous)
+        signal.signal(signum, lambda signum, _frame: pending.append(signum))
 
 
 def _raise_pending(pending: list[int]) -> None:

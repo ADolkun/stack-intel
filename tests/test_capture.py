@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Mapping, Sequence
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout, suppress
 from pathlib import Path
 
 import pytest
@@ -677,7 +677,8 @@ def test_a_timeout_kills_the_whole_process_group_so_a_child_holding_the_pipe_can
             break
         time.sleep(0.05)
     else:
-        os.kill(child, signal.SIGKILL)
+        with suppress(ProcessLookupError):
+            os.killpg(os.getpgid(child), signal.SIGKILL)
         pytest.fail("the child that held the pipe outlived the timeout")
 
 
@@ -713,7 +714,8 @@ def test_a_signal_that_ends_the_caller_kills_the_oracle_group_first(tmp_path: Pa
             break
         time.sleep(0.05)
     else:
-        os.kill(child, signal.SIGKILL)
+        with suppress(ProcessLookupError):
+            os.killpg(os.getpgid(child), signal.SIGKILL)
         pytest.fail("the oracle's process group outlived the caller")
     assert list(temp.iterdir()) == [], "the oracle's temporary directory was left behind"
 
