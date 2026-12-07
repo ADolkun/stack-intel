@@ -1309,6 +1309,11 @@ class AnalysisRuntime:
     def _store(self) -> fact_store.FactStore:
         return self._given_store if self._given_store is not None else fact_store.shared(self.repo_root)
 
+    def _read_last(self, config: Config) -> bool:
+        """Whether ``config`` is what `config()` holds now. It keeps the parsed config while the bytes are
+        unchanged, so a result built after ``config`` was read used it, not a newer one read meanwhile."""
+        return self._config is not None and self._config.config is config
+
     def _config_digest(self) -> str:
         """The digest of the config `config()` last read; call `config()` first."""
         assert self._config is not None
@@ -2222,7 +2227,9 @@ class AnalysisRuntime:
             if inputs is not None:
                 read = getattr(index, "last_read", None)
                 self._kept_report = (
-                    None if read is None else _KeptReport.of(result, inputs, files, probes, read, self._clock())
+                    None
+                    if read is None or not self._read_last(config)
+                    else _KeptReport.of(result, inputs, files, probes, read, self._clock())
                 )
             return result
 
@@ -2260,7 +2267,8 @@ class AnalysisRuntime:
         # The key's digest holds the config: the build reads it again and may have met a newer one.
         after = self._backend_fingerprint("di_map", config, visible)
         if (
-            after.digest == key.digest
+            self._read_last(config)
+            and after.digest == key.digest
             and after.walk is not None
             and RouteInputs.of(self.repo_root, backend, after.walk, self._clock()) == before
         ):

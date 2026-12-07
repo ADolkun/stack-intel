@@ -4,6 +4,7 @@ the checkout. The scoped report gives each doc what the full report gives it."""
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import dataclasses
 import json
@@ -13,7 +14,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 
@@ -464,6 +465,24 @@ def test_no_route_rows_when_a_source_is_edited_and_put_back_while_the_docs_check
     assert checkout.check().out == checkout.uncached().out
 
 
+def test_no_route_rows_when_a_source_changes_under_the_same_stamp_while_the_docs_check_builds(
+    checkout: Checkout,
+) -> None:
+    """Same size, and the mtime put back: only the content shows the build read other bytes."""
+    path = checkout.root / EXTRA_FILE
+    stamp = path.stat()
+    edited = path.read_text(encoding="utf-8").replace('"/ping"', '"/pong"')
+    assert len(edited) == stamp.st_size
+
+    def edit() -> None:
+        path.write_text(edited, encoding="utf-8")
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+    _check_with(checkout, edit, lambda: None)
+    assert _route_rows() == 0
+    assert checkout.check().out == checkout.uncached().out
+
+
 def test_no_route_rows_when_the_config_changes_while_the_docs_check_builds(checkout: Checkout) -> None:
     """The build reads the config again, so it may build from a newer ``[backend]`` table than the key holds."""
     original = (checkout.root / CONFIG_FILE).read_text(encoding="utf-8")
@@ -473,6 +492,61 @@ def test_no_route_rows_when_the_config_changes_while_the_docs_check_builds(check
     checkout.write(CONFIG_FILE, original)
     assert _route_rows() == 0
     assert checkout.check().out == checkout.uncached().out
+
+
+APP_LINE = 'app = "service_backend.main:app"'
+OTHER_APP_LINE = 'app = "service_backend.api.extra:router"'
+
+
+@contextlib.contextmanager
+def _config_edited_by_the_version_check(checkout: Checkout) -> Generator[None]:
+    """``runtime_compatible``, which ``keep_going`` asks before the routes, reads the config again;
+    the first call writes another ``app`` first, so the report goes on with a config read after its own."""
+    config = checkout.root / CONFIG_FILE
+    original = config.read_text(encoding="utf-8")
+    assert APP_LINE in original
+    real = analysis_runtime.AnalysisRuntime.runtime_compatible
+    calls: list[None] = []
+
+    def compatible(runtime: analysis_runtime.AnalysisRuntime) -> bool:
+        if not calls:
+            calls.append(None)
+            checkout.write(CONFIG_FILE, original.replace(APP_LINE, OTHER_APP_LINE))
+        return real(runtime)
+
+    with checkout.monkeypatch.context() as patch:
+        patch.setattr(analysis_runtime.AnalysisRuntime, "runtime_compatible", compatible)
+        yield
+    assert calls
+
+
+def test_no_route_rows_when_the_config_is_read_again_before_the_docs_check_builds(checkout: Checkout) -> None:
+    original = (checkout.root / CONFIG_FILE).read_text(encoding="utf-8")
+    with _config_edited_by_the_version_check(checkout), checkout.process() as runtime:
+        runtime.get_doc_report(keep_going=True)
+    checkout.write(CONFIG_FILE, original)
+    assert _route_rows() == 0
+    assert checkout.check().out == checkout.uncached().out
+
+
+def test_no_kept_report_from_a_config_read_again_while_it_was_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The config put back with its bytes and its stamp: a report kept from the other one would be returned."""
+    hermetic_git(monkeypatch, tmp_path / "home")
+    checkout = make_checkout(tmp_path / "repo", monkeypatch, layout=BACKEND_LAYOUT)
+    git(checkout.root, "commit", "-q", "-m", "all")
+    config = checkout.root / CONFIG_FILE
+    original, stamp = config.read_bytes(), config.stat()
+    with checkout.process(store=False) as runtime:
+        expected = runtime.get_doc_report().report
+        assert runtime._kept_report is not None, "a report this checkout gives is kept"
+    with checkout.process(store=False) as runtime:
+        with _config_edited_by_the_version_check(checkout):
+            assert runtime.get_doc_report(keep_going=True).report != expected
+        config.write_bytes(original)
+        os.utime(config, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        assert runtime.get_doc_report().report == expected
 
 
 # ── The scoped report ────────────────────────────────────────────────────

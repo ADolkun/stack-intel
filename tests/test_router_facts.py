@@ -822,6 +822,26 @@ def test_the_summary_of_a_relative_import_above_the_package_is_stored(tmp_path: 
     assert store_rows(f"extractor = '{router_facts.SUMMARY} service_backend.api.odd 0'")
 
 
+def test_a_build_keeps_only_the_records_of_its_own_modules(tmp_path: Path) -> None:
+    empty_store()
+    root = write_tree(tmp_path / "tree", BASE)
+    builder = BACKEND.builder(root, fact_store.shared(root))
+    builder.build()
+    assert builder._modules is not None
+    before = {key[0]: key for key in builder._modules._by_key}
+    write_tree(root, SCENARIOS["delete-router"](SCENARIOS["rename-route"](BASE)))
+    model = builder.build()
+    kept = set(builder._modules._by_key)
+    assert kept == {
+        (mod.name, mod.is_package, mod.record.digest)
+        for mod in model.sources.modules.values()
+        if isinstance(mod, router_facts.CachedModule)
+    }
+    assert before["service_backend.api.items"] not in kept, "the changed module's old bytes"
+    assert before["service_backend.api.extra"] not in kept, "the deleted module"
+    fact_store.close_shared()
+
+
 def test_a_module_that_does_not_parse_when_read_is_built_without_the_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
