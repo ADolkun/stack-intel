@@ -282,8 +282,7 @@ def route_digest(checkout: Checkout) -> str | None:
     with checkout.process() as runtime:
         config = runtime.config("doc_refs")
         files = runtime._repo_files("doc_refs")
-        key = runtime._backend_fingerprint("di_map", config, files.files)
-        return runtime._route_inputs_digest(config.require_backend(), key)
+        return analysis_runtime.route_inputs(runtime.repo_root, config.require_backend(), files.files, 0).digest
 
 
 def test_the_route_digest_follows_untracked_files_renames_and_the_backend_table(checkout: Checkout) -> None:

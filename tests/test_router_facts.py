@@ -1163,3 +1163,39 @@ def test_no_route_rows_from_a_stale_or_racy_check(capture_repo: Path) -> None:
     _age(root)
     assert capture.stale_reasons(root, backend, backend.capture, keep_routes=True) == []
     assert len(_route_rows()) == 1
+
+
+@pytest.mark.usefixtures("ctime_follows_mtime")
+@pytest.mark.parametrize("undone", [False, True], ids=["edit-stays", "edit-undone"])
+def test_no_route_rows_when_a_source_changes_while_the_check_builds(
+    capture_repo: Path, monkeypatch: pytest.MonkeyPatch, undone: bool
+) -> None:
+    """An edit the build reads, and one put back to the same bytes long enough
+    ago not to be racy: neither leaves rows under the digest taken before."""
+    from stack_intel.config import load_config
+
+    root = capture_repo
+    assert _capture(root, "--python", sys.executable)[0] == 0
+    backend = load_config(root, None).require_backend()
+    assert backend.capture is not None
+    _age(root)
+    main = root / "backend/pkg/main.py"
+    original = main.read_bytes()
+    edited = original.replace(b'@app.get("/own")', b'@app.get("/mine")')
+    assert edited != original
+    analyze = capture._analyze
+
+    def build_while_edited(*args: Any, **kwargs: Any) -> Any:
+        main.write_bytes(edited)
+        os.utime(main, (1_000_000_100, 1_000_000_100))
+        try:
+            return analyze(*args, **kwargs)
+        finally:
+            if undone:
+                main.write_bytes(original)
+                os.utime(main, (1_000_000_200, 1_000_000_200))
+
+    monkeypatch.setattr(capture, "_analyze", build_while_edited)
+    empty_store()
+    assert capture.stale_reasons(root, backend, backend.capture, keep_routes=True) == []
+    assert _route_rows() == []
