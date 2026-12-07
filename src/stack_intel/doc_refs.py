@@ -31,7 +31,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, S
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from stack_intel import agent_json, doc_generate, doc_regions, doc_universe, git_history
 from stack_intel.agent_names import NO_NAMES, AgentNames, read_names
@@ -135,6 +135,25 @@ from stack_intel.repo_files import RepoFiles
 FRONTEND_LIMITATION_KIND = "frontend_definitions_unavailable"
 
 _STAT_ERRORS: tuple[type[Exception], ...] = (OSError,)
+
+
+class Loaded(NamedTuple):
+    """Whether a report was given the routes with the pages, and the symbol table."""
+
+    routes: bool
+    symbols: bool
+
+
+EVERYTHING = Loaded(True, True)
+
+
+class NotLoaded(Exception):
+    """A reference reads the routes or the symbol table, and the report was built without them
+    (``Loaded``). Resolved anyway it would get the verdict of an empty table: a route or a name that
+    exists would fail."""
+
+    def __init__(self, table: str, doc: str, line: int) -> None:
+        super().__init__(f"{doc}:{line} reads the {table}, which were not loaded for this report")
 
 
 # ── Cache ────────────────────────────────────────────────────────────────
@@ -470,11 +489,16 @@ class DocIndex:
         route_diagnostics: Iterable[Mapping[str, Any]] = (),
         routes_error: str | None = None,
         *,
+        lines: Mapping[str, Sequence[range]] | None = None,
+        loaded: Loaded = EVERYTHING,
         hints: bool = True,
     ) -> DocReport:
         """Resolve every scope doc, or with ``only`` just those of them
         (``DocReport.only`` says what such a report leaves out; the caller may
-        pass no routes or symbols when ``needs`` says they are not read).
+        pass no routes or symbols when ``needs`` says they are not read, and
+        says so in ``loaded``: a reference that reads one of them anyway
+        raises ``NotLoaded``, since without its table it would get another
+        verdict). ``lines`` focuses the report further (``DocReport.lines``).
         ``extra_problems`` (DI diagnostics, symbol table problems) are carried
         into the report as they are. ``route_diagnostics`` are the backend analysis's own diagnostics
         (rows with ``kind``, ``file`` and ``line``), which a generated routes table must not
@@ -495,6 +519,8 @@ class DocIndex:
                 None if only is None else frozenset(only),
                 tuple(route_diagnostics),
                 routes_error,
+                lines,
+                loaded,
             )
             self._report_words.clear()
             try:
@@ -511,26 +537,27 @@ class DocIndex:
                 )
             return report
 
-    def needs(self, repo: RepoFiles, config: DocRefsConfig, only: Collection[str]) -> tuple[bool, bool]:
-        """``(routes, symbols)``: whether a report limited to ``only`` reads
-        the routes and pages (one of its docs names a route under the routes
-        check) and the symbol table with the code words (one of them holds a
-        span the symbols check resolves, `_names_symbol`)."""
+    def needs(
+        self,
+        repo: RepoFiles,
+        config: DocRefsConfig,
+        only: Collection[str],
+        lines: Mapping[str, Sequence[range]] | None = None,
+    ) -> Loaded:
+        """Whether a report limited to ``only`` (and to ``lines``, as ``report`` takes them) reads the routes
+        and pages and the symbol table with the code words: what the references it resolves read (``_Reads``)."""
         with self._lock:
             routes = symbols = False
             for doc in sorted(only):
                 if doc not in repo.files or not config.in_scope(doc):
                     continue
-                checks = config.checks_for(doc)
                 facts = self.doc_facts(doc, [])
                 if facts is None:
                     continue
-                symbols = symbols or ("symbols" in checks and _names_symbol(facts, doc in config.agent_files))
-                symbols = symbols or ("paths" in checks and "symbols" in checks and _can_fail(facts))
-                if not routes and "routes" in checks:
-                    routes = next(iter(_route_mentions(facts)), None) is not None
-                routes = routes or any(region.kind == "routes" for region in facts.regions)
-            return routes, symbols
+                reads = _Reads(facts, config.checks_for(doc), doc in config.agent_files, _selects(lines, doc))
+                symbols = symbols or reads.symbols()
+                routes = routes or reads.routes()
+            return Loaded(routes, symbols)
 
 
 # ── Report ───────────────────────────────────────────────────────────────
@@ -561,22 +588,57 @@ def _command_mentions(facts: DocFacts) -> list[tuple[CommandMention, int, str]]:
     return found
 
 
-def _can_fail(facts: DocFacts) -> bool:
-    """Whether a doc has a file claim that can fail: its finding names where the symbol table
-    defines the name, so a scoped report needs the table for it."""
-    return any(claim.form in STRONG_FORMS for claim in facts.file_claims)
+Selected = Callable[[int], bool]
 
 
-def _names_symbol(facts: DocFacts, agent_file: bool) -> bool:
-    """Whether the symbols check finds a span to resolve in the doc: one shaped
-    like a symbol or, in an agent file, like the name of a subagent, skill or
-    command. Only those spans read the symbol table and the code words, so a
-    doc without one needs neither."""
-    return any(
-        symbol_mention(span.text) is not None
-        or (agent_file and (slash_command(span.text) is not None or agent_name(span.text) is not None))
-        for span in facts.code_spans
-    )
+def _selects(lines: Mapping[str, Sequence[range]] | None, doc: str) -> Selected:
+    """Whether a report resolves the references at a line of ``doc``: every line, or for a focused report
+    (``lines``) only the doc's lines there."""
+    if lines is None:
+        return lambda line: True
+    spans = tuple(lines.get(doc, ()))
+    return lambda line: any(line in span for span in spans)
+
+
+@dataclass(frozen=True)
+class _Reads:
+    """What resolving the selected references of one doc reads beyond the files. It is the one rule both
+    ``DocIndex.needs`` (what the caller loads) and ``_Run`` (the words it reads ahead, the roots the docs
+    declare) go by."""
+
+    facts: DocFacts
+    checks: tuple[str, ...]
+    agent_file: bool
+    selected: Selected
+
+    def symbol_spans(self) -> bool:
+        """A span the symbols check resolves: one shaped like a symbol or, in an agent file, like the
+        name of a subagent, skill or command. Only those spans read the symbol table and the code words."""
+        return "symbols" in self.checks and any(
+            symbol_mention(span.text) is not None
+            or (self.agent_file and (slash_command(span.text) is not None or agent_name(span.text) is not None))
+            for span in self.facts.code_spans
+            if self.selected(span.line)
+        )
+
+    def failing_claims(self) -> bool:
+        """A file claim that can fail: its finding names where the symbol table defines the name."""
+        return (
+            "paths" in self.checks
+            and "symbols" in self.checks
+            and any(claim.form in STRONG_FORMS and self.selected(claim.line) for claim in self.facts.file_claims)
+        )
+
+    def route_mentions(self) -> bool:
+        return "routes" in self.checks and any(self.selected(line) for _, line, _, _ in _route_mentions(self.facts))
+
+    def symbols(self) -> bool:
+        return self.symbol_spans() or self.failing_claims()
+
+    def routes(self) -> bool:
+        return self.route_mentions() or any(
+            region.kind == "routes" and self.selected(region.begin) for region in self.facts.regions
+        )
 
 
 def _route_mentions(facts: DocFacts) -> Iterator[tuple[RouteMention, int, str, bool]]:
@@ -619,8 +681,12 @@ class _Run:
         only: frozenset[str] | None = None,
         route_diagnostics: tuple[Mapping[str, Any], ...] = (),
         routes_error: str | None = None,
+        lines: Mapping[str, Sequence[range]] | None = None,
+        loaded: Loaded = EVERYTHING,
     ) -> None:
         self.index = index
+        self.lines = lines
+        self.loaded = loaded
         self.route_diagnostics = route_diagnostics
         self.routes_error = routes_error
         self.page_problems = page_set.problems
@@ -650,11 +716,7 @@ class _Run:
         symbol_docs = [doc for doc in self.checked if "symbols" in config.checks_for(doc)]
         # Whether to load every code file's words ahead of the walk. A scoped report asks its docs.
         self.checks_symbols = bool(symbol_docs) and (
-            only is None
-            or any(
-                (facts := self.facts(doc)) is not None and _names_symbol(facts, doc in config.agent_files)
-                for doc in symbol_docs
-            )
+            only is None or any((reads := self._reads(doc)) is not None and reads.symbol_spans() for doc in symbol_docs)
         )
         self._words: CodeWords | None = None
         self._remotes: frozenset[str] | None = None
@@ -712,6 +774,16 @@ class _Run:
             self.facts_read.add(rel)
             self._facts[rel] = self.index.doc_facts(rel, self.problems)
         return self._facts[rel]
+
+    def _reads(self, doc: str) -> _Reads | None:
+        facts = self.facts(doc)
+        if facts is None:
+            return None
+        return _Reads(facts, self.config.checks_for(doc), doc in self.config.agent_files, _selects(self.lines, doc))
+
+    def _need(self, table: str, doc: str, line: int) -> None:
+        if not getattr(self.loaded, table):
+            raise NotLoaded(table, doc, line)
 
     @property
     def words_used(self) -> bool:
@@ -953,6 +1025,7 @@ class _Run:
             only=None if self.only is None else frozenset(docs),
             file_references=self._generated_files(),
             region_bodies=self.region_bodies,
+            lines=None if self.lines is None else {doc: tuple(self.lines.get(doc, ())) for doc in docs},
         )
 
     def _sources(self, route_limitations: Sequence[Mapping[str, Any]]) -> doc_generate.Sources:
@@ -994,9 +1067,14 @@ class _Run:
         """One reference per generated region, ``ok`` or ``stale`` (``not_checked`` for a
         region whose generator is unavailable), and one ``invalid_region`` per marker problem.
         A kind nothing is generated for here is not compared."""
+        selected = _selects(self.lines, doc)
         out: list[Draft] = []
         for region in facts.regions:
+            if not selected(region.begin):
+                continue
             if region.kind in doc_generate.KINDS:
+                if region.kind == "routes":
+                    self._need("routes", doc, region.begin)
                 body = self._generated_body(region, route_limitations)
                 self.region_bodies[(doc, region.kind, region.args, region.begin)] = body
                 text = " ".join((region.kind, *region.args, "region"))
@@ -1056,6 +1134,7 @@ class _Run:
                 fix=problem.fix,
             )
             for problem in facts.region_problems
+            if selected(problem.line)
         )
         return out
 
@@ -1123,11 +1202,18 @@ class _Run:
         ]
 
     def _doc_drafts(self, doc: str, facts: DocFacts, checks: tuple[str, ...], routes: RouteResolver) -> list[Draft]:
+        """The references of ``doc``: every link, and what sits on a selected line (every line, unless the
+        report is focused). What a reference is judged by beyond its own line is read from the whole
+        doc whatever is selected: what the doc created before a command, which lines of a fence run
+        where the reader is, the host a section shows requests to."""
+        selected = _selects(self.lines, doc)
         out: list[Draft] = []
         if "links" in checks:
             out.extend(self.links.link(doc, link) for link in facts.links)
         if "paths" in checks:
             for span in facts.code_spans:
+                if not selected(span.line):
+                    continue
                 form: PathForm = "command" if any(ch.isspace() for ch in span.text.strip()) else "span"
                 out.extend(self.paths.paths(doc, span.text, form, span.line, span.context, span))
             for fence in facts.fences:
@@ -1136,33 +1222,46 @@ class _Run:
                 )
                 for offset, text in enumerate(fence.lines):
                     line = fence.content_line + offset
-                    out.extend(self.paths.paths(doc, text, "fence", line, "fence", command=commands[offset]))
+                    if selected(line):
+                        out.extend(self.paths.paths(doc, text, "fence", line, "fence", command=commands[offset]))
         named: dict[int, Draft] = {}
         if "symbols" in checks:
             for index, span in enumerate(facts.code_spans):
-                if symbol_mention(span.text) is None:
+                if selected(span.line) and symbol_mention(span.text) is None:
                     found_name = self.symbols.agent_name(doc, span.text, span.line, span.context, span.lead, span.trail)
                     if found_name is not None:
                         named[index] = found_name
         slash_spans = {(draft.line, draft.text) for draft in named.values() if draft.text.startswith("/")}
         if "routes" in checks:
-            out.extend(
-                routes.route(doc, mention, line, context, bare=bare, external_host=facts.external_host_at(line))
-                for mention, line, context, bare in _route_mentions(facts)
-                if not (bare and (line, mention.text) in slash_spans)
-            )
+            for mention, line, context, bare in _route_mentions(facts):
+                if not selected(line) or (bare and (line, mention.text) in slash_spans):
+                    continue
+                self._need("routes", doc, line)
+                out.append(
+                    routes.route(doc, mention, line, context, bare=bare, external_host=facts.external_host_at(line))
+                )
         if "symbols" in checks:
             for index, span in enumerate(facts.code_spans):
+                if not selected(span.line):
+                    continue
                 mention = symbol_mention(span.text)
                 if mention is not None:
+                    self._need("symbols", doc, span.line)
                     out.append(self.symbols.symbol(doc, mention, span.line, span.context, span.lead, span.trail))
                 elif index in named:
                     out.append(named[index])
         if "paths" in checks and "symbols" in checks:
-            out.extend(self.claims.claim(doc, claim, facts.external_host_at(claim.line)) for claim in facts.file_claims)
+            for claim in facts.file_claims:
+                if not selected(claim.line):
+                    continue
+                if claim.form in STRONG_FORMS:
+                    self._need("symbols", doc, claim.line)
+                out.append(self.claims.claim(doc, claim, facts.external_host_at(claim.line)))
         if "commands" in checks:
             found = _command_mentions(facts)
-            drafts = (self.commands.command(doc, mention, line, context) for mention, line, context in found)
+            drafts = (
+                self.commands.command(doc, mention, line, context) for mention, line, context in found if selected(line)
+            )
             out.extend(draft for draft in drafts if draft is not None)
         return out
 
@@ -1177,9 +1276,12 @@ class _Run:
             )
         except OSError:
             return []
+        selected = _selects(self.lines, doc)
         out: list[Draft] = []
         if "paths" in checks:
             for line, token, unproven in agent_json.project_paths(doc, text):
+                if not selected(line):
+                    continue
                 draft = self.paths.project_path(doc, token, line)
                 if draft is None:
                     continue
@@ -1189,6 +1291,8 @@ class _Run:
                 out.append(draft)
         if "commands" in checks:
             for line, allowed in agent_json.allowed_commands(doc, text):
+                if not selected(line):
+                    continue
                 command, prefix = agent_json.split_allowed(allowed)
                 mentions = command_mentions(command)
                 if len(mentions) != 1 or mentions[0].text != command:
@@ -1226,7 +1330,9 @@ class _Run:
         verdict does not depend on the order the docs are walked in. Every
         scope doc counts, also for a scoped report, whose verdicts must be the
         full report's; one that names no route itself needs none of them."""
-        if self.only is not None and not any(self._names_route(doc) for doc in self.checked):
+        if self.only is not None and not any(
+            (reads := self._reads(doc)) is not None and reads.route_mentions() for doc in self.checked
+        ):
             return frozenset()
         roots: set[str] = set()
         for doc in self.scope:
@@ -1238,12 +1344,6 @@ class _Run:
                 if root is not None:
                     roots.add(root)
         return frozenset(roots)
-
-    def _names_route(self, doc: str) -> bool:
-        facts = self.facts(doc)
-        if facts is None or "routes" not in self.config.checks_for(doc):
-            return False
-        return next(iter(_route_mentions(facts)), None) is not None
 
     def _history_roles(self, drafts: Sequence[Draft]) -> None:
         """A symbol, path, route or command that fails or resolves nowhere in a
@@ -1335,7 +1435,8 @@ class _Run:
                     used = True
                 elif draft.status == "not_checked":
                     used = True
-            if not used:
+            # Nor is it known of a doc a focused report resolved in part.
+            if not used and self.lines is None:
                 findings.append(
                     ConfigFinding(
                         file=self.config.path,

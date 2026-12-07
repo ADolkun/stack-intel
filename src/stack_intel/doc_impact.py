@@ -36,7 +36,7 @@ import argparse
 import json
 import posixpath
 import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -135,11 +135,15 @@ class ImpactReport:
 
 class Head(Protocol):
     """The work tree's doc report. ``docs`` are the docs that need checking; an
-    implementation may check only those (``RuntimeHead`` does). Its settings
-    are those of the whole report, and with ``symbols`` so are its symbol rows
-    and frontend problems; without, they may be empty."""
+    implementation may check only those (``RuntimeHead`` does), and with
+    ``lines`` only what `AnalysisRuntime.get_doc_report` resolves of them for
+    those lines. Its settings are those of the whole report, and with
+    ``symbols`` so are its symbol rows and frontend problems; without, they
+    may be empty."""
 
-    def report(self, docs: Sequence[str], *, symbols: bool = False) -> DocReportResult: ...
+    def report(
+        self, docs: Sequence[str], *, lines: Mapping[str, Sequence[range]] | None = None, symbols: bool = False
+    ) -> DocReportResult: ...
 
     def facts_cache(self) -> FactsCache: ...
 
@@ -165,9 +169,11 @@ class RuntimeHead:
             self._runtime = AnalysisRuntime(self._repo_root, ConfigFile.locate(self._repo_root, self._config_arg), [])
         return self._runtime
 
-    def report(self, docs: Sequence[str], *, symbols: bool = False) -> DocReportResult:
+    def report(
+        self, docs: Sequence[str], *, lines: Mapping[str, Sequence[range]] | None = None, symbols: bool = False
+    ) -> DocReportResult:
         # No hints: an impact is a failing reference, or a passing one touched by what the change itself did.
-        return self.runtime.get_doc_report(docs, symbols=symbols, hints=False)
+        return self.runtime.get_doc_report(docs, symbols=symbols, hints=False, lines=lines)
 
     def facts_cache(self) -> FactsCache:
         return self.runtime.facts_cache()
@@ -310,13 +316,17 @@ def analyze(
     changes: Sequence[FileChange] | None = None,
     broken_only: bool = False,
     base_commit: str | None = None,
+    focus: bool = False,
 ) -> ImpactReport:
     """The impacts of one change. ``changes`` replaces the files git lists (a
     caller that tracks a session filters them first). ``broken_only`` lists only
     ``broken`` impacts, and does not check the docs that only name a definition
     whose declaration changed, which can be ``changed`` and never ``broken``.
     ``base_commit`` is compared with as it is, in place of where ``rev`` forked
-    from ``HEAD`` (a session's start, which no branch contains)."""
+    from ``HEAD`` (a session's start, which no branch contains). ``focus`` is
+    for a caller that reads the impacts and not the limitations: a change of
+    docs alone then resolves only the references it can touch (``_Analysis._focus``),
+    so a limitation of a reference it leaves out is not listed."""
     if base_commit is not None:
         scope, missing, listed = Scope("base", base_commit), None, None
     elif changes is None and (kind == "staged" or rev == "HEAD"):
@@ -337,7 +347,7 @@ def analyze(
     relevant = [change for change in listed if relevance.relevant(change)]
     if not relevant:
         return ImpactReport(kind, scope.base)
-    report = _Analysis(repo_root, config, scope, head, relevance, relevant, broken_only).run(kind)
+    report = _Analysis(repo_root, config, scope, head, relevance, relevant, broken_only, focus).run(kind)
     skipped = sum(1 for change in listed if change.unpaired)
     if not skipped:
         return report
@@ -376,6 +386,7 @@ class _Analysis:
         relevance: Relevance,
         changes: list[FileChange],
         broken_only: bool = False,
+        focused: bool = False,
     ) -> None:
         self.repo_root = repo_root
         self.config = config
@@ -384,6 +395,7 @@ class _Analysis:
         self.relevance = relevance
         self.changes = changes
         self.broken_only = broken_only
+        self.focused = focused
         self.limitations: list[dict[str, Any]] = []
 
     def run(self, kind: str) -> ImpactReport:
@@ -401,10 +413,23 @@ class _Analysis:
         if not candidates:
             self._note_captured_routes(None)
             return ImpactReport(kind, self.scope.base, limitations=tuple(self.limitations))
-        impacts = self._classify(candidates, docs, lines, delta, changed)
+        focus = self._focus(docs, source, lines) if self.focused else None
+        impacts = self._classify(candidates, docs, lines, delta, changed, focus)
         if self.broken_only:
             impacts = [impact for impact in impacts if impact.cls == "broken"]
         return ImpactReport(kind, self.scope.base, tuple(impacts), tuple(self.limitations))
+
+    def _focus(
+        self, docs: Sequence[FileChange], source: Sequence[FileChange], lines: Mapping[str, tuple[range, ...]]
+    ) -> dict[str, tuple[range, ...]] | None:
+        """The lines to resolve in each changed doc when the change is docs written or edited and nothing
+        else, None for any other change. With no code or definition file changed and no path deleted or
+        renamed, nothing was removed, moved or redeclared, so a reference is an impact in two ways only:
+        it fails on a line the change wrote (``_on_changed_line``), or it is a link whose anchor an edited
+        doc lost (``_through_target``). The head report need resolve only those lines and the links."""
+        if source or any(change.status in ("D", "R") for change in self.changes):
+            return None
+        return {change.path: lines.get(change.path, ()) for change in docs}
 
     # Candidates ------------------------------------------------------------
 
@@ -481,13 +506,14 @@ class _Analysis:
         lines: dict[str, tuple[range, ...]],
         delta: CodeDelta,
         changed: Sequence[Definition],
+        focus: Mapping[str, Sequence[range]] | None = None,
     ) -> list[Impact]:
         from stack_intel.analysis_runtime import AnalysisFailed
         from stack_intel.config import NotConfigured
 
         try:
             # The symbol rows are read only to confirm a removed definition (`_confirmed_removals`, `_removal`).
-            result = self.head.report(candidates, symbols=bool(delta.removed))
+            result = self.head.report(candidates, lines=focus, symbols=bool(delta.removed))
         except NotConfigured:
             return []
         except AnalysisFailed as exc:
