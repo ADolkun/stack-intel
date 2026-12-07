@@ -358,6 +358,8 @@ A process writes the rows still queued when it ends, and a hook run writes them 
 
 What is never stored: a result that carries a problem (it names its file, and the failure may clear), TypeScript facts of a file that changed in the last two seconds or while the helper ran, facts from a TypeScript named by `STACK_INTEL_TYPESCRIPT_DIR`, and routes with a diagnostic, routes that name the checkout's absolute path, or routes built while a source file was changing.
 
+The docs check reads the rows it needs from every code file (Python definitions, identifier words, TypeScript declarations) as plain JSON lists, without building the reader's objects. It takes a row only in exactly the shape the store's decoder accepts, and only under the digest of the bytes it read in this run; any other row is a miss, and the file is read as without the store. A long-running process keeps what it read for each file by its stamp, under the racy-clean rule of the caches above, except for a TypeScript file that changed in the last two seconds, which it reads from the store again on every call.
+
 The store cannot change an answer or fail a run:
 
 - A row is written in one transaction and carries a checksum over its key and value. A reader gets a whole row written under exactly its key, or nothing: a truncated file, a damaged row and a row copied under another key are all misses.

@@ -2389,7 +2389,7 @@ def test_doc_refs_without_a_frontend_indexes_no_frontend_definitions(
         "no [frontend] table: frontend pages and TypeScript definitions are not "
         "indexed; frontend names still resolve through tracked code"
     ]
-    assert "typescript_decls" not in s.fakes.calls and s.rt.toolchain_state["probes"] == 0
+    assert "typescript_universe" not in s.fakes.calls and s.rt.toolchain_state["probes"] == 0
 
 
 @pytest.mark.parametrize(

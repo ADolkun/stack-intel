@@ -277,13 +277,17 @@ def route_rows(rows: Iterable[Mapping[str, Any]]) -> tuple[RouteRow, ...]:
 
 
 def symbol_rows(symbols: Iterable[Any]) -> tuple[SymbolRow, ...]:
-    """Accepts ``{name, kind, container, file, line, language}`` mappings and
-    the ``(rel, PySymbol)`` / ``(rel, TsDecl)`` pairs that
+    """Accepts ``SymbolRow`` objects as they are (``SymbolIndex.python_universe``,
+    ``typescript_universe``), ``{name, kind, container, file, line, language}``
+    mappings and the ``(rel, PySymbol)`` / ``(rel, TsDecl)`` pairs that
     ``SymbolIndex.python_symbols`` and ``typescript_decls`` return. Each
     attribute a class's methods assign on ``self`` is a row of its own: a doc
     names ``Class.attr`` for it as for a class variable."""
     out: list[SymbolRow] = []
     for item in symbols:
+        if type(item) is SymbolRow:
+            out.append(item)
+            continue
         if isinstance(item, Mapping):
             out.append(
                 SymbolRow(
