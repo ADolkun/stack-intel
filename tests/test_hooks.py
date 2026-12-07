@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -917,3 +918,183 @@ def test_an_untracked_file_outside_a_sparse_checkout_leaves_the_hooks_working(re
     assert "docs/api.md:6" in _context(edit(repo, "docs/api.md"))
     out = stop(repo)
     assert out is not None and out["decision"] == "block"
+
+
+# ── The worktree listing runs two git commands at once ──────────────────
+
+
+def _git_failing(monkeypatch: pytest.MonkeyPatch, outcomes: dict[str, Any]) -> list[str]:
+    """Make ``git_bytes`` answer ``diff`` and ``ls-files`` as ``outcomes`` says: an exception is raised,
+    anything else is the ``(code, output)`` pair to return. Returns the commands run, in the order they ended."""
+    from stack_intel import git_history
+
+    ended: list[str] = []
+    real = git_history.git_bytes
+
+    def fake(root: Path, *args: str, **kwargs: Any) -> Any:
+        outcome = outcomes.get(args[0])
+        if outcome is None:
+            return real(root, *args, **kwargs)
+        if isinstance(outcome, float):
+            time.sleep(outcome)
+            ended.append(args[0])
+            return 0, b""
+        ended.append(args[0])
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(git_history, "git_bytes", fake)
+    return ended
+
+
+def test_the_worktree_changes_list_modified_deleted_and_untracked_paths_in_git_order(repo: Path) -> None:
+    assert hooks._worktree_changes(repo) == ([], [])
+    _put(repo, "docs/other.md", "# Other\n\nChanged.\n")
+    _put(repo, "backend/svc/models.py", "x = 1\n")
+    (repo / "AGENTS.md").unlink()
+    _put(repo, "zeta.txt", "z\n")
+    _put(repo, "alpha/new.txt", "a\n")
+    nested = repo / "scratch"
+    nested.mkdir()
+    _git(nested, "init", "-q")
+    _put(repo, "scratch/file.txt", "n\n")
+    assert hooks._worktree_changes(repo) == (
+        ["AGENTS.md", "backend/svc/models.py", "docs/other.md"],
+        ["alpha/new.txt", "zeta.txt"],
+    )
+
+
+@pytest.mark.parametrize("failing", ["diff", "ls-files"])
+def test_the_worktree_changes_are_none_when_either_git_call_fails(
+    failing: str, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _git_failing(monkeypatch, {failing: (128, b"")})
+    assert hooks._worktree_changes(repo) is None
+
+
+def test_the_worktree_changes_are_none_when_both_calls_fail_even_if_the_second_raises(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ended = _git_failing(monkeypatch, {"diff": (128, b""), "ls-files": RuntimeError("never asked for")})
+    assert hooks._worktree_changes(repo) is None
+    assert sorted(ended) == ["diff", "ls-files"]
+
+
+@pytest.mark.parametrize("raising", ["diff", "ls-files"])
+def test_an_exception_in_either_worktree_call_surfaces_as_it_would_in_sequence(
+    raising: str, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _git_failing(monkeypatch, {raising: RuntimeError("boom")})
+    with pytest.raises(RuntimeError, match="^boom$"):
+        hooks._worktree_changes(repo)
+
+
+def test_both_worktree_calls_have_ended_when_the_listing_returns(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ended = _git_failing(monkeypatch, {"diff": (128, b""), "ls-files": 0.3})
+    assert hooks._worktree_changes(repo) is None
+    assert ended == ["diff", "ls-files"]
+    assert [t.name for t in threading.enumerate() if t.name.startswith("ThreadPoolExecutor")] == []
+
+
+@pytest.mark.parametrize("event", ["session-start", "post-edit"])
+def test_a_worktree_call_that_raises_in_its_worker_ends_the_hook_silently_with_exit_zero(
+    event: str, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if event == "post-edit":
+        start(repo)
+    _put(repo, "docs/api.md", DOC + BROKEN_LINE)
+    _git_failing(monkeypatch, {"ls-files": RuntimeError("boom")})
+    monkeypatch.setattr(hooks, "_watch", lambda seconds, work: work())
+    stdin = json.dumps(_payload(repo, "PostToolUse", tool_input={"file_path": str(repo / "docs/api.md")}))
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin.encode())))
+    assert cli.main(["hook", event]) == 0
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", "")
+    assert not (tmp_path / "cache" / "hooks" / "s1").exists() or _session(repo).events("reported") == []
+    monkeypatch.setenv(hooks.DEBUG_ENV, "1")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin.encode())))
+    assert cli.main(["hook", event]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err.rstrip().endswith("RuntimeError: boom")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups")
+@pytest.mark.parametrize("how", ["deadline", "SIGTERM"])
+def test_a_git_hung_in_the_worker_of_the_worktree_listing_ends_with_the_group(
+    how: str, repo: Path, tmp_path: Path
+) -> None:
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    pids = tmp_path / "pids"
+    fake = bin_dir / "git"
+    # Only the untracked listing hangs, and ignores SIGTERM; it runs in the worker while `diff` ends in the main thread.
+    fake.write_text(
+        f'#!/bin/sh\ncase " $* " in *" --others "*) trap \'\' TERM; echo $$ >> "{pids}"; exec sleep 300;; esac\n'
+        f'exec "{shutil.which("git")}" "$@"\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    shorter = "from stack_intel import cli, hooks; hooks.GIVE_UP_S['session-start'] = 1.0; cli.main(['hook', 'session-start'])"
+    guard = subprocess.Popen(
+        ["sh", "-c", f'"{sys.executable}" -c "{shorter}"; exit 0'],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        start_new_session=True,
+    )
+    assert guard.stdin is not None
+    guard.stdin.write(json.dumps(_payload(repo, "SessionStart")).encode())
+    guard.stdin.close()
+    deadline = time.monotonic() + 10
+    while not pids.exists() or not pids.read_text(encoding="utf-8").split():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    began = time.monotonic()
+    if how == "SIGTERM":
+        os.killpg(guard.pid, signal.SIGTERM)
+    assert guard.stdout is not None and guard.stderr is not None
+    out, err = guard.stdout.read(), guard.stderr.read()
+    assert guard.wait(timeout=15) == (0 if how == "deadline" else -signal.SIGTERM)
+    assert (out, err) == (b"", b"")
+    assert time.monotonic() - began < (hooks.GRACE_S + 1.0 if how == "SIGTERM" else 1.0 + hooks.GRACE_S + 1.0)
+    started = [int(pid) for pid in pids.read_text(encoding="utf-8").split()]
+    deadline = time.monotonic() + 1.5
+    while not all(_gone(pid) for pid in started) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert [pid for pid in started if not _gone(pid)] == []
+
+
+# ── What a code edit imports ────────────────────────────────────────────
+
+
+def test_a_post_edit_of_a_code_file_loads_neither_the_symbol_index_nor_the_backend_model(repo: Path) -> None:
+    start(repo)
+    _put(repo, "backend/svc/models.py", MODELS + "\n\ndef added():\n    return 1\n")
+    payload = _payload(
+        repo, "PostToolUse", tool_name="Edit", tool_input={"file_path": str(repo / "backend/svc/models.py")}
+    )
+    probe = (
+        "import json, sys\n"
+        "from stack_intel import cli, hooks\n"
+        f"print(json.dumps(hooks.respond('post-edit', {payload!r})))\n"
+        "print(json.dumps(sorted(m for m in sys.modules if m.startswith('stack_intel.') or m == 'importlib.metadata')))\n"
+    )
+    done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
+    reply, loaded = (json.loads(line) for line in done.stdout.splitlines())
+    assert reply is None
+    assert {"stack_intel.doc_impact_facts", "stack_intel.py_index"} <= set(loaded)
+    assert [
+        module
+        for module in (
+            "stack_intel.symbol_resolve",
+            "stack_intel.result_types",
+            "stack_intel.backend_model",
+            "stack_intel.app_routes",
+            "stack_intel.fact_store",
+            "importlib.metadata",
+        )
+        if module in loaded
+    ] == []

@@ -42,6 +42,7 @@ from stack_intel import (
     agent_card,
     analysis_runtime,
     doc_check,
+    doc_impact_facts,
     doc_regions,
     fact_store,
     repo_files,
@@ -78,6 +79,11 @@ def stored_extractors() -> set[str]:
         return {row[0].split(" ")[0] for row in db.execute("SELECT DISTINCT extractor FROM facts")}
     finally:
         db.close()
+
+
+def test_the_counter_sees_the_python_indexer_a_code_delta_runs(checkout: Checkout) -> None:
+    counts = checkout.counted(lambda: doc_impact_facts.python_definitions("a.py", b"x = 1\n"))
+    assert counts.python_indexes == 1
 
 
 def test_the_fixture_has_findings_of_each_kind_and_stores_every_fact(checkout: Checkout) -> None:

@@ -182,7 +182,7 @@ def _decode_python(data: bytes) -> str | None:
 
 def python_definitions(rel: str, data: bytes) -> list[Definition] | None:
     """Every module- and class-level definition of a Python file, None when it does not parse."""
-    from stack_intel.symbol_resolve import index_python_module
+    from stack_intel.py_index import index_python_module
 
     text = _decode_python(data)
     if text is None:
@@ -289,6 +289,24 @@ def limit(kind: str, message: str, file: str | None = None) -> dict[str, Any]:
     return {"kind": kind, "file": file, "message": message}
 
 
+class BaseBlobs:
+    """What each changed path held at ``base``, read once: ``base`` is a commit, so the bytes cannot
+    change while a delta is built. None for an added path and for one git cannot read."""
+
+    def __init__(self, repo_root: Path, base: str) -> None:
+        self._repo_root = repo_root
+        self._base = base
+        self._blobs: dict[str, bytes | None] = {}
+
+    def of(self, change: FileChange) -> bytes | None:
+        if change.status == "A":
+            return None
+        path = change.old_path or change.path
+        if path not in self._blobs:
+            self._blobs[path] = git_history.show(self._repo_root, self._base, path)
+        return self._blobs[path]
+
+
 @dataclass(frozen=True)
 class _Contents:
     change: FileChange
@@ -297,11 +315,11 @@ class _Contents:
 
 
 def _read_contents(
-    repo_root: Path, base: str, changes: Iterable[FileChange], limitations: list[dict[str, Any]]
+    repo_root: Path, blobs: BaseBlobs, changes: Iterable[FileChange], limitations: list[dict[str, Any]]
 ) -> list[_Contents]:
     out = []
     for change in changes:
-        before = None if change.status == "A" else git_history.show(repo_root, base, change.old_path or change.path)
+        before = blobs.of(change)
         after = None
         if change.status != "D":
             try:
@@ -326,16 +344,17 @@ def code_delta(
     ``frontend.root`` and the changed command definition files. ``facts_cache``
     is called only when a TypeScript file changed."""
     delta = CodeDelta()
+    blobs = BaseBlobs(repo_root, base)
     source = [c for c in changes if _language(c, config) is not None]
-    for contents in _read_contents(repo_root, base, source, delta.limitations):
+    for contents in _read_contents(repo_root, blobs, source, delta.limitations):
         if _language(contents.change, config) == "python":
             _compare_python(delta, contents)
     typescript = [c for c in source if _language(c, config) == "typescript"]
     if typescript:
-        _compare_typescript(delta, repo_root, base, typescript, facts_cache)
+        _compare_typescript(delta, repo_root, blobs, typescript, facts_cache)
     _settle_removed(delta, source)
-    delta.fragments = _removed_fragments(repo_root, base, [c for c in source if not is_test_path(c.path)])
-    delta.commands = removed_commands(repo_root, base, changes, delta.limitations)
+    delta.fragments = _removed_fragments(repo_root, blobs, [c for c in source if not is_test_path(c.path)])
+    delta.commands = removed_commands(repo_root, blobs, changes, delta.limitations)
     return delta
 
 
@@ -359,11 +378,15 @@ def python_indexed(rel: str) -> bool:
 
 
 def _compare_typescript(
-    delta: CodeDelta, repo_root: Path, base: str, changes: Sequence[FileChange], facts_cache: Callable[[], FactsCache]
+    delta: CodeDelta,
+    repo_root: Path,
+    blobs: BaseBlobs,
+    changes: Sequence[FileChange],
+    facts_cache: Callable[[], FactsCache],
 ) -> None:
     from stack_intel.ts_bridge import HelperError, ToolchainUnavailable
 
-    contents = _read_contents(repo_root, base, changes, delta.limitations)
+    contents = _read_contents(repo_root, blobs, changes, delta.limitations)
     head = [c.change.path for c in contents if c.after is not None]
     before = {c.change.path: c.before for c in contents if c.before is not None}
     try:
@@ -395,14 +418,14 @@ def _settle_removed(delta: CodeDelta, changes: Iterable[FileChange]) -> None:
         delta.removed.extend(d for d in old if d.key not in here and d.key not in now_anywhere)
 
 
-def _removed_fragments(repo_root: Path, base: str, changes: Iterable[FileChange]) -> dict[str, str]:
+def _removed_fragments(repo_root: Path, blobs: BaseBlobs, changes: Iterable[FileChange]) -> dict[str, str]:
     before: Counter[str] = Counter()
     after: Counter[str] = Counter()
     first: dict[str, str] = {}
     for change in changes:
         if not change.path.endswith(PY_SUFFIXES):
             continue
-        old = None if change.status == "A" else git_history.show(repo_root, base, change.old_path or change.path)
+        old = blobs.of(change)
         if old is not None:
             found = route_paths(old)
             before += found
@@ -438,15 +461,17 @@ def _definition_names(name: str, data: bytes) -> tuple[str, frozenset[str], bool
 
 
 def removed_commands(
-    repo_root: Path, base: str, changes: Iterable[FileChange], limitations: list[dict[str, Any]]
+    repo_root: Path, blobs: BaseBlobs, changes: Iterable[FileChange], limitations: list[dict[str, Any]]
 ) -> list[RemovedCommand]:
     """The commands each changed definition file defined at the base and defines no more.
     A file that may define more than the reader sees (an include, a pattern rule)
     proves nothing missing, so it removes nothing."""
     out: list[RemovedCommand] = []
     for change in changes:
-        old = None if change.status == "A" else git_history.show(repo_root, base, change.old_path or change.path)
-        if old is None or not is_definition_file(change.path):
+        if not is_definition_file(change.path):
+            continue
+        old = blobs.of(change)
+        if old is None:
             continue
         before = _definition_names(change.old_path or change.path, old)
         if before is None:

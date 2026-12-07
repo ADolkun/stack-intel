@@ -14,7 +14,6 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from stack_intel.file_reads import read_regular_file
-from stack_intel.result_types import ClientSpec
 
 CONFIG_REL = ".stack-intel/config.toml"
 _OLD_CONFIG_REL = ".code-intel/config.toml"
@@ -73,6 +72,56 @@ class PagesConfig:
     kind: PageKind = "none"
     modules: tuple[str, ...] = ()
     public_dir: str | None = None
+
+
+ClientKind = Literal["call", "options", "instance", "global"]
+
+
+@dataclass(frozen=True)
+class ClientSpec:
+    """One configured frontend API client; ``config`` fills the per-kind defaults.
+
+    - ``call``: a function exported by ``module``; the URL is argument ``url_arg``
+      and the init object argument ``init_arg``.
+    - ``options``: a function exported by ``module`` taking an options object at
+      ``options_arg`` whose ``url_property`` holds the URL.
+    - ``instance``: an object exported by ``module`` (an axios-style instance), or
+      the ``export`` (``default`` or a name) of the npm ``package``, imported
+      wherever it is used; ``export.get/post/put/patch/delete/head/options(url, ...)``
+      and ``export.request({url, method})`` are calls, and ``base_path`` is
+      prepended to every URL.
+    - ``global``: a global function ``name`` (``fetch``); with ``same_origin_only``
+      an absolute URL is another service and yields neither a call nor a diagnostic.
+
+    ``module`` is repository-relative.
+    """
+
+    kind: ClientKind
+    module: str | None = None
+    package: str | None = None
+    export: str | None = None
+    name: str | None = None
+    default_method: str = "GET"
+    url_arg: int | None = None
+    init_arg: int | None = None
+    options_arg: int | None = None
+    url_property: str | None = None
+    base_path: str = ""
+    same_origin_only: bool = False
+
+    def as_request(self) -> dict:
+        """The ``clients`` entry of a ``routes`` helper request (unset fields omitted)."""
+        out: dict = {"kind": self.kind}
+        for key in ("module", "package", "export", "name", "url_arg", "init_arg", "options_arg", "url_property"):
+            value = getattr(self, key)
+            if value is not None:
+                out[key] = value
+        out["default_method"] = self.default_method
+        if self.base_path:
+            out["base_path"] = self.base_path
+        if self.same_origin_only:
+            out["same_origin_only"] = True
+        return out
 
 
 @dataclass(frozen=True)
