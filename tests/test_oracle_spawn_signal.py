@@ -87,6 +87,7 @@ def test_a_signal_between_the_fork_and_the_wait_kills_the_oracle_group(tmp_path:
         _BETWEEN_FORK_AND_WAIT, str(fake), str(pid_file), str(signum), env={**os.environ, "TMPDIR": str(temp)}
     )
     child = int(pid_file.read_text(encoding="utf-8")) if pid_file.exists() else None
+    gone = False
     try:
         assert returncode == -signum, stderr
         assert child is not None, stderr
@@ -95,12 +96,14 @@ def test_a_signal_between_the_fork_and_the_wait_kills_the_oracle_group(tmp_path:
             try:
                 os.kill(child, 0)
             except ProcessLookupError:
+                gone = True
                 break
             time.sleep(0.05)
         else:
             pytest.fail(f"the oracle's process group outlived the caller\n{stderr}")
     finally:
-        if child is not None:
+        # Once the child is gone its pid may belong to an unrelated process, whose group must not be killed.
+        if child is not None and not gone:
             with suppress(ProcessLookupError):
                 os.killpg(os.getpgid(child), signal.SIGKILL)
     assert list(temp.iterdir()) == [], "the oracle's temporary directory was left behind"
