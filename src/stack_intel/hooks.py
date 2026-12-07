@@ -67,7 +67,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -195,6 +195,12 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
             if os.environ.get(DEBUG_ENV) != "1":
                 os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
             work()
+            # `os._exit` skips the store's atexit flush. The reply is already written, and a flush cut
+            # short by the parent's limit rolls back.
+            fact_store = sys.modules.get("stack_intel.fact_store")
+            if fact_store is not None:
+                with suppress(Exception):
+                    fact_store.close_shared()
         finally:
             os._exit(0)
     os.close(held)

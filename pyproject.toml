@@ -38,7 +38,7 @@ Changelog = "https://github.com/ADolkun/stack-intel/blob/main/CHANGELOG.md"
 Issues = "https://github.com/ADolkun/stack-intel/issues"
 
 [project.scripts]
-stack-intel = "stack_intel.cli:main"
+stack-intel = "stack_intel.cli:entry"
 
 [dependency-groups]
 dev = [
