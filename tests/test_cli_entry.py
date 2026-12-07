@@ -137,7 +137,8 @@ def test_a_failing_doc_check_leaves_as_main_does(repo: Path, tmp_path: Path) -> 
 
 
 def test_json_output_over_64_kib_is_written_whole(repo: Path, tmp_path: Path) -> None:
-    _put(repo, "docs/api.md", DOC + "".join(f"\nSee `backend/svc/gone_{n}.py`.\n" for n in range(1500)))
+    long = "a_long_directory_name_that_does_not_exist/" * 4
+    _put(repo, "docs/api.md", DOC + "".join(f"\nSee `backend/svc/{long}gone_{n}.py`.\n" for n in range(200)))
     old, new = _both("doc-check", "--repo-root", str(repo), "--json", tmp_path=tmp_path)
     assert len(old.stdout) > 64 * 1024
     json.loads(new.stdout)
@@ -181,6 +182,8 @@ def test_a_closed_read_end_leaves_as_main_does(repo: Path, tmp_path: Path) -> No
 @pytest.mark.skipif(os.name == "nt", reason="closes a descriptor through sh")
 @pytest.mark.parametrize("fd", [1, 2])
 def test_a_closed_standard_stream_leaves_as_main_does(repo: Path, fd: int) -> None:
+    """With the descriptor closed at start-up the stream is None, and `_main`'s escaping wrapper raises on it
+    before `entry()` flushes anything, so this covers `_main`'s path, which both entry points share."""
     runs = [
         subprocess.run(
             ["sh", "-c", f'exec "$0" -c "$1" doc-check --repo-root "$2" {fd}>&-', sys.executable, script, str(repo)],

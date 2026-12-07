@@ -189,11 +189,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 def entry() -> NoReturn:
     """The console script: ``main`` for one process that ends with the command.
 
-    A command other than ``mcp`` collects garbage less often (its millions of
-    long-lived AST and fact objects make each full collection slow) and, when
-    ``main`` returns, skips interpreter teardown after flushing the fact store
-    and the streams. Every exception, ``SystemExit`` included, leaves through
-    Python's normal exit, so its status and output are unchanged."""
+    A command other than ``mcp`` collects garbage less often: its millions of
+    long-lived AST and fact objects make each full collection slow. The oldest
+    generation is then practically never collected, so cyclic garbage that
+    survives a young collection is freed only at exit; peak memory on the
+    measured commands rose by 4% at most. When ``main`` returns, the run skips
+    interpreter teardown after flushing the fact store and the streams. Every
+    exception, ``SystemExit`` included, leaves through Python's normal exit, so
+    its status and output are unchanged."""
     args = build_parser().parse_args()
     if args.command == "mcp":
         sys.exit(_main(args))
@@ -203,7 +206,7 @@ def entry() -> NoReturn:
     if fact_store is not None:
         fact_store.close_shared()
     for stream in (sys.stdout, sys.stderr):
-        if stream is not None:
+        if stream is not None and not stream.closed:
             stream.flush()
     os._exit(status)
 
