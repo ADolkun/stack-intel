@@ -149,6 +149,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: uv run --no-sync pytest -m scaling
 
+      # Every edit of every router corpus case, in every mode and both directions: the default run covers one each.
+      - name: Slow tests
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && contains(fromJSON('["", ", Python 3.15"]'), matrix.variant) }}
+        run: uv run --no-sync pytest -n auto --dist worksteal -m slow
+
   wheel:
     strategy:
       fail-fast: false

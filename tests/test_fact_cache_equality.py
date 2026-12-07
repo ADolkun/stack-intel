@@ -4,6 +4,7 @@ the checkout. The scoped report gives each doc what the full report gives it."""
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import dataclasses
 import json
@@ -13,7 +14,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +38,16 @@ from fact_cache_repo import (
 from fixture_repo import hermetic_git
 from mcp_fixtures import CONFIG_FILE, E2E_LAYOUT, config_toml
 
-from stack_intel import agent_card, analysis_runtime, doc_check, doc_regions, fact_store, repo_files, ts_bridge
+from stack_intel import (
+    agent_card,
+    analysis_runtime,
+    doc_check,
+    doc_regions,
+    fact_store,
+    repo_files,
+    router_facts,
+    ts_bridge,
+)
 
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
 
@@ -79,6 +89,8 @@ def test_the_fixture_has_findings_of_each_kind_and_stores_every_fact(checkout: C
         "code_words.plain_words",
         "code_words.python_words",
         "markdown_facts.doc_facts",
+        "router_facts.module_analysis",
+        "router_facts.module_summary",
         "symbol_resolve.index_python_file",
     }
 
@@ -112,18 +124,33 @@ def test_a_damaged_store_changes_nothing(checkout: Checkout) -> None:
 
 
 def test_rows_swapped_between_files_change_nothing(checkout: Checkout) -> None:
-    """One file's stored facts under another file's key: the checksum covers the key, so both are misses."""
+    """One file's stored facts under another file's key: the checksum covers the key, so both are misses.
+    Rows of one reader are swapped whatever its parameters (after a space: a module's name and flag). A
+    reader's only row has nothing to swap with and is deleted, so the readers behind it are reached: without
+    the docs check's route row, the backend is built from the swapped router rows."""
     cold = checkout.check()
     fact_store.close_shared()
     db = sqlite3.connect(fact_store.default_path())
-    for (extractor,) in db.execute("SELECT DISTINCT extractor FROM facts").fetchall():
-        values = db.execute("SELECT content, value FROM facts WHERE extractor = ? ORDER BY content", (extractor,))
-        contents, texts = zip(*values.fetchall(), strict=True)
-        for content, text in zip(contents, texts[1:] + texts[:1], strict=True):
-            db.execute("UPDATE facts SET value = ? WHERE extractor = ? AND content = ?", (text, extractor, content))
+    swapped = set()
+    for reader in stored_extractors():
+        values = db.execute(
+            "SELECT rowid, value FROM facts WHERE extractor = ? OR extractor LIKE ? ORDER BY content",
+            (reader, reader + " %"),
+        )
+        rowids, texts = zip(*values.fetchall(), strict=True)
+        if len(rowids) == 1:
+            db.execute("DELETE FROM facts WHERE rowid = ?", rowids)
+            continue
+        swapped.add(reader)
+        for rowid, text in zip(rowids, texts[1:] + texts[:1], strict=True):
+            db.execute("UPDATE facts SET value = ? WHERE rowid = ?", (text, rowid))
     db.commit()
     db.close()
-    assert checkout.check().out == cold.out
+    assert {router_facts.SUMMARY, router_facts.ANALYSIS} <= swapped
+    outs: list[str] = []
+    counts = checkout.counted(lambda: outs.append(checkout.check().out))
+    assert outs == [cold.out]
+    assert counts.backend_models == 1
 
 
 def changes(checkout: Checkout) -> dict:
@@ -276,8 +303,7 @@ def route_digest(checkout: Checkout) -> str | None:
     with checkout.process() as runtime:
         config = runtime.config("doc_refs")
         files = runtime._repo_files("doc_refs")
-        key = runtime._backend_fingerprint("di_map", config, files.files)
-        return runtime._route_inputs_digest(config.require_backend(), key)
+        return analysis_runtime.route_inputs(runtime.repo_root, config.require_backend(), files.files, 0).digest
 
 
 def test_the_route_digest_follows_untracked_files_renames_and_the_backend_table(checkout: Checkout) -> None:
@@ -397,6 +423,130 @@ def test_stored_di_rows_are_what_the_build_returned(checkout: Checkout) -> None:
         counts = checkout.counted(lambda: stored.append(runtime._doc_di(config, visible)))
     assert (counts.backend_models, counts.di_builds) == (0, 0)
     assert stored == [rows]
+
+
+def _route_rows() -> int:
+    fact_store.close_shared()
+    db = sqlite3.connect(fact_store.default_path())
+    try:
+        return db.execute("SELECT COUNT(*) FROM facts WHERE extractor = ?", (analysis_runtime.DOC_DI_ROWS,)).fetchone()[
+            0
+        ]
+    finally:
+        db.close()
+
+
+def _check_with(checkout: Checkout, before_build: Callable[[], None], after_build: Callable[[], None]) -> None:
+    """One docs check whose DI build runs between ``before_build`` and ``after_build``."""
+    real = analysis_runtime.AnalysisRuntime._get_di
+
+    def get_di(runtime: analysis_runtime.AnalysisRuntime, visible: Any) -> dict:
+        before_build()
+        try:
+            return real(runtime, visible)
+        finally:
+            after_build()
+
+    with checkout.monkeypatch.context() as patch:
+        patch.setattr(analysis_runtime.AnalysisRuntime, "_get_di", get_di)
+        checkout.check()
+
+
+def test_no_route_rows_when_a_source_is_edited_and_put_back_while_the_docs_check_builds(
+    checkout: Checkout,
+) -> None:
+    original = (checkout.root / EXTRA_FILE).read_text(encoding="utf-8")
+    _check_with(
+        checkout,
+        lambda: checkout.write(EXTRA_FILE, original.replace('"/ping"', '"/pong"')),
+        lambda: checkout.write(EXTRA_FILE, original),
+    )
+    assert _route_rows() == 0
+    assert checkout.check().out == checkout.uncached().out
+
+
+def test_no_route_rows_when_a_source_changes_under_the_same_stamp_while_the_docs_check_builds(
+    checkout: Checkout,
+) -> None:
+    """Same size, and the mtime put back: only the content shows the build read other bytes."""
+    path = checkout.root / EXTRA_FILE
+    stamp = path.stat()
+    edited = path.read_text(encoding="utf-8").replace('"/ping"', '"/pong"')
+    assert len(edited) == stamp.st_size
+
+    def edit() -> None:
+        path.write_text(edited, encoding="utf-8")
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+    _check_with(checkout, edit, lambda: None)
+    assert _route_rows() == 0
+    assert checkout.check().out == checkout.uncached().out
+
+
+def test_no_route_rows_when_the_config_changes_while_the_docs_check_builds(checkout: Checkout) -> None:
+    """The build reads the config again, so it may build from a newer ``[backend]`` table than the key holds."""
+    original = (checkout.root / CONFIG_FILE).read_text(encoding="utf-8")
+    edited = original.replace('app = "service_backend.main:app"', 'app = "service_backend.api.extra:router"')
+    assert edited != original
+    _check_with(checkout, lambda: checkout.write(CONFIG_FILE, edited), lambda: None)
+    checkout.write(CONFIG_FILE, original)
+    assert _route_rows() == 0
+    assert checkout.check().out == checkout.uncached().out
+
+
+APP_LINE = 'app = "service_backend.main:app"'
+OTHER_APP_LINE = 'app = "service_backend.api.extra:router"'
+
+
+@contextlib.contextmanager
+def _config_edited_by_the_version_check(checkout: Checkout) -> Generator[None]:
+    """``runtime_compatible``, which ``keep_going`` asks before the routes, reads the config again;
+    the first call writes another ``app`` first, so the report goes on with a config read after its own."""
+    config = checkout.root / CONFIG_FILE
+    original = config.read_text(encoding="utf-8")
+    assert APP_LINE in original
+    real = analysis_runtime.AnalysisRuntime.runtime_compatible
+    calls: list[None] = []
+
+    def compatible(runtime: analysis_runtime.AnalysisRuntime) -> bool:
+        if not calls:
+            calls.append(None)
+            checkout.write(CONFIG_FILE, original.replace(APP_LINE, OTHER_APP_LINE))
+        return real(runtime)
+
+    with checkout.monkeypatch.context() as patch:
+        patch.setattr(analysis_runtime.AnalysisRuntime, "runtime_compatible", compatible)
+        yield
+    assert calls
+
+
+def test_no_route_rows_when_the_config_is_read_again_before_the_docs_check_builds(checkout: Checkout) -> None:
+    original = (checkout.root / CONFIG_FILE).read_text(encoding="utf-8")
+    with _config_edited_by_the_version_check(checkout), checkout.process() as runtime:
+        runtime.get_doc_report(keep_going=True)
+    checkout.write(CONFIG_FILE, original)
+    assert _route_rows() == 0
+    assert checkout.check().out == checkout.uncached().out
+
+
+def test_no_kept_report_from_a_config_read_again_while_it_was_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The config put back with its bytes and its stamp: a report kept from the other one would be returned."""
+    hermetic_git(monkeypatch, tmp_path / "home")
+    checkout = make_checkout(tmp_path / "repo", monkeypatch, layout=BACKEND_LAYOUT)
+    git(checkout.root, "commit", "-q", "-m", "all")
+    config = checkout.root / CONFIG_FILE
+    original, stamp = config.read_bytes(), config.stat()
+    with checkout.process(store=False) as runtime:
+        expected = runtime.get_doc_report().report
+        assert runtime._kept_report is not None, "a report this checkout gives is kept"
+    with checkout.process(store=False) as runtime:
+        with _config_edited_by_the_version_check(checkout):
+            assert runtime.get_doc_report(keep_going=True).report != expected
+        config.write_bytes(original)
+        os.utime(config, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        assert runtime.get_doc_report().report == expected
 
 
 # ── The scoped report ────────────────────────────────────────────────────

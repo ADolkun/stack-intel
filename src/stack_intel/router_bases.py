@@ -1502,14 +1502,20 @@ class ModuleAnalysis:
     scopes: dict[str, FunctionScope] = field(default_factory=dict)
 
 
+def module_defs(tree: ast.Module) -> tuple[dict[int, str], dict[str, ast.FunctionDef | ast.AsyncFunctionDef]]:
+    """``ModuleAnalysis.qualnames`` and ``ModuleAnalysis.functions`` of a module's tree."""
+    names = qualnames(tree)
+    functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            functions.setdefault(names[id(node)], node)
+    return names, functions
+
+
 def analyze(mod: PyModule) -> ModuleAnalysis:
     """Router facts for one module; an unexpected failure becomes an
     ``analysis_failed`` diagnostic and empty facts, never an exception."""
-    names = qualnames(mod.tree)
-    functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
-    for node in ast.walk(mod.tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            functions.setdefault(names[id(node)], node)
+    names, functions = module_defs(mod.tree)
     try:
         bases = RouterBases(mod)
         return ModuleAnalysis(bases.facts(), dict(bases.escape_args), names, functions, dict(bases.function_scopes))
@@ -1540,6 +1546,7 @@ __all__ = [
     "is_route_decorator",
     "method_names",
     "METHOD_REFERENCES",
+    "module_defs",
     "PrefilterFacts",
     "module_may_touch_routers",
     "prefilter_facts",

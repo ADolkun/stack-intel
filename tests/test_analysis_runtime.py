@@ -1430,8 +1430,9 @@ def test_symbol_search_on_both_sides_runs_with_the_real_index(tmp_path: Path, ty
 @pytest.mark.usefixtures("module_git")
 def test_backend_rebuilds_reanalyze_only_changed_modules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The real backend analyzer keeps its per-module router facts between
-    builds; a reset (no previous sources) or another backend config starts afresh."""
-    from stack_intel import router_bases
+    builds; a reset (no previous sources) or another backend config starts with
+    an empty builder, which reads them back from the fact store."""
+    from stack_intel import router_bases, router_facts
 
     repo = _e2e_repo(tmp_path / "repo")
     write(
@@ -1440,28 +1441,39 @@ def test_backend_rebuilds_reanalyze_only_changed_modules(tmp_path: Path, monkeyp
         1000,
     )
     analyzed: list[str] = []
+    loaded: list[str] = []
     real = router_bases.analyze
     monkeypatch.setattr(router_bases, "analyze", lambda mod: analyzed.append(mod.name) or real(mod))
-    real_build = analysis_runtime.Analyzers.real().build_backend_model
+    real_load = router_facts.ModuleCache._load_analysis
+
+    def load(cache: router_facts.ModuleCache, record: router_facts.ModuleRecord) -> Any:
+        found = real_load(cache, record)
+        if found is not None:
+            loaded.append(record.name)
+        return found
+
+    monkeypatch.setattr(router_facts.ModuleCache, "_load_analysis", load)
+    builds = analysis_runtime.Analyzers.real().build_backend_model
     backend = load_config(repo).require_backend()
     visible = frozenset(path.relative_to(repo).as_posix() for path in repo.rglob("*.py"))
 
     def build(sources: Any, config: BackendConfig = backend) -> Any:
-        return real_build(repo, config, sources, visible)
+        analyzed.clear()
+        loaded.clear()
+        return builds(repo, config, sources, visible)
 
     first = build(None)
-    assert sorted(analyzed) == ["service_backend.extra", "service_backend.main"]
-    analyzed.clear()
+    assert (sorted(analyzed), loaded) == (["service_backend.extra", "service_backend.main"], [])
     write(repo / "backend" / "service_backend" / "main.py", _MAIN_PY + "\n# edited\n", 2000)
     second = build(first.sources)
-    assert analyzed == ["service_backend.main"]
+    assert (analyzed, loaded) == (["service_backend.main"], [])
     assert [r.path for r in second.routes] == ["/items"]
-    analyzed.clear()
     third = build(None)
-    assert sorted(analyzed) == ["service_backend.extra", "service_backend.main"]
-    analyzed.clear()
+    assert (analyzed, sorted(loaded)) == ([], ["service_backend.extra", "service_backend.main"])
     build(third.sources, dataclasses.replace(backend, app="service_backend.extra:router"))
-    assert sorted(analyzed) == ["service_backend.extra", "service_backend.main"], "a new backend config starts afresh"
+    assert (analyzed, sorted(loaded)) == ([], ["service_backend.extra", "service_backend.main"]), (
+        "a new backend config starts afresh"
+    )
 
 
 # ── Status right after an edit, frontend causes, helper crashes ──────────

@@ -6,7 +6,10 @@ diagnostic (``list directory``, ``stat file``, ``read file``, ``decode file``,
 ``parse file``), and any other per-file exception becomes ``analysis_failed``
 at step ``analyze module``, so one bad file never hides the others and never
 passes as complete. Parsed modules are cached per file stamp; a file modified
-within git's racy window is also checked by content hash.
+within git's racy window is also checked by content hash. Given
+``SharedModules``, a load hands each file's name, package flag, text and digest
+to them, which may share the module's tree and scope with other loads of the
+same bytes and parse it only when it is first read.
 
 ``ModuleScope`` lists the module-level bindings made by statements that run at
 import (the top level and the bodies of ``if``, ``try``, ``with``, ``for``,
@@ -27,7 +30,7 @@ from collections.abc import Callable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 from stack_intel import code_paths, py_escapes
 from stack_intel.ast_nodes import ExprCtx, FunctionNode, body_nodes, evaluated_children, literal_strings, start_position
@@ -340,6 +343,11 @@ def source_text(mod: PyModule, node: ast.AST, limit: int = 200) -> str:
 # ── Module scope ─────────────────────────────────────────────────────────
 
 
+class ParsedModule(Protocol):
+    @property
+    def tree(self) -> ast.Module: ...
+
+
 @dataclass(frozen=True)
 class _ExecStmt:
     """A statement that runs at import, with its position and enclosing blocks."""
@@ -429,7 +437,7 @@ class ModuleScope:
     ``else`` of such a test always runs.
     """
 
-    def __init__(self, mod: PyModule, resolve_import: Callable[[int, str | None], str | None]) -> None:
+    def __init__(self, mod: ParsedModule, resolve_import: Callable[[int, str | None], str | None]) -> None:
         self.module = mod
         self._resolve_import = resolve_import
         self._static = static_names(mod.tree)
@@ -1415,6 +1423,19 @@ def _function_parts(
 # ── Sources ──────────────────────────────────────────────────────────────
 
 
+class SharedModules(Protocol):
+    """Modules kept by content across loads (``router_facts.ModuleCache``)."""
+
+    def module(self, file: SourceFile, name: str, is_package: bool, text: str, digest: str) -> PyModule:
+        """The module of ``text`` (whose bytes have SHA-256 ``digest``) at ``file``; raises
+        one of ``code_paths.PARSE_ERRORS`` when it must be parsed now and does not parse."""
+        ...
+
+    def scope(self, mod: PyModule) -> ModuleScope | None:
+        """The scope of a module ``module`` made, shared with its other loads; None for any other module."""
+        ...
+
+
 @dataclass(frozen=True)
 class _CacheEntry:
     stamp: FileStamp
@@ -1451,16 +1472,19 @@ class PySources:
         self._known: frozenset[str] = frozenset()
         self._changed_elsewhere: dict[tuple[str, str], bool] = {}
         self._escaped_elsewhere: dict[tuple[str, str], bool] = {}
+        self._shared: SharedModules | None = None
 
     @property
     def files_scanned(self) -> int:
         return len(self.files)
 
-    def load(self, visible: AbstractSet[str] | None = None) -> PySources:
+    def load(self, visible: AbstractSet[str] | None = None, shared: SharedModules | None = None) -> PySources:
         """``visible``: the git-visible files (``RepoFiles.files``); only they
         are read, so ignored build output never is. None walks every file, for
-        a package that is not in a git work tree."""
+        a package that is not in a git work tree. ``shared``: where the files
+        this load reads become modules."""
         problems: list[Problem] = []
+        self._shared = shared
         root = self.import_root.joinpath(*self.package.split("."))
         files = code_paths.iter_source_files(
             root, code_paths.PY_SUFFIXES, self.repo_root, problems, stage=STAGE, visible=visible
@@ -1520,32 +1544,37 @@ class PySources:
         name = module_name_for(file.path, self.import_root)
         if name is None:
             return None
-        # A racy stamp cannot tell a same-size edit apart, so the digest of the
-        # very bytes parsed is kept to compare the next time.
-        content_hash: str | None = None
-        if code_paths.is_racy(file.stamp, self._clock()):
-            text, content_hash, problem = code_paths.read_python_source_with_digest(file.path, file.rel, stage=STAGE)
+        racy = code_paths.is_racy(file.stamp, self._clock())
+        digest: str | None = None
+        if racy or self._shared is not None:
+            text, digest, problem = code_paths.read_python_source_with_digest(file.path, file.rel, stage=STAGE)
         else:
             text, problem = code_paths.read_python_source(file.path, file.rel, stage=STAGE)
         if problem is not None:
             problems.append(problem)
             return None
         assert text is not None
+        is_package = file.path.name == "__init__.py"
         try:
-            tree = ast.parse(text, filename=file.rel)
+            if self._shared is not None:
+                assert digest is not None
+                module = self._shared.module(file, name, is_package, text, digest)
+            else:
+                module = PyModule(
+                    name=name,
+                    path=file.path,
+                    rel=file.rel,
+                    stamp=file.stamp,
+                    tree=ast.parse(text, filename=file.rel),
+                    text=text,
+                    is_package=is_package,
+                )
         except code_paths.PARSE_ERRORS as exc:
             problems.append(diagnostic("parse_failed", stage=STAGE, step="parse file", file=file.rel, exc=exc))
             return None
-        module = PyModule(
-            name=name,
-            path=file.path,
-            rel=file.rel,
-            stamp=file.stamp,
-            tree=tree,
-            text=text,
-            is_package=file.path.name == "__init__.py",
-        )
-        return _CacheEntry(stamp=file.stamp, content_hash=content_hash, module=module)
+        # A racy stamp cannot tell a same-size edit apart, so the digest of the
+        # very bytes parsed is kept to compare the next time.
+        return _CacheEntry(stamp=file.stamp, content_hash=digest if racy else None, module=module)
 
     # ── Lookups ──────────────────────────────────────────────────────────
 
@@ -1568,6 +1597,9 @@ class PySources:
 
     def scope(self, name: str) -> ModuleScope:
         mod = self.modules[name]
+        shared = self._shared.scope(mod) if self._shared is not None else None
+        if shared is not None:
+            return shared
         cached = self._scopes.get(name)
         if cached is not None and cached[0] is mod:
             return cached[1]

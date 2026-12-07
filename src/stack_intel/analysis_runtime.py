@@ -225,37 +225,53 @@ _PASSTHROUGH: tuple[type[Exception], ...] = (
 # ── Analyzers ────────────────────────────────────────────────────────────
 
 
-def _real_backend_builder() -> Callable[[Path, BackendConfig, Any, AbstractSet[str]], Any]:
+class _BackendBuilds:
     """``build_backend_model`` that keeps one ``BackendBuilder`` per repo root and
     backend config, so a rebuild re-parses and re-analyzes only the modules whose
-    files changed. No previous sources (the first build, or after a reset) or a
-    changed backend config starts afresh."""
-    builders: dict[tuple[Path, BackendConfig], Any] = {}
+    files changed, with the fact store of the repo root, so another process does
+    too. No previous sources (the first build, or after a reset) or a changed
+    backend config starts afresh."""
 
-    def build(repo_root: Path, backend: BackendConfig, previous_sources: Any, visible: AbstractSet[str]) -> Any:
-        from stack_intel import router_graph
+    def __init__(self) -> None:
+        self._builders: dict[tuple[Path, BackendConfig], Any] = {}
 
+    def __call__(
+        self, repo_root: Path, backend: BackendConfig, previous_sources: Any, visible: AbstractSet[str]
+    ) -> Any:
         if backend.source == "capture":
             from stack_intel import app_routes
 
             return app_routes.load(repo_root, backend, app_routes.WorkTree(repo_root, visible))
         key = (repo_root, backend)
-        builder = builders.get(key)
+        builder = self._builders.get(key)
         if builder is None or previous_sources is None or builder.sources is not previous_sources:
-            builder = router_graph.BackendBuilder(
-                repo_root / backend.root,
-                backend.package,
-                backend.app,
-                repo_root,
-                lock=backend.lock,
-                library=backend.capture.file if backend.capture is not None else None,
-                python_version_file=backend.python_version_file,
-            )
-            builders.clear()
-            builders[key] = builder
+            builder = _backend_builder(repo_root, backend)
+            self._builders.clear()
+            self._builders[key] = builder
         return builder.build(visible)
 
-    return build
+    def build_at(self, repo_root: Path, backend: BackendConfig, root: Path, visible: AbstractSet[str]) -> Any:
+        """The backend of the copy of ``repo_root`` written at ``root`` (``BackendBuilder.build_at``)."""
+        builder = self._builders.get((repo_root, backend)) or _backend_builder(repo_root, backend)
+        return builder.build_at(root / backend.root, root, visible)
+
+    def clear(self) -> None:
+        self._builders.clear()
+
+
+def _backend_builder(repo_root: Path, backend: BackendConfig) -> Any:
+    from stack_intel import router_graph
+
+    return router_graph.BackendBuilder(
+        repo_root / backend.root,
+        backend.package,
+        backend.app,
+        repo_root,
+        lock=backend.lock,
+        library=backend.capture.file if backend.capture is not None else None,
+        python_version_file=backend.python_version_file,
+        store=fact_store.shared(repo_root),
+    )
 
 
 def _real_build_di(model: Any) -> dict:
@@ -325,7 +341,8 @@ class Analyzers:
     """The analyzer entry points the runtime calls.
 
     - ``build_backend_model(repo_root, backend, previous_sources, visible) ->
-      BackendModel``; the real one is stateful (see ``_real_backend_builder``)
+      BackendModel``; the real one is stateful (see ``_BackendBuilds``), and
+      also builds a copy of the checkout on the same builder (``build_at``)
     - ``build_di(model) -> DiResult``
     - ``scan_frontend(repo_root, frontend, toolchain, files) -> FrontendScan | FrontendUnavailable``
     - ``build_routes(model, scan) -> RoutesResult``
@@ -339,7 +356,7 @@ class Analyzers:
     """
 
     build_backend_model: Callable[[Path, BackendConfig, Any, AbstractSet[str]], Any] = field(
-        default_factory=_real_backend_builder
+        default_factory=_BackendBuilds
     )
     build_di: Callable[[Any], dict] = _real_build_di
     scan_frontend: Callable[[Path, FrontendConfig, Toolchain, list[SourceFile]], Any] = _real_scan_frontend
@@ -713,6 +730,7 @@ class _Fingerprint:
     racy_digest: str | None = None
     # The walk could not list or stat something, so `files` may lack files.
     walk_failed: bool = False
+    walk: SourceWalk | None = None
 
 
 def settled(built: _Fingerprint, current: _Fingerprint) -> bool:
@@ -890,7 +908,7 @@ class _KeptReport:
 
 # What the docs check reads from DI when the config has no backend: nothing.
 _NO_DI: Mapping[str, list] = {"routes": [], "unmounted_routes": [], "diagnostics": [], "analysis_limitations": []}
-# The fact store's name for those four lists of a DI result, kept under `_route_inputs_digest`.
+# The fact store's name for those four lists of a DI result, kept under `RouteInputs`' digest.
 DOC_DI_ROWS = "analysis_runtime.doc_di_rows"
 
 
@@ -909,6 +927,129 @@ def _backend_extras(backend: BackendConfig) -> list[str]:
             # The captured table is fresh only for the interpreter version its pyvenv.cfg records.
             extras += app_routes.pyvenv_candidates(backend.capture.python)
     return list(dict.fromkeys(_normalize_rel(rel) for rel in extras))
+
+
+def route_inputs_digest(repo_root: Path, backend: BackendConfig, files: Iterable[SourceFile]) -> str | None:
+    """A digest of everything the backend model is built from, by content:
+    the ``[backend]`` table and, with its path, every source file of the
+    package (``files``: the git-visible ones, tracked or not) and every file
+    of `_backend_extras` as the model reads it (`_extra_state`). A new router
+    file, a rename or an edit changes it. None when a source cannot be read:
+    then nothing is known to describe the result."""
+    digest = hashlib.sha256(usedforsecurity=False)
+    digest.update(repr(backend).encode("utf-8", "surrogateescape"))
+    for file in files:
+        content = _file_digest(file.path)
+        if content is None:
+            return None
+        digest.update(f"\0{file.rel}\0{content}".encode("utf-8", "surrogateescape"))
+    for rel in _backend_extras(backend):
+        digest.update(f"\0\0{rel}\0{_extra_state(repo_root, rel)}".encode("utf-8", "surrogateescape"))
+    return digest.hexdigest()
+
+
+@dataclass(frozen=True)
+class SourceWalk:
+    """The git-visible source files under a root, the stamp of each file read
+    beside them (None when it cannot be stat'ed: it counts as absent, so its
+    appearance later changes the stamps), and what the walk could not list or
+    stat, by message."""
+
+    files: tuple[SourceFile, ...]
+    extras: tuple[tuple[str, FileStamp | None], ...]
+    problems: tuple[str, ...]
+
+    def stamps(self) -> str:
+        """A digest that changes with any file's or extra's stamp, and with the
+        walk's problems: when one clears, the files it hid count."""
+        digest = hashlib.sha256(usedforsecurity=False)
+        digest.update(code_paths.fingerprint(self.files).encode())
+        digest.update("\n".join(f"{rel}\0{stamp}" for rel, stamp in self.extras).encode("utf-8", "surrogateescape"))
+        digest.update(repr(sorted(self.problems)).encode("utf-8", "surrogateescape"))
+        return digest.hexdigest()
+
+    def racy_paths(self, repo_root: Path, now: int) -> tuple[Path, ...]:
+        return tuple(
+            [file.path for file in self.files if code_paths.is_racy(file.stamp, now)]
+            + [repo_root / rel for rel, stamp in self.extras if stamp is not None and code_paths.is_racy(stamp, now)]
+        )
+
+
+def _stamp(path: Path) -> FileStamp | None:
+    try:
+        return FileStamp.from_stat(path.stat())
+    except OSError:
+        return None
+
+
+def walk_sources(
+    repo_root: Path,
+    root: Path,
+    suffixes: tuple[str, ...],
+    extras: Iterable[str],
+    stage: str,
+    visible: AbstractSet[str],
+    generated_parent: Path | None = None,
+) -> SourceWalk:
+    walk_problems: list[problems.Problem] = []
+    files = code_paths.iter_source_files(
+        root, suffixes, repo_root, walk_problems, stage=stage, generated_parent=generated_parent, visible=visible
+    )
+    return SourceWalk(
+        tuple(files),
+        tuple((rel, _stamp(repo_root / rel)) for rel in dict.fromkeys(_normalize_rel(rel) for rel in extras)),
+        tuple(problem.message for problem in walk_problems),
+    )
+
+
+def backend_walk(repo_root: Path, backend: BackendConfig, visible: AbstractSet[str]) -> SourceWalk:
+    """The walk of the backend package and of every file its model reads beside it."""
+    extras = _backend_extras(backend)
+    if backend.source == "capture":
+        from stack_intel import app_routes
+
+        # The table's digest reads every Python file under the root, not only the package.
+        extras += app_routes.fingerprint_files(repo_root, backend, visible)
+    package = repo_root / backend.root / backend.package.replace(".", "/")
+    return walk_sources(repo_root, package, code_paths.PY_SUFFIXES, extras, "fingerprint backend sources", visible)
+
+
+@dataclass(frozen=True)
+class RouteInputs:
+    """What the docs check's route rows are stored under, taken before a build
+    and compared after it: ``route_inputs_digest`` of a backend walk's files
+    (None when the walk failed or a source cannot be read), the walk's stamps,
+    and whether one of them was too recent to trust. Equal digests alone do not
+    show the build read those bytes: a file edited and put back while the model
+    was built has the same content and another stamp."""
+
+    digest: str | None
+    stamps: str
+    racy: bool
+
+    @classmethod
+    def of(cls, repo_root: Path, backend: BackendConfig, walk: SourceWalk, now: int) -> RouteInputs:
+        digest = None if walk.problems else route_inputs_digest(repo_root, backend, walk.files)
+        return cls(digest, walk.stamps(), bool(walk.racy_paths(repo_root, now)))
+
+
+def route_inputs(repo_root: Path, backend: BackendConfig, visible: AbstractSet[str], now: int) -> RouteInputs:
+    return RouteInputs.of(repo_root, backend, backend_walk(repo_root, backend, visible), now)
+
+
+def doc_di_rows(repo_root: Path, di: Mapping[str, Any]) -> tuple[Mapping[str, list], bool]:
+    """The four lists of ``di`` the docs check reads, as JSON gives them back, and
+    whether they may be stored: they have no diagnostic (one may be a failure that
+    clears) and do not name this checkout's absolute path."""
+    rows: Mapping[str, list] = {name: di[name] for name in _NO_DI}
+    try:
+        text = json.dumps(rows, allow_nan=False)
+    except TypeError, ValueError:
+        return rows, False
+    rows = json.loads(text)
+    if rows["diagnostics"] or any(json.dumps(str(root))[1:-1] in text for root in {repo_root, repo_root.resolve()}):
+        return rows, False
+    return rows, True
 
 
 def _doc_di_rows(value: Any) -> Mapping[str, list] | None:
@@ -1168,6 +1309,11 @@ class AnalysisRuntime:
     def _store(self) -> fact_store.FactStore:
         return self._given_store if self._given_store is not None else fact_store.shared(self.repo_root)
 
+    def _read_last(self, config: Config) -> bool:
+        """Whether ``config`` is what `config()` holds now. It keeps the parsed config while the bytes are
+        unchanged, so a result built after ``config`` was read used it, not a newer one read meanwhile."""
+        return self._config is not None and self._config.config is config
+
     def _config_digest(self) -> str:
         """The digest of the config `config()` last read; call `config()` first."""
         assert self._config is not None
@@ -1319,57 +1465,22 @@ class AnalysisRuntime:
 
     # ── Fingerprints ─────────────────────────────────────────────────────
 
-    def _extra_stamp(self, rel: str) -> FileStamp | None:
-        """None when the file cannot be stat'ed: the digest records it as absent,
-        so its appearance later changes the fingerprint."""
-        try:
-            return FileStamp.from_stat((self.repo_root / rel).stat())
-        except OSError:
-            return None
-
-    def _fingerprint(
-        self,
-        root: Path,
-        suffixes: tuple[str, ...],
-        extras: Iterable[str],
-        stage: str,
-        visible: AbstractSet[str],
-        generated_parent: Path | None = None,
-    ) -> _Fingerprint:
-        walk_problems: list[problems.Problem] = []
-        files = code_paths.iter_source_files(
-            root,
-            suffixes,
-            self.repo_root,
-            walk_problems,
-            stage=stage,
-            generated_parent=generated_parent,
-            visible=visible,
-        )
-        stamps = [(rel, self._extra_stamp(rel)) for rel in dict.fromkeys(_normalize_rel(rel) for rel in extras)]
-        extra = "\n".join(f"{rel}\0{stamp}" for rel, stamp in stamps)
-        now = self._clock()
-        racy_paths = tuple(
-            [f.path for f in files if code_paths.is_racy(f.stamp, now)]
-            + [self.repo_root / rel for rel, stamp in stamps if stamp is not None and code_paths.is_racy(stamp, now)]
-        )
+    def _fingerprint(self, walk: SourceWalk) -> _Fingerprint:
+        racy_paths = walk.racy_paths(self.repo_root, self._clock())
         racy = bool(racy_paths)
         digest = hashlib.sha256(usedforsecurity=False)
         # A config edit can change what the analyzers do with the same files.
         digest.update(self._config_digest().encode())
-        digest.update(code_paths.fingerprint(files).encode())
-        digest.update(extra.encode("utf-8", "surrogateescape"))
-        # A walk problem means files are missing from the digest; when it clears,
-        # the digest changes.
-        digest.update(repr(sorted(p.message for p in walk_problems)).encode("utf-8", "surrogateescape"))
+        digest.update(walk.stamps().encode())
         racy_digest = content_digest(racy_paths) if racy else None
         return _Fingerprint(
             digest.hexdigest(),
             racy,
-            tuple(files),
+            walk.files,
             racy_paths=racy_paths,
             racy_digest=racy_digest,
-            walk_failed=bool(walk_problems),
+            walk_failed=bool(walk.problems),
+            walk=walk,
         )
 
     def _backend_fingerprint(self, analyzer: str, config: Config, visible: AbstractSet[str]) -> _Fingerprint:
@@ -1385,13 +1496,7 @@ class AnalysisRuntime:
                     self.repo_root,
                     rel,
                 )
-            extras = _backend_extras(backend)
-            if backend.source == "capture":
-                from stack_intel import app_routes
-
-                # The table's digest reads every Python file under the root, not only the package.
-                extras += app_routes.fingerprint_files(self.repo_root, backend, visible)
-            return self._fingerprint(package, code_paths.PY_SUFFIXES, extras, "fingerprint backend sources", visible)
+            return self._fingerprint(backend_walk(self.repo_root, backend, visible))
 
     def _frontend_fingerprint(self, analyzer: str, config: Config, visible: AbstractSet[str]) -> _Fingerprint:
         frontend = config.require_frontend()
@@ -1399,7 +1504,8 @@ class AnalysisRuntime:
         with self._step(analyzer, STEP_WALK_FRONTEND):
             if not root.is_dir():
                 return _Fingerprint(f"missing:{self._config_digest()}", False, (), present=False)
-            return self._fingerprint(
+            walk = walk_sources(
+                self.repo_root,
                 root,
                 code_paths.TS_SUFFIXES,
                 # package.json `imports` and `type` change module resolution.
@@ -1410,6 +1516,7 @@ class AnalysisRuntime:
                 # The same walk the routes scan does, so build output is never scanned.
                 generated_parent=root,
             )
+            return self._fingerprint(walk)
 
     def _scan_configs_settled(self) -> bool:
         configs = self._scan_configs
@@ -2120,19 +2227,22 @@ class AnalysisRuntime:
             if inputs is not None:
                 read = getattr(index, "last_read", None)
                 self._kept_report = (
-                    None if read is None else _KeptReport.of(result, inputs, files, probes, read, self._clock())
+                    None
+                    if read is None or not self._read_last(config)
+                    else _KeptReport.of(result, inputs, files, probes, read, self._clock())
                 )
             return result
 
     def _doc_di(self, config: Config, visible: AbstractSet[str]) -> Mapping[str, list]:
         """The four lists of the DI result that the docs check reads (`_NO_DI`'s keys).
 
-        They are kept in the fact store under `_route_inputs_digest`, so a
+        They are kept in the fact store under `RouteInputs`' digest, so a
         process that finds them there never builds the backend model. Every
         caller gets them as JSON gives them back, whether they were just built
         or read from the store. A result is stored only when it has no
         diagnostic (one may be a failure that clears), does not name this
         checkout's absolute path, and no source changed while it was built."""
+        backend = config.require_backend()
         key = self._backend_fingerprint("di_map", config, visible)
         in_memory = (
             self._di is not None
@@ -2140,28 +2250,29 @@ class AnalysisRuntime:
             and self._model_key is not None
             and settled(self._model_key, key)
         )
-        digest = None if in_memory else self._route_inputs_digest(config.require_backend(), key)
-        if digest is not None:
-            stored = _doc_di_rows(self._store.get(DOC_DI_ROWS, digest))
+        before = (
+            None if in_memory or key.walk is None else RouteInputs.of(self.repo_root, backend, key.walk, self._clock())
+        )
+        if before is not None and before.digest is not None:
+            stored = _doc_di_rows(self._store.get(DOC_DI_ROWS, before.digest))
             if stored is not None:
                 return stored
         di = self._get_di(visible)
         if self._doc_di_from is not None and self._doc_di_from[0] is di:
             return self._doc_di_from[1]
-        rows: Mapping[str, list] = {name: di[name] for name in _NO_DI}
-        try:
-            text = json.dumps(rows, allow_nan=False)
-        except TypeError, ValueError:
-            return rows
-        rows = json.loads(text)
+        rows, storable = doc_di_rows(self.repo_root, di)
         self._doc_di_from = (di, rows)
-        if digest is None or rows["diagnostics"] or key.racy:
+        if before is None or before.digest is None or not storable or before.racy:
             return rows
-        if any(json.dumps(str(root))[1:-1] in text for root in {self.repo_root, self.repo_root.resolve()}):
-            return rows
+        # The key's digest holds the config: the build reads it again and may have met a newer one.
         after = self._backend_fingerprint("di_map", config, visible)
-        if after.digest == key.digest and self._route_inputs_digest(config.require_backend(), after) == digest:
-            self._store.put(DOC_DI_ROWS, digest, rows)
+        if (
+            self._read_last(config)
+            and after.digest == key.digest
+            and after.walk is not None
+            and RouteInputs.of(self.repo_root, backend, after.walk, self._clock()) == before
+        ):
+            self._store.put(DOC_DI_ROWS, before.digest, rows)
         return rows
 
     def _captured_doc_di(self, config: Config, files: RepoFiles) -> Mapping[str, list]:
@@ -2182,25 +2293,27 @@ class AnalysisRuntime:
             "analysis_limitations": [dict(problem.as_limitation()) for problem in captured.limitations],
         }
 
-    def _route_inputs_digest(self, backend: BackendConfig, key: _Fingerprint) -> str | None:
-        """A digest of everything the backend model is built from, by content:
-        the ``[backend]`` table and, with its path, every source file of the
-        package (``key.files``: the git-visible ones, tracked or not) and
-        every file of `_backend_extras` as the model reads it (`_extra_state`). A new router file, a rename or an edit changes it. None
-        when the walk failed or a source cannot be read: then nothing is known
-        to describe the result."""
-        if key.walk_failed:
-            return None
-        digest = hashlib.sha256(usedforsecurity=False)
-        digest.update(repr(backend).encode("utf-8", "surrogateescape"))
-        for file in key.files:
-            content = _file_digest(file.path)
-            if content is None:
-                return None
-            digest.update(f"\0{file.rel}\0{content}".encode("utf-8", "surrogateescape"))
-        for rel in _backend_extras(backend):
-            digest.update(f"\0\0{rel}\0{_extra_state(self.repo_root, rel)}".encode("utf-8", "surrogateescape"))
-        return digest.hexdigest()
+    def build_backend_at(self, backend: BackendConfig, root: Path, visible: AbstractSet[str]) -> Any:
+        """The backend model of a copy of this checkout written at ``root`` (``doc_impact_facts.base_routes``
+        writes the base commit's), on this runtime's builder where it has one, so a module with the same
+        name, package flag and bytes as the work tree's is not parsed or analyzed again."""
+        with self._lock:
+            builds = self.analyzers.build_backend_model
+            if isinstance(builds, _BackendBuilds):
+                return builds.build_at(self.repo_root, backend, root, visible)
+        from stack_intel import router_graph
+
+        return router_graph.build_backend_model(
+            root / backend.root,
+            backend.package,
+            backend.app,
+            root,
+            lock=backend.lock,
+            library=backend.capture.file if backend.capture is not None else None,
+            visible=visible,
+            python_version_file=backend.python_version_file,
+            store=self._store,
+        )
 
     def _report_inputs(self, config: Config, files: RepoFiles) -> _ReportInputs:
         extras: list[str] = []
@@ -2322,6 +2435,8 @@ class AnalysisRuntime:
             self._scan_configs = None
             self._routes_frontend = None
             self._helper_failures.clear()
+            if isinstance(self.analyzers.build_backend_model, _BackendBuilds):
+                self.analyzers.build_backend_model.clear()
             if self._facts is not None:
                 self._facts.clear()
             self._symbols = self._symbols_config = None
