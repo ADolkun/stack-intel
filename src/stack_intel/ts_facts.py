@@ -543,7 +543,7 @@ class FactsCache:
     def stats(self) -> dict[str, int | float | None]:
         with self._lock:
             return {
-                "entries": len(self._entries) + len(self._rows),
+                "entries": len(self._entries.keys() | self._rows.keys()),
                 "hits": self._hits,
                 "misses": self._misses,
                 "helper_runs": self._helper_runs,

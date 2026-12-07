@@ -7,9 +7,6 @@ repository. A reader accepts a row exactly when the store's typed decoder
 (``fact_store.decoder``) accepts it, and gives what the typed path derives
 from the decoded value; any other row is None, which the caller treats as a
 miss. ``tests/test_doc_universe.py`` holds them to that on mutated rows.
-
-Imported only where the universe is built, so a hook that builds none does
-not load it.
 """
 
 from __future__ import annotations
