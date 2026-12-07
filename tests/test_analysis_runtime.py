@@ -1064,8 +1064,12 @@ def test_scaling_check_rejects_work_that_leaves_the_calling_thread() -> None:
         scaling_check.best_ratio(lambda _: time.sleep(0.03), 1, 2, repeats=2)
 
 
-def test_scaling_check_measures_an_over_bound_ratio_once_more_before_failing() -> None:
+def test_scaling_check_measures_an_over_bound_ratio_once_more_before_failing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import scaling_check
+
+    monkeypatch.setattr(scaling_check, "running_a_scaling_test", True)
 
     noisy = iter([3.4, 2.1])
     assert scaling_check._ratios(lambda: next(noisy), 3.0) == [3.4, 2.1], "a one-off spike is re-measured"
@@ -1073,6 +1077,16 @@ def test_scaling_check_measures_an_over_bound_ratio_once_more_before_failing() -
     assert scaling_check._ratios(lambda: next(steady), 3.0) == [4.0, 4.1], "a real regression fails"
     with pytest.raises(AssertionError, match=r"took \d+\.\d\dx, then \d+\.\d\dx as long"):
         scaling_check.assert_costs_like(2, 1, lambda _: None, max_ratio=0.0)
+
+
+def test_a_scaling_assertion_in_a_test_without_the_scaling_marker_fails_at_once() -> None:
+    import scaling_check
+
+    message = r"mark the test `@pytest\.mark\.scaling`, so CI runs it alone"
+    with pytest.raises(AssertionError, match=message):
+        scaling_check.assert_scales_linearly(lambda n: n, lambda _: None, 1)
+    with pytest.raises(AssertionError, match=message):
+        scaling_check.assert_costs_like(2, 1, lambda _: None, max_ratio=3.0)
 
 
 # ── Real analyzers, end to end ───────────────────────────────────────────

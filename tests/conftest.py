@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import NoReturn
 
 import pytest
+import scaling_check
 
 from stack_intel import code_paths, fact_store, git_history, provision, ts_bridge
 
@@ -62,6 +63,10 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     for item in items:
         if item.get_closest_marker("budget") is not None:
             item.add_marker(skip)
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    scaling_check.running_a_scaling_test = item.get_closest_marker("scaling") is not None
 
 
 @pytest.fixture(autouse=True)
