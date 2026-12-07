@@ -7,11 +7,10 @@ import signal
 import stat
 import subprocess
 import sys
-import time
-from contextlib import suppress
 from pathlib import Path
 
 import pytest
+from oracle_group import outlived
 
 _BETWEEN_FORK_AND_WAIT = """
 import signal, subprocess, sys, time
@@ -72,22 +71,6 @@ def _run_caller(*args: str, env: dict[str, str] | None = None) -> tuple[int, str
             caller.kill()
             caller.wait()
     return caller.returncode, stderr
-
-
-def outlived(group: int, child: int) -> bool:
-    """Whether ``child`` of the oracle's process ``group`` is still running 5 s on; if so, the group is
-    killed, but only while ``child`` is still in it: a pid that was freed may be an unrelated process's."""
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:
-            return False
-        time.sleep(0.05)
-    with suppress(ProcessLookupError, PermissionError):
-        if os.getpgid(child) == group:
-            os.killpg(group, signal.SIGKILL)
-    return True
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the fake interpreter is a shell script")

@@ -21,7 +21,7 @@ import test_verify
 from fixture_repo import BACKEND_ONLY_CONFIG, FRONTEND_ONLY_CONFIG, hermetic_git
 from library_fixture import checkout, lock_text
 from mcp_fixtures import write
-from test_oracle_spawn_signal import outlived
+from oracle_group import outlived
 from test_runtime_check import LEFTOVERS, assert_left_nothing
 
 from stack_intel import capture, cli, library_capture, runner, ts_bridge, verify
