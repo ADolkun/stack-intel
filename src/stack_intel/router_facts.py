@@ -1,0 +1,540 @@
+"""Per-module router facts kept by content, in memory and in the fact store, so
+a build re-parses and re-analyzes only the modules whose bytes it has not met.
+
+Two facts of a module depend on nothing but its name, its package flag and its
+bytes (under one interpreter and one version of this package, which the
+store's key holds): its import summary (``ModuleSummary``: what the import
+walk and the prefilter read) and its router analysis
+(``router_bases.ModuleAnalysis``). They are stored under the reader's name,
+the module's name and flag, and the SHA-256 of the bytes, without a path; a
+load attaches its own (``ContentModule``). Everything that depends on another
+module, the config, the lock, the library capture or the Python version file
+is computed again by every build.
+
+An analysis holds AST nodes. Each is written as its path of fields and indexes
+from the module's root and read back by following that path in the module's
+own tree, so no node identity crosses processes. Every value is checked
+against its declared type when it is written and when it is read, a node
+against its declared class; a row that does not decode, and a value that
+carries a problem (a problem names its file) or a node outside its module's
+tree, are a miss and never stored.
+
+``ModuleContents`` is one builder's modules by content. A module whose summary
+it holds is not parsed when it is loaded but on the first read of its tree,
+once for every load of the same bytes, under a lock: the graph keys nodes by
+``id()``, so a module that had two trees would lose them. If such a parse
+fails, the builder builds again without this cache (``failures``).
+"""
+
+from __future__ import annotations
+
+import ast
+import collections.abc
+import dataclasses
+import functools
+import json
+import threading
+import types
+import typing
+from collections.abc import Callable, Iterable
+from pathlib import Path
+from typing import Any, Literal
+
+from stack_intel import fact_store, router_bases
+from stack_intel.backend_model import ModuleRouterFacts, PyModule
+from stack_intel.code_paths import FileStamp, SourceFile
+from stack_intel.problems import Problem
+from stack_intel.py_sources import (
+    AttributeRead,
+    ImportRun,
+    ModuleScope,
+    may_import_lazily,
+    resolve_relative,
+)
+from stack_intel.router_bases import FunctionScope, ModuleAnalysis, PrefilterFacts
+
+SUMMARY = "router_facts.module_summary"
+ANALYSIS = "router_facts.module_analysis"
+
+
+@dataclasses.dataclass(frozen=True)
+class ModuleSummary:
+    """What the prefilter and the import walk read of a module, so a module the
+    graph never evaluates is never parsed: ``body`` is the number of top-level
+    statements; the import runs are kept for both values of ``lazy_modules``,
+    which the Python version file decides at each build."""
+
+    prefilter: PrefilterFacts
+    body: int
+    runs_lazy: tuple[ImportRun, ...]
+    runs_eager: tuple[ImportRun, ...]
+    may_import_lazily: bool
+    attribute_reads: tuple[AttributeRead, ...]
+    exports: tuple[str, ...] | None
+
+    def import_runs(self, lazy_modules: bool) -> tuple[ImportRun, ...]:
+        return self.runs_lazy if lazy_modules else self.runs_eager
+
+
+def summarize(mod: PyModule, scope: ModuleScope) -> ModuleSummary:
+    return ModuleSummary(
+        prefilter=router_bases.prefilter_facts(mod),
+        body=len(mod.tree.body),
+        runs_lazy=tuple(scope.import_targets(lazy_modules=True)),
+        runs_eager=tuple(scope.import_targets(lazy_modules=False)),
+        may_import_lazily=may_import_lazily(mod),
+        attribute_reads=tuple(scope.attribute_reads()),
+        exports=scope.exports(),
+    )
+
+
+def extractor(reader: str, name: str, is_package: bool) -> str:
+    return f"{reader} {name} {int(is_package)}"
+
+
+# ── Modules by content ───────────────────────────────────────────────────
+
+_Key = tuple[str, bool, str]
+
+
+class ModuleContent:
+    """One module's text under its name and package flag, and what is derived
+    from those alone. It holds no path and no stamp: every load of the same
+    bytes shares it, wherever the file is."""
+
+    def __init__(
+        self, owner: ModuleContents, key: _Key, text: str, tree: ast.Module | None, summary: ModuleSummary | None
+    ) -> None:
+        self.name, self.is_package, self.digest = key
+        self.text = text
+        self._owner = owner
+        self._tree = tree
+        self._lock = threading.RLock()
+        self._scope: ModuleScope | None = None
+        self.summary = summary
+        self._summarized = summary is not None
+        self.analysis: ModuleAnalysis | None = None
+
+    @property
+    def parsed(self) -> bool:
+        return self._tree is not None
+
+    @property
+    def tree(self) -> ast.Module:
+        tree = self._tree
+        if tree is not None:
+            return tree
+        with self._lock:
+            if self._tree is None:
+                try:
+                    self._tree = ast.parse(self.text)
+                except Exception:
+                    self._owner.failures += 1
+                    raise
+                self._owner.stats.parsed_lazily += 1
+            return self._tree
+
+    def scope(self) -> ModuleScope:
+        scope = self._scope
+        if scope is not None:
+            return scope
+        with self._lock:
+            if self._scope is None:
+                name, is_package = self.name, self.is_package
+                self._scope = ModuleScope(self, lambda level, target: resolve_relative(name, is_package, level, target))
+            return self._scope
+
+    def summarize(self, mod: ContentModule) -> ModuleSummary | None:
+        """The summary, computed on the first call when none was stored. One that
+        cannot be computed is None: its readers then ask the module itself."""
+        if self._summarized:
+            return self.summary
+        with self._lock:
+            if not self._summarized:
+                try:
+                    self.summary = summarize(mod, self.scope())
+                except Exception:  # noqa: BLE001 - the readers compute it without the summary
+                    self.summary = None
+                self._summarized = True
+                if self.summary is not None:
+                    self._owner.save(SUMMARY, self, ModuleSummary, self.summary)
+            return self.summary
+
+
+class ContentModule(PyModule):
+    """A ``PyModule`` whose tree is its content's, parsed on its first read."""
+
+    content: ModuleContent
+
+    def __init__(self, content: ModuleContent, path: Path, rel: str, stamp: FileStamp) -> None:
+        for name, value in (
+            ("name", content.name),
+            ("path", path),
+            ("rel", rel),
+            ("stamp", stamp),
+            ("text", content.text),
+            ("is_package", content.is_package),
+            ("content", content),
+        ):
+            object.__setattr__(self, name, value)
+
+    def __getattr__(self, name: str) -> Any:
+        if name != "tree":
+            raise AttributeError(name)
+        tree = self.content.tree
+        object.__setattr__(self, "tree", tree)
+        return tree
+
+    __eq__ = object.__eq__
+    __hash__ = object.__hash__
+
+
+@dataclasses.dataclass
+class Stats:
+    summaries_loaded: int = 0
+    analyses_loaded: int = 0
+    analyzed: int = 0
+    parsed_lazily: int = 0
+
+
+class ModuleContents:
+    """A builder's modules by (name, package flag, digest of the bytes), with
+    their stored facts read from and written to ``store``. Cleared with the
+    builder. ``failures`` counts parses that failed after the module was loaded
+    without one."""
+
+    def __init__(self, store: fact_store.FactStore) -> None:
+        self.store = store
+        self._by_key: dict[_Key, ModuleContent] = {}
+        self._lock = threading.Lock()
+        self.failures = 0
+        self.stats = Stats()
+
+    def usable(self) -> bool:
+        return self.store.state != "off"
+
+    def module(self, file: SourceFile, name: str, text: str, digest: str) -> PyModule:
+        key = (name, file.path.name == "__init__.py", digest)
+        content = self._by_key.get(key)
+        if content is None:
+            summary = self.load(SUMMARY, key, ModuleSummary)
+            tree = None
+            if summary is None:
+                tree = ast.parse(text, filename=file.rel)
+            else:
+                self.stats.summaries_loaded += 1
+            with self._lock:
+                content = self._by_key.setdefault(key, ModuleContent(self, key, text, tree, summary))
+        return ContentModule(content, file.path, file.rel, file.stamp)
+
+    def scope(self, mod: PyModule) -> ModuleScope | None:
+        return mod.content.scope() if isinstance(mod, ContentModule) else None
+
+    def retain(self, modules: Iterable[PyModule]) -> None:
+        """Keep only the contents of ``modules``."""
+        keep = {
+            (mod.content.name, mod.content.is_package, mod.content.digest)
+            for mod in modules
+            if isinstance(mod, ContentModule)
+        }
+        with self._lock:
+            self._by_key = {key: content for key, content in self._by_key.items() if key in keep}
+
+    def summary(self, mod: PyModule) -> ModuleSummary | None:
+        return mod.content.summarize(mod) if isinstance(mod, ContentModule) else None
+
+    def analysis(self, mod: ContentModule) -> ModuleAnalysis:
+        """The module's router analysis: kept in memory by content, else read from
+        the store, else computed and stored. One with problems names the module's
+        file, so it is neither kept nor stored."""
+        content = mod.content
+        if content.analysis is not None:
+            return content.analysis
+        found = self._load_analysis(content)
+        if found is None:
+            self.stats.analyzed += 1
+            found = router_bases.analyze(mod)
+            if found.facts.problems:
+                return found
+            self._save_analysis(content, found)
+        else:
+            self.stats.analyses_loaded += 1
+        with self._lock:
+            if content.analysis is None:
+                content.analysis = found
+            return content.analysis
+
+    # Rows ----------------------------------------------------------------
+
+    def load(self, reader: str, key: _Key, tp: Any) -> Any | None:
+        name, is_package, digest = key
+        data = self.store.get(extractor(reader, name, is_package), digest)
+        if data is None:
+            return None
+        try:
+            return fact_store.decoder(tp)(data)
+        except fact_store.DECODE_ERRORS:
+            return None
+
+    def save(self, reader: str, content: ModuleContent, tp: Any, value: Any) -> None:
+        if not self.usable():
+            return
+        try:
+            data = fact_store.encoder(tp)(value)
+        except fact_store.DECODE_ERRORS:
+            return
+        self.store.put(extractor(reader, content.name, content.is_package), content.digest, data)
+
+    def _load_analysis(self, content: ModuleContent) -> ModuleAnalysis | None:
+        data = self.store.get(extractor(ANALYSIS, content.name, content.is_package), content.digest)
+        if data is None:
+            return None
+        try:
+            tree = content.tree
+        except Exception:  # noqa: BLE001 - counted in `failures`: the builder starts again without the cache
+            return None
+        try:
+            facts, escape_args, scopes = _decode(_ANALYSIS, data, _Nodes(tree))
+        except _DECODE_ERRORS:
+            return None
+        names, functions = router_bases.module_defs(tree)
+        return ModuleAnalysis(facts, escape_args, names, functions, scopes)
+
+    def _save_analysis(self, content: ModuleContent, analysis: ModuleAnalysis) -> None:
+        if not self.usable():
+            return
+        try:
+            data = _encode(_ANALYSIS, (analysis.facts, analysis.escape_args, analysis.scopes), _Nodes(content.tree))
+        except _ENCODE_ERRORS:
+            return
+        self.store.put(extractor(ANALYSIS, content.name, content.is_package), content.digest, data)
+
+
+# ── Values with nodes ────────────────────────────────────────────────────
+
+
+class Unstorable(Exception):
+    """A value with no stored form: a problem, or a node not in its module's tree."""
+
+
+_ENCODE_ERRORS: tuple[type[Exception], ...] = (Unstorable, *fact_store.DECODE_ERRORS)
+_DECODE_ERRORS: tuple[type[Exception], ...] = (*fact_store.DECODE_ERRORS, AttributeError)
+
+_ANALYSIS = tuple[ModuleRouterFacts, dict[int, ast.expr], dict[str, FunctionScope]]
+
+
+class _Nodes:
+    """One module's tree, and the path of each of its nodes from the root."""
+
+    def __init__(self, tree: ast.Module) -> None:
+        self.tree = tree
+        self._paths: dict[int, tuple[str | int, ...]] | None = None
+
+    def path(self, node: ast.AST) -> list[str | int]:
+        if self._paths is None:
+            self._paths = _node_paths(self.tree)
+        path = self._paths.get(id(node))
+        if path is None or self.node(path) is not node:
+            raise Unstorable(f"a {type(node).__name__} outside the module's tree")
+        return list(path)
+
+    def node(self, path: Iterable[Any]) -> ast.AST:
+        at: Any = self.tree
+        for step in path:
+            if type(step) is str and isinstance(at, ast.AST) and step in at._fields:
+                at = getattr(at, step)
+            elif type(step) is int and type(at) is list and 0 <= step < len(at):
+                at = at[step]
+            else:
+                raise ValueError("a node path that leaves the tree")
+        if not isinstance(at, ast.AST):
+            raise ValueError("a node path that does not end at a node")
+        return at
+
+
+def _node_paths(tree: ast.Module) -> dict[int, tuple[str | int, ...]]:
+    out: dict[int, tuple[str | int, ...]] = {}
+    todo: list[tuple[ast.AST, tuple[str | int, ...]]] = [(tree, ())]
+    while todo:
+        node, path = todo.pop()
+        out.setdefault(id(node), path)
+        for field, value in ast.iter_fields(node):
+            if isinstance(value, ast.AST):
+                todo.append((value, (*path, field)))
+            elif isinstance(value, list):
+                todo.extend((item, (*path, field, k)) for k, item in enumerate(value) if isinstance(item, ast.AST))
+    return out
+
+
+_Encode = Callable[[Any, _Nodes], Any]
+_Decode = Callable[[Any, _Nodes], Any]
+
+
+def _encode(tp: Any, value: Any, nodes: _Nodes) -> Any:
+    return _codec(tp)[0](value, nodes)
+
+
+def _decode(tp: Any, data: Any, nodes: _Nodes) -> Any:
+    return _codec(tp)[1](data, nodes)
+
+
+def _exact(kind: type) -> tuple[_Encode, _Decode]:
+    def check(value: Any, _nodes: _Nodes) -> Any:
+        if type(value) is not kind:
+            raise TypeError(f"expected {kind.__name__}, got {type(value).__name__}")
+        return value
+
+    return check, check
+
+
+def _node_codec(classes: tuple[type, ...]) -> tuple[_Encode, _Decode]:
+    def encode(value: Any, nodes: _Nodes) -> Any:
+        if not isinstance(value, classes):
+            raise TypeError(f"expected a node, got {type(value).__name__}")
+        return nodes.path(value)
+
+    def decode(data: Any, nodes: _Nodes) -> Any:
+        if type(data) is not list:
+            raise TypeError("expected a node path")
+        node = nodes.node(data)
+        if not isinstance(node, classes):
+            raise TypeError(f"a node path that ends at a {type(node).__name__}")
+        return node
+
+    return encode, decode
+
+
+def _items(data: Any) -> list:
+    if type(data) is not list:
+        raise TypeError(f"expected a list, got {type(data).__name__}")
+    return data
+
+
+def _encode_problem(_value: Any, _nodes: _Nodes) -> Any:
+    raise Unstorable("a problem names its file")
+
+
+def _decode_problem(_data: Any, _nodes: _Nodes) -> Any:
+    raise ValueError("a stored problem")
+
+
+@functools.cache
+def _codec(tp: Any) -> tuple[_Encode, _Decode]:
+    """The encoder and decoder of a ``tp``, each checking every value it meets
+    against the type declared for it. Raises ``TypeError`` for a type without one."""
+    if isinstance(tp, type) and issubclass(tp, ast.AST):
+        return _node_codec((tp,))
+    if tp is None or tp is type(None):
+        return _exact(type(None))
+    if tp in (str, int, bool):
+        return _exact(tp)
+    if tp is Problem:
+        return _encode_problem, _decode_problem
+    origin, args = typing.get_origin(tp), typing.get_args(tp)
+    if origin is Literal:
+        allowed = frozenset(args)
+
+        def literal(value: Any, _nodes: _Nodes) -> Any:
+            if type(value) is not str or value not in allowed:
+                raise ValueError(f"{value!r} is not one of {sorted(allowed)}")
+            return value
+
+        return literal, literal
+    if origin in (typing.Union, types.UnionType):
+        if all(isinstance(arg, type) and issubclass(arg, ast.AST) for arg in args):
+            return _node_codec(args)
+        return _union([_codec(arg) for arg in args])
+    if origin is tuple and len(args) == 2 and args[1] is Ellipsis:
+        item_encode, item_decode = _codec(args[0])
+
+        def encode_items(value: Any, nodes: _Nodes) -> Any:
+            if type(value) is not tuple:
+                raise TypeError(f"expected a tuple, got {type(value).__name__}")
+            return [item_encode(item, nodes) for item in value]
+
+        return encode_items, lambda data, nodes: tuple(item_decode(item, nodes) for item in _items(data))
+    if origin is tuple:
+        parts = [_codec(arg) for arg in args]
+
+        def encode_fixed(value: Any, nodes: _Nodes) -> Any:
+            if type(value) is not tuple or len(value) != len(parts):
+                raise TypeError(f"expected a tuple of {len(parts)}")
+            return [encode(item, nodes) for (encode, _), item in zip(parts, value, strict=True)]
+
+        def decode_fixed(data: Any, nodes: _Nodes) -> Any:
+            items = _items(data)
+            if len(items) != len(parts):
+                raise ValueError(f"expected {len(parts)} items, got {len(items)}")
+            return tuple(decode(item, nodes) for (_, decode), item in zip(parts, items, strict=True))
+
+        return encode_fixed, decode_fixed
+    if origin is frozenset:
+        item_encode, item_decode = _codec(args[0])
+
+        def encode_set(value: Any, nodes: _Nodes) -> Any:
+            if type(value) is not frozenset:
+                raise TypeError(f"expected a frozenset, got {type(value).__name__}")
+            # Sorted, so that equal sets are equal rows.
+            return sorted((item_encode(item, nodes) for item in value), key=json.dumps)
+
+        return encode_set, lambda data, nodes: frozenset(item_decode(item, nodes) for item in _items(data))
+    if origin in (dict, collections.abc.Mapping):
+        (key_encode, key_decode), (value_encode, value_decode) = _codec(args[0]), _codec(args[1])
+
+        def encode_dict(value: Any, nodes: _Nodes) -> Any:
+            if type(value) is not dict:
+                raise TypeError(f"expected a dict, got {type(value).__name__}")
+            return [[key_encode(k, nodes), value_encode(v, nodes)] for k, v in value.items()]
+
+        def decode_dict(data: Any, nodes: _Nodes) -> Any:
+            out = {}
+            for pair in _items(data):
+                if type(pair) is not list or len(pair) != 2:
+                    raise ValueError("expected a [key, value] pair")
+                out[key_decode(pair[0], nodes)] = value_decode(pair[1], nodes)
+            return out
+
+        return encode_dict, decode_dict
+    if dataclasses.is_dataclass(tp) and isinstance(tp, type):
+        return _dataclass(tp)
+    raise TypeError(f"{tp!r} has no stored form")
+
+
+def _union(options: list[tuple[_Encode, _Decode]]) -> tuple[_Encode, _Decode]:
+    """A value is stored as ``[k, form]``, ``k`` the first option whose encoder takes it."""
+
+    def encode(value: Any, nodes: _Nodes) -> Any:
+        for k, (option, _) in enumerate(options):
+            try:
+                return [k, option(value, nodes)]
+            except _ENCODE_ERRORS:
+                continue
+        raise TypeError(f"no option of the union takes a {type(value).__name__}")
+
+    def decode(data: Any, nodes: _Nodes) -> Any:
+        items = _items(data)
+        if len(items) != 2 or type(items[0]) is not int or not 0 <= items[0] < len(options):
+            raise ValueError("expected [option, value]")
+        return options[items[0]][1](items[1], nodes)
+
+    return encode, decode
+
+
+def _dataclass(tp: type) -> tuple[_Encode, _Decode]:
+    if hasattr(tp, "__post_init__") or not all(field.init for field in dataclasses.fields(tp)):
+        raise TypeError(f"{tp.__name__} is not rebuilt from its fields alone")
+    hints = typing.get_type_hints(tp)
+    fields = [(field.name, *_codec(hints[field.name])) for field in dataclasses.fields(tp)]
+
+    def encode(value: Any, nodes: _Nodes) -> Any:
+        if type(value) is not tp:
+            raise TypeError(f"expected {tp.__name__}, got {type(value).__name__}")
+        return [field_encode(getattr(value, name), nodes) for name, field_encode, _ in fields]
+
+    def decode(data: Any, nodes: _Nodes) -> Any:
+        items = _items(data)
+        if len(items) != len(fields):
+            raise ValueError(f"{tp.__name__}: expected {len(fields)} fields, got {len(items)}")
+        return tp(*[field_decode(item, nodes) for (_, _, field_decode), item in zip(fields, items, strict=True)])
+
+    return encode, decode

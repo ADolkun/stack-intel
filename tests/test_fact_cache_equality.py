@@ -62,6 +62,8 @@ def test_the_fixture_has_findings_of_each_kind_and_stores_every_fact(checkout: C
         "code_words.plain_words",
         "code_words.python_words",
         "markdown_facts.doc_facts",
+        "router_facts.module_analysis",
+        "router_facts.module_summary",
         "symbol_resolve.index_python_file",
     }
 
@@ -95,15 +97,19 @@ def test_a_damaged_store_changes_nothing(checkout: Checkout) -> None:
 
 
 def test_rows_swapped_between_files_change_nothing(checkout: Checkout) -> None:
-    """One file's stored facts under another file's key: the checksum covers the key, so both are misses."""
+    """One file's stored facts under another file's key: the checksum covers the key, so both are misses.
+    Rows of one reader are swapped whatever its parameters (after a space: a module's name and flag)."""
     cold = checkout.check()
     fact_store.close_shared()
     db = sqlite3.connect(fact_store.default_path())
-    for (extractor,) in db.execute("SELECT DISTINCT extractor FROM facts").fetchall():
-        values = db.execute("SELECT content, value FROM facts WHERE extractor = ? ORDER BY content", (extractor,))
-        contents, texts = zip(*values.fetchall(), strict=True)
-        for content, text in zip(contents, texts[1:] + texts[:1], strict=True):
-            db.execute("UPDATE facts SET value = ? WHERE extractor = ? AND content = ?", (text, extractor, content))
+    for reader in stored_extractors():
+        values = db.execute(
+            "SELECT rowid, value FROM facts WHERE extractor = ? OR extractor LIKE ? ORDER BY content",
+            (reader, reader + " %"),
+        )
+        rowids, texts = zip(*values.fetchall(), strict=True)
+        for rowid, text in zip(rowids, texts[1:] + texts[:1], strict=True):
+            db.execute("UPDATE facts SET value = ? WHERE rowid = ?", (text, rowid))
     db.commit()
     db.close()
     assert checkout.check().out == cold.out

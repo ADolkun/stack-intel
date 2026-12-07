@@ -44,8 +44,10 @@ file would describe code the lock does not install. ``--check`` exit codes:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import sys
+import time
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
@@ -60,6 +62,7 @@ from stack_intel.library_view import LibraryView
 from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
+    from stack_intel.analysis_runtime import RouteInputs
     from stack_intel.backend_model import BackendModel
     from stack_intel.cli import Context
     from stack_intel.repo_files import RepoFiles
@@ -91,14 +94,20 @@ class Gaps:
     externals: tuple[str, ...]  # dotted names of installed callables the package uses as dependencies
 
 
-def _analyze(repo_root: Path, backend: BackendConfig, library: LibraryView | None) -> tuple[BackendModel, DiResult]:
-    from stack_intel import di_map, router_graph
+def _visible(repo_root: Path) -> AbstractSet[str]:
     from stack_intel.repo_files import RepoFilesError, list_repo_files
 
     try:
-        visible = list_repo_files(repo_root).files
+        return list_repo_files(repo_root).files
     except RepoFilesError as exc:
         raise CaptureError(str(exc)) from exc
+
+
+def _analyze(
+    repo_root: Path, backend: BackendConfig, library: LibraryView | None, visible: AbstractSet[str] | None = None
+) -> tuple[BackendModel, DiResult]:
+    from stack_intel import di_map, fact_store, router_graph
+
     model = router_graph.build_backend_model(
         repo_root / backend.root,
         backend.package,
@@ -106,8 +115,9 @@ def _analyze(repo_root: Path, backend: BackendConfig, library: LibraryView | Non
         repo_root,
         lock=backend.lock,
         library=library,
-        visible=visible,
+        visible=_visible(repo_root) if visible is None else visible,
         python_version_file=backend.python_version_file,
+        store=fact_store.shared(repo_root),
     )
     di = di_map.build_di(model)
     if di["diagnostics"]:
@@ -185,18 +195,31 @@ def _describe(identity: Identity) -> str:
             return f"dependency {identity[1]}"
 
 
-def stale_reasons(repo_root: Path, backend: BackendConfig, capture_config: CaptureConfig) -> list[str]:
+def stale_reasons(
+    repo_root: Path, backend: BackendConfig, capture_config: CaptureConfig, *, keep_routes: bool = False
+) -> list[str]:
     """Why the capture file needs refreshing, found without starting the app; empty when it is fresh.
 
     The file is applied as the analysis applies it, so whatever the analysis reports as
     stale is stale here. A gap the file has no entry for is stale unless the file records
-    it as unfilled, and so is an unfilled record that matches no gap."""
+    it as unfilled, and so is an unfilled record that matches no gap. With ``keep_routes``,
+    a fresh file leaves the model's route rows in the fact store (`_keep_route_rows`)."""
+    from stack_intel import analysis_runtime
+
+    visible: AbstractSet[str] | None = None
+    before: RouteInputs | None = None
+    if keep_routes:
+        with contextlib.suppress(CaptureError):
+            visible = _visible(repo_root)
+            # Taken before the file is read and compared after the build, so the rows
+            # are only kept for the inputs the model was built from.
+            before = analysis_runtime.route_inputs(repo_root, backend, visible, time.time_ns())
     view = library_view.read(repo_root, capture_config.file, app=backend.app, lock=backend.lock)
     if malformed := [problem.message for problem in view.problems if problem.is_diagnostic]:
         return malformed
     if view.capture is None and not view.problems:
         return [f"{capture_config.file} does not exist"]
-    model, di = _analyze(repo_root, backend, view)
+    model, di = _analyze(repo_root, backend, view, visible)
     reasons = [lim["message"] for lim in di["analysis_limitations"] if lim["kind"] == "library_capture_stale"]
     gaps = _gap_identities(_gaps(model, di))
     filled: set[Identity] = set()
@@ -214,7 +237,26 @@ def stale_reasons(repo_root: Path, backend: BackendConfig, capture_config: Captu
         f"{_describe(gap)} is recorded as not captured but is no longer a gap"
         for gap in sorted(unfilled - gaps, key=str)
     ]
+    if before is not None and visible is not None and not reasons:
+        _keep_route_rows(repo_root, backend, visible, before, di)
     return reasons
+
+
+def _keep_route_rows(
+    repo_root: Path, backend: BackendConfig, visible: AbstractSet[str], before: RouteInputs, di: DiResult
+) -> None:
+    """Store the rows the docs check reads from DI under the digest of the inputs, as the
+    docs check stores them (``analysis_runtime._doc_di``), so the next ``doc-check`` or
+    ``doc-impact`` finds them instead of building the model again. Not while a stamp is
+    racy, and only when the inputs are the same after the build as before it."""
+    from stack_intel import analysis_runtime, fact_store
+
+    rows, storable = analysis_runtime.doc_di_rows(repo_root, di)
+    if not storable or before.digest is None or before.racy:
+        return
+    if analysis_runtime.route_inputs(repo_root, backend, visible, time.time_ns()) != before:
+        return
+    fact_store.shared(repo_root).put(analysis_runtime.DOC_DI_ROWS, before.digest, rows)
 
 
 def _request(backend: BackendConfig, gaps: Gaps) -> dict[str, Any]:
@@ -584,7 +626,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
         return _run_app_routes(args, repo_root, backend, capture_config, context.config.display)
     try:
         if args.if_stale:
-            if not (reasons := stale_reasons(repo_root, backend, capture_config)):
+            if not (reasons := stale_reasons(repo_root, backend, capture_config, keep_routes=True)):
                 print(f"capture: {capture_config.file} is up to date (static check)")
                 return 0
             print(f"capture: {capture_config.file} is stale, starting the app:", file=sys.stderr)

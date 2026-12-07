@@ -38,8 +38,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple
 
+from stack_intel import fact_store, library_capture, library_view, py_escapes, router_bases, router_facts
 from stack_intel import include_model as include_models
-from stack_intel import library_capture, library_view, py_escapes, router_bases
 from stack_intel.backend_model import (
     NO_INCLUDE_MODEL,
     UNRESOLVED_PATH_PART,
@@ -75,9 +75,10 @@ from stack_intel.code_paths import PARSE_ERRORS
 from stack_intel.dependency_resolver import DependencyResolver
 from stack_intel.library_view import LibraryRoute, LibraryView
 from stack_intel.problems import Problem, declared_python_version, diagnostic, limitation, partition
-from stack_intel.py_sources import ImportRun, PySources, may_import_lazily
+from stack_intel.py_sources import AttributeRead, ImportRun, PySources, may_import_lazily
 from stack_intel.py_values import LocalFound, LocalLookup, ValueEvaluator, lambda_qualname, opaque_decorator
 from stack_intel.router_bases import ModuleAnalysis
+from stack_intel.router_facts import ModuleSummary
 
 STAGE = "build router graph"
 INF = float("inf")
@@ -571,11 +572,13 @@ class _Builder:
         *,
         prefilter: bool,
         prefilter_facts: Callable[[PyModule], router_bases.PrefilterFacts] = router_bases.prefilter_facts,
+        summary: Callable[[PyModule], ModuleSummary | None] = lambda _mod: None,
         include_model: IncludeModel = NO_INCLUDE_MODEL,
         library: LibraryView | None = None,
         lazy_modules: bool = True,
     ) -> None:
         self._prefilter = prefilter_facts
+        self._summary = summary
         self.sources = sources
         self.app_spec = app
         self.ev = ValueEvaluator(sources)
@@ -936,7 +939,7 @@ class _Builder:
         self._lazy_imports = {}
         self._lazy_bindings = {}
         self._reified = set()
-        self._any_lazy = any(may_import_lazily(mod) for mod in self.sources.modules.values())
+        self._any_lazy = any(self._may_import_lazily(mod) for mod in self.sources.modules.values())
         unused: list[tuple[str, str, ImportRun]] = []
         app_chain: list[_ImportItem] = [(t, None) for t in _module_chain(app_module)]
         counter = self._walk_imports(None, app_chain, started, unused, 0)
@@ -972,7 +975,7 @@ class _Builder:
                 if mod is not None and target not in started:
                     started.add(target)
                     self._first_import(top.module, target, run)
-                    stack.append(_ImportFrame(target, len(mod.tree.body), self._imports_by_index(target, unused)))
+                    stack.append(_ImportFrame(target, self._body_length(mod), self._imports_by_index(target, unused)))
                 continue
             if top.steps:
                 index, pos, items = top.steps.pop(0)
@@ -997,7 +1000,7 @@ class _Builder:
         the lazy import's modules, and the lazy bindings its own from-import reads."""
         bindings = self._lazy_bindings.get(item.module, {})
         if item.name == "*":
-            exports = self.sources.scope(item.module).exports() if self.sources.has_module(item.module) else None
+            exports = self._exports(item.module) if self.sources.has_module(item.module) else None
             names = [n for n in bindings if (n in exports if exports is not None else not n.startswith("_"))]
         else:
             names = [item.name] if item.name in bindings else []
@@ -1069,8 +1072,7 @@ class _Builder:
         an attribute read reaches. A lazy import nothing in its module reads at
         import goes to ``unused``."""
         by_index: dict[int, dict[tuple[int, int], list[_ImportItem]]] = {}
-        scope = self.sources.scope(module)
-        for run in scope.import_targets(lazy_modules=self._lazy_modules_apply):
+        for run in self._import_runs(module):
             targets = [t for dotted in run.modules for t in _module_chain(dotted)]
             if run.lazy == "unknown" and any(self.sources.module(t) is not None for t in targets):
                 self._unknown_lazy_modules(module, run)
@@ -1084,7 +1086,7 @@ class _Builder:
                 items += [_Reify(run.source, name, run) for name in run.names]
             by_index.setdefault(run.index, {}).setdefault(run.pos, []).extend(items)
         if self._any_lazy:
-            for read in scope.attribute_reads():
+            for read in self._attribute_reads(module):
                 trigger = ImportRun(read.index, (), read.conditional, read.line, pos=read.pos)
                 items = []
                 for root in read.modules:
@@ -1096,6 +1098,30 @@ class _Builder:
                             break
                 by_index.setdefault(read.index, {}).setdefault(read.pos, []).extend(items)
         return by_index
+
+    # What the walk reads of a module: from its summary when it has one, which spares the parse.
+
+    def _may_import_lazily(self, mod: PyModule) -> bool:
+        summary = self._summary(mod)
+        return summary.may_import_lazily if summary is not None else may_import_lazily(mod)
+
+    def _body_length(self, mod: PyModule) -> int:
+        summary = self._summary(mod)
+        return summary.body if summary is not None else len(mod.tree.body)
+
+    def _exports(self, module: str) -> tuple[str, ...] | None:
+        summary = self._summary(self.sources.modules[module])
+        return summary.exports if summary is not None else self.sources.scope(module).exports()
+
+    def _import_runs(self, module: str) -> Iterable[ImportRun]:
+        summary = self._summary(self.sources.modules[module])
+        if summary is not None:
+            return summary.import_runs(self._lazy_modules_apply)
+        return self.sources.scope(module).import_targets(lazy_modules=self._lazy_modules_apply)
+
+    def _attribute_reads(self, module: str) -> Iterable[AttributeRead]:
+        summary = self._summary(self.sources.modules[module])
+        return summary.attribute_reads if summary is not None else self.sources.scope(module).attribute_reads()
 
     def _unknown_lazy_modules(self, module: str, run: ImportRun) -> None:
         mod = self.sources.module(module)
@@ -3581,7 +3607,12 @@ def _parameter_for(fn: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call, a
 
 class BackendBuilder:
     """Builds ``BackendModel`` and keeps per-module router facts between builds,
-    so after a one-file edit only that file is re-parsed and re-analyzed."""
+    so after a one-file edit only that file is re-parsed and re-analyzed.
+
+    With a ``store`` the facts are kept by content (``router_facts``): in this
+    builder for every build, including one of another checkout (``build_at``),
+    and in the store for other processes. While the store cannot be used, a
+    build keeps them by module as it does without one."""
 
     def __init__(
         self,
@@ -3597,6 +3628,7 @@ class BackendBuilder:
         lock: str | None = None,
         library: str | LibraryView | None = None,
         python_version_file: str | None = None,
+        store: fact_store.FactStore | None = None,
     ) -> None:
         """``include_model``: how ``include_router`` treats routes added later;
         by default the one for the FastAPI version ``<repo_root>/<lock>``
@@ -3604,7 +3636,9 @@ class BackendBuilder:
         capture file (``library_view``), read on every build, or a view to
         apply instead; its entries fill the routers and dependencies installed
         code builds. ``python_version_file``: the backend's ``.python-version``,
-        read on every build; below 3.15 ``__lazy_modules__`` makes nothing lazy."""
+        read on every build; below 3.15 ``__lazy_modules__`` makes nothing lazy.
+        ``store``: the fact store of the repository being analyzed, which the
+        caller resolves against that repository's own root."""
         self.sources = sources or PySources(import_root, package, repo_root, clock=clock)
         self.app = app
         self.prefilter = prefilter
@@ -3613,10 +3647,15 @@ class BackendBuilder:
         self.lock = lock
         self.library = library
         self.python_version_file = python_version_file
+        self._clock = clock
+        self._contents = router_facts.ModuleContents(store) if store is not None else None
         self._cache: dict[str, tuple[PyModule, ModuleAnalysis]] = {}
         self._prefilter_cache: dict[str, tuple[PyModule, router_bases.PrefilterFacts]] = {}
 
     def _prefilter_facts(self, mod: PyModule) -> router_bases.PrefilterFacts:
+        summary = self._summary(mod)
+        if summary is not None:
+            return summary.prefilter
         cached = self._prefilter_cache.get(mod.name)
         if cached is not None and cached[0] is mod:
             return cached[1]
@@ -3624,17 +3663,70 @@ class BackendBuilder:
         self._prefilter_cache[mod.name] = (mod, found)
         return found
 
+    def _summary(self, mod: PyModule) -> ModuleSummary | None:
+        return self._contents.summary(mod) if self._contents is not None else None
+
     def _analyze(self, mod: PyModule) -> ModuleAnalysis:
         cached = self._cache.get(mod.name)
         if cached is not None and cached[0] is mod:
             return cached[1]
-        analysis = router_bases.analyze(mod)
+        if self._contents is not None and isinstance(mod, router_facts.ContentModule):
+            analysis = self._contents.analysis(mod)
+        else:
+            analysis = router_bases.analyze(mod)
         self._cache[mod.name] = (mod, analysis)
         return analysis
 
     def build(self, visible: AbstractSet[str] | None = None) -> BackendModel:
         """``visible``: the git-visible files the build may read (``PySources.load``)."""
-        sources = self.sources.load(visible)
+        model = self._build_shared(visible)
+        if self._contents is not None:
+            self._contents.retain(model.sources.modules.values())
+        return model
+
+    def build_at(self, import_root: Path, repo_root: Path, visible: AbstractSet[str] | None = None) -> BackendModel:
+        """The model of another checkout of the same package (a commit written out
+        under ``repo_root``), built as ``build`` builds this one: its lock, library
+        capture and version file are read there. A module with the same name, package
+        flag and bytes as one of this builder's is not parsed or analyzed again."""
+        other = BackendBuilder(
+            import_root,
+            self.sources.package,
+            self.app,
+            repo_root,
+            prefilter=self.prefilter,
+            clock=self._clock,
+            include_model=self.include_model,
+            lock=self.lock,
+            library=self.library,
+            python_version_file=self.python_version_file,
+        )
+        other._contents = self._contents
+        return other._build_shared(visible)
+
+    def _build_shared(self, visible: AbstractSet[str] | None) -> BackendModel:
+        contents = self._contents
+        if contents is None or not contents.usable():
+            return self._build(visible, None)
+        failures = contents.failures
+        try:
+            model = self._build(visible, contents)
+        except Exception:
+            if contents.failures == failures:
+                raise
+        else:
+            if contents.failures == failures:
+                return model
+        # A module loaded from its stored summary did not parse when it was read:
+        # build as without the store, which reports the module as such a load does.
+        self._contents = None
+        self.sources = PySources(self.sources.import_root, self.sources.package, self.repo_root, clock=self._clock)
+        self._cache = {}
+        self._prefilter_cache = {}
+        return self._build(visible, None)
+
+    def _build(self, visible: AbstractSet[str] | None, contents: router_facts.ModuleContents | None) -> BackendModel:
+        sources = self.sources.load(visible, contents)
         self._cache = {name: entry for name, entry in self._cache.items() if sources.modules.get(name) is entry[0]}
         model = self.include_model or include_models.read(self.repo_root, self.lock)
         view = (
@@ -3649,6 +3741,7 @@ class BackendBuilder:
             self.app,
             self._analyze,
             self._prefilter_facts,
+            self._summary,
             prefilter=self.prefilter,
             include_model=model,
             library=view,
@@ -3669,12 +3762,14 @@ def build_backend_model(
     library: str | LibraryView | None = None,
     visible: AbstractSet[str] | None = None,
     python_version_file: str | None = None,
+    store: fact_store.FactStore | None = None,
 ) -> BackendModel:
     """The router graph and live routes of ``app`` (``"pkg.main:app"``) in
     ``<import_root>/<package>``; file paths are relative to ``repo_root``.
     ``include_model`` defaults to the one ``<repo_root>/<lock>`` gives;
     ``library`` is the library capture file to apply, or a ``LibraryView``; ``visible``
-    limits the files read (``PySources.load``)."""
+    limits the files read (``PySources.load``); ``store`` keeps per-module facts
+    between processes (``BackendBuilder``)."""
     return BackendBuilder(
         import_root,
         package,
@@ -3686,6 +3781,7 @@ def build_backend_model(
         lock=lock,
         library=library,
         python_version_file=python_version_file,
+        store=store,
     ).build(visible)
 
 
@@ -3694,6 +3790,7 @@ def _build(
     app: str,
     analyze: Callable[[PyModule], ModuleAnalysis],
     prefilter_facts: Callable[[PyModule], router_bases.PrefilterFacts],
+    summary: Callable[[PyModule], ModuleSummary | None],
     *,
     prefilter: bool,
     include_model: IncludeModel,
@@ -3707,6 +3804,7 @@ def _build(
         analyze,
         prefilter=prefilter,
         prefilter_facts=prefilter_facts,
+        summary=summary,
         include_model=include_model,
         library=library,
         lazy_modules=lazy_modules,

@@ -55,8 +55,8 @@ from stack_intel.terminal import printable
 if TYPE_CHECKING:
     from stack_intel.analysis_runtime import DocReportResult
     from stack_intel.cli import Context
-    from stack_intel.config import Config
-    from stack_intel.doc_impact_facts import CodeDelta, Definition
+    from stack_intel.config import BackendConfig, Config
+    from stack_intel.doc_impact_facts import BuildAt, CodeDelta, Definition
     from stack_intel.ts_facts import FactsCache
 
 PROG = "doc-impact"
@@ -142,6 +142,11 @@ class Head(Protocol):
 
     def facts_cache(self) -> FactsCache: ...
 
+    def backend_at(self, backend: BackendConfig) -> BuildAt | None:
+        """How to build the backend of a copy of the checkout, reusing the work tree's analysis; None
+        to build it afresh."""
+        ...
+
 
 class RuntimeHead:
     """The head report from ``AnalysisRuntime``, imported and built when the first question needs it."""
@@ -166,6 +171,10 @@ class RuntimeHead:
 
     def facts_cache(self) -> FactsCache:
         return self.runtime.facts_cache()
+
+    def backend_at(self, backend: BackendConfig) -> BuildAt | None:
+        runtime = self.runtime
+        return lambda root, visible: runtime.build_backend_at(backend, root, visible)
 
 
 class Relevance:
@@ -932,7 +941,7 @@ class _Classifier:
             backend = self.analysis.config.backend
             captured = backend is not None and backend.source == "capture"
             found = (
-                base_routes(self.analysis.repo_root, backend, self._base)
+                base_routes(self.analysis.repo_root, backend, self._base, self.analysis.head.backend_at(backend))
                 if backend is not None and not captured
                 else None
             )
