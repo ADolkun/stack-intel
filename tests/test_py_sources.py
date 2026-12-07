@@ -940,6 +940,7 @@ def test_a_change_made_through_another_modules_import_is_found(tmp_path: Path) -
     assert not sources.changed_elsewhere("pkg.guards", "UNTOUCHED")
 
 
+@pytest.mark.scaling
 def test_finding_the_block_of_a_use_stays_linear_in_one_wrapped_module() -> None:
     """A module wrapped in one ``try:`` put every statement under one top-level
     index, and each use scanned all of them (2,000 uses took seconds)."""

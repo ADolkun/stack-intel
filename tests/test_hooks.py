@@ -420,7 +420,6 @@ def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(re
     fake.chmod(0o755)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
     event = "session-start"
-    started = time.monotonic()
     # As the documented command runs it: its `exit 0` hides the SIGKILL the run ends with.
     proc = subprocess.run(
         ["sh", "-c", f'"{sys.executable}" -m stack_intel.cli hook {event}; exit 0'],
@@ -430,10 +429,12 @@ def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(re
         timeout=30,
         check=False,
     )
-    elapsed = time.monotonic() - started
+    # Counted from the fake git's start, which comes after the deadline's, so the interpreter's start-up on a
+    # slow runner is not in it. The slack must stay under the run's own alarm, `ceil(GIVE_UP_S) + 2` s after the
+    # fork: a run that only the alarm ends would otherwise pass this bound.
+    since_git_started = time.time() - pids.stat().st_mtime
     assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
-    # The interpreter's start comes on top of the hook's own allowance.
-    assert elapsed < hooks.GIVE_UP_S[event] + hooks.GRACE_S + 1.0
+    assert since_git_started < hooks.GIVE_UP_S[event] + hooks.GRACE_S + 1.0
     started_pids = [int(line) for line in pids.read_text(encoding="utf-8").split()]
     assert len(started_pids) >= 2
     time.sleep(1.0)
@@ -547,14 +548,14 @@ def test_the_hooks_start_no_fsmonitor_daemon(repo: Path, how: str) -> None:
 
 
 @pytest.mark.skipif(os.name == "nt", reason="process groups")
-def test_a_hook_stuck_in_one_call_that_holds_the_gil_is_ended_silently(repo: Path) -> None:
+def test_a_hook_stuck_in_one_call_that_holds_the_gil_is_ended_silently(repo: Path, tmp_path: Path) -> None:
     # A backtracking regex holds the GIL for its whole match, so no thread of the run could end it.
+    began = tmp_path / "began"
     stuck = (
         "import re, sys; from stack_intel import cli, hooks; "
-        "hooks.respond = lambda *a, **k: re.match('(a*)*b', 'a' * 40); "
+        f"hooks.respond = lambda *a, **k: (open({str(began)!r}, 'w').close(), re.match('(a*)*b', 'a' * 40)); "
         "sys.exit(cli.main(['hook', 'session-start']))"
     )
-    started = time.monotonic()
     proc = subprocess.run(
         ["sh", "-c", f'"{sys.executable}" -c "{stuck}"; exit 0'],
         input=json.dumps(_payload(repo, "SessionStart")).encode(),
@@ -563,7 +564,9 @@ def test_a_hook_stuck_in_one_call_that_holds_the_gil_is_ended_silently(repo: Pat
         check=False,
     )
     assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
-    assert time.monotonic() - started < hooks.GIVE_UP_S["session-start"] + hooks.GRACE_S + 1.0
+    # Counted from the start of the stuck call, so the interpreter's start-up is not in it. The run's own
+    # alarm would end it 2 s after the deadline, which this bound excludes.
+    assert time.time() - began.stat().st_mtime < hooks.GIVE_UP_S["session-start"] + hooks.GRACE_S + 0.5
 
 
 def _gone(pid: int) -> bool:

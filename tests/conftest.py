@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import NoReturn
 
 import pytest
+import scaling_check
 
 from stack_intel import code_paths, fact_store, git_history, provision, ts_bridge
 
@@ -47,6 +48,10 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers", "budget: a wall-clock limit, which depends on the machine; runs only under `-m budget`"
     )
+    config.addinivalue_line(
+        "markers",
+        "scaling: compares two timings, which other workers' load skews; CI runs it alone, after the parallel run",
+    )
     if not hasattr(config, "workerinput"):  # xdist workers inherit the controller's environment
         _pin_real_runtime()
 
@@ -58,6 +63,14 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     for item in items:
         if item.get_closest_marker("budget") is not None:
             item.add_marker(skip)
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    scaling_check.running_a_scaling_test = item.get_closest_marker("scaling") is not None
+
+
+def pytest_runtest_teardown(item: pytest.Item) -> None:
+    scaling_check.running_a_scaling_test = False
 
 
 @pytest.fixture(autouse=True)
