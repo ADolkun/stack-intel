@@ -43,7 +43,7 @@ from stack_intel.doc_rules import FrontendPage
 from stack_intel.file_reads import read_regular_file
 from stack_intel.make_targets import MAKEFILE_NAMES, read_make_targets
 from stack_intel.package_manifest import ordered_scripts, package_manager_field
-from stack_intel.problems import Problem, hidden_under, may_hide_routes
+from stack_intel.problems import Problem, gap_text, hidden_under, listed, may_hide_routes
 from stack_intel.repo_files import RepoFiles
 from stack_intel.settings_class import COMPUTED, REQUIRED, SettingsClasses
 
@@ -56,7 +56,6 @@ _LOCKFILES = {
     "bun.lockb": "bun",
 }
 _PACKAGE_MANAGERS = frozenset({"npm", "pnpm", "yarn", "bun"})
-_REASONS_SHOWN = 3
 _CLASS_WITH_BASES = re.compile(rb"^[ \t]*class\s+\w+\s*\(\s*[^)\s]", re.MULTILINE)
 _CHARACTER_REFERENCE = re.compile(r"&(?=(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);)")
 
@@ -151,20 +150,6 @@ def _blocks(gap: Mapping[str, Any], prefix: str | None) -> bool:
     return prefix is None or named is None or _overlaps(prefix, named)
 
 
-def _listed(items: Sequence[str]) -> str:
-    more = f" and {len(items) - _REASONS_SHOWN} more" if len(items) > _REASONS_SHOWN else ""
-    return ", ".join(items[:_REASONS_SHOWN]) + more
-
-
-def gap_text(gaps: Sequence[Mapping[str, Any]]) -> str:
-    return _listed(
-        [
-            f"{gap.get('kind')} at {gap.get('file')}:{gap.get('line')}" if gap.get("line") else f"{gap.get('kind')}"
-            for gap in gaps
-        ]
-    )
-
-
 def routes(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
     prefix = given.get("prefix")
     if given.get("side", "backend") == "frontend":
@@ -215,7 +200,7 @@ def _pages(prefix: str | None, sources: Sources) -> str | Unavailable:
     gaps = sorted(_problem_text(problem) for problem in sources.page_problems) + sorted(sources.page_skipped)
     if gaps:
         return Unavailable(
-            f"the frontend's pages cannot all be listed ({_listed(gaps)}); fix them or narrow the region with prefix="
+            f"the frontend's pages cannot all be listed ({listed(gaps)}); fix them or narrow the region with prefix="
         )
     if not sources.pages_available:
         return Unavailable("the frontend's pages could not be read (see the limitation doc-check prints)")
@@ -385,7 +370,7 @@ def env(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
     unseen = list(dict.fromkeys(unseen))
     if unseen:
         return Unavailable(
-            f"the table would leave out reads it cannot name ({_listed(unseen)}); "
+            f"the table would leave out reads it cannot name ({listed(unseen)}); "
             "narrow the region with under=<directory>, or name the variable in a literal"
         )
     if not read_in:

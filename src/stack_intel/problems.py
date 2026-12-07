@@ -227,6 +227,24 @@ def may_hide_routes(gap: Mapping[str, Any]) -> bool:
     )
 
 
+REASONS_SHOWN = 3
+
+
+def listed(items: Sequence[str]) -> str:
+    """``items`` joined, at most ``REASONS_SHOWN`` of them, then how many more there are."""
+    more = f" and {len(items) - REASONS_SHOWN} more" if len(items) > REASONS_SHOWN else ""
+    return ", ".join(items[:REASONS_SHOWN]) + more
+
+
+def gap_text(gaps: Sequence[Mapping[str, Any]]) -> str:
+    return listed(
+        [
+            f"{gap.get('kind')} at {gap.get('file')}:{gap.get('line')}" if gap.get("line") else f"{gap.get('kind')}"
+            for gap in gaps
+        ]
+    )
+
+
 def hidden_under(gap: Mapping[str, Any]) -> str | None:
     """The path prefix the routes a gap may hide lie under, or None when it is not known."""
     named = gap.get("prefix") if gap.get("kind") in PREFIXED_KINDS else None

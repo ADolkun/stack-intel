@@ -330,14 +330,22 @@ def create_app():
 """
 
 
-def test_a_static_files_mount_at_the_root_leaves_unmatched_mentions_missing(repo: Path) -> None:
+def test_a_static_files_mount_at_the_root_leaves_get_and_head_mentions_unchecked_and_the_other_methods_missing(
+    repo: Path,
+) -> None:
     write(repo, "backend/pkg/server.py", SPA_SERVER)
-    write(repo, "docs/guide.md", GUIDE + "- `POST /api/nope` and `GET /api/nope`.\n")
+    mentions = ["POST /api/nope", "DELETE /api/nope", "WebSocket /ws/nope", "GET /api/nope", "HEAD /about"]
+    write(repo, "docs/guide.md", GUIDE + "".join(f"- `{text}` and `GET /favicon.ico`.\n" for text in mentions))
     capture_and_commit(repo)
     assert captured(repo)["mounts"] == [{"path": "", "app": "StaticFiles"}]
     verdicts = route_verdicts(repo)
-    assert verdicts["POST /api/nope"][0] == "missing"
-    assert verdicts["GET /api/nope"][0] == "missing"
+    detail = (
+        "the StaticFiles mount at / serves any file in its directory to GET and HEAD, and its files are not checked"
+    )
+    for text in ("GET /api/nope", "HEAD /about", "GET /favicon.ico"):
+        assert verdicts[text] == ("not_checked", detail), text
+    for text in ("POST /api/nope", "DELETE /api/nope", "WebSocket /ws/nope"):
+        assert verdicts[text][0] == "missing", text
     assert verdicts["GET /api/items"][0] == "ok"
 
 

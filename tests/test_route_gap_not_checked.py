@@ -88,14 +88,6 @@ def test_a_non_static_asgi_mount_covers_its_prefix_in_static_mode(tmp_path: Path
     assert verdict(tmp_path / "other", "GET /users", mount).status == "missing"
 
 
-def test_a_static_files_mount_still_leaves_a_mention_missing(tmp_path: Path) -> None:
-    for prefix in ("/assets", "", "/admin"):
-        found = verdict(
-            tmp_path / prefix.strip("/") / "s", "GET /admin/users", gap("asgi_mount", prefix, static_files=True)
-        )
-        assert found.status == "missing"
-
-
 def test_a_gap_without_a_prefix_covers_every_unmatched_mention(tmp_path: Path) -> None:
     for number, mention in enumerate(("GET /anything/at/all", "DELETE /health", "POST .../refund", "GET /api/zzz")):
         not_checked(verdict(tmp_path / str(number), mention, gap("opaque_router_call")), "opaque_router_call")
@@ -193,8 +185,8 @@ def test_a_captured_apps_mounts_keep_their_own_rule(tmp_path: Path) -> None:
         "under /admin, where the app mounts an application that is not a FastAPI app, whose routes are not captured",
     )
     assert verdict(tmp_path / "elsewhere", "GET /users", mount).status == "missing"
-    shadowed = verdict(tmp_path / "static", "GET /admin/users", {**mount, "static_files": True})
-    assert shadowed.status == "missing"
+    served = verdict(tmp_path / "static", "POST /admin/users", {**mount, "static_files": True})
+    assert served.status == "missing"
 
 
 def test_a_stale_capture_keeps_its_own_reason(tmp_path: Path) -> None:
@@ -232,5 +224,118 @@ def test_the_routes_region_and_a_mention_under_it_agree_on_which_gaps_hide_route
     row = gap(kind, prefix, **({"static_files": True} if static_files else {}))
     region_prefix = "/billing/invoices"
     blocked = _region_blocked(tmp_path, region_prefix, row)
-    checked = verdict(tmp_path, f"GET {region_prefix}/x", row)
+    checked = verdict(tmp_path, f"POST {region_prefix}/x", row)
     assert blocked == (checked.status == "not_checked"), (kind, static_files, prefix)
+
+
+# ── StaticFiles: GET and HEAD ────────────────────────────────────────────
+
+LEGACY_ROUTES = [
+    {"kind": "http", "file": "backend/app.py", "method": "POST", "path": "/orders", "handler": "make", "line": 1},
+    {"kind": "http", "file": "backend/app.py", "method": "GET", "path": "/items", "handler": "items", "line": 2},
+    {"kind": "http", "file": "backend/app.py", "method": "GET", "path": "/users/{id}", "handler": "user", "line": 3},
+]
+
+
+def static(prefix: str | None, **extra: Any) -> dict[str, Any]:
+    return gap("asgi_mount", prefix, static_files=True, **extra)
+
+
+def served_by_static(found: Reference, where: str) -> None:
+    assert (found.status, found.checked, found.target, found.defined_in) == ("not_checked", False, None, ())
+    assert found.detail == (
+        f"the StaticFiles mount at {where} serves any file in its directory to GET and HEAD, and its files are not checked"
+    )
+
+
+def test_get_head_and_bare_mentions_under_a_static_files_mount_are_not_checked(tmp_path: Path) -> None:
+    mount = static("/static")
+    served_by_static(verdict(tmp_path / "get", "GET /static/app.css", mount), "/static")
+    served_by_static(verdict(tmp_path / "head", "HEAD /static/app.css", mount), "/static")
+    served_by_static(
+        verdict(tmp_path / "bare", "/appointments/files/app.css", static("/appointments/files")), "/appointments/files"
+    )
+    for number, mention in enumerate(("POST /static/app.css", "GET /staticx/app.css", "GET /api/nope", "GET /static")):
+        found = verdict(tmp_path / f"stay{number}", mention, mount)
+        expected = "not_checked" if mention == "GET /static" else "missing"
+        assert found.status == expected, mention
+
+
+def test_a_root_static_files_mount_leaves_every_method_but_get_and_head_failing(tmp_path: Path) -> None:
+    root = static("")
+    for number, mention in enumerate(("GET /api/nope", "HEAD /about", "GET /favicon.ico")):
+        served_by_static(verdict(tmp_path / str(number), mention, root), "/")
+    for number, mention in enumerate(("POST /api/nope", "DELETE /api/nope", "WebSocket /ws/nope")):
+        assert verdict(tmp_path / f"no{number}", mention, root).status == "missing", mention
+    assert verdict(tmp_path / "ok", "GET /health", root).status == "ok"
+
+
+def test_a_static_files_mount_frees_a_get_that_another_method_or_a_word_in_a_parameter_would_fail(
+    tmp_path: Path,
+) -> None:
+    root = static("/")
+    assert verdict(tmp_path / "a", "GET /api/orders", routes=LEGACY_ROUTES).status == "method_differs"
+    served_by_static(verdict(tmp_path / "b", "GET /api/orders", root, routes=LEGACY_ROUTES), "/")
+    assert verdict(tmp_path / "c", "POST /api/items", root, routes=LEGACY_ROUTES).status == "method_differs"
+    assert verdict(tmp_path / "d", "GET /users/compare", routes=LEGACY_ROUTES).status == "weak_param"
+    served_by_static(verdict(tmp_path / "e", "GET /users/compare", root, routes=LEGACY_ROUTES), "/")
+
+
+def test_a_static_files_mount_whose_path_is_not_known_covers_every_get_and_names_its_call(tmp_path: Path) -> None:
+    unknown = static(None, file="backend/main.py", line=12)
+    served_by_static(verdict(tmp_path, "GET /anything/at/all", unknown), "backend/main.py:12")
+    assert verdict(tmp_path / "post", "POST /anything/at/all", unknown).status == "missing"
+
+
+def test_a_tail_a_wildcard_and_a_configured_prefix_are_read_against_a_static_files_mount(tmp_path: Path) -> None:
+    served_by_static(verdict(tmp_path, "GET .../app.css", static("/assets")), "/assets")
+    assert verdict(tmp_path / "post", "POST .../nope", static("/assets")).status == "missing"
+    served_by_static(verdict(tmp_path / "wild", "GET /chat/*", static("/chat/assets")), "/chat/assets")
+    served_by_static(verdict(tmp_path / "prefix", "GET /static/app.css", static("/api/static")), "/api/static")
+    assert verdict(tmp_path / "above", "GET /chat", static("/chat/assets")).status == "missing"
+
+
+def test_another_gap_covers_a_mention_before_a_static_files_mount_does(tmp_path: Path) -> None:
+    both = (gap("opaque_router_call"), static(""))
+    get = verdict(tmp_path / "get", "GET /zzz", *both)
+    not_checked(get, "opaque_router_call")
+    not_checked(verdict(tmp_path / "post", "POST /zzz", *both), "opaque_router_call")
+
+
+def test_a_catch_all_route_and_a_stale_capture_decide_before_a_static_files_mount(tmp_path: Path) -> None:
+    routes = [*ROUTES, CATCH_ALL]
+    served = verdict(tmp_path / "all", "GET /zzz", static(""), routes=routes)
+    assert served.detail is not None and served.detail.startswith("served only by the catch-all GET")
+    word = verdict(tmp_path / "word", "GET /articles/camo-types", static(""), routes=routes)
+    assert word.detail is not None and word.detail.startswith("served by the catch-all GET")
+    stale = gap(
+        ROUTES_CAPTURE_STALE, stage=app_routes.STAGE, file=None, line=None, message="the table is old: recapture"
+    )
+    found = verdict(tmp_path / "stale", "GET /zzz", static("", stage=app_routes.STAGE), stale)
+    assert (found.status, found.detail) == ("not_checked", "the table is old: recapture")
+
+
+# ── unmounted and ambiguous ──────────────────────────────────────────────
+
+TAILS = [
+    {"kind": "http", "file": "backend/app.py", "method": "GET", "path": "/a/run", "handler": "a", "line": 1},
+    {"kind": "http", "file": "backend/app.py", "method": "GET", "path": "/b/run", "handler": "b", "line": 2},
+]
+
+
+def test_a_router_that_is_not_mounted_is_not_checked_under_a_covering_gap(tmp_path: Path) -> None:
+    assert verdict(tmp_path, "GET /legacy/thing").status == "unmounted"
+    not_checked(verdict(tmp_path / "under", "GET /legacy/thing", gap(prefix="/legacy")), "unresolved_include")
+    not_checked(verdict(tmp_path / "all", "GET /legacy/thing", gap("opaque_router_call")))
+    assert verdict(tmp_path / "elsewhere", "GET /legacy/thing", gap(prefix="/billing")).status == "unmounted"
+    assert verdict(tmp_path / "kept", "GET /legacy/thing", gap("mount_shadows_route")).status == "unmounted"
+
+
+def test_a_router_that_is_not_mounted_stays_failing_under_a_static_files_mount(tmp_path: Path) -> None:
+    assert verdict(tmp_path, "GET /legacy/thing", static("")).status == "unmounted"
+
+
+def test_an_ambiguous_tail_stays_failing_under_a_gap_and_a_static_files_mount(tmp_path: Path) -> None:
+    assert verdict(tmp_path / "plain", "GET .../run", routes=TAILS).status == "ambiguous"
+    assert verdict(tmp_path / "gap", "GET .../run", gap("opaque_router_call"), routes=TAILS).status == "ambiguous"
+    assert verdict(tmp_path / "static", "GET .../run", static(""), routes=TAILS).status == "ambiguous"

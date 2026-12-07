@@ -43,7 +43,6 @@ from stack_intel.doc_claims import (
 )
 from stack_intel.doc_commands import PACKAGE_MANIFEST, PACKAGE_RUNNERS, UNKNOWN_DIR, CommandMention, command_directories
 from stack_intel.doc_context import other_repository
-from stack_intel.doc_generate import gap_text
 from stack_intel.doc_history import history_context, is_adr
 from stack_intel.doc_report import Reference, RouteRow, SymbolRow
 from stack_intel.doc_rules import (
@@ -106,7 +105,7 @@ from stack_intel.make_targets import MAKEFILE_NAMES, MakeTargets, strip_dot_slas
 from stack_intel.markdown_facts import CodeSpan, DocFacts, FileClaim, Link, match_anchor
 from stack_intel.mise_tasks import MiseFile, config_file, config_owner, file_task_names, task_dir_entry
 from stack_intel.package_manifest import Workspaces
-from stack_intel.problems import hidden_under
+from stack_intel.problems import gap_text, hidden_under
 from stack_intel.repo_files import RepoFiles
 
 PYPROJECT = "pyproject.toml"
@@ -1156,8 +1155,11 @@ def _page_hit(
     return draft.set(status, detail)
 
 
-# A hidden route at the mention's path, with its method, would turn each of these into a pass.
-_HIDDEN_ROUTE_OVERTURNS = frozenset({"missing", "method_differs", "weak_param"})
+# A hidden route at the mention's path with its method would turn each of these into a pass, and a
+# hidden include could mount the router `unmounted` names.
+_HIDDEN_ROUTE_OVERTURNS = frozenset({"missing", "method_differs", "weak_param", "unmounted"})
+# What a catch-all that answers `GET` would turn into a pass (`_defer_to_catch_all`), and `missing`.
+_STATIC_FILES_SERVES = frozenset({"missing", "method_differs", "weak_param"})
 
 
 def _is_under_prefix(mention: Sequence[str], prefix: Sequence[str], glob: bool) -> bool:
@@ -1195,7 +1197,14 @@ class RouteResolver:
 
     ``gaps``: the route gaps of a static analysis that may hide a route (`problems.may_hide_routes`).
     A failing verdict that a hidden route at the mention's path could overturn is ``not_checked``
-    when a gap could serve that path: one whose prefix the path is under, or one with no known prefix."""
+    when a gap could serve that path: one whose prefix the path is under, or one with no known prefix.
+
+    ``static_mounts``: a ``(prefix, where)`` pair for each mount proven to be StaticFiles, in either
+    mode (``where`` names it in a detail). It adds no route, but serves any file in its directory to
+    ``GET`` and ``HEAD``, which no mode can list: a ``missing``, ``method_differs`` or ``weak_param``
+    mention with such a method (or none) that one covers is ``not_checked``. A mount covers a path
+    under its prefix, any path when its prefix is None, and every ``.../tail``. Any other method keeps
+    its failing status, since the mount answers 405 to it."""
 
     def __init__(
         self,
@@ -1204,10 +1213,12 @@ class RouteResolver:
         unknown: str | None = None,
         mounts: Sequence[str] = (),
         gaps: Sequence[Mapping[str, Any]] = (),
+        static_mounts: Sequence[tuple[str | None, str]] = (),
     ) -> None:
         self.ctx = ctx
         self.mounts = mounts
-        self.gaps = tuple((gap, hidden_under(gap)) for gap in gaps)
+        self.gaps = tuple((hidden_under(gap), gap) for gap in gaps)
+        self.static_mounts = tuple(static_mounts)
         self.unknown = unknown if ctx.config.backend_configured else "no [backend] table"
         self.gate_roots = ctx.gate_roots | declared_roots
         prefixes = ctx.config.route_prefixes
@@ -1256,11 +1267,7 @@ class RouteResolver:
                 "routes are not captured",
                 checked=False,
             )
-        if draft.status == "missing" and has_segment_glob(mention.path) and self._glob_could_fit(mention, tail):
-            # `/item*` may name `/items`, which is no route under `/item`.
-            draft.set("not_checked", "a route could start with the text before the wildcard", checked=False)
-        draft = self._defer_to_catch_all(draft, mention.method, mention.path)
-        if draft.status in _HIDDEN_ROUTE_OVERTURNS and (serving := self._serving_gaps(mention.path, tail)):
+        if draft.status in _HIDDEN_ROUTE_OVERTURNS and (serving := self._covering(self.gaps, mention.path, tail)):
             draft.target, draft.defined_in = None, ()
             draft.set(
                 "not_checked",
@@ -1268,6 +1275,19 @@ class RouteResolver:
                 '`[backend] source = "capture"` in .stack-intel/config.toml reads the routes from the running app',
                 checked=False,
             )
+        if draft.status == "missing" and has_segment_glob(mention.path) and self._glob_could_fit(mention, tail):
+            # `/item*` may name `/items`, which is no route under `/item`.
+            draft.set("not_checked", "a route could start with the text before the wildcard", checked=False)
+        draft = self._defer_to_catch_all(draft, mention.method, mention.path)
+        if self.static_mounts and draft.status in _STATIC_FILES_SERVES and methods_compatible(mention.method, "GET"):
+            if mounts := self._covering(self.static_mounts, mention.path, tail):
+                draft.target, draft.defined_in = None, ()
+                draft.set(
+                    "not_checked",
+                    f"the StaticFiles mount at {mounts[0]} serves any file in its directory to GET and HEAD, "
+                    "and its files are not checked",
+                    checked=False,
+                )
         if self.unknown is not None and draft.status != "frontend":
             draft.target, draft.defined_in = None, ()
             return draft.set("not_checked", self.unknown, checked=False)
@@ -1291,17 +1311,19 @@ class RouteResolver:
             None,
         )
 
-    def _serving_gaps(self, path: str, tail: str | None) -> list[Mapping[str, Any]]:
-        """The gaps whose hidden routes could serve ``path``, under the variants `_mount_of` reads.
-        A tail has no known root, so every gap could."""
+    def _covering[Served](
+        self, scopes: Sequence[tuple[str | None, Served]], path: str, tail: str | None
+    ) -> list[Served]:
+        """What of ``scopes`` (a path prefix or None, and what it holds) could serve ``path``, under the
+        variants `_mount_of` reads. A tail has no known root, so every scope could."""
         if tail is not None:
-            return [gap for gap, _ in self.gaps]
+            return [served for _, served in scopes]
         prefixes = self.ctx.config.route_prefixes
         variants = [mention_segments(variant) for variant in route_path_variants(path, prefixes)]
         glob = has_segment_glob(path)
         return [
-            gap
-            for gap, prefix in self.gaps
+            served
+            for prefix, served in scopes
             if prefix is None
             or any(_is_under_prefix(variant, mention_segments(prefix.rstrip("/")), glob) for variant in variants)
         ]
