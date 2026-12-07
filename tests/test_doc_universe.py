@@ -368,16 +368,17 @@ def test_a_racy_file_read_from_the_store_is_checked_by_its_bytes(
 ) -> None:
     store = store_at(tmp_path / "facts.sqlite")
     other = "def omega():\n    pass\n"
-    write(python_repo, {"spare.py": other})
-    universe(python_index(python_repo, store))
     path = python_repo / "pkg/a.py"
+    write(python_repo, {"pkg/a.py": other})
+    universe(python_index(python_repo, store))
     stamp = NOW - 1
-    path.write_text(other, encoding="utf-8")
     os.utime(path, ns=(stamp, stamp))
     now = [NOW]
     server = python_index(python_repo, store, clock=lambda: now[0])
     racy, words = universe(server)
     assert racy[0] == ("omega", 1) and "pkg/a.py" not in words
+    held = server._plain[code_paths.cache_key(path)]
+    assert held.racy and held.content_hash is not None
     reads = Reads(monkeypatch)
     # The same size and stamp with other bytes: only the content check can tell.
     path.write_text(other.replace("omega", "gamma"), encoding="utf-8")

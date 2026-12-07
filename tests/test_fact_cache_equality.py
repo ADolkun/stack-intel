@@ -35,7 +35,7 @@ from fact_cache_repo import (
     run_check,
 )
 from fixture_repo import hermetic_git
-from mcp_fixtures import CONFIG_FILE
+from mcp_fixtures import CONFIG_FILE, E2E_LAYOUT, config_toml
 
 from stack_intel import agent_card, analysis_runtime, doc_check, doc_regions, fact_store, repo_files, ts_bridge
 
@@ -928,6 +928,9 @@ def odd_changes(checkout: Checkout) -> dict[str, Callable[[Callable[[], None]], 
         checkout.write(RACY_TS, "export function racyGadget(): number {\n  return 1;\n}\n")
         keep_racy(checkout)
 
+    def narrow_the_doc_scope(between: Callable[[], None]) -> None:
+        checkout.write(CONFIG_FILE, config_toml(E2E_LAYOUT, scope=["docs/odd.md", "docs/a.md"]))
+
     def edit_a_frontend_declaration(between: Callable[[], None]) -> None:
         checkout.write("frontend/src/steady.ts", "export function steadyGadget(): number {\n  return 2;\n}\n")
 
@@ -940,6 +943,7 @@ def odd_changes(checkout: Checkout) -> dict[str, Callable[[Callable[[], None]], 
         "edit-then-revert": edit_then_revert,
         "same-bytes-at-another-path": same_bytes_at_another_path,
         "edit-the-racy-frontend-file": edit_the_racy_frontend_file,
+        "narrow-the-doc-scope": narrow_the_doc_scope,
         "edit-a-frontend-declaration": edit_a_frontend_declaration,
     }
 
@@ -953,6 +957,7 @@ ODD_CHANGES = [
     "edit-then-revert",
     "same-bytes-at-another-path",
     "edit-the-racy-frontend-file",
+    "narrow-the-doc-scope",
     "edit-a-frontend-declaration",
 ]
 
@@ -1002,7 +1007,12 @@ def test_a_server_gives_odd_files_the_uncached_report_too(odd: Checkout, name: s
         assert run_check(runtime).out == reference.out
 
         def between() -> None:
-            assert run_check(runtime).out == run_check(odd.runtime(store=False)).out
+            served = run_check(runtime).out
+            # Without `Checkout.process`, whose exit closes the shared store the server still uses.
+            with odd.monkeypatch.context() as patch:
+                patch.setattr(fact_store, "shared", lambda repo_root=None: fact_store.NO_STORE)
+                reference = run_check(odd.runtime(store=False)).out
+            assert served == reference
 
         odd_changes(odd)[name](between)
         after = run_check(runtime)
