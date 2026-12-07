@@ -152,7 +152,8 @@ def changes(checkout: Checkout) -> dict:
 
     return {
         "edit-router": (edit_router, ("docs/a.md", "route")),
-        "delete-router": (delete_router, ("docs/a.md", "route")),
+        # `main.py` still includes the deleted router, so the include is a gap and the mention is not_checked.
+        "delete-router": (delete_router, None),
         "add-untracked-router": (add_untracked_router, ("docs/b.md", "route")),
         "move-router": (move_router, ("docs/a.md", "path")),
         "move-router-and-import": (move_router_and_its_import, ("docs/a.md", "path")),
