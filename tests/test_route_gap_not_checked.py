@@ -3,7 +3,7 @@ analysis cannot see (an unresolved include, an opaque mount) could serve its pat
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -60,8 +60,9 @@ def verdict(
     diagnostics: Sequence[dict[str, Any]] = (),
     routes: list[dict[str, Any]] | None = None,
     cfg: DocRefsConfig | None = None,
+    files: Mapping[str, str] | None = None,
 ) -> Reference:
-    repo = make_repo(tmp_path / "repo", {**BASE_FILES, "docs/a.md": f"# A\n\n`{mention}`\n"})
+    repo = make_repo(tmp_path / "repo", {**BASE_FILES, **(files or {}), "docs/a.md": f"# A\n\n`{mention}`\n"})
     report = DocIndex(repo.repo_root).report(
         repo,
         ROUTES if routes is None else routes,
@@ -538,3 +539,33 @@ def test_a_gap_below_the_mentions_own_root_cannot_make_it_the_end_of_a_route(tmp
     not_checked(verdict(tmp_path / "param", "GET /zz/items", gap(prefix="/{tenant}/v1")))
     not_checked(verdict(tmp_path / "unknown", "GET /zz/items", gap(prefix=None)))
     not_checked(verdict(tmp_path / "under", "GET /zz/v1/items", gap(prefix="/zz/v1")))
+
+
+# ── A word in a page's parameter: a hidden route outranks the page ───────
+
+PAGE = {"frontend/app/docs3/[slug]/page.tsx": "export default function Page() { return null; }\n"}
+OTHER = [{**BILLING, "path": "/other"}]
+
+
+def test_a_word_that_only_a_page_takes_is_not_checked_under_a_gap_outside_the_prefix(tmp_path: Path) -> None:
+    plain = verdict(tmp_path / "plain", "/docs3/intro", routes=OTHER, files=PAGE)
+    assert (plain.status, plain.target) == ("weak_param", "/docs3/[slug]")
+    covered = verdict(tmp_path / "gap", "/docs3/intro", gap(prefix="/svc"), routes=OTHER, files=PAGE)
+    not_checked(covered, "unresolved_include")
+    mount = verdict(tmp_path / "mount", "/docs3/intro", captured_mount("/svc"), routes=OTHER, files=PAGE)
+    assert mount.status == "not_checked"
+    visible = [*OTHER, {**BILLING, "path": "/svc/docs3/intro"}]
+    assert verdict(tmp_path / "visible", "/docs3/intro", routes=visible, files=PAGE).status == "suffix"
+
+
+def test_a_word_that_only_a_page_takes_is_not_checked_when_a_hidden_route_could_continue_it(tmp_path: Path) -> None:
+    deep = gap(prefix="/docs3/intro/v1")
+    not_checked(verdict(tmp_path / "start", "/docs3/intro", deep, routes=OTHER, files=PAGE))
+    same_root = verdict(tmp_path / "root", "/docs3/intro", gap(prefix="/docs3/v1"), routes=OTHER, files=PAGE)
+    assert same_root.status == "weak_param"
+    not_checked(verdict(tmp_path / "under", "/docs3/intro", gap(prefix="/docs3"), routes=OTHER, files=PAGE))
+
+
+def test_a_page_marker_does_not_reach_the_report(tmp_path: Path) -> None:
+    found = verdict(tmp_path, "/docs3/intro", routes=OTHER, files=PAGE)
+    assert not hasattr(found, "page_decided")

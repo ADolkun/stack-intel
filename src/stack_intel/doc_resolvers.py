@@ -190,6 +190,8 @@ class Draft:
     fix: str | None = None
     # An `ambiguous` tail among literal live routes: a route that is not visible only adds a candidate.
     literal: bool = False
+    # A verdict that a frontend page decided: a route that is not visible could still outrank the page.
+    page_decided: bool = False
 
     def set(self, status: str, detail: str | None = None, *, checked: bool | None = None) -> Draft:
         self.status = status
@@ -1156,6 +1158,7 @@ def _page_hit(
     detail: str = "a frontend page, route handler or public file",
 ) -> Draft:
     page = min(pages, key=lambda p: (p.file, p.line))
+    draft.page_decided = True
     draft.target = page.display
     draft.defined_in = (f"{page.file}:{page.line}",)
     return draft.set(status, detail)
@@ -1169,7 +1172,7 @@ _HIDDEN_ROUTE_OVERTURNS = frozenset({"missing", "method_differs", "weak_param", 
 _STATIC_FILES_SERVES = frozenset({"missing", "method_differs", "weak_param"})
 # A route hidden outside the mention's path or its prefix can only win at the last stages of `match`
 # (the start or the end of a route), so only these verdicts can be overturned by one; a visible route
-# decided `weak_param` and `method_differs` at an earlier stage.
+# decided `weak_param` and `method_differs` at an earlier stage. A page decides `weak_param` after them.
 _OUTSIDE_PREFIX_OVERTURNS = frozenset({"missing", "unmounted", "ambiguous"})
 
 
@@ -1293,7 +1296,7 @@ class RouteResolver:
         if (self.mounts or self.gaps) and (
             draft.status in _HIDDEN_ROUTE_OVERTURNS or (draft.status == "ambiguous" and not draft.literal)
         ):
-            reach = self._reach(mention, tail, draft.status)
+            reach = self._reach(mention, tail, draft)
             if mounts := self._covering([(prefix, prefix) for prefix in self.mounts], reach, hidden=True):
                 draft.target, draft.defined_in = None, ()
                 draft.set(
@@ -1315,7 +1318,7 @@ class RouteResolver:
             draft.set("not_checked", "a route could start with the text before the wildcard", checked=False)
         draft = self._defer_to_catch_all(draft, mention.method, mention.path)
         if self.static_mounts and draft.status in _STATIC_FILES_SERVES and methods_compatible(mention.method, "GET"):
-            reach = reach or self._reach(mention, tail, draft.status)
+            reach = reach or self._reach(mention, tail, draft)
             if files := self._covering(self.static_mounts, reach, hidden=False):
                 draft.target, draft.defined_in = None, ()
                 draft.set(
@@ -1338,13 +1341,13 @@ class RouteResolver:
             return None
         return route_root(mention_segments(mention.path), prefixes)
 
-    def _reach(self, mention: RouteMention, tail: str | None, status: str) -> _Reach:
+    def _reach(self, mention: RouteMention, tail: str | None, draft: Draft) -> _Reach:
         if tail is not None:
             return _Reach(tail=True)
         prefixes = self.ctx.config.route_prefixes
         segments = mention_segments(mention.path)
         root = route_root(segments, prefixes)
-        outside = status in _OUTSIDE_PREFIX_OVERTURNS
+        outside = draft.status in _OUTSIDE_PREFIX_OVERTURNS or (draft.status == "weak_param" and draft.page_decided)
         return _Reach(
             variants=tuple(mention_segments(variant) for variant in route_path_variants(mention.path, prefixes)),
             segments=segments,
