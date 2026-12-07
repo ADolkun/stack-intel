@@ -217,6 +217,7 @@ def _column(lines: list[str], line: int, col_offset: int) -> int:
     return len(text.encode("utf-8", "surrogatepass")[:col_offset].decode("utf-8", "replace")) + 1
 
 
+# `for self.x in …`: a comprehension can hold one inside an expression, which the statement walk does not enter.
 _LOOP_RECEIVERS = re.compile(r"for\s*\(?\s*(\w+)\.")
 # Line breaks as ``ast`` counts them (``split_source_lines``).
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")

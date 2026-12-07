@@ -290,8 +290,8 @@ def limit(kind: str, message: str, file: str | None = None) -> dict[str, Any]:
 
 
 class BaseBlobs:
-    """What each changed path held at ``base``, read once: ``base`` is a commit, so the bytes cannot
-    change while a delta is built. None for an added path and for one git cannot read."""
+    """What each changed path held at ``base``, read once: ``base`` is a commit, or the index, which
+    nothing writes while a delta is built, so the bytes cannot change. None for an added path and for one git cannot read."""
 
     def __init__(self, repo_root: Path, base: str) -> None:
         self._repo_root = repo_root

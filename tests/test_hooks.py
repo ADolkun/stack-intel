@@ -920,12 +920,10 @@ def test_an_untracked_file_outside_a_sparse_checkout_leaves_the_hooks_working(re
     assert out is not None and out["decision"] == "block"
 
 
-# ── The worktree listing runs two git commands at once ──────────────────
-
-
-def _git_failing(monkeypatch: pytest.MonkeyPatch, outcomes: dict[str, Any]) -> list[str]:
-    """Make ``git_bytes`` answer ``diff`` and ``ls-files`` as ``outcomes`` says: an exception is raised,
-    anything else is the ``(code, output)`` pair to return. Returns the commands run, in the order they ended."""
+def _fake_git(monkeypatch: pytest.MonkeyPatch, outcomes: dict[str, Any]) -> list[str]:
+    """Make ``git_bytes`` answer the subcommands in ``outcomes`` instead of running them: an exception is
+    raised, a float is the seconds to sleep before answering ``(0, b"")``, and anything else is the
+    ``(code, output)`` pair to return. Returns the subcommands answered, in the order they ended."""
     from stack_intel import git_history
 
     ended: list[str] = []
@@ -969,14 +967,14 @@ def test_the_worktree_changes_list_modified_deleted_and_untracked_paths_in_git_o
 def test_the_worktree_changes_are_none_when_either_git_call_fails(
     failing: str, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _git_failing(monkeypatch, {failing: (128, b"")})
+    _fake_git(monkeypatch, {failing: (128, b"")})
     assert hooks._worktree_changes(repo) is None
 
 
 def test_the_worktree_changes_are_none_when_both_calls_fail_even_if_the_second_raises(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ended = _git_failing(monkeypatch, {"diff": (128, b""), "ls-files": RuntimeError("never asked for")})
+    ended = _fake_git(monkeypatch, {"diff": (128, b""), "ls-files": RuntimeError("never asked for")})
     assert hooks._worktree_changes(repo) is None
     assert sorted(ended) == ["diff", "ls-files"]
 
@@ -985,13 +983,13 @@ def test_the_worktree_changes_are_none_when_both_calls_fail_even_if_the_second_r
 def test_an_exception_in_either_worktree_call_surfaces_as_it_would_in_sequence(
     raising: str, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _git_failing(monkeypatch, {raising: RuntimeError("boom")})
+    _fake_git(monkeypatch, {raising: RuntimeError("boom")})
     with pytest.raises(RuntimeError, match="^boom$"):
         hooks._worktree_changes(repo)
 
 
 def test_both_worktree_calls_have_ended_when_the_listing_returns(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    ended = _git_failing(monkeypatch, {"diff": (128, b""), "ls-files": 0.3})
+    ended = _fake_git(monkeypatch, {"diff": (128, b""), "ls-files": 0.3})
     assert hooks._worktree_changes(repo) is None
     assert ended == ["diff", "ls-files"]
     assert [t.name for t in threading.enumerate() if t.name.startswith("ThreadPoolExecutor")] == []
@@ -1004,7 +1002,7 @@ def test_a_worktree_call_that_raises_in_its_worker_ends_the_hook_silently_with_e
     if event == "post-edit":
         start(repo)
     _put(repo, "docs/api.md", DOC + BROKEN_LINE)
-    _git_failing(monkeypatch, {"ls-files": RuntimeError("boom")})
+    _fake_git(monkeypatch, {"ls-files": RuntimeError("boom")})
     monkeypatch.setattr(hooks, "_watch", lambda seconds, work: work())
     stdin = json.dumps(_payload(repo, "PostToolUse", tool_input={"file_path": str(repo / "docs/api.md")}))
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin.encode())))
@@ -1065,9 +1063,6 @@ def test_a_git_hung_in_the_worker_of_the_worktree_listing_ends_with_the_group(
     while not all(_gone(pid) for pid in started) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert [pid for pid in started if not _gone(pid)] == []
-
-
-# ── What a code edit imports ────────────────────────────────────────────
 
 
 def test_a_post_edit_of_a_code_file_loads_neither_the_symbol_index_nor_the_backend_model(repo: Path) -> None:
