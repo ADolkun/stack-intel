@@ -146,7 +146,7 @@ def test_two_regions_and_a_broken_one_between_them() -> None:
         (
             f"{BEGIN}\na\n<!-- stack-intel:end agents now -->\n",
             3,
-            "end marker takes only the kind",
+            "takes only the kind",
             "write `<!-- stack-intel:end agents -->`",
         ),
     ],

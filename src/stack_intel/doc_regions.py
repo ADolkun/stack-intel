@@ -296,7 +296,8 @@ def find_regions(
                 if not broken:
                     report(
                         marker.line,
-                        f"a region starts inside the {opened.name!r} region opened at line {opened.line}; regions do not nest",
+                        f"a {marker.name!r} region starts inside the {opened.name!r} region opened at line {opened.line}; "
+                        "regions do not nest",
                         f"close the region at line {opened.line} with `<!-- {MARKER_PREFIX}end {opened.name} -->` first",
                     )
         else:
@@ -316,7 +317,7 @@ def find_regions(
             if marker.args and not broken:
                 report(
                     marker.line,
-                    "the end marker takes only the kind",
+                    f"the end marker for {marker.name!r} takes only the kind",
                     f"write `<!-- {MARKER_PREFIX}end {opened.name} -->`",
                 )
             if marker.name != opened.name and not broken:

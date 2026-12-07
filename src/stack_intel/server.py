@@ -16,9 +16,12 @@ Architecture notes:
   • Each cache is keyed by a fingerprint of the files it reads and of the
     config file, so results refresh themselves on file and config changes.
     Package code is imported once, so an edit to it, or a bump of the
-    consumer's `.stack-intel/requirements.txt`, needs a server restart; every
-    response warns when that happens (`analysis_runtime.CodeWatch`, fed by
-    `loaded_code`, which records the bytes each module was compiled from).
+    version the consumer pins, needs a server restart; every response warns
+    when that happens (`analysis_runtime.CodeWatch`, fed by `loaded_code`, which
+    records the bytes each module was compiled from). The pin is watched in
+    `.stack-intel/requirements.txt` and, when the server runs from a uv
+    project's virtual environment, in the `stack-intel` entry of that project's
+    `uv.lock` (`analysis_runtime.watched_pins`).
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ import functools
 import logging
 import os
 import posixpath
+import sys
 import typing
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -191,14 +195,15 @@ mcp = _StrictServer("stack-intel", instructions=agent_card.render_instructions(N
 runtime: AnalysisRuntime | None = None
 
 
-def configure(repo_root: Path, config_file: ConfigFile) -> AnalysisRuntime:
-    """The runtime the tools answer from, for ``repo_root`` and its config."""
+def configure(repo_root: Path, config_file: ConfigFile, prefix: Path = Path(sys.prefix)) -> AnalysisRuntime:
+    """The runtime the tools answer from, for ``repo_root`` and its config, started
+    from the virtual environment ``prefix`` (where its pin is watched)."""
     global runtime
     runtime = AnalysisRuntime(
         repo_root,
         config_file,
         analysis_runtime.watched_files(),
-        pin_files=[repo_root / analysis_runtime.PIN_REL],
+        pin_files=analysis_runtime.watched_pins(repo_root, prefix),
         find_toolchain=functools.partial(provision.find_toolchain, background=True),
         code_loaded_at_ns=loaded_code.LOADED_AT_NS,
         code_imported=loaded_code.IMPORTED,

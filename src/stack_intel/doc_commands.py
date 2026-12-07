@@ -24,6 +24,7 @@ it cannot name, an option it does not know, a variable the command sets.
 
 from __future__ import annotations
 
+import bisect
 import posixpath
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -117,14 +118,18 @@ def _unquote(token: str) -> str:
     return "".join(out)
 
 
-def _continues(line: str) -> bool:
-    """The line ends in an unescaped backslash: an odd run of them."""
-    return (len(line) - len(line.rstrip("\\"))) % 2 == 1
+def continues(line: str) -> bool:
+    """The line ends in an unescaped backslash, an odd run of them, that no
+    comment holds: in `make lint # build \\` the backslash is part of the comment."""
+    if (len(line) - len(line.rstrip("\\"))) % 2 == 0:
+        return False
+    last = [*_scan(line)][-1:]
+    return bool(last) and not isinstance(last[0], str) and last[0][2] == len(line)
 
 
 def _end_of_input(line: str) -> str:
     """A backslash that ends the input continues nothing, and bash drops it."""
-    return line[:-1] if _continues(line) else line
+    return line[:-1] if continues(line) else line
 
 
 def _repo_dir(raw: str) -> str | None:
@@ -211,7 +216,7 @@ def _scan(line: str) -> Iterator[tuple[str, int, int] | str]:
             else:
                 index += 1
             continue
-        if char == "#" and start is None:
+        if char == "#" and start is None and line[index - 1 : index] != "`":
             return
         if start is None:
             start = index
@@ -1330,8 +1335,9 @@ def _in_environment(mention: CommandMention, env: Mapping[str, str | None], list
 
 def _line_mentions(
     line: str, state: _LineState, *, fence: bool, created: Creations | None = None
-) -> list[CommandMention]:
-    out: list[CommandMention] = []
+) -> list[tuple[int, CommandMention]]:
+    """Each mention with the position in ``line`` where its command word starts."""
+    out: list[tuple[int, CommandMention]] = []
     if created is not None:
         created.add(line)
     for command in _commands(line, state):
@@ -1345,7 +1351,10 @@ def _line_mentions(
         mentions = parse(arguments, command.cwd, command.text_from(index))
         listing = fence and command.words[index] in ("make", "gmake") and len(mentions) > 1
         out.extend(
-            _after_creation(_in_environment(mention, {**state.env, **assigned}, listing), created)
+            (
+                command.spans[index][0],
+                _after_creation(_in_environment(mention, {**state.env, **assigned}, listing), created),
+            )
             for mention in mentions
         )
     return out
@@ -1371,20 +1380,26 @@ def command_directories(line: str) -> list[tuple[int, str | None]]:
 def command_mentions(text: str, created: Creations | None = None) -> list[CommandMention]:
     """Every script, target or task a code span runs. ``created`` holds what the
     commands before it may have made, and takes what this one may make."""
-    return _line_mentions(_end_of_input(text), _LineState(), fence=False, created=created)
+    return [mention for _, mention in _line_mentions(_end_of_input(text), _LineState(), fence=False, created=created)]
 
 
-def _joined(lines: Sequence[str]) -> Iterator[tuple[int, str]]:
-    """``(offset of the first line, line)`` with backslash-continued lines joined."""
+def _joined(lines: Sequence[str], *, prompted: bool = False) -> Iterator[tuple[int, str, list[int]]]:
+    """``(offset of the first line, line, breaks)`` with backslash-continued lines
+    joined; ``breaks`` holds the position in ``line`` where each continuation
+    line starts. With ``prompted``, a prompt line is never joined to the line
+    before it: that one is output, and its backslash continues nothing."""
     index = 0
     while index < len(lines):
         start = index
         line = lines[index]
-        while _continues(line) and index + 1 < len(lines):
+        breaks: list[int] = []
+        while continues(line) and index + 1 < len(lines) and not (prompted and _PROMPT_RE.match(lines[index + 1])):
             index += 1
-            line = line[:-1].rstrip() + " " + lines[index].lstrip()
+            line = line[:-1].rstrip() + " "
+            breaks.append(len(line))
+            line += lines[index].lstrip()
         index += 1
-        yield start, _end_of_input(line) if index == len(lines) else line
+        yield start, _end_of_input(line), breaks
 
 
 def fence_command_mentions(lines: Sequence[str], created: Creations | None = None) -> list[tuple[int, CommandMention]]:
@@ -1394,13 +1409,13 @@ def fence_command_mentions(lines: Sequence[str], created: Creations | None = Non
     the rest are output. A line after one that changed directory runs where
     the reader cannot tell. ``created`` is as for ``command_mentions``."""
     prompt = _PROMPT_RE
-    joined = list(_joined(lines))
-    prompted = any(prompt.match(line) for _, line in joined)
+    prompted = any(prompt.match(line) for line in lines)
+    joined = list(_joined(lines, prompted=prompted))
     out: list[tuple[int, CommandMention]] = []
     env: dict[str, str | None] = {}
     moved = False
     heredocs: list[str] = []
-    for offset, line in joined:
+    for offset, line, breaks in joined:
         if heredocs:
             if line.strip() == heredocs[0]:
                 heredocs.pop(0)
@@ -1410,8 +1425,12 @@ def fence_command_mentions(lines: Sequence[str], created: Creations | None = Non
             if match is None:
                 continue
             line = line[match.end() :]
+            breaks = [position - match.end() for position in breaks]
         heredocs = [match.group(2) for match in _HEREDOC_RE.finditer(line)]
         state = _LineState(cwd=_LOST if moved else None, env=env)
-        out.extend((offset, mention) for mention in _line_mentions(line, state, fence=not prompted, created=created))
+        out.extend(
+            (offset + bisect.bisect_right(breaks, position), mention)
+            for position, mention in _line_mentions(line, state, fence=not prompted, created=created)
+        )
         moved = moved or state.moved
     return out

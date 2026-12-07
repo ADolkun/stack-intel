@@ -95,7 +95,7 @@ def _raise_unexpected(*_args: object, **_kwargs: object) -> NoReturn:
 def test_configure_watches_the_package_and_the_pin_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = make_repo(tmp_path / "repo")
     monkeypatch.setattr(mcp_server, "runtime", None)
-    rt = mcp_server.configure(repo, ConfigFile.locate(repo))
+    rt = mcp_server.configure(repo, ConfigFile.locate(repo), prefix=tmp_path / "env")
     assert mcp_server.runtime is rt
     assert rt.code_watch.modules == tuple(analysis_runtime.watched_files())
     assert rt.code_watch.pins == (repo / ".stack-intel" / "requirements.txt",)
@@ -176,7 +176,7 @@ from stack_intel.config import ConfigFile
 assert loaded_code.PACKAGE_DIR == package.resolve(), loaded_code.PACKAGE_DIR
 repo = site.parent / "repo"
 repo.mkdir(exist_ok=True)
-runtime = server.configure(repo, ConfigFile.locate(repo))
+runtime = server.configure(repo, ConfigFile.locate(repo), prefix=site.parent / "env")
 
 def state():
     s = runtime.code_state()
@@ -2461,7 +2461,7 @@ def test_the_server_never_provisions_typescript_without_a_frontend(
     write_config(repo, CONFIGS[config], 2000)
     write(repo / "docs" / "a.md", "# A\n\nSee `Page` and `GET /api/x`.\n", 2000)
     monkeypatch.setattr(mcp_server, "runtime", None)
-    mcp_server.configure(repo, ConfigFile.locate(repo))
+    mcp_server.configure(repo, ConfigFile.locate(repo), prefix=tmp_path / "env")
     assert j(mcp_server.status(output_format="json"))["toolchain"]["state"] == "not_configured"
     assert "error" not in j(mcp_server.doc_refs(doc="docs/a.md", output_format="json"))
     assert probes == []

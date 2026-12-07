@@ -50,9 +50,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote, unquote
 
-from stack_intel import code_paths, problems
+from stack_intel import code_paths, doc_regions, problems
 from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime, FrontendFailed, InvalidRoot, NotAnalysed
 from stack_intel.config import Config, ConfigFile, NotConfigured, table_names
+from stack_intel.doc_commands import continues
 from stack_intel.file_reads import read_regular_file, read_regular_text
 from stack_intel.oracles import compare_facts
 from stack_intel.terminal import printable_lines
@@ -293,14 +294,18 @@ def _between_backticks(text: str, line: str) -> bool:
 
 def _starts_on_line(text: str, lines: Sequence[str], line: int) -> bool:
     """``text`` starts on 1-based ``line``, where any whitespace in it may be a
-    line break (a code span or link may wrap)."""
+    line break (a code span or link may wrap), after a backslash in a shell
+    command. A shell command may continue over any number of lines."""
     if text in lines[line - 1]:
         return True
     words = text.split()
     if len(words) < 2:
         return False
-    pattern = re.compile(r"\s+".join(re.escape(word) for word in words))
-    found = pattern.search("\n".join(lines[line - 1 : line - 1 + WRAP_LINES]))
+    pattern = re.compile(r"(?:\s*\\)?\s+".join(re.escape(word) for word in words))
+    end = line
+    while end < len(lines) and continues(lines[end - 1]):
+        end += 1
+    found = pattern.search("\n".join(lines[line - 1 : max(line - 1 + WRAP_LINES, end)]))
     return found is not None and found.start() < len(lines[line - 1])
 
 
@@ -371,6 +376,18 @@ def _link_opens_on_line(text: str, lines: Sequence[str], line: int) -> bool:
     )
 
 
+def _region_on_marker(ref: Any, line: str) -> bool:
+    """A region's reference sits on a marker: its begin marker for a generated
+    region, a marker the finding names for a marker problem."""
+    marker = doc_regions.marker_from_html(line.strip(), ref.line, level=0)
+    if marker is None:
+        return False
+    if ref.text == "marker":
+        detail = ref.detail or ""
+        return repr(marker.name) in detail or (not marker.name and "names no kind" in detail)
+    return marker.verb == "begin" and ref.text == " ".join((marker.name, *marker.args, "region"))
+
+
 def reference_on_its_line(ref: Any, lines: Sequence[str]) -> bool:
     """The reference's text, as written, starts on its reported line. Symbols,
     and paths outside a fence, are read only from code spans, so their text
@@ -379,6 +396,8 @@ def reference_on_its_line(ref: Any, lines: Sequence[str]) -> bool:
     percent-encoded. A Markdown link's line is where its ``[`` opens: its
     destination may follow on a later line, or sit in a definition."""
     line = lines[ref.line - 1]
+    if ref.kind == "region":
+        return _region_on_marker(ref, line)
     if ref.kind == "symbol" or (ref.kind == "path" and ref.context != "fence"):
         return _between_backticks(ref.text, line)
     if _starts_on_line(ref.text, lines, ref.line):
