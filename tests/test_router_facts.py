@@ -239,6 +239,17 @@ def test_a_corpus_case_from_stored_facts_equals_a_fresh_build(tmp_path: Path, in
         assert all(taken.values()), (label, mode, taken)
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("case_id", sorted(CORPUS))
+def test_every_edit_of_a_corpus_case_from_stored_facts_equals_a_fresh_build(tmp_path: Path, case_id: str) -> None:
+    """The whole matrix: every module edit and deletion, in every mode, in both directions."""
+    case = CORPUS[case_id]
+    app = _case_app(case.app)
+    for label, changed in _module_edits(case.files):
+        taken = both_directions(tmp_path, app, case.files, changed)
+        assert all(taken.values()), (label, taken)
+
+
 # ── Backend changes ──────────────────────────────────────────────────────
 
 PREFIXES = 'PREFIX = "/extra"\n'

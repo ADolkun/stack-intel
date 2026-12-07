@@ -52,17 +52,25 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "scaling: compares two timings, which other workers' load skews; CI runs it alone, after the parallel run",
     )
+    config.addinivalue_line(
+        "markers", "slow: a long equality matrix; runs only under `-m slow`, which CI runs as its own step"
+    )
     if not hasattr(config, "workerinput"):  # xdist workers inherit the controller's environment
         _pin_real_runtime()
 
 
+_OPT_IN = {"budget": "wall-clock budgets run under `-m budget`", "slow": "long equality matrices run under `-m slow`"}
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    if "budget" in (config.getoption("markexpr") or ""):
-        return
-    skip = pytest.mark.skip(reason="wall-clock budgets run under `-m budget`")
-    for item in items:
-        if item.get_closest_marker("budget") is not None:
-            item.add_marker(skip)
+    markexpr = config.getoption("markexpr") or ""
+    for marker, reason in _OPT_IN.items():
+        if marker in markexpr:
+            continue
+        skip = pytest.mark.skip(reason=reason)
+        for item in items:
+            if item.get_closest_marker(marker) is not None:
+                item.add_marker(skip)
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
