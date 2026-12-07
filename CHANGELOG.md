@@ -86,6 +86,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A name a doc still mentions after a commit removed its definition keeps its status (`unresolved` for a snake_case or UPPER_SNAKE name), and `doc-check` shows the removing commit as information in its fix (`git shows a definition of <name> removed in <sha>`) when the fix's budgeted git pass finds it. The removal itself is reported by `doc-impact` when the change that removes the name is checked.
 - A `type` alias at the top level of a module binds its name, so `pkg.types.UserId` for `type UserId = int` in `pkg/types.py` no longer fails.
 - A member of a lower-case value resolves through the index: `ctx.require_admin()` is `ok` when a class defines that method, and `order.quantity` when exactly one class defines that attribute. A CamelCase member or a JSX tag is left to its tier.
+- One-shot commands collect garbage less often and skip interpreter teardown. A cold `doc-check` on a large app is about 17% faster, and `capture --if-stale` about 28%.
 
 ### Fixed
 
@@ -157,6 +158,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `stack-intel verify` no longer reports a generated region (`doc-check`'s `region` reference) as misplaced: the check compares it with its begin marker. It also accepts a command whose text continues on the next lines after a backslash, over any number of lines. The findings for a region that starts inside another and for an end marker with arguments name the marker they are about.
 - A command after a continuation in a shell fence (`A=1 \`, `cd web && \` or `sudo \`, then the command on the next line) is reported at the line where its command word starts, not at the first line of the continuation; a command whose own arguments continue keeps its first line. A backslash at the end of a comment line, or of an output line before a `$` prompt line, no longer joins the next line to it, so the command there is no longer lost.
 - The MCP server watches the `stack-intel` entry of the `uv.lock` of the project that owns its virtual environment (for `uv run --project <dir> --frozen stack-intel mcp`) for a bump of the pinned version, besides `.stack-intel/requirements.txt`. Other packages in the lock, the project's `pyproject.toml`, what a newer uv rewrites without a new build (urls, sizes, upload times) and a lock that cannot be read do not trigger the warning. The restart warning no longer names one file.
+- A hook run keeps the facts it computed in the fact store; before, the last rows of every hook run were dropped.
 
 ## 0.2.3 - 2026-11-05
 

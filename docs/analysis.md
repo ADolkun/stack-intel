@@ -354,6 +354,8 @@ No path is in the key or in the value: the same bytes at two paths, in two workt
 
 The last row is not per file. Its key is a digest of the `[backend]` table and of every git-visible `.py` file of the package with its path, tracked or not, plus the lock, the version file, the package's `pyproject.toml` and the library capture, each as the backend build reads it (its content, or that it is absent, unreadable or refused, as a symlink out of the repository is): adding an untracked router file, renaming one or editing any of them is another key. The per-module router facts of the backend model are not stored, so after a backend edit the model is built again; only the docs check's rows of an unchanged backend are reused.
 
+A process writes the rows still queued when it ends, and a hook run writes them after its reply, under the same rules as any command; a hook ended at its time limit while writing leaves the store as it was.
+
 What is never stored: a result that carries a problem (it names its file, and the failure may clear), TypeScript facts of a file that changed in the last two seconds or while the helper ran, facts from a TypeScript named by `STACK_INTEL_TYPESCRIPT_DIR`, and routes with a diagnostic, routes that name the checkout's absolute path, or routes built while a source file was changing.
 
 The store cannot change an answer or fail a run:

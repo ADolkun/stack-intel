@@ -22,9 +22,11 @@ heavy import still belongs inside ``run``.
 from __future__ import annotations
 
 import argparse
+import gc
 import importlib
 import importlib.metadata
 import importlib.util
+import os
 import subprocess
 import sys
 import traceback
@@ -181,7 +183,32 @@ def _config_check(context: Context) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    return _main(build_parser().parse_args(argv))
+
+
+def entry() -> None:
+    """The console script: ``main`` for one process that ends with the command.
+
+    A command other than ``mcp`` collects garbage less often (its millions of
+    long-lived AST and fact objects make each full collection slow) and, when
+    ``main`` returns, skips interpreter teardown after flushing the fact store
+    and the streams. Every exception, ``SystemExit`` included, leaves through
+    Python's normal exit, so its status and output are unchanged."""
+    args = build_parser().parse_args()
+    if args.command == "mcp":
+        sys.exit(_main(args))
+    gc.set_threshold(200_000, 50, 100)
+    status = _main(args)
+    fact_store = sys.modules.get("stack_intel.fact_store")
+    if fact_store is not None:
+        fact_store.close_shared()
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.flush()
+    os._exit(status)
+
+
+def _main(args: argparse.Namespace) -> int:
     if args.command == "mcp":
         return _run(args)
     stdout, stderr = sys.stdout, sys.stderr
@@ -233,4 +260,4 @@ def _run(args: argparse.Namespace) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    entry()
