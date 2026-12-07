@@ -469,6 +469,8 @@ class DocIndex:
         only: Collection[str] | None = None,
         route_diagnostics: Iterable[Mapping[str, Any]] = (),
         routes_error: str | None = None,
+        *,
+        hints: bool = True,
     ) -> DocReport:
         """Resolve every scope doc, or with ``only`` just those of them
         (``DocReport.only`` says what such a report leaves out; the caller may
@@ -477,7 +479,8 @@ class DocIndex:
         into the report as they are. ``route_diagnostics`` are the backend analysis's own diagnostics
         (rows with ``kind``, ``file`` and ``line``), which a generated routes table must not
         hide; ``routes_error`` says the backend analysis raised, so none was built. ``pages`` finds the frontend's pages;
-        without one only the backend routes are known."""
+        without one only the backend routes are known. ``hints=False`` leaves out the removal hints of the
+        names that pass (``FixBuilder.apply``)."""
         with self._lock:
             self.last_read = {}
             page_set = (pages or NoPages()).pages(repo.tracked)
@@ -496,7 +499,9 @@ class DocIndex:
             self._report_words.clear()
             try:
                 self._prefetch(run.checked, run.code_files() if run.checks_symbols else ())
-                report = run.build(tuple(route_limitations), frontend_available, [*extra_problems, *page_set.problems])
+                report = run.build(
+                    tuple(route_limitations), frontend_available, [*extra_problems, *page_set.problems], hints
+                )
             finally:
                 self._report_words.clear()
             # A scoped report reads only some of the files, which says nothing about the others.
@@ -837,6 +842,7 @@ class _Run:
         route_limitations: tuple[Mapping[str, Any], ...],
         frontend_available: bool,
         extra_problems: Sequence[Problem],
+        hints: bool = True,
     ) -> DocReport:
         scope = self.checked
         unknown = next(
@@ -869,7 +875,7 @@ class _Run:
         self._history_roles(every)
         config_findings = self._apply_ignores(drafts)
         history = HistoryReader(self.repo.repo_root, cache_dir=git_history.history_cache_dir(self.repo.repo_root))
-        FixBuilder(self.ctx, routes, self.commands, self.facts, self.words, history).apply(every)
+        FixBuilder(self.ctx, routes, self.commands, self.facts, self.words, history).apply(every, hints=hints)
 
         docs: dict[str, DocEntry] = {}
         for doc in scope:

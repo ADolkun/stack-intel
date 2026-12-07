@@ -135,10 +135,11 @@ class ImpactReport:
 
 class Head(Protocol):
     """The work tree's doc report. ``docs`` are the docs that need checking; an
-    implementation may check only those (``RuntimeHead`` does), but its symbol
-    rows, settings and frontend problems are those of the whole report."""
+    implementation may check only those (``RuntimeHead`` does). Its settings
+    are those of the whole report, and with ``symbols`` so are its symbol rows
+    and frontend problems; without, they may be empty."""
 
-    def report(self, docs: Sequence[str]) -> DocReportResult: ...
+    def report(self, docs: Sequence[str], *, symbols: bool = False) -> DocReportResult: ...
 
     def facts_cache(self) -> FactsCache: ...
 
@@ -164,9 +165,9 @@ class RuntimeHead:
             self._runtime = AnalysisRuntime(self._repo_root, ConfigFile.locate(self._repo_root, self._config_arg), [])
         return self._runtime
 
-    def report(self, docs: Sequence[str]) -> DocReportResult:
-        # The symbols too: a removed definition is confirmed against the index whatever the docs check.
-        return self.runtime.get_doc_report(docs, symbols=True)
+    def report(self, docs: Sequence[str], *, symbols: bool = False) -> DocReportResult:
+        # No hints: an impact is a failing reference, or a passing one touched by what the change itself did.
+        return self.runtime.get_doc_report(docs, symbols=symbols, hints=False)
 
     def facts_cache(self) -> FactsCache:
         return self.runtime.facts_cache()
@@ -485,7 +486,8 @@ class _Analysis:
         from stack_intel.config import NotConfigured
 
         try:
-            result = self.head.report(candidates)
+            # The symbol rows are read only to confirm a removed definition (`_confirmed_removals`, `_removal`).
+            result = self.head.report(candidates, symbols=bool(delta.removed))
         except NotConfigured:
             return []
         except AnalysisFailed as exc:

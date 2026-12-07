@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -107,24 +108,28 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture(autouse=True, params=["scoped", "whole"])
-def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Every case runs on the scoped report (what the command uses) and on the
     whole one, with the same expectations, so the impacts are the same. The
-    scoped run also compares everything the classifier reads from the report."""
+    scoped run also compares everything the classifier reads from the report with the whole report.
+    Each report searches git with an empty cache of its own, so no answer of one reaches the other."""
+    caches = itertools.count()
+    monkeypatch.setattr(git_history, "history_cache_dir", lambda root: tmp_path / "history" / str(next(caches)))
     scoped = doc_impact.RuntimeHead.report
 
-    def compared(self: doc_impact.RuntimeHead, docs: Sequence[str]) -> DocReportResult:
-        result = scoped(self, docs)
-        whole = self.runtime.get_doc_report()
+    def compared(self: doc_impact.RuntimeHead, docs: Sequence[str], *, symbols: bool = False) -> DocReportResult:
+        result = scoped(self, docs, symbols=symbols)
+        whole = self.runtime.get_doc_report(hints=False)
         assert result.report.only == frozenset(docs) & frozenset(whole.report.docs)
         assert {doc: result.report.docs.get(doc) for doc in docs} == {doc: whole.report.docs.get(doc) for doc in docs}
-        assert result.report.symbols == whole.report.symbols
-        assert result.report.package_bindings == whole.report.package_bindings
         assert result.report.config == whole.report.config
-        assert result.frontend_problems == whole.frontend_problems
+        if symbols:
+            assert result.report.symbols == whole.report.symbols
+            assert result.report.package_bindings == whole.report.package_bindings
+            assert result.frontend_problems == whole.frontend_problems
         return result
 
-    def whole_report(self: doc_impact.RuntimeHead, docs: Sequence[str]) -> DocReportResult:
+    def whole_report(self: doc_impact.RuntimeHead, docs: Sequence[str], *, symbols: bool = False) -> DocReportResult:
         return self.runtime.get_doc_report()
 
     monkeypatch.setattr(doc_impact.RuntimeHead, "report", compared if request.param == "scoped" else whole_report)
@@ -566,10 +571,12 @@ class _Counting(doc_impact.RuntimeHead):
     def __init__(self, repo: Path) -> None:
         super().__init__(repo, None)
         self.asked: list[Sequence[str]] = []
+        self.symbols: list[bool] = []
 
-    def report(self, docs: Sequence[str]) -> DocReportResult:
+    def report(self, docs: Sequence[str], *, symbols: bool = False) -> DocReportResult:
         self.asked.append(list(docs))
-        return super().report(docs)
+        self.symbols.append(symbols)
+        return super().report(docs, symbols=symbols)
 
 
 def _analysis(repo: Path) -> tuple[Any, _Counting]:
@@ -1095,3 +1102,44 @@ def test_a_removed_name_in_a_breaking_changes_section_is_history_not_broken(
     lines = _lines(run("--base", "HEAD~1")[1])
     assert any(line.startswith("docs/api.md:5: broken: `render_page()`") for line in lines)
     assert any(line.startswith("docs/guide.md:5: broken: `render_page()`") for line in lines) is broken
+
+
+def test_the_report_gets_the_symbols_only_when_the_change_removed_a_definition(repo: Path) -> None:
+    config = load_config(repo, None)
+
+    def asked() -> list[bool]:
+        head = _Counting(repo)
+        doc_impact.analyze(repo, config, "base", "HEAD", head)
+        return head.symbols
+
+    _put(repo, "docs/api.md", DOC + "\nSee `backend/svc/none.py`.\n")
+    assert asked() == [False]
+    _put(
+        repo,
+        "backend/svc/models.py",
+        MODELS.replace("def save(self, force: bool = False):", "def save(self, force: bool = False, extra: int = 0):"),
+    )
+    assert asked() == [False]
+    _put(repo, "backend/svc/models.py", _models_without_render_page())
+    assert asked() == [True]
+
+
+def test_a_removed_typescript_definition_is_said_unmatched_when_the_frontend_is_not_indexed(
+    repo: Path, run: Run, typescript_toolchain: ts_bridge.Toolchain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The doc names the function in prose, so only the removal asks for the symbols, and with them
+    for whether the frontend was indexed."""
+    monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(typescript_toolchain.typescript_dir))
+    _put(repo, ".stack-intel/config.toml", FRONTEND_CONFIG)
+    _put(repo, "web/tsconfig.json", "{}\n")
+    _put(repo, "web/lib/price.ts", "export function formatPrice(value: number): string {\n  return String(value)\n}\n")
+    (repo / "web/lib/odd.ts").write_bytes(b"export const odd = '\xff\xfe'\n")
+    _put(repo, "docs/web.md", "The formatPrice helper prints a price.\n")
+    _commit(repo, "web")
+    _put(repo, "web/lib/price.ts", "export const nothing = 1\n")
+    code, out, err = run()
+    assert (code, out) == (0, "")
+    assert (
+        "doc-impact: frontend_unavailable: frontend definitions were not indexed, so removed TypeScript "
+        "definitions were not matched to docs"
+    ) in err

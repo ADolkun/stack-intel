@@ -2094,7 +2094,12 @@ class AnalysisRuntime:
     # ── Docs check ───────────────────────────────────────────────────────
 
     def get_doc_report(
-        self, docs: Collection[str] | None = None, *, symbols: bool = False, keep_going: bool = False
+        self,
+        docs: Collection[str] | None = None,
+        *,
+        symbols: bool = False,
+        keep_going: bool = False,
+        hints: bool = True,
     ) -> DocReportResult:
         """The docs-vs-code report (`doc_refs.DocReport`) for the current
         checkout, with its frontend problems (`DocReportResult`).
@@ -2138,8 +2143,14 @@ class AnalysisRuntime:
         backend analysis that raises does not fail the report: a ``routes``
         region is then not generated, with the error as its reason.
 
+        ``hints=False`` leaves out the search for the commit that removed a
+        name that passes (`doc_fixes.FixBuilder.apply`), for a caller that
+        shows nothing of a passing reference.
+
         The full report is kept in memory and returned again while nothing it
-        was built from has changed (`_ReportInputs`).
+        was built from has changed (`_ReportInputs`). Only a report of every
+        doc with its hints is kept or returned from there: the tools that share
+        it show the hints.
         """
         with self._lock, one_listing():
             from stack_intel import agent_files, agent_json, doc_refs
@@ -2159,7 +2170,7 @@ class AnalysisRuntime:
                 )
                 doc_config = build(config, self.repo_root, instruction, roots)
             index = self._doc_index_cache()
-            inputs = self._report_inputs(config, files) if docs is None else None
+            inputs = self._report_inputs(config, files) if docs is None and hints else None
             kept_report = self._kept_report
             if inputs is not None and kept_report is not None and kept_report.holds(inputs, files, doc_config, index):
                 return kept_report.result
@@ -2218,6 +2229,7 @@ class AnalysisRuntime:
                         only=only,
                         route_diagnostics=route_diagnostics,
                         routes_error=routes_error,
+                        hints=hints,
                     )
                 except RepoFilesError as exc:
                     raise AnalysisFailed.build(

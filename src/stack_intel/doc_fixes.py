@@ -121,12 +121,14 @@ class FixBuilder:
             ("region", "invalid_region"): lambda draft: draft.fix or "fix or delete the marker",
         }
 
-    def apply(self, drafts: Iterable[Draft]) -> None:
+    def apply(self, drafts: Iterable[Draft], *, hints: bool = True) -> None:
         """Symbols go last: their history pass is the slow one, and a path's
         rename costs little. Then a name that passes gets the commit that
         removed a definition of it as information (``_hint``), within
         ``_HINT_SECONDS`` of what the budget leaves: an ``unresolved`` single
-        name in the fix, a ``historical`` one in the detail."""
+        name in the fix, a ``historical`` one in the detail. ``hints=False``
+        leaves that second search out, for a caller that shows nothing of a
+        reference that passes."""
         drafts = list(drafts)
         broken = [draft for draft in drafts if draft.status in BROKEN_STATUSES]
         symbols = [draft for draft in broken if (draft.kind, draft.status) == ("symbol", "missing")]
@@ -137,7 +139,7 @@ class FixBuilder:
             self.history.find_removed({self._symbol_name(draft) for draft in symbols}, CODE_PATHSPEC_GROUPS)
             for draft in symbols:
                 draft.fix = self._symbol(draft)
-        hinted = [draft for draft in drafts if self._hinted(draft)]
+        hinted = [draft for draft in drafts if self._hinted(draft)] if hints else []
         if hinted:
             self.history.find_removed(
                 {self._symbol_name(draft) for draft in hinted}, CODE_PATHSPEC_GROUPS, seconds=_HINT_SECONDS
