@@ -413,8 +413,18 @@ class FactsCache:
 
     def _fetch(self, toolchain: Toolchain, misses: list[SourceFile]) -> dict[str, FileFacts]:
         reader = self._reader(toolchain)
-        digests = self._digests(misses) if reader is not None else {}
-        stored = self._stored(reader, misses, digests) if reader is not None else {}
+        digests: dict[str, str] = {}
+        stored: dict[str, FileFacts] = {}
+        if reader is not None:
+            # Read before the digests: a stamp that is not racy at this time changes on any later
+            # write, so the bytes digested afterwards are the bytes the stamp describes.
+            before = self._clock()
+            digests = self._digests(misses)
+            stored = self._stored(reader, misses, digests)
+            for source in misses:
+                facts = stored.get(source.rel)
+                if facts is not None and not is_racy(source.stamp, before):
+                    self._entries[cache_key(source.path)] = _Entry(source.stamp, False, None, facts)
         misses = [source for source in misses if source.rel not in stored]
         if not misses:
             return stored

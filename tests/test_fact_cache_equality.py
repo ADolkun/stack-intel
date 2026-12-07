@@ -48,6 +48,7 @@ from stack_intel import (
     router_facts,
     ts_bridge,
 )
+from stack_intel import server as mcp_server
 
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
 
@@ -1170,3 +1171,71 @@ def test_a_server_gives_odd_files_the_uncached_report_too(odd: Checkout, name: s
     reference = odd.uncached()
     assert (after.code, after.out) == (reference.code, reference.out), after.err
     assert again.out == reference.out
+
+
+# ── The MCP tools, warm ──────────────────────────────────────────────────
+
+SERVED_NAMES = [
+    "racyWidget",
+    "racyGadget",
+    "steadyWidget",
+    "steadyGadget",
+    "usesWidget",
+    "fine_b",
+    "fine_c",
+    "FineD",
+    "twin_name",
+    "twin_other",
+    "hidden_other",
+    "linked_name",
+    "in_good_pkg",
+]
+USES_TS = 'import { steadyWidget } from "./steady";\n\nexport const usesWidget = steadyWidget;\n'
+
+
+def served(runtime: analysis_runtime.AnalysisRuntime, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """``symbol_resolve`` on both sides and on the backend for each name, then ``doc_refs``, whose
+    TypeScript rows then come from the facts those calls kept."""
+    with monkeypatch.context() as patch:
+        patch.setattr(mcp_server, "runtime", runtime)
+        out = [mcp_server.symbol_resolve(name, side=side) for name in SERVED_NAMES for side in ("both", "backend")]
+        out.append(mcp_server.doc_refs(doc="docs/odd.md"))
+        out.extend(mcp_server.doc_refs(symbol=name) for name in SERVED_NAMES)
+    return out
+
+
+@pytest.mark.parametrize("name", [*ODD_CHANGES, "tsconfig-and-an-imported-file"])
+def test_a_server_answers_symbol_resolve_and_doc_refs_as_an_uncached_process(
+    odd: Checkout, name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cold, warm, between the steps of a change and after it, a server's replies are those of a
+    process that keeps nothing; so are a new process's from the warm store."""
+    odd.write("frontend/src/uses.ts", USES_TS)
+    git(odd.root, "add", "-A")
+
+    def uncached() -> list[str]:
+        with odd.monkeypatch.context() as patch:
+            patch.setattr(fact_store, "shared", lambda repo_root=None: fact_store.NO_STORE)
+            return served(odd.runtime(store=False), monkeypatch)
+
+    def tsconfig_and_an_imported_file(between: Callable[[], None]) -> None:
+        odd.write("frontend/tsconfig.json", '{"compilerOptions": {"jsx": "preserve", "target": "es5"}}\n')
+        between()
+        odd.write("frontend/src/steady.ts", "export function steadyWidget(): string {\n  return 'two';\n}\n")
+
+    change = {**odd_changes(odd), "tsconfig-and-an-imported-file": tsconfig_and_an_imported_file}[name]
+    odd.check()
+    with odd.process() as server:
+        reference = uncached()
+        assert served(server, monkeypatch) == reference
+        assert served(server, monkeypatch) == reference
+
+        def between() -> None:
+            assert served(server, monkeypatch) == uncached()
+
+        change(between)
+        reference = uncached()
+        assert served(server, monkeypatch) == reference
+        assert served(server, monkeypatch) == reference
+    with odd.process() as warm:
+        assert served(warm, monkeypatch) == reference

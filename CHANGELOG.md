@@ -89,6 +89,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A `type` alias at the top level of a module binds its name, so `pkg.types.UserId` for `type UserId = int` in `pkg/types.py` no longer fails.
 - A member of a lower-case value resolves through the index: `ctx.require_admin()` is `ok` when a class defines that method, and `order.quantity` when exactly one class defines that attribute. A CamelCase member or a JSX tag is left to its tier.
 - One-shot commands collect garbage less often and skip interpreter teardown. A cold `doc-check` on a large app is about 17% faster, and `capture --if-stale` about 28%.
+- The `symbol_resolve` tool keeps TypeScript facts read from the fact store in memory and lists the repository once per call. On a large app a warm call with `side="both"` takes about a quarter of the time it did, and a backend-only one about half.
 
 ### Fixed
 
