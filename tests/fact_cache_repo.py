@@ -137,6 +137,40 @@ FILES = {
 }
 OLD = 1_000_000_000
 
+# Files each per-file read treats in its own way (review of the doc universe, C2): problem files
+# among good ones, a package whose `__init__.py` does not parse, a module in a dot directory (in
+# git's listing, which the words read, not in the walk the symbols read), the same bytes at two
+# paths, and a frontend file the tests keep racy. `ODD_LINKS` adds symlinks.
+TWIN = "def twin_name():\n    return 2\n"
+ODD_FILES: dict[str, str | bytes] = {
+    "tools/a_broken.py": "def broken(:\n",
+    "tools/b_fine.py": "def fine_b():\n    return 1\n",
+    "tools/c_undecodable.py": b"label = '\xff'\n",
+    "tools/d_fine.py": "class FineD:\n    def load(self) -> None:\n        self.seen = 1\n",
+    "tools/broken_pkg/__init__.py": "from . import (\n",
+    "tools/broken_pkg/mod.py": "def in_broken_pkg():\n    return 3\n",
+    "tools/good_pkg/__init__.py": "from .mod import in_good_pkg\n",
+    "tools/good_pkg/mod.py": "def in_good_pkg():\n    return 4\n",
+    "tools/.hidden/hidden_mod.py": "def hidden_name():\n    return 5\n",
+    "tools/linked_target.py": "def linked_name():\n    return 7\n",
+    "tools/twin_one.py": TWIN,
+    "tools/twin_two.py": TWIN,
+    "frontend/src/racy.ts": "export function racyWidget(): number {\n  return 1;\n}\n",
+    "frontend/src/steady.ts": "export function steadyWidget(): number {\n  return 2;\n}\n",
+    "docs/odd.md": (
+        "# Odd\n\n`fine_b`, `FineD.seen`, `in_broken_pkg`, `tools.good_pkg.in_good_pkg` and `hidden_name`.\n\n"
+        "`twin_name`, `racyWidget`, `steadyWidget`, `linked_name`, `outside_name` and `gone_name`.\n\n"
+        "Names the changes add: `fine_c`, `twin_other`, `hidden_other`, `racyGadget` and `steadyGadget`.\n"
+    ),
+}
+# Name: target, relative to the link's directory; `outside` is replaced by a path outside the repository.
+ODD_LINKS = {
+    "tools/link_inside.py": "linked_target.py",
+    "tools/link_outside.py": "outside",
+    "tools/link_dangling.py": "nowhere.py",
+}
+OUTSIDE = "def outside_name():\n    return 6\n"
+
 
 def git(repo: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
@@ -173,11 +207,14 @@ class Checkout:
     # The frontend toolchain every runtime finds; None for one without TypeScript.
     toolchain: Toolchain | None = None
 
-    def write(self, rel: str, text: str) -> None:
+    def write(self, rel: str, text: str | bytes) -> None:
         """Each edit gets a later mtime than the last, still far in the past, so no stamp is racy."""
         path = self.root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        if isinstance(text, bytes):
+            path.write_bytes(text)
+        else:
+            path.write_text(text, encoding="utf-8")
         self.edits += 1
         os.utime(path, (OLD + self.edits, OLD + self.edits))
 
@@ -239,7 +276,11 @@ BACKEND_LAYOUT = E2E_LAYOUT.split("[frontend]")[0]
 
 
 def make_checkout(
-    root: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str] | None = None, *, layout: str = E2E_LAYOUT
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    files: dict[str, str] | dict[str, str | bytes] | None = None,
+    *,
+    layout: str = E2E_LAYOUT,
 ) -> Checkout:
     """``files`` (default ``FILES``) and a config of ``layout`` and the docs tables, written and added to the index."""
     checkout = Checkout(root, monkeypatch)

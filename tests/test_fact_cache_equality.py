@@ -12,11 +12,28 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
-from fact_cache_repo import BACKEND_LAYOUT, EXTRA, FILES, ITEMS, MAIN, TOOL, Checkout, git, make_checkout, run_check
+from fact_cache_repo import (
+    BACKEND_LAYOUT,
+    EXTRA,
+    FILES,
+    ITEMS,
+    MAIN,
+    ODD_FILES,
+    ODD_LINKS,
+    OUTSIDE,
+    TOOL,
+    TWIN,
+    Checkout,
+    git,
+    make_checkout,
+    run_check,
+)
 from fixture_repo import hermetic_git
 from mcp_fixtures import CONFIG_FILE
 
@@ -841,3 +858,155 @@ def test_a_scoped_report_gives_each_doc_the_full_reports_removal_hints_and_roles
         assert set(scoped.docs) == set(docs)
         for doc in docs:
             assert scoped.docs[doc] == full.docs[doc]
+
+
+# ── Files each per-file read treats in its own way ───────────────────────
+
+RACY_TS = "frontend/src/racy.ts"
+
+
+def keep_racy(checkout: Checkout) -> None:
+    """A stamp in the future is inside the racy window for the whole test, however long it runs."""
+    later = time.time_ns() + 3600 * 1_000_000_000
+    os.utime(checkout.root / RACY_TS, ns=(later, later))
+
+
+@pytest.fixture
+def odd(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Checkout:
+    """``ODD_FILES`` and ``ODD_LINKS`` beside the fixture, analyzed with the real TypeScript stored as the
+    pinned install's. The install is found before ``hermetic_git`` moves ``HOME``, under which it lives."""
+    found: ts_bridge.Toolchain = request.getfixturevalue("typescript_toolchain")
+    hermetic_git(monkeypatch, tmp_path / "home")
+    checkout = make_checkout(tmp_path / "repo", monkeypatch, {**FILES, **ODD_FILES})
+    checkout.toolchain = dataclasses.replace(
+        found, typescript_source="helper", lockfile_typescript_version=found.typescript_version
+    )
+    outside = tmp_path / "outside.py"
+    outside.write_text(OUTSIDE, encoding="utf-8")
+    for rel, target in ODD_LINKS.items():
+        os.symlink(outside if target == "outside" else target, checkout.root / rel)
+    keep_racy(checkout)
+    git(checkout.root, "add", "-A")
+    return checkout
+
+
+def odd_changes(checkout: Checkout) -> dict[str, Callable[[Callable[[], None]], None]]:
+    """Each change, given a check of the report to make between its steps."""
+    root = checkout.root
+
+    def break_two_more_files(between: Callable[[], None]) -> None:
+        checkout.write("tools/b_fine.py", "def fine_b(:\n")
+        checkout.write("tools/d_fine.py", b"seen = '\xfe'\n")
+
+    def break_an_init(between: Callable[[], None]) -> None:
+        checkout.write("tools/good_pkg/__init__.py", "from .mod import (\n")
+
+    def retarget_the_links(between: Callable[[], None]) -> None:
+        (root / "tools/link_inside.py").unlink()
+        os.symlink("d_fine.py", root / "tools/link_inside.py")
+        checkout.write("tools/nowhere.py", "def linked_name():\n    return 8\n")
+        (root / "tools/link_outside.py").unlink()
+        os.symlink("linked_target.py", root / "tools/link_outside.py")
+
+    def delete_a_tracked_file(between: Callable[[], None]) -> None:
+        (root / "tools/b_fine.py").unlink()
+
+    def edit_the_dot_directory(between: Callable[[], None]) -> None:
+        checkout.write("tools/.hidden/hidden_mod.py", "def hidden_other():\n    return 5\n")
+
+    def edit_then_revert(between: Callable[[], None]) -> None:
+        checkout.write("tools/b_fine.py", "def fine_c():\n    return 1\n")
+        between()
+        checkout.write("tools/b_fine.py", ODD_FILES["tools/b_fine.py"])
+
+    def same_bytes_at_another_path(between: Callable[[], None]) -> None:
+        checkout.write("tools/twin_three.py", TWIN)
+        git(root, "add", "tools/twin_three.py")
+        checkout.write("tools/twin_one.py", "def twin_other():\n    return 2\n")
+
+    def edit_the_racy_frontend_file(between: Callable[[], None]) -> None:
+        checkout.write(RACY_TS, "export function racyGadget(): number {\n  return 1;\n}\n")
+        keep_racy(checkout)
+
+    def edit_a_frontend_declaration(between: Callable[[], None]) -> None:
+        checkout.write("frontend/src/steady.ts", "export function steadyGadget(): number {\n  return 2;\n}\n")
+
+    return {
+        "break-two-more-files": break_two_more_files,
+        "break-an-init": break_an_init,
+        "retarget-the-links": retarget_the_links,
+        "delete-a-tracked-file": delete_a_tracked_file,
+        "edit-the-dot-directory": edit_the_dot_directory,
+        "edit-then-revert": edit_then_revert,
+        "same-bytes-at-another-path": same_bytes_at_another_path,
+        "edit-the-racy-frontend-file": edit_the_racy_frontend_file,
+        "edit-a-frontend-declaration": edit_a_frontend_declaration,
+    }
+
+
+ODD_CHANGES = [
+    "break-two-more-files",
+    "break-an-init",
+    "retarget-the-links",
+    "delete-a-tracked-file",
+    "edit-the-dot-directory",
+    "edit-then-revert",
+    "same-bytes-at-another-path",
+    "edit-the-racy-frontend-file",
+    "edit-a-frontend-declaration",
+]
+
+
+def test_the_odd_files_reach_the_report(odd: Checkout) -> None:
+    """Each kind of odd file shows in the report, so the equality below compares something."""
+    diagnostics = json.loads(odd.uncached().out)["diagnostics"]
+    found = {(row["stage"], row["file"], row["kind"]) for row in diagnostics}
+    for stage in ("doc refs", "symbol resolve"):
+        assert {
+            (stage, "tools/a_broken.py", "parse_failed"),
+            (stage, "tools/c_undecodable.py", "decode_failed"),
+            (stage, "tools/broken_pkg/__init__.py", "parse_failed"),
+        } <= found
+    with odd.process(store=False) as runtime:
+        refs = symbol_refs(runtime.get_doc_report().report, "docs/odd.md")
+    assert refs["racyWidget"][0] == refs["steadyWidget"][0] == refs["linked_name"][0] == "ok"
+    assert refs["outside_name"][0] != "ok" and refs["gone_name"][0] != "ok"
+
+
+@pytest.mark.parametrize("name", ODD_CHANGES)
+def test_odd_files_give_the_uncached_report_cold_warm_and_after_a_change(odd: Checkout, name: str) -> None:
+    reference = odd.uncached()
+    cold = odd.check()
+    assert (cold.code, cold.out) == (reference.code, reference.out), cold.err
+    assert odd.check().out == reference.out
+
+    def between() -> None:
+        assert odd.check().out == odd.uncached().out
+
+    odd_changes(odd)[name](between)
+    after = odd.check()
+    reference = odd.uncached()
+    assert (after.code, after.out) == (reference.code, reference.out), after.err
+    assert odd.check().out == reference.out
+
+
+@pytest.mark.parametrize("store", ["empty", "warm"])
+@pytest.mark.parametrize("name", ODD_CHANGES)
+def test_a_server_gives_odd_files_the_uncached_report_too(odd: Checkout, name: str, store: str) -> None:
+    """From an empty store the server keeps what it parsed; from a warm one, what it read from the store."""
+    reference = odd.uncached()
+    if store == "warm":
+        assert odd.check().out == reference.out
+    with odd.process() as runtime:
+        assert run_check(runtime).out == reference.out
+        assert run_check(runtime).out == reference.out
+
+        def between() -> None:
+            assert run_check(runtime).out == run_check(odd.runtime(store=False)).out
+
+        odd_changes(odd)[name](between)
+        after = run_check(runtime)
+        again = run_check(runtime)
+    reference = odd.uncached()
+    assert (after.code, after.out) == (reference.code, reference.out), after.err
+    assert again.out == reference.out
