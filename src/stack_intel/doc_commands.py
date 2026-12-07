@@ -216,7 +216,7 @@ def _scan(line: str) -> Iterator[tuple[str, int, int] | str]:
             else:
                 index += 1
             continue
-        if char == "#" and start is None:
+        if char == "#" and start is None and line[index - 1 : index] != "`":
             return
         if start is None:
             start = index
@@ -1409,10 +1409,8 @@ def fence_command_mentions(lines: Sequence[str], created: Creations | None = Non
     the rest are output. A line after one that changed directory runs where
     the reader cannot tell. ``created`` is as for ``command_mentions``."""
     prompt = _PROMPT_RE
-    joined = list(_joined(lines))
-    prompted = any(prompt.match(line) for _, line, _ in joined)
-    if prompted:
-        joined = list(_joined(lines, prompted=True))
+    prompted = any(prompt.match(line) for line in lines)
+    joined = list(_joined(lines, prompted=prompted))
     out: list[tuple[int, CommandMention]] = []
     env: dict[str, str | None] = {}
     moved = False

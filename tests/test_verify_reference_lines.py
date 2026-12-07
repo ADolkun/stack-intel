@@ -14,7 +14,7 @@ from mcp_fixtures import CONFIG_FILE
 from stack_intel import verify
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile
-from stack_intel.doc_commands import fence_command_mentions
+from stack_intel.doc_commands import continues, fence_command_mentions
 
 DOC = """\
 # Guide
@@ -88,11 +88,27 @@ def test_the_reference_line_check_passes_a_region_and_a_continued_command(runtim
         ("$ make lint\nusage: tool \\\n$ make test", [(0, "lint"), (2, "test")]),
         ("$ make lint \\\n$ make test", [(0, "lint"), (1, "test")]),
         ("$ make lint \\\n  V=1\n$ make test", [(0, "lint"), (2, "test")]),
+        ("out \\\n$ make test", [(1, "test")]),
+        ("make lint `#x` \\\n  V=1", [(0, "lint")]),
     ],
 )
 def test_a_mention_is_at_the_line_where_its_command_word_starts(text: str, expected: list[tuple[int, str]]) -> None:
     found = fence_command_mentions(text.split("\n"))
     assert [(offset, mention.name) for offset, mention in found] == expected
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("echo `#x` \\", True),
+        ("echo `ls`#x \\", True),
+        ("echo `ls` # x \\", False),
+        ("# x \\", False),
+        ("echo a\\\\", False),
+    ],
+)
+def test_a_backslash_continues_unless_a_comment_holds_it(line: str, expected: bool) -> None:
+    assert continues(line) is expected
 
 
 def reference(**overrides: Any) -> SimpleNamespace:
@@ -134,6 +150,13 @@ def test_a_command_continued_over_many_lines_is_on_its_first_line() -> None:
         (5, "routes side=frontend region", None, False),
         (5, "agents region", None, False),
         (7, "marker", "the begin marker names no kind", True),
+        (7, "marker", "unknown region kind 'routes'", False),
+        (7, "marker", "the end marker for '' has no begin marker", True),
+        (1, "marker", "unknown region kind 'agents-x'", False),
+        (1, "marker", "the begin marker names no kind", False),
+        (5, "marker", "unknown region kind 'routes-env'", False),
+        (8, "marker", "the 'environment' region is never closed", False),
+        (8, "marker", "the 'env' region is never closed", True),
     ],
 )
 def test_a_region_is_on_its_begin_marker_and_a_marker_problem_on_a_marker_the_finding_names(
@@ -147,6 +170,7 @@ def test_a_region_is_on_its_begin_marker_and_a_marker_problem_on_a_marker_the_fi
         "<!-- stack-intel:begin routes prefix=/api -->",
         "<!--stack-intel:begin   routes   prefix=/api-->",
         "<!-- stack-intel:begin -->",
+        "<!-- stack-intel:begin env -->",
     ]
     ref = reference(kind="region", text=text, line=line, detail=detail)
     assert verify.reference_on_its_line(ref, lines) is on_it

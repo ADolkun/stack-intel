@@ -383,7 +383,8 @@ def _region_on_marker(ref: Any, line: str) -> bool:
     if marker is None:
         return False
     if ref.text == "marker":
-        return marker.name in (ref.detail or "")
+        detail = ref.detail or ""
+        return repr(marker.name) in detail or (not marker.name and "names no kind" in detail)
     return marker.verb == "begin" and ref.text == " ".join((marker.name, *marker.args, "region"))
 
 
