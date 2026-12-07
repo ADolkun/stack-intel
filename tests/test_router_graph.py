@@ -1857,6 +1857,57 @@ def test_a_module_nothing_imports_changes_no_live_router(tmp_path: Path) -> None
     assert "pkg.extra is not imported when pkg.main:app is imported" in model.limitations[0].message
 
 
+_NAMESPACE_USERS = {
+    "pkg/ns/users.py": """
+        from fastapi import APIRouter
+        router = APIRouter()
+        @router.get("/users")
+        def users(): ...
+        """,
+}
+
+
+def test_a_star_import_of_a_namespace_package_imports_nothing(tmp_path: Path) -> None:
+    """A namespace package has no ``__init__.py`` and so no ``__all__``: Python binds
+    none of its submodules for ``*`` and runs none, so ``pkg.ns.users`` stays unreached."""
+    model = build(
+        tmp_path,
+        {
+            **_NAMESPACE_USERS,
+            "pkg/main.py": """
+                from fastapi import FastAPI
+                from pkg.ns import *
+                app = FastAPI()
+                @app.get("/health")
+                def health(): ...
+                """,
+        },
+    )
+    assert [(r.method, r.path) for r in model.routes] == [("GET", "/health")]
+    assert limits(model) == [("unmounted_router", "pkg/ns/users.py", 2)]
+
+
+def test_a_name_a_namespace_package_star_import_may_bind_is_unresolved_not_missing(tmp_path: Path) -> None:
+    """``users`` is bound by the star import only because ``import pkg.ns.users`` set it as an
+    attribute of ``pkg.ns``; the analysis does not track that, so the include is reported."""
+    model = build(
+        tmp_path,
+        {
+            **_NAMESPACE_USERS,
+            "pkg/main.py": """
+                from fastapi import FastAPI
+                import pkg.ns.users
+                from pkg.ns import *
+                app = FastAPI()
+                app.include_router(users.router)
+                """,
+        },
+    )
+    assert model.routes == ()
+    assert ("unresolved_include", "pkg/main.py", 5) in limits(model)
+    assert "star import from a namespace package" in next(p.message for p in model.limitations if p.line == 5)
+
+
 def test_an_app_passed_to_an_outside_library_is_one_limitation(tmp_path: Path) -> None:
     """The Echo shape: under a setting, the app is handed to a package function
     that hands it to an outside library's object. That call is the one place
