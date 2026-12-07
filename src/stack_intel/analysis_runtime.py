@@ -2153,7 +2153,7 @@ class AnalysisRuntime:
 
         ``hints=False`` leaves out the search for the commit that removed a
         name that passes (`doc_fixes.FixBuilder.apply`), for a caller that
-        shows nothing of a passing reference.
+        shows no detail or fix of a passing reference.
 
         The full report is kept in memory and returned again while nothing it
         was built from has changed (`_ReportInputs`). Only a report of every

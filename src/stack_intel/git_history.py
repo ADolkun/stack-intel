@@ -404,6 +404,8 @@ def _scan(
             elif in_header or commit is None:
                 continue
             elif line.startswith(("-", "+")):
+                if not files:
+                    continue
                 held, defined = files[-1]
                 if len(held) < len(names):
                     held.update(mentioned(raw[1:].rstrip(b"\n")))
@@ -509,8 +511,9 @@ def removed_definitions(
     searched up to: when ``HEAD`` descends from it, only the commits since are
     read and merged, otherwise the name is searched again. Git lists the newest
     commit first, so a removal found before the budget ran out is the latest one
-    and is kept; the commit git was cut short in is not read. A name not found by then is marked as cut short at this ``HEAD``,
-    so the next run at the same ``HEAD`` does not pay for the same pass again;
+    and is kept; the commit git was cut short in is not read. A name not found
+    by then is marked as cut short at this ``HEAD``, so the next run at the same
+    ``HEAD`` does not pay for the same pass again;
     a mark a ``capped`` search left is redone by one that is not."""
     wanted = sorted({name for name in names if _NAME_RE.fullmatch(name)})
     code, head_out = git(repo_root, "rev-parse", "HEAD", budget=budget)

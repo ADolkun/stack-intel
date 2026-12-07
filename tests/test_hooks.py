@@ -1096,9 +1096,6 @@ def test_a_post_edit_of_a_code_file_loads_neither_the_symbol_index_nor_the_backe
     ] == []
 
 
-# ── A change of docs alone is checked by what it can break ──────────────
-
-
 def test_a_doc_edit_is_checked_without_what_only_its_unchanged_lines_read(
     repo: Path, analysis_fails: Callable[..., None]
 ) -> None:

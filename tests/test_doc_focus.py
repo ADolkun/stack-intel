@@ -149,8 +149,6 @@ def test_a_fence_line_is_read_with_the_lines_before_it_whatever_lines_are_focuse
     )
 
 
-# ── What a line loads ────────────────────────────────────────────────────
-
 # (doc, line, what the line holds, routes loaded, symbols loaded)
 LOADS = [
     (FORMS, 1, "a heading", False, False),
@@ -195,8 +193,6 @@ def test_a_line_without_a_symbol_or_a_route_builds_neither_universe(corpus: Chec
         counts = corpus.counted(lambda: runtime.get_doc_report([FORMS], hints=False))
     assert counts.python_indexes > 0
 
-
-# ── A reference never resolves against a table that was not loaded ───────
 
 # (doc, line, the table the report must refuse to do without, None when the line reads neither)
 READS = [

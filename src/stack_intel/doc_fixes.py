@@ -127,8 +127,8 @@ class FixBuilder:
         removed a definition of it as information (``_hint``), within
         ``_HINT_SECONDS`` of what the budget leaves: an ``unresolved`` single
         name in the fix, a ``historical`` one in the detail. ``hints=False``
-        leaves that second search out, for a caller that shows nothing of a
-        reference that passes."""
+        leaves that second search out, for a caller that shows no detail or fix
+        of a reference that passes."""
         drafts = list(drafts)
         broken = [draft for draft in drafts if draft.status in BROKEN_STATUSES]
         symbols = [draft for draft in broken if (draft.kind, draft.status) == ("symbol", "missing")]

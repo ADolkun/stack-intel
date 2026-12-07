@@ -656,6 +656,19 @@ def test_a_cut_short_pass_keeps_what_it_found_and_is_not_paid_for_again_at_the_s
     assert len(runs) == 2
 
 
+def test_a_changed_line_outside_any_files_diff_is_not_read(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _put(repo, "a.py", "def early():\n    pass\n")
+    _commit(repo)
+    real = subprocess.Popen
+    no_file = "import sys; sys.stdout.write('\\x01abc1234\\t2026-01-01\\n@@ -1 +0,0 @@\\n-def early():\\n')"
+
+    def without_a_file_line(argv, *args, **kwargs):
+        return real([sys.executable, "-c", no_file] if "-G" in argv else argv, *args, **kwargs)
+
+    monkeypatch.setattr(git_history.subprocess, "Popen", without_a_file_line)
+    assert _removed(repo, "early") == {}
+
+
 PRINTS_A_FILE_AND_STALLS = (
     "import sys, time\nsys.stdout.buffer.write(open(sys.argv[1], 'rb').read())\nsys.stdout.flush()\ntime.sleep(60)\n"
 )

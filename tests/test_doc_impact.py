@@ -1130,11 +1130,9 @@ def test_a_removed_name_in_a_breaking_changes_section_is_history_not_broken(
     assert any(line.startswith("docs/guide.md:5: broken: `render_page()`") for line in lines) is broken
 
 
-# ── A change of docs alone ───────────────────────────────────────────────
-#
-# The hooks resolve only what such a change can break (``_Analysis._focus``); the ``focused`` run of
-# every test in this file is theirs. Each test below holds one thing the focus must still see, or
-# one it must not turn into an impact.
+# The hooks resolve only what a change of docs alone can break (``_Analysis._focus``); the ``focused``
+# run of every test in this file is theirs. Each test below holds one thing the focus must still see,
+# or one it must not turn into an impact.
 
 QUEUE = "class Queue:\n    def drain(self):\n        return 1\n"
 SILENT = (0, "", "")
