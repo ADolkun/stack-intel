@@ -106,7 +106,9 @@ def test_a_warm_check_computes_nothing_and_an_edit_costs_its_own_file(checkout: 
     assert FRONTEND_FILES <= cold.code_words < FRONTEND_FILES + 20
     assert (cold.backend_models, cold.di_builds) == (1, 1)
 
-    assert computed(checkout.counted(checkout.check)) == (0, 0, 0, 0, 0)
+    warm = checkout.counted(checkout.check)
+    assert computed(warm) == (0, 0, 0, 0, 0)
+    assert warm.typed_rows == 0
 
     checkout.write("backend/service_backend/records/record_7.py", module(7) + "\nEXTRA = 1\n")
     assert computed(checkout.counted(checkout.check)) == (0, 0, 1, 1, 1)
@@ -118,6 +120,22 @@ def test_a_warm_check_computes_nothing_and_an_edit_costs_its_own_file(checkout: 
     assert computed(checkout.counted(checkout.check)) == (1, 0, 0, 0, 0)
 
     assert computed(checkout.counted(checkout.check)) == (0, 0, 0, 0, 0)
+
+
+def test_a_warm_scoped_check_reads_every_files_symbols_and_words_plainly(checkout: Checkout) -> None:
+    """A doc that names symbols needs every code file's symbols and words: a warm run reads them
+    from the store without decoding a row into dataclasses, and an edit derives its own file only."""
+    doc = "docs/pages/page_3.md"
+    checkout.check()
+    warm = checkout.counted(lambda: checkout.check(doc))
+    assert (warm.python_indexes, warm.code_words, warm.typed_rows) == (0, 0, 0)
+    checkout.write("backend/service_backend/records/record_7.py", module(7) + "\nEXTRA = 1\n")
+    edited = checkout.counted(lambda: checkout.check(doc))
+    assert (edited.python_indexes, edited.code_words, edited.typed_rows) == (1, 0, 0)
+    checkout.write("frontend/src/rows/row_5.ts", frontend_file(5) + "export const more = 1;\n")
+    edited = checkout.counted(lambda: checkout.check(doc))
+    assert (edited.python_indexes, edited.code_words, edited.typed_rows) == (0, 1, 0)
+    assert checkout.counted(lambda: checkout.check(doc)).extractors == 0
 
 
 def test_a_scoped_check_of_a_doc_without_route_references_builds_no_route_model(checkout: Checkout) -> None:
@@ -180,10 +198,7 @@ def test_wall_clock_budgets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert warm <= 2.5
     assert lookup <= 0.05
     assert kept <= 0.1
-    if scoped > 0.6:
-        pytest.xfail(
-            f"a scoped check took {scoped:.2f} s against D9's 0.6 s: it still loads every file's words and symbols"
-        )
+    assert scoped <= 0.6
 
 
 def test_a_walk_enters_only_directories_that_hold_a_visible_source(

@@ -640,7 +640,7 @@ def test_a_file_that_does_not_parse_is_read_once_until_it_changes(
 
     monkeypatch.setattr(symbol_resolve, "_index_python_file", counting)
     for _ in range(3):
-        index.python_index([])
+        index.python_universe([])
         index.python_symbols([])
     assert builds.count("tools/broken.py") == 1
 

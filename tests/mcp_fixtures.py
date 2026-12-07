@@ -477,8 +477,8 @@ class FakeAnalyzers:
     ``list_repo_files`` lists the files on disk (no git) unless ``repo_files``
     is set; the doc index is the real `doc_refs.DocIndex`, which reads only the
     files it is given, and the pages are the public files only unless ``page_provider`` is set. The symbol
-    index answers ``python_symbols`` from ``py_symbols`` and
-    ``typescript_decls`` from ``ts_decls``, raising ``ts_error`` instead when
+    index answers ``python_symbols`` and ``python_universe`` from ``py_symbols`` and
+    ``typescript_universe`` from ``ts_decls``, raising ``ts_error`` instead when
     it is set (a `ToolchainProblem` raises `ToolchainUnavailable`).
     """
 
@@ -576,11 +576,11 @@ class FakeAnalyzers:
                 problems.extend(fake.py_symbol_problems)
                 return list(fake.py_symbols)
 
-            def python_index(self, problems: list) -> tuple[list, list]:
+            def python_universe(self, problems: list) -> tuple[list, list]:
                 return self.python_symbols(problems), []
 
-            def typescript_decls(self, problems: list) -> list:
-                fake._count("typescript_decls")
+            def typescript_universe(self, problems: list) -> list:
+                fake._count("typescript_universe")
                 if isinstance(fake.ts_error, ToolchainProblem):
                     raise ToolchainUnavailable(fake.ts_error)
                 if fake.ts_error is not None:

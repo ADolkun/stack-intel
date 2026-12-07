@@ -10,7 +10,9 @@ is dropped when ``FACTS_SCHEMA`` or the toolchain stamp (node, TypeScript, the
 helper's own code) changes. A failed helper run caches nothing.
 
 With a fact store, a file's facts are also kept between processes, by the
-SHA-256 of its bytes (``FactsCache._stored`` and ``_store`` say when).
+SHA-256 of its bytes (``FactsCache._stored`` and ``_store`` say when). The docs
+check reads only the declarations, as symbol rows straight from those stored
+facts (``FactsCache.decl_rows_for``).
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from stack_intel import ts_bridge
 from stack_intel.code_paths import FileStamp, SourceFile, cache_key, content_digest, is_racy
@@ -28,6 +30,9 @@ from stack_intel.fact_store import NO_STORE, Fact, FactStore
 from stack_intel.problems import Problem, diagnostic
 from stack_intel.result_types import FACTS_SCHEMA
 from stack_intel.ts_bridge import HelperError, Toolchain, ToolchainUnavailable
+
+if TYPE_CHECKING:
+    from stack_intel.doc_report import SymbolRow
 
 __all__ = [
     "FACTS_SCHEMA",
@@ -249,6 +254,8 @@ class FactsCache:
         self._signature_max = signature_max
         self._lock = threading.RLock()
         self._entries: dict[str, _Entry] = {}
+        # ``decl_rows_for``'s symbol rows by normalized path, with the stamp of the file they were read for.
+        self._rows: dict[str, tuple[FileStamp, list[SymbolRow]]] = {}
         self._stamp: tuple | None = None
         self._hits = 0
         self._misses = 0
@@ -280,10 +287,7 @@ class FactsCache:
         """
         with self._lock:
             toolchain = self.toolchain()
-            stamp = (FACTS_SCHEMA, toolchain.stamp())
-            if stamp != self._stamp:
-                self._entries.clear()
-                self._stamp = stamp
+            self._follow(toolchain)
             result: dict[str, FileFacts] = {}
             misses: list[SourceFile] = []
             for source in files:
@@ -299,6 +303,63 @@ class FactsCache:
             if root is not None and suffixes is not None:
                 self._evict(root, suffixes, files if walked is None else walked)
             return result
+
+    def decl_rows_for(
+        self, files: Sequence[SourceFile], *, root: Path, suffixes: tuple[str, ...]
+    ) -> dict[str, FileFacts | list[SymbolRow]]:
+        """``facts_for`` over a whole walk (``root``, ``suffixes``), except that a file whose stored
+        facts read back plainly (``doc_universe.typescript_rows``) is its declarations' symbol rows.
+
+        Those come only from the row stored under the digest of the bytes read here. They are kept
+        in memory by stamp, but never for a racy file, which can change again without changing its
+        stamp: its rows are read again on every call."""
+        with self._lock:
+            toolchain = self.toolchain()
+            self._follow(toolchain)
+            reader = self._reader(toolchain)
+            result: dict[str, FileFacts | list[SymbolRow]] = {}
+            rest: list[SourceFile] = []
+            for source in files:
+                found = self._cached(source)
+                if found is None:
+                    found = self._held_rows(source)
+                if found is None and reader is not None:
+                    found = self._plain_rows(reader, source)
+                if found is None:
+                    rest.append(source)
+                else:
+                    result[source.rel] = found
+            self._hits += len(files) - len(rest)
+            if rest:
+                result.update(self.facts_for(rest))
+            self._evict(root, suffixes, files)
+            return result
+
+    def _held_rows(self, source: SourceFile) -> list[SymbolRow] | None:
+        key = cache_key(source.path)
+        held = self._rows.get(key)
+        if held is None:
+            return None
+        if held[0] != source.stamp:
+            del self._rows[key]
+            return None
+        return held[1]
+
+    def _plain_rows(self, reader: str, source: SourceFile) -> list[SymbolRow] | None:
+        racy = is_racy(source.stamp, self._clock())
+        try:
+            digest = content_digest(source.path)
+        except _HASH_ERRORS:
+            return None
+        data = self._store.get(_fact(reader, source).extractor, digest)
+        if data is None:
+            return None
+        from stack_intel import doc_universe
+
+        rows = doc_universe.typescript_rows(data, source.rel)
+        if rows is not None and not racy:
+            self._rows[cache_key(source.path)] = (source.stamp, rows)
+        return rows
 
     def held(self, files: Sequence[SourceFile]) -> dict[str, FileFacts]:
         """The facts this cache or the store already has for ``files``, keyed by ``SourceFile.rel``;
@@ -322,6 +383,14 @@ class FactsCache:
     def _kept(self, toolchain: Toolchain, files: list[SourceFile]) -> dict[str, FileFacts]:
         reader = self._reader(toolchain)
         return self._stored(reader, files, self._digests(files)) if reader is not None and files else {}
+
+    def _follow(self, toolchain: Toolchain) -> None:
+        """Drops what this cache holds when the facts schema or the toolchain changed."""
+        stamp = (FACTS_SCHEMA, toolchain.stamp())
+        if stamp != self._stamp:
+            self._entries.clear()
+            self._rows.clear()
+            self._stamp = stamp
 
     def _cached(self, source: SourceFile) -> FileFacts | None:
         key = cache_key(source.path)
@@ -459,20 +528,22 @@ class FactsCache:
         prefix = cache_key(root).rstrip("/\\")
         keep = {cache_key(source.path) for source in seen}
         lowered = tuple(cache_key(suffix) for suffix in suffixes)
-        for key in list(self._entries):
-            under = key.startswith(prefix + "/") or key.startswith(prefix + "\\")
-            if under and key.endswith(lowered) and key not in keep:
-                del self._entries[key]
+        for held in (self._entries, self._rows):
+            for key in list(held):
+                under = key.startswith(prefix + "/") or key.startswith(prefix + "\\")
+                if under and key.endswith(lowered) and key not in keep:
+                    del held[key]
 
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+            self._rows.clear()
             self._stamp = None
 
     def stats(self) -> dict[str, int | float | None]:
         with self._lock:
             return {
-                "entries": len(self._entries),
+                "entries": len(self._entries.keys() | self._rows.keys()),
                 "hits": self._hits,
                 "misses": self._misses,
                 "helper_runs": self._helper_runs,
