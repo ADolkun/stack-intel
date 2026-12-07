@@ -1327,6 +1327,7 @@ def test_fan_out_past_the_call_chain_budget_is_reported(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.scaling
 @pytest.mark.parametrize("make", [_fan_out, _recursive], ids=["fan-out", "recursion"])
 def test_the_work_of_running_functions_at_import_is_bounded(tmp_path: Path, make) -> None:
     """Each call chain runs its function's body again: without the recursion
@@ -1343,6 +1344,7 @@ def test_the_work_of_running_functions_at_import_is_bounded(tmp_path: Path, make
     scaling_check.assert_scales_linearly(made, run, 8)
 
 
+@pytest.mark.scaling
 def test_the_work_per_route_registration_does_not_grow_with_the_routes(tmp_path: Path) -> None:
     """Each registration asks whether the functions on its call chain are used
     only through followed calls: that lookup is kept up to date as call chains
@@ -1380,6 +1382,7 @@ def test_calls_past_the_budget_are_one_limitation(tmp_path: Path) -> None:
     assert limit.message.startswith("50 call(s) are past the")
 
 
+@pytest.mark.scaling
 def test_calls_past_the_budget_cost_no_more_than_the_ones_within_it(tmp_path: Path) -> None:
     """Three times the calls, most of them past the budget, take at most about
     three times as long: a skipped call is not re-read or reported on its own."""

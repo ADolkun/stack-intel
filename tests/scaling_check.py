@@ -36,6 +36,9 @@ from typing import TypeVar
 
 T = TypeVar("T")
 
+# Whether the running test carries the `scaling` marker; `tests/conftest.py` sets it before each test.
+running_a_scaling_test = False
+
 # Calls shorter than this are repeated until one measurement reaches it, so
 # timer resolution and scheduler jitter don't decide the ratio.
 _MIN_MEASUREMENT_SECONDS = 0.02
@@ -160,6 +163,7 @@ def assert_scales_linearly[T](
 ) -> None:
     """Time at size 2n over time at size n stays near 2, well below the 4 of
     quadratic work. Inputs are built outside the timed part."""
+    _require_scaling_marker()
     small, large = make(n), make(2 * n)
     ratios = _ratios(lambda: best_ratio(run, large, small), max_ratio)
     assert ratios[-1] < max_ratio, f"doubling the input took {', then '.join(f'{r:.2f}x' for r in ratios)} as long"
@@ -169,8 +173,15 @@ def assert_costs_like[T](hard: T, easy: T, run: Callable[[T], object], max_ratio
     """Adversarial input costs at most `max_ratio` times a benign input of the
     same size. For regressions where a capped rescan made the work linear but
     with a large constant."""
+    _require_scaling_marker()
     ratios = _ratios(lambda: best_ratio(run, hard, easy), max_ratio)
     assert ratios[-1] < max_ratio, f"the adversarial input took {', then '.join(f'{r:.2f}x' for r in ratios)} as long"
+
+
+def _require_scaling_marker() -> None:
+    assert running_a_scaling_test, (
+        "mark the test `@pytest.mark.scaling`, so CI runs it alone: next to parallel workers its timings flake"
+    )
 
 
 def _ratios(measure: Callable[[], float], max_ratio: float) -> list[float]:
