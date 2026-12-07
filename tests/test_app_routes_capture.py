@@ -305,14 +305,14 @@ def test_plain_routes_websockets_and_mounts_keep_their_dispatch_order(repo: Path
 
 def test_a_mention_under_a_mount_of_a_captured_app_is_not_checked(repo: Path) -> None:
     write(repo, "backend/pkg/server.py", MIXED_SERVER)
-    write(repo, "docs/guide.md", GUIDE + "- `GET /legacy/status` and `GET /legacyx` and `WS /ws/7`.\n")
+    write(repo, "docs/guide.md", GUIDE + "- `GET /legacy/status` and `GET /jobs/nope` and `WS /ws/7`.\n")
     capture_and_commit(repo)
     verdicts = route_verdicts(repo)
     assert verdicts["GET /legacy/status"] == (
         "not_checked",
         "under /legacy, where the app mounts an application that is not a FastAPI app, whose routes are not captured",
     )
-    assert verdicts["GET /legacyx"][0] == "missing"
+    assert verdicts["GET /jobs/nope"][0] == "missing"
     assert verdicts["WS /ws/7"][0] == "ok"
 
 
@@ -330,14 +330,22 @@ def create_app():
 """
 
 
-def test_a_static_files_mount_at_the_root_leaves_unmatched_mentions_missing(repo: Path) -> None:
+def test_a_static_files_mount_at_the_root_leaves_get_and_head_mentions_unchecked_and_the_other_methods_missing(
+    repo: Path,
+) -> None:
     write(repo, "backend/pkg/server.py", SPA_SERVER)
-    write(repo, "docs/guide.md", GUIDE + "- `POST /api/nope` and `GET /api/nope`.\n")
+    mentions = ["POST /api/nope", "DELETE /api/nope", "WebSocket /ws/nope", "GET /api/nope", "HEAD /about"]
+    write(repo, "docs/guide.md", GUIDE + "".join(f"- `{text}` and `GET /favicon.ico`.\n" for text in mentions))
     capture_and_commit(repo)
     assert captured(repo)["mounts"] == [{"path": "", "app": "StaticFiles"}]
     verdicts = route_verdicts(repo)
-    assert verdicts["POST /api/nope"][0] == "missing"
-    assert verdicts["GET /api/nope"][0] == "missing"
+    detail = (
+        "the StaticFiles mount at / serves any file in its directory to GET and HEAD, and its files are not checked"
+    )
+    for text in ("GET /api/nope", "HEAD /about", "GET /favicon.ico"):
+        assert verdicts[text] == ("not_checked", detail), text
+    for text in ("POST /api/nope", "DELETE /api/nope", "WebSocket /ws/nope"):
+        assert verdicts[text][0] == "missing", text
     assert verdicts["GET /api/items"][0] == "ok"
 
 

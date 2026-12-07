@@ -362,10 +362,10 @@ def test_mise_reads_only_the_directories_from_the_root_down_to_the_named_one(tmp
 # ── Routes ───────────────────────────────────────────────────────────────
 
 
-def _resolve_route(ctx: ResolutionContext, text: str, hint: str = "") -> Draft:
+def _resolve_route(ctx: ResolutionContext, text: str) -> Draft:
     method, _, path = text.rpartition(" ")
     mention = RouteMention(text, method or None, path)
-    return RouteResolver(ctx, hint).route("docs/a.md", mention, 1, "code", bare=False)
+    return RouteResolver(ctx).route("docs/a.md", mention, 1, "code", bare=False)
 
 
 @pytest.mark.parametrize(
@@ -397,12 +397,6 @@ def test_route_stages_run_in_precedence_order(tmp_path: Path, text: str, status:
     )
     draft = _resolve_route(ctx, text)
     assert (draft.status, draft.target) == (status, target)
-
-
-def test_a_missing_route_ends_with_the_hint(tmp_path: Path) -> None:
-    ctx = _context(tmp_path, [], routes=[_route("GET", "/items/{id}", 1)])
-    assert _resolve_route(ctx, "GET /gone", "; see below").detail == "not in the analyzed backend routes; see below"
-    assert _resolve_route(ctx, "GET /gone").detail == "not in the analyzed backend routes"
 
 
 @pytest.mark.parametrize(

@@ -122,7 +122,7 @@ from stack_intel.package_manifest import (
     pyproject_scripts_from_bytes,
     workspaces_from_bytes,
 )
-from stack_intel.problems import ROUTES_CAPTURE_STALE, Problem, diagnostic, limitation
+from stack_intel.problems import ROUTES_CAPTURE_STALE, Problem, diagnostic, limitation, may_hide_routes
 from stack_intel.repo_files import RepoFiles
 
 # A limitation, not the `frontend_unavailable` diagnostic: existence still
@@ -757,8 +757,8 @@ class _Run:
     def _captured_mounts(route_limitations: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
         """The prefix of each application a captured app mounts that is neither a FastAPI app nor
         StaticFiles. Only a captured app's: its prefix is what the running app has, where a static
-        mount's may hide a dynamic part. StaticFiles adds no route, and an SPA served from `/` would
-        otherwise take every path."""
+        mount's may hide a dynamic part. A StaticFiles mount is left out because it adds no route and an
+        SPA served from `/` would otherwise take every path and method; `_static_files_mounts` has it."""
         from stack_intel import app_routes
 
         return tuple(
@@ -770,23 +770,48 @@ class _Run:
             and not lim.get("static_files")
         )
 
+    def _static_gaps(self, route_limitations: Sequence[Mapping[str, Any]]) -> tuple[Mapping[str, Any], ...]:
+        """The route gaps of a static analysis that may hide a route: the ones a generated `routes` region
+        refuses to list through. A captured app's are left to `_captured_mounts` and the stale-capture
+        verdict."""
+        from stack_intel import app_routes
+
+        return tuple(
+            gap
+            for gap in (*route_limitations, *self.route_diagnostics)
+            if gap.get("stage") != app_routes.STAGE and may_hide_routes(gap)
+        )
+
+    @staticmethod
+    def _static_files_mounts(route_limitations: Sequence[Mapping[str, Any]]) -> tuple[tuple[str | None, str], ...]:
+        """``(prefix, where)`` of each mount proven to be StaticFiles, static or captured: the prefix, or
+        None when the analysis could not evaluate it, and the text a detail names the mount by."""
+        mounts = []
+        for lim in route_limitations:
+            if lim.get("kind") != "asgi_mount" or lim.get("static_files") is not True:
+                continue
+            prefix = lim.get("prefix")
+            prefix = prefix if isinstance(prefix, str) else None
+            mounts.append((prefix, (prefix or "/") if prefix is not None else f"{lim.get('file')}:{lim.get('line')}"))
+        return tuple(mounts)
+
     def build(
         self,
         route_limitations: tuple[Mapping[str, Any], ...],
         frontend_available: bool,
         extra_problems: Sequence[Problem],
     ) -> DocReport:
-        hint = (
-            "; see the limitation below if the route is mounted by code the analysis cannot see"
-            if route_limitations
-            else ""
-        )
         scope = self.checked
         unknown = next(
             (str(lim.get("message")) for lim in route_limitations if lim.get("kind") == ROUTES_CAPTURE_STALE), None
         )
         routes = RouteResolver(
-            self.ctx, hint, self._declared_roots(), unknown, self._captured_mounts(route_limitations)
+            self.ctx,
+            self._declared_roots(),
+            unknown,
+            self._captured_mounts(route_limitations),
+            self._static_gaps(route_limitations),
+            self._static_files_mounts(route_limitations),
         )
         drafts: dict[str, list[Draft]] = {}
         for doc in scope:

@@ -19,7 +19,7 @@ import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Literal, NamedTuple
+from typing import Any, Literal, NamedTuple
 from urllib.parse import unquote
 
 from stack_intel.agent_globs import MAX_GLOB_LENGTH, path_glob
@@ -47,11 +47,14 @@ from stack_intel.doc_history import history_context, is_adr
 from stack_intel.doc_report import Reference, RouteRow, SymbolRow
 from stack_intel.doc_rules import (
     BROKEN_STATUSES,
+    CATCH,
+    CATCH_OPT,
     CLASS_KINDS,
     FRAMEWORK_PATHS,
     KNOWN_FILE_NAMES,
     NO_BINDINGS,
     NO_PAGES,
+    PARAM,
     WILD,
     DocRefsConfig,
     FrontendPage,
@@ -88,6 +91,7 @@ from stack_intel.doc_rules import (
     path_tokens,
     path_variants,
     qualifiers_match,
+    route_path_variants,
     route_root,
     route_tail,
     slash_command,
@@ -101,6 +105,7 @@ from stack_intel.make_targets import MAKEFILE_NAMES, MakeTargets, strip_dot_slas
 from stack_intel.markdown_facts import CodeSpan, DocFacts, FileClaim, Link, match_anchor
 from stack_intel.mise_tasks import MiseFile, config_file, config_owner, file_task_names, task_dir_entry
 from stack_intel.package_manifest import Workspaces
+from stack_intel.problems import gap_text, hidden_under
 from stack_intel.repo_files import RepoFiles
 
 PYPROJECT = "pyproject.toml"
@@ -183,6 +188,10 @@ class Draft:
     # Every path a `missing` path or link was looked for at, in the order tried.
     tried: tuple[str, ...] = field(default=())
     fix: str | None = None
+    # An `ambiguous` tail among literal live routes: a route that is not visible only adds a candidate.
+    literal: bool = False
+    # A verdict that a frontend page decided: a route that is not visible could still outrank the page.
+    page_decided: bool = False
 
     def set(self, status: str, detail: str | None = None, *, checked: bool | None = None) -> Draft:
         self.status = status
@@ -1123,9 +1132,13 @@ def _served(rows: Sequence[RouteRow]) -> str:
 _AMBIGUOUS_SHOWN = 5
 
 
-def _ambiguous_tail(draft: Draft, tail: str, noun: str, names: Sequence[str], locations: Sequence[str]) -> Draft:
+def _ambiguous_tail(
+    draft: Draft, tail: str, noun: str, names: Sequence[str], locations: Sequence[str], *, literal: bool = False
+) -> Draft:
     """A ``.../tail`` several routes or pages end with: it fails, naming the
-    first few, because it cannot say which one the doc means."""
+    first few, because it cannot say which one the doc means. ``literal``: the routes end with it
+    in literal segments, which a catch-all or a page never outranks."""
+    draft.literal = literal
     draft.defined_in = tuple(dict.fromkeys(locations))
     shown = ", ".join(names[:_AMBIGUOUS_SHOWN])
     if len(names) > _AMBIGUOUS_SHOWN:
@@ -1145,15 +1158,62 @@ def _page_hit(
     detail: str = "a frontend page, route handler or public file",
 ) -> Draft:
     page = min(pages, key=lambda p: (p.file, p.line))
+    draft.page_decided = True
     draft.target = page.display
     draft.defined_in = (f"{page.file}:{page.line}",)
     return draft.set(status, detail)
 
 
+# A hidden route at the mention's path with its method would turn each of these into a pass, and a
+# hidden include could mount the router `unmounted` names. `ambiguous` joins them unless it is among
+# literal routes (`Draft.literal`).
+_HIDDEN_ROUTE_OVERTURNS = frozenset({"missing", "method_differs", "weak_param", "unmounted"})
+# What a catch-all that answers `GET` would turn into a pass (`_defer_to_catch_all`), and `missing`.
+_STATIC_FILES_SERVES = frozenset({"missing", "method_differs", "weak_param"})
+# A route hidden outside the mention's path or its prefix can only win at the last stages of `match`
+# (the start or the end of a route), so only these verdicts can be overturned by one; a visible route
+# decided `weak_param` and `method_differs` at an earlier stage. A page decides `weak_param` after them.
+_OUTSIDE_PREFIX_OVERTURNS = frozenset({"missing", "unmounted", "ambiguous"})
+
+
+@dataclass(frozen=True)
+class _Reach:
+    """What of a route mention decides whether a scope could serve it. ``suffix_stage``: `match` would
+    try the mention as the end of a longer route. ``above``: it would try it as the start of one."""
+
+    tail: bool = False
+    variants: tuple[tuple[str, ...], ...] = ()
+    segments: tuple[str, ...] = ()
+    glob: bool = False
+    above: bool = False
+    suffix_stage: bool = False
+    root: str | None = None
+
+
+def _is_under_prefix(mention: Sequence[str], prefix: Sequence[str], glob: bool, above: bool = False) -> bool:
+    """Whether a mention's path could lie at or under ``prefix``, by whole segments: a parameter
+    on either side matches any segment, a catch-all in the prefix covers the rest, and a wildcard or
+    catch-all in the mention leaves the rest open. A mention above the prefix is under it only with
+    ``above`` (a route below the prefix could start with it). ``glob``: the mention ends in a word with
+    a wildcard glued to it, which may be the start of the prefix's segment."""
+    stem = mention[:-1] if above and mention[-1:] == ("",) else mention
+    for index, wanted in enumerate(prefix):
+        if wanted == CATCH_OPT:
+            return True
+        if index >= len(stem):
+            return above
+        written = stem[index]
+        if written == WILD or written in (CATCH, CATCH_OPT) or wanted == CATCH:
+            return True
+        if wanted == written or PARAM in (wanted, written):
+            continue
+        return glob and stem[index + 1 : index + 2] == (WILD,) and wanted.startswith(written)
+    return True
+
+
 class RouteResolver:
     """Route mentions against the live routes, the unmounted ones and the
-    frontend pages. ``hint`` ends a ``missing`` detail (it points at the
-    route limitations when there are any). ``declared_roots`` are the roots
+    frontend pages. ``declared_roots`` are the roots
     the route-checked docs name with an un-gated ``METHOD /path``
     (``declared_root``): they pass the bare-path gate with the context's own,
     so a root keeps being checked after its last live route is deleted.
@@ -1165,19 +1225,32 @@ class RouteResolver:
     routes are not known (a stale or missing route capture), with its reason.
     ``mounts``: the exact path prefix of each application a captured app mounts
     that is neither a FastAPI app nor StaticFiles: a mention under one that no route matches is
-    ``not_checked``, since that application may serve it."""
+    ``not_checked``, since that application may serve it.
+
+    ``gaps``: the route gaps of a static analysis that may hide a route (`problems.may_hide_routes`).
+    A failing verdict that a hidden route at the mention's path could overturn is ``not_checked``
+    when a gap could serve that path: one whose prefix the path is under, or one with no known prefix.
+
+    ``static_mounts``: a ``(prefix, where)`` pair for each mount proven to be StaticFiles, in either
+    mode (``where`` names it in a detail). It adds no route, but serves any file in its directory to
+    ``GET`` and ``HEAD``, which no mode can list: a ``missing``, ``method_differs`` or ``weak_param``
+    mention with such a method (or none) that one covers is ``not_checked``. A mount covers a path
+    under its prefix, any path when its prefix is None, and every ``.../tail``. Any other method keeps
+    its failing status, since the mount answers 405 to it."""
 
     def __init__(
         self,
         ctx: ResolutionContext,
-        hint: str = "",
         declared_roots: frozenset[str] = frozenset(),
         unknown: str | None = None,
         mounts: Sequence[str] = (),
+        gaps: Sequence[Mapping[str, Any]] = (),
+        static_mounts: Sequence[tuple[str | None, str]] = (),
     ) -> None:
         self.ctx = ctx
-        self.hint = hint
         self.mounts = mounts
+        self.gaps = tuple((hidden_under(gap), gap) for gap in gaps)
+        self.static_mounts = tuple(static_mounts)
         self.unknown = unknown if ctx.config.backend_configured else "no [backend] table"
         self.gate_roots = ctx.gate_roots | declared_roots
         prefixes = ctx.config.route_prefixes
@@ -1219,17 +1292,41 @@ class RouteResolver:
             draft = self.match_tail(draft, mention.method, tail)
         else:
             draft = self.match(draft, mention.method, mention.path)
-        if draft.status == "missing" and tail is None and (mount := self._mount_of(mention.path)) is not None:
-            draft.set(
-                "not_checked",
-                f"under {mount or '/'}, where the app mounts an application that is not a FastAPI app, whose "
-                "routes are not captured",
-                checked=False,
-            )
+        reach = None
+        if (self.mounts or self.gaps) and (
+            draft.status in _HIDDEN_ROUTE_OVERTURNS or (draft.status == "ambiguous" and not draft.literal)
+        ):
+            reach = self._reach(mention, tail, draft)
+            if mounts := self._covering([(prefix, prefix) for prefix in self.mounts], reach, hidden=True):
+                draft.target, draft.defined_in = None, ()
+                draft.set(
+                    "not_checked",
+                    f"under {mounts[0] or '/'}, where the app mounts an application that is not a FastAPI app, "
+                    "whose routes are not captured",
+                    checked=False,
+                )
+            elif serving := self._covering(self.gaps, reach, hidden=True):
+                draft.target, draft.defined_in = None, ()
+                draft.set(
+                    "not_checked",
+                    f"a route the analysis cannot see may serve it ({gap_text(serving)}); "
+                    '`[backend] source = "capture"` in .stack-intel/config.toml reads the routes from the running app',
+                    checked=False,
+                )
         if draft.status == "missing" and has_segment_glob(mention.path) and self._glob_could_fit(mention, tail):
             # `/item*` may name `/items`, which is no route under `/item`.
             draft.set("not_checked", "a route could start with the text before the wildcard", checked=False)
         draft = self._defer_to_catch_all(draft, mention.method, mention.path)
+        if self.static_mounts and draft.status in _STATIC_FILES_SERVES and methods_compatible(mention.method, "GET"):
+            reach = reach or self._reach(mention, tail, draft)
+            if files := self._covering(self.static_mounts, reach, hidden=False):
+                draft.target, draft.defined_in = None, ()
+                draft.set(
+                    "not_checked",
+                    f"the StaticFiles mount at {files[0]} serves any file in its directory to GET and HEAD, "
+                    "and its files are not checked",
+                    checked=False,
+                )
         if self.unknown is not None and draft.status != "frontend":
             draft.target, draft.defined_in = None, ()
             return draft.set("not_checked", self.unknown, checked=False)
@@ -1244,14 +1341,47 @@ class RouteResolver:
             return None
         return route_root(mention_segments(mention.path), prefixes)
 
-    def _mount_of(self, path: str) -> str | None:
-        written = [path, *omitted_prefix_variants(path, self.ctx.config.route_prefixes)]
-        written += added_prefix_variants(path, self.ctx.config.route_prefixes)
-        bare = [variant.split("?", 1)[0].split("#", 1)[0] for variant in written]
-        return next(
-            (prefix for prefix in self.mounts for v in bare if not prefix or v == prefix or v.startswith(prefix + "/")),
-            None,
+    def _reach(self, mention: RouteMention, tail: str | None, draft: Draft) -> _Reach:
+        if tail is not None:
+            return _Reach(tail=True)
+        prefixes = self.ctx.config.route_prefixes
+        segments = mention_segments(mention.path)
+        root = route_root(segments, prefixes)
+        outside = draft.status in _OUTSIDE_PREFIX_OVERTURNS or (draft.status == "weak_param" and draft.page_decided)
+        return _Reach(
+            variants=tuple(mention_segments(variant) for variant in route_path_variants(mention.path, prefixes)),
+            segments=segments,
+            glob=has_segment_glob(mention.path),
+            above=outside and (mention.method is None or segments[-1:] == (WILD,)),
+            suffix_stage=outside and WILD not in segments and root not in self.ctx.backend_roots,
+            root=root,
         )
+
+    def _covering[Served](
+        self, scopes: Sequence[tuple[str | None, Served]], reach: _Reach, *, hidden: bool
+    ) -> list[Served]:
+        """What of ``scopes`` (a path prefix or None, and what it holds) could serve the mention. A tail
+        has no known root, so every scope could. ``hidden``: the scope holds routes that are not visible
+        (a gap, a captured app's mount), which could also continue a mention that is the start of a
+        route, or be the longer route a mention is the end of. A StaticFiles mount (not ``hidden``)
+        serves what a route ``<prefix>/{path:path}`` would. A scope whose prefix has the mention's own
+        known root is no cover for the end of a route: a route under it would make that root a backend
+        root, and the suffix stage does not run for one."""
+        prefixes = self.ctx.config.route_prefixes
+        found = []
+        for prefix, served in scopes:
+            if prefix is None or reach.tail:
+                found.append(served)
+                continue
+            wanted = mention_segments(prefix.rstrip("/"))
+            if hidden and reach.suffix_stage and (reach.root is None or route_root(wanted, prefixes) != reach.root):
+                found.append(served)
+                continue
+            if (not hidden and reach.suffix_stage and strict_suffix(reach.segments, (*wanted, CATCH))) or any(
+                _is_under_prefix(variant, wanted, reach.glob, hidden and reach.above) for variant in reach.variants
+            ):
+                found.append(served)
+        return found
 
     def _glob_could_fit(self, mention: RouteMention, tail: str | None) -> bool:
         variants = (
@@ -1404,7 +1534,7 @@ class RouteResolver:
         found = self._catch_all(draft, method, variants)
         if found is not None:
             return found
-        return self._missing(draft, method, "not in the analyzed backend routes" + self.hint)
+        return self._missing(draft, method, "not in the analyzed backend routes")
 
     def match_tail(self, draft: Draft, method: str | None, tail: str) -> Draft:
         """A ``.../tail`` mention: the stages of ``match`` that a tail can
@@ -1431,7 +1561,7 @@ class RouteResolver:
             ]
             if rows:
                 return _route_hit(draft, rows, "suffix", "a part of a live route")
-            return self._missing(draft, method, f"no live route holds {tail}" + self.hint)
+            return self._missing(draft, method, f"no live route holds {tail}")
         # A tail names one route only while one path ends with it: once two
         # do (`.../approve`), it would keep passing after either is removed.
         # A catch-all under a prefix (`/files/{path:path}`) ends with every
@@ -1442,7 +1572,9 @@ class RouteResolver:
         if len({row.path for row in rows}) > 1:
             ordered = sorted(rows, key=lambda r: (r.path, r.method, r.file, r.line))
             names = list(dict.fromkeys(r.display for r in ordered))
-            return _ambiguous_tail(draft, tail, "live routes", names, [f"{r.file}:{r.line}" for r in ordered])
+            return _ambiguous_tail(
+                draft, tail, "live routes", names, [f"{r.file}:{r.line}" for r in ordered], literal=bool(literal)
+            )
         if rows:
             return _route_hit(draft, rows, "suffix", "the end of a live route")
         found = _route_stages(
@@ -1488,7 +1620,7 @@ class RouteResolver:
         found = self._catch_all(draft, method, [segments])
         if found is not None:
             return found
-        return self._missing(draft, method, f"no live route ends with {tail}" + self.hint)
+        return self._missing(draft, method, f"no live route ends with {tail}")
 
 
 # ── Symbols ──────────────────────────────────────────────────────────────
