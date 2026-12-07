@@ -7,19 +7,19 @@ store's key holds): its import summary (``ModuleSummary``: what the import
 walk and the prefilter read) and its router analysis
 (``router_bases.ModuleAnalysis``). They are stored under the reader's name,
 the module's name and flag, and the SHA-256 of the bytes, without a path; a
-load attaches its own (``ContentModule``). Everything that depends on another
+load attaches its own (``CachedModule``). Everything that depends on another
 module, the config, the lock, the library capture or the Python version file
 is computed again by every build.
 
 An analysis holds AST nodes. Each is written as its path of fields and indexes
 from the module's root and read back by following that path in the module's
-own tree, so no node identity crosses processes. Every value is checked
-against its declared type when it is written and when it is read, a node
-against its declared class; a row that does not decode, and a value that
-carries a problem (a problem names its file) or a node outside its module's
-tree, are a miss and never stored.
+own tree, so no node identity crosses processes. Both rows go through one
+codec, which checks every value against its declared type when it is written
+and when it is read, a node against its declared class; a row that does not
+decode, and a value that carries a problem (a problem names its file) or a
+node outside its module's tree, are a miss and never stored.
 
-``ModuleContents`` is one builder's modules by content. A module whose summary
+``ModuleCache`` is one builder's modules by content. A module whose summary
 it holds is not parsed when it is loaded but on the first read of its tree,
 once for every load of the same bytes, under a lock: the graph keys nodes by
 ``id()``, so a module that had two trees would lose them. If such a parse
@@ -97,21 +97,21 @@ def extractor(reader: str, name: str, is_package: bool) -> str:
 _Key = tuple[str, bool, str]
 
 
-class ModuleContent:
+class ModuleRecord:
     """One module's text under its name and package flag, and what is derived
     from those alone. It holds no path and no stamp: every load of the same
     bytes shares it, wherever the file is."""
 
     def __init__(
-        self, owner: ModuleContents, key: _Key, text: str, tree: ast.Module | None, summary: ModuleSummary | None
+        self, cache: ModuleCache, key: _Key, text: str, tree: ast.Module | None, summary: ModuleSummary | None
     ) -> None:
         self.name, self.is_package, self.digest = key
         self.text = text
-        self._owner = owner
+        self._cache = cache
         self._tree = tree
         self._lock = threading.RLock()
         self._scope: ModuleScope | None = None
-        self.summary = summary
+        self._summary = summary
         self._summarized = summary is not None
         self.analysis: ModuleAnalysis | None = None
 
@@ -129,9 +129,9 @@ class ModuleContent:
                 try:
                     self._tree = ast.parse(self.text)
                 except Exception:
-                    self._owner.failures += 1
+                    self._cache.failures += 1
                     raise
-                self._owner.stats.parsed_lazily += 1
+                self._cache.stats.parsed_lazily += 1
             return self._tree
 
     def scope(self) -> ModuleScope:
@@ -144,44 +144,47 @@ class ModuleContent:
                 self._scope = ModuleScope(self, lambda level, target: resolve_relative(name, is_package, level, target))
             return self._scope
 
-    def summarize(self, mod: ContentModule) -> ModuleSummary | None:
-        """The summary, computed on the first call when none was stored. One that
-        cannot be computed is None: its readers then ask the module itself."""
+    def summary(self, mod: CachedModule) -> ModuleSummary | None:
+        """The stored summary, else one worked out on the first call and stored.
+        One that cannot be worked out is None: its readers then ask the module."""
         if self._summarized:
-            return self.summary
+            return self._summary
         with self._lock:
-            if not self._summarized:
-                try:
-                    self.summary = summarize(mod, self.scope())
-                except Exception:  # noqa: BLE001 - the readers compute it without the summary
-                    self.summary = None
-                self._summarized = True
-                if self.summary is not None:
-                    self._owner.save(SUMMARY, self, ModuleSummary, self.summary)
-            return self.summary
+            if self._summarized:
+                return self._summary
+            try:
+                summary = summarize(mod, self.scope())
+            except Exception:  # noqa: BLE001 - the readers compute it without the summary
+                summary = None
+            self._summary = summary
+            self._summarized = True
+        if summary is not None:
+            self._cache.save_summary(self, summary)
+        return summary
 
 
-class ContentModule(PyModule):
-    """A ``PyModule`` whose tree is its content's, parsed on its first read."""
+class CachedModule(PyModule):
+    """A ``PyModule`` at one path whose text and tree are its record's, the tree
+    parsed on its first read."""
 
-    content: ModuleContent
+    record: ModuleRecord
 
-    def __init__(self, content: ModuleContent, path: Path, rel: str, stamp: FileStamp) -> None:
+    def __init__(self, record: ModuleRecord, path: Path, rel: str, stamp: FileStamp) -> None:
         for name, value in (
-            ("name", content.name),
+            ("name", record.name),
             ("path", path),
             ("rel", rel),
             ("stamp", stamp),
-            ("text", content.text),
-            ("is_package", content.is_package),
-            ("content", content),
+            ("text", record.text),
+            ("is_package", record.is_package),
+            ("record", record),
         ):
             object.__setattr__(self, name, value)
 
     def __getattr__(self, name: str) -> Any:
         if name != "tree":
             raise AttributeError(name)
-        tree = self.content.tree
+        tree = self.record.tree
         object.__setattr__(self, "tree", tree)
         return tree
 
@@ -198,15 +201,15 @@ class Stats:
     parsed_lazily: int = 0
 
 
-class ModuleContents:
-    """A builder's modules by (name, package flag, digest of the bytes), with
-    their stored facts read from and written to ``store``. Cleared with the
-    builder. ``failures`` counts parses that failed after the module was loaded
-    without one."""
+class ModuleCache:
+    """A builder's module records by (name, package flag, digest of the bytes),
+    with their stored facts read from and written to ``store``. Cleared with
+    the builder. ``failures`` counts parses that failed after the module was
+    loaded without one."""
 
     def __init__(self, store: fact_store.FactStore) -> None:
         self.store = store
-        self._by_key: dict[_Key, ModuleContent] = {}
+        self._by_key: dict[_Key, ModuleRecord] = {}
         self._lock = threading.Lock()
         self.failures = 0
         self.stats = Stats()
@@ -214,87 +217,84 @@ class ModuleContents:
     def usable(self) -> bool:
         return self.store.state != "off"
 
-    def module(self, file: SourceFile, name: str, text: str, digest: str) -> PyModule:
-        key = (name, file.path.name == "__init__.py", digest)
-        content = self._by_key.get(key)
-        if content is None:
-            summary = self.load(SUMMARY, key, ModuleSummary)
+    def module(self, file: SourceFile, name: str, is_package: bool, text: str, digest: str) -> PyModule:
+        key = (name, is_package, digest)
+        record = self._by_key.get(key)
+        if record is None:
+            summary = self._load_summary(key)
             tree = None
             if summary is None:
                 tree = ast.parse(text, filename=file.rel)
             else:
                 self.stats.summaries_loaded += 1
             with self._lock:
-                content = self._by_key.setdefault(key, ModuleContent(self, key, text, tree, summary))
+                record = self._by_key.setdefault(key, ModuleRecord(self, key, text, tree, summary))
         else:
             self.stats.shared += 1
-        return ContentModule(content, file.path, file.rel, file.stamp)
+        return CachedModule(record, file.path, file.rel, file.stamp)
 
     def scope(self, mod: PyModule) -> ModuleScope | None:
-        return mod.content.scope() if isinstance(mod, ContentModule) else None
+        return mod.record.scope() if isinstance(mod, CachedModule) else None
 
     def retain(self, modules: Iterable[PyModule]) -> None:
-        """Keep only the contents of ``modules``."""
         keep = {
-            (mod.content.name, mod.content.is_package, mod.content.digest)
+            (mod.record.name, mod.record.is_package, mod.record.digest)
             for mod in modules
-            if isinstance(mod, ContentModule)
+            if isinstance(mod, CachedModule)
         }
         with self._lock:
-            self._by_key = {key: content for key, content in self._by_key.items() if key in keep}
+            self._by_key = {key: record for key, record in self._by_key.items() if key in keep}
 
     def summary(self, mod: PyModule) -> ModuleSummary | None:
-        return mod.content.summarize(mod) if isinstance(mod, ContentModule) else None
+        return mod.record.summary(mod) if isinstance(mod, CachedModule) else None
 
-    def analysis(self, mod: ContentModule) -> ModuleAnalysis:
+    def analysis(self, mod: CachedModule) -> ModuleAnalysis:
         """The module's router analysis: kept in memory by content, else read from
         the store, else computed and stored. One with problems names the module's
         file, so it is neither kept nor stored."""
-        content = mod.content
-        if content.analysis is not None:
-            return content.analysis
-        found = self._load_analysis(content)
+        record = mod.record
+        if record.analysis is not None:
+            return record.analysis
+        found = self._load_analysis(record)
         if found is None:
             self.stats.analyzed += 1
             found = router_bases.analyze(mod)
             if found.facts.problems:
                 return found
-            self._save_analysis(content, found)
+            self._save_analysis(record, found)
         else:
             self.stats.analyses_loaded += 1
         with self._lock:
-            if content.analysis is None:
-                content.analysis = found
-            return content.analysis
+            if record.analysis is None:
+                record.analysis = found
+            return record.analysis
 
-    # Rows ----------------------------------------------------------------
-
-    def load(self, reader: str, key: _Key, tp: Any) -> Any | None:
+    def _load_summary(self, key: _Key) -> ModuleSummary | None:
         name, is_package, digest = key
-        data = self.store.get(extractor(reader, name, is_package), digest)
+        data = self.store.get(extractor(SUMMARY, name, is_package), digest)
         if data is None:
             return None
         try:
-            return fact_store.decoder(tp)(data)
-        except fact_store.DECODE_ERRORS:
+            return _decode(ModuleSummary, data, _Nodes(None))
+        except _DECODE_ERRORS:
             return None
 
-    def save(self, reader: str, content: ModuleContent, tp: Any, value: Any) -> None:
+    def save_summary(self, record: ModuleRecord, summary: ModuleSummary) -> None:
         if not self.usable():
             return
         try:
-            data = fact_store.encoder(tp)(value)
-        except fact_store.DECODE_ERRORS:
+            data = _encode(ModuleSummary, summary, _Nodes(None))
+        except _ENCODE_ERRORS:
             return
-        self.store.put(extractor(reader, content.name, content.is_package), content.digest, data)
+        self.store.put(extractor(SUMMARY, record.name, record.is_package), record.digest, data)
 
-    def _load_analysis(self, content: ModuleContent) -> ModuleAnalysis | None:
-        data = self.store.get(extractor(ANALYSIS, content.name, content.is_package), content.digest)
+    def _load_analysis(self, record: ModuleRecord) -> ModuleAnalysis | None:
+        data = self.store.get(extractor(ANALYSIS, record.name, record.is_package), record.digest)
         if data is None:
             return None
         try:
-            tree = content.tree
-        except Exception:  # noqa: BLE001 - counted in `failures`: the builder starts again without the cache
+            tree = record.tree
+        except Exception:  # noqa: BLE001 - counted in `failures`: the builder builds again without the cache
             return None
         try:
             facts, escape_args, scopes = _decode(_ANALYSIS, data, _Nodes(tree))
@@ -303,14 +303,14 @@ class ModuleContents:
         names, functions = router_bases.module_defs(tree)
         return ModuleAnalysis(facts, escape_args, names, functions, scopes)
 
-    def _save_analysis(self, content: ModuleContent, analysis: ModuleAnalysis) -> None:
+    def _save_analysis(self, record: ModuleRecord, analysis: ModuleAnalysis) -> None:
         if not self.usable():
             return
         try:
-            data = _encode(_ANALYSIS, (analysis.facts, analysis.escape_args, analysis.scopes), _Nodes(content.tree))
+            data = _encode(_ANALYSIS, (analysis.facts, analysis.escape_args, analysis.scopes), _Nodes(record.tree))
         except _ENCODE_ERRORS:
             return
-        self.store.put(extractor(ANALYSIS, content.name, content.is_package), content.digest, data)
+        self.store.put(extractor(ANALYSIS, record.name, record.is_package), record.digest, data)
 
 
 # ── Values with nodes ────────────────────────────────────────────────────
@@ -327,13 +327,16 @@ _ANALYSIS = tuple[ModuleRouterFacts, dict[int, ast.expr], dict[str, FunctionScop
 
 
 class _Nodes:
-    """One module's tree, and the path of each of its nodes from the root."""
+    """One module's tree, and the path of each of its nodes from the root. With
+    no tree, for a value that holds no node, every node is out of place."""
 
-    def __init__(self, tree: ast.Module) -> None:
+    def __init__(self, tree: ast.Module | None) -> None:
         self.tree = tree
         self._paths: dict[int, tuple[str | int, ...]] | None = None
 
     def path(self, node: ast.AST) -> list[str | int]:
+        if self.tree is None:
+            raise Unstorable(f"a {type(node).__name__} in a value without a tree")
         if self._paths is None:
             self._paths = _node_paths(self.tree)
         path = self._paths.get(id(node))
@@ -342,6 +345,8 @@ class _Nodes:
         return list(path)
 
     def node(self, path: Iterable[Any]) -> ast.AST:
+        if self.tree is None:
+            raise ValueError("a node path in a value without a tree")
         at: Any = self.tree
         for step in path:
             if type(step) is str and isinstance(at, ast.AST) and step in at._fields:

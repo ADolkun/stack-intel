@@ -142,9 +142,8 @@ class Head(Protocol):
 
     def facts_cache(self) -> FactsCache: ...
 
-    def backend_at(self, backend: BackendConfig) -> BuildAt | None:
-        """How to build the backend of a copy of the checkout, reusing the work tree's analysis; None
-        to build it afresh."""
+    def backend_at(self, backend: BackendConfig) -> BuildAt:
+        """How to build the backend of a copy of the checkout, reusing the work tree's analysis."""
         ...
 
 
@@ -172,7 +171,7 @@ class RuntimeHead:
     def facts_cache(self) -> FactsCache:
         return self.runtime.facts_cache()
 
-    def backend_at(self, backend: BackendConfig) -> BuildAt | None:
+    def backend_at(self, backend: BackendConfig) -> BuildAt:
         runtime = self.runtime
         return lambda root, visible: runtime.build_backend_at(backend, root, visible)
 

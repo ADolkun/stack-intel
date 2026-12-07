@@ -3648,7 +3648,7 @@ class BackendBuilder:
         self.library = library
         self.python_version_file = python_version_file
         self._clock = clock
-        self._contents = router_facts.ModuleContents(store) if store is not None else None
+        self._modules = router_facts.ModuleCache(store) if store is not None else None
         self._cache: dict[str, tuple[PyModule, ModuleAnalysis]] = {}
         self._prefilter_cache: dict[str, tuple[PyModule, router_bases.PrefilterFacts]] = {}
 
@@ -3664,14 +3664,14 @@ class BackendBuilder:
         return found
 
     def _summary(self, mod: PyModule) -> ModuleSummary | None:
-        return self._contents.summary(mod) if self._contents is not None else None
+        return self._modules.summary(mod) if self._modules is not None else None
 
     def _analyze(self, mod: PyModule) -> ModuleAnalysis:
         cached = self._cache.get(mod.name)
         if cached is not None and cached[0] is mod:
             return cached[1]
-        if self._contents is not None and isinstance(mod, router_facts.ContentModule):
-            analysis = self._contents.analysis(mod)
+        if self._modules is not None and isinstance(mod, router_facts.CachedModule):
+            analysis = self._modules.analysis(mod)
         else:
             analysis = router_bases.analyze(mod)
         self._cache[mod.name] = (mod, analysis)
@@ -3680,8 +3680,8 @@ class BackendBuilder:
     def build(self, visible: AbstractSet[str] | None = None) -> BackendModel:
         """``visible``: the git-visible files the build may read (``PySources.load``)."""
         model = self._build_shared(visible)
-        if self._contents is not None:
-            self._contents.retain(model.sources.modules.values())
+        if self._modules is not None:
+            self._modules.retain(model.sources.modules.values())
         return model
 
     def build_at(self, import_root: Path, repo_root: Path, visible: AbstractSet[str] | None = None) -> BackendModel:
@@ -3689,7 +3689,12 @@ class BackendBuilder:
         under ``repo_root``), built as ``build`` builds this one: its lock, library
         capture and version file are read there. A module with the same name, package
         flag and bytes as one of this builder's is not parsed or analyzed again."""
-        other = BackendBuilder(
+        other = self._uncached(import_root, repo_root)
+        other._modules = self._modules
+        return other._build_shared(visible)
+
+    def _uncached(self, import_root: Path, repo_root: Path) -> BackendBuilder:
+        return BackendBuilder(
             import_root,
             self.sources.package,
             self.app,
@@ -3701,32 +3706,27 @@ class BackendBuilder:
             library=self.library,
             python_version_file=self.python_version_file,
         )
-        other._contents = self._contents
-        return other._build_shared(visible)
 
     def _build_shared(self, visible: AbstractSet[str] | None) -> BackendModel:
-        contents = self._contents
-        if contents is None or not contents.usable():
+        modules = self._modules
+        if modules is None or not modules.usable():
             return self._build(visible, None)
-        failures = contents.failures
+        failures = modules.failures
         try:
-            model = self._build(visible, contents)
+            model = self._build(visible, modules)
         except Exception:
-            if contents.failures == failures:
+            if modules.failures == failures:
                 raise
         else:
-            if contents.failures == failures:
+            if modules.failures == failures:
                 return model
         # A module loaded from its stored summary did not parse when it was read:
-        # build as without the store, which reports the module as such a load does.
-        self._contents = None
-        self.sources = PySources(self.sources.import_root, self.sources.package, self.repo_root, clock=self._clock)
-        self._cache = {}
-        self._prefilter_cache = {}
-        return self._build(visible, None)
+        # this build is made again without the cache, which reports the module as
+        # such a load does.
+        return self._uncached(self.sources.import_root, self.repo_root)._build(visible, None)
 
-    def _build(self, visible: AbstractSet[str] | None, contents: router_facts.ModuleContents | None) -> BackendModel:
-        sources = self.sources.load(visible, contents)
+    def _build(self, visible: AbstractSet[str] | None, modules: router_facts.ModuleCache | None) -> BackendModel:
+        sources = self.sources.load(visible, modules)
         self._cache = {name: entry for name, entry in self._cache.items() if sources.modules.get(name) is entry[0]}
         model = self.include_model or include_models.read(self.repo_root, self.lock)
         view = (

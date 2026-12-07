@@ -2285,9 +2285,9 @@ class AnalysisRuntime:
         writes the base commit's), on this runtime's builder where it has one, so a module with the same
         name, package flag and bytes as the work tree's is not parsed or analyzed again."""
         with self._lock:
-            build_at = getattr(self.analyzers.build_backend_model, "build_at", None)
-            if build_at is not None:
-                return build_at(self.repo_root, backend, root, visible)
+            builds = self.analyzers.build_backend_model
+            if isinstance(builds, _BackendBuilds):
+                return builds.build_at(self.repo_root, backend, root, visible)
         from stack_intel import router_graph
 
         return router_graph.build_backend_model(
@@ -2422,9 +2422,8 @@ class AnalysisRuntime:
             self._scan_configs = None
             self._routes_frontend = None
             self._helper_failures.clear()
-            clear = getattr(self.analyzers.build_backend_model, "clear", None)
-            if clear is not None:
-                clear()
+            if isinstance(self.analyzers.build_backend_model, _BackendBuilds):
+                self.analyzers.build_backend_model.clear()
             if self._facts is not None:
                 self._facts.clear()
             self._symbols = self._symbols_config = None

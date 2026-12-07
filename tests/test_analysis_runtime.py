@@ -1444,15 +1444,15 @@ def test_backend_rebuilds_reanalyze_only_changed_modules(tmp_path: Path, monkeyp
     loaded: list[str] = []
     real = router_bases.analyze
     monkeypatch.setattr(router_bases, "analyze", lambda mod: analyzed.append(mod.name) or real(mod))
-    real_load = router_facts.ModuleContents._load_analysis
+    real_load = router_facts.ModuleCache._load_analysis
 
-    def load(contents: router_facts.ModuleContents, content: router_facts.ModuleContent) -> Any:
-        found = real_load(contents, content)
+    def load(cache: router_facts.ModuleCache, record: router_facts.ModuleRecord) -> Any:
+        found = real_load(cache, record)
         if found is not None:
-            loaded.append(content.name)
+            loaded.append(record.name)
         return found
 
-    monkeypatch.setattr(router_facts.ModuleContents, "_load_analysis", load)
+    monkeypatch.setattr(router_facts.ModuleCache, "_load_analysis", load)
     builds = analysis_runtime.Analyzers.real().build_backend_model
     backend = load_config(repo).require_backend()
     visible = frozenset(path.relative_to(repo).as_posix() for path in repo.rglob("*.py"))

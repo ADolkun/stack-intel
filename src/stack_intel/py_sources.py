@@ -1424,9 +1424,9 @@ def _function_parts(
 
 
 class SharedModules(Protocol):
-    """Modules kept by content across loads (``router_facts.ModuleContents``)."""
+    """Modules kept by content across loads (``router_facts.ModuleCache``)."""
 
-    def module(self, file: SourceFile, name: str, text: str, digest: str) -> PyModule:
+    def module(self, file: SourceFile, name: str, is_package: bool, text: str, digest: str) -> PyModule:
         """The module of ``text`` (whose bytes have SHA-256 ``digest``) at ``file``; raises
         one of ``code_paths.PARSE_ERRORS`` when it must be parsed now and does not parse."""
         ...
@@ -1554,10 +1554,11 @@ class PySources:
             problems.append(problem)
             return None
         assert text is not None
+        is_package = file.path.name == "__init__.py"
         try:
             if self._shared is not None:
                 assert digest is not None
-                module = self._shared.module(file, name, text, digest)
+                module = self._shared.module(file, name, is_package, text, digest)
             else:
                 module = PyModule(
                     name=name,
@@ -1566,7 +1567,7 @@ class PySources:
                     stamp=file.stamp,
                     tree=ast.parse(text, filename=file.rel),
                     text=text,
-                    is_package=file.path.name == "__init__.py",
+                    is_package=is_package,
                 )
         except code_paths.PARSE_ERRORS as exc:
             problems.append(diagnostic("parse_failed", stage=STAGE, step="parse file", file=file.rel, exc=exc))

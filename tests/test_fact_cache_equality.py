@@ -37,7 +37,16 @@ from fact_cache_repo import (
 from fixture_repo import hermetic_git
 from mcp_fixtures import CONFIG_FILE, E2E_LAYOUT, config_toml
 
-from stack_intel import agent_card, analysis_runtime, doc_check, doc_regions, fact_store, repo_files, ts_bridge
+from stack_intel import (
+    agent_card,
+    analysis_runtime,
+    doc_check,
+    doc_regions,
+    fact_store,
+    repo_files,
+    router_facts,
+    ts_bridge,
+)
 
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
 
@@ -115,21 +124,32 @@ def test_a_damaged_store_changes_nothing(checkout: Checkout) -> None:
 
 def test_rows_swapped_between_files_change_nothing(checkout: Checkout) -> None:
     """One file's stored facts under another file's key: the checksum covers the key, so both are misses.
-    Rows of one reader are swapped whatever its parameters (after a space: a module's name and flag)."""
+    Rows of one reader are swapped whatever its parameters (after a space: a module's name and flag). A
+    reader's only row has nothing to swap with and is deleted, so the readers behind it are reached: without
+    the docs check's route row, the backend is built from the swapped router rows."""
     cold = checkout.check()
     fact_store.close_shared()
     db = sqlite3.connect(fact_store.default_path())
+    swapped = set()
     for reader in stored_extractors():
         values = db.execute(
             "SELECT rowid, value FROM facts WHERE extractor = ? OR extractor LIKE ? ORDER BY content",
             (reader, reader + " %"),
         )
         rowids, texts = zip(*values.fetchall(), strict=True)
+        if len(rowids) == 1:
+            db.execute("DELETE FROM facts WHERE rowid = ?", rowids)
+            continue
+        swapped.add(reader)
         for rowid, text in zip(rowids, texts[1:] + texts[:1], strict=True):
             db.execute("UPDATE facts SET value = ? WHERE rowid = ?", (text, rowid))
     db.commit()
     db.close()
-    assert checkout.check().out == cold.out
+    assert {router_facts.SUMMARY, router_facts.ANALYSIS} <= swapped
+    outs: list[str] = []
+    counts = checkout.counted(lambda: outs.append(checkout.check().out))
+    assert outs == [cold.out]
+    assert counts.backend_models == 1
 
 
 def changes(checkout: Checkout) -> dict:

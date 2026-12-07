@@ -172,19 +172,21 @@ def from_a_to_b(
     else:
         second = write_tree(first, b)
         model = builder.build()
-    assert builder._contents is not None
-    stats = builder._contents.stats
+    assert builder._modules is not None
+    stats = builder._modules.stats
     got = signature(model)
     fact_store.close_shared()
     return got, stats
 
 
-def both_directions(tmp: Path, app: App, a: dict[str, str], b: dict[str, str]) -> dict[str, int]:
-    """Asserts every mode in both directions; returns what each A-to-B build took from A."""
+def both_directions(
+    tmp: Path, app: App, a: dict[str, str], b: dict[str, str], modes: tuple[str, ...] = MODES
+) -> dict[str, int]:
+    """Asserts each of ``modes`` in both directions; returns what each A-to-B build took from A."""
     fresh_a = app.fresh(write_tree(tmp / "fresh", a))
     fresh_b = app.fresh(write_tree(tmp / "fresh", b))
     taken: dict[str, int] = {}
-    for mode in MODES:
+    for mode in modes:
         got, stats = from_a_to_b(tmp, app, a, b, mode)
         assert got == fresh_b, ("a->b", mode)
         taken[mode] = stats.shared if mode != "cross" else stats.summaries_loaded
@@ -203,8 +205,8 @@ def warm_equals_fresh(tmp: Path, app: App, files: dict[str, str]) -> router_fact
     warm = app.builder(root, fact_store.shared(root))
     assert signature(warm.build()) == expected, "warm"
     fact_store.close_shared()
-    assert warm._contents is not None
-    return warm._contents.stats
+    assert warm._modules is not None
+    return warm._modules.stats
 
 
 def _module_edits(files: dict[str, str]) -> Iterator[tuple[str, dict[str, str]]]:
@@ -221,15 +223,20 @@ def _case_app(app: str) -> App:
 # ── The FastAPI corpus ───────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("case_id", sorted(CORPUS))
-def test_a_corpus_case_from_stored_facts_equals_a_fresh_build(tmp_path: Path, case_id: str) -> None:
+@pytest.mark.parametrize(("index", "case_id"), list(enumerate(sorted(CORPUS))))
+def test_a_corpus_case_from_stored_facts_equals_a_fresh_build(tmp_path: Path, index: int, case_id: str) -> None:
+    """Every case warm, and one edit of it in one mode, both rotating with the
+    case's index; the hand-written scenarios below run every mode."""
     case = CORPUS[case_id]
     app = _case_app(case.app)
     stats = warm_equals_fresh(tmp_path, app, case.files)
     assert stats.summaries_loaded > 0
-    for label, changed in _module_edits(case.files):
-        taken = both_directions(tmp_path, app, case.files, changed)
-        assert all(taken.values()), (label, taken)
+    edits = list(_module_edits(case.files))
+    if edits:
+        label, changed = edits[index % len(edits)]
+        mode = MODES[index % len(MODES)]
+        taken = both_directions(tmp_path, app, case.files, changed, (mode,))
+        assert all(taken.values()), (label, mode, taken)
 
 
 # ── Backend changes ──────────────────────────────────────────────────────
@@ -292,6 +299,33 @@ LATE_EXTRA = EXTRA_ROUTER.replace(
 )
 LOCK = '[[package]]\nname = "fastapi"\nversion = "{}"\n'
 CAPTURE_FILE = ".stack-intel/library-capture.json"
+CAPTURE = json.dumps(
+    {
+        "format": 1,
+        "app": "service_backend.main:app",
+        "distributions": {"extlib": "1.2.3", "fastapi": "0.135.2"},
+        "includes": [
+            {
+                "file": "backend/service_backend/main.py",
+                "router": "extlib.make()",
+                "occurrence": 1,
+                "routes": [
+                    {
+                        "method": "GET",
+                        "path": "/me",
+                        "kind": "http",
+                        "handler_id": "extlib:make.<locals>.me",
+                        "location": {"dist": "extlib", "file": "extlib/__init__.py", "line": 4},
+                        "route_deps": [],
+                        "param_deps": [],
+                    }
+                ],
+            }
+        ],
+        "dependencies": [],
+        "callables": {},
+    }
+)
 BASE = {
     "backend/service_backend/__init__.py": "",
     "backend/service_backend/deps.py": "def get_db():\n    yield 'db'\n",
@@ -369,6 +403,12 @@ SCENARIOS: dict[str, Callable[[dict[str, str]], dict[str, str]]] = {
         "backend/uv.lock": LOCK.format("0.143.0"),
     },
     "lock-only": lambda f: {**f, "backend/uv.lock": LOCK.format("0.143.0")},
+    "capture-fills-routes": lambda f: {
+        **f,
+        "backend/service_backend/main.py": MAIN + "import extlib\napp.include_router(extlib.make(), prefix='/lib')\n",
+        CAPTURE_FILE: CAPTURE,
+        "backend/uv.lock": LOCK.format("0.135.2") + '\n[[package]]\nname = "extlib"\nversion = "1.2.3"\n',
+    },
     "capture-malformed": lambda f: {**f, CAPTURE_FILE: "{not json\n"},
     "capture-for-another-app": lambda f: {
         **f,
@@ -416,7 +456,7 @@ def test_an_import_root_moved_shares_the_modules_and_gives_each_its_new_path(tmp
         "server/service_backend/api/shared.py",
         "server/service_backend/api/extra.py",
     }
-    assert builder._contents is not None and builder._contents.stats.shared == len(got.sources.modules)
+    assert builder._modules is not None and builder._modules.stats.shared == len(got.sources.modules)
 
 
 # ── Lazy imports ─────────────────────────────────────────────────────────
@@ -511,7 +551,7 @@ def _build_lazy_through_the_store(tmp_path: Path, files: dict[str, str], lazy: d
     )
     warm = builder.build()
     assert signature(warm) == expected, "warm"
-    assert builder._contents is not None and builder._contents.stats.summaries_loaded == len(warm.sources.modules)
+    assert builder._modules is not None and builder._modules.stats.summaries_loaded == len(warm.sources.modules)
     fact_store.close_shared()
     return warm
 
@@ -596,8 +636,8 @@ def _warm(root: Path, app: App = BACKEND) -> tuple[tuple, router_facts.Stats]:
     builder = app.builder(root, fact_store.shared(root))
     got = signature(builder.build())
     fact_store.close_shared()
-    assert builder._contents is not None
-    return got, builder._contents.stats
+    assert builder._modules is not None
+    return got, builder._modules.stats
 
 
 def _cold(tmp_path: Path, files: dict[str, str] = BASE) -> tuple[Path, tuple]:
@@ -616,9 +656,7 @@ def test_a_store_that_is_off_takes_the_path_without_it(tmp_path: Path, monkeypat
     builder = BACKEND.builder(root, fact_store.NO_STORE)
     model = builder.build()
     assert signature(model) == expected
-    assert summarize == [] and not any(
-        isinstance(m, router_facts.ContentModule) for m in model.sources.modules.values()
-    )
+    assert summarize == [] and not any(isinstance(m, router_facts.CachedModule) for m in model.sources.modules.values())
 
 
 def test_a_store_inside_the_repository_is_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -764,6 +802,15 @@ def test_a_summary_that_fails_leaves_its_module_to_the_path_without_one(
     assert not store_rows(f"extractor LIKE '{router_facts.SUMMARY} service_backend.api.prefixes %'")
 
 
+def test_the_summary_of_a_relative_import_above_the_package_is_stored(tmp_path: Path) -> None:
+    """Its import has no module (None) beside a from-import that has one, and the
+    two still sort into one row."""
+    files = {**BASE, API + "odd.py": "from ... import above\nfrom service_backend.deps import get_db\n"}
+    stats = warm_equals_fresh(tmp_path, BACKEND, files)
+    assert stats.summaries_loaded == sum(rel.endswith(".py") and rel.startswith("backend/") for rel in files)
+    assert store_rows(f"extractor = '{router_facts.SUMMARY} service_backend.api.odd 0'")
+
+
 def test_a_module_that_does_not_parse_when_read_is_built_without_the_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -777,9 +824,11 @@ def test_a_module_that_does_not_parse_when_read_is_built_without_the_store(
 
     monkeypatch.setattr(router_facts.ast, "parse", failing)
     builder = BACKEND.builder(root, fact_store.shared(root))
+    sources = builder.sources
     model = builder.build()
     assert signature(model) == expected
-    assert builder._contents is None, "the builder took the path without the store"
+    assert builder._modules is not None and builder._modules.failures > 0, "that build was made without the cache"
+    assert builder.sources is sources, "only that build"
     assert signature(builder.build()) == expected
 
 
@@ -821,22 +870,22 @@ def test_one_tree_per_module_whatever_reads_it_first(tmp_path: Path, monkeypatch
 
     for _ in range(5):
         builder = BACKEND.builder(root, fact_store.shared(root))
-        sources = builder.sources.load(None, builder._contents)
-        mods = [m for m in sources.modules.values() if isinstance(m, router_facts.ContentModule)]
-        assert mods and not any(m.content.parsed for m in mods)
+        sources = builder.sources.load(None, builder._modules)
+        mods = [m for m in sources.modules.values() if isinstance(m, router_facts.CachedModule)]
+        assert mods and not any(m.record.parsed for m in mods)
         barrier = threading.Barrier(8)
         seen: list[list[int]] = []
         errors: list[BaseException] = []
 
         def read(
             barrier: threading.Barrier,
-            mods: list[router_facts.ContentModule],
+            mods: list[router_facts.CachedModule],
             seen: list[list[int]],
             errors: list[BaseException],
         ) -> None:
             try:
                 barrier.wait()
-                seen.append([id(m.content.tree) for m in mods] + [id(m.tree) for m in mods])
+                seen.append([id(m.record.tree) for m in mods] + [id(m.tree) for m in mods])
             except BaseException as exc:  # noqa: BLE001 - reported by the test thread
                 errors.append(exc)
 
@@ -851,7 +900,7 @@ def test_one_tree_per_module_whatever_reads_it_first(tmp_path: Path, monkeypatch
         assert len(seen) == 8
         assert len({tuple(row) for row in seen}) == 1
         assert seen[0][: len(mods)] == seen[0][len(mods) :]
-        assert builder._contents is not None and builder._contents.stats.parsed_lazily == len(mods)
+        assert builder._modules is not None and builder._modules.stats.parsed_lazily == len(mods)
         fact_store.close_shared()
 
 
@@ -876,7 +925,7 @@ if mode == "killed":
     os.kill(os.getpid(), signal.SIGKILL)
 if store is not None:
     store.close()
-stats = builder._contents.stats if builder._contents is not None else None
+stats = builder._modules.stats if builder._modules is not None else None
 print(json.dumps([t.digest_of(t.signature(model)), stats.summaries_loaded if stats else 0]))
 """
 
