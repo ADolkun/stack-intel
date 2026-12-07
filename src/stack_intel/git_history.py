@@ -264,8 +264,9 @@ def renamed_path(repo_root: Path, path: str, *, budget: Budget | None = None) ->
 
 @dataclass(frozen=True)
 class Change:
-    """The latest commit that removed a definition of a name, with the names
-    its other lines defined (a candidate for what the removed name became)."""
+    """The latest commit that removed a definition of a name, with the names it
+    defined in the files whose changed lines hold that name (a candidate for
+    what the removed name became)."""
 
     sha: str
     date: str
@@ -278,7 +279,8 @@ _MODIFIERS = (
 )
 _KEYWORDS = r"(?:def|class|function|interface|type|enum|const|let|var|fn|struct|trait|func)"
 _HEADER = "\x01"
-_CACHE_VERSION = 1
+_CACHE_VERSION = 2
+_WORD_RE = re.compile(rb"[A-Za-z0-9_]+")
 
 
 def _definition_patterns(name: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
@@ -294,6 +296,27 @@ def _defined_names(patterns: tuple[re.Pattern[str], re.Pattern[str]], line: str)
     return [match.group(1) for pattern in patterns if (match := pattern.match(line)) is not None]
 
 
+def _mentions(names: Collection[str]) -> Callable[[bytes], set[str]]:
+    """The reader of which ``names`` a changed line holds, by the rule of the ``-G`` pattern of ``_scan``
+    for one name: the name with no ``[A-Za-z0-9_]`` on either side. Git reads bytes (every git here runs
+    under ``LC_ALL=C``), so the line is read as bytes too."""
+    plain = {name.encode(): name for name in names if "$" not in name}
+    # ``$`` is part of a name and not of a word, so such a name is not one of a line's words.
+    dollar = [
+        (name, re.compile(rb"(?<![A-Za-z0-9_])" + re.escape(name.encode()) + rb"(?![A-Za-z0-9_])"))
+        for name in names
+        if "$" in name
+    ]
+
+    def read(line: bytes) -> set[str]:
+        held = {plain[word] for word in _WORD_RE.findall(line) if word in plain}
+        if dollar and b"$" in line:
+            held.update(name for name, pattern in dollar if pattern.search(line))
+        return held
+
+    return read
+
+
 def _scan(
     repo_root: Path,
     names: Collection[str],
@@ -302,7 +325,12 @@ def _scan(
     budget: Budget | None,
 ) -> tuple[dict[str, Change], bool]:
     """The latest removal of each name in ``since..HEAD`` (all history without
-    ``since``), and whether the whole range was read."""
+    ``since``), and whether the whole range was read.
+
+    One pattern holds every name, so git prints a file when any of them is on one of its changed lines.
+    A name's answer must not depend on the others searched with it: the definitions its commit added
+    are read only from the files that hold the name itself on a changed line, which are the files git
+    prints when the name is searched alone."""
     alternatives = "|".join(re.escape(name) for name in names)
     pattern = f"(^|[^A-Za-z0-9_])({alternatives})([^A-Za-z0-9_]|$)"
     argv = [
@@ -315,6 +343,9 @@ def _scan(
         pattern,
         "-p",
         "-U0",
+        # ``-G`` always diffs with this algorithm, whatever ``diff.algorithm`` says: with another one the
+        # printed lines would not be the lines the pattern was matched on.
+        "--diff-algorithm=myers",
         "--no-color",
         "--no-ext-diff",
         "--no-textconv",
@@ -338,17 +369,20 @@ def _scan(
     assert proc.stdout is not None
     wanted = _definition_patterns("|".join(re.escape(name) for name in names))
     anything = _definition_patterns(r"[A-Za-z_$][A-Za-z0-9_$]*")
+    mentioned = _mentions(names)
     found: dict[str, Change] = {}
     commit: tuple[str, str] | None = None
     removed: set[str] = set()
-    added: list[str] = []
+    files: list[tuple[set[str], list[str]]] = []
     in_header = False
 
     def finish() -> None:
         if commit is None:
             return
-        for name in sorted(removed - set(added)):
-            found.setdefault(name, Change(commit[0], commit[1], tuple(dict.fromkeys(added))))
+        for name in sorted(removed):
+            added = [new for held, defined in files if name in held for new in defined]
+            if name not in added:
+                found.setdefault(name, Change(commit[0], commit[1], tuple(dict.fromkeys(added))))
 
     # git can run for minutes before its first line, so the budget is a deadline on the process.
     remaining = None if budget is None else budget.remaining()
@@ -361,17 +395,22 @@ def _scan(
             if line.startswith(_HEADER):
                 finish()
                 sha, _, date = line[1:].partition("\t")
-                commit, removed, added, in_header = (sha, date), set(), [], False
+                commit, removed, files, in_header = (sha, date), set(), [], False
             elif line.startswith("diff --git"):
                 in_header = True
+                files.append((set(), []))
             elif line.startswith("@@ "):
                 in_header = False
             elif in_header or commit is None:
                 continue
-            elif line.startswith("-"):
-                removed.update(_defined_names(wanted, line[1:]))
-            elif line.startswith("+"):
-                added.extend(_defined_names(anything, line[1:]))
+            elif line.startswith(("-", "+")):
+                held, defined = files[-1]
+                if len(held) < len(names):
+                    held.update(mentioned(raw[1:].rstrip(b"\n")))
+                if line.startswith("-"):
+                    removed.update(_defined_names(wanted, line[1:]))
+                else:
+                    defined.extend(_defined_names(anything, line[1:]))
         finish()
     finally:
         if watchdog is not None:

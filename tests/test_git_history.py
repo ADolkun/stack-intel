@@ -185,6 +185,105 @@ def test_several_names_are_found_in_one_git_pass(repo: Path, monkeypatch: pytest
     assert len(runs) == 1
 
 
+def _alone_and_together(repo: Path, tmp_path: Path, *names: str) -> tuple[dict, dict]:
+    """Each name searched by itself, and all of them in one search; every search has its own empty cache."""
+    caches = iter(tmp_path / f"cache-{n}" for n in range(len(names) + 1))
+    alone = {name: _removed(repo, name, cache_dir=next(caches)).get(name) for name in names}
+    together = _removed(repo, *names, cache_dir=next(caches))
+    return alone, {name: together.get(name) for name in names}
+
+
+def test_a_name_gets_the_same_answer_whatever_is_searched_with_it(repo: Path, tmp_path: Path) -> None:
+    _put(repo, "a.py", "def old_helper():\n    return 1\n")
+    _put(repo, "b.py", "def other_name():\n    return 2\n")
+    _commit(repo)
+    _put(repo, "a.py", "def fresh():\n    return 1\n")
+    _put(repo, "b.py", "def old_helper2():\n    return 2\n")
+    sha = _commit(repo, "replace both")
+    alone, together = _alone_and_together(repo, tmp_path, "old_helper", "other_name", "never_there")
+    assert together == alone
+    assert {name: change and (change.sha, change.added) for name, change in together.items()} == {
+        "old_helper": (sha, ("fresh",)),
+        "other_name": (sha, ("old_helper2",)),
+        "never_there": None,
+    }
+
+
+def test_a_file_that_only_uses_the_name_on_a_changed_line_gives_its_added_definitions(
+    repo: Path, tmp_path: Path
+) -> None:
+    _put(repo, "a.py", "def old_helper():\n    return 1\n")
+    _put(repo, "b.py", "def caller():\n    return old_helper()\n")
+    _put(repo, "c.py", "def other_name():\n    return 2\n")
+    _commit(repo)
+    _put(repo, "a.py", "")
+    _put(repo, "b.py", "def caller():\n    return replacement()\n\n\ndef replacement():\n    return 1\n")
+    _put(repo, "c.py", "def unrelated():\n    return 2\n")
+    _commit(repo, "inline")
+    alone, together = _alone_and_together(repo, tmp_path, "old_helper", "other_name")
+    assert together == alone
+    assert together["old_helper"].added == ("replacement",)
+
+
+@pytest.mark.parametrize(
+    ("line", "name", "held"),
+    [
+        (b"use(old_name)", "old_name", True),
+        (b"use(old_name2)", "old_name", False),
+        (b"use(an_old_name)", "old_name", False),
+        (b"old_name", "old_name", True),
+        (b"x.old_name\r", "old_name", True),
+        (b"\xe9old_name\xff", "old_name", True),
+        (b"\xc3\xa9old_name\xe3\x80\x80", "old_name", True),
+        (b"$old_name$", "old_name", True),
+        (b"use($old)", "$old", True),
+        (b"$old", "$old", True),
+        (b"x.$old$", "$old", True),
+        (b"use(x$old)", "$old", False),
+        (b"use($older)", "$old", False),
+    ],
+)
+def test_a_changed_line_holds_a_name_exactly_when_git_finds_the_name_alone_there(
+    repo: Path, tmp_path: Path, line: bytes, name: str, held: bool
+) -> None:
+    """``b.js`` is printed for ``other_name`` in every search that has it; its added definition is
+    ``name``'s only when ``line`` holds ``name``, and then git prints the file for ``name`` alone too."""
+    _put(repo, "a.js", f"function {name}() {{}}\n")
+    _put(repo, "b.js", "use(other_name);\n")
+    _put(repo, "c.js", "function other_name() {}\n")
+    _commit(repo)
+    _put(repo, "a.js", "")
+    (repo / "b.js").write_bytes(b"function marker() {}\n" + line + b"\n")
+    _put(repo, "c.js", "")
+    _commit(repo, "drop")
+    alone, together = _alone_and_together(repo, tmp_path, name, "other_name")
+    assert together == alone
+    assert together[name].added == (("marker",) if held else ())
+    assert together["other_name"].added == ("marker",)
+
+
+def test_the_printed_lines_are_the_lines_git_matched_whatever_diff_algorithm_is_configured(
+    repo: Path, tmp_path: Path
+) -> None:
+    """Histogram reads this edit of ``b.py`` as its ``old_helper`` lines moving, Myers (which ``-G`` always
+    uses) as its ``other_name`` line moving: alone, git does not print ``b.py`` for ``old_helper``."""
+    uses, other = "use(old_helper)\n", "use(other_name)\n"
+    _put(repo, "a.py", "def old_helper():\n    return 1\n")
+    _put(repo, "b.py", uses + uses + other + uses)
+    _put(repo, "c.py", "def other_name():\n    return 2\n")
+    _commit(repo)
+    _put(repo, "a.py", "")
+    _put(repo, "b.py", "def marker():\n" + uses + uses + uses + other)
+    _put(repo, "c.py", "")
+    _commit(repo, "drop")
+    _git(repo, "config", "diff.algorithm", "histogram")
+    changed = _git(repo, "diff", "-U0", "HEAD~1", "HEAD", "--", "b.py").splitlines()
+    assert "-" + uses.strip() in changed
+    alone, together = _alone_and_together(repo, tmp_path, "old_helper", "other_name")
+    assert together == alone
+    assert (together["old_helper"].added, together["other_name"].added) == ((), ("marker",))
+
+
 def test_a_name_with_a_dollar_sign_is_found(repo: Path) -> None:
     _put(repo, "web/a.js", "const $scope = 1;\nexport function $apply() {}\n")
     _commit(repo)
@@ -264,6 +363,24 @@ def test_a_cache_from_another_history_is_searched_again(repo: Path, tmp_path: Pa
     assert _removed(repo, "gone", cache_dir=cache)["gone"].sha == sha
     file.write_text("not json", encoding="utf-8")
     assert _removed(repo, "gone", cache_dir=cache)["gone"].sha == sha
+
+
+def test_an_answer_kept_by_an_earlier_cache_version_is_searched_again(repo: Path, tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    _put(repo, "a.py", "def gone():\n    pass\n")
+    _commit(repo)
+    _put(repo, "a.py", "def came():\n    pass\n")
+    _commit(repo, "replace")
+    assert _removed(repo, "gone", cache_dir=cache)["gone"].added == ("came",)
+    (file,) = cache.glob("removed-*.json")
+    kept = file.read_text(encoding="utf-8")
+    assert '"version": 2' in kept
+    file.write_text(kept.replace('"came"', '"from_another_name"'), encoding="utf-8")
+    assert _removed(repo, "gone", cache_dir=cache)["gone"].added == ("from_another_name",)
+    file.write_text(
+        kept.replace('"came"', '"from_another_name"').replace('"version": 2', '"version": 1'), encoding="utf-8"
+    )
+    assert _removed(repo, "gone", cache_dir=cache)["gone"].added == ("came",)
 
 
 def test_a_shallow_clone_gives_no_history(repo: Path, tmp_path: Path) -> None:
