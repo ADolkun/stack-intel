@@ -51,13 +51,12 @@ from stack_intel.code_paths import (
     TS_SUFFIXES,
     FileStamp,
     SourceFile,
-    bytes_digest,
     cache_key,
     content_digest,
     is_racy,
     is_test_path,
     iter_source_files,
-    read_file_bytes,
+    read_bytes_with_digest,
     read_python_source,
     read_python_source_with_digest,
     split_source_lines,
@@ -1263,11 +1262,9 @@ class SymbolIndex:
         if self._store is NO_STORE:
             return None
         racy = is_racy(source.stamp, self._clock())
-        try:
-            data = read_file_bytes(source.path)
-        except OSError:
+        _, digest, _ = read_bytes_with_digest(source.path, source.rel, stage=STAGE)
+        if digest is None:
             return None
-        digest = bytes_digest(data)
         facts = self._store.get(PY_FACTS.extractor, digest)
         stored_words = self._store.get(PYTHON_WORDS.extractor, digest) if facts is not None else None
         if stored_words is None:
