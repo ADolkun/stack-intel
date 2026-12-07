@@ -612,9 +612,11 @@ def test_each_language_group_is_searched_in_turn_for_the_names_still_unfound(
     assert "*.ts" not in sum(runs, [])
 
 
-STALLS_AFTER_ONE_COMMIT = (
+# One whole commit, then a second one git is still printing when the budget ends.
+STALLS_IN_THE_SECOND_COMMIT = (
     "import sys, time\n"
     "sys.stdout.write('\\x01abc1234\\t2026-01-01\\ndiff --git a/a.py b/a.py\\n@@ -1 +0,0 @@\\n-def early():\\n')\n"
+    "sys.stdout.write('\\x01def5678\\t2025-12-31\\ndiff --git a/a.py b/a.py\\n@@ -3 +0,0 @@\\n-def other():\\n')\n"
     "sys.stdout.flush()\n"
     "time.sleep(60)\n"
 )
@@ -626,7 +628,7 @@ def _stall(monkeypatch: pytest.MonkeyPatch, runs: list[list[str]]) -> None:
     def stalled(argv, *args, **kwargs):
         if "-G" in argv:
             runs.append(argv)
-            argv = [sys.executable, "-c", STALLS_AFTER_ONE_COMMIT]
+            argv = [sys.executable, "-c", STALLS_IN_THE_SECOND_COMMIT]
         return real(argv, *args, **kwargs)
 
     monkeypatch.setattr(git_history.subprocess, "Popen", stalled)
@@ -652,6 +654,46 @@ def test_a_cut_short_pass_keeps_what_it_found_and_is_not_paid_for_again_at_the_s
     _commit(repo, "next head")
     _removed(repo, "other", cache_dir=cache, budget=git_history.Budget(0.5))
     assert len(runs) == 2
+
+
+PRINTS_A_FILE_AND_STALLS = (
+    "import sys, time\nsys.stdout.buffer.write(open(sys.argv[1], 'rb').read())\nsys.stdout.flush()\ntime.sleep(60)\n"
+)
+
+
+def test_a_commit_the_budget_cut_short_is_no_removal(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The commit moves ``moved`` from a.py to z.py, and git is killed between the two files: what it
+    printed by then is a removal, which must be neither answered nor kept as the name's answer."""
+    _put(repo, "a.py", "def moved():\n    pass\n")
+    _commit(repo)
+    _put(repo, "a.py", "")
+    _put(repo, "z.py", "def moved():\n    pass\n")
+    _commit(repo, "move")
+    real = subprocess.Popen
+    printed_by_then = tmp_path / "cut.patch"
+
+    def killed_between_the_files(argv, *args, **kwargs):
+        if "-G" in argv:
+            whole, _ = real(argv, stdout=subprocess.PIPE, env=kwargs.get("env")).communicate()
+            before, removal, after = whole.partition(b"-def moved():\n")
+            assert removal and b"+def moved():" in after and b"+def moved():" not in before
+            printed_by_then.write_bytes(before + removal)
+            argv = [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed_by_then)]
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(git_history.subprocess, "Popen", killed_between_the_files)
+    cache = tmp_path / "cache"
+    assert _removed(repo, "moved", cache_dir=cache, budget=git_history.Budget(0.5)) == {}
+    assert printed_by_then.exists()
+    [cached] = cache.glob("removed-*.json")
+    assert '"partial": true' in cached.read_text().replace('":true', '": true')
+    monkeypatch.setattr(git_history.subprocess, "Popen", real)
+    assert _removed(repo, "moved", cache_dir=cache) == {}
+    _put(repo, "z.py", "def moved():\n    pass\n# more\n")
+    _commit(repo, "next head")
+    assert _removed(repo, "moved", cache_dir=cache) == {}
 
 
 def test_a_capped_search_stops_at_its_cap_and_is_tried_once_per_head(

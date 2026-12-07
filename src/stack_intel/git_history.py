@@ -411,14 +411,18 @@ def _scan(
                     removed.update(_defined_names(wanted, line[1:]))
                 else:
                     defined.extend(_defined_names(anything, line[1:]))
-        finish()
     finally:
         if watchdog is not None:
             watchdog.cancel()
+            watchdog.join()
         if proc.poll() is None:
             proc.kill()
         proc.stdout.close()
         returncode = proc.wait()
+    # The last commit is whole only when git ended by itself. One the budget's kill cut short may
+    # define the name again in a file git had not printed yet, so it is no removal.
+    if returncode == 0:
+        finish()
     return found, returncode == 0
 
 
@@ -505,7 +509,7 @@ def removed_definitions(
     searched up to: when ``HEAD`` descends from it, only the commits since are
     read and merged, otherwise the name is searched again. Git lists the newest
     commit first, so a removal found before the budget ran out is the latest one
-    and is kept. A name not found by then is marked as cut short at this ``HEAD``,
+    and is kept; the commit git was cut short in is not read. A name not found by then is marked as cut short at this ``HEAD``,
     so the next run at the same ``HEAD`` does not pay for the same pass again;
     a mark a ``capped`` search left is redone by one that is not."""
     wanted = sorted({name for name in names if _NAME_RE.fullmatch(name)})
