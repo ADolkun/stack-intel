@@ -25,11 +25,13 @@ import dataclasses
 import hashlib
 import json
 import posixpath
+import re
 import stat
 import subprocess
 import sys
 import threading
 import time
+import tomllib
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
@@ -74,6 +76,7 @@ PACKAGE_DIR = loaded_code.PACKAGE_DIR
 # compared on every reply: a bump after the server started means the client
 # should restart it.
 PIN_REL = ".stack-intel/requirements.txt"
+LOCK_NAME = "uv.lock"
 
 ANALYZERS = ("di_map", "route_map")
 # The config tables each analyzer reads; without them it is `not_configured`.
@@ -368,14 +371,37 @@ def watched_pins(repo_root: Path) -> list[Path]:
     """The files a bump of the pinned version shows in: the legacy
     ``.stack-intel/requirements.txt`` and, when the server runs from a virtual
     environment that sits in a project's directory (a uv project's ``.venv``),
-    that project's ``pyproject.toml`` and ``uv.lock``. ``uv run --project``
-    syncs that environment on start, so the bump is on disk before the code in
-    the environment changes."""
+    that project's ``uv.lock``, of which only the ``stack-intel`` entry counts
+    (``lock_fingerprint``). ``uv run --project`` syncs that environment on
+    start, so the bump is on disk before the code in the environment changes."""
     pins = [repo_root / PIN_REL]
     project = Path(sys.prefix).parent
     if sys.prefix != sys.base_prefix and (project / "pyproject.toml").is_file():
-        pins.extend([project / "pyproject.toml", project / "uv.lock"])
+        pins.append(project / LOCK_NAME)
     return pins
+
+
+def lock_fingerprint(path: Path) -> str | None:
+    """Digest of what ``uv.lock`` pins for ``stack-intel``: each entry's
+    version, source and distribution hashes. A lock without the package has a
+    digest of its own, so the package appearing or disappearing is a change.
+    None when the file cannot be read or parsed: the lock of a project that
+    only depends on stack-intel changes for unrelated reasons, and a file that
+    cannot be read is no evidence of a bump."""
+    try:
+        packages = tomllib.loads(read_regular_file(path).decode("utf-8")).get("package", [])
+    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+        return None
+    entries = sorted(
+        json.dumps({key: package.get(key) for key in ("version", "source", "sdist", "wheels")}, sort_keys=True)
+        for package in packages
+        if isinstance(package, dict) and re.sub(r"[-_.]+", "-", str(package.get("name"))).lower() == "stack-intel"
+    )
+    return loaded_code.digest("\n".join(entries).encode())
+
+
+def pin_digest(path: Path) -> str | None:
+    return lock_fingerprint(path) if path.name == LOCK_NAME else source_digest(path)
 
 
 def stat_signature(paths: Sequence[Path]) -> tuple[FileStamp | None, ...]:
@@ -459,7 +485,9 @@ class CodeWatch:
     been loaded yet, so nothing old runs from it; without ``imported`` every
     file counts as loaded. ``pins`` (the files that hold the consumer's pinned
     version) are never loaded as code: their content at start is the reference, exactly,
-    and one that appears or disappears later is a change.
+    and one that appears or disappears later is a change. A ``uv.lock`` is read
+    for its ``stack-intel`` entry only, and one that cannot be read, now or at
+    start, is not a change.
 
     Replies are rendered on the MCP SDK's worker threads, so ``state`` holds a
     lock of its own (the runtime's lock is not held while rendering)."""
@@ -481,7 +509,10 @@ class CodeWatch:
         self._clock = clock
         self._imported = imported
         self._lock = threading.Lock()
-        self._started = {path: source_digest(path) for path in self.files}
+        self._started = {
+            **{path: source_digest(path) for path in self.modules},
+            **{path: pin_digest(path) for path in self.pins},
+        }
         sig = stat_signature(self.files)
         self._remember_stat(sig, clock())
         # A module loaded without a record was read before the digest above:
@@ -528,8 +559,14 @@ class CodeWatch:
                 changed.append(path)
             elif not exact and path in self._racy_at_load:
                 unconfirmed.append(path)
-        changed.extend(path for path in self.pins if source_digest(path) != self._started[path])
+        changed.extend(path for path in self.pins if self._pin_changed(path))
         return CodeState(tuple(changed), tuple(unconfirmed))
+
+    def _pin_changed(self, path: Path) -> bool:
+        now, before = pin_digest(path), self._started[path]
+        if path.name == LOCK_NAME and (now is None or before is None):
+            return False
+        return now != before
 
     def state(self) -> CodeState:
         """The comparison, recomputed when a stat changes, a module imports, or

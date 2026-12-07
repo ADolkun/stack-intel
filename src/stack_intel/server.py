@@ -20,7 +20,7 @@ Architecture notes:
     when that happens (`analysis_runtime.CodeWatch`, fed by `loaded_code`, which
     records the bytes each module was compiled from). The pin is watched in
     `.stack-intel/requirements.txt` and, when the server runs from a uv
-    project's virtual environment, in that project's `pyproject.toml` and
+    project's virtual environment, in the `stack-intel` entry of that project's
     `uv.lock` (`analysis_runtime.watched_pins`).
 """
 
