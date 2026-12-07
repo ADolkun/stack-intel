@@ -239,6 +239,19 @@ def test_adding_an_init_file_renames_the_modules_below_it(tmp_path: Path) -> Non
     assert modules_of(index) == {"lib/__init__.py": "lib", "lib/mod.py": "lib.mod"}
 
 
+def test_a_module_name_follows_the_listing_and_is_forgotten_with_its_file(tmp_path: Path) -> None:
+    """Module names are kept by path and import root: one call after another, an ``__init__.py``
+    git stops listing renames the module back, and a deleted file's name is not kept."""
+    repo = make_checkout(tmp_path / "repo", {"lib/__init__.py": "", "lib/mod.py": "", "lib/gone.py": ""})
+    index = index_over(repo)
+    assert modules_of(index) == {"lib/__init__.py": "lib", "lib/mod.py": "lib.mod", "lib/gone.py": "lib.gone"}
+    (repo / "lib" / "gone.py").unlink()
+    subprocess.run(["git", "rm", "-q", "--cached", "lib/__init__.py", "lib/gone.py"], cwd=repo, check=True)
+    write(repo / ".gitignore", "lib/__init__.py\n")
+    assert modules_of(index) == {"lib/mod.py": "mod"}
+    assert {Path(path).name for path, _, _ in index._modules.values()} == {"mod.py"}
+
+
 # ── symbol_resolve without [backend] ─────────────────────────────────────
 
 

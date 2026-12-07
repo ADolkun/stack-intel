@@ -166,7 +166,16 @@ def iter_source_files(
     """
     found: list[SourceFile] = []
     generated_key = _real_key(generated_parent) if generated_parent is not None else None
-    wanted = _directories_of(rel for rel in visible if rel.endswith(suffixes)) if visible is not None else None
+    prefix = str(repo_root) + os.sep
+
+    def rel_of(path: Path) -> str:
+        # `rel_posix` without pathlib for a path spelled under `repo_root`, the walk's usual case.
+        spelled = str(path)
+        if spelled.startswith(prefix):
+            return spelled[len(prefix) :].replace(os.sep, "/")
+        return rel_posix(path, repo_root)
+
+    wanted = directories_of(rel for rel in visible if rel.endswith(suffixes)) if visible is not None else None
     stack: list[str] = [str(root)]
     while stack:
         current = stack.pop()
@@ -179,7 +188,7 @@ def iter_source_files(
                     "list_failed",
                     stage=stage,
                     step="list directory",
-                    file=rel_posix(Path(current), repo_root),
+                    file=rel_of(Path(current)),
                     exc=exc,
                 )
             )
@@ -194,7 +203,7 @@ def iter_source_files(
                         "stat_failed",
                         stage=stage,
                         step="stat file",
-                        file=rel_posix(Path(entry.path), repo_root),
+                        file=rel_of(Path(entry.path)),
                         exc=exc,
                     )
                 )
@@ -207,13 +216,13 @@ def iter_source_files(
                 )
                 if entry.name in SKIP_DIRS or entry.name.startswith(".") or generated:
                     continue
-                if wanted is None or rel_posix(Path(entry.path), repo_root) in wanted:
+                if wanted is None or rel_of(Path(entry.path)) in wanted:
                     stack.append(entry.path)
                 continue
             if not is_file or not entry.name.endswith(suffixes):
                 continue
             path = Path(entry.path)
-            rel = rel_posix(path, repo_root)
+            rel = rel_of(path)
             if visible is not None and rel not in visible:
                 continue
             try:
@@ -226,9 +235,11 @@ def iter_source_files(
     return found
 
 
-def _directories_of(rels: Iterable[str]) -> set[str]:
-    """Every directory above the repo-relative POSIX paths ``rels``."""
-    found: set[str] = set()
+def directories_of(rels: Iterable[str], found: set[str] | None = None) -> set[str]:
+    """Every directory above the repo-relative POSIX paths ``rels``, added to ``found`` when given.
+    ``found`` must already hold the parents of each directory in it, since a climb stops at the
+    first parent it holds."""
+    found = set() if found is None else found
     for rel in rels:
         parent = posixpath.dirname(rel)
         while parent and parent not in found:

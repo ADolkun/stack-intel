@@ -26,11 +26,19 @@ import subprocess
 import threading
 from collections import deque
 from collections.abc import Generator, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, GIT_TIMEOUT_S, git_environment, is_under
+from stack_intel.code_paths import (
+    GIT_CREATIONFLAGS,
+    GIT_ERRORS,
+    GIT_TIMEOUT_S,
+    directories_of,
+    git_environment,
+    is_under,
+)
 from stack_intel.doc_rules import STAGE
 from stack_intel.problems import Problem, limitation
 
@@ -356,10 +364,17 @@ def list_repo_files(repo_root: Path) -> RepoFiles:
 
 
 def _list_repo_files(repo_root: Path) -> RepoFiles:
-    top = _staged(_run_git(repo_root, "ls_tracked_top"))
-    recursive = _staged_recursive(repo_root, top)
-    untracked = _split_z(_run_git(repo_root, "ls_untracked"))
-    deleted = set(_split_z(_run_git(repo_root, "ls_deleted")))
+    """The untracked and deleted listings run beside the tracked ones. All of them finish before
+    any error is raised, and the error raised is the first in the order the listings ran in
+    one after another: tracked, recursive, untracked, deleted. So a listing that fails at once
+    (not a repository) still waits for three git processes."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        untracked_run = pool.submit(_run_git, repo_root, "ls_untracked")
+        deleted_run = pool.submit(_run_git, repo_root, "ls_deleted")
+        top = _staged(_run_git(repo_root, "ls_tracked_top"))
+        recursive = _staged_recursive(repo_root, top)
+    untracked = _split_z(untracked_run.result())
+    deleted = set(_split_z(deleted_run.result()))
     for sub in _initialized_submodules(repo_root, top, recursive):
         untracked.extend(f"{sub}/{path}" for path in _split_z(_run_git(repo_root / sub, "ls_untracked")))
         deleted.update(f"{sub}/{path}" for path in _split_z(_run_git(repo_root / sub, "ls_deleted")))
@@ -376,9 +391,8 @@ def _list_repo_files(repo_root: Path) -> RepoFiles:
             dirs.add(path.rstrip("/"))
         else:
             files.add(path)
-    for path in files | dirs:
-        dirs.update(_parents(path))
-    tracked_dirs = {parent for path in tracked for parent in _parents(path)}
+    tracked_dirs = directories_of(tracked)
+    dirs |= directories_of((files - tracked) | dirs, set(tracked_dirs))
     uninitialized = (gitlinks | unexpanded) - tracked_dirs
     return RepoFiles(
         repo_root=repo_root,
