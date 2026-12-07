@@ -1963,10 +1963,9 @@ def _gap(kind: str, file: str = "backend/service_backend/main.py") -> Limitation
     return problems.limitation(kind, stage="router_graph", file=file, line=1, message=kind).as_limitation()
 
 
-def test_only_tracked_route_gaps_reach_the_report_and_its_route_hint(docs: Path) -> None:
-    """A "route not found" points at the limitations only when one of them
-    can hide a live route: a DI limitation of another kind, or one in an
-    untracked file, says nothing about the route."""
+def test_only_tracked_route_gaps_reach_the_report_and_decide_a_route_mention(docs: Path) -> None:
+    """A "route not found" is not a failure only when a limitation can hide a live route: a DI
+    limitation of another kind, or one in an untracked file, says nothing about the route."""
     write(docs / "docs" / "a.md", "# A\n\nRemove one with `DELETE /items/{item_id}`.\n")
     untracked = "backend/service_backend/scratch.py"
     write(docs / untracked, "x = 1\n")
@@ -1980,12 +1979,9 @@ def test_only_tracked_route_gaps_reach_the_report_and_its_route_hint(docs: Path)
     ]
 
     fakes.di["analysis_limitations"] = [_gap("unresolved_dependency"), _gap("opaque_router_call")]
-    hinted = make_runtime(docs, fakes).get_doc_report().report
-    assert [row["kind"] for row in hinted.route_limitations] == ["opaque_router_call"]
-    assert [f.message for f in hinted.findings()] == [
-        "route not found: DELETE /items/{item_id} (not in the analyzed backend routes; "
-        "see the limitation below if the route is mounted by code the analysis cannot see)"
-    ]
+    gapped = make_runtime(docs, fakes).get_doc_report().report
+    assert [row["kind"] for row in gapped.route_limitations] == ["opaque_router_call"]
+    assert gapped.findings() == []
 
 
 def test_the_runtime_keeps_no_frontend_state_between_doc_reports(docs: Path) -> None:

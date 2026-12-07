@@ -43,12 +43,10 @@ from stack_intel.doc_rules import FrontendPage
 from stack_intel.file_reads import read_regular_file
 from stack_intel.make_targets import MAKEFILE_NAMES, read_make_targets
 from stack_intel.package_manifest import ordered_scripts, package_manager_field
-from stack_intel.problems import BACKEND_ROUTE_GAP_KINDS, PREFIXED_KINDS, Problem
+from stack_intel.problems import Problem, hidden_under, may_hide_routes
 from stack_intel.repo_files import RepoFiles
 from stack_intel.settings_class import COMPUTED, REQUIRED, SettingsClasses
 
-# Kinds the route analysis reports that leave every listed route where it is.
-_KEEPS_ROUTES = frozenset({"mount_shadows_route"})
 _LOCKFILES = {
     "package-lock.json": "npm",
     "npm-shrinkwrap.json": "npm",
@@ -147,11 +145,10 @@ def _under(path: str, prefix: str | None) -> bool:
 
 
 def _blocks(gap: Mapping[str, Any], prefix: str | None) -> bool:
-    kind = gap.get("kind")
-    if kind in _KEEPS_ROUTES or kind not in BACKEND_ROUTE_GAP_KINDS or gap.get("static_files") is True:
+    if not may_hide_routes(gap):
         return False
-    named = gap.get("prefix") if kind in PREFIXED_KINDS else None
-    return prefix is None or not isinstance(named, str) or _overlaps(prefix, named)
+    named = hidden_under(gap)
+    return prefix is None or named is None or _overlaps(prefix, named)
 
 
 def _listed(items: Sequence[str]) -> str:
@@ -159,7 +156,7 @@ def _listed(items: Sequence[str]) -> str:
     return ", ".join(items[:_REASONS_SHOWN]) + more
 
 
-def _gap_text(gaps: Sequence[Mapping[str, Any]]) -> str:
+def gap_text(gaps: Sequence[Mapping[str, Any]]) -> str:
     return _listed(
         [
             f"{gap.get('kind')} at {gap.get('file')}:{gap.get('line')}" if gap.get("line") else f"{gap.get('kind')}"
@@ -183,7 +180,7 @@ def routes(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
     if blocking:
         scope = f"under {prefix}" if prefix else "in the table"
         return Unavailable(
-            f"the route analysis cannot see every route {scope} ({_gap_text(blocking)}); "
+            f"the route analysis cannot see every route {scope} ({gap_text(blocking)}); "
             "see `stack-intel dump di` for each, and fix them or narrow the region with prefix="
         )
     found = {

@@ -47,8 +47,8 @@ class DocCheck:
     name and ``checked_count`` the ones whose status decides the verdict
     (skipped, not-checked and Tier B references are not). ``limitations``
     are the report's own plus the DI route gaps the runtime passed in
-    (`queries.BACKEND_ROUTE_GAP_KINDS`): a "route not found" finding may be a
-    route the analysis cannot see. ``docs_configured`` is False when the
+    (`queries.BACKEND_ROUTE_GAP_KINDS`): a route reference they could serve is
+    `not_checked`, and the others say what the analysis cannot see. ``docs_configured`` is False when the
     config has no ``[docs]`` table or it has no scope: only the agent files were checked.
     ``rule_docs`` lists each doc a rule narrowed (``doc``, ``checks``,
     ``reason``, ``default``: a built-in rule, not the config's).
@@ -86,7 +86,7 @@ def _report_problems(report: Any, extra: Iterable[Any] = ()) -> tuple[list[dict]
     """(diagnostics, limitations) of ``report``, with ``extra`` problems sorted
     into the two by their ``category``. ``report.route_limitations`` holds only
     route gaps: the runtime filters the DI limitations before the report is
-    built, so the check's route hint and this list agree."""
+    built, so the check's route verdicts and this list agree."""
     added = problem_dicts(extra)
     diagnostics = [*problem_dicts(report.diagnostics), *(p for p in added if p.get("category"))]
     limitations = [

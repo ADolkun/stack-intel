@@ -15,7 +15,7 @@ import traceback
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from stack_intel.file_reads import read_regular_text
 from stack_intel.terminal import printable
@@ -211,6 +211,26 @@ BACKEND_ROUTE_GAP_KINDS: frozenset[str] = frozenset(
 
 # The limitations that name the path their routes would have or the path they sit at.
 PREFIXED_KINDS: frozenset[str] = frozenset({"unresolved_include", "asgi_mount"})
+
+# Route gaps that leave every route where it is: they hide none.
+ROUTE_GAPS_KEEPING_ROUTES: frozenset[str] = frozenset({"mount_shadows_route"})
+
+
+def may_hide_routes(gap: Mapping[str, Any]) -> bool:
+    """Whether a route gap (a limitation or diagnostic row) can hide a route from the analysis. A
+    StaticFiles mount serves files and adds no route."""
+    kind = gap.get("kind")
+    return (
+        kind in BACKEND_ROUTE_GAP_KINDS
+        and kind not in ROUTE_GAPS_KEEPING_ROUTES
+        and gap.get("static_files") is not True
+    )
+
+
+def hidden_under(gap: Mapping[str, Any]) -> str | None:
+    """The path prefix the routes a gap may hide lie under, or None when it is not known."""
+    named = gap.get("prefix") if gap.get("kind") in PREFIXED_KINDS else None
+    return named if isinstance(named, str) else None
 
 
 @dataclass(frozen=True)

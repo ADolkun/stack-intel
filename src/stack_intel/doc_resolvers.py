@@ -19,7 +19,7 @@ import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Literal, NamedTuple
+from typing import Any, Literal, NamedTuple
 from urllib.parse import unquote
 
 from stack_intel.agent_globs import MAX_GLOB_LENGTH, path_glob
@@ -43,15 +43,19 @@ from stack_intel.doc_claims import (
 )
 from stack_intel.doc_commands import PACKAGE_MANIFEST, PACKAGE_RUNNERS, UNKNOWN_DIR, CommandMention, command_directories
 from stack_intel.doc_context import other_repository
+from stack_intel.doc_generate import gap_text
 from stack_intel.doc_history import history_context, is_adr
 from stack_intel.doc_report import Reference, RouteRow, SymbolRow
 from stack_intel.doc_rules import (
     BROKEN_STATUSES,
+    CATCH,
+    CATCH_OPT,
     CLASS_KINDS,
     FRAMEWORK_PATHS,
     KNOWN_FILE_NAMES,
     NO_BINDINGS,
     NO_PAGES,
+    PARAM,
     WILD,
     DocRefsConfig,
     FrontendPage,
@@ -88,6 +92,7 @@ from stack_intel.doc_rules import (
     path_tokens,
     path_variants,
     qualifiers_match,
+    route_path_variants,
     route_root,
     route_tail,
     slash_command,
@@ -101,6 +106,7 @@ from stack_intel.make_targets import MAKEFILE_NAMES, MakeTargets, strip_dot_slas
 from stack_intel.markdown_facts import CodeSpan, DocFacts, FileClaim, Link, match_anchor
 from stack_intel.mise_tasks import MiseFile, config_file, config_owner, file_task_names, task_dir_entry
 from stack_intel.package_manifest import Workspaces
+from stack_intel.problems import hidden_under
 from stack_intel.repo_files import RepoFiles
 
 PYPROJECT = "pyproject.toml"
@@ -1150,10 +1156,30 @@ def _page_hit(
     return draft.set(status, detail)
 
 
+# A hidden route at the mention's path, with its method, would turn each of these into a pass.
+_HIDDEN_ROUTE_OVERTURNS = frozenset({"missing", "method_differs", "weak_param"})
+
+
+def _is_under_prefix(mention: Sequence[str], prefix: Sequence[str], glob: bool) -> bool:
+    """Whether a mention's path could lie at or under ``prefix``, by whole segments: a parameter
+    on either side matches any segment, and a wildcard or catch-all in the mention leaves the rest open.
+    A mention above the prefix is not under it. ``glob``: the mention ends in a word with a
+    wildcard glued to it, which may be the start of the prefix's segment."""
+    for index, wanted in enumerate(prefix):
+        if index >= len(mention):
+            return False
+        written = mention[index]
+        if written == WILD or written in (CATCH, CATCH_OPT):
+            return True
+        if wanted == written or PARAM in (wanted, written):
+            continue
+        return glob and mention[index + 1 : index + 2] == (WILD,) and wanted.startswith(written)
+    return True
+
+
 class RouteResolver:
     """Route mentions against the live routes, the unmounted ones and the
-    frontend pages. ``hint`` ends a ``missing`` detail (it points at the
-    route limitations when there are any). ``declared_roots`` are the roots
+    frontend pages. ``declared_roots`` are the roots
     the route-checked docs name with an un-gated ``METHOD /path``
     (``declared_root``): they pass the bare-path gate with the context's own,
     so a root keeps being checked after its last live route is deleted.
@@ -1165,19 +1191,23 @@ class RouteResolver:
     routes are not known (a stale or missing route capture), with its reason.
     ``mounts``: the exact path prefix of each application a captured app mounts
     that is neither a FastAPI app nor StaticFiles: a mention under one that no route matches is
-    ``not_checked``, since that application may serve it."""
+    ``not_checked``, since that application may serve it.
+
+    ``gaps``: the route gaps of a static analysis that may hide a route (`problems.may_hide_routes`).
+    A failing verdict that a hidden route at the mention's path could overturn is ``not_checked``
+    when a gap could serve that path: one whose prefix the path is under, or one with no known prefix."""
 
     def __init__(
         self,
         ctx: ResolutionContext,
-        hint: str = "",
         declared_roots: frozenset[str] = frozenset(),
         unknown: str | None = None,
         mounts: Sequence[str] = (),
+        gaps: Sequence[Mapping[str, Any]] = (),
     ) -> None:
         self.ctx = ctx
-        self.hint = hint
         self.mounts = mounts
+        self.gaps = tuple((gap, hidden_under(gap)) for gap in gaps)
         self.unknown = unknown if ctx.config.backend_configured else "no [backend] table"
         self.gate_roots = ctx.gate_roots | declared_roots
         prefixes = ctx.config.route_prefixes
@@ -1230,6 +1260,14 @@ class RouteResolver:
             # `/item*` may name `/items`, which is no route under `/item`.
             draft.set("not_checked", "a route could start with the text before the wildcard", checked=False)
         draft = self._defer_to_catch_all(draft, mention.method, mention.path)
+        if draft.status in _HIDDEN_ROUTE_OVERTURNS and (serving := self._serving_gaps(mention.path, tail)):
+            draft.target, draft.defined_in = None, ()
+            draft.set(
+                "not_checked",
+                f"a route the analysis cannot see may serve it ({gap_text(serving)}); "
+                '`[backend] source = "capture"` in .stack-intel/config.toml reads the routes from the running app',
+                checked=False,
+            )
         if self.unknown is not None and draft.status != "frontend":
             draft.target, draft.defined_in = None, ()
             return draft.set("not_checked", self.unknown, checked=False)
@@ -1252,6 +1290,21 @@ class RouteResolver:
             (prefix for prefix in self.mounts for v in bare if not prefix or v == prefix or v.startswith(prefix + "/")),
             None,
         )
+
+    def _serving_gaps(self, path: str, tail: str | None) -> list[Mapping[str, Any]]:
+        """The gaps whose hidden routes could serve ``path``, under the variants `_mount_of` reads.
+        A tail has no known root, so every gap could."""
+        if tail is not None:
+            return [gap for gap, _ in self.gaps]
+        prefixes = self.ctx.config.route_prefixes
+        variants = [mention_segments(variant) for variant in route_path_variants(path, prefixes)]
+        glob = has_segment_glob(path)
+        return [
+            gap
+            for gap, prefix in self.gaps
+            if prefix is None
+            or any(_is_under_prefix(variant, mention_segments(prefix.rstrip("/")), glob) for variant in variants)
+        ]
 
     def _glob_could_fit(self, mention: RouteMention, tail: str | None) -> bool:
         variants = (
@@ -1404,7 +1457,7 @@ class RouteResolver:
         found = self._catch_all(draft, method, variants)
         if found is not None:
             return found
-        return self._missing(draft, method, "not in the analyzed backend routes" + self.hint)
+        return self._missing(draft, method, "not in the analyzed backend routes")
 
     def match_tail(self, draft: Draft, method: str | None, tail: str) -> Draft:
         """A ``.../tail`` mention: the stages of ``match`` that a tail can
@@ -1431,7 +1484,7 @@ class RouteResolver:
             ]
             if rows:
                 return _route_hit(draft, rows, "suffix", "a part of a live route")
-            return self._missing(draft, method, f"no live route holds {tail}" + self.hint)
+            return self._missing(draft, method, f"no live route holds {tail}")
         # A tail names one route only while one path ends with it: once two
         # do (`.../approve`), it would keep passing after either is removed.
         # A catch-all under a prefix (`/files/{path:path}`) ends with every
@@ -1488,7 +1541,7 @@ class RouteResolver:
         found = self._catch_all(draft, method, [segments])
         if found is not None:
             return found
-        return self._missing(draft, method, f"no live route ends with {tail}" + self.hint)
+        return self._missing(draft, method, f"no live route ends with {tail}")
 
 
 # ── Symbols ──────────────────────────────────────────────────────────────

@@ -89,6 +89,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- A route mention that no route matches (`missing`, `method_differs`, `weak_param`) is `not_checked` when a route the static analysis cannot see could serve its path: an unresolved include or an `asgi_mount` whose prefix the path is under, or any gap that hides routes without a known prefix (`opaque_router_call`, a file that failed to parse). The detail names the gap and points at `[backend] source = "capture"`. These are the gaps that block a `routes` region (one shared predicate, `problems.may_hide_routes`), except `StaticFiles` mounts, which still leave a mention `missing`. A mention no gap can serve stays `missing`, and no longer ends with "see the limitation below".
 - A route mention with a wildcard glued to its last segment (`/items*`) names `/items` and the routes under it, as `/items/*` does; it was `missing` before. When none fits it stays `missing` unless a route of a method it allows could still be meant (`/item*` for `/items`), which makes it `not_checked`. A tail with a wildcard (`POST .../checkout*`) passes as `suffix` when a route holds its segments.
 - A `.../tail` route mention that one route ends with is `suffix`, not `ambiguous`, when a catch-all under a prefix (`/files/{path:path}`) also takes it.
 - The string search that keeps a backend-only route off the confirmed list no longer reads the capture file, which names every route it records.
