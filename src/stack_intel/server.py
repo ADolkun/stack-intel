@@ -32,6 +32,7 @@ import functools
 import logging
 import os
 import posixpath
+import sys
 import typing
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -194,14 +195,15 @@ mcp = _StrictServer("stack-intel", instructions=agent_card.render_instructions(N
 runtime: AnalysisRuntime | None = None
 
 
-def configure(repo_root: Path, config_file: ConfigFile) -> AnalysisRuntime:
-    """The runtime the tools answer from, for ``repo_root`` and its config."""
+def configure(repo_root: Path, config_file: ConfigFile, prefix: Path = Path(sys.prefix)) -> AnalysisRuntime:
+    """The runtime the tools answer from, for ``repo_root`` and its config, started
+    from the virtual environment ``prefix`` (where its pin is watched)."""
     global runtime
     runtime = AnalysisRuntime(
         repo_root,
         config_file,
         analysis_runtime.watched_files(),
-        pin_files=analysis_runtime.watched_pins(repo_root),
+        pin_files=analysis_runtime.watched_pins(repo_root, prefix),
         find_toolchain=functools.partial(provision.find_toolchain, background=True),
         code_loaded_at_ns=loaded_code.LOADED_AT_NS,
         code_imported=loaded_code.IMPORTED,

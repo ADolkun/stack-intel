@@ -72,10 +72,10 @@ from stack_intel.ts_bridge import Toolchain, ToolchainProblem, ToolchainUnavaila
 
 PACKAGE_DIR = loaded_code.PACKAGE_DIR
 
-# The consumer's pin of this package in the legacy layout. Its digest at start is
-# compared on every reply: a bump after the server started means the client
-# should restart it.
-PIN_REL = ".stack-intel/requirements.txt"
+# The requirements file a repository pins this package in. It holds nothing
+# else, so any change to it after the server started is a bump: the client
+# should restart the server.
+REQUIREMENTS_REL = ".stack-intel/requirements.txt"
 LOCK_NAME = "uv.lock"
 
 ANALYZERS = ("di_map", "route_map")
@@ -367,36 +367,52 @@ def watched_files(package_dir: Path = PACKAGE_DIR) -> list[Path]:
     return sorted({path.resolve() for path in package_dir.rglob("*.py")})
 
 
-def watched_pins(repo_root: Path) -> list[Path]:
-    """The files a bump of the pinned version shows in: the legacy
+def watched_pins(repo_root: Path, prefix: Path = Path(sys.prefix)) -> list[Path]:
+    """The files a bump of the pinned version shows in: the repository's
     ``.stack-intel/requirements.txt`` and, when the server runs from a virtual
-    environment that sits in a project's directory (a uv project's ``.venv``),
-    that project's ``uv.lock``, of which only the ``stack-intel`` entry counts
-    (``lock_fingerprint``). ``uv run --project`` syncs that environment on
-    start, so the bump is on disk before the code in the environment changes."""
-    pins = [repo_root / PIN_REL]
-    project = Path(sys.prefix).parent
-    if sys.prefix != sys.base_prefix and (project / "pyproject.toml").is_file():
+    environment (``prefix``) that sits in a project's directory (a uv project's
+    ``.venv``), that project's ``uv.lock``, of which only the ``stack-intel``
+    entry counts (``lock_fingerprint``). ``uv run --project`` syncs that
+    environment on start, so the bump is on disk before the code in the
+    environment changes."""
+    pins = [repo_root / REQUIREMENTS_REL]
+    project = prefix.parent
+    if prefix != Path(sys.base_prefix) and (project / "pyproject.toml").is_file():
         pins.append(project / LOCK_NAME)
     return pins
 
 
+def _distribution_hashes(package: Mapping[str, Any]) -> list[str]:
+    wheels = package.get("wheels")
+    files = [package.get("sdist"), *(wheels if isinstance(wheels, list) else [])]
+    return sorted(str(file["hash"]) for file in files if isinstance(file, dict) and "hash" in file)
+
+
 def lock_fingerprint(path: Path) -> str | None:
     """Digest of what ``uv.lock`` pins for ``stack-intel``: each entry's
-    version, source and distribution hashes. A lock without the package has a
-    digest of its own, so the package appearing or disappearing is a change.
-    None when the file cannot be read or parsed: the lock of a project that
-    only depends on stack-intel changes for unrelated reasons, and a file that
-    cannot be read is no evidence of a bump."""
+    version, source and the hashes of its distributions, and nothing a newer
+    uv may rewrite without a new build (urls, sizes, upload times). A lock
+    without the package has a digest of its own, so the package appearing or
+    disappearing is a change. None when the file cannot be read or parsed: the
+    lock of a project that only depends on stack-intel changes for unrelated
+    reasons, and a file that cannot be read is no evidence of a bump."""
     try:
         packages = tomllib.loads(read_regular_file(path).decode("utf-8")).get("package", [])
-    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+        entries = sorted(
+            json.dumps(
+                {
+                    "version": package.get("version"),
+                    "source": package.get("source"),
+                    "hashes": _distribution_hashes(package),
+                },
+                sort_keys=True,
+                default=str,
+            )
+            for package in packages
+            if isinstance(package, dict) and re.sub(r"[-_.]+", "-", str(package.get("name"))).lower() == "stack-intel"
+        )
+    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, RecursionError, TypeError:
         return None
-    entries = sorted(
-        json.dumps({key: package.get(key) for key in ("version", "source", "sdist", "wheels")}, sort_keys=True)
-        for package in packages
-        if isinstance(package, dict) and re.sub(r"[-_.]+", "-", str(package.get("name"))).lower() == "stack-intel"
-    )
     return loaded_code.digest("\n".join(entries).encode())
 
 

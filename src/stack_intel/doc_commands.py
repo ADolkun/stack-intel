@@ -118,14 +118,18 @@ def _unquote(token: str) -> str:
     return "".join(out)
 
 
-def _continues(line: str) -> bool:
-    """The line ends in an unescaped backslash: an odd run of them."""
-    return (len(line) - len(line.rstrip("\\"))) % 2 == 1
+def continues(line: str) -> bool:
+    """The line ends in an unescaped backslash, an odd run of them, that no
+    comment holds: in `make lint # build \\` the backslash is part of the comment."""
+    if (len(line) - len(line.rstrip("\\"))) % 2 == 0:
+        return False
+    last = [*_scan(line)][-1:]
+    return bool(last) and not isinstance(last[0], str) and last[0][2] == len(line)
 
 
 def _end_of_input(line: str) -> str:
     """A backslash that ends the input continues nothing, and bash drops it."""
-    return line[:-1] if _continues(line) else line
+    return line[:-1] if continues(line) else line
 
 
 def _repo_dir(raw: str) -> str | None:
@@ -1379,22 +1383,23 @@ def command_mentions(text: str, created: Creations | None = None) -> list[Comman
     return [mention for _, mention in _line_mentions(_end_of_input(text), _LineState(), fence=False, created=created)]
 
 
-def _joined(lines: Sequence[str]) -> Iterator[tuple[int, str, list[int]]]:
+def _joined(lines: Sequence[str], *, prompted: bool = False) -> Iterator[tuple[int, str, list[int]]]:
     """``(offset of the first line, line, breaks)`` with backslash-continued lines
     joined; ``breaks`` holds the position in ``line`` where each continuation
-    line starts."""
+    line starts. With ``prompted``, a prompt line is never joined to the line
+    before it: that one is output, and its backslash continues nothing."""
     index = 0
     while index < len(lines):
         start = index
         line = lines[index]
         breaks: list[int] = []
-        while _continues(line) and index + 1 < len(lines):
+        while continues(line) and index + 1 < len(lines) and not (prompted and _PROMPT_RE.match(lines[index + 1])):
             index += 1
             line = line[:-1].rstrip() + " "
             breaks.append(len(line))
             line += lines[index].lstrip()
         index += 1
-        yield start, _end_of_input(line) if index == len(lines) else line, breaks
+        yield start, _end_of_input(line), breaks
 
 
 def fence_command_mentions(lines: Sequence[str], created: Creations | None = None) -> list[tuple[int, CommandMention]]:
@@ -1406,6 +1411,8 @@ def fence_command_mentions(lines: Sequence[str], created: Creations | None = Non
     prompt = _PROMPT_RE
     joined = list(_joined(lines))
     prompted = any(prompt.match(line) for _, line, _ in joined)
+    if prompted:
+        joined = list(_joined(lines, prompted=True))
     out: list[tuple[int, CommandMention]] = []
     env: dict[str, str | None] = {}
     moved = False

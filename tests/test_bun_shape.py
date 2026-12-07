@@ -61,7 +61,7 @@ results = {
     "on_path": {name: shutil.which(name) for name in ("node", "npm", "bun")},
     "cli": {name: command(*argv) for name, argv in commands.items()},
 }
-server.configure(repo, ConfigFile.locate(repo, None))
+server.configure(repo, ConfigFile.locate(repo, None), prefix=repo.parent / "env")
 results["mcp"] = {name: getattr(server, name)(**kwargs, output_format="json") for name, kwargs in tools.items()}
 json.dump(results, sys.stdout)
 """

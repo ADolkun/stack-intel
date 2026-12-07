@@ -83,6 +83,11 @@ def test_the_reference_line_check_passes_a_region_and_a_continued_command(runtim
         ("make lint \\\n  && make test", [(0, "lint"), (1, "test")]),
         ("A=1 \\\n  make lint\nmake test", [(1, "lint"), (2, "test")]),
         ("$ A=1 \\\n  make lint", [(1, "lint")]),
+        ("# note \\\nmake lint", [(1, "lint")]),
+        ("make lint # build \\\nmake test", [(0, "lint"), (1, "test")]),
+        ("$ make lint\nusage: tool \\\n$ make test", [(0, "lint"), (2, "test")]),
+        ("$ make lint \\\n$ make test", [(0, "lint"), (1, "test")]),
+        ("$ make lint \\\n  V=1\n$ make test", [(0, "lint"), (2, "test")]),
     ],
 )
 def test_a_mention_is_at_the_line_where_its_command_word_starts(text: str, expected: list[tuple[int, str]]) -> None:
@@ -91,7 +96,7 @@ def test_a_mention_is_at_the_line_where_its_command_word_starts(text: str, expec
 
 
 def reference(**overrides: Any) -> SimpleNamespace:
-    fields: dict[str, Any] = {"line": 1, "kind": "command", "text": "", "context": "fence"}
+    fields: dict[str, Any] = {"line": 1, "kind": "command", "text": "", "context": "fence", "detail": None}
     return SimpleNamespace(**{**fields, **overrides})
 
 
@@ -103,23 +108,36 @@ def test_a_command_whose_text_continues_on_the_next_lines_is_on_its_first_line()
     assert not verify.reference_on_its_line(reference(text=text, line=3), lines)
 
 
+def test_a_command_continued_over_many_lines_is_on_its_first_line() -> None:
+    names = [f"tests/t{n}.py" for n in range(9)]
+    lines = ["A=1 \\", "  uv run pytest \\", *(f"  {name} \\" for name in names), "  -x"]
+    text = " ".join(["uv run pytest", *names, "-x"])
+    assert verify.reference_on_its_line(reference(text=text, line=2), lines)
+    assert not verify.reference_on_its_line(reference(text=text, line=3), lines)
+
+
 @pytest.mark.parametrize(
-    ("line", "text", "on_it"),
+    ("line", "text", "detail", "on_it"),
     [
-        (1, "agents region", True),
-        (1, "marker", True),
-        (3, "marker", True),
-        (3, "agents region", False),
-        (2, "agents region", False),
-        (1, "routes region", False),
-        (4, "agents region", False),
-        (5, "routes prefix=/api region", True),
-        (6, "routes prefix=/api region", True),
-        (5, "agents region", False),
+        (1, "agents region", None, True),
+        (1, "marker", "unknown region kind 'agents'", True),
+        (1, "marker", "unknown region kind 'routes'", False),
+        (3, "marker", "the end marker for 'agents' has no begin marker", True),
+        (3, "marker", "the 'routes' region is never closed", False),
+        (3, "agents region", None, False),
+        (2, "agents region", None, False),
+        (1, "routes region", None, False),
+        (4, "agents region", None, False),
+        (5, "routes prefix=/api region", None, True),
+        (6, "routes prefix=/api region", None, True),
+        (5, "routes region", None, False),
+        (5, "routes side=frontend region", None, False),
+        (5, "agents region", None, False),
+        (7, "marker", "the begin marker names no kind", True),
     ],
 )
-def test_a_region_is_on_its_begin_marker_and_a_marker_problem_on_either_marker(
-    line: int, text: str, on_it: bool
+def test_a_region_is_on_its_begin_marker_and_a_marker_problem_on_a_marker_the_finding_names(
+    line: int, text: str, detail: str | None, on_it: bool
 ) -> None:
     lines = [
         "<!-- stack-intel:begin agents -->",
@@ -128,5 +146,7 @@ def test_a_region_is_on_its_begin_marker_and_a_marker_problem_on_either_marker(
         "<!-- stack-intel:begin agents",
         "<!-- stack-intel:begin routes prefix=/api -->",
         "<!--stack-intel:begin   routes   prefix=/api-->",
+        "<!-- stack-intel:begin -->",
     ]
-    assert verify.reference_on_its_line(reference(kind="region", text=text, line=line), lines) is on_it
+    ref = reference(kind="region", text=text, line=line, detail=detail)
+    assert verify.reference_on_its_line(ref, lines) is on_it
