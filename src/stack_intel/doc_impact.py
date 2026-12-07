@@ -501,11 +501,11 @@ class _Analysis:
     def _note_captured_routes(self, stale: str | None) -> None:
         """A captured app's routes are a committed table, not the code: say so whenever the table is
         stale or the change edits what it was captured from, so no route impact is ever implied absent."""
-        from stack_intel import app_routes
-
         backend = self.config.backend
         if backend is None or backend.source != "capture" or backend.capture is None:
             return
+        from stack_intel import app_routes
+
         table = backend.capture.file
         recorded = app_routes.recorded_inputs(self.repo_root, backend)
         if stale is not None:

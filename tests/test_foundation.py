@@ -18,6 +18,7 @@ import pytest
 from stack_intel import (
     backend_model,
     code_paths,
+    config,
     file_reads,
     problems,
     queries,
@@ -750,7 +751,7 @@ def test_name_resolver_protocol_is_structural() -> None:
 
 
 def test_client_spec_request_shape() -> None:
-    call = result_types.ClientSpec(
+    call = config.ClientSpec(
         kind="call", module="src/lib/api.ts", export="apiJson", url_arg=0, init_arg=1, default_method="GET"
     )
     assert call.as_request() == {
@@ -761,7 +762,7 @@ def test_client_spec_request_shape() -> None:
         "init_arg": 1,
         "default_method": "GET",
     }
-    instance = result_types.ClientSpec(kind="instance", module="src/lib/api.ts", export="api", base_path="/api")
+    instance = config.ClientSpec(kind="instance", module="src/lib/api.ts", export="api", base_path="/api")
     assert instance.as_request() == {
         "kind": "instance",
         "module": "src/lib/api.ts",
@@ -769,7 +770,7 @@ def test_client_spec_request_shape() -> None:
         "default_method": "GET",
         "base_path": "/api",
     }
-    fetch = result_types.ClientSpec(kind="global", name="fetch", url_arg=0, init_arg=1, same_origin_only=True)
+    fetch = config.ClientSpec(kind="global", name="fetch", url_arg=0, init_arg=1, same_origin_only=True)
     assert fetch.as_request() == {
         "kind": "global",
         "name": "fetch",
