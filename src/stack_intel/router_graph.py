@@ -997,7 +997,9 @@ class _Builder:
         the lazy import's modules, and the lazy bindings its own from-import reads."""
         bindings = self._lazy_bindings.get(item.module, {})
         if item.name == "*":
-            exports = self.sources.scope(item.module).exports() if self.sources.has_module(item.module) else None
+            exports = (
+                self.sources.scope(item.module).exports() if self.sources.module(item.module) is not None else None
+            )
             names = [n for n in bindings if (n in exports if exports is not None else not n.startswith("_"))]
         else:
             names = [item.name] if item.name in bindings else []

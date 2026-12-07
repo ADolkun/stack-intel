@@ -595,6 +595,32 @@ def test_end_to_end_a_code_change_fails_the_check_with_its_line(tmp_path: Path, 
 
 
 @pytest.mark.usefixtures("_hermetic_git")
+def test_end_to_end_a_route_behind_a_star_import_of_a_namespace_package_is_not_checked(tmp_path: Path) -> None:
+    repo = e2e_repo(tmp_path / "repo")
+    package = repo / "backend/service_backend"
+    (package / "ns").mkdir()
+    (package / "ns/users.py").write_text(
+        'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/users")\ndef users() -> list[int]:\n    return []\n',
+        encoding="utf-8",
+    )
+    main = E2E_MAIN.replace(
+        "app = FastAPI()\n",
+        "import service_backend.ns.users\nfrom service_backend.ns import *\n\napp = FastAPI()\napp.include_router(users.router)\n",
+    )
+    (package / "main.py").write_text(main, encoding="utf-8")
+    doc = repo / "docs/a.md"
+    doc.write_text(doc.read_text(encoding="utf-8") + "\nList users with `GET /users`.\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    code, out, err = run_cli(repo, None, "--json")
+    assert code == 0, err
+    result = json.loads(out)
+    assert result["findings"] == []
+    assert result["reference_counts"]["route"] == {"ok": 1, "not_checked": 1}
+    (gap,) = (g for g in result["analysis_limitations"] if g["kind"] == "unresolved_include")
+    assert gap["file"] == "backend/service_backend/main.py"
+
+
+@pytest.mark.usefixtures("_hermetic_git")
 def test_end_to_end_a_rule_glob_matching_nothing_fails(tmp_path: Path) -> None:
     repo = e2e_repo(tmp_path / "repo")
     (repo / ".claude/rules/api.md").write_text(API_RULE.replace("backend/**", "backend/old/**"), encoding="utf-8")
