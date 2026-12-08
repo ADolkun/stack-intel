@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+import itertools
 import json
 import os
 import re
@@ -9,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -106,28 +108,57 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
-@pytest.fixture(autouse=True, params=["scoped", "whole"])
-def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every case runs on the scoped report (what the command uses) and on the
-    whole one, with the same expectations, so the impacts are the same. The
-    scoped run also compares everything the classifier reads from the report."""
+Lines = Mapping[str, Sequence[range]]
+
+
+def _on_lines(entry: Any, lines: Sequence[range]) -> Any:
+    """``entry`` with the references a focused report holds of it: the links, and what sits on ``lines``."""
+    held = tuple(ref for ref in entry.references if ref.kind == "link" or any(ref.line in span for span in lines))
+    return dataclasses.replace(entry, references=held)
+
+
+@pytest.fixture(autouse=True, params=["scoped", "whole", "focused"])
+def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Every case runs on the scoped report (what the command uses), on the whole one, and focused as
+    the hooks run it, with the same expectations, so the impacts are the same. The scoped and the
+    focused run also compare everything the classifier reads from the report with the whole report.
+    Each report searches git with an empty cache of its own, so no answer of one reaches the other."""
+    caches = itertools.count()
+    monkeypatch.setattr(git_history, "history_cache_dir", lambda root: tmp_path / "history" / str(next(caches)))
     scoped = doc_impact.RuntimeHead.report
 
-    def compared(self: doc_impact.RuntimeHead, docs: Sequence[str]) -> DocReportResult:
-        result = scoped(self, docs)
-        whole = self.runtime.get_doc_report()
+    def compared(
+        self: doc_impact.RuntimeHead, docs: Sequence[str], *, lines: Lines | None = None, symbols: bool = False
+    ) -> DocReportResult:
+        result = scoped(self, docs, lines=lines, symbols=symbols)
+        whole = self.runtime.get_doc_report(hints=False)
         assert result.report.only == frozenset(docs) & frozenset(whole.report.docs)
-        assert {doc: result.report.docs.get(doc) for doc in docs} == {doc: whole.report.docs.get(doc) for doc in docs}
-        assert result.report.symbols == whole.report.symbols
-        assert result.report.package_bindings == whole.report.package_bindings
+        expected = {doc: whole.report.docs.get(doc) for doc in docs}
+        if lines is not None:
+            expected = {doc: entry and _on_lines(entry, lines.get(doc, ())) for doc, entry in expected.items()}
+            assert result.report.config_findings == ()
+        assert {doc: result.report.docs.get(doc) for doc in docs} == expected
         assert result.report.config == whole.report.config
-        assert result.frontend_problems == whole.frontend_problems
+        if symbols:
+            assert result.report.symbols == whole.report.symbols
+            assert result.report.package_bindings == whole.report.package_bindings
+            assert result.frontend_problems == whole.frontend_problems
         return result
 
-    def whole_report(self: doc_impact.RuntimeHead, docs: Sequence[str]) -> DocReportResult:
+    def whole_report(
+        self: doc_impact.RuntimeHead, docs: Sequence[str], *, lines: Lines | None = None, symbols: bool = False
+    ) -> DocReportResult:
         return self.runtime.get_doc_report()
 
-    monkeypatch.setattr(doc_impact.RuntimeHead, "report", compared if request.param == "scoped" else whole_report)
+    monkeypatch.setattr(doc_impact.RuntimeHead, "report", whole_report if request.param == "whole" else compared)
+    if request.param == "focused":
+        analyze = doc_impact.analyze
+
+        def focused(*args: Any, **kwargs: Any) -> doc_impact.ImpactReport:
+            kwargs.setdefault("focus", True)
+            return analyze(*args, **kwargs)
+
+        monkeypatch.setattr(doc_impact, "analyze", focused)
 
 
 Run = Callable[..., tuple[int, str, str]]
@@ -566,10 +597,12 @@ class _Counting(doc_impact.RuntimeHead):
     def __init__(self, repo: Path) -> None:
         super().__init__(repo, None)
         self.asked: list[Sequence[str]] = []
+        self.options: list[tuple[Lines | None, bool]] = []
 
-    def report(self, docs: Sequence[str]) -> DocReportResult:
+    def report(self, docs: Sequence[str], *, lines: Lines | None = None, symbols: bool = False) -> DocReportResult:
         self.asked.append(list(docs))
-        return super().report(docs)
+        self.options.append((lines, symbols))
+        return super().report(docs, lines=lines, symbols=symbols)
 
 
 def _analysis(repo: Path) -> tuple[Any, _Counting]:
@@ -1095,3 +1128,286 @@ def test_a_removed_name_in_a_breaking_changes_section_is_history_not_broken(
     lines = _lines(run("--base", "HEAD~1")[1])
     assert any(line.startswith("docs/api.md:5: broken: `render_page()`") for line in lines)
     assert any(line.startswith("docs/guide.md:5: broken: `render_page()`") for line in lines) is broken
+
+
+# The hooks resolve only what a change of docs alone can break (``_Analysis._focus``); the ``focused``
+# run of every test in this file is theirs. Each test below holds one thing the focus must still see,
+# or one it must not turn into an impact.
+
+QUEUE = "class Queue:\n    def drain(self):\n        return 1\n"
+SILENT = (0, "", "")
+
+
+def _written(repo: Path, text: str, rel: str = "docs/api.md") -> None:
+    _put(repo, rel, (repo / rel).read_text(encoding="utf-8") + text)
+
+
+def test_a_method_only_the_symbol_index_resolves_is_not_broken_when_a_doc_line_names_it(repo: Path, run: Run) -> None:
+    """No code spells ``Queue.drain``, so without the symbol table the call would be ``missing``."""
+    _put(repo, "backend/svc/queue.py", QUEUE)
+    _commit(repo, "queue")
+    _written(repo, "\nCall `Queue.drain()` first.\n")
+    assert run("--fail-on-broken") == SILENT
+    _written(repo, "Never `Queue.flush()`.\n")
+    code, out, err = run("--fail-on-broken")
+    assert (code, err) == (1, "")
+    assert _lines(out) == [
+        "docs/api.md:9: broken: `Queue.flush()` (no definition in the symbol index and no use in tracked code). "
+        "Fix: remove the mention, or ignore it with a reason in [[docs.ignore]]"
+    ]
+
+
+ROUTE_FORMS = {
+    "a code span": ("\nUse `{route}` again.\n", 8),
+    "a run of prose": ("\nThen {route} runs again.\n", 8),
+    "a fence line": ("\n```http\n{route}\n```\n", 9),
+}
+
+
+@pytest.mark.parametrize("form", ROUTE_FORMS)
+def test_a_route_the_app_serves_is_not_broken_when_a_doc_line_names_it_and_a_missing_one_is(
+    repo: Path, run: Run, form: str
+) -> None:
+    text, line = ROUTE_FORMS[form]
+    _written(repo, text.format(route="POST /api/printers/{id}/test"))
+    assert run("--fail-on-broken") == SILENT
+    _put(repo, "docs/api.md", DOC + text.format(route="GET /api/nowhere"))
+    code, out, err = run("--fail-on-broken")
+    assert (code, err) == (1, "")
+    assert _lines(out) == [
+        f"docs/api.md:{line}: broken: GET /api/nowhere (not in the analyzed backend routes). "
+        "Fix: remove the mention, or add the route"
+    ]
+
+
+def test_a_generated_routes_region_a_change_writes_is_no_impact_and_no_failure(repo: Path, run: Run) -> None:
+    _written(repo, "\n<!-- stack-intel:begin routes -->\n<!-- stack-intel:end routes -->\n")
+    assert run("--fail-on-broken") == SILENT
+    assert cli.main(["doc-sync", "--repo-root", str(repo), "docs/api.md"]) == 0
+    assert "| `POST` | `/api/printers/{id}/test` |" in (repo / "docs/api.md").read_text(encoding="utf-8")
+    assert run("--fail-on-broken") == SILENT
+
+
+def test_a_file_claim_that_can_fail_is_judged_by_the_symbol_table_when_a_doc_line_writes_it(
+    repo: Path, run: Run
+) -> None:
+    """The claim is no symbol span, so only the claim itself asks for the table."""
+    _written(repo, "\nSee `backend/svc/models.py::render_page`.\n")
+    assert run("--fail-on-broken") == SILENT
+    _put(repo, "docs/api.md", DOC + "\nSee `backend/svc/util.py::render_page`.\n")
+    code, out, err = run("--fail-on-broken")
+    assert (code, err) == (1, "")
+    assert _lines(out) == [
+        "docs/api.md:8: broken: `backend/svc/util.py::render_page` (backend/svc/util.py does not contain "
+        "render_page). Fix: render_page is defined in backend/svc/models.py:14; point the mention there"
+    ]
+
+
+def test_the_agent_names_an_agent_file_line_writes_are_not_broken(repo: Path, run: Run) -> None:
+    _put(repo, ".claude/commands/deploy.md", "Deploy the service.\n")
+    _put(repo, ".claude/agents/code-review.md", "---\nname: code-review\ndescription: Reviews code.\n---\n\nReview.\n")
+    _commit(repo, "agent names")
+    _written(repo, "\nRun `/deploy` when asked, and hand reviews to the `code-review` agent.\n", "AGENTS.md")
+    assert run("--fail-on-broken") == SILENT
+
+
+@pytest.mark.parametrize("declared_in", ["docs/roots.md", "docs/api.md"])
+def test_a_bare_path_under_a_root_any_doc_declares_is_a_missing_route_when_a_doc_line_writes_it(
+    repo: Path, run: Run, declared_in: str
+) -> None:
+    """``GET /reports/daily`` declares ``/reports`` an API root, on a line the change leaves alone;
+    without it a bare ``/reports/weekly`` is not taken for a route at all."""
+    _put(repo, "docs/roots.md", "# Roots\n\nNothing yet.\n")
+    _written(repo, "\nCall `GET /reports/daily`.\n", declared_in)
+    _commit(repo, "a root")
+    _written(repo, "\nOpen `/reports/weekly` and `/elsewhere/weekly`.\n")
+    code, out, err = run("--fail-on-broken")
+    assert (code, err) == (1, "")
+    line = len((repo / "docs/api.md").read_text(encoding="utf-8").splitlines())
+    assert _lines(out) == [
+        f"docs/api.md:{line}: broken: /reports/weekly (not in the analyzed backend routes). "
+        "Fix: remove the mention, or add the route"
+    ]
+
+
+STEPS = """\
+# Steps
+
+Create `tools/server.js` first.
+
+```sh
+touch tools/made.js
+```
+
+End.
+"""
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "broken"),
+    [
+        ("End.", "Run `cd tools && node server`.", None),
+        ("End.", "Run `cd tools && node absent`.", "docs/steps.md:9: broken: `node absent`"),
+        ("touch tools/made.js\n", "touch tools/made.js\ncd tools && node made\n", None),
+        (
+            "touch tools/made.js\n",
+            "touch tools/made.js\ncd tools && node other\n",
+            "docs/steps.md:7: broken: `node other`",
+        ),
+    ],
+    ids=[
+        "a span after its creation",
+        "a span never created",
+        "a fence line after its creation",
+        "a fence line never created",
+    ],
+)
+def test_a_file_a_doc_line_runs_is_not_broken_when_an_earlier_unchanged_line_creates_it(
+    repo: Path, run: Run, old: str, new: str, broken: str | None
+) -> None:
+    _put(repo, "tools/keep.js", "1\n")
+    _put(repo, "docs/steps.md", STEPS)
+    _commit(repo, "steps")
+    _put(repo, "docs/steps.md", STEPS.replace(old, new))
+    code, out, err = run("--fail-on-broken")
+    assert err == ""
+    assert [line.split(" (")[0] for line in _lines(out)] == ([] if broken is None else [broken])
+    assert code == (0 if broken is None else 1)
+
+
+def test_a_heading_a_change_renames_breaks_the_links_to_it_on_unchanged_lines(repo: Path, run: Run) -> None:
+    _put(repo, "docs/guide.md", "# Guide\n\n## Setup\n\nSee [setup](#setup).\n\nText.\n")
+    _put(repo, "docs/links.md", "See [setup](guide.md#setup).\n")
+    _commit(repo, "links")
+    _put(repo, "docs/guide.md", "# Guide\n\n## Install\n\nSee [setup](#setup).\n\nText.\n")
+    code, out, err = run("--fail-on-broken")
+    assert (code, err) == (1, "")
+    assert [line.split(" (")[0] for line in _lines(out)] == [
+        "docs/guide.md:5: broken: #setup",
+        "docs/links.md:1: broken: guide.md#setup",
+    ]
+
+
+LINKS = "Run `make lint`, read `data/sample.csv` and call `render_page()`.\n\nEnd.\n"
+
+
+@pytest.fixture
+def named(repo: Path) -> Path:
+    """A doc that names a make target, a data file and a function on its first line."""
+    _put(repo, "Makefile", "build:\n\ttrue\n\nlint:\n\ttrue\n")
+    _put(repo, "data/sample.csv", "a,b\n")
+    _put(repo, "data/keep.csv", "a,b\n")
+    _put(repo, "docs/links.md", LINKS)
+    _commit(repo, "named")
+    return repo
+
+
+def _remove_the_function(repo: Path) -> None:
+    _put(repo, "backend/svc/models.py", _models_without_render_page())
+
+
+def _remove_the_target(repo: Path) -> None:
+    _put(repo, "Makefile", "build:\n\ttrue\n")
+
+
+def _delete_the_file(repo: Path) -> None:
+    (repo / "data/sample.csv").unlink()
+
+
+def _rename_the_file(repo: Path) -> None:
+    (repo / "data/sample.csv").rename(repo / "data/example.csv")
+
+
+BESIDE_A_DOC_EDIT = {
+    "a removed function": (
+        _remove_the_function,
+        "docs/links.md:1: broken: `render_page()` (render_page was removed from backend/svc/models.py)",
+    ),
+    "a removed make target": (
+        _remove_the_target,
+        "docs/links.md:1: broken: `make lint` (make target `lint` was removed from Makefile)",
+    ),
+    "a deleted file": (_delete_the_file, "docs/links.md:1: broken: `data/sample.csv` (data/sample.csv was deleted)"),
+    "a renamed file": (
+        _rename_the_file,
+        "docs/links.md:1: broken: `data/sample.csv` (data/sample.csv was renamed to data/example.csv)",
+    ),
+}
+
+
+@pytest.mark.parametrize("what", BESIDE_A_DOC_EDIT)
+@pytest.mark.parametrize("edited", [True, False], ids=["with an edit of the doc", "alone"])
+def test_what_a_change_removes_breaks_an_unchanged_doc_line_whatever_docs_it_also_edits(
+    named: Path, run: Run, what: str, edited: bool
+) -> None:
+    change, broken = BESIDE_A_DOC_EDIT[what]
+    change(named)
+    if edited:
+        _put(named, "docs/links.md", LINKS.replace("End.", "The end."))
+    _written(named, "\nNothing about the code.\n", "docs/other.md")
+    code, out, err = run("--fail-on-broken")
+    assert (code, err) == (1, "")
+    assert [line.split(". Fix: ")[0] for line in _lines(out) if "render_page" not in line or "links.md" in line] == [
+        broken
+    ]
+
+
+NEW_DOC = "# New\n\nSee `backend/svc/none.py`.\n\nCall `Printer.flush()`.\n\nUse `GET /api/nowhere`.\n"
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["untracked", "staged"])
+def test_every_failing_reference_of_an_added_doc_is_broken(repo: Path, run: Run, staged: bool) -> None:
+    _put(repo, "docs/new.md", NEW_DOC)
+    if staged:
+        _git(repo, "add", "docs/new.md")
+    code, out, err = run("--fail-on-broken", *(["--staged"] if staged else []))
+    assert (code, err) == (1, "")
+    assert [line.split(" (")[0] for line in _lines(out)] == [
+        "docs/new.md:3: broken: `backend/svc/none.py`",
+        "docs/new.md:5: broken: `Printer.flush()`",
+        "docs/new.md:7: broken: GET /api/nowhere",
+    ]
+
+
+def test_the_report_is_focused_only_for_docs_edited_alone_and_gets_the_symbols_only_for_a_removal(
+    repo: Path,
+) -> None:
+    config = load_config(repo, None)
+
+    def asked(*, focus: bool) -> list[tuple[Lines | None, bool]]:
+        head = _Counting(repo)
+        doc_impact.analyze(repo, config, "base", "HEAD", head, focus=focus)
+        return head.options
+
+    _written(repo, "\nSee `backend/svc/none.py`.\n")
+    assert asked(focus=True) == [({"docs/api.md": (range(7, 9),)}, False)]
+    assert asked(focus=False) == [(None, False)]
+    _put(
+        repo,
+        "backend/svc/models.py",
+        MODELS.replace("def save(self, force: bool = False):", "def save(self, force: bool = False, extra: int = 0):"),
+    )
+    assert asked(focus=True) == [(None, False)]
+    _put(repo, "backend/svc/models.py", _models_without_render_page())
+    assert asked(focus=True) == [(None, True)]
+
+
+def test_a_removed_typescript_definition_is_said_unmatched_when_the_frontend_is_not_indexed(
+    repo: Path, run: Run, typescript_toolchain: ts_bridge.Toolchain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The doc names the function in prose, so only the removal asks for the symbols, and with them
+    for whether the frontend was indexed."""
+    monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(typescript_toolchain.typescript_dir))
+    _put(repo, ".stack-intel/config.toml", FRONTEND_CONFIG)
+    _put(repo, "web/tsconfig.json", "{}\n")
+    _put(repo, "web/lib/price.ts", "export function formatPrice(value: number): string {\n  return String(value)\n}\n")
+    (repo / "web/lib/odd.ts").write_bytes(b"export const odd = '\xff\xfe'\n")
+    _put(repo, "docs/web.md", "The formatPrice helper prints a price.\n")
+    _commit(repo, "web")
+    _put(repo, "web/lib/price.ts", "export const nothing = 1\n")
+    code, out, err = run()
+    assert (code, out) == (0, "")
+    assert (
+        "doc-impact: frontend_unavailable: frontend definitions were not indexed, so removed TypeScript "
+        "definitions were not matched to docs"
+    ) in err

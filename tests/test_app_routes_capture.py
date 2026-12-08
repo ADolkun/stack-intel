@@ -1903,3 +1903,15 @@ def test_source_capture_needs_the_capture_table(tmp_path: Path) -> None:
     path.write_text('[backend]\nroot = "."\npackage = "pkg"\napp = "pkg:app"\nsource = "capture"\n', encoding="utf-8")
     with pytest.raises(ConfigError, match=r'source = "capture" in \[backend\] needs \[backend.capture\]'):
         load_config(tmp_path)
+
+
+def test_doc_impact_says_a_stale_table_was_not_checked_after_a_change_to_doc_lines_that_name_no_route(
+    repo: Path,
+) -> None:
+    """The command prints the limitations, so it resolves the whole doc: only its other lines name a route."""
+    committed_capture(repo)
+    write(repo, "backend/pkg/api.py", API.replace('@router.delete("/items/{item_id}")', '@router.delete("/gone")'))
+    test_verify.git(repo, "commit", "-q", "-a", "-m", "routes changed, not captured again")
+    write(repo, "docs/guide.md", GUIDE + "\nA line that names nothing the app serves.\n")
+    notes = doc_impact_notes(repo)
+    assert notes["routes_captured"].startswith("route mentions were not checked: the route capture is stale")

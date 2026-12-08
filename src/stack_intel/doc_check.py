@@ -128,7 +128,9 @@ def check(
         config_path: str | None = None
         with repo_files.one_listing():
             try:
-                report = (runtime.get_doc_report() if files is None else runtime.get_doc_report(files)).report
+                # A check of named files prints findings only, which hold nothing of a removal hint.
+                found = runtime.get_doc_report() if files is None else runtime.get_doc_report(files, hints=False)
+                report = found.report
             except NotConfigured as exc:
                 if exc.tables != ("docs",):
                     raise

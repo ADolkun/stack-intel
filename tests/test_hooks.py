@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -1093,3 +1094,31 @@ def test_a_post_edit_of_a_code_file_loads_neither_the_symbol_index_nor_the_backe
         )
         if module in loaded
     ] == []
+
+
+def test_a_doc_edit_is_checked_without_what_only_its_unchanged_lines_read(
+    repo: Path, analysis_fails: Callable[..., None]
+) -> None:
+    """The doc names symbols on the lines the edit leaves alone, and the edit writes a path: neither
+    the symbol index nor the backend model is built, so neither can fail the check."""
+    analysis_fails("_doc_symbols", "_doc_di")
+    start(repo)
+    _put(repo, "docs/api.md", DOC + BROKEN_LINE)
+    assert "backend/svc/settings.py" in _context(edit(repo, "docs/api.md"))
+    out = stop(repo)
+    assert out is not None and "backend/svc/settings.py" in out["reason"]
+
+
+@pytest.mark.parametrize("part", [None, "_doc_symbols", "_doc_di"])
+def test_a_doc_edit_is_silent_when_what_a_changed_line_reads_fails(
+    repo: Path, analysis_fails: Callable[..., None], part: str | None
+) -> None:
+    start(repo)
+    _put(repo, "docs/api.md", DOC + BROKEN_LINE + "- Call `Printer.flush()` and `GET /api/nowhere`.\n")
+    if part is None:
+        text = _context(edit(repo, "docs/api.md"))
+        assert all(name in text for name in ("backend/svc/settings.py", "Printer.flush()", "GET /api/nowhere"))
+        return
+    analysis_fails(part)
+    assert edit(repo, "docs/api.md") is None
+    assert stop(repo) is None

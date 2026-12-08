@@ -159,6 +159,12 @@ class DocReport:
     ``inbound`` and ``reachable`` are empty) and the unused ignore entries of
     the other docs. Its ``routes`` and ``symbols`` are empty when none of its
     docs' checks read them.
+
+    ``lines``: the lines a focused report was limited to in each of its docs,
+    None for every line. Of each doc it holds the links, wherever they sit,
+    and the references on those lines, each as the full report gives it. It
+    names no unused ignore entry, and its ``routes`` and ``symbols`` are empty
+    when none of the references it holds read them.
     """
 
     docs: Mapping[str, DocEntry]
@@ -180,6 +186,7 @@ class DocReport:
     # What each region of a kind ``doc_generate`` writes should hold, by (doc, kind, arguments, begin line),
     # or why it is not generated: what ``doc-sync`` writes and ``doc-check`` compares.
     region_bodies: Mapping[tuple[str, str, tuple[str, ...], int], str | Unavailable] = NO_BODIES
+    lines: Mapping[str, tuple[range, ...]] | None = None
 
     @property
     def diagnostics(self) -> list[Problem]:

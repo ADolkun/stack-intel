@@ -185,6 +185,105 @@ def test_several_names_are_found_in_one_git_pass(repo: Path, monkeypatch: pytest
     assert len(runs) == 1
 
 
+def _alone_and_together(repo: Path, tmp_path: Path, *names: str) -> tuple[dict, dict]:
+    """Each name searched by itself, and all of them in one search; every search has its own empty cache."""
+    caches = iter(tmp_path / f"cache-{n}" for n in range(len(names) + 1))
+    alone = {name: _removed(repo, name, cache_dir=next(caches)).get(name) for name in names}
+    together = _removed(repo, *names, cache_dir=next(caches))
+    return alone, {name: together.get(name) for name in names}
+
+
+def test_a_name_gets_the_same_answer_whatever_is_searched_with_it(repo: Path, tmp_path: Path) -> None:
+    _put(repo, "a.py", "def old_helper():\n    return 1\n")
+    _put(repo, "b.py", "def other_name():\n    return 2\n")
+    _commit(repo)
+    _put(repo, "a.py", "def fresh():\n    return 1\n")
+    _put(repo, "b.py", "def old_helper2():\n    return 2\n")
+    sha = _commit(repo, "replace both")
+    alone, together = _alone_and_together(repo, tmp_path, "old_helper", "other_name", "never_there")
+    assert together == alone
+    assert {name: change and (change.sha, change.added) for name, change in together.items()} == {
+        "old_helper": (sha, ("fresh",)),
+        "other_name": (sha, ("old_helper2",)),
+        "never_there": None,
+    }
+
+
+def test_a_file_that_only_uses_the_name_on_a_changed_line_gives_its_added_definitions(
+    repo: Path, tmp_path: Path
+) -> None:
+    _put(repo, "a.py", "def old_helper():\n    return 1\n")
+    _put(repo, "b.py", "def caller():\n    return old_helper()\n")
+    _put(repo, "c.py", "def other_name():\n    return 2\n")
+    _commit(repo)
+    _put(repo, "a.py", "")
+    _put(repo, "b.py", "def caller():\n    return replacement()\n\n\ndef replacement():\n    return 1\n")
+    _put(repo, "c.py", "def unrelated():\n    return 2\n")
+    _commit(repo, "inline")
+    alone, together = _alone_and_together(repo, tmp_path, "old_helper", "other_name")
+    assert together == alone
+    assert together["old_helper"].added == ("replacement",)
+
+
+@pytest.mark.parametrize(
+    ("line", "name", "held"),
+    [
+        (b"use(old_name)", "old_name", True),
+        (b"use(old_name2)", "old_name", False),
+        (b"use(an_old_name)", "old_name", False),
+        (b"old_name", "old_name", True),
+        (b"x.old_name\r", "old_name", True),
+        (b"\xe9old_name\xff", "old_name", True),
+        (b"\xc3\xa9old_name\xe3\x80\x80", "old_name", True),
+        (b"$old_name$", "old_name", True),
+        (b"use($old)", "$old", True),
+        (b"$old", "$old", True),
+        (b"x.$old$", "$old", True),
+        (b"use(x$old)", "$old", False),
+        (b"use($older)", "$old", False),
+    ],
+)
+def test_a_changed_line_holds_a_name_exactly_when_git_finds_the_name_alone_there(
+    repo: Path, tmp_path: Path, line: bytes, name: str, held: bool
+) -> None:
+    """``b.js`` is printed for ``other_name`` in every search that has it; its added definition is
+    ``name``'s only when ``line`` holds ``name``, and then git prints the file for ``name`` alone too."""
+    _put(repo, "a.js", f"function {name}() {{}}\n")
+    _put(repo, "b.js", "use(other_name);\n")
+    _put(repo, "c.js", "function other_name() {}\n")
+    _commit(repo)
+    _put(repo, "a.js", "")
+    (repo / "b.js").write_bytes(b"function marker() {}\n" + line + b"\n")
+    _put(repo, "c.js", "")
+    _commit(repo, "drop")
+    alone, together = _alone_and_together(repo, tmp_path, name, "other_name")
+    assert together == alone
+    assert together[name].added == (("marker",) if held else ())
+    assert together["other_name"].added == ("marker",)
+
+
+def test_the_printed_lines_are_the_lines_git_matched_whatever_diff_algorithm_is_configured(
+    repo: Path, tmp_path: Path
+) -> None:
+    """Histogram reads this edit of ``b.py`` as its ``old_helper`` lines moving, Myers (which ``-G`` always
+    uses) as its ``other_name`` line moving: alone, git does not print ``b.py`` for ``old_helper``."""
+    uses, other = "use(old_helper)\n", "use(other_name)\n"
+    _put(repo, "a.py", "def old_helper():\n    return 1\n")
+    _put(repo, "b.py", uses + uses + other + uses)
+    _put(repo, "c.py", "def other_name():\n    return 2\n")
+    _commit(repo)
+    _put(repo, "a.py", "")
+    _put(repo, "b.py", "def marker():\n" + uses + uses + uses + other)
+    _put(repo, "c.py", "")
+    _commit(repo, "drop")
+    _git(repo, "config", "diff.algorithm", "histogram")
+    changed = _git(repo, "diff", "-U0", "HEAD~1", "HEAD", "--", "b.py").splitlines()
+    assert "-" + uses.strip() in changed
+    alone, together = _alone_and_together(repo, tmp_path, "old_helper", "other_name")
+    assert together == alone
+    assert (together["old_helper"].added, together["other_name"].added) == ((), ("marker",))
+
+
 def test_a_name_with_a_dollar_sign_is_found(repo: Path) -> None:
     _put(repo, "web/a.js", "const $scope = 1;\nexport function $apply() {}\n")
     _commit(repo)
@@ -264,6 +363,24 @@ def test_a_cache_from_another_history_is_searched_again(repo: Path, tmp_path: Pa
     assert _removed(repo, "gone", cache_dir=cache)["gone"].sha == sha
     file.write_text("not json", encoding="utf-8")
     assert _removed(repo, "gone", cache_dir=cache)["gone"].sha == sha
+
+
+def test_an_answer_kept_by_an_earlier_cache_version_is_searched_again(repo: Path, tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    _put(repo, "a.py", "def gone():\n    pass\n")
+    _commit(repo)
+    _put(repo, "a.py", "def came():\n    pass\n")
+    _commit(repo, "replace")
+    assert _removed(repo, "gone", cache_dir=cache)["gone"].added == ("came",)
+    (file,) = cache.glob("removed-*.json")
+    kept = file.read_text(encoding="utf-8")
+    assert '"version": 2' in kept
+    file.write_text(kept.replace('"came"', '"from_another_name"'), encoding="utf-8")
+    assert _removed(repo, "gone", cache_dir=cache)["gone"].added == ("from_another_name",)
+    file.write_text(
+        kept.replace('"came"', '"from_another_name"').replace('"version": 2', '"version": 1'), encoding="utf-8"
+    )
+    assert _removed(repo, "gone", cache_dir=cache)["gone"].added == ("came",)
 
 
 def test_a_shallow_clone_gives_no_history(repo: Path, tmp_path: Path) -> None:
@@ -495,9 +612,11 @@ def test_each_language_group_is_searched_in_turn_for_the_names_still_unfound(
     assert "*.ts" not in sum(runs, [])
 
 
-STALLS_AFTER_ONE_COMMIT = (
+# One whole commit, then a second one git is still printing when the budget ends.
+STALLS_IN_THE_SECOND_COMMIT = (
     "import sys, time\n"
     "sys.stdout.write('\\x01abc1234\\t2026-01-01\\ndiff --git a/a.py b/a.py\\n@@ -1 +0,0 @@\\n-def early():\\n')\n"
+    "sys.stdout.write('\\x01def5678\\t2025-12-31\\ndiff --git a/a.py b/a.py\\n@@ -3 +0,0 @@\\n-def other():\\n')\n"
     "sys.stdout.flush()\n"
     "time.sleep(60)\n"
 )
@@ -509,7 +628,7 @@ def _stall(monkeypatch: pytest.MonkeyPatch, runs: list[list[str]]) -> None:
     def stalled(argv, *args, **kwargs):
         if "-G" in argv:
             runs.append(argv)
-            argv = [sys.executable, "-c", STALLS_AFTER_ONE_COMMIT]
+            argv = [sys.executable, "-c", STALLS_IN_THE_SECOND_COMMIT]
         return real(argv, *args, **kwargs)
 
     monkeypatch.setattr(git_history.subprocess, "Popen", stalled)
@@ -535,6 +654,59 @@ def test_a_cut_short_pass_keeps_what_it_found_and_is_not_paid_for_again_at_the_s
     _commit(repo, "next head")
     _removed(repo, "other", cache_dir=cache, budget=git_history.Budget(0.5))
     assert len(runs) == 2
+
+
+def test_a_changed_line_outside_any_files_diff_is_not_read(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _put(repo, "a.py", "def early():\n    pass\n")
+    _commit(repo)
+    real = subprocess.Popen
+    no_file = "import sys; sys.stdout.write('\\x01abc1234\\t2026-01-01\\n@@ -1 +0,0 @@\\n-def early():\\n')"
+
+    def without_a_file_line(argv, *args, **kwargs):
+        return real([sys.executable, "-c", no_file] if "-G" in argv else argv, *args, **kwargs)
+
+    monkeypatch.setattr(git_history.subprocess, "Popen", without_a_file_line)
+    assert _removed(repo, "early") == {}
+
+
+PRINTS_A_FILE_AND_STALLS = (
+    "import sys, time\nsys.stdout.buffer.write(open(sys.argv[1], 'rb').read())\nsys.stdout.flush()\ntime.sleep(60)\n"
+)
+
+
+def test_a_commit_the_budget_cut_short_is_no_removal(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The commit moves ``moved`` from a.py to z.py, and git is killed between the two files: what it
+    printed by then is a removal, which must be neither answered nor kept as the name's answer."""
+    _put(repo, "a.py", "def moved():\n    pass\n")
+    _commit(repo)
+    _put(repo, "a.py", "")
+    _put(repo, "z.py", "def moved():\n    pass\n")
+    _commit(repo, "move")
+    real = subprocess.Popen
+    printed_by_then = tmp_path / "cut.patch"
+
+    def killed_between_the_files(argv, *args, **kwargs):
+        if "-G" in argv:
+            whole, _ = real(argv, stdout=subprocess.PIPE, env=kwargs.get("env")).communicate()
+            before, removal, after = whole.partition(b"-def moved():\n")
+            assert removal and b"+def moved():" in after and b"+def moved():" not in before
+            printed_by_then.write_bytes(before + removal)
+            argv = [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed_by_then)]
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(git_history.subprocess, "Popen", killed_between_the_files)
+    cache = tmp_path / "cache"
+    assert _removed(repo, "moved", cache_dir=cache, budget=git_history.Budget(0.5)) == {}
+    assert printed_by_then.exists()
+    [cached] = cache.glob("removed-*.json")
+    assert '"partial": true' in cached.read_text().replace('":true', '": true')
+    monkeypatch.setattr(git_history.subprocess, "Popen", real)
+    assert _removed(repo, "moved", cache_dir=cache) == {}
+    _put(repo, "z.py", "def moved():\n    pass\n# more\n")
+    _commit(repo, "next head")
+    assert _removed(repo, "moved", cache_dir=cache) == {}
 
 
 def test_a_capped_search_stops_at_its_cap_and_is_tried_once_per_head(

@@ -2094,7 +2094,13 @@ class AnalysisRuntime:
     # ── Docs check ───────────────────────────────────────────────────────
 
     def get_doc_report(
-        self, docs: Collection[str] | None = None, *, symbols: bool = False, keep_going: bool = False
+        self,
+        docs: Collection[str] | None = None,
+        *,
+        symbols: bool = False,
+        keep_going: bool = False,
+        hints: bool = True,
+        lines: Mapping[str, Sequence[range]] | None = None,
     ) -> DocReportResult:
         """The docs-vs-code report (`doc_refs.DocReport`) for the current
         checkout, with its frontend problems (`DocReportResult`).
@@ -2138,9 +2144,24 @@ class AnalysisRuntime:
         backend analysis that raises does not fail the report: a ``routes``
         region is then not generated, with the error as its reason.
 
+        ``lines`` (with ``docs``) focuses the report on what an edit of those
+        lines can break: of each doc it resolves only the links and the
+        references on the doc's lines there (none but the links for a doc it
+        does not name), each as the full report resolves it, and reads the
+        routes and the symbols only when one of those references does
+        (`DocReport.lines`).
+
+        ``hints=False`` leaves out the search for the commit that removed a
+        name that passes (`doc_fixes.FixBuilder.apply`), for a caller that
+        shows no detail or fix of a passing reference.
+
         The full report is kept in memory and returned again while nothing it
-        was built from has changed (`_ReportInputs`).
+        was built from has changed (`_ReportInputs`). Only a report of every
+        doc with its hints is kept or returned from there: the tools that share
+        it show the hints.
         """
+        if lines is not None and docs is None:
+            raise ValueError("lines needs the docs it focuses")
         with self._lock, one_listing():
             from stack_intel import agent_files, agent_json, doc_refs
 
@@ -2159,14 +2180,16 @@ class AnalysisRuntime:
                 )
                 doc_config = build(config, self.repo_root, instruction, roots)
             index = self._doc_index_cache()
-            inputs = self._report_inputs(config, files) if docs is None else None
+            inputs = self._report_inputs(config, files) if docs is None and hints else None
             kept_report = self._kept_report
             if inputs is not None and kept_report is not None and kept_report.holds(inputs, files, doc_config, index):
                 return kept_report.result
             probes = ProbeLog()
             files = dataclasses.replace(files, probes=probes)
             only = None if docs is None else frozenset(docs)
-            needs_routes, needs_symbols = (True, True) if only is None else index.needs(files, doc_config, only)
+            needs_routes, needs_symbols = (
+                doc_refs.EVERYTHING if only is None else index.needs(files, doc_config, only, lines)
+            )
             needs_symbols = needs_symbols or symbols
             di, routes_error = _NO_DI, None
             if config.backend is not None and needs_routes:
@@ -2218,6 +2241,9 @@ class AnalysisRuntime:
                         only=only,
                         route_diagnostics=route_diagnostics,
                         routes_error=routes_error,
+                        lines=lines,
+                        loaded=doc_refs.Loaded(needs_routes, needs_symbols),
+                        hints=hints,
                     )
                 except RepoFilesError as exc:
                     raise AnalysisFailed.build(
