@@ -38,6 +38,7 @@
 
 const path = require("path");
 const { ProtocolError, callerName, lineColumn, lineStarts, wellFormed } = require("./common.cjs");
+const progress = require("./progress.cjs");
 const { openProjects, requestFailure } = require("./tsapi.cjs");
 
 const NAV_SCHEMA = 1;
@@ -61,7 +62,16 @@ class Clock {
   constructor(stopAt) {
     this.stopAt = stopAt;
     this.ticks = 0;
-    this.doing = "starting";
+    this.doing = "opening the projects";
+  }
+
+  get doing() {
+    return this.step;
+  }
+
+  set doing(step) {
+    this.step = step;
+    progress.doing(step);
   }
 
   check() {

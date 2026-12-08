@@ -538,9 +538,12 @@ def problem_of(
     if exc.step == "busy":
         return EngineProblem("engine_busy", f"busy: {exc.detail}", index_fix)
     if exc.step == "timeout" and exc.mode == "nav":
-        return EngineProblem("engine_timeout", f"the helper was stopped at the {deadline_s:g} s deadline", FIX_TIMEOUT)
+        detail = f"the helper was stopped at the {deadline_s:g} s deadline"
+        return EngineProblem("engine_timeout", f"{detail} {exc.stopped}" if exc.stopped else detail, FIX_TIMEOUT)
     if exc.step == "timeout":
         detail = f"the TypeScript definitions were not read within the {deadline_s:g} s deadline"
+        if exc.stopped:
+            detail += f": the helper was stopped {exc.stopped}"
         return EngineProblem("engine_timeout", detail, index_fix)
     return EngineProblem("engine_failed", f"the helper did not answer: {exc.detail} (step '{exc.step}')")
 

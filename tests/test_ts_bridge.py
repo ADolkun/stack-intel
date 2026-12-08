@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -465,8 +466,13 @@ def test_run_helper_sends_request_over_stdin(tmp_path: Path) -> None:
     [call] = run.calls
     assert call["cmd"] == ["/usr/local/bin/node", str(ts_bridge.HELPER)]
     assert call["timeout"] == 7 and call["cwd"] == str(ts_bridge.NEUTRAL_DIR)
-    sent = json.loads(call["input"])
-    assert sent == {"files": ["/x.tsx"], "protocol": 1, "mode": "facts", "typescript_dir": str(tmp_path / "typescript")}
+    assert json.loads(call["input"]) == {
+        "files": ["/x.tsx"],
+        "protocol": 1,
+        "mode": "facts",
+        "typescript_dir": str(tmp_path / "typescript"),
+        "progress": True,
+    }
     assert call["creationflags"] == 0
 
 
@@ -483,6 +489,12 @@ def test_run_helper_uses_create_no_window_on_windows(tmp_path: Path, monkeypatch
         (_fake_run(raises=FileNotFoundError(2, "No such file")), "start", "FileNotFoundError"),
         (_fake_run(raises=subprocess.TimeoutExpired(["node"], 3)), "timeout", "no response within 3 s"),
         (_fake_run(returncode=1, stderr=b"\nTypeError: boom\n  at x\n"), "exit", "code 1: TypeError: boom"),
+        (
+            _fake_run(returncode=1, stderr=b'progress {"doing": "x"}\nTypeError: boom\n'),
+            "exit",
+            "code 1: TypeError: boom",
+        ),
+        (_fake_run(returncode=1, stderr=b'progress {"doing": "x"}\n'), "exit", "code 1: (no stderr)"),
         (_fake_run(returncode=2, stdout=b'{"protocol_error": "unsupported protocol 2"}\n'), "protocol", "unsupported"),
         (_fake_run(stdout=b"\xff\xfe"), "decode output", "UnicodeDecodeError"),
         (_fake_run(stdout=b"not json"), "decode output", "JSONDecodeError"),
@@ -497,6 +509,96 @@ def test_run_helper_failures_name_the_step(tmp_path: Path, run, step: str, detai
     assert info.value.mode == "facts"
     assert detail in info.value.detail
     assert str(info.value).startswith(f"typescript helper (facts mode) failed at step '{step}': ")
+
+
+def _report(**fields: object) -> bytes:
+    """A line of ``ts/progress.cjs``, written 9.9 s into a run that began at 0."""
+    line = {"at": 9_900, "doing": "opening the projects", "since": 200, "asked": None, "asked_at": None, **fields}
+    return b"progress " + json.dumps(line).encode() + b"\n"
+
+
+@pytest.mark.parametrize(
+    "stdout,stderr,stopped",
+    [
+        (b"", b"", "before it had read its request"),
+        (b"", _report(), "while opening the projects (for 9.8 s)"),
+        (
+            b"",
+            _report(asked="createSnapshot", asked_at=300, pinged_at=400),
+            "while opening the projects (for 9.8 s); "
+            "the compiler had not answered createSnapshot for 9.6 s, nor a ping for 9.5 s",
+        ),
+        (
+            b"",
+            _report(asked="createSnapshot", asked_at=900, pinged_at=9_850, ponged_at=9_800),
+            "while opening the projects (for 9.8 s); the compiler had not answered createSnapshot for 9.0 s, "
+            "but answered pings",
+        ),
+        (
+            b"",
+            _report(asked="createSnapshot", asked_at=9_000, pinged_at=9_850),
+            "while opening the projects (for 9.8 s); the compiler had not answered createSnapshot for 0.9 s",
+        ),
+        (
+            b"",
+            _report(pinged_at=8_000, ponged_at=7_900),
+            "while opening the projects (for 9.8 s); the compiler had not answered a ping for 1.9 s",
+        ),
+        (
+            b"",
+            _report(at=6_000),
+            "while opening the projects (for 9.8 s); the helper had reported nothing for the last 4.0 s",
+        ),
+        (
+            b'{"protocol": 1',
+            _report(doing="writing the answer", since=9_000),
+            "while writing the answer (for 1.0 s); it had written 14 bytes of its answer",
+        ),
+        (
+            b"",
+            b"\n(node:7) Warning: slow\n" + _report() + b"more\n",
+            "while opening the projects (for 9.8 s); its stderr: (node:7) Warning: slow",
+        ),
+        (
+            b"",
+            _report(doing="loading TypeScript")
+            + _report(doing="finding the definition", since=5_000)
+            + b'progress {"at',
+            "while finding the definition (for 5.0 s)",
+        ),
+        (b"", b'progress {"at": 9900}\nprogress [1]\n', "before it had read its request"),
+    ],
+    ids=[
+        "no report",
+        "busy itself",
+        "a compiler that answers nothing",
+        "a compiler busy with the request",
+        "no ping sent yet",
+        "a compiler that stopped between requests",
+        "a helper that stopped reporting",
+        "a part of the answer",
+        "other stderr",
+        "the last whole report",
+        "lines that are no reports",
+    ],
+)
+def test_a_helper_stopped_at_its_timeout_is_described_by_its_last_report(
+    stdout: bytes, stderr: bytes, stopped: str
+) -> None:
+    assert ts_bridge._stopped(stdout, stderr, 10_000) == stopped
+
+
+def test_a_timeout_says_what_the_helper_was_doing_where_the_runner_kept_its_stderr(tmp_path: Path) -> None:
+    def detail_of(expired: subprocess.TimeoutExpired) -> tuple[str, str]:
+        with pytest.raises(ts_bridge.HelperError) as info:
+            ts_bridge.run_helper(_available_toolchain(tmp_path), "nav", {}, timeout_s=3, run=_fake_run(raises=expired))
+        return info.value.detail, info.value.stopped
+
+    assert detail_of(subprocess.TimeoutExpired(["node"], 3)) == ("no response within 3 s", "")
+    assert detail_of(subprocess.TimeoutExpired(["node"], 3, output=b"", stderr=b"")) == (
+        "no response within 3 s: the helper was stopped before it had read its request",
+        "before it had read its request",
+    )
 
 
 def test_run_helper_unencodable_request_is_a_write_request_error(tmp_path: Path) -> None:
@@ -1007,6 +1109,30 @@ class TestHelperSession:
         while alive(child) and time.monotonic() < deadline:
             time.sleep(0.02)
         assert not alive(child), "the helper's child outlived the timeout"
+
+    def test_a_timeout_quotes_what_the_helper_reported_before_it_was_killed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The report claims to be 5 s old, so the helper is said to have stopped reporting however the test is run."""
+        script = (
+            "import json, sys, time\n"
+            'assert json.load(sys.stdin)["progress"] is True\n'
+            "now = time.time() * 1000\n"
+            'report = {"at": now - 5000, "doing": "opening the projects", "since": now - 5000, '
+            '"asked": "createSnapshot", "asked_at": now - 5000}\n'
+            'sys.stderr.write("progress " + json.dumps(report) + "\\nnot a report\\n")\n'
+            "sys.stderr.flush()\n"
+            "time.sleep(120)\n"
+        )
+        with pytest.raises(ts_bridge.HelperError) as info:
+            ts_bridge.run_helper(self._toolchain(tmp_path, monkeypatch, script), "facts", {}, timeout_s=2)
+        assert info.value.step == "timeout", info.value.detail
+        assert re.fullmatch(
+            r"while opening the projects \(for \d\.\d s\); the compiler had not answered createSnapshot for 0\.0 s; "
+            r"the helper had reported nothing for the last \d\.\d s; its stderr: not a report",
+            info.value.stopped,
+        ), info.value.stopped
+        assert info.value.detail == f"no response within 2 s: the helper was stopped {info.value.stopped}"
 
     def test_a_helper_that_answers_takes_what_it_started_with_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

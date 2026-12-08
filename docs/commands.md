@@ -50,7 +50,7 @@ What it checks and how to fix a finding: [Docs check](docs-check.md).
 - **Atomic.** The new content goes to a temporary file in the same directory and replaces the target only if the target still holds what was read; a file that changed meanwhile is left as it is (exit code 2, run it again).
 - **Budgets.** A card or the block over its size budget (see [Agents](agents.md#sizes)) is written, with a warning on standard error that names the cause, normally a long `[agents] launcher`.
 
-**Running the TypeScript helper by hand.** When a tool reports `helper_failed`, run the helper to see the full error. It reads one JSON request on standard input and writes one JSON document on standard output (the protocol is in `ts_bridge.py` and `result_types.py`). The path is `stack_intel.ts_bridge.HELPER`; the TypeScript directory is the one `status` reports. The helper runs under Node or Bun:
+**Running the TypeScript helper by hand.** When a tool reports `helper_failed`, run the helper to see the full error. It reads one JSON request on standard input and writes one JSON document on standard output (the protocol is in `ts_bridge.py` and `result_types.py`). With `"progress": true` in the request it also writes what it is doing on standard error, as the tools ask it to. The path is `stack_intel.ts_bridge.HELPER`; the TypeScript directory is the one `status` reports. The helper runs under Node or Bun:
 
 ```sh
 echo '{"protocol": 1, "mode": "facts", "typescript_dir": "'"$TS_DIR"'",
