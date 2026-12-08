@@ -48,6 +48,8 @@ pytestmark = pytest.mark.skipif(os.name == "nt", reason="the helper's process te
 
 Sites = set[tuple[str, int]]
 
+ROOMY_DEADLINE_S = 60.0
+
 OPTIONS = (
     '"compilerOptions": { "strict": true, "jsx": "preserve", "module": "esnext", "moduleResolution": "bundler", '
     '"allowJs": true, "noEmit": true, "target": "es2022", "baseUrl": ".", "paths": { "@/*": ["./src/*"] } }'
@@ -308,6 +310,16 @@ def asker(root: Path) -> Callable[..., nav.NavAnswer]:
         return runtime.symbol_refs(name, view=view, **arguments)
 
     return answer
+
+
+@pytest.fixture(autouse=True)
+def roomy_deadline(monkeypatch: pytest.MonkeyPatch) -> float:
+    """These tests prove what an answer says, not how fast a loaded runner starts a compiler: a cold
+    call makes several helper starts, and a runner busy with other workers can take most of the
+    product's 10 s. The tests of the deadline set their own."""
+    for module in (nav_python, nav_ts):
+        monkeypatch.setattr(module, "DEADLINE_S", ROOMY_DEADLINE_S)
+    return ROOMY_DEADLINE_S
 
 
 @pytest.fixture(scope="module")
@@ -1281,7 +1293,7 @@ def test_a_name_two_scripts_declare_at_top_level_is_proven_nowhere(
     ask = asker(fresh(files))
     assert ask("init", file_hint="page").status == "ambiguous"
     answer = ask("init", at=f"src/page-a{suffix}:1")
-    assert answer.status == "proven" and answer.sites == (), kind
+    assert answer.status == "proven" and answer.sites == (), (kind, answer.engine, answer.cause, answer.detail)
     assert answer.target is not None and (answer.target.file, answer.target.line) == (f"src/page-a{suffix}", 1)
     # Every other site of the global, in the scripts and in a module that reads it, may be either.
     assert residual(answer, "not_proven", "several_definitions") == [
@@ -1920,7 +1932,7 @@ def test_a_helper_that_reaches_its_deadline_says_what_it_had_left(
     before = children()
     answer = ask("accounts.list")
     assert_not_proven(answer, "engine_timeout")
-    assert answer.detail.startswith("the helper stopped at the 10 s deadline while ")
+    assert answer.detail.startswith(f"the helper stopped at the {nav_python.DEADLINE_S:g} s deadline while ")
     assert "again" not in answer.fix and children() == before
 
 
@@ -1931,7 +1943,7 @@ def test_the_deadline_is_checked_in_the_work_after_the_helpers_answer(
     late = [0.0]
 
     def answered_then_the_deadline_passes(response: dict) -> dict:
-        late[0] = 100.0
+        late[0] = 2 * nav_python.DEADLINE_S
         return response
 
     tamper(monkeypatch, answered_then_the_deadline_passes)
@@ -1942,7 +1954,7 @@ def test_the_deadline_is_checked_in_the_work_after_the_helpers_answer(
 
 
 def test_a_call_that_waits_out_its_deadline_for_a_helper_is_busy_and_starts_none(
-    ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch
+    ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch, roomy_deadline: float
 ) -> None:
     assert ask("accounts.list").status == "proven"
     held = threading.BoundedSemaphore(1)
@@ -1956,7 +1968,7 @@ def test_a_call_that_waits_out_its_deadline_for_a_helper_is_busy_and_starts_none
     assert re.fullmatch(r"busy: waited 0\.[0-3] s for one of the 2 helpers that run at once", answer.detail)
     assert children() == before
     held.release()
-    monkeypatch.setattr(nav_python, "DEADLINE_S", 10.0)
+    monkeypatch.setattr(nav_python, "DEADLINE_S", roomy_deadline)
     assert ask("accounts.list").status == "proven"
     # The slot is given back after an answer and after a failure.
     assert held.acquire(blocking=False)
@@ -2107,7 +2119,7 @@ def test_definitions_not_read_by_the_deadline_name_the_command_that_reads_them(f
     broken_index(runtime, "timeout")
     answer = refs(runtime, "target", side="frontend")
     assert_not_proven(answer, "engine_timeout", 3)
-    assert answer.detail == "the TypeScript definitions were not read within the 10 s deadline"
+    assert answer.detail == f"the TypeScript definitions were not read within the {nav_python.DEADLINE_S:g} s deadline"
     assert answer.fix.startswith("run `stack-intel dump symbols target --side frontend` once: ")
     broken_index(runtime, "busy")
     busy = refs(runtime, "target", side="frontend")
@@ -2175,7 +2187,7 @@ def test_the_command_installs_no_typescript_and_names_the_command_that_does(
 
 
 def test_a_call_waits_for_another_analysis_no_longer_than_its_deadline(
-    fresh: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    fresh: Callable[..., Path], monkeypatch: pytest.MonkeyPatch, roomy_deadline: float
 ) -> None:
     runtime = runtime_of(fresh({"tool.py": "print(target)\n"}))
     assert refs(runtime, "target").status == "proven"
@@ -2201,7 +2213,7 @@ def test_a_call_waits_for_another_analysis_no_longer_than_its_deadline(
     # The files were read while it waited, so the places that spell the name are listed.
     spelled = [("tool.py", 1, 7), ("src/def.ts", 1, 17), ("src/use.ts", 1, 10), ("src/use.ts", 2, 1)]
     assert places(answer.residuals[0].sites) == spelled and nav.counts_add_up(answer)
-    monkeypatch.setattr(nav_python, "DEADLINE_S", 10.0)
+    monkeypatch.setattr(nav_python, "DEADLINE_S", roomy_deadline)
     assert refs(runtime, "target").status == "proven"
 
 
