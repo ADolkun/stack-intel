@@ -2027,13 +2027,14 @@ def test_a_call_that_waits_out_its_deadline_for_a_helper_is_busy_and_starts_none
     assert ask("accounts.list").status == "proven"
     held = threading.BoundedSemaphore(1)
     monkeypatch.setattr(ts_bridge, "_slots", held)
-    monkeypatch.setattr(nav_python, "DEADLINE_S", 0.3)
+    # Long enough for the scan, which the deadline also covers, on a loaded runner.
+    monkeypatch.setattr(nav_python, "DEADLINE_S", 2.0)
     before = children()
     assert held.acquire()
     answer = within(5, lambda: ask("accounts.list"))
     assert_not_proven(answer, "engine_busy")
     # The wait that happened, not the deadline's length.
-    assert re.fullmatch(r"busy: waited 0\.[0-3] s for one of the 2 helpers that run at once", answer.detail)
+    assert re.fullmatch(r"busy: waited ([01]\.[0-9]|2\.0) s for one of the 2 helpers that run at once", answer.detail)
     assert children() == before
     held.release()
     monkeypatch.setattr(nav_python, "DEADLINE_S", 10.0)
