@@ -1281,7 +1281,7 @@ def test_a_name_two_scripts_declare_at_top_level_is_proven_nowhere(
     ask = asker(fresh(files))
     assert ask("init", file_hint="page").status == "ambiguous"
     answer = ask("init", at=f"src/page-a{suffix}:1")
-    assert answer.status == "proven" and answer.sites == (), kind
+    assert answer.status == "proven" and answer.sites == (), (kind, answer.engine, answer.cause, answer.detail)
     assert answer.target is not None and (answer.target.file, answer.target.line) == (f"src/page-a{suffix}", 1)
     # Every other site of the global, in the scripts and in a module that reads it, may be either.
     assert residual(answer, "not_proven", "several_definitions") == [
