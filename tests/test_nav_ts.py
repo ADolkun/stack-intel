@@ -316,7 +316,7 @@ def asker(root: Path) -> Callable[..., nav.NavAnswer]:
 def roomy_deadline(monkeypatch: pytest.MonkeyPatch) -> float:
     """These tests prove what an answer says, not how fast a loaded runner starts a compiler: a cold
     call makes several helper starts, and a runner busy with other workers can take most of the
-    product's 10 s. The tests of the deadline set their own."""
+    product's 10 s. The tests of the deadline set their own or read the module's value."""
     for module in (nav_python, nav_ts):
         monkeypatch.setattr(module, "DEADLINE_S", ROOMY_DEADLINE_S)
     return ROOMY_DEADLINE_S
