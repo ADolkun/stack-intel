@@ -36,7 +36,7 @@ updates:
   - package-ecosystem: npm
     directory: /src/stack_intel/ts
     # The TypeScript pin moves only in the TypeScript 7.1 release step; Dependabot would
-    # propose nightly 7.1 builds, which sort above 7.1.1-rc.
+    # propose the 7.2 nightly builds, which sort above 7.1.1-rc.
     ignore:
       - dependency-name: typescript
     schedule:
