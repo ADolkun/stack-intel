@@ -92,10 +92,15 @@ jobs:
             fastapi: copy
             node: 26
             variant: ", FastAPI copy model"
+          # TypeScript named by STACK_INTEL_TYPESCRIPT_DIR, as the weekly canary names it, so a test that holds only
+          # for the install `stack-intel setup` makes fails on the pull request. It names that same install: only
+          # where TypeScript comes from differs, so no new compiler can fail an unrelated pull request.
+          # The job keeps its old name, which the main branch ruleset requires as a status check.
           - os: ubuntu-latest
             python: "3.14"
             fastapi: live
             node: 24
+            typescript: env
             variant: ", Node 24"
           # No Node.js and no npm: Bun runs the helper and installs its TypeScript.
           - os: ubuntu-latest
@@ -136,6 +141,12 @@ jobs:
       - run: uv sync --locked --no-default-groups --group dev --group "$FASTAPI_GROUP"
 
       - run: uv run --no-sync stack-intel setup
+
+      - name: Name the installed TypeScript in STACK_INTEL_TYPESCRIPT_DIR
+        if: matrix.typescript == 'env'
+        run: |
+          dir=$(uv run --no-sync python -c 'from stack_intel import ts_bridge; print(ts_bridge.install_dir() / "node_modules" / "typescript")')
+          echo "STACK_INTEL_TYPESCRIPT_DIR=$dir" >> "$GITHUB_ENV"
 
       # Empty without Bun, and the tests that need a real Bun skip.
       - run: uv run --no-sync pytest -n auto --dist worksteal -m "not scaling"
