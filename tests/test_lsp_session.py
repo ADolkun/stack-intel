@@ -9,7 +9,8 @@ import subprocess
 import sys
 import textwrap
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,6 +26,26 @@ pytestmark = pytest.mark.skipif(os.name == "nt", reason="the session uses POSIX 
 
 def session(tmp_path: Path, deadline_s: float = 5.0, **spec: object) -> LspSession:
     return LspSession(fake_engine(tmp_path, **spec), tmp_path, deadline_s=deadline_s)
+
+
+@contextmanager
+def session_near_its_deadline(tmp_path: Path, left_s: float, **spec: object) -> Generator[LspSession]:
+    """An initialized session with ``left_s`` before its deadline.
+
+    The deadline counts from the start of the server process, so a short one passed to the session
+    can run out before a slow machine has started the server. The session gets a long deadline and
+    its clock is moved ahead once ``initialize`` has answered, so the test times only what follows.
+    """
+    skew = 0.0
+
+    def clock() -> float:
+        return time.monotonic() + skew
+
+    built_at, deadline_s = clock(), 10.0
+    with LspSession(fake_engine(tmp_path, **spec), tmp_path, deadline_s=deadline_s, clock=clock) as opened:
+        opened.initialize(tmp_path, {})
+        skew += built_at + deadline_s - left_s - clock()
+        yield opened
 
 
 def gone(pid: int, within_s: float = 2.0) -> bool:
@@ -61,10 +82,8 @@ def test_an_error_reply_is_an_error_and_never_an_empty_result(tmp_path: Path) ->
 
 
 def test_a_server_that_never_answers_is_ended_at_the_deadline(tmp_path: Path) -> None:
-    started = time.monotonic()
-    opened = session(tmp_path, deadline_s=0.4, actions={"slow": "hang"})
-    with opened:
-        opened.initialize(tmp_path, {})
+    with session_near_its_deadline(tmp_path, 0.4, actions={"slow": "hang"}) as opened:
+        started = time.monotonic()
         with pytest.raises(LspTimeout):
             opened.request("slow", {})
         with pytest.raises(LspDied):
@@ -74,9 +93,7 @@ def test_a_server_that_never_answers_is_ended_at_the_deadline(tmp_path: Path) ->
 
 
 def test_a_server_that_stops_reading_cannot_hold_the_caller_past_the_deadline(tmp_path: Path) -> None:
-    opened = session(tmp_path, deadline_s=0.5, actions={"stuck": "stall"})
-    with opened:
-        opened.initialize(tmp_path, {})
+    with session_near_its_deadline(tmp_path, 0.5, actions={"stuck": "stall"}) as opened:
         # More than a pipe holds, so a blocking write would never return.
         with pytest.raises(LspTimeout):
             opened.request_many("stuck", [{"text": "x" * 100_000}] * 20)
@@ -239,11 +256,9 @@ def wait_for(condition: Callable[[], bool], within_s: float = 5.0) -> bool:
 
 
 def test_the_wait_for_a_polite_exit_ends_with_the_deadline(tmp_path: Path) -> None:
-    opened = session(tmp_path, deadline_s=0.3, ignore_eof=True, actions={"exit": "ignore"})
-    opened.initialize(tmp_path, {})
-    time.sleep(0.25)
-    started = time.monotonic()
-    opened.close()
+    with session_near_its_deadline(tmp_path, 0.05, ignore_eof=True, actions={"exit": "ignore"}) as opened:
+        started = time.monotonic()
+        opened.close()
     assert time.monotonic() - started < lsp_session.SHUTDOWN_S / 2
     assert_nothing_left(opened)
 
