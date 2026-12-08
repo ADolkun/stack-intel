@@ -378,15 +378,17 @@ Rows not read for 30 days are deleted, and beyond 200 MB the least recently read
 
 ## Performance
 
-Measured with the launcher's Python 3.14.7, Node 26.13.0 and TypeScript 7.1.0-beta on an Apple M4 laptop, on a real-world repository of the shape this tool targets: 301 backend files (369 routes, 14 dependency targets), 468 frontend source files (about 11,000 JSX elements and 12,000 declarations), 30 docs with 543 references, 1,407 tracked files in all. Each figure is the median of three runs, in-process, with a warm OS file cache. "Cold" is a fresh runtime; "after an edit" appends a line to one file and calls again 2.2 s later, past the racy-clean window:
+Measured with the launcher's Python 3.14.10, Node 26.14.0 and TypeScript 7.1.0-beta on an Apple M4 laptop, on a real-world repository of the shape this tool targets: 360 backend files (419 routes, 21 dependency targets), 558 frontend source files (about 12,500 JSX elements and 14,800 declarations), 62 docs with 1,987 references, 1,746 tracked files in all. Each figure is the median of three runs, in-process, with a warm OS file cache. "Cold" is a fresh runtime; "after an edit" appends a line to one file and calls again 2.2 s later, past the racy-clean window:
 
 | Analysis | Cold | Warm | After editing one file |
 | --- | --- | --- | --- |
-| DI | 2.21 s | 0.04 s | 0.25 s (a backend `.py`) |
-| Routes (alone) | 2.64 s | 0.04 s | 1.05 s (a frontend `.ts`) |
-| JSX usage | 0.57 s | 0.04 s | 0.14 s (a `.tsx`) |
-| Symbol resolve (`side="both"`) | 0.97 s | 0.06 s | 0.15 s (a `.tsx`) |
-| Docs report (DI, symbols and every scope doc) | 5.87 s | 0.19 s | 0.22 s (a scope `.md`) |
+| DI | 2.71 s | 0.02 s | 0.31 s (a backend `.py`) |
+| Routes (alone) | 3.09 s | 0.03 s | 1.34 s (a frontend `.ts`) |
+| JSX usage | 1.22 s | 0.02 s | 0.13 s (a `.tsx`) |
+| Symbol resolve (`side="both"`) | 2.03 s | 0.03 s | 0.13 s (a `.tsx`) |
+| Docs report (DI, symbols and every scope doc) | 8.64 s | 0.06 s | 0.37 s (a scope `.md`) |
+
+The docs report's warm and after-edit figures are from a process started after a quiet minute. A process started seconds after another one had edited a doc read 0.31 s warm and 0.67 s after an edit.
 
 Routes cost about the same with or without a prior DI call: the TypeScript helper runs beside the backend build, so the slower of the two sets the time. The `routes` helper builds one program over the whole frontend, so a frontend edit runs it again; a backend edit reuses its cached scan and pays only for the incremental model rebuild and matching. DI, JSX and symbols re-read only the changed file.
 
@@ -394,9 +396,9 @@ End to end through the launcher, every command starts cold (wall time, and the p
 
 | Command | Wall time | Peak memory |
 | --- | --- | --- |
-| `doc-check` | 6.3 s | 361 MB |
-| `dump routes --json` | 3.2 s | 298 MB |
-| `summary` | 8.0 s | 361 MB |
-| `verify` | 12.6 s | 372 MB |
+| `doc-check` | 7.9 s | 400 MB |
+| `dump routes --json` | 2.8 s | 596 MB |
+| `summary` | 11.9 s | 505 MB |
+| `verify` | 21 s | 685 MB |
 
 `status` shows each analyzer's last run time for the running server and the facts cache's hit and helper-run counters.

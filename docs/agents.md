@@ -173,15 +173,17 @@ Budgets, with the time measured warm on this repository and on a large FastAPI a
 
 | Hook | Budget (warm) | This repository | Large repository |
 | --- | --- | --- | --- |
-| SessionStart | 150 ms | 0.09 s | 0.09 s |
+| SessionStart | 150 ms | 0.08 s | 0.09 s |
 | SubagentStart | 20 ms | under 0.01 s | under 0.01 s |
-| PostToolUse, a file that is neither a doc nor code | 100 ms | 0.10 s | 0.10 s |
-| PostToolUse, a code file, no name removed | 150 ms | 0.21 s | 0.22 s |
-| PostToolUse, a code file, a documented name removed | 800 ms | 0.24 s | 1.1 s |
-| PostToolUse, a doc | 600 ms | 0.6 s | 1.2 s |
-| Stop, nothing changed since the last Stop | 150 ms | 0.12 s | 0.14 s |
-| Stop, after a doc edit | 1.5 s | 0.6 s | 1.1 s |
-| Stop, after a route decorator changed | 4.5 s | n/a | 1.1 s |
+| PostToolUse, a file that is neither a doc nor code | 100 ms | 0.06 s | 0.06 s |
+| PostToolUse, a code file, no name removed | 150 ms | 0.10 s | 0.11 s |
+| PostToolUse, a code file, a documented name removed | 800 ms | 0.38 s | 0.54 s |
+| PostToolUse, a doc | 600 ms | 0.25 s | 0.23 s |
+| Stop, nothing changed since the last Stop | 150 ms | 0.08 s | 0.08 s |
+| Stop, after a doc edit | 1.5 s | 0.25 s | 0.25 s |
+| Stop, after a route decorator changed | 4.5 s | n/a | 1.8 s |
+
+The first time a doc edit writes a backticked name the code lacks, the PostToolUse hook costs about 2.6 s on the large repository, because it reads the git history once for the commit that removed a definition of that name, to put it in the finding's fix; the answer is kept per name in the cache directory, so the same name again costs about 0.6 s, and both are inside the hook's 5 s limit.
 
 A PostToolUse checks the change to the file just edited, and a Stop the session's whole change. When the change a hook checks is docs alone (docs written or edited, nothing deleted or renamed, no code or definition file changed), it resolves only what such a change can break: the references on the changed lines, and the links of the changed docs and of the docs that link to them. It reads the symbol index only when a changed line names a symbol and the routes only when one names a route, so it costs what those references need, and an analysis it does not read cannot stop the check: with a backend that does not build, a stale path the edit wrote is still reported. A PostToolUse on a doc works this way whatever else the session changed. A Stop does only when the session changed docs alone; after any other change it resolves every reference of the docs the change touches, as a PostToolUse on a code or definition file does, which costs what [`doc-check --files`](commands.md) costs for those docs. Each hook runs in a child process that a small parent watches. When the child reaches its limit (5 s for PostToolUse, 8 s for Stop, 2 s for SessionStart), or Claude Code cancels the hook, the parent ends it and its git processes, those that ignore SIGTERM too, and exits 0 with no output, before the snippet's `timeout`. If the parent itself is killed, the child ends its own git processes and itself. A hook records a reply as shown only once it has printed it, so a hook that gives up records nothing as shown.
 
@@ -189,7 +191,7 @@ A PostToolUse checks the change to the file just edited, and a Stop the session'
 
 **Turning one off.** Delete its entry from the settings file. `"disableAllHooks": true` in a settings file turns off every hook, and the `/hooks` menu in Claude Code lists the ones in effect.
 
-**Experimental: route context.** `stack-intel hook route-context --experimental`, as a PreToolUse hook on `Grep` and on `rg` through Bash, adds the handler and the frontend call sites of a route path the search names (at most 600 characters). It builds the route model in the hook, which took about 3 s on the large repository, past the hook's own 2 s limit, so there it prints nothing; it is not in the snippet above:
+**Experimental: route context.** `stack-intel hook route-context --experimental`, as a PreToolUse hook on `Grep` and on `rg` through Bash, adds the handler and the frontend call sites of a route path the search names (at most 600 characters). It builds the route model in the hook, which takes about 1.5 s on the large repository, inside the hook's own 2 s limit, so it prints there unless the machine is busy; it is not in the snippet above:
 
 ```json
 {
@@ -241,7 +243,7 @@ pre-push:
 
 Put it in `lefthook.yml` (merge the two hooks into one you already have). The launcher is the one [Install](install.md#install-and-launch) gives for hooks and CI, which runs the version your repository pins; any launcher from that page works in its place, and so does the one `[agents] launcher` names.
 
-- **Pre-commit** runs [`doc-impact --staged`](docs-check.md#docs-impact). It lists the docs and agent-file references the staged change touches, and fails only on `broken` ones: a reference that resolved before the change and no longer does, with the line `Fix:` that repairs it. A change that touches no doc ends after reading git (about 0.13 s).
+- **Pre-commit** runs [`doc-impact --staged`](docs-check.md#docs-impact). It lists the docs and agent-file references the staged change touches, and fails only on `broken` ones: a reference that resolved before the change and no longer does, with the line `Fix:` that repairs it. A change that touches no doc ends after reading git (about 0.11 s).
 - **Pre-push** runs the full [`doc-check`](docs-check.md), which also catches what a commit did not touch.
 - **Silent when clean.** `output: [failure, execution_out]` prints a command's output, and nothing else, so a run that finds nothing prints nothing. `doc-impact` prints only what it found, so a commit that passes with impacts (a `changed` line, or `broken` lines it did not fail on) shows them, at most 20 lines. `doc-check` prints a summary even when clean, so the pre-push command holds its output back and prints it only when the check fails.
 - **Unrelated work in progress cannot block a commit.** When the work tree holds a change the index lacks (unstaged or untracked) to a doc or agent file, a Python file, a frontend script, a command definition file (`package.json`, a makefile, a mise file), or a deleted or renamed path, `--staged --fail-on-broken` lists the impacts but does not fail, and says `unstaged_changes_present` on standard error: the work tree is not what the commit will hold, so the docs `doc-impact` reads are not the commit's. A commit is blocked only on breakage the staged change proves. The pre-push `doc-check` still checks what is committed.
@@ -251,11 +253,11 @@ Budgets, with the time measured on this repository (14 docs) and on a large Fast
 
 | Hook | Budget (warm) | This repository | Large repository |
 | --- | --- | --- | --- |
-| pre-commit, nothing staged that can matter | none: it reads git only | 0.13 s | 0.12 s |
-| pre-commit, a doc staged | 1.5 s | 0.5 s | 1.0 s |
-| pre-push | 2.5 s | 0.5 s | 1.1 s |
+| pre-commit, nothing staged | none: it reads git only | 0.05 s | 0.05 s |
+| pre-commit, a doc staged | 1.5 s | 0.38 s | 0.55 s |
+| pre-push | 2.5 s | 0.44 s | 0.72 s |
 
-These are warm times: what each file's parse produced is kept between runs in [the fact store](analysis.md#the-fact-store), so a run parses only the files that changed. The first run on a machine fills the store (1.4 s here, about 7 s on the large repository), and so does the first run after a stack-intel or Python upgrade. A commit that edits backend Python and touches a doc naming a route rebuilds the backend model once, which took about 4.5 s on the large repository; the next run is warm again.
+These are warm times: what each file's parse produced is kept between runs in [the fact store](analysis.md#the-fact-store), so a run parses only the files that changed. The first run on a machine fills the store (3.5 s here, about 8 s on the large repository), and so does the first run after a stack-intel or Python upgrade. A commit that edits backend Python and touches a doc naming a route rebuilds the backend model once, which took about 1.5 s on the large repository; the next run is warm again.
 
 **Install** once per clone:
 
