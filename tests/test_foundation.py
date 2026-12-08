@@ -863,12 +863,12 @@ def test_a_lock_nested_past_the_parser_is_a_pin_error(tmp_path: Path) -> None:
 
 def test_helper_typescript_version(tmp_path: Path) -> None:
     lock = tmp_path / "package-lock.json"
-    lock.write_text(json.dumps({"packages": {"node_modules/typescript": {"version": "7.1.0-beta"}}}), encoding="utf-8")
-    assert toolchain_pins.helper_typescript_version(lock) == "7.1.0-beta"
+    lock.write_text(json.dumps({"packages": {"node_modules/typescript": {"version": "7.1.1-rc"}}}), encoding="utf-8")
+    assert toolchain_pins.helper_typescript_version(lock) == "7.1.1-rc"
     lock.write_text(json.dumps({"packages": {}}), encoding="utf-8")
     assert toolchain_pins.helper_typescript_version(lock) is None
     assert toolchain_pins.helper_typescript_version(tmp_path / "missing.json") is None
 
 
 def test_the_packaged_helper_lock_pins_typescript_7_1() -> None:
-    assert toolchain_pins.helper_typescript_version() == "7.1.0-beta"
+    assert toolchain_pins.helper_typescript_version() == "7.1.1-rc"

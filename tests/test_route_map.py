@@ -1953,7 +1953,7 @@ def test_a_per_file_extraction_failure_is_analysis_failed_and_keeps_the_other_fi
         return {
             "protocol": 1,
             "mode": "routes",
-            "typescript_version": "7.1.0-beta",
+            "typescript_version": "7.1.1-rc",
             "calls": [],
             "unresolved": [],
             "limitations": [],
@@ -1969,7 +1969,7 @@ def test_a_per_file_extraction_failure_is_analysis_failed_and_keeps_the_other_fi
         }
 
     toolchain = ts_bridge.Toolchain(
-        "/node", "node", "24.0.0", "path", Path("/ts"), "7.1.0-beta", "env", "7.1.0-beta", None, (), tmp_path
+        "/node", "node", "24.0.0", "path", Path("/ts"), "7.1.1-rc", "env", "7.1.1-rc", None, (), tmp_path
     )
     scan = route_map.scan_frontend(tmp_path, FRONTEND, toolchain, files, run_helper=helper)
     assert isinstance(scan, route_map.FrontendScan)

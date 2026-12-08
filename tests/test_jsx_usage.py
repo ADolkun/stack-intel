@@ -1098,7 +1098,7 @@ def test_find_jsx_usage_reports_unreadable_files_and_keeps_going(typescript_tool
 def test_find_jsx_usage_extract_failures_are_diagnostics(tmp_path: Path) -> None:
     """A file the helper could not analyze is reported by name and step; the rest still count."""
     toolchain = ts_bridge.Toolchain(
-        "/node", "node", "24.0.0", "path", Path("/ts"), "7.1.0-beta", "env", "7.1.0-beta", None, ()
+        "/node", "node", "24.0.0", "path", Path("/ts"), "7.1.1-rc", "env", "7.1.1-rc", None, ()
     )
 
     def helper(toolchain, mode, request, *, timeout_s):

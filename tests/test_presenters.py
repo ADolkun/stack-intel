@@ -489,9 +489,9 @@ def _snapshot(**overrides) -> StatusSnapshot:
             "runtime": {"kind": "node", "path": "/usr/bin/node", "version": "24.21.0", "source": "path"},
             "typescript": {
                 "dir": "ts-cache/node_modules/typescript",
-                "version": "7.1.0-beta",
+                "version": "7.1.1-rc",
                 "source": "helper",
-                "lockfile_version": "7.1.0-beta",
+                "lockfile_version": "7.1.1-rc",
                 "installer": "npm",
             },
             "problem": None,
@@ -517,7 +517,7 @@ def test_status_text_names_the_interpreter_only_when_incompatible() -> None:
 def test_status_text_toolchain_lines() -> None:
     ok = presenters.status(_snapshot()).text
     assert (
-        "  Frontend toolchain: node 24.21.0 (/usr/bin/node, from PATH), typescript 7.1.0-beta "
+        "  Frontend toolchain: node 24.21.0 (/usr/bin/node, from PATH), typescript 7.1.1-rc "
         "(ts-cache/node_modules/typescript): ok"
     ) in ok
     problem = {
@@ -550,7 +550,7 @@ def test_status_text_lists_each_outstanding_helper_failure_with_what_it_breaks()
     text = presenters.status(_snapshot(toolchain={**toolchain, "helper_failures": failures})).text
     line = next(line for line in text.splitlines() if "Frontend toolchain:" in line)
     assert line == (
-        "  Frontend toolchain: node 24.21.0 (/usr/bin/node, from PATH), typescript 7.1.0-beta "
+        "  Frontend toolchain: node 24.21.0 (/usr/bin/node, from PATH), typescript 7.1.1-rc "
         "(ts-cache/node_modules/typescript), but "
         "the last TypeScript helper run in facts mode failed: helper.cjs: typescript helper (facts mode) "
         "failed at step 'exit': boom. Fix: run the helper by hand. JSX usage and frontend symbols fail until "
@@ -1111,4 +1111,4 @@ def test_status_text_says_which_runtime_runs_the_helper_and_why(runtime: dict, s
     ``node`` on PATH that is Bun was found as node."""
     text = presenters.status(_snapshot(toolchain={**_snapshot().toolchain, "runtime": runtime})).text
     line = next(line for line in text.splitlines() if "Frontend toolchain:" in line)
-    assert line == f"  Frontend toolchain: {shown}, typescript 7.1.0-beta (ts-cache/node_modules/typescript): ok"
+    assert line == f"  Frontend toolchain: {shown}, typescript 7.1.1-rc (ts-cache/node_modules/typescript): ok"

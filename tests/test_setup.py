@@ -187,7 +187,7 @@ def test_a_run_that_loses_the_race_keeps_the_winners_install(tmp_path: Path) -> 
     def winner_finishes_first(cwd: Path) -> None:
         package = target / "node_modules" / "typescript"
         package.mkdir(parents=True)
-        (package / "package.json").write_text(json.dumps({"name": "typescript", "version": "7.1.0-beta"}))
+        (package / "package.json").write_text(json.dumps({"name": "typescript", "version": "7.1.1-rc"}))
 
     npm.before_exit = winner_finishes_first
     toolchain, ran = setup.install(_env(tmp_path), which=which, run=npm)
@@ -235,7 +235,7 @@ def test_a_killed_install_s_staging_directory_is_never_accepted_and_is_cleaned_u
     dead = target.parent / ".stage-dead"
     (dead / "node_modules" / "typescript").mkdir(parents=True)
     (dead / "node_modules" / "typescript" / "package.json").write_text(
-        json.dumps({"name": "typescript", "version": "7.1.0-beta"})
+        json.dumps({"name": "typescript", "version": "7.1.1-rc"})
     )
     assert not setup._toolchain(_env(tmp_path), which, FakeInstaller()).available
     setup.install(_env(tmp_path), which=which, run=FakeInstaller())
@@ -252,7 +252,7 @@ def test_an_npm_failure_summary_is_the_first_line_npm_printed(tmp_path: Path) ->
 def test_the_command_needs_no_repository_or_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     monkeypatch.chdir(tmp_path)
     installed = SimpleNamespace(
-        typescript_version="7.1.0-beta",
+        typescript_version="7.1.1-rc",
         typescript_dir="/cache/typescript",
         runtime_kind="bun",
         runtime_version="1.4.5",
@@ -261,13 +261,13 @@ def test_the_command_needs_no_repository_or_config(tmp_path: Path, monkeypatch: 
     monkeypatch.setattr(setup, "install", lambda **_: (installed, True))
     assert cli.main(["setup"]) == 0
     assert capsys.readouterr().out == (
-        "ok: typescript 7.1.0-beta installed at /cache/typescript with bun 1.4.5 (runtime: bun 1.4.5)\n"
+        "ok: typescript 7.1.1-rc installed at /cache/typescript with bun 1.4.5 (runtime: bun 1.4.5)\n"
     )
     installed.install = None
     monkeypatch.setattr(setup, "install", lambda **_: (installed, False))
     assert cli.main(["setup"]) == 0
     assert capsys.readouterr().out == (
-        "ok: typescript 7.1.0-beta already installed at /cache/typescript (runtime: bun 1.4.5)\n"
+        "ok: typescript 7.1.1-rc already installed at /cache/typescript (runtime: bun 1.4.5)\n"
     )
 
     def fail(**_: object) -> None:
@@ -453,16 +453,16 @@ def test_a_version_the_lock_does_not_name_fails_the_bun_install(tmp_path: Path) 
         manifest.write_text(json.dumps({"name": "typescript", "version": "7.2.0"}))
 
     assert _failed_bun_install(tmp_path, newer) == (
-        "node_modules/typescript/package.json: bun installed version 7.2.0, package-lock.json has 7.1.0-beta"
+        "node_modules/typescript/package.json: bun installed version 7.2.0, package-lock.json has 7.1.1-rc"
     )
 
     def unlocked(cwd: Path) -> None:
         extra = cwd / "node_modules" / "@typescript" / "typescript-plan9-mips"
         extra.mkdir()
-        (extra / "package.json").write_text(json.dumps({"name": extra.name, "version": "7.1.0-beta"}))
+        (extra / "package.json").write_text(json.dumps({"name": extra.name, "version": "7.1.1-rc"}))
 
     assert _failed_bun_install(tmp_path, unlocked) == (
-        "node_modules/@typescript/typescript-plan9-mips/package.json: bun installed version 7.1.0-beta, "
+        "node_modules/@typescript/typescript-plan9-mips/package.json: bun installed version 7.1.1-rc, "
         "package-lock.json has None"
     )
 
