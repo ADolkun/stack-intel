@@ -31,6 +31,7 @@ from test_helper_async import PIDS_ENV, _assert_compilers_gone, _compiler_pids, 
 from stack_intel import (
     agent_card,
     cli,
+    code_paths,
     fact_store,
     nav,
     nav_python,
@@ -789,7 +790,7 @@ def test_a_name_python_and_typescript_both_define_is_ambiguous_until_a_side_is_n
             return asker(root)
     else:
         # The call the note names reads into this server alone: the next process starts from nothing.
-        built(server)
+        server.resolve_symbol("target", side="frontend", kind=None, file_hint=None)
         assert refs(runtime_of(root), "target").unchecked == (note,)
 
         def process() -> Callable[..., nav.NavAnswer]:
@@ -1544,15 +1545,33 @@ def test_a_character_in_no_identifier_ends_the_name_whatever_the_compiler_makes_
 ) -> None:
     """A zero-width space and U+0085 are neither identifier characters nor white space. TypeScript
     before microsoft/TypeScript#65764 (7.2) skips them as white space; from it on, they are a syntax
-    error. Either way the four sites are each proven or listed, never dropped."""
+    error. The branch is the compiler's own reading of the file: it either proves the four sites or
+    lists them all as unread."""
     used = IMPORT + "target\u200b();\nconst c = target\u0085();\nconst d = target\u200b();\nexport { c, d };\n"
-    answer = asker(fresh({"src/zw.ts": used}))("target", view="callers")
+    root = fresh({"src/zw.ts": used})
+    server = runtime_of(root)
+    problems: list = []
+    files = code_paths.iter_source_files(root, code_paths.TS_SUFFIXES, root, problems)
+    facts = server.facts_cache().facts_for(files)["src/zw.ts"]
+    assert problems == [] and facts.status == "ok"
+    answer = answers(server)("target", view="callers")
     assert answer.status == "proven", answer.detail
-    proven = [(site.file, site.line, site.column) for site in answer.sites if site.file == "src/zw.ts"]
-    unread = residual(answer, "not_checked", "syntax_error")
-    expected = [("src/zw.ts", 1, 10), ("src/zw.ts", 2, 1), ("src/zw.ts", 3, 11), ("src/zw.ts", 4, 11)]
-    assert (proven, unread) in ((expected, []), ([], expected))
     assert answer.identifier_sites == 7 and nav.counts_add_up(answer)
+    expected = [("src/zw.ts", 1, 10), ("src/zw.ts", 2, 1), ("src/zw.ts", 3, 11), ("src/zw.ts", 4, 11)]
+    if facts.syntax_errors == 0:
+        assert places(tuple(site for site in answer.sites if site.file == "src/zw.ts")) == expected
+        assert residual(answer, "not_checked", "syntax_error") == []
+        assert complete(answer)
+        assert answer.callers[-1].lines == (2, 3, 4)
+    else:
+        line, text = next((n, t) for n, t in enumerate(used.split("\n"), 1) if "\u200b" in t)
+        assert facts.first_syntax_error is not None
+        assert (facts.first_syntax_error["line"], facts.first_syntax_error["column"]) == (
+            line,
+            text.index("\u200b") + 1,
+        )
+        assert residual(answer, "not_checked", "syntax_error") == expected
+        assert [site for site in answer.sites if site.file == "src/zw.ts"] == []
 
 
 def test_a_character_of_an_identifier_makes_another_name(fresh: Callable[..., Path]) -> None:
@@ -2177,13 +2196,15 @@ def test_definitions_not_read_by_the_deadline_name_the_command_that_reads_them(
     assert busy.cause == "engine_busy" and busy.fix == answer.fix
 
 
-@pytest.mark.parametrize("facts_kept", [True], ids=["kept"], indirect=True)
+@pytest.mark.usefixtures("ctime_follows_mtime")
 def test_a_name_python_defines_is_answered_whatever_the_state_of_typescripts_index(
     fresh: Callable[..., Path], monkeypatch: pytest.MonkeyPatch, facts_kept: bool
 ) -> None:
     """A TypeScript file spells the name, every helper slot is taken, and the index is not built:
     the answer is Python's, at once, with what was not looked at."""
-    root = fresh({"tool.py": "def pyonly():\n    return 1\n\n\npyonly()\n", "src/note.ts": "// pyonly\nexport {};\n"})
+    root = settled(
+        fresh({"tool.py": "def pyonly():\n    return 1\n\n\npyonly()\n", "src/note.ts": "// pyonly\nexport {};\n"})
+    )
     held = threading.BoundedSemaphore(1)
     monkeypatch.setattr(ts_bridge, "_slots", held)
     assert held.acquire()
@@ -2193,13 +2214,18 @@ def test_a_name_python_defines_is_answered_whatever_the_state_of_typescripts_ind
     assert time.monotonic() - began < 3
     assert answer.status == "proven" and places(answer.sites) == [("tool.py", 5, 1)] and not complete(answer)
     (note,) = answer.unchecked
-    assert note.startswith(
-        "TypeScript: its index is not built for 1 of the 1 files that spell `pyonly`. "
-        "Fix: run `stack-intel dump symbols pyonly --side frontend` once: "
+    assert note == (
+        "TypeScript: its index is not built for 1 of the 1 files that spell `pyonly`. Fix: "
+        + INDEX_FIX[facts_kept].format(name="pyonly")
     )
     # Built, the index is read without a helper, so the slots being taken changes nothing.
     held.release()
-    built(runtime)
+    if facts_kept:
+        assert cli.main(["dump", "symbols", "--repo-root", str(root), "pyonly", "--side", "frontend"]) == 0
+        fact_store.close_shared()
+        runtime = runtime_of(root)
+    else:
+        runtime.resolve_symbol("pyonly", side="frontend", kind=None, file_hint=None)
     assert held.acquire()
     warm = within(5, lambda: refs(runtime, "pyonly"))
     assert warm.status == "proven" and warm.unchecked == () and complete(warm)
