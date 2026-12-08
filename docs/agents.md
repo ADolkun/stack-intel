@@ -253,7 +253,7 @@ Budgets, with the time measured on this repository (14 docs) and on a large Fast
 
 | Hook | Budget (warm) | This repository | Large repository |
 | --- | --- | --- | --- |
-| pre-commit, nothing staged | none: it reads git only | 0.05 s | 0.05 s |
+| pre-commit, nothing staged that can matter | none: it reads git only | 0.11 s | 0.11 s |
 | pre-commit, a doc staged | 1.5 s | 0.38 s | 0.55 s |
 | pre-push | 2.5 s | 0.44 s | 0.72 s |
 
