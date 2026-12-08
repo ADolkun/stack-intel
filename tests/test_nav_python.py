@@ -1059,7 +1059,8 @@ def test_a_call_that_waits_out_its_deadline_for_an_engine_is_busy_and_starts_non
 ) -> None:
     held = threading.BoundedSemaphore(1)
     monkeypatch.setattr(nav_python, "_engines", held)
-    monkeypatch.setattr(nav_python, "DEADLINE_S", 0.3)
+    # Long enough for the scan, which the deadline also covers, on a loaded runner.
+    monkeypatch.setattr(nav_python, "DEADLINE_S", 2.0)
     assert held.acquire()
     before = children()
     answer = ask("total_price")

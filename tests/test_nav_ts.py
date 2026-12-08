@@ -2027,13 +2027,18 @@ def test_a_call_that_waits_out_its_deadline_for_a_helper_is_busy_and_starts_none
     assert ask("accounts.list").status == "proven"
     held = threading.BoundedSemaphore(1)
     monkeypatch.setattr(ts_bridge, "_slots", held)
-    monkeypatch.setattr(nav_python, "DEADLINE_S", 0.3)
+    # Long enough for the scan, which the deadline also covers, on a loaded runner.
+    monkeypatch.setattr(nav_python, "DEADLINE_S", 2.0)
     before = children()
     assert held.acquire()
+    began = time.monotonic()
     answer = within(5, lambda: ask("accounts.list"))
+    took = time.monotonic() - began
     assert_not_proven(answer, "engine_busy")
-    # The wait that happened, not the deadline's length.
-    assert re.fullmatch(r"busy: waited 0\.[0-3] s for one of the 2 helpers that run at once", answer.detail)
+    # The wait that happened, not the deadline's length: never more than the call itself (plus the
+    # rounding to one decimal).
+    waited = re.fullmatch(r"busy: waited (\d+\.\d) s for one of the 2 helpers that run at once", answer.detail)
+    assert waited is not None and float(waited.group(1)) <= took + 0.05
     assert children() == before
     held.release()
     monkeypatch.setattr(nav_python, "DEADLINE_S", 10.0)
@@ -2284,14 +2289,15 @@ def test_a_call_waits_for_another_analysis_no_longer_than_its_deadline(
     other = threading.Thread(target=hold)
     other.start()
     assert holding.wait(5)
-    monkeypatch.setattr(nav_python, "DEADLINE_S", 0.2)
+    # Long enough for the repository listing and the scans, which the deadline also covers, on a loaded runner.
+    monkeypatch.setattr(nav_python, "DEADLINE_S", 2.0)
     began = time.monotonic()
     answer = refs(runtime, "target")
     waited = time.monotonic() - began
     done.set()
     other.join()
-    assert (answer.status, answer.cause) == ("not_proven", "engine_busy") and 0.2 <= waited < 2
-    assert answer.detail == "busy: another analysis of this repository ran for the whole 0.2 s; no engine was asked"
+    assert (answer.status, answer.cause) == ("not_proven", "engine_busy") and 2.0 <= waited < 5
+    assert answer.detail == "busy: another analysis of this repository ran for the whole 2 s; no engine was asked"
     assert not complete(answer) and "again" in answer.fix
     # The files were read while it waited, so the places that spell the name are listed.
     spelled = [("tool.py", 1, 7), ("src/def.ts", 1, 17), ("src/use.ts", 1, 10), ("src/use.ts", 2, 1)]

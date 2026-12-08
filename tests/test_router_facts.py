@@ -964,7 +964,9 @@ print(json.dumps([t.digest_of(t.signature(model)), stats.summaries_loaded if sta
 
 def _child(tmp_path: Path, root: Path, mode: str, seed: str = "0") -> subprocess.Popen:
     script = tmp_path / "child.py"
-    script.write_text(CHILD.format(tests=str(Path(__file__).parent)), encoding="utf-8")
+    # Written once: rewriting it would empty the file under a child started earlier that is still reading it.
+    if not script.exists():
+        script.write_text(CHILD.format(tests=str(Path(__file__).parent)), encoding="utf-8")
     env = {**os.environ, "PYTHONHASHSEED": seed}
     return subprocess.Popen(
         [sys.executable, str(script), str(root), str(fact_store.default_path()), mode],
