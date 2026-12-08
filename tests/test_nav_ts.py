@@ -1326,7 +1326,7 @@ def test_a_name_two_scripts_declare_at_top_level_is_proven_nowhere(
     ask = asker(fresh(files))
     assert ask("init", file_hint="page").status == "ambiguous"
     answer = ask("init", at=f"src/page-a{suffix}:1")
-    assert answer.status == "proven" and answer.sites == (), kind
+    assert answer.status == "proven" and answer.sites == (), (kind, answer.engine, answer.cause, answer.detail)
     assert answer.target is not None and (answer.target.file, answer.target.line) == (f"src/page-a{suffix}", 1)
     # Every other site of the global, in the scripts and in a module that reads it, may be either.
     assert residual(answer, "not_proven", "several_definitions") == [
@@ -2106,13 +2106,15 @@ BOTH = {
 }
 
 
-def broken_index(runtime: AnalysisRuntime, step: ts_bridge.HelperStep = "exit") -> list[float | None]:
+def broken_index(
+    runtime: AnalysisRuntime, step: ts_bridge.HelperStep = "exit", *, stopped: str = ""
+) -> list[float | None]:
     """Make the helper run that reads the TypeScript definitions fail. Returns the deadline of each try."""
     deadlines: list[float | None] = []
 
     def run(_toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, _request: dict, **_arguments: Any) -> dict:
         deadlines.append(ts_bridge._deadline.get())
-        raise ts_bridge.HelperError(mode, step, "boom")
+        raise ts_bridge.HelperError(mode, step, "boom", stopped=stopped)
 
     runtime.facts_cache()._run_helper = run
     return deadlines
@@ -2196,6 +2198,9 @@ def test_definitions_not_read_by_the_deadline_name_the_command_that_reads_them(
     assert_not_proven(answer, "engine_timeout", 3)
     assert answer.detail == "the TypeScript definitions were not read within the 10 s deadline"
     assert answer.fix == INDEX_FIX[facts_kept].format(name="target")
+    broken_index(runtime, "timeout", stopped="while answering the facts request (for 9.8 s)")
+    told = refs(runtime, "target", side="frontend")
+    assert told.detail == f"{answer.detail}: the helper was stopped while answering the facts request (for 9.8 s)"
     broken_index(runtime, "busy")
     busy = refs(runtime, "target", side="frontend")
     assert busy.cause == "engine_busy" and busy.fix == answer.fix
@@ -2329,6 +2334,33 @@ _DIES_OPENING_THE_PROJECTS = r"""
   }
 """
 
+# The compiler does nothing with the request for the snapshot until more arrives on its stdin, as
+# when a garbage collection of its Go runtime misses the thread that reads stdin (golang/go#81759).
+# The request's bytes, and those of every message after it, stay in the helper: for good, or
+# until the helper sends a next message.
+_WAITS_FOR_ITS_STDIN = r"""
+  createSnapshot(...args) {
+    const connection = this.client.connection;
+    const stdin = this.client.process.stdin;
+    const write = stdin.write;
+    const send = connection.sendRequest;
+    const kept = [];
+    let asked = false;
+    stdin.write = (...call) => kept.push(call);
+    connection.sendRequest = (type, ...rest) => {
+      const answer = send.call(connection, type, ...rest);
+      if (!asked) asked = type.method === "createSnapshot";
+      else if (__A_MESSAGE_WAKES_IT__) {
+        connection.sendRequest = send;
+        stdin.write = write;
+        for (const call of kept) stdin.write(...call);
+      }
+      return answer;
+    };
+    return super.createSnapshot(...args);
+  }
+"""
+
 
 @pytest.fixture
 def pid_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
@@ -2357,9 +2389,37 @@ def test_a_helper_that_never_answers_is_stopped_at_the_deadline_with_its_compile
     answer = direct(root, toolchain, deadline_s=2.0)
     assert time.monotonic() - started < 2.0 + 1.0
     assert_not_proven(answer, "engine_timeout", 3)
-    assert answer.detail == "the helper was stopped at the 2 s deadline" and "again" not in answer.fix
+    assert answer.detail.startswith("the helper was stopped at the 2 s deadline ") and "again" not in answer.fix
     assert children() == before
     _assert_compilers_gone(pid_file, started=1)
+
+
+def test_a_compiler_that_waits_for_its_stdin_gets_a_message_and_answers(
+    fresh: Callable[..., Path], typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, pid_file: Path
+) -> None:
+    """While the helper waits for an answer it has no request to send, so only its pings reach
+    a compiler that waits for one."""
+    root = fresh()
+    body = _WAITS_FOR_ITS_STDIN.replace("__A_MESSAGE_WAKES_IT__", "true")
+    answer = direct(root, wrapped(tmp_path, typescript_toolchain, body))
+    assert answer.status == "proven", (answer.cause, answer.detail)
+    assert answer == direct(root, typescript_toolchain)
+
+
+def test_a_stopped_helper_says_what_it_was_doing_and_what_its_compiler_owed(
+    fresh: Callable[..., Path], typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, pid_file: Path
+) -> None:
+    """The deadline leaves a helper on a busy machine the second a ping must go unanswered to be named."""
+    root = fresh()
+    body = _WAITS_FOR_ITS_STDIN.replace("__A_MESSAGE_WAKES_IT__", "false")
+    answer = direct(root, wrapped(tmp_path, typescript_toolchain, body), deadline_s=8.0)
+    assert_not_proven(answer, "engine_timeout", 3)
+    seconds = r"\d\.\d s"
+    assert re.match(
+        rf"the helper was stopped at the 8 s deadline while opening the projects \(for {seconds}\); "
+        rf"the compiler had not answered createSnapshot for {seconds}, nor a ping for {seconds}",
+        answer.detail,
+    ), answer.detail
 
 
 def test_a_compiler_that_dies_gives_the_not_proven_answer_and_leaves_no_process(

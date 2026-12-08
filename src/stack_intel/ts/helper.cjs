@@ -5,11 +5,13 @@
 //
 // Reads one JSON request from stdin and writes one JSON document to stdout.
 // A rejected request exits 2 with a one-line {"protocol_error": "..."}; per-file
-// failures are reported in the response and never change the exit code.
+// failures are reported in the response and never change the exit code. A
+// request with `progress: true` also gets `progress` lines on stderr (progress.cjs).
 
 const fs = require("fs");
 const path = require("path");
 const { ProtocolError, loadTypeScript } = require("./common.cjs");
+const progress = require("./progress.cjs");
 const { isCompilerWriteError, killCompilers } = require("./tsapi.cjs");
 
 const PROTOCOL = 1;
@@ -90,8 +92,12 @@ async function handle(raw) {
   if (!Object.prototype.hasOwnProperty.call(MODES, request.mode)) {
     throw new ProtocolError(`unknown mode ${JSON.stringify(request.mode)}, expected "facts", "routes" or "nav"`);
   }
+  if (request.progress === true) progress.start();
   const ts = await loadTypeScript(request.typescript_dir, { withFS: request.mode === "routes" });
-  return loadMode(request.mode).run(ts, request);
+  progress.doing(`answering the ${request.mode} request`);
+  const response = await loadMode(request.mode).run(ts, request);
+  progress.doing("writing the answer");
+  return response;
 }
 
 function main() {

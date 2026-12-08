@@ -14,6 +14,7 @@ const fs = require("fs");
 const path = require("path");
 const { createRequire } = require("module");
 const { pathToFileURL } = require("url");
+const progress = require("./progress.cjs");
 
 class LoadError extends Error {}
 
@@ -133,6 +134,26 @@ const MESSAGE_WRITE_ERROR = -32099;
 // The errors that writes to a compiler's stdin failed with.
 const stdinWriteErrors = new WeakSet();
 
+// How often an open compiler is sent a `ping`, which it answers beside whatever else it is doing.
+//
+// Workaround for golang/go#81759. The compiler in TypeScript 7.1.0-beta is built with Go 1.27, and
+// since 1.26 a garbage collection that starts while a thread enters a blocking read can miss that
+// thread: it then waits for the read to return, with every other thread of the compiler stopped,
+// until the runtime's monitor wakes, up to 60 s later. The compiler's read of its stdin is such a
+// read, and returns when a message arrives. Without the pings none does: the helper is waiting for
+// an answer. Not needed once the pinned TypeScript ships a compiler built with a Go that has the fix.
+const PING_EVERY_MS = 100;
+
+function ping(client) {
+  const connection = client.connection;
+  if (!connection) return;
+  try {
+    connection.sendRequest(progress.PING).catch(() => {});
+  } catch {
+    // disposed: the compiler has exited
+  }
+}
+
 // A connected API whose requests fail when its compiler process dies.
 //
 // The client rejects nothing when the process exits: pending requests stay
@@ -147,7 +168,12 @@ async function openApi(API, options) {
   await client.connect();
   const child = client.process;
   liveCompilers.add(child);
+  progress.watch(client.connection);
+  const pings = setInterval(() => ping(client), PING_EVERY_MS);
+  // Unreferenced: the timer never keeps the script alive.
+  pings.unref();
   child.once("exit", (code, signal) => {
+    clearInterval(pings);
     liveCompilers.delete(child);
     exitStatus.set(api, signal || `code ${code}`);
     if (client.connection) client.connection.dispose();

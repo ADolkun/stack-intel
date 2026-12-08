@@ -726,6 +726,11 @@ def test_an_engine_counting_columns_in_bytes(
     assert_not_proven(ask("total_price"), "engine_capability")
 
 
+def test_the_deadline_is_the_one_the_docs_state() -> None:
+    """docs/analysis.md, docs/tools.md and docs/install.md say 10 s."""
+    assert nav_python.DEADLINE_S == 10.0
+
+
 def test_an_engine_that_never_answers_is_stopped_at_the_deadline(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

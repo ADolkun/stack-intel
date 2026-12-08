@@ -255,13 +255,15 @@ class ToolchainUnavailable(RuntimeError):
 
 
 class HelperError(RuntimeError):
-    """The helper process failed; ``step`` names where."""
+    """The helper process failed; ``step`` names where. ``stopped`` is what a helper killed at
+    its timeout was doing, as a clause that follows "was stopped", or empty when nothing tells."""
 
-    def __init__(self, mode: str, step: HelperStep, detail: str) -> None:
+    def __init__(self, mode: str, step: HelperStep, detail: str, *, stopped: str = "") -> None:
         super().__init__(f"typescript helper ({mode} mode) failed at step '{step}': {detail}")
         self.mode = mode
         self.step = step
         self.detail = detail
+        self.stopped = stopped
 
     def problem(self) -> ToolchainProblem:
         """The failure as a ``helper_failed`` problem, so every frontend path
@@ -771,6 +773,12 @@ def run_in_own_session(
     ) as proc:
         try:
             stdout, stderr = proc.communicate(input, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            if not _IS_WINDOWS:
+                # The exception carries what was read by then, and None for nothing. On Windows
+                # the reader threads keep it, and None stays "not known".
+                exc.stdout, exc.stderr = exc.stdout or b"", exc.stderr or b""
+            raise
         finally:
             # After a normal exit the leader is reaped, but its id stays taken for as
             # long as the group has a member, so this reaches that group or nothing.
@@ -818,14 +826,22 @@ def run_helper(
     """Run one helper batch and return its parsed response.
 
     ``protocol``, ``mode`` and ``typescript_dir`` are filled in from the
-    arguments. The helper gets ``neutral_environment`` and one of the
-    ``MAX_HELPERS`` slots (``helper_deadline`` bounds the wait for it). Raises
+    arguments, and the helper is asked for its progress reports
+    (``ts/progress.cjs``), which a timeout quotes. The helper gets
+    ``neutral_environment`` and one of the ``MAX_HELPERS`` slots
+    (``helper_deadline`` bounds the wait for it). Raises
     ``ToolchainUnavailable`` when the toolchain is not available and
     ``HelperError`` naming the failed step otherwise.
     """
     if not toolchain.available or toolchain.runtime_kind is None or toolchain.typescript_dir is None:
         raise ToolchainUnavailable(incomplete_toolchain_problem(toolchain))
-    payload = {**request, "protocol": HELPER_PROTOCOL, "mode": mode, "typescript_dir": str(toolchain.typescript_dir)}
+    payload = {
+        **request,
+        "protocol": HELPER_PROTOCOL,
+        "mode": mode,
+        "typescript_dir": str(toolchain.typescript_dir),
+        "progress": True,
+    }
     try:
         # ASCII escapes keep lone surrogates from Python paths from failing the encode.
         data = json.dumps(payload, ensure_ascii=True).encode("ascii")
@@ -852,18 +868,90 @@ def run_helper(
             env=neutral_environment(),
         )
     except subprocess.TimeoutExpired as exc:
-        raise HelperError(mode, "timeout", f"no response within {timeout_s:.3g} s") from exc
+        stopped = _stopped(exc.stdout, exc.stderr, time.time() * 1000)
+        detail = f"no response within {timeout_s:.3g} s"
+        if stopped:
+            detail += f": the helper was stopped {stopped}"
+        raise HelperError(mode, "timeout", detail, stopped=stopped) from exc
     except _RUN_ERRORS as exc:
         raise HelperError(mode, "start", f"{toolchain.runtime}: {type(exc).__name__}: {exc}") from exc
     finally:
         if held:
             _slots.release()
     stdout: bytes = proc.stdout or b""
-    _check_exit(mode, toolchain.runtime_kind, proc.returncode, stdout, proc.stderr or b"")
+    _check_exit(mode, toolchain.runtime_kind, proc.returncode, stdout, _reports(proc.stderr or b"")[1])
     return _parse_response(mode, stdout)
 
 
-def _check_exit(mode: HelperMode, kind: RuntimeKind, returncode: int, stdout: bytes, stderr: bytes) -> None:
+_REPORT = b"progress "
+# The helper reports twice a second: one older than this was not followed by the next two.
+_REPORT_MISSED_MS = 1500
+# The compiler answers a ping within milliseconds, whatever else it is doing.
+_PING_UNANSWERED_MS = 1000
+
+
+def _reports(stderr: bytes) -> tuple[dict | None, str]:
+    """The helper's last progress report (``ts/progress.cjs``), and its stderr without the reports."""
+    last: dict | None = None
+    rest: list[bytes] = []
+    for line in stderr.splitlines(keepends=True):
+        if not line.startswith(_REPORT):
+            rest.append(line)
+            continue
+        try:
+            report = json.loads(line[len(_REPORT) :])
+        except ValueError:
+            # The line the kill cut off.
+            continue
+        if isinstance(report, dict) and isinstance(report.get("doing"), str):
+            last = report
+    return last, b"".join(rest).decode("utf-8", "replace")
+
+
+def _stopped(stdout: bytes | None, stderr: bytes | None, now_ms: float) -> str:
+    """What a helper killed at its timeout was doing: its last report, what it had written, and
+    the first line of its other stderr. Empty when the runner kept none of it (``stderr`` is None)."""
+    if stderr is None:
+        return ""
+    report, rest = _reports(stderr)
+    said = "before it had read its request" if report is None else _reported(report, now_ms)
+    if stdout:
+        said += f"; it had written {len(stdout)} bytes of its answer"
+    first = _first_line(rest)
+    return f"{said}; its stderr: {first}" if first else said
+
+
+def _reported(report: dict, now_ms: float) -> str:
+    def time_of(key: str) -> float | None:
+        value = report.get(key)
+        return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+    def seconds(start: float, end: float) -> str:
+        return f"{max(end - start, 0) / 1000:.1f} s"
+
+    at, since = time_of("at"), time_of("since")
+    said = f"while {report['doing']}"
+    if since is not None:
+        said += f" (for {seconds(since, now_ms)})"
+    if at is None:
+        return said
+    asked, asked_at, pinged_at = report.get("asked"), time_of("asked_at"), time_of("pinged_at")
+    unanswered = pinged_at is not None and at - pinged_at >= _PING_UNANSWERED_MS and seconds(pinged_at, at)
+    if isinstance(asked, str) and asked_at is not None:
+        said += f"; the compiler had not answered {asked} for {seconds(asked_at, at)}"
+        ponged_at = time_of("ponged_at")
+        if unanswered:
+            said += f", nor a ping for {unanswered}"
+        elif ponged_at is not None and ponged_at >= asked_at:
+            said += ", but answered pings"
+    elif unanswered:
+        said += f"; the compiler had not answered a ping for {unanswered}"
+    if now_ms - at >= _REPORT_MISSED_MS:
+        said += f"; the helper had reported nothing for the last {seconds(at, now_ms)}"
+    return said
+
+
+def _check_exit(mode: HelperMode, kind: RuntimeKind, returncode: int, stdout: bytes, stderr: str) -> None:
     """Raise ``HelperError`` for a non-zero exit, naming the protocol error
     the helper reported when it rejected the request."""
     if returncode == PROTOCOL_ERROR_EXIT:
@@ -871,8 +959,7 @@ def _check_exit(mode: HelperMode, kind: RuntimeKind, returncode: int, stdout: by
         if reason is not None:
             raise HelperError(mode, "protocol", reason)
     if returncode != 0:
-        first = _first_line(stderr.decode("utf-8", "replace"))
-        raise HelperError(mode, "exit", f"{kind} exited with code {returncode}: {first or '(no stderr)'}")
+        raise HelperError(mode, "exit", f"{kind} exited with code {returncode}: {_first_line(stderr) or '(no stderr)'}")
 
 
 def _parse_response(mode: HelperMode, stdout: bytes) -> dict:
