@@ -939,9 +939,10 @@ def _reported(report: dict, now_ms: float) -> str:
     unanswered = pinged_at is not None and at - pinged_at >= _PING_UNANSWERED_MS and seconds(pinged_at, at)
     if isinstance(asked, str) and asked_at is not None:
         said += f"; the compiler had not answered {asked} for {seconds(asked_at, at)}"
+        ponged_at = time_of("ponged_at")
         if unanswered:
             said += f", nor a ping for {unanswered}"
-        elif time_of("ponged_at") is not None:
+        elif ponged_at is not None and ponged_at >= asked_at:
             said += ", but answered pings"
     elif unanswered:
         said += f"; the compiler had not answered a ping for {unanswered}"

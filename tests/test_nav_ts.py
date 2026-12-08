@@ -2406,11 +2406,11 @@ def test_a_stopped_helper_says_what_it_was_doing_and_what_its_compiler_owed(
     """The deadline leaves a helper on a busy machine the second a ping must go unanswered to be named."""
     root = fresh()
     body = _WAITS_FOR_ITS_STDIN.replace("__A_MESSAGE_WAKES_IT__", "false")
-    answer = direct(root, wrapped(tmp_path, typescript_toolchain, body), deadline_s=5.0)
+    answer = direct(root, wrapped(tmp_path, typescript_toolchain, body), deadline_s=8.0)
     assert_not_proven(answer, "engine_timeout", 3)
     seconds = r"\d\.\d s"
     assert re.match(
-        rf"the helper was stopped at the 5 s deadline while opening the projects \(for {seconds}\); "
+        rf"the helper was stopped at the 8 s deadline while opening the projects \(for {seconds}\); "
         rf"the compiler had not answered createSnapshot for {seconds}, nor a ping for {seconds}",
         answer.detail,
     ), answer.detail

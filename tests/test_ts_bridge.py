@@ -536,6 +536,12 @@ def _report(**fields: object) -> bytes:
         ),
         (
             b"",
+            # The last ping it answered came before the request: nothing says it answered since.
+            _report(asked="createSnapshot", asked_at=9_000, pinged_at=9_850, ponged_at=8_900),
+            "while opening the projects (for 9.8 s); the compiler had not answered createSnapshot for 0.9 s",
+        ),
+        (
+            b"",
             _report(asked="createSnapshot", asked_at=9_000, pinged_at=9_850),
             "while opening the projects (for 9.8 s); the compiler had not answered createSnapshot for 0.9 s",
         ),
@@ -573,6 +579,7 @@ def _report(**fields: object) -> bytes:
         "busy itself",
         "a compiler that answers nothing",
         "a compiler busy with the request",
+        "pings answered only before the request",
         "no ping sent yet",
         "a compiler that stopped between requests",
         "a helper that stopped reporting",

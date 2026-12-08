@@ -1496,10 +1496,10 @@ async function answer(ts, request, opened, clock) {
   const scans = new Map();
 
   let done = 0;
-  const progress = (what) => {
+  const step = (what) => {
     clock.doing = `${what}: ${done} of ${keys.length} files done`;
   };
-  progress("reading the files");
+  step("reading the files");
   const held = keys.filter((key) => {
     if (classifier.projectFor(key) !== undefined) return true;
     results[files.get(key)] = { status: "no_project" };
@@ -1525,7 +1525,7 @@ async function answer(ts, request, opened, clock) {
     const trees = await Promise.all(window.map((key) => projects.tree(classifier.projectFor(key), key)));
     for (const [j, key] of window.entries()) {
       done += 1;
-      progress("reading the files");
+      step("reading the files");
       if (broken.has(key)) results[files.get(key)] = { status: "syntax_error" };
       else if (!trees[j]) results[files.get(key)] = { status: "no_project" };
       else scans.set(key, { sf: trees[j], scan: scanFile(ts, t, trees[j], request.name, aliases.get(key) || [], clock) });
@@ -1537,7 +1537,7 @@ async function answer(ts, request, opened, clock) {
     done += 1;
     const read = scans.get(key);
     if (read === undefined) continue;
-    progress("asking whose each site is");
+    step("asking whose each site is");
     clock.check();
     results[files.get(key)] = await classifier.file(key, read.sf, read.scan);
   }
