@@ -301,8 +301,10 @@ def hermetic(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
 
 
 def asker(root: Path) -> Callable[..., nav.NavAnswer]:
-    runtime = AnalysisRuntime(root, ConfigFile.locate(root), [])
+    return answers(AnalysisRuntime(root, ConfigFile.locate(root), []))
 
+
+def answers(runtime: AnalysisRuntime) -> Callable[..., nav.NavAnswer]:
     def answer(name: str, view: nav.View = "references", **arguments: Any) -> nav.NavAnswer:
         arguments = {"at": None, "file_hint": None, "side": "both", **arguments}
         return runtime.symbol_refs(name, view=view, **arguments)
@@ -329,6 +331,36 @@ def fresh(tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain) -> Callable
         return build(tmp_path / "repo", {**base, **files})
 
     return make
+
+
+@pytest.fixture(params=[True, False], ids=["kept", "not-kept"])
+def facts_kept(
+    request: pytest.FixtureRequest, typescript_toolchain: ts_bridge.Toolchain, monkeypatch: pytest.MonkeyPatch
+) -> bool:
+    """Whether TypeScript facts outlive the process (`FactsCache.keeps`), whichever TypeScript this run found:
+    kept, as the helper's own pinned install's are, or not, as those of one `STACK_INTEL_TYPESCRIPT_DIR` names."""
+    if not request.param:
+        monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(typescript_toolchain.typescript_dir))
+        return False
+    real = ts_bridge.find_toolchain
+
+    def pinned(*arguments: Any, **keywords: Any) -> ts_bridge.Toolchain:
+        found = real(*arguments, **keywords)
+        return dataclasses.replace(
+            found, typescript_source="helper", lockfile_typescript_version=found.typescript_version
+        )
+
+    monkeypatch.setattr(ts_bridge, "find_toolchain", pinned)
+    return True
+
+
+INDEX_FIX = {
+    True: "run `stack-intel dump symbols {name} --side frontend` once: it reads the TypeScript files without a "
+    "deadline and keeps what it read for every later call",
+    False: 'call `symbol_resolve` with name "{name}" and side "frontend" once on this server: it reads the '
+    "TypeScript files without a deadline and the server keeps what it read (this toolchain's facts are not kept "
+    "between processes)",
+}
 
 
 TARGET = nav.Candidate("src/def.ts", 1, "function", "module", None, "export function target(): void")
@@ -736,27 +768,39 @@ def test_a_name_nothing_defines(ask: Callable[..., nav.NavAnswer]) -> None:
 
 @pytest.mark.usefixtures("ctime_follows_mtime")
 def test_a_name_python_and_typescript_both_define_is_ambiguous_until_a_side_is_named(
-    fresh: Callable[..., Path],
+    fresh: Callable[..., Path], facts_kept: bool
 ) -> None:
     root = settled(fresh({"tool.py": "def target():\n    return 1\n\n\ntarget()\n"}))
+    server = runtime_of(root)
     # Python answers, and TypeScript is taken only as far as its index is built: here, not at all.
-    cold = asker(root)("target")
+    cold = refs(server, "target")
     assert cold.status == "proven" and cold.engine.startswith("ty ") and not complete(cold)
     (note,) = cold.unchecked
     assert note == (
-        "TypeScript: its index is not built for 2 of the 2 files that spell `target`. Fix: run "
-        "`stack-intel dump symbols target --side frontend` once: it reads the TypeScript files without a "
-        "deadline and keeps what it read for every later call"
+        "TypeScript: its index is not built for 2 of the 2 files that spell `target`. Fix: "
+        + INDEX_FIX[facts_kept].format(name="target")
     )
-    # The command the note names keeps what it reads where the next process finds it.
-    assert cli.main(["dump", "symbols", "--repo-root", str(root), "target", "--side", "frontend"]) == 0
-    fact_store.close_shared()
-    ask = asker(root)
+    if facts_kept:
+        # The command the note names keeps what it reads where the next process finds it.
+        assert cli.main(["dump", "symbols", "--repo-root", str(root), "target", "--side", "frontend"]) == 0
+        fact_store.close_shared()
+
+        def process() -> Callable[..., nav.NavAnswer]:
+            return asker(root)
+    else:
+        # The call the note names reads into this server alone: the next process starts from nothing.
+        built(server)
+        assert refs(runtime_of(root), "target").unchecked == (note,)
+
+        def process() -> Callable[..., nav.NavAnswer]:
+            return answers(server)
+
+    ask = process()
     both = ask("target")
     assert both.status == "ambiguous" and both.unchecked == ()
     # A file the index has not read yet may hold a third definition: the answer says so.
     (root / "src" / "more.ts").write_text("export const more = 'target';\n", encoding="utf-8")
-    more = asker(root)("target")
+    more = process()("target")
     assert more.status == "ambiguous" and len(more.candidates) == 2
     assert more.unchecked == (note.replace("2 of the 2", "1 of the 3"),)
     assert f"not checked: {note.replace('2 of the 2', '1 of the 3')}" in text_of(more)
@@ -1481,8 +1525,8 @@ def test_a_project_that_does_not_hold_the_definition_is_asked_too(
 
 
 def test_a_character_the_compiler_reads_as_space_ends_the_name(fresh: Callable[..., Path]) -> None:
-    """A zero-width space and U+0085 are in no identifier, and no ASCII punctuation either."""
-    used = IMPORT + "target\u200b();\nconst c = target\u0085();\nconst d = target\u00a0();\nexport { c, d };\n"
+    """A no-break space, an ideographic space and U+FEFF are ECMAScript white space, and no ASCII punctuation."""
+    used = IMPORT + "target\u00a0();\nconst c = target\u3000();\nconst d = target\ufeff();\nexport { c, d };\n"
     answer = asker(fresh({"src/zw.ts": used}))("target", view="callers")
     assert answer.status == "proven", answer.detail
     assert [(site.line, site.column) for site in answer.sites if site.file == "src/zw.ts"] == [
@@ -1493,6 +1537,22 @@ def test_a_character_the_compiler_reads_as_space_ends_the_name(fresh: Callable[.
     ]
     assert answer.identifier_sites == 7 and nav.counts_add_up(answer) and complete(answer)
     assert answer.callers[-1].lines == (2, 3, 4)
+
+
+def test_a_character_in_no_identifier_ends_the_name_whatever_the_compiler_makes_of_it(
+    fresh: Callable[..., Path],
+) -> None:
+    """A zero-width space and U+0085 are neither identifier characters nor white space. TypeScript
+    before microsoft/TypeScript#65764 (7.2) skips them as white space; from it on, they are a syntax
+    error. Either way the four sites are each proven or listed, never dropped."""
+    used = IMPORT + "target\u200b();\nconst c = target\u0085();\nconst d = target\u200b();\nexport { c, d };\n"
+    answer = asker(fresh({"src/zw.ts": used}))("target", view="callers")
+    assert answer.status == "proven", answer.detail
+    proven = [(site.file, site.line, site.column) for site in answer.sites if site.file == "src/zw.ts"]
+    unread = residual(answer, "not_checked", "syntax_error")
+    expected = [("src/zw.ts", 1, 10), ("src/zw.ts", 2, 1), ("src/zw.ts", 3, 11), ("src/zw.ts", 4, 11)]
+    assert (proven, unread) in ((expected, []), ([], expected))
+    assert answer.identifier_sites == 7 and nav.counts_add_up(answer)
 
 
 def test_a_character_of_an_identifier_makes_another_name(fresh: Callable[..., Path]) -> None:
@@ -1513,8 +1573,8 @@ def test_an_identifier_the_word_rule_does_not_read_fails_the_answer(
     fresh: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The identifiers are the compiler's: where this module's word rule reads another word, nothing is proven."""
-    root = fresh({"src/zw.ts": IMPORT + "target\u200b();\n"})
-    monkeypatch.setattr(nav_ts, "_ID_ADDED", nav_ts._ID_ADDED | {"\u200b"})
+    root = fresh({"src/zw.ts": IMPORT + "target\u00a0();\n"})
+    monkeypatch.setattr(nav_ts, "_ID_ADDED", nav_ts._ID_ADDED | {"\u00a0"})
     nav_ts._in_word.cache_clear()
     try:
         answer = asker(root)("target")
@@ -1834,6 +1894,7 @@ def test_no_toolchain_gives_the_spelled_sites_and_the_command_that_installs_one(
 ) -> None:
     root = fresh()
     monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "no-cache"))
+    monkeypatch.delenv(ts_bridge.TS_DIR_ENV, raising=False)
     before = children()
     answer = asker(root)("target", side="frontend")
     assert_not_proven(answer, "engine_unavailable", 3)
@@ -2102,20 +2163,23 @@ def test_definitions_that_cannot_be_read_keep_what_python_proves(fresh: Callable
     assert len(tries) == 3 and all(t is not None and 0 < t - began <= nav_python.DEADLINE_S + 1 for t in tries)
 
 
-def test_definitions_not_read_by_the_deadline_name_the_command_that_reads_them(fresh: Callable[..., Path]) -> None:
+def test_definitions_not_read_by_the_deadline_name_the_command_that_reads_them(
+    fresh: Callable[..., Path], facts_kept: bool
+) -> None:
     runtime = runtime_of(fresh(BOTH))
     broken_index(runtime, "timeout")
     answer = refs(runtime, "target", side="frontend")
     assert_not_proven(answer, "engine_timeout", 3)
     assert answer.detail == "the TypeScript definitions were not read within the 10 s deadline"
-    assert answer.fix.startswith("run `stack-intel dump symbols target --side frontend` once: ")
+    assert answer.fix == INDEX_FIX[facts_kept].format(name="target")
     broken_index(runtime, "busy")
     busy = refs(runtime, "target", side="frontend")
     assert busy.cause == "engine_busy" and busy.fix == answer.fix
 
 
+@pytest.mark.parametrize("facts_kept", [True], ids=["kept"], indirect=True)
 def test_a_name_python_defines_is_answered_whatever_the_state_of_typescripts_index(
-    fresh: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    fresh: Callable[..., Path], monkeypatch: pytest.MonkeyPatch, facts_kept: bool
 ) -> None:
     """A TypeScript file spells the name, every helper slot is taken, and the index is not built:
     the answer is Python's, at once, with what was not looked at."""
