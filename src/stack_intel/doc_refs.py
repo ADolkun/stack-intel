@@ -1383,6 +1383,12 @@ class _Run:
                 if not selected(span.line):
                     continue
                 mention = self.forms.mention(span.text)
+                if (
+                    mention is not None
+                    and mention.go_import
+                    and (doc, span.line, mention.text.removesuffix("()")) in self.paths.kept
+                ):
+                    continue
                 if mention is not None:
                     self._need("symbols", doc, span.line)
                     out.append(self.symbols.symbol(doc, mention, span.line, span.context, span.lead, span.trail))

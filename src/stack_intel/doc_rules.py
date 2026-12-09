@@ -1091,6 +1091,8 @@ class SymbolMention:
     call: bool
     jsx: bool
     rust_path: bool = False
+    # Qualified by an import path that also reads as a repository path (`go_import_name`).
+    go_import: bool = False
 
     @property
     def parts(self) -> list[str]:
@@ -1149,11 +1151,30 @@ def go_qualified(text: str, go_dirs: frozenset[str]) -> tuple[str, str, bool] | 
     return None if directory is None else (directory, match.group(2), match.group(3) is not None)
 
 
+def go_import_name(text: str, go_dirs: frozenset[str]) -> tuple[str, str, bool] | None:
+    """``(path, name, call)`` of a Go name qualified by an import path that no directory of Go
+    files ends with (``database/sql.DB``, ``internal/pb.HelloRequest`` with only generated code
+    in ``internal/pb``), in a repository with Go files: ``pkg`` starts with a lower-case letter
+    and ``Name`` with an upper-case one. It reads as a path too, and the docs check keeps the path
+    unless the path is ``missing`` or no path at all (``PathResolver.path``)."""
+    stripped = text.strip()
+    match = _GO_QUALIFIED_RE.fullmatch(stripped)
+    if match is None or not go_dirs or has_known_extension(stripped, ALL_EXTENSIONS):
+        return None
+    if go_qualified(stripped, go_dirs) is not None:
+        return None
+    written, name = match.group(1), match.group(2)
+    if not (written.rsplit("/", 1)[-1][:1].islower() and name[:1].isupper()):
+        return None
+    return written, name, match.group(3) is not None
+
+
 @dataclass(frozen=True)
 class MentionForms:
     """The symbol mentions a repository's languages add to ``symbol_mention``'s. Where it tracks
     Rust, ``::`` paths and macros. Where it tracks Go (``go_dirs``, the directories of its Go
-    files), ``dir/pkg.Name``, and no symbol for a Go manifest name, which is a path."""
+    files), ``dir/pkg.Name`` (``go_qualified``, and ``go_import_name``, marked ``go_import``), and
+    no symbol for a Go manifest name, which is a path."""
 
     rust_paths: bool = False
     go_dirs: frozenset[str] = frozenset()
@@ -1166,6 +1187,9 @@ class MentionForms:
             if (qualified := go_qualified(text, self.go_dirs)) is not None:
                 directory, name, call = qualified
                 return SymbolMention(text, f"{directory}.{name}", call, False)
+            if (imported := go_import_name(text, self.go_dirs)) is not None:
+                written, name, call = imported
+                return SymbolMention(text, f"{written}.{name}", call, False, go_import=True)
         return symbol_mention(span, rust_paths=self.rust_paths)
 
 
