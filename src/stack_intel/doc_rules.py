@@ -858,14 +858,29 @@ KNOWN_EXTENSIONS = frozenset(
 )
 # Names that are paths without a slash or a known extension: a bare mention of one is checked
 # like a path, found anywhere in the repository.
-KNOWN_FILE_NAMES = frozenset({"Makefile", "GNUmakefile", ".nvmrc", ".node-version", ".python-version"})
+# Version files other tools read from the reader's project; a doc names them for that project.
+VERSION_FILE_NAMES = frozenset(
+    {
+        ".nvmrc",
+        ".node-version",
+        ".python-version",
+        ".python-versions",
+        ".ruby-version",
+        ".tool-versions",
+        ".java-version",
+        ".go-version",
+        ".terraform-version",
+        ".sdkmanrc",
+    }
+)
+KNOWN_FILE_NAMES = frozenset({"Makefile", "GNUmakefile"}) | VERSION_FILE_NAMES
 # Checked the same way only in a repository that tracks code of that language: elsewhere a doc
 # names them for another project.
 RUST_FILE_NAMES = frozenset({"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"})
 GO_FILE_NAMES = frozenset({"go.mod", "go.work", "go.sum"})
-# A doc may name one for a crate or module the repository does not hold at its root, so one
-# that is not tracked is not_checked, not missing.
-OPTIONAL_MANIFESTS = RUST_FILE_NAMES | GO_FILE_NAMES
+# A doc may name one for a crate, module or project the repository does not hold at its root,
+# so one that is not tracked is not_checked, not missing.
+OPTIONAL_MANIFESTS = RUST_FILE_NAMES | GO_FILE_NAMES | VERSION_FILE_NAMES
 # File extensions that make a path, like `KNOWN_EXTENSIONS`, only in a repository that tracks
 # code of that language: elsewhere `web/x.go` is an attribute `go` of a module `web/x`.
 RUST_EXTENSIONS = frozenset({"rs"})
@@ -886,10 +901,14 @@ _REVERSED_PATH_SUFFIXES = tuple(
         r"[\w:\[\]./{},-]+::",
     )
 )
+# A git ref after a file path (`.github/workflows/ci.yml@refs/heads/main`), as attestations and
+# reusable workflow calls write it.
+_REF_SUFFIX_RE = re.compile(r"@(?:refs/[^\s@]+|[0-9a-f]{40}|v\d[^\s@/]*)$")
 _URL_PREFIXES: tuple[str, ...] = ("http:", "https:", "mailto:", "gs:", "s3:", "git@", "data:", "blob:", "file:")
 _PLACEHOLDER_RE = re.compile(r"<[^<>]*>|\{[^{},]*\}|\.\.\.|…|\$\{?[A-Za-z_]|YYYY|NNN|XXX|Xxx")
 _BRACES_RE = re.compile(r"\{([^{}]*,[^{}]*)\}")
 _QUOTES = "\"'`"
+_UNESCAPED_SPACE_RE = re.compile(r"(?<!\\)\s+")
 _LEAD_OPENERS = "([{"
 _TRAIL_CLOSERS = {")": "(", "]": "[", "}": "{"}
 
@@ -921,7 +940,8 @@ def path_tokens(text: str, form: PathForm) -> list[str]:
     (``command``) or one fence line (``fence``), trimmed of quotes, unbalanced
     brackets, a ``key=`` or ``call(`` head and sentence punctuation. Whether a
     token is a path is decided later by ``split_path_token``."""
-    raw = [text.strip()] if form == "span" else text.split()
+    # A backslash before a space keeps the space in the word, as the shell reads it.
+    raw = [text.strip()] if form == "span" else [w.replace("\\ ", " ") for w in _UNESCAPED_SPACE_RE.split(text) if w]
     out: list[str] = []
     for token in raw:
         if "=" in token:
@@ -967,6 +987,8 @@ def split_path_token(
     if not token or token.startswith(("-", "~", "/")) or "://" in token or token.startswith(_URL_PREFIXES):
         return None
     path = _strip_path_suffix(token)
+    if (ref := _REF_SUFFIX_RE.search(path)) is not None and has_known_extension(path[: ref.start()], extensions):
+        path = path[: ref.start()]
     while path.startswith("./"):
         path = path[2:]
     if not path or ("/" not in path and not has_known_extension(path, extensions) and path not in file_names):
@@ -978,13 +1000,21 @@ def is_placeholder_path(path: str) -> bool:
     return _PLACEHOLDER_RE.search(path) is not None
 
 
+_PLACEHOLDER_STEMS = frozenset({"example", "foo", "bar", "baz", "qux"})
+
+
 def is_example_path(path: str) -> bool:
-    """A segment whose stem starts ``my_``/``my-``, is ``example`` or starts
-    ``example_``/``example-``/``Example``: illustrations, not repository files."""
+    """A ``path/to/`` start, or a segment whose stem starts ``my_``/``my-``/``some_``/``some-``, is
+    ``example``, ``foo``, ``bar``, ``baz`` or ``qux``, or starts ``example_``/``example-``/``Example``:
+    illustrations, not repository files."""
+    if path.removeprefix("./").startswith("path/to/"):
+        return True
     for seg in path.strip("/").split("/"):
         stem = seg.split(".", 1)[0]
         lowered = stem.lower()
-        if lowered.startswith(("my_", "my-")) or lowered == "example" or lowered.startswith(("example_", "example-")):
+        if lowered.startswith(("my_", "my-", "some_", "some-", "example_", "example-")):
+            return True
+        if lowered in _PLACEHOLDER_STEMS:
             return True
         if stem.startswith("Example"):
             return True

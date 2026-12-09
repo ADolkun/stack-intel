@@ -463,6 +463,26 @@ def test_a_shallow_clone_cannot_read_a_path_history_even_when_it_keeps_trees(rep
     assert git_history.keeps_trees(both) and not git_history.path_history_readable(both)
 
 
+def test_removed_paths_lists_every_deleted_and_renamed_away_path_in_one_scan(repo: Path, tmp_path: Path) -> None:
+    for rel in ("a.py", "old/b.py", "keep.py", "side.py"):
+        _put(repo, rel, f"{rel}\n")
+    _commit(repo)
+    (repo / "a.py").unlink()
+    (repo / "new").mkdir()
+    _git(repo, "mv", "old/b.py", "new/b.py")
+    _commit(repo)
+    base = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    _git(repo, "switch", "-q", "-c", "side")
+    (repo / "side.py").unlink()
+    _commit(repo)
+    _git(repo, "switch", "-q", base)
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "side")
+    assert git_history.removed_paths(repo) == {"a.py", "old/b.py", "side.py"}
+    shallow = tmp_path / "shallow"
+    _git(tmp_path, "clone", "-q", "--depth", "1", "--no-local", f"file://{repo}", str(shallow))
+    assert git_history.removed_paths(shallow) is None
+
+
 def test_a_snapshot_lacks_the_blobs_of_the_paths_that_changed_since_it(repo: Path, tmp_path: Path) -> None:
     _put(repo, "a.py", "one\n")
     _put(repo, "b.py", "same\n")

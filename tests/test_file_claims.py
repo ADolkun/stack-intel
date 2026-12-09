@@ -898,12 +898,13 @@ def test_a_known_file_name_is_a_path_even_without_a_slash(name: str) -> None:
     [
         ({"Makefile": "all:\n", ".nvmrc": "24\n"}, "ok", "ok"),
         ({"tools/Makefile": "all:\n", "web/.nvmrc": "24\n"}, "ok", "ok"),
-        ({}, "missing", "missing"),
-        ({"CMakeLists.txt": "project(x)\n"}, "not_checked", "missing"),
-        ({"Makefile.in": "all:\n"}, "not_checked", "missing"),
+        # A version file another tool reads may be the reader's project's: one the repository lacks is not checked.
+        ({}, "missing", "not_checked"),
+        ({"CMakeLists.txt": "project(x)\n"}, "not_checked", "not_checked"),
+        ({"Makefile.in": "all:\n"}, "not_checked", "not_checked"),
     ],
 )
-def test_a_bare_makefile_or_nvmrc_mention_is_found_anywhere_or_missing(
+def test_a_bare_makefile_or_nvmrc_mention_is_found_anywhere(
     tmp_path: Path, files: Mapping[str, str], makefile: str, nvmrc: str
 ) -> None:
     result = report(tmp_path, {"docs/a.md": "Edit the `Makefile` and `.nvmrc`.\n", **files})

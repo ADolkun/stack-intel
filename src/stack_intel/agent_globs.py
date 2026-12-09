@@ -252,11 +252,11 @@ def _matcher(pattern: str, classes: bool, engine: _Engine = "auto", fold_case: b
     return GlobMatcher(tokens, engine, fold_case)
 
 
-def path_glob(pattern: str) -> GlobMatcher:
+def path_glob(pattern: str, *, classes: bool = False) -> GlobMatcher:
     """``pattern`` as a case-sensitive matcher for a whole path: ``*`` within
     a segment, ``**`` across segments (``a/**/b`` also matches ``a/b``), ``?``
-    one character, brackets and braces literal."""
-    return _matcher(pattern, False, "auto", False)
+    one character, braces literal, and brackets a character class with ``classes``, else literal."""
+    return _matcher(pattern, classes, "auto", False)
 
 
 def _readings(alternative: str) -> list[str]:

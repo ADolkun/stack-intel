@@ -1,12 +1,15 @@
-"""What git knows beyond which files exist: the repository's own remotes, a
-deleted path's rename, the commit that removed a definition, what a change
+"""What git knows beyond which files exist: the repository's own remotes, the
+paths its history deleted, a deleted path's rename, the commit that removed a
+definition, what a change
 touched (its files, the lines it wrote and the content a path had before it)
 and what a commit held (its files, their contents, the ones holding a text).
 
 One fixed command per question, no shell, a timeout, and no exception for a
 caller to handle: an answer git cannot give is an empty one. In the docs check
-history only ever decides the text of a fix, never a status, so a shallow clone,
-a budget that ran out or a failing git costs a less exact fix and nothing else;
+history decides the text of a fix, and whether a path that is not found may be
+one the doc places outside this repository; a shallow clone, a budget that ran
+out or a failing git costs a less exact fix, and the deleted paths read as
+unknown, which keeps a path that is not found failing;
 ``doc-impact`` reads the base to prove a break, so there an answer git cannot
 give costs a ``broken`` impact it cannot prove.
 """
@@ -183,7 +186,7 @@ def keeps_trees(repo_root: Path) -> bool:
 
 
 def path_history_readable(repo_root: Path) -> bool:
-    """Whether ``path_in_history`` can be answered: not in a shallow clone, nor in a partial one whose
+    """Whether ``removed_paths`` can be answered: not in a shallow clone, nor in a partial one whose
     filter may omit trees."""
     state = history_state(repo_root)
     return state == "full" or (state == "partial" and keeps_trees(repo_root))
@@ -213,10 +216,28 @@ def lacks_objects(repo_root: Path, base: str) -> bool | None:
     return any(line.endswith(b" missing") for line in out.splitlines())
 
 
-def path_in_history(repo_root: Path, path: str) -> bool:
-    """Whether some commit reachable from HEAD touched ``path`` (read literally)."""
-    out = run_git(repo_root, "--literal-pathspecs", "log", "-n", "1", "--format=%h", "--", path)
-    return bool(out and out.strip())
+def removed_paths(repo_root: Path) -> frozenset[str] | None:
+    """Every file path a commit reachable from HEAD deleted, from one ``git log`` over trees only: a rename
+    deletes its old path, and a merge is read against its first parent, so a file only a side branch added
+    and its merge dropped is not seen. None where ``path_history_readable`` says the history may be cut off,
+    or git failed."""
+    if not path_history_readable(repo_root):
+        return None
+    code, out = git_bytes(
+        repo_root,
+        "log",
+        "--format=",
+        "--name-only",
+        "--no-renames",
+        "--diff-filter=D",
+        "--diff-merges=first-parent",
+        "-z",
+        "HEAD",
+    )
+    if code != 0:
+        return None
+    names = (item.strip(b"\n").decode("utf-8", "replace") for item in out.split(b"\0"))
+    return frozenset(name for name in names if name)
 
 
 IDENTICAL = 100

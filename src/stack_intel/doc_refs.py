@@ -93,6 +93,7 @@ from stack_intel.doc_resolvers import (
     Draft,
     FileClaimResolver,
     LinkResolver,
+    PathHistory,
     PathResolver,
     ResolutionContext,
     RouteResolver,
@@ -115,6 +116,7 @@ from stack_intel.doc_rules import (
     is_markdown,
     is_shell_fence,
     method_route_mentions,
+    normalize_repo_path,
     slash_command,
 )
 from stack_intel.doc_universe import PlainWords
@@ -670,6 +672,12 @@ class DocIndex:
 
 
 _HISTORY_KINDS = frozenset({"symbol", "path", "route", "command"})
+# Config and recipe fences, which a tool's manual fills with the reader's own paths; `mise-toml` is a dialect.
+_EXAMPLE_FENCE_LANGUAGES = frozenset({"toml", "yaml", "yml", "json", "jsonc", "json5", "just", "make", "makefile"})
+_FENCE_COMMENT_RE = re.compile(r"\s*(?:#|//)\s*(\S+)\s*$")
+# How many lines above the last line of prose before a fence still introduce it.
+_INTRO_LINES = 3
+_EXAMPLE_FENCE = "a config example: no file of this repository that the doc names holds this line"
 _CREATING_LEAD_RE = re.compile(r"\b(?:creat|writ|sav|add|mak|generat|touch|scaffold|copy|download|new|nam|call)")
 
 
@@ -839,8 +847,8 @@ class _Run:
         )
         self._words: CodeWords | None = None
         self._remotes: frozenset[str] | None = None
-        self._full_history: bool | None = None
-        self._known: dict[str, bool] = {}
+        self._removed: PathHistory | None = None
+        self._removed_read = False
         self._modules: ModuleBindings = NO_MODULES
         self._definitions: dict[tuple[Callable[[str], Any], str], Any] = {}
         self._texts: dict[str, str | None] = {}
@@ -848,7 +856,7 @@ class _Run:
         self._generate_sources: doc_generate.Sources | None = None
         self.region_bodies: dict[tuple[str, str, tuple[str, ...], int], str | doc_regions.Unavailable] = {}
         self.links = LinkResolver(self.ctx, self.facts)
-        self.paths = PathResolver(self.ctx, self.remotes, self.known_path)
+        self.paths = PathResolver(self.ctx, self.remotes, self.removed_paths)
         self._agent_names: AgentNames = NO_NAMES
         self._agent_names_read = False
         self.symbols = SymbolResolver(self.ctx, self.words, self.modules, self.agent_names)
@@ -875,14 +883,14 @@ class _Run:
             self._remotes = remote_slugs(self.repo.repo_root)
         return self._remotes
 
-    def known_path(self, path: str) -> bool:
-        """Git has had ``path`` in this repository. Where the history may be missing (a shallow clone, a partial
-        one whose filter may omit trees) git cannot say, and then nothing is known."""
-        if self._full_history is None:
-            self._full_history = git_history.path_history_readable(self.repo.repo_root)
-        if path not in self._known:
-            self._known[path] = self._full_history and git_history.path_in_history(self.repo.repo_root, path)
-        return self._known[path]
+    def removed_paths(self) -> PathHistory | None:
+        """The paths this repository's history deleted, read in one git call on first use. Where the history may
+        be missing (a shallow clone, a partial one whose filter may omit trees) git cannot say, and nothing is known."""
+        if not self._removed_read:
+            removed = git_history.removed_paths(self.repo.repo_root)
+            self._removed = PathHistory(removed) if removed is not None else None
+            self._removed_read = True
+        return self._removed
 
     def claimed_text(self, rel: str) -> str | None:
         """A file a doc claims a name is in, read once per report; None when it is not UTF-8 text."""
@@ -1280,6 +1288,37 @@ class _Run:
         )
         return out
 
+    def _quoted_files(self, doc: str, facts: DocFacts, fence: Fence) -> list[str] | None:
+        """For a config or recipe fence (``toml``, ``yaml``, ``json``, ``just``, ``make``, or a dialect
+        such as ``mise-toml``), the tracked files it may quote: those its title (``toml [mise.toml]``,
+        ``title="x.yml"``), a first-line comment or a code span in the prose just before it names.
+        None for any other fence. A tool's manual fills such fences with the reader's own paths, so
+        only a line one of these files holds speaks for this repository."""
+        words = fence.info.split()
+        if not words or words[0].lower().rsplit("-", 1)[-1] not in _EXAMPLE_FENCE_LANGUAGES:
+            return None
+        named = [word.removeprefix("title=") for word in words[1:]]
+        if fence.lines and (comment := _FENCE_COMMENT_RE.match(fence.lines[0])) is not None:
+            named.append(comment.group(1))
+        before = [run.line for run in facts.text_runs if run.line < fence.line]
+        before += [span.line for span in facts.code_spans if span.line < fence.line]
+        if before:
+            last = max(before)
+            named += [span.text for span in facts.code_spans if last - _INTRO_LINES <= span.line <= last]
+        doc_dir = posixpath.dirname(doc)
+        found: list[str] = []
+        for name in named:
+            name = name.strip("[]\"'`")
+            for path in (name, posixpath.join(doc_dir, name)) if name else ():
+                rel = normalize_repo_path(path)
+                if rel and rel in self.repo.files and rel not in found:
+                    found.append(rel)
+        return found
+
+    def _quotes(self, files: Sequence[str], line: str) -> bool:
+        text = line.strip()
+        return any(text in quoted for rel in files if (quoted := self.claimed_text(rel)) is not None)
+
     def _generated_files(self) -> tuple[Reference, ...]:
         """One reference per generated file that is in the checkout (the agent
         cards): ``ok`` when it holds what is generated, else ``stale``."""
@@ -1362,10 +1401,15 @@ class _Run:
                 commands = (
                     self.paths.command_lines(fence.lines) if is_shell_fence(fence.info) else [False] * len(fence.lines)
                 )
+                quoted = self._quoted_files(doc, facts, fence)
                 for offset, text in enumerate(fence.lines):
                     line = fence.content_line + offset
                     if selected(line):
-                        out.extend(self.paths.paths(doc, text, "fence", line, "fence", command=commands[offset]))
+                        doubt = None if quoted is None or self._quotes(quoted, text) else _EXAMPLE_FENCE
+                        out.extend(
+                            self.paths.paths(doc, text, "fence", line, "fence", command=commands[offset], doubt=doubt)
+                        )
+            self.paths.spread_removals(out)
         named: dict[int, Draft] = {}
         if "symbols" in checks:
             for index, span in enumerate(facts.code_spans):

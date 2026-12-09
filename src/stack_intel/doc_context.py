@@ -1,5 +1,6 @@
-"""Cues in a doc's prose that a name belongs to another host or another
-repository, so the check cannot judge it against this one.
+"""Cues in a doc's prose that a name belongs to another host, another
+repository or the reader's own project, or is an example, a conditional, a
+generated or a removed file, so the check cannot judge it against this one.
 
 Pure text rules over what ``markdown_facts`` extracted. A cue only ever turns
 a verdict into ``not_checked``: it never fails a reference.
@@ -128,3 +129,80 @@ def other_repository(lead: str, links_before: Iterable[str], own: Callable[[], C
             if following in _REPOSITORY_NOUNS:
                 return True
     return False
+
+
+# Words that make the name right after them an example: "a file like `x`", "such as `x`", "a sample `x`".
+_EXAMPLE_LEADS = (("like",), ("such", "as"), ("sample",), ("example",))
+# "e.g." and "for example" make the rest of the sentence the example.
+_EXAMPLE_SCOPE_RE = re.compile(r"\be\.g\.|\bfor\s+(?:example|instance)\b", re.IGNORECASE)
+# Chinese and Korean put the word for "example" next to the name without a space.
+_EXAMPLE_NOUNS = ("示例", "例如", "예시", "예를")
+_ARTICLES = frozenset({"a", "an", "the"})
+_PRESENCE_TRAILS = (("exists",), ("exist",), ("is", "present"), ("is", "found"))
+_READER_PROJECT_RE = re.compile(
+    r"\byour\b|\bcurrent\s+directory\b|\b(?:a|each|any|every)\s+project\b|\bproject\s+config\b"
+    r"|\bthe\s+project\s+directory\b",
+    re.IGNORECASE,
+)
+_REMOVAL_RE = re.compile(r"\b(?:removed|deleted|renamed|gone|no\s+longer)\b", re.IGNORECASE)
+# The code spans of a list and its separators, after an opening parenthesis, that end the text before a span.
+_LIST_BEFORE_RE = re.compile(r"\(?\s*(?:`[^`]*`\s*(?:,|\band\b|\bor\b)?\s*)*$")
+_WORD_EDGES = "\"',;:()[]"
+_CODE_SPAN_RE = re.compile(r"`[^`]*`")
+
+
+def _words(text: str) -> list[str]:
+    return [word for raw in text.lower().split() if (word := raw.strip(_WORD_EDGES))]
+
+
+def _ends_with(words: list[str], phrases: Iterable[tuple[str, ...]]) -> bool:
+    return any(tuple(words[-len(phrase) :]) == phrase for phrase in phrases)
+
+
+def _starts_with(words: list[str], phrases: Iterable[tuple[str, ...]]) -> bool:
+    return any(tuple(words[: len(phrase)]) == phrase for phrase in phrases)
+
+
+def _example(before: str, trail: str) -> bool:
+    """The prose gives the span as an example. ``before``: the sentence up to the span."""
+    if _EXAMPLE_SCOPE_RE.search(_CODE_SPAN_RE.sub(" ", before)):
+        return True
+    words = _words(before.rsplit("`", 1)[-1])
+    while words and words[-1] in _ARTICLES:
+        words.pop()
+    if _ends_with(words, _EXAMPLE_LEADS):
+        return True
+    return any(noun in (words[-1:] or [""])[0] or noun in trail for noun in _EXAMPLE_NOUNS)
+
+
+def _generated_list(before: str) -> bool:
+    """The span, or the list of spans it is in, follows the word "generated" (``generated
+    manifest files (`a`, `b`)``)."""
+    if (listed := _LIST_BEFORE_RE.search(before)) is not None:
+        before = before[: listed.start()]
+    return "generated" in _words(before)[-3:]
+
+
+def span_doubt(text: str, lead: str, trail: str, sentence: str) -> str | None:
+    """Why the prose around a code span makes the path it names something other than a claim
+    that this repository has it: an example ("a file like `x`", "e.g. `x`"), a condition
+    ("if `x` exists"), a generated file, or a file in the reader's own project ("in your
+    repository at `x`", "in a project"). None when it does not. ``lead`` and ``trail`` are
+    ``CodeSpan``'s; the span is looked up in ``sentence``, and ``lead`` stands in for the
+    sentence before it when it is not there."""
+    at = sentence.find(f"`{text}`")
+    before = sentence[:at] if at >= 0 else lead
+    if _example(before, trail):
+        return "the sentence gives it as an example"
+    if _words(lead)[-1:] == ["if"] and _starts_with(_words(trail), _PRESENCE_TRAILS):
+        return "the sentence makes it conditional"
+    if _generated_list(before):
+        return "the sentence says it is generated"
+    if _READER_PROJECT_RE.search(_CODE_SPAN_RE.sub(" ", sentence)):
+        return "the sentence places it in the reader's own project"
+    return None
+
+
+def removal_cue(sentence: str) -> bool:
+    """The sentence's prose says something was removed, deleted, renamed or is gone."""
+    return _REMOVAL_RE.search(_CODE_SPAN_RE.sub(" ", sentence)) is not None
