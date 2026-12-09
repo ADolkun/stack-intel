@@ -6,6 +6,10 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+## 0.3.0rc3 - 2026-12-09
+
+Rust and Go repositories are now read: a name a `.rs` or `.go` file defines or uses passes, and the `cargo`, `go`, `just` and `task` commands a doc runs are confirmed against what the repository defines, for awareness only, so none of them is ever a finding. Where Rust or Go is tracked, `.rs` and `.go` paths and bare `Cargo.toml`, `go.mod`, `go.work` and the other manifest names are now path-checked, so a stale one newly fails as `missing`; `doc-impact` and the hooks now also react to Cargo and Go changes. Correct doc paths no longer fail as `missing` through a directory symlink, as a shortened path to an ignored generated file, or as a Go name qualified by its import path (`net/http.Client`), and a command no longer fails after a shell step the check cannot follow. The fact store keeps to its 200 MB cap, returns freed space to the disk and moves to `facts-v2.sqlite`; the old `facts-v1.sqlite` is deleted once it has gone 7 days without a write and nothing has it open, and `rm ~/.cache/stack-intel/facts-v1.sqlite*` frees the space at once.
+
 ### Added
 
 - The docs check reads Rust and Go: a name a `.rs` or `.go` file defines or uses passes instead of failing as `symbol not found`, and one left only in a comment does not count. A small lexer per language reads the definitions (Rust items, `impl` and `trait` members, enum variants; Go functions, methods, types, struct fields, `var` and `const`), with no new dependency ([languages](docs/docs-check.md#languages)).
@@ -28,9 +32,6 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
   - A command that may write a definition file makes the names its runner reads later in the doc `not_checked`. Only a shell fence command counts, never a code span or a line written as code (`patch(x)`, `x = y`); a recursive or wildcard copy counts for commands run in its destination. The writers are a copy, link or in-place edit naming the file (`cp ../x/Makefile .`, `ln -s`, `sed -i`), `npm pkg set`, `perl Makefile.PL` and `cmake .`, `patch`, and a git command that brings in other content (`git checkout other`, `git apply`, `git pull`, `git stash pop`). A tracked program of the repository (`./bootstrap.sh`, `bin/setup`, `sh setup.sh`) also counts when its text, or a script it runs, names the definition file. Commands that only read the file (`cat Makefile`, `git diff`), return to the checked-out version (`git stash`, `git restore x`) or run remote code still leave the name checked.
   - `\cd dir` is read as `cd dir`.
 - A placeholder the shell splits (`make <target name>`, `npm run <script name>`) is `skipped`, not a missing `name>`: a word that starts with `<` or ends with `>` is part of a placeholder. A redirect attached to a name is split off as the shell does, so `make gone<in.txt` and `make gone>log.txt` check `gone`, and `make a<b` is `ok` when `a` is defined instead of a missing `a<b`.
-
-### Fixed
-
 - The fact store keeps to its size cap. It was trimmed at most once a day and its file never shrank, so a day of new worktrees grew it past 1 GB. Now, after a write, a file a tenth beyond 200 MB drops its least recently read rows until it is back under the cap, whatever the day, and returns the freed pages to the disk in short steps. The size is read from the file's header, so a write no longer sums every value. The store moved to `facts-v2.sqlite`, created to give space back; `facts-v1.sqlite` and its `-wal` and `-shm` are deleted once they have not been written for 7 days and no process has them open, so an older install still in use keeps its store; `rm ~/.cache/stack-intel/facts-v1.sqlite*` reclaims the space at once ([the fact store](docs/analysis.md#the-fact-store)).
 
 ## 0.3.0rc2 - 2026-12-08

@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "stack-intel"
-version = "0.3.0rc2"
+version = "0.3.0rc3"
 description = "Static analysis of FastAPI backends and TypeScript frontends for coding agents over MCP, and a docs and agent-file checker for CI."
 readme = "README.md"
 requires-python = ">=3.14"
