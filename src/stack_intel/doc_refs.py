@@ -1390,7 +1390,13 @@ class _Run:
                 if (
                     mention is not None
                     and mention.go_import
-                    and (doc, span.line, mention.text.removesuffix("()")) in self.paths.kept
+                    and (
+                        (doc, span.line, mention.text.removesuffix("()")) in self.paths.kept
+                        or (
+                            "paths" not in checks
+                            and self.paths.names_existing_path(doc, span.text, span.line, span.context)
+                        )
+                    )
                 ):
                     continue
                 if mention is not None:

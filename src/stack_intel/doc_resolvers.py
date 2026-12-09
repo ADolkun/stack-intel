@@ -882,6 +882,13 @@ class PathResolver:
         self.kept.add((doc, line, parsed.text.strip().removesuffix("()")))
         return draft
 
+    def names_existing_path(self, doc: str, token: str, line: int, context: str) -> bool:
+        """Whether a code span that reads as a Go name qualified by an import path names an existing
+        file or directory, as the path check would read it: a doc whose rule checks no paths still takes
+        the span for that path, not for a Go name."""
+        draft = self._path(doc, token, "span", line, context, None, command_word=False)
+        return draft is not None and draft.status == "ok" and draft.checked
+
     def _path(
         self,
         doc: str,

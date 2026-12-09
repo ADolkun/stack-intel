@@ -114,10 +114,11 @@ def report(
     agent_files: frozenset[str] = frozenset(),
     symlinks: Mapping[str, str] = MappingProxyType({}),
     symbols: Sequence[Mapping[str, object]] = (),
+    rules: Sequence[Mapping[str, object]] = (),
 ) -> DocReport:
     """The docs check of ``files`` with ``doc`` as ``docs/a.md``, every file tracked, no backend or
     frontend. ``symlinks``: tracked paths that are symbolic links, to the targets given;
-    ``symbols``: the Python and TypeScript symbol index's rows."""
+    ``symbols``: the Python and TypeScript symbol index's rows; ``rules``: ``[[docs.rules]]`` tables."""
     root = tmp_path / "repo"
     for rel, text in {**files, "docs/a.md": textwrap.dedent(doc).lstrip("\n")}.items():
         path = root / rel
@@ -134,7 +135,7 @@ def report(
         [],
         symbols,
         True,
-        dataclasses.replace(doc_config(layout="", **DOCS_ONLY), agent_files=agent_files),
+        dataclasses.replace(doc_config(layout="", **{**DOCS_ONLY, "rules": list(rules)}), agent_files=agent_files),
         pages=NoPages(),
     )
 
