@@ -9,6 +9,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 ### Changed
 
 - With `[backend] source = "capture"`, the full `doc-check` exits 2 (incomplete) when the captured route table is missing or git does not track the capture file, since no route mention was checked: a new `routes_capture_absent` diagnostic, in place of the `routes_capture_stale` limitation, says why and gives the fix (`run stack-intel capture and commit <file>`, or `run git add <file>`). A capture file that is both untracked and stale counts as untracked. It used to exit 0 with a limitation. A stale table still exits 0 with a limitation, as `capture --check` gates it in CI, and `doc-check --files`, `doc-impact` and the hooks are unchanged.
+- The README states the current scope and the supported repository shapes, with a quickstart that runs as written, and the new [Getting started](docs/getting-started.md) is one ordered path to adopt stack-intel.
 
 ### Fixed
 
