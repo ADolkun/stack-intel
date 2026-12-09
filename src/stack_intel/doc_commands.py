@@ -168,12 +168,14 @@ def _repo_dir(raw: str) -> str | None:
     return "" if path == "." else path
 
 
-def _join_dir(cwd: str | None, raw: str) -> str:
-    """The directory ``raw`` names from ``cwd`` (None: wherever the reader is). A ``..`` climbs
-    from a known ``cwd`` (``cd web && cd ..``), never above the repository root."""
+def _join_dir(cwd: str | None, raw: str, *, climb: bool = False) -> str:
+    """The directory ``raw`` names from ``cwd`` (None: wherever the reader is). With ``climb``, a
+    ``..`` climbs from a known ``cwd`` (``cd web && cd ..``), never above the repository root: only
+    for where a fence ends, since a ``..`` the shell resolves physically (``make -C ..``) or a ``cd
+    ..`` that may not run (``cd web || cd ..``) is not back at the start."""
     parts = posixpath.normpath(raw).split("/")
     ups = sum(1 for _ in takewhile(lambda part: part == "..", parts))
-    if ups and cwd and cwd != _LOST:
+    if climb and ups and cwd and cwd != _LOST:
         base = cwd.split("/")
         if ups > len(base):
             return _LOST
@@ -291,6 +293,7 @@ class _LineState:
     env: dict[str, str | None] = field(default_factory=dict)
     moved: bool = False
     compound: int = 0
+    climb: bool = False
 
 
 _OUTPUT_REDIRECT_RE = re.compile(r"\d*(?:&>>?|>>?)")
@@ -724,6 +727,20 @@ def _expands(part: str) -> bool:
     return any(char in part for char in _EXPANSION_CHARS)
 
 
+_SUBSTITUTION_RE = re.compile(r"\$(?:\{[^}]*\}|\([^)]*\)|[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])|`[^`]*`")
+
+
+def _glued_expansion(target: str) -> bool:
+    """The file name a redirect or ``tee`` writes to has an expansion glued to literal text (``${f}file``,
+    ``"$(echo Make)file"``, ``Make*``), so it may spell a definition file; a bare variable (``"$tmp"``)
+    names the temporary or log file it holds."""
+    part = _last_part(target)
+    if not _expands(part):
+        return False
+    literal = _SUBSTITUTION_RE.sub("", part).replace('"', "").replace("'", "")
+    return any(char not in _GLOB_CHARS for char in literal)
+
+
 def _lands_here(destination: str) -> bool:
     """A write into ``destination`` may land in the directory the program runs in, or one it climbed
     to: its last part is ``.``, ``..`` or an expansion. ``build/`` or ``/usr/local/bin`` is another
@@ -790,16 +807,14 @@ def _copies_tree_here(head: str, args: Sequence[str]) -> bool:
 def _script_writes(text: str) -> frozenset[Runner]:
     """The runners whose definition files a shell script's commands may write without naming them:
     every runner's for a write that may land where it runs (``_extracts_here``,
-    ``_copies_tree_here``, a redirect or ``tee`` to an expanded name, ``find -exec``, ``xargs``,
-    ``eval``), make's for a configure-style generator."""
+    ``_copies_tree_here``, a redirect or ``tee`` to a ``_glued_expansion``, ``find -exec``,
+    ``xargs``, ``eval``), make's for a configure-style generator."""
     out: set[Runner] = set()
     for _, line, _ in _joined(text.splitlines()):
         words: list[str] = []
         redirected = False
         for item in [*_scan(line), ";"]:
             if isinstance(item, str):
-                if redirected and item == "`":
-                    return ALL_RUNNERS
                 out |= _command_writes(words)
                 if ALL_RUNNERS <= out:
                     return ALL_RUNNERS
@@ -807,7 +822,7 @@ def _script_writes(text: str) -> frozenset[Runner]:
                 continue
             word = item[0]
             if redirected:
-                if _expands(_last_part(word)):
+                if _glued_expansion(word):
                     return ALL_RUNNERS
                 redirected = False
                 continue
@@ -818,7 +833,7 @@ def _script_writes(text: str) -> frozenset[Runner]:
             target = word[redirect.end() :]
             if not target:
                 redirected = True
-            elif not target.startswith("&") and _expands(_last_part(target)):
+            elif not target.startswith("&") and _glued_expansion(target):
                 return ALL_RUNNERS
     return frozenset(out)
 
@@ -833,7 +848,7 @@ def _command_writes(words: Sequence[str]) -> frozenset[Runner]:
     if (
         head in ("eval", "xargs")
         or (head == "find" and _FIND_RUNS & set(args))
-        or (head == "tee" and any(_expands(_last_part(arg)) for arg in args if not arg.startswith("-")))
+        or (head == "tee" and any(_glued_expansion(word) for word in words[index + 1 :] if not word.startswith("-")))
         or _extracts_here(head, args)
         or (head in _TREE_COPIERS and _copies_tree_here(head, args))
     ):
@@ -966,7 +981,7 @@ def _commands(line: str, state: _LineState) -> Iterator[_Command]:
         change = _directory_change(words[len(keywords) :])
         if change is not None:
             plain = change == "plain" and not keywords and not state.compound
-            cwd = _join_dir(cwd, _unquote(words[1])) if plain else _LOST
+            cwd = _join_dir(cwd, _unquote(words[1]), climb=state.climb) if plain else _LOST
             if stack:
                 moved_in[-1] = True
             else:
@@ -2524,11 +2539,16 @@ def _cloned(command: _Command) -> str | None:
     return None if directory == _LOST else directory
 
 
+# Past this many directories, a doc's later commands may run in too many places to resolve from each.
+_CARRIED_LIMIT = 8
+
+
 class FenceDirectories:
     """Where the shell fences of a doc read so far may leave the reader: every directory one of them
     ended in other than the one it started in (``places``, ``UNKNOWN_DIR`` for one the check
-    cannot follow), read in order from the doc's start. A ``cd`` into the directory a ``git clone``
-    of the doc made is the repository root again: the clone is the repository the doc describes."""
+    cannot follow, and in place of any past ``_CARRIED_LIMIT``), read in order from the doc's
+    start. A ``cd`` into the directory a ``git clone`` of the doc made is the repository root
+    again: the clone is the repository the doc describes."""
 
     def __init__(self) -> None:
         self.places: tuple[str, ...] = ()
@@ -2544,9 +2564,16 @@ class FenceDirectories:
                     end = end[len(clone) + 1 :]
                     break
         end = end or None
-        if end != self.where and end is not None and end not in self.places:
-            self.places = (*self.places, end)
+        if end != self.where and end is not None and end not in self.places and _LOST not in self.places:
+            self.places = (*self.places, end if len(self.places) < _CARRIED_LIMIT else _LOST)
         self.where = end
+
+    def carry(self, mention: CommandMention) -> CommandMention:
+        """``mention`` with the directories it may run in instead, each joined with the one it names."""
+        if not self.places:
+            return mention
+        places = (_join_dir(place, mention.directory or ".") for place in self.places)
+        return replace(mention, carried=tuple(dict.fromkeys(places)))
 
 
 def fence_command_mentions(
@@ -2575,7 +2602,6 @@ def fence_command_mentions(
     moved = False
     compound = 0
     heredocs: list[str] = []
-    carried = directories.places if directories is not None else ()
     where = directories.where if directories is not None else None
     clones: list[str] = []
     for offset, line, breaks in joined:
@@ -2597,18 +2623,14 @@ def fence_command_mentions(
         )
         if directories is not None and not prose and (state.moved or "clone" in line):
             # Read again from where the doc's reader is, which the line's mentions do not use.
-            track = _LineState(cwd=where, compound=compound)
+            track = _LineState(cwd=where, compound=compound, climb=True)
             clones.extend(clone for command in _commands(line, track) if (clone := _cloned(command)) is not None)
             where = track.cwd
         moved = moved or state.moved
         compound = state.compound
     if directories is not None:
+        out = [(offset, directories.carry(mention)) for offset, mention in out]
         directories.leave(where, clones)
-    if carried:
-        out = [
-            (offset, replace(mention, carried=tuple(_join_dir(place, mention.directory or ".") for place in carried)))
-            for offset, mention in out
-        ]
     return out
 
 

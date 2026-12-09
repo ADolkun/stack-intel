@@ -674,6 +674,16 @@ class DocIndex:
 
 _HISTORY_KINDS = frozenset({"symbol", "path", "route", "command"})
 _CREATING_LEAD_RE = re.compile(r"\b(?:creat|writ|sav|add|mak|generat|touch|scaffold|copy|download|new|nam|call)")
+# Words before a span that say the doc runs what it names (Run `./bootstrap.sh` first.).
+_RUN_CUE_RE = re.compile(
+    r"\b(?:run|runs|running|ran|execut(?:e|es|ed|ing)|invok(?:e|es|ed|ing)|call(?:s|ed|ing)?|sourc(?:e|es|ed|ing))\b",
+    re.IGNORECASE,
+)
+
+
+def _run_cue(span: CodeSpan) -> bool:
+    at = span.sentence.find(f"`{span.text}`")
+    return _RUN_CUE_RE.search(span.sentence[:at] if at >= 0 else span.lead) is not None
 
 
 def _command_mentions(facts: DocFacts, programs: ProgramWrites | None = None) -> list[tuple[CommandMention, int, str]]:
@@ -695,12 +705,15 @@ def _command_mentions(facts: DocFacts, programs: ProgramWrites | None = None) ->
             )
             found.extend((mention, read.content_line + offset, "fence") for offset, mention in mentions)
             continue
-        found.extend((mention, read.line, read.context) for mention in command_mentions(read.text, created))
+        found.extend(
+            (directories.carry(mention), read.line, read.context) for mention in command_mentions(read.text, created)
+        )
         if " " not in read.text:
             if _CREATING_LEAD_RE.search(read.lead):
                 created.add_path(read.text)
-            heading = bisect.bisect_right(heading_lines, line) - 1
-            created.add_program_span(read.text, section_ends[heading] if heading >= 0 else None)
+            if _run_cue(read):
+                heading = bisect.bisect_right(heading_lines, line) - 1
+                created.add_program_span(read.text, section_ends[heading] if heading >= 0 else None)
     return found
 
 
@@ -1440,12 +1453,14 @@ class _Run:
         if draft is None or draft.status != "missing":
             return draft
         lead = "an earlier fence of the doc may leave the reader"
+        doc_dir = posixpath.dirname(doc)
         for place in mention.carried:
             if place == UNKNOWN_DIR:
-                return draft.set("not_checked", f"{lead} in a directory the check cannot follow", checked=False)
-            doc_dir = posixpath.dirname(doc)
+                detail = f"{lead} in a directory the check cannot follow, or in too many to check from each"
+                return draft.set("not_checked", detail, checked=False)
             if not any(d in self.repo.dirs for d in (place, posixpath.normpath(posixpath.join(doc_dir, place)))):
                 return draft.set("not_checked", f"{lead} in {place}, which holds no tracked file", checked=False)
+        for place in mention.carried:
             there = self.commands.command(doc, replace(mention, directory=place, carried=()), line, context)
             if there is not None and there.status != "missing":
                 detail = f"; from there: {there.detail}" if there.detail else ""
