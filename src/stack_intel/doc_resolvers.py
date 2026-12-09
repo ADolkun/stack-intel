@@ -73,6 +73,7 @@ from stack_intel.doc_rules import (
     agent_name,
     expand_braces,
     glob_could_fit,
+    go_qualified,
     has_glob,
     has_known_extension,
     has_route_placeholder,
@@ -110,7 +111,15 @@ from stack_intel.doc_rules import (
 from stack_intel.make_targets import MAKEFILE_NAMES, MakeTargets, strip_dot_slash
 from stack_intel.markdown_facts import CodeSpan, DocFacts, FileClaim, Link, match_anchor
 from stack_intel.mise_tasks import MiseFile, config_file, config_owner, file_task_names, task_dir_entry
-from stack_intel.native_symbols import NO_NATIVE, RUST_PATH_ANCHORS, NativeIndex, tracks_go, tracks_rust
+from stack_intel.native_symbols import (
+    NATIVE_LANGUAGES,
+    NO_NATIVE,
+    RUST_PATH_ANCHORS,
+    NativeIndex,
+    go_package_dirs,
+    tracks_go,
+    tracks_rust,
+)
 from stack_intel.package_manifest import Workspaces
 from stack_intel.problems import gap_text, hidden_under
 from stack_intel.repo_files import RepoFiles
@@ -296,6 +305,10 @@ class ResolutionContext:
     file_names: frozenset[str]
     extensions: frozenset[str]
     native: NativeIndex
+    # The repository tracks Rust or Go, whose macros and generated code define names no file shows.
+    native_code: bool
+    # The directories of its Go files: `internal/server.NewServer` names a Go package, not a file.
+    go_dirs: frozenset[str]
 
     @classmethod
     def build(
@@ -396,6 +409,8 @@ class ResolutionContext:
             ),
             file_names=file_names,
             extensions=extensions,
+            native_code=tracks_rust(repo.tracked) or tracks_go(repo.tracked),
+            go_dirs=go_package_dirs(repo.tracked),
             native=native,
         )
 
@@ -795,7 +810,7 @@ class PathResolver:
         relative = form == "span" and token.lstrip("\"'`([").startswith("./")
         script = command_word and token.startswith("./")
         parsed = split_path_token(token, self.ctx.extensions, self.ctx.file_names)
-        if parsed is None:
+        if parsed is None or go_qualified(parsed.path, self.ctx.go_dirs) is not None:
             return None
         path = parsed.path
         cls, bases = self.classify(doc, path, relative, form)
@@ -1675,16 +1690,10 @@ _EVERY_CLASS_HAS = frozenset(
 NO_DEFINITION = "no definition in the symbol index and no use in tracked code"
 
 
-def _unseen_members(qualifier: str) -> str:
-    return (
-        f"{qualifier} may have members no definition in the repository shows (a trait, a derive or a macro;"
-        " an embedded field, or a type of the same name from another package)"
-    )
-
-
-_UNSEEN_CODE = (
-    "code the repository does not track may define it (a Rust macro, include!, build script or module file it"
-    " does not hold; Go generated or cgo code)"
+# Rust macros, derives and outside traits, and Go generated code, define names no file shows.
+_NATIVE_UNPROVEN = (
+    "no definition in the symbol index and no use in tracked code; in a repository with Rust or Go,"
+    " macros and generated code may define it"
 )
 
 
@@ -1809,53 +1818,47 @@ class SymbolResolver:
         return draft.set("unresolved", NO_DEFINITION)
 
     def _native_dotted(self, draft: Draft, parts: Sequence[str]) -> Draft | None:
-        """``pkg.Name``, ``Type.Member`` or a longer chain in a repository with Rust or Go code, when
-        the head is no Python class or module: ``unresolved`` unless the head is a Go package or a
-        Go type of the repository whose members the files show. None leaves the mention to the
-        rules every repository has, which may fail it."""
+        """``pkg.Name``, ``Type.Member`` or a longer chain whose head is no Python or TypeScript
+        name: ``ok`` when a Go package (its clause or directory) or a Go type defines the last
+        name, or the head is a Rust or Go type or Go package and code uses the last name; else None."""
+        if self._other_language_head(parts):
+            return None
         native = self.ctx.native
+        rows = [row for row in self.ctx.by_name.get(parts[-1], ()) if self._in_go_package(row, parts[:-1])]
+        if rows:
+            ordered = sorted(rows, key=lambda r: (r.file, r.line))
+            draft.defined_in = tuple(dict.fromkeys(row.location for row in ordered))
+            return draft.set("ok", "defined in the symbol index")
         head = parts[0]
-        if head in self.ctx.python_classes or self.modules().get((head,)):
-            return None
-        if native.go_packages:
-            rows = [row for row in self.ctx.by_name.get(parts[-1], ()) if self._in_go_package(row, parts[:-1])]
-            if rows:
-                ordered = sorted(rows, key=lambda r: (r.file, r.line))
-                draft.defined_in = tuple(dict.fromkeys(row.location for row in ordered))
-                return draft.set("ok", "defined in the symbol index")
-        member_used = parts[-1] in self.words().words
-        if head in native.rust_types:
-            if member_used:
-                return draft.set("ok", "used in tracked code")
-            return draft.set("unresolved", _unseen_members(head), checked=False)
-        if not native.go_packages:
-            return None
-        type_parts = parts
-        if head in native.go_packages and head not in native.go_outside and head not in native.go_types:
-            if len(parts) == 2:
-                return None
-            type_parts = parts[1:]
-        elif head not in native.go_types:
-            return draft.set(
-                "unresolved",
-                f"{head} is neither a Go package nor a Go type of this repository, so it may name one from outside it",
-                checked=False,
-            )
-        if member_used:
+        if (head in native.types or head in native.go_packages) and parts[-1] in self.words().words:
             return draft.set("ok", "used in tracked code")
-        if len(type_parts) == 2 and type_parts[0] in native.go_types and type_parts[0] not in native.go_open:
-            return None
-        return draft.set("unresolved", _unseen_members(type_parts[0]), checked=False)
+        return None
+
+    def _other_language_head(self, parts: Sequence[str]) -> bool:
+        """A dotted name whose head the Python or TypeScript index has, or a Python module."""
+        head = parts[0]
+        return len(parts) > 1 and (
+            head in self.ctx.python_classes
+            or bool(self.modules().get((head,)))
+            or any(row.language not in NATIVE_LANGUAGES for row in self.ctx.by_name.get(head, ()))
+        )
 
     def _in_go_package(self, row: SymbolRow, qualifier: Sequence[str]) -> bool:
         """``pkg.Name``, ``pkg.Type.Member`` or ``Type.Member``, with ``pkg`` the package clause
-        or the directory of the Go file that defines the name."""
+        or the directory of the Go file that defines the name, or a directory path that ends with
+        its directory (``internal/server.NewServer``)."""
         if row.language != "go":
             return False
         packages = self.ctx.native.go_file_packages.get(row.file, frozenset())
+        directory = posixpath.dirname(row.file)
+        package = qualifier[0]
+        if "/" in package:
+            in_package = directory == package or directory.endswith("/" + package)
+        else:
+            in_package = package in packages
         if len(qualifier) == 1:
-            return row.container == qualifier[0] or (row.container is None and qualifier[0] in packages)
-        return len(qualifier) == 2 and qualifier[0] in packages and row.container == qualifier[1]
+            return row.container == package or (row.container is None and in_package)
+        return len(qualifier) == 2 and in_package and row.container == qualifier[1]
 
     def _lookup(self, doc: str, mention: SymbolMention, line: int, context: str) -> Draft:
         if mention.rust_path:
@@ -1916,14 +1919,14 @@ class SymbolResolver:
             return draft.set("ok", f"a {members[0].kind} {parts[-1]} is defined in {where}", checked=False)
         if tier == "B":
             return draft.set("unresolved", NO_DEFINITION)
-        if self.ctx.native.unseen and is_camel_case(parts[-1]):
-            return draft.set("unresolved", _UNSEEN_CODE, checked=False)
         if not self.ctx.config.backend_configured and any(self._python_defined(part) for part in parts[:-1]):
             # `Box.Attr`, `pkg.m.Box.Attr`, `Alias.Attr`: tier A by the CamelCase end, but without a
             # backend no definition's attributes are proven, only a module's top-level bindings.
             return draft.set(
                 "unresolved", "an attribute of a definition whose attributes the index does not all see", checked=False
             )
+        if self.ctx.native_code and not mention.jsx and not self._other_language_head(parts):
+            return draft.set("unresolved", _NATIVE_UNPROVEN, checked=False)
         # No submodule exemption: backend code imports and names what it uses
         # from a submodule, so a name the docs share with it resolves through
         # tracked code whether or not the submodule is checked out.

@@ -100,6 +100,7 @@ from stack_intel.doc_rules import (
     DEFAULT_RULES,
     STAGE,
     DocRefsConfig,
+    MentionForms,
     NoPages,
     PageProvider,
     PageSet,
@@ -111,7 +112,6 @@ from stack_intel.doc_rules import (
     is_shell_fence,
     method_route_mentions,
     slash_command,
-    symbol_mention,
 )
 from stack_intel.doc_universe import PlainWords
 from stack_intel.fact_store import NO_STORE, FactStore
@@ -120,7 +120,14 @@ from stack_intel.git_history import HistoryReader, remote_slugs
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
 from stack_intel.markdown_facts import CodeSpan, DocFacts, Fence, read_doc_facts
 from stack_intel.mise_tasks import MiseFile, mise_file_from_bytes
-from stack_intel.native_symbols import NO_NATIVE, OPAQUE, NativeFacts, is_native_file, native_index, tracks_rust
+from stack_intel.native_symbols import (
+    NO_NATIVE,
+    NativeFacts,
+    go_package_dirs,
+    is_native_file,
+    native_index,
+    tracks_rust,
+)
 from stack_intel.package_manifest import (
     Workspaces,
     npmrc_sets_if_present,
@@ -192,8 +199,11 @@ def _load_words(path: Path, rel: str, store: FactStore) -> tuple[Any, str | None
     return words, digest, problems, False
 
 
-# A Rust or Go file that cannot be read may define anything.
-_UNREAD_NATIVE = NativeRead(EMPTY, OPAQUE)
+_UNREAD_NATIVE = NativeRead(EMPTY, NativeFacts())
+
+
+def mention_forms(tracked: Collection[str]) -> MentionForms:
+    return MentionForms(tracks_rust(tracked), go_package_dirs(tracked))
 
 
 def _load_native(path: Path, rel: str, store: FactStore) -> tuple[Any, str | None, list[Problem], bool]:
@@ -592,16 +602,14 @@ class DocIndex:
         and pages and the symbol table with the code words: what the references it resolves read (``_Reads``)."""
         with self._lock:
             routes = symbols = False
-            rust_paths = tracks_rust(repo.tracked)
+            forms = mention_forms(repo.tracked)
             for doc in sorted(only):
                 if doc not in repo.files or not config.in_scope(doc):
                     continue
                 facts = self.doc_facts(doc, [])
                 if facts is None:
                     continue
-                reads = _Reads(
-                    facts, config.checks_for(doc), doc in config.agent_files, _selects(lines, doc), rust_paths
-                )
+                reads = _Reads(facts, config.checks_for(doc), doc in config.agent_files, _selects(lines, doc), forms)
                 symbols = symbols or reads.symbols()
                 routes = routes or reads.routes()
             return Loaded(routes, symbols)
@@ -657,13 +665,13 @@ class _Reads:
     checks: tuple[str, ...]
     agent_file: bool
     selected: Selected
-    rust_paths: bool
+    forms: MentionForms
 
     def symbol_spans(self) -> bool:
         """A span the symbols check resolves: one shaped like a symbol or, in an agent file, like the
         name of a subagent, skill or command. Only those spans read the symbol table and the code words."""
         return "symbols" in self.checks and any(
-            symbol_mention(span.text, rust_paths=self.rust_paths) is not None
+            self.forms.mention(span.text) is not None
             or (self.agent_file and (slash_command(span.text) is not None or agent_name(span.text) is not None))
             for span in self.facts.code_spans
             if self.selected(span.line)
@@ -747,7 +755,7 @@ class _Run:
         # Read for every report, not on demand: the lookup qualifies dotted
         # names with the same bindings the check used.
         bindings = {posixpath.dirname(rel): index.package_bindings(rel, self.problems) for rel in self.inits_read}
-        self.rust_paths = tracks_rust(repo.tracked)
+        self.forms = mention_forms(repo.tracked)
         # With the symbol table: a Rust or Go definition is one of its rows.
         self.natives_read = (
             [rel for rel in sorted(repo.tracked) if is_native_file(rel) and not config.is_config_file(rel)]
@@ -755,10 +763,7 @@ class _Run:
             else []
         )
         native = (
-            native_index(
-                {rel: index.native_facts(rel, self.problems) for rel in self.natives_read},
-                repo.tracked,
-            )
+            native_index({rel: index.native_facts(rel, self.problems) for rel in self.natives_read})
             if self.natives_read
             else NO_NATIVE
         )
@@ -847,7 +852,7 @@ class _Run:
             self.config.checks_for(doc),
             doc in self.config.agent_files,
             _selects(self.lines, doc),
-            self.rust_paths,
+            self.forms,
         )
 
     def _need(self, table: str, doc: str, line: int) -> None:
@@ -1296,7 +1301,7 @@ class _Run:
         named: dict[int, Draft] = {}
         if "symbols" in checks:
             for index, span in enumerate(facts.code_spans):
-                if selected(span.line) and symbol_mention(span.text, rust_paths=self.rust_paths) is None:
+                if selected(span.line) and self.forms.mention(span.text) is None:
                     found_name = self.symbols.agent_name(doc, span.text, span.line, span.context, span.lead, span.trail)
                     if found_name is not None:
                         named[index] = found_name
@@ -1313,7 +1318,7 @@ class _Run:
             for index, span in enumerate(facts.code_spans):
                 if not selected(span.line):
                     continue
-                mention = symbol_mention(span.text, rust_paths=self.rust_paths)
+                mention = self.forms.mention(span.text)
                 if mention is not None:
                     self._need("symbols", doc, span.line)
                     out.append(self.symbols.symbol(doc, mention, span.line, span.context, span.lead, span.trail))

@@ -21,7 +21,7 @@ from stack_intel.code_words import (
     native_read_from_bytes,
 )
 from stack_intel.fact_store import CodeIdentity, FactStore
-from stack_intel.native_symbols import OPAQUE, NativeFacts, lex, native_facts, native_index
+from stack_intel.native_symbols import NativeFacts, go_package_dirs, lex, native_facts, native_index
 
 
 def rust_words(source: str) -> frozenset[str]:
@@ -97,12 +97,12 @@ def test_go_lexer_keeps_literals_and_drops_comments(source: str, present: set[st
         ("pkg/a.go", "s := `unterminated string_word"),
     ],
 )
-def test_a_file_the_lexer_cannot_read_gives_every_word_and_opaque_facts(rel: str, source: str) -> None:
+def test_a_file_the_lexer_cannot_read_gives_every_word_and_no_definitions(rel: str, source: str) -> None:
     assert lex(rel, source) is None
     words, problems = code_words(rel, source)
     assert problems == []
     assert {"unterminated", *(word for word in ("comment_word", "string_word") if word in source)} <= words.words
-    assert native_facts(rel, source) == OPAQUE
+    assert native_facts(rel, source) == NativeFacts()
 
 
 def test_rust_paths_count_as_dotted_text() -> None:
@@ -263,128 +263,40 @@ def test_a_name_only_in_a_comment_is_neither_a_word_nor_a_definition() -> None:
     assert not {"ghost", "Phantom"} & rust_words(source)
 
 
-# ── Code the repository may not hold ─────────────────────────────────────
+# ── The repository's index ───────────────────────────────────────────────
 
 
-def index_of(files: dict[str, str], tracked: tuple[str, ...] = ()):
-    facts = {rel: native_facts(rel, textwrap.dedent(text)) for rel, text in files.items()}
-    return native_index(facts, frozenset((*files, *tracked)))
+def index_of(files: dict[str, str]):
+    return native_index({rel: native_facts(rel, textwrap.dedent(text)) for rel, text in files.items()})
 
 
-@pytest.mark.parametrize(
-    ("source", "unseen"),
-    [
-        ("pub struct Plain;\n", False),
-        ("pub struct Plain;\nimpl Plain { getters!(alpha); }\n", True),
-        ("pub trait Api { declare!(); }\n", True),
-        ('tonic::include_proto!("hello");\n', True),
-        ('pub mod pb { tonic::include_proto!("hello"); }\n', True),
-        ('include!(concat!(env!("OUT_DIR"), "/gen.rs"));\n', True),
-        ('fn f() { let x = include!("gen.rs"); }\n', True),
-        ('#[path = "gen/out.rs"]\nmod out;\n', True),
-        ("mod outer { mod inner; }\n", True),
-        ('fn f() { println!("x"); custom!(); vec![1]; }\n', False),
-        ("thread_local! { static X: u8 = 0; }\n", False),
-        ("macro_rules! own { () => { struct Hidden; } }\n", False),
-        ("#[derive(Builder)]\n#[attr_macro]\npub struct Plain;\n", False),
-        ("const N: usize = count!(a b);\n", False),
-    ],
-)
-def test_which_rust_code_may_define_names_no_file_shows(source: str, unseen: bool) -> None:
-    assert native_facts("src/lib.rs", source).unseen is unseen
-
-
-@pytest.mark.parametrize(
-    ("files", "unseen"),
-    [
-        ({"src/lib.rs": "mod config;\n", "src/config.rs": ""}, False),
-        ({"src/lib.rs": "mod config;\n", "src/config/mod.rs": ""}, False),
-        ({"src/net.rs": "mod header;\n", "src/net/header.rs": ""}, False),
-        ({"src/lib.rs": "mod config;\n"}, True),
-        ({"src/lib.rs": "", "build.rs": "fn main() {}\n"}, True),
-    ],
-)
-def test_a_declared_module_needs_its_file_and_a_build_script_may_write_code(
-    files: dict[str, str], unseen: bool
-) -> None:
-    assert index_of(files).unseen is unseen
-
-
-@pytest.mark.parametrize(
-    ("source", "tracked", "unseen"),
-    [
-        ("package api\n", (), False),
-        ("package api\n\n//go:generate stringer -type=Pill\n", (), True),
-        ("package api\n\n//go:generate stringer -type=Pill -output=pill_string.go\n", (), True),
-        (
-            "package api\n\n//go:generate stringer -type=Pill -output=pill_string.go\n",
-            ("internal/api/pill_string.go",),
-            False,
-        ),
-        (
-            "package api\n\n//go:generate mockgen -destination ../mocks/api.go . Store\n",
-            ("internal/mocks/api.go",),
-            False,
-        ),
-        ('package api\n\nimport "C"\n', (), True),
-        ('package api\n\nimport . "net/http"\n', (), False),
-    ],
-)
-def test_which_go_code_may_define_names_no_file_shows(source: str, tracked: tuple[str, ...], unseen: bool) -> None:
-    assert index_of({"internal/api/api.go": source}, tracked).unseen is unseen
-
-
-@pytest.mark.parametrize(
-    ("source", "open_"),
-    [
-        ("type Server struct {\n\tAddr string\n}\n", False),
-        ("type Server struct {\n\t*http.ServeMux\n}\n", True),
-        ('type Server struct {\n\tBase `json:"base"`\n}\n', True),
-        ("type Server struct {\n\tstore.Base[int]\n}\n", True),
-        ("type Server http.Server\n", True),
-        ("type Server = Other\n", True),
-        ("type Server int\n", False),
-        ("type Server interface {\n\tio.Reader\n}\n", True),
-        ('import "net/http"\n\ntype Server struct{}\n\nvar s http.Server\n', True),
-        ('import . "net/http"\n\ntype Server struct{}\n', True),
-        ('import "example.com/m/internal/api"\n\ntype Server struct{}\n\nvar s api.Server\n', False),
-    ],
-)
-def test_which_go_types_may_have_members_no_definition_shows(source: str, open_: bool) -> None:
-    index = index_of({"internal/api/server.go": "package api\n\n" + source})
-    assert ("Server" in index.go_open) is open_
-
-
-def test_go_packages_by_clause_and_directory_and_names_imported_from_outside() -> None:
+def test_go_packages_by_clause_and_directory() -> None:
     index = index_of(
         {
             "client.go": "package foo\n",
             "go-utils/utils.go": "package utils\n",
-            "internal/log/log.go": "package log\n",
-            "cmd/tool/main.go": 'package main\n\nimport (\n\t"log"\n\t"example.com/m/internal/api"\n\tu "example.com/m/go-utils"\n)\n',
-            "internal/api/api.go": "package api\n",
+            "internal/api/api.go": "package api\n\ntype Server struct{}\n",
+            "src/lib.rs": "pub struct Plain;\npub fn helper() {}\n",
         }
     )
     assert index.go_file_packages["go-utils/utils.go"] == {"utils", "go-utils"}
     assert index.go_file_packages["client.go"] == {"foo"}
-    assert {"foo", "utils", "log", "api", "main"} <= index.go_packages
-    assert index.go_outside == {"log"}
+    assert index.go_packages == {"foo", "utils", "go-utils", "api"}
+    assert index.types == {"Server", "Plain"}
 
 
-def test_a_rust_index_has_no_go_packages() -> None:
-    index = index_of({"src/lib.rs": "pub struct Plain;\n"})
-    assert index.rust_types == {"Plain"}
-    assert index.go_packages == frozenset()
+def test_go_package_dirs() -> None:
+    assert go_package_dirs(["a.go", "internal/api/x.go", "src/lib.rs"]) == {"", "internal/api"}
 
 
 # ── One read per file ────────────────────────────────────────────────────
 
 
 def test_words_and_facts_come_from_one_read_and_round_trip_through_the_store(tmp_path: Path) -> None:
-    source = b"// gone\npub struct A;\nimpl A { make!(B); }\nmod missing;\n"
+    source = b"// gone\npub struct A;\nimpl A { fn new() {} }\n"
     read = native_read("src/lib.rs", source.decode())
     assert "gone" not in read.words.words
-    assert read.facts.unseen and read.facts.modules == ("missing",)
+    assert [d.name for d in read.facts.definitions] == ["A", "new"]
     assert fact_store.decoder(NativeRead)(fact_store.encoder(NativeRead)(read)) == read
     store = FactStore(tmp_path / "facts.sqlite", identity=CodeIdentity("code", {}), imported={}, python="py")
     assert native_read_from_bytes("src/lib.rs", source, store=store, digest="d") == read
@@ -392,9 +304,3 @@ def test_words_and_facts_come_from_one_read_and_round_trip_through_the_store(tmp
     assert GO_READ.load(store, "d") is None
     words, problems = code_words_from_bytes("src/lib.rs", source, store=store, digest="d")
     assert (words, problems) == (read.words, [])
-
-
-def test_an_unreadable_file_is_opaque() -> None:
-    assert OPAQUE.unseen and OPAQUE.opaque
-    assert native_facts("src/lib.rs", "/* open") == OPAQUE
-    assert NativeFacts() != OPAQUE

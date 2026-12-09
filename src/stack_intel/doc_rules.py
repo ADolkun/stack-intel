@@ -863,8 +863,9 @@ KNOWN_FILE_NAMES = frozenset({"Makefile", "GNUmakefile", ".nvmrc", ".node-versio
 # names them for another project.
 RUST_FILE_NAMES = frozenset({"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"})
 GO_FILE_NAMES = frozenset({"go.mod", "go.work", "go.sum"})
-# A project may do without these, so a doc that names one is not wrong when none is tracked.
-OPTIONAL_MANIFESTS = frozenset({"Cargo.lock", "rust-toolchain", "rust-toolchain.toml", "go.work", "go.sum"})
+# A doc may name one for a crate or module the repository does not hold at its root, so one
+# that is not tracked is not_checked, not missing.
+OPTIONAL_MANIFESTS = RUST_FILE_NAMES | GO_FILE_NAMES
 # File extensions that make a path, like `KNOWN_EXTENSIONS`, only in a repository that tracks
 # code of that language: elsewhere `web/x.go` is an attribute `go` of a module `web/x`.
 RUST_EXTENSIONS = frozenset({"rs"})
@@ -1129,6 +1130,46 @@ def symbol_mention(span: str, *, rust_paths: bool = False) -> SymbolMention | No
     if "." in name and name.rsplit(".", 1)[-1].lower() in KNOWN_EXTENSIONS:
         return None
     return SymbolMention(text, name, call is not None, jsx)
+
+
+# `internal/server.NewServer`, `example.com/shop/internal/server.Server.Start()`.
+_GO_QUALIFIED_RE = re.compile(r"((?:[\w.-]+/)+[\w-]+)\.([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)(\(\))?")
+
+
+def go_qualified(text: str, go_dirs: frozenset[str]) -> tuple[str, str, bool] | None:
+    """``(directory, name, call)`` of ``dir/pkg.Name`` whose path ends with a directory of Go
+    files: a Go name qualified by its package's path, not a file path."""
+    match = _GO_QUALIFIED_RE.fullmatch(text.strip())
+    if match is None:
+        return None
+    segments = match.group(1).split("/")
+    directory = next(
+        (joined for start in range(len(segments)) if (joined := "/".join(segments[start:])) in go_dirs), None
+    )
+    return None if directory is None else (directory, match.group(2), match.group(3) is not None)
+
+
+@dataclass(frozen=True)
+class MentionForms:
+    """The symbol mentions a repository's languages add to ``symbol_mention``'s. Where it tracks
+    Rust, ``::`` paths and macros. Where it tracks Go (``go_dirs``, the directories of its Go
+    files), ``dir/pkg.Name``, and no symbol for a Go manifest name, which is a path."""
+
+    rust_paths: bool = False
+    go_dirs: frozenset[str] = frozenset()
+
+    def mention(self, span: str) -> SymbolMention | None:
+        if self.go_dirs:
+            text = span.strip()
+            if text in GO_FILE_NAMES:
+                return None
+            if (qualified := go_qualified(text, self.go_dirs)) is not None:
+                directory, name, call = qualified
+                return SymbolMention(text, f"{directory}.{name}", call, False)
+        return symbol_mention(span, rust_paths=self.rust_paths)
+
+
+NO_FORMS = MentionForms()
 
 
 _AGENT_KIND_WORDS: Mapping[str, str] = MappingProxyType(
