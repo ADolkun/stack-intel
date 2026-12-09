@@ -254,18 +254,28 @@ app = FastAPI()
 """
 
 
-def route_verdicts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, main: str, **package: str) -> dict[str, str]:
-    """The verdicts on ``POST`` and ``DELETE`` under ``/files`` with ``main`` as ``pkg/main.py``, in static mode."""
+FILES_MENTIONS = ("POST /files/upload", "DELETE /files/a.txt")
+
+
+def route_verdicts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    main: str,
+    *,
+    mentions: tuple[str, ...] = FILES_MENTIONS,
+    package: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """The verdicts on ``mentions`` with ``main`` as ``pkg/main.py`` and ``package`` as its other modules,
+    in static mode."""
     hermetic_git(monkeypatch, tmp_path / "home")
     root = tmp_path / "repo"
-    mentions = ["POST /files/upload", "DELETE /files/a.txt"]
     files = {
         ".stack-intel/config.toml": (
             '[docs]\nscope = ["README.md"]\n\n[backend]\nroot = "."\npackage = "pkg"\napp = "pkg.main:app"\n'
         ),
         "pkg/__init__.py": "",
         "pkg/main.py": main,
-        **{f"pkg/{name}.py": text for name, text in package.items()},
+        **{f"pkg/{name}.py": text for name, text in (package or {}).items()},
         "README.md": "".join(f"- `{text}`\n" for text in mentions),
     }
     for rel, text in files.items():
@@ -314,5 +324,61 @@ def test_get_response_set_outside_a_def_in_the_class_leaves_the_mount_opaque(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mount: str, impl: str | None
 ) -> None:
     main = STATIC_CLASSES + HANDLER + mount
-    verdicts = route_verdicts(tmp_path, monkeypatch, main, **({"impl": impl} if impl else {}))
+    verdicts = route_verdicts(tmp_path, monkeypatch, main, package={"impl": impl} if impl else None)
     assert verdicts == {"POST /files/upload": "not_checked", "DELETE /files/a.txt": "not_checked"}
+
+
+def test_get_response_set_on_self_in_a_static_files_subclass_leaves_the_mount_opaque(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mount = (
+        "class G(StaticFiles):\n    def __init__(self, **kwargs):\n        super().__init__(**kwargs)\n"
+        "        self.get_response = handle\napp.mount('/files', G(directory='x'))\n"
+    )
+    verdicts = route_verdicts(tmp_path, monkeypatch, STATIC_CLASSES + HANDLER + mount)
+    assert verdicts == dict.fromkeys(FILES_MENTIONS, "not_checked")
+
+
+def test_a_mixin_that_sets_get_response_on_self_leaves_the_mount_opaque(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mount = (
+        "class Mixin:\n    def __init__(self, **kwargs):\n        super().__init__(**kwargs)\n"
+        "        self.get_response = handle\nclass G(Mixin, StaticFiles):\n    pass\n"
+        "app.mount('/files', G(directory='x'))\n"
+    )
+    verdicts = route_verdicts(tmp_path, monkeypatch, STATIC_CLASSES + HANDLER + mount)
+    assert verdicts == dict.fromkeys(FILES_MENTIONS, "not_checked")
+
+
+MIDDLEWARE = """\
+class Timing:
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        return self.get_response(request)
+"""
+SPA = """\
+from fastapi import FastAPI
+from starlette.staticfiles import StaticFiles
+
+app = FastAPI()
+
+
+@app.get("/api/items")
+def items():
+    return []
+
+
+app.mount("/", StaticFiles(directory="public", html=True))
+"""
+
+
+@pytest.mark.parametrize("middleware", [{}, {"timing": MIDDLEWARE}], ids=["alone", "with-middleware"])
+def test_middleware_that_keeps_get_response_on_self_leaves_a_root_static_mount_failing_other_methods(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, middleware: dict[str, str]
+) -> None:
+    mentions = ("DELETE /api/nope", "POST /api/items")
+    verdicts = route_verdicts(tmp_path, monkeypatch, SPA, mentions=mentions, package=middleware)
+    assert verdicts == {"DELETE /api/nope": "missing", "POST /api/items": "method_differs"}

@@ -4025,23 +4025,33 @@ _STATIC_FILES_DISPATCH = frozenset({"__call__", "get_response"})
 
 
 def _binds_dispatch(node: ast.AST) -> bool:
-    """Whether ``node``, inside a class body, binds ``__call__`` or ``get_response``: a ``def``, an
-    assignment to the name, or an import under that name."""
+    """Whether ``node``, inside a class body or its methods, binds ``__call__`` or ``get_response``: a
+    ``def``, an assignment to the name or to the attribute (``self.get_response = f``), or an import
+    under that name."""
     if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
         return node.name in _STATIC_FILES_DISPATCH
     if isinstance(node, ast.Import | ast.ImportFrom):
         return any((alias.asname or alias.name.partition(".")[0]) in _STATIC_FILES_DISPATCH for alias in node.names)
+    if isinstance(node, ast.Attribute):
+        return isinstance(node.ctx, ast.Store | ast.Del) and node.attr in _STATIC_FILES_DISPATCH
     return (
         isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del) and node.id in _STATIC_FILES_DISPATCH
     )
 
 
 def _sets_dispatch_attribute(tree: ast.AST) -> bool:
-    """Whether a module assigns or deletes the attribute ``__call__`` or ``get_response`` of anything
-    (``G.get_response = f``, ``files.get_response = f``), or names either in a ``setattr`` call."""
+    """Whether a module assigns or deletes the attribute ``__call__`` or ``get_response`` of something
+    other than ``self`` or ``cls`` (``G.get_response = f``, ``files.get_response = f``), or names either
+    in a ``setattr`` call. Through ``self`` or ``cls`` only a class that is, or mixes into, a StaticFiles
+    subclass can override it, and ``_is_static_files_class`` reads those bodies, so middleware that keeps
+    ``self.get_response = get_response`` overrides nothing."""
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute):
-            if isinstance(node.ctx, ast.Store | ast.Del) and node.attr in _STATIC_FILES_DISPATCH:
+            if (
+                isinstance(node.ctx, ast.Store | ast.Del)
+                and node.attr in _STATIC_FILES_DISPATCH
+                and not (isinstance(node.value, ast.Name) and node.value.id in ("self", "cls"))
+            ):
                 return True
         elif isinstance(node, ast.Call):
             func = node.func
