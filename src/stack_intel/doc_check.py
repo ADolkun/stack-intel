@@ -27,8 +27,9 @@ Exit codes:
 - 1: findings;
 - 2: the check could not run (interpreter older than the backend's, a git
   failure, a config error, an analyzer error, nothing to check) or the
-  report is incomplete (a diagnostic: a file could not be read, decoded or
-  parsed; or, for the full check of an app with ``source = "capture"``, the
+  report is incomplete (a diagnostic: a file could not be read, a doc or a
+  backend file could not be decoded or parsed; a code file the docs check
+  reads leniently is a limitation instead; or, for the full check of an app with ``source = "capture"``, the
   route table is missing or git does not track it), whether or not there are
   findings, because an incomplete report can hide findings.
 

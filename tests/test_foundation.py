@@ -469,6 +469,8 @@ EXPECTED_LIMITATIONS = {
     "conditional_import",
     "unresolved_lazy_modules",
     "submodule_missing",
+    "unparsable_code_file",
+    "undecodable_code_file",
     "frontend_definitions_unavailable",
     "frontend_pages_unavailable",
     "frontend_provisioning",

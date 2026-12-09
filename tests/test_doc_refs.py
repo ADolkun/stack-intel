@@ -19,7 +19,7 @@ from doc_config import FAKE_ROOT, LAYOUT, config_text, doc_config
 from fake_repo_files import FakeRepoFiles
 from fixture_repo import hermetic_git
 
-from stack_intel import code_paths, doc_presenters, doc_queries, doc_refs
+from stack_intel import code_paths, doc_presenters, doc_queries, doc_refs, problems
 from stack_intel.code_paths import FileStamp
 from stack_intel.config import CONFIG_REL, NotConfigured, load_config, parse_config
 from stack_intel.doc_refs import DocIndex, Reference
@@ -2535,14 +2535,130 @@ def test_undecodable_doc_is_a_diagnostic(tmp_path: Path) -> None:
     assert report.docs["docs/bad.md"].references == ()
 
 
-def test_a_code_file_that_does_not_parse_is_one_diagnostic_on_every_report(tmp_path: Path) -> None:
+def test_a_code_file_that_does_not_parse_is_one_limitation_on_every_report(tmp_path: Path) -> None:
     # The words are prefetched on threads; their problems still reach each report once.
     files = {**BASE_FILES, "backend/broken.py": "def (\n", "docs/a.md": "`_gone()`\n"}
     repo = make_repo(tmp_path / "repo", files)
     index = DocIndex(repo.repo_root, clock=lambda: 2**62)
     for _ in range(2):
         report = index.report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
-        assert [(p.kind, p.file) for p in report.diagnostics] == [("parse_failed", "backend/broken.py")]
+        assert report.complete
+        assert [(p.kind, p.file) for p in report.limitations] == [("unparsable_code_file", "backend/broken.py")]
+
+
+# ── Code files that cannot be parsed or decoded ──────────────────────────
+
+# Neither parses: a template that only looks like Python, and a file with a syntax error.
+_BROKEN_FILES: dict[str, str] = {
+    "backend/broken.py": "class Box:\n    class InnerThing:\n        pass\n\ndef only_in_broken(:\n",
+    "backend/pkg/__init__.py": "{% for name in names %}\nfrom .{{ name }} import *\n{% endfor %}\n",
+}
+
+
+def _broken_report(tmp_path: Path, doc: str, files: Mapping[str, str] = _BROKEN_FILES, **kw: Any) -> doc_refs.DocReport:
+    repo = make_repo(tmp_path / "repo", {**BASE_FILES, **files, "docs/a.md": doc})
+    return DocIndex(repo.repo_root).report(repo, ROUTES, [], [], SYMBOLS, True, doc_config(), **kw)
+
+
+def _statuses(report: doc_refs.DocReport) -> dict[str, tuple[str, str | None]]:
+    return {ref.text: (ref.status, ref.detail) for ref in refs(report, kind="symbol")}
+
+
+def test_a_name_only_an_unparsable_file_uses_is_not_checked(tmp_path: Path) -> None:
+    report = _broken_report(tmp_path, "`only_in_broken()` and `approve()`\n")
+    assert report.complete
+    assert _statuses(report) == {
+        "only_in_broken()": (
+            "not_checked",
+            "used only in backend/broken.py, which could not be parsed, so its words are read from plain text",
+        ),
+        "approve()": ("ok", "defined in the symbol index"),
+    }
+
+
+def test_a_name_an_unparsable_file_may_define_is_not_missing(tmp_path: Path) -> None:
+    doc = "`Box.InnerThing`, `pkg.ExportedThing` and `TotallyGone`\n"
+    unbroken = _broken_report(tmp_path / "unbroken", doc, {"backend/pkg/__init__.py": ""})
+    assert {status for status, _ in _statuses(unbroken).values()} == {"missing"}
+    report = _broken_report(tmp_path, doc)
+    assert report.complete
+    assert _statuses(report) == {
+        "Box.InnerThing": (
+            "not_checked",
+            "backend/broken.py could not be parsed, so whether it defines InnerThing is not known",
+        ),
+        "pkg.ExportedThing": (
+            "not_checked",
+            "backend/pkg/__init__.py could not be parsed, so what it binds is not known",
+        ),
+        "TotallyGone": ("missing", "no definition in the symbol index and no use in tracked code"),
+    }
+    assert [f.text for f in report.findings() if f.kind == "symbol"] == ["TotallyGone"]
+
+
+def test_a_name_a_parsed_file_also_uses_stays_ok(tmp_path: Path) -> None:
+    files = {**_BROKEN_FILES, "backend/uses.py": "from broken import Box\nkind = Box.InnerThing\nonly_in_broken = 1\n"}
+    report = _broken_report(tmp_path, "`Box.InnerThing` and `only_in_broken`\n", files)
+    assert {text: status for text, (status, _) in _statuses(report).items()} == {
+        "Box.InnerThing": "ok",
+        "only_in_broken": "ok",
+    }
+
+
+def test_a_code_file_that_does_not_decode_is_read_lossily_and_stays_complete(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo", {**BASE_FILES, "tests/latin.py": "", "docs/a.md": "`latin_helper()`\n"})
+    (repo.repo_root / "tests/latin.py").write_bytes(b"def latin_helper():\n    return '\xe9t\xe9'\n")
+    report = DocIndex(repo.repo_root).report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
+    assert report.complete
+    assert [(p.kind, p.file) for p in report.limitations] == [("undecodable_code_file", "tests/latin.py")]
+    assert _statuses(report) == {
+        "latin_helper()": (
+            "not_checked",
+            "used only in tests/latin.py, which could not be decoded, so its words are read from a lossy decode",
+        )
+    }
+
+
+def test_each_unparsable_file_is_one_line_whoever_reads_it(tmp_path: Path) -> None:
+    # The words, the package bindings and the symbol index each find `pkg/__init__.py` broken.
+    index_problems = [
+        problems.diagnostic("parse_failed", stage="symbol resolve", step="parse file", file=rel, exc=SyntaxError("x"))
+        for rel in _BROKEN_FILES
+    ]
+    report = _broken_report(tmp_path, "`TotallyGone`\n", index_problems=index_problems)
+    assert report.complete
+    expected = [("unparsable_code_file", "backend/broken.py"), ("unparsable_code_file", "backend/pkg/__init__.py")]
+    assert sorted((p.kind, p.file) for p in report.limitations) == expected
+    result = doc_queries.doc_check(report)
+    assert (result.complete, sorted((lim["kind"], lim["file"]) for lim in result.limitations)) == (True, expected)
+    _, notes = doc_presenters.doc_check_lines(result)
+    assert "\n".join(notes).count("[unparsable_code_file]") == 2
+
+
+def test_a_symbol_index_failure_of_a_file_the_words_parse_stays_a_diagnostic(tmp_path: Path) -> None:
+    failed = problems.diagnostic(
+        "parse_failed", stage="symbol resolve", step="parse file", file="backend/util.py", exc=SyntaxError("x")
+    )
+    report = _broken_report(tmp_path, "`TotallyGone`\n", index_problems=[failed])
+    assert not report.complete
+    assert [(p.kind, p.file) for p in report.diagnostics] == [("parse_failed", "backend/util.py")]
+
+
+def test_a_code_file_that_cannot_be_read_still_makes_the_report_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = make_repo(tmp_path / "repo", {**BASE_FILES, **_BROKEN_FILES, "docs/a.md": "`TotallyGone`\n"})
+    real = code_paths.read_file_bytes
+
+    def read(path: Path) -> bytes:
+        if path.relative_to(repo.repo_root).as_posix() == "backend/util.py":
+            raise PermissionError("denied")
+        return real(path)
+
+    monkeypatch.setattr(code_paths, "read_file_bytes", read)
+    report = DocIndex(repo.repo_root).report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
+    assert not report.complete
+    assert [(p.kind, p.file) for p in report.diagnostics] == [("read_failed", "backend/util.py")]
 
 
 # ── Checkouts: qualified names and paths written from elsewhere ──────────

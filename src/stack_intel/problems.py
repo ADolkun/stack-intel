@@ -127,6 +127,14 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "the name they bind)"
     ),
     "submodule_missing": "a git submodule is not checked out, so documentation references into it are not checked",
+    "unparsable_code_file": (
+        "the docs check could not parse a code file, so it sees none of its definitions and reads its words as plain "
+        "text; a name only that file holds is not checked"
+    ),
+    "undecodable_code_file": (
+        "the docs check could not decode a code file, so it sees none of its definitions and reads its words from a "
+        "lossy decode; a name only that file holds is not checked"
+    ),
     "frontend_definitions_unavailable": (
         "the JavaScript runtime (Node.js or Bun) or TypeScript is unavailable, so the docs check has no frontend "
         "definition locations; "

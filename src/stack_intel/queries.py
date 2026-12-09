@@ -171,7 +171,14 @@ RELEVANT_KINDS: Mapping[str, frozenset[str]] = {
     "not_configured": frozenset({ROUTE_LIST, ROUTE_MISSING, SYMBOL, DOCS}),
     "frontend_provisioning": _FRONTEND,
     **dict.fromkeys(
-        ("frontend_definitions_unavailable", "frontend_pages_unavailable", "submodule_missing"), frozenset({DOCS})
+        (
+            "frontend_definitions_unavailable",
+            "frontend_pages_unavailable",
+            "submodule_missing",
+            "unparsable_code_file",
+            "undecodable_code_file",
+        ),
+        frozenset({DOCS}),
     ),
 }
 
