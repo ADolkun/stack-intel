@@ -32,7 +32,7 @@ import re
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import takewhile
-from typing import Literal
+from typing import Literal, get_args
 
 from stack_intel.cargo_manifest import is_cargo_file
 from stack_intel.doc_rules import is_placeholder_path
@@ -74,6 +74,9 @@ class CommandMention:
     and ``workspaces`` its ``--workspaces`` flag. ``args``: the words after a
     cargo subcommand, which an alias's expansion runs with, or the words before
     a just recipe word. ``followed``: more just recipe words come after it.
+    ``carried``: the directories an earlier shell fence of the doc may have left
+    the reader in (``UNKNOWN_DIR`` for one the check cannot follow), where a
+    command of a later fence may run instead.
     """
 
     runner: Runner
@@ -89,6 +92,7 @@ class CommandMention:
     workspaces: bool = False
     args: tuple[str, ...] = ()
     followed: bool = False
+    carried: tuple[str, ...] = ()
 
 
 _QUOTES = "\"'"
@@ -165,7 +169,15 @@ def _repo_dir(raw: str) -> str | None:
 
 
 def _join_dir(cwd: str | None, raw: str) -> str:
-    """The directory ``raw`` names from ``cwd`` (None: wherever the reader is)."""
+    """The directory ``raw`` names from ``cwd`` (None: wherever the reader is). A ``..`` climbs
+    from a known ``cwd`` (``cd web && cd ..``), never above the repository root."""
+    parts = posixpath.normpath(raw).split("/")
+    ups = sum(1 for _ in takewhile(lambda part: part == "..", parts))
+    if ups and cwd and cwd != _LOST:
+        base = cwd.split("/")
+        if ups > len(base):
+            return _LOST
+        cwd, raw = "/".join(base[:-ups]), "/".join(parts[ups:]) or "."
     inner = _repo_dir(raw)
     if inner is None or cwd == _LOST:
         return _LOST
@@ -269,7 +281,8 @@ def _closing(line: str, index: int) -> int:
 @dataclass
 class _LineState:
     """What a line's commands change for the commands after them: the
-    directory (None: the reader's own), the variables exported (with their
+    directory (None: the reader's own; ``_commands`` leaves the line's last
+    one there), the variables exported (with their
     values, None when not set on the line), whether the line changed
     directory at all, and how many ``if``, ``for``, ``while``, ``until``, ``case`` or ``select``
     commands are open, where a ``cd`` may or may not run."""
@@ -320,6 +333,34 @@ def subcommand(head: str, args: Sequence[str]) -> str | None:
 # The runners whose definition files the tracked program a doc runs may write, from the path as
 # the doc writes it and the doc's directory (``LocalPrograms.runners``).
 ProgramWrites = Callable[[str], frozenset[Runner]]
+ALL_RUNNERS: frozenset[Runner] = frozenset(get_args(Runner))
+# Generators that write the make files of the directory they run in and below it, from templates
+# whose names do not say so (autoconf's `configure` and `config.status`, Qt's `qmake`).
+_CONFIGURERS = frozenset({"configure", "config.status", "qmake"})
+
+
+def _head_index(words: Sequence[str]) -> int | None:
+    """The index of the word a command runs, past assignments, wrappers and the keywords that open
+    or continue a compound command; None when the command is only those."""
+    index = 0
+    while index < len(words) and (
+        _ASSIGNMENT_RE.match(words[index])
+        or words[index] in _WRAPPERS
+        or words[index] in _COMPOUND_PREFIXES
+        or words[index] in ("{", "if", "while", "until")
+    ):
+        index += 1
+    return index if index < len(words) else None
+
+
+def _configures(head: str, args: Sequence[str]) -> bool:
+    return posixpath.basename(_local_program(head, args) or head) in _CONFIGURERS
+
+
+def _written_as_code(line: str) -> bool:
+    """A line written as code, a call (``f(x)``) or an assignment (``x = y``), not a command."""
+    words = [item[0] for item in _scan(line) if not isinstance(item, str)]
+    return _CALL_RE.search(line) is not None or words[1:2] in (["="], [":="], ["+="], ["=="])
 
 
 class Creations:
@@ -336,8 +377,10 @@ class Creations:
     naming the file (``cp``, ``sed -i``, a redirect, ``npm pkg set``, ``just
     --init``), a tree copied where the command runs, a generator that writes a
     Makefile in place (``perl Makefile.PL``, ``cmake .``), a git command that
-    brings in other content, or a tracked program whose text names the file
-    (``programs``)."""
+    brings in other content, a configure-style generator run there (``./configure``, ``qmake``),
+    or a tracked program the program rules make a writer (``programs``). A one-word span naming such
+    a program (Run `./bootstrap.sh` first.) counts too, up to the end of its section
+    (``add_program_span``)."""
 
     def __init__(self, programs: ProgramWrites | None = None) -> None:
         self._paths: set[str] = set()
@@ -346,8 +389,12 @@ class Creations:
         self._programs = programs
         self._defined: set[Runner] = set()
         self._any_definitions = False
-        # Directories a tree was copied into: any definition file there may be new.
-        self._trees: set[str] = set()
+        # Directories files were written into without names, with the runner whose files they may
+        # be (None: any runner's).
+        self._trees: set[tuple[str, Runner | None]] = set()
+        # The runners a program named in a span may write files of, until the line its section ends
+        # (None: the doc's end).
+        self._spans: list[tuple[int | None, frozenset[Runner]]] = []
         self._in_command = False
 
     def makes_definitions(self, runner: Runner, directory: str | None = None) -> bool:
@@ -357,8 +404,12 @@ class Creations:
         ``missing``, so nothing is lost there."""
         if self._any_definitions or runner in self._defined:
             return True
+        if any(runner in runners for _, runners in self._spans):
+            return True
+        where = directory or ""
         if any(
-            tree == "" or (directory or "") == tree or (directory or "").startswith(tree + "/") for tree in self._trees
+            (only is None or only == runner) and (tree == "" or where == tree or where.startswith(tree + "/"))
+            for tree, only in self._trees
         ):
             return True
         named = {"just": is_just_file, "task": is_taskfile_name}.get(runner)
@@ -372,9 +423,7 @@ class Creations:
     def add(self, line: str, *, command: bool = True) -> None:
         """Read ``line``; ``command``: the doc runs it as a command, so what it writes counts for
         the definition files too, unless it is written as code (a call, an assignment)."""
-        words = [item[0] for item in _scan(line) if not isinstance(item, str)]
-        code = _CALL_RE.search(line) is not None or words[1:2] in (["="], [":="], ["+="], ["=="])
-        self._in_command = command and not code
+        self._in_command = command and not _written_as_code(line)
         words: list[str] = []
         redirected = False
         for item in [*_scan(line), ";"]:
@@ -401,21 +450,44 @@ class Creations:
     def add_path(self, path: str) -> None:
         self._write(path.removeprefix("./"))
 
+    def add_program_span(self, program: str, until: int | None) -> None:
+        """A one-word span naming a program (``./bootstrap.sh``): a writer, by the program rules, for
+        the mentions read before line ``until``. Only a shell script's name counts, since a span
+        naming a doc or a source file (``docs/build.md``) is a path, not a step to run."""
+        if (
+            self._programs is not None
+            and _local_program(program, ()) is not None
+            and posixpath.splitext(program)[1] in _SCRIPT_SUFFIXES
+        ):
+            runners = self._programs(program)
+            if runners:
+                self._spans.append((until, runners))
+
+    def reach(self, line: int) -> None:
+        """The doc is read up to ``line``: span writers whose section ended before it no longer count."""
+        self._spans = [(until, runners) for until, runners in self._spans if until is None or line < until]
+
+    def ran(self, words: Sequence[str], cwd: str | None) -> None:
+        """A command the doc runs, in ``cwd`` (as ``_Command.cwd``): a configure-style generator
+        writes the make files there and below."""
+        index = _head_index(words)
+        if index is None:
+            return
+        args = [_unquote(word) for word in words[index + 1 :]]
+        if _configures(_unquote(words[index]), args):
+            if cwd == _LOST:
+                self._defined.add("make")
+            else:
+                self._trees.add((cwd or "", "make"))
+
     def _write(self, path: str) -> None:
         self._paths.add(path)
         if self._in_command:
             self._defined.update(_definition_runners(path))
 
     def _command(self, words: list[str]) -> None:
-        index = 0
-        while index < len(words) and (
-            _ASSIGNMENT_RE.match(words[index])
-            or words[index] in _WRAPPERS
-            or words[index] in _COMPOUND_PREFIXES
-            or words[index] in ("{", "if", "while", "until")
-        ):
-            index += 1
-        if index >= len(words):
+        index = _head_index(words)
+        if index is None:
             return
         head, args = words[index], words[index + 1 :]
         operands = [arg for arg in args if not arg.startswith("-")]
@@ -473,7 +545,7 @@ class Creations:
         tree = recursive or any(source.endswith("/") or any(ch in source for ch in "*?[") for source in sources)
         if self._in_command and tree and len(operands) >= 2:
             target = posixpath.normpath(operands[-1])
-            self._trees.add("" if target == "." else target)
+            self._trees.add(("" if target == "." else target, None))
         if len(operands) >= 2:
             *sources, target = operands
             self._write(target)
@@ -622,12 +694,161 @@ _PROGRAM_DEPTH = 4
 _PROGRAM_FILES = 64
 
 
+_EXPANSION_CHARS = "$`*?["
+_GLOB_CHARS = "*?["
+_TREE_COPIERS = frozenset({"cp", "mv", "rsync", "ln", "install", "ditto"})
+_TARS = frozenset({"tar", "bsdtar"})
+_FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+
+
+def _last_part(path: str) -> str:
+    """What follows the last ``/`` of ``path`` outside a ``$(…)``, ``${…}`` or backticks, after
+    trailing slashes: the name a write lands at, or the directory it lands in."""
+    path = path.rstrip("/")
+    depth = 0
+    cut = 0
+    ticked = False
+    for index, char in enumerate(path):
+        if char == "`":
+            ticked = not ticked
+        elif char in "({" and path[index - 1 : index] == "$":
+            depth += 1
+        elif char in ")}" and depth:
+            depth -= 1
+        elif char == "/" and not depth and not ticked:
+            cut = index + 1
+    return path[cut:]
+
+
+def _expands(part: str) -> bool:
+    return any(char in part for char in _EXPANSION_CHARS)
+
+
+def _lands_here(destination: str) -> bool:
+    """A write into ``destination`` may land in the directory the program runs in, or one it climbed
+    to: its last part is ``.``, ``..`` or an expansion. ``build/`` or ``/usr/local/bin`` is another
+    named directory."""
+    last = _last_part(destination)
+    return last in ("", ".", "..") or _expands(last)
+
+
+def _option(args: Sequence[str], short: str, long: str | None = None) -> str | None:
+    """The value of a ``-X value``, ``-Xvalue``, ``--long value`` or ``--long=value`` option."""
+    for index, arg in enumerate(args):
+        following = "".join(args[index + 1 : index + 2])
+        if arg == short or (long is not None and arg == long):
+            return following
+        if long is not None and arg.startswith(long + "="):
+            return arg[len(long) + 1 :]
+        if arg.startswith(short) and len(arg) > len(short) and not arg.startswith("--"):
+            return arg[len(short) :]
+    return None
+
+
+def _extracts_here(head: str, args: Sequence[str]) -> bool:
+    """An archive extraction (``tar x``, ``unzip``, ``bsdtar -x``, ``cpio -i``, ``7z x``) whose
+    files may land where the program runs: no output directory, or one ``_lands_here`` accepts."""
+    clusters = [arg[1:] for arg in args if arg.startswith("-") and not arg.startswith("--")]
+    if head in _TARS:
+        old_style = head == "tar" and bool(args) and not args[0].startswith("-") and "x" in args[0]
+        if not (old_style or any("x" in cluster for cluster in clusters) or {"--extract", "--get"} & set(args)):
+            return False
+        into = _option(args, "-C", "--directory")
+    elif head == "unzip":
+        into = _option(args, "-d")
+    elif head == "cpio":
+        if not (any("i" in cluster for cluster in clusters) or "--extract" in args):
+            return False
+        into = _option(args, "-D", "--directory")
+    elif head == "7z":
+        if [arg for arg in args if not arg.startswith("-")][:1] != ["x"]:
+            return False
+        into = _option(args, "-o")
+    else:
+        return False
+    return into is None or _lands_here(into)
+
+
+def _copies_tree_here(head: str, args: Sequence[str]) -> bool:
+    """A copy, move or link that brings files it does not name (a glob, a source ending in ``/.``,
+    a recursive copy) into a directory ``_lands_here`` accepts."""
+    operands = [arg for arg in args if not arg.startswith("-")]
+    if not operands:
+        return False
+    sources, destination = (operands[:-1], operands[-1]) if len(operands) >= 2 else (operands, ".")
+    recursive = head == "ditto" or any(
+        arg in ("--recursive", "--archive") or (not arg.startswith("--") and set(arg[1:]) & set("rRa"))
+        for arg in args
+        if arg.startswith("-")
+    )
+    unnamed = recursive or any(
+        any(char in source for char in _GLOB_CHARS) or source.rstrip("/").endswith("/.") for source in sources
+    )
+    return unnamed and _lands_here(destination)
+
+
+def _script_writes(text: str) -> frozenset[Runner]:
+    """The runners whose definition files a shell script's commands may write without naming them:
+    every runner's for a write that may land where it runs (``_extracts_here``,
+    ``_copies_tree_here``, a redirect or ``tee`` to an expanded name, ``find -exec``, ``xargs``,
+    ``eval``), make's for a configure-style generator."""
+    out: set[Runner] = set()
+    for _, line, _ in _joined(text.splitlines()):
+        words: list[str] = []
+        redirected = False
+        for item in [*_scan(line), ";"]:
+            if isinstance(item, str):
+                if redirected and item == "`":
+                    return ALL_RUNNERS
+                out |= _command_writes(words)
+                if ALL_RUNNERS <= out:
+                    return ALL_RUNNERS
+                words, redirected = [], False
+                continue
+            word = item[0]
+            if redirected:
+                if _expands(_last_part(word)):
+                    return ALL_RUNNERS
+                redirected = False
+                continue
+            redirect = _OUTPUT_REDIRECT_RE.match(word)
+            if redirect is None:
+                words.append(word)
+                continue
+            target = word[redirect.end() :]
+            if not target:
+                redirected = True
+            elif not target.startswith("&") and _expands(_last_part(target)):
+                return ALL_RUNNERS
+    return frozenset(out)
+
+
+def _command_writes(words: Sequence[str]) -> frozenset[Runner]:
+    index = _head_index(words)
+    if index is None:
+        return frozenset()
+    head, args = _unquote(words[index]), [_unquote(word) for word in words[index + 1 :]]
+    if _configures(head, args):
+        return frozenset({"make"})
+    if (
+        head in ("eval", "xargs")
+        or (head == "find" and _FIND_RUNS & set(args))
+        or (head == "tee" and any(_expands(_last_part(arg)) for arg in args if not arg.startswith("-")))
+        or _extracts_here(head, args)
+        or (head in _TREE_COPIERS and _copies_tree_here(head, args))
+    ):
+        return ALL_RUNNERS
+    return frozenset()
+
+
 class LocalPrograms:
     """Which runners' definition files a tracked program of the repository may write: those whose
-    file its text names (``Makefile``, ``package.json``), in it or in the tracked shell scripts it
-    names, followed ``_PROGRAM_DEPTH`` deep. An untracked program (a built binary, a generated
-    script) is no writer: what it writes is untracked too, where a name is already unproven.
-    ``read`` gives a tracked file's text, None when it is not text."""
+    file its text names (``Makefile``, ``package.json``), every runner's when its commands write
+    files without naming them (``_script_writes``), and make's for a configure-style generator, in
+    it or in the tracked shell scripts it names, followed ``_PROGRAM_DEPTH`` deep. An untracked
+    program (a built binary, a generated script) is no writer: what it writes is untracked too,
+    where a name is already unproven. ``read`` gives a tracked file's text, None when it is not
+    text."""
 
     def __init__(self, tracked: Collection[str], read: Callable[[str], str | None]) -> None:
         self._tracked = frozenset(tracked)
@@ -666,7 +887,7 @@ class LocalPrograms:
         return list(dict.fromkeys(found))
 
     def _follow(self, start: str) -> frozenset[Runner]:
-        out: set[Runner] = set()
+        out: set[Runner] = {"make"} if posixpath.basename(start) in _CONFIGURERS else set()
         seen = {start}
         queue = [(start, 0)]
         while queue and len(seen) <= _PROGRAM_FILES:
@@ -674,6 +895,7 @@ class LocalPrograms:
             text = self._read(path)
             if text is None:
                 continue
+            out |= _script_writes(text)
             for word in dict.fromkeys(_PROGRAM_WORD_RE.findall(text)):
                 out.update(_definition_runners(word))
                 if depth + 1 >= _PROGRAM_DEPTH or posixpath.splitext(word)[1] not in _SCRIPT_SUFFIXES:
@@ -765,6 +987,7 @@ def _commands(line: str, state: _LineState) -> Iterator[_Command]:
     # A subshell still open at the end of the line (`(cd web &&`, the rest on
     # the next line) leaves the later lines where they cannot be told.
     state.moved = state.moved or any(moved_in)
+    state.cwd = _LOST if any(moved_in) else cwd
 
 
 def _directory_change(words: Sequence[str]) -> Literal["plain", "other"] | None:
@@ -2163,9 +2386,12 @@ def _line_mentions(
     """Each mention with the position in ``line`` where its command word starts. ``runs``: the doc
     runs the line as a command (``Creations.add``)."""
     out: list[tuple[int, CommandMention]] = []
+    runs = runs and not _written_as_code(line)
     if created is not None:
         created.add(line, command=runs)
     for command in _commands(line, state):
+        if created is not None and runs:
+            created.ran(command.words, command.cwd)
         found = _runner_at(command.words)
         if found is None:
             continue
@@ -2261,8 +2487,74 @@ def _joined(lines: Sequence[str], *, prompted: bool = False) -> Iterator[tuple[i
         yield start, _end_of_input(line), breaks
 
 
+# git clone options that take the next word as their value.
+_CLONE_VALUED = frozenset(
+    "-b --branch -o --origin -c --config -u --upload-pack -j --jobs --depth --reference --reference-if-able "
+    "--separate-git-dir --template --shallow-since --shallow-exclude --filter --server-option --bundle-uri".split()
+)
+
+
+def _cloned(command: _Command) -> str | None:
+    """The directory a ``git clone`` makes, from where the doc runs it; None for another command or
+    a directory the check cannot place."""
+    words = [_unquote(word) for word in command.words]
+    index = _head_index(words)
+    if index is None or words[index] != "git":
+        return None
+    args = words[index + 1 :]
+    at = 0
+    while at < len(args) and args[at].startswith("-"):
+        at += 2 if args[at] in ("-C", "-c") else 1
+    if args[at : at + 1] != ["clone"]:
+        return None
+    rest = args[at + 1 :]
+    operands: list[str] = []
+    at = 0
+    while at < len(rest):
+        if rest[at] in _CLONE_VALUED:
+            at += 2
+            continue
+        if not rest[at].startswith("-"):
+            operands.append(rest[at])
+        at += 1
+    if not operands:
+        return None
+    name = operands[1] if len(operands) > 1 else re.split(r"[/:]", operands[0].rstrip("/"))[-1].removesuffix(".git")
+    directory = _join_dir(command.cwd, name) if name else _LOST
+    return None if directory == _LOST else directory
+
+
+class FenceDirectories:
+    """Where the shell fences of a doc read so far may leave the reader: every directory one of them
+    ended in other than the one it started in (``places``, ``UNKNOWN_DIR`` for one the check
+    cannot follow), read in order from the doc's start. A ``cd`` into the directory a ``git clone``
+    of the doc made is the repository root again: the clone is the repository the doc describes."""
+
+    def __init__(self) -> None:
+        self.places: tuple[str, ...] = ()
+        self.where: str | None = None
+        self._clones: set[str] = set()
+
+    def leave(self, end: str | None, clones: Collection[str]) -> None:
+        """A fence that started at ``where`` ended at ``end``, after cloning into ``clones``."""
+        self._clones.update(clones)
+        if end not in (None, _LOST):
+            for clone in sorted(self._clones, key=len, reverse=True):
+                if end == clone or end.startswith(clone + "/"):
+                    end = end[len(clone) + 1 :]
+                    break
+        end = end or None
+        if end != self.where and end is not None and end not in self.places:
+            self.places = (*self.places, end)
+        self.where = end
+
+
 def fence_command_mentions(
-    lines: Sequence[str], created: Creations | None = None, *, labeled: bool = True
+    lines: Sequence[str],
+    created: Creations | None = None,
+    *,
+    labeled: bool = True,
+    directories: FenceDirectories | None = None,
 ) -> list[tuple[int, CommandMention]]:
     """Every script, target or task the lines of a shell fence run, as
     ``(line offset, mention)``. Where any line starts with a ``$`` or ``%``
@@ -2271,7 +2563,9 @@ def fence_command_mentions(
     the reader cannot tell. ``created`` is as for ``command_mentions``.
     ``labeled``: the fence names a shell; an unlabeled one may hold prose, so
     there a ``just`` or ``task`` line is unproven unless the fence reads as a
-    list of commands."""
+    list of commands. ``directories``: where the doc's earlier fences may have
+    left the reader, which each mention carries, and which takes where this
+    fence ends."""
     prompt = _PROMPT_RE
     prompted = any(prompt.match(line) for line in lines)
     prose = not labeled and not prompted and not _command_list(lines)
@@ -2281,6 +2575,9 @@ def fence_command_mentions(
     moved = False
     compound = 0
     heredocs: list[str] = []
+    carried = directories.places if directories is not None else ()
+    where = directories.where if directories is not None else None
+    clones: list[str] = []
     for offset, line, breaks in joined:
         if heredocs:
             if line.strip() == heredocs[0]:
@@ -2298,8 +2595,20 @@ def fence_command_mentions(
             (offset + bisect.bisect_right(breaks, position), _in_prose(mention) if prose else mention)
             for position, mention in _line_mentions(line, state, fence=not prompted, created=created, runs=not prose)
         )
+        if directories is not None and not prose and (state.moved or "clone" in line):
+            # Read again from where the doc's reader is, which the line's mentions do not use.
+            track = _LineState(cwd=where, compound=compound)
+            clones.extend(clone for command in _commands(line, track) if (clone := _cloned(command)) is not None)
+            where = track.cwd
         moved = moved or state.moved
         compound = state.compound
+    if directories is not None:
+        directories.leave(where, clones)
+    if carried:
+        out = [
+            (offset, replace(mention, carried=tuple(_join_dir(place, mention.directory or ".") for place in carried)))
+            for offset, mention in out
+        ]
     return out
 
 

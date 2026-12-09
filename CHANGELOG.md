@@ -9,6 +9,11 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 ### Fixed
 
 - `doc-sync --check` without a `DOC` no longer fails on an agent card git does not see; one that is there still fails as `stale` when it differs ([doc-sync](docs/commands.md#doc-sync)).
+- A make, npm, pnpm, yarn, bun, `node --run`, `uv run` or mise name no longer fails as `missing` after four more shell steps that may change what it runs against ([docs check](docs/docs-check.md)). Each moves a would-be `missing` to `not_checked`; no `ok` changes:
+  - A tracked program that writes files without naming them where it may run: an archive extraction (`tar xzf`, `unzip`), a glob, `dir/.` or recursive copy into `.` (`cp ../skel/* .`, `cp -r ../skel/. .`), a redirect to an expanded name (`> ${f}file`), `find … -exec`, `xargs` or `eval`. A copy into another named directory (`cp ../skel/* build/`) still does not count.
+  - `configure`, `config.status` or `qmake` at any path, tracked or generated (`./autogen.sh && ./configure && make y`), for make goals run in its directory or below.
+  - A one-word span naming a tracked program that writes (Run `./bootstrap.sh` first.), for the rest of its section. Any other span still never counts.
+  - A `cd` at the end of one fence carrying into later ones (`cd local`, then `make y` in the next fence): the later failure stands only when it also fails from that directory, and is `not_checked` when that directory is unknown, untracked or outside the repository. A `cd` into the directory a `git clone` made is still the repository root, and `cd web && cd ..` is now followed back to where it started.
 
 ## 0.3.0rc3 - 2026-12-09
 
