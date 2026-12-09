@@ -516,7 +516,7 @@ def definition_names(text: str) -> frozenset[str]:
     """The names ``text`` may bind, read from its tokens without parsing, per logical line: every name in
     the targets of an assignment (left of its last top-level ``=``, not an attribute or a name an
     attribute, call or subscript follows), the name before ``:=``, ``for`` targets, ``global`` and
-    ``nonlocal`` names, ``class``, ``def`` and ``async def`` names, and a name that starts a line before
+    ``nonlocal`` names, ``class``, ``def``, ``async def`` and ``type`` names, and a name that starts a line before
     ``:``. Text that does not tokenize gives every word: the names may be more than the file binds, never
     fewer."""
     try:
@@ -554,6 +554,8 @@ def _bound_in_line(line: Sequence[tokenize.TokenInfo], names: set[str]) -> None:
 
     if is_name(0) and text_at(1) == ":":
         names.add(strings[0])
+    if text_at(0) == "type" and is_name(1):
+        names.add(strings[1])
     if text_at(0) in ("global", "nonlocal"):
         names.update(strings[i] for i in range(1, len(line)) if is_name(i))
     assigned = [i for i, text in enumerate(strings) if text == "=" and kinds[i] == tokenize.OP and depths[i] == 0]
