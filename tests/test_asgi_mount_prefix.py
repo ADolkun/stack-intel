@@ -382,3 +382,52 @@ def test_middleware_that_keeps_get_response_on_self_leaves_a_root_static_mount_f
     mentions = ("DELETE /api/nope", "POST /api/items")
     verdicts = route_verdicts(tmp_path, monkeypatch, SPA, mentions=mentions, package=middleware)
     assert verdicts == {"DELETE /api/nope": "missing", "POST /api/items": "method_differs"}
+
+
+SPA_OVERRIDE = """\
+from fastapi import FastAPI
+from starlette.responses import PlainTextResponse
+from starlette.staticfiles import StaticFiles
+
+app = FastAPI()
+
+
+async def answer(path, scope):
+    return PlainTextResponse("ok")
+
+
+@app.get("/api/items")
+def items():
+    return []
+
+
+"""
+SPA_MENTIONS = ("DELETE /api/nope", "POST /api/items")
+
+
+@pytest.mark.parametrize(
+    "mount",
+    [
+        "def install(self):\n    self.get_response = answer\n\n\nfiles = StaticFiles(directory='public')\n"
+        "install(files)\napp.mount('/', files)\n",
+        "def _init(self, **kw):\n    StaticFiles.__init__(self, **kw)\n    self.get_response = answer\n\n\n"
+        "class G(StaticFiles):\n    __init__ = _init\n\n\napp.mount('/', G(directory='public'))\n",
+    ],
+    ids=["function-called-on-an-instance", "function-bound-as-a-method"],
+)
+def test_get_response_set_on_self_in_a_function_outside_a_class_leaves_the_mount_opaque(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mount: str
+) -> None:
+    verdicts = route_verdicts(tmp_path, monkeypatch, SPA_OVERRIDE + mount, mentions=SPA_MENTIONS)
+    assert verdicts == dict.fromkeys(SPA_MENTIONS, "not_checked")
+
+
+def test_a_classmethod_of_another_class_that_sets_get_response_on_cls_keeps_the_mount_proven(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mount = (
+        "class Handler:\n    @classmethod\n    def configure(cls):\n        cls.get_response = answer\n\n\n"
+        "app.mount('/', StaticFiles(directory='public', html=True))\n"
+    )
+    verdicts = route_verdicts(tmp_path, monkeypatch, SPA_OVERRIDE + mount, mentions=SPA_MENTIONS)
+    assert verdicts == {"DELETE /api/nope": "missing", "POST /api/items": "method_differs"}

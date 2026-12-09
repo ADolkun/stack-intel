@@ -4040,30 +4040,41 @@ def _binds_dispatch(node: ast.AST) -> bool:
 
 
 def _sets_dispatch_attribute(tree: ast.AST) -> bool:
-    """Whether a module assigns or deletes the attribute ``__call__`` or ``get_response`` of something
-    other than ``self`` or ``cls`` (``G.get_response = f``, ``files.get_response = f``), or names either
-    in a ``setattr`` call. Through ``self`` or ``cls`` only a class that is, or mixes into, a StaticFiles
-    subclass can override it, and ``_is_static_files_class`` reads those bodies, so middleware that keeps
-    ``self.get_response = get_response`` overrides nothing."""
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute):
-            if (
-                isinstance(node.ctx, ast.Store | ast.Del)
-                and node.attr in _STATIC_FILES_DISPATCH
-                and not (isinstance(node.value, ast.Name) and node.value.id in ("self", "cls"))
-            ):
+    """Whether a module assigns or deletes the attribute ``__call__`` or ``get_response`` (``G.get_response
+    = f``, ``files.get_response = f``), or names either as a literal in a ``setattr`` call. A write through
+    ``self`` or ``cls`` in a method, a function defined directly in a class body, is left out: only a class
+    that is, or mixes into, a StaticFiles subclass can override it there, and ``_is_static_files_class``
+    reads those bodies, so middleware that keeps ``self.get_response = get_response`` overrides nothing.
+    The same write in any other function may reach any instance (``install(files)``, ``__init__ = _init``)."""
+
+    def visit(node: ast.AST, in_method: bool) -> bool:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+                if visit(child, isinstance(node, ast.ClassDef) and not isinstance(child, ast.Lambda)):
+                    return True
+                continue
+            if isinstance(child, ast.Attribute):
+                if (
+                    isinstance(child.ctx, ast.Store | ast.Del)
+                    and child.attr in _STATIC_FILES_DISPATCH
+                    and not (in_method and isinstance(child.value, ast.Name) and child.value.id in ("self", "cls"))
+                ):
+                    return True
+            elif isinstance(child, ast.Call):
+                func = child.func
+                name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+                if (
+                    name in ("setattr", "__setattr__")
+                    and len(child.args) >= 2
+                    and isinstance(child.args[1], ast.Constant)
+                    and child.args[1].value in _STATIC_FILES_DISPATCH
+                ):
+                    return True
+            if visit(child, in_method):
                 return True
-        elif isinstance(node, ast.Call):
-            func = node.func
-            name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
-            if (
-                name in ("setattr", "__setattr__")
-                and len(node.args) >= 2
-                and isinstance(node.args[1], ast.Constant)
-                and node.args[1].value in _STATIC_FILES_DISPATCH
-            ):
-                return True
-    return False
+        return False
+
+    return visit(tree, False)
 
 
 def _nested_defs(fn: ast.AST, name: str) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
