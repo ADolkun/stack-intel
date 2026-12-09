@@ -315,7 +315,7 @@ def test_an_expression_too_deep_for_the_parser_leaves_the_place_unread(
     def too_deep(source: str) -> None:
         raise RecursionError("maximum recursion depth exceeded during compilation")
 
-    monkeypatch.setattr(limitation_sites.ast, "parse", too_deep)
+    monkeypatch.setattr(limitation_sites, "parse_python", too_deep)
     write(tmp_path / "app.py", "if FEATURE_X_ENABLED:\n    app.include_router(r)\n")
     assert limitation_sites.read_conditions(tmp_path, [("app.py", 2)]) == {}
 

@@ -1561,6 +1561,28 @@ def test_resolve_reports_deeply_nested_expressions_as_parse_failures(python_repo
     assert (deep.kind, deep.step) == ("parse_failed", "parse file")
 
 
+def test_resolve_does_not_parse_a_python_file_over_the_parse_limit(python_repo: Repo, monkeypatch) -> None:
+    root = python_repo.root / "backend"
+    (root / "ok.py").write_text("def target():\n    pass\n", encoding="utf-8")
+    big = "def target():\n    pass\n" + "X = 1\n" * 50
+    (root / "big.py").write_text(big, encoding="utf-8")
+    monkeypatch.setattr(code_paths, "MAX_PARSE_SIZE", len(big) - 1)
+    result = python_repo.resolve("target", side="backend")
+    assert [c.file for c in result.candidates] == ["backend/ok.py"]
+    [big_problem] = [p for p in result.problems if p.file == "backend/big.py"]
+    assert (big_problem.kind, big_problem.step) == ("parse_failed", "parse file")
+    assert "could not parse file (SourceTooLarge: the source is over the " in big_problem.message
+
+
+@pytest.mark.scaling
+def test_a_module_s_imports_are_collected_in_linear_time() -> None:
+    import scaling_check
+
+    scaling_check.assert_scales_linearly(
+        lambda n: ast.parse("X = 1\n" * n + "import os\n"), symbol_resolve._module_imports, 40_000
+    )
+
+
 def test_resolve_reports_stat_failures(python_repo: Repo, monkeypatch) -> None:
     root = python_repo.root / "backend"
     (root / "ok.py").write_text("def target():\n    pass\n", encoding="utf-8")

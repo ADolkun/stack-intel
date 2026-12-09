@@ -40,6 +40,7 @@ from typing import Any, NamedTuple
 from urllib.parse import unquote, urlsplit
 
 from stack_intel import nav
+from stack_intel.code_paths import parse_python
 from stack_intel.file_reads import read_regular_text
 from stack_intel.lsp_session import (
     POSITION_ENCODINGS,
@@ -633,7 +634,7 @@ def _group_lines(source: str, leaf: str, line: int) -> set[int]:
     of one block decide; any other function of the name among them means there is no group.
     ``overload`` is the one the module imports from ``typing`` or ``typing_extensions``."""
     try:
-        tree = ast.parse(source)
+        tree = parse_python(source)
     except SyntaxError, ValueError:
         return {line}
     overloads = _overload_names(tree)
@@ -1099,7 +1100,7 @@ def enclosing_definitions(root: Path, sites: Iterable[nav.Site]) -> dict[tuple[s
     for rel, found in by_file.items():
         try:
             text = read_regular_text(root / rel, root, encoding="utf-8-sig")
-            tree = ast.parse(text)
+            tree = parse_python(text)
         except OSError, UnicodeDecodeError, SyntaxError, ValueError, RecursionError, MemoryError:
             continue
         lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")

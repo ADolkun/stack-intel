@@ -141,6 +141,10 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "the docs check could not parse a code file, so it sees none of its definitions and reads its words as plain "
         "text; a name only that file holds is not checked"
     ),
+    "oversized_code_file": (
+        "the docs check did not parse a Python file over its parse limit, so it sees none of its definitions and "
+        "reads its words as plain text; a name only that file holds is not checked"
+    ),
     "undecodable_code_file": (
         "the docs check could not decode a code file, so it sees none of its definitions and reads its words from a "
         "lossy decode; a name only that file holds is not checked"

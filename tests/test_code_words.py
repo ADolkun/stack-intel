@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import random
+import re
 import textwrap
 import time
 
 import pytest
 
+from stack_intel import code_paths
+from stack_intel import code_words as code_words_module
 from stack_intel.code_words import (
     BUILTIN_WORDS,
     C_WORDS,
@@ -148,6 +152,28 @@ def test_python_syntax_error_falls_back_to_plain_words_with_a_limitation() -> No
     )
 
 
+def test_python_over_the_parse_limit_is_read_as_plain_words_with_its_own_limitation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = "def defined_here():\n    pass\n# mentioned_in_comment\n"
+    monkeypatch.setattr(code_paths, "MAX_PARSE_SIZE", len(source) - 1)
+    words, problems = code_words_from_bytes("gen/big_pb2.py", source.encode())
+    assert {"defined_here", "mentioned_in_comment"} <= words.words
+    assert words.top is None
+    (problem,) = problems
+    assert (problem.kind, problem.is_diagnostic, problem.file, problem.line) == (
+        "oversized_code_file",
+        False,
+        "gen/big_pb2.py",
+        None,
+    )
+    assert problem.message.startswith("is over the 5 MiB parse limit for Python, so it is not parsed;")
+    names, problems = package_bindings_from_bytes("gen/__init__.py", source.encode())
+    assert (names, [p.kind for p in problems]) == (frozenset(), ["oversized_code_file"])
+    monkeypatch.setattr(code_paths, "MAX_PARSE_SIZE", len(source))
+    assert python_words("gen/big_pb2.py", source)[1] == []
+
+
 def test_python_bytes_that_do_not_decode_give_the_words_of_a_lossy_decode_with_a_limitation() -> None:
     words, problems = code_words_from_bytes("backend/bad.py", b"latin_name = '\xff'\n")
     assert "latin_name" in words.words
@@ -284,6 +310,36 @@ def test_unterminated_c_comments_and_raw_strings_are_read_in_linear_time(stray: 
         return f"int x{n};\n" + f"{stray} y\n" * n
 
     scaling_check.assert_scales_linearly(make, lambda text: code_words("src/bad.cpp", text), 10000)
+
+
+def test_dotted_texts_are_what_the_plain_patterns_find() -> None:
+    # The linear patterns against the backtracking ones they replaced, on short texts of the characters
+    # that decide a match: letters, digits, `_`, the separators, a non-ASCII letter and a space.
+    plain = {
+        code_words_module._DOTTED_RE: re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+"),
+        code_words_module._RUST_PATH_RE: re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+"),
+    }
+    rng = random.Random(7)
+    for _ in range(20_000):
+        text = "".join(rng.choice("aZ_09.: \u00e9") for _ in range(rng.randint(0, 12)))
+        for linear, backtracking in plain.items():
+            assert linear.findall(text) == backtracking.findall(text), text
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize(
+    ("rel", "make"),
+    [
+        ("conf/blob.txt", lambda n: "data = " + "A1" * n + "\n"),
+        ("backend/blob.py", lambda n: 'DATA = "' + "A1" * n + '"\n'),
+        ("src/blob.rs", lambda n: "const DATA: &str = A1" + "A1" * n + ";\n"),
+    ],
+    ids=["plain", "python-string", "rust"],
+)
+def test_a_long_run_of_word_characters_is_read_in_linear_time(rel: str, make) -> None:
+    import scaling_check
+
+    scaling_check.assert_scales_linearly(make, lambda text: code_words(rel, text), 5000)
 
 
 def test_bun_lockfiles_are_lockfiles() -> None:

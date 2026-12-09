@@ -136,7 +136,7 @@ def find_definition(backend_dir: Path, module: str, qualname: str, repo_root: Pa
     if not path.is_file():
         return None
     try:
-        body: list[ast.stmt] = ast.parse(read_regular_file(path, repo_root)).body
+        body: list[ast.stmt] = code_paths.parse_python(read_regular_file(path, repo_root)).body
     except (OSError, *code_paths.PARSE_ERRORS):
         return None
     found: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None = None
@@ -754,7 +754,7 @@ def check_python_index(s: Subject) -> Verdict:
         if problem is not None or text is None:
             continue
         try:
-            tree = ast.parse(text)
+            tree = code_paths.parse_python(text)
         except code_paths.PARSE_ERRORS:
             continue
         expected.update(

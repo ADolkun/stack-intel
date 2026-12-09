@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+### Changed
+
+- A tracked Python file over 5 MiB is no longer parsed: Python's syntax tree takes 100 to 600 bytes of memory per byte of source, and a generated module of 11 MB took 14.8 s and 1.9 GB to check (one at the 64 MiB read limit would take about 10 GB). The docs check reads such a file as one that does not parse, with one `oversized_code_file` limitation: its words count as plain text, its definitions are not seen, and a symbol only it uses, defines or may bind is `not_checked`. The largest hand-written module in 44 repositories measured is 2.75 MiB. No docs check fails where it passed before, except that a backend file over the limit is a `parse_failed` diagnostic of the route analysis, which makes the report incomplete (exit 2) ([docs check](docs/docs-check.md)).
+
+### Fixed
+
+- Reading a Python module no longer takes time that grows with the square of its size: the module-level imports were collected through a list emptied from its front, which made 10 of the 14.8 s on a 400,000-line module. A run of letters and digits without a dot (a base64 or hex blob in a string or a non-Python file) was searched for dotted names in time that grew with the square of its length, 11.7 s for 40,000 characters; both are now linear. A Python file just under the parse limit checks in 2.6 s, peaking at 0.95 GB. The reports are unchanged.
+- Each check resolves the repository root's real path once, where it resolved it on every file read to keep reads inside the repository; the MCP server resolves it again for each check, so a root whose symlink changes target between checks is followed.
+
 ## 0.3.0rc4 - 2026-12-09
 
 Most false findings of the docs check are gone. On 44 public repositories the docs check reported 7,674 findings before this release, 7,531 of them false; this release removes 7,463 of those and keeps all 139 true ones. The pages of a VitePress or Starlight site are read as the site renders them. A path or name a doc places outside the repository no longer fails: another tool's version file, an example, placeholder or removed path, a path in the reader's own project, a JavaScript, Web or Node.js global, a name the doc's own example declares. A name only C or C++ code uses now passes, and a command after a shell step the check cannot follow is `not_checked`. Three changes can fail a check that passed on 0.3.0rc3: a tracked code file that cannot be parsed or decoded is now a limitation instead of making the report incomplete, so a repository with one exits 0 or 1 instead of 2, and a check that let exit 2 through now sees its findings; the captured route table moves to schema 8, so `capture --check` fails until `stack-intel capture` runs and the table is committed; and an `[[docs.ignore]]` entry for a reference this release turns `ok` or `unresolved`, or stops reading, is now an `unused ignore entry` finding, to delete (one turned `not_checked` still uses its entry). Five commands answer as the MCP tools of the same names, and `[agents] tools = "cli"` makes the agent texts name them, for an agent without the MCP server.

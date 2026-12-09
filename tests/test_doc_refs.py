@@ -2855,6 +2855,39 @@ def test_a_name_only_an_unparsable_file_uses_is_not_checked(tmp_path: Path) -> N
     }
 
 
+def test_a_python_file_over_the_parse_limit_is_read_as_plain_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    big = "class Box:\n    def size(self):\n        return InnerThing\n\nFIELD_ONE = 1\n" + "# padding\n" * 5000
+    doc = "`FIELD_ONE`, `Box.InnerThing`, `Box.OtherThing`, `self.MissingThing`, `approve()` and `TotallyGone`\n"
+    monkeypatch.setattr(code_paths, "MAX_PARSE_SIZE", len(big) - 1)
+    report = _broken_report(tmp_path, doc, {"gen/big_pb2.py": big})
+    assert report.complete
+    assert [(p.kind, p.file) for p in report.limitations] == [("oversized_code_file", "gen/big_pb2.py")]
+    too_large = "gen/big_pb2.py is too large to parse, so whether it defines"
+    assert _statuses(report) == {
+        "FIELD_ONE": (
+            "not_checked",
+            "used only in gen/big_pb2.py, which is too large to parse, so its words are read from plain text",
+        ),
+        "Box.InnerThing": ("not_checked", f"{too_large} InnerThing is not known"),
+        "Box.OtherThing": ("not_checked", f"{too_large} Box is not known"),
+        # Its tokens are not read, so a qualifier it only uses may be a definition too.
+        "self.MissingThing": ("not_checked", f"{too_large} self is not known"),
+        "approve()": ("ok", "defined in the symbol index"),
+        "TotallyGone": ("missing", "no definition in the symbol index and no use in tracked code"),
+    }
+    monkeypatch.setattr(code_paths, "MAX_PARSE_SIZE", len(big))
+    parsed = _broken_report(tmp_path / "parsed", doc, {"gen/big_pb2.py": big})
+    assert parsed.limitations == []
+    assert {text for text, (status, _) in _statuses(parsed).items() if status == "missing"} == {
+        "Box.InnerThing",
+        "Box.OtherThing",
+        "self.MissingThing",
+        "TotallyGone",
+    }
+
+
 def test_a_name_an_unparsable_file_may_define_is_not_missing(tmp_path: Path) -> None:
     doc = "`Box.InnerThing`, `pkg.ExportedThing` and `TotallyGone`\n"
     unbroken = _broken_report(tmp_path / "unbroken", doc, {"backend/pkg/__init__.py": ""})

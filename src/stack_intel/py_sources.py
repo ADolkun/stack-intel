@@ -1565,7 +1565,7 @@ class PySources:
                     path=file.path,
                     rel=file.rel,
                     stamp=file.stamp,
-                    tree=ast.parse(text, filename=file.rel),
+                    tree=code_paths.parse_python(text, file.rel),
                     text=text,
                     is_package=is_package,
                 )
