@@ -583,3 +583,27 @@ def test_docusaurus_translations_are_its_content(tmp_path: Path) -> None:
         tmp_path, {"docusaurus.config.js": "module.exports = {};\n"}, doc, "# A\n\n[x](./intro)\n"
     )
     assert (status, detail) == ("not_checked", f"Docusaurus renders {doc}, and the check does not model its links")
+
+
+def test_a_rewrite_that_would_backtrack_is_a_doubt_and_builds_fast() -> None:
+    import time
+
+    source = "/".join(f":p{index}*" for index in range(14)) + "/index.md"
+    config = parse_site_config(
+        ".vitepress/config.ts", f"export default {{ rewrites: {{ '{source}': 'x.md' }} }};\n".encode()
+    )
+    started = time.monotonic()
+    site = build_site(".vitepress/config.ts", config, ["/".join(["d"] * 30) + "/page.md"], lambda _rel: False)
+    assert time.monotonic() - started < 1
+    assert site is not None and site.link_doubt == "a rewrite pattern uses more than :name parameters"
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["a/:x*/:y*/index.md", "/".join(f":p{index}" for index in range(9)) + ".md"],
+)
+def test_two_repeating_or_nine_rewrite_parameters_are_a_doubt(source: str) -> None:
+    config = parse_site_config(
+        ".vitepress/config.ts", f"export default {{ rewrites: {{ '{source}': 'x.md' }} }};\n".encode()
+    )
+    assert config.link_doubt == "a rewrite pattern uses more than :name parameters"

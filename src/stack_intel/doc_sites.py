@@ -154,12 +154,23 @@ def _pattern_params(pattern: str) -> list[str] | None:
     return names
 
 
+# Two `:name*` parameters, or many parameters, make matching one path backtrack exponentially.
+_MAX_REWRITE_PARAMS = 8
+
+
 def _modeled_rewrite(source: str, target: str) -> bool:
-    """A rule whose source names each parameter once and whose target names only those."""
+    """A rule whose source names each parameter once, at most ``_MAX_REWRITE_PARAMS`` of them and at
+    most one ``:name*``, and whose target names only those."""
     sources, targets = _pattern_params(source), _pattern_params(target)
     if sources is None or targets is None:
         return False
-    return len(set(sources)) == len(sources) and set(targets) <= set(sources)
+    repeating = sum(segment.startswith(":") and segment.endswith("*") for segment in source.split("/"))
+    return (
+        len(set(sources)) == len(sources)
+        and len(sources) <= _MAX_REWRITE_PARAMS
+        and repeating <= 1
+        and set(targets) <= set(sources)
+    )
 
 
 def _rewrites(code: str) -> tuple[tuple[tuple[str, str], ...], str | None]:
