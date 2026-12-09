@@ -885,6 +885,14 @@ _PROTOC_OUTPUTS = tuple(
     )
 )
 
+# The language of a protoc output, by its file extension: committing one output of a language commits them all.
+_PROTOC_LANGUAGES = {".pyi": ".py", ".cc": ".h", ".m": ".h", ".ts": ".js"}
+
+
+def _protoc_language(suffix: str) -> str:
+    extension = posixpath.splitext(suffix)[1]
+    return _PROTOC_LANGUAGES.get(extension, extension)
+
 
 class PathResolver:
     """Repository paths in a code span, a span with spaces (a command) or a
@@ -1390,21 +1398,21 @@ class PathResolver:
     def _built_output(self, path: str) -> str | None:
         """Why the file may be one the build writes: protoc names the output of a tracked ``.proto`` file in
         the same directory so (``api/hello.proto`` → ``api/hello_grpc.pb.go``, as ``paths=source_relative``
-        and ``--python_out`` place it), and the repository tracks no file with that suffix, so it commits
-        none of that output."""
+        and ``--python_out`` place it), and the repository tracks no protoc output in that language, so it
+        commits none of it."""
         suffix = next((suffix for suffix in _PROTOC_OUTPUTS if path.endswith(suffix)), None)
-        if suffix is None or suffix in self._protoc_committed:
+        if suffix is None or _protoc_language(suffix) in self._protoc_committed:
             return None
         source = path[: -len(suffix)] + ".proto"
         if source not in self.ctx.repo.tracked:
             return None
-        return f"protoc writes it from {source}, and the repository commits no {suffix} file"
+        return f"protoc writes it from {source}, and the repository commits no protoc output in its language"
 
     @functools.cached_property
     def _protoc_committed(self) -> frozenset[str]:
-        """The protoc output suffixes of the tracked files."""
+        """The languages of the tracked protoc output files."""
         return frozenset(
-            next(suffix for suffix in _PROTOC_OUTPUTS if rel.endswith(suffix))
+            _protoc_language(next(suffix for suffix in _PROTOC_OUTPUTS if rel.endswith(suffix)))
             for rel in self.ctx.repo.tracked
             if rel.endswith(_PROTOC_OUTPUTS)
         )
@@ -2229,6 +2237,7 @@ def _package_name(manifest: str, text: str | None) -> str | None:
     return name if isinstance(name, str) else None
 
 
+_GO_MODULE_RE = re.compile(r"""^\s*module\s+"?([^\s"]+)""", re.MULTILINE)
 _FENCE_LABEL_RE = re.compile(r"\s*(?://|#)\s*([\w.-]+)\s*")
 
 
@@ -2393,24 +2402,33 @@ class SymbolResolver:
                 label = _fence_label(fence)
                 if used.search("\n".join(fence.lines[1:] if label else fence.lines)):
                     labels.add(label)
-        if len(labels) != 1 or (label := labels.pop()) is None or label not in others or label in self._own_names:
+        if len(labels) != 1 or (label := labels.pop()) is None or label not in others:
+            return None
+        if label in self._own_names or others[label] in self._own_names:
             return None
         return label, others[label]
 
     @functools.cached_property
     def _own_names(self) -> frozenset[str]:
-        """This repository's own names, lower case: the name part of each remote (a fork's is upstream's), the
-        checkout directory's name, and the package name of each tracked ``package.json`` (its scope dropped),
-        ``pyproject.toml`` ``[project]`` and ``Cargo.toml`` ``[package]``."""
+        """This repository's own names, lower case: the name part of each remote, the checkout directory's
+        name, the package name of each tracked ``package.json`` (its scope dropped), ``pyproject.toml``
+        ``[project]`` and ``Cargo.toml`` ``[package]``, and each tracked ``go.mod``'s module path, both its
+        last segment (before a ``/vN``) and, on a repository host, its ``repository_slug``. A renamed fork
+        keeps its upstream's name only in what it tracks."""
         names = {slug.rsplit("/", 1)[-1] for slug in self.remotes()}
         names.add(self.ctx.repo.repo_root.name)
         for rel in self.ctx.repo.tracked:
             base = posixpath.basename(rel)
-            if base not in ("package.json", "pyproject.toml", "Cargo.toml"):
-                continue
-            name = _package_name(base, self.ctx.repo.tracked_text(rel))
-            if name:
-                names.add(name.rsplit("/", 1)[-1])
+            if base == "go.mod":
+                module = _GO_MODULE_RE.search(self.ctx.repo.tracked_text(rel) or "")
+                if module is not None:
+                    path = module.group(1)
+                    names.add(re.sub(r"/v\d+$", "", path).rsplit("/", 1)[-1])
+                    if (slug := repository_slug(f"https://{path}")) is not None:
+                        names.add(slug)
+            elif base in ("package.json", "pyproject.toml", "Cargo.toml"):
+                if name := _package_name(base, self.ctx.repo.tracked_text(rel)):
+                    names.add(name.rsplit("/", 1)[-1])
         return frozenset(name.lower() for name in names)
 
     def _repository_names(self, parts: Sequence[str]) -> bool:

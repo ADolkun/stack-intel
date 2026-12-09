@@ -162,9 +162,10 @@ _WORD_EDGES = "\"',;:()[]"
 _CODE_SPAN_RE = re.compile(r"`[^`]*`")
 # The specifier of a JavaScript module import: `import './x'`, `import a from "./x"`, `export * from './x'`,
 # `require('./x')`, `import('./x')`. A shell `export NAME='./x'` has no `from`, so it imports nothing.
+# Each branch has one unbounded run before its quote, so a long span reads in linear time.
 _IMPORT_SPECIFIER_RE = re.compile(
-    r"""^\s*import\s+(?:[^'"]*?\sfrom\s*)?(['"])([^'"]+)\1"""
-    r"""|^\s*export\s[^'"]*?\sfrom\s*(['"])([^'"]+)\3"""
+    r"""^\s*import(?:\s+|\b[^'"]*?\bfrom\s*)(['"])([^'"]+)\1"""
+    r"""|^\s*export\b[^'"]*?\bfrom\s*(['"])([^'"]+)\3"""
     r"""|\b(?:require|import)\s*\(\s*(['"])([^'"]+)\5"""
 )
 

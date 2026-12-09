@@ -1291,6 +1291,14 @@ _UPSTREAM_PAGE = """\
         ("repo", "https://github.com/me/b", {"package.json": json.dumps({"name": "@me/execa"})}, "missing"),
         ("repo", "https://github.com/me/b", {"pyproject.toml": '[project]\nname = "execa"\n'}, "missing"),
         ("repo", "https://github.com/me/b", {"lib/Cargo.toml": '[package]\nname = "execa"\n'}, "missing"),
+        # A renamed fork whose Go module keeps its upstream's path.
+        (
+            "execa-fork",
+            "https://github.com/albert/my-execa",
+            {"go.mod": "module github.com/sindresorhus/execa\n\ngo 1.22\n"},
+            "missing",
+        ),
+        ("repo", "https://github.com/me/b", {"go.mod": "module example.com/b/v2\n"}, "not_checked"),
     ],
 )
 def test_a_block_labelled_with_this_repositorys_own_name_excuses_nothing(

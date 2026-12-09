@@ -329,6 +329,11 @@ PROTO_BUILD = {
         ({"cmd/main.go": "package main\n", "api/pb/doc.go": "package pb\n"}, "api/pb/hello.pb.go", "missing"),
         (PROTO_BUILD, "api/pb/hello.go", "missing"),
         ({**PROTO_BUILD, "api/pb/other.pb.go": "package pb\n"}, "api/pb/hello.pb.go", "missing"),
+        # Committed output of the language, under any of its suffixes, makes a missing sibling stale.
+        ({**PROTO_BUILD, "api/pb/hello.pb.go": "package pb\n"}, "api/pb/hello_grpc.pb.go", "missing"),
+        ({**PROTO_BUILD, "api/pb/hello.pb.go": "package pb\n"}, "api/pb/hello.pb.gw.go", "missing"),
+        ({**PROTO_BUILD, "api/pb/hello_pb2.pyi": ""}, "api/pb/hello_pb2.py", "missing"),
+        ({**PROTO_BUILD, "api/pb/hello_pb2.py": ""}, "api/pb/hello.pb.go", "not_checked"),
         # protoc names the output after its `.proto` file, which must be beside it: a typo, another
         # file's output or a vendored `.proto` elsewhere excuses nothing.
         (PROTO_BUILD, "api/pb/helo_grpc.pb.go", "missing"),
@@ -618,6 +623,20 @@ def test_a_long_run_of_empty_code_spans_before_a_span_reads_in_linear_time(separ
     assert span_doubt("x.py", "", "", sentence(10, "")) == "the sentence says it is generated"
     assert span_doubt("x.py", "", "", sentence(10)) is None
     scaling_check.assert_scales_linearly(sentence, lambda text: span_doubt("x.py", "", "", text), 50_000)
+
+
+@pytest.mark.parametrize("opening", ["import", "export", "import a", "require("])
+@pytest.mark.scaling
+def test_a_long_import_span_reads_in_linear_time(opening: str) -> None:
+    import scaling_check
+
+    from stack_intel.doc_context import relatively_imported
+
+    def sentence(n: int) -> str:
+        return f"Load `./x.js` with `{opening}" + " " * n + "`."
+
+    assert not relatively_imported("./x.js", sentence(10))
+    scaling_check.assert_scales_linearly(sentence, lambda text: relatively_imported("./x.js", text), 50_000)
 
 
 @pytest.mark.scaling
