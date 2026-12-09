@@ -13,7 +13,8 @@ description: Release stack-intel to PyPI, a release candidate or a final release
    - In `CHANGELOG.md`, `## Unreleased` becomes `## <version> - <date>`, opened by a summary paragraph.
    - **The summary names:**
      - every new way the docs check or a command can fail where it passed before: a newly checked file kind, a new finding, a stricter exit status;
-     - every file the tool moved or renamed, such as a cache or a store.
+     - every file the tool moved or renamed, such as a cache or a store;
+     - when the release stops findings, that an `[[docs.ignore]]` entry written for one of them is now an `unused ignore entry` finding, to delete.
    - Find them in the entries and in `git diff v<previous>..origin/main --stat -- src/`. A summary that misses one is the usual no-go.
    - Done when `uv run stack-intel doc-check` passes.
 3. **Review and merge.**
