@@ -3000,14 +3000,14 @@ def test_a_qualifier_an_unparsable_file_binds_over_several_lines_may_have_the_at
 
 def test_a_qualifier_an_unparsable_file_only_uses_does_not_hide_a_missing_name(tmp_path: Path) -> None:
     files = {
-        "app/models.py": "import os\n\nclass Order:\n    def total(self):\n        return os.getcwd()\n",
-        "tests/fixtures/py2_sample.py": 'import os\nclass Thing(object):\n    def run(self):\n        print "hi", os.sep\n',
+        "app/models.py": "import shlex\n\nclass Order:\n    def total(self):\n        return shlex.quote('a')\n",
+        "tests/fixtures/py2_sample.py": 'import shlex\nclass Thing(object):\n    def run(self):\n        print "hi", shlex.quote("b")\n',
     }
-    report = _broken_report(tmp_path, "`self.MissingThing` and `os.MissingThing`\n", files)
+    report = _broken_report(tmp_path, "`self.MissingThing` and `shlex.MissingThing`\n", files)
     assert [(p.kind, p.file) for p in report.limitations] == [("unparsable_code_file", "tests/fixtures/py2_sample.py")]
     assert [(f.text, f.status) for f in report.findings() if f.kind == "symbol"] == [
-        ("os.MissingThing", "missing"),
         ("self.MissingThing", "missing"),
+        ("shlex.MissingThing", "missing"),
     ]
 
 
