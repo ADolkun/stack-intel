@@ -32,8 +32,11 @@ JUST_FORMS: list[tuple[str, list[Row]]] = [
     ("just --dry-run --yes build", [("just", "build", None, "check")]),
     ("just --color never build", [("just", "build", None, "check")]),
     ("just --color=never build", [("just", "build", None, "check")]),
-    ("just build --verbose", [("just", "build", None, "check")]),
-    ("just deploy prod 3", [("just", "deploy", None, "check"), ("just", "prod", None, "check")]),
+    ("just build --verbose", [("just", "build", None, "check"), ("just", "--verbose", None, "check")]),
+    (
+        "just deploy prod 3",
+        [("just", "deploy", None, "check"), ("just", "prod", None, "check"), ("just", "3", None, "check")],
+    ),
     ("just /nope", [("just", "nope", None, "unchecked")]),
     ("just ~/x/build", [("just", "build", None, "unchecked")]),
     ("just --no-dependencies build", [("just", "build", None, "unchecked")]),
@@ -94,7 +97,8 @@ TASK_FORMS: list[tuple[str, list[Row]]] = [
     ("task => task.id", []),
     ("task 1: install deps", []),
     ("task build x=1", [("task", "build", None, "check")]),
-    ("task build 2=x", []),
+    ("task build 2=x", [("task", "build", None, "check")]),
+    ("task build ./x", [("task", "build", None, "check"), ("task", "./x", None, "check")]),
     ("task -o group build", [("task", "build", None, "unchecked")]),
     ("task --output=group build", [("task", "build", None, "unchecked")]),
     ("task -C 2 build", [("task", "build", None, "unchecked")]),
@@ -130,7 +134,8 @@ def test_every_unchecked_form_says_why(text: str) -> None:
 def test_a_just_mention_carries_the_words_before_it_and_its_text_ends_at_it() -> None:
     assert [(m.name, m.args, m.text) for m in command_mentions("just -n db seed 3")] == [
         ("db", (), "just -n db"),
-        ("seed", ("db",), "just -n db seed 3"),
+        ("seed", ("db",), "just -n db seed"),
+        ("3", ("db", "seed"), "just -n db seed 3"),
     ]
 
 
@@ -415,11 +420,17 @@ def test_doc_impact_does_not_break_a_recipe_a_duplicate_keeps(repo: Path, capsys
 
 
 def test_a_search_directory_word_is_no_path_reference(tmp_path: Path) -> None:
-    files = {"backend/justfile": "serve:\n    echo\n", "README.md": "`just backend/serve` and `just backend/gone`\n"}
+    files = {
+        "backend/justfile": "serve:\n    echo\n",
+        "justfile": "fmt *files:\n    echo\n",
+        "README.md": "`just backend/serve` and `just backend/gone`, `just fmt src/gone.py`\n",
+    }
     refs = _report(tmp_path, files).docs["README.md"].references
     assert sorted((ref.kind, ref.text, ref.status) for ref in refs) == [
         ("command", "just backend/gone", "unresolved"),
         ("command", "just backend/serve", "ok"),
+        ("command", "just fmt", "ok"),
+        ("path", "src/gone.py", "skipped"),
     ]
 
 

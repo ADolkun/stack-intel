@@ -3193,14 +3193,16 @@ class CommandResolver:
             return draft.set("not_checked", "the repository has no justfile", checked=False)
         if (hidden := self._hidden_places(draft, mention, "justfile")) is not None:
             return hidden
-        words = (*mention.args, mention.name)
+        # A word just reads differently when another follows it (`tools::` alone runs the module).
+        words = (*mention.args, mention.name, *(("",) if mention.followed else ()))
+        index = len(mention.args)
         steps: dict[str, Step | str | None] = {}
 
         def step(cwd: str) -> Step | str | None:
             if cwd not in steps:
                 try:
                     found = project.justfile(cwd) is not None
-                    steps[cwd] = project.steps(cwd, words, mention.overrides)[-1] if found else None
+                    steps[cwd] = project.steps(cwd, words, mention.overrides)[index] if found else None
                 except JustUnsettled as exc:
                     steps[cwd] = str(exc)
             return steps[cwd]

@@ -66,7 +66,8 @@ class CommandMention:
     a path with one is the path check's; the cargo and go kinds are
     ``MentionKind``'s. ``selection``: the ``--filter`` patterns of a bun run,
     and ``workspaces`` its ``--workspaces`` flag. ``args``: the words after a
-    cargo subcommand, which an alias's expansion runs with.
+    cargo subcommand, which an alias's expansion runs with, or the words before
+    a just recipe word. ``followed``: more just recipe words come after it.
     """
 
     runner: Runner
@@ -81,6 +82,7 @@ class CommandMention:
     selection: tuple[str, ...] = ()
     workspaces: bool = False
     args: tuple[str, ...] = ()
+    followed: bool = False
 
 
 _QUOTES = "\"'"
@@ -1681,17 +1683,17 @@ def _just(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMenti
             recipes.insert(0, (tail, index))
     if recipes and not _just_name(recipes[0][0]):
         return []
-    last = max((position for position, (word, _) in enumerate(recipes) if _just_name(word)), default=-1)
+    # Every later word is a recipe word to just (an option or `NAME=VALUE` too); which ones are
+    # arguments is the justfile's to say, so each mention carries the words around it.
     out: list[CommandMention] = []
     for position, (word, at) in enumerate(recipes):
-        if not _just_name(word):
-            continue
-        shown = text if position == last else " ".join(["just", *words[: at + 1]])
+        shown = text if position == len(recipes) - 1 else " ".join(["just", *words[: at + 1]])
         if opaque is not None:
             mention = _named("just", word, directory, shown, "unchecked", opaque)
         else:
             mention = _named("just", word, directory, shown, overrides=frozenset(overrides))
-        out.append(replace(mention, args=tuple(word for word, _ in recipes[:position])))
+        words_before = tuple(word for word, _ in recipes[:position])
+        out.append(replace(mention, args=words_before, followed=position < len(recipes) - 1))
     return out
 
 
@@ -1715,8 +1717,8 @@ _TASK_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:/@+-]*")
 
 
 def _just_name(word: str) -> bool:
-    """A word just may read as a recipe or module: an identifier or a ``::`` path of them. Anything
-    else (``=``, ``f(x)``, ``1:``) makes the line code or prose, not a command, or is an argument."""
+    """A first word just may read as a recipe or module: an identifier or a ``::`` path of them.
+    Anything else (``=``, ``f(x)``, ``1:``) makes the line code or prose, not a command."""
     return _JUST_NAME_RE.fullmatch(word) is not None or _placeholder(word) or any(c in word for c in _WILDCARD_CHARS)
 
 
@@ -1729,7 +1731,8 @@ def _task_name(word: str) -> bool:
 
 def _task(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMention]:
     """``task [OPTIONS] [TASK...] [VAR=VALUE...] [-- CLI_ARGS]``: options anywhere before ``--``;
-    a word with ``=`` sets a variable; every other word is a task name. No name runs ``default``."""
+    a word with ``=`` sets a variable; every other word is a task name. No name runs ``default``.
+    A first name that cannot be a task's makes the line code, not a command."""
     names: list[tuple[str, int]] = []
     opaque: str | None = None
     index = 0
@@ -1759,9 +1762,9 @@ def _task(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMenti
             else:
                 opaque = _option_reason(flag)
         elif "=" in word:
-            if not _TASK_VARIABLE_RE.match(word):
+            if not names and not _TASK_VARIABLE_RE.match(word):
                 return []
-        elif _task_name(word):
+        elif names or _task_name(word):
             names.append((word, index))
         else:
             return []
@@ -1903,7 +1906,9 @@ def name_words(line: str) -> frozenset[str]:
         if found is None or command.words[found[0]] not in ("just", "task"):
             continue
         arguments = [_unquote(word) for word in command.words[found[0] + 1 :]]
-        names = {mention.name for mention in _PARSERS[command.words[found[0]]](arguments, None, "")}
+        runner = command.words[found[0]]
+        # A just word that cannot be a recipe may be an argument naming a file.
+        names = {m.name for m in _PARSERS[runner](arguments, None, "") if runner == "task" or _just_name(m.name)}
         out.update(word for word in arguments if word in names or word.rpartition("/")[2] in names)
     return frozenset(out)
 
