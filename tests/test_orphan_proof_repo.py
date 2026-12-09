@@ -13,7 +13,7 @@ import pytest
 from fixture_repo import git_init, hermetic_git, write
 from test_orphan_proof import CLIENT_TS, CONFIG
 
-from stack_intel import analysis_runtime
+from stack_intel import analysis_runtime, tool_answers
 from stack_intel import server as mcp_server
 from stack_intel.config import ConfigFile
 
@@ -91,7 +91,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain) 
     rt = analysis_runtime.AnalysisRuntime(
         root, ConfigFile.locate(root), [], clock=lambda: 10**19, find_toolchain=lambda _root: toolchain
     )
-    monkeypatch.setattr(mcp_server, "runtime", rt)
+    monkeypatch.setattr(tool_answers, "runtime", rt)
     return root
 
 
@@ -148,7 +148,7 @@ def test_a_call_whose_hole_may_hold_a_slash_is_a_gap(repo: Path) -> None:
 
 
 def test_the_split_is_reused_until_a_searched_file_changes(repo: Path) -> None:
-    rt = mcp_server.runtime
+    rt = tool_answers.runtime
     assert rt is not None
     routes = rt.get_routes()
     assert rt.get_routes() is routes

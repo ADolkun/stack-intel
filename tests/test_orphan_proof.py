@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from fixture_repo import git_init, hermetic_git, write
 
-from stack_intel import analysis_runtime
+from stack_intel import analysis_runtime, tool_answers
 from stack_intel import server as mcp_server
 from stack_intel.config import ConfigFile
 
@@ -137,7 +137,7 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
     rt = analysis_runtime.AnalysisRuntime(
         root, ConfigFile.locate(root), [], clock=lambda: 10**19, find_toolchain=lambda _root: toolchain
     )
-    monkeypatch.setattr(mcp_server, "runtime", rt)
+    monkeypatch.setattr(tool_answers, "runtime", rt)
 
 
 def j(text: str) -> Any:

@@ -43,6 +43,10 @@ Every tool returns text by default and accepts `output_format: "json"`. Tools ar
 
 **Name matching is exact.** A name that matches nothing gets up to three close-name suggestions; nothing is matched fuzzily.
 
+## Commands for the tools
+
+`route_match`, `route_unmatched`, `di_deps`, `di_reverse` and `symbol_resolve` are also [commands](commands.md), for an agent without the MCP server: `stack-intel di-reverse get_db` prints what `di_reverse` with `dep_function="get_db"` returns. A command is the tool's name with dashes, and its options come from the tool's arguments: a required argument is positional, an optional one is `--its-name` (`--file-hint`), a boolean is a switch (`--consumers`), `limit` takes a number or `all` (for `null`), and `--json` is `output_format="json"`. An option left out gets the tool's default, so a default `limit` keeps its text budget. Standard output is the reply, with control characters escaped as for [every command](commands.md); `--help` lists the options. The exit code is 0 for a reply and 2 for an error body (the reply the server sends with `isError`) or a usage error. Each run starts a new process, so a route or DI command builds its model anew every time (seconds on a backend of a few hundred routes), where the server answers from its cache. `symbol_refs` already has a command, [`refs`](commands.md).
+
 ## `di_deps` / `di_reverse`
 
 `handler` matches a handler's short name or its exact `module:qualname` id. `di_deps` lists each route's dependencies per layer (`App deps`, `Router deps`, `Route deps`, `Direct deps`) and the closure (`All deps`). When a handler or path exists but not for the requested `method`, the reply says which methods exist (`list_items exists for GET; none for PUT.`). With no arguments it lists every dependency target, sorted by name and module, with the full id where two targets share a name.
