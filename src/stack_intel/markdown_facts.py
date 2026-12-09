@@ -69,6 +69,7 @@ _parser().parse("<https://example.com>")
 
 _HTML_LINK_ATTRS: dict[str, LinkKind] = {"href": "html_href", "src": "html_src"}
 _HTML_ANCHOR_ATTRS = frozenset({"id", "name"})
+_HTML_HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 _BREAKS = frozenset({"softbreak", "hardbreak"})
 
 
@@ -179,7 +180,12 @@ class Section:
 
 @dataclass(frozen=True)
 class DocFacts:
-    """``anchors`` holds every heading slug plus every HTML ``id``/``name``.
+    """``anchors`` holds every heading slug plus every HTML ``id``/``name``, and
+    the GitHub slug of each raw HTML ``<h1>``–``<h6>`` block's text.
+    ``vitepress_anchors`` holds the ids VitePress gives the headings instead:
+    its own slugs and the ``{#id}`` attributes. ``components``: the page
+    renders something whose ids no text shows (a Vue or MDX component, an
+    MDX import, a ``<script setup>``, a bound ``:id``, a VitePress include).
     ``line_count`` is the number of source lines, as GitHub's plain view
     numbers them. ``sections`` has one entry per heading, in order. ``adr``:
     what the text says about the doc being a decision record (``doc_history``).
@@ -200,6 +206,8 @@ class DocFacts:
     adr: AdrMarks = NO_MARKS
     regions: tuple[Region, ...] = ()
     region_problems: tuple[RegionProblem, ...] = ()
+    vitepress_anchors: frozenset[str] = frozenset()
+    components: bool = False
 
     def external_host_at(self, line: int) -> str | None:
         index = bisect.bisect_right(self.sections, line, key=lambda section: section.start_line) - 1
@@ -238,6 +246,68 @@ class Slugger:
         return result
 
 
+# @mdit-vue/shared `slugify`, the default of VitePress's markdown.anchor.slugify.
+_VITEPRESS_SPECIAL = re.compile(r"[\s~`!@#$%^&*()\-_+=\[\]{}|\\;:\"'“”‘’<>,.?/]+")
+_COMBINING = re.compile("[\u0300-\u036f]")
+_CONTROL = re.compile("[\u0000-\u001f]")
+
+
+def vitepress_slug(text: str) -> str:
+    slug = _CONTROL.sub("", _COMBINING.sub("", unicodedata.normalize("NFKD", text)))
+    slug = re.sub("-{2,}", "-", _VITEPRESS_SPECIAL.sub("-", slug)).strip("-")
+    return re.sub(r"^(\d)", r"_\1", slug).lower()
+
+
+class VitePressSlugger:
+    """Heading ids as @mdit/plugin-anchor assigns them on one page: a ``{#id}``
+    attribute is taken as written, a taken slug becomes ``slug-1``, ``slug-2``, …"""
+
+    def __init__(self) -> None:
+        self.taken: set[str] = set()
+        self._next: dict[str, int] = {}
+
+    def add(self, text: str, custom: str | None) -> str:
+        found = custom
+        if found is None:
+            slug = found = vitepress_slug(text) or "heading"
+            if slug in self.taken:
+                index = self._next.get(slug, 1)
+                while f"{slug}-{index}" in self.taken:
+                    index += 1
+                self._next[slug] = index + 1
+                found = f"{slug}-{index}"
+        self.taken.add(found)
+        return found
+
+
+# A trailing attribute block of a heading (`## Title {#id .class}`), as @mdit/plugin-attrs reads it.
+_HEADING_ATTRS = re.compile(r"\s*\{([^{}]*)\}\s*$")
+_ATTR_ID = re.compile(r"(?:^|\s)#([^\s{}]+)")
+
+
+def heading_attrs(text: str) -> tuple[str, str | None]:
+    """``(title, id)``: the heading text without a trailing ``{...}`` block, and its ``#id``."""
+    found = _HEADING_ATTRS.search(text)
+    if found is None:
+        return text, None
+    named = _ATTR_ID.search(found[1])
+    return text[: found.start()], named[1] if named is not None else None
+
+
+# What makes a page render ids no Markdown text shows. VitePress's `<Badge>` and
+# `<ClientOnly>` render none of their own.
+_IDLESS_COMPONENTS = frozenset({"Badge", "ClientOnly"})
+_COMPONENT_TAG = re.compile(r"<([A-Z][\w.]*|[a-z][a-z0-9]*-[\w-]*)(?=[\s/>])")
+_RENDERING_HTML = re.compile(r"<script\b[^>]*\bsetup\b|\s(?::|v-bind:)id\s*=|<!--\s*@include:", re.IGNORECASE)
+_MODULE_LINE = re.compile(r"(?:import|export)\s")
+
+
+def renders_components(html: str) -> bool:
+    if _RENDERING_HTML.search(html):
+        return True
+    return any(tag not in _IDLESS_COMPONENTS for tag in _COMPONENT_TAG.findall(html))
+
+
 def match_anchor(fragment: str, anchors: Iterable[str]) -> bool:
     """Whether a link fragment (without ``#``), URL-decoded, is exactly one of
     ``anchors``. Case counts: how GitHub treats a fragment in another case is
@@ -258,8 +328,13 @@ class _HtmlScan(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.links: list[tuple[str, LinkKind, int]] = []
         self.anchors: list[str] = []
+        # The text of each `<h1>`-`<h6>`, in order; `_heading` collects the open one.
+        self.headings: list[str] = []
+        self._heading: list[str] | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _HTML_HEADINGS:
+            self._heading = []
         line = self.getpos()[0]
         for name, value in attrs:
             if value is None:
@@ -269,6 +344,15 @@ class _HtmlScan(HTMLParser):
                 self.links.append((value, kind, line))
             if name in _HTML_ANCHOR_ATTRS and value:
                 self.anchors.append(value)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in _HTML_HEADINGS and self._heading is not None:
+            self.headings.append("".join(self._heading))
+            self._heading = None
+
+    def handle_data(self, data: str) -> None:
+        if self._heading is not None:
+            self._heading.append(data)
 
 
 def _scan_html(snippet: str) -> _HtmlScan:
@@ -529,6 +613,8 @@ class _Collector:
         self.fences: list[Fence] = []
         self.text_runs: list[TextRun] = []
         self.slugger = Slugger()
+        self.vitepress = VitePressSlugger()
+        self.components = False
         self.path: tuple[str, ...] = ()
         self._levels: list[tuple[int, str]] = []
         self.section_paths: list[tuple[str, ...]] = []
@@ -538,11 +624,15 @@ class _Collector:
         self.markers: list[Marker] = []
         self.misplaced: list[int] = []
 
-    def html(self, snippet: str, first_line: int) -> None:
+    def html(self, snippet: str, first_line: int, *, block: bool = False) -> None:
         scan = _scan_html(snippet)
         for href, kind, line in scan.links:
             self.links.append(Link(href, kind, first_line + line - 1, "html"))
         self.anchors.update(scan.anchors)
+        self.components = self.components or renders_components(snippet)
+        if block:
+            # GitHub gives a raw HTML heading the id of its text, numbered with the Markdown headings.
+            self.anchors.update(self.slugger.slug(text.strip()) for text in scan.headings)
 
     def inline(self, block: Token, context: Context) -> None:
         children = block.children or []
@@ -643,6 +733,9 @@ class _Collector:
         slug = self.slugger.slug(text)
         self.headings.append(Heading(level, text.strip(), slug, line))
         self.anchors.add(slug)
+        # VitePress's title is every child's content but inline HTML, with the `{#id}` block removed.
+        title, custom = heading_attrs("".join(c.content for c in block.children or [] if c.type != "html_inline"))
+        self.vitepress.add(title, custom)
         self._levels = [(other, name) for other, name in self._levels if other < level]
         self._levels.append((level, text.strip()))
         self.path = tuple(name for _, name in self._levels)
@@ -696,6 +789,8 @@ class _Collector:
             adr=adr,
             regions=regions,
             region_problems=region_problems,
+            vitepress_anchors=frozenset(self.vitepress.taken),
+            components=self.components,
         )
 
 
@@ -732,6 +827,7 @@ def parse_markdown(text: str) -> DocFacts:
             elif in_cell:
                 collector.inline(token, "table")
             else:
+                collector.components = collector.components or bool(_MODULE_LINE.match(token.content))
                 collector.inline(token, "prose")
         elif kind in ("fence", "code_block") and token.map:
             fenced = kind == "fence"
@@ -751,7 +847,7 @@ def parse_markdown(text: str) -> DocFacts:
                 collector.markers.append(marker)
             else:
                 collector.misplaced.extend(misplaced_marker_lines(token.content, line))
-                collector.html(token.content, line)
+                collector.html(token.content, line, block=True)
     lines = split_source_lines(text)
     return collector.facts(len(lines) - (lines[-1] == ""), lines, adr_marks(text))
 

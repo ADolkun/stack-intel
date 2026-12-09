@@ -120,6 +120,7 @@ from stack_intel.doc_rules import (
     strict_window,
     symbol_tier,
 )
+from stack_intel.doc_sites import Site, SiteHit
 from stack_intel.go_modules import BUILT_IN_TOOLS, GoProject, GoReader
 from stack_intel.just_recipes import JUSTFILE_LOWER_NAMES, JustProject, JustReader, Step
 from stack_intel.just_recipes import Unsettled as JustUnsettled
@@ -153,6 +154,7 @@ _CD_LINE_RE = re.compile(r"(?<![\w./-])(?:cd|pushd|popd)(?![\w./-])")
 _EXISTS_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError)
 
 FactsReader = Callable[[str], "DocFacts | None"]
+SiteReader = Callable[[str], "Site | None"]
 WordsReader = Callable[[], CodeWords]
 ModulesReader = Callable[[], ModuleBindings]
 AgentNamesReader = Callable[[], AgentNames]
@@ -579,13 +581,20 @@ def _is_plain_view(href_path: str) -> bool:
     return "plain=1" in href_path.partition("?")[2].split("&")
 
 
+def _no_site(_doc: str) -> Site | None:
+    return None
+
+
 class LinkResolver:
     """Links and anchors, and the Markdown file a link reaches (for
-    reachability and inbound links)."""
+    reachability and inbound links). A link is read as GitHub renders it; one
+    that misses there, on a page a docs site renders (``doc_sites``), is read
+    again as the site renders it."""
 
-    def __init__(self, ctx: ResolutionContext, facts: FactsReader) -> None:
+    def __init__(self, ctx: ResolutionContext, facts: FactsReader, sites: SiteReader = _no_site) -> None:
         self.ctx = ctx
         self.facts = facts
+        self.sites = sites
 
     def _resolve_href(self, doc: str, path_part: str) -> str | None:
         """The repository path a link reaches; ``""`` is the repository root
@@ -597,6 +606,13 @@ class LinkResolver:
         return target == "" or target in self.ctx.repo.dirs
 
     def link(self, doc: str, link: Link) -> Draft:
+        draft = self._on_github(doc, link)
+        if draft.status not in ("missing", "anchor_missing"):
+            return draft
+        site = self.sites(doc)
+        return draft if site is None else self._on_site(site, doc, link, draft)
+
+    def _on_github(self, doc: str, link: Link) -> Draft:
         href = link.href
         text = unquote(href)
         draft = Draft(doc, link.line, "link", text, link.context, raw_text=href if href != text else None)
@@ -615,7 +631,9 @@ class LinkResolver:
             return self.anchor(draft, doc, fragment, plain=_is_plain_view(raw_path)) if has_fragment else draft
         target = self._resolve_href(doc, path_part)
         if target is None:
-            return draft.set("missing", "points outside the repository")
+            # GitHub resolves a README's links against /<owner>/<repo>/blob/<branch>/, so a climb above
+            # the root reaches the repository's own pages (`../../actions`, `../../issues`).
+            return draft.set("not_checked", "climbs above the repository root, to a GitHub page", checked=False)
         draft.target = target
         is_dir = self._is_dir(target)
         if not (is_dir or (target in self.ctx.repo.files and not path_part.endswith("/"))):
@@ -639,6 +657,43 @@ class LinkResolver:
         if has_fragment and is_markdown(target):
             return self.anchor(draft, target, fragment, plain=_is_plain_view(raw_path))
         return draft
+
+    def _on_site(self, site: Site, doc: str, link: Link, github: Draft) -> Draft:
+        """A link that misses on GitHub, read as the docs site ``site`` renders the page ``doc``."""
+        draft = Draft(doc, link.line, "link", github.text, link.context, raw_text=github.raw_text)
+        if not site.modeled:
+            why = site.link_doubt or f"{site.name} renders {doc}, and the check does not model its links"
+            return draft.set("not_checked", why, checked=False)
+        raw_path, has_fragment, fragment = link.href.partition("#")
+        path_part = unquote(raw_path.split("?", 1)[0])
+        hit = site.resolve(doc, path_part, self.ctx.repo.files) if path_part else SiteHit(doc, page=True)
+        if hit is None:
+            if site.link_doubt is not None:
+                return draft.set(
+                    "not_checked", f"missing on GitHub and on the site, but {site.link_doubt}", checked=False
+                )
+            return github
+        draft.target = hit.path
+        if not (has_fragment and hit.page):
+            return draft
+        if not fragment:
+            return draft.set("anchor_missing", "empty anchor")
+        if self.sites(hit.path) is not site:
+            return github
+        facts = self.facts(hit.path)
+        if facts is None:
+            return draft.set("not_checked", f"{hit.path} could not be read", checked=False)
+        if match_anchor(fragment, facts.anchors) or (
+            site.generator == "vitepress" and match_anchor(fragment, facts.vitepress_anchors)
+        ):
+            return draft
+        if site.anchor_doubt is not None:
+            return draft.set("not_checked", f"no heading or id in {hit.path}, but {site.anchor_doubt}", checked=False)
+        if facts.components:
+            return draft.set(
+                "not_checked", f"{hit.path} renders components, whose ids the check does not read", checked=False
+            )
+        return draft.set("anchor_missing", f"no heading or id in {hit.path}")
 
     def anchor(self, draft: Draft, target: str, fragment: str, *, plain: bool = False) -> Draft:
         if not fragment:
@@ -665,13 +720,13 @@ class LinkResolver:
         if not path_part:
             return None
         target = self._resolve_href(doc, path_part)
-        if target is None:
-            return None
-        if target in self.ctx.repo.files:
+        if target is not None and target in self.ctx.repo.files:
             return target if is_markdown(target) else None
-        if self._is_dir(target):
+        if target is not None and self._is_dir(target):
             return self.ctx.dir_landing(target)
-        return None
+        site = self.sites(doc)
+        hit = site.resolve(doc, path_part, self.ctx.repo.files) if site is not None and site.modeled else None
+        return hit.path if hit is not None and hit.page and is_markdown(hit.path) else None
 
 
 # ── Paths ────────────────────────────────────────────────────────────────
