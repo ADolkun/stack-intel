@@ -464,7 +464,7 @@ def test_a_static_files_mount_at_the_root_leaves_get_and_head_mentions_unchecked
     mentions = ["POST /api/nope", "DELETE /api/nope", "WebSocket /ws/nope", "GET /api/nope", "HEAD /about"]
     write(repo, "docs/guide.md", GUIDE + "".join(f"- `{text}` and `GET /favicon.ico`.\n" for text in mentions))
     capture_and_commit(repo)
-    assert captured(repo)["mounts"] == [{"path": "", "app": "StaticFiles"}]
+    assert captured(repo)["mounts"] == [{"path": "", "app": "StaticFiles", "static_files": True}]
     verdicts = route_verdicts(repo)
     detail = (
         "the StaticFiles mount at / serves any file in its directory to GET and HEAD, and its files are not checked"
@@ -474,6 +474,57 @@ def test_a_static_files_mount_at_the_root_leaves_get_and_head_mentions_unchecked
     for text in ("POST /api/nope", "DELETE /api/nope", "WebSocket /ws/nope"):
         assert verdicts[text][0] == "missing", text
     assert verdicts["GET /api/items"][0] == "ok"
+
+
+STATIC_SUBCLASS_SERVER = """\
+import fakehost
+from starlette.responses import PlainTextResponse
+from starlette.staticfiles import StaticFiles
+
+from pkg.api import router
+
+HERE = __file__.rsplit("/", 1)[0]
+
+
+class Gateway(StaticFiles):
+    async def get_response(self, path, scope):
+        if scope["method"] == "POST":
+            return PlainTextResponse("accepted")
+        return await super().get_response(path, scope)
+
+
+class Kept(StaticFiles):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+
+
+def create_app():
+    app = fakehost.AppHost([router]).build_app()
+    app.mount("/plain/files", Gateway(directory=HERE))
+    app.mount("/plain/kept", Kept(directory=HERE))
+    app.mount("/plain", StaticFiles(directory=HERE))
+    return app
+"""
+
+
+def test_a_static_files_subclass_is_static_files_only_while_it_keeps_call_and_get_response(repo: Path) -> None:
+    write(repo, "backend/pkg/server.py", STATIC_SUBCLASS_SERVER)
+    mentions = ["POST /plain/files/upload", "DELETE /plain/a.txt", "DELETE /plain/kept/a.txt", "GET /plain/kept/a.txt"]
+    write(repo, "docs/guide.md", GUIDE + "".join(f"- `{text}`.\n" for text in mentions))
+    capture_and_commit(repo)
+    assert captured(repo)["mounts"] == [
+        {"path": "/plain/files", "app": "Gateway"},
+        {"path": "/plain/kept", "app": "Kept", "static_files": True},
+        {"path": "/plain", "app": "StaticFiles", "static_files": True},
+    ]
+    verdicts = route_verdicts(repo)
+    assert verdicts["POST /plain/files/upload"] == (
+        "not_checked",
+        "under /plain/files, where the app mounts an application that is not a FastAPI app, whose routes are not captured",
+    )
+    assert verdicts["DELETE /plain/a.txt"][0] == "missing"
+    assert verdicts["DELETE /plain/kept/a.txt"][0] == "missing"
+    assert verdicts["GET /plain/kept/a.txt"][0] == "not_checked"
 
 
 def test_a_second_capture_writes_the_same_bytes_and_check_passes(repo: Path) -> None:
@@ -2118,7 +2169,8 @@ def test_a_table_of_schema_6_says_the_schema_changed_until_captured_again(repo: 
     data["app_routes"]["inputs"] = "0" * 64
     (repo / CAPTURE_FILE).write_text(json.dumps(data), encoding="utf-8")
     assert_stale(
-        repo, because="(since .stack-intel/library-capture.json was written: the table's schema changed (6 -> 7))"
+        repo,
+        because=f"(since .stack-intel/library-capture.json was written: the table's schema changed (6 -> {app_routes.SCHEMA}))",
     )
     capture_and_commit(repo)
     assert is_fresh(repo)

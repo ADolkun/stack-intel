@@ -114,10 +114,11 @@ def report(
     agent_files: frozenset[str] = frozenset(),
     symlinks: Mapping[str, str] = MappingProxyType({}),
     symbols: Sequence[Mapping[str, object]] = (),
+    rules: Sequence[Mapping[str, object]] = (),
 ) -> DocReport:
     """The docs check of ``files`` with ``doc`` as ``docs/a.md``, every file tracked, no backend or
     frontend. ``symlinks``: tracked paths that are symbolic links, to the targets given;
-    ``symbols``: the Python and TypeScript symbol index's rows."""
+    ``symbols``: the Python and TypeScript symbol index's rows; ``rules``: ``[[docs.rules]]`` tables."""
     root = tmp_path / "repo"
     for rel, text in {**files, "docs/a.md": textwrap.dedent(doc).lstrip("\n")}.items():
         path = root / rel
@@ -134,7 +135,7 @@ def report(
         [],
         symbols,
         True,
-        dataclasses.replace(doc_config(layout="", **DOCS_ONLY), agent_files=agent_files),
+        dataclasses.replace(doc_config(layout="", **{**DOCS_ONLY, "rules": list(rules)}), agent_files=agent_files),
         pages=NoPages(),
     )
 
@@ -368,6 +369,7 @@ JUST_TASK_REPO: dict[str, str] = {
 
 # The root README's just commands and docs/task.md's task commands, with the verdict of each
 # command reference. `just test unit integration` is one reference: its other words are arguments.
+# A span of plain words whose first is no recipe or task (`just nope`) reads as English: no reference.
 JUST_COMMANDS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ("just build", (("just build", "ok"),)),
     ("just b", (("just b", "ok"),)),
@@ -384,8 +386,9 @@ JUST_COMMANDS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ("just version=2 build", (("just version=2 build", "ok"),)),
     ("just ./build", (("just ./build", "ok"),)),
     ("just backend/worker", (("just backend/worker", "ok"),)),
-    ("just nope", (("just nope", "unresolved"),)),
-    ("just notarecipe", (("just notarecipe", "unresolved"),)),
+    ("just nope", ()),
+    ("just -n nope", (("just -n nope", "unresolved"),)),
+    ("just -n notarecipe", (("just -n notarecipe", "unresolved"),)),
     ("just db nope", (("just db", "ok"), ("just db nope", "unresolved"))),
     ("just db::nope", (("just db::nope", "unresolved"),)),
     ("just build nope", (("just build", "ok"), ("just build nope", "unresolved"))),
@@ -396,8 +399,8 @@ JUST_COMMANDS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ("just build foo=1", (("just build", "ok"), ("just build foo=1", "unresolved"))),
     ("just db::", (("just db::", "ok"),)),
     ("just db:: migrate", (("just db::", "unresolved"),)),
-    ("just nope build", (("just nope", "unresolved"),)),
-    ("just now", (("just now", "unresolved"),)),
+    ("just -n nope build", (("just -n nope", "unresolved"),)),
+    ("just now", ()),
     ("just backend/build", (("just backend/build", "unresolved"),)),
     ("just worker", (("just worker", "not_checked"),)),
     ("just linux-only", (("just linux-only", "not_checked"),)),
@@ -424,7 +427,8 @@ TASK_COMMANDS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ("task flatty", (("task flatty", "ok"),)),
     ("task VAR=1 build", (("task VAR=1 build", "ok"),)),
     ("task build -- extra", (("task build -- extra", "ok"),)),
-    ("task nope", (("task nope", "unresolved"),)),
+    ("task nope", ()),
+    ("task -n nope", (("task -n nope", "unresolved"),)),
     ("task tools:nope", (("task tools:nope", "unresolved"),)),
     ("task flat:flatty", (("task flat:flatty", "unresolved"),)),
     ("task build nope", (("task build", "ok"), ("task build nope", "unresolved"))),

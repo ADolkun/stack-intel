@@ -508,6 +508,24 @@ def test_a_go_shaped_name_that_any_path_form_finds_stays_a_path(tmp_path: Path, 
     assert [(ref.kind, ref.status) for ref in found.docs["docs/a.md"].references] == [("path", "ok")]
 
 
+SYMBOLS_ONLY = [{"paths": ["docs/a.md"], "checks": ["symbols"], "reason": "symbols only"}]
+
+
+@pytest.mark.parametrize("text", ["docs/notes.Draft", "pkg/foo.Bar", "../pkg/foo.Bar"])
+def test_a_go_shaped_name_that_names_a_file_is_no_symbol_where_paths_are_not_checked(tmp_path: Path, text: str) -> None:
+    files = {**RUST_GO_REPO, "docs/notes.Draft": "x\n", "pkg/foo.Bar": "x\n"}
+    found = report(tmp_path, f"`{text}`\n", files, rules=SYMBOLS_ONLY)
+    assert found.docs["docs/a.md"].references == ()
+
+
+@pytest.mark.parametrize(("text", "status"), [("net/http.Client", "unresolved"), ("net/http.ListenAndServe", "ok")])
+def test_a_go_shaped_name_that_names_no_file_is_a_symbol_where_paths_are_not_checked(
+    tmp_path: Path, text: str, status: str
+) -> None:
+    found = report(tmp_path, f"`{text}`\n", {**RUST_GO_REPO, **GO_PATH_HEADS}, rules=SYMBOLS_ONLY)
+    assert [(ref.kind, ref.status) for ref in found.docs["docs/a.md"].references] == [("symbol", status)]
+
+
 def test_a_go_shaped_name_a_python_module_resolves_stays_an_ok_path(tmp_path: Path) -> None:
     files = {**RUST_GO_REPO, "app/models.py": "class User:\n    pass\n"}
     found = report(tmp_path, "`app/models.User`\n", files)

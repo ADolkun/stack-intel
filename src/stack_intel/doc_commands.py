@@ -77,6 +77,9 @@ class CommandMention:
     ``carried``: the directories an earlier shell fence of the doc may have left
     the reader in (``UNKNOWN_DIR`` for one the check cannot follow), where a
     command of a later fence may run instead.
+    ``prose_span``: the code span, when it is ``just`` or ``task`` and plain lower-case words only
+    (`just works`, `just in time`), which English reads too: it is a command only while its first
+    word may be a recipe or task.
     """
 
     runner: Runner
@@ -93,6 +96,7 @@ class CommandMention:
     args: tuple[str, ...] = ()
     followed: bool = False
     carried: tuple[str, ...] = ()
+    prose_span: str | None = None
 
 
 _QUOTES = "\"'"
@@ -2272,6 +2276,16 @@ _TASK_VARIABLE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _TASK_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:/@+-]*")
 
 
+_PROSE_WORD_RE = re.compile(r"[a-z]+")
+
+
+def _reads_as_english(text: str) -> bool:
+    """A span of ``just`` or ``task`` and nothing but plain lower-case words (`just in time`): no flag,
+    override, path, number or other character gives it a command's shape."""
+    words = text.split()
+    return len(words) >= 2 and words[0] in ("just", "task") and all(_PROSE_WORD_RE.fullmatch(w) for w in words[1:])
+
+
 def _just_name(word: str) -> bool:
     """A first word just may read as a recipe or module: an identifier or a ``::`` path of them.
     Anything else (``=``, ``f(x)``, ``1:``) makes the line code or prose, not a command."""
@@ -2476,11 +2490,13 @@ def name_words(line: str) -> frozenset[str]:
     return frozenset(out)
 
 
-def command_mentions(text: str, created: Creations | None = None) -> list[CommandMention]:
+def command_mentions(text: str, created: Creations | None = None, *, span: bool = False) -> list[CommandMention]:
     """Every script, target or task a code span runs. ``created`` holds what the
-    commands before it may have made, and takes what this one may make."""
+    commands before it may have made, and takes what this one may make. ``span``:
+    ``text`` is a code span of a doc's prose, which may be English (``prose_lead``)."""
     found = _line_mentions(_end_of_input(text), _LineState(), fence=False, created=created, runs=False)
-    return [mention for _, mention in found]
+    prose = span and _reads_as_english(text)
+    return [replace(mention, prose_span=text) if prose else mention for _, mention in found]
 
 
 def _joined(lines: Sequence[str], *, prompted: bool = False) -> Iterator[tuple[int, str, list[int]]]:
