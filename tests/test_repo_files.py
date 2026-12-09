@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import subprocess
 import time
 from pathlib import Path
@@ -10,7 +11,7 @@ import pytest
 from fixture_repo import hermetic_git
 
 from stack_intel import repo_files
-from stack_intel.repo_files import RepoFilesError, list_repo_files
+from stack_intel.repo_files import RepoFilesError, Unfollowed, list_repo_files
 
 
 @pytest.fixture(autouse=True)
@@ -524,3 +525,58 @@ def test_a_directory_that_is_no_repository_raises_the_tracked_listings_error(
     assert sorted(calls) == sorted(
         repo_files._GIT_COMMANDS[n] for n in ("ls_tracked_top", "ls_untracked", "ls_deleted")
     )
+
+
+def test_tracked_symlinks_are_listed_with_their_targets(repo: Path) -> None:
+    (repo / "alias").symlink_to("backend")
+    (repo / "docs/up").symlink_to("../backend/app")
+    (repo / "untracked").symlink_to("docs")
+    git(repo, "add", "alias", "docs/up")
+    files = list_repo_files(repo)
+    assert dict(files.symlinks) == {"alias": "backend", "docs/up": "../backend/app"}
+
+
+@pytest.mark.parametrize(
+    ("path", "reached"),
+    [
+        ("alias/app/main.py", "backend/app/main.py"),
+        ("alias/app/", "backend/app/"),
+        ("docs/up/main.py", "backend/app/main.py"),
+        ("alias/gone.py", "backend/gone.py"),
+        ("alias", None),
+        ("backend/app/main.py", None),
+        ("untracked/guide.md", None),
+        ("out/x.py", Unfollowed("out", "out is a symlink to ../.., outside the repository")),
+        ("abs/x.py", Unfollowed("abs", "abs is a symlink to the absolute path /tmp")),
+        ("chain/app/main.py", Unfollowed("chain", "chain is a symlink to alias, which leads through another symlink")),
+        ("loop/x.py", Unfollowed("loop", "loop is a symlink to loop, which leads through another symlink")),
+        (
+            "dotted/x.py",
+            Unfollowed("dotted", "dotted is a symlink to chain/../backend, which leads through another symlink"),
+        ),
+    ],
+)
+def test_through_symlink_follows_one_tracked_symlink_inside_the_repository(
+    repo: Path, path: str, reached: str | Unfollowed | None
+) -> None:
+    links = {
+        "alias": "backend",
+        "docs/up": "../backend/app",
+        "out": "../..",
+        "abs": "/tmp",
+        "chain": "alias",
+        "dotted": "chain/../backend",
+    }
+    for name, target in {**links, "loop": "loop", "untracked": "docs"}.items():
+        (repo / name).symlink_to(target)
+    git(repo, "add", *links, "loop")
+    assert list_repo_files(repo).through_symlink(path) == reached
+
+
+def test_a_kept_answer_goes_stale_when_a_tracked_text_it_read_changes(repo: Path) -> None:
+    probes = repo_files.ProbeLog()
+    files = dataclasses.replace(list_repo_files(repo), probes=probes)
+    assert files.tracked_text(".gitignore") == "build/\n*.log\n.env\n"
+    assert probes.still_hold(list_repo_files(repo))
+    write(repo, {".gitignore": "build/\n*.log\n.env\n*.pb.go\n"})
+    assert not probes.still_hold(list_repo_files(repo))

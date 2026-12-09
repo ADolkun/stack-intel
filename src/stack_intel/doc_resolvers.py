@@ -25,7 +25,7 @@ from urllib.parse import unquote
 from stack_intel.agent_globs import MAX_GLOB_LENGTH, path_glob
 from stack_intel.agent_names import NO_NAMES, AgentNames
 from stack_intel.cargo_manifest import CargoProject, CargoReader
-from stack_intel.code_paths import is_under
+from stack_intel.code_paths import directories_of, is_under
 from stack_intel.code_words import BUILTIN_WORDS, CodeWords, ModuleBindings, bound_by_module, open_module
 from stack_intel.definition_files import Unreadable
 from stack_intel.doc_claims import (
@@ -82,6 +82,7 @@ from stack_intel.doc_rules import (
     agent_name,
     expand_braces,
     glob_could_fit,
+    go_import_name,
     go_qualified,
     has_glob,
     has_known_extension,
@@ -132,7 +133,8 @@ from stack_intel.native_symbols import (
 )
 from stack_intel.package_manifest import Workspaces
 from stack_intel.problems import gap_text, hidden_under
-from stack_intel.repo_files import RepoFiles
+from stack_intel.repo_files import RepoFiles, Unfollowed
+from stack_intel.tracked_ignores import TrackedIgnores
 
 PYPROJECT = "pyproject.toml"
 _INDEX_NAMES: tuple[str, ...] = ("readme.md", "index.md")
@@ -319,6 +321,8 @@ class ResolutionContext:
     native_code: bool
     # The directories of its Go files: `internal/server.NewServer` names a Go package, not a file.
     go_dirs: frozenset[str]
+    # Last segment → the tracked directories of that name.
+    dirs_by_name: Mapping[str, tuple[str, ...]]
 
     @classmethod
     def build(
@@ -379,6 +383,9 @@ class ResolutionContext:
             else frozenset(row.name for row in kept_symbols if row.kind in CLASS_KINDS and row.language == "python")
         )
         definitions = _definition_files(repo)
+        dirs_by_name: dict[str, list[str]] = {}
+        for directory in sorted(directories_of(repo.tracked)):
+            dirs_by_name.setdefault(posixpath.basename(directory), []).append(directory)
         return cls(
             repo=repo,
             config=config,
@@ -421,6 +428,7 @@ class ResolutionContext:
             extensions=extensions,
             native_code=tracks_rust(repo.tracked) or tracks_go(repo.tracked),
             go_dirs=go_package_dirs(repo.tracked),
+            dirs_by_name=MappingProxyType({name: tuple(dirs) for name, dirs in dirs_by_name.items()}),
             native=native,
         )
 
@@ -512,18 +520,41 @@ def mark_missing(
     ctx: ResolutionContext, draft: Draft, tries: Sequence[str], detail: str, *, example_of: str | None = None
 ) -> Draft:
     """A path that is not git-visible: inside an uninitialized submodule
+    (``not_checked``), through a tracked symlink the check does not follow
     (``not_checked``), local-only (a SKIP_DIRS segment, or ignored by git,
-    settled in one batch by the report), an example name, or ``missing``."""
+    settled in one batch by the report, also at the path a tracked symlink
+    leads to), an example name, or ``missing``."""
     for path in tries:
         sub = ctx.repo.uninitialized_submodule_of(path)
         if sub is not None:
             return draft.set("not_checked", f"submodule {sub} is not checked out", checked=False)
+    followed: list[str] = []
+    for path in tries:
+        reached = ctx.repo.through_symlink(path)
+        if isinstance(reached, Unfollowed):
+            return draft.set("not_checked", reached.why, checked=False)
+        if reached is not None:
+            followed.append(reached)
     if any(has_skip_dir(path) for path in tries):
         return draft.set("local_only", "local-only directory, never in git")
     if example_of is not None and is_example_path(example_of):
         return draft.set("skipped", "example name", checked=False)
-    draft.pending = draft.tried = tuple(tries)
+    draft.tried = tuple(tries)
+    draft.pending = (*tries, *followed)
     return draft.set("missing", detail)
+
+
+def through_directory_link(repo: RepoFiles, target: str, directory: bool) -> tuple[str, str] | None:
+    """``(symlink, path)`` when ``target`` (a directory when ``directory``) reaches an existing
+    file or directory ``path`` through the tracked symlink to a directory ``symlink``."""
+    reached = repo.through_symlink(target + "/" if directory else target)
+    if not isinstance(reached, str):
+        return None
+    found = reached.rstrip("/")
+    if found in repo.dirs or (not directory and found in repo.files):
+        link = repo.tracked_symlink_in(target + "/" if directory else target)
+        return (link, found) if link is not None else None
+    return None
 
 
 def _repo_path(path: str) -> str | None:
@@ -582,7 +613,16 @@ class LinkResolver:
         draft.target = target
         is_dir = self._is_dir(target)
         if not (is_dir or (target in self.ctx.repo.files and not path_part.endswith("/"))):
-            return mark_missing(self.ctx, draft, [target], f"{target} does not exist")
+            missed = mark_missing(self.ctx, draft, [target], f"{target} does not exist")
+            linked = through_directory_link(self.ctx.repo, target, path_part.endswith("/"))
+            if missed.status == "missing" and linked is not None:
+                symlink, found = linked
+                missed.set(
+                    "missing",
+                    f"GitHub does not follow a directory symlink in a link ({symlink} -> {self.ctx.repo.symlinks[symlink]});"
+                    f" the file is at {found}",
+                )
+            return missed
         if has_fragment and is_dir:
             # A directory link lands on its README (as reachability reads it),
             # so its fragment must be a heading there.
@@ -646,6 +686,11 @@ class PathResolver:
         self.ctx = ctx
         self.remotes = remotes
         self.known = known
+        self._ignores: TrackedIgnores | None = None
+        self._parents: dict[str, tuple[str, ...]] = {}
+        # `(doc, line, path)` of each token that reads as a Go name (`go_import_name`) but stays a
+        # path, because the path check settles it: the symbols check leaves those alone.
+        self.kept: set[tuple[str, int, str]] = set()
 
     def paths(
         self,
@@ -687,7 +732,8 @@ class PathResolver:
         if not path:
             return None
         draft = Draft(doc, line, "path", token, "project", target=path)
-        if self.ctx.repo.exists(path):
+        if (found := self._existing(path)) is not None:
+            draft.target = found
             return draft
         return mark_missing(self.ctx, draft, [path], f"{path} does not exist")
 
@@ -816,6 +862,28 @@ class PathResolver:
         *,
         command_word: bool = False,
     ) -> Draft | None:
+        """The verdict on one path token. One that also reads as a Go name qualified by an import
+        path is that name, a symbol, only where the path would be ``missing`` or no reference."""
+        draft = self._path(doc, token, form, line, context, cwd, command_word=command_word)
+        parsed = split_path_token(token, self.ctx.extensions, self.ctx.file_names)
+        if parsed is None or go_import_name(parsed.path, self.ctx.go_dirs) is None:
+            return draft
+        if draft is None or draft.status == "missing":
+            return None
+        self.kept.add((doc, line, parsed.text.strip().removesuffix("()")))
+        return draft
+
+    def _path(
+        self,
+        doc: str,
+        token: str,
+        form: PathForm,
+        line: int,
+        context: str,
+        cwd: str | None,
+        *,
+        command_word: bool,
+    ) -> Draft | None:
         # In a command, `./x` is relative to the shell's directory, not the doc.
         relative = form == "span" and token.lstrip("\"'`([").startswith("./")
         script = command_word and token.startswith("./")
@@ -929,9 +997,13 @@ class PathResolver:
             if bare and path in OPTIONAL_MANIFESTS:
                 return draft.set("not_checked", f"a project may have no {path}", checked=False)
             asked = [*tries, expansion] if bare else []
-            return mark_missing(
+            missed = mark_missing(
                 self.ctx, draft, asked, f"no repository file path ends with {expansion}", example_of=path
             )
+            if missed.status == "missing" and not bare and not has_glob(expansion):
+                if (why := self._may_be_generated(expansion)) is not None:
+                    return missed.set("not_checked", why, checked=False)
+            return missed
         draft.target = tries[0]
         where = (
             f"{tries[0]} does not exist"
@@ -941,6 +1013,21 @@ class PathResolver:
         if has_glob(expansion):
             where = "the pattern matches no file"
         return mark_missing(self.ctx, draft, tries, where, example_of=path)
+
+    def _may_be_generated(self, shortened: str) -> str | None:
+        """Why a shortened path's file may exist once code is generated: a specific rule of a
+        tracked ``.gitignore`` ignores it, or a directory on its way, where it would be. It would
+        be at the path as written, or under the parent of each directory named like its first one."""
+        if self._ignores is None:
+            self._ignores = TrackedIgnores(self.ctx.repo.tracked, self.ctx.repo.tracked_text)
+        head = shortened.split("/", 1)[0]
+        if head not in self._parents:
+            named = self.ctx.dirs_by_name.get(head, ())
+            self._parents[head] = ("", *dict.fromkeys(posixpath.dirname(d) for d in named if "/" in d))
+        if (found := self._ignores.first_ignored(self._parents[head], shortened)) is not None:
+            where, rule = found
+            return f"{rule.source} ignores {where} ({rule.pattern}, line {rule.line}), so it may be generated"
+        return None
 
     def _anchored(self, bases: Sequence[str], path: str) -> list[str]:
         """The ``bases`` under which the first directory ``path`` names (after
@@ -972,7 +1059,6 @@ class PathResolver:
 
     def resolve_in(self, bases: Sequence[str], path: str) -> tuple[str | None, list[str]]:
         """The repository path ``path`` resolves to under one of ``bases``, and every path tried."""
-        repo = self.ctx.repo
         tries: list[str] = []
         want_dir = path.endswith("/")
         for base in bases:
@@ -987,14 +1073,23 @@ class PathResolver:
                 if hit is not None:
                     return hit, tries
                 continue
-            if want_dir:
-                if full in repo.dirs:
-                    return full, tries
-                continue
-            for variant in path_variants(full, self.ctx.extensions):
-                if repo.exists(variant):
-                    return variant, tries
+            if (found := self._existing(full + "/" if want_dir else full)) is not None:
+                return found, tries
         return None, tries
+
+    def _existing(self, path: str) -> str | None:
+        """The git-visible path ``path`` names (a trailing ``/``: a directory), the first of its
+        ``path_variants`` for a file, read through a tracked symlink it looks into."""
+        repo = self.ctx.repo
+        if path.endswith("/"):
+            if path.rstrip("/") in repo.dirs:
+                return path.rstrip("/")
+        else:
+            for variant in path_variants(path, self.ctx.extensions):
+                if repo.exists(variant):
+                    return variant
+        reached = repo.through_symlink(path)
+        return self._existing(reached) if isinstance(reached, str) else None
 
 
 def _ends_inside(path: str, sub: str) -> bool:
@@ -1115,8 +1210,8 @@ class FileClaimResolver:
 
     def _locate(self, doc: str, path: str) -> tuple[str | None, str]:
         """The one tracked file ``path`` names, read from the repository root, the doc's directory, a
-        path root or the doc's skill, or as the end of a longer path; else None and why. Two
-        files that fit are no file."""
+        path root or the doc's skill, or as the end of a longer path, and the same for each path a
+        tracked directory symlink leads to; else None and why. Two files that fit are no file."""
         repo = self.ctx.repo
         config = self.ctx.config
         skill = config.skill_dir(doc)
@@ -1129,6 +1224,13 @@ class FileClaimResolver:
             for candidate in self.ctx.by_basename.get(base, ())
             if candidate == wanted or candidate.endswith("/" + wanted)
         )
+        for reached in {r for path in list(found) if isinstance(r := repo.through_symlink(path), str)}:
+            found.add(reached)
+            found.update(
+                candidate
+                for candidate in self.ctx.by_basename.get(base, ())
+                if candidate.endswith("/" + reached.rstrip("/"))
+            )
         files = found & repo.files
         dirs = found & repo.dirs
         if path.endswith("/") or (dirs and not files):
@@ -1830,7 +1932,9 @@ class SymbolResolver:
     def _native_dotted(self, draft: Draft, parts: Sequence[str]) -> Draft | None:
         """``pkg.Name``, ``Type.Member`` or a longer chain whose head is no Python or TypeScript
         name: ``ok`` when a Go package (its clause or directory) or a Go type defines the last
-        name, or the head is a Rust or Go type or Go package and code uses the last name; else None.
+        name, the head is a Rust or Go type or Go package and code uses the last name, or the head
+        is a package path (``net/http``) and code uses the name qualified by its last element
+        (``http.Client``); else None.
         A Go definition counts whatever else the head names (a Python module ``foo`` beside a Go
         ``package foo``); the use of the last name does not when the head is a Python or TypeScript name."""
         rows = [row for row in self.ctx.by_name.get(parts[-1], ()) if self._in_go_package(row, parts[:-1])]
@@ -1843,6 +1947,9 @@ class SymbolResolver:
         native = self.ctx.native
         head = parts[0]
         if (head in native.types or head in native.go_packages) and parts[-1] in self.words().words:
+            return draft.set("ok", "used in tracked code")
+        # Go code names an imported package by the last element of its path: `sql.DB` for `database/sql.DB`.
+        if "/" in head and self.words().has_dotted(".".join([head.rsplit("/", 1)[-1], *parts[1:]])):
             return draft.set("ok", "used in tracked code")
         return None
 

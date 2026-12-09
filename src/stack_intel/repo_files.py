@@ -21,15 +21,18 @@ from __future__ import annotations
 
 import contextvars
 import dataclasses
+import os
 import posixpath
 import subprocess
 import threading
 from collections import deque
-from collections.abc import Generator, Iterable
+from collections.abc import Generator, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
+from typing import NamedTuple
 
 from stack_intel.code_paths import (
     GIT_CREATIONFLAGS,
@@ -43,6 +46,7 @@ from stack_intel.doc_rules import STAGE
 from stack_intel.problems import Problem, limitation
 
 _GITLINK_MODE = "160000"
+_SYMLINK_MODE = "120000"
 # git 2.34 (Ubuntu 22.04, the CI runners) refuses `ls-files -s --recurse-submodules` with this.
 _RECURSE_STAGED_UNSUPPORTED = "unsupported mode"
 _FIX = "run inside a git checkout; in a container, `git config --global --add safe.directory <repo>`"
@@ -127,6 +131,13 @@ def _parents(path: str) -> Iterable[str]:
         parent = posixpath.dirname(parent)
 
 
+class Unfollowed(NamedTuple):
+    """A tracked symlink a path looks into that the docs check does not follow, and why."""
+
+    link: str
+    why: str
+
+
 @dataclass
 class ProbeLog:
     """What a ``RepoFiles`` was asked about paths its listing does not settle,
@@ -137,12 +148,16 @@ class ProbeLog:
 
     ignored: dict[str, bool] = field(default_factory=dict)
     on_disk: dict[str, bool] = field(default_factory=dict)
+    # A tracked file's text, None when it could not be read (`tracked_text`).
+    texts: dict[str, str | None] = field(default_factory=dict)
 
     def still_hold(self, files: RepoFiles) -> bool:
         """Whether ``files`` (another listing of the same checkout) answers every question the same way.
         Raises ``RepoFilesError``."""
         asked = dataclasses.replace(files, probes=None)
         if any(asked.on_disk(path) != answer for path, answer in self.on_disk.items()):
+            return False
+        if any(asked.tracked_text(path) != text for path, text in self.texts.items()):
             return False
         return asked.ignored(self.ignored) == {path for path, answer in self.ignored.items() if answer}
 
@@ -160,6 +175,8 @@ class RepoFiles:
     submodule path and every untracked directory git lists as a unit (a nested
     repository). ``submodules``: top-level and uninitialized nested gitlink
     paths; ``uninitialized_submodules``: those with no file checked out.
+    ``symlinks``: each tracked symlink with its target as the work tree has
+    it, None when it cannot be read (a checkout without symlink support).
     ``probes``: where ``ignored`` and ``on_disk`` note what they were asked.
     """
 
@@ -169,6 +186,7 @@ class RepoFiles:
     dirs: frozenset[str]
     submodules: frozenset[str] = field(default_factory=frozenset)
     uninitialized_submodules: frozenset[str] = field(default_factory=frozenset)
+    symlinks: Mapping[str, str | None] = field(default_factory=lambda: MappingProxyType({}), hash=False)
     probes: ProbeLog | None = field(default=None, compare=False, repr=False)
 
     def on_disk(self, path: str) -> bool:
@@ -189,6 +207,16 @@ class RepoFiles:
             if is_under(path, sub):
                 return sub
         return None
+
+    def tracked_text(self, path: str) -> str | None:
+        """The work-tree text of the tracked file ``path``, None when it cannot be read as UTF-8."""
+        try:
+            text: str | None = (self.repo_root / path).read_text(encoding="utf-8")
+        except OSError, UnicodeDecodeError:
+            text = None
+        if self.probes is not None:
+            self.probes.texts[path] = text
+        return text
 
     def ignored(self, paths: Iterable[str]) -> frozenset[str]:
         """The subset of ``paths`` that git ignores (``git check-ignore``).
@@ -226,6 +254,46 @@ class RepoFiles:
         answered = frozenset(sent.get(p, p) for p in _split_z(out))
         return frozenset(p for p, q in query.items() if q in answered)
 
+    def through_symlink(self, path: str) -> str | Unfollowed | None:
+        """The repository path ``path`` reaches through the outermost tracked symlink it looks
+        into (as ``_symlink_in`` reads "looks into"), None when it looks into none. A symlink is
+        followed only to a path inside the repository that looks into no tracked symlink itself,
+        so a chain or a cycle is ``Unfollowed``, as is one that leaves the repository or cannot be
+        read. A trailing ``/`` stays."""
+        link = self.tracked_symlink_in(path)
+        if link is None:
+            return None
+        target = self.symlinks[link]
+        if target is None:
+            return Unfollowed(link, f"{link} is a symlink whose target cannot be read")
+        if target.startswith("/"):
+            return Unfollowed(link, f"{link} is a symlink to the absolute path {target}")
+        joined = posixpath.join(posixpath.dirname(link), target)
+        reached = posixpath.normpath(joined)
+        if reached == ".." or reached.startswith("../"):
+            return Unfollowed(link, f"{link} is a symlink to {target}, outside the repository")
+        rest = path[len(link) + 1 :]
+        followed = rest if reached == "." else posixpath.join(reached, rest)
+        # The OS resolves each component in turn, so `deep/../real` goes through `deep` even
+        # though `normpath` drops it.
+        parts = joined.split("/")
+        passed = (posixpath.normpath("/".join(parts[:end])) for end in range(1, len(parts) + 1))
+        if any(step in self.symlinks for step in passed) or self.tracked_symlink_in(followed) is not None:
+            return Unfollowed(link, f"{link} is a symlink to {target}, which leads through another symlink")
+        return followed
+
+    def tracked_symlink_in(self, path: str) -> str | None:
+        """The outermost tracked symlink ``path`` looks into, if any."""
+        if not self.symlinks:
+            return None
+        parts = path.rstrip("/").split("/")
+        looked_into = len(parts) if path.endswith("/") else len(parts) - 1
+        for end in range(1, looked_into + 1):
+            prefix = "/".join(parts[:end])
+            if prefix in self.symlinks:
+                return prefix
+        return None
+
     def _query_for(self, path: str) -> str:
         """What git is asked about ``path``: its normalized form (still naming a
         directory when ``path`` did), or the symlink that form looks into."""
@@ -248,7 +316,7 @@ class RepoFiles:
         looked_into = len(parts) if path.endswith("/") else len(parts) - 1
         for end in range(1, looked_into + 1):
             prefix = "/".join(parts[:end])
-            if (self.repo_root / prefix).is_symlink():
+            if prefix in self.symlinks or (self.repo_root / prefix).is_symlink():
                 return prefix
         return None
 
@@ -380,6 +448,7 @@ def _list_repo_files(repo_root: Path) -> RepoFiles:
         deleted.update(f"{sub}/{path}" for path in _split_z(_run_git(repo_root / sub, "ls_deleted")))
 
     tracked = frozenset(path for mode, path in recursive if mode != _GITLINK_MODE) - deleted
+    symlinks = {path: _link_target(repo_root / path) for mode, path in recursive if mode == _SYMLINK_MODE}
     gitlinks = {path for mode, path in top if mode == _GITLINK_MODE}
     # A gitlink the recursive listing still shows was not recursed into.
     unexpanded = {path for mode, path in recursive if mode == _GITLINK_MODE}
@@ -401,4 +470,18 @@ def _list_repo_files(repo_root: Path) -> RepoFiles:
         dirs=frozenset(dirs),
         submodules=frozenset(gitlinks | unexpanded),
         uninitialized_submodules=frozenset(uninitialized),
+        symlinks=MappingProxyType({path: target for path, target in symlinks.items() if path in tracked}),
     )
+
+
+def _link_target(path: Path) -> str | None:
+    """A symlink's target; with ``core.symlinks=false`` (Git for Windows' default) git checks one
+    out as a plain file holding the target."""
+    try:
+        return os.readlink(path)
+    except OSError:
+        pass
+    try:
+        return path.read_text(encoding="utf-8") if path.is_file() else None
+    except OSError, UnicodeDecodeError:
+        return None
