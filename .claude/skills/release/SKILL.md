@@ -22,9 +22,9 @@ description: Release stack-intel to PyPI, a release candidate or a final release
    - Done when `uv run stack-intel doc-check` passes.
 3. **Run the repositories that pin stack-intel on the release head, before it merges.** What they find ships in this release, not the next.
    - Build the wheel from the release branch: `uv build --wheel --out-dir <scratch>`.
-   - In a scratch clone of each repository (the `cross-repo-pr` skill), set up what its CI sets up, the `[backend.capture] python` environment included. Run every stack-intel check it runs twice: on its pinned version, and with its pin pointed at the wheel (`stack-intel @ file://<wheel>`, or `--from <wheel>` for a `uvx` launcher) under the launcher's own Python. Diff the outputs. An error in either run leaves the step undone.
+   - In a scratch clone of each repository (the `cross-repo-pr` skill), set up what its CI sets up, the `[backend.capture] python` environment included. Run every stack-intel check it runs twice: on its pinned version, and with its pin pointed at the wheel (`stack-intel @ file://<wheel>` in a uv project, relocked; `--from <wheel>` for a `uvx` launcher) under the launcher's own Python. Diff the outputs. An error in either run leaves the step undone.
    - When the capture schema changes, run `capture` with the wheel, check that its routes match the pinned table's, run the other checks against the new table, and keep that file for step 9.
-   - A difference the changelog doesn't explain, or a false finding, is fixed in its own pull request first. Then merge main into the release branch, move the new entries into `## <version>`, recheck the summary as in step 2, and run steps 1–3 again.
+   - A difference the changelog doesn't explain, or a false finding, is fixed in its own pull request first. Then merge main into the release branch, move the new entries into `## <version>`, recheck the summary as in step 2, and run step 1 and this step again.
    - Done when the release pull request's body lists each repository's differences and the changelog entry that explains each.
 4. **Review and merge.**
    - A reviewer checks the summary and entries against `git log v<previous>..origin/main` and gives a go on the head commit.
