@@ -626,6 +626,28 @@ def test_a_database_that_stays_locked_on_open_is_not_used_by_the_process(path: P
     assert open_store(path).get("x", CONTENT) == {"a": 1}
 
 
+def test_a_flush_asked_for_while_waiting_after_a_busy_open_writes_the_rows(path: Path) -> None:
+    """A short process, such as a hook, that found the database busy on its
+    first open still writes its rows at exit, without waiting out the pause."""
+    written(path)
+    now = Clock(1_000.0)
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("PRAGMA locking_mode = EXCLUSIVE")
+    holder.execute("BEGIN EXCLUSIVE")
+    store = open_store(path, monotonic=now)
+    try:
+        store.put("x", "early", {"i": 0})
+        assert (store.busy, store.written, store.state) == (1, 0, "unopened")
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    store.put("x", "late", {"i": 1})
+    assert store.written == 0, "a queued row does not open the database during the pause"
+    store.close()
+    assert store.written == 2
+    assert open_store(path).get("x", "late") == {"i": 1}
+
+
 # ── Damage ───────────────────────────────────────────────────────────────
 
 
