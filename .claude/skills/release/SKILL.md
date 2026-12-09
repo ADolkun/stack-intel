@@ -7,9 +7,9 @@ description: Release stack-intel to PyPI, a release candidate or a final release
 
 `release.yml` publishes to PyPI from a `v*` tag equal to the project version, once the `pypi` environment's deployment is approved. Run by hand, it publishes to TestPyPI.
 
-1. **Main holds the release.** Every pull request meant for it is merged, including the fix for every CI failure on main since `v<previous>`: a flaky test is fixed before the release, not after it. A run cancelled by a newer push is not a failure.
-   - `gh run list -R ADolkun/stack-intel --workflow CI --branch main --status failure --created ">=<date of v<previous>>"` lists the failures.
-   - Done when main's CI is green on its head, every failure since `v<previous>` has its fix merged, and no open pull request fixes something the release ships.
+1. **Main holds the release.** Every pull request meant for it is merged, including the fix for every CI failure on main since `v<previous>`: a flaky test is fixed before the release, not after it.
+   - `gh run list -R ADolkun/stack-intel --workflow CI --branch main --status failure --limit 200 --created ">=$(git log -1 --format=%cI v<previous>)"` lists the failures; `gh run view <id> --log-failed` shows each.
+   - Done when main's CI is green on its head, each failure has a merged fix, and no open pull request fixes something the release ships.
 2. **Open the release pull request** from `chore/release-<version>`, branched from origin/main.
    - `uv version <version>`, then `uv lock`. The diff touches only the project's own version in `pyproject.toml` and `uv.lock`.
    - In `CHANGELOG.md`, `## Unreleased` becomes `## <version> - <date>`, opened by a summary paragraph.
@@ -18,12 +18,14 @@ description: Release stack-intel to PyPI, a release candidate or a final release
      - every file the tool moved or renamed, such as a cache or a store;
      - when the release turns a failing reference `ok` or `unresolved`, or stops reading it as one, that an `[[docs.ignore]]` entry written for it is now an `unused ignore entry` finding, to delete. One turned `not_checked` still uses its entry.
    - Find them in the entries and in `git diff v<previous>..origin/main --stat -- src/`. A summary that misses one is the usual no-go.
+   - The pull request's body names the merged fix for each failed run step 1 listed.
    - Done when `uv run stack-intel doc-check` passes.
 3. **Run the repositories that pin stack-intel on the release head, before it merges.** What they find ships in this release, not the next.
    - Build the wheel from the release branch: `uv build --wheel --out-dir <scratch>`.
-   - In a scratch clone of each repository (the `cross-repo-pr` skill), run every stack-intel check it runs, once with its pinned version and once with the launcher pointed at the wheel (`uvx --from <wheel> stack-intel …`), and diff the outputs.
-   - A difference the changelog doesn't explain, or a false finding, is fixed in its own pull request first; then merge main into the release branch and run this step again.
-   - Done when the release pull request explains every difference.
+   - In a scratch clone of each repository (the `cross-repo-pr` skill), set up what its CI sets up, the `[backend.capture] python` environment included. Run every stack-intel check it runs twice: on its pinned version, and with its pin pointed at the wheel (`stack-intel @ file://<wheel>`, or `--from <wheel>` for a `uvx` launcher) under the launcher's own Python. Diff the outputs. An error in either run leaves the step undone.
+   - When the capture schema changes, run `capture` with the wheel, check that its routes match the pinned table's, run the other checks against the new table, and keep that file for step 9.
+   - A difference the changelog doesn't explain, or a false finding, is fixed in its own pull request first. Then merge main into the release branch, move the new entries into `## <version>`, recheck the summary as in step 2, and run steps 1–3 again.
+   - Done when the release pull request's body lists each repository's differences and the changelog entry that explains each.
 4. **Review and merge.**
    - A reviewer checks the summary and entries against `git log v<previous>..origin/main` and gives a go on the head commit.
    - Once CI passes, merge with a merge commit pinned to that head: `gh pr merge <number> --merge --match-head-commit <head>`.
@@ -41,5 +43,5 @@ description: Release stack-intel to PyPI, a release candidate or a final release
    ```
    Done when the run succeeds.
 8. **Check what PyPI serves.** Done when `uv run scripts/verify-release.py <version>` exits 0. It checks the checksums, the attestations from `release.yml` in the `pypi` environment, and that the wheel runs with its dependencies from PyPI.
-9. **Move the pins.** Repositories that pin stack-intel move to the release, in one pull request each, with the outputs step 3 saw.
+9. **Move the pins.** Repositories that pin stack-intel move to the release, in one pull request each, with the files step 3 regenerated (capture table, doc-sync output) and the differences it explained.
    - uv's cached index can miss a version published minutes ago: lock with `uv lock --refresh-package stack-intel`.
