@@ -2,6 +2,7 @@
 
 The reference for stack-intel. The [project README](../README.md) has the overview and a quickstart.
 
+- [Getting started](getting-started.md): adopting stack-intel in a repository, step by step, for each repository shape.
 - [Install](install.md): requirements, installing and pinning the package, the launcher, the MCP client entry, the automatic TypeScript install, environment variables, mise and worktrees.
 - [Commands](commands.md): every command, its options and exit codes, and running the TypeScript helper by hand.
 - [Configuration](configuration.md): `.stack-intel/config.toml`, table by table, and partial configs.

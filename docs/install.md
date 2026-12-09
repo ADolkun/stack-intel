@@ -1,5 +1,7 @@
 # Install
 
+To adopt stack-intel in a repository step by step, follow [Getting started](getting-started.md); this page is the reference for installing and launching it.
+
 ## Requirements
 
 - **macOS or Linux.** Windows is not supported.
@@ -82,7 +84,7 @@ uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.
 }
 ```
 
-The entry runs the server through a git shell alias because git runs a shell alias from the top level of the work tree on every platform, while a client started in a subdirectory (for example in `frontend/`) can load the root file and then starts the server from that subdirectory, where the relative requirements path does not exist. The server serves the repository that contains the current directory; `--repo-root PATH` names another. Clients show the tools as `mcp__stack-intel__<tool>` (Claude Code) or under the server name `stack-intel`.
+The entry runs the server through a git shell alias because git runs a shell alias from the top level of the work tree on every platform, while a client started in a subdirectory (for example in `frontend/`) can load the root file and then starts the server from that subdirectory, where the relative requirements path does not exist. The server serves the repository that contains the current directory; `--repo-root PATH` names another. Clients show the tools as `mcp__stack-intel__<tool>` (Claude Code) or under the server name `stack-intel`. Claude Code starts a server from a project's `.mcp.json` only once you approve it, which it asks for at the first session in the repository; until then `claude mcp list` shows it as pending approval.
 
 MCP clients do not reliably pass your shell environment to the servers they start; the Python SDK's stdio client passes only a minimal default set. To point the server at a Node.js or Bun that is not on the client's `PATH`, or at a TypeScript outside the cache, add an `env` object to the entry:
 

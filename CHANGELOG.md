@@ -6,6 +6,10 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+### Changed
+
+- The README states the current scope and the supported repository shapes, with a quickstart that runs as written, and the new [Getting started](docs/getting-started.md) is one ordered path to adopt stack-intel.
+
 ## 0.3.0rc1 - 2026-12-08
 
 The first release on PyPI as `stack-intel`, and a release candidate: 0.3.0 follows once TypeScript 7.1 is stable. The main changes:
