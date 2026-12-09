@@ -619,6 +619,7 @@ def test_the_lock_is_required_to_check_versions(repo: Path) -> None:
     config.write_text(config.read_text(encoding="utf-8").replace('lock = "backend/uv.lock"\n', ""), encoding="utf-8")
     code, _, err = run_capture(repo)
     assert code == 2 and "[backend] lock is not set" in err
+    assert "Fix: set lock in [backend] to the uv.lock the capture interpreter is synced from" in err
 
 
 # ── The clean environment ────────────────────────────────────────────────

@@ -147,7 +147,7 @@ def build_parser() -> argparse.ArgumentParser:
     common = _CommandParser(add_help=False)
     common.add_argument("--repo-root", type=Path, help="repository to analyze (default: the current git work tree)")
     common.add_argument("--config", type=Path, help="config file (default: <repo-root>/.stack-intel/config.toml)")
-    parser = argparse.ArgumentParser(prog="stack-intel", description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(prog="stack-intel", description="The stack-intel command line.")
     parser.add_argument("--version", action=_VersionAction)
     commands = parser.add_subparsers(dest="command", required=True, metavar="command", parser_class=_CommandParser)
     commands.add_parser("config-check", parents=[common], help="validate the config file")
@@ -164,7 +164,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _config_check(context: Context) -> int:
-    from stack_intel.config_paths import missing_paths
+    from stack_intel.config_paths import missing_keys, missing_paths
     from stack_intel.repo_files import RepoFilesError
 
     try:
@@ -172,11 +172,14 @@ def _config_check(context: Context) -> int:
     except RepoFilesError as exc:
         print(printable(f"stack-intel: {exc}"), file=sys.stderr)
         return 2
+    unset = missing_keys(context.config)
+    for key, need, fix in unset:
+        print(printable(f"stack-intel: {context.config.display}: {key} is not set, {need}; {fix}"), file=sys.stderr)
     for key, path, problem in missing:
         message = f'{context.config.display}: {key} = "{path}" {problem}'
         fix = "fix the path in the config" + (" or add it" if problem == "does not exist in this checkout" else "")
         print(printable(f"stack-intel: {message}; {fix}"), file=sys.stderr)
-    if missing:
+    if missing or unset:
         return 1
     print(f"ok: {context.config.path}")
     print(f"tables: {', '.join(context.config.tables)}")

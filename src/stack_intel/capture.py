@@ -57,7 +57,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from stack_intel import app_routes, library_capture, library_view, problems, runner, toolchain_pins
-from stack_intel.config import BackendConfig, CaptureConfig
+from stack_intel.config import LOCK_FIX, BackendConfig, CaptureConfig
 from stack_intel.file_reads import read_regular_text
 from stack_intel.library_capture import CaptureFormatError, LibraryCapture
 from stack_intel.library_view import LibraryView
@@ -69,6 +69,9 @@ if TYPE_CHECKING:
     from stack_intel.cli import Context
     from stack_intel.repo_files import RepoFiles
     from stack_intel.result_types import DiResult
+
+
+NO_LOCK = f"[backend] lock is not set: the installed versions cannot be checked against a lock. Fix: {LOCK_FIX}"
 
 
 class CaptureError(Exception):
@@ -354,7 +357,7 @@ class _Recorded:
 def check_versions(capture: LibraryCapture, repo_root: Path, backend: BackendConfig) -> None:
     """Raises ``CaptureError`` when an installed distribution is not the locked version."""
     if backend.lock is None:
-        raise CaptureError("[backend] lock is not set: the installed versions cannot be checked against a lock")
+        raise CaptureError(NO_LOCK)
     lock = repo_root / backend.lock
     try:
         locked = toolchain_pins.locked_versions(lock, tuple(capture["distributions"]), repo_root)
@@ -507,7 +510,7 @@ def capture_app_routes(
         )
     lock = backend.lock
     if lock is None:
-        raise CaptureError("[backend] lock is not set: the installed versions cannot be checked against a lock")
+        raise CaptureError(NO_LOCK)
     changed = CaptureError("the code, lock or config changed while the app was imported; capture again")
     tree, before = work_tree(app_routes.Recorded())
     lock_before = _lock_id(repo_root, lock)
@@ -796,7 +799,7 @@ def check_app_routes(
     records, as the analysis computes it."""
     path = repo_root / capture_config.file
     committed = app_routes.read_capture(repo_root, capture_config)
-    if isinstance(committed, str) or "app_routes" not in made:
+    if isinstance(committed, app_routes.NoTable) or "app_routes" not in made:
         return compare(path, made, repo_root), None
     old, new = committed["app_routes"], made["app_routes"]
     table = new.copy()
@@ -844,6 +847,11 @@ def _counted_note(old: library_capture.AppRoutes, new: library_capture.AppRoutes
     )
 
 
+def _untracked_note(capture_file: str, files: AbstractSet[str]) -> None:
+    reason, fix = app_routes.untracked_reason(capture_file, files)
+    print(printable(f"capture: {reason}, so the docs check in CI has no route table; {fix}"), file=sys.stderr)
+
+
 def _run_app_routes(
     args: argparse.Namespace, repo_root: Path, backend: BackendConfig, capture_config: CaptureConfig, config_file: str
 ) -> int:
@@ -855,21 +863,24 @@ def _run_app_routes(
     path = repo_root / capture_config.file
     warn: list[str] = []
     try:
-        files = list_repo_files(repo_root).files
+        listed = list_repo_files(repo_root)
+        files = listed.files
+        untracked = capture_config.file not in listed.tracked
         index = None if args.check else app_routes.Index(repo_root)
         if args.if_stale and index is not None:
             loaded = app_routes.load(repo_root, backend, index)
             if loaded.stale is None:
                 print(f"capture: {capture_config.file} is up to date (its staged inputs are unchanged)")
+                if untracked:
+                    _untracked_note(capture_config.file, files)
                 return 0
             named = named_files(backend, index, files, app_routes.recorded_inputs(repo_root, backend).files)
             if differ := unstaged(index, files, _digested(backend, config_file), named=named):
                 print(printable(f"capture: {not_staged_message(differ)}"), file=sys.stderr)
                 return 2
-            print(
-                printable(f"capture: {loaded.stale.removesuffix(': ' + app_routes.FIX)}; starting the app"),
-                file=sys.stderr,
-            )
+            problem = loaded.limitations[0]
+            reason = problem.message.removesuffix(f": {problem.fix}")
+            print(printable(f"capture: {reason}; starting the app"), file=sys.stderr)
         python = runner.interpreter(args.python, capture_config, repo_root)
         capture = capture_app_routes(repo_root, backend, capture_config, python, index if args.if_stale else None)
         different, note = check_app_routes(repo_root, backend, capture_config, capture) if args.check else ([], None)
@@ -896,6 +907,8 @@ def _run_app_routes(
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(library_capture.dumps(capture), encoding="utf-8")
     print(f"capture: wrote {capture_config.file}: {summary}")
+    if untracked:
+        _untracked_note(capture_config.file, list_repo_files(repo_root).files)
     if warn:
         print(
             printable(

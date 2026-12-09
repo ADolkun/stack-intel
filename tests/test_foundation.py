@@ -490,6 +490,7 @@ EXPECTED_DIAGNOSTICS = {
     "frontend_client_module_missing",
     "unparsed_frontend_callsite",
     "unresolved_frontend_path",
+    "routes_capture_absent",
 }
 REMOVED_KINDS = {"duplicate_router_mount", "ambiguous_router_binding", "unresolved_guarded_mount", "invalid_annotation"}
 
@@ -600,6 +601,7 @@ _KIND_PHRASED_STEPS = {
     "resolve app": "unresolved_app",
     "evaluate url": "unresolved_frontend_path",
     "read call": "unparsed_frontend_callsite",
+    "read route capture": "routes_capture_absent",
 }
 _STEP_LITERAL = re.compile(r"""\bstep\s*(?:=|:)\s*["']([^"']+)["']""")
 
@@ -629,6 +631,12 @@ def test_limitations_banner_lists_each_with_location() -> None:
     assert lines[0].startswith("ⓘ 2 analysis limitation(s)")
     assert lines[1] == "  • [asgi_mount] backend/main.py:12: StaticFiles"
     assert lines[2] == lines[1]
+
+
+def test_a_limitation_of_no_file_has_no_location_prefix() -> None:
+    lim = problems.limitation("routes_capture_stale", stage="g", file=None, line=None, message="no table: fix")
+    banner = problems.limitations_banner([lim, lim.as_dict()])
+    assert banner.splitlines()[1:] == ["  • [routes_capture_stale] no table: fix"] * 2
 
 
 @pytest.mark.parametrize(

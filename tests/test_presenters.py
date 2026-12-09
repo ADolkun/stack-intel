@@ -1112,3 +1112,19 @@ def test_status_text_says_which_runtime_runs_the_helper_and_why(runtime: dict, s
     text = presenters.status(_snapshot(toolchain={**_snapshot().toolchain, "runtime": runtime})).text
     line = next(line for line in text.splitlines() if "Frontend toolchain:" in line)
     assert line == f"  Frontend toolchain: {shown}, typescript 7.1.1-rc (ts-cache/node_modules/typescript): ok"
+
+
+def test_diagnostic_lines_end_with_the_fix_and_name_no_unknown_location() -> None:
+    rows = [
+        {"kind": "unresolved_app", "file": "pkg/main.py", "line": None, "message": "m", "fix": "set app"},
+        {"kind": "routes_capture_absent", "file": None, "line": None, "message": "no table"},
+    ]
+    assert presenters.problems_text(rows) == [
+        "  [unresolved_app] pkg/main.py: m Fix: set app",
+        "  [routes_capture_absent] no table",
+    ]
+
+
+def test_status_names_a_limitation_of_no_file_as_such() -> None:
+    limitations = [{"kind": "routes_capture_stale", "file": None, "line": None, "message": "no table"}]
+    assert presenters._status_limitations(limitations, 200)[1:] == ["    routes_capture_stale ×1: no file"]
