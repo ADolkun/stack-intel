@@ -16,6 +16,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
+REPOSITORY = "ADolkun/stack-intel"
 INDEXES = {"pypi": "pypi.org", "testpypi": "test.pypi.org"}
 WORKFLOW = "release.yml"
 
@@ -26,7 +27,7 @@ def fetch(url: str, accept: str | None = None) -> bytes:
         return response.read()
 
 
-def repository(info: dict) -> str:
+def declared_repository(info: dict) -> str:
     url = (info.get("project_urls") or {}).get("Repository", "")
     return url.removeprefix("https://github.com/").strip("/")
 
@@ -57,8 +58,10 @@ def main() -> int:
     host = INDEXES[args.index]
     meta = json.loads(fetch(f"https://{host}/pypi/stack-intel/{args.version}/json"))
     info, files = meta["info"], meta["urls"]
-    repo = repository(info)
-    print(f"{info['name']} {info['version']} on {host}: requires-python {info['requires_python']}, built from {repo}")
+    print(f"{info['name']} {info['version']} on {host}: requires-python {info['requires_python']}")
+    declared = declared_repository(info)
+    if declared != REPOSITORY:
+        print(f"  mismatch: the metadata's Repository is {declared!r}; checking attestations from {REPOSITORY}")
     problems = []
     if not any(f["packagetype"] == "bdist_wheel" for f in files) or not any(f["packagetype"] == "sdist" for f in files):
         problems.append(f"expected a wheel and an sdist, found {[f['filename'] for f in files]}")
@@ -73,7 +76,7 @@ def main() -> int:
             provenance_url = f"https://{host}/integrity/stack-intel/{args.version}/{item['filename']}/provenance"
             try:
                 provenance = json.loads(fetch(provenance_url, "application/vnd.pypi.integrity.v1+json"))
-                attested = attestation_problem(provenance, repo, args.index)
+                attested = attestation_problem(provenance, REPOSITORY, args.index)
             except OSError as exc:
                 attested = f"no provenance: {exc}"
             print(

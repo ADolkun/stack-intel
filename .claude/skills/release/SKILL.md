@@ -21,12 +21,12 @@ description: Release stack-intel to PyPI, a release candidate or a final release
    - Once CI passes, merge with a merge commit pinned to that head: `gh pr merge <number> --merge --match-head-commit <head>`.
 4. **Rehearse on TestPyPI when the release pipeline changed** (a workflow, the uv pin, the build backend).
    - Run `gh workflow run release.yml --ref main`.
-   - Approve its `testpypi` deployment as in step 6.
+   - TestPyPI skips a version it already has (`skip-existing`), so a second rehearsal needs a new version.
    - Done when `uv run scripts/verify-release.py <version> --index testpypi` exits 0.
 5. **Tag the merge commit.** `git tag -a v<version> -m "stack-intel <version>" <merge commit>`, then `git push origin v<version>`.
 6. **Approve the publish.** The tag's `Release` run waits on the `pypi` environment. Approve it once the run's `headSha` is the merge commit:
    ```sh
-   gh run list --workflow release.yml --limit 1 --json databaseId,headSha,status
+   gh run list --workflow release.yml --event push --branch v<version> --json databaseId,headSha,status
    gh api repos/ADolkun/stack-intel/environments --jq '.environments[] | "\(.name) \(.id)"'
    gh api -X POST repos/ADolkun/stack-intel/actions/runs/<run>/pending_deployments \
      -F 'environment_ids[]=<pypi id>' -f state=approved -f comment='<version>'

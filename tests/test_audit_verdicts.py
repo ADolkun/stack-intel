@@ -151,21 +151,106 @@ def test_compare_counts_transitions_including_rows_one_side_lacks():
     assert audit.compare(base, base) == []
 
 
+def _run(exit=0, complete=True, diagnostics=(), counts=None):
+    return {
+        "exit": exit,
+        "complete": complete,
+        "diagnostics": list(diagnostics),
+        "reference_counts": counts if counts is not None else {"path": {"ok": 1}},
+    }
+
+
+ENTRY = audit.CorpusEntry("https://github.com/o/r", "abc", "o-r")
+SIDES = [audit.Side("base", "main", Path("."), sha="1"), audit.Side("head", "topic", Path("."), sha="2")]
+SAME = {("a.md", 1, "path", "x", 0): audit.Verdict("ok", False)}
+
+
 def test_report_exit_status_and_listing():
-    entry = audit.CorpusEntry("https://github.com/o/r", "abc", "o-r")
-    sides = [audit.Side("base", "main", Path("."), sha="1"), audit.Side("head", "topic", Path("."), sha="2")]
-    same = {("a.md", 1, "path", "x", 0): audit.Verdict("ok", False)}
     worse = {("a.md", 1, "path", "x", 0): audit.Verdict("missing", True)}
+    runs = {"base": _run(), "head": _run()}
 
-    clean = audit.RepoResult(entry, "abc", verdicts={"base": same, "head": same})
-    payload, text, status = audit.report([clean], sides, 1.0)
+    clean = audit.RepoResult(ENTRY, "abc", runs=runs, verdicts={"base": SAME, "head": SAME})
+    payload, text, status = audit.report([clean], SIDES, 1.0)
     assert status == 0 and payload["reference_count"] == 1 and payload["transitions"] == []
+    assert payload["incomplete_runs"] == [] and "incomplete runs" not in text
 
-    broken = audit.RepoResult(entry, "abc", verdicts={"base": same, "head": worse})
-    payload, text, status = audit.report([broken], sides, 1.0)
+    broken = audit.RepoResult(ENTRY, "abc", runs=runs, verdicts={"base": SAME, "head": worse})
+    payload, text, status = audit.report([broken], SIDES, 1.0)
     assert status == 1
     assert payload["toward_finding"] == 1
     assert "o-r@abc  a.md:1  path  x  ok -> missing" in text
 
-    failed = audit.RepoResult(entry, error="clone failed")
-    assert audit.report([failed], sides, 1.0)[2] == 2
+    failed = audit.RepoResult(ENTRY, error="clone failed")
+    assert audit.report([failed], SIDES, 1.0)[2] == 2
+
+
+def test_an_incomplete_head_run_is_toward_a_finding():
+    diagnostic = {"kind": "parse_error", "file": "docs/a.md", "line": 3, "message": "could not decode"}
+    runs = {"base": _run(0), "head": _run(2, complete=False, diagnostics=[diagnostic])}
+    result = audit.RepoResult(ENTRY, "abc", runs=runs, verdicts={"base": SAME, "head": SAME})
+    payload, text, status = audit.report([result], SIDES, 1.0)
+    assert status == 1
+    assert payload["toward_finding"] == 0 and payload["runs_toward_finding"] == ["o-r"]
+    assert payload["incomplete_runs"] == [{"name": "o-r", "side": "head", "exit": 2, "diagnostics": [diagnostic]}]
+    assert "toward a finding: 1\n  o-r@abc  doc-check exited 0 -> 2, head incomplete\n" in text
+    assert "    docs/a.md:3: could not decode" in text
+    assert "incomplete runs:\n  o-r@abc head: doc-check exited 2\n" in text
+
+
+def test_an_incomplete_run_on_both_sides_is_listed_but_not_toward_a_finding():
+    runs = {"base": _run(2, complete=False), "head": _run(2, complete=False)}
+    result = audit.RepoResult(ENTRY, "abc", runs=runs, verdicts={"base": SAME, "head": SAME})
+    payload, _, status = audit.report([result], SIDES, 1.0)
+    assert status == 0
+    assert [(r["side"], r["exit"]) for r in payload["incomplete_runs"]] == [("base", 2), ("head", 2)]
+
+
+def test_became_not_checked_is_a_share_of_the_kinds_it_touched():
+    base = {("a.md", n, "command", f"make {n}", 0): audit.Verdict("ok", False) for n in range(3)}
+    head = {**base, ("a.md", 0, "command", "make 0", 0): audit.Verdict("not_checked", False)}
+    counts = {"command": {"ok": 2, "not_checked": 2}, "link": {"ok": 10}}
+    runs = {"base": _run(), "head": _run(counts=counts)}
+    result = audit.RepoResult(ENTRY, "abc", runs=runs, verdicts={"base": base, "head": head})
+    payload, text, status = audit.report([result], SIDES, 1.0)
+    assert status == 0
+    assert payload["reference_counts"] == {"command": 4, "link": 10}
+    assert payload["became_not_checked_of"] == {"kinds": ["command"], "references": 4}
+    assert "  command: 4\n  link: 10\n" in text
+    assert "became not_checked: 1, 25.0% of the 4 command references (head)" in text
+
+
+def test_the_report_and_doc_check_must_agree_on_broken_references():
+    refs = [_ref("a.md", 1, "link", "./x.md", "missing", True), _ref("a.md", 2, "path", "y", "ok")]
+    finding = _finding("a.md", 1, "link", "./x.md", "missing")
+    orphan = _finding("docs/old.md", 1, "orphan", "docs/old.md", "orphaned")
+    assert audit.verdict_mismatch(refs, [finding, orphan]) is None
+    assert (
+        audit.verdict_mismatch(refs, [orphan])
+        == "1 broken references doc-check did not report, first a.md:1:link:./x.md"
+    )
+    unexplained = _finding("a.md", 2, "path", "y", "missing")
+    assert audit.verdict_mismatch(refs, [finding, unexplained]) == (
+        "1 doc-check findings no broken reference accounts for, first a.md:2:path:y"
+    )
+
+
+def test_a_crash_checking_a_repository_is_its_error(monkeypatch, tmp_path):
+    def crash(entry, repos_dir):
+        raise KeyError("boom")
+
+    monkeypatch.setattr(audit, "prepare_clone", crash)
+    result = audit.audit_repo(ENTRY, SIDES, tmp_path, tmp_path / "config.toml")
+    assert result.error is not None and "KeyError: 'boom'" in result.error
+    assert audit.report([result], SIDES, 1.0)[2] == 2
+
+
+def test_a_crash_of_the_audit_exits_2_with_the_traceback(monkeypatch, tmp_path, capsys):
+    def crash(*args):
+        raise RuntimeError("boom")
+
+    corpus = tmp_path / "corpus.txt"
+    corpus.write_text("https://github.com/o/r\n")
+    monkeypatch.setattr(audit, "prepare_side", crash)
+    assert audit.main(["--base", "a", "--head", "b", "--corpus", str(corpus), "--work", str(tmp_path / "w")]) == 2
+    err = capsys.readouterr().err
+    assert "Traceback" in err and "RuntimeError: boom" in err

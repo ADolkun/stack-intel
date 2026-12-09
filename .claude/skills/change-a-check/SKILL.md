@@ -18,8 +18,8 @@ Each `not_checked` a change adds costs recall. So a rule is as narrow as its evi
    - Command runners: `tests/command_oracle.py`.
    - FastAPI routes: `tests/test_fastapi_routes_oracle.py`.
    - Done when they agree on every fixture, including the failing ones.
-4. **Audit.** Run `uv run scripts/audit-verdicts.py --base origin/main --head HEAD --corpus <corpus>` over repositories that exercise the rule. Done when it reports no change toward a finding.
-5. **Exposure.** The audit's transitions show what the change turned `not_checked`. The pull request states that count, and the share of the rule's mentions it is.
+4. **Audit.** Run `uv run scripts/audit-verdicts.py --base origin/main --head . --corpus <corpus>` over repositories that exercise the rule. `--head .` checks the working tree: a revision is checked out in a temporary worktree, which misses uncommitted changes. Done when it reports no change toward a finding.
+5. **Exposure.** The audit's `became not_checked` line gives what the change turned `not_checked`, and its share of the references of the kinds it touched. The pull request states both.
 6. **Adversarial review.** A reviewer tries to make the rule report a wrong finding.
    - Each break becomes a test and a fix.
    - When rounds keep breaking it, narrow the rule, or make the kind awareness only: `ok` or `unresolved`, never a finding. The cargo, go, just and task commands work that way.

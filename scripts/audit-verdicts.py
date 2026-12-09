@@ -12,8 +12,12 @@ from (``AnalysisRuntime.get_doc_report``), in the same process. A finding that
 is no reference's (an orphaned doc, an unused ignore entry, an agent-file
 finding) is compared as a row of its own.
 
-Exit status: 1 when a verdict moved toward a finding, 2 when a repository
-could not be checked, 0 otherwise.
+A repository whose head run is incomplete where base's was complete, or
+exits higher than base's, also counts as a change toward a finding: an
+incomplete report can hide findings.
+
+Exit status: 1 when a verdict or a run moved toward a finding, 2 when a
+repository could not be checked or the audit itself failed, 0 otherwise.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -153,6 +158,28 @@ def parse_corpus(text: str, origin: str = "corpus") -> list[CorpusEntry]:
         seen[name] = source
         entries.append(CorpusEntry(source, commit, name))
     return entries
+
+
+def verdict_mismatch(references: Iterable[Sequence[Any]], findings: Iterable[Mapping[str, Any]]) -> str | None:
+    """Why the report's broken references and doc-check's findings of the same run disagree, or None.
+
+    Every broken reference is a finding, and every finding of a kind the references have is a broken
+    reference; the findings of other kinds (an orphaned doc, an unused ignore entry, an agent file) are
+    no reference's.
+    """
+    references = list(references)
+    kinds = {ref[2] for ref in references}
+    broken = Counter((doc, line, kind, text) for doc, line, kind, text, _, is_broken in references if is_broken)
+    found = Counter((f["file"], f["line"], f["kind"], f["text"]) for f in findings if f["kind"] in kinds)
+    problems = [
+        f"{sum(rows.values())} {what}, first {':'.join(map(str, min(rows)))}"
+        for rows, what in (
+            (broken - found, "broken references doc-check did not report"),
+            (found - broken, "doc-check findings no broken reference accounts for"),
+        )
+        if rows
+    ]
+    return "; ".join(problems) or None
 
 
 def verdict_rows(references: Iterable[Sequence[Any]], findings: Iterable[Mapping[str, Any]]) -> dict[Key, Verdict]:
@@ -288,17 +315,41 @@ def audit_repo(entry: CorpusEntry, sides: Sequence[Side], work: Path, default_co
         config = None if (clone / CONFIG_REL).is_file() else default_config
         for side in sides:
             run = run_side(side, clone, config, work / "cache" / side.label)
-            if run["check"] is None:
+            check = run["check"]
+            if check is None:
                 raise AuditError(f"{side.label}: doc-check exited {run['exit']}: {run['stderr'].strip()}")
-            result.runs[side.label] = {k: v for k, v in run.items() if k not in ("check", "references")}
-            result.runs[side.label]["complete"] = run["check"].get("complete")
-            result.runs[side.label]["diagnostics"] = run["check"].get("diagnostics", [])
-            result.verdicts[side.label] = verdict_rows(run["references"], run["check"]["findings"])
+            if mismatch := verdict_mismatch(run["references"], check["findings"]):
+                raise AuditError(f"{side.label}: the report and doc-check disagree: {mismatch}")
+            result.runs[side.label] = {
+                "exit": run["exit"],
+                "complete": check["complete"],
+                "diagnostics": check.get("diagnostics", []),
+                "reference_counts": check.get("reference_counts", {}),
+                "stderr": run["stderr"],
+                "seconds": run["seconds"],
+            }
+            result.verdicts[side.label] = verdict_rows(run["references"], check["findings"])
         if _git(clone, "status", "--porcelain", "--untracked-files=no"):
             raise AuditError("the check changed tracked files of the clone")
     except AuditError as exc:
         result.error = str(exc)
+    except Exception as exc:
+        result.error = "".join(traceback.format_exception(exc)).strip()
     return result
+
+
+def run_regressed(runs: Mapping[str, Mapping[str, Any]]) -> bool:
+    base, head = runs["base"], runs["head"]
+    return (base["complete"] and not head["complete"]) or head["exit"] > base["exit"]
+
+
+def _diagnostic_text(diagnostic: Mapping[str, Any]) -> str:
+    where = f"{diagnostic['file']}:{diagnostic['line']}: " if diagnostic.get("file") else ""
+    return f"{where}{diagnostic.get('message', diagnostic.get('kind', ''))}"
+
+
+def _share(part: int, whole: int) -> str:
+    return f"{100 * part / whole:.1f}%" if whole else "n/a"
 
 
 def _key_text(key: Key) -> str:
@@ -310,13 +361,22 @@ def report(results: Sequence[RepoResult], sides: Sequence[Side], seconds: float)
     """(the JSON comparison, the text report, the exit status)."""
     all_changes: list[tuple[RepoResult, Change]] = []
     references = 0
+    head_kinds: Counter[str] = Counter()
     for r in results:
         if r.error is None:
             references += len(r.verdicts["head"])
             all_changes.extend((r, c) for c in compare(r.verdicts["base"], r.verdicts["head"]))
+            for kind, by_status in r.runs["head"]["reference_counts"].items():
+                head_kinds[kind] += sum(by_status.values())
     counts = transitions(c for _, c in all_changes)
     toward = [(r, c) for r, c in all_changes if c.toward_finding]
+    regressed = [r for r in results if r.error is None and run_regressed(r.runs)]
+    exposed_kinds = sorted({c.key[2] for _, c in all_changes if c.became_not_checked})
     exposed = sum(1 for _, c in all_changes if c.became_not_checked)
+    exposed_of = sum(head_kinds[k] for k in exposed_kinds)
+    incomplete = [
+        (r, label, run) for r in results for label, run in r.runs.items() if r.error is None and not run["complete"]
+    ]
     failed = [r for r in results if r.error is not None]
 
     lines = [
@@ -328,13 +388,36 @@ def report(results: Sequence[RepoResult], sides: Sequence[Side], seconds: float)
         *(f"  {a} -> {b}: {n}" for (a, b), n in sorted(counts.items(), key=lambda i: (-i[1], i[0]))),
         *([] if counts else ["  none"]),
         "",
-        f"toward a finding: {len(toward)}",
+        "references (head):",
+        *(f"  {kind}: {n}" for kind, n in sorted(head_kinds.items())),
+        *([] if head_kinds else ["  none"]),
+        "",
+        f"toward a finding: {len(toward) + len(regressed)}",
         *(
             f"  {r.entry.name}@{r.commit[:12]}  {_key_text(c.key)}  {c.base.status} -> {c.head.status}"
             for r, c in toward
         ),
-        f"became not_checked: {exposed}",
     ]
+    for r in regressed:
+        base, head = r.runs["base"], r.runs["head"]
+        lines.append(
+            f"  {r.entry.name}@{r.commit[:12]}  doc-check exited {base['exit']} -> {head['exit']}"
+            f"{'' if head['complete'] else ', head incomplete'}"
+        )
+        lines += [f"    {_diagnostic_text(d)}" for d in head["diagnostics"]]
+    lines.append(
+        f"became not_checked: {exposed}"
+        + (
+            f", {_share(exposed, exposed_of)} of the {exposed_of} {' and '.join(exposed_kinds)} references (head)"
+            if exposed
+            else ""
+        )
+    )
+    if incomplete:
+        lines += ["", "incomplete runs:"]
+        for r, label, run in incomplete:
+            lines.append(f"  {r.entry.name}@{r.commit[:12]} {label}: doc-check exited {run['exit']}")
+            lines += [f"    {_diagnostic_text(d)}" for d in run["diagnostics"]]
     if failed:
         lines += ["", "could not check:", *(f"  {r.entry.name}: {r.error}" for r in failed)]
 
@@ -344,8 +427,15 @@ def report(results: Sequence[RepoResult], sides: Sequence[Side], seconds: float)
         "seconds": round(seconds, 1),
         "reference_count": references,
         "transitions": [{"from": a, "to": b, "count": n} for (a, b), n in sorted(counts.items())],
+        "reference_counts": dict(sorted(head_kinds.items())),
         "became_not_checked": exposed,
+        "became_not_checked_of": {"kinds": exposed_kinds, "references": exposed_of},
         "toward_finding": len(toward),
+        "runs_toward_finding": [r.entry.name for r in regressed],
+        "incomplete_runs": [
+            {"name": r.entry.name, "side": label, "exit": run["exit"], "diagnostics": run["diagnostics"]}
+            for r, label, run in incomplete
+        ],
         "repos": [
             {
                 "source": r.entry.source,
@@ -370,11 +460,19 @@ def report(results: Sequence[RepoResult], sides: Sequence[Side], seconds: float)
             for r in results
         ],
     }
-    status = 1 if toward else 2 if failed else 0
+    status = 1 if toward or regressed else 2 if failed else 0
     return payload, "\n".join(lines), status
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    try:
+        return _audit(argv)
+    except Exception:
+        traceback.print_exc()
+        return 2
+
+
+def _audit(argv: Sequence[str] | None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base", required=True, help="a stack-intel checkout directory, or a revision of this one")
     parser.add_argument("--head", required=True, help="a stack-intel checkout directory, or a revision of this one")
