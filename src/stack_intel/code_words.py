@@ -432,11 +432,13 @@ _FAILED: Mapping[str, str] = {UNPARSABLE: "could not be parsed", UNDECODABLE: "c
 
 @dataclass(frozen=True)
 class LenientFile:
-    """A code file whose words were read leniently: ``kind`` is one of ``LENIENT_KINDS``."""
+    """A code file whose words were read leniently: ``kind`` is one of ``LENIENT_KINDS``. ``defined``: the
+    names its text spells as a definition (``definition_names``)."""
 
     rel: str
     kind: str
     words: CodeWords
+    defined: frozenset[str] = frozenset()
 
     @property
     def failed(self) -> str:
@@ -482,7 +484,8 @@ class LenientWords:
     def may_hold(self, parts: Sequence[str], modules: ModuleBindings) -> str | None:
         """Why one of these files may define or bind the name ``parts`` spells, or None when none can. A
         module's bindings are unknown, and a definition spells its name, which a file's lenient words then
-        hold: the last name, or a qualifier (a class whose attributes the index does not see). A qualifier
+        hold: the last name, or a qualifier it spells as a definition (a class whose attributes the index does
+        not see). A qualifier
         that only modules which parse and bind no unseen name (``modules``) answer to rules out every
         definition but theirs."""
         module = next((m for k in range(1, len(parts)) if (m := self.modules.get(tuple(parts[:k]))) is not None), None)
@@ -491,11 +494,27 @@ class LenientWords:
         qualifier = modules.get(tuple(parts[:-1]), ()) if len(parts) > 1 else ()
         if qualifier and not any(bound.open for bound in qualifier):
             return None
-        for part in reversed(parts):
-            file = next((f for f in self.files if part in f.words.words), None)
+        last = parts[-1]
+        file = next((f for f in self.files if last in f.words.words), None)
+        if file is not None:
+            return f"{file.failed}, so whether it defines {last} is not known"
+        # A qualifier counts only where a file spells it as a definition: `self`, `os` and `cls` are
+        # words of almost every Python file.
+        for part in parts[:-1]:
+            file = next((f for f in self.files if part in f.defined), None)
             if file is not None:
                 return f"{file.failed}, so whether it defines {part} is not known"
         return None
+
+
+_DEFINED_RE = re.compile(r"^[ \t]*(?:async[ \t]+def|def|class)[ \t]+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
+_BOUND_RE = re.compile(r"^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?::|=(?!=))", re.MULTILINE)
+
+
+def definition_names(text: str) -> frozenset[str]:
+    """The names a line of ``text`` starts to define, read without parsing: ``class X``, ``def X``, ``async
+    def X``, ``X =`` or ``X:``, indented or not."""
+    return frozenset(_DEFINED_RE.findall(text)) | frozenset(_BOUND_RE.findall(text))
 
 
 def _bound_targets(target: ast.expr) -> Iterable[str]:

@@ -59,6 +59,7 @@ from stack_intel.code_words import (
     NativeRead,
     TopLevel,
     code_words_from_bytes,
+    definition_names,
     is_code_file,
     module_bindings,
     native_read_from_bytes,
@@ -1005,7 +1006,7 @@ class _Run:
                 self.problems.extend(problems)
                 found.append(words)
                 if (kind := next((p.kind for p in problems if p.kind in LENIENT_KINDS), None)) is not None:
-                    lenient.append(LenientFile(rel, kind, CodeWords(frozenset(words.words), frozenset(words.dotted))))
+                    lenient.append(self._lenient_file(rel, kind, words))
                 else:
                     strict.append(words)
                 if words.top is not None:
@@ -1015,6 +1016,15 @@ class _Run:
                 self._lenient = LenientWords.of(union(strict), lenient)
             self._modules = module_bindings(tops, self._import_roots(), [file.rel for file in lenient])
         return self._words
+
+    def _lenient_file(self, rel: str, kind: str, words: CodeWords | PlainWords) -> LenientFile:
+        """``rel`` with the names its text defines; every word of it when it can no longer be read."""
+        held = CodeWords(frozenset(words.words), frozenset(words.dotted))
+        try:
+            text = read_file_bytes(self.repo.repo_root / rel).decode("utf-8", "replace")
+        except OSError:
+            return LenientFile(rel, kind, held, held.words)
+        return LenientFile(rel, kind, held, definition_names(text))
 
     def lenient(self) -> LenientWords:
         """The code files whose words were read leniently, read with the words."""

@@ -2690,6 +2690,19 @@ def test_a_name_an_unparsable_file_spells_still_fails_under_a_closed_module(tmp_
     assert [(f.text, f.status) for f in report.findings() if f.kind == "symbol"] == [("models.OrderService", "missing")]
 
 
+def test_a_qualifier_an_unparsable_file_only_uses_does_not_hide_a_missing_name(tmp_path: Path) -> None:
+    files = {
+        "app/models.py": "import os\n\nclass Order:\n    def total(self):\n        return os.getcwd()\n",
+        "tests/fixtures/py2_sample.py": 'import os\nclass Thing(object):\n    def run(self):\n        print "hi", os.sep\n',
+    }
+    report = _broken_report(tmp_path, "`self.MissingThing` and `os.MissingThing`\n", files)
+    assert [(p.kind, p.file) for p in report.limitations] == [("unparsable_code_file", "tests/fixtures/py2_sample.py")]
+    assert [(f.text, f.status) for f in report.findings() if f.kind == "symbol"] == [
+        ("os.MissingThing", "missing"),
+        ("self.MissingThing", "missing"),
+    ]
+
+
 def test_a_route_analysis_diagnostic_of_a_file_supersedes_its_limitation(tmp_path: Path) -> None:
     failed = problems.diagnostic(
         "parse_failed", stage="load backend sources", step="parse file", file="backend/broken.py", exc=SyntaxError("x")
