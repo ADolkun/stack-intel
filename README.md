@@ -42,11 +42,11 @@ A repository that uses it pins one version in `.stack-intel/requirements.txt`, a
 
 ## Quickstart
 
-From the root of a git repository. Pin the latest release, and make `stack-intel` in this shell run the pinned one:
+From the root of a git repository. Pin the latest release, and make `stack-intel` in this shell run the pinned one (a repository that will use the Claude Code hooks pins in a uv project instead; see [Getting started](https://github.com/ADolkun/stack-intel/blob/main/docs/getting-started.md#1-pin-the-version)):
 
 ```sh
-mkdir -p .stack-intel
-echo "stack-intel==$(uvx stack-intel@latest --version | cut -d' ' -f2)" > .stack-intel/requirements.txt
+mkdir -p .stack-intel && v=$(uvx stack-intel@latest --version) &&
+  echo "stack-intel==${v#stack-intel }" > .stack-intel/requirements.txt
 alias stack-intel='uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel'
 ```
 
@@ -83,7 +83,7 @@ stack-intel config-check
 stack-intel doc-check
 ```
 
-`config-check` prints `ok: <path>` and the configured tables, or an error that names the key and the file. `doc-check` prints one `path:line: message. Fix: …` line per finding; it exits 0 with no findings, 1 with findings, and 2 when the check could not run or is incomplete. The first run with `[frontend]` installs the TypeScript the analysis needs, once per machine.
+`doc-check` prints one `path:line: message. Fix: …` line per finding; what each command prints and its exit codes are in [Commands](https://github.com/ADolkun/stack-intel/blob/main/docs/commands.md). The first run with `[frontend]` installs the TypeScript the analysis needs, once per machine.
 
 Give agents the tools: add the MCP server to the repository's `.mcp.json`:
 
@@ -102,7 +102,7 @@ Give agents the tools: add the MCP server to the repository's `.mcp.json`:
 }
 ```
 
-The git alias starts the server from the top level of the work tree, wherever the client was started. Claude Code asks you to approve a server from a project's `.mcp.json` the first time it starts in the repository. The tools are `di_deps`, `di_reverse`, `route_match`, `route_unmatched`, `jsx_usage`, `symbol_resolve`, `symbol_refs`, `doc_refs`, `status` and `refresh`; see [Tools](https://github.com/ADolkun/stack-intel/blob/main/docs/tools.md).
+The git alias starts the server from the top level of the work tree, wherever the client was started. Claude Code starts it once you approve it; see the [MCP client entry](https://github.com/ADolkun/stack-intel/blob/main/docs/install.md#install-and-launch). The tools are `di_deps`, `di_reverse`, `route_match`, `route_unmatched`, `jsx_usage`, `symbol_resolve`, `symbol_refs`, `doc_refs`, `status` and `refresh`; see [Tools](https://github.com/ADolkun/stack-intel/blob/main/docs/tools.md).
 
 [Getting started](https://github.com/ADolkun/stack-intel/blob/main/docs/getting-started.md) continues from here: fixing findings, the generated agents block, the pre-commit hook, CI, the Claude Code hooks and upgrades.
 

@@ -15,19 +15,24 @@ Which steps a repository needs depends on its shape:
 | [7. Upgrade](#7-upgrade) | yes | yes | yes |
 | [8. When the routes are built at run time](#8-when-the-routes-are-built-at-run-time) | only for such an app | only for such an app | no |
 
-The [requirements](install.md#requirements) are Python 3.14 or 3.15, [uv](https://docs.astral.sh/uv/) and git, and for a frontend Node.js 18 or newer or Bun 1.4.5 or newer.
+Check the [requirements](install.md#requirements) first.
 
 ## 1. Pin the version
 
-Pin one release in `.stack-intel/requirements.txt`, so every caller runs the same one, and make `stack-intel` in your shell run it:
+Pin one release so that every caller (you, an MCP client, CI, a git hook, an agent) runs the same one, in one of two places:
 
-```sh
-mkdir -p .stack-intel
-echo "stack-intel==$(uvx stack-intel@latest --version | cut -d' ' -f2)" > .stack-intel/requirements.txt
-alias stack-intel='uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel'
-```
+- **A uv project, `tools/stack-intel/`**, for a repository that will use the Claude Code hooks of step 6. Its virtual environment is a binary on disk the hooks can run, and it belongs to this repository alone, so it never runs another repository's version:
 
-The aliased command is the launcher every caller uses (an MCP client, CI, a git hook); the commands below assume the alias. Use `--python 3.15` when the backend needs Python 3.15. The launcher, pinning in `mise.toml` instead and pinning an unreleased commit are in [Install and launch](install.md#install-and-launch).
+  ```sh
+  uv init --bare --no-workspace --name stack-intel-pin --python 3.14 tools/stack-intel &&
+    uv add --project tools/stack-intel stack-intel
+  alias stack-intel='uv run --project tools/stack-intel --frozen stack-intel'
+  ```
+
+  Commit `tools/stack-intel/pyproject.toml` and `uv.lock`; uv keeps the `.venv` out of git. The project's name must differ from `stack-intel`, which uv refuses as a dependency of itself.
+- **`.stack-intel/requirements.txt`**, without Claude Code hooks: the pin and the alias of the [README's quickstart](../README.md#quickstart).
+
+Use `--python 3.15` when the backend needs Python 3.15. The commands below assume the alias. Pinning in `mise.toml` and pinning an unreleased commit are in [Install and launch](install.md#install-and-launch).
 
 ## 2. Write the config
 
@@ -43,7 +48,7 @@ Then check it:
 stack-intel config-check
 ```
 
-It prints `ok: <path>` and the tables, or one line per problem, each naming the key: a missing path, an unknown key, a missing required key.
+What it prints, and its exit codes: [`config-check`](commands.md).
 
 ## 3. Fix the first findings
 
@@ -64,7 +69,7 @@ Two things decide how much a mention proves:
 - **Symbols.** A CamelCase name or a call form (`get_current_user()`) fails when the code no longer defines it; a bare lowercase name (`get_current_user`) is only `unresolved`, so a rename of it is not a finding. Write the names that must stay true in a failing form; see [Symbol tiers](docs-check.md#symbol-tiers).
 - **Commands.** `npm run X`, `make X` and `mise run X` are checked against the scripts, targets and tasks the repository defines. `bun run X` and `bun X` are not, because Bun also runs a file or binary of that name; see the `command` row of the [reference kinds](docs-check.md).
 
-`doc-check` prints informational limitations above the summary (`ⓘ`), such as `[not_configured]` for a table the config leaves out. They do not change the exit code. A `⚠ INCOMPLETE` banner does: exit code 2 means the check could not see everything, and the banner says what and why. What each finding means: [Docs check](docs-check.md).
+Informational limitations (`ⓘ`), such as `[not_configured]` for a table the config leaves out, do not fail the check; a `⚠ INCOMPLETE` banner does, and says what the check could not see. The exit codes are in [Commands](commands.md), and what each finding means in [Docs check](docs-check.md).
 
 ## 4. Generate the agents block
 
@@ -81,32 +86,37 @@ stack-intel doc-sync
 
 It fills the block and writes `.stack-intel/agent-card.md` and `.stack-intel/agent-card-subagent.json`; commit them with the config. Claude Code reads `AGENTS.md` only when there is no `CLAUDE.md`, so a `CLAUDE.md` should import it with a line `@AGENTS.md`. `doc-check` fails with `stale` when the block or a card differs from what `doc-sync` would write.
 
-The block names the command as `stack-intel doc-check`. That runs for an agent only where `stack-intel` is on `PATH`, such as with the tool install of step 6. Otherwise set [`[agents] launcher`](configuration.md#agents) to the command your agents should run (the full launcher of step 1 works, and `doc-sync` warns that it makes the subagent card longer than its budget). What the block, the cards and the server instructions say: [Agents](agents.md).
+The block names the command as `stack-intel doc-check`, which an agent's shell does not have: set [`[agents] launcher`](configuration.md#agents) to the command your agents should run, before `doc-sync`. With the uv project of step 1, that is the binary the Claude Code hooks run:
+
+```toml
+[agents]
+launcher = "tools/stack-intel/.venv/bin/stack-intel"
+```
+
+A longer launcher, such as the `uv run` launcher of the requirements file, makes the cards longer, and `doc-sync` can warn that a card is over its budget. What the block, the cards and the server instructions say: [Agents](agents.md).
 
 ## 5. Check every commit and pull request
 
+The recipes, and the MCP entry of step 6, launch the requirements-file pin. With the uv project of step 1, put `uv run --project tools/stack-intel --frozen stack-intel` in place of `uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel` in each.
+
 - **Before each commit and push**: the [lefthook recipe](agents.md#git-hooks-lefthook) runs `doc-impact --staged --fail-on-broken` before a commit, which blocks a commit that breaks a reference, and `doc-check` before a push. Install lefthook once (`uv tool install lefthook`), put the recipe in `lefthook.yml` and run `lefthook install` once per clone.
-- **On every pull request**: the [CI recipe](agents.md#ci) gates on `doc-check` and writes the docs a change touches to the job summary. It runs with the same launcher, so it needs only uv; GitHub's Ubuntu runners have the Node.js a frontend needs.
+- **On every pull request**: the [CI recipe](agents.md#ci) gates on `doc-check` and writes the docs a change touches to the job summary. It needs only uv, and GitHub's Ubuntu runners have the Node.js a frontend needs.
 
 ## 6. Give agents the tools
 
-- **MCP server.** Add the [MCP client entry](install.md#install-and-launch) to the repository's `.mcp.json`. Claude Code asks you to approve a project's server the first time it starts in the repository; `claude mcp list` shows it as pending until then. A client started from a GUI may not see the Node.js or Bun of your shell; set `STACK_INTEL_NODE` in the entry's `env` then. `status` shows what the server found.
-- **Claude Code hooks.** The [hooks](agents.md#claude-code-hooks) report a doc reference an edit broke on the same turn. They run a `stack-intel` already on disk, not the launcher, so install the pinned version as a tool and use the snippet's `command -v stack-intel` commands:
-
-  ```sh
-  uv tool install "stack-intel==$(cut -d= -f3 .stack-intel/requirements.txt)"
-  ```
+- **MCP server.** Add the [MCP client entry](install.md#install-and-launch) to the repository's `.mcp.json`, and approve it in Claude Code as that section says. A client started from a GUI may not see the Node.js or Bun of your shell; set `STACK_INTEL_NODE` in the entry's `env` then. `status` shows what the server found.
+- **Claude Code hooks.** The [hooks](agents.md#claude-code-hooks) report a doc reference an edit broke on the same turn. Add the snippet to `.claude/settings.json`. Its lines run `tools/stack-intel/.venv/bin/stack-intel`, the uv project's environment from step 1; [the launcher](agents.md#claude-code-hooks) says how to sync it at once, and what to do with a requirements-file pin.
 
 ## 7. Upgrade
 
-Change the version in `.stack-intel/requirements.txt`, then:
+Move the pin: `uv lock --project tools/stack-intel --upgrade-package stack-intel` for the uv project, or change the version in `.stack-intel/requirements.txt`. Then:
 
 ```sh
 stack-intel doc-sync
 stack-intel doc-check
 ```
 
-A new version can change the generated text, so commit what `doc-sync` writes. Restart the MCP server in your client ([the restart rule](analysis.md#freshness-and-the-restart-rule)), and install the new version as a tool when the hooks use one. The [changelog](../CHANGELOG.md) lists what changed.
+A new version can change the generated text, so commit what `doc-sync` writes. Restart the MCP server in your client ([the restart rule](analysis.md#freshness-and-the-restart-rule)). The next `stack-intel` command syncs the uv project's environment, which the hooks run. The [changelog](../CHANGELOG.md) lists what changed.
 
 ## 8. When the routes are built at run time
 
