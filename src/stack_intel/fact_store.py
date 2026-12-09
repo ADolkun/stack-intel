@@ -84,8 +84,8 @@ UNUSED_DAYS = 30
 MAX_BYTES = 200 * 1024 * 1024
 # The work of one trimming transaction, which holds the write lock: values
 # deleted (beyond the last row's) and pages returned to the disk (1 MiB at
-# 4 KiB pages). A few milliseconds each, so a loaded machine stays well under
-# ``BUSY_TIMEOUT_S``.
+# 4 KiB pages). A few milliseconds of work each; a disk that stalls the commit
+# can still hold the lock longer, and other processes then miss or wait.
 TRIM_BYTES = 1024 * 1024
 VACUUM_PAGES = 256
 # Trimming transactions per flush, so that a large trim does not keep other
@@ -648,8 +648,17 @@ def _release_free_pages(db: sqlite3.Connection) -> bool:
     free = _pragma(db, "freelist_count")
     if not free:
         return False
-    # Each step of the statement frees one page; fetching runs them all.
-    db.execute(f"PRAGMA incremental_vacuum({VACUUM_PAGES})").fetchall()
+    # Explicit, like the deletes, so that waiting for the lock (in BEGIN) and
+    # holding it are two statements.
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        # Each step of the statement frees one page; fetching runs them all.
+        db.execute(f"PRAGMA incremental_vacuum({VACUUM_PAGES})").fetchall()
+        db.execute("COMMIT")
+    except BaseException:
+        with contextlib.suppress(sqlite3.Error):
+            db.execute("ROLLBACK")
+        raise
     return _pragma(db, "freelist_count") < free
 
 
