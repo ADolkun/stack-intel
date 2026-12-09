@@ -138,6 +138,26 @@ jobs:
         with:
           bun-version: 1.4.5
 
+      # The suite reads Rust, Go, just and Taskfile projects without running their tools. Only the
+      # binaries are deleted, not the PATH directories that hold them: those can also hold git, sh or uv.
+      - name: Remove the Rust, Go, just and task binaries
+        if: matrix.js == 'bun'
+        run: |
+          for name in cargo rustc go just task; do
+            { type -aP "$name" || true; } | while read -r path; do sudo rm -f "$path"; done
+          done
+          hash -r
+          for name in cargo rustc go just task; do
+            if command -v "$name"; then
+              echo "$name is still on PATH" >&2
+              exit 1
+            fi
+          done
+          command -v git
+          command -v sh
+          command -v uv
+          command -v bun
+
       - run: uv sync --locked --no-default-groups --group dev --group "$FASTAPI_GROUP"
 
       - run: uv run --no-sync stack-intel setup

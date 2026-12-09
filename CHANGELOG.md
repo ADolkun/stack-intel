@@ -6,6 +6,13 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+### Added
+
+- The docs check reads Rust and Go: a name a `.rs` or `.go` file defines or uses passes instead of failing as `symbol not found`, and one left only in a comment does not count. A small lexer per language reads the definitions (Rust items, `impl` and `trait` members, enum variants; Go functions, methods, types, struct fields, `var` and `const`), with no new dependency ([languages](docs/docs-check.md#languages)).
+- In a repository that tracks Rust, `Type::member`, `crate::module::name()` and `name!` are symbol mentions; elsewhere a `::` path is still no mention. Where Go is tracked, `internal/server.NewServer` is a symbol mention, not a missing path.
+- No Rust or Go name is ever a finding: macros, derives, outside traits and generated code define names no file shows. In a repository that tracks Rust or Go, a symbol nothing defines or uses is `unresolved`, except a JSX component and a dotted name headed by a Python or TypeScript symbol, which keep their rules ([languages](docs/docs-check.md#languages)).
+- `Cargo.toml`, `Cargo.lock`, `rust-toolchain(.toml)` and `go.mod`, `go.work`, `go.sum` written bare, and `.rs` and `.go` paths, are path-checked in a repository that tracks code of that language. A manifest name that is not tracked is `not_checked`.
+
 ## 0.3.0rc2 - 2026-12-08
 
 A captured route table now goes stale only on lock changes the app's import can see, which ends the recaptures after dependency bumps that never reach the app. A schema bump makes every table captured before stale once. The full `doc-check` now fails (exit 2) when the captured route table is missing or untracked, and `config-check` fails on `source = "capture"` without `lock`. Also a getting-started guide, and clearer messages for a new setup.

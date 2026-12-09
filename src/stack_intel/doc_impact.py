@@ -965,10 +965,10 @@ class _Classifier:
         root or a code root is tried there wherever the doc is. A path only ``target``'s ending matches
         was found when the docs check takes any path with that ending: its first directory was a
         top-level entry, or none under a code root (so no code root claimed the path)."""
-        from stack_intel.doc_rules import split_path_token
+        from stack_intel.doc_rules import ALL_EXTENSIONS, ALL_FILE_NAMES, split_path_token
 
         doc = self._doc_at_base(ref.doc)
-        parsed = split_path_token(ref.text)
+        parsed = split_path_token(ref.text, ALL_EXTENSIONS, ALL_FILE_NAMES)
         if doc is None or parsed is None:
             return False
         written = posixpath.normpath(parsed.path)

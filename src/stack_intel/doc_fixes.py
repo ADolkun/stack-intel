@@ -22,9 +22,12 @@ from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
 from stack_intel.doc_regions import DEFAULT_STALE_FIX
 from stack_intel.doc_resolvers import NO_DEFINITION, CommandResolver, Draft, ResolutionContext, RouteResolver
 from stack_intel.doc_rules import (
+    ALL_EXTENSIONS,
+    ALL_FILE_NAMES,
     BROKEN_STATUSES,
     PARAM,
     has_glob,
+    last_part,
     match_suffix,
     mention_segments,
     methods_compatible,
@@ -153,7 +156,8 @@ class FixBuilder:
             return False
         if draft.status == "historical":
             return True
-        return draft.status == "unresolved" and draft.detail == NO_DEFINITION and "." not in (draft.target or "")
+        target = draft.target or ""
+        return draft.status == "unresolved" and draft.detail == NO_DEFINITION and last_part(target) == target
 
     def _hint(self, draft: Draft) -> None:
         name = self._symbol_name(draft)
@@ -197,7 +201,7 @@ class FixBuilder:
     def _candidates(self, draft: Draft, path: str) -> list[str]:
         """``path``, and for a ``./`` path every directory the check read it
         from (the doc's own, then the repository root)."""
-        parsed = split_path_token(draft.text) if draft.kind == "path" else None
+        parsed = split_path_token(draft.text, ALL_EXTENSIONS, ALL_FILE_NAMES) if draft.kind == "path" else None
         if parsed is None or not draft.text.lstrip("\"'`([").startswith("./"):
             return [path]
         written = posixpath.normpath(parsed.path)
@@ -351,7 +355,7 @@ class FixBuilder:
 
     @staticmethod
     def _symbol_name(draft: Draft) -> str:
-        return (draft.target or draft.text).rsplit(".", 1)[-1]
+        return last_part(draft.target or draft.text)
 
     def _symbol(self, draft: Draft) -> str:
         name = self._symbol_name(draft)

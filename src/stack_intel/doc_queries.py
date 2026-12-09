@@ -316,7 +316,7 @@ def _file_mention(ref: Any, path: str, nonlocal_defs: frozenset[tuple[str, str]]
         if ref.status not in _ROUTE_DEFINED_STATUSES:
             return False, None
         return any(is_under(_location_file(loc), path) for loc in ref.defined_in), None
-    name = (ref.target or "").rsplit(".", 1)[-1]
+    name = doc_rules.last_part(ref.target or "")
     files = [_location_file(loc) for loc in ref.defined_in if (loc, name) in nonlocal_defs]
     if not any(is_under(f, path) for f in files):
         return False, None
