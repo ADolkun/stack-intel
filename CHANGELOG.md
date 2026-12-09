@@ -18,6 +18,10 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- Three kinds of doc path no longer fail as `missing` when the repository may have them ([docs check](docs/docs-check.md)):
+  - A path through a tracked symlink to a directory (`alias/mod.py` with `alias -> real`) is read at its target. A symlink that leaves the repository, or leads to another symlink, is not followed, and the path is `not_checked`.
+  - A shortened path to a file git ignores, such as generated code (`pb/hello.pb.go` for `internal/pb/`), is `not_checked` when a file-name rule of an ignore file (`*.pb.go`) or the full path under a tracked directory is ignored. The detail names the rule.
+  - In a repository that tracks Go, a name qualified by a package's import path (`database/sql.DB`, `net/http.Client`, `internal/pb.HelloRequest`) is a symbol, not a path, when no tracked file has that path. It is `ok` when Go code uses it, else `unresolved`.
 - A placeholder the shell splits (`make <target name>`, `npm run <script name>`) is `skipped`, not a missing `name>`: a word that starts with `<` or ends with `>` is part of a placeholder. A redirect attached to a name is split off as the shell does, so `make gone<in.txt` and `make gone>log.txt` check `gone`, and `make a<b` is `ok` when `a` is defined instead of a missing `a<b`.
 
 ### Fixed

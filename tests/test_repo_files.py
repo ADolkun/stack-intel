@@ -10,7 +10,7 @@ import pytest
 from fixture_repo import hermetic_git
 
 from stack_intel import repo_files
-from stack_intel.repo_files import RepoFilesError, list_repo_files
+from stack_intel.repo_files import IgnoreRule, RepoFilesError, Unfollowed, list_repo_files
 
 
 @pytest.fixture(autouse=True)
@@ -84,6 +84,16 @@ def test_ignored_answers_for_missing_paths(repo: Path) -> None:
     assert files.ignored(asked) == {"gone.log", "frontend/build/", ".env"}
 
 
+def test_ignore_rules_name_the_line_that_ignores_each_path(repo: Path) -> None:
+    write(repo, {".gitignore": "build/\n*.log\n!keep.log\n.env\n", "docs/.gitignore": "*_pb2.py\n"})
+    files = list_repo_files(repo)
+    assert files.ignore_rules(["gone.log", "keep.log", "docs/x_pb2.py", "docs/x.md"]) == {
+        "gone.log": IgnoreRule(".gitignore", 2, "*.log"),
+        "docs/x_pb2.py": IgnoreRule("docs/.gitignore", 1, "*_pb2.py"),
+    }
+    assert str(IgnoreRule(".gitignore", 2, "*.log")) == "*.log (.gitignore:2)"
+
+
 @pytest.mark.parametrize("path", [":!y/x", ":(exclude)y/x", ":/top", ":x"])
 def test_a_path_starting_with_a_colon_is_a_path_not_pathspec_magic(repo: Path, path: str) -> None:
     files = list_repo_files(repo)
@@ -106,7 +116,7 @@ def test_ignored_sends_paths_on_stdin_with_a_fixed_argv(repo: Path, monkeypatch:
     hostile = "$(touch pwned) x.log"
     assert files.ignored([hostile, "docs/a.md"]) == {hostile}
     ((argv, stdin),) = calls
-    assert argv == ["git", "-c", "core.ignorecase=false", "check-ignore", "-z", "--stdin"]
+    assert argv == ["git", "-c", "core.ignorecase=false", "check-ignore", "-z", "-v", "--stdin"]
     assert stdin == b"$(touch pwned) x.log\0docs/a.md\0"
     assert not (repo / "pwned").exists()
 
@@ -524,3 +534,38 @@ def test_a_directory_that_is_no_repository_raises_the_tracked_listings_error(
     assert sorted(calls) == sorted(
         repo_files._GIT_COMMANDS[n] for n in ("ls_tracked_top", "ls_untracked", "ls_deleted")
     )
+
+
+def test_tracked_symlinks_are_listed_with_their_targets(repo: Path) -> None:
+    (repo / "alias").symlink_to("backend")
+    (repo / "docs/up").symlink_to("../backend/app")
+    (repo / "untracked").symlink_to("docs")
+    git(repo, "add", "alias", "docs/up")
+    files = list_repo_files(repo)
+    assert dict(files.symlinks) == {"alias": "backend", "docs/up": "../backend/app"}
+
+
+@pytest.mark.parametrize(
+    ("path", "reached"),
+    [
+        ("alias/app/main.py", "backend/app/main.py"),
+        ("alias/app/", "backend/app/"),
+        ("docs/up/main.py", "backend/app/main.py"),
+        ("alias/gone.py", "backend/gone.py"),
+        ("alias", None),
+        ("backend/app/main.py", None),
+        ("untracked/guide.md", None),
+        ("out/x.py", Unfollowed("out", "out is a symlink to ../.., outside the repository")),
+        ("abs/x.py", Unfollowed("abs", "abs is a symlink to the absolute path /tmp")),
+        ("chain/app/main.py", Unfollowed("chain", "chain is a symlink to alias, which leads through another symlink")),
+        ("loop/x.py", Unfollowed("loop", "loop is a symlink to loop, which leads through another symlink")),
+    ],
+)
+def test_through_symlink_follows_one_tracked_symlink_inside_the_repository(
+    repo: Path, path: str, reached: str | Unfollowed | None
+) -> None:
+    links = {"alias": "backend", "docs/up": "../backend/app", "out": "../..", "abs": "/tmp", "chain": "alias"}
+    for name, target in {**links, "loop": "loop", "untracked": "docs"}.items():
+        (repo / name).symlink_to(target)
+    git(repo, "add", "alias", "docs/up", "out", "abs", "chain", "loop")
+    assert list_repo_files(repo).through_symlink(path) == reached

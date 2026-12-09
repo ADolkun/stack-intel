@@ -12,7 +12,7 @@ from __future__ import annotations
 import functools
 import posixpath
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -1136,34 +1136,46 @@ def symbol_mention(span: str, *, rust_paths: bool = False) -> SymbolMention | No
 _GO_QUALIFIED_RE = re.compile(r"((?:[\w.-]+/)+[\w-]+)\.([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)(\(\))?")
 
 
-def go_qualified(text: str, go_dirs: frozenset[str]) -> tuple[str, str, bool] | None:
-    """``(directory, name, call)`` of ``dir/pkg.Name`` whose path ends with a directory of Go
-    files: a Go name qualified by its package's path, not a file path (``color/color.go``)."""
-    match = _GO_QUALIFIED_RE.fullmatch(text.strip())
-    if match is None or has_known_extension(text.strip(), ALL_EXTENSIONS):
+def go_qualified(text: str, go_dirs: frozenset[str], tracked: Collection[str]) -> tuple[str, str, bool] | None:
+    """``(directory, name, call)`` of ``dir/pkg.Name``, a Go name qualified by its package's path,
+    not a file path, in a repository with Go files (``go_dirs``, their directories): its path ends
+    with a directory of Go files (``internal/server.NewServer``, not ``color/color.go``), or it
+    reads as an import path (``database/sql.DB``, ``net/http.Client``): ``pkg`` starts with a
+    lower-case letter, ``Name`` with an upper-case one, and no tracked file has that path. The
+    directory is the Go files' directory, else the path as written."""
+    stripped = text.strip()
+    match = _GO_QUALIFIED_RE.fullmatch(stripped)
+    if match is None or not go_dirs or has_known_extension(stripped, ALL_EXTENSIONS):
         return None
-    segments = match.group(1).split("/")
+    written, name, call = match.group(1), match.group(2), match.group(3) is not None
+    segments = written.split("/")
     directory = next(
         (joined for start in range(len(segments)) if (joined := "/".join(segments[start:])) in go_dirs), None
     )
-    return None if directory is None else (directory, match.group(2), match.group(3) is not None)
+    if directory is not None:
+        return directory, name, call
+    if segments[-1][:1].islower() and name[:1].isupper() and stripped not in tracked:
+        return written, name, call
+    return None
 
 
 @dataclass(frozen=True)
 class MentionForms:
     """The symbol mentions a repository's languages add to ``symbol_mention``'s. Where it tracks
     Rust, ``::`` paths and macros. Where it tracks Go (``go_dirs``, the directories of its Go
-    files), ``dir/pkg.Name``, and no symbol for a Go manifest name, which is a path."""
+    files), ``dir/pkg.Name`` (``go_qualified``, which reads ``tracked``), and no symbol for a Go
+    manifest name, which is a path."""
 
     rust_paths: bool = False
     go_dirs: frozenset[str] = frozenset()
+    tracked: frozenset[str] = frozenset()
 
     def mention(self, span: str) -> SymbolMention | None:
         if self.go_dirs:
             text = span.strip()
             if text in GO_FILE_NAMES:
                 return None
-            if (qualified := go_qualified(text, self.go_dirs)) is not None:
+            if (qualified := go_qualified(text, self.go_dirs, self.tracked)) is not None:
                 directory, name, call = qualified
                 return SymbolMention(text, f"{directory}.{name}", call, False)
         return symbol_mention(span, rust_paths=self.rust_paths)

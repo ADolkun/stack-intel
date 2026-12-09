@@ -453,3 +453,49 @@ def test_a_go_definition_proves_a_name_whose_head_another_language_also_has(
 ) -> None:
     files = {**RUST_GO_REPO, "web/x.ts": "export const foo = 1;\n", **extra}
     assert status_of(tmp_path, text, files, symbols=symbols) == "ok"
+
+
+GO_PATH_HEADS = {
+    "database/db.go": "package database\n",
+    "net/conn.go": "package net\n",
+    "internal/pb/service.proto": 'syntax = "proto3";\n',
+    "assets/logo.Final": "x\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("text", "status"),
+    [
+        ("database/sql.DB", "unresolved"),
+        ("net/http.Client", "unresolved"),
+        ("net/http.ListenAndServe", "ok"),
+        ("internal/pb.HelloRequest", "unresolved"),
+        ("net/http.Client.Do()", "unresolved"),
+    ],
+)
+def test_a_package_path_qualified_go_name_is_a_symbol_not_a_path(tmp_path: Path, text: str, status: str) -> None:
+    found = report(tmp_path, f"`{text}`\n", {**RUST_GO_REPO, **GO_PATH_HEADS})
+    assert [(ref.kind, ref.status) for ref in found.docs["docs/a.md"].references] == [("symbol", status)]
+
+
+@pytest.mark.parametrize(
+    ("text", "status"),
+    [
+        ("assets/logo.Final", "ok"),
+        ("cmd/api/main.go", "ok"),
+        ("database/gone.go", "missing"),
+        ("net/Conn.Gone", "missing"),
+    ],
+)
+def test_a_tracked_file_or_a_path_not_shaped_like_a_go_name_stays_a_path(
+    tmp_path: Path, text: str, status: str
+) -> None:
+    found = report(tmp_path, f"`{text}`\n", {**RUST_GO_REPO, **GO_PATH_HEADS})
+    assert [(ref.kind, ref.status) for ref in found.docs["docs/a.md"].references] == [("path", status)]
+
+
+@pytest.mark.parametrize("text", ["database/sql.DB", "net/http.Client"])
+def test_without_go_a_path_head_qualified_name_stays_a_missing_path(tmp_path: Path, text: str) -> None:
+    files = {"database/db.py": "x = 1\n", "net/conn.py": "x = 1\n", "docs/README.md": "# Docs\n"}
+    found = report(tmp_path, f"`{text}`\n", files)
+    assert [(ref.kind, ref.status) for ref in found.docs["docs/a.md"].references] == [("path", "missing")]
