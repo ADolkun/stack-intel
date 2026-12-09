@@ -33,12 +33,14 @@ assemble, so there are no gaps to fill: the command records the app's whole
 route table under the file's ``app_routes`` key instead (``app_routes.py``),
 with the digest of its inputs. ``--if-stale`` then compares that digest with
 the inputs now, importing nothing, and ``--check`` imports the app again and
-compares the tables and the digest.
+compares the tables, with the lock's fields taken from the committed one, and
+checks the committed digest against the inputs now (``check_app_routes``).
 
 It refuses (exit 2, nothing written) when an installed version of ``fastapi``
 or of a captured distribution differs from the repository's lock, since the
-file would describe code the lock does not install. ``--check`` exit codes:
-0 equal, 1 different, 2 could not run.
+file would describe code the lock does not install; for a captured app, when a
+distribution the import read is not locked at its installed version
+(``check_locked``). ``--check`` exit codes: 0 equal, 1 different, 2 could not run.
 """
 
 from __future__ import annotations
@@ -465,6 +467,7 @@ def _route_table(
         "input_dirs": list(recorded.dirs),
         "input_module_dirs": list(recorded.module_dirs),
         "entry_points": list(recorded.projects),
+        "input_distributions": list(recorded.distributions),
         "redirect_slashes": bool(result["redirect_slashes"]),
         "routes": [route for _, route in sorted(ordered, key=lambda item: item[0])],
         "mounts": mounts,
@@ -502,8 +505,12 @@ def capture_app_routes(
             f"{python} is Python {have}, but [backend.capture] python {capture_config.python} is Python {want}; "
             "capture with an interpreter of the configured version"
         )
+    lock = backend.lock
+    if lock is None:
+        raise CaptureError("[backend] lock is not set: the installed versions cannot be checked against a lock")
     changed = CaptureError("the code, lock or config changed while the app was imported; capture again")
     tree, before = work_tree(app_routes.Recorded())
+    lock_before = _lock_id(repo_root, lock)
     arguments = ["--import-root", str(repo_root / backend.root), "--repo-root", str(repo_root)]
     arguments += ["--package", backend.package, "--app", backend.app, "--routes-only"]
     try:
@@ -535,12 +542,15 @@ def capture_app_routes(
         reads.dirs,
         tuple(sorted({*reads.projects, *filter(None, [own])})),
         reads.module_dirs,
+        tuple(reads.distributions),
     )
     after, digest = work_tree(recorded)
     modules = set(reads.module_dirs)
-    if work_tree(app_routes.Recorded())[1].digest != before.digest or app_routes.listings(
-        after.files, reads.dirs, modules
-    ) != app_routes.listings(tree.files, reads.dirs, modules):
+    if (
+        work_tree(app_routes.Recorded())[1].digest != before.digest
+        or _lock_id(repo_root, lock) != lock_before
+        or app_routes.listings(after.files, reads.dirs, modules) != app_routes.listings(tree.files, reads.dirs, modules)
+    ):
         raise changed
     if index is not None:
         named = named_files(backend, index, after.files, recorded.files)
@@ -552,6 +562,11 @@ def capture_app_routes(
             raise CaptureError(str(exc)) from exc
     table = _route_table(result, digest, recorded)
     used = {"fastapi", *(route["library"]["dist"] for route in table["routes"] if "library" in route)}
+    if uncounted := sorted(used - set(reads.distributions)):
+        raise CaptureError(
+            f"the capture could not tell which installed files the import loaded belong to {', '.join(uncounted)}, "
+            "so the table could not see a lock change to it"
+        )
     try:
         capture = library_capture.from_json(
             {
@@ -562,8 +577,48 @@ def capture_app_routes(
         )
     except CaptureFormatError as exc:
         raise CaptureError(str(exc)) from exc
-    check_versions(capture, repo_root, backend)
+    try:
+        locks = app_routes.locked(sources if index is None else index, lock)
+    except app_routes.InputsUnknown as exc:
+        raise CaptureError(str(exc)) from exc
+    check_locked({**reads.distributions, **capture["distributions"]}, locks, lock)
     return capture
+
+
+def _lock_id(repo_root: Path, lock: str) -> dict[str, str]:
+    """The lock's blob id, to see it change while the app is imported."""
+    try:
+        return app_routes.blob_ids(repo_root, [lock])
+    except app_routes.InputsUnknown as exc:
+        raise CaptureError(
+            f"{lock} cannot be hashed, so a change to it while the app is imported could not be seen: {exc}"
+        ) from exc
+
+
+def check_locked(installed: Mapping[str, str], locks: app_routes.LockInputs, lock: str) -> None:
+    """Raises ``CaptureError`` when a distribution of ``installed`` (by normalized name, with its version)
+    is not locked, or not at that version. The workspace's own projects are exempt: their code is
+    digested from the repository, so a version bump that was locked and not synced changes nothing."""
+    directory = PurePosixPath(lock).parent
+    member = set(locks.members)
+    if unlocked := sorted(name for name in installed if name not in locks.versions):
+        read = ", ".join(f"{name} {installed[name]}" for name in unlocked)
+        raise CaptureError(
+            f"the import read {read}, which {lock} does not lock, so the table could not see it change. Run "
+            f"`uv sync --locked` in {directory}, which removes what the lock does not install, or add "
+            f"{', '.join(unlocked)} to the project's dependencies and run `uv lock`"
+        )
+    drift = [
+        f"{name} {version} is installed but {lock} locks {locks.versions_text(name)}"
+        for name, version in installed.items()
+        if name not in member and "" not in locks.versions[name] and version not in locks.versions[name]
+    ]
+    if drift:
+        raise CaptureError(
+            "the environment does not match the lock, so the capture would describe code the lock does not install: "
+            + "; ".join(drift)
+            + f". Run `uv sync --locked` in {directory} and capture again."
+        )
 
 
 def _bytes(repo_root: Path, rel: str) -> bytes:
@@ -724,17 +779,69 @@ def _digested(backend: BackendConfig, config_file: str) -> list[str]:
     return [*([backend.lock] if backend.lock else []), config_file]
 
 
-def _explained(
-    line: str, repo_root: Path, capture_config: CaptureConfig, capture: LibraryCapture, files: AbstractSet[str]
-) -> str:
-    """``line`` of ``--check``'s differences, saying what changed when it is the inputs' line."""
+def _is_lock_part(key: str) -> bool:
+    return key in ("lock", "locked") or key.startswith("locked:")
+
+
+def check_app_routes(
+    repo_root: Path, backend: BackendConfig, capture_config: CaptureConfig, made: LibraryCapture
+) -> tuple[list[str], str | None]:
+    """``capture --check`` of a captured app's table: what differs between the committed file and ``made``,
+    the capture made now, and a note when only the distributions the import read differ.
+
+    Which distributions the import reads can depend on the platform and the sync groups (an import of
+    one only on some machines), so the lock's fields (``inputs``, ``input_distributions`` and the lock's
+    ``input_parts``) are taken from the committed table and everything else is compared byte for byte.
+    The committed ``inputs`` must then be the digest of the work tree over what the committed table
+    records, as the analysis computes it."""
+    path = repo_root / capture_config.file
     committed = app_routes.read_capture(repo_root, capture_config)
-    if not line.startswith(library_capture.INPUTS_CHANGED) or isinstance(committed, str) or "app_routes" not in capture:
-        return line
-    table = capture["app_routes"]
-    now = app_routes.Inputs(table["inputs"], table.get("input_ids", {}), table.get("input_parts", {}))
-    what = app_routes.what_changed(committed["app_routes"], now, app_routes.WorkTree(repo_root, files))
-    return f"{library_capture.INPUTS_CHANGED}: {what}"
+    if isinstance(committed, str) or "app_routes" not in made:
+        return compare(path, made, repo_root), None
+    old, new = committed["app_routes"], made["app_routes"]
+    table = new.copy()
+    table["inputs"] = old["inputs"]
+    parts = {key: value for key, value in new.get("input_parts", {}).items() if not _is_lock_part(key)}
+    parts |= {key: value for key, value in old.get("input_parts", {}).items() if _is_lock_part(key)}
+    table["input_parts"] = dict(sorted(parts.items()))
+    table.pop("input_distributions", None)
+    if "input_distributions" in old:
+        table["input_distributions"] = old["input_distributions"]
+    lines = compared = compare(path, {**made, "app_routes": table}, repo_root)
+    tree = app_routes.WorkTree(repo_root, _visible(repo_root))
+    try:
+        now = app_routes.inputs_digest(
+            backend, capture_config, repo_root / capture_config.python, tree, app_routes.Recorded.of(old)
+        )
+        stale = None if now.digest == old["inputs"] else app_routes.what_changed(old, now, tree)
+    except app_routes.InputsUnknown as exc:
+        stale = str(exc)
+    if stale is not None:
+        lines = [f"{library_capture.INPUTS_CHANGED}: {stale}"]
+        lines += [line for line in compared if not line.startswith(library_capture.INPUTS_CHANGED)]
+    if lines or old.get("input_distributions") == new.get("input_distributions") or backend.lock is None:
+        return lines, None
+    try:
+        return [], _counted_note(old, new, app_routes.locked(tree, backend.lock))
+    except app_routes.InputsUnknown as exc:
+        raise CaptureError(str(exc)) from exc
+
+
+def _counted_note(old: library_capture.AppRoutes, new: library_capture.AppRoutes, locks: app_routes.LockInputs) -> str:
+    """What ``--check`` says when the import here reads other distributions than the committed table
+    counts, each added one with the versions the lock holds (the installed one among them, as the capture
+    checked)."""
+    was, is_ = set(old.get("input_distributions", ())), set(new.get("input_distributions", ()))
+    clauses = []
+    if added := sorted(is_ - was):
+        named = ", ".join(f"+{name} {locks.versions_text(name, '|')}" for name in added)
+        clauses.append(f"reads distributions the committed table does not count ({named})")
+    if removed := sorted(was - is_):
+        clauses.append(f"does not read some it counts ({', '.join(f'-{name}' for name in removed)})")
+    return (
+        f"the import here {' and '.join(clauses)}; the table is up to date, and a lock change to those alone "
+        "does not make it stale"
+    )
 
 
 def _run_app_routes(
@@ -765,8 +872,7 @@ def _run_app_routes(
             )
         python = runner.interpreter(args.python, capture_config, repo_root)
         capture = capture_app_routes(repo_root, backend, capture_config, python, index if args.if_stale else None)
-        different = compare(path, capture, repo_root) if args.check else []
-        different = [_explained(line, repo_root, capture_config, capture, files) for line in different]
+        different, note = check_app_routes(repo_root, backend, capture_config, capture) if args.check else ([], None)
         if index is not None and not args.if_stale:
             recorded = app_routes.Recorded.of(capture["app_routes"])
             read = [*_digested(backend, config_file), *recorded.files, *recorded.project_files]
@@ -783,6 +889,8 @@ def _run_app_routes(
             for line in different:
                 print(printable(f"  {line}"))
             return 1
+        if note is not None:
+            print(printable(f"capture: note: {note}."), file=sys.stderr)
         print(f"capture: {capture_config.file} is up to date ({summary})")
         return 0
     path.parent.mkdir(parents=True, exist_ok=True)

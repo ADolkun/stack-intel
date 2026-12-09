@@ -861,6 +861,33 @@ def test_a_lock_nested_past_the_parser_is_a_pin_error(tmp_path: Path) -> None:
         toolchain_pins.backend_pins(lock)
 
 
+def test_lock_packages_holds_every_entry_by_normalized_name() -> None:
+    lock = (
+        b'version = 1\n[[package]]\nname = "Typing_Extensions"\nversion = "4.0"\n'
+        b'[[package]]\nname = "fastapi"\nversion = "0.162.0"\n'
+        b'[[package]]\nname = "fastapi"\nversion = "0.136.3"\n'
+    )
+    found = toolchain_pins.lock_packages(lock, "uv.lock")
+    assert sorted(found) == ["fastapi", "typing-extensions"]
+    assert [entry["version"] for entry in found["fastapi"]] == ["0.162.0", "0.136.3"]
+    assert found["typing-extensions"][0]["name"] == "Typing_Extensions"
+
+
+@pytest.mark.parametrize(
+    ("data", "reason"),
+    [
+        (b"[[package]\n", "TOMLDecodeError"),
+        (b"\xff", "UnicodeDecodeError"),
+        (b"version = 1\n", "it has no [[package]] list"),
+        (b'version = 1\npackage = "x"\n', "it has no [[package]] list"),
+        (b'[[package]]\nversion = "1"\n', "a [[package]] has no name"),
+    ],
+)
+def test_lock_packages_refuses_what_is_not_a_lock(data: bytes, reason: str) -> None:
+    with pytest.raises(toolchain_pins.PinError, match=re.escape(f"backend/uv.lock cannot be read as a lock ({reason}")):
+        toolchain_pins.lock_packages(data, "backend/uv.lock")
+
+
 def test_helper_typescript_version(tmp_path: Path) -> None:
     lock = tmp_path / "package-lock.json"
     lock.write_text(json.dumps({"packages": {"node_modules/typescript": {"version": "7.1.1-rc"}}}), encoding="utf-8")

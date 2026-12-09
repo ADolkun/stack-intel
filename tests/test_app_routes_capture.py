@@ -5,11 +5,14 @@ installed "library" (``fakehost``, a distribution with ``.dist-info`` metadata i
 the site-packages of a virtual environment made for these tests, whose other
 packages are hard links to this interpreter's) whose ``build_app`` builds the
 FastAPI app and adds routes of its own. Static analysis reads it as
-``unresolved_app``.
+``unresolved_app``. Other fake distributions there (``write_site``) are read by
+the import in the ways that count a distribution's lock entries, or not at all,
+and ``backend/uv.lock`` locks every distribution installed there.
 """
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -27,10 +30,10 @@ import pytest
 import test_verify
 from fixture_repo import hermetic_git
 
-from stack_intel import app_routes, cli, library_capture, runner
+from stack_intel import app_routes, cli, library_capture, runner, toolchain_pins
 from stack_intel import server as mcp_server
 from stack_intel.analysis_runtime import AnalysisRuntime
-from stack_intel.config import ConfigFile
+from stack_intel.config import ConfigFile, load_config
 
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
 
@@ -122,16 +125,27 @@ def interpreter_version() -> str:
 PYTHON: list[Path] = []
 
 
+def site_of(python: Path) -> Path:
+    return python.parents[1] / "lib" / f"python{interpreter_version()}" / "site-packages"
+
+
+def new_venv(where: Path, copy_of: Path) -> Path:
+    """A virtual environment at ``where`` whose site-packages holds ``copy_of``'s files as hard links."""
+    venv = where / "venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    python = venv / "bin" / "python"
+    shutil.copytree(copy_of, site_of(python), dirs_exist_ok=True, copy_function=os.link, symlinks=True)
+    return python
+
+
 @pytest.fixture(scope="session")
 def capture_python(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A virtual environment holding fastapi and ``fakehost`` in its own site-packages, as a
     capture interpreter has them: a package reached any other way is a read the capture refuses."""
-    venv = tmp_path_factory.mktemp("capture-env") / "venv"
-    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
-    site = Path(sysconfig.get_paths(vars={"base": str(venv), "platbase": str(venv)})["purelib"])
-    shutil.copytree(sysconfig.get_paths()["purelib"], site, dirs_exist_ok=True, copy_function=os.link)
-    write_site(site)
-    return venv / "bin" / "python"
+    where = tmp_path_factory.mktemp("capture-env")
+    python = new_venv(where, Path(sysconfig.get_paths()["purelib"]))
+    write_site(site_of(python), where / "linked-store")
+    return python
 
 
 @pytest.fixture(autouse=True)
@@ -141,22 +155,135 @@ def _capture_python(capture_python: Path) -> Iterator[None]:
     PYTHON.pop()
 
 
-def write_site(site: Path) -> None:
-    (site / "fakehost").mkdir(parents=True, exist_ok=True)
-    (site / "fakehost" / "__init__.py").write_text(FAKEHOST, encoding="utf-8")
-    info = site / f"fakehost-{FAKEHOST_VERSION}.dist-info"
-    info.mkdir(exist_ok=True)
-    (info / "METADATA").write_text(
-        f"Metadata-Version: 2.1\nName: fakehost\nVersion: {FAKEHOST_VERSION}\n", encoding="utf-8"
+@pytest.fixture
+def own_python(capture_python: Path, tmp_path: Path) -> Iterator[Path]:
+    """A capture interpreter of the test's own, for a test that changes what is installed."""
+    python = new_venv(tmp_path / "own-env", site_of(capture_python))
+    PYTHON.append(python)
+    yield python
+    PYTHON.pop()
+
+
+def install(site: Path, name: str, version: str, files: Mapping[str, str], entry_points: str | None = None) -> None:
+    """A distribution as an installer leaves it: its files, and a ``.dist-info`` whose ``RECORD`` lists
+    them and its own files. A file is written anew, never through a hard link into another venv."""
+    for rel, text in files.items():
+        (site / rel).parent.mkdir(parents=True, exist_ok=True)
+        (site / rel).unlink(missing_ok=True)
+        (site / rel).write_text(text, encoding="utf-8")
+    info = f"{name.replace('-', '_')}-{version}.dist-info"
+    (site / info).mkdir(exist_ok=True)
+    own = {"METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", "INSTALLER": "uv\n"}
+    if entry_points is not None:
+        own["entry_points.txt"] = entry_points
+    for file, text in own.items():
+        (site / info / file).unlink(missing_ok=True)
+        (site / info / file).write_text(text, encoding="utf-8")
+    listed = [*files, *(f"{info}/{file}" for file in own), f"{info}/RECORD"]
+    (site / info / "RECORD").unlink(missing_ok=True)
+    (site / info / "RECORD").write_text("".join(f"{rel},,\n" for rel in listed), encoding="utf-8")
+
+
+def uninstall(site: Path, name: str) -> None:
+    for info in site.glob(f"{name.replace('-', '_')}-*.dist-info"):
+        for line in (info / "RECORD").read_text(encoding="utf-8").splitlines():
+            (site / line.split(",")[0]).unlink(missing_ok=True)
+        shutil.rmtree(info, ignore_errors=True)
+
+
+FAKEPLUGINS = """\
+from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.get("/plugin")
+def plugin():
+    return {}
+"""
+
+
+def write_site(site: Path, store: Path) -> None:
+    install(site, "fakehost", FAKEHOST_VERSION, {"fakehost/__init__.py": FAKEHOST})
+    (site / f"fakehost-{FAKEHOST_VERSION}.dist-info" / "top_level.txt").write_text("fakehost\n", encoding="utf-8")
+    install(site, "fakestub", "1.0", {"fakestub-stubs/__init__.pyi": ""})
+    install(
+        site,
+        "fakecli",
+        "1.0",
+        {"fakecli/__init__.py": "def main(): pass\n"},
+        "[console_scripts]\nfakecli = fakecli:main\n",
     )
-    (info / "top_level.txt").write_text("fakehost\n", encoding="utf-8")
+    install(
+        site,
+        "fakeplugins",
+        "1.0",
+        {"fakeplugins/__init__.py": FAKEPLUGINS},
+        "[fake.plugins]\nextra = fakeplugins:router\n",
+    )
+    install(site, "fakemeta", "1.0", {"fakemeta/__init__.py": ""})
+    install(site, "fakens-a", "1.0", {"fakens/a.py": ""})
+    install(site, "fakens-b", "1.0", {"fakens/b.py": ""})
+    install(site, "fakepth", "1.0", {"fakepth.pth": f"{store / 'not-there'}\n"})
+    # As uv's symlink mode installs: the module file links into a store outside site-packages.
+    install(site, "fakelinked", "1.0", {"fakelinked/__init__.py": ""})
+    (store / "fakelinked").mkdir(parents=True)
+    (store / "fakelinked" / "__init__.py").write_text("LINKED = True\n", encoding="utf-8")
+    (site / "fakelinked" / "__init__.py").unlink()
+    (site / "fakelinked" / "__init__.py").symlink_to(store / "fakelinked" / "__init__.py")
 
 
-def lock_text() -> str:
+def lock_entries(site: Path) -> dict[str, dict[str, Any]]:
+    """One registry ``[[package]]`` of each distribution installed in ``site``, as uv writes it."""
     import importlib.metadata
 
-    fastapi = importlib.metadata.version("fastapi")
-    return f'[[package]]\nname = "fastapi"\nversion = "{fastapi}"\n\n[[package]]\nname = "fakehost"\nversion = "{FAKEHOST_VERSION}"\n'
+    entries: dict[str, dict[str, Any]] = {}
+    for dist in importlib.metadata.distributions(path=[str(site)]):
+        name = toolchain_pins.normalized_name(dist.metadata["Name"])
+        entries[name] = registry_entry(name, dist.version)
+    return dict(sorted(entries.items()))
+
+
+def registry_entry(name: str, version: str, seed: str = "") -> dict[str, Any]:
+    digest = hashlib.sha256(f"{name}-{version}{seed}".encode()).hexdigest()
+    place = {"size": 1000, "upload-time": "2026-01-01T00:00:00Z"}
+    return {
+        "name": name,
+        "version": version,
+        "source": {"registry": "https://pypi.org/simple"},
+        "sdist": {"url": f"https://files.example/{name}-{version}.tar.gz", "hash": f"sha256:{digest}", **place},
+        "wheels": [
+            {"url": f"https://files.example/{name}-{version}-py3-none-any.whl", "hash": f"sha256:{digest}", **place}
+        ],
+    }
+
+
+def _toml(value: Any) -> str:
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{key} = {_toml(item)}" for key, item in value.items()) + " }"
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml(item) for item in value) + "]"
+    return json.dumps(value)
+
+
+def lock_toml(
+    entries: Iterable[Mapping[str, Any]], header: str = 'version = 1\nrevision = 3\nrequires-python = ">=3.14"\n'
+) -> str:
+    blocks = ["".join(f"{key} = {_toml(value)}\n" for key, value in entry.items()) for entry in entries]
+    return header + "".join(f"\n[[package]]\n{block}" for block in blocks)
+
+
+def lock_text(**changed: Mapping[str, Any] | None) -> str:
+    """The lock of what the capture interpreter installs, with the entry of each of ``changed`` (by its
+    name with ``_`` for ``-``) replaced or added, or removed when None."""
+    entries = lock_entries(site_of(PYTHON[-1]))
+    for key, entry in changed.items():
+        name = key.replace("_", "-")
+        if entry is None:
+            entries.pop(name)
+        else:
+            entries[name] = dict(entry)
+    return lock_toml(entries.values())
 
 
 @pytest.fixture
@@ -692,6 +819,7 @@ def reads_of(files: Sequence[str | tuple[str, str]], **other: list[Any]) -> dict
         "private": [],
         "interpreters": [],
         "projects": [],
+        "distributions": {},
         **other,
     }
 
@@ -1689,10 +1817,649 @@ def test_a_job_without_the_capture_interpreter_says_why_the_table_is_not_fresh(r
     }
 
 
-def test_an_edit_to_the_lock_makes_the_table_stale(repo: Path) -> None:
+# ── The lock ─────────────────────────────────────────────────────────────
+
+LOCK = "backend/uv.lock"
+# What every capture of the fixture app counts besides the interpreter's own packages.
+FIXTURE_COUNTED = {"fakehost", "fakepth", "fastapi", "pydantic", "starlette"}
+
+
+def relock(repo: Path, **changed: Mapping[str, Any] | None) -> None:
+    write(repo, LOCK, lock_text(**changed))
+
+
+def counted(repo: Path) -> set[str]:
+    return set(captured(repo).get("input_distributions", ()))
+
+
+def is_fresh(repo: Path) -> bool:
+    return {status for status, _ in route_verdicts(repo).values()} == {"ok"}
+
+
+def with_server(repo: Path, server: str) -> None:
+    write(repo, "backend/pkg/server.py", server)
     capture_and_commit(repo)
-    write(repo, "backend/uv.lock", lock_text() + "\n")
-    assert_stale(repo, because="backend/uv.lock changed")
+    test_verify.git(repo, "commit", "-q", "-m", "base")
+
+
+def test_a_bump_of_distributions_the_import_does_not_read_leaves_the_table_fresh(repo: Path) -> None:
+    committed_capture(repo)
+    assert FIXTURE_COUNTED <= counted(repo)
+    assert not counted(repo) & {"fakestub", "fakecli", "fakemeta", "fakeplugins", "fakens-a", "fakens-b"}
+    relock(repo, fakestub=registry_entry("fakestub", "1.1"), fakecli=registry_entry("fakecli", "1.1"))
+    assert is_fresh(repo)
+    code, out, err = run_capture(repo, "--check")
+    assert code == 0 and "note" not in err, out + err
+    assert "routes_captured" not in doc_impact_notes(repo)
+    test_verify.git(repo, "add", LOCK)
+    code, out, err = run_capture(repo, "--if-stale")
+    assert code == 0 and "is up to date" in out, out + err
+
+
+def test_a_bump_of_a_distribution_the_import_ran_makes_the_table_stale(repo: Path) -> None:
+    committed_capture(repo)
+    relock(repo, fakehost=registry_entry("fakehost", "2.0.1"))
+    assert_stale(repo, because=f"{LOCK}: fakehost 2.0.0 -> 2.0.1")
+    notes = doc_impact_notes(repo)
+    assert notes["routes_captured"].startswith("route mentions were not checked: the route capture is stale")
+    test_verify.git(repo, "add", LOCK)
+    code, _, err = run_capture(repo, "--if-stale")
+    assert code == 2
+    assert "starting the app" in err
+    assert f"fakehost 2.0.0 is installed but {LOCK} locks 2.0.1" in err
+
+
+def test_a_name_added_to_or_removed_from_the_lock_makes_the_table_stale(repo: Path) -> None:
+    committed_capture(repo)
+    relock(repo, fakeabsent=registry_entry("fakeabsent", "1.0"))
+    assert_stale(repo, because=f"{LOCK}: the distributions it locks changed (+fakeabsent)")
+    relock(repo, fakestub=None)
+    assert_stale(repo, because=f"{LOCK}: the distributions it locks changed (-fakestub)")
+
+
+def test_entry_points_read_of_every_distribution_count_only_for_the_one_whose_code_runs(repo: Path) -> None:
+    server = SERVER.replace(
+        "def create_app():\n    return fakehost.AppHost([router]).build_app()",
+        "def create_app():\n"
+        "    from importlib.metadata import entry_points\n\n"
+        '    (point,) = entry_points(group="fake.plugins")\n'
+        "    return fakehost.AppHost([router, point.load()]).build_app()",
+    )
+    with_server(repo, server)
+    assert "GET /plugin" in {f"{r['method']} {r['path']}" for r in captured(repo)["routes"]}
+    # The import read fakecli's entry_points.txt, which its RECORD lists, and ran none of its code.
+    assert "fakeplugins" in counted(repo)
+    assert "fakecli" not in counted(repo)
+
+
+def test_metadata_the_import_reads_counts_its_distribution(repo: Path) -> None:
+    with_server(repo, "import importlib.metadata\n\nimportlib.metadata.version('fakemeta')\n" + SERVER)
+    assert "fakemeta" in counted(repo)
+
+
+def test_an_app_reading_every_distributions_metadata_counts_them_all(repo: Path) -> None:
+    every = "import importlib.metadata\n\nNAMES = [d.metadata['Name'] for d in importlib.metadata.distributions()]\n"
+    with_server(repo, every + SERVER)
+    assert {"fakestub", "fakecli", "fakemeta"} <= counted(repo)
+    relock(repo, fakestub=registry_entry("fakestub", "1.1"))
+    assert_stale(repo, because=f"{LOCK}: fakestub 1.0 -> 1.1")
+
+
+def test_a_missed_optional_import_counts_nothing_and_its_provider_in_the_lock_stales(repo: Path) -> None:
+    committed_capture(repo)
+    before = counted(repo)
+    optional = "try:\n    import fakeabsent\nexcept ImportError:\n    fakeabsent = None\n\n"
+    with_server(repo, optional + SERVER)
+    assert counted(repo) == before
+    relock(repo, fakeabsent=registry_entry("fakeabsent", "1.0"))
+    assert_stale(repo, because="(+fakeabsent)")
+
+
+def test_a_namespace_counts_the_portions_read_or_every_one_it_lists(repo: Path) -> None:
+    with_server(repo, "import fakens.a\n\n" + SERVER)
+    assert "fakens-a" in counted(repo) and "fakens-b" not in counted(repo)
+    listing = "import pkgutil\n\nimport fakens\n\nFOUND = list(pkgutil.iter_modules(fakens.__path__))\n\n"
+    with_server(repo, listing + SERVER)
+    assert {"fakens-a", "fakens-b"} <= counted(repo)
+
+
+def test_the_owner_of_a_pth_file_counts(repo: Path) -> None:
+    committed_capture(repo)
+    assert "fakepth" in counted(repo)
+    relock(repo, fakepth=registry_entry("fakepth", "1.1"))
+    assert_stale(repo, because=f"{LOCK}: fakepth 1.0 -> 1.1")
+
+
+def test_a_module_linked_from_outside_site_packages_counts_by_the_path_it_was_opened_at(repo: Path) -> None:
+    with_server(repo, "import fakelinked\n\n" + SERVER)
+    assert "fakelinked" in counted(repo)
+    relock(repo, fakelinked=registry_entry("fakelinked", "1.1"))
+    assert_stale(repo, because=f"{LOCK}: fakelinked 1.0 -> 1.1")
+
+
+def test_a_capture_that_cannot_count_fastapi_is_refused(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run_oracle = runner.run_oracle
+
+    def uncounted(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        result = run_oracle(*args, **kwargs)
+        del result["reads"]["distributions"]["fastapi"]
+        return result
+
+    monkeypatch.setattr(runner, "run_oracle", uncounted)
+    code, _, err = run_capture(repo)
+    assert code == 2
+    assert "could not tell which installed files the import loaded belong to fastapi" in err
+    assert not (repo / CAPTURE_FILE).exists()
+
+
+OPTIONS = 'version = 1\nrevision = 3\nrequires-python = ">=3.14"\n\n[options]\nexclude-newer = "2026-01-01T00:00:00Z"\n'
+
+
+def test_what_does_not_change_what_is_installed_leaves_the_table_fresh(repo: Path) -> None:
+    host = registry_entry("fakehost", FAKEHOST_VERSION)
+    relock(repo, fakehost={**host, "metadata": {"requires-dist": [{"name": "fastapi"}]}})
+    committed_capture(repo)
+    wheel = host["wheels"][0]
+    for place in ({"url": "https://mirror.example/fakehost.whl"}, {"size": 2}, {"upload-time": "2026-02-02T00:00:00Z"}):
+        relock(
+            repo,
+            fakehost={**host, "wheels": [{**wheel, **place}], "metadata": {"requires-dist": [{"name": "fastapi"}]}},
+        )
+        assert is_fresh(repo), place
+    relock(repo, fakehost={**host, "metadata": {"requires-dist": [{"name": "fastapi", "specifier": ">=1"}]}})
+    assert is_fresh(repo)
+    entries = lock_entries(site_of(PYTHON[-1]))
+    entries["fakehost"] = {**host, "metadata": {"requires-dist": [{"name": "fastapi"}]}}
+    header = OPTIONS.replace("revision = 3", "revision = 4") + '\n[manifest]\nmembers = ["pkg"]\n'
+    write(repo, LOCK, lock_toml(entries.values(), header))
+    assert is_fresh(repo)
+    relock(repo, fakehost={**host, "sdist": {**host["sdist"], "hash": "sha256:" + "0" * 64}})
+    assert_stale(repo, because=f"{LOCK}: fakehost 2.0.0 changed its source, artifacts or dependencies")
+
+
+def test_a_new_commit_of_a_git_source_at_the_same_version_makes_the_table_stale(repo: Path) -> None:
+    git = {"source": {"git": "https://example.com/fakehost.git?rev=main#aaa"}, "sdist": None, "wheels": None}
+    relock(
+        repo,
+        fakehost={k: v for k, v in {**registry_entry("fakehost", FAKEHOST_VERSION), **git}.items() if v is not None},
+    )
+    committed_capture(repo)
+    git["source"] = {"git": "https://example.com/fakehost.git?rev=main#bbb"}
+    relock(
+        repo,
+        fakehost={k: v for k, v in {**registry_entry("fakehost", FAKEHOST_VERSION), **git}.items() if v is not None},
+    )
+    assert_stale(repo, because=f"{LOCK}: fakehost 2.0.0 changed its source, artifacts or dependencies")
+
+
+MEMBER_PYPROJECT = '[project]\nname = "pkg"\nversion = "1.0"\ndependencies = ["fakehost"]\n'
+
+
+def member(
+    version: str | None = "1.0", marker: str = "sys_platform != 'win32'", specifier: str = ">=2"
+) -> dict[str, Any]:
+    entry: dict[str, Any] = {"name": "pkg", "version": version, "source": {"editable": "."}}
+    entry["dependencies"] = [{"name": "fakehost", "marker": marker}]
+    entry["metadata"] = {"requires-dist": [{"name": "fakehost", "specifier": specifier}]}
+    return {key: value for key, value in entry.items() if value is not None}
+
+
+def test_the_workspaces_own_projects_always_count(repo: Path) -> None:
+    write(repo, "backend/pyproject.toml", MEMBER_PYPROJECT)
+    tool = {"name": "tool", "version": "0.1", "source": {"virtual": "tools"}, "dependencies": [{"name": "fakestub"}]}
+    relock(repo, pkg=member(), tool=tool)
+    committed_capture(repo)
+    assert "pkg" not in counted(repo)
+    relock(repo, pkg=member(specifier=">=2.0.0"), tool=tool)
+    assert is_fresh(repo)
+    relock(repo, pkg=member(marker="sys_platform == 'linux'"), tool=tool)
+    assert_stale(repo, because=f"{LOCK}: pkg 1.0 changed its source, artifacts or dependencies")
+    relock(repo, pkg=member(), tool={**tool, "dependencies": [{"name": "fakecli"}]})
+    assert_stale(repo, because=f"{LOCK}: tool 0.1 changed its source, artifacts or dependencies")
+    relock(repo, pkg=member(version=None), tool=tool)
+    capture_and_commit(repo)
+    assert captured(repo)["input_parts"]["locked:pkg"].startswith("(dynamic) ")
+
+
+def test_an_own_project_locked_at_a_version_not_synced_still_captures(repo: Path, own_python: Path) -> None:
+    write(repo, "backend/pyproject.toml", MEMBER_PYPROJECT)
+    site = site_of(own_python)
+    # As uv installs an editable project: a .pth file, and metadata pointing at the project.
+    install(site, "pkg", "1.0", {"_pkg.pth": f"{repo / 'backend'}\n"})
+    url = json.dumps({"url": (repo / "backend").as_uri(), "dir_info": {"editable": True}})
+    (site / "pkg-1.0.dist-info" / "direct_url.json").write_text(url, encoding="utf-8")
+    relock(repo, pkg=member())
+    committed_capture(repo)
+    assert "pkg" in counted(repo)
+    relock(repo, pkg=member(version="1.1"))
+    code, _, err = run_capture(repo)
+    assert code == 0, err
+
+
+def test_a_forked_lock_counts_every_entry_of_a_name(repo: Path) -> None:
+    entries = list(lock_entries(site_of(PYTHON[-1])).values())
+    old: dict[str, Any] = {
+        **registry_entry("fakehost", "1.0.0"),
+        "resolution-markers": ["python_full_version < '3.14'"],
+    }
+    write(repo, LOCK, lock_toml([*entries, old]))
+    committed_capture(repo)
+    assert captured(repo)["input_parts"]["locked:fakehost"].startswith("1.0.0, 2.0.0 ")
+    write(repo, LOCK, lock_toml([*entries, {**old, **registry_entry("fakehost", "1.0.1")}]))
+    assert_stale(repo, because=f"{LOCK}: fakehost 1.0.0, 2.0.0 -> 1.0.1, 2.0.0")
+    # Each entry's content counts, not only the versions.
+    for which in ("1.0.0", "2.0.0"):
+        changed = [
+            {**entry, "sdist": {**entry["sdist"], "hash": "sha256:" + "0" * 64}}
+            if entry["name"] == "fakehost" and entry["version"] == which
+            else entry
+            for entry in [*entries, old]
+        ]
+        write(repo, LOCK, lock_toml(changed))
+        assert_stale(repo, because=f"{LOCK}: fakehost 1.0.0, 2.0.0 changed its source, artifacts or dependencies")
+
+
+def test_a_distribution_the_import_read_that_the_lock_does_not_hold_at_its_version_is_refused(repo: Path) -> None:
+    relock(repo, fakehost=registry_entry("fakehost", "1.9.0"))
+    code, _, err = run_capture(repo)
+    assert code == 2
+    assert f"fakehost 2.0.0 is installed but {LOCK} locks 1.9.0" in err
+    assert not (repo / CAPTURE_FILE).exists()
+    relock(repo, fakehost=None)
+    code, _, err = run_capture(repo)
+    assert code == 2
+    assert f"the import read fakehost 2.0.0, which {LOCK} does not lock" in err
+    assert "uv sync --locked" in err and "uv lock" in err
+    assert not (repo / CAPTURE_FILE).exists()
+    # An entry without a version (a dynamic one) holds whatever version is installed.
+    host = {"name": "fakehost", "source": {"directory": "../vendor/fakehost"}}
+    relock(repo, fakehost=host)
+    code, _, err = run_capture(repo)
+    assert code == 0, err
+
+
+def test_a_module_in_site_packages_no_distribution_owns_counts_for_none(repo: Path, own_python: Path) -> None:
+    (site_of(own_python) / "fakeloose.py").write_text("", encoding="utf-8")
+    committed_capture(repo)
+    before = counted(repo)
+    with_server(repo, "import fakeloose\n\n" + SERVER)
+    assert counted(repo) == before
+
+
+def test_a_table_of_schema_6_says_the_schema_changed_until_captured_again(repo: Path) -> None:
+    committed_capture(repo)
+    data = json.loads((repo / CAPTURE_FILE).read_text(encoding="utf-8"))
+    # A table of schema 6 has the digest of other inputs: the whole lock, by its blob id.
+    data["app_routes"]["input_parts"]["schema"] = "6"
+    data["app_routes"]["inputs"] = "0" * 64
+    (repo / CAPTURE_FILE).write_text(json.dumps(data), encoding="utf-8")
+    assert_stale(
+        repo, because="(since .stack-intel/library-capture.json was written: the table's schema changed (6 -> 7))"
+    )
+    capture_and_commit(repo)
+    assert is_fresh(repo)
+
+
+def test_if_stale_decides_on_the_staged_lock(repo: Path) -> None:
+    committed_capture(repo)
+    relock(repo, fakestub=registry_entry("fakestub", "1.1"))
+    test_verify.git(repo, "add", LOCK)
+    relock(repo, fakestub=registry_entry("fakestub", "1.1"), fakehost=registry_entry("fakehost", "2.0.1"))
+    code, out, err = run_capture(repo, "--if-stale")
+    assert code == 0 and "is up to date" in out, out + err
+    test_verify.git(repo, "add", LOCK)
+    relock(
+        repo,
+        fakestub=registry_entry("fakestub", "1.1"),
+        fakehost=registry_entry("fakehost", "2.0.1"),
+        fakecli=registry_entry("fakecli", "2"),
+    )
+    code, _, err = run_capture(repo, "--if-stale")
+    assert code == 2
+    assert f"{LOCK} differ between the work tree and the index" in err
+
+
+OPTIONAL_ROUTER = """\
+try:
+    import fakeabsent
+except ImportError:
+    fakeabsent = None
+"""
+
+
+def with_fakeabsent_from_fakestub(repo: Path, own_python: Path, module: str) -> None:
+    """The app captured before fakestub 1.1 ships ``fakeabsent``, then fakestub 1.1 synced with its lock."""
+    write(
+        repo,
+        "backend/pkg/server.py",
+        OPTIONAL_ROUTER
+        + SERVER.replace(
+            "[router]", "[router, *([fakeabsent.router] if fakeabsent and hasattr(fakeabsent, 'router') else [])]"
+        ),
+    )
+    committed_capture(repo)
+    site = site_of(own_python)
+    uninstall(site, "fakestub")
+    install(site, "fakestub", "1.1", {"fakestub-stubs/__init__.pyi": "", "fakeabsent/__init__.py": module})
+    relock(repo, fakestub=registry_entry("fakestub", "1.1"))
+
+
+def test_check_fails_when_a_bump_of_a_distribution_the_import_did_not_read_changes_the_routes(
+    repo: Path, own_python: Path
+) -> None:
+    with_fakeabsent_from_fakestub(repo, own_python, FAKEPLUGINS.replace("/plugin", "/absent"))
+    # The residual the static check misses: fakestub was not counted, and only its new version ships the module.
+    assert is_fresh(repo)
+    code, out, err = run_capture(repo, "--check")
+    assert code == 1, out + err
+    assert "route GET /absent: added" in out
+
+
+def test_check_notes_and_passes_when_only_the_distributions_read_differ(
+    repo: Path, own_python: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with_fakeabsent_from_fakestub(repo, own_python, "")
+    code, out, err = run_capture(repo, "--check")
+    assert code == 0, out + err
+    assert (
+        "capture: note: the import here reads distributions the committed table does not count (+fakestub 1.1); "
+        "the table is up to date, and a lock change to those alone does not make it stale." in err
+    )
+    monkeypatch.setattr(runner, "interpreter", lambda *args: own_python)
+    code, out, err = run_cli("verify", "--repo-root", str(repo), "library-capture")
+    assert code == 0, out + err
+    assert "note: the import here reads distributions the committed table does not count (+fakestub 1.1)" in out
+
+
+def test_check_names_a_counted_lock_entry_that_changed(repo: Path) -> None:
+    committed_capture(repo)
+    host = registry_entry("fakehost", FAKEHOST_VERSION)
+    relock(repo, fakehost={**host, "sdist": {**host["sdist"], "hash": "sha256:" + "0" * 64}})
+    code, out, err = run_capture(repo, "--check")
+    assert code == 1, out + err
+    assert (
+        f"app_routes inputs: {LOCK}: fakehost 2.0.0 changed its source, artifacts or dependencies"
+        in out.splitlines()[0]
+    )
+
+
+def test_check_names_a_file_the_import_reads_now(repo: Path) -> None:
+    reads_if_there = (
+        "import pathlib\n\n"
+        "EXTRA = pathlib.Path(__file__).parents[2] / 'data' / 'extra.txt'\n"
+        "if EXTRA.exists():\n    EXTRA.read_text()\n\n"
+    )
+    with_server(repo, reads_if_there + SERVER)
+    write(repo, "data/extra.txt", "x\n")
+    code, out, err = run_capture(repo, "--check")
+    assert code == 1, out + err
+    assert "app_routes input_files: +data/extra.txt" in out
+
+
+def test_the_oracle_records_what_importing_fastapi_reads(repo: Path) -> None:
+    capture = load_config(repo).require_capture()
+    arguments = ["--import-root", str(repo / "backend"), "--repo-root", str(repo), "--package", "pkg"]
+    result = runner.run_oracle(
+        PYTHON[-1], [*arguments, "--app", "pkg.server:create_app()", "--routes-only"], dict(capture.env)
+    )
+    # pydantic reads every distribution's entry points while FastAPI is imported.
+    assert any(item["opened"].endswith(".dist-info/entry_points.txt") for item in result["reads"]["files"]), result[
+        "reads"
+    ]["files"]
+
+
+def test_an_installed_repository_project_read_through_entry_points_is_an_input(repo: Path, own_python: Path) -> None:
+    write(
+        repo,
+        "tools/cli/pyproject.toml",
+        '[project]\nname = "cli"\nversion = "0.1"\n\n[project.scripts]\ncli = "cli:main"\n',
+    )
+    site = site_of(own_python)
+    install(site, "cli", "0.1", {}, "[console_scripts]\ncli = cli:main\n")
+    url = json.dumps({"url": (repo / "tools/cli").as_uri(), "dir_info": {"editable": True}})
+    (site / "cli-0.1.dist-info" / "direct_url.json").write_text(url, encoding="utf-8")
+    relock(repo)
+    committed_capture(repo)
+    assert "tools/cli" in captured(repo)["entry_points"]
+    write(
+        repo,
+        "tools/cli/pyproject.toml",
+        '[project]\nname = "cli"\nversion = "0.1"\n\n[project.scripts]\ncli = "cli:run"\n',
+    )
+    assert_stale(repo, because="the entry points of tools/cli changed")
+    write(repo, ".gitignore", ".venv/\ntools/\n")
+    test_verify.git(repo, "rm", "-q", "--cached", "tools/cli/pyproject.toml")
+    code, _, err = run_capture(repo)
+    assert code == 2
+    assert "tools/cli/ (an installed project whose metadata files git does not list)" in err
+
+
+def test_a_lock_edited_while_the_app_is_imported_writes_nothing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run_oracle = runner.run_oracle
+
+    def editing(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        result = run_oracle(*args, **kwargs)
+        relock(repo, fakestub=registry_entry("fakestub", "1.1"))
+        return result
+
+    monkeypatch.setattr(runner, "run_oracle", editing)
+    code, _, err = run_capture(repo)
+    assert code == 2
+    assert "changed while the app was imported" in err
+    assert not (repo / CAPTURE_FILE).exists()
+
+
+def test_the_lock_is_parsed_once_per_blob(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from stack_intel import fact_store
+
+    committed_capture(repo)
+    backend = load_config(repo).require_backend()
+    tree = app_routes.WorkTree(repo, visible_files(repo))
+    assert app_routes.load(repo, backend, tree).stale is None
+    parse = toolchain_pins.lock_packages
+
+    def refused(data: bytes, where: str) -> dict[str, list[dict]]:
+        raise AssertionError("parsed again")
+
+    monkeypatch.setattr(toolchain_pins, "lock_packages", refused)
+    assert app_routes.load(repo, backend, tree).stale is None
+    blob = tree.ids([LOCK])[LOCK]
+    fact_store.shared(repo).put(app_routes.LOCK_INPUTS.extractor, blob, ["of", "another", "shape"])
+    parsed: list[str] = []
+    monkeypatch.setattr(toolchain_pins, "lock_packages", lambda data, where: parsed.append(where) or parse(data, where))
+    assert app_routes.load(repo, backend, tree).stale is None
+    assert parsed == [LOCK]
+
+
+def compile_tree(python: Path, directory: Path) -> None:
+    subprocess.run([str(python), "-m", "compileall", "-q", str(directory)], check=True)
+
+
+OPTIONAL_FAKEFAIL = "try:\n    import fakefail\nexcept ImportError:\n    fakefail = None\n\n"
+
+
+def test_a_distribution_module_run_from_its_cache_counts_though_its_import_raised(repo: Path, own_python: Path) -> None:
+    site = site_of(own_python)
+    install(site, "fakefail", "1.0", {"fakefail/__init__.py": "raise ImportError('not on this machine')\n"})
+    compile_tree(own_python, site / "fakefail")
+    relock(repo)
+    with_server(repo, OPTIONAL_FAKEFAIL + SERVER)
+    assert "fakefail" in counted(repo)
+    relock(repo, fakefail=registry_entry("fakefail", "1.1"))
+    assert_stale(repo, because=f"{LOCK}: fakefail 1.0 -> 1.1")
+
+
+@pytest.mark.parametrize("where", ["inside", "outside"])
+def test_a_module_run_from_a_pycache_prefix_counts_though_its_import_raised(
+    repo: Path, own_python: Path, tmp_path: Path, where: str
+) -> None:
+    site = site_of(own_python)
+    prefix = site / "pycache-prefix" if where == "inside" else tmp_path / "pycache-prefix"
+    install(site, "fakefail", "1.0", {"fakefail/__init__.py": "raise ImportError('not on this machine')\n"})
+    environment = {**os.environ, "PYTHONPYCACHEPREFIX": str(prefix)}
+    subprocess.run([str(own_python), "-m", "compileall", "-q", str(site / "fakefail")], check=True, env=environment)
+    config = repo / ".stack-intel" / "config.toml"
+    text = config.read_text(encoding="utf-8").replace('"1" }', f'"1", PYTHONPYCACHEPREFIX = "{prefix}" }}')
+    config.write_text(text, encoding="utf-8")
+    relock(repo)
+    with_server(repo, OPTIONAL_FAKEFAIL + SERVER)
+    assert "fakefail" in counted(repo)
+    relock(repo, fakefail=registry_entry("fakefail", "1.1"))
+    assert_stale(repo, because=f"{LOCK}: fakefail 1.0 -> 1.1")
+
+
+def test_a_distribution_module_that_replaces_itself_counts(repo: Path, own_python: Path) -> None:
+    site = site_of(own_python)
+    module = "import sys\nimport types\n\nsys.modules[__name__] = types.SimpleNamespace()\n"
+    install(site, "fakeself", "1.0", {"fakeself/__init__.py": module})
+    compile_tree(own_python, site / "fakeself")
+    relock(repo)
+    with_server(repo, "import fakeself\n\n" + SERVER)
+    assert "fakeself" in counted(repo)
+    relock(repo, fakeself=registry_entry("fakeself", "1.1"))
+    assert_stale(repo, because=f"{LOCK}: fakeself 1.0 -> 1.1")
+
+
+def test_a_repository_module_run_from_its_cache_is_read_though_its_import_raised(repo: Path) -> None:
+    write(repo, ".gitignore", ".venv/\n__pycache__/\n")
+    write(repo, "backend/pkg/extra.py", "raise ImportError('not yet')\n")
+    compile_tree(PYTHON[-1], repo / "backend" / "pkg")
+    optional = "try:\n    from pkg.extra import router as extra\nexcept ImportError:\n    extra = None\n\n"
+    with_server(repo, optional + SERVER.replace("[router]", "[router, *([extra] if extra else [])]"))
+    assert "backend/pkg/extra.py" in captured(repo)["input_files"]
+    write(repo, "backend/pkg/extra.py", FAKEPLUGINS.replace("/plugin", "/extra"))
+    assert_stale(repo, because="backend/pkg/extra.py changed")
+
+
+def test_a_handler_in_a_namespace_portion_belongs_to_the_distribution_that_installs_it(
+    repo: Path, own_python: Path
+) -> None:
+    site = site_of(own_python)
+    uninstall(site, "fakens-b")
+    install(site, "fakens-b", "1.0", {"fakens/b.py": FAKEPLUGINS.replace("/plugin", "/b")})
+    server = SERVER.replace(
+        "from pkg.api import router", "from fakens.b import router as b_router\nfrom pkg.api import router"
+    )
+    with_server(repo, server.replace("[router]", "[router, b_router]"))
+    route = next(route for route in captured(repo)["routes"] if route["path"] == "/b")
+    assert route.get("library", {}).get("dist") == "fakens-b"
+
+
+def test_an_artifact_without_a_hash_counts_by_its_url(repo: Path) -> None:
+    url = "https://example.com/fakehost-2.0.0-py3-none-any.whl"
+    host = {"name": "fakehost", "version": FAKEHOST_VERSION, "source": {"url": url}, "wheels": [{"url": url}]}
+    relock(repo, fakehost=host)
+    committed_capture(repo)
+    relock(repo, fakehost={**host, "wheels": [{"url": url.replace("2.0.0", "2.0.0.patched")}]})
+    assert_stale(repo, because=f"{LOCK}: fakehost 2.0.0 changed its source, artifacts or dependencies")
+
+
+def test_a_lock_rewritten_while_it_is_read_is_kept_under_the_bytes_parsed(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    committed_capture(repo)
+    backend = load_config(repo).require_backend()
+    # A lock the fact store has not seen, which leaves the table fresh.
+    unseen = lock_text(fakestub=registry_entry("fakestub", "1.1"))
+    write(repo, LOCK, unseen)
+    ids = app_routes.WorkTree.ids
+
+    def rewriting(self: app_routes.WorkTree, rels: Sequence[str]) -> dict[str, str]:
+        found = ids(self, rels)
+        if LOCK in rels:
+            relock(repo, fakehost=registry_entry("fakehost", "2.0.1"))
+        return found
+
+    # A lock hashed, then rewritten before it is read, must not store the new parse under the old id.
+    tree = app_routes.WorkTree(repo, visible_files(repo))
+    with monkeypatch.context() as patched:
+        patched.setattr(app_routes.WorkTree, "ids", rewriting)
+        assert "changed while it was read" in (app_routes.load(repo, backend, tree).stale or "")
+    write(repo, LOCK, unseen)
+    assert app_routes.load(repo, backend, tree).stale is None
+    relock(repo, fakehost=registry_entry("fakehost", "2.0.1"))
+    assert "fakehost 2.0.0 -> 2.0.1" in (app_routes.load(repo, backend, tree).stale or "")
+
+
+def test_the_index_reads_the_lock_by_the_blob_id_it_listed(repo: Path) -> None:
+    committed_capture(repo)
+    index = app_routes.Index(repo)
+    listed = index.ids([LOCK])[LOCK]
+    staged = (repo / LOCK).read_bytes()
+    # Staged again after the index was listed: the id the digest used is the old blob's.
+    relock(repo, fakehost=registry_entry("fakehost", "2.0.1"))
+    test_verify.git(repo, "add", LOCK)
+    assert index.blob(LOCK, listed) == staged
+    assert app_routes.locked(index, LOCK).versions["fakehost"] == (FAKEHOST_VERSION,)
+
+
+def test_a_warm_run_reads_no_byte_of_the_lock(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    committed_capture(repo)
+    reads: list[str] = []
+    for snapshot in (app_routes.WorkTree, app_routes.Index):
+        blob = snapshot.blob
+
+        def counted(self: app_routes.Snapshot, rel: str, blob_id: str, blob: Any = blob) -> bytes:
+            reads.append(rel)
+            return blob(self, rel, blob_id)
+
+        monkeypatch.setattr(snapshot, "blob", counted)
+    read = app_routes.WorkTree.read
+    monkeypatch.setattr(
+        app_routes.WorkTree, "read", lambda self, rels: reads.extend(r for r in rels if r == LOCK) or read(self, rels)
+    )
+    assert is_fresh(repo)
+    code, out, err = run_capture(repo, "--if-stale")
+    assert code == 0 and "is up to date" in out, out + err
+    assert reads == []
+    relock(repo, fakestub=registry_entry("fakestub", "1.1"))
+    assert is_fresh(repo)
+    assert reads == [LOCK, LOCK]
+
+
+def test_a_lock_that_cannot_be_hashed_fails_the_library_capture_check(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    committed_capture(repo)
+    blob_ids = app_routes.blob_ids
+
+    def failing(root: Path, rels: Sequence[str]) -> dict[str, str]:
+        if list(rels) == [LOCK]:
+            raise app_routes.InputsUnknown("git hash-object could not hash the work tree's inputs")
+        return blob_ids(root, rels)
+
+    monkeypatch.setattr(app_routes, "blob_ids", failing)
+    monkeypatch.setattr(runner, "interpreter", lambda *args: PYTHON[-1])
+    code, out, err = run_cli("verify", "--repo-root", str(repo), "library-capture")
+    assert code != 0
+    assert "ERROR   library-capture  git hash-object could not hash the work tree's inputs" in out + err
+    from stack_intel import capture
+
+    with pytest.raises(capture.CaptureError, match=f"{LOCK} cannot be hashed, so a change to it while the app"):
+        capture._lock_id(repo, LOCK)
+
+
+def test_the_note_groups_the_versions_of_each_distribution() -> None:
+    from stack_intel import capture
+
+    locks = app_routes.LockInputs(("a", "b"), (), {"a": ("1.0", "2.0"), "b": ("3",)}, {"a": "x", "b": "y"})
+    old: Any = {"input_distributions": ["c"]}
+    new: Any = {"input_distributions": ["a", "b"]}
+    note = capture._counted_note(old, new, locks)
+    assert "does not count (+a 1.0|2.0, +b 3) and does not read some it counts (-c)" in note
+
+
+def test_a_stale_table_names_three_lock_changes_and_how_many_more(repo: Path) -> None:
+    committed_capture(repo)
+    installed = lock_entries(site_of(PYTHON[-1]))
+    bumps = {
+        name: registry_entry(name, installed[name]["version"] + ".1")
+        for name in ("fakehost", "fakepth", "pydantic", "starlette")
+    }
+    relock(repo, **{name.replace("-", "_"): entry for name, entry in bumps.items()})
+    assert_stale(repo, because=f"{LOCK}: fakehost 2.0.0 -> 2.0.0.1, {LOCK}: fakepth 1.0 -> 1.0.1, {LOCK}: pydantic ")
+    assert_stale(repo, because=" and 1 more")
+    assert not any("starlette" in (detail or "") for _, detail in route_verdicts(repo).values())
 
 
 @pytest.mark.parametrize(

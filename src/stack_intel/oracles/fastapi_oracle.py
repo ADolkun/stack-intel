@@ -50,8 +50,10 @@ is attributed to, and ``reads``: every file the import read (``files``, with
 the sha256 of those inside the repository as first read) and directory it
 listed (``dirs``, with the names of each inside the repository), the
 interpreter's library directories and prefixes, the ``private`` working and
-temporary directories, and the repository ``projects`` whose installed metadata
-it read, with the entry points that metadata holds (``_Reads``).
+temporary directories, the repository ``projects`` whose installed metadata
+it read, with the entry points that metadata holds, and the installed
+``distributions`` whose lock entries count, with their versions (``_Reads``,
+installed before FastAPI is imported, since that import is part of the app's).
 ``stack-intel capture`` records an app's route table with it.
 
 ``--capture`` imports the app like the first mode, and instead of the routes
@@ -80,6 +82,7 @@ import argparse
 import functools
 import hashlib
 import importlib
+import importlib.util
 import inspect
 import json
 import os
@@ -559,6 +562,12 @@ class _Installed:
         roots = {Path(entry).resolve() for entry in sys.path if entry and Path(entry).is_dir()}
         self.roots = sorted(roots, key=lambda root: len(root.parts), reverse=True)
         self.versions: dict[str, str] = {"fastapi": importlib.metadata.version("fastapi")}
+        self.records: dict[str, frozenset[str]] = {}
+
+    def _recorded(self, name: str) -> frozenset[str]:
+        if name not in self.records:
+            self.records[name] = frozenset(str(path) for path in self.metadata.distribution(name).files or ())
+        return self.records[name]
 
     def in_package(self, callable_id: str) -> bool:
         return callable_id.split(":", 1)[0].split(".")[0] == self.package
@@ -581,7 +590,14 @@ class _Installed:
             raise _NotCapturable(f"{callable_id(call)} is defined in the backend package, not in installed code")
         if not owners:
             raise _NotCapturable(f"{rel.as_posix()} ({callable_id(call)}) is not in an installed distribution")
-        dist = _normalized(sorted(owners)[0])
+        # Distributions of one namespace package share its top-level name; the one whose RECORD lists the file owns it.
+        listing = [name for name in sorted(owners) if rel.as_posix() in self._recorded(name)]
+        if not listing and len(owners) > 1:
+            raise _NotCapturable(
+                f"{rel.as_posix()} ({callable_id(call)}) is in no RECORD of {', '.join(sorted(owners))}, "
+                "which share its top-level name"
+            )
+        dist = _normalized((listing or sorted(owners))[0])
         self.versions[dist] = self.metadata.version(dist)
         return {"dist": dist, "file": rel.as_posix(), "line": line}
 
@@ -756,7 +772,8 @@ class _Reads:
     listed (``os.listdir`` and ``os.scandir``, which ``glob``, ``os.walk``, ``pathlib`` and
     ``pkgutil.iter_modules`` go through). Each is kept as opened (made absolute) and as its realpath.
     A file inside ``repo_root`` is hashed when first opened, so an edit while the app is imported is
-    seen. The oracle's own files are left out; bytecode caches are, since their source is a module file."""
+    seen. The oracle's own files are left out. A bytecode cache read (in ``__pycache__`` or under
+    ``sys.pycache_prefix``) counts as its source, or as itself when it has none."""
 
     # The import system lists sys.path entries to find modules and distributions: the modules it finds
     # are recorded as files, and distribution metadata is what the lock pins.
@@ -826,12 +843,23 @@ class _Reads:
 
     def _add_file(self, path: str) -> None:
         opened = os.path.abspath(path)
+        prefix = sys.pycache_prefix
+        if opened.endswith(".pyc") and (
+            "__pycache__" in Path(opened).parts
+            or (prefix is not None and Path(opened).is_relative_to(os.path.abspath(prefix)))
+        ):
+            # A module run from its cache was read as its source: one whose import raised, or that replaced
+            # itself in sys.modules, leaves no other trace. A cache without its source counts as itself.
+            try:
+                source = importlib.util.source_from_cache(opened)
+            except ValueError:
+                source = None
+            if source is not None and os.path.isfile(source):
+                opened = source
         if opened in self.files:
             return
         real = os.path.realpath(opened)
-        if not os.path.isfile(real):
-            return
-        if real.endswith(".pyc") and "__pycache__" in Path(real).parts or Path(real).is_relative_to(ORACLES_DIR):
+        if not os.path.isfile(real) or Path(real).is_relative_to(ORACLES_DIR):
             return
         digest = None
         if Path(real).is_relative_to(self.repo_root):
@@ -849,7 +877,7 @@ class _Reads:
         (``interpreters``), so one inside the repository is known; and ``projects``, the directories
         that the ``direct_url.json`` of a distribution whose metadata the import read points at, or that
         hold an ``.egg-info`` it read, each with the ``entry_points.txt`` of that metadata (None
-        without one)."""
+        without one); and ``distributions``, those whose lock entries count (``_counted``)."""
         self.active = False
         for module in list(sys.modules.values()):
             file = getattr(module, "__file__", None)
@@ -874,6 +902,7 @@ class _Reads:
             "private": _both_forms(private),
             "interpreters": sorted({os.path.realpath(p) for p in interpreters}),
             "projects": [{"path": path, "entry_points": text} for path, text in sorted(self._projects(), key=str)],
+            "distributions": _counted(self.files, self.dirs),
         }
 
     def _projects(self) -> set[tuple[str, str | None]]:
@@ -896,6 +925,78 @@ class _Reads:
             if project is not None:
                 found.add((os.path.realpath(project), _entry_points_text(info)))
         return found
+
+
+def _counted(
+    files: Mapping[str, tuple[str, str | None]], dirs: Mapping[str, tuple[str, list[str] | None, bool]]
+) -> dict[str, str]:
+    """The distributions installed in ``purelib`` or ``platlib`` whose lock entries can change what the
+    import builds, by normalized name, with their installed versions: each one the import ran a module of
+    or opened a file of (by its ``RECORD``), read metadata of other than ``entry_points.txt``, that owns a
+    ``.pth`` file (every interpreter start runs it), or that holds a file in or below a directory under
+    them that the import listed itself (the import system's own search is not recorded). A read counts
+    as opened and as its realpath, against each form of the directory, so a venv whose files link
+    elsewhere (uv's symlink mode) still matches. A file no ``RECORD`` lists counts for nobody."""
+    import bisect
+    import csv
+    import importlib.metadata
+
+    paths = sysconfig.get_paths()
+    forms: dict[str, set[str]] = {}
+    for site in (paths["purelib"], paths["platlib"]):
+        forms.setdefault(os.path.realpath(site), set()).update({os.path.abspath(site), os.path.realpath(site)})
+    owners: dict[str, set[str]] = defaultdict(set)
+    metadata: dict[str, str] = {}
+    versions: dict[str, str] = {}
+    counted: set[str] = set()
+    for real_site, site_forms in sorted(forms.items()):
+        try:
+            entries = sorted(os.listdir(real_site))
+        except OSError:
+            continue
+        for entry in entries:
+            info = Path(real_site, entry)
+            if not entry.endswith((".dist-info", ".egg-info")) or not info.is_dir():
+                continue
+            dist = importlib.metadata.PathDistribution(info)
+            raw_name, version = dist.metadata.get("Name"), dist.metadata.get("Version")
+            if not isinstance(raw_name, str) or not isinstance(version, str):
+                continue
+            name = _normalized(raw_name)
+            versions.setdefault(name, version)
+            try:
+                with open(info / "RECORD", encoding="utf-8", newline="") as stream:
+                    listed = [row[0] for row in csv.reader(stream) if row]
+            except OSError:
+                listed = [str(path) for path in dist.files or ()]
+            for form in site_forms:
+                metadata[os.path.join(form, entry)] = name
+                for rel in listed:
+                    owners[os.path.normpath(os.path.join(form, rel))].add(name)
+            if any(rel.endswith(".pth") and "/" not in rel for rel in listed):
+                counted.add(name)
+    for opened, (real, _) in files.items():
+        for path in (opened, real):
+            info, base = os.path.split(path)
+            if info in metadata:
+                # Entry points are read of every distribution (pydantic's plugins, for one) and only run
+                # code that is then a read of its own.
+                if base != "entry_points.txt":
+                    counted.add(metadata[info])
+            else:
+                counted |= owners.get(path, set())
+    owned = sorted(owners)
+    every_site = [form for site_forms in forms.values() for form in site_forms]
+    for opened, (real, _, _) in dirs.items():
+        for path in (opened, real):
+            if not any(path == site or path.startswith(site + os.sep) for site in every_site):
+                continue
+            prefix = path.rstrip(os.sep) + os.sep
+            for owned_path in owned[bisect.bisect_left(owned, prefix) :]:
+                if not owned_path.startswith(prefix):
+                    break
+                counted |= owners[owned_path]
+    return {name: versions[name] for name in sorted(counted)}
 
 
 def _entry_points_text(info: Path) -> str | None:
@@ -1145,6 +1246,10 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         os.environ[key] = value
     repo_root = args.repo_root.resolve() if args.repo_root else None
+    # Before FastAPI is imported: importing it is part of the import, and reads distribution metadata.
+    reads = _Reads(repo_root or Path.cwd()) if args.routes_only else None
+    if reads is not None:
+        reads.install()
     REGISTRATIONS.install()
     if args.capture is not None and repo_root is not None:
         request = json.loads(args.capture.read_text(encoding="utf-8"))
@@ -1157,10 +1262,9 @@ def main(argv: list[str] | None = None) -> int:
         root = args.cases.resolve()
         sys.path.insert(0, str(root))
         result = run_cases(root, repo_root)
-    elif args.routes_only:
+    elif reads is not None:
+        # After FastAPI is imported, so that the repository cannot shadow it.
         sys.path.insert(0, str(args.import_root.resolve()))
-        reads = _Reads(repo_root or Path.cwd())
-        reads.install()
         app = load_app(args.app)
         read = reads.stop()
         installed = _Installed(args.package)
