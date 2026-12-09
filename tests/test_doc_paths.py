@@ -513,7 +513,9 @@ def test_a_history_scan_that_times_out_reads_as_cut_off_and_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = checkout(tmp_path, monkeypatch, {**NEVER_HAD, "docs/a.md": "It loads `.config/tool/config.toml`.\n"})
-    monkeypatch.setattr(git_history, "removed_paths", lambda repo_root: git_history.RemovedPaths(None, timed_out=True))
+    monkeypatch.setattr(
+        git_history, "removed_paths", lambda repo_root: git_history.RemovedPaths(None, "history_timeout")
+    )
     report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
     assert [ref.status for ref in report.docs["docs/a.md"].references if ref.kind == "path"] == ["missing"]
     assert [problem.kind for problem in report.limitations] == ["history_timeout"]
@@ -532,3 +534,13 @@ def test_a_version_file_deleted_only_below_the_root_stays_optional(
     markdown = "Node is pinned in `.nvmrc`.\n"
     found = path_status(tmp_path, monkeypatch, markdown, {"tool.sh": ""}, removed=["e2e/fixture/.nvmrc"])
     assert found == {".nvmrc": "not_checked"}
+
+
+def test_a_history_longer_than_the_commit_limit_reads_as_cut_off_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = checkout(tmp_path, monkeypatch, {**NEVER_HAD, "docs/a.md": "It loads `.config/tool/config.toml`.\n"})
+    monkeypatch.setattr(git_history, "MAX_HISTORY_COMMITS", 0)
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    assert [ref.status for ref in report.docs["docs/a.md"].references if ref.kind == "path"] == ["missing"]
+    assert [problem.kind for problem in report.limitations] == ["history_too_long"]

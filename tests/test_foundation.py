@@ -469,6 +469,7 @@ EXPECTED_LIMITATIONS = {
     "conditional_import",
     "unresolved_lazy_modules",
     "submodule_missing",
+    "history_too_long",
     "history_timeout",
     "frontend_definitions_unavailable",
     "frontend_pages_unavailable",

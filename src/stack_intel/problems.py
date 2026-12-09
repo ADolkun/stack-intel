@@ -127,6 +127,9 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "the name they bind)"
     ),
     "submodule_missing": "a git submodule is not checked out, so documentation references into it are not checked",
+    "history_too_long": (
+        "HEAD has more commits than the docs check reads for deleted paths, so it reads the history as cut off"
+    ),
     "history_timeout": (
         "git did not list the paths the history deleted in time, so the docs check reads the history as cut off"
     ),

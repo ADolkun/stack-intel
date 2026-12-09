@@ -936,17 +936,22 @@ class _Run:
             removed = git_history.removed_paths(self.repo.repo_root)
             self._removed = PathHistory(removed.paths) if removed.paths is not None else None
             self._removed_read = True
-            if removed.timed_out:
+            if removed.unknown is not None:
+                why = (
+                    f"HEAD has more than {git_history.MAX_HISTORY_COMMITS:,} commits, so the deleted paths are "
+                    "not listed"
+                    if removed.unknown == "history_too_long"
+                    else f"git log listed no deleted paths within {git_history.REMOVED_PATHS_TIMEOUT_S:g} s"
+                )
                 self.problems.append(
                     limitation(
-                        "history_timeout",
+                        removed.unknown,
                         stage=STAGE,
                         file=None,
                         line=None,
                         message=(
-                            f"git log listed no deleted paths within {git_history.REMOVED_PATHS_TIMEOUT_S:g} s, so "
-                            "paths a doc says were removed, or that history never had, are checked as if the "
-                            "history were cut off"
+                            f"{why}: paths a doc says were removed, or that history never had, are checked as if "
+                            "the history were cut off"
                         ),
                     )
                 )

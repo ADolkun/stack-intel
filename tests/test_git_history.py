@@ -477,11 +477,12 @@ def test_removed_paths_lists_every_deleted_and_renamed_away_path_in_one_scan(rep
     _commit(repo)
     _git(repo, "switch", "-q", base)
     _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "side")
-    assert git_history.removed_paths(repo) == ({"a.py", "old/b.py", "side.py"}, False)
-    assert git_history.removed_paths(repo, timeout=0) == (None, True)
+    assert git_history.removed_paths(repo) == ({"a.py", "old/b.py", "side.py"}, None)
+    assert git_history.removed_paths(repo, timeout=0) == (None, "history_timeout")
+    assert git_history.removed_paths(repo, max_commits=1) == (None, "history_too_long")
     shallow = tmp_path / "shallow"
     _git(tmp_path, "clone", "-q", "--depth", "1", "--no-local", f"file://{repo}", str(shallow))
-    assert git_history.removed_paths(shallow) == (None, False)
+    assert git_history.removed_paths(shallow) == (None, None)
 
 
 def test_a_snapshot_lacks_the_blobs_of_the_paths_that_changed_since_it(repo: Path, tmp_path: Path) -> None:
