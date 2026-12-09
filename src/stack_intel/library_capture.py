@@ -19,8 +19,9 @@ app (``format: 1``); the analysis reads it without running anything.
   ``line`` (the ``def``) only for a handler inside the repository, else null; a
   handler of installed code has ``library`` (distribution, file, line). Beside
   them: ``redirect_slashes``, ``mounts`` (each application mounted that is not a
-  FastAPI app, by path and class name), ``inputs``, the digest of everything
-  that can change the table, which tells whether it is still fresh, with
+  FastAPI app, by path and class name, and ``static_files`` when it is Starlette's
+  StaticFiles keeping Starlette's ``__call__`` and ``get_response``), ``inputs``,
+  the digest of everything that can change the table, which tells whether it is still fresh, with
   ``input_ids``, the git blob id of each file it reads whole, ``input_parts``,
   the other values it is built from (to say what changed), and what
   else the import read that the digest covers: ``input_files``, the repository
@@ -140,6 +141,8 @@ class AppRoute(TypedDict):
 class AppMount(TypedDict):
     path: str
     app: str  # the class name of the mounted application
+    # Present (true) only for Starlette's StaticFiles that keeps its `__call__` and `get_response`.
+    static_files: NotRequired[bool]
 
 
 class AppRoutes(TypedDict):
@@ -416,10 +419,15 @@ def _app_route(value: object, where: str) -> AppRoute:
 
 
 def _app_mount(value: object, where: str) -> AppMount:
-    data = _object(value, where, ("path", "app"))
+    data = _object(value, where, ("path", "app"), ("static_files",))
     if not isinstance(data["path"], str):
         raise _fail(f"{where}.path", "must be a string")
-    return {"path": data["path"], "app": _text(data["app"], f"{where}.app")}
+    mount: AppMount = {"path": data["path"], "app": _text(data["app"], f"{where}.app")}
+    if "static_files" in data:
+        if data["static_files"] is not True:
+            raise _fail(f"{where}.static_files", "must be true when present")
+        mount["static_files"] = True
+    return mount
 
 
 def _text_map(value: object, where: str) -> dict[str, str]:

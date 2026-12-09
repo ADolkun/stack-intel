@@ -3,12 +3,16 @@ reader can tell a mount elsewhere from one over the routes it is about."""
 
 from __future__ import annotations
 
+import subprocess
 import textwrap
 from pathlib import Path
 
 import pytest
+from fixture_repo import hermetic_git
 
 from stack_intel import include_model
+from stack_intel.analysis_runtime import AnalysisRuntime
+from stack_intel.config import ConfigFile
 from stack_intel.result_types import LimitationDict
 from stack_intel.router_graph import build_backend_model
 
@@ -127,17 +131,19 @@ def test_a_static_files_app_held_in_a_variable_is_marked(tmp_path: Path) -> None
     assert static_flags(tmp_path, source) == [True]
 
 
-def test_a_tracked_subclass_of_static_files_without_a_call_method_is_marked(tmp_path: Path) -> None:
+def test_a_tracked_subclass_that_keeps_call_and_get_response_is_marked(tmp_path: Path) -> None:
     source = """
     from fastapi import FastAPI
     from fastapi.staticfiles import StaticFiles
-    class Spa(StaticFiles):
-        async def get_response(self, path, scope):
-            return await super().get_response("index.html", scope)
-    class Deeper(Spa):
+    class Kept(StaticFiles):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+        def lookup_path(self, path):
+            return super().lookup_path(path)
+    class Deeper(Kept):
         pass
     app = FastAPI()
-    app.mount("/", Spa(directory="x"))
+    app.mount("/", Kept(directory="x"))
     app.mount("/b", Deeper(directory="x"))
     """
     assert static_flags(tmp_path, source) == [True, True]
@@ -149,9 +155,12 @@ def test_a_tracked_subclass_of_static_files_without_a_call_method_is_marked(tmp_
         "    async def __call__(self, scope, receive, send): ...\n",
         "    __call__ = other\n",
         "    def __init__(self): ...\n    def __call__(self, *a): ...\n",
+        "    async def get_response(self, path, scope):\n        return await super().get_response(path, scope)\n",
+        "    get_response = other\n",
+        "    def __init__(self):\n        self.get_response = other\n",
     ],
 )
-def test_a_subclass_that_defines_call_is_left_as_a_gap(tmp_path: Path, body: str) -> None:
+def test_a_subclass_that_rebinds_call_or_get_response_is_left_as_a_gap(tmp_path: Path, body: str) -> None:
     source = f"""
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
@@ -222,3 +231,52 @@ def test_the_static_flag_is_in_the_row_only_when_it_is_true(tmp_path: Path) -> N
     """
     rows = {row["prefix"]: row for row in mounts(tmp_path, source)}
     assert rows["/a"]["static_files"] is True and "static_files" not in rows["/b"]
+
+
+STATIC_CLASSES = """\
+from fastapi import FastAPI
+from starlette.responses import PlainTextResponse
+from starlette.staticfiles import StaticFiles
+
+
+class Gateway(StaticFiles):
+    async def get_response(self, path, scope):
+        if scope["method"] == "POST":
+            return PlainTextResponse("accepted")
+        return await super().get_response(path, scope)
+
+
+class Kept(StaticFiles):
+    pass
+
+
+app = FastAPI()
+"""
+
+
+@pytest.mark.parametrize(
+    ("mounted", "verdict"),
+    [("Gateway", "not_checked"), ("StaticFiles", "missing"), ("Kept", "missing")],
+)
+def test_a_non_get_mention_fails_under_static_files_only_while_it_keeps_get_response(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mounted: str, verdict: str
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = tmp_path / "repo"
+    mentions = ["POST /files/upload", "DELETE /files/a.txt"]
+    files = {
+        ".stack-intel/config.toml": (
+            '[docs]\nscope = ["README.md"]\n\n[backend]\nroot = "."\npackage = "pkg"\napp = "pkg.main:app"\n'
+        ),
+        "pkg/__init__.py": "",
+        "pkg/main.py": STATIC_CLASSES + f'app.mount("/files", {mounted}(directory="public"), name="files")\n',
+        "README.md": "".join(f"- `{text}`\n" for text in mentions),
+    }
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    report = AnalysisRuntime(root, ConfigFile.locate(root), []).get_doc_report().report
+    verdicts = {ref.text: ref.status for ref in report.docs["README.md"].references if ref.kind == "route"}
+    assert verdicts == dict.fromkeys(mentions, verdict)

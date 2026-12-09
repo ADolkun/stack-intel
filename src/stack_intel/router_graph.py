@@ -1675,12 +1675,13 @@ class _Builder:
 
     def _is_static_files_class(self, cls: Def, seen: frozenset[int] = frozenset()) -> bool:
         """Whether a package class is StaticFiles in everything it adds to it: every base is StaticFiles or such a
-        class, and nothing in it can define ``__call__`` (which would make it an app that serves routes)."""
+        class, and nothing in it can rebind ``__call__`` or ``get_response``, so Starlette's 405 to every method
+        but ``GET`` and ``HEAD`` still answers."""
         node = cls.node
         assert isinstance(node, ast.ClassDef)
         if id(node) in seen or not node.bases or node.keywords or node.decorator_list:
             return False
-        if any(_binds_call(n) for n in ast.walk(node)):
+        if any(_binds_dispatch(n) for n in ast.walk(node)):
             return False
         for base in node.bases:
             targets = self.ev.resolve_expr(Located(cls.module, base, None))
@@ -4016,12 +4017,20 @@ def _serves_static_files(res: _Res) -> bool:
     return res == ("other", "static_files")
 
 
-def _binds_call(node: ast.AST) -> bool:
-    """Whether ``node`` defines or assigns a name ``__call__``."""
+_STATIC_FILES_DISPATCH = frozenset({"__call__", "get_response"})
+
+
+def _binds_dispatch(node: ast.AST) -> bool:
+    """Whether ``node`` defines or assigns ``__call__`` or ``get_response``, as a name or an attribute
+    (``self.get_response = ...`` shadows the method for that instance)."""
     if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-        return node.name == "__call__"
+        return node.name in _STATIC_FILES_DISPATCH
     targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
-    return any(isinstance(t, ast.Name) and t.id == "__call__" for t in targets)
+    return any(
+        (isinstance(t, ast.Name) and t.id in _STATIC_FILES_DISPATCH)
+        or (isinstance(t, ast.Attribute) and t.attr in _STATIC_FILES_DISPATCH)
+        for t in targets
+    )
 
 
 def _nested_defs(fn: ast.AST, name: str) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:

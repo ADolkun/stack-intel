@@ -9,6 +9,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 ### Fixed
 
 - `doc-sync --check` without a `DOC` no longer fails on an agent card git does not see; one that is there still fails as `stale` when it differs ([doc-sync](docs/commands.md#doc-sync)).
+- A `POST` or other non-`GET` route mention under a `StaticFiles` subclass that overrides `get_response` is `not_checked`, not `missing`: such a subclass can answer before Starlette's 405, so it is opaque like any other mounted app. A mount counts as `StaticFiles` only while its class keeps Starlette's `__call__` and `get_response`, in a static and a captured analysis alike; a captured table now records that per mount instead of matching the class name, so a table captured before is stale until `stack-intel capture` runs again ([docs check](docs/docs-check.md)).
 
 ## 0.3.0rc3 - 2026-12-09
 
