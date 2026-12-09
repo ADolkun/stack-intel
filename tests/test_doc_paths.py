@@ -1,0 +1,587 @@
+"""Path mentions that are not claims about this repository: another tool's version file, a path in
+the reader's own project (a config fence, a sentence cue, a path git never had under a directory it
+never had, a path named after the tool), a placeholder, a conditional, generated or removed file,
+and paths written with a space, a git ref or a glob character class. Each rule has a control that
+keeps a true finding failing. The checkouts are real git repositories, since several rules read
+the history."""
+
+from __future__ import annotations
+
+import subprocess
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+
+import pytest
+from doc_config import doc_config
+from fixture_repo import hermetic_git
+
+from stack_intel import doc_resolvers, git_history
+from stack_intel.doc_context import span_doubt
+from stack_intel.doc_refs import DocIndex
+from stack_intel.doc_resolvers import PathHistory
+from stack_intel.repo_files import list_repo_files
+
+CONFIG = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": []})
+
+
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
+
+def checkout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    files: Mapping[str, str],
+    *,
+    removed: Iterable[str] = (),
+    remote: str | None = None,
+) -> Path:
+    """A git checkout of ``files``, after a first commit that also held ``removed`` and a second that deleted it."""
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = tmp_path / "git"
+    gone = list(removed)
+    for rel, text in {**{rel: "x\n" for rel in gone}, **files}.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    _git(root, "init", "-q")
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "first")
+    if gone:
+        _git(root, "rm", "-q", *gone)
+        _git(root, "commit", "-qm", "second")
+    if remote is not None:
+        _git(root, "remote", "add", "origin", remote)
+    return root
+
+
+def paths(root: Path, doc: str = "docs/a.md") -> dict[str, str]:
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    return {ref.text: ref.status for ref in report.docs[doc].references if ref.kind == "path"}
+
+
+def path_status(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    markdown: str,
+    files: Mapping[str, str],
+    *,
+    removed: Iterable[str] = (),
+    remote: str | None = None,
+) -> dict[str, str]:
+    root = checkout(tmp_path, monkeypatch, {**files, "docs/a.md": markdown}, removed=removed, remote=remote)
+    return paths(root)
+
+
+# ── Another tool's version file ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize("name", [".nvmrc", ".python-version", ".tool-versions", ".ruby-version", ".sdkmanrc"])
+def test_a_version_file_the_repository_lacks_is_not_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    found = path_status(tmp_path, monkeypatch, f"The tool reads the version from a `{name}` file.\n", {"tool.sh": ""})
+    assert found == {name: "not_checked"}
+
+
+def test_a_version_file_under_a_directory_still_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    files = {".github/workflows/ci.yml": "on: push\n", "web/.tool-versions": "node 24\n"}
+    markdown = "CI reads `.github/.nvmrc`; the web app pins `.tool-versions`.\n"
+    assert path_status(tmp_path, monkeypatch, markdown, files) == {
+        ".github/.nvmrc": "missing",
+        ".tool-versions": "ok",
+    }
+
+
+# ── A path git never had, under a directory it never had ─────────────────
+
+NEVER_HAD = {".config/lint.toml": "x = 1\n"}
+
+
+def test_a_path_never_tracked_under_a_directory_never_tracked_is_unresolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = "The tool also loads `.config/tool/config.toml`.\n"
+    assert path_status(tmp_path, monkeypatch, markdown, NEVER_HAD) == {".config/tool/config.toml": "unresolved"}
+
+
+def test_a_path_never_tracked_under_an_existing_directory_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = "The tool also loads `.config/gone.toml`.\n"
+    assert path_status(tmp_path, monkeypatch, markdown, NEVER_HAD) == {".config/gone.toml": "missing"}
+
+
+def test_a_deleted_path_without_removal_wording_still_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    markdown = "The tool also loads `.config/tool/config.toml`.\n"
+    found = path_status(tmp_path, monkeypatch, markdown, NEVER_HAD, removed=[".config/tool/config.toml"])
+    assert found == {".config/tool/config.toml": "missing"}
+
+
+def test_a_path_under_a_directory_history_had_still_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    markdown = "The tool also loads `.config/tool/config.toml`.\n"
+    found = path_status(tmp_path, monkeypatch, markdown, NEVER_HAD, removed=[".config/tool/other.toml"])
+    assert found == {".config/tool/config.toml": "missing"}
+
+
+def test_a_glob_never_tracked_under_a_directory_never_tracked_is_unresolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = "Fragments in `.config/tool/conf.d/*.toml` load in order; `.config/*.json` too.\n"
+    assert path_status(tmp_path, monkeypatch, markdown, NEVER_HAD) == {
+        ".config/tool/conf.d/*.toml": "unresolved",
+        ".config/*.json": "missing",
+    }
+
+
+def test_without_full_history_a_never_tracked_path_still_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = checkout(tmp_path, monkeypatch, {**NEVER_HAD, "docs/a.md": "It loads `.config/tool/config.toml`.\n"})
+    monkeypatch.setattr(git_history, "path_history_readable", lambda repo_root: False)
+    assert paths(root) == {".config/tool/config.toml": "missing"}
+
+
+# ── A path named after the tool ──────────────────────────────────────────
+
+TOOL_FILES = {".config/insta.yaml": "x: 1\n", "scripts/release.sh": ""}
+TOOL_DOC = "The tool reads `.config/widget.toml`, then `.config/widgetrc.toml`, and `.config/gone.yaml`.\n"
+
+
+def test_a_path_named_after_the_tool_that_history_never_had_is_unresolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = path_status(tmp_path, monkeypatch, TOOL_DOC, TOOL_FILES, remote="https://github.com/acme/widget.git")
+    assert found == {
+        ".config/widget.toml": "unresolved",
+        ".config/widgetrc.toml": "unresolved",
+        ".config/gone.yaml": "missing",
+    }
+
+
+def test_a_path_named_after_the_tool_fails_without_a_remote_or_once_tracked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert path_status(tmp_path, monkeypatch, TOOL_DOC, TOOL_FILES)[".config/widget.toml"] == "missing"
+    found = path_status(
+        tmp_path / "again",
+        monkeypatch,
+        TOOL_DOC,
+        TOOL_FILES,
+        remote="https://github.com/acme/widget.git",
+        removed=[".config/widget.toml"],
+    )
+    assert found[".config/widget.toml"] == "missing"
+
+
+# ── Config and recipe fences ─────────────────────────────────────────────
+
+FENCE_FILES = {"scripts/release.sh": "", "src/index.ts": "", "bin/package": "", "justfile": "build:\n\tcargo build\n"}
+TOML_FENCE = '```{info}\n[tasks.build]\nrun = "./scripts/build.sh"\nsources = ["src/**/*.go"]\n```\n'
+
+
+@pytest.mark.parametrize("info", ["toml", "mise-toml", "toml [tool.toml]"])
+def test_a_config_fence_that_quotes_no_file_of_the_repository_is_not_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, info: str
+) -> None:
+    markdown = "Define a task in your config:\n\n" + TOML_FENCE.format(info=info)
+    files = {**FENCE_FILES, "tool.toml": "[tools]\n"}
+    assert path_status(tmp_path, monkeypatch, markdown, files) == {
+        "./scripts/build.sh": "not_checked",
+        "src/**/*.go": "not_checked",
+    }
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "The tasks:\n\n" + TOML_FENCE.format(info="toml [tool.toml]"),
+        "Our `tool.toml` defines:\n\n" + TOML_FENCE.format(info="toml"),
+        TOML_FENCE.format(info="toml").replace("[tasks.build]", "# tool.toml"),
+    ],
+)
+def test_a_config_fence_line_a_named_tracked_file_holds_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str
+) -> None:
+    files = {**FENCE_FILES, "tool.toml": '[tasks.build]\nrun = "./scripts/build.sh"\n'}
+    found = path_status(tmp_path, monkeypatch, markdown, files)
+    assert found["./scripts/build.sh"] == "missing"
+    # The file does not hold this line, so the fence does not quote it here.
+    assert found["src/**/*.go"] == "not_checked"
+
+
+def test_a_shell_fence_is_still_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    markdown = "Run:\n\n```sh\n./scripts/build.sh\n```\n"
+    assert path_status(tmp_path, monkeypatch, markdown, FENCE_FILES) == {"./scripts/build.sh": "missing"}
+
+
+def test_the_recipe_bodies_of_an_example_justfile_are_not_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = (
+        "Comments before a recipe appear in `just --list`:\n\n```just\n# build stuff\nbuild:\n  ./bin/build\n```\n"
+    )
+    assert path_status(tmp_path, monkeypatch, markdown, FENCE_FILES) == {"./bin/build": "not_checked"}
+
+
+def test_a_recipe_the_tracked_justfile_holds_still_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    markdown = "Our `justfile`:\n\n```just\nbuild:\n  ./bin/build\n```\n"
+    files = {**FENCE_FILES, "justfile": "build:\n  ./bin/build\n"}
+    assert path_status(tmp_path, monkeypatch, markdown, files) == {"./bin/build": "missing"}
+
+
+# ── Sentence cues ────────────────────────────────────────────────────────
+
+CUE_FILES = {
+    ".github/workflows/ci.yml": "on: push\n",
+    ".github/aw/other.md": "x\n",
+    "src/metering/meter.ts": "",
+    "utils/x.js": "",
+}
+
+
+@pytest.mark.parametrize(
+    ("markdown", "text", "detail"),
+    [
+        (
+            "Create a new file in your repository at `.github/workflows/deploy.yml`.",
+            ".github/workflows/deploy.yml",
+            "reader",
+        ),
+        ("Each project keeps `.github/workflows/deploy.yml` beside it.", ".github/workflows/deploy.yml", "reader"),
+        ("A hand-written file like `src/metering/buffered.ts` is reverted.", "src/metering/buffered.ts", "example"),
+        ("Paths (such as a `src/metering/buffered.ts`) work.", "src/metering/buffered.ts", "example"),
+        ("A sample `.github/workflows/test.yaml` workflow:", ".github/workflows/test.yaml", "example"),
+        ("Import directly, e.g. `import { slash } from './utils/slash.js'`.", "./utils/slash.js", "example"),
+        ("Make one, e.g. for a command `gh boom` create `src/metering/boom/`.", "src/metering/boom/", "example"),
+        ("If `.github/aw/instructions.md` exists, load it.", ".github/aw/instructions.md", "conditional"),
+        (
+            "It edits generated files (`.github/aw/go.mod`, `.github/aw/package.json`).",
+            ".github/aw/package.json",
+            "generated",
+        ),
+    ],
+)
+def test_a_path_the_sentence_does_not_claim_for_this_repository_is_not_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str, text: str, detail: str
+) -> None:
+    root = checkout(tmp_path, monkeypatch, {**CUE_FILES, "docs/a.md": markdown + "\n"})
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    found = {ref.text: ref for ref in report.docs["docs/a.md"].references if ref.kind == "path"}
+    assert found[text].status == "not_checked"
+    assert detail in (found[text].detail or "")
+
+
+@pytest.mark.parametrize(
+    ("markdown", "text"),
+    [
+        ("The pipeline reads `.github/workflows/deploy.yml`.", ".github/workflows/deploy.yml"),
+        ("The project keeps `.github/workflows/deploy.yml` beside it.", ".github/workflows/deploy.yml"),
+        ("The file `src/metering/buffered.ts` behaves like this.", "src/metering/buffered.ts"),
+        ("If `.github/aw/instructions.md` is wrong, fix it.", ".github/aw/instructions.md"),
+        ("It edits `.github/aw/package.json`, which is generated.", ".github/aw/package.json"),
+    ],
+)
+def test_a_path_in_a_sentence_without_a_cue_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str, text: str
+) -> None:
+    assert path_status(tmp_path, monkeypatch, markdown + "\n", CUE_FILES)[text] == "missing"
+
+
+def test_a_cue_does_not_excuse_a_path_this_repository_once_had(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    markdown = "Create a new file in your repository at `.github/workflows/deploy.yml`.\n"
+    found = path_status(tmp_path, monkeypatch, markdown, CUE_FILES, removed=[".github/workflows/deploy.yml"])
+    assert found == {".github/workflows/deploy.yml": "missing"}
+
+
+# ── A sentence that says the file was removed ────────────────────────────
+
+SCORE = {"score/motif.ts": ""}
+
+
+def test_a_path_the_sentence_says_was_removed_is_not_checked_when_history_shows_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = "- The splices, which were `score/song.ts`. Both the recording and `score/song.ts` were removed on 2026-10-02.\n"
+    root = checkout(tmp_path, monkeypatch, {**SCORE, "docs/a.md": markdown}, removed=["score/song.ts"])
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    assert [ref.status for ref in report.docs["docs/a.md"].references if ref.kind == "path"] == [
+        "not_checked",
+        "not_checked",
+    ]
+
+
+def test_a_removal_sentence_about_a_path_history_never_had_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = "The recording and `score/song.ts` were removed on 2026-10-02.\n"
+    assert path_status(tmp_path, monkeypatch, markdown, SCORE) == {"score/song.ts": "missing"}
+
+
+def test_removal_wording_inside_a_code_span_is_not_a_removal_sentence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = "The score reads `score/song.ts` and `score/gone.ts`.\n"
+    found = path_status(tmp_path, monkeypatch, markdown, SCORE, removed=["score/song.ts"])
+    assert found == {"score/song.ts": "missing", "score/gone.ts": "missing"}
+
+
+# ── Placeholders ─────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("markdown", "text"),
+    [
+        ("Run `tool trust path/to/tool.toml` after you review it.", "path/to/tool.toml"),
+        ("A command `gh foo bar` belongs in `pkg/cmd/foo/bar/`.", "pkg/cmd/foo/bar/"),
+        ("```shell\n# test/some_tests.bats\n```", "test/some_tests.bats"),
+        ("`prepend('src/', 'foo bar')` is `'src/foo src/bar'`.", "src/foo"),
+        ('`absolute_path("./bar.txt")` in directory `/foo`.', "./bar.txt"),
+    ],
+)
+def test_a_placeholder_path_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str, text: str
+) -> None:
+    files = {"pkg/cmd/run/run.go": "", "test/list.bats": "", "src/main.rs": "", "lib/path/a.toml": ""}
+    found = path_status(tmp_path, monkeypatch, markdown + "\n", files)
+    assert found[text] == "skipped"
+
+
+def test_a_path_with_a_placeholder_like_segment_inside_a_word_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = "A command `gh food` belongs in `pkg/cmd/food/`.\n"
+    assert path_status(tmp_path, monkeypatch, markdown, {"pkg/cmd/run/run.go": ""}) == {"pkg/cmd/food/": "missing"}
+
+
+# ── How a path is written ────────────────────────────────────────────────
+
+SPACED = {"test/fast/Unit tests/nvm_get_arch": ""}
+
+
+@pytest.mark.parametrize(
+    ("markdown", "text"),
+    [
+        ("```bash\n./test/fast/Unit\\ tests/nvm_get_arch\n```", "./test/fast/Unit tests/nvm_get_arch"),
+        ("```bash\nurchin 'test/fast/Unit tests/nvm_get_arch'\n```", "test/fast/Unit tests/nvm_get_arch"),
+        ("Put new tests in `test/fast/Unit tests/`.", "test/fast/Unit tests/"),
+    ],
+)
+def test_a_path_with_a_space_is_read_as_the_shell_reads_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str, text: str
+) -> None:
+    assert path_status(tmp_path, monkeypatch, markdown + "\n", SPACED) == {text: "ok"}
+
+
+def test_a_missing_path_with_an_escaped_space_fails_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    markdown = "```bash\n./test/fast/Unit\\ tests/gone\n```\n"
+    assert path_status(tmp_path, monkeypatch, markdown, SPACED) == {"./test/fast/Unit tests/gone": "missing"}
+
+
+@pytest.mark.parametrize(
+    ("ref", "status"),
+    [("deployment.yml@refs/heads/trunk", "ok"), ("deployment.yml@v4", "ok"), ("gone.yml@refs/heads/trunk", "missing")],
+)
+def test_a_path_at_a_git_ref_is_read_without_the_ref(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ref: str, status: str
+) -> None:
+    markdown = f"```shell\n  cli/cli  https://slsa.dev/provenance/v1  .github/workflows/{ref}\n```\n"
+    files = {".github/workflows/deployment.yml": "on: push\n"}
+    assert path_status(tmp_path, monkeypatch, markdown, files) == {f".github/workflows/{ref}": status}
+
+
+@pytest.mark.parametrize(
+    ("glob", "status"),
+    [("man/*.[1-9].rst.in", "ok"), ("man/ctags.[1-9].rst.in", "ok"), ("man/*.[2-9].rst.in", "missing")],
+)
+def test_a_bracket_in_a_glob_is_a_character_class(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, glob: str, status: str
+) -> None:
+    files = {"man/ctags.1.rst.in": ""}
+    assert path_status(tmp_path, monkeypatch, f"Files ``{glob}`` become links.\n", files) == {glob: status}
+
+
+def test_a_bracket_still_matches_a_literal_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    files = {"app/[id]/page.tsx": "", "app/[slug]/layout.tsx": "", "app/x/page.tsx": ""}
+    markdown = "The page is `app/[id]/page.tsx`; not `app/[slug]/page.tsx`.\n"
+    assert path_status(tmp_path, monkeypatch, markdown, files) == {
+        "app/[id]/page.tsx": "ok",
+        "app/[slug]/page.tsx": "missing",
+    }
+
+
+# ── Cost ─────────────────────────────────────────────────────────────────
+
+
+def _history_and_questions(n: int) -> tuple[PathHistory, list[str]]:
+    removed = [f"pkg{i}/mod{i}/file{i}.py" for i in range(n)]
+    asked = (
+        [f"pkg{i}/mod{i}" for i in range(n)]
+        + [f"mod{i}/file{i}.py" for i in range(n)]
+        + [f"gone{i}/x" for i in range(n)]
+    )
+    return PathHistory(removed), asked
+
+
+def _ask(made: tuple[PathHistory, list[str]]) -> None:
+    history, asked = made
+    for path in asked:
+        history.had(path)
+        history.ended(path)
+        history.matched(path + "/*.py")
+
+
+@pytest.mark.scaling
+def test_the_history_answers_each_path_without_reading_all_of_it() -> None:
+    import scaling_check
+
+    history, _ = _history_and_questions(10)
+    assert history.had("pkg3/mod3") and history.ended("mod3/file3.py") and history.matched("pkg3/mod3/*.py")
+    assert not history.had("mod3") and not history.ended("od3/file3.py")
+    scaling_check.assert_scales_linearly(_history_and_questions, _ask, 4000)
+
+
+# ── Review repros: each was a finding origin/main never gives, or a lost true finding ──
+
+
+@pytest.mark.parametrize(
+    ("files", "markdown", "status"),
+    [
+        ({"src/app/[locale]/layout.tsx": ""}, "Import it from `src/app/[locale]/layout`.", "ok"),
+        ({"app/[locale]/page.tsx": ""}, "The page is `app/[locale]/page`.", "ok"),
+        ({"app/d/page.tsx": "", "app/[id]/layout.tsx": ""}, "The page is `app/[id]/page.tsx`.", "missing"),
+        ({"app/d/page.tsx": "", "app/[id]/layout.css": ""}, "The pages are `app/[id]/*.tsx`.", "missing"),
+    ],
+)
+def test_a_dynamic_segment_is_a_name_resolved_like_any_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: Mapping[str, str], markdown: str, status: str
+) -> None:
+    assert list(path_status(tmp_path, monkeypatch, markdown + "\n", files).values()) == [status]
+
+
+def test_a_bracket_path_under_an_ignored_directory_may_be_generated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {"web/app/layout.tsx": "", "web/.gitignore": "app/generated/\n", "docs/a.md": "`app/generated/[id].tsx`\n"}
+    root = checkout(tmp_path, monkeypatch, files)
+    (root / "web/app/generated").mkdir(parents=True)
+    (root / "web/app/generated/a.tsx").write_text("", encoding="utf-8")
+    _git(root, "add", "-f", "web/app/generated/a.tsx")
+    _git(root, "commit", "-qm", "forced")
+    assert paths(root) == {"app/generated/[id].tsx": "not_checked"}
+
+
+def test_a_typo_under_a_directory_named_after_the_repository_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {"packages/web/src/index.ts": ""}
+    found = path_status(tmp_path, monkeypatch, "See `web/src/indx.ts`.\n", files, remote="https://github.com/acme/web")
+    assert found == {"web/src/indx.ts": "missing"}
+
+
+def test_a_deleted_version_file_still_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    found = path_status(tmp_path, monkeypatch, "Node is pinned in `.nvmrc`.\n", {"tool.sh": ""}, removed=[".nvmrc"])
+    assert found == {".nvmrc": "missing"}
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "The flag is no longer supported; see `scripts/gen.py`.",
+        "The old flag was removed; `scripts/gen.py` documents the new one.",
+    ],
+)
+def test_a_removal_sentence_about_something_else_keeps_a_deleted_path_failing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str
+) -> None:
+    files = {"scripts/other.py": ""}
+    found = path_status(tmp_path, monkeypatch, markdown + "\n", files, removed=["scripts/gen.py"])
+    assert found == {"scripts/gen.py": "missing"}
+
+
+@pytest.mark.parametrize("markdown", ["Removed `scripts/gen.py` in 2.0.", "`scripts/gen.py` is now gone."])
+def test_a_path_the_sentence_removes_is_not_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str
+) -> None:
+    files = {"scripts/other.py": ""}
+    found = path_status(tmp_path, monkeypatch, markdown + "\n", files, removed=["scripts/gen.py"])
+    assert found == {"scripts/gen.py": "not_checked"}
+
+
+def test_the_generator_of_generated_files_still_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    markdown = "The tables are generated by `scripts/gen2.py`.\n"
+    assert path_status(tmp_path, monkeypatch, markdown, {"scripts/other.py": ""}) == {"scripts/gen2.py": "missing"}
+
+
+def test_a_history_scan_that_times_out_reads_as_cut_off_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = checkout(tmp_path, monkeypatch, {**NEVER_HAD, "docs/a.md": "It loads `.config/tool/config.toml`.\n"})
+    monkeypatch.setattr(
+        git_history, "removed_paths", lambda repo_root: git_history.RemovedPaths(None, "history_timeout")
+    )
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    assert [ref.status for ref in report.docs["docs/a.md"].references if ref.kind == "path"] == ["missing"]
+    assert [problem.kind for problem in report.limitations] == ["history_timeout"]
+
+
+def test_a_sentence_cue_still_applies_without_full_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    markdown = "Create a new file in your repository at `.github/workflows/deploy.yml`.\n"
+    root = checkout(tmp_path, monkeypatch, {**CUE_FILES, "docs/a.md": markdown})
+    monkeypatch.setattr(git_history, "path_history_readable", lambda repo_root: False)
+    assert paths(root) == {".github/workflows/deploy.yml": "not_checked"}
+
+
+def test_a_version_file_deleted_only_below_the_root_stays_optional(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = "Node is pinned in `.nvmrc`.\n"
+    found = path_status(tmp_path, monkeypatch, markdown, {"tool.sh": ""}, removed=["e2e/fixture/.nvmrc"])
+    assert found == {".nvmrc": "not_checked"}
+
+
+def test_a_history_longer_than_the_commit_limit_reads_as_cut_off_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = checkout(tmp_path, monkeypatch, {**NEVER_HAD, "docs/a.md": "It loads `.config/tool/config.toml`.\n"})
+    monkeypatch.setattr(git_history, "MAX_HISTORY_COMMITS", 0)
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    assert [ref.status for ref in report.docs["docs/a.md"].references if ref.kind == "path"] == ["missing"]
+    assert [problem.kind for problem in report.limitations] == ["history_too_long"]
+
+
+@pytest.mark.parametrize("separator", ["", ","])
+@pytest.mark.scaling
+def test_a_long_run_of_empty_code_spans_before_a_span_reads_in_linear_time(separator: str) -> None:
+    import scaling_check
+
+    def sentence(n: int, tail: str = "x") -> str:
+        return "generated ``" + f"{separator} ``" * n + f"{tail} `x.py`"
+
+    assert span_doubt("x.py", "", "", sentence(10, "")) == "the sentence says it is generated"
+    assert span_doubt("x.py", "", "", sentence(10)) is None
+    scaling_check.assert_scales_linearly(sentence, lambda text: span_doubt("x.py", "", "", text), 50_000)
+
+
+@pytest.mark.scaling
+def test_a_long_run_of_brackets_and_an_unclosed_quote_read_in_linear_time() -> None:
+    import scaling_check
+
+    scaling_check.assert_scales_linearly(lambda n: "a/" + "[" * n + "*.py", doc_resolvers._class_reading, 50_000)
+    scaling_check.assert_scales_linearly(
+        lambda n: "'" + "a b " * n, lambda text: list(doc_resolvers._QUOTED_RE.finditer(text)), 50_000
+    )
+
+
+@pytest.mark.parametrize(
+    ("title", "removed", "status"),
+    [("scripts/setup.sh", ["scripts/setup.sh"], "missing"), ("my-app/setup.sh", [], "not_checked")],
+)
+def test_a_block_titled_with_a_file_reads_the_deleted_paths_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, title: str, removed: list[str], status: str
+) -> None:
+    files = {
+        "package.json": '{"scripts": {"setup": "true"}}\n',
+        "docs/a.md": f"```sh [{title}]\nnpm run setp\n```\n",
+    }
+    root = checkout(tmp_path, monkeypatch, files, removed=removed)
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    commands = [(ref.text, ref.status) for ref in report.docs["docs/a.md"].references if ref.kind == "command"]
+    assert commands == [("npm run setp", status)]

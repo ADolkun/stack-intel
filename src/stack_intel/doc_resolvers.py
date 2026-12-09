@@ -23,7 +23,7 @@ from types import MappingProxyType
 from typing import Any, Literal, NamedTuple
 from urllib.parse import unquote, urlsplit
 
-from stack_intel.agent_globs import MAX_GLOB_LENGTH, path_glob
+from stack_intel.agent_globs import MAX_GLOB_LENGTH, GlobMatcher, literal_directory, path_glob
 from stack_intel.agent_names import NO_NAMES, AgentNames
 from stack_intel.cargo_manifest import CargoProject, CargoReader
 from stack_intel.code_paths import TS_SUFFIXES, directories_of, is_under
@@ -61,7 +61,7 @@ from stack_intel.doc_commands import (
     command_directories,
     name_words,
 )
-from stack_intel.doc_context import other_repository
+from stack_intel.doc_context import other_repository, removal_cue, span_doubt
 from stack_intel.doc_history import history_context, is_adr
 from stack_intel.doc_report import Reference, RouteRow, SymbolRow
 from stack_intel.doc_rules import (
@@ -80,6 +80,7 @@ from stack_intel.doc_rules import (
     PARAM,
     RUST_EXTENSIONS,
     RUST_FILE_NAMES,
+    VERSION_FILE_NAMES,
     WILD,
     DocRefsConfig,
     FrontendPage,
@@ -156,7 +157,13 @@ from stack_intel.tracked_ignores import TrackedIgnores
 
 PYPROJECT = "pyproject.toml"
 _INDEX_NAMES: tuple[str, ...] = ("readme.md", "index.md")
-_GLOB_CHARS = re.compile(r"[*?]")
+# A bracket may be a glob class, as `fnmatch` reads it (`_class_reading`); the literal reading comes first.
+# A bracket holds no `[`, so a run of `[` is scanned once, not once per bracket.
+_GLOB_CHARS = re.compile(r"\[[^\]/\[]+\]|[*?]")
+_CLASS_RE = re.compile(r"\[[^\]/\[]+\]")
+_SAID_REMOVED = "the sentence says it was removed, and git history shows it"
+_QUOTED_RE = re.compile(r"""(['"])([^'"\n]*)\1""")
+_INNER_SPACE_RE = re.compile(r"\S\s")
 _ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*=\S*")
 _PROMPT_LINE_RE = re.compile(r"\s*[$%]\s")
 _HEREDOC_LINE_RE = re.compile(r"(?<!<)<<(?!<)")
@@ -183,8 +190,86 @@ PyprojectReader = Callable[[str], "frozenset[str] | Unreadable"]
 TextReader = Callable[[str], "str | None"]
 # The slugs of the repository's own remotes (`git_history.remote_slugs`).
 RemotesReader = Callable[[], Collection[str]]
-# Whether git has ever had a repository path in this repository (full history only).
-KnownPathReader = Callable[[str], bool]
+# The paths this repository's history deleted, None where the history may be cut off.
+RemovedReader = Callable[[], "PathHistory | None"]
+
+
+class PathHistory:
+    """The file paths commits reachable from HEAD deleted (``git_history.removed_paths``), sorted, so a
+    path, a directory, a path's tail or a glob is looked up without another git call."""
+
+    def __init__(self, removed: Iterable[str]) -> None:
+        self._paths = sorted(removed)
+        by_name: dict[str, set[str]] = {}
+        for path in self._paths:
+            parts = path.split("/")
+            for end in range(1, len(parts) + 1):
+                by_name.setdefault(parts[end - 1], set()).add("/".join(parts[:end]))
+        self._by_name = by_name
+
+    def had(self, path: str) -> bool:
+        """Whether history deleted the file ``path``, or a file under the directory ``path``."""
+        target = path.rstrip("/")
+        index = bisect.bisect_left(self._paths, target)
+        if index < len(self._paths) and self._paths[index] == target:
+            return True
+        under = target + "/"
+        index = bisect.bisect_left(self._paths, under, index)
+        return index < len(self._paths) and self._paths[index].startswith(under)
+
+    def ended(self, tail: str) -> bool:
+        """Whether history deleted a file that is ``tail`` or ends with ``/tail``, or one under such a directory."""
+        tail = tail.rstrip("/")
+        return any(
+            path == tail or path.endswith("/" + tail) for path in self._by_name.get(posixpath.basename(tail), ())
+        )
+
+    def matched(self, pattern: str) -> bool:
+        """Whether history deleted a file the glob ``pattern`` matches, a bracket read as a class or literally.
+        Only the paths starting with its literal head are read."""
+        head = _GLOB_CHARS.split(pattern, 1)[0]
+        start = bisect.bisect_left(self._paths, head)
+        for matcher in _glob_readings(pattern):
+            for index in range(start, len(self._paths)):
+                path = self._paths[index]
+                if not path.startswith(head):
+                    break
+                if matcher.matches(path):
+                    return True
+        return False
+
+
+def _class_reading(path: str) -> bool:
+    """Whether ``path``'s brackets may also be read as glob classes: the path has ``*`` or ``?``, or a
+    bracket holds a range or a negation, and no bracket is a whole segment. A Next.js dynamic segment
+    (``app/[id]/page.tsx``, ``[...slug]``, ``[[...x]]``) is a name, never a class."""
+    brackets = [match.group(0)[1:-1] for match in _CLASS_RE.finditer(path)]
+    if not brackets:
+        return False
+    if any(segment.startswith("[") and segment.endswith("]") for segment in path.split("/")):
+        return False
+    return has_glob(path) or any(_class_syntax(inner) for inner in brackets)
+
+
+def _class_syntax(inner: str) -> bool:
+    """A bracket holding ``inner`` is a negation (``[!x]``, ``[^x]``) or a range (``[1-9]``); ``[id]`` or
+    ``[locale]`` alone reads as a name."""
+    return inner[0] in "!^" or "-" in inner[1:-1]
+
+
+def _is_pattern(path: str) -> bool:
+    return has_glob(path) or _class_reading(path)
+
+
+def _glob_readings(pattern: str) -> list[GlobMatcher]:
+    """``pattern`` with brackets literal, then, where ``_class_reading`` allows it, read as classes."""
+    readings = [path_glob(pattern)]
+    if _class_reading(pattern):
+        try:
+            readings.append(path_glob(pattern, classes=True))
+        except re.error:
+            pass
+    return readings
 
 
 def untracked_path(repo: RepoFiles, file: str | None) -> bool:
@@ -783,11 +868,11 @@ class PathResolver:
     to that directory (``scripts/run.py``), as the Agent Skills format reads it."""
 
     def __init__(
-        self, ctx: ResolutionContext, remotes: RemotesReader = frozenset, known: KnownPathReader = lambda path: False
+        self, ctx: ResolutionContext, remotes: RemotesReader = frozenset, history: RemovedReader = lambda: None
     ) -> None:
         self.ctx = ctx
         self.remotes = remotes
-        self.known = known
+        self.history = history
         self._ignores: TrackedIgnores | None = None
         self._parents: dict[str, tuple[str, ...]] = {}
         # `(doc, line, path)` of each token that reads as a Go name (`go_import_name`) but stays a
@@ -804,29 +889,79 @@ class PathResolver:
         span: CodeSpan | None = None,
         *,
         command: bool = True,
+        doubt: str | None = None,
     ) -> list[Draft]:
         """The paths in ``text``: a code ``span`` (its prose is read for a cue
-        that the path is another repository's) or one line of a fence.
-        ``command``: ``text``'s first word is a command that runs where the
-        doc's reader is (``command_lines``)."""
+        that the path is another repository's, an example, conditional, generated
+        or removed) or one line of a fence. ``command``: ``text``'s first word is a
+        command that runs where the doc's reader is (``command_lines``). ``doubt``:
+        why the fence may show another project's file rather than this one's."""
         if span is not None and doc in self.ctx.config.agent_files and _COMMENT_SPAN.match(text):
             return []
-        elsewhere = span is not None and other_repository(span.lead, span.links_before, self.remotes)
+        if span is not None:
+            if other_repository(span.lead, span.links_before, self.remotes):
+                doubt = "the sentence places it in another repository"
+            else:
+                doubt = span_doubt(span.text, span.lead, span.trail, span.sentence)
         out: list[Draft] = []
         for part, cwd in self._parts(text, form):
             head = self._command_word(part) if command else None
             names = name_words(part) if form != "span" else frozenset()
+            spaced, part = self._spaced(doc, part, form, line, context, cwd)
+            out += spaced
             for token in path_tokens(part, form):
                 if token in names:
                     continue
                 draft = self.path(doc, token, form, line, context, cwd, command_word=token == head)
                 if draft is None:
                     continue
-                if elsewhere and draft.status in BROKEN_STATUSES and not self._belongs_here(draft, token):
-                    draft.pending = ()
-                    draft.set("not_checked", "the sentence places it in another repository", checked=False)
+                if draft.status in BROKEN_STATUSES:
+                    self._doubt(draft, token, doubt, span)
                 out.append(draft)
         return out
+
+    def _spaced(
+        self, doc: str, text: str, form: PathForm, line: int, context: str, cwd: str | None
+    ) -> tuple[list[Draft], str]:
+        """The paths with a space in them that ``text`` names and that exist: a quoted word, or a
+        span with spaces as a whole (``test/fast/Unit tests/``), and ``text`` without them. A
+        quoted word with a space that names no existing path is read word by word, as before."""
+        found: list[Draft] = []
+        candidates = [
+            (match.group(0), match.group(2))
+            for match in _QUOTED_RE.finditer(text)
+            if _INNER_SPACE_RE.search(match.group(2).strip())
+        ]
+        if form == "command":
+            candidates.append((text, text.strip()))
+        for outer, inner in candidates:
+            draft = self.path(doc, inner, "span" if form == "command" else form, line, context, cwd)
+            if draft is not None and draft.status == "ok":
+                found.append(draft)
+                text = text.replace(outer, " " * len(outer), 1)
+        return found, text
+
+    def _doubt(self, draft: Draft, token: str, doubt: str | None, span: CodeSpan | None) -> None:
+        """``not_checked`` for a failing path the prose or its fence casts doubt on, unless the path is,
+        or once was, this repository's. A sentence saying it was removed counts only when history shows it."""
+        if doubt is not None and not self._belongs_here(draft, token):
+            draft.pending = ()
+            draft.set("not_checked", doubt, checked=False)
+        elif span is not None and removal_cue(span.sentence, span.text) and self._removed_here(draft, token):
+            draft.pending = ()
+            draft.set("not_checked", _SAID_REMOVED, checked=False)
+
+    @staticmethod
+    def spread_removals(drafts: Sequence[Draft]) -> None:
+        """A path one sentence says was removed is not checked in the other sentences of its line
+        (a paragraph or list item) either: "… which were `x`. Both were removed."."""
+        said = {
+            (draft.line, draft.target) for draft in drafts if draft.kind == "path" and draft.detail == _SAID_REMOVED
+        }
+        for draft in drafts:
+            if draft.kind == "path" and draft.status == "missing" and (draft.line, draft.target) in said:
+                draft.pending = ()
+                draft.set("not_checked", "its line says it was removed, and git history shows it", checked=False)
 
     def project_path(self, doc: str, token: str, line: int) -> Draft | None:
         """A script named through a project-directory variable (``token`` is
@@ -842,13 +977,29 @@ class PathResolver:
             return draft
         return mark_missing(self.ctx, draft, [path], f"{path} does not exist")
 
+    def _written(self, draft: Draft, token: str) -> set[str]:
+        parsed = split_path_token(token, self.ctx.extensions, self.ctx.file_names)
+        written = posixpath.normpath(parsed.path) if parsed is not None else None
+        return {path for path in (draft.target, written) if path and not _is_pattern(path)}
+
     def _belongs_here(self, draft: Draft, token: str) -> bool:
         """The path is, or once was, a file or directory of this repository, so
         a sentence about another repository does not explain it away."""
-        parsed = split_path_token(token, self.ctx.extensions, self.ctx.file_names)
-        written = posixpath.normpath(parsed.path) if parsed is not None else None
-        candidates = {path for path in (draft.target, written) if path and not has_glob(path)}
-        return any(self.ctx.repo.exists(path) or self.known(path) for path in candidates)
+        history = self.history()
+        return any(
+            self.ctx.repo.exists(path) or (history is not None and history.had(path))
+            for path in self._written(draft, token)
+        )
+
+    def _removed_here(self, draft: Draft, token: str) -> bool:
+        """History deleted the path as written, at a place it was looked for, or, for a path found
+        by its tail, at a path ending with it."""
+        history = self.history()
+        if history is None:
+            return False
+        if any(history.had(path) for path in (*self._written(draft, token), *draft.tried)):
+            return True
+        return draft.target is not None and not draft.tried and history.ended(draft.target)
 
     @staticmethod
     def command_lines(lines: Sequence[str]) -> list[bool]:
@@ -1032,12 +1183,12 @@ class PathResolver:
         expansions = expand_braces(path)
         if expansions is None:
             return draft.set("skipped", "a brace pattern with too many alternatives", checked=False)
-        if any(has_glob(expansion) and len(expansion) > MAX_GLOB_LENGTH for expansion in expansions):
+        if any(_is_pattern(expansion) and len(expansion) > MAX_GLOB_LENGTH for expansion in expansions):
             return draft.set("not_checked", f"a glob longer than {MAX_GLOB_LENGTH} characters", checked=False)
         # Braces enumerate files (`src/{a,b}.py`), each of which must exist;
         # the alternatives with a wildcard are one glob, which one match satisfies.
-        literal = [expansion for expansion in expansions if not has_glob(expansion)]
-        patterns = [expansion for expansion in expansions if has_glob(expansion)]
+        literal = [expansion for expansion in expansions if not _is_pattern(expansion)]
+        patterns = [expansion for expansion in expansions if _is_pattern(expansion)]
         groups = [[expansion] for expansion in literal] + ([patterns] if patterns else [])
         for group in groups:
             found, tries = self._find(cls, bases, group)
@@ -1072,6 +1223,11 @@ class PathResolver:
         trying ``path_variants`` in turn."""
         if has_glob(path):
             return self._first_match("**/" + path)
+        if (found := self._ending_literally(path)) is not None or not _is_pattern(path):
+            return found
+        return self._first_match("**/" + path)
+
+    def _ending_literally(self, path: str) -> str | None:
         want_dir = path.endswith("/")
         for variant in path_variants(path, self.ctx.extensions):
             tail = variant.rstrip("/")
@@ -1106,7 +1262,7 @@ class PathResolver:
             bare = path in self.ctx.file_names
             if bare and path in MAKEFILE_NAMES and (source := self.ctx.makefile_source) is not None:
                 return draft.set("not_checked", f"{source} may generate it", checked=False)
-            if bare and path in OPTIONAL_MANIFESTS:
+            if bare and path in OPTIONAL_MANIFESTS and not self._once_tracked_version_file(path):
                 return draft.set("not_checked", f"a project may have no {path}", checked=False)
             asked = [*tries, expansion] if bare else []
             missed = mark_missing(
@@ -1115,16 +1271,90 @@ class PathResolver:
             if missed.status == "missing" and not bare and not has_glob(expansion):
                 if (why := self._may_be_generated(expansion)) is not None:
                     return missed.set("not_checked", why, checked=False)
-            return missed
+            return self._never_here(missed, cls, [expansion])
         draft.target = tries[0]
         where = (
             f"{tries[0]} does not exist"
             if cls in ("doc-rel", "shell-rel", "cd-rel") and len(tries) == 1
             else "not found under " + _join_or([b + "/" if b else "the repository root" for b in _bases(bases)])
         )
-        if has_glob(expansion):
+        if _is_pattern(expansion):
             where = "the pattern matches no file"
-        return mark_missing(self.ctx, draft, tries, where, example_of=path)
+        return self._never_here(mark_missing(self.ctx, draft, tries, where, example_of=path), cls, tries)
+
+    def _never_here(self, draft: Draft, cls: str, tries: Sequence[str]) -> Draft:
+        """``unresolved`` for a ``missing`` path that git history never had, under a directory that is
+        neither in the repository nor in its history: most likely a path in the reader's own project,
+        as a tool's manual writes them. A path tried by its tail (class ``other``) has its directory
+        wherever a repository directory ends with it."""
+        history = self.history()
+        if draft.status != "missing" or history is None:
+            return draft
+        parents: list[str] = []
+        for path in tries:
+            pattern = _is_pattern(path)
+            if pattern:
+                had = history.matched("**/" + path if cls == "other" else path)
+            else:
+                had = history.ended(path) if cls == "other" else history.had(path)
+            if had:
+                return draft
+            parents.append(literal_directory(path) if pattern else posixpath.dirname(path.rstrip("/")))
+        if (tool := self._tool_named(draft.text)) is not None:
+            return draft.set(
+                "unresolved",
+                f"git history never had it, and it is where {tool} keeps its files in the reader's own project",
+                checked=False,
+            )
+        for parent in parents:
+            if not parent or parent in self.ctx.repo.dirs or history.had(parent) or self._under_symlink(parent):
+                return draft
+            if cls == "other" and (self._ends_directory(parent) or history.ended(parent)):
+                return draft
+        return draft.set(
+            "unresolved",
+            f"git history never had it, nor {parents[0]}/: it may be a path in the reader's own project",
+            checked=False,
+        )
+
+    def _under_symlink(self, directory: str) -> bool:
+        """``directory`` is, or is under, a tracked symlink: this repository's, though a checkout without
+        symlink support holds it as a file."""
+        parts = directory.split("/")
+        return any("/".join(parts[:end]) in self.ctx.repo.symlinks for end in range(1, len(parts) + 1))
+
+    def _once_tracked_version_file(self, name: str) -> bool:
+        """A version file history deleted at the root was this repository's, so a doc that still names it is
+        stale. One deleted deeper (a test fixture's) says nothing about the root."""
+        history = self.history()
+        return name in VERSION_FILE_NAMES and history is not None and history.had(name)
+
+    def _tool_named(self, written: str) -> str | None:
+        """The repository's name (from its remotes), when the path as written starts with a file or
+        directory named after it that the repository root does not have: ``.config/mise.toml``,
+        ``.mise/``, ``mise-tasks/x.sh`` or ``.config/miserc.toml`` in the repository ``mise``."""
+        parts = written.removeprefix("./").split("/")
+        if parts[0] == ".config" and len(parts) > 1:
+            parts = parts[1:]
+        head = parts[0]
+        stem = head.lstrip(".").split(".", 1)[0].lower()
+        at = written.removeprefix("./")[: written.removeprefix("./").index(head) + len(head)]
+        if self.ctx.repo.exists(at) or at in self.ctx.repo.dirs:
+            return None
+        for slug in self.remotes():
+            name = slug.rsplit("/", 1)[-1]
+            if name in self.ctx.dirs_by_name:
+                # `web/src/indx.ts` may be a typo under `packages/web/`, not the tool's convention.
+                continue
+            if stem == name or stem == name + "rc" or stem.startswith((name + "-", name + "_")):
+                return name
+        return None
+
+    def _ends_directory(self, tail: str) -> bool:
+        return any(
+            directory == tail or directory.endswith("/" + tail)
+            for directory in self.ctx.dirs_by_name.get(posixpath.basename(tail), ())
+        )
 
     def _may_be_generated(self, shortened: str) -> str | None:
         """Why a shortened path's file may exist once code is generated: a specific rule of a
@@ -1160,13 +1390,14 @@ class PathResolver:
         paths = self.ctx.paths
         head = _GLOB_CHARS.split(pattern, 1)[0]
         piece = max((part.strip("/") for part in _GLOB_CHARS.split(pattern)), key=len)
-        matcher = path_glob(pattern)
-        for index in range(bisect.bisect_left(paths, head), len(paths)):
-            candidate = paths[index]
-            if not candidate.startswith(head):
-                break
-            if piece in candidate and matcher.matches(candidate):
-                return candidate
+        start = bisect.bisect_left(paths, head)
+        for matcher in _glob_readings(pattern):
+            for index in range(start, len(paths)):
+                candidate = paths[index]
+                if not candidate.startswith(head):
+                    break
+                if piece in candidate and matcher.matches(candidate):
+                    return candidate
         return None
 
     def resolve_in(self, bases: Sequence[str], path: str) -> tuple[str | None, list[str]]:
@@ -1180,13 +1411,10 @@ class PathResolver:
             tries.append(full)
             if full == "":
                 return full, tries
-            if has_glob(full):
-                hit = self._first_match(full)
-                if hit is not None:
-                    return hit, tries
-                continue
-            if (found := self._existing(full + "/" if want_dir else full)) is not None:
+            if not has_glob(full) and (found := self._existing(full + "/" if want_dir else full)) is not None:
                 return found, tries
+            if _is_pattern(full) and (hit := self._first_match(full)) is not None:
+                return hit, tries
         return None, tries
 
     def _existing(self, path: str) -> str | None:

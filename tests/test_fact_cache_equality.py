@@ -586,7 +586,7 @@ def test_a_scoped_check_prints_the_full_checks_findings_for_those_files(checkout
 PLAIN_DOCS = {
     "docs/plain.md": "# Plain\n\nNo code is named here. See [the guide](a.md) and [nothing](gone.md).\n",
     "docs/empty.md": "",
-    "docs/paths.md": "# Paths\n\nOnly files: `backend/service_backend/main.py` and `backend/gone/file.py`.\n",
+    "docs/paths.md": "# Paths\n\nOnly files: `backend/service_backend/main.py` and `backend/gone_file.py`.\n",
 }
 
 

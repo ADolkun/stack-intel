@@ -95,10 +95,10 @@ def test_only_the_full_check_searches_for_removal_hints(
     root = str(corpus.root)
     assert cli.main(["doc-check", "--repo-root", root, "--files", str(corpus.root / FORMS)]) == 1
     assert cli.main(["doc-sync", "--repo-root", root, "--check", TABLE]) == 1
-    corpus.write(FORMS, FORMS_MD.replace("Spans: ", "Spans: `backend/never/there.py`, "))
+    corpus.write(FORMS, FORMS_MD.replace("Spans: ", "Spans: `backend/never_there.py`, "))
     capsys.readouterr()
     assert cli.main(["doc-impact", "--repo-root", root, "--fail-on-broken"]) == 1
-    assert capsys.readouterr().out.startswith(f"{FORMS}:3: broken: `backend/never/there.py`")
+    assert capsys.readouterr().out.startswith(f"{FORMS}:3: broken: `backend/never_there.py`")
     assert hint_searches == []
     assert cli.main(["doc-check", "--repo-root", root]) == 1
     assert hint_searches == [{"gone_function", "old_function"}]
