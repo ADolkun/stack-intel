@@ -2704,6 +2704,25 @@ def test_a_qualifier_an_unparsable_file_binds_anywhere_on_a_line_may_have_the_at
     }
 
 
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("(\n    a,\n    Gizmo,\n) = 1, 2\n{% x %}\n", "Gizmo"),
+        ("for (b,\n     Cog) in []:\n    pass\n{% x %}\n", "Cog"),
+        ("x = 1\r\rclass Sprocket:\r    pass\r{% x %}\r", "Sprocket"),
+    ],
+)
+def test_a_qualifier_an_unparsable_file_binds_over_several_lines_may_have_the_attribute(
+    tmp_path: Path, text: str, name: str
+) -> None:
+    repo = make_repo(tmp_path / "repo", {**BASE_FILES, "t.py": "", "docs/a.md": f"`{name}.OtherThing`\n"})
+    (repo.repo_root / "t.py").write_bytes(text.encode())
+    report = DocIndex(repo.repo_root).report(repo, ROUTES, [], [], SYMBOLS, True, doc_config(layout=""))
+    assert _statuses(report) == {
+        f"{name}.OtherThing": ("not_checked", f"t.py could not be parsed, so whether it defines {name} is not known")
+    }
+
+
 def test_a_qualifier_an_unparsable_file_only_uses_does_not_hide_a_missing_name(tmp_path: Path) -> None:
     files = {
         "app/models.py": "import os\n\nclass Order:\n    def total(self):\n        return os.getcwd()\n",

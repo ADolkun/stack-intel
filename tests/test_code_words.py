@@ -402,5 +402,9 @@ def test_definition_names_are_what_a_line_may_bind_and_not_what_it_only_uses() -
         "label: str\n"
         "print(value, sep=sep2)\n"
     )
-    # `value` is an argument, not a binding: reading more names than a file binds only costs recall.
-    assert definition_names(text) == {"Box", "run", "found", "hits", "misses", "key", "label", "sep", "value"}
+    assert definition_names(text) == {"Box", "run", "found", "hits", "misses", "label"}
+
+
+def test_definition_names_of_text_that_does_not_tokenize_are_every_word() -> None:
+    # Since Python 3.12 the tokenizer rejects a control character such as ESC.
+    assert definition_names("used_name \x1b[0m\n") == {"used_name", "m"}

@@ -507,30 +507,70 @@ class LenientWords:
         return None
 
 
-_DEFINED_RE = re.compile(r"^[ \t]*(?:async[ \t]+def|def|class)[ \t]+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
-_ANNOTATED_RE = re.compile(r"^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*:", re.MULTILINE)
-# An `=` that is not part of `==`, `!=`, `<=` or `>=`; `:=` and `+=` count.
-_LONE_EQUALS_RE = re.compile(r"(?<![=!<>])=(?!=)")
-# Neither an attribute nor a name an attribute, call or subscript follows is what an assignment binds
-# (`self.x = 1`, `items[k] = 1`).
-_TARGET_RE = re.compile(r"(?<![A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_]|[ \t]*[.(\[])")
-_FOR_RE = re.compile(r"\bfor\b(.*?)\bin\b")
-_DECLARED_RE = re.compile(r"\b(?:global|nonlocal)\b([A-Za-z0-9_, \t]*)")
+_SKIPPED_TOKENS = frozenset({tokenize.NL, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT})
+_OPENERS = frozenset({"(", "[", "{"})
+_CLOSERS = frozenset({")", "]", "}"})
 
 
 def definition_names(text: str) -> frozenset[str]:
-    """The names ``text`` may bind, read without parsing, line by line: ``class``, ``def`` and ``async
-    def`` names, an annotated name at the start of a line, every name left of the last lone ``=``
-    (chained, tuple, star, ``:=`` and ``;``-separated targets, ``type X =``), ``for`` targets and
-    ``global`` and ``nonlocal`` names. It may name more than the file binds, never fewer."""
-    names = set(_DEFINED_RE.findall(text)) | set(_ANNOTATED_RE.findall(text))
-    for line in text.splitlines():
-        equals = [match.start() for match in _LONE_EQUALS_RE.finditer(line)]
-        if equals:
-            names.update(_TARGET_RE.findall(line[: equals[-1]]))
-        for targets in (*_FOR_RE.findall(line), *_DECLARED_RE.findall(line)):
-            names.update(_TARGET_RE.findall(targets))
+    """The names ``text`` may bind, read from its tokens without parsing, per logical line: every name in
+    the targets of an assignment (left of its last top-level ``=``, not an attribute or a name an
+    attribute, call or subscript follows), the name before ``:=``, ``for`` targets, ``global`` and
+    ``nonlocal`` names, ``class``, ``def`` and ``async def`` names, and a name that starts a line before
+    ``:``. Text that does not tokenize gives every word: the names may be more than the file binds, never
+    fewer."""
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
+    except tokenize.TokenError, SyntaxError:
+        return plain_words(text).words
+    names: set[str] = set()
+    line: list[tokenize.TokenInfo] = []
+    for token in tokens:
+        if token.type in (tokenize.NEWLINE, tokenize.ENDMARKER):
+            _bound_in_line(line, names)
+            line = []
+        elif token.type not in _SKIPPED_TOKENS:
+            line.append(token)
     return frozenset(names)
+
+
+def _bound_in_line(line: Sequence[tokenize.TokenInfo], names: set[str]) -> None:
+    strings = [token.string for token in line]
+    kinds = [token.type for token in line]
+    depths: list[int] = []
+    depth = 0
+    for text in strings:
+        if text in _CLOSERS:
+            depth = max(depth - 1, 0)
+        depths.append(depth)
+        if text in _OPENERS:
+            depth += 1
+
+    def is_name(i: int) -> bool:
+        return 0 <= i < len(line) and kinds[i] == tokenize.NAME
+
+    def text_at(i: int) -> str:
+        return strings[i] if 0 <= i < len(line) else ""
+
+    if is_name(0) and text_at(1) == ":":
+        names.add(strings[0])
+    if text_at(0) in ("global", "nonlocal"):
+        names.update(strings[i] for i in range(1, len(line)) if is_name(i))
+    assigned = [i for i, text in enumerate(strings) if text == "=" and kinds[i] == tokenize.OP and depths[i] == 0]
+    if assigned:
+        names.update(
+            strings[i]
+            for i in range(assigned[-1])
+            if is_name(i) and text_at(i - 1) != "." and text_at(i + 1) not in (".", "(", "[")
+        )
+    for i, text in enumerate(strings):
+        if text in ("class", "def") and is_name(i + 1):
+            names.add(strings[i + 1])
+        elif text == ":=" and is_name(i - 1):
+            names.add(strings[i - 1])
+        elif text == "for" and is_name(i):
+            end = next((j for j in range(i + 1, len(line)) if strings[j] == "in" and depths[j] == depths[i]), len(line))
+            names.update(strings[j] for j in range(i + 1, end) if is_name(j))
 
 
 def _bound_targets(target: ast.expr) -> Iterable[str]:
