@@ -126,6 +126,16 @@ from stack_intel.doc_rules import (
     method_route_mentions,
     slash_command,
 )
+from stack_intel.doc_sites import (
+    Site,
+    SiteConfig,
+    build_site,
+    failed_site,
+    front_slug_from_bytes,
+    parse_site_config,
+    site_config_files,
+    site_of,
+)
 from stack_intel.doc_universe import PlainWords
 from stack_intel.fact_store import NO_STORE, FactStore
 from stack_intel.file_reads import NotRegularFile, read_regular_file, read_regular_text, regular_file_stat
@@ -290,6 +300,14 @@ def _load_task_file(path: Path, rel: str) -> tuple[Any, str | None, list[Problem
     return _load_definition(path, rel, task_file_from_bytes)
 
 
+def _load_site_config(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+    return _load_definition(path, rel, parse_site_config)
+
+
+def _load_front_slug(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+    return _load_definition(path, rel, front_slug_from_bytes)
+
+
 def _try_digest(path: Path) -> str | None:
     try:
         return content_digest(path)
@@ -337,6 +355,8 @@ class DocIndex:
         self._just_files: dict[str, _Entry] = {}
         self._task_files: dict[str, _Entry] = {}
         self._natives: dict[str, _Entry] = {}
+        self._site_configs: dict[str, _Entry] = {}
+        self._front_slugs: dict[str, _Entry] = {}
         # Each code file's words and problems as the running report's prefetch read them: the words
         # pass takes them from here, so a file is statted and gated once per report.
         self._report_words: dict[str, tuple[Any, list[Problem]]] = {}
@@ -357,6 +377,8 @@ class DocIndex:
             self._just_files.clear()
             self._task_files.clear()
             self._natives.clear()
+            self._site_configs.clear()
+            self._front_slugs.clear()
 
     def _load_doc(self, path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
         return _load_doc(path, rel, self._store)
@@ -432,6 +454,14 @@ class DocIndex:
         with self._lock:
             return self._definition(self._task_files, rel, _load_task_file)
 
+    def site_config(self, rel: str) -> SiteConfig | Unreadable:
+        with self._lock:
+            return self._definition(self._site_configs, rel, _load_site_config)
+
+    def front_slug(self, rel: str) -> bool | Unreadable:
+        with self._lock:
+            return self._definition(self._front_slugs, rel, _load_front_slug)
+
     def _definition(self, cache: dict[str, _Entry], rel: str, load: _Loader) -> Any:
         """A definition file's parsed value, or ``Unreadable`` when it cannot
         be read: a definition file is not a report problem."""
@@ -467,6 +497,8 @@ class DocIndex:
                 self._go_files,
                 self._just_files,
                 self._task_files,
+                self._site_configs,
+                self._front_slugs,
             ):
                 for key in [k for k in cache if k not in keep_definitions]:
                     del cache[key]
@@ -922,8 +954,10 @@ class _Run:
         self._texts: dict[str, str | None] = {}
         self._bodies: dict[tuple[str, tuple[str, ...]], str | doc_regions.Unavailable] = {}
         self._generate_sources: doc_generate.Sources | None = None
+        self._sites: tuple[Site, ...] | None = None
+        self._site_of: dict[str, Site | None] = {}
         self.region_bodies: dict[tuple[str, str, tuple[str, ...], int], str | doc_regions.Unavailable] = {}
-        self.links = LinkResolver(self.ctx, self.facts)
+        self.links = LinkResolver(self.ctx, self.facts, self.site_of)
         self.paths = PathResolver(self.ctx, self.remotes, self.known_path)
         self._agent_names: AgentNames = NO_NAMES
         self._agent_names_read = False
@@ -1032,6 +1066,26 @@ class _Run:
 
     def mise_file(self, rel: str) -> MiseFile | Unreadable:
         return self._definition(rel, self.index.mise_file)
+
+    def site_of(self, doc: str) -> Site | None:
+        """The docs site that renders ``doc``; the sites' config files are read on the first call."""
+        if self._sites is None:
+            sites = []
+            paths = sorted(self.repo.tracked)
+            for rel in site_config_files(paths):
+                config = self._definition(rel, self.index.site_config)
+                if isinstance(config, Unreadable):
+                    continue
+                try:
+                    site = build_site(rel, config, paths, partial(self._definition, read=self.index.front_slug))
+                except Exception as exc:  # noqa: BLE001 - one site's config must not stop the check
+                    site = failed_site(rel, config, exc)
+                if site is not None:
+                    sites.append(site)
+            self._sites = tuple(sites)
+        if doc not in self._site_of:
+            self._site_of[doc] = site_of(self._sites, doc)
+        return self._site_of[doc]
 
     def code_files(self) -> list[str]:
         """Every tracked code file except the consumer's config

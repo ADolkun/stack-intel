@@ -243,7 +243,7 @@ def one(report: doc_refs.DocReport, kind: str, doc: str = "docs/a.md") -> Refere
         ("[x](sub/x.md)", "ok", None),
         ("[x](../backend/app.py)", "ok", None),
         ("[x](/backend/app.py)", "ok", None),
-        ("[x](../../outside.md)", "missing", "points outside the repository"),
+        ("[x](../../outside.md)", "not_checked", "climbs above the repository root, to a GitHub page"),
         ("[x](https://example.com/a.md)", "skipped", "external link"),
         ("[x](mailto:a@example.com)", "skipped", "external link"),
         ("[x](//cdn.example.com/a.js)", "skipped", "external link"),
