@@ -1285,8 +1285,8 @@ class _Run:
         cards): ``ok`` when it holds what is generated, else ``stale``."""
         root = self.repo.repo_root
         found: list[Reference] = []
-        for rel, expected in self.config.generated.files:
-            if rel not in self.repo.files or (self.only is not None and rel not in self.only):
+        for rel, expected in self.config.generated.present_files(self.repo.files):
+            if self.only is not None and rel not in self.only:
                 continue
             try:
                 same = doc_regions.same_file(read_regular_file(root / rel, root), expected)
