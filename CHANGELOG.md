@@ -13,6 +13,10 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - No Rust or Go name is ever a finding: macros, derives, outside traits and generated code define names no file shows. In a repository that tracks Rust or Go, a symbol nothing defines or uses is `unresolved`, except a JSX component and a dotted name headed by a Python or TypeScript symbol, which keep their rules ([languages](docs/docs-check.md#languages)).
 - `Cargo.toml`, `Cargo.lock`, `rust-toolchain(.toml)` and `go.mod`, `go.work`, `go.sum` written bare, and `.rs` and `.go` paths, are path-checked in a repository that tracks code of that language. A manifest name that is not tracked is `not_checked`.
 
+### Fixed
+
+- The fact store keeps to its size cap. It was trimmed at most once a day and its file never shrank, so a day of new worktrees grew it past 1 GB. Now, after a write, a file a tenth beyond 200 MB drops its least recently read rows until it is back under the cap, whatever the day, and returns the freed pages to the disk in short steps. The size is read from the file's header, so a write no longer sums every value. The store moved to `facts-v2.sqlite`, created to give space back; `facts-v1.sqlite` and its `-wal` and `-shm` are deleted once they have not been written for 7 days and no process has them open, so an older install still in use keeps its store; `rm ~/.cache/stack-intel/facts-v1.sqlite*` reclaims the space at once ([the fact store](docs/analysis.md#the-fact-store)).
+
 ## 0.3.0rc2 - 2026-12-08
 
 A captured route table now goes stale only on lock changes the app's import can see, which ends the recaptures after dependency bumps that never reach the app. A schema bump makes every table captured before stale once. The full `doc-check` now fails (exit 2) when the captured route table is missing or untracked, and `config-check` fails on `source = "capture"` without `lock`. Also a getting-started guide, and clearer messages for a new setup.
