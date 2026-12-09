@@ -146,6 +146,22 @@ LAYOUTS: tuple[Layout, ...] = (
         ignored={"src/bin/local.rs": _MAIN},
     ),
     Layout(
+        "targets a fresh clone lacks and git ignores",
+        {
+            "Cargo.toml": _crate("app"),
+            "src/main.rs": _MAIN,
+            "go.mod": "module example.com/shop\n\ngo 1.27\n",
+            "gen/doc.go": "package gen\n",
+            ".gitignore": "/src/bin/schema.rs\n/gen/api/\n",
+            "README.md": "Run `cargo run --bin schema` and `go run ./gen/api`.\n",
+        },
+        (("cargo run --bin schema", "local_only"), ("go run ./gen/api", "local_only")),
+        (
+            "mkdir -p src/bin && printf 'fn main() {}\\n' > src/bin/schema.rs && cargo run --bin schema",
+            "mkdir -p gen/api && printf 'package main\\n\\nfunc main() {}\\n' > gen/api/main.go && go run ./gen/api",
+        ),
+    ),
+    Layout(
         "a linked target directory",
         {
             "Cargo.toml": _crate("app"),

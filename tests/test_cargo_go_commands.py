@@ -418,3 +418,23 @@ def test_a_placeholder_the_shell_splits_is_skipped(text: str) -> None:
 )
 def test_go_patterns_flags_and_overlays(text: str, names: list[tuple[str, str]]) -> None:
     assert [(m.name, m.verdict) for m in command_mentions(text)] == names
+
+
+def test_an_absent_target_git_ignores_is_local_only(tmp_path: Path) -> None:
+    files = {
+        "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\n',
+        "src/main.rs": "fn main() {}\n",
+        "README.md": "`cargo run --bin schema` and `cargo run --example gone`\n",
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    repo = dataclasses.replace(repo_files_on_disk(tmp_path), ignored_paths=frozenset({"src/bin/schema.rs"}))
+    report = build_report(repo, [], [], [], [], True, doc_config(ALL_DOCS))
+    assert sorted(_verdicts(report, "README.md")) == [
+        ("cargo run --bin schema", "local_only"),
+        ("cargo run --example gone", "missing"),
+    ]
+    asked = set().union(*repo.asked)
+    assert {"src/bin/schema.rs", "src/bin/schema/main.rs", "examples/gone.rs", "examples/gone/main.rs"} <= asked
+    assert len(repo.asked) == 1, "one git check-ignore for every mention"

@@ -2920,14 +2920,7 @@ class CommandResolver:
         tries = list(dict.fromkeys(tried))
         # As a missing path's: where it was first looked for, so doc-impact can tell a deleted target file.
         settled.target = tries[0] if tries else None
-        # Only a target on disk can be one git hides (an ignored file cargo finds locally).
-        return mark_missing(self.ctx, settled, [p for p in tries if self._on_disk(p)], settled.detail or "")
-
-    def _on_disk(self, rel: str) -> bool:
-        try:
-            return self.ctx.repo.on_disk(rel)
-        except OSError, ValueError:
-            return False
+        return mark_missing(self.ctx, settled, tries, settled.detail or "")
 
     def _cargo_at(
         self, project: CargoProject, mention: CommandMention, cwd: str, aliases: tuple[str, ...], tried: list[str]
