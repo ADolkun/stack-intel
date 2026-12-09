@@ -119,6 +119,7 @@ from stack_intel.fact_store import NO_STORE, FactStore
 from stack_intel.file_reads import NotRegularFile, read_regular_file, read_regular_text, regular_file_stat
 from stack_intel.git_history import HistoryReader, remote_slugs
 from stack_intel.go_modules import GoFile, go_file_from_bytes
+from stack_intel.just_recipes import JustFile, just_file_from_bytes
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
 from stack_intel.markdown_facts import CodeSpan, DocFacts, Fence, read_doc_facts
 from stack_intel.mise_tasks import MiseFile, mise_file_from_bytes
@@ -139,6 +140,7 @@ from stack_intel.package_manifest import (
 )
 from stack_intel.problems import ROUTES_CAPTURE_STALE, Problem, diagnostic, limitation, may_hide_routes
 from stack_intel.repo_files import RepoFiles
+from stack_intel.task_tasks import TaskFile, task_file_from_bytes
 
 # A limitation, not the `frontend_unavailable` diagnostic: existence still
 # resolves through code words, so no status depends on frontend definitions.
@@ -268,6 +270,14 @@ def _load_go_file(path: Path, rel: str) -> tuple[Any, str | None, list[Problem],
     return _load_definition(path, rel, go_file_from_bytes)
 
 
+def _load_just_file(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+    return _load_definition(path, rel, just_file_from_bytes)
+
+
+def _load_task_file(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+    return _load_definition(path, rel, task_file_from_bytes)
+
+
 def _try_digest(path: Path) -> str | None:
     try:
         return content_digest(path)
@@ -312,6 +322,8 @@ class DocIndex:
         self._pyprojects: dict[str, _Entry] = {}
         self._cargo_files: dict[str, _Entry] = {}
         self._go_files: dict[str, _Entry] = {}
+        self._just_files: dict[str, _Entry] = {}
+        self._task_files: dict[str, _Entry] = {}
         self._natives: dict[str, _Entry] = {}
         # Each code file's words and problems as the running report's prefetch read them: the words
         # pass takes them from here, so a file is statted and gated once per report.
@@ -330,6 +342,8 @@ class DocIndex:
             self._pyprojects.clear()
             self._cargo_files.clear()
             self._go_files.clear()
+            self._just_files.clear()
+            self._task_files.clear()
             self._natives.clear()
 
     def _load_doc(self, path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
@@ -398,6 +412,14 @@ class DocIndex:
         with self._lock:
             return self._definition(self._go_files, rel, _load_go_file)
 
+    def just_file(self, rel: str) -> JustFile | Unreadable:
+        with self._lock:
+            return self._definition(self._just_files, rel, _load_just_file)
+
+    def task_file(self, rel: str) -> TaskFile | Unreadable:
+        with self._lock:
+            return self._definition(self._task_files, rel, _load_task_file)
+
     def _definition(self, cache: dict[str, _Entry], rel: str, load: _Loader) -> Any:
         """A definition file's parsed value, or ``Unreadable`` when it cannot
         be read: a definition file is not a report problem."""
@@ -431,6 +453,8 @@ class DocIndex:
                 self._pyprojects,
                 self._cargo_files,
                 self._go_files,
+                self._just_files,
+                self._task_files,
             ):
                 for key in [k for k in cache if k not in keep_definitions]:
                     del cache[key]
@@ -836,6 +860,8 @@ class _Run:
             self.pyproject_scripts,
             self.cargo_file,
             self.go_file,
+            self.just_file,
+            self.task_file,
         )
 
     # Inputs ----------------------------------------------------------------
@@ -917,6 +943,12 @@ class _Run:
 
     def go_file(self, rel: str) -> GoFile | Unreadable:
         return self._definition(rel, self.index.go_file)
+
+    def just_file(self, rel: str) -> JustFile | Unreadable:
+        return self._definition(rel, self.index.just_file)
+
+    def task_file(self, rel: str) -> TaskFile | Unreadable:
+        return self._definition(rel, self.index.task_file)
 
     def mise_file(self, rel: str) -> MiseFile | Unreadable:
         return self._definition(rel, self.index.mise_file)

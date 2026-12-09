@@ -374,8 +374,17 @@ def analyze(
 def _identifier_words(delta: CodeDelta, changed: Iterable[Definition]) -> set[str]:
     # A go pattern (`./...`) names no changed directory, and an alias need not name a package, so a
     # cargo or go change looks at every doc that runs the tool.
-    commands = {c.runner.split()[0] if c.runner.startswith(("cargo", "go")) else c.name for c in delta.commands}
+    commands = {
+        c.runner.split()[0] if c.runner.startswith(("cargo", "go", "just", "task")) else c.name for c in delta.commands
+    }
     return {d.name for d in delta.removed} | {d.name for d in changed} | commands
+
+
+def _namespace_parts(mention: Any) -> tuple[str, ...]:
+    """The parts of a namespaced just or task name: ``a::b`` or ``a:b`` and the module words before a
+    just recipe each name a declaration of their own file."""
+    separator = "::" if mention.runner == "just" else ":"
+    return (*mention.args, *mention.name.split(separator))
 
 
 def _route_terms(fragments: Iterable[str]) -> set[str]:
@@ -902,9 +911,12 @@ class _Classifier:
         from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
         from stack_intel.make_targets import strip_dot_slash
 
-        mention = next(iter(command_mentions(ref.text)), None)
+        mentions = command_mentions(ref.text)
+        mention = next(iter(mentions), None)
         if mention is not None and mention.runner in ("cargo", "go"):
             return self._touched(mention)
+        if mentions and mentions[-1].runner in ("just", "task"):
+            return self._touched(mentions[-1])
         if ref.status == "ok" or mention is None or mention.kind != "script" or mention.selection or mention.workspaces:
             return None
         doc_dir = posixpath.dirname(ref.doc)
@@ -943,10 +955,22 @@ class _Classifier:
         return None
 
     def _touched(self, mention: Any) -> _Cause | None:
-        """A cargo or go command whose package, target, alias or directory the change touched. Nothing
-        is proven (cargo and go may find what the files do not show), so it is listed as changed."""
+        """A cargo, go, just or task command whose package, target, alias, recipe, task or directory the
+        change touched. Nothing is proven (cargo and go may find what the files do not show, and a
+        justfile or Taskfile name may come through an import, module or include), so it is listed as
+        changed; but a just recipe or task the change removed, whose mention the docs check now finds
+        missing, is broken by it."""
         for command in self.delta.commands:
             if command.runner == "cargo" and mention.runner == "cargo" and command.name == mention.name:
+                what = f"`{command.name}`"
+            elif (
+                command.runner.split()[0] == mention.runner
+                and mention.runner in ("just", "task")
+                and command.name in (mention.name, *_namespace_parts(mention))
+            ):
+                if command.runner.endswith(" removed"):
+                    removed = f"the change removes `{command.name}` from {command.file}"
+                    return _Cause(removed, None, _settled(True))
                 what = f"`{command.name}`"
             elif command.runner == "go module" and mention.runner == "go":
                 what = "the module"

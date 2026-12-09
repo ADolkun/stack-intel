@@ -413,8 +413,30 @@ LINES: list[tuple[str, list[Row]]] = [
     ("# make lint", []),
 ]
 
+JUST: list[tuple[str, list[Row]]] = [
+    ("just build", [("just", "build", None, "check")]),
+    ("just build test", [("just", "build", None, "check"), ("just", "test", None, "check")]),
+    ("cd web && just dev", [("just", "dev", "web", "check")]),
+    ("just web/dev", [("just", "dev", "web", "check")]),
+    ("just -f other build", [("just", "build", None, "unchecked")]),
+    ("JUST_JUSTFILE=x just build", [("just", "build", None, "unchecked")]),
+    ("just --list", []),
+    ("just <recipe>", [("just", "<recipe>", None, "skipped")]),
+]
+TASK: list[tuple[str, list[Row]]] = [
+    ("task build", [("task", "build", None, "check")]),
+    ("task build lint", [("task", "build", None, "check"), ("task", "lint", None, "check")]),
+    ("cd web && task dev", [("task", "dev", "web", "check")]),
+    ("task -d web dev", [("task", "dev", None, "unchecked")]),
+    ("TASK_TEMP_DIR=x task build", [("task", "build", None, "unchecked")]),
+    ("task --list", []),
+    ("task.name", []),
+]
 
-@pytest.mark.parametrize(("text", "expected"), [*NPM, *PNPM, *YARN_BUN, *BUN, *NODE, *UV, *MAKE, *MISE, *LINES])
+
+@pytest.mark.parametrize(
+    ("text", "expected"), [*NPM, *PNPM, *YARN_BUN, *BUN, *NODE, *UV, *MAKE, *MISE, *JUST, *TASK, *LINES]
+)
 def test_command_mentions(text: str, expected: list[Row]) -> None:
     assert _mentions(text) == expected
 

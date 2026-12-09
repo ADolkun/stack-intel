@@ -384,7 +384,9 @@ class FixBuilder:
         return f"{path} does not contain {name}; name the file that holds it, or remove the mention"
 
     def _command(self, draft: Draft) -> str:
-        mention = next(iter(command_mentions(draft.text)), None)
+        mentions = command_mentions(draft.text)
+        # A just or task mention's text ends at its own name; a make goal's runs to the end of the command.
+        mention = mentions[-1] if mentions and mentions[-1].runner in ("just", "task") else next(iter(mentions), None)
         if mention is None:
             return "define it, or remove the mention"
         if mention.kind == "file":
@@ -396,6 +398,9 @@ class FixBuilder:
         close = _close(name, names, count=1, cutoff=_CLOSE_NAME)
         if close and mention.runner in ("cargo", "go"):
             return f"did you mean {draft.text.replace(mention.name, close[0], 1)}?"
+        if close and mention.runner in ("just", "task"):
+            head, _, tail = draft.text.rpartition(mention.name)
+            return f"did you mean {head}{close[0]}{tail}?"
         if close:
             if mention.runner in PACKAGE_RUNNERS:
                 invocation = f"{mention.runner} run"

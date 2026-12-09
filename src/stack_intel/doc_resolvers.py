@@ -118,6 +118,8 @@ from stack_intel.doc_rules import (
     symbol_tier,
 )
 from stack_intel.go_modules import BUILT_IN_TOOLS, GoProject, GoReader
+from stack_intel.just_recipes import JustProject, JustReader, Step
+from stack_intel.just_recipes import Unsettled as JustUnsettled
 from stack_intel.make_targets import MAKEFILE_NAMES, MakeTargets, strip_dot_slash
 from stack_intel.markdown_facts import CodeSpan, DocFacts, FileClaim, Link, match_anchor
 from stack_intel.mise_tasks import MiseFile, config_file, config_owner, file_task_names, task_dir_entry
@@ -133,6 +135,8 @@ from stack_intel.native_symbols import (
 from stack_intel.package_manifest import Workspaces
 from stack_intel.problems import gap_text, hidden_under
 from stack_intel.repo_files import RepoFiles
+from stack_intel.task_tasks import TaskProject, TaskReader
+from stack_intel.task_tasks import Unsettled as TaskUnsettled
 
 PYPROJECT = "pyproject.toml"
 _INDEX_NAMES: tuple[str, ...] = ("readme.md", "index.md")
@@ -2131,12 +2135,18 @@ class CommandResolver:
         pyproject: PyprojectReader,
         cargo: CargoReader,
         go: GoReader,
+        just: JustReader,
+        task: TaskReader,
     ) -> None:
         self.ctx = ctx
         self.cargo = cargo
         self.go = go
+        self.just = just
+        self.task = task
         self._cargo_project: CargoProject | None = None
         self._go_project: GoProject | None = None
+        self._just_project: JustProject | None = None
+        self._task_project: TaskProject | None = None
         self.scripts = scripts
         self.make = make
         self.mise = mise
@@ -2158,6 +2168,10 @@ class CommandResolver:
             return self._cargo(draft, mention)
         if mention.runner == "go":
             return self._go(draft, mention)
+        if mention.runner == "just":
+            return self._just(draft, mention)
+        if mention.runner == "task":
+            return self._taskfile(draft, mention)
         if mention.kind == "file":
             return self._file(draft, mention)
         if mention.runner == "uv":
@@ -2208,6 +2222,22 @@ class CommandResolver:
                 pool = {"bin": package.sure_bins, "example": package.sure_examples}.get(mention.kind, {package.name})
                 for name in sorted(pool):
                     names.setdefault(name, package.manifest)
+        elif mention.runner == "just":
+            project = self._just_repo()
+            for _, files in sorted(project.justfiles.items()):
+                for rel in files:
+                    names.update({name: rel for name in self._just_names(rel) if name not in names})
+            place = next((project.justfiles[d][0] for d in near if project.justfiles.get(d)), None)
+        elif mention.runner == "task":
+            tasks = self._task_repo()
+            for _, files in sorted(tasks.taskfiles.items()):
+                for rel in files:
+                    found = self.task(rel)
+                    if not isinstance(found, Unreadable):
+                        for task in found.tasks:
+                            for name in (task.name, *task.aliases):
+                                names.setdefault(name, rel)
+            place = next((tasks.taskfiles[d][0] for d in near if tasks.taskfiles.get(d)), None)
         elif mention.runner == "go" and mention.kind == "path":
             for directory, files in sorted(ctx.files_by_dir.items()):
                 if directory and any(name.endswith(".go") for name in files):
@@ -3000,6 +3030,113 @@ class CommandResolver:
         if (unknown := next((found for found in results if found.state == "unknown"), None)) is not None:
             return _Selection("unknown", f"{runs}: {unknown.detail}")
         return _Selection("ok", runs, alias.config if alias is not None else None)
+
+    def _just_repo(self) -> JustProject:
+        if self._just_project is None:
+            repo = self.ctx.repo
+            self._just_project = JustProject(repo.files, repo.tracked, repo.dirs, self.just)
+        return self._just_project
+
+    def _just_names(self, rel: str) -> set[str]:
+        found = self.just(rel)
+        if isinstance(found, Unreadable):
+            return set()
+        return {recipe.name for recipe in found.recipes} | {alias.name for alias in found.aliases}
+
+    def _just(self, draft: Draft, mention: CommandMention) -> Draft | None:
+        """``just`` with the recipe words before this one (``mention.args``), as just's invocation
+        parser reads them from each directory the command may run from. A word that is an argument of
+        an earlier recipe, or comes after one just stops at, is no reference."""
+        project = self._just_repo()
+        if not project.justfiles:
+            return draft.set("not_checked", "the repository has no justfile", checked=False)
+        words = (*mention.args, mention.name)
+        steps: dict[str, Step | str | None] = {}
+
+        def step(cwd: str) -> Step | str | None:
+            if cwd not in steps:
+                try:
+                    found = project.justfile(cwd) is not None
+                    steps[cwd] = project.steps(cwd, words, mention.overrides)[-1] if found else None
+                except JustUnsettled as exc:
+                    steps[cwd] = str(exc)
+            return steps[cwd]
+
+        places = self._working_directories(draft.doc, mention)
+        placed = [found for cwd in places if (found := step(cwd)) is not None]
+        if placed and all(isinstance(found, Step) and found.outcome in ("argument", "after") for found in placed):
+            return None
+        tried: dict[str, list[str]] = {}
+
+        def at(cwd: str) -> _Selection | None:
+            found = step(cwd)
+            if found is None or isinstance(found, str):
+                return None if found is None else _Selection("unknown", found)
+            if found.outcome in ("ok", "module"):
+                return _Selection("ok", found.detail, found.file)
+            if found.outcome == "fail":
+                tried[cwd] = project.candidates(cwd, project.justfile(cwd) or "")
+                return _Selection("fail", found.detail)
+            if found.outcome == "unknown" or cwd in places:
+                # Where the doc may run it, a word just reads as an argument, or never reaches, still runs.
+                return _Selection("unknown", f"{found.detail}, when run from {_where(cwd)}")
+            return None
+
+        settled = self._settle(draft, mention, at, project.justfiles, "no justfile where the doc runs it")
+        if settled.status != "missing":
+            return settled
+        if (outside := self._searches_outside(places, project.justfile, "just")) is not None:
+            return settled.set("not_checked", f"{settled.detail}; {outside}", checked=False)
+        return mark_missing(self.ctx, settled, self._looked_where_meant(draft, mention, tried), settled.detail or "")
+
+    @staticmethod
+    def _searches_outside(places: Iterable[str], find: Callable[[str], str | None], tool: str) -> str | None:
+        """Why a name may run after all: from a directory with no definition file at or above it in
+        the repository, the tool searches the directories above the repository."""
+        for cwd in places:
+            try:
+                if find(cwd) is None:
+                    return f"run from {_where(cwd)}, {tool} looks above the repository"
+            except JustUnsettled, TaskUnsettled:
+                continue
+        return None
+
+    def _task_repo(self) -> TaskProject:
+        if self._task_project is None:
+            repo = self.ctx.repo
+            self._task_project = TaskProject(repo.files, repo.tracked, repo.dirs, self.task)
+        return self._task_project
+
+    def _taskfile(self, draft: Draft, mention: CommandMention) -> Draft:
+        """``task NAME`` as Task looks it up from each directory the command may run from: an exact
+        name, an alias, then a wildcard, across the Taskfile's includes."""
+        project = self._task_repo()
+        if not project.taskfiles:
+            return draft.set("not_checked", "the repository has no Taskfile", checked=False)
+        tried: dict[str, list[str]] = {}
+
+        def at(cwd: str) -> _Selection | None:
+            try:
+                rel = project.taskfile(cwd)
+                if rel is None:
+                    return None
+                found = project.lookup(cwd, mention.name)
+            except TaskUnsettled as exc:
+                return _Selection("unknown", str(exc))
+            if found.outcome == "ok":
+                return _Selection("ok", found.detail, found.file)
+            if found.outcome == "fail":
+                tried[cwd] = project.candidates(cwd, rel)
+                return _Selection("fail", found.detail)
+            return _Selection("unknown", found.detail)
+
+        settled = self._settle(draft, mention, at, project.taskfiles, "no Taskfile where the doc runs it")
+        if settled.status != "missing":
+            return settled
+        places = self._working_directories(draft.doc, mention)
+        if (outside := self._searches_outside(places, project.taskfile, "task")) is not None:
+            return settled.set("not_checked", f"{settled.detail}; {outside}", checked=False)
+        return mark_missing(self.ctx, settled, self._looked_where_meant(draft, mention, tried), settled.detail or "")
 
     def _go_repo(self) -> GoProject:
         if self._go_project is None:

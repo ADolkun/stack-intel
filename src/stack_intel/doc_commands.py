@@ -33,10 +33,12 @@ from itertools import takewhile
 from typing import Literal
 
 from stack_intel.doc_rules import is_placeholder_path
+from stack_intel.just_recipes import is_just_file
+from stack_intel.task_tasks import is_taskfile_name
 
 PACKAGE_MANIFEST = "package.json"
 
-Runner = Literal["npm", "pnpm", "yarn", "bun", "bunx", "node", "uv", "make", "mise", "cargo", "go"]
+Runner = Literal["npm", "pnpm", "yarn", "bun", "bunx", "node", "uv", "make", "mise", "cargo", "go", "just", "task"]
 # What a mention names: a script, target or task (``script``), a file a runtime runs, a cargo
 # bin, example, ``cargo run`` package, other ``-p`` package or subcommand (an alias or an
 # external ``cargo-X``), or a go package path or tool.
@@ -307,6 +309,12 @@ class Creations:
         self._paths: set[str] = set()
         self._anything = False
         self.cargo_packages = False
+        self._initialized: set[str] = set()
+
+    def makes_definitions(self, runner: Runner) -> bool:
+        """An earlier command may have written a justfile or Taskfile (by name, or with ``--init``)."""
+        named = is_just_file if runner == "just" else is_taskfile_name
+        return runner in self._initialized or any(named(posixpath.basename(path)) for path in self._paths)
 
     def covers(self, name: str) -> bool:
         return self._anything or any(
@@ -355,6 +363,8 @@ class Creations:
             self._download(*_DOWNLOADERS[head], args, operands)
         if head == "cargo" and operands[:1] in (["new"], ["init"], ["generate"]):
             self.cargo_packages = True
+        if (head == "just" and "--init" in args) or (head == "task" and {"--init", "-i"} & set(args)):
+            self._initialized.add(head)
         if subcommand(head, args) in _COMPILE_ONLY.get(head, ()):
             return
         if head in _BUILDERS or any(_PRODUCER_WORD_RE.fullmatch(word) for word in words[index:]):
@@ -1587,6 +1597,149 @@ def _go_package(word: str, directory: str | None, text: str, unknown: str | None
     return _named("go", word, directory, text, "unchecked", reason)
 
 
+def _short_option(cluster: str, attached: bool, flags: str, valued: frozenset[str]) -> tuple[str | None, bool]:
+    """A cluster of short options (``-nv``, ``-fjustfile``) as its first option that is not one of
+    ``flags``, None when every one is, and whether that option's value is attached to it."""
+    for position, char in enumerate(cluster[1:], start=2):
+        if char in flags:
+            continue
+        option = f"-{char}"
+        return option, attached or (option in valued and position < len(cluster))
+    return None, attached
+
+
+_JUST_FLAGS = frozenset(
+    "-n --dry-run -q --quiet -v --verbose --yes --time --timestamp --highlight --no-highlight --explain --no-deps"
+    " --no-dependencies".split()
+)
+_JUST_SHORT_FLAGS = "nqv"
+_JUST_INFO = frozenset(
+    """-h --help -V --version --changelog --choose --clean -c --command --completions --dump -e --edit --evaluate
+    --fmt --groups --init --json -l --list --man --request -s --show --summary --usage --variables""".split()
+)
+_JUST_COLOR = "--color"
+_JUST_OPAQUE_REASON = "names the justfile, its directory or its variables, which the docs check does not follow"
+_JUST_OPAQUE = frozenset(
+    "-f --justfile -d --working-directory --set -g --global-justfile --justfile-name --ceiling --allow-missing".split()
+)
+_JUST_VALUED = frozenset(
+    """-f --justfile -d --working-directory --justfile-name --ceiling --shell --shell-arg --tempdir --chooser
+    --dotenv-filename --dotenv-path -E --command-color --list-heading --list-prefix --timestamp-format --indentation
+    --cygpath --alias-style --dump-format --evaluate-format -j --jobs --group""".split()
+)
+
+
+def _just(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMention]:
+    """``just [OPTIONS] [NAME=VALUE...] [DIR/][RECIPE...]``: options only before the first
+    positional word (clap's trailing var arg), then overrides, an optional search directory,
+    and the recipe words, one mention each. Which words are recipes, modules or arguments is
+    the justfile's to say, so each mention carries the words before it."""
+    index = 0
+    opaque: str | None = None
+    while index < len(words) and words[index].startswith("-") and words[index] != "-":
+        word = words[index]
+        index += 1
+        if word == "--":
+            break
+        flag, attached = word.split("=", 1)[0], "=" in word
+        if not flag.startswith("--"):
+            flag, attached = _short_option(flag, attached, _JUST_SHORT_FLAGS, _JUST_VALUED)
+            if flag is None:
+                continue
+        if flag in _JUST_INFO:
+            return []
+        if flag == "--set":
+            index += 1 if attached else 2
+        elif flag in _JUST_VALUED or flag == _JUST_COLOR:
+            index += not attached
+        if flag in _JUST_FLAGS or flag == _JUST_COLOR or opaque is not None:
+            continue
+        opaque = f"{flag} {_JUST_OPAQUE_REASON}" if flag in _JUST_OPAQUE else _option_reason(flag)
+    overrides: set[str] = set()
+    directory = cwd
+    while index < len(words) and "=" in words[index]:
+        overrides.add(words[index].split("=", 1)[0])
+        index += 1
+    recipes = [(word, at) for at, word in enumerate(words[index:], start=index)]
+    if recipes and (recipes[0][0] in (".", "..") or "/" in recipes[0][0]):
+        first = recipes.pop(0)[0]
+        search, _, tail = (first, "", "") if first in (".", "..") else first.rpartition("/")
+        if search.startswith(("/", "~")) or ".." in search.split("/"):
+            opaque = opaque or f"{search or '/'}/ starts the justfile search outside the repository"
+        elif search != ".":
+            directory = _join_dir(cwd, search)
+        if tail:
+            recipes.insert(0, (tail, index))
+    out: list[CommandMention] = []
+    for position, (word, at) in enumerate(recipes):
+        shown = text if position == len(recipes) - 1 else " ".join(["just", *words[: at + 1]])
+        if opaque is not None:
+            mention = _named("just", word, directory, shown, "unchecked", opaque)
+        else:
+            mention = _named("just", word, directory, shown, overrides=frozenset(overrides))
+        out.append(replace(mention, args=tuple(word for word, _ in recipes[:position])))
+    return out
+
+
+_TASK_FLAGS = frozenset(
+    """-v --verbose -s --silent -n --dry -y --yes -p --parallel -x --exit-code -f --force -F --failfast -c --color
+    --disable-fuzzy --interactive -w --watch --insecure --offline --no-status --nested""".split()
+)
+_TASK_SHORT_FLAGS = "vsnypxfFcw"
+_TASK_INFO = frozenset(
+    """--version -h --help -i --init -l --list -a --list-all -j --json --summary --status --completion --experiments
+    --clear-cache""".split()
+)
+_TASK_VALUED = frozenset(
+    """-d --dir -t --taskfile -o --output -C --concurrency -I --interval --sort --temp-dir --output-group-begin
+    --output-group-end --trusted-hosts --timeout --expiry --remote-cache-dir --cacert --cert --cert-key""".split()
+)
+_TASK_OPAQUE_REASON = "names the Taskfile or its directory, which the docs check does not follow"
+
+
+def _task(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMention]:
+    """``task [OPTIONS] [TASK...] [VAR=VALUE...] [-- CLI_ARGS]``: options anywhere before ``--``;
+    a word with ``=`` sets a variable; every other word is a task name. No name runs ``default``."""
+    names: list[tuple[str, int]] = []
+    opaque: str | None = None
+    index = 0
+    while index < len(words):
+        word = words[index]
+        index += 1
+        if word == "--":
+            break
+        if word.startswith("-") and word != "-":
+            flag, attached = word.split("=", 1)[0], "=" in word
+            if not flag.startswith("--"):
+                flag, attached = _short_option(flag, attached, _TASK_SHORT_FLAGS, _TASK_VALUED)
+                if flag is None:
+                    continue
+            if flag in _TASK_INFO:
+                return []
+            if flag in _TASK_VALUED:
+                index += not attached
+            if flag in _TASK_FLAGS or opaque is not None:
+                continue
+            if flag in ("-d", "--dir", "-t", "--taskfile"):
+                opaque = f"{flag} {_TASK_OPAQUE_REASON}"
+            elif flag in _TASK_VALUED:
+                opaque = f"{flag} takes a value, which the docs check does not follow"
+            elif flag in ("-g", "--global"):
+                opaque = f"{flag} runs the Taskfile in the home directory"
+            else:
+                opaque = _option_reason(flag)
+        elif "=" not in word:
+            names.append((word, index))
+    out: list[CommandMention] = []
+    for position, (name, after) in enumerate(names):
+        shown = text if position == len(names) - 1 else " ".join(["task", *words[:after]])
+        if opaque is not None:
+            out.append(_named("task", name, cwd, shown, "unchecked", opaque))
+        else:
+            out.append(_named("task", name, cwd, shown))
+    return out
+
+
 _PARSERS: dict[str, Callable[[Sequence[str], str | None, str], list[CommandMention]]] = {
     "npm": _npm,
     "pnpm": _pnpm,
@@ -1601,6 +1754,8 @@ _PARSERS: dict[str, Callable[[Sequence[str], str | None, str], list[CommandMenti
     "mise": _mise,
     "cargo": _cargo,
     "go": _go,
+    "just": _just,
+    "task": _task,
 }
 # Variables under which cargo or go reads another config, alias, workspace or flag set.
 _CARGO_ENVIRONMENT = ("CARGO_", "RUSTUP_")
@@ -1632,6 +1787,10 @@ def _in_environment(mention: CommandMention, env: Mapping[str, str | None], list
         set_here := sorted(name for name in env if name.lower().startswith("npm_config_"))
     ):
         return replace(mention, verdict="unproven", reason=f"the command sets {set_here[0]}")
+    elif mention.runner in ("just", "task") and (
+        set_here := sorted(name for name in env if name.startswith(f"{mention.runner.upper()}_"))
+    ):
+        return replace(mention, verdict="unchecked", reason=f"the command sets {set_here[0]}")
     elif (mention.runner == "cargo" and (set_here := sorted(n for n in env if n.startswith(_CARGO_ENVIRONMENT)))) or (
         mention.runner == "go" and (set_here := sorted(env.keys() & _GO_ENVIRONMENT))
     ):
@@ -1672,7 +1831,10 @@ def _line_mentions(
 def _after_creation(mention: CommandMention, created: Creations | None) -> CommandMention:
     if created is None or mention.verdict != "check":
         return mention
-    if mention.runner == "cargo" and mention.kind in ("bin", "example", "package", "subcommand"):
+    if mention.runner in ("just", "task"):
+        if not created.makes_definitions(mention.runner):
+            return mention
+    elif mention.runner == "cargo" and mention.kind in ("bin", "example", "package", "subcommand"):
         if not created.cargo_packages and not created.covers(mention.name):
             return mention
     elif mention.kind not in ("file", "path") or not created.covers(

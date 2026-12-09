@@ -63,13 +63,18 @@ def toml_from_bytes(rel: str, data: bytes) -> dict[str, Any] | Unreadable:
 
 
 def is_definition_file(path: str) -> bool:
-    """A file that defines commands docs run: a package.json, a makefile, a mise config, or a
-    Cargo or Go module file."""
+    """A file that defines commands docs run: a package.json, a makefile, a mise config, a
+    Cargo or Go module file, a justfile or a Taskfile."""
     from stack_intel.cargo_manifest import is_cargo_file
     from stack_intel.go_modules import is_go_file
+    from stack_intel.just_recipes import is_just_file
     from stack_intel.make_targets import MAKEFILE_NAMES
+    from stack_intel.task_tasks import is_task_file
 
-    if posixpath.basename(path) in ("package.json", *MAKEFILE_NAMES) or is_cargo_file(path) or is_go_file(path):
+    name = posixpath.basename(path)
+    if name in ("package.json", *MAKEFILE_NAMES) or is_cargo_file(path) or is_go_file(path):
+        return True
+    if is_just_file(path) or is_task_file(path):
         return True
     if "mise" not in path:
         return False
