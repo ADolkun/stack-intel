@@ -510,7 +510,7 @@ def capture_app_routes(
         raise CaptureError("[backend] lock is not set: the installed versions cannot be checked against a lock")
     changed = CaptureError("the code, lock or config changed while the app was imported; capture again")
     tree, before = work_tree(app_routes.Recorded())
-    lock_before = app_routes.blob_ids(repo_root, [lock])
+    lock_before = _lock_id(repo_root, lock)
     arguments = ["--import-root", str(repo_root / backend.root), "--repo-root", str(repo_root)]
     arguments += ["--package", backend.package, "--app", backend.app, "--routes-only"]
     try:
@@ -548,7 +548,7 @@ def capture_app_routes(
     modules = set(reads.module_dirs)
     if (
         work_tree(app_routes.Recorded())[1].digest != before.digest
-        or app_routes.blob_ids(repo_root, [lock]) != lock_before
+        or _lock_id(repo_root, lock) != lock_before
         or app_routes.listings(after.files, reads.dirs, modules) != app_routes.listings(tree.files, reads.dirs, modules)
     ):
         raise changed
@@ -583,6 +583,16 @@ def capture_app_routes(
         raise CaptureError(str(exc)) from exc
     check_locked({**reads.distributions, **capture["distributions"]}, locks, lock)
     return capture
+
+
+def _lock_id(repo_root: Path, lock: str) -> dict[str, str]:
+    """The lock's blob id, to see it change while the app is imported."""
+    try:
+        return app_routes.blob_ids(repo_root, [lock])
+    except app_routes.InputsUnknown as exc:
+        raise CaptureError(
+            f"{lock} cannot be hashed, so a change to it while the app is imported could not be seen: {exc}"
+        ) from exc
 
 
 def check_locked(installed: Mapping[str, str], locks: app_routes.LockInputs, lock: str) -> None:
@@ -824,7 +834,7 @@ def _counted_note(old: library_capture.AppRoutes, new: library_capture.AppRoutes
     was, is_ = set(old.get("input_distributions", ())), set(new.get("input_distributions", ()))
     clauses = []
     if added := sorted(is_ - was):
-        named = ", ".join(f"+{name} {locks.versions_text(name)}" for name in added)
+        named = ", ".join(f"+{name} {locks.versions_text(name, '|')}" for name in added)
         clauses.append(f"reads distributions the committed table does not count ({named})")
     if removed := sorted(was - is_):
         clauses.append(f"does not read some it counts ({', '.join(f'-{name}' for name in removed)})")

@@ -2271,6 +2271,125 @@ def test_the_lock_is_parsed_once_per_blob(repo: Path, monkeypatch: pytest.Monkey
     assert parsed == [LOCK]
 
 
+def compile_tree(python: Path, directory: Path) -> None:
+    subprocess.run([str(python), "-m", "compileall", "-q", str(directory)], check=True)
+
+
+OPTIONAL_FAKEFAIL = "try:\n    import fakefail\nexcept ImportError:\n    fakefail = None\n\n"
+
+
+def test_a_distribution_module_run_from_its_cache_counts_though_its_import_raised(repo: Path, own_python: Path) -> None:
+    site = site_of(own_python)
+    install(site, "fakefail", "1.0", {"fakefail/__init__.py": "raise ImportError('not on this machine')\n"})
+    compile_tree(own_python, site / "fakefail")
+    relock(repo)
+    with_server(repo, OPTIONAL_FAKEFAIL + SERVER)
+    assert "fakefail" in counted(repo)
+    relock(repo, fakefail=registry_entry("fakefail", "1.1"))
+    assert_stale(repo, because=f"{LOCK}: fakefail 1.0 -> 1.1")
+
+
+def test_a_distribution_module_that_replaces_itself_counts(repo: Path, own_python: Path) -> None:
+    site = site_of(own_python)
+    module = "import sys\nimport types\n\nsys.modules[__name__] = types.SimpleNamespace()\n"
+    install(site, "fakeself", "1.0", {"fakeself/__init__.py": module})
+    compile_tree(own_python, site / "fakeself")
+    relock(repo)
+    with_server(repo, "import fakeself\n\n" + SERVER)
+    assert "fakeself" in counted(repo)
+    relock(repo, fakeself=registry_entry("fakeself", "1.1"))
+    assert_stale(repo, because=f"{LOCK}: fakeself 1.0 -> 1.1")
+
+
+def test_a_repository_module_run_from_its_cache_is_read_though_its_import_raised(repo: Path) -> None:
+    write(repo, ".gitignore", ".venv/\n__pycache__/\n")
+    write(repo, "backend/pkg/extra.py", "raise ImportError('not yet')\n")
+    compile_tree(PYTHON[-1], repo / "backend" / "pkg")
+    optional = "try:\n    from pkg.extra import router as extra\nexcept ImportError:\n    extra = None\n\n"
+    with_server(repo, optional + SERVER.replace("[router]", "[router, *([extra] if extra else [])]"))
+    assert "backend/pkg/extra.py" in captured(repo)["input_files"]
+    write(repo, "backend/pkg/extra.py", FAKEPLUGINS.replace("/plugin", "/extra"))
+    assert_stale(repo, because="backend/pkg/extra.py changed")
+
+
+def test_a_handler_in_a_namespace_portion_belongs_to_the_distribution_that_installs_it(
+    repo: Path, own_python: Path
+) -> None:
+    site = site_of(own_python)
+    uninstall(site, "fakens-b")
+    install(site, "fakens-b", "1.0", {"fakens/b.py": FAKEPLUGINS.replace("/plugin", "/b")})
+    server = SERVER.replace(
+        "from pkg.api import router", "from fakens.b import router as b_router\nfrom pkg.api import router"
+    )
+    with_server(repo, server.replace("[router]", "[router, b_router]"))
+    route = next(route for route in captured(repo)["routes"] if route["path"] == "/b")
+    assert route.get("library", {}).get("dist") == "fakens-b"
+
+
+def test_an_artifact_without_a_hash_counts_by_its_url(repo: Path) -> None:
+    url = "https://example.com/fakehost-2.0.0-py3-none-any.whl"
+    host = {"name": "fakehost", "version": FAKEHOST_VERSION, "source": {"url": url}, "wheels": [{"url": url}]}
+    relock(repo, fakehost=host)
+    committed_capture(repo)
+    relock(repo, fakehost={**host, "wheels": [{"url": url.replace("2.0.0", "2.0.0.patched")}]})
+    assert_stale(repo, because=f"{LOCK}: fakehost 2.0.0 changed its source, artifacts or dependencies")
+
+
+def test_a_lock_rewritten_while_it_is_read_is_kept_under_the_bytes_parsed(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    committed_capture(repo)
+    backend = load_config(repo).require_backend()
+    # A lock the fact store has not seen, which leaves the table fresh.
+    unseen = lock_text(fakestub=registry_entry("fakestub", "1.1"))
+    write(repo, LOCK, unseen)
+    ids = app_routes.WorkTree.ids
+
+    def rewriting(self: app_routes.WorkTree, rels: Sequence[str]) -> dict[str, str]:
+        found = ids(self, rels)
+        if LOCK in rels:
+            relock(repo, fakehost=registry_entry("fakehost", "2.0.1"))
+        return found
+
+    # A lock hashed, then rewritten before it is read, must not store the new parse under the old id.
+    tree = app_routes.WorkTree(repo, visible_files(repo))
+    with monkeypatch.context() as patched:
+        patched.setattr(app_routes.WorkTree, "ids", rewriting)
+        app_routes.load(repo, backend, tree)
+    write(repo, LOCK, unseen)
+    assert app_routes.load(repo, backend, tree).stale is None
+    relock(repo, fakehost=registry_entry("fakehost", "2.0.1"))
+    assert "fakehost 2.0.0 -> 2.0.1" in (app_routes.load(repo, backend, tree).stale or "")
+
+
+def test_a_lock_that_cannot_be_hashed_fails_the_library_capture_check(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    committed_capture(repo)
+    blob_ids = app_routes.blob_ids
+
+    def failing(root: Path, rels: Sequence[str]) -> dict[str, str]:
+        if list(rels) == [LOCK]:
+            raise app_routes.InputsUnknown("git hash-object could not hash the work tree's inputs")
+        return blob_ids(root, rels)
+
+    monkeypatch.setattr(app_routes, "blob_ids", failing)
+    monkeypatch.setattr(runner, "interpreter", lambda *args: PYTHON[-1])
+    code, out, err = run_cli("verify", "--repo-root", str(repo), "library-capture")
+    assert code != 0
+    assert f"{LOCK} cannot be hashed, so a change to it while the app is imported could not be seen" in out + err
+
+
+def test_the_note_groups_the_versions_of_each_distribution() -> None:
+    from stack_intel import capture
+
+    locks = app_routes.LockInputs(("a", "b"), (), {"a": ("1.0", "2.0"), "b": ("3",)}, {"a": "x", "b": "y"})
+    old: Any = {"input_distributions": ["c"]}
+    new: Any = {"input_distributions": ["a", "b"]}
+    note = capture._counted_note(old, new, locks)
+    assert "does not count (+a 1.0|2.0, +b 3) and does not read some it counts (-c)" in note
+
+
 def test_a_stale_table_names_three_lock_changes_and_how_many_more(repo: Path) -> None:
     committed_capture(repo)
     installed = lock_entries(site_of(PYTHON[-1]))

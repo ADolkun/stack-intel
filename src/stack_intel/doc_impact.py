@@ -254,7 +254,9 @@ def run(args: argparse.Namespace, context: Context) -> int:
 
 
 def unstaged_changes(repo_root: Path, config: Config) -> bool:
-    """Whether the work tree holds a change under the docs or the code roots that the index lacks."""
+    """Whether the work tree holds a change under the docs or the code roots that the index lacks, or (for a
+    captured app) to the lock, which can make the captured table stale: so ``--staged --fail-on-broken``
+    does not fail while the lock has an unstaged edit."""
     changes = git_history.changed_files(repo_root, Scope("unstaged"))
     relevance = Relevance(config)
     return any(relevance.relevant(change) for change in changes or ())

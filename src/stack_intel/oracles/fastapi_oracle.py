@@ -82,6 +82,7 @@ import argparse
 import functools
 import hashlib
 import importlib
+import importlib.util
 import inspect
 import json
 import os
@@ -561,6 +562,12 @@ class _Installed:
         roots = {Path(entry).resolve() for entry in sys.path if entry and Path(entry).is_dir()}
         self.roots = sorted(roots, key=lambda root: len(root.parts), reverse=True)
         self.versions: dict[str, str] = {"fastapi": importlib.metadata.version("fastapi")}
+        self.records: dict[str, frozenset[str]] = {}
+
+    def _recorded(self, name: str) -> frozenset[str]:
+        if name not in self.records:
+            self.records[name] = frozenset(str(path) for path in self.metadata.distribution(name).files or ())
+        return self.records[name]
 
     def in_package(self, callable_id: str) -> bool:
         return callable_id.split(":", 1)[0].split(".")[0] == self.package
@@ -583,7 +590,14 @@ class _Installed:
             raise _NotCapturable(f"{callable_id(call)} is defined in the backend package, not in installed code")
         if not owners:
             raise _NotCapturable(f"{rel.as_posix()} ({callable_id(call)}) is not in an installed distribution")
-        dist = _normalized(sorted(owners)[0])
+        # Distributions of one namespace package share its top-level name; the one whose RECORD lists the file owns it.
+        listing = [name for name in sorted(owners) if rel.as_posix() in self._recorded(name)]
+        if not listing and len(owners) > 1:
+            raise _NotCapturable(
+                f"{rel.as_posix()} ({callable_id(call)}) is in no RECORD of {', '.join(sorted(owners))}, "
+                "which share its top-level name"
+            )
+        dist = _normalized((listing or sorted(owners))[0])
         self.versions[dist] = self.metadata.version(dist)
         return {"dist": dist, "file": rel.as_posix(), "line": line}
 
@@ -758,7 +772,8 @@ class _Reads:
     listed (``os.listdir`` and ``os.scandir``, which ``glob``, ``os.walk``, ``pathlib`` and
     ``pkgutil.iter_modules`` go through). Each is kept as opened (made absolute) and as its realpath.
     A file inside ``repo_root`` is hashed when first opened, so an edit while the app is imported is
-    seen. The oracle's own files are left out; bytecode caches are, since their source is a module file."""
+    seen. The oracle's own files are left out. A ``__pycache__`` file read counts as its source, or as
+    itself when it has none."""
 
     # The import system lists sys.path entries to find modules and distributions: the modules it finds
     # are recorded as files, and distribution metadata is what the lock pins.
@@ -828,12 +843,19 @@ class _Reads:
 
     def _add_file(self, path: str) -> None:
         opened = os.path.abspath(path)
+        if opened.endswith(".pyc") and "__pycache__" in Path(opened).parts:
+            # A module run from its cache was read as its source: one whose import raised, or that replaced
+            # itself in sys.modules, leaves no other trace. A cache without its source counts as itself.
+            try:
+                source = importlib.util.source_from_cache(opened)
+            except ValueError:
+                source = None
+            if source is not None and os.path.isfile(source):
+                opened = source
         if opened in self.files:
             return
         real = os.path.realpath(opened)
-        if not os.path.isfile(real):
-            return
-        if real.endswith(".pyc") and "__pycache__" in Path(real).parts or Path(real).is_relative_to(ORACLES_DIR):
+        if not os.path.isfile(real) or Path(real).is_relative_to(ORACLES_DIR):
             return
         digest = None
         if Path(real).is_relative_to(self.repo_root):

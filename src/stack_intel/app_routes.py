@@ -596,8 +596,8 @@ class LockInputs:
             return "absent"
         return f"{self.versions_text(name)} {self.hashes[name][:digits]}"
 
-    def versions_text(self, name: str) -> str:
-        return ", ".join(version or _DYNAMIC for version in self.versions[name])
+    def versions_text(self, name: str, separator: str = ", ") -> str:
+        return separator.join(version or _DYNAMIC for version in self.versions[name])
 
 
 LOCK_INPUTS = fact_store.Fact("app_routes.lock_inputs", LockInputs)
@@ -606,11 +606,15 @@ LOCK_INPUTS = fact_store.Fact("app_routes.lock_inputs", LockInputs)
 def _projection(package: Mapping[str, Any]) -> dict[str, Any]:
     """A ``[[package]]`` table without its requested specifiers and where its artifacts were fetched from.
     The version, the source (a git commit, a url, an editable path), the artifact hashes, the dependency
-    edges with their markers and extras, and any field a later uv adds all count."""
+    edges with their markers and extras, and any field a later uv adds all count. An artifact without a
+    hash keeps its url, which is then all that says what it is."""
     kept = {key: value for key, value in package.items() if key != "metadata"}
 
     def artifact(value: object) -> object:
-        return {k: v for k, v in value.items() if k not in _ARTIFACT_PLACE} if isinstance(value, dict) else value
+        if not isinstance(value, dict):
+            return value
+        place = _ARTIFACT_PLACE if "hash" in value else tuple(k for k in _ARTIFACT_PLACE if k != "url")
+        return {k: v for k, v in value.items() if k not in place}
 
     if "sdist" in kept:
         kept["sdist"] = artifact(kept["sdist"])
@@ -639,22 +643,19 @@ def lock_inputs(data: bytes, where: str) -> LockInputs:
     return LockInputs(tuple(sorted(packages)), tuple(members), versions, hashes)
 
 
-def _lock_inputs(tree: Snapshot, rel: str, blob: str | None) -> LockInputs:
-    """``lock_inputs`` of the lock ``rel`` whose blob id is ``blob`` (None when ``tree`` has no such file),
-    kept in the fact store by that id. Raises ``InputsUnknown``."""
-    if blob is None:
-        raise InputsUnknown(f"{rel} cannot be read as a lock (there is no such file)")
+def locked(tree: Snapshot, lock: str) -> LockInputs:
+    """``lock_inputs`` of the lock ``lock`` as ``tree`` holds it, kept in the fact store by the blob id of
+    the bytes read, so the row is always the parse of the bytes it is keyed on. Raises ``InputsUnknown``."""
+    data = tree.read([lock]).get(lock)
+    if data is None:
+        raise InputsUnknown(f"{lock} cannot be read as a lock (there is no such file)")
+    blob = hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
     store = fact_store.shared(tree.repo_root)
     found = LOCK_INPUTS.load(store, blob)
     if found is None:
-        found = lock_inputs(tree.read([rel])[rel], rel)
+        found = lock_inputs(data, lock)
         LOCK_INPUTS.save(store, blob, found)
     return found
-
-
-def locked(tree: Snapshot, lock: str) -> LockInputs:
-    """``lock_inputs`` of the lock ``lock`` as ``tree`` holds it. Raises ``InputsUnknown``."""
-    return _lock_inputs(tree, lock, tree.ids([lock]).get(lock))
 
 
 @dataclass(frozen=True)
@@ -689,7 +690,6 @@ def inputs_digest(
     for rel in recorded.files:
         if rel not in tree.files:
             raise InputsUnknown(f"{rel}, which the import read, is no longer a file git lists")
-    lock = [backend.lock] if backend.lock is not None else []
     own = own_project(backend, tree)
     sources: dict[str, EntryPointSource] = {}
     for project in sorted({*recorded.projects, *([own] if own is not None else [])}):
@@ -701,7 +701,7 @@ def inputs_digest(
         # A project the import read the metadata of, though its sources no longer make one.
         sources[project] = entry_point_source(project, tree) or EntryPointSource(None, found)
     whole = [rel for source in sources.values() for rel in source.whole]
-    ids = tree.ids([*lock, *recorded.files, *whole])
+    ids = tree.ids([*recorded.files, *whole])
     if lost := [rel for rel in (*recorded.files, *whole) if rel not in ids]:
         raise InputsUnknown(f"{lost[0]} is listed by git but does not exist")
 
@@ -713,7 +713,7 @@ def inputs_digest(
         parts[f"env:{name}"] = _short_hash(value)
     add("python", python_version)
     if backend.lock is not None:
-        locks = _lock_inputs(tree, backend.lock, ids.get(backend.lock))
+        locks = locked(tree, backend.lock)
         add("lock", backend.lock)
         add("locked", *locks.names)
         parts["lock"] = backend.lock
@@ -735,8 +735,7 @@ def inputs_digest(
             add("metadata", rel, ids[rel])
     # A module the import did not read counts by its name alone, so the stale reason can say it came or went.
     named = {rel: "name" for rel in modules if rel not in ids}
-    read = {rel: blob for rel, blob in ids.items() if rel != backend.lock or rel in recorded.files}
-    return Inputs(digest.hexdigest(), dict(sorted({**read, **named}.items())), dict(sorted(parts.items())))
+    return Inputs(digest.hexdigest(), dict(sorted({**ids, **named}.items())), dict(sorted(parts.items())))
 
 
 def _short_hash(text: str) -> str:
