@@ -268,7 +268,7 @@ class RepoFiles:
         followed only to a path inside the repository that looks into no tracked symlink itself,
         so a chain or a cycle is ``Unfollowed``, as is one that leaves the repository or cannot be
         read. A trailing ``/`` stays."""
-        link = self._tracked_symlink_in(path)
+        link = self.tracked_symlink_in(path)
         if link is None:
             return None
         target = self.symlinks[link]
@@ -281,11 +281,12 @@ class RepoFiles:
             return Unfollowed(link, f"{link} is a symlink to {target}, outside the repository")
         rest = path[len(link) + 1 :]
         followed = rest if reached == "." else posixpath.join(reached, rest)
-        if self._tracked_symlink_in(followed) is not None:
+        if self.tracked_symlink_in(followed) is not None:
             return Unfollowed(link, f"{link} is a symlink to {target}, which leads through another symlink")
         return followed
 
-    def _tracked_symlink_in(self, path: str) -> str | None:
+    def tracked_symlink_in(self, path: str) -> str | None:
+        """The outermost tracked symlink ``path`` looks into, if any."""
         if not self.symlinks:
             return None
         parts = path.rstrip("/").split("/")

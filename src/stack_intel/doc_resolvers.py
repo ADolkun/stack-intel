@@ -552,6 +552,19 @@ def mark_missing(
     return draft.set("missing", detail)
 
 
+def through_directory_link(repo: RepoFiles, target: str, directory: bool) -> tuple[str, str] | None:
+    """``(symlink, path)`` when ``target`` (a directory when ``directory``) reaches an existing
+    file or directory ``path`` through the tracked symlink to a directory ``symlink``."""
+    reached = repo.through_symlink(target + "/" if directory else target)
+    if not isinstance(reached, str):
+        return None
+    found = reached.rstrip("/")
+    if found in repo.dirs or (not directory and found in repo.files):
+        link = repo.tracked_symlink_in(target + "/" if directory else target)
+        return (link, found) if link is not None else None
+    return None
+
+
 def _repo_path(path: str) -> str | None:
     """``normalize_repo_path``, except the repository root is ``""`` rather than an escape."""
     return "" if posixpath.normpath(path) == "." else normalize_repo_path(path)
@@ -608,7 +621,16 @@ class LinkResolver:
         draft.target = target
         is_dir = self._is_dir(target)
         if not (is_dir or (target in self.ctx.repo.files and not path_part.endswith("/"))):
-            return mark_missing(self.ctx, draft, [target], f"{target} does not exist")
+            missed = mark_missing(self.ctx, draft, [target], f"{target} does not exist")
+            linked = through_directory_link(self.ctx.repo, target, path_part.endswith("/"))
+            if missed.status == "missing" and linked is not None:
+                symlink, found = linked
+                missed.set(
+                    "missing",
+                    f"GitHub does not follow a directory symlink in a link ({symlink} -> {self.ctx.repo.symlinks[symlink]});"
+                    f" the file is at {found}",
+                )
+            return missed
         if has_fragment and is_dir:
             # A directory link lands on its README (as reachability reads it),
             # so its fragment must be a heading there.

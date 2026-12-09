@@ -134,3 +134,42 @@ def test_shortened_paths_ask_git_once(tmp_path: Path, monkeypatch: pytest.Monkey
     doc = "`pb/a.pb.go` `pb/b.pb.go` `pb/schema.json` `pb/gone.py` `models/gone.py`\n"
     checkout_report(tmp_path, monkeypatch, {**GENERATED, "docs/guide.md": doc}, forced=("logs/.gitignore",))
     assert len(calls) == 1
+
+
+def test_a_link_through_a_directory_symlink_fails_with_the_link_to_its_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # GitHub answers 404 for a blob or tree URL through a directory symlink, so the link stays broken.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    files = {
+        "real/mod.py": "x = 1\n",
+        "real/sub/notes.md": "# Notes\n",
+        "docs/guide/intro.md": (
+            "[a](../../alias/mod.py#L1) [b](../../alias/sub/) [c](/alias/sub/notes.md)\n\n"
+            "[d](../../alias/gone.py) [e](../../out/x.py) [f](../../loop/x.py)\n"
+        ),
+    }
+    symlinks = {"alias": "real", "out": "../outside", "loop": "loop"}
+    report = checkout_report(tmp_path, monkeypatch, files, symlinks=symlinks)
+    links = {r.text: r for r in report.docs["docs/guide/intro.md"].references if r.kind == "link"}
+    assert {text: (r.status, r.fix) for text, r in links.items() if text.startswith(("../../alias/", "/alias/"))} == {
+        "../../alias/mod.py#L1": (
+            "missing",
+            "link to ../../real/mod.py#L1, since GitHub does not follow the directory symlink alias",
+        ),
+        "../../alias/sub/": (
+            "missing",
+            "link to ../../real/sub/, since GitHub does not follow the directory symlink alias",
+        ),
+        "/alias/sub/notes.md": (
+            "missing",
+            "link to /real/sub/notes.md, since GitHub does not follow the directory symlink alias",
+        ),
+        "../../alias/gone.py": ("missing", "remove the mention, or restore alias/gone.py"),
+    }
+    assert links["../../alias/mod.py#L1"].detail == (
+        "GitHub does not follow a directory symlink in a link (alias -> real); the file is at real/mod.py"
+    )
+    assert links["../../alias/gone.py"].detail == "alias/gone.py does not exist"
+    assert (links["../../out/x.py"].status, links["../../loop/x.py"].status) == ("not_checked", "not_checked")
