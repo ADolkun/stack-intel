@@ -8,7 +8,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## 0.3.0rc2 - 2026-12-08
 
-A captured route table now goes stale only on lock changes the app's import can see, which ends the recaptures after dependency bumps that never reach the app. A schema bump makes every table captured before stale once. Also a getting-started guide, and clearer messages for a new setup.
+A captured route table now goes stale only on lock changes the app's import can see, which ends the recaptures after dependency bumps that never reach the app. A schema bump makes every table captured before stale once. The full `doc-check` now fails (exit 2) when the captured route table is missing or untracked, and `config-check` fails on `source = "capture"` without `lock`. Also a getting-started guide, and clearer messages for a new setup.
 
 ### Changed
 
