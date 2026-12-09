@@ -184,7 +184,7 @@ class FixBuilder:
     def _gone(self, draft: Draft) -> str:
         path = draft.target
         if not path:
-            return "point the link at a file inside the repository, or remove it"
+            return _REMOVE_OR_IGNORE
         if has_glob(path):
             return f"remove the mention, or add a file that matches {path}"
         if draft.kind == "link" and (linked := self._linked(draft, path)) is not None:

@@ -472,6 +472,8 @@ EXPECTED_LIMITATIONS = {
     "history_too_long",
     "history_timeout",
     "history_unreadable",
+    "unparsable_code_file",
+    "undecodable_code_file",
     "frontend_definitions_unavailable",
     "frontend_pages_unavailable",
     "frontend_provisioning",

@@ -137,6 +137,14 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "git failed to count the commits or list the paths the history deleted, so the docs check reads the "
         "history as cut off"
     ),
+    "unparsable_code_file": (
+        "the docs check could not parse a code file, so it sees none of its definitions and reads its words as plain "
+        "text; a name only that file holds is not checked"
+    ),
+    "undecodable_code_file": (
+        "the docs check could not decode a code file, so it sees none of its definitions and reads its words from a "
+        "lossy decode; a name only that file holds is not checked"
+    ),
     "frontend_definitions_unavailable": (
         "the JavaScript runtime (Node.js or Bun) or TypeScript is unavailable, so the docs check has no frontend "
         "definition locations; "

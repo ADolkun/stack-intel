@@ -1130,15 +1130,20 @@ ODD_CHANGES = [
 
 
 def test_the_odd_files_reach_the_report(odd: Checkout) -> None:
-    """Each kind of odd file shows in the report, so the equality below compares something."""
-    diagnostics = json.loads(odd.uncached().out)["diagnostics"]
-    found = {(row["stage"], row["file"], row["kind"]) for row in diagnostics}
-    for stage in ("doc refs", "symbol resolve"):
-        assert {
-            (stage, "tools/a_broken.py", "parse_failed"),
-            (stage, "tools/c_undecodable.py", "decode_failed"),
-            (stage, "tools/broken_pkg/__init__.py", "parse_failed"),
-        } <= found
+    """Each kind of odd file shows in the report, so the equality below compares something. A code file
+    that does not parse or decode is one limitation of the word index, and the symbol index's failure on
+    it is not listed again."""
+    analysis = json.loads(odd.uncached().out)
+    broken = {"tools/a_broken.py", "tools/c_undecodable.py", "tools/broken_pkg/__init__.py"}
+    found = [
+        (row["stage"], row["file"], row["kind"]) for row in analysis["analysis_limitations"] if row["file"] in broken
+    ]
+    assert sorted(found) == [
+        ("doc refs", "tools/a_broken.py", "unparsable_code_file"),
+        ("doc refs", "tools/broken_pkg/__init__.py", "unparsable_code_file"),
+        ("doc refs", "tools/c_undecodable.py", "undecodable_code_file"),
+    ]
+    assert not [row for row in analysis["diagnostics"] if row["file"] in broken]
     with odd.process(store=False) as runtime:
         refs = symbol_refs(runtime.get_doc_report().report, "docs/odd.md")
     assert refs["racyWidget"][0] == refs["steadyWidget"][0] == refs["linked_name"][0] == "ok"
