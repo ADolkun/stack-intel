@@ -28,7 +28,7 @@ from stack_intel.definition_files import Target, Unreadable, unreadable
 
 JUSTFILE_NAMES = ("justfile", ".justfile")
 JUSTFILE_LOWER_NAMES = frozenset(JUSTFILE_NAMES)
-_DEDENT_RE = re.compile(r"[ \t\r\n]*\n[^ \t\r\n]")
+_SOLID_RE = re.compile(r"[^ \t\r\n]")
 _BODY_STOP_RE = re.compile(r"\{\{\{\{|\{\{|\r\n|\n")
 _LINE_END_RE = re.compile(r"\r\n|\n")
 _KEYWORD_SETTINGS = frozenset(
@@ -83,6 +83,15 @@ class _Lexer:
         self.recipe_body = False
         self.recipe_body_pending = False
         self.tokens: list[_Token] = []
+        self.solid = -1
+
+    def dedents_after_blank_lines(self) -> bool:
+        """just's ``[ \t\r\n]*\n[^ \t\r\n]`` from here: the blank lines end at column 0. The end of a
+        blank run is found once for all its lines, so a long run stays linear."""
+        if self.solid < self.end:
+            found = _SOLID_RE.search(self.src, self.end)
+            self.solid = found.start() if found is not None else len(self.src)
+        return self.end < self.solid < len(self.src) and self.src[self.solid - 1] == "\n"
 
     def at(self, *prefixes: str) -> bool:
         return any(self.src.startswith(prefix, self.end) for prefix in prefixes)
@@ -161,7 +170,7 @@ class _Lexer:
         current = self.indentation[-1]
         body_whitespace = whitespace[: len(current)]
         if after_eol:
-            if self.indentation[-1] and _DEDENT_RE.match(self.src, self.end):
+            if self.indentation[-1] and self.dedents_after_blank_lines():
                 while self.indentation[-1]:
                     self.dedent()
             if whitespace:

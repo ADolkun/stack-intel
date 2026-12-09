@@ -195,24 +195,15 @@ def test_a_doc_below_the_root_may_run_from_the_root_or_its_own_directory(fixture
     assert sorted(_verdicts(fixture_report, "web/README.md")) == [("task build", "ok"), ("task dev", "ok")]
 
 
-def test_missing_details_and_fixes(fixture_report: DocReport) -> None:
-    refs = {ref.text: ref for ref in fixture_report.docs["README.md"].references if ref.status == "missing"}
-    assert refs["just nope"].detail == "no recipe 'nope' in justfile"
-    assert refs["just db nope"].detail == "no recipe 'db nope' in justfile"
-    assert refs["just backend/build"].detail == "no recipe 'build' in backend/justfile"
-    tasks = {ref.text: ref for ref in fixture_report.docs["docs/task.md"].references if ref.status == "missing"}
-    assert tasks["task nope"].detail == "no task 'nope' in Taskfile.yml"
-
-
-def test_a_misspelt_name_gets_the_closest_one(tmp_path: Path) -> None:
-    files = {
-        "justfile": "build:\n    echo\n",
-        "Taskfile.yml": "version: '3'\ntasks:\n  deploy: echo\n",
-        "README.md": "`just biuld` `task depoly`\n",
-    }
-    refs = {ref.text: ref for ref in _report(tmp_path, files).docs["README.md"].references}
-    assert refs["just biuld"].fix == "did you mean just build?"
-    assert refs["task depoly"].fix == "did you mean task deploy?"
+def test_an_unfound_name_is_unresolved_with_where_it_was_looked_for_and_no_fix(fixture_report: DocReport) -> None:
+    refs = {ref.text: ref for ref in fixture_report.docs["README.md"].references if ref.status == "unresolved"}
+    assert (refs["just nope"].detail or "").startswith("no recipe 'nope' in justfile; not proof it is gone: ")
+    assert (refs["just db nope"].detail or "").startswith("no recipe 'db nope' in justfile;")
+    assert (refs["just backend/build"].detail or "").startswith("no recipe 'build' in backend/justfile;")
+    tasks = {ref.text: ref for ref in fixture_report.docs["docs/task.md"].references if ref.status == "unresolved"}
+    assert (tasks["task nope"].detail or "").startswith("no task 'nope' in Taskfile.yml; not proof it is gone: ")
+    every = [ref for entry in fixture_report.docs.values() for ref in entry.references]
+    assert not any(ref.fix for ref in every if ref.status == "unresolved")
 
 
 def test_both_runners_in_one_repository_and_common_words(tmp_path: Path) -> None:
@@ -221,7 +212,7 @@ def test_both_runners_in_one_repository_and_common_words(tmp_path: Path) -> None
         "Taskfile.yml": "version: '3'\ntasks:\n  build: echo\n",
         "README.md": "Set `task.name`, `task_name` or `task: build`, run `task` or `task --list`, `just now`.\n",
     }
-    assert _verdicts(_report(tmp_path, files), "README.md") == [("just now", "missing")]
+    assert _verdicts(_report(tmp_path, files), "README.md") == [("just now", "unresolved")]
 
 
 def test_a_word_one_place_reads_as_an_argument_is_not_missing_where_another_fails(tmp_path: Path) -> None:
@@ -278,14 +269,13 @@ def _impact(repo: Path, capsys: pytest.CaptureFixture[str]) -> list[str]:
     return capsys.readouterr().out.splitlines()
 
 
-def test_doc_impact_breaks_a_removed_name_and_lists_a_changed_one(
+def test_doc_impact_lists_a_removed_name_and_a_changed_one_as_changed(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _put(repo, "justfile", "build:\n    echo\n")
     _put(repo, "Taskfile.yml", "version: '3'\ntasks:\n  build: echo\n  lint:\n    internal: true\n")
     assert _impact(repo, capsys) == [
-        "README.md:1: broken: `just migrate` (the change removes `migrate` from justfile)."
-        " Fix: define migrate in justfile, or remove the mention",
+        "README.md:1: changed: `just migrate` (the change removes `migrate` from justfile)",
         "README.md:1: changed: `task lint` (the change touches `lint` (Taskfile.yml))",
     ]
 
@@ -369,8 +359,8 @@ def test_code_and_prose_that_start_with_just_or_task_are_not_commands(tmp_path: 
     assert _verdicts(_report(tmp_path, files), "README.md") == [
         ("just a", "not_checked"),
         ("just nope", "not_checked"),
-        ("just gone", "missing"),
-        ("task missing", "missing"),
+        ("just gone", "unresolved"),
+        ("task missing", "unresolved"),
     ]
 
 
@@ -379,7 +369,7 @@ def test_an_unlabeled_fence_of_commands_keeps_its_verdicts(tmp_path: Path) -> No
         "justfile": "build:\n    echo\n",
         "README.md": "```\ngit clone https://example.com/x\nnpm install\njust nope\n```\n",
     }
-    assert _verdicts(_report(tmp_path, files), "README.md") == [("just nope", "missing")]
+    assert _verdicts(_report(tmp_path, files), "README.md") == [("just nope", "unresolved")]
 
 
 @pytest.mark.parametrize(
@@ -387,10 +377,10 @@ def test_an_unlabeled_fence_of_commands_keeps_its_verdicts(tmp_path: Path) -> No
     [
         ("Bash(task db:*)", [("task db", "not_checked")]),
         ("Bash(task db:mig:*)", [("task db:mig", "not_checked")]),
-        ("Bash(task zz:*)", [("task zz", "missing")]),
+        ("Bash(task zz:*)", [("task zz", "unresolved")]),
         ("Bash(just db::*)", []),
         ("Bash(just db mi:*)", []),
-        ("Bash(just zz:*)", [("just zz", "missing")]),
+        ("Bash(just zz:*)", [("just zz", "unresolved")]),
     ],
 )
 def test_a_prefix_rule_may_allow_a_namespaced_name(tmp_path: Path, entry: str, expected: list[tuple[str, str]]) -> None:
@@ -406,30 +396,6 @@ def test_a_prefix_rule_may_allow_a_namespaced_name(tmp_path: Path, entry: str, e
     entry_refs = _report(tmp_path, files).docs.get(".claude/settings.json")
     found = [] if entry_refs is None else [(r.text, r.status) for r in entry_refs.references if r.kind == "command"]
     assert found == expected
-
-
-@pytest.mark.parametrize(
-    ("doc", "fix"),
-    [
-        ("`task db:migrat`", "did you mean task db:migrate?"),
-        ("`task db:zzz`", "define zzz in db/Taskfile.yml, or remove the mention"),
-        ("`task qq:zzz`", "define qq:zzz in Taskfile.yml, or remove the mention"),
-        ("`just db::migrat`", "did you mean just db::migrate?"),
-        ("`just db migrat`", "did you mean just db migrate?"),
-        ("`just db::zzz`", "define zzz in db.just, or remove the mention"),
-        ("`just biuld`", "did you mean just build?"),
-    ],
-)
-def test_a_fix_looks_in_the_namespace_the_mention_names(tmp_path: Path, doc: str, fix: str) -> None:
-    files = {
-        "justfile": "mod db\nbuild:\n    echo\n",
-        "db.just": "migrate:\n    echo\n",
-        "Taskfile.yml": "version: '3'\nincludes:\n  db: ./db\ntasks:\n  migrate-all: echo\n",
-        "db/Taskfile.yml": "version: '3'\ntasks:\n  migrate: echo\n",
-        "README.md": doc + "\n",
-    }
-    refs = [ref for ref in _report(tmp_path, files).docs["README.md"].references if ref.status == "missing"]
-    assert [ref.fix for ref in refs] == [fix]
 
 
 def test_doc_impact_says_when_the_change_leaves_a_file_unread(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -452,7 +418,7 @@ def test_a_search_directory_word_is_no_path_reference(tmp_path: Path) -> None:
     files = {"backend/justfile": "serve:\n    echo\n", "README.md": "`just backend/serve` and `just backend/gone`\n"}
     refs = _report(tmp_path, files).docs["README.md"].references
     assert sorted((ref.kind, ref.text, ref.status) for ref in refs) == [
-        ("command", "just backend/gone", "missing"),
+        ("command", "just backend/gone", "unresolved"),
         ("command", "just backend/serve", "ok"),
     ]
 
@@ -463,7 +429,7 @@ def test_a_taskfile_scalar_the_yaml_library_cannot_convert_does_not_stop_the_che
         "Taskfile.yml": f"version: '3'\ntasks:\n  build:\n    desc: {scalar}\n  lint: echo\n",
         "README.md": "`task build` `task nope`\n",
     }
-    assert _verdicts(_report(tmp_path, files), "README.md") == [("task build", "ok"), ("task nope", "missing")]
+    assert _verdicts(_report(tmp_path, files), "README.md") == [("task build", "ok"), ("task nope", "unresolved")]
     files["Taskfile.yml"] = f"version: {scalar}\ntasks:\n  build: echo\n"
     assert _verdicts(_report(tmp_path / "v", files), "README.md") == [
         ("task build", "not_checked"),

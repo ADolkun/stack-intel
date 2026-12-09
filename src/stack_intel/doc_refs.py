@@ -1462,7 +1462,8 @@ class _Run:
         """A prefix rule may allow longer names (``make lint:*`` and ``lint-all``), so a miss that
         starts a defined name is not proven. A namespaced name counts: ``task db:*`` allows
         ``db:migrate``."""
-        if draft.status == "missing" and prefix:
+        unfound = draft.status == "missing" or (draft.status == "unresolved" and mention.runner in ("just", "task"))
+        if unfound and prefix:
             names, _ = self.commands.definitions(draft.doc, mention)
             longer = next((name for name in sorted(names) if name.startswith(mention.name)), None)
             if longer is not None:

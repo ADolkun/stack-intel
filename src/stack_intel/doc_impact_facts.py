@@ -619,8 +619,8 @@ def touched_commands(repo_root: Path, blobs: BaseBlobs, changes: Iterable[FileCh
     the directory of a changed ``go.mod`` or ``go.work``; ``just`` and ``task`` with each recipe, alias,
     module, task or include name whose declaration a justfile, ``.just`` file or Taskfile added or
     changed, ``just removed`` and ``task removed`` with each it removed, and ``just unread`` and
-    ``task unread`` with each name of a file the reader cannot read after the change. Nothing is proven but a
-    removal: a doc mention that names one is listed, and one the removal leaves missing is broken."""
+    ``task unread`` with each name of a file the reader cannot read after the change. Nothing is
+    proven: a doc mention that names one is listed as changed."""
     from stack_intel.cargo_manifest import is_cargo_file
     from stack_intel.go_modules import is_go_file
     from stack_intel.just_recipes import is_just_file

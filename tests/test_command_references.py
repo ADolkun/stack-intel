@@ -328,9 +328,9 @@ CASES = [
         },
         [
             ("README.md", "just migrate", "not_checked"),
-            ("README.md", "just nothere", "missing"),
+            ("README.md", "just nothere", "unresolved"),
             ("README.md", "task build", "ok"),
-            ("README.md", "task missing", "missing"),
+            ("README.md", "task missing", "unresolved"),
         ],
         id="just-and-task",
     ),

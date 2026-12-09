@@ -956,10 +956,8 @@ class _Classifier:
 
     def _touched(self, mention: Any) -> _Cause | None:
         """A cargo, go, just or task command whose package, target, alias, recipe, task or directory the
-        change touched. Nothing is proven (cargo and go may find what the files do not show, and a
-        justfile or Taskfile name may come through an import, module or include), so it is listed as
-        changed; but a just recipe or task the change removed, whose mention the docs check now finds
-        missing, is broken by it."""
+        change touched. Nothing is proven (cargo and go may find what the files do not show, and the
+        justfile and Taskfile readers are not proven exact), so it is listed as changed, a removal too."""
         for command in self.delta.commands:
             if command.runner == "cargo" and mention.runner == "cargo" and command.name == mention.name:
                 what = f"`{command.name}`"
@@ -969,8 +967,7 @@ class _Classifier:
                 and command.name in (mention.name, *_namespace_parts(mention))
             ):
                 if command.runner.endswith(" removed"):
-                    removed = f"the change removes `{command.name}` from {command.file}"
-                    return _Cause(removed, None, _settled(True))
+                    return _Cause(f"the change removes `{command.name}` from {command.file}", None, _settled(False))
                 if command.runner.endswith(" unread"):
                     unread = f"the change leaves {command.file} unreadable to the docs check"
                     return _Cause(unread, None, _settled(False))

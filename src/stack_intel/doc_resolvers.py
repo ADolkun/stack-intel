@@ -3233,7 +3233,10 @@ class CommandResolver:
             return settled
         if (outside := self._searches_outside(places, project.justfile, "just")) is not None:
             return settled.set("not_checked", f"{settled.detail}; {outside}", checked=False)
-        return mark_missing(self.ctx, settled, self._looked_where_meant(draft, mention, tried), settled.detail or "")
+        return _unfound(
+            mark_missing(self.ctx, settled, self._looked_where_meant(draft, mention, tried), settled.detail or ""),
+            _JUST_UNPROVEN,
+        )
 
     @staticmethod
     def _searches_outside(places: Iterable[str], find: Callable[[str], str | None], tool: str) -> str | None:
@@ -3287,7 +3290,10 @@ class CommandResolver:
         places = self._working_directories(draft.doc, mention)
         if (outside := self._searches_outside(places, project.taskfile, "task")) is not None:
             return settled.set("not_checked", f"{settled.detail}; {outside}", checked=False)
-        return mark_missing(self.ctx, settled, self._looked_where_meant(draft, mention, tried), settled.detail or "")
+        return _unfound(
+            mark_missing(self.ctx, settled, self._looked_where_meant(draft, mention, tried), settled.detail or ""),
+            _TASK_UNPROVEN,
+        )
 
     def _go_repo(self) -> GoProject:
         if self._go_project is None:
@@ -3394,9 +3400,15 @@ def _at_or_under(directory: str, path: str) -> bool:
     return directory == path or is_under(directory, path)
 
 
+# Reviews kept finding justfiles and Taskfiles the readers misread, so a name they do not find is not
+# proof the tool lacks it; a name they find is, since a wrong `ok` needs a reader to invent one.
+_JUST_UNPROVEN = "the justfile reader is not proven to match just in every case"
+_TASK_UNPROVEN = "the Taskfile reader is not proven to match task in every case"
+
+
 def _unfound(draft: Draft, why: str) -> Draft:
-    """A cargo or go name the repository's files do not define is never ``missing``: the tool may
-    find what the files do not show, which ``why`` names. It is ``unresolved``, or ``local_only``
+    """A cargo, go, just or task name the repository's files do not define is never ``missing``: the
+    tool may find what the files do not show, or read them otherwise, which ``why`` names. It is ``unresolved``, or ``local_only``
     once git says it ignores a path the tool would find it at (``draft.pending``)."""
     if draft.status != "missing":
         return draft

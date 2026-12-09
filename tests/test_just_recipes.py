@@ -3,12 +3,14 @@ justfiles, imports and modules settle the words of a command line."""
 
 from __future__ import annotations
 
+import re
 import textwrap
 from collections.abc import Mapping
 from typing import SupportsIndex
 
 import pytest
 
+from stack_intel import just_recipes
 from stack_intel.definition_files import Target, Unreadable
 from stack_intel.just_recipes import (
     JustFile,
@@ -382,6 +384,24 @@ def test_the_lexer_copies_each_character_a_bounded_number_of_times() -> None:
     tokens = _Lexer(_CopyCounter(data)).tokenize()
     assert tokens[-1].kind == "Eof"
     assert _CopyCounter.copied < 5 * len(data)
+
+
+def test_a_long_run_of_blank_lines_in_a_recipe_is_searched_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    searches: list[int] = []
+    solid = just_recipes._SOLID_RE
+
+    class Counting:
+        def search(self, text: str, start: int) -> re.Match[str] | None:
+            found = solid.search(text, start)
+            searches.append((found.start() if found is not None else len(text)) - start)
+            return found
+
+    monkeypatch.setattr(just_recipes, "_SOLID_RE", Counting())
+    data = "a:\n    echo\n" + "\n" * 20000 + "    echo\nb:\n    echo\n"
+    found = just_file_from_bytes("justfile", data.encode())
+    assert isinstance(found, JustFile)
+    assert [recipe.name for recipe in found.recipes] == ["a", "b"]
+    assert sum(searches) < 2 * len(data)
 
 
 @pytest.mark.scaling

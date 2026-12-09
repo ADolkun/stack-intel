@@ -13,10 +13,10 @@ Then it writes each ``command_layouts.LAYOUTS`` repository, checks the
 verdicts there, checks its submodules out and runs its ``run`` lines, which
 must all succeed.
 
-For just and task it writes ``polyglot_fixtures.just_task_repo()``: every ``ok``
-command must run without the tool's missing-name error naming it from the doc's
-directory or the repository root, and every ``missing`` one must fail with that
-error, and its exit code, from both. Then the ``JUST_TASK_LAYOUTS`` as above.
+For just and task it writes ``polyglot_fixtures.just_task_repo()``: none may be
+``missing`` either, every ``ok`` command must run without the tool's missing-name
+error naming it from the doc's directory or the repository root, and every
+``unresolved`` one there must fail with that error, and its exit code, from both. Then the ``JUST_TASK_LAYOUTS`` as above.
 
 The tools run in a clean environment: no cargo or go variables, an empty
 ``CARGO_HOME``, no go env file, no network and no toolchain switching.
@@ -171,9 +171,10 @@ def _cargo_go(base: Path, config: Any, env: Mapping[str, str], failures: list[st
 
 
 def _just_task(base: Path, config: Any, env: Mapping[str, str], failures: list[str]) -> int:
-    """Each ``ok`` and ``missing`` just and task reference of ``just_task_repo()``, run from the
+    """Each ``ok`` and ``unresolved`` just and task reference of ``just_task_repo()``, run from the
     doc's directory and the repository root: an ``ok`` one must run without the missing-name error
-    naming it from one of them, a ``missing`` one must fail with it from both."""
+    naming it from one of them, an ``unresolved`` one must fail with it from both. None may be
+    ``missing``."""
     files = just_task_repo()
     analysed, ran = base / "analysed", base / "ran"
     _write(analysed, files)
@@ -182,10 +183,14 @@ def _just_task(base: Path, config: Any, env: Mapping[str, str], failures: list[s
     checked = 0
     for doc, entry in sorted(report.docs.items()):
         for ref in entry.references:
-            if ref.kind != "command" or ref.status not in ("ok", "missing"):
+            if ref.kind != "command":
                 continue
             mention = command_mentions(ref.text)[-1]
             if mention.runner not in MISSING_NAME:
+                continue
+            if ref.status == "missing":
+                failures.append(f"missing, which a just or task command never is: `{ref.text}` in {doc}")
+            if ref.status not in ("ok", "unresolved"):
                 continue
             line = _line_of(files, doc, ref.line, ref.text)
             code, pattern = MISSING_NAME[mention.runner]
@@ -196,9 +201,9 @@ def _just_task(base: Path, config: Any, env: Mapping[str, str], failures: list[s
             ]
             if ref.status == "ok" and all(named):
                 failures.append(f"ok but {mention.runner} reports {mention.name} missing: `{line}` in {doc}")
-            if ref.status == "missing" and not all(named):
+            if ref.status == "unresolved" and not all(named):
                 outputs = "; ".join(f"{d or '.'}: exit {c}: {o.strip()[-200:]}" for d, c, o in runs)
-                failures.append(f"missing but {mention.runner} does not say so: `{line}` in {doc} ({outputs})")
+                failures.append(f"unresolved but {mention.runner} runs it: `{line}` in {doc} ({outputs})")
             checked += 1
             print(f"{ref.status:8} {doc:24} `{line}` ({mention.name})")
     return checked
