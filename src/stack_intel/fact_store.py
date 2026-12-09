@@ -269,13 +269,18 @@ class FactStore:
 
     def _was_busy(self, *, read: bool = False) -> None:
         """Each busy answer costs up to ``BUSY_TIMEOUT_S``, so the next try waits:
-        a lock held for a whole run costs a few such waits, not one per row."""
+        a lock held for a whole run costs a few such waits, not one per row.
+        An open tried during the wait (only a flush that was asked for tries
+        one) does not count toward ``MAX_BUSY_OPENS``: a process flushing in a
+        loop would otherwise reach it within a fraction of a second."""
         self.busy += 1
-        self._busy_until = self._monotonic() + BATCH_SECONDS * 2 ** min(self._busy_run, MAX_BUSY_DOUBLINGS)
+        now = self._monotonic()
+        waiting = now < self._busy_until
+        self._busy_until = now + BATCH_SECONDS * 2 ** min(self._busy_run, MAX_BUSY_DOUBLINGS)
         self._busy_run += 1
         if read:
             self._reads_busy_until = self._busy_until
-        if self._db is None:
+        if self._db is None and not waiting:
             self._busy_opens += 1
             if self._busy_opens >= MAX_BUSY_OPENS:
                 self._turn_off("the fact store stayed locked by another process")
