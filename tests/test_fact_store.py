@@ -185,7 +185,8 @@ def test_the_same_bytes_read_as_python_and_as_typescript_are_two_rows(path: Path
 def test_a_result_with_a_problem_is_not_stored(path: Path) -> None:
     store = open_store(path)
     _, problems = code_words.code_words_from_bytes("a.py", b"# -*- coding: nope -*-\n", store=store)
-    assert [p.kind for p in problems] == ["decode_failed"]
+    # A limitation too: words read back from the store would carry none, and count as a parsed file's.
+    assert [(p.kind, p.is_diagnostic) for p in problems] == [("undecodable_code_file", False)]
     store.close()
     assert rows(path) == []
 
