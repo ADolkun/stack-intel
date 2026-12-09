@@ -330,10 +330,11 @@ class Creations:
     A file, go package, or cargo target or package the doc could have made
     before running it is not certain to be missing.
 
-    So is a script, target, task or recipe after a command that may write the
-    file defining it, where the doc runs it as a command (a shell fence, or a
-    code span of more than one word): one naming the file (``cp``, ``sed -i``, a
-    redirect, ``npm pkg set``, ``just --init``), a generator that writes a
+    So is a script, target, task or recipe after a command of a shell fence that
+    may write the file defining it (a code span is weak evidence the reader ran
+    it, and a line written as code, ``f(x)`` or ``x = y``, is no command): one
+    naming the file (``cp``, ``sed -i``, a redirect, ``npm pkg set``, ``just
+    --init``), a tree copied where the command runs, a generator that writes a
     Makefile in place (``perl Makefile.PL``, ``cmake .``), a git command that
     brings in other content, or a tracked program whose text names the file
     (``programs``)."""
@@ -345,13 +346,20 @@ class Creations:
         self._programs = programs
         self._defined: set[Runner] = set()
         self._any_definitions = False
+        # Directories a tree was copied into: any definition file there may be new.
+        self._trees: set[str] = set()
         self._in_command = False
 
-    def makes_definitions(self, runner: Runner) -> bool:
-        """An earlier command may have written a file that defines what ``runner`` runs. A justfile
-        or Taskfile also counts wherever the doc names it as written, prose too (``Create a
-        `justfile` ``): a just or task name is never ``missing``, so nothing is lost there."""
+    def makes_definitions(self, runner: Runner, directory: str | None = None) -> bool:
+        """An earlier command may have written a file that defines what ``runner`` runs from
+        ``directory`` (None: the reader's own). A justfile or Taskfile also counts wherever the doc
+        names it as written, prose too (``Create a `justfile` ``): a just or task name is never
+        ``missing``, so nothing is lost there."""
         if self._any_definitions or runner in self._defined:
+            return True
+        if any(
+            tree == "" or (directory or "") == tree or (directory or "").startswith(tree + "/") for tree in self._trees
+        ):
             return True
         named = {"just": is_just_file, "task": is_taskfile_name}.get(runner)
         return named is not None and any(named(posixpath.basename(path)) for path in self._paths)
@@ -363,8 +371,10 @@ class Creations:
 
     def add(self, line: str, *, command: bool = True) -> None:
         """Read ``line``; ``command``: the doc runs it as a command, so what it writes counts for
-        the definition files too."""
-        self._in_command = command
+        the definition files too, unless it is written as code (a call, an assignment)."""
+        words = [item[0] for item in _scan(line) if not isinstance(item, str)]
+        code = _CALL_RE.search(line) is not None or words[1:2] in (["="], [":="], ["+="], ["=="])
+        self._in_command = command and not code
         words: list[str] = []
         redirected = False
         for item in [*_scan(line), ";"]:
@@ -460,10 +470,10 @@ class Creations:
             for arg in args
             if arg.startswith("-")
         )
-        if self._in_command and (
-            recursive or any(source.endswith("/") or any(ch in source for ch in "*?[") for source in sources)
-        ):
-            self._any_definitions = True
+        tree = recursive or any(source.endswith("/") or any(ch in source for ch in "*?[") for source in sources)
+        if self._in_command and tree and len(operands) >= 2:
+            target = posixpath.normpath(operands[-1])
+            self._trees.add("" if target == "." else target)
         if len(operands) >= 2:
             *sources, target = operands
             self._write(target)
@@ -518,16 +528,39 @@ def _in_place(arg: str) -> bool:
     return arg.startswith("--in-place") or (arg.startswith("-") and not arg.startswith("--") and "i" in arg)
 
 
+# cmake options that take the next word as their value when it is not attached (`-G Ninja`).
+_CMAKE_VALUED = frozenset(
+    {"-S", "-B", "-G", "-T", "-A", "-C", "-D", "-U", "--preset", "--toolchain", "--install-prefix"}
+)
+
+
 def _cmake_generates_here(args: Sequence[str]) -> bool:
-    """``cmake`` configures into the directory it runs in: no ``-B`` elsewhere, and not ``--build``,
-    ``--install`` or ``-E``."""
-    if {"--build", "--install", "-E", "-P", "--version", "--help"} & set(args):
-        return False
-    for index, arg in enumerate(args):
-        if arg.startswith("-B"):
-            build = arg[2:] or "".join(args[index + 1 : index + 2])
-            return posixpath.normpath(build) == "."
-    return True
+    """``cmake`` configures with the directory it runs in as both its source and build directory
+    (``cmake .``, ``cmake -S . -B .``), so it writes a Makefile there. Any other mode (``--build``,
+    ``-P``, ``-E``, ``--system-information``) or a long option it does not know is not one."""
+    source: str | None = None
+    build = "."
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        flag = arg[:2]
+        if arg in _CMAKE_VALUED or (flag in _CMAKE_VALUED and len(arg) > 2 and not arg.startswith("--")):
+            value = arg[2:] if arg not in _CMAKE_VALUED else "".join(args[index + 1 : index + 2])
+            index += 1 if arg not in _CMAKE_VALUED else 2
+            if flag == "-S":
+                source = value
+            elif flag == "-B":
+                build = value
+                # With a build directory given, the source directory defaults to the current one.
+                source = "." if source is None else source
+            continue
+        if arg.startswith("-"):
+            if not arg.startswith(("-W", "--log-", "--fresh")):
+                return False
+        elif source is None:
+            source = arg
+        index += 1
+    return source is not None and posixpath.normpath(source) == "." and posixpath.normpath(build) == "."
 
 
 def _git_brings_content(args: Sequence[str]) -> bool:
@@ -2159,7 +2192,7 @@ def _line_mentions(
 def _after_creation(mention: CommandMention, created: Creations | None) -> CommandMention:
     if created is None or mention.verdict != "check":
         return mention
-    if mention.kind != "file" and created.makes_definitions(mention.runner):
+    if mention.kind != "file" and created.makes_definitions(mention.runner, mention.directory):
         return replace(
             mention, verdict="unproven", reason="an earlier command of the doc may change the file that defines it"
         )
@@ -2205,10 +2238,7 @@ def name_words(line: str) -> frozenset[str]:
 def command_mentions(text: str, created: Creations | None = None) -> list[CommandMention]:
     """Every script, target or task a code span runs. ``created`` holds what the
     commands before it may have made, and takes what this one may make."""
-    line = _end_of_input(text)
-    # A one-word span is a name or a path more often than a command the doc runs.
-    runs = sum(not isinstance(item, str) for item in _scan(line)) > 1
-    found = _line_mentions(line, _LineState(), fence=False, created=created, runs=runs)
+    found = _line_mentions(_end_of_input(text), _LineState(), fence=False, created=created, runs=False)
     return [mention for _, mention in found]
 
 

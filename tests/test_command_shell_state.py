@@ -145,7 +145,6 @@ def test_the_directory_of_each_command_follows_a_compound_cd() -> None:
         ("perl Makefile.PL", "make newr"),
         ("cmake .", "make newr"),
         ("cmake -S . -B .", "make newr"),
-        ("cmake ..", "make newr"),
         ("patch -p1 < fix.patch", "make newr"),
         ("git apply x.patch", "make newr"),
         ("git checkout other", "make newr"),
@@ -199,6 +198,19 @@ def test_a_generator_on_the_same_line_leaves_the_make_goal_unproven(text: str) -
         ("perl -ne 'print' Makefile", "make newr"),
         ("npm pkg get scripts", "npm run newr"),
         ("cmake -B build", "make newr"),
+        ("cmake ..", "make newr"),
+        ("cmake --system-information", "make newr"),
+        ("cmake --system-information info.txt", "make newr"),
+        ("cmake -P script.cmake", "make newr"),
+        ("cmake -E echo hi", "make newr"),
+        ("cmake --help", "make newr"),
+        ("cmake --version", "make newr"),
+        ("cp -r docs/. i18n/fr/current", "npm run newr"),
+        ("rsync -a ../skel/ web/", "make newr"),
+        ("patch(run_pipeline_orchestration)", "make newr"),
+        ('source = "x"', "make newr"),
+        ("x = cp(a, b)", "make newr"),
+        ("with patch(target) as run:", "make newr"),
         ("cmake --build build", "make newr"),
         ("git diff", "make newr"),
         ("git log -p Makefile", "make newr"),
@@ -250,17 +262,34 @@ def test_a_file_a_runtime_runs_is_not_unproven_by_a_rewritten_definition_file() 
     assert mention.verdict == "check"
 
 
-def test_a_writer_in_an_earlier_command_span_of_the_doc_counts() -> None:
+def test_a_tree_copied_into_a_directory_counts_where_a_command_runs_in_it() -> None:
     created = _creations()
-    command_mentions("git checkout other", created)
-    assert [m.verdict for m in command_mentions("make newr", created)] == ["unproven"]
+    fence_command_mentions(["cp -r ../skel/. web/app"], created)
+    found = [
+        m
+        for line in ("cd web/app && npm run newr", "cd web && npm run newr", "npm run newr")
+        for _, m in fence_command_mentions([line], created)
+    ]
+    assert [(m.directory, m.verdict) for m in found] == [("web/app", "unproven"), ("web", "check"), (None, "check")]
 
 
 @pytest.mark.parametrize(
     "span",
-    ["./bootstrap.sh", "./src/css/custom.css", "bin/setup", "Makefile", 'source = "x"', ". Fix:", "./data:/app/data"],
+    [
+        "./bootstrap.sh",
+        "./src/css/custom.css",
+        "bin/setup",
+        "Makefile",
+        'source = "x"',
+        ". Fix:",
+        "./data:/app/data",
+        "git stash pop",
+        "git checkout other",
+        "cp ../x/Makefile .",
+        "patch(run_pipeline_orchestration)",
+    ],
 )
-def test_a_prose_span_writes_no_definition_file(span: str) -> None:
+def test_a_code_span_writes_no_definition_file(span: str) -> None:
     created = _creations()
     command_mentions(span, created)
     assert [m.verdict for m in command_mentions("make newr", created)] == ["check"]
