@@ -4,6 +4,7 @@ of which may crash a reader or hand it a row that is not its own."""
 
 from __future__ import annotations
 
+import collections
 import dataclasses
 import importlib.metadata
 import os
@@ -855,7 +856,7 @@ def test_measuring_the_size_after_a_flush_does_not_read_the_rows(path: Path) -> 
         store._db.set_progress_handler(step, 1)
         store.put("x", "last", {"pad": "p" * 500})
         store.flush()
-        assert not any("SUM(" in statement or "LENGTH(" in statement for statement in statements), statements
+        assert not any("SUM(" in statement for statement in statements), statements
         return steps[0]
 
     small, large = steps_of_one_flush(10), steps_of_one_flush(5_000)
@@ -877,78 +878,113 @@ def write_transactions(statements: list[str]) -> list[list[str]]:
     return transactions
 
 
+def deleted_rowids(transaction: list[str]) -> list[int]:
+    prefix = "DELETE FROM facts WHERE rowid = "
+    return [int(statement.removeprefix(prefix)) for statement in transaction if statement.startswith(prefix)]
+
+
+def assert_bounded_steps(statements: list[str], sizes: dict[int, int], flushes: int) -> None:
+    """Every write transaction of a trim is within its budget: at most
+    ``TRIM_BYTES`` of values beyond its last row, or one ``VACUUM_PAGES`` step,
+    and no read of a value under the lock; a flush takes at most ``TRIM_STEPS``."""
+    trims = [t for t in write_transactions(statements) if deleted_rowids(t) or t[0].startswith("PRAGMA incremental")]
+    for transaction in trims:
+        assert not any("value" in s for s in transaction if not s.startswith("PRAGMA")), transaction
+        if transaction[0].startswith("PRAGMA incremental"):
+            assert transaction == [f"PRAGMA incremental_vacuum({fact_store.VACUUM_PAGES})"]
+            continue
+        values = [sizes[rowid] for rowid in deleted_rowids(transaction)]
+        assert sum(values[:-1]) < fact_store.TRIM_BYTES, values
+    assert len(trims) <= fact_store.TRIM_STEPS * flushes
+
+
+def row_sizes(path: Path) -> dict[int, int]:
+    db = sqlite3.connect(path)
+    try:
+        return dict(db.execute("SELECT rowid, LENGTH(value) FROM facts"))
+    finally:
+        db.close()
+
+
 def test_collection_deletes_in_short_transactions(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(fact_store, "COLLECT_ROWS", 3)
+    monkeypatch.setattr(fact_store, "TRIM_BYTES", 150 * KB)
     monkeypatch.setattr(fact_store, "VACUUM_PAGES", 16)
     clock = Clock()
     store = open_store(path, clock=clock, max_bytes=300 * KB)
     for i in range(10):
         store.put("x", f"old-{i}", {"pad": "p" * (20 * KB)})
     store.close()
+    old = row_sizes(path)
     clock.now += 40 * DAY
     statements: list[str] = []
     traced(store, statements)
     for i in range(10):
         store.put("x", f"new-{i}", {"pad": "p" * (100 * KB)})
-    for _ in range(4):
-        store.close()
-        store.put("x", "again", 1)
+    store.flush()
+    new_size = len('{"pad":""}') + 100 * KB
+    sizes = collections.defaultdict(lambda: new_size, old)
+    for flush in range(1, 20):
+        if file_bytes(path) <= 330 * KB:
+            break
+        store.put("x", "again", flush)
+        store.flush()
     store.close()
-    kept = sorted(
-        int(content.removeprefix("new-"))
-        for extractor, content in rows(path)
-        if extractor == "x" and content != "again"
-    )
+    assert_bounded_steps(statements, sizes, flush)
+    swept = [rowid for t in write_transactions(statements) for rowid in deleted_rowids(t) if rowid in old]
+    assert sorted(swept) == sorted(old), "ten unused rows, in steps of 150 KB"
+    kept = sorted(int(c.removeprefix("new-")) for x, c in rows(path) if c.startswith("new-"))
     assert kept == list(range(10 - len(kept), 10)) and len(kept) >= 2
-    deletes = [sum(s.startswith("DELETE FROM facts WHERE rowid =") for s in t) for t in write_transactions(statements)]
-    assert max(deletes) <= 3 and sum(deletes) >= 8
-    assert sum(s.startswith("PRAGMA incremental_vacuum(16)") for s in statements) >= 1
-    swept = [s for s in statements if s.startswith("DELETE FROM facts WHERE rowid IN")]
-    assert len(swept) == 4, "ten unused rows, three at a time"
     assert used_bytes(path) <= 300 * KB
 
 
-def test_a_trim_reads_no_values_under_the_write_lock_and_stops_after_a_few_steps(path: Path) -> None:
+def test_a_store_far_beyond_the_cap_is_trimmed_over_the_next_flushes(path: Path) -> None:
     written(path, {("x", f"row-{i}"): {"pad": "p" * 9_000, "i": i} for i in range(1_500)}, max_bytes=10**12)
+    sizes = row_sizes(path)
     store = open_store(path, max_bytes=2_000 * KB)
     statements: list[str] = []
     traced(store, statements)
-    store.put("x", "more", 1)
+    store.put("x", "more", 0)
     store.flush()
-    trim = write_transactions(statements)[1:]
-    assert len(trim) == fact_store.TRIM_STEPS, "the excess needs more steps than one flush may take"
-    for transaction in trim:
-        assert not any("value" in statement for statement in transaction if not statement.startswith("PRAGMA")), (
-            transaction
-        )
-    for _ in range(20):
-        store.put("x", "more", 1)
+    first = len(statements)
+    assert len([t for t in write_transactions(statements) if t[0] != "BEGIN IMMEDIATE" or deleted_rowids(t)]) == (
+        fact_store.TRIM_STEPS
+    ), "13 MB beyond the cap take more steps than one flush may"
+    flushes = 1
+    while path.stat().st_size > 2_200 * KB:
+        assert flushes < 20, f"{path.stat().st_size} bytes after {flushes} flushes"
+        store.put("x", "more", flushes)
         store.flush()
+        flushes += 1
+    assert first < len(statements)
+    assert_bounded_steps(statements, sizes, flushes)
     assert used_bytes(path) <= 2_000 * KB
-    assert path.stat().st_size <= 2_200 * KB
+    store.close()
 
 
-def test_two_processes_trimming_at_once_delete_the_excess_once(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_two_processes_trimming_at_once_delete_the_excess_once(path: Path) -> None:
     written(path, {("x", f"row-{i}"): {"pad": "p" * 9_000, "i": i} for i in range(300)}, max_bytes=10**12)
     first, second = open_store(path), open_store(path)
     first.get("x", "open"), second.get("x", "open")
     assert first._db is not None and second._db is not None
     page_size = fact_store._pragma(first._db, "page_size")
-    measure = fact_store._used_bytes
-    chosen: list[bool] = []
 
-    def other_trims_meanwhile(db: sqlite3.Connection, size: int) -> int:
+    def excess_of(db: sqlite3.Connection) -> int:
+        return (
+            fact_store._pragma(db, "page_count") - fact_store._pragma(db, "freelist_count")
+        ) * page_size - 2_000 * KB
+
+    asked: list[int] = []
+
+    def other_trims_meanwhile() -> int:
         """The second trimmer chooses its rows while the first deletes its own."""
-        result = measure(db, size)
-        if db is second._db and not chosen:
-            chosen.append(True)
-            assert first._db is not None
-            assert fact_store._delete_least_used(first._db, page_size, 2_000 * KB) > 0
-        return result
+        assert first._db is not None and second._db is not None
+        asked.append(excess_of(second._db))
+        if len(asked) == 1:
+            assert fact_store._delete_rows(first._db, fact_store._LEAST_USED, (), lambda: excess_of(first._db)) > 0
+        return asked[-1]
 
-    monkeypatch.setattr(fact_store, "_used_bytes", other_trims_meanwhile)
-    assert fact_store._delete_least_used(second._db, page_size, 2_000 * KB) == 0
-    assert chosen
+    assert fact_store._delete_rows(second._db, fact_store._LEAST_USED, (), other_trims_meanwhile) == 0
+    assert len(asked) == 2 and asked[0] > 0 >= asked[1]
     assert used_bytes(path) <= 2_000 * KB
 
 
@@ -964,10 +1000,10 @@ def test_an_error_while_trimming_turns_the_store_off_and_keeps_the_rows(
 ) -> None:
     written(path, {("x", f"row-{i}"): {"pad": PAD} for i in range(3)})
 
-    def broken(db: sqlite3.Connection, page_size: int, max_bytes: int) -> int:
+    def broken(*args: object) -> int:
         raise sqlite3.DatabaseError("disk I/O error")
 
-    monkeypatch.setattr(fact_store, "_delete_least_used", broken)
+    monkeypatch.setattr(fact_store, "_delete_rows", broken)
     store = open_store(path, max_bytes=100 * KB)
     store.put("x", "more", {"pad": PAD})
     store.flush()
@@ -992,6 +1028,7 @@ assert (store.resets, store.state) == (0, "unopened"), (store.resets, store.stat
 """
 
 
+@pytest.mark.scaling
 def test_writers_and_a_trimming_process_share_the_file_without_long_locks(path: Path) -> None:
     """At a cap of 20 MB with 30 MB beyond it, and rows the size of the real
     store's average, no write lock is held past ``BUSY_TIMEOUT_S``. (Three

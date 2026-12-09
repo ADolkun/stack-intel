@@ -82,12 +82,15 @@ BATCH_SECONDS = 0.25
 MAX_PENDING_ROWS = 5_000
 UNUSED_DAYS = 30
 MAX_BYTES = 200 * 1024 * 1024
-# Pages returned to the disk per transaction, so that no step holds the write
-# lock longer than a batch of rows does.
-VACUUM_PAGES = 1_024
-# Write transactions of trimming per flush: back to back, they would keep
-# other writers waiting past ``BUSY_TIMEOUT_S``. The next flush goes on.
-TRIM_STEPS = 4
+# The work of one trimming transaction, which holds the write lock: values
+# deleted (beyond the last row's) and pages returned to the disk (1 MiB at
+# 4 KiB pages). A few milliseconds each, so a loaded machine stays well under
+# ``BUSY_TIMEOUT_S``.
+TRIM_BYTES = 1024 * 1024
+VACUUM_PAGES = 256
+# Trimming transactions per flush, so that a large trim does not keep other
+# writers out for long; the next flush goes on.
+TRIM_STEPS = 8
 # A log grown past this (by a long reader or a large trim) is cut back to it
 # once it is reset.
 JOURNAL_SIZE_LIMIT = 16 * 1024 * 1024
@@ -485,33 +488,43 @@ class FactStore:
                 self._failed(exc)
 
     def _collect(self, db: sqlite3.Connection, today: int) -> None:
-        """Once a day, drop what was not read for ``UNUSED_DAYS`` and the store
+        """Drop what was not read for ``UNUSED_DAYS``, daily, and the store
         files of earlier versions. Whenever the file is a tenth beyond the cap,
         drop the least recently read rows until the pages they fill are within
-        it, which leaves a tenth of the cap to grow before the next trim. Then
-        give the free pages back to the disk. Every step is its own short
-        transaction, at most ``TRIM_STEPS`` of them per flush (the next flush
-        goes on), so no other process finds the database locked for long."""
+        it, which leaves a tenth of the cap to grow before the next trim, and
+        give the free pages back to the disk.
+
+        Each step is its own transaction of at most ``TRIM_BYTES`` of values
+        or ``VACUUM_PAGES`` pages, deleting and releasing in turn, and a flush
+        takes at most ``TRIM_STEPS`` of them, so no other process finds the
+        database locked for long; the next flush goes on, and the day's sweep
+        is marked done only once it found nothing left. At the end the log is
+        folded into the file, which truncates it."""
+        steps = TRIM_STEPS
         swept = False
         row = db.execute("SELECT value FROM meta WHERE name = 'collected'").fetchone()
         if row is None or row[0] != today:
-            db.execute("INSERT OR REPLACE INTO meta (name, value) VALUES ('collected', ?)", (today,))
             self._remove_old_files()
-            while True:
-                deleted = db.execute(
-                    "DELETE FROM facts WHERE rowid IN (SELECT rowid FROM facts WHERE used < ? LIMIT ?)",
-                    (today - UNUSED_DAYS, COLLECT_ROWS),
-                ).rowcount
-                swept = swept or deleted > 0
-                if deleted < COLLECT_ROWS:
-                    break
+            while steps and _delete_rows(db, _UNUSED, (today - UNUSED_DAYS,), lambda: TRIM_BYTES):
+                steps -= 1
+                swept = True
+            if steps:
+                db.execute("INSERT OR REPLACE INTO meta (name, value) VALUES ('collected', ?)", (today,))
         page_size = _pragma(db, "page_size")
         if not swept and _pragma(db, "page_count") * page_size <= self._max_bytes + self._max_bytes // 10:
             return
-        steps = TRIM_STEPS
-        while steps and _delete_least_used(db, page_size, self._max_bytes):
-            steps -= 1
-        _release_free_pages(db, steps)
+
+        def excess() -> int:
+            return (_pragma(db, "page_count") - _pragma(db, "freelist_count")) * page_size - self._max_bytes
+
+        while steps:
+            deleted = _delete_rows(db, _LEAST_USED, (), excess) > 0
+            steps -= deleted
+            released = steps > 0 and _release_free_pages(db)
+            steps -= released
+            if not deleted and not released:
+                break
+        db.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
 
     def _remove_old_files(self) -> None:
         """Delete the store files of earlier versions that were not written for
@@ -582,40 +595,43 @@ def _pragma(db: sqlite3.Connection, name: str) -> int:
     return db.execute(f"PRAGMA {name}").fetchone()[0]
 
 
-def _used_bytes(db: sqlite3.Connection, page_size: int) -> int:
-    return (_pragma(db, "page_count") - _pragma(db, "freelist_count")) * page_size
+_UNUSED = "SELECT rowid, LENGTH(value) FROM facts WHERE used < ? ORDER BY used, rowid LIMIT ?"
+_LEAST_USED = "SELECT rowid, LENGTH(value) FROM facts ORDER BY used, rowid LIMIT ?"
 
 
-def _delete_least_used(db: sqlite3.Connection, page_size: int, max_bytes: int) -> int:
-    """Delete the least recently read rows whose values add up to what the
-    file fills beyond ``max_bytes``, at most ``COLLECT_ROWS`` of them, in one
-    transaction. The rows are chosen before it, since reading their values is
-    most of the work; the excess is measured again inside it, so that two
-    processes trimming at once do not both delete it.
+def _delete_rows(db: sqlite3.Connection, query: str, params: tuple[int, ...], needed: Callable[[], int]) -> int:
+    """Delete, in one transaction, the first rows ``query`` gives until their
+    values cover ``needed()`` bytes, at most ``TRIM_BYTES`` of them beyond the
+    last row and at most ``COLLECT_ROWS`` rows. The rows are chosen before the
+    transaction, since reading their values is most of the work; ``needed`` is
+    asked again inside it, so that two processes trimming at once do not both
+    delete the same excess.
 
     A page is freed only once every row on it is gone, so where small rows
-    of different ages share pages, more rows go than the bytes alone need.
-    That costs only misses."""
-    estimate = _used_bytes(db, page_size) - max_bytes
-    if estimate <= 0:
+    of different ages share pages, a trim deletes more rows than the bytes
+    alone need. That costs only misses."""
+    budget = min(needed(), TRIM_BYTES)
+    if budget <= 0:
         return 0
     candidates: list[tuple[int, int]] = []
-    rows = db.execute("SELECT rowid, LENGTH(value) FROM facts ORDER BY used, rowid LIMIT ?", (COLLECT_ROWS,))
+    rows = db.execute(query, (*params, COLLECT_ROWS))
     for rowid, size in rows:
         candidates.append((rowid, size))
-        estimate -= size
-        if estimate <= 0:
+        budget -= size
+        if budget <= 0:
             break
     rows.close()
+    if not candidates:
+        return 0
     db.execute("BEGIN IMMEDIATE")
     try:
-        excess = _used_bytes(db, page_size) - max_bytes
+        left = needed()
         doomed: list[tuple[int]] = []
         for rowid, size in candidates:
-            if excess <= 0:
+            if left <= 0:
                 break
             doomed.append((rowid,))
-            excess -= size
+            left -= size
         db.executemany("DELETE FROM facts WHERE rowid = ?", doomed)
         db.execute("COMMIT")
     except BaseException:
@@ -625,20 +641,16 @@ def _delete_least_used(db: sqlite3.Connection, page_size: int, max_bytes: int) -
     return len(doomed)
 
 
-def _release_free_pages(db: sqlite3.Connection, steps: int) -> None:
-    """Move pages from the file's end into free ones, ``VACUUM_PAGES`` per
-    transaction and at most ``steps`` transactions, then fold the log into the
-    file, which truncates it."""
+def _release_free_pages(db: sqlite3.Connection) -> bool:
+    """Move up to ``VACUUM_PAGES`` pages from the file's end into free ones, in
+    one transaction. Whether any page was freed: a file created without
+    incremental auto-vacuum frees none."""
     free = _pragma(db, "freelist_count")
-    while free and steps:
-        # Each step of the statement frees one page; fetching runs them all.
-        db.execute(f"PRAGMA incremental_vacuum({VACUUM_PAGES})").fetchall()
-        steps -= 1
-        free, before = _pragma(db, "freelist_count"), free
-        # A file created without incremental auto-vacuum frees nothing.
-        if free >= before:
-            break
-    db.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+    if not free:
+        return False
+    # Each step of the statement frees one page; fetching runs them all.
+    db.execute(f"PRAGMA incremental_vacuum({VACUUM_PAGES})").fetchall()
+    return _pragma(db, "freelist_count") < free
 
 
 def _is_text(*parts: str) -> bool:
