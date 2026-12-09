@@ -506,3 +506,9 @@ def test_a_go_shaped_name_that_any_path_form_finds_stays_a_path(tmp_path: Path, 
     files = {**RUST_GO_REPO, "pkg/foo.Bar": "x\n", "src/pkg/thing.Conf": "x\n", "docs/pkg/foo.Bar": "x\n"}
     found = report(tmp_path, f"`{text}`\n", files)
     assert [(ref.kind, ref.status) for ref in found.docs["docs/a.md"].references] == [("path", "ok")]
+
+
+def test_a_go_shaped_name_a_python_module_resolves_stays_an_ok_path(tmp_path: Path) -> None:
+    files = {**RUST_GO_REPO, "app/models.py": "class User:\n    pass\n"}
+    found = report(tmp_path, "`app/models.User`\n", files)
+    assert [(ref.kind, ref.status) for ref in found.docs["docs/a.md"].references] == [("path", "ok")]

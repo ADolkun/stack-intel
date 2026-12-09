@@ -3,9 +3,9 @@
 The docs check asks these, not git, whether a file a doc names by a shortened path may be
 generated: ``.git/info/exclude`` and ``core.excludesFile`` differ between machines, so a verdict
 read from them would differ between a local run and CI. Only a specific rule counts (one that
-keeps a literal character other than ``.`` once its glob syntax is removed): ``*``, ``*.*`` or
-``.*`` say nothing about a file name, and a directory that keeps its ``.gitignore`` with ``*`` and
-``!.gitignore`` would otherwise excuse every path. Negated rules apply in full, so a later
+keeps an ASCII letter or digit once its glob syntax is removed): ``*``, ``*.*``, ``.*``,
+``*_*`` or ``*~`` say nothing about a file name, and a directory that keeps its ``.gitignore``
+with ``*`` and ``!.gitignore`` would otherwise excuse every path. Negated rules apply in full, so a later
 ``!name`` re-includes what an earlier rule ignored. A file under an ignored directory is ignored
 whatever follows, as git has it.
 """
@@ -14,11 +14,15 @@ from __future__ import annotations
 
 import posixpath
 import re
+import warnings
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
 _GLOB_SYNTAX = re.compile(r"\[[^\]]*\]|[*?/\\.!]")
+# A rule is specific when one of these is left once its glob syntax is removed.
+_LITERAL = re.compile(r"[A-Za-z0-9]")
+_ANY = re.compile(r".*", re.DOTALL)
 
 
 class IgnoreRule(NamedTuple):
@@ -43,7 +47,9 @@ class _Rule:
     regex: re.Pattern[str]
 
 
-def _translate(glob: str) -> str:
+def _translate(glob: str) -> str | None:
+    """``glob`` as a regular expression, None for what this reading does not take: a POSIX class
+    (``[[:digit:]]``), a ``/`` or ``\\`` inside brackets, an unclosed ``[`` or a trailing ``\\``."""
     out: list[str] = []
     at = 0
     while at < len(glob):
@@ -60,19 +66,36 @@ def _translate(glob: str) -> str:
             out.append("[^/]*")
         elif char == "?":
             out.append("[^/]")
-        elif char == "\\" and at + 1 < len(glob):
+        elif char == "\\":
+            if at + 1 == len(glob):
+                return None
             at += 1
             out.append(re.escape(glob[at]))
-        elif char == "[" and (end := glob.find("]", at + 2)) != -1:
+        elif char == "[":
+            end = glob.find("]", at + 2)
             body = glob[at + 1 : end]
-            if body[:1] in ("!", "^"):
-                body = "^" + body[1:]
-            out.append("[" + body.replace("\\", "\\\\") + "]")
+            if end == -1 or any(part in body for part in ("/", "\\", "[:")):
+                return None
+            negated = body[:1] in ("!", "^")
+            members = "".join(ch if ch == "-" else re.escape(ch) for ch in body[1 if negated else 0 :])
+            out.append(f"[{'^' if negated else ''}{members}]")
             at = end
         else:
             out.append(re.escape(char))
         at += 1
     return "".join(out)
+
+
+def _compiled(glob: str) -> re.Pattern[str] | None:
+    translated = _translate(glob)
+    if translated is None:
+        return None
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        try:
+            return re.compile(translated)
+        except re.error, Warning:
+            return None
 
 
 def _parse(source: str, text: str) -> list[_Rule]:
@@ -91,13 +114,15 @@ def _parse(source: str, text: str) -> list[_Rule]:
         if not pattern:
             continue
         # A negation always applies: it can only take a file out of the ignored set.
-        if not negated and not _GLOB_SYNTAX.sub("", pattern):
+        if not negated and not _LITERAL.search(_GLOB_SYNTAX.sub("", pattern)):
             continue
         anchored = "/" in pattern
-        try:
-            regex = re.compile(_translate(pattern.lstrip("/")))
-        except re.error:
-            continue
+        regex = _compiled(pattern.lstrip("/"))
+        if regex is None:
+            if not negated:
+                continue
+            # A negation this reading cannot match may re-include any file, so it re-includes all.
+            regex, anchored = _ANY, False
         rules.append(_Rule(IgnoreRule(source, number, stripped), negated, directory_only, anchored, regex))
     return rules
 

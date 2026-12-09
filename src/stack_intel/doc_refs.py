@@ -31,7 +31,6 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, S
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any, NamedTuple
 
 from stack_intel import agent_json, doc_generate, doc_regions, doc_universe, git_history
@@ -114,7 +113,6 @@ from stack_intel.doc_rules import (
     is_shell_fence,
     method_route_mentions,
     slash_command,
-    tracked_by_name,
 )
 from stack_intel.doc_universe import PlainWords
 from stack_intel.fact_store import NO_STORE, FactStore
@@ -207,8 +205,7 @@ _UNREAD_NATIVE = NativeRead(EMPTY, NativeFacts())
 
 
 def mention_forms(tracked: Collection[str]) -> MentionForms:
-    go_dirs = go_package_dirs(tracked)
-    return MentionForms(tracks_rust(tracked), go_dirs, tracked_by_name(tracked) if go_dirs else MappingProxyType({}))
+    return MentionForms(tracks_rust(tracked), go_package_dirs(tracked))
 
 
 def _load_native(path: Path, rel: str, store: FactStore) -> tuple[Any, str | None, list[Problem], bool]:
@@ -1354,6 +1351,12 @@ class _Run:
                 if not selected(span.line):
                     continue
                 mention = self.forms.mention(span.text)
+                if (
+                    mention is not None
+                    and mention.go_import
+                    and (doc, span.line, mention.text.removesuffix("()")) in self.paths.kept
+                ):
+                    continue
                 if mention is not None:
                     self._need("symbols", doc, span.line)
                     out.append(self.symbols.symbol(doc, mention, span.line, span.context, span.lead, span.trail))

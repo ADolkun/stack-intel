@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import pytest
 
 from stack_intel.tracked_ignores import IgnoreRule, TrackedIgnores
@@ -63,3 +65,19 @@ def test_first_ignored_places_a_shortened_path_under_each_directory() -> None:
     assert found.first_ignored(parents, "pb/x.json") == ("q/pb/x.json", IgnoreRule("q/.gitignore", 1, "pb/*.json"))
     assert found.first_ignored(parents, "pb/x.go") is None
     assert found.first_ignored(("",), "gen/pb/x.go") == ("gen/pb", IgnoreRule(".gitignore", 1, "gen/"))
+
+
+@pytest.mark.parametrize(
+    "pattern", ["[[:digit:]].py", "q[/]r.py", "[abc.py", "x.py\\", "*_*", "*-*", "*~", "[a\\]].py"]
+)
+def test_a_pattern_this_reading_cannot_take_or_that_names_nothing_ignores_nothing(pattern: str) -> None:
+    texts = {".gitignore": f"{pattern}\n"}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        found = TrackedIgnores(texts, texts.get)
+        assert [found.rule_for(path) for path in ["1.py", "q/r.py", "a.py", "x.py", "a_b", "a-b", "a~"]] == [None] * 7
+
+
+def test_a_negation_this_reading_cannot_take_re_includes_everything() -> None:
+    texts = {".gitignore": "*.pb.go\n![[:alpha:]].pb.go\n"}
+    assert TrackedIgnores(texts, texts.get).rule_for("pb/x.pb.go") is None

@@ -25,7 +25,7 @@ from urllib.parse import unquote
 from stack_intel.agent_globs import MAX_GLOB_LENGTH, path_glob
 from stack_intel.agent_names import NO_NAMES, AgentNames
 from stack_intel.cargo_manifest import CargoProject, CargoReader
-from stack_intel.code_paths import is_under
+from stack_intel.code_paths import directories_of, is_under
 from stack_intel.code_words import BUILTIN_WORDS, CodeWords, ModuleBindings, bound_by_module, open_module
 from stack_intel.definition_files import Unreadable
 from stack_intel.doc_claims import (
@@ -82,6 +82,7 @@ from stack_intel.doc_rules import (
     agent_name,
     expand_braces,
     glob_could_fit,
+    go_import_name,
     go_qualified,
     has_glob,
     has_known_extension,
@@ -116,7 +117,6 @@ from stack_intel.doc_rules import (
     strict_suffix,
     strict_window,
     symbol_tier,
-    tracked_by_name,
 )
 from stack_intel.go_modules import BUILT_IN_TOOLS, GoProject, GoReader
 from stack_intel.make_targets import MAKEFILE_NAMES, MakeTargets, strip_dot_slash
@@ -321,9 +321,7 @@ class ResolutionContext:
     native_code: bool
     # The directories of its Go files: `internal/server.NewServer` names a Go package, not a file.
     go_dirs: frozenset[str]
-    # File name → the tracked files of that name, where the repository tracks Go (`go_qualified`).
-    tracked_by_name: Mapping[str, tuple[str, ...]]
-    # Last segment → the git-visible directories of that name.
+    # Last segment → the tracked directories of that name.
     dirs_by_name: Mapping[str, tuple[str, ...]]
 
     @classmethod
@@ -386,7 +384,7 @@ class ResolutionContext:
         )
         definitions = _definition_files(repo)
         dirs_by_name: dict[str, list[str]] = {}
-        for directory in sorted(repo.dirs):
+        for directory in sorted(directories_of(repo.tracked)):
             dirs_by_name.setdefault(posixpath.basename(directory), []).append(directory)
         return cls(
             repo=repo,
@@ -430,7 +428,6 @@ class ResolutionContext:
             extensions=extensions,
             native_code=tracks_rust(repo.tracked) or tracks_go(repo.tracked),
             go_dirs=go_package_dirs(repo.tracked),
-            tracked_by_name=tracked_by_name(repo.tracked) if tracks_go(repo.tracked) else MappingProxyType({}),
             dirs_by_name=MappingProxyType({name: tuple(dirs) for name, dirs in dirs_by_name.items()}),
             native=native,
         )
@@ -691,6 +688,9 @@ class PathResolver:
         self.known = known
         self._ignores: TrackedIgnores | None = None
         self._parents: dict[str, tuple[str, ...]] = {}
+        # `(doc, line, path)` of each token that reads as a Go name (`go_import_name`) but stays a
+        # path, because the path check settles it: the symbols check leaves those alone.
+        self.kept: set[tuple[str, int, str]] = set()
 
     def paths(
         self,
@@ -862,11 +862,33 @@ class PathResolver:
         *,
         command_word: bool = False,
     ) -> Draft | None:
+        """The verdict on one path token. One that also reads as a Go name qualified by an import
+        path is that name, a symbol, only where the path would be ``missing`` or no reference."""
+        draft = self._path(doc, token, form, line, context, cwd, command_word=command_word)
+        parsed = split_path_token(token, self.ctx.extensions, self.ctx.file_names)
+        if parsed is None or go_import_name(parsed.path, self.ctx.go_dirs) is None:
+            return draft
+        if draft is None or draft.status == "missing":
+            return None
+        self.kept.add((doc, line, parsed.text.strip().removesuffix("()")))
+        return draft
+
+    def _path(
+        self,
+        doc: str,
+        token: str,
+        form: PathForm,
+        line: int,
+        context: str,
+        cwd: str | None,
+        *,
+        command_word: bool,
+    ) -> Draft | None:
         # In a command, `./x` is relative to the shell's directory, not the doc.
         relative = form == "span" and token.lstrip("\"'`([").startswith("./")
         script = command_word and token.startswith("./")
         parsed = split_path_token(token, self.ctx.extensions, self.ctx.file_names)
-        if parsed is None or go_qualified(parsed.path, self.ctx.go_dirs, self.ctx.tracked_by_name) is not None:
+        if parsed is None or go_qualified(parsed.path, self.ctx.go_dirs) is not None:
             return None
         path = parsed.path
         cls, bases = self.classify(doc, path, relative, form)
@@ -1188,8 +1210,8 @@ class FileClaimResolver:
 
     def _locate(self, doc: str, path: str) -> tuple[str | None, str]:
         """The one tracked file ``path`` names, read from the repository root, the doc's directory, a
-        path root or the doc's skill, or as the end of a longer path, each also through a tracked
-        directory symlink; else None and why. Two files that fit are no file."""
+        path root or the doc's skill, or as the end of a longer path, and the same for each path a
+        tracked directory symlink leads to; else None and why. Two files that fit are no file."""
         repo = self.ctx.repo
         config = self.ctx.config
         skill = config.skill_dir(doc)
@@ -1202,7 +1224,13 @@ class FileClaimResolver:
             for candidate in self.ctx.by_basename.get(base, ())
             if candidate == wanted or candidate.endswith("/" + wanted)
         )
-        found.update(reached for path in list(found) if isinstance(reached := repo.through_symlink(path), str))
+        for reached in {r for path in list(found) if isinstance(r := repo.through_symlink(path), str)}:
+            found.add(reached)
+            found.update(
+                candidate
+                for candidate in self.ctx.by_basename.get(base, ())
+                if candidate.endswith("/" + reached.rstrip("/"))
+            )
         files = found & repo.files
         dirs = found & repo.dirs
         if path.endswith("/") or (dirs and not files):

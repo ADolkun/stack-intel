@@ -24,9 +24,10 @@ def checkout_report(
     *,
     symlinks: Mapping[str, str] = {},  # noqa: B006
     forced: tuple[str, ...] = (),
+    untracked: Mapping[str, str] = {},  # noqa: B006
 ) -> DocReport:
     """The docs check of a git checkout of ``files``, with ``symlinks`` (path to target) tracked
-    too and ``forced`` added although ignored."""
+    too, ``forced`` added although ignored, and ``untracked`` written but not added."""
     hermetic_git(monkeypatch, tmp_path / "home")
     root = tmp_path / "git"
     root.mkdir(exist_ok=True)
@@ -40,6 +41,9 @@ def checkout_report(
     subprocess.run(["git", "add", "."], cwd=root, check=True)
     if forced:
         subprocess.run(["git", "add", "-f", *forced], cwd=root, check=True)
+    for rel, text in untracked.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
     config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": []})
     return DocIndex(root).report(list_repo_files(root), [], [], [], [], True, config)
 
@@ -226,3 +230,37 @@ def test_a_file_claim_through_a_directory_symlink_is_checked_at_the_target(
     report = checkout_report(tmp_path, monkeypatch, files, symlinks={"alias": "real"})
     claims = [(r.status, r.target) for r in report.docs["docs/guide.md"].references if r.kind == "file_claim"]
     assert claims == [("ok", "real/mod.py::Foo"), ("wrong_file", "real/mod.py::Gone")]
+
+
+def test_an_untracked_directory_does_not_change_a_shortened_path_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {
+        "sandbox/.gitignore": "*.py\n",
+        "src/app/config/base.py": "x = 1\n",
+        "docs/guide.md": "`config/settings.py`\n",
+    }
+    clean = checkout_report(tmp_path / "clean", monkeypatch, files)
+    assert path_verdicts(clean)["config/settings.py"][0] == "missing"
+    local = checkout_report(tmp_path / "local", monkeypatch, files, untracked={"sandbox/x/config/notes.txt": "x\n"})
+    assert path_verdicts(local)["config/settings.py"][0] == "missing"
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ({"lib/real/mod.py": "class Other:\n    pass\n"}, ("not_checked", "not_checked")),
+        ({"lib/alias/mod.py": "class Bar:\n    pass\n"}, ("not_checked", "ok")),
+    ],
+)
+def test_a_file_claim_through_a_symlink_is_no_stricter_than_through_its_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: dict[str, str], expected: tuple[str, str]
+) -> None:
+    files = {
+        "real/mod.py": "class Foo:\n    pass\n",
+        **extra,
+        "docs/guide.md": "`Bar` is defined in `alias/mod.py`.\n\n`Bar` is defined in `real/mod.py`.\n",
+    }
+    report = checkout_report(tmp_path, monkeypatch, files, symlinks={"alias": "real"})
+    claims = [r.status for r in report.docs["docs/guide.md"].references if r.kind == "file_claim"]
+    assert (claims[0], claims[1]) == (expected[0], "not_checked" if "lib/real/mod.py" in extra else "wrong_file")
