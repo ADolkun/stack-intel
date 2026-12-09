@@ -457,9 +457,10 @@ _WILDCARD_CHARS = "*?[{"
 def _placeholder(name: str) -> bool:
     """A placeholder, or a name the shell expands: any ``$`` form, ANSI-C
     ``$'…'`` and locale ``$"…"`` quoting included, which the reader does not
-    model. A ``<`` or ``>`` is left of a ``<placeholder with spaces>`` the shell
-    split (``name>``)."""
-    return is_placeholder_path(name) or "$" in name or "<" in name or ">" in name or name in ("-", "--")
+    model. A ``<``, or a ``>`` that ends the name, is left of a ``<placeholder
+    with spaces>`` the shell split (``name>``); a redirect attached to a name
+    (``gone>log.txt``) is not."""
+    return is_placeholder_path(name) or "$" in name or "<" in name or name.endswith(">") or name in ("-", "--")
 
 
 def _named(
@@ -1411,6 +1412,9 @@ def _cargo_named(command: str, rest: Sequence[str], cwd: str | None, text: str) 
         word = rest[index]
         index += 1
         if not word.startswith("-") or word == "-":
+            # cargo run passes everything from its first positional word on to the program.
+            if command == "run":
+                break
             continue
         flag, value = _cargo_option(word)
         if flag in _CARGO_NAMING:

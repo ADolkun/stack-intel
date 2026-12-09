@@ -90,10 +90,10 @@ class Definition:
 
 @dataclass(frozen=True)
 class RemovedCommand:
-    """A script, make target, mise task, or cargo target or package, a definition file defined at the
-    base and no longer does, or a cargo target whose file was deleted. ``runner``: ``script``
-    (package.json), ``make``, ``mise``, ``cargo bin``, ``cargo example`` or ``cargo package``;
-    ``directory``: where the file is."""
+    """A script, make target or mise task a definition file defined at the base and no longer does
+    (``runner``: ``script`` for package.json, ``make`` or ``mise``), or what a cargo or go command
+    may run differently after the change (``cargo``, ``go``, ``go module``: see
+    ``touched_commands``). ``directory``: where the file is."""
 
     runner: str
     name: str
@@ -357,6 +357,7 @@ def code_delta(
     _settle_removed(delta, source)
     delta.fragments = _removed_fragments(repo_root, blobs, [c for c in source if not is_test_path(c.path)])
     delta.commands = removed_commands(repo_root, blobs, changes, delta.limitations)
+    delta.commands += touched_commands(repo_root, blobs, changes)
     return delta
 
 
@@ -443,10 +444,8 @@ def _removed_fragments(repo_root: Path, blobs: BaseBlobs, changes: Iterable[File
 
 def _definition_names(name: str, data: bytes) -> tuple[frozenset[tuple[str, str]], bool] | None:
     """``(names, complete)`` a command definition file defines, each name with its runner (``script``,
-    ``make``, ``mise``, or ``cargo bin``, ``cargo example`` and ``cargo package`` for the targets and
-    package a ``Cargo.toml`` declares), None for any other file. ``complete`` is False when the file may
-    define more than the reader sees."""
-    from stack_intel.cargo_manifest import CARGO_MANIFEST, Manifest, cargo_file_from_bytes
+    ``make`` or ``mise``), None for any other file. ``complete`` is False when the file may define more
+    than the reader sees."""
     from stack_intel.definition_files import Unreadable
     from stack_intel.make_targets import MAKEFILE_NAMES, make_targets_from_bytes
     from stack_intel.mise_tasks import config_file, mise_file_from_bytes
@@ -465,24 +464,68 @@ def _definition_names(name: str, data: bytes) -> tuple[frozenset[tuple[str, str]
     if config_file(name) is not None:
         mise = mise_file_from_bytes(name, data)
         return None if isinstance(mise, Unreadable) else (of("mise", mise.tasks), mise.opaque is None)
-    if base == CARGO_MANIFEST:
-        manifest = cargo_file_from_bytes(name, data)
-        if not isinstance(manifest, Manifest):
-            return None
-        names = of("cargo bin", manifest.bins.names) | of("cargo example", manifest.examples.names)
-        return names | of("cargo package", [manifest.name] if manifest.name else []), True
     return None
 
 
-_CARGO_TARGET_RE = re.compile(r"(?:.*/)?(?P<folder>src/bin|examples)/(?P<name>[^/]+?)(?:\.rs|/main\.rs)")
+# A target file by its place: `src/bin/x.rs`, `src/bin/x/main.rs`, `examples/x.rs`, `examples/x/main.rs`.
+_CARGO_TARGET_RE = re.compile(r"(?:.*/)?(?:src/bin|examples)/(?P<name>[^/]+?)(?:\.rs|/.*\.rs)")
 
 
-def discovered_target(path: str) -> tuple[str, str] | None:
-    """The cargo bin or example a file at ``path`` is by its place: ``src/bin/x.rs``, ``examples/x/main.rs``."""
-    found = _CARGO_TARGET_RE.fullmatch(path)
-    if found is None:
+def touches_cargo_or_go(path: str) -> bool:
+    """A file whose change can change what a cargo or go command runs."""
+    from stack_intel.cargo_manifest import is_cargo_file
+    from stack_intel.go_modules import is_go_file
+
+    return is_cargo_file(path) or is_go_file(path) or path.endswith((".rs", ".go"))
+
+
+def _cargo_names(rel: str, data: bytes | None) -> set[str]:
+    """The package, target and alias names a ``Cargo.toml`` or ``.cargo`` config declares."""
+    from stack_intel.cargo_manifest import CargoConfig, Manifest, cargo_file_from_bytes
+
+    found = cargo_file_from_bytes(rel, data) if data is not None else None
+    if isinstance(found, Manifest):
+        return {*([found.name] if found.name else []), *found.bins.names, *found.examples.names}
+    if isinstance(found, CargoConfig):
+        return set(found.aliases)
+    return set()
+
+
+def touched_commands(repo_root: Path, blobs: BaseBlobs, changes: Iterable[FileChange]) -> list[RemovedCommand]:
+    """What a cargo or go command may run differently after the change, as ``RemovedCommand``
+    rows: ``cargo`` with each package, target or alias name a changed ``Cargo.toml``, ``.cargo``
+    config or target file names (before or after), ``go`` with the directory of each changed ``.go``
+    file, and ``go module`` with the directory of a changed ``go.mod`` or ``go.work``. Nothing is
+    proven: a doc mention that names one is listed, never failed."""
+    from stack_intel.cargo_manifest import CARGO_MANIFEST, is_cargo_file
+    from stack_intel.go_modules import is_go_file
+
+    out: dict[tuple[str, str], str] = {}
+    for change in changes:
+        for path in dict.fromkeys(change.paths):
+            if is_go_file(path):
+                out.setdefault(("go module", posixpath.dirname(path)), path)
+            elif path.endswith(".go"):
+                out.setdefault(("go", posixpath.dirname(path)), path)
+            elif is_cargo_file(path):
+                now = None if path != change.path or change.status == "D" else _read_or_none(repo_root / path)
+                old = blobs.of(change) if path == (change.old_path or change.path) else None
+                for name in _cargo_names(path, old) | _cargo_names(path, now):
+                    out.setdefault(("cargo", name), path)
+            elif (target := _CARGO_TARGET_RE.fullmatch(path)) is not None:
+                out.setdefault(("cargo", target["name"]), path)
+            elif path.endswith("src/main.rs"):
+                manifest = posixpath.join(posixpath.dirname(posixpath.dirname(path)), CARGO_MANIFEST)
+                for name in _cargo_names(manifest, _read_or_none(repo_root / manifest)):
+                    out.setdefault(("cargo", name), path)
+    return [RemovedCommand(runner, name, path) for (runner, name), path in sorted(out.items())]
+
+
+def _read_or_none(path: Path) -> bytes | None:
+    try:
+        return read_file_bytes(path)
+    except OSError:
         return None
-    return ("cargo bin" if found["folder"] == "src/bin" else "cargo example"), found["name"]
 
 
 def removed_commands(
@@ -493,9 +536,6 @@ def removed_commands(
     proves nothing missing, so it removes nothing."""
     out: list[RemovedCommand] = []
     for change in changes:
-        if change.status in ("D", "R") and (target := discovered_target(change.old_path or change.path)) is not None:
-            out.append(RemovedCommand(*target, change.old_path or change.path))
-            continue
         if not is_definition_file(change.path):
             continue
         old = blobs.of(change)

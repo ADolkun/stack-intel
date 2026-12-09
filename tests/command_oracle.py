@@ -3,20 +3,14 @@
 Not a pytest file: `.github/workflows/command-oracle.yml` runs it, and so can
 anyone with both tools on PATH (`uv run python tests/command_oracle.py`). It
 writes ``polyglot_fixtures.commands_repo()`` to a temporary directory, builds
-the docs report on it, and runs every cargo and go command the report checked
-in a copy:
-
-- a ``missing`` command must fail with the tool's not-found error from every
-  directory of the repository the doc may mean (every directory, or for a
-  command that names its directory, the repository root and the doc's own),
-  or with its no-project error where the tool finds no project;
-- an ``ok`` command, run from the doc's directory (or, for one that names its
-  directory, from where that directory is), must not fail with the not-found
-  error.
+the docs report on it, and checks every cargo and go command reference in a
+copy: none may be ``missing`` (the docs check never fails one), and an ``ok``
+command, run from the doc's directory (or, for one that names its directory,
+from where that directory is), must not fail with the tool's not-found error.
 
 Then it writes each ``command_layouts.LAYOUTS`` repository, checks the
 verdicts there, checks its submodules out and runs its ``run`` lines, which
-must all succeed: what the docs check does not call ``missing`` there works.
+must all succeed.
 
 The tools run in a clean environment: no cargo or go variables, an empty
 ``CARGO_HOME``, no go env file, no network and no toolchain switching.
@@ -53,10 +47,6 @@ NOT_FOUND = {
     "cargo": re.compile(r"no (?:bin|example) target named|package\(s\) `[^`]*` not found in workspace"),
     "go": re.compile(r"directory not found|: no such file or directory"),
 }
-NO_PROJECT = {
-    "cargo": re.compile(r"could not find `Cargo\.toml`"),
-    "go": re.compile(r"go\.mod file not found|chdir [^:]+: no such file or directory"),
-}
 _SPAN_RE = re.compile(r"`([^`]+)`")
 
 
@@ -92,25 +82,11 @@ def _line_of(files: Mapping[str, str], doc: str, line: int, command: str) -> str
     return next(span for span in _SPAN_RE.findall(text) if command in span)
 
 
-def _dirs(files: Mapping[str, str]) -> list[str]:
-    out = {""}
-    for rel in files:
-        parent = posixpath.dirname(rel)
-        while parent:
-            out.add(parent)
-            parent = posixpath.dirname(parent)
-    return sorted(out)
-
-
 def _run(line: str, cwd: Path, env: Mapping[str, str]) -> tuple[int, str]:
     done = subprocess.run(
         ["bash", "-c", line], cwd=cwd, env=dict(env), capture_output=True, text=True, timeout=600, check=False
     )
     return done.returncode, done.stdout + done.stderr
-
-
-def _first_line(output: str, pattern: re.Pattern[str]) -> str:
-    return next((line.strip() for line in output.splitlines() if pattern.search(line)), output.strip()[-200:])
 
 
 def main() -> int:
@@ -133,42 +109,30 @@ def main() -> int:
             if not version.startswith(expected):
                 print(f"command oracle: {tool} is not {expected.split()[-1]}*", file=sys.stderr)
                 return 2
-        everywhere = _dirs(files)
         failures: list[str] = []
         checked = 0
         for doc, entry in sorted(report.docs.items()):
             for ref in entry.references:
-                if ref.kind != "command" or ref.status not in ("ok", "missing"):
+                if ref.kind != "command":
                     continue
                 mention = command_mentions(ref.text)[0]
                 if mention.runner not in ("cargo", "go"):
+                    continue
+                if ref.status == "missing":
+                    failures.append(f"missing, which a cargo or go command never is: `{ref.text}` in {doc}")
+                if ref.status != "ok":
                     continue
                 line = _line_of(files, doc, ref.line, ref.text)
                 doc_dir = posixpath.dirname(doc)
                 named = command_mentions(line)[0].directory
                 # A directory the command names is taken from the doc's directory or the root, as the resolver does.
                 bases = [d for d in dict.fromkeys((doc_dir, "")) if named is None or (ran / d / named).is_dir()]
-                if ref.status == "ok":
-                    where = bases[:1]
-                else:
-                    where = everywhere if named is None else bases
-                not_found, no_project = NOT_FOUND[mention.runner], NO_PROJECT[mention.runner]
-                sample = ""
-                for directory in where:
-                    code, output = _run(line, ran / directory, env)
-                    found_missing = not_found.search(output) is not None
-                    shown = directory or "."
-                    if ref.status == "ok" and found_missing:
-                        failures.append(f"ok but {mention.runner} reports it missing: `{line}` from {shown}")
-                    elif ref.status == "missing" and not (code != 0 and (found_missing or no_project.search(output))):
-                        failures.append(
-                            f"missing but {mention.runner} exits {code} without its not-found error: `{line}` "
-                            f"from {shown}: {output.strip()[-300:]}"
-                        )
-                    if ref.status == "missing" and not sample and found_missing:
-                        sample = _first_line(output, not_found)
+                directory = bases[0]
+                _, output = _run(line, ran / directory, env)
+                if NOT_FOUND[mention.runner].search(output) is not None:
+                    failures.append(f"ok but {mention.runner} reports it missing: `{line}` from {directory or '.'}")
                 checked += 1
-                print(f"{ref.status:8} {doc:24} `{line}` from {len(where)} dir(s) {sample}")
+                print(f"ok       {doc:24} `{line}`")
         layouts = _layouts(base / "layouts", config, env, failures)
         print(f"\n{checked} verdicts and {layouts} layout commands checked against cargo and go, ", end="")
         print(f"{len(failures)} disagreements")

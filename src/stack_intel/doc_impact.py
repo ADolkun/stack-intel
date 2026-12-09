@@ -369,7 +369,10 @@ def analyze(
 
 
 def _identifier_words(delta: CodeDelta, changed: Iterable[Definition]) -> set[str]:
-    return {d.name for d in delta.removed} | {d.name for d in changed} | {c.name for c in delta.commands}
+    # A go pattern (`./...`) names no changed directory, and an alias need not name a package, so a
+    # cargo or go change looks at every doc that runs the tool.
+    commands = {c.runner.split()[0] if c.runner.startswith(("cargo", "go")) else c.name for c in delta.commands}
+    return {d.name for d in delta.removed} | {d.name for d in changed} | commands
 
 
 def _route_terms(fragments: Iterable[str]) -> set[str]:
@@ -409,7 +412,7 @@ class _Analysis:
         self.limitations: list[dict[str, Any]] = []
 
     def run(self, kind: str) -> ImpactReport:
-        from stack_intel.doc_impact_facts import code_delta, discovered_target
+        from stack_intel.doc_impact_facts import code_delta, touches_cargo_or_go
 
         changes = self.changes
         base = self.scope.base or ""
@@ -418,7 +421,7 @@ class _Analysis:
             c
             for c in changes
             if any(self.relevance.is_code(p) or is_definition_file(p) for p in c.paths)
-            or (c.status in ("D", "R") and discovered_target(c.old_path or c.path) is not None)
+            or any(touches_cargo_or_go(p) for p in c.paths)
         ]
         lines = git_history.changed_lines(self.repo_root, self.scope, [*docs, *source])
         delta = code_delta(self.repo_root, self.config, source, base, self.head.facts_cache)
@@ -589,6 +592,20 @@ class _Cause:
     text: str
     fix: str | None
     proof: Callable[[], bool]
+
+
+def _names_dir(written: str, directory: str) -> bool:
+    """Whether a go package path as a doc writes it (``./cmd/x``, ``./...``, ``../a/b/...``, ``x.go``)
+    may name ``directory``, read from any directory: its path ends that directory, or for a
+    ``/...`` pattern, a directory above it."""
+    path = written.removesuffix("...").rstrip("/") if written.endswith("...") else written
+    if path.endswith(".go"):
+        path = posixpath.dirname(path)
+    parts = [part for part in path.split("/") if part not in ("", ".", "..")]
+    tail = "/".join(parts)
+    if written.endswith("..."):
+        return not tail or f"/{tail}/" in f"/{directory}/"
+    return directory == tail or directory.endswith("/" + tail) if tail else True
 
 
 def _settled(value: bool) -> Callable[[], bool]:
@@ -871,15 +888,15 @@ class _Classifier:
         not where the doc runs it), so the mention resolved at the base. Not proven: a mise task run in a
         named directory (a monorepo looks only in the nearest config root), and a make target whose
         directory had a makefile make reads first."""
-        if ref.kind != "command" or not self.delta.commands or ref.status == "ok":
+        if ref.kind != "command" or not self.delta.commands:
             return None
         from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
         from stack_intel.make_targets import strip_dot_slash
 
         mention = next(iter(command_mentions(ref.text)), None)
-        if mention is not None and mention.runner == "cargo" and mention.kind in ("bin", "example", "package"):
-            return self._removed_cargo(mention.kind, mention.name, ref.target)
-        if mention is None or mention.kind != "script" or mention.selection or mention.workspaces:
+        if mention is not None and mention.runner in ("cargo", "go"):
+            return self._touched(mention)
+        if ref.status == "ok" or mention is None or mention.kind != "script" or mention.selection or mention.workspaces:
             return None
         doc_dir = posixpath.dirname(ref.doc)
         frontend = self.analysis.config.frontend
@@ -916,26 +933,19 @@ class _Classifier:
             return _Cause(cause, None, _settled(True))
         return None
 
-    def _removed_cargo(self, kind: str, name: str, looked: str | None) -> _Cause | None:
-        """A cargo target or package the change removed. ``looked``: where the docs check first looked
-        for the target, in the first package ``cargo run`` searches from where the doc runs it. The
-        mention resolved at the base when the removed target was in that package: its file is that
-        path or the ``<name>/main.rs`` beside it, or its manifest is that package's."""
+    def _touched(self, mention: Any) -> _Cause | None:
+        """A cargo or go command whose package, target, alias or directory the change touched. Nothing
+        is proven (cargo and go may find what the files do not show), so it is listed as changed."""
         for command in self.delta.commands:
-            if command.runner != f"cargo {kind}" or command.name != name:
-                continue
-            noun = {"bin": "bin target", "example": "example target", "package": "package"}[kind]
-            folder = posixpath.dirname(looked) if looked is not None and kind != "package" else None
-            if command.file.endswith("Cargo.toml"):
-                text = f"cargo {noun} `{name}` was removed from {command.file}"
-                proven = folder is not None and posixpath.dirname(folder) in (
-                    posixpath.join(posixpath.dirname(command.file), "src"),
-                    posixpath.dirname(command.file),
-                )
+            if command.runner == "cargo" and mention.runner == "cargo" and command.name == mention.name:
+                what = f"`{command.name}`"
+            elif command.runner == "go module" and mention.runner == "go":
+                what = "the module"
+            elif command.runner == "go" and mention.kind == "path" and _names_dir(mention.name, command.name):
+                what = command.name or "the root package"
             else:
-                text = f"cargo {noun} `{name}` was deleted with {command.file}"
-                proven = folder is not None and command.file in (looked, posixpath.join(folder, name, "main.rs"))
-            return _Cause(text, None, _settled(proven))
+                continue
+            return _Cause(f"the change touches {what} ({command.file})", None, _settled(False))
         return None
 
     def _read_first(self, makefile: str) -> bool:

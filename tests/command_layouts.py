@@ -169,7 +169,7 @@ LAYOUTS: tuple[Layout, ...] = (
             "tools/dump.rs": _MAIN,
             "README.md": "Dump it with `cargo run --bin dump`.\n",
         },
-        (("cargo run --bin dump", "not_checked"),),
+        (("cargo run --bin dump", "unresolved"),),
         ("cargo run --bin dump",),
         links={"src/bin": "../tools"},
     ),
@@ -248,6 +248,86 @@ LAYOUTS: tuple[Layout, ...] = (
         },
         (("go test ./path/to/package", "skipped"), ("go run hello.go", "not_checked")),
         ("printf 'package main\\n\\nfunc main() {}\\n' > hello.go && go run hello.go",),
+    ),
+    Layout(
+        "program arguments after cargo run's first positional",
+        {
+            "Cargo.toml": '[workspace]\nmembers = ["app", "xtask"]\ndefault-members = ["app"]\nresolver = "2"\n',
+            ".cargo/config.toml": '[alias]\nxt = "run -p xtask"\n',
+            "app/Cargo.toml": _crate("app", 'default-run = "app"\n'),
+            "app/src/main.rs": _MAIN,
+            "app/src/bin/admin.rs": _MAIN,
+            "xtask/Cargo.toml": _crate("xtask"),
+            "xtask/src/main.rs": _MAIN,
+            "README.md": (
+                "Serve with `cargo run serve -p 8080` or `cargo run --bin admin serve -p 8080`; "
+                "`cargo run serve --bin gone92` passes the flag on. Ship with `cargo xt dist -p gone33`.\n"
+            ),
+        },
+        (("cargo run --bin admin serve -p 8080", "ok"), ("cargo xt dist -p gone33", "ok")),
+        (
+            "cargo run serve -p 8080",
+            "cargo run --bin admin serve -p 8080",
+            "cargo run serve --bin gone92",
+            "cargo xt dist -p gone33",
+        ),
+    ),
+    Layout(
+        "a go package whose files git ignores",
+        {
+            "go.mod": "module example.com/shop\n\ngo 1.27\n",
+            "main.go": _GO_MAIN,
+            ".gitignore": "*.pb.go\n",
+            "README.md": "Check the generated code with `go vet ./internal/pb/...` and `go build ./internal/pb`.\n",
+        },
+        (("go vet ./internal/pb/...", "skipped"), ("go build ./internal/pb", "skipped")),
+        ("go vet ./internal/pb/...", "go build ./internal/pb"),
+        ignored={"internal/pb/api.pb.go": "package pb\n"},
+    ),
+    Layout(
+        "an ignored generated crate a member glob takes",
+        {
+            "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n',
+            "crates/app/Cargo.toml": _crate("app"),
+            "crates/app/src/main.rs": _MAIN,
+            ".gitignore": "/crates/generated/\n",
+            "README.md": (
+                "Run `cargo run --bin api-dump`, `cargo run -p generated-models` "
+                "and `cargo run --bin generated-models`.\n"
+            ),
+        },
+        (
+            ("cargo run --bin api-dump", "unresolved"),
+            ("cargo run -p generated-models", "unresolved"),
+            ("cargo run --bin generated-models", "unresolved"),
+        ),
+        ("cargo run --bin api-dump", "cargo run -p generated-models", "cargo run --bin generated-models"),
+        ignored={
+            "crates/generated/Cargo.toml": _crate("generated-models", 'default-run = "generated-models"\n'),
+            "crates/generated/src/main.rs": _MAIN,
+            "crates/generated/src/bin/api-dump.rs": _MAIN,
+        },
+    ),
+    Layout(
+        "commands of another repository",
+        {
+            "Cargo.toml": _crate("app"),
+            "src/main.rs": _MAIN,
+            "go.mod": "module example.com/shop\n\ngo 1.27\n",
+            "main.go": _GO_MAIN,
+            "README.md": (
+                "[widgets](https://github.com/acme/widgets): `go run ./cmd/widgetd` and "
+                "`cargo run --bin widgetd`.\n\n"
+                "The upstream runs `go build ./cmd/upstreamd` and `cargo run --example upstreamd`.\n"
+            ),
+        },
+        (
+            ("go run ./cmd/widgetd", "skipped"),
+            ("cargo run --bin widgetd", "unresolved"),
+            ("go build ./cmd/upstreamd", "skipped"),
+            ("cargo run --example upstreamd", "unresolved"),
+        ),
+        (),
     ),
 )
 

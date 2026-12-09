@@ -30,6 +30,9 @@ CARGO_FORMS: list[tuple[str, list[Row]]] = [
     ("cargo run --bin worker", [("cargo", "worker", None, "check")]),
     ("cargo run --bin=worker -- --port 1", [("cargo", "worker", None, "check")]),
     ("cargo r --bin worker", [("cargo", "r", None, "check")]),
+    ("cargo run serve -p 8080", []),
+    ("cargo run --bin admin serve -p 8080", [("cargo", "admin", None, "check")]),
+    ("cargo run serve --bin gone", []),
     ("cargo run --example demo", [("cargo", "demo", None, "check")]),
     ("cargo run -p app", [("cargo", "app", None, "check")]),
     ("cargo run -papp", [("cargo", "app", None, "check")]),
@@ -161,12 +164,12 @@ CARGO = [
     ("cargo run --bin app-admin", "ok"),
     ("cargo run --bin seed", "ok"),
     ("cargo run --bin worker", "not_checked"),
-    ("cargo run --bin gone", "missing"),
-    ("cargo run --bin app_admin", "missing"),
+    ("cargo run --bin gone", "unresolved"),
+    ("cargo run --bin app_admin", "unresolved"),
     ("cargo run --example demo", "ok"),
-    ("cargo run --example nope", "missing"),
+    ("cargo run --example nope", "unresolved"),
     ("cargo run -p worker", "ok"),
-    ("cargo run -p ghost", "missing"),
+    ("cargo run -p ghost", "unresolved"),
     ("cargo run -p app@0.1.0", "ok"),
     ("cargo run -p shared", "ok"),
     ("cargo run --package=xtask -- hello", "ok"),
@@ -174,9 +177,9 @@ CARGO = [
     ("cargo seed", "ok"),
     ("cargo again", "ok"),
     ("cargo demo", "ok"),
-    ("cargo gone", "missing"),
+    ("cargo gone", "unresolved"),
     ("cargo r --bin seed", "ok"),
-    ("cargo r --bin gone", "missing"),
+    ("cargo r --bin gone", "unresolved"),
     ("cargo fmt", "not_checked"),
     ("cargo +nightly run --bin gone", "not_checked"),
     ("cargo --config alias.x=1 run --bin gone", "not_checked"),
@@ -186,24 +189,24 @@ CARGO = [
     ("cargo run -p 'g*'", "not_checked"),
     ("cargo run --bin gone", "not_checked"),
     ("cargo run --bin worker", "ok"),
-    ("cargo run --bin app-admin", "not_checked"),
+    ("cargo run --bin app-admin", "unresolved"),
     ("cargo build -p shared", "ok"),
     ("cargo build -p serde", "not_checked"),
     ("cargo test -p ghost", "not_checked"),
 ]
 GO = [
     ("go run ./cmd/server", "not_checked"),
-    ("go run ./cmd/gone", "missing"),
+    ("go run ./cmd/gone", "unresolved"),
     ("go -C go run ./cmd/server", "ok"),
     ("go run -C go ./cmd/server", "ok"),
-    ("go -C go run ./cmd/gone", "missing"),
+    ("go -C go run ./cmd/gone", "unresolved"),
     ("go -C go test ./...", "ok"),
     ("go -C go build ./cmd/...", "ok"),
-    ("go -C go build ./nope/...", "missing"),
-    ("go -C go test ./nope", "missing"),
+    ("go -C go build ./nope/...", "unresolved"),
+    ("go -C go test ./nope", "unresolved"),
     ("go -C go vet ./internal/store", "ok"),
     ("go -C go run ./cmd/server/main.go", "ok"),
-    ("go -C go run ./cmd/gone/main.go", "missing"),
+    ("go -C go run ./cmd/gone/main.go", "unresolved"),
     ("go -C go run ./empty", "not_checked"),
     ("go -C go run ./plugins/extra/cmd/extra", "ok"),
     ("go -C go tool gen", "ok"),
@@ -235,11 +238,11 @@ def test_every_go_form(report: DocReport) -> None:
 
 def test_a_doc_runs_from_its_own_directory(report: DocReport) -> None:
     assert sorted(_verdicts(report, "crates/worker/README.md")) == [
-        ("cargo run --bin gone", "missing"),
+        ("cargo run --bin gone", "unresolved"),
         ("cargo run --bin worker", "ok"),
     ]
     assert sorted(_verdicts(report, "go/README.md")) == [
-        ("go run ./cmd/gone", "missing"),
+        ("go run ./cmd/gone", "unresolved"),
         ("go run ./cmd/server", "ok"),
         ("go test ./...", "ok"),
     ]
@@ -272,16 +275,22 @@ def test_a_missing_name_says_where_cargo_and_go_looked(report: DocReport) -> Non
     by_text: dict[str, Reference] = {}
     for ref in _commands(report, "README.md") + _commands(report, "docs/go.md"):
         by_text.setdefault(ref.text, ref)
-    assert by_text["cargo run --bin gone"].detail == (
-        "no bin target 'gone' in the packages cargo run searches from the repository root (app)"
+    not_proof = (
+        "; not proof it is gone: cargo may run a target the repository does not show: a generated or ignored"
+        " file, a package outside the repository, or one the doc builds first"
     )
-    assert by_text["cargo run --bin app_admin"].fix == "did you mean cargo run --bin app-admin?"
-    assert by_text["cargo run -p ghost"].detail == "no package 'ghost' in the workspace of Cargo.toml"
+    assert by_text["cargo run --bin gone"].detail == (
+        "no bin target 'gone' in the packages cargo run searches from the repository root (app)" + not_proof
+    )
+    assert by_text["cargo run -p ghost"].detail == "no package 'ghost' in the workspace of Cargo.toml" + not_proof
     assert by_text["cargo gone"].detail == (
         "the alias 'gone' in .cargo/config.toml runs `cargo run --bin gone`: "
-        "no bin target 'gone' in the packages cargo run searches from the repository root (app)"
+        "no bin target 'gone' in the packages cargo run searches from the repository root (app)" + not_proof
     )
-    assert by_text["go run ./cmd/gone"].detail == "no directory go/cmd/gone (from go)"
+    assert by_text["go run ./cmd/gone"].detail == (
+        "no directory go/cmd/gone (from go); not proof it is gone: go may build a package the repository does"
+        " not show: files a generator writes or git ignores, or a module of another repository"
+    )
 
 
 def _cargo_repo(**files: str) -> dict[str, str]:
@@ -301,13 +310,13 @@ def _cargo_repo(**files: str) -> dict[str, str]:
         pytest.param(
             {"vendor/tool/Cargo.toml": '[package]\nname = "tool"\n[[bin]]\npath = "x.rs"\n'},
             "cargo run --bin gone",
-            "vendor/tool/Cargo.toml may define bin targets the docs check cannot name",
+            "the workspace at Cargo.toml does not list vendor/tool as a member, so cargo rejects it",
             id="a target that may have any name",
         ),
         pytest.param(
             {"other/Cargo.toml": '[package]\nname = "ghost"\nversion = "0.1.0"\n'},
             "cargo run -p ghost",
-            "other/Cargo.toml defines ghost, outside the workspace of Cargo.toml",
+            "the workspace at Cargo.toml does not list other as a member, so cargo rejects it",
             id="a package of another workspace",
         ),
     ],
@@ -349,7 +358,7 @@ def test_cargo_build_does_not_make_a_go_directory(tmp_path: Path) -> None:
     }
     assert _verdicts(_report(tmp_path, files), "README.md") == [
         ("go build ./...", "ok"),
-        ("go run ./cmd/gone", "missing"),
+        ("go run ./cmd/gone", "unresolved"),
     ]
 
 
@@ -408,6 +417,15 @@ def test_a_placeholder_the_shell_splits_is_skipped(text: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("text", "name"),
+    [("make gone>log.txt", "gone>log.txt"), ("npm run gone>out.txt", "gone>out.txt"), ("make gone 2>err", "gone")],
+)
+def test_an_attached_redirect_is_read_as_on_main(text: str, name: str) -> None:
+    (mention,) = command_mentions(text)
+    assert (mention.name, mention.verdict) == (name, "check")
+
+
+@pytest.mark.parametrize(
     ("text", "names"),
     [
         ("go vet ./int...", [("./int...", "skipped")]),
@@ -433,7 +451,7 @@ def test_an_absent_target_git_ignores_is_local_only(tmp_path: Path) -> None:
     report = build_report(repo, [], [], [], [], True, doc_config(ALL_DOCS))
     assert sorted(_verdicts(report, "README.md")) == [
         ("cargo run --bin schema", "local_only"),
-        ("cargo run --example gone", "missing"),
+        ("cargo run --example gone", "unresolved"),
     ]
     asked = set().union(*repo.asked)
     assert {"src/bin/schema.rs", "src/bin/schema/main.rs", "examples/gone.rs", "examples/gone/main.rs"} <= asked

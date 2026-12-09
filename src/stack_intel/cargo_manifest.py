@@ -286,7 +286,6 @@ class CargoProject:
         self._manifests: dict[str, Manifest | str] = {}
         self._packages: dict[str, Package | str] = {}
         self._all: list[Package] | str | None = None
-        self._anywhere: dict[tuple[str, str], str | None] = {}
         self._listing: _Listing | None = None
 
     @property
@@ -356,28 +355,6 @@ class CargoProject:
                     return found
                 out.append(found)
         return out
-
-    def target_anywhere(self, kind: str, name: str) -> str | None:
-        """Why the ``kind`` (bin or example) ``name`` may exist after all: a package of the repository
-        defines it, or may."""
-        if (kind, name) not in self._anywhere:
-            self._anywhere[kind, name] = self._target_anywhere(kind, name)
-        return self._anywhere[kind, name]
-
-    def _target_anywhere(self, kind: str, name: str) -> str | None:
-        packages = self.packages()
-        if isinstance(packages, str):
-            return packages
-        for package in packages:
-            possible = package.possible_bins if kind == "bin" else package.possible_examples
-            if possible is None:
-                return (
-                    f"{package.manifest} may define {kind} targets the docs check cannot name: "
-                    "one without a name, or one behind a link or in a submodule"
-                )
-            if name in possible:
-                return f"{package.manifest} defines the {kind} {name!r}, which cargo run does not search from here"
-        return None
 
     def target_paths(self, package: Package, kind: str, name: str) -> list[str]:
         """Where cargo would discover the ``kind`` (bin or example) ``name`` of ``package``."""
