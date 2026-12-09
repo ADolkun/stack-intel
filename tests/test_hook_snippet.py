@@ -141,3 +141,28 @@ def test_a_uv_run_launcher_would_fail_the_guard(tmp_path: Path) -> None:
     uv_dir = str(Path(shutil.which("uv") or "").parent)
     proc = _run("uv run --no-sync stack-intel hook stop", tmp_path, f"{uv_dir}:{SYSTEM_PATH}", tmp_path)
     assert (proc.returncode, proc.stdout, proc.stderr) != (0, "", "")
+
+
+TOOLS_BIN = ("tools", "stack-intel", ".venv", "bin")
+VENV_BIN = (".venv", "bin")
+
+
+@pytest.mark.parametrize(
+    ("installed", "expected"),
+    [((TOOLS_BIN,), "tools"), ((VENV_BIN,), "venv"), ((TOOLS_BIN, VENV_BIN), "tools"), ((), None)],
+    ids=["tools only", "venv only", "both: tools wins", "neither"],
+)
+@pytest.mark.parametrize("line", [line for line in _lines() if '"$b" hook' in line])
+def test_every_guarded_line_prefers_the_tools_project_over_the_root_venv(
+    line: str, installed: tuple[tuple[str, ...], ...], expected: str | None, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    calls = tmp_path / "calls"
+    for parts in installed:
+        label = "tools" if parts == TOOLS_BIN else "venv"
+        _fake(project.joinpath(*parts), f'printf "{label}\\n" >> "{calls}"')
+    proc = _run(line, project, SYSTEM_PATH, tmp_path)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
+    ran = calls.read_text(encoding="utf-8").split() if calls.exists() else []
+    assert ran == ([expected] if expected else [])

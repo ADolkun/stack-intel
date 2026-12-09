@@ -88,3 +88,21 @@ file = "docs/tools.md"
 kind = "path"
 text = "docs/items.md:5"
 reason = "Sample doc_refs output from an example repository."
+
+[[docs.ignore]]
+file = "docs/getting-started.md"
+kind = "path"
+text = ".stack-intel/requirements.txt"
+reason = "Names the version pin an analyzed repository keeps; this repository does not launch stack-intel through a pin."
+
+[[docs.ignore]]
+file = "docs/getting-started.md"
+kind = "path"
+text = ".stack-intel/library-capture.json"
+reason = "Names the library capture file an analyzed repository commits; this repository has no backend to capture."
+
+[[docs.ignore]]
+file = "docs/getting-started.md"
+kind = "path"
+text = "docs/api.md:6"
+reason = "Sample doc-check output from an example repository."
