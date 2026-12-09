@@ -2355,11 +2355,35 @@ def test_a_lock_rewritten_while_it_is_read_is_kept_under_the_bytes_parsed(
     tree = app_routes.WorkTree(repo, visible_files(repo))
     with monkeypatch.context() as patched:
         patched.setattr(app_routes.WorkTree, "ids", rewriting)
-        app_routes.load(repo, backend, tree)
+        assert "changed while it was read" in (app_routes.load(repo, backend, tree).stale or "")
     write(repo, LOCK, unseen)
     assert app_routes.load(repo, backend, tree).stale is None
     relock(repo, fakehost=registry_entry("fakehost", "2.0.1"))
     assert "fakehost 2.0.0 -> 2.0.1" in (app_routes.load(repo, backend, tree).stale or "")
+
+
+def test_a_warm_run_reads_no_byte_of_the_lock(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    committed_capture(repo)
+    reads: list[str] = []
+    for snapshot in (app_routes.WorkTree, app_routes.Index):
+        blob = snapshot.blob
+
+        def counted(self: app_routes.Snapshot, rel: str, blob_id: str, blob: Any = blob) -> bytes:
+            reads.append(rel)
+            return blob(self, rel, blob_id)
+
+        monkeypatch.setattr(snapshot, "blob", counted)
+    read = app_routes.WorkTree.read
+    monkeypatch.setattr(
+        app_routes.WorkTree, "read", lambda self, rels: reads.extend(r for r in rels if r == LOCK) or read(self, rels)
+    )
+    assert is_fresh(repo)
+    code, out, err = run_capture(repo, "--if-stale")
+    assert code == 0 and "is up to date" in out, out + err
+    assert reads == []
+    relock(repo, fakestub=registry_entry("fakestub", "1.1"))
+    assert is_fresh(repo)
+    assert reads == [LOCK, LOCK]
 
 
 def test_a_lock_that_cannot_be_hashed_fails_the_library_capture_check(
@@ -2377,7 +2401,11 @@ def test_a_lock_that_cannot_be_hashed_fails_the_library_capture_check(
     monkeypatch.setattr(runner, "interpreter", lambda *args: PYTHON[-1])
     code, out, err = run_cli("verify", "--repo-root", str(repo), "library-capture")
     assert code != 0
-    assert f"{LOCK} cannot be hashed, so a change to it while the app is imported could not be seen" in out + err
+    assert "ERROR   library-capture  git hash-object could not hash the work tree's inputs" in out + err
+    from stack_intel import capture
+
+    with pytest.raises(capture.CaptureError, match=f"{LOCK} cannot be hashed, so a change to it while the app"):
+        capture._lock_id(repo, LOCK)
 
 
 def test_the_note_groups_the_versions_of_each_distribution() -> None:

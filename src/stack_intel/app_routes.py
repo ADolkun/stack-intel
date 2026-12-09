@@ -480,6 +480,11 @@ class Snapshot:
         """Which of ``rels`` git does not track."""
         return frozenset()
 
+    def blob(self, rel: str, blob: str) -> bytes:
+        """The content of ``rel``, whose blob id ``ids`` gave as ``blob``. Raises ``InputsUnknown`` when it
+        cannot be read, or no longer has that id."""
+        raise NotImplementedError
+
 
 class WorkTree(Snapshot):
     def __init__(self, repo_root: Path, files: AbstractSet[str]) -> None:
@@ -499,6 +504,18 @@ class WorkTree(Snapshot):
             except OSError as exc:
                 raise InputsUnknown(f"{rel} cannot be read ({type(exc).__name__})") from exc
         return found
+
+    def blob(self, rel: str, blob: str) -> bytes:
+        from stack_intel import git_history
+
+        data = self.read([rel]).get(rel)
+        if data is None:
+            raise InputsUnknown(f"{rel} cannot be read (there is no such file)")
+        # Hashed as git hashes the path, its attributes applied, so the id compares with `ids`.
+        code, out = git_history.git_bytes(self.repo_root, "hash-object", f"--path={rel}", "--stdin", stdin=data)
+        if code != 0 or out.decode("ascii", "replace").strip() != blob:
+            raise InputsUnknown(f"{rel} changed while it was read; run again")
+        return data
 
     def untracked(self, rels: Sequence[str]) -> frozenset[str]:
         from stack_intel import git_history
@@ -564,6 +581,15 @@ class Index(Snapshot):
         if lost := [rel for rel in staged if rel not in found]:
             raise InputsUnknown(f"git could not read the staged {lost[0]}")
         return found
+
+    def blob(self, rel: str, blob: str) -> bytes:
+        from stack_intel import git_history
+
+        self._staged([rel])
+        code, out = git_history.git_bytes(self.repo_root, "cat-file", "blob", blob)
+        if code != 0:
+            raise InputsUnknown(f"git could not read the staged {rel}")
+        return out
 
     def differing(self, rels: Iterable[str]) -> frozenset[str]:
         """Which of ``rels``, staged, the work tree holds otherwise: edited or deleted. A change of mode
@@ -643,17 +669,17 @@ def lock_inputs(data: bytes, where: str) -> LockInputs:
     return LockInputs(tuple(sorted(packages)), tuple(members), versions, hashes)
 
 
-def locked(tree: Snapshot, lock: str) -> LockInputs:
-    """``lock_inputs`` of the lock ``lock`` as ``tree`` holds it, kept in the fact store by the blob id of
-    the bytes read, so the row is always the parse of the bytes it is keyed on. Raises ``InputsUnknown``."""
-    data = tree.read([lock]).get(lock)
-    if data is None:
+def locked(tree: Snapshot, lock: str, blob: str | None = None) -> LockInputs:
+    """``lock_inputs`` of the lock ``lock`` as ``tree`` holds it, kept in the fact store by ``blob``, its blob
+    id (``tree.ids``), so a run that finds the row reads no byte of it. Raises ``InputsUnknown``."""
+    if blob is None:
+        blob = tree.ids([lock]).get(lock)
+    if blob is None:
         raise InputsUnknown(f"{lock} cannot be read as a lock (there is no such file)")
-    blob = hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
     store = fact_store.shared(tree.repo_root)
     found = LOCK_INPUTS.load(store, blob)
     if found is None:
-        found = lock_inputs(data, lock)
+        found = lock_inputs(tree.blob(lock, blob), lock)
         LOCK_INPUTS.save(store, blob, found)
     return found
 
@@ -701,7 +727,7 @@ def inputs_digest(
         # A project the import read the metadata of, though its sources no longer make one.
         sources[project] = entry_point_source(project, tree) or EntryPointSource(None, found)
     whole = [rel for source in sources.values() for rel in source.whole]
-    ids = tree.ids([*recorded.files, *whole])
+    ids = tree.ids([*([backend.lock] if backend.lock is not None else []), *recorded.files, *whole])
     if lost := [rel for rel in (*recorded.files, *whole) if rel not in ids]:
         raise InputsUnknown(f"{lost[0]} is listed by git but does not exist")
 
@@ -713,7 +739,7 @@ def inputs_digest(
         parts[f"env:{name}"] = _short_hash(value)
     add("python", python_version)
     if backend.lock is not None:
-        locks = locked(tree, backend.lock)
+        locks = locked(tree, backend.lock, ids.get(backend.lock))
         add("lock", backend.lock)
         add("locked", *locks.names)
         parts["lock"] = backend.lock
@@ -735,7 +761,8 @@ def inputs_digest(
             add("metadata", rel, ids[rel])
     # A module the import did not read counts by its name alone, so the stale reason can say it came or went.
     named = {rel: "name" for rel in modules if rel not in ids}
-    return Inputs(digest.hexdigest(), dict(sorted({**ids, **named}.items())), dict(sorted(parts.items())))
+    read = {rel: blob for rel, blob in ids.items() if rel != backend.lock or rel in recorded.files}
+    return Inputs(digest.hexdigest(), dict(sorted({**read, **named}.items())), dict(sorted(parts.items())))
 
 
 def _short_hash(text: str) -> str:
