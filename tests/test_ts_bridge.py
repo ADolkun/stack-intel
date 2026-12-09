@@ -1086,10 +1086,13 @@ class TestRunningUnderBun:
             ts_bridge.run_helper(self._bun(tmp_path), "facts", {}, timeout_s=3, run=run)
 
 
+# The pid file appears whole or not at all, so a kill mid-write leaves no empty file to misread.
 _SPAWNING_HELPER = """
-import subprocess, sys, time
+import os, subprocess, sys, time
 child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-open(sys.argv[1], "w").write(str(child.pid))
+with open(sys.argv[1] + ".tmp", "w") as pid_file:
+    pid_file.write(str(child.pid))
+os.replace(sys.argv[1] + ".tmp", sys.argv[1])
 time.sleep(120)
 """
 
@@ -1111,6 +1114,10 @@ class TestHelperSession:
         with pytest.raises(ts_bridge.HelperError) as info:
             ts_bridge.run_helper(toolchain, "facts", {}, timeout_s=2)
         assert info.value.step == "timeout"
+        deadline = time.monotonic() + 5
+        while not pid_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert pid_file.exists(), "the helper was stopped before it wrote its child's pid"
         child = int(pid_file.read_text())
         deadline = time.monotonic() + 5
         while alive(child) and time.monotonic() < deadline:
