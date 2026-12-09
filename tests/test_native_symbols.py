@@ -1,5 +1,5 @@
 """Rust and Go read without a compiler (``native_symbols``): the lexers, the words they leave,
-the definitions and what may give a type members no definition shows."""
+the definitions, and what says code the repository does not hold may define names."""
 
 from __future__ import annotations
 
@@ -9,18 +9,19 @@ from pathlib import Path
 import pytest
 
 from stack_intel import fact_store
-from stack_intel.code_words import LOCKFILE_NAMES, code_words, code_words_from_bytes, is_code_file, words_fact
-from stack_intel.fact_store import CodeIdentity, FactStore
-from stack_intel.native_symbols import (
-    EVERY_RUST_TYPE_HAS,
-    OPAQUE,
-    RUST_FACTS,
-    NativeFacts,
-    crate_names,
-    lex,
-    native_facts,
-    native_index,
+from stack_intel.code_words import (
+    GO_READ,
+    LOCKFILE_NAMES,
+    RUST_READ,
+    NativeRead,
+    code_words,
+    code_words_from_bytes,
+    is_code_file,
+    native_read,
+    native_read_from_bytes,
 )
+from stack_intel.fact_store import CodeIdentity, FactStore
+from stack_intel.native_symbols import OPAQUE, NativeFacts, lex, native_facts, native_index
 
 
 def rust_words(source: str) -> frozenset[str]:
@@ -109,8 +110,14 @@ def test_rust_paths_count_as_dotted_text() -> None:
     assert {"config.Settings", "crate.config.Settings", "crate.config"} <= words.dotted
 
 
-def test_rust_and_go_words_are_kept_apart_from_plain_words_in_the_store() -> None:
-    assert len({words_fact("a.rs").extractor, words_fact("a.go").extractor, words_fact("a.toml").extractor}) == 3
+def test_the_cgo_preamble_stays_as_code_and_other_comments_go() -> None:
+    source = (
+        '// before_package\npackage x\n\n/*\n#include <stdio.h>\nint c_helper(void);\n*/\nimport "C"\n// after_import\n'
+    )
+    words = go_words(source)
+    assert {"c_helper", "stdio"} <= words
+    assert not {"before_package", "after_import"} & words
+    assert "c_helper" not in go_words(source.replace('import "C"', 'import "fmt"'))
 
 
 def test_rust_and_go_files_are_code_and_their_lockfiles_are_not() -> None:
@@ -256,49 +263,75 @@ def test_a_name_only_in_a_comment_is_neither_a_word_nor_a_definition() -> None:
     assert not {"ghost", "Phantom"} & rust_words(source)
 
 
-# ── What may give a type members ─────────────────────────────────────────
+# ── Code the repository may not hold ─────────────────────────────────────
 
 
 def index_of(files: dict[str, str], tracked: tuple[str, ...] = ()):
     facts = {rel: native_facts(rel, textwrap.dedent(text)) for rel, text in files.items()}
-    return native_index(facts, crate_names((*files, *tracked)))
+    return native_index(facts, frozenset((*files, *tracked)))
 
 
 @pytest.mark.parametrize(
-    ("source", "open_"),
+    ("source", "unseen"),
     [
-        ("pub struct Plain { a: u8 }\n", False),
-        (
-            '#[derive(Debug, Clone, PartialEq, serde::Serialize)]\n#[serde(rename_all = "camelCase")]\npub struct Plain;\n',
-            False,
-        ),
-        ("#[derive(Builder)]\npub struct Plain;\n", True),
-        ("#[pyclass]\npub struct Plain;\n", True),
-        ('#[cfg_attr(feature = "x", derive(Debug))]\npub struct Plain;\n', True),
-        ("pub struct Plain;\nimpl std::fmt::Display for Plain {}\n", True),
-        ("pub struct Plain;\npub trait Mine { fn mine(&self); }\nimpl Mine for Plain { fn mine(&self) {} }\n", False),
-        ("pub struct Plain;\nimpl<T: Send> Outside for T {}\n", True),
-        ("pub struct Plain;\nmake_things!(Plain);\n", True),
-        ('pub struct Plain;\nprintln!("{:?}", Plain);\n', False),
-        ("pub struct Plain;\nuse other_crate::Plain as _;\n", True),
-        ("pub struct Plain;\nfn f() { let e = std::io::Plain::new(); }\n", True),
-        ("pub struct Option;\n", True),
-        ("pub type Plain = Other;\n", True),
-        ("pub trait Plain: Other {}\n", True),
-        ('pub struct Plain;\ninclude!("gen.rs");\n', True),
+        ("pub struct Plain;\n", False),
+        ("pub struct Plain;\nimpl Plain { getters!(alpha); }\n", True),
+        ("pub trait Api { declare!(); }\n", True),
+        ('tonic::include_proto!("hello");\n', True),
+        ('pub mod pb { tonic::include_proto!("hello"); }\n', True),
+        ('include!(concat!(env!("OUT_DIR"), "/gen.rs"));\n', True),
+        ('fn f() { let x = include!("gen.rs"); }\n', True),
+        ('#[path = "gen/out.rs"]\nmod out;\n', True),
+        ("mod outer { mod inner; }\n", True),
+        ('fn f() { println!("x"); custom!(); vec![1]; }\n', False),
+        ("thread_local! { static X: u8 = 0; }\n", False),
+        ("macro_rules! own { () => { struct Hidden; } }\n", False),
+        ("#[derive(Builder)]\n#[attr_macro]\npub struct Plain;\n", False),
+        ("const N: usize = count!(a b);\n", False),
     ],
 )
-def test_which_rust_types_may_have_members_no_definition_shows(source: str, open_: bool) -> None:
-    index = index_of({"src/lib.rs": source})
-    name = "Option" if "Option" in source else "Plain"
-    assert (name in index.open) is open_
+def test_which_rust_code_may_define_names_no_file_shows(source: str, unseen: bool) -> None:
+    assert native_facts("src/lib.rs", source).unseen is unseen
 
 
-def test_known_derives_and_the_blanket_impls_give_members() -> None:
-    index = index_of({"src/lib.rs": "#[derive(Clone, Default)]\npub struct Plain;\npub mod config;\n"})
-    assert {"clone", "to_owned", "default", *EVERY_RUST_TYPE_HAS} <= index.members("Plain")
-    assert "fmt" not in index.members("Plain")
-    assert index.members("config") == frozenset()
+@pytest.mark.parametrize(
+    ("files", "unseen"),
+    [
+        ({"src/lib.rs": "mod config;\n", "src/config.rs": ""}, False),
+        ({"src/lib.rs": "mod config;\n", "src/config/mod.rs": ""}, False),
+        ({"src/net.rs": "mod header;\n", "src/net/header.rs": ""}, False),
+        ({"src/lib.rs": "mod config;\n"}, True),
+        ({"src/lib.rs": "", "build.rs": "fn main() {}\n"}, True),
+    ],
+)
+def test_a_declared_module_needs_its_file_and_a_build_script_may_write_code(
+    files: dict[str, str], unseen: bool
+) -> None:
+    assert index_of(files).unseen is unseen
+
+
+@pytest.mark.parametrize(
+    ("source", "tracked", "unseen"),
+    [
+        ("package api\n", (), False),
+        ("package api\n\n//go:generate stringer -type=Pill\n", (), True),
+        ("package api\n\n//go:generate stringer -type=Pill -output=pill_string.go\n", (), True),
+        (
+            "package api\n\n//go:generate stringer -type=Pill -output=pill_string.go\n",
+            ("internal/api/pill_string.go",),
+            False,
+        ),
+        (
+            "package api\n\n//go:generate mockgen -destination ../mocks/api.go . Store\n",
+            ("internal/mocks/api.go",),
+            False,
+        ),
+        ('package api\n\nimport "C"\n', (), True),
+        ('package api\n\nimport . "net/http"\n', (), False),
+    ],
+)
+def test_which_go_code_may_define_names_no_file_shows(source: str, tracked: tuple[str, ...], unseen: bool) -> None:
+    assert index_of({"internal/api/api.go": source}, tracked).unseen is unseen
 
 
 @pytest.mark.parametrize(
@@ -319,52 +352,49 @@ def test_known_derives_and_the_blanket_impls_give_members() -> None:
 )
 def test_which_go_types_may_have_members_no_definition_shows(source: str, open_: bool) -> None:
     index = index_of({"internal/api/server.go": "package api\n\n" + source})
-    assert ("Server" in index.open) is open_
+    assert ("Server" in index.go_open) is open_
 
 
-@pytest.mark.parametrize(
-    ("parts", "tier_a"),
-    [
-        (["AppState", "new"], True),
-        (["crate", "AppState", "new"], True),
-        (["server", "AppState", "new"], True),
-        (["crate", "config", "load"], True),
-        (["self", "config", "Settings"], True),
-        (["config", "load"], False),
-        (["config", "AppState", "new"], False),
-        (["std", "process", "abort"], False),
-        (["Gone", "new"], False),
-        (["crate", "AppState"], False),
-        (["io", "Error", "other"], False),
-    ],
-)
-def test_which_rust_paths_fail_when_they_resolve_nowhere(parts: list[str], tier_a: bool) -> None:
+def test_go_packages_by_clause_and_directory_and_names_imported_from_outside() -> None:
     index = index_of(
         {
-            "crates/server/src/main.rs": "mod config;\nmod io;\npub struct AppState;\n",
-            "crates/server/src/config.rs": "pub struct Settings;\n",
-        },
-        ("crates/server/Cargo.toml",),
+            "client.go": "package foo\n",
+            "go-utils/utils.go": "package utils\n",
+            "internal/log/log.go": "package log\n",
+            "cmd/tool/main.go": 'package main\n\nimport (\n\t"log"\n\t"example.com/m/internal/api"\n\tu "example.com/m/go-utils"\n)\n',
+            "internal/api/api.go": "package api\n",
+        }
     )
-    assert index.path_tier_a(parts) is tier_a
+    assert index.go_file_packages["go-utils/utils.go"] == {"utils", "go-utils"}
+    assert index.go_file_packages["client.go"] == {"foo"}
+    assert {"foo", "utils", "log", "api", "main"} <= index.go_packages
+    assert index.go_outside == {"log"}
 
 
-def test_a_module_with_a_glob_of_another_crate_may_hold_any_name() -> None:
-    index = index_of({"src/lib.rs": "mod config;\n", "src/config.rs": "pub use serde_json::*;\n"})
-    assert index.unseen_members("config")
-    closed = index_of({"src/lib.rs": "mod config;\n", "src/config.rs": "pub use crate::other::*;\n"})
-    assert not closed.unseen_members("config")
+def test_a_rust_index_has_no_go_packages() -> None:
+    index = index_of({"src/lib.rs": "pub struct Plain;\n"})
+    assert index.rust_types == {"Plain"}
+    assert index.go_packages == frozenset()
 
 
-# ── The fact store ───────────────────────────────────────────────────────
+# ── One read per file ────────────────────────────────────────────────────
 
 
-def test_facts_round_trip_through_the_store(tmp_path: Path) -> None:
-    source = "#[derive(Clone)]\npub struct A;\nimpl Display for A {}\nmake!(B);\nuse x::*;\n"
-    facts = native_facts("src/lib.rs", source)
-    assert facts != NativeFacts()
-    encoded = fact_store.encoder(NativeFacts)(facts)
-    assert fact_store.decoder(NativeFacts)(encoded) == facts
+def test_words_and_facts_come_from_one_read_and_round_trip_through_the_store(tmp_path: Path) -> None:
+    source = b"// gone\npub struct A;\nimpl A { make!(B); }\nmod missing;\n"
+    read = native_read("src/lib.rs", source.decode())
+    assert "gone" not in read.words.words
+    assert read.facts.unseen and read.facts.modules == ("missing",)
+    assert fact_store.decoder(NativeRead)(fact_store.encoder(NativeRead)(read)) == read
     store = FactStore(tmp_path / "facts.sqlite", identity=CodeIdentity("code", {}), imported={}, python="py")
-    RUST_FACTS.save(store, "digest", facts)
-    assert RUST_FACTS.load(store, "digest") == facts
+    assert native_read_from_bytes("src/lib.rs", source, store=store, digest="d") == read
+    assert RUST_READ.load(store, "d") == read
+    assert GO_READ.load(store, "d") is None
+    words, problems = code_words_from_bytes("src/lib.rs", source, store=store, digest="d")
+    assert (words, problems) == (read.words, [])
+
+
+def test_an_unreadable_file_is_opaque() -> None:
+    assert OPAQUE.unseen and OPAQUE.opaque
+    assert native_facts("src/lib.rs", "/* open") == OPAQUE
+    assert NativeFacts() != OPAQUE

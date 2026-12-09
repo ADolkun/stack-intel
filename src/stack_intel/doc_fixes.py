@@ -22,6 +22,8 @@ from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
 from stack_intel.doc_regions import DEFAULT_STALE_FIX
 from stack_intel.doc_resolvers import NO_DEFINITION, CommandResolver, Draft, ResolutionContext, RouteResolver
 from stack_intel.doc_rules import (
+    ALL_EXTENSIONS,
+    ALL_FILE_NAMES,
     BROKEN_STATUSES,
     PARAM,
     has_glob,
@@ -199,7 +201,7 @@ class FixBuilder:
     def _candidates(self, draft: Draft, path: str) -> list[str]:
         """``path``, and for a ``./`` path every directory the check read it
         from (the doc's own, then the repository root)."""
-        parsed = split_path_token(draft.text) if draft.kind == "path" else None
+        parsed = split_path_token(draft.text, ALL_EXTENSIONS, ALL_FILE_NAMES) if draft.kind == "path" else None
         if parsed is None or not draft.text.lstrip("\"'`([").startswith("./"):
             return [path]
         written = posixpath.normpath(parsed.path)

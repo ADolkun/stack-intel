@@ -201,11 +201,43 @@ def _node_fields(cls: type) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return fields
 
 
+@dataclass(frozen=True)
+class NativeRead:
+    """A Rust or Go file's words and definitions, from one pass of its lexer."""
+
+    words: CodeWords
+    facts: native_symbols.NativeFacts
+
+
+def native_read(rel: str, text: str) -> NativeRead:
+    lexed = native_symbols.lex(rel, text)
+    return NativeRead(_native_words(rel, text, lexed), native_symbols.facts_of(rel, lexed))
+
+
+def native_read_from_bytes(
+    rel: str, data: bytes, *, store: FactStore = NO_STORE, digest: str | None = None
+) -> NativeRead:
+    """``native_read`` on bytes read as UTF-8, kept in ``store`` under ``digest`` like ``code_words_from_bytes``."""
+    fact = RUST_READ if rel.endswith(native_symbols.RUST_SUFFIX) else GO_READ
+    if store is not NO_STORE:
+        digest = digest if digest is not None else bytes_digest(data)
+        stored = fact.load(store, digest)
+        if stored is not None:
+            return stored
+    found = native_read(rel, data.decode("utf-8", "replace"))
+    if store is not NO_STORE and digest is not None:
+        fact.save(store, digest, found)
+    return found
+
+
 def native_words(rel: str, text: str) -> CodeWords:
     """Words of a Rust or Go file with its comments removed; a Rust path
     (``config::Settings``) also counts as the dotted text ``config.Settings``.
     A file the lexer cannot read gives every word of its text."""
-    lexed = native_symbols.lex(rel, text)
+    return _native_words(rel, text, native_symbols.lex(rel, text))
+
+
+def _native_words(rel: str, text: str, lexed: native_symbols.Lexed | None) -> CodeWords:
     if lexed is None:
         return plain_words(text)
     words: set[str] = set()
@@ -314,6 +346,8 @@ def code_words_from_bytes(
     reader has its own rows (``words_fact``), so the same bytes under ``.py``
     and under another suffix never share one, and a result with a problem is
     not kept."""
+    if native_symbols.is_native_file(rel):
+        return native_read_from_bytes(rel, data, store=store, digest=digest).words, []
     fact = words_fact(rel)
     if store is not NO_STORE:
         digest = digest if digest is not None else bytes_digest(data)
@@ -443,17 +477,14 @@ def top_level(tree: ast.Module) -> TopLevel:
 # What `code_words_from_bytes` keeps in a fact store, by the function that read the bytes.
 PYTHON_WORDS = Fact("code_words.python_words", CodeWords)
 PLAIN_WORDS = Fact("code_words.plain_words", CodeWords)
-RUST_WORDS = Fact("code_words.native_words.rust", CodeWords)
-GO_WORDS = Fact("code_words.native_words.go", CodeWords)
+# Rust and Go keep words and definitions in one row, read by one pass of the lexer.
+RUST_READ = Fact("code_words.native_read.rust", NativeRead)
+GO_READ = Fact("code_words.native_read.go", NativeRead)
 
 
 def words_fact(rel: str) -> Fact:
-    """The fact a code file's words are kept under, by the reader that reads it."""
-    if is_python_file(rel):
-        return PYTHON_WORDS
-    if rel.endswith(native_symbols.RUST_SUFFIX):
-        return RUST_WORDS
-    return GO_WORDS if rel.endswith(native_symbols.GO_SUFFIX) else PLAIN_WORDS
+    """The fact a Python or other non-native code file's words are kept under, by the reader that reads it."""
+    return PYTHON_WORDS if is_python_file(rel) else PLAIN_WORDS
 
 
 def package_bindings_from_bytes(rel: str, data: bytes, *, stage: str = STAGE) -> tuple[frozenset[str], list[Problem]]:

@@ -7,6 +7,7 @@ import dataclasses
 import textwrap
 from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 
 from doc_config import doc_config
 from fake_repo_files import repo_files_on_disk
@@ -111,13 +112,19 @@ def report(
     *,
     index: DocIndex | None = None,
     agent_files: frozenset[str] = frozenset(),
+    symlinks: Mapping[str, str] = MappingProxyType({}),
 ) -> DocReport:
-    """The docs check of ``files`` with ``doc`` as ``docs/a.md``, every file tracked, no backend or frontend."""
+    """The docs check of ``files`` with ``doc`` as ``docs/a.md``, every file tracked, no backend or
+    frontend. ``symlinks``: tracked paths that are symbolic links, to the targets given."""
     root = tmp_path / "repo"
     for rel, text in {**files, "docs/a.md": textwrap.dedent(doc).lstrip("\n")}.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
+    for rel, target in symlinks.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(target)
     return (index or DocIndex(root)).report(
         repo_files_on_disk(root),
         [],

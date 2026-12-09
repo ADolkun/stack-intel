@@ -842,8 +842,6 @@ KNOWN_EXTENSIONS = frozenset(
         "proto",
         "css",
         "cfg",
-        "rs",
-        "go",
         "txt",
         "csv",
         "lock",
@@ -865,7 +863,15 @@ KNOWN_FILE_NAMES = frozenset({"Makefile", "GNUmakefile", ".nvmrc", ".node-versio
 # names them for another project.
 RUST_FILE_NAMES = frozenset({"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"})
 GO_FILE_NAMES = frozenset({"go.mod", "go.work", "go.sum"})
-_FILE_NAMES = KNOWN_FILE_NAMES | RUST_FILE_NAMES | GO_FILE_NAMES
+# A project may do without these, so a doc that names one is not wrong when none is tracked.
+OPTIONAL_MANIFESTS = frozenset({"Cargo.lock", "rust-toolchain", "rust-toolchain.toml", "go.work", "go.sum"})
+# File extensions that make a path, like `KNOWN_EXTENSIONS`, only in a repository that tracks
+# code of that language: elsewhere `web/x.go` is an attribute `go` of a module `web/x`.
+RUST_EXTENSIONS = frozenset({"rs"})
+GO_EXTENSIONS = frozenset({"go"})
+# For reading back the text of a path reference, which any repository's sets may have made.
+ALL_EXTENSIONS = KNOWN_EXTENSIONS | RUST_EXTENSIONS | GO_EXTENSIONS
+ALL_FILE_NAMES = KNOWN_FILE_NAMES | RUST_FILE_NAMES | GO_FILE_NAMES
 # `:12`, `:12-30`, `:12–30`, `:12:4`, `#L12`, `#L12-L30`, `#symbol`, `::node`,
 # `::Class.{test_a,test_b}`, each reversed and matched once at the start of the
 # reversed token: an end-anchored pattern tried from every position is quadratic
@@ -938,10 +944,10 @@ class PathToken:
     path: str
 
 
-def has_known_extension(path: str) -> bool:
+def has_known_extension(path: str, extensions: frozenset[str] = KNOWN_EXTENSIONS) -> bool:
     name = path.rstrip("/").rsplit("/", 1)[-1]
     stem, dot, ext = name.rpartition(".")
-    return bool(dot) and bool(stem) and ext.lower() in KNOWN_EXTENSIONS
+    return bool(dot) and bool(stem) and ext.lower() in extensions
 
 
 def _strip_path_suffix(token: str) -> str:
@@ -950,17 +956,19 @@ def _strip_path_suffix(token: str) -> str:
     return token[: len(token) - longest]
 
 
-def split_path_token(token: str) -> PathToken | None:
+def split_path_token(
+    token: str, extensions: frozenset[str] = KNOWN_EXTENSIONS, file_names: frozenset[str] = KNOWN_FILE_NAMES
+) -> PathToken | None:
     """The token as a path candidate, or None when it is not one: a URL, a
     flag, ``~/…``, an absolute ``/…`` (a route or a filesystem path), or text
-    with no ``/``, no known extension and not a ``KNOWN_FILE_NAMES``,
-    ``RUST_FILE_NAMES`` or ``GO_FILE_NAMES`` name."""
+    with no ``/``, none of ``extensions`` and not one of ``file_names``
+    (``ResolutionContext`` adds a language's to those of every repository)."""
     if not token or token.startswith(("-", "~", "/")) or "://" in token or token.startswith(_URL_PREFIXES):
         return None
     path = _strip_path_suffix(token)
     while path.startswith("./"):
         path = path[2:]
-    if not path or ("/" not in path and not has_known_extension(path) and path not in _FILE_NAMES):
+    if not path or ("/" not in path and not has_known_extension(path, extensions) and path not in file_names):
         return None
     return PathToken(token, path)
 
@@ -1008,12 +1016,12 @@ def expand_braces(path: str, limit: int = MAX_BRACE_EXPANSIONS) -> list[str] | N
     return out
 
 
-def path_variants(path: str) -> list[str]:
+def path_variants(path: str, extensions: frozenset[str] = KNOWN_EXTENSIONS) -> list[str]:
     """The path, then the files it may stand for: ``pkg/mod.attr`` →
     ``pkg/mod.py``…; an import specifier without extension → ``x.ts``…"""
     out = [path]
     name = path.rsplit("/", 1)[-1]
-    if not path.endswith("/") and not has_known_extension(path):
+    if not path.endswith("/") and not has_known_extension(path, extensions):
         stem, dot, attr = path.rpartition(".")
         if dot and stem and "/" not in attr and re.fullmatch(r"[A-Za-z_]\w*", attr):
             out.extend(f"{stem}{ext}" for ext in (".py", ".ts", ".tsx", "/__init__.py"))
@@ -1097,8 +1105,7 @@ def symbol_mention(span: str, *, rust_paths: bool = False) -> SymbolMention | No
     """A whole code span that names a symbol: ``Ident(.Ident)*``, optionally
     ``()``, or JSX ``<Comp>``/``<Comp />``. Lowercase or all-caps JSX (``<div>``, ``<ENTRY>``)
     is an HTML tag or a placeholder, and a dotted name ending in a file
-    extension (``config.py``) or a manifest name (``go.mod``) is a file name;
-    neither is a symbol.
+    extension (``config.py``) is a file name; neither is a symbol.
 
     With ``rust_paths`` (the repository tracks Rust), ``Ident(::Ident)+`` and
     a macro ``Ident(::Ident)*!`` are symbols too, the path optionally with
@@ -1119,7 +1126,7 @@ def symbol_mention(span: str, *, rust_paths: bool = False) -> SymbolMention | No
     # A component name is capitalized and not all caps; `<ENTRY>` is a placeholder.
     if jsx and not (last[:1].isupper() and any(ch.islower() for ch in last)):
         return None
-    if ("." in name and name.rsplit(".", 1)[-1].lower() in KNOWN_EXTENSIONS) or name in GO_FILE_NAMES:
+    if "." in name and name.rsplit(".", 1)[-1].lower() in KNOWN_EXTENSIONS:
         return None
     return SymbolMention(text, name, call is not None, jsx)
 

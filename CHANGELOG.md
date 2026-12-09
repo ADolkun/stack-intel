@@ -9,8 +9,9 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 ### Added
 
 - The docs check reads Rust and Go: a name a `.rs` or `.go` file defines or uses passes instead of failing as `symbol not found`, and one left only in a comment does not count. A small lexer per language reads the definitions (Rust items, `impl` and `trait` members, enum variants; Go functions, methods, types, struct fields, `var` and `const`), with no new dependency ([languages](docs/docs-check.md#languages)).
-- In a repository that tracks Rust, `Type::member`, `crate::module::name()` and `name!` are symbol mentions. A path fails only through a repository type or an anchored repository module, and only when the type shows all its members; `std::process::abort()` and a member a derive, a trait from outside or an embedded field may give are never a finding. Elsewhere a `::` path is still no mention.
-- `Cargo.toml`, `Cargo.lock`, `rust-toolchain(.toml)` and `go.mod`, `go.work`, `go.sum` written bare are path-checked in a repository that tracks code of that language.
+- In a repository that tracks Rust, `Type::member`, `crate::module::name()` and `name!` are symbol mentions. One that resolves nowhere is `unresolved`, never a finding: a crate, an outside trait, a derive or a macro may define it. Elsewhere a `::` path is still no mention.
+- A Go `pkg.Name` or `Type.Member` fails only through a package or type of the repository that shows all its members; a name from outside (`http.HandleFunc`, `Request.FormValue`) is `unresolved`. Where a Rust macro, `include!`, a build script or an untracked module file, or Go generated or cgo code may define names the repository does not hold, a CamelCase name no code defines is `unresolved` rather than `missing`.
+- `Cargo.toml`, `Cargo.lock`, `rust-toolchain(.toml)` and `go.mod`, `go.work`, `go.sum` written bare, and `.rs` and `.go` paths, are path-checked in a repository that tracks code of that language. `Cargo.lock`, `rust-toolchain`, `go.work` and `go.sum` are `not_checked` when absent.
 
 ## 0.3.0rc1 - 2026-12-08
 
