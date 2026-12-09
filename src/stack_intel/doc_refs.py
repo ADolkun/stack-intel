@@ -21,6 +21,7 @@ runs on every report.
 
 from __future__ import annotations
 
+import bisect
 import posixpath
 import re
 import sys
@@ -29,7 +30,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -67,8 +68,10 @@ from stack_intel.definition_files import Unreadable, unreadable
 from stack_intel.doc_claims import STRONG_FORMS
 from stack_intel.doc_commands import (
     PACKAGE_MANIFEST,
+    UNKNOWN_DIR,
     CommandMention,
     Creations,
+    FenceDirectories,
     LocalPrograms,
     ProgramWrites,
     command_mentions,
@@ -125,7 +128,7 @@ from stack_intel.git_history import HistoryReader, remote_slugs
 from stack_intel.go_modules import GoFile, go_file_from_bytes
 from stack_intel.just_recipes import JustFile, just_file_from_bytes
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
-from stack_intel.markdown_facts import CodeSpan, DocFacts, Fence, read_doc_facts
+from stack_intel.markdown_facts import CodeSpan, DocFacts, Fence, Heading, read_doc_facts
 from stack_intel.mise_tasks import MiseFile, mise_file_from_bytes
 from stack_intel.native_symbols import (
     NO_NATIVE,
@@ -676,6 +679,16 @@ class DocIndex:
 
 _HISTORY_KINDS = frozenset({"symbol", "path", "route", "command"})
 _CREATING_LEAD_RE = re.compile(r"\b(?:creat|writ|sav|add|mak|generat|touch|scaffold|copy|download|new|nam|call)")
+# Words before a span that say the doc runs what it names (Run `./bootstrap.sh` first.).
+_RUN_CUE_RE = re.compile(
+    r"\b(?:run|runs|running|ran|execut(?:e|es|ed|ing)|invok(?:e|es|ed|ing)|call(?:s|ed|ing)?|sourc(?:e|es|ed|ing))\b",
+    re.IGNORECASE,
+)
+
+
+def _run_cue(span: CodeSpan) -> bool:
+    at = span.sentence.find(f"`{span.text}`")
+    return _RUN_CUE_RE.search(span.sentence[:at] if at >= 0 else span.lead) is not None
 
 
 def _command_mentions(
@@ -683,23 +696,46 @@ def _command_mentions(
 ) -> list[tuple[CommandMention, int, str]]:
     """Every command mention of a doc as ``(mention, line, context)``, read in
     document order so each is told what the doc has created before it, in any
-    section: a tutorial's later step runs what an earlier one made. ``prose``: a code
-    span may be English (``command_mentions``)."""
+    section: a tutorial's later step runs what an earlier one made, and where
+    its earlier fences may have left the reader. ``prose``: a code span may be
+    English (``command_mentions``)."""
     created = Creations(programs)
+    directories = FenceDirectories()
+    heading_lines, section_ends = _section_ends(facts.headings)
     reads: list[tuple[int, CodeSpan | Fence]] = [(span.line, span) for span in facts.code_spans]
     reads.extend((fence.line, fence) for fence in facts.fences if is_shell_fence(fence.info))
     found: list[tuple[CommandMention, int, str]] = []
-    for _, read in sorted(reads, key=lambda item: item[0]):
+    for line, read in sorted(reads, key=lambda item: item[0]):
+        created.reach(line)
         if isinstance(read, Fence):
-            found.extend(
-                (mention, read.content_line + offset, "fence")
-                for offset, mention in fence_command_mentions(read.lines, created, labeled=bool(read.info.split()))
+            mentions = fence_command_mentions(
+                read.lines, created, labeled=bool(read.info.split()), directories=directories
             )
+            found.extend((mention, read.content_line + offset, "fence") for offset, mention in mentions)
             continue
-        found.extend((mention, read.line, read.context) for mention in command_mentions(read.text, created, span=prose))
-        if " " not in read.text and _CREATING_LEAD_RE.search(read.lead):
-            created.add_path(read.text)
+        found.extend(
+            (directories.carry(mention), read.line, read.context)
+            for mention in command_mentions(read.text, created, span=prose)
+        )
+        if " " not in read.text:
+            if _CREATING_LEAD_RE.search(read.lead):
+                created.add_path(read.text)
+            if _run_cue(read):
+                heading = bisect.bisect_right(heading_lines, line) - 1
+                created.add_program_span(read.text, section_ends[heading] if heading >= 0 else None)
     return found
+
+
+def _section_ends(headings: Sequence[Heading]) -> tuple[list[int], list[int | None]]:
+    """The line of each heading, and the line of the next heading of the same or a higher level
+    after it, where its section ends (None: the doc's end)."""
+    ends: list[int | None] = [None] * len(headings)
+    open_: list[int] = []
+    for index, heading in enumerate(headings):
+        while open_ and headings[open_[-1]].level >= heading.level:
+            ends[open_.pop()] = heading.line
+        open_.append(index)
+    return [heading.line for heading in headings], ends
 
 
 Selected = Callable[[int], bool]
@@ -1429,11 +1465,30 @@ class _Run:
                 partial(self.local_programs.runners, directory=posixpath.dirname(doc)),
                 prose=not self.prose_commands,
             )
-            drafts = (
-                self.commands.command(doc, mention, line, context) for mention, line, context in found if selected(line)
-            )
+            drafts = (self._command(doc, mention, line, context) for mention, line, context in found if selected(line))
             out.extend(draft for draft in drafts if draft is not None)
         return out
+
+    def _command(self, doc: str, mention: CommandMention, line: int, context: str) -> Draft | None:
+        """A command's verdict; a failure stays one only when the command also fails from every
+        directory an earlier fence may have left the reader in (``CommandMention.carried``)."""
+        draft = self.commands.command(doc, mention, line, context)
+        if draft is None or draft.status != "missing":
+            return draft
+        lead = "an earlier fence of the doc may leave the reader"
+        doc_dir = posixpath.dirname(doc)
+        for place in mention.carried:
+            if place == UNKNOWN_DIR:
+                detail = f"{lead} in a directory the check cannot follow, or in too many to check from each"
+                return draft.set("not_checked", detail, checked=False)
+            if not any(d in self.repo.dirs for d in (place, posixpath.normpath(posixpath.join(doc_dir, place)))):
+                return draft.set("not_checked", f"{lead} in {place}, which holds no tracked file", checked=False)
+        for place in mention.carried:
+            there = self.commands.command(doc, replace(mention, directory=place, carried=()), line, context)
+            if there is not None and there.status != "missing":
+                detail = f"; from there: {there.detail}" if there.detail else ""
+                return draft.set("not_checked", f"{lead} in {place}{detail}", checked=False)
+        return draft
 
     def _json_drafts(self, doc: str, checks: tuple[str, ...]) -> list[Draft]:
         """The references of an agent JSON file (it is a doc of the report only
