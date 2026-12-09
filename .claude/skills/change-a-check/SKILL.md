@@ -1,0 +1,29 @@
+---
+name: change-a-check
+description: Change what the docs check reports, including a new rule, a wider or narrower one, or a fix for a false or missed finding. Covers the evidence a change needs before it merges.
+---
+
+# Change a docs check rule
+
+The docs check has zero false positives.
+- A wrong finding is a bug.
+- A wrong `ok` is a miss.
+- When the check can't be sure, the verdict is `not_checked`.
+
+Each `not_checked` a change adds costs recall. So a rule is as narrow as its evidence, and the evidence comes before the merge.
+
+1. **Repro.** Build a scratch repository that shows the wrong verdict: `mktemp -d`, `git init`, a `.stack-intel/config.toml`, the files, one commit. Done when the repro is a failing test in the rule's test file.
+2. **Rule and controls.** Write the narrowest rule that fixes the repro, and beside it a control: the nearest input whose true verdict is a finding. Done when every repro passes and every control still fails, each as a test.
+3. **Oracle.** If the rule mirrors a tool, its verdicts must agree with the tool on the same fixtures.
+   - Command runners: `tests/command_oracle.py`.
+   - FastAPI routes: `tests/test_fastapi_routes_oracle.py`.
+   - Done when they agree on every fixture, including the failing ones.
+4. **Audit.** Run `uv run scripts/audit-verdicts.py --base origin/main --head . --corpus <corpus>` over repositories that exercise the rule. `--head .` checks the working tree: a revision is checked out in a temporary worktree, which misses uncommitted changes. Done when it reports no change toward a finding.
+5. **Exposure.** The audit's `became not_checked` line gives what the change turned `not_checked`, and its share of the references of the kinds it touched. The pull request states both.
+6. **Adversarial review.** A reviewer tries to make the rule report a wrong finding.
+   - Each break becomes a test and a fix.
+   - When rounds keep breaking it, narrow the rule, or make the kind awareness only: `ok` or `unresolved`, never a finding. The cargo, go, just and task commands work that way.
+7. **Docs and changelog.**
+   - `docs/docs-check.md` says what the check now reads and what stays a blind spot.
+   - The `## Unreleased` entry says whether a check can now fail where it passed before.
+   - A rule that reads more of the repository has its cost measured on the corpus, and a complexity test with the `scaling` marker (`docs/development.md`).

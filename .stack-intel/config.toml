@@ -106,3 +106,27 @@ file = "docs/getting-started.md"
 kind = "path"
 text = "docs/api.md:6"
 reason = "Sample doc-check output from an example repository."
+
+[[docs.ignore]]
+file = "docs/agents.md"
+kind = "path"
+text = ".claude/settings.json"
+reason = "Names an agent-file location of an analyzed repository; this repository keeps only its skills under .claude."
+
+[[docs.ignore]]
+file = "docs/agents.md"
+kind = "path"
+text = ".claude/settings.local.json"
+reason = "Names an agent-file location of an analyzed repository; this repository keeps only its skills under .claude."
+
+[[docs.ignore]]
+file = "docs/configuration.md"
+kind = "path"
+text = ".claude/rules"
+reason = "Names an agent-file location of an analyzed repository; this repository keeps only its skills under .claude."
+
+[[docs.ignore]]
+file = "docs/getting-started.md"
+kind = "path"
+text = ".claude/settings.json"
+reason = "Names an agent-file location of an analyzed repository; this repository keeps only its skills under .claude."
