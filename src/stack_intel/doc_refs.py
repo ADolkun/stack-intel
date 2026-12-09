@@ -1052,6 +1052,14 @@ class _Run:
             self._remotes = remote_slugs(self.repo.repo_root)
         return self._remotes
 
+    def once_had(self, path: str) -> bool:
+        """The repository has ``path`` (a file or directory) or git history deleted it, or a file under it.
+        Where the history is unknown (cut off, too long, or unreadable) a deleted path is not known."""
+        if path in self.repo.files or path in self.repo.dirs:
+            return True
+        history = self.removed_paths()
+        return history is not None and history.had(path)
+
     def removed_paths(self) -> PathHistory | None:
         """The paths this repository's history deleted, read in one git call on first use. Where the history may
         be missing (a shallow clone, a partial one whose filter may omit trees) git cannot say, and nothing is known."""
@@ -1716,7 +1724,7 @@ class _Run:
                 partial(self.local_programs.runners, directory=posixpath.dirname(doc)),
                 prose=not self.prose_commands,
             )
-            examples = _Examples(doc, facts, self.repo, self.known_path)
+            examples = _Examples(doc, facts, self.repo, self.once_had)
             for mention, line, context in found:
                 if not selected(line):
                     continue

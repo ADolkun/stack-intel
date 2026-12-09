@@ -568,3 +568,20 @@ def test_a_long_run_of_brackets_and_an_unclosed_quote_read_in_linear_time() -> N
     scaling_check.assert_scales_linearly(
         lambda n: "'" + "a b " * n, lambda text: list(doc_resolvers._QUOTED_RE.finditer(text)), 50_000
     )
+
+
+@pytest.mark.parametrize(
+    ("title", "removed", "status"),
+    [("scripts/setup.sh", ["scripts/setup.sh"], "missing"), ("my-app/setup.sh", [], "not_checked")],
+)
+def test_a_block_titled_with_a_file_reads_the_deleted_paths_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, title: str, removed: list[str], status: str
+) -> None:
+    files = {
+        "package.json": '{"scripts": {"setup": "true"}}\n',
+        "docs/a.md": f"```sh [{title}]\nnpm run setp\n```\n",
+    }
+    root = checkout(tmp_path, monkeypatch, files, removed=removed)
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    commands = [(ref.text, ref.status) for ref in report.docs["docs/a.md"].references if ref.kind == "command"]
+    assert commands == [("npm run setp", status)]
