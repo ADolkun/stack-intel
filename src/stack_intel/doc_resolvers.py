@@ -61,7 +61,7 @@ from stack_intel.doc_commands import (
     command_directories,
     name_words,
 )
-from stack_intel.doc_context import other_repository, removal_cue, span_doubt
+from stack_intel.doc_context import other_repository, relatively_imported, removal_cue, span_doubt
 from stack_intel.doc_history import history_context, is_adr
 from stack_intel.doc_report import Reference, RouteRow, SymbolRow
 from stack_intel.doc_rules import (
@@ -136,7 +136,7 @@ from stack_intel.go_modules import BUILT_IN_TOOLS, GoProject, GoReader
 from stack_intel.just_recipes import JUSTFILE_LOWER_NAMES, JustProject, JustReader, Step
 from stack_intel.just_recipes import Unsettled as JustUnsettled
 from stack_intel.make_targets import MAKEFILE_NAMES, MakeTargets, strip_dot_slash
-from stack_intel.markdown_facts import CodeSpan, DocFacts, FileClaim, Link, match_anchor
+from stack_intel.markdown_facts import CodeSpan, DocFacts, Fence, FileClaim, Link, match_anchor
 from stack_intel.mise_tasks import MiseFile, config_file, config_owner, file_task_names, task_dir_entry
 from stack_intel.native_symbols import (
     NATIVE_LANGUAGES,
@@ -162,6 +162,7 @@ _INDEX_NAMES: tuple[str, ...] = ("readme.md", "index.md")
 _GLOB_CHARS = re.compile(r"\[[^\]/\[]+\]|[*?]")
 _CLASS_RE = re.compile(r"\[[^\]/\[]+\]")
 _SAID_REMOVED = "the sentence says it was removed, and git history shows it"
+_IMPORTED = "the sentence imports it relative to a module it does not name"
 _QUOTED_RE = re.compile(r"""(['"])([^'"\n]*)\1""")
 _INNER_SPACE_RE = re.compile(r"\S\s")
 _ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*=\S*")
@@ -862,6 +863,18 @@ class LinkResolver:
 _COMMENT_SPAN = re.compile(r"\s*(?://|#)\s")
 
 
+# The file names protoc and its plugins give their output: a repository that tracks a `.proto` file
+# and no file of such a name builds them rather than committing them.
+_PROTOC_OUTPUTS = (
+    *(".pb.go", ".pb.gw.go", ".pb.validate.go"),
+    *("_pb2.py", "_pb2.pyi", "_pb2_grpc.py"),
+    *(".pb.cc", ".pb.h", ".pbobjc.h", ".pbobjc.m"),
+    *("_pb.js", "_pb.d.ts", "_grpc_pb.js", "_grpc_pb.d.ts", "_pb.ts"),
+    *("_pb.rb", "_services_pb.rb", ".pb.swift", ".grpc.swift"),
+    *(".pb.dart", ".pbenum.dart", ".pbgrpc.dart", ".pbjson.dart"),
+)
+
+
 class PathResolver:
     """Repository paths in a code span, a span with spaces (a command) or a
     fence line. A file inside a skill directory may also name a path relative
@@ -916,7 +929,8 @@ class PathResolver:
                 if draft is None:
                     continue
                 if draft.status in BROKEN_STATUSES:
-                    self._doubt(draft, token, doubt, span)
+                    imported = doubt is None and span is not None and relatively_imported(token, span.sentence)
+                    self._doubt(draft, token, _IMPORTED if imported else doubt, span)
                 out.append(draft)
         return out
 
@@ -1195,6 +1209,8 @@ class PathResolver:
             if found is None:
                 expansion = group[0] if len(group) == 1 else path
                 missed = self._miss(draft, cls, bases, path, expansion, tries)
+                if missed.status == "missing" and (why := self._built_output(expansion)) is not None:
+                    missed.set("not_checked", why, checked=False)
                 # An earlier command may have made the file (a download, a build output).
                 return None if unchecked_before and missed.status == "missing" else missed
             if draft.target == path:
@@ -1355,6 +1371,24 @@ class PathResolver:
             directory == tail or directory.endswith("/" + tail)
             for directory in self.ctx.dirs_by_name.get(posixpath.basename(tail), ())
         )
+
+    def _built_output(self, path: str) -> str | None:
+        """Why the file may be one the build writes: protoc names it so, and the repository tracks a
+        ``.proto`` file but no file of that name."""
+        suffixes = {suffix for suffix in _PROTOC_OUTPUTS if path.endswith(suffix)}
+        protos, outputs = self._protoc_build
+        if not suffixes or not protos or suffixes & outputs:
+            return None
+        suffix = max(suffixes, key=len)
+        return f"the repository tracks .proto files and no {suffix} file, so a protoc build may write it"
+
+    @functools.cached_property
+    def _protoc_build(self) -> tuple[bool, frozenset[str]]:
+        """Whether the repository tracks a ``.proto`` file, and the protoc output names it tracks."""
+        tracked = self.ctx.repo.tracked
+        outputs = [rel for rel in tracked if rel.endswith(_PROTOC_OUTPUTS)]
+        found = {suffix for rel in outputs for suffix in _PROTOC_OUTPUTS if rel.endswith(suffix)}
+        return any(rel.endswith(".proto") for rel in tracked), frozenset(found)
 
     def _may_be_generated(self, shortened: str) -> str | None:
         """Why a shortened path's file may exist once code is generated: a specific rule of a
@@ -2161,6 +2195,15 @@ def _page_stem(path: str) -> str:
     return "" if path == "index" else path.removesuffix("/index")
 
 
+_FENCE_LABEL_RE = re.compile(r"\s*(?://|#)\s*([\w.-]+)\s*")
+
+
+def _fence_label(fence: Fence) -> str | None:
+    """The lower-case word a code block's first line is a comment of, alone: ``// zx``, ``# bash``."""
+    match = _FENCE_LABEL_RE.fullmatch(fence.lines[0]) if fence.lines else None
+    return match.group(1).lower() if match else None
+
+
 class SymbolResolver:
     """Symbol mentions against the symbol index, then what tracked code binds
     and uses: the top-level names of each Python module (``modules``) and the
@@ -2189,6 +2232,7 @@ class SymbolResolver:
         lenient: LenientReader = lambda: NO_LENIENT,
         facts: FactsReader = lambda rel: None,
         remotes: RemotesReader = frozenset,
+        sites: SiteReader = _no_site,
     ) -> None:
         self.ctx = ctx
         self.words = words
@@ -2197,6 +2241,7 @@ class SymbolResolver:
         self.lenient = lenient
         self.facts = facts
         self.remotes = remotes
+        self.sites = sites
         self._declared: dict[str, frozenset[str]] = {}
 
     def symbol(
@@ -2269,11 +2314,51 @@ class SymbolResolver:
         head = mention.parts[0]
         if self._repository_names(mention.parts):
             return draft
-        for where in (doc, *self._linked_docs(doc, span.link)):
+        linked = self._linked_docs(doc, span.link)
+        for where in (doc, *linked):
             if head in self._declared_in(where):
                 owner = "the doc" if where == doc else where
                 return draft.set("not_checked", f"{owner} declares {head} in its own example", checked=False)
+        if span.link is not None and (
+            other := self._shown_as_other(doc, linked, span.link, mention.name, mention.call)
+        ):
+            label, slug = other
+            why = f"the section it links to uses it only in code blocks labelled {label}, which the page links to ({slug})"
+            return draft.set("not_checked", why, checked=False)
         return draft
+
+    def _shown_as_other(
+        self, doc: str, linked: Sequence[str], link: str, name: str, call: bool
+    ) -> tuple[str, str] | None:
+        """``(label, repository)`` when the section the span links to shows ``name`` as another repository's
+        code: a code block of that section uses it, and each one that does opens with a comment that is
+        only the name of a repository the page links to (``// zx`` beside ``[zx](https://github.com/google/zx)``),
+        not one of this repository's remotes."""
+        path, _, fragment = link.partition("#")
+        target = linked[0] if linked else doc if not path else None
+        facts = self.facts(target) if target is not None and fragment else None
+        if facts is None:
+            return None
+        heading = next((h for h in facts.headings if h.slug == unquote(fragment).lower()), None)
+        section = next((s for s in facts.sections if heading is not None and s.start_line == heading.line), None)
+        if section is None:
+            return None
+        others = {
+            slug.rsplit("/", 1)[-1]: slug
+            for found in facts.links
+            if (slug := repository_slug(found.href)) is not None and slug not in self.remotes()
+        }
+        # A call mention is used where the code calls it, not where a comment or a package name spells it.
+        used = re.compile(rf"(?<![\w$.\-]){re.escape(name)}" + (r"\s*\(" if call else r"(?![\w$])"))
+        labels: set[str | None] = set()
+        for fence in facts.fences:
+            if section.start_line < fence.line <= section.end_line:
+                label = _fence_label(fence)
+                if used.search("\n".join(fence.lines[1:] if label else fence.lines)):
+                    labels.add(label)
+        if len(labels) != 1 or (label := labels.pop()) is None or label not in others:
+            return None
+        return label, others[label]
 
     def _repository_names(self, parts: Sequence[str]) -> bool:
         """Whether the repository defines the name or its head, in any language the index reads, or has a
@@ -2314,25 +2399,39 @@ class SymbolResolver:
     def _linked_docs(self, doc: str, link: str | None) -> list[str]:
         """The doc a link reaches: a relative link from the doc's directory, to the file or, as a docs site
         serves it, to the page without its extension or a directory's index; a site-root link
-        (``/reference/configuration/#badgeconfig``) to the one scope doc whose path ends with it."""
+        (``/reference/configuration/#badgeconfig``) to the page the doc's docs site serves there (``doc_sites``),
+        in or out of scope, else to the one scope doc whose path ends with it. A relative link that misses on
+        GitHub also reaches the page the site serves."""
         if not link or is_external_href(link):
             return []
         path = unquote(link.partition("#")[0].split("?", 1)[0])
         if not path:
             return []
         if path.startswith("/"):
+            if served := self._site_page(doc, path):
+                return served
             found = self._scope_pages.get(_page_stem(path.strip("/")), ())
             return list(found) if len(found) == 1 else []
         target = _repo_path(posixpath.join(posixpath.dirname(doc), path))
         if not target:
-            return []
+            return self._site_page(doc, path)
         files = self.ctx.repo.files
         if target in files:
             return [target] if target.lower().endswith(_LINKED_DOC_SUFFIXES) else []
         stem = _page_stem(target)
         candidates = [stem + suffix for suffix in _LINKED_DOC_SUFFIXES]
         candidates += [f"{stem}/{name}{suffix}" for name in ("index", "README") for suffix in _LINKED_DOC_SUFFIXES]
-        return [c for c in candidates if c in files][:1]
+        return [c for c in candidates if c in files][:1] or self._site_page(doc, path)
+
+    def _site_page(self, doc: str, path: str) -> list[str]:
+        site = self.sites(doc)
+        if site is None or not site.modeled:
+            return []
+        try:
+            hit = site.resolve(doc, path, self.ctx.repo.files)
+        except Exception:  # noqa: BLE001 - a link the site's reading cannot follow reaches no page
+            return []
+        return [hit.path] if hit is not None and hit.page else []
 
     @functools.cached_property
     def _javascript(self) -> bool:

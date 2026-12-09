@@ -257,6 +257,13 @@ CUE_FILES = {
             ".github/aw/package.json",
             "generated",
         ),
+        (
+            "When you try to import `./Component.jsx` with `import './Component'`, Vite resolves it.",
+            "./Component.jsx",
+            "imports",
+        ),
+        ("Load `../utils/dep.cjs` through `const dep = require('../utils/dep.cjs')`.", "../utils/dep.cjs", "imports"),
+        ('`./utils/home.ts` loads lazily: `import("./utils/home")`.', "./utils/home.ts", "imports"),
     ],
 )
 def test_a_path_the_sentence_does_not_claim_for_this_repository_is_not_checked(
@@ -277,6 +284,12 @@ def test_a_path_the_sentence_does_not_claim_for_this_repository_is_not_checked(
         ("The file `src/metering/buffered.ts` behaves like this.", "src/metering/buffered.ts"),
         ("If `.github/aw/instructions.md` is wrong, fix it.", ".github/aw/instructions.md"),
         ("It edits `.github/aw/package.json`, which is generated.", ".github/aw/package.json"),
+        # The import names another module, is not relative, or is no import; the path is not relative.
+        ("Import `./Component.jsx` with `import './Widget'`.", "./Component.jsx"),
+        ("Import `./Component.jsx` with `import 'Component'`.", "./Component.jsx"),
+        ("Copy `./Component.jsx` with `cp './Component' out`.", "./Component.jsx"),
+        ("Import `utils/Component.jsx` with `import 'utils/Component'`.", "utils/Component.jsx"),
+        ("Use `import x from 'utils/y.js'` here.", "utils/y.js"),
     ],
 )
 def test_a_path_in_a_sentence_without_a_cue_still_fails(
@@ -289,6 +302,34 @@ def test_a_cue_does_not_excuse_a_path_this_repository_once_had(tmp_path: Path, m
     markdown = "Create a new file in your repository at `.github/workflows/deploy.yml`.\n"
     found = path_status(tmp_path, monkeypatch, markdown, CUE_FILES, removed=[".github/workflows/deploy.yml"])
     assert found == {".github/workflows/deploy.yml": "missing"}
+
+
+# ── A file the build writes ──────────────────────────────────────────────
+
+PROTO_BUILD = {
+    "cmd/main.go": "package main\n",
+    "api/pb/service.proto": 'syntax = "proto3";\n',
+    "Makefile": "proto:\n\tprotoc --go_out=. api/pb/service.proto\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("files", "text", "status"),
+    [
+        (PROTO_BUILD, "api/pb/hello.pb.go", "not_checked"),
+        (PROTO_BUILD, "api/pb/hello_grpc.pb.go", "not_checked"),
+        ({**PROTO_BUILD, "api/py/__init__.py": ""}, "api/py/hello_pb2.py", "not_checked"),
+        # No `.proto` file, a name protoc does not give, or the repository commits protoc's output.
+        ({"cmd/main.go": "package main\n", "api/pb/doc.go": "package pb\n"}, "api/pb/hello.pb.go", "missing"),
+        (PROTO_BUILD, "api/pb/hello.go", "missing"),
+        ({**PROTO_BUILD, "api/pb/service.pb.go": "package pb\n"}, "api/pb/hello.pb.go", "missing"),
+    ],
+)
+def test_a_file_protoc_would_write_is_not_checked_where_the_repository_builds_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: Mapping[str, str], text: str, status: str
+) -> None:
+    markdown = f"The stubs live in `{text}`; run `make proto` first.\n"
+    assert path_status(tmp_path, monkeypatch, markdown, files) == {text: status}
 
 
 # ── A sentence that says the file was removed ────────────────────────────

@@ -9,6 +9,7 @@ a verdict into ``not_checked``: it never fails a reference.
 from __future__ import annotations
 
 import ipaddress
+import posixpath
 import re
 from collections.abc import Callable, Collection, Iterable
 from typing import NamedTuple
@@ -159,6 +160,10 @@ _GENERATOR_FOLLOWERS = frozenset({"by", "from", "using", "with"})
 _LIST_SEPARATORS = (",", "and", "or")
 _WORD_EDGES = "\"',;:()[]"
 _CODE_SPAN_RE = re.compile(r"`[^`]*`")
+# A span that is a JavaScript module import: `import './x'`, `import a from "./x"`, `export * from './x'`,
+# `require('./x')`, `import('./x')`.
+_IMPORT_SPAN_RE = re.compile(r"^\s*(?:import|export)\b|\b(?:require|import)\s*\(")
+_QUOTED_RE = re.compile(r"""['"]([^'"]+)['"]""")
 
 
 def _words(text: str) -> list[str]:
@@ -240,6 +245,21 @@ def span_doubt(text: str, lead: str, trail: str, sentence: str) -> str | None:
     if _READER_PROJECT_RE.search(_CODE_SPAN_RE.sub(" ", sentence)):
         return "the sentence places it in the reader's own project"
     return None
+
+
+def relatively_imported(path: str, sentence: str) -> bool:
+    """A span of the sentence imports ``path`` by a relative specifier (``./x`` or ``../x``), as written or
+    without its extension: ``import `./Component.jsx` with `import './Component'```, or the import span
+    itself. The specifier is relative to the importing module, which the sentence does not name, not to
+    the doc."""
+    if not path.startswith(("./", "../")):
+        return False
+    stem = posixpath.splitext(path)[0]
+    for match in _CODE_SPAN_RE.finditer(sentence):
+        span = match.group(0)[1:-1]
+        if _IMPORT_SPAN_RE.search(span) and any(quoted in (path, stem) for quoted in _QUOTED_RE.findall(span)):
+            return True
+    return False
 
 
 def removal_cue(sentence: str, text: str) -> bool:
