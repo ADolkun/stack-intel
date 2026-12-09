@@ -24,6 +24,7 @@ from urllib.parse import unquote
 
 from stack_intel.agent_globs import MAX_GLOB_LENGTH, path_glob
 from stack_intel.agent_names import NO_NAMES, AgentNames
+from stack_intel.cargo_manifest import CargoProject, CargoReader
 from stack_intel.code_paths import is_under
 from stack_intel.code_words import BUILTIN_WORDS, CodeWords, ModuleBindings, bound_by_module, open_module
 from stack_intel.definition_files import Unreadable
@@ -41,7 +42,15 @@ from stack_intel.doc_claims import (
     sentence_alternatives,
     sentence_doubt,
 )
-from stack_intel.doc_commands import PACKAGE_MANIFEST, PACKAGE_RUNNERS, UNKNOWN_DIR, CommandMention, command_directories
+from stack_intel.doc_commands import (
+    CARGO_BUILT_IN_ALIASES,
+    PACKAGE_MANIFEST,
+    PACKAGE_RUNNERS,
+    UNKNOWN_DIR,
+    CommandMention,
+    cargo_mentions,
+    command_directories,
+)
 from stack_intel.doc_context import other_repository
 from stack_intel.doc_history import history_context, is_adr
 from stack_intel.doc_report import Reference, RouteRow, SymbolRow
@@ -108,6 +117,7 @@ from stack_intel.doc_rules import (
     strict_window,
     symbol_tier,
 )
+from stack_intel.go_modules import BUILT_IN_TOOLS, GoProject, GoReader
 from stack_intel.make_targets import MAKEFILE_NAMES, MakeTargets, strip_dot_slash
 from stack_intel.markdown_facts import CodeSpan, DocFacts, FileClaim, Link, match_anchor
 from stack_intel.mise_tasks import MiseFile, config_file, config_owner, file_task_names, task_dir_entry
@@ -2016,12 +2026,14 @@ _WORKSPACE_GLOB_RE = re.compile(rf"\*|{_WORKSPACE_SEGMENT}(?:/{_WORKSPACE_SEGMEN
 
 
 class _Selection(NamedTuple):
-    """What a bun run selects from one directory: ``ok`` (``detail`` is the
-    package.json defining the script), ``fail`` (``detail`` says why) or
-    ``unknown`` (``detail`` says why not)."""
+    """What a command does run from one directory: ``ok`` (for a bun run,
+    ``detail`` is the package.json defining the script; for cargo and go, it
+    says what defines the name and ``target`` is that file), ``fail``
+    (``detail`` says why) or ``unknown`` (``detail`` says why not)."""
 
     state: Literal["ok", "fail", "unknown"]
     detail: str
+    target: str | None = None
 
 
 @dataclass(frozen=True)
@@ -2117,8 +2129,14 @@ class CommandResolver:
         npmrc: NpmrcReader,
         workspaces: WorkspacesReader,
         pyproject: PyprojectReader,
+        cargo: CargoReader,
+        go: GoReader,
     ) -> None:
         self.ctx = ctx
+        self.cargo = cargo
+        self.go = go
+        self._cargo_project: CargoProject | None = None
+        self._go_project: GoProject | None = None
         self.scripts = scripts
         self.make = make
         self.mise = mise
@@ -2136,6 +2154,10 @@ class CommandResolver:
             return draft.set("skipped", mention.reason, checked=False)
         if mention.verdict == "unchecked":
             return draft.set("not_checked", mention.reason, checked=False)
+        if mention.runner == "cargo":
+            return self._cargo(draft, mention)
+        if mention.runner == "go":
+            return self._go(draft, mention)
         if mention.kind == "file":
             return self._file(draft, mention)
         if mention.runner == "uv":
@@ -2181,6 +2203,15 @@ class CommandResolver:
                 for task, rel in self._owner_tasks(owner, mention.environments).names.items():
                     names.setdefault(task, rel)
             place = next((ctx.mise_configs[d][0] for d in near if ctx.mise_configs.get(d)), None)
+        elif mention.runner == "cargo" and not isinstance(packages := self._cargo_repo().packages(), str):
+            for package in packages:
+                pool = {"bin": package.sure_bins, "example": package.sure_examples}.get(mention.kind, {package.name})
+                for name in sorted(pool):
+                    names.setdefault(name, package.manifest)
+        elif mention.runner == "go" and mention.kind == "path":
+            for directory, files in sorted(ctx.files_by_dir.items()):
+                if directory and any(name.endswith(".go") for name in files):
+                    names.setdefault(f"./{directory}", directory)
         return names, place
 
     def _near(self, doc: str) -> list[str]:
@@ -2809,6 +2840,231 @@ class CommandResolver:
 
     def _has_mise(self, owner: str) -> bool:
         return bool(self.ctx.mise_configs.get(owner) or self.ctx.mise_task_files.get(owner))
+
+    # cargo and go -----------------------------------------------------------
+
+    def _settle(
+        self,
+        draft: Draft,
+        mention: CommandMention,
+        evaluate: Callable[[str], _Selection | None],
+        projects: Iterable[str],
+        none_here: str,
+        fix: Callable[[_Selection], str | None] = lambda _: None,
+    ) -> Draft:
+        """The working-directory rule (review B4) for a runner settled per
+        directory. ``evaluate`` settles the mention run from one directory,
+        None when the runner finds no project there. ``ok`` when a directory
+        the doc may mean runs it; ``not_checked`` when only another project
+        directory (``projects``) does, with ``fix`` saying how to select it, or
+        when a directory cannot be settled; ``missing`` only when every
+        directory with a project fails."""
+        places = self._working_directories(draft.doc, mention)
+        if mention.directory is not None and not places:
+            return draft.set("skipped", f"no directory {mention.directory} in the repository", checked=False)
+        settled = [found for d in places if (found := evaluate(d)) is not None]
+        if (hit := next((found for found in settled if found.state == "ok"), None)) is not None:
+            draft.target = hit.target
+            return draft.set("ok", hit.detail)
+        if mention.directory is None:
+            for directory in sorted(set(projects) - set(places)):
+                found = evaluate(directory)
+                if found is not None and found.state == "ok":
+                    draft.target, draft.fix = found.target, fix(found)
+                    detail = f"{found.detail}, when run from {_where(directory)}; {_NO_DIRECTORY}"
+                    return draft.set("not_checked", detail, checked=False)
+                if found is not None:
+                    settled.append(found)
+        if (unknown := next((found for found in settled if found.state == "unknown"), None)) is not None:
+            return draft.set("not_checked", unknown.detail, checked=False)
+        if not settled:
+            return draft.set("skipped" if mention.directory is not None else "not_checked", none_here, checked=False)
+        return self._unproven(draft, mention, mention.name, settled[0].detail)
+
+    def _cargo_repo(self) -> CargoProject:
+        if self._cargo_project is None:
+            self._cargo_project = CargoProject(self.ctx.repo.tracked, self.cargo)
+        return self._cargo_project
+
+    def _cargo(self, draft: Draft, mention: CommandMention) -> Draft:
+        project = self._cargo_repo()
+        if not project.manifests:
+            return draft.set("not_checked", "the repository has no Cargo.toml", checked=False)
+
+        def run_it(found: _Selection) -> str | None:
+            package = project.package(posixpath.dirname(found.target or ""))
+            if mention.kind not in ("bin", "example") or isinstance(package, str):
+                return None
+            return f"name the package: cargo run -p {package.name} --{mention.kind} {mention.name}"
+
+        return self._settle(
+            draft,
+            mention,
+            lambda cwd: self._cargo_at(project, mention, cwd, ()),
+            {*project.manifests, *project.configs},
+            "no Cargo.toml where the doc runs it",
+            run_it,
+        )
+
+    def _cargo_at(
+        self, project: CargoProject, mention: CommandMention, cwd: str, aliases: tuple[str, ...]
+    ) -> _Selection | None:
+        """What cargo does with ``mention`` run from ``cwd``. ``fail`` only
+        when no package of the repository defines the name, so cargo's
+        not-found error is certain wherever it runs; ``aliases`` are those
+        being expanded."""
+        if mention.kind == "subcommand":
+            return self._cargo_alias(project, mention, cwd, aliases)
+        name, kind = mention.name, mention.kind
+        if kind in ("bin", "example"):
+            packages = project.default_run(cwd)
+            if packages is None or isinstance(packages, str):
+                return None if packages is None else _Selection("unknown", packages)
+            for package in packages:
+                if name in (package.sure_bins if kind == "bin" else package.sure_examples):
+                    detail = f"{'an' if kind == 'example' else 'a'} {kind} target of package {package.name} ({package.manifest})"
+                    return _Selection("ok", detail, package.manifest)
+            if (elsewhere := self._cargo_target_anywhere(project, kind, name)) is not None:
+                return _Selection("unknown", elsewhere)
+            searched = ", ".join(package.name for package in packages) or "none"
+            return _Selection(
+                "fail", f"no {kind} target {name!r} in the packages cargo run searches from {_where(cwd)} ({searched})"
+            )
+        found = project.member_names(cwd)
+        if found is None or isinstance(found, str):
+            return None if found is None else _Selection("unknown", found)
+        workspace, names = found
+        root = project.manifests[workspace.root]
+        if name in names:
+            return _Selection("ok", f"a member of the workspace of {root} ({names[name]})", names[name])
+        if kind == "dependency":
+            if name in project.locked(workspace.root):
+                return _Selection("ok", f"a package {posixpath.join(workspace.root, 'Cargo.lock')} lists", root)
+            return _Selection("unknown", f"-p {name} may name a dependency, which a fresh Cargo.lock lists")
+        packages = project.packages()
+        if isinstance(packages, str):
+            return _Selection("unknown", packages)
+        if (other := next((p for p in packages if p.name == name), None)) is not None:
+            return _Selection("unknown", f"{other.manifest} defines {name}, outside the workspace of {root}")
+        return _Selection("fail", f"no package {name!r} in the workspace of {root}")
+
+    def _cargo_target_anywhere(self, project: CargoProject, kind: str, name: str) -> str | None:
+        """Why a bin or example may exist after all: a package of the repository defines it, or may."""
+        packages = project.packages()
+        if isinstance(packages, str):
+            return packages
+        for package in packages:
+            possible = package.possible_bins if kind == "bin" else package.possible_examples
+            if possible is None:
+                return f"{package.manifest} declares a {kind} target without a name"
+            if name in possible:
+                return f"{package.manifest} defines the {kind} {name!r}, which cargo run does not search from here"
+        return None
+
+    def _cargo_alias(
+        self, project: CargoProject, mention: CommandMention, cwd: str, aliases: tuple[str, ...]
+    ) -> _Selection | None:
+        """``cargo X``: a repository alias (recursively expanded and its expansion
+        checked), else a built-in alias, else a ``cargo-X`` on PATH."""
+        name = mention.name
+        if name in aliases:
+            return _Selection("unknown", f"the alias {name!r} expands into itself, which cargo rejects")
+        alias = project.alias(cwd, name)
+        if isinstance(alias, str):
+            return _Selection("unknown", alias)
+        if alias is None and name not in CARGO_BUILT_IN_ALIASES:
+            return _Selection("unknown", f"cargo runs cargo-{name} from PATH when no alias defines {name}")
+        words = (CARGO_BUILT_IN_ALIASES[name],) if alias is None else alias.words
+        source = f"cargo's alias {name!r}" if alias is None else f"the alias {name!r} in {alias.config}"
+        runs = f"{source} runs `cargo {' '.join(words)}`"
+        if project.manifest_dir(cwd) is None:
+            return None
+        results: list[_Selection] = []
+        for expanded in cargo_mentions([*words, *mention.args], mention.text):
+            if expanded.verdict != "check":
+                return _Selection("unknown", f"{runs}: {expanded.reason}")
+            found = self._cargo_at(project, expanded, cwd, (*aliases, name))
+            if found is None:
+                return None
+            results.append(found)
+        if (failed := next((found for found in results if found.state == "fail"), None)) is not None:
+            return _Selection("fail", f"{runs}: {failed.detail}")
+        if (unknown := next((found for found in results if found.state == "unknown"), None)) is not None:
+            return _Selection("unknown", f"{runs}: {unknown.detail}")
+        return _Selection("ok", runs, alias.config if alias is not None else None)
+
+    def _go_repo(self) -> GoProject:
+        if self._go_project is None:
+            self._go_project = GoProject(self.ctx.repo.tracked, self.go)
+        return self._go_project
+
+    def _go(self, draft: Draft, mention: CommandMention) -> Draft:
+        project = self._go_repo()
+        if not project.mods and not project.works:
+            return draft.set("not_checked", "the repository has no go.mod", checked=False)
+        tried: list[str] = []
+        settled = self._settle(
+            draft,
+            mention,
+            lambda cwd: self._go_at(project, mention, cwd, tried),
+            {*project.mods, *project.works},
+            "no go.mod where the doc runs it",
+        )
+        if settled.status != "missing":
+            return settled
+        return mark_missing(self.ctx, settled, list(dict.fromkeys(tried)), settled.detail or "")
+
+    def _go_at(self, project: GoProject, mention: CommandMention, cwd: str, tried: list[str]) -> _Selection | None:
+        """What go does with a package path or tool run from ``cwd``. ``fail``
+        only when the path is missing and nothing in the repository ends with
+        it, so go's not-found error is certain wherever it runs."""
+        context = project.context(cwd)
+        if context is None or isinstance(context, str):
+            return None if context is None else _Selection("unknown", context)
+        name = mention.name
+        if mention.kind == "tool":
+            tools = project.tools(context)
+            if isinstance(tools, str):
+                return _Selection("unknown", tools)
+            if name in tools:
+                return _Selection("ok", f"a tool directive of {tools[name]}", tools[name])
+            if name in BUILT_IN_TOOLS:
+                return _Selection("ok", f"a tool go {name} provides itself")
+            return _Selection("unknown", f"no tool directive names {name}, and go may build one another way")
+        pattern = name == "..." or name.endswith("/...")
+        is_file = name.endswith(".go")
+        target = _repo_dir(posixpath.join(cwd, name.removesuffix("...").rstrip("/") or "."))
+        if target.startswith(("..", "/")):
+            return _Selection("unknown", f"{name} run from {_where(cwd)} leaves the repository")
+        repo = self.ctx.repo
+        if target in repo.files if is_file else (target == "" or target in repo.dirs):
+            shown = target or "the repository root"
+            if pattern:
+                return _Selection("ok", f"{shown} exists", target)
+            directory = posixpath.dirname(target) if is_file else target
+            if not is_file and not any(n.endswith(".go") for n in self.ctx.files_by_dir.get(directory, ())):
+                return _Selection("unknown", f"{shown} holds no .go file, so go fails another way")
+            owner = project.module_dir(directory)
+            if owner is None or not context.selects(owner):
+                where = f"the module at {_where(owner)}" if owner is not None else "no module"
+                return _Selection("unknown", f"{shown} is in {where}, which go does not select from {_where(cwd)}")
+            return _Selection("ok", f"{shown} exists", target)
+        if (link := next((p for p in _parents(target) if p in repo.files), None)) is not None:
+            return _Selection("unknown", f"{link} is a file, which may be a link to a directory")
+        if context.module is None:
+            return _Selection("unknown", f"{_where(cwd)} is in no module go.work uses")
+        if (found := self._ending_with(name.removesuffix("...").rstrip("/"))) is not None:
+            return _Selection("unknown", f"{found} exists, which the command reaches from another directory")
+        tried.append(target)
+        return _Selection("fail", f"no {'file' if is_file else 'directory'} {target} (from {_where(cwd)})")
+
+    def _ending_with(self, path: str) -> str | None:
+        """A repository path that ``path`` (with its leading ``./`` and ``../`` dropped) ends."""
+        parts = [part for part in posixpath.normpath(path).split("/") if part not in (".", "..")]
+        if not parts:
+            return None
+        rest = "/".join(parts)
+        return next((p for p in self.ctx.by_basename.get(parts[-1], ()) if p == rest or p.endswith("/" + rest)), None)
 
 
 def _at_or_under(directory: str, path: str) -> bool:

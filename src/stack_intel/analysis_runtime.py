@@ -53,6 +53,7 @@ from stack_intel import (
     ts_bridge,
 )
 from stack_intel import include_model as include_models
+from stack_intel.cargo_manifest import CargoProject, cargo_file_from_bytes
 from stack_intel.code_paths import GIT_CREATIONFLAGS as _GIT_CREATIONFLAGS
 from stack_intel.code_paths import GIT_ERRORS as _GIT_ERRORS
 from stack_intel.code_paths import FileStamp, SourceFile, git_environment
@@ -66,7 +67,9 @@ from stack_intel.config import (
     NotConfigured,
     PagesConfig,
 )
+from stack_intel.definition_files import Unreadable, unreadable
 from stack_intel.file_reads import RefusedFile, read_regular_file
+from stack_intel.go_modules import GoProject, go_file_from_bytes
 from stack_intel.repo_files import ProbeLog, RepoFiles, RepoFilesError, one_listing
 from stack_intel.ts_bridge import Toolchain, ToolchainProblem, ToolchainUnavailable
 
@@ -711,6 +714,8 @@ class StatusSnapshot:
     python_version_file: dict[str, str] | None = None
     # The navigation engine (``navigation_status``).
     navigation: dict[str, Any] = field(default_factory=dict)
+    # The repository's Cargo and Go manifests and toolchain pins (``repo_status``); None without either.
+    repo: dict[str, Any] | None = None
 
     @property
     def analysis(self) -> dict[str, Any]:
@@ -2079,6 +2084,23 @@ class AnalysisRuntime:
             sites.extend(nav_ts.spelled_sites(self.repo_root, visible, name, until))
         return tuple(sites)
 
+    def repo_status(self, tracked: Collection[str]) -> dict[str, Any] | None:
+        """The `status` repo block: the Cargo workspace and Go modules with their toolchain pins, read
+        from the tracked files as they are, with no range check. None without either."""
+
+        def reader[T](parse: Callable[[str, bytes], T]) -> Callable[[str], T | Unreadable]:
+            def read(rel: str) -> T | Unreadable:
+                try:
+                    return parse(rel, read_regular_file(self.repo_root / rel, self.repo_root))
+                except OSError as exc:
+                    return unreadable(rel, exc)
+
+            return read
+
+        cargo = CargoProject(tracked, reader(cargo_file_from_bytes)).status()
+        go = GoProject(tracked, reader(go_file_from_bytes)).status()
+        return None if cargo is None and go is None else {"cargo": cargo, "go": go}
+
     def navigation_status(self) -> dict[str, Any]:
         """The `status` navigation block. It reads the installed engine's version and starts no process."""
         from stack_intel import nav_python
@@ -2544,8 +2566,9 @@ class AnalysisRuntime:
             counts[name] = dict(data["summary"])
         return counts, None, errors
 
-    def _revalidate(self, config: Config | None) -> tuple[bool, bool]:
-        """Drop caches whose sources changed; returns (di_fresh, routes_fresh).
+    def _revalidate(self, config: Config | None) -> tuple[bool, bool, RepoFiles | None]:
+        """Drop caches whose sources changed; returns (di_fresh, routes_fresh,
+        the git listing it compared, None when it had none).
 
         A cache and its analyzer state fall together, so status never reports a
         complete run next to a cache that no longer matches the sources. A cache
@@ -2557,9 +2580,11 @@ class AnalysisRuntime:
         """
         backend: _Fingerprint | None = None
         frontend: _Fingerprint | None = None
+        files: RepoFiles | None = None
         if config is not None:
             try:
-                visible = self._repo_files("di_map").files
+                files = self._repo_files("di_map")
+                visible = files.files
                 if config.backend is not None:
                     backend = self._backend_fingerprint("di_map", config, visible)
                 if config.frontend is not None:
@@ -2568,7 +2593,7 @@ class AnalysisRuntime:
                 pass
         di_fresh = self._revalidate_di(backend)
         routes_fresh = self._revalidate_routes(backend, frontend)
-        return di_fresh, routes_fresh
+        return di_fresh, routes_fresh, files
 
     def _revalidate_di(self, backend: _Fingerprint | None) -> bool:
         built = self._model_key
@@ -2610,7 +2635,7 @@ class AnalysisRuntime:
             counts, counts_error, counts_errors = (None, None, {})
             if load_counts and config is not None:
                 counts, counts_error, counts_errors = self._load_counts()
-            di_fresh, routes_fresh = self._revalidate(config)
+            di_fresh, routes_fresh, files = self._revalidate(config)
 
             loaded = [c for c in (self._di, self._routes) if c is not None]
             diagnostics = _dedupe(d for c in loaded for d in c["diagnostics"])
@@ -2680,6 +2705,7 @@ class AnalysisRuntime:
                     "tables": None if config is None else list(config.tables),
                 },
                 navigation=self.navigation_status(),
+                repo=None if files is None else self.repo_status(files.tracked),
             )
 
     def _fastapi_status(self, backend: BackendConfig) -> dict[str, Any]:

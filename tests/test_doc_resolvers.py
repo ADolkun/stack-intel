@@ -204,6 +204,8 @@ def _resolver(
         reader(npmrc, False),
         reader(workspaces, Workspaces(None, None, ())),
         reader(pyproject, frozenset()),
+        lambda rel: Unreadable(rel, "not read here"),
+        lambda rel: Unreadable(rel, "not read here"),
     )
 
 
