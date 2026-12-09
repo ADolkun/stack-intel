@@ -353,13 +353,174 @@ def test_a_site_builds_and_resolves_in_linear_time() -> None:
         "docs/.vitepress/config.ts", b'export default { rewrites: { ":a/README.md": ":a/index.md" } };\n'
     )
 
-    def make(n: int) -> list[str]:
-        return [f"docs/section{i}/README.md" for i in range(n)] + [f"docs/section{i}/page.md" for i in range(n)]
+    def make(n: int) -> tuple[list[str], frozenset[str]]:
+        pages = [f"docs/section{i}/{name}" for i in range(n) for name in ("README.md", "page.md", "logo.png")]
+        paths = sorted([*pages, *(f"src/module{i}.py" for i in range(3 * n))])
+        return paths, frozenset(paths)
 
-    def run(tracked: list[str]) -> None:
-        site = build_site("docs/.vitepress/config.ts", config, tracked, lambda _rel: False)
+    def run(made: tuple[list[str], frozenset[str]]) -> None:
+        paths, files = made
+        site = build_site("docs/.vitepress/config.ts", config, paths, lambda _rel: False)
         assert site is not None
-        for page in tracked:
-            site.resolve(page, "../section0/", tracked)
+        for page in site.route_of:
+            site.resolve(page, "/section0/page", files)
+            site.resolve(page, "/section1/logo.png", files)
 
     scaling_check.assert_scales_linearly(make, run, 2000)
+
+
+# ── Review repros ────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        "export default { rewrites: { 'pkg/:a/:a/index.md': ':a/index.md' } };\n",
+        "export default { rewrites: { 'a/:x.md': ':y/index.md' } };\n",
+        "export default { rewrites: { ':0bad': 'x' } };\n",
+        "export default { rewrites: { 'a': 'b', ...more } };\n",
+        "export default { rewrites: {",
+        "export default { srcDir: '../../..' };\n",
+        "export default { srcDir: '/abs' };\n",
+        "export default { srcDir: '' };\n",
+        "export default { srcExclude: ['[ab].md', '{x,y}/**'] };\n",
+        "export default { srcExclude: patterns };\n",
+        "export default { locales: { ...shared, root: { label: '{' } } };\n",
+        "'unterminated `string\n/* unterminated comment",
+    ],
+)
+def test_no_vitepress_config_text_stops_the_check(tmp_path: Path, config: str) -> None:
+    [(_, status, _)] = _vitepress(tmp_path, "[x](/guide/gone)", config)
+    assert status in ("missing", "not_checked")
+
+
+def test_a_repeated_rewrite_parameter_is_a_doubt(tmp_path: Path) -> None:
+    config = "export default { rewrites: { 'pkg/:a/:a/index.md': ':a/index.md' } };\n"
+    assert _vitepress(tmp_path, "[x](/guide/gone)", config) == [
+        (
+            "/guide/gone",
+            "not_checked",
+            "missing on GitHub and on the site, but a rewrite pattern uses more than :name parameters",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "locales",
+    [
+        "locales: { root: { label: 'English' }, fr: { label: 'Fran\u00e7ais' } }",
+        "locales: [ 'fr' ]",
+        "locales: { root: {}, 'pt-br': { label: '}' }, fr: { lang: \"fr\" }, }",
+        "locales: { root: { label: 'English', } fr: {} }",
+        "locales",
+    ],
+)
+def test_no_starlight_locales_text_stops_the_check(tmp_path: Path, locales: str) -> None:
+    files = {**STARLIGHT, "site/astro.config.mjs": STARLIGHT["site/astro.config.mjs"].replace("title: 'Docs'", locales)}
+    rows = _links(tmp_path, files, "site/src/content/docs/guides/sidebar.md", "# S\n\n[x](/gone/)\n")
+    assert [status for _, status, _ in rows] in (["missing"], ["not_checked"])
+
+
+def _localized(tmp_path: Path, locales: str, body: str) -> list[tuple[str, str, str | None]]:
+    files = {
+        "site/astro.config.mjs": (
+            "import starlight from '@astrojs/starlight';\n"
+            f"export default {{ integrations: [starlight({{ title: 'Docs', {locales} }})] }};\n"
+        ),
+        "site/src/content/docs/index.md": "# Home\n",
+        "site/src/content/docs/intro.md": "# Intro\n\n## Start\n",
+    }
+    return _links(tmp_path, files, "site/src/content/docs/fr/guide.md", f"# Guide\n\n{body}\n")
+
+
+def test_starlight_falls_back_only_from_a_real_locale(tmp_path: Path) -> None:
+    locales = "locales: { root: { label: 'English', lang: 'en' }, fr: { label: 'Fran\u00e7ais' } }"
+    rows = _localized(
+        tmp_path, locales, "[a](/does-not-exist) [b](/nothere/intro) [c](/typo-page#nope) [d](/fr/intro#start)"
+    )
+    assert rows == [
+        ("/does-not-exist", "missing", "does-not-exist does not exist"),
+        ("/fr/intro#start", "ok", None),
+        ("/nothere/intro", "missing", "nothere/intro does not exist"),
+        ("/typo-page#nope", "missing", "typo-page does not exist"),
+    ]
+
+
+def test_starlight_locales_it_cannot_read_are_a_doubt(tmp_path: Path) -> None:
+    rows = _localized(tmp_path, "locales: shared", "[a](/fr/intro) [b](/nothere/intro)")
+    assert rows == [
+        (
+            "/fr/intro",
+            "not_checked",
+            "missing on GitHub and on the site, but the site's locales are not one literal object",
+        ),
+        (
+            "/nothere/intro",
+            "not_checked",
+            "missing on GitHub and on the site, but the site's locales are not one literal object",
+        ),
+    ]
+
+
+def test_starlight_pages_have_a_top_anchor(tmp_path: Path) -> None:
+    rows = _links(tmp_path, STARLIGHT, "site/src/content/docs/guides/sidebar.md", "# S\n\n[x](/guides/pages/#_top)\n")
+    assert rows == [("/guides/pages/#_top", "ok", None)]
+
+
+def test_a_root_docusaurus_config_covers_only_its_content_directories(tmp_path: Path) -> None:
+    files = {
+        "docusaurus.config.js": "module.exports = { presets: [['classic', { docs: { path: 'guides' } }]] };\n",
+        "backend/other.md": "# Other\n",
+    }
+    assert _links(tmp_path, files, "backend/README.md", "# Backend\n\n[a](gone.md) [b](other.md#nope)\n") == [
+        ("gone.md", "missing", "backend/gone.md does not exist"),
+        ("other.md#nope", "anchor_missing", "no heading or id in backend/other.md"),
+    ]
+    for doc in ("docs/intro.md", "guides/intro.md", "src/pages/intro.md"):
+        [(_, status, _)] = _links(tmp_path / doc.replace("/", "-"), files, doc, "# Intro\n\n[a](gone.md)\n")
+        assert status == "not_checked"
+
+
+def test_a_docusaurus_path_it_cannot_read_covers_the_whole_project(tmp_path: Path) -> None:
+    files = {"website/docusaurus.config.js": "module.exports = { docs: { path: DOCS } };\n"}
+    [(_, status, detail)] = _links(tmp_path, files, "website/notes/intro.md", "# Intro\n\n[a](gone.md)\n")
+    assert (status, detail) == ("not_checked", "a path option of the site is not a string literal")
+
+
+def test_mkdocs_and_mdbook_cover_only_their_source_directories(tmp_path: Path) -> None:
+    files = {"mkdocs.yml": "site_name: x\n", "book/book.toml": "[book]\ntitle = 'x'\n"}
+    for doc, status in (
+        ("docs/a.md", "not_checked"),
+        ("backend/README.md", "missing"),
+        ("book/src/a.md", "not_checked"),
+        ("book/README.md", "missing"),
+    ):
+        [(_, found, _)] = _links(tmp_path / doc.replace("/", "-"), files, doc, "# A\n\n[a](gone.md)\n")
+        assert (doc, found) == (doc, status)
+
+
+def test_a_vitepress_src_exclude_removes_its_pages(tmp_path: Path) -> None:
+    config = "export default { srcExclude: ['adr/**', 'README.md'] };\n"
+    rows = _vitepress(tmp_path, "[a](/adr/one) [b](/guide/intro)", config, **{"docs__adr__one.md": "# One\n"})
+    assert rows == [("/adr/one", "missing", "adr/one does not exist"), ("/guide/intro", "ok", None)]
+
+
+def test_a_vitepress_link_to_a_non_asset_file_outside_public_is_missing(tmp_path: Path) -> None:
+    rows = _vitepress(
+        tmp_path,
+        "[a](/files/guide.pdf) [b](/files/diagram.svg) [c](/logo.png)",
+        **{"docs__files__guide.pdf": "pdf", "docs__files__diagram.svg": "<svg/>"},
+    )
+    assert rows == [
+        ("/files/diagram.svg", "ok", None),
+        ("/files/guide.pdf", "missing", "files/guide.pdf does not exist"),
+        ("/logo.png", "ok", None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("html", "anchor"),
+    [("<h1> Spaced</h1>", "-spaced"), ("<h1>\n  Multi-line\n</h1>", "--multi-line")],
+)
+def test_a_raw_html_heading_id_keeps_githubs_leading_whitespace(html: str, anchor: str) -> None:
+    assert anchor in parse_markdown(f"{html}\n\nText.\n").anchors

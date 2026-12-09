@@ -632,7 +632,7 @@ class _Collector:
         self.components = self.components or renders_components(snippet)
         if block:
             # GitHub gives a raw HTML heading the id of its text, numbered with the Markdown headings.
-            self.anchors.update(self.slugger.slug(text.strip()) for text in scan.headings)
+            self.anchors.update(self.slugger.slug(text) for text in scan.headings)
 
     def inline(self, block: Token, context: Context) -> None:
         children = block.children or []

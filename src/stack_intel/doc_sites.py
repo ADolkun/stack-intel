@@ -19,9 +19,11 @@ content), its ``slug`` frontmatter, and Astro's heading ids (github-slugger).
 
 from __future__ import annotations
 
+import bisect
 import posixpath
 import re
-from collections.abc import Callable, Collection, Iterable, Mapping
+import tomllib
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Literal
@@ -70,8 +72,14 @@ class SiteConfig:
     rewrites: tuple[tuple[str, str], ...] = ()
     link_doubt: str | None = None
     anchor_doubt: str | None = None
-    locales: bool = False
+    # Starlight: the locale directories (`root` excluded), and whether a `root` locale holds the default content.
+    locales: frozenset[str] = frozenset()
+    root_locale: bool = False
     default_locale: str | None = None
+    # VitePress `srcExclude` globs, relative to the source root.
+    excluded: tuple[str, ...] = ()
+    # An unmodeled generator's content directories under the source root (`""`: all of it).
+    content: tuple[str, ...] = ("",)
 
 
 NOT_A_SITE = SiteConfig(None)
@@ -130,13 +138,28 @@ def _string_option(code: str, key: str) -> tuple[bool, str | None]:
     return True, values.pop() if len(values) == 1 else None
 
 
-_PARAM = re.compile(r":[A-Za-z_]\w*\*?")
+_PARAM = re.compile(r":([A-Za-z_]\w*)\*?")
 _LITERAL_SEGMENT = re.compile(r"[^:*?+(){}\[\]\\]+")
 
 
-def _modeled_pattern(pattern: str) -> bool:
-    """A rewrite pattern of literal segments and ``:name`` (one segment) or ``:name*`` (any) parameters."""
-    return all(_PARAM.fullmatch(segment) or _LITERAL_SEGMENT.fullmatch(segment) for segment in pattern.split("/"))
+def _pattern_params(pattern: str) -> list[str] | None:
+    """The parameter names of a rewrite pattern of literal segments and ``:name`` (one segment) or
+    ``:name*`` (any) parameters, in order; None for any other pattern."""
+    names: list[str] = []
+    for segment in pattern.split("/"):
+        if (param := _PARAM.fullmatch(segment)) is not None:
+            names.append(param[1])
+        elif not _LITERAL_SEGMENT.fullmatch(segment):
+            return None
+    return names
+
+
+def _modeled_rewrite(source: str, target: str) -> bool:
+    """A rule whose source names each parameter once and whose target names only those."""
+    sources, targets = _pattern_params(source), _pattern_params(target)
+    if sources is None or targets is None:
+        return False
+    return len(set(sources)) == len(sources) and set(targets) <= set(sources)
 
 
 def _rewrites(code: str) -> tuple[tuple[tuple[str, str], ...], str | None]:
@@ -159,9 +182,99 @@ def _rewrites(code: str) -> tuple[tuple[tuple[str, str], ...], str | None]:
         at = pair.end()
     if not re.compile(r"\s*\}").match(code, at):
         return (), unread
-    if not all(_modeled_pattern(source) and _modeled_pattern(target) for source, target in pairs):
+    if not all(_modeled_rewrite(source, target) for source, target in pairs):
         return (), "a rewrite pattern uses more than :name parameters"
     return tuple(pairs), None
+
+
+def _skip(code: str, index: int, end: int) -> int:
+    """The index of the last character of the string literal opening at ``code[index]``."""
+    quote, index = code[index], index + 1
+    while index < end and code[index] != quote:
+        index += 2 if code[index] == "\\" else 1
+    return index
+
+
+def _value_end(code: str, index: int, end: int) -> int:
+    """The index of the ``,`` or closing bracket that ends the value starting at ``index``
+    (``end`` when nothing does before it)."""
+    depth = 0
+    while index < end:
+        char = code[index]
+        if char in "'\"`":
+            index = _skip(code, index, end)
+        elif char in "{[(":
+            depth += 1
+        elif char in "}])":
+            if depth == 0:
+                return index
+            depth -= 1
+        elif char == "," and depth == 0:
+            return index
+        index += 1
+    return end
+
+
+_OBJECT_KEY = re.compile(rf"\s*(?:([A-Za-z_$][\w$]*)|{_STRING})\s*:")
+
+
+def _object_keys(code: str, key: str) -> frozenset[str] | None:
+    """The keys of the one object literal ``key`` is set to (``key: {...}`` or ``key = {...}``), or None
+    when there is not exactly one, or it holds anything but ``key: value`` entries."""
+    openings = [found.end() for found in re.finditer(rf"(?<![\w$.]){key}\s*[:=]\s*\{{", code)]
+    if len(openings) != 1:
+        return None
+    at, keys = openings[0], set()
+    while True:
+        close = _value_end(code, at, len(code))
+        if close < len(code) and code[close] == "}" and not code[at:close].strip():
+            return frozenset(keys)
+        found = _OBJECT_KEY.match(code, at)
+        if found is None:
+            return None
+        keys.add(next(group for group in found.groups() if group is not None))
+        at = _value_end(code, found.end(), len(code))
+        if at == len(code):
+            return None
+        if code[at] == "}":
+            return frozenset(keys)
+        at += 1
+
+
+_STRING_ARRAY = re.compile(rf"\s*:\s*\[((?:\s*{_STRING}\s*,?)*)\s*\]")
+
+
+def _string_array(code: str, key: str) -> tuple[bool, tuple[str, ...] | None]:
+    """``(present, values)``: whether ``key`` occurs, and its values when it is one literal array of strings."""
+    occurrences = list(re.finditer(_KEY.format(re.escape(key)), code))
+    if not occurrences:
+        return False, None
+    found = _STRING_ARRAY.match(code, occurrences[0].end()) if len(occurrences) == 1 else None
+    if found is None:
+        return True, None
+    return True, tuple(a or b for a, b in _STRING_RE.findall(found[1]))
+
+
+_GLOB_SPECIAL = re.compile(r"[\[\]{}()!+@\\]")
+
+
+def glob_pattern(glob: str) -> re.Pattern[str] | None:
+    """A glob of ``**``, ``*`` and ``?`` as a pattern over ``/``-separated paths; None for anything richer."""
+    if _GLOB_SPECIAL.search(glob):
+        return None
+    out: list[str] = []
+    index = 0
+    while index < len(glob):
+        if glob.startswith("**/", index):
+            out.append("(?:.*/)?")
+            index += 3
+        elif glob.startswith("**", index):
+            out.append(".*")
+            index += 2
+        else:
+            out.append({"*": "[^/]*", "?": "[^/]"}.get(glob[index], re.escape(glob[index])))
+            index += 1
+    return re.compile("".join(out))
 
 
 def _vitepress_config(text: str) -> SiteConfig:
@@ -173,6 +286,10 @@ def _vitepress_config(text: str) -> SiteConfig:
         link_doubt = "the site's srcDir is not a string literal"
     elif _sets(code, "extends"):
         link_doubt = "the site's config extends another config"
+    exclude_present, excluded = _string_array(code, "srcExclude")
+    if exclude_present and (excluded is None or any(glob_pattern(glob) is None for glob in excluded)):
+        link_doubt = link_doubt or "the site's srcExclude is not a literal of plain globs"
+        excluded = None
     anchor_doubt = None
     if _sets(code, "slugify", "anchor"):
         anchor_doubt = "the site configures its heading anchors"
@@ -185,6 +302,7 @@ def _vitepress_config(text: str) -> SiteConfig:
         rewrites,
         link_doubt,
         anchor_doubt,
+        excluded=excluded or (),
     )
 
 
@@ -206,22 +324,57 @@ def _starlight_config(text: str) -> SiteConfig:
         anchor_doubt = "the site adds Markdown plugins, which may set heading ids"
     base = posixpath.normpath(src_dir) if src_dir is not None else "src"
     _, default_locale = _string_option(code, "defaultLocale")
+    locales: frozenset[str] = frozenset()
+    if re.search(_KEY.format("locales"), code):
+        keys = _object_keys(code, "locales")
+        if keys is None:
+            link_doubt = link_doubt or "the site's locales are not one literal object"
+        else:
+            locales = keys
     return SiteConfig(
         "starlight",
         None if present and src_dir is None else posixpath.normpath(posixpath.join(base, "content/docs")),
         link_doubt=link_doubt,
         anchor_doubt=anchor_doubt,
-        locales=bool(re.search(_KEY.format("locales"), code)),
+        locales=locales - {"root"},
+        root_locale="root" in locales,
         default_locale=default_locale,
     )
 
 
-def _setting(text: str, pattern: str, default: str) -> str | None:
-    found = re.search(pattern, text, re.MULTILINE)
-    if found is None:
-        return default
-    value = next((group for group in found.groups() if group is not None), "")
-    return posixpath.normpath(value) if value else None
+_MKDOCS_DIR = re.compile(rf"^docs_dir[ \t]*:[ \t]*(?:{_STRING}|([\w./-]+))[ \t]*(?:#.*)?$", re.MULTILINE)
+_DOCUSAURUS_CONTENT = ("docs", "blog", "src/pages", "versioned_docs")
+
+
+def _mkdocs_config(text: str) -> SiteConfig:
+    if not re.search(r"^docs_dir\b", text, re.MULTILINE):
+        return SiteConfig("mkdocs", "docs")
+    found = _MKDOCS_DIR.search(text)
+    value = next((group for group in found.groups() if group), None) if found is not None else None
+    return SiteConfig("mkdocs", value, link_doubt=None if value else "the site's docs_dir is not a literal")
+
+
+def _mdbook_config(text: str) -> SiteConfig:
+    try:
+        book = tomllib.loads(text).get("book", {})
+    except tomllib.TOMLDecodeError:
+        return SiteConfig("mdbook", None, link_doubt="book.toml could not be parsed")
+    source = book.get("src", "src") if isinstance(book, dict) else None
+    if not isinstance(source, str) or not source:
+        return SiteConfig("mdbook", None, link_doubt="the book's src is not a string")
+    return SiteConfig("mdbook", source)
+
+
+def _docusaurus_config(text: str) -> SiteConfig:
+    """Docusaurus serves the content directories, which ``path`` options of its plugins may add to."""
+    code = _strip_js_comments(text)
+    content = list(_DOCUSAURUS_CONTENT)
+    for found in re.finditer(_KEY.format("path"), code):
+        literal = re.compile(rf"\s*:\s*{_STRING}").match(code, found.end())
+        if literal is None:
+            return SiteConfig("docusaurus", link_doubt="a path option of the site is not a string literal")
+        content.append(literal[1] if literal[1] is not None else literal[2])
+    return SiteConfig("docusaurus", content=tuple(posixpath.normpath(path) for path in content))
 
 
 def parse_site_config(rel: str, data: bytes) -> SiteConfig:
@@ -233,15 +386,20 @@ def parse_site_config(rel: str, data: bytes) -> SiteConfig:
     if generator is None:
         return _starlight_config(text)
     if generator == "mkdocs":
-        return SiteConfig("mkdocs", _setting(text, rf"^docs_dir:\s*{_STRING}?\s*([^\s#'\"]+)?", "docs"))
+        return _mkdocs_config(text)
     if generator == "mdbook":
-        return SiteConfig("mdbook", _setting(text, rf"^src\s*=\s*{_STRING}", "src"))
-    # Docusaurus serves its docs, blog and pages from subdirectories, VuePress the directory of `.vuepress`.
+        return _mdbook_config(text)
+    if generator == "docusaurus":
+        return _docusaurus_config(text)
+    # VuePress renders the directory that holds `.vuepress`.
     return SiteConfig(generator)
 
 
 # ── A site ───────────────────────────────────────────────────────────────
 
+
+# Starlight's default PageTitle gives every page's h1 `id="_top"` (`PAGE_TITLE_ID`), its skip link's target.
+STARLIGHT_ANCHORS = frozenset({"_top"})
 
 _VITEPRESS_PAGES = (".md",)
 _STARLIGHT_PAGES = (".md", ".mdx", ".mdoc")
@@ -299,7 +457,8 @@ class SiteHit:
 class Site:
     """One docs site. ``root`` is its source root, ``public`` its public
     directory. ``routes`` maps each page's route (VitePress: its path after
-    ``rewrites``; Starlight: its slug) to the page, ``route_of`` the reverse."""
+    ``rewrites``; Starlight: its slug) to the page, ``route_of`` the reverse.
+    ``content``: the directories under ``root`` an unmodeled generator renders."""
 
     generator: Generator
     config: str
@@ -309,8 +468,9 @@ class Site:
     route_of: Mapping[str, str] = field(default_factory=dict)
     link_doubt: str | None = None
     anchor_doubt: str | None = None
-    locales: bool = False
-    default_locale: str | None = None
+    locales: frozenset[str] = frozenset()
+    default_locales: tuple[str, ...] = ()
+    content: tuple[str, ...] = ("",)
     # False when the config hides where the pages are (a computed srcDir).
     readable: bool = True
 
@@ -323,13 +483,13 @@ class Site:
         return self.generator in ("vitepress", "starlight") and self.readable
 
     def renders(self, doc: str) -> bool:
-        """Whether ``doc`` is one of this site's pages (a modeled site) or under its source root (any other)."""
+        """Whether ``doc`` is one of this site's pages (a modeled site) or in its content directories (any other)."""
         if self.modeled:
             return doc in self.route_of
         rel = _under(doc, self.root)
-        if rel is None:
+        if rel is None or (self.generator == "docusaurus" and "/" not in rel):
             return False
-        return "/" in rel if self.generator == "docusaurus" else True
+        return any(not directory or rel.startswith(directory + "/") for directory in self.content)
 
     def resolve(self, doc: str, path: str, files: Collection[str]) -> SiteHit | None:
         """Where the link ``path`` (decoded, without query and fragment) on page ``doc`` lands, or None."""
@@ -349,7 +509,12 @@ class Site:
         if rel is None:
             return None
         if absolute and rel:
-            for asset in (posixpath.join(self.public or "", rel), posixpath.join(self.root, rel)):
+            # Vite bundles images, media and fonts from anywhere under the source root; any other
+            # linked file is served only from `public/`.
+            assets = [posixpath.join(self.public or "", rel)]
+            if rel.lower().endswith(_BUNDLED_ASSETS):
+                assets.append(posixpath.join(self.root, rel))
+            for asset in assets:
                 if asset in files and not asset.endswith(_VITEPRESS_PAGES):
                     return SiteHit(asset, page=False)
         directory = path.endswith("/") or not rel
@@ -381,30 +546,52 @@ class Site:
                 continue
             slug = rel.strip("/").removesuffix("/index").removesuffix(".html")
             page = self.routes.get("" if slug == "index" else slug)
-            if page is None and self.locales:
+            if page is None:
                 page = self._fallback(slug)
             if page is not None:
                 return SiteHit(page, page=True)
         return None
 
     def _fallback(self, slug: str) -> str | None:
-        """The default locale's page Starlight shows for a page a locale has not translated."""
+        """The default locale's page Starlight shows where a locale has not translated one."""
         locale, _, rest = slug.partition("/")
-        if not locale:
+        if locale not in self.locales:
             return None
-        for default in ("", self.default_locale):
-            if default is not None:
-                page = self.routes.get(posixpath.join(default, rest).strip("/"))
-                if page is not None:
-                    return page
+        for default in self.default_locales:
+            page = self.routes.get(posixpath.join(default, rest).strip("/"))
+            if page is not None:
+                return page
         return None
 
 
+# Vite's known asset types: images, media and fonts.
+_BUNDLED_ASSETS = tuple(
+    f".{extension}"
+    for extension in (
+        *("apng", "bmp", "png", "jpg", "jpeg", "jfif", "pjpeg", "pjp", "gif", "svg", "ico", "webp", "avif"),
+        *("cur", "jxl", "mp4", "webm", "ogg", "mp3", "wav", "flac", "aac", "opus", "mov", "m4a", "vtt"),
+        *("woff", "woff2", "eot", "ttf", "otf"),
+    )
+)
+
+
+def _range(paths: Sequence[str], root: str) -> Sequence[str]:
+    """The paths under the directory ``root`` of the sorted ``paths``."""
+    if not root:
+        return paths
+    prefix = root + "/"
+    return paths[bisect.bisect_left(paths, prefix) : bisect.bisect_left(paths, root + "0")]
+
+
+def _inside(path: str) -> bool:
+    return path != ".." and not path.startswith("../") and not path.startswith("/")
+
+
 def build_site(
-    config_rel: str, config: SiteConfig, tracked: Collection[str], front_slug: Callable[[str], bool | Unreadable]
+    config_rel: str, config: SiteConfig, paths: Sequence[str], front_slug: Callable[[str], bool | Unreadable]
 ) -> Site | None:
-    """The site ``config_rel`` declares over the tracked files. ``front_slug`` says whether a Starlight
-    page sets its own ``slug`` in its frontmatter."""
+    """The site ``config_rel`` declares over the sorted tracked ``paths``. ``front_slug`` says whether
+    a Starlight page sets its own ``slug`` in its frontmatter."""
     generator = config.generator
     if generator is None:
         return None
@@ -412,18 +599,20 @@ def build_site(
         project = posixpath.dirname(posixpath.dirname(config_rel))
     else:
         project = posixpath.dirname(config_rel)
-    if config.source is None:
-        return Site(generator, config_rel, project, link_doubt=config.link_doubt, readable=False)
     root = posixpath.normpath(posixpath.join(project, config.source)) if config.source else project
     root = "" if root == "." else root
+    if config.source is None or not _inside(root):
+        doubt = config.link_doubt or "the site's source directory is outside the repository"
+        return Site(generator, config_rel, project, link_doubt=doubt, readable=False)
     if generator not in ("vitepress", "starlight"):
-        return Site(generator, config_rel, root)
+        return Site(generator, config_rel, root, link_doubt=config.link_doubt, content=config.content)
     suffixes = _VITEPRESS_PAGES if generator == "vitepress" else _STARLIGHT_PAGES
     public = posixpath.join(root if generator == "vitepress" else project, "public").lstrip("/")
     rules = [(_compile_rewrite(source), target) for source, target in config.rewrites]
+    excluded = [pattern for glob in config.excluded if (pattern := glob_pattern(glob)) is not None]
     routes: dict[str, str] = {}
     link_doubt = config.link_doubt
-    for path in sorted(tracked):
+    for path in _range(paths, root):
         rel = _under(path, root)
         if rel is None or not rel.endswith(suffixes):
             continue
@@ -431,6 +620,8 @@ def build_site(
         if any(segment.startswith(".") or segment == "node_modules" for segment in segments[:-1]):
             continue
         if generator == "vitepress" and (segments[0] == "public" and len(segments) > 1):
+            continue
+        if any(pattern.fullmatch(rel) for pattern in excluded):
             continue
         if "[" in segments[-1]:
             link_doubt = link_doubt or "the site has dynamic routes"
@@ -440,6 +631,11 @@ def build_site(
             if link_doubt is None and front_slug(path) is not False:
                 link_doubt = f"{path} sets its own slug"
             routes.setdefault(_starlight_slug(rel), path)
+    defaults = ("",) if config.root_locale else ()
+    if config.default_locale is not None:
+        defaults = (*defaults, config.default_locale)
+    if config.locales and not defaults:
+        link_doubt = link_doubt or "the site's default locale is not a literal"
     return Site(
         generator,
         config_rel,
@@ -450,7 +646,7 @@ def build_site(
         link_doubt,
         config.anchor_doubt,
         config.locales,
-        config.default_locale,
+        defaults,
     )
 
 

@@ -878,6 +878,7 @@ class _Run:
         self._bodies: dict[tuple[str, tuple[str, ...]], str | doc_regions.Unavailable] = {}
         self._generate_sources: doc_generate.Sources | None = None
         self._sites: tuple[Site, ...] | None = None
+        self._site_of: dict[str, Site | None] = {}
         self.region_bodies: dict[tuple[str, str, tuple[str, ...], int], str | doc_regions.Unavailable] = {}
         self.links = LinkResolver(self.ctx, self.facts, self.site_of)
         self.paths = PathResolver(self.ctx, self.remotes, self.known_path)
@@ -993,15 +994,18 @@ class _Run:
         """The docs site that renders ``doc``; the sites' config files are read on the first call."""
         if self._sites is None:
             sites = []
-            for rel in site_config_files(self.repo.tracked):
+            paths = sorted(self.repo.tracked)
+            for rel in site_config_files(paths):
                 config = self._definition(rel, self.index.site_config)
                 if isinstance(config, Unreadable):
                     continue
-                site = build_site(rel, config, self.repo.tracked, partial(self._definition, read=self.index.front_slug))
+                site = build_site(rel, config, paths, partial(self._definition, read=self.index.front_slug))
                 if site is not None:
                     sites.append(site)
             self._sites = tuple(sites)
-        return site_of(self._sites, doc)
+        if doc not in self._site_of:
+            self._site_of[doc] = site_of(self._sites, doc)
+        return self._site_of[doc]
 
     def code_files(self) -> list[str]:
         """Every tracked code file except the consumer's config

@@ -120,7 +120,7 @@ from stack_intel.doc_rules import (
     strict_window,
     symbol_tier,
 )
-from stack_intel.doc_sites import Site, SiteHit
+from stack_intel.doc_sites import STARLIGHT_ANCHORS, Site, SiteHit
 from stack_intel.go_modules import BUILT_IN_TOOLS, GoProject, GoReader
 from stack_intel.just_recipes import JUSTFILE_LOWER_NAMES, JustProject, JustReader, Step
 from stack_intel.just_recipes import Unsettled as JustUnsettled
@@ -683,9 +683,8 @@ class LinkResolver:
         facts = self.facts(hit.path)
         if facts is None:
             return draft.set("not_checked", f"{hit.path} could not be read", checked=False)
-        if match_anchor(fragment, facts.anchors) or (
-            site.generator == "vitepress" and match_anchor(fragment, facts.vitepress_anchors)
-        ):
+        site_anchors = facts.vitepress_anchors if site.generator == "vitepress" else STARLIGHT_ANCHORS
+        if match_anchor(fragment, facts.anchors) or match_anchor(fragment, site_anchors):
             return draft
         if site.anchor_doubt is not None:
             return draft.set("not_checked", f"no heading or id in {hit.path}, but {site.anchor_doubt}", checked=False)
