@@ -98,9 +98,11 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 # A run's own alarm ends it `ceil(GIVE_UP_S) + 2` s after the fork, too close to the deadline for a wall-clock
 # bound to tell the two apart on a loaded runner. Pushed `ALARM_PUSHED_S` later, the alarm is out of reach of
-# `LATE_S`, so a run that only the alarm ends fails the bound by seconds rather than by scheduling noise.
+# `LATE_S`, so a run that only the alarm ends fails the bound by seconds rather than by scheduling noise. In the
+# hung-git tests git's own timeout (`git_history._GIT_TIMEOUT_S`, 10 s) ends such a run first, so their bounds
+# must stay under it too.
 ALARM_PUSHED_S = 10
-PUSH_ALARM = f"import signal; alarm = signal.alarm; signal.alarm = lambda s: alarm(s + {ALARM_PUSHED_S}); "
+PUSH_ALARM = f"import signal; alarm = signal.alarm; signal.alarm = lambda s: alarm(s and s + {ALARM_PUSHED_S}); "
 LATE_S = 3.0
 
 
