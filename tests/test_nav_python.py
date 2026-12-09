@@ -29,7 +29,7 @@ from fixture_repo import hermetic_git
 from mcp.types import CallToolResult
 from nav_fixture import fake_engine
 
-from stack_intel import cli, lsp_session, nav, nav_python, presenters, queries
+from stack_intel import cli, lsp_session, nav, nav_python, presenters, queries, tool_answers
 from stack_intel import server as mcp_server
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile
@@ -1100,7 +1100,7 @@ def test_the_pin_and_the_tested_version_agree() -> None:
 
 @pytest.fixture
 def served(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setattr(mcp_server, "runtime", AnalysisRuntime(repo, ConfigFile.locate(repo), []))
+    monkeypatch.setattr(tool_answers, "runtime", AnalysisRuntime(repo, ConfigFile.locate(repo), []))
     return repo
 
 

@@ -30,7 +30,7 @@ import pytest
 import test_verify
 from fixture_repo import hermetic_git
 
-from stack_intel import app_routes, cli, library_capture, runner, toolchain_pins
+from stack_intel import app_routes, cli, library_capture, runner, tool_answers, toolchain_pins
 from stack_intel import server as mcp_server
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile, load_config
@@ -464,7 +464,7 @@ def test_a_static_files_mount_at_the_root_leaves_get_and_head_mentions_unchecked
     mentions = ["POST /api/nope", "DELETE /api/nope", "WebSocket /ws/nope", "GET /api/nope", "HEAD /about"]
     write(repo, "docs/guide.md", GUIDE + "".join(f"- `{text}` and `GET /favicon.ico`.\n" for text in mentions))
     capture_and_commit(repo)
-    assert captured(repo)["mounts"] == [{"path": "", "app": "StaticFiles"}]
+    assert captured(repo)["mounts"] == [{"path": "", "app": "StaticFiles", "static_files": True}]
     verdicts = route_verdicts(repo)
     detail = (
         "the StaticFiles mount at / serves any file in its directory to GET and HEAD, and its files are not checked"
@@ -474,6 +474,57 @@ def test_a_static_files_mount_at_the_root_leaves_get_and_head_mentions_unchecked
     for text in ("POST /api/nope", "DELETE /api/nope", "WebSocket /ws/nope"):
         assert verdicts[text][0] == "missing", text
     assert verdicts["GET /api/items"][0] == "ok"
+
+
+STATIC_SUBCLASS_SERVER = """\
+import fakehost
+from starlette.responses import PlainTextResponse
+from starlette.staticfiles import StaticFiles
+
+from pkg.api import router
+
+HERE = __file__.rsplit("/", 1)[0]
+
+
+class Gateway(StaticFiles):
+    async def get_response(self, path, scope):
+        if scope["method"] == "POST":
+            return PlainTextResponse("accepted")
+        return await super().get_response(path, scope)
+
+
+class Kept(StaticFiles):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+
+
+def create_app():
+    app = fakehost.AppHost([router]).build_app()
+    app.mount("/plain/files", Gateway(directory=HERE))
+    app.mount("/plain/kept", Kept(directory=HERE))
+    app.mount("/plain", StaticFiles(directory=HERE))
+    return app
+"""
+
+
+def test_a_static_files_subclass_is_static_files_only_while_it_keeps_call_and_get_response(repo: Path) -> None:
+    write(repo, "backend/pkg/server.py", STATIC_SUBCLASS_SERVER)
+    mentions = ["POST /plain/files/upload", "DELETE /plain/a.txt", "DELETE /plain/kept/a.txt", "GET /plain/kept/a.txt"]
+    write(repo, "docs/guide.md", GUIDE + "".join(f"- `{text}`.\n" for text in mentions))
+    capture_and_commit(repo)
+    assert captured(repo)["mounts"] == [
+        {"path": "/plain/files", "app": "Gateway"},
+        {"path": "/plain/kept", "app": "Kept", "static_files": True},
+        {"path": "/plain", "app": "StaticFiles", "static_files": True},
+    ]
+    verdicts = route_verdicts(repo)
+    assert verdicts["POST /plain/files/upload"] == (
+        "not_checked",
+        "under /plain/files, where the app mounts an application that is not a FastAPI app, whose routes are not captured",
+    )
+    assert verdicts["DELETE /plain/a.txt"][0] == "missing"
+    assert verdicts["DELETE /plain/kept/a.txt"][0] == "missing"
+    assert verdicts["GET /plain/kept/a.txt"][0] == "not_checked"
 
 
 def test_a_second_capture_writes_the_same_bytes_and_check_passes(repo: Path) -> None:
@@ -1641,7 +1692,7 @@ def test_each_reason_for_no_table_gives_its_own_fix(repo: Path) -> None:
 
 
 def test_the_docs_tool_gives_a_missing_table_its_fix(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mcp_server, "runtime", AnalysisRuntime(repo, ConfigFile.locate(repo), []))
+    monkeypatch.setattr(tool_answers, "runtime", AnalysisRuntime(repo, ConfigFile.locate(repo), []))
     payload = json.loads(mcp_server.doc_refs(route="GET /api/items", output_format="json"))
     [limitation] = [lim for lim in payload["analysis_limitations"] if lim["kind"] == "routes_capture_stale"]
     assert limitation["fix"] == f"run stack-intel capture and commit {CAPTURE_FILE}"
@@ -2118,7 +2169,8 @@ def test_a_table_of_schema_6_says_the_schema_changed_until_captured_again(repo: 
     data["app_routes"]["inputs"] = "0" * 64
     (repo / CAPTURE_FILE).write_text(json.dumps(data), encoding="utf-8")
     assert_stale(
-        repo, because="(since .stack-intel/library-capture.json was written: the table's schema changed (6 -> 7))"
+        repo,
+        because=f"(since .stack-intel/library-capture.json was written: the table's schema changed (6 -> {app_routes.SCHEMA}))",
     )
     capture_and_commit(repo)
     assert is_fresh(repo)
@@ -2691,7 +2743,7 @@ def frontend_repo(repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolch
 
 def test_route_match_answers_with_the_captured_handlers(frontend_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runtime = AnalysisRuntime(frontend_repo, ConfigFile.locate(frontend_repo), [])
-    monkeypatch.setattr(mcp_server, "runtime", runtime)
+    monkeypatch.setattr(tool_answers, "runtime", runtime)
     payload = json.loads(mcp_server.route_match(path="/jobs/{job_id}/runs/{run_id}", output_format="json"))
     assert [m["backend"]["handler"] for m in payload["matches"]] == ["get_run"]
     payload = json.loads(mcp_server.route_match(path="/api/items", output_format="json"))
@@ -2713,7 +2765,7 @@ def test_symbol_refs_on_a_captured_app_keeps_route_lines_and_adds_no_fastapi_lin
         guarded.replace("def list_items():", "def list_items(space=Depends(current_space)):"),
     )
     capture_and_commit(frontend_repo)
-    monkeypatch.setattr(mcp_server, "runtime", AnalysisRuntime(frontend_repo, ConfigFile.locate(frontend_repo), []))
+    monkeypatch.setattr(tool_answers, "runtime", AnalysisRuntime(frontend_repo, ConfigFile.locate(frontend_repo), []))
     for name in ("current_space", "list_items"):
         text = mcp_server.symbol_refs(name=name)
         assert "backend/pkg/api.py" in text, text
@@ -2740,7 +2792,7 @@ def test_a_stale_table_lists_no_route_and_confirms_no_unmatched_call(
     routes = runtime.get_routes()
     assert routes["backend_routes"] == [] and routes["library_routes"] == []
     assert [lim["kind"] for lim in routes["analysis_limitations"]] == ["routes_capture_stale"]
-    monkeypatch.setattr(mcp_server, "runtime", runtime)
+    monkeypatch.setattr(tool_answers, "runtime", runtime)
     text = mcp_server.route_unmatched(side="frontend")
     assert "routes_capture_stale" in text
     payload = json.loads(mcp_server.route_unmatched(side="frontend", output_format="json"))
@@ -2749,7 +2801,7 @@ def test_a_stale_table_lists_no_route_and_confirms_no_unmatched_call(
 
 def test_the_dependency_tools_say_dependencies_are_not_analysed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     capture_and_commit(repo)
-    monkeypatch.setattr(mcp_server, "runtime", AnalysisRuntime(repo, ConfigFile.locate(repo), []))
+    monkeypatch.setattr(tool_answers, "runtime", AnalysisRuntime(repo, ConfigFile.locate(repo), []))
     payload = json.loads(mcp_server.di_deps(path="/api/items", output_format="json"))
     assert payload["error"] == "not_analysed"
     assert "route tools use the captured table" in payload["message"]

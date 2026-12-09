@@ -480,6 +480,28 @@ def test_an_edited_card_file_makes_the_docs_check_fail(tmp_path: Path, capsys: p
     assert f"{agent_card.CARD_SUBAGENT}:1: stale generated text: {agent_card.CARD_SUBAGENT}" in capsys.readouterr().out
 
 
+def test_a_cli_config_syncs_clean_and_changing_the_key_makes_the_block_and_the_cards_stale(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = make_repo(tmp_path, {"AGENTS.md": f"# Agents\n\n{STALE}"})
+    config = root / CONFIG_REL
+    config.write_text(f'{CONFIG_TEXT}[agents]\nlauncher = "uv run stack-intel"\ntools = "cli"\n')
+    args = ["--repo-root", str(root)]
+    assert cli.main(["doc-sync", *args]) == 0
+    assert "`doc-check`" in (root / "AGENTS.md").read_text()
+    capsys.readouterr()
+    assert cli.main(["doc-check", *args]) == 0
+    assert cli.main(["doc-sync", "--check", *args]) == 0
+    assert capsys.readouterr().out == ""
+    config.write_text(f'{CONFIG_TEXT}[agents]\nlauncher = "uv run stack-intel"\n')
+    assert cli.main(["doc-sync", "--check", *args]) == 1
+    stale = capsys.readouterr().out.splitlines()
+    assert sorted(line.split(":", 1)[0] for line in stale) == sorted(["AGENTS.md", *agent_card.CARD_FILES])
+    assert all(line.endswith("Fix: run uv run stack-intel doc-sync") for line in stale)
+    assert cli.main(["doc-check", *args]) == 1
+    assert "stale generated text: agents region" in capsys.readouterr().out
+
+
 def test_the_strict_flag_is_registered_and_changes_only_the_exit_code_for_an_ungenerated_region(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

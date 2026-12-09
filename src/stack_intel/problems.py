@@ -292,7 +292,8 @@ class Problem:
     # unresolved_include: the full path prefix its routes would have; asgi_mount: the path it is mounted at.
     # None when any part of it is not known.
     prefix: str | None = None
-    # asgi_mount only: the mounted app is StaticFiles, which serves files and adds no route.
+    # asgi_mount only: the mounted app is StaticFiles keeping Starlette's `__call__` and `get_response`, so it
+    # adds no route and answers 405 to every method but GET and HEAD.
     static_files: bool = False
 
     @property

@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 from fixture_repo import git_init, hermetic_git, write
 
-from stack_intel import analysis_runtime, nav, nav_python, queries, ts_bridge
+from stack_intel import analysis_runtime, nav, nav_python, queries, tool_answers, ts_bridge
 from stack_intel import server as mcp_server
 from stack_intel.config import ConfigFile
 
@@ -189,7 +189,7 @@ def use(
     rt = analysis_runtime.AnalysisRuntime(
         root, ConfigFile.locate(root), [], clock=lambda: 10**19, find_toolchain=lambda _root: found
     )
-    monkeypatch.setattr(mcp_server, "runtime", rt)
+    monkeypatch.setattr(tool_answers, "runtime", rt)
     return rt
 
 
@@ -287,7 +287,7 @@ def test_a_plain_call_in_a_handler_or_a_dependency_body_is_in_no_group(repo: Pat
     assert "  route handlers: 2 sites, 2 routes\n" in text
     assert "  dependencies using it: writable_space api/app/deps.py:8 (1 site, 2 routes)\n" in text
     assert "8 references in 2 files" in text
-    functions = mcp_server._runtime().get_di()["dependency_functions"].values()
+    functions = tool_answers.current_runtime().get_di()["dependency_functions"].values()
     assert [f["sub_deps"] for f in functions if f["name"] == "peek"] == [[]]
 
 
@@ -339,8 +339,10 @@ def test_an_annotated_alias_is_where_its_routes_use_it_and_a_use_inside_the_depe
 
 
 def test_a_site_whose_file_was_not_read_is_in_no_group(repo: Path) -> None:
-    answer = mcp_server._runtime().symbol_refs("current_space", view="references", at=None, file_hint=None, side="both")
-    di = mcp_server._runtime().get_di()
+    answer = tool_answers.current_runtime().symbol_refs(
+        "current_space", view="references", at=None, file_hint=None, side="both"
+    )
+    di = tool_answers.current_runtime().get_di()
     read = nav_python.enclosing_definitions(repo, answer.sites)
     whole = queries.framework(answer, di=di, routes=None, enclosing=read, conditions={})
     assert (whole.dependencies[0].handler_sites, whole.dependencies[0].router_sites) == (2, (("api/app/main.py", 6),))
@@ -478,7 +480,7 @@ def test_a_literal_route_registered_after_the_parameter_route_is_shadowed(repo: 
 
 
 def test_the_routes_json_keeps_earlier_readings_apart_from_its_pairs(repo: Path) -> None:
-    data = mcp_server._runtime().get_routes()
+    data = tool_answers.current_runtime().get_routes()
     assert [(m["backend"]["path"], m["reason"]) for m in data["earlier_matches"]] == [
         ("/api/items/copy-month", "hole_on_literal")
     ]
@@ -546,7 +548,7 @@ def test_without_the_di_model_the_answer_says_so_and_keeps_its_sites(
     def broken() -> dict:
         raise analysis_runtime.AnalysisFailed("di_map", "resolve dependencies", "boom")
 
-    monkeypatch.setattr(mcp_server._runtime(), "get_di", broken)
+    monkeypatch.setattr(tool_answers.current_runtime(), "get_di", broken)
     text = refs("current_space")
     assert "not checked: FastAPI lines: di_map failed at step 'resolve dependencies': boom" in text or (
         "not checked: FastAPI lines:" in text and "boom" in text
@@ -559,7 +561,7 @@ def test_a_captured_app_has_no_framework_lines_and_no_note(repo: Path, monkeypat
     def captured() -> dict:
         raise analysis_runtime.NotAnalysed(".stack-intel/config.toml")
 
-    monkeypatch.setattr(mcp_server._runtime(), "get_di", captured)
+    monkeypatch.setattr(tool_answers.current_runtime(), "get_di", captured)
     text = refs("current_space")
     assert "FastAPI" not in text and "not checked" not in text
     assert "5 references in 2 files" in text
@@ -572,7 +574,7 @@ def test_without_the_frontend_a_handler_says_its_calls_are_not_checked(
     rt = analysis_runtime.AnalysisRuntime(
         repo, ConfigFile.locate(repo), [], clock=lambda: 10**19, find_toolchain=lambda _r: missing
     )
-    monkeypatch.setattr(mcp_server, "runtime", rt)
+    monkeypatch.setattr(tool_answers, "runtime", rt)
     text = refs("get_item")
     assert "FastAPI route handler: handles GET /api/items/{item_id}\n" in text
     assert "not checked: frontend calls: " in text
@@ -582,7 +584,7 @@ def test_a_frontend_function_whose_routes_cannot_be_read_says_so(repo: Path, mon
     def broken() -> dict:
         raise analysis_runtime.AnalysisFailed("route_map", "match routes", "boom")
 
-    monkeypatch.setattr(mcp_server._runtime(), "get_routes", broken)
+    monkeypatch.setattr(tool_answers.current_runtime(), "get_routes", broken)
     text = refs("loadAll")
     assert "not checked: route lines:" in text and "boom" in text
     assert "calls GET" not in text
@@ -667,7 +669,7 @@ def test_consumers_without_a_toolchain_name_the_helper_and_keep_the_rows(
     rt = analysis_runtime.AnalysisRuntime(
         repo, ConfigFile.locate(repo), [], clock=lambda: 10**19, find_toolchain=lambda _r: missing
     )
-    monkeypatch.setattr(mcp_server, "runtime", rt)
+    monkeypatch.setattr(tool_answers, "runtime", rt)
     plain = mcp_server.route_match(path="/api/items/{item_id}")
     text = mcp_server.route_match(path="/api/items/{item_id}", consumers=True)
     assert text.startswith(plain + "\n\nnot checked: consumers need the TypeScript helper (")
@@ -676,7 +678,7 @@ def test_consumers_without_a_toolchain_name_the_helper_and_keep_the_rows(
 def test_consumers_when_the_toolchain_goes_after_the_routes_were_read(
     repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
-    rt = mcp_server._runtime()
+    rt = tool_answers.current_runtime()
     plain = mcp_server.route_match(path="/api/notes")
     held = rt.get_routes()
     missing = dataclasses.replace(typescript_toolchain, repo_root=repo, runtime=None)
@@ -707,16 +709,16 @@ def test_a_failed_batch_leaves_every_wrapper_not_checked(repo: Path, monkeypatch
     def run(toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict, **arguments: Any) -> dict:
         return {"status": "ok", "answers": []}
 
-    held = mcp_server._runtime().get_routes()
+    held = tool_answers.current_runtime().get_routes()
     monkeypatch.setattr(ts_bridge, "run_helper", run)
-    monkeypatch.setattr(mcp_server._runtime(), "get_routes", lambda: held)
+    monkeypatch.setattr(tool_answers.current_runtime(), "get_routes", lambda: held)
     text = mcp_server.route_match(path="/api/items/{item_id}", consumers=True)
     # Both rows and the earlier pair below them.
     assert text.count("  Used by:  not checked: engine_failed: ") == 3
 
 
 def test_one_nav_request_per_route_match_call(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    mcp_server._runtime().get_routes()
+    tool_answers.current_runtime().get_routes()
     made = nav_requests(monkeypatch)
     mcp_server.route_match(path="/api/items", match="contains", consumers=True)
     assert len(made) == 1
@@ -742,7 +744,7 @@ def test_consumers_follow_at_most_ten_functions(repo: Path) -> None:
 def test_the_cap_counts_the_functions_of_earlier_pairs_too(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     many = "".join(f"export const act{i} = (x: string) => api.post(`/items/${{x}}`);\n" for i in range(12))
     write(repo / "web" / "lib" / "many.ts", 'import { api } from "./client";\n' + many)
-    mcp_server._runtime().get_routes()
+    tool_answers.current_runtime().get_routes()
     made = nav_requests(monkeypatch)
     text = mcp_server.route_match(path="/api/items/copy-month", consumers=True, limit=None)
     assert len(made[0]["batch"]) == queries.CONSUMER_WRAPPERS
@@ -753,7 +755,7 @@ def test_the_cap_counts_the_functions_of_earlier_pairs_too(repo: Path, monkeypat
 def test_only_the_functions_of_the_pairs_that_fit_are_followed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     many = "".join(f"export const act{i} = (x: string) => api.post(`/items/${{x}}`);\n" for i in range(12))
     write(repo / "web" / "lib" / "many.ts", 'import { api } from "./client";\n' + many)
-    mcp_server._runtime().get_routes()
+    tool_answers.current_runtime().get_routes()
     made = nav_requests(monkeypatch)
     text = mcp_server.route_match(path="/api/items/copy-month", consumers=True)
     followed = len(made[0]["batch"])
@@ -774,7 +776,7 @@ def test_a_function_assigned_to_a_member_is_not_followed(repo: Path, monkeypatch
         "export const host: { list?: () => unknown } = {};\n"
         'host.list = () => api.get("/notes/export");\n',
     )
-    mcp_server._runtime().get_routes()
+    tool_answers.current_runtime().get_routes()
     made = nav_requests(monkeypatch)
     text = mcp_server.route_match(path="/api/notes/export", consumers=True)
     assert "  Used by:  not followed: the function is assigned to a member, which the checker cannot name" in text
@@ -826,7 +828,7 @@ def test_a_used_by_line_names_fewer_callers_rather_than_pass_its_length() -> Non
 def test_only_the_functions_of_the_matches_that_fit_are_followed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     many = "".join(f'export const call{i} = () => api.get("/items");\n' for i in range(12))
     write(repo / "web" / "lib" / "many.ts", 'import { api } from "./client";\n' + many)
-    mcp_server._runtime().get_routes()
+    tool_answers.current_runtime().get_routes()
     made = nav_requests(monkeypatch)
     text = mcp_server.route_match(path="/api/items", consumers=True)
     assert 0 < len(made[0]["batch"]) < queries.CONSUMER_WRAPPERS
@@ -1122,7 +1124,7 @@ def test_earlier_readings_are_the_handlers_starlette_dispatches_to(
         typescript_toolchain,
         {"api/app/main.py": STARLETTE_APP, "web/lib/calls.ts": 'import { api } from "./client";\n' + calls},
     )
-    data = mcp_server._runtime().get_routes()
+    data = tool_answers.current_runtime().get_routes()
     exact = {m["frontend"]["function"]: m["backend"]["handler"] for m in data["matches"]}
     earlier = {m["frontend"]["function"]: m["backend"]["handler"] for m in data["earlier_matches"]}
     reached = {key: earlier.get(key, exact.get(key)) for key in STARLETTE_ANSWERS}
@@ -1138,7 +1140,7 @@ def test_a_batch_whose_scan_ran_out_of_time_answers_each_definition_as_not_prove
 ) -> None:
     from stack_intel import nav_ts
 
-    visible = mcp_server._runtime()._repo_files("route_map").files
+    visible = tool_answers.current_runtime()._repo_files("route_map").files
     toolchain = dataclasses.replace(typescript_toolchain, repo_root=repo)
     wanted = [nav_ts.Definition("getItem", "web/lib/calls.ts", 3), nav_ts.Definition("act", "web/lib/calls.ts", 12)]
     answers = nav_ts.navigate_many(
@@ -1157,9 +1159,9 @@ def test_a_batch_the_deadline_stops_keeps_the_answers_it_finished(repo: Path, mo
             return {**response, "status": "timeout", "detail": "reading web/pages/b.ts", "answers": [first]}
         return response
 
-    held = mcp_server._runtime().get_routes()
+    held = tool_answers.current_runtime().get_routes()
     monkeypatch.setattr(ts_bridge, "run_helper", run)
-    monkeypatch.setattr(mcp_server._runtime(), "get_routes", lambda: held)
+    monkeypatch.setattr(tool_answers.current_runtime(), "get_routes", lambda: held)
     text = mcp_server.route_match(path="/api/items/{item_id}", consumers=True)
     assert "  Used by:  2 sites in 2 files: showItem() web/pages/a.ts:4, refresh() web/pages/b.ts:4\n" in text
     assert text.count("  Used by:  not checked: engine_timeout: ") == 2
@@ -1171,9 +1173,9 @@ def test_a_stopped_batch_that_names_no_answers_leaves_every_wrapper_timed_out(
     def run(toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict, **arguments: Any) -> dict:
         return {"status": "timeout", "detail": "opening the projects"}
 
-    held = mcp_server._runtime().get_routes()
+    held = tool_answers.current_runtime().get_routes()
     monkeypatch.setattr(ts_bridge, "run_helper", run)
-    monkeypatch.setattr(mcp_server._runtime(), "get_routes", lambda: held)
+    monkeypatch.setattr(tool_answers.current_runtime(), "get_routes", lambda: held)
     text = mcp_server.route_match(path="/api/items/{item_id}", consumers=True)
     assert text.count("  Used by:  not checked: engine_timeout: ") == 3
 

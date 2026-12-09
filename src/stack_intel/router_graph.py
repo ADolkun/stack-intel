@@ -1675,12 +1675,13 @@ class _Builder:
 
     def _is_static_files_class(self, cls: Def, seen: frozenset[int] = frozenset()) -> bool:
         """Whether a package class is StaticFiles in everything it adds to it: every base is StaticFiles or such a
-        class, and nothing in it can define ``__call__`` (which would make it an app that serves routes)."""
+        class, and nothing in it can rebind ``__call__`` or ``get_response``, so Starlette's 405 to every method
+        but ``GET`` and ``HEAD`` still answers."""
         node = cls.node
         assert isinstance(node, ast.ClassDef)
         if id(node) in seen or not node.bases or node.keywords or node.decorator_list:
             return False
-        if any(_binds_call(n) for n in ast.walk(node)):
+        if any(_binds_dispatch(n) for n in ast.walk(node)):
             return False
         for base in node.bases:
             targets = self.ev.resolve_expr(Located(cls.module, base, None))
@@ -2011,11 +2012,15 @@ class _Builder:
     def with_include_prefixes(self) -> list[Problem]:
         """The problems, with the full prefix on each unresolved include and each ASGI mount that every emission of it agrees on."""
         out = []
+        # An override made outside a class body can reach any StaticFiles instance or class, so none is proven.
+        static_mounts = self.static_mounts
+        if static_mounts and any(_sets_dispatch_attribute(mod.tree) for mod in self.sources.modules.values()):
+            static_mounts = set()
         for problem in self.problems:
             prefixes = self.include_prefixes.get((problem.kind, problem.file, problem.line, problem.message))
             if prefixes is not None and len(prefixes) == 1 and None not in prefixes:
                 problem = replace(problem, prefix=next(iter(prefixes)))
-            if (problem.kind, problem.file, problem.line, problem.message) in self.static_mounts:
+            if (problem.kind, problem.file, problem.line, problem.message) in static_mounts:
                 problem = replace(problem, static_files=True)
             out.append(problem)
         return out
@@ -4016,12 +4021,60 @@ def _serves_static_files(res: _Res) -> bool:
     return res == ("other", "static_files")
 
 
-def _binds_call(node: ast.AST) -> bool:
-    """Whether ``node`` defines or assigns a name ``__call__``."""
+_STATIC_FILES_DISPATCH = frozenset({"__call__", "get_response"})
+
+
+def _binds_dispatch(node: ast.AST) -> bool:
+    """Whether ``node``, inside a class body or its methods, binds ``__call__`` or ``get_response``: a
+    ``def``, an assignment to the name or to the attribute (``self.get_response = f``), or an import
+    under that name."""
     if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-        return node.name == "__call__"
-    targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
-    return any(isinstance(t, ast.Name) and t.id == "__call__" for t in targets)
+        return node.name in _STATIC_FILES_DISPATCH
+    if isinstance(node, ast.Import | ast.ImportFrom):
+        return any((alias.asname or alias.name.partition(".")[0]) in _STATIC_FILES_DISPATCH for alias in node.names)
+    if isinstance(node, ast.Attribute):
+        return isinstance(node.ctx, ast.Store | ast.Del) and node.attr in _STATIC_FILES_DISPATCH
+    return (
+        isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del) and node.id in _STATIC_FILES_DISPATCH
+    )
+
+
+def _sets_dispatch_attribute(tree: ast.AST) -> bool:
+    """Whether a module assigns or deletes the attribute ``__call__`` or ``get_response`` (``G.get_response
+    = f``, ``files.get_response = f``), or names either as a literal in a ``setattr`` call. A write through
+    ``self`` or ``cls`` in a method, a function defined directly in a class body, is left out: only a class
+    that is, or mixes into, a StaticFiles subclass can override it there, and ``_is_static_files_class``
+    reads those bodies, so middleware that keeps ``self.get_response = get_response`` overrides nothing.
+    The same write in any other function may reach any instance (``install(files)``, ``__init__ = _init``)."""
+
+    def visit(node: ast.AST, in_method: bool) -> bool:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+                if visit(child, isinstance(node, ast.ClassDef) and not isinstance(child, ast.Lambda)):
+                    return True
+                continue
+            if isinstance(child, ast.Attribute):
+                if (
+                    isinstance(child.ctx, ast.Store | ast.Del)
+                    and child.attr in _STATIC_FILES_DISPATCH
+                    and not (in_method and isinstance(child.value, ast.Name) and child.value.id in ("self", "cls"))
+                ):
+                    return True
+            elif isinstance(child, ast.Call):
+                func = child.func
+                name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+                if (
+                    name in ("setattr", "__setattr__")
+                    and len(child.args) >= 2
+                    and isinstance(child.args[1], ast.Constant)
+                    and child.args[1].value in _STATIC_FILES_DISPATCH
+                ):
+                    return True
+            if visit(child, in_method):
+                return True
+        return False
+
+    return visit(tree, False)
 
 
 def _nested_defs(fn: ast.AST, name: str) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:

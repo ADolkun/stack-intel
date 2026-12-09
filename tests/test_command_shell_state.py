@@ -11,7 +11,10 @@ from doc_config import doc_config
 from fake_repo_files import repo_files_on_disk
 
 from stack_intel.doc_commands import (
+    ALL_RUNNERS,
+    UNKNOWN_DIR,
     Creations,
+    FenceDirectories,
     LocalPrograms,
     command_directories,
     command_mentions,
@@ -32,6 +35,7 @@ PROGRAMS = {
     "scripts/env.sh": "export X=1\n./scripts/loop.sh\n",
     "scripts/loop.sh": "./scripts/env.sh\necho Taskfile.yml\n",
     "tools/gen": "#!/bin/sh\ntouch package.json\n",
+    "docs/build.md": "Run `make` to rebuild the Makefile.\n",
     "lint.sh": "#!/bin/sh\nruff check .\n",
 }
 
@@ -330,16 +334,6 @@ def test_the_reproductions_end_not_checked_and_plain_forms_still_resolve(tmp_pat
             "```",
             "",
             "```sh",
-            "if [ -d local ]; then cd local && make y; fi",
-            "make build",
-            "make gone",
-            "```",
-            "",
-            "```sh",
-            "\\cd local && make y",
-            "```",
-            "",
-            "```sh",
             "./lint.sh",
             "make gone",
             "```",
@@ -350,16 +344,389 @@ def test_the_reproductions_end_not_checked_and_plain_forms_still_resolve(tmp_pat
             "npm run gone",
             "```",
             "",
+            "```sh",
+            "if [ -d local ]; then cd local && make y; fi",
+            "make build",
+            "make gone",
+            "```",
+            "",
+            "```sh",
+            "\\cd local && make y",
+            "```",
+            "",
         ]
     )
     files = {"README.md": readme, "lint.sh": "ruff check .\n", "setup.sh": "cp ../x/Makefile .\n"}
     assert _command_statuses(tmp_path, files) == [
         ("npm run gone", "missing"),
+        ("make gone", "missing"),
+        ("make newr", "not_checked"),
+        ("npm run gone", "missing"),
         ("make y", "not_checked"),
         ("make build", "ok"),
         ("make gone", "not_checked"),
         ("make y", "skipped"),
-        ("make gone", "missing"),
-        ("make newr", "not_checked"),
-        ("npm run gone", "missing"),
     ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "cd .. && make x",
+        "cd backend && cd .. && make x",
+        "cd a/b && cd ../c && make x",
+        "cd a && cd ../.. && make x",
+        "cd $X && cd .. && make x",
+    ],
+)
+def test_a_cd_up_inside_a_line_is_unknown_as_the_shell_may_resolve_it_physically(text: str) -> None:
+    assert _last(text) == (None, "unproven", UNKNOWN)
+
+
+def _program_writes(script: str) -> frozenset[str]:
+    files = {"setup.sh": script, "gen/a.sh": 'echo "y:" >> Makefile\n', "unpack.sh": "tar xzf x.tgz\n"}
+    return LocalPrograms(files, files.get).runners("./setup.sh")
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "cp ../skel/* .",
+        "cp -r ../skel/. .",
+        "cp -r ../skel/ .",
+        "cp -R ../skel ./",
+        "mv ../skel/* .",
+        'mv ../skel/* "$ROOT"',
+        "ln -s ../skel/*",
+        "install -m 644 ../skel/* .",
+        "rsync -a ../skel/ .",
+        "ditto ../skel .",
+        "cp ../skel/*.mk ..",
+        "tar xzf bundle.tgz",
+        "tar -xzf bundle.tgz",
+        "tar --extract -f bundle.tar",
+        'tar -xf bundle.tar -C "$DEST"',
+        "bsdtar -xf bundle.tar",
+        "unzip bundle.zip",
+        "unzip -o bundle.zip -d .",
+        "cpio -idm < bundle.cpio",
+        "7z x bundle.7z",
+        'f=Make; printf "y:\\n" > ${f}file',
+        'sed s/a/b/ Makefile.in > "$(echo Make)file"',
+        'printf "y:\\n" >"${name}file"',
+        "echo y: > Make$SUFFIX",
+        'echo y: | tee -a "${f}file"',
+        'find gen -name "*.sh" -exec sh {} \\;',
+        "find . -name '*.in' -execdir ./render {} +",
+        "git ls-files | xargs sed -i s/a/b/",
+        'eval "$GENERATE"',
+        "if [ -f x.tgz ]; then\n  tar xzf x.tgz\nfi",
+        "sh ./unpack.sh",
+        "sudo tar xzf x.tgz",
+    ],
+)
+def test_a_tracked_program_that_writes_files_it_does_not_name_writes_every_runners(script: str) -> None:
+    assert _program_writes(f"#!/bin/sh\n{script}\n") == ALL_RUNNERS
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "cp ../skel/* build/",
+        "cp -r ../skel/. web/app",
+        "rsync -a ../skel/ web/",
+        "install -m 755 bin/* /usr/local/bin",
+        "mv ../skel/* $HOME/.local/share",
+        "cp a.txt b.txt",
+        "cp ../x/README .",
+        "tar xzf bundle.tgz -C vendor",
+        "tar --extract --directory=vendor -f bundle.tar",
+        "tar czf out.tgz .",
+        "tar -tzf bundle.tgz",
+        "unzip bundle.zip -d vendor",
+        "7z x bundle.7z -ovendor",
+        "7z a out.7z .",
+        "cpio -o < list > out.cpio",
+        "echo hi > out.log",
+        'echo hi > "$HOME/.profile"',
+        "echo hi 2>&1",
+        "echo hi > /dev/null",
+        'tmp=$(mktemp); echo hi > "$tmp"',
+        'printf "y:\\n" >"$OUT"',
+        "echo y: > `mktemp`",
+        "echo y: > $(mktemp)",
+        "echo y: | tee -a $TARGET",
+        'echo y: | tee "$LOG" > /dev/null',
+        "find . -name '*.pyc' -print",
+        "ruff check .",
+        "echo eval xargs",
+    ],
+)
+def test_a_tracked_program_that_writes_nothing_unnamed_where_it_runs_is_no_writer(script: str) -> None:
+    assert _program_writes(f"#!/bin/sh\n{script}\n") == frozenset()
+
+
+def test_an_unnamed_write_counts_in_a_script_the_program_runs_and_no_deeper_than_the_depth_limit() -> None:
+    files = {
+        "a.sh": "./b.sh\n",
+        "b.sh": "./c.sh\n",
+        "c.sh": "./d.sh\n",
+        "d.sh": "./e.sh\n",
+        "e.sh": "tar xzf x.tgz\n",
+    }
+    programs = LocalPrograms(files, files.get)
+    assert programs.runners("./b.sh") == ALL_RUNNERS
+    assert programs.runners("./a.sh") == frozenset()
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        "./autogen.sh && ./configure",
+        "./configure --prefix=/usr",
+        "../configure",
+        "sh configure",
+        "./config.status",
+        "qmake",
+        "qmake ../app.pro",
+        "/opt/qt/bin/qmake",
+        "if [ -x configure ]; then ./configure; fi",
+    ],
+)
+def test_a_configure_style_generator_leaves_later_make_goals_unproven(first: str) -> None:
+    assert _last(f"{first}\nmake y") == (None, "unproven", REWRITTEN)
+    assert _last(f"{first} && make y") == (None, "unproven", REWRITTEN)
+
+
+def test_a_configure_style_generator_writes_the_make_files_where_it_runs_and_below() -> None:
+    created = Creations()
+    fence_command_mentions(["cd build && ../configure"], created)
+    found = [
+        m
+        for line in ("cd build && make y", "cd build/sub && make y", "cd web && make y", "make y", "npm run y")
+        for _, m in fence_command_mentions([line], created)
+    ]
+    assert [(m.directory, m.verdict) for m in found] == [
+        ("build", "unproven"),
+        ("build/sub", "unproven"),
+        ("web", "check"),
+        (None, "check"),
+        (None, "check"),
+    ]
+
+
+def test_a_tracked_configure_script_is_a_make_writer_and_one_a_script_runs_too() -> None:
+    files = {"configure": "#!/bin/sh\necho configured\n", "autogen.sh": "autoreconf -i\n./configure\n"}
+    programs = LocalPrograms(files, files.get)
+    assert programs.runners("./configure") == frozenset({"make"})
+    assert programs.runners("./autogen.sh") == frozenset({"make"})
+
+
+def test_a_program_span_counts_until_its_section_ends() -> None:
+    created = _creations()
+    created.add_program_span("./bootstrap.sh", 20)
+    created.add_program_span("./lint.sh", None)
+    created.add_program_span("bootstrap.sh", None)
+    created.add_program_span("docs/build.md", None)
+    assert [m.verdict for m in command_mentions("make y", created)] == ["unproven"]
+    assert [m.verdict for m in command_mentions("npm run y", created)] == ["check"]
+    created.reach(20)
+    assert [m.verdict for m in command_mentions("make y", created)] == ["check"]
+
+
+def test_a_one_word_span_naming_a_writer_covers_its_section_and_no_other_span_does(tmp_path: Path) -> None:
+    readme = "\n".join(
+        [
+            "# Tool",
+            "",
+            "## Setup",
+            "",
+            "Run `./bootstrap.sh` first, then `make one`.",
+            "",
+            "### Details",
+            "",
+            "```sh",
+            "make two",
+            "npm run gone",
+            "```",
+            "",
+            "## Unpack",
+            "",
+            "Run `./unpack.sh`, `./lint.sh` and `sh ./bootstrap.sh`.",
+            "",
+            "```sh",
+            "make three",
+            "npm run gone",
+            "```",
+            "",
+            "## Lint",
+            "",
+            "Run `./lint.sh` or `sh ./bootstrap.sh` first.",
+            "",
+            "```sh",
+            "make four",
+            "```",
+            "",
+            "## Notes",
+            "",
+            "See `./bootstrap.sh` for what it writes.",
+            "",
+            "```sh",
+            "make five",
+            "```",
+            "",
+        ]
+    )
+    files = {
+        "README.md": readme,
+        "bootstrap.sh": 'echo "one:" >> Makefile\n',
+        "unpack.sh": "tar xzf ../bundle.tgz\n",
+        "lint.sh": "ruff check .\n",
+    }
+    assert _command_statuses(tmp_path, files) == [
+        ("make one", "not_checked"),
+        ("make two", "not_checked"),
+        ("npm run gone", "missing"),
+        ("make three", "not_checked"),
+        ("npm run gone", "not_checked"),
+        ("make four", "missing"),
+        ("make five", "missing"),
+    ]
+
+
+def test_each_inventory_writer_form_before_a_make_goal_ends_not_missing(tmp_path: Path) -> None:
+    readme = "\n".join(
+        [
+            "```sh",
+            "./copy.sh",
+            "make y",
+            "```",
+            "",
+            "```sh",
+            "./autogen.sh && ./configure && make y",
+            "```",
+            "",
+        ]
+    )
+    files = {"README.md": readme, "copy.sh": "cp ../skel/* .\n", "autogen.sh": "autoreconf -i\n"}
+    assert _command_statuses(tmp_path, files) == [("make y", "not_checked"), ("make y", "not_checked")]
+    files = {"README.md": "```sh\n./copy.sh\nmake y\n```\n", "copy.sh": "cp ../skel/* build/\n"}
+    assert _command_statuses(tmp_path / "control", files) == [("make y", "missing")]
+
+
+def test_a_fence_carries_the_directory_it_ends_in_to_later_fences() -> None:
+    directories = FenceDirectories()
+    for lines in (["cd web/app"], ["make x"], ["cd sub && make y"], ["cd $X"], ["make z"]):
+        fence_command_mentions(lines, directories=directories)
+    assert directories.places == ("web/app", "web/app/sub", UNKNOWN_DIR)
+    ((_, mention),) = fence_command_mentions(["cd sub && make y"], directories=directories)
+    assert mention.carried == ("web/app/sub", "web/app/sub/sub", UNKNOWN_DIR)
+
+
+@pytest.mark.parametrize(
+    "fences",
+    [
+        ["cd web && npm ci && cd .."],
+        ["(cd web && npm ci)"],
+        ["git clone https://example.com/me/proj.git && cd proj"],
+        ["git clone --depth 1 git@example.com:me/proj.git", "cd proj"],
+        ["git clone https://example.com/me/proj tool", "cd tool/web && cd .."],
+        ["cd web &&\\\n  cd .."],
+        ["echo cd web"],
+    ],
+)
+def test_a_fence_that_ends_where_it_started_carries_nothing(fences: list[str]) -> None:
+    directories = FenceDirectories()
+    for fence in fences:
+        fence_command_mentions(fence.split("\n"), directories=directories)
+    assert (directories.where, directories.places) == (None, ())
+
+
+def _carried(fences: list[str], files: dict[str, str], root: Path) -> list[tuple[str, str]]:
+    readme = "\n\n".join(f"```sh\n{fence}\n```" for fence in fences) + "\n"
+    return _command_statuses(root, {"README.md": readme, ".gitignore": "local/\n", **files})
+
+
+@pytest.mark.parametrize(
+    ("fences", "status"),
+    [
+        (["cd local", "make gone"], "not_checked"),
+        (["cd nowhere", "make gone"], "not_checked"),
+        (["cd $APP_DIR", "make gone"], "not_checked"),
+        (["cd ~/src/app", "make gone"], "not_checked"),
+        (["cd sub", "make y"], "not_checked"),
+        (["cd sub && cd ..", "make gone"], "missing"),
+        (["cd sub", "cd ..", "make gone"], "missing"),
+        (["cd sub", "make gone"], "missing"),
+        (["cd local", "make build"], "ok"),
+        (["cd sub && make y && cd ..", "make gone"], "missing"),
+        (["(cd local && make build)", "make gone"], "missing"),
+        (["git clone https://example.com/me/proj.git && cd proj", "make gone"], "missing"),
+        (["git clone https://example.com/me/proj.git", "cd proj/sub", "make gone"], "missing"),
+    ],
+)
+def test_a_failure_after_a_fence_that_moved_stands_only_when_it_fails_from_there_too(
+    fences: list[str], status: str, tmp_path: Path
+) -> None:
+    files = {"sub/Makefile": "y:\n\ttrue\n"}
+    *_, (text, found) = _carried(fences, files, tmp_path)
+    assert found == status, text
+
+
+def test_past_the_limit_a_doc_carries_an_unknown_directory_in_place_of_more() -> None:
+    directories = FenceDirectories()
+    for index in range(12):
+        fence_command_mentions([f"cd d{index}"], directories=directories)
+    assert len(directories.places) == 9
+    assert directories.places[-1] == UNKNOWN_DIR
+    ((_, mention),) = fence_command_mentions(["make y"], directories=directories)
+    assert mention.carried[-1] == UNKNOWN_DIR
+
+
+def test_many_carried_directories_leave_a_failure_not_checked_without_resolving_from_each(tmp_path: Path) -> None:
+    fences = [f"cd d{index}" for index in range(10)] + ["make gone"]
+    statuses = _carried(fences, {f"d0/{'/'.join(f'd{i}' for i in range(1, 10))}/Makefile": "y:\n"}, tmp_path)
+    assert statuses == [("make gone", "not_checked")]
+
+
+@pytest.mark.parametrize(
+    ("before", "span", "status"),
+    [
+        ("cd local", "make gone", "not_checked"),
+        ("cd $APP_DIR", "make gone", "not_checked"),
+        ("cd sub", "make gone", "missing"),
+        ("cd sub && cd ..", "make gone", "missing"),
+    ],
+)
+def test_a_span_after_a_fence_that_moved_is_checked_from_there_too(
+    before: str, span: str, status: str, tmp_path: Path
+) -> None:
+    readme = f"```sh\n{before}\n```\n\nThen run `{span}`.\n"
+    files = {"README.md": readme, ".gitignore": "local/\n", "sub/Makefile": "y:\n\ttrue\n"}
+    assert _command_statuses(tmp_path, files) == [(span, status)]
+
+
+@pytest.mark.parametrize(
+    ("fence", "files"),
+    [
+        (
+            "cd components && npm ci && cd .. && npm run dev",
+            {"frontend/package.json": '{"scripts": {"dev": "vite"}}', "frontend/components/x.ts": ""},
+        ),
+        ("cd web || cd .. && make y", {"web/Makefile": "y:\n\ttrue\n"}),
+        ("cd web && npm start & cd .. && make y", {"web/Makefile": "y:\n\ttrue\n"}),
+    ],
+)
+def test_a_cd_up_inside_a_line_gives_no_failure_main_does_not(
+    fence: str, files: dict[str, str], tmp_path: Path
+) -> None:
+    files = {"README.md": f"```sh\n{fence}\n```\n", **files}
+    assert all(status != "missing" for _, status in _command_statuses(tmp_path, files))
+
+
+def test_make_dir_up_from_a_symlinked_directory_gives_no_failure(tmp_path: Path) -> None:
+    (tmp_path / "real" / "deep").mkdir(parents=True)
+    (tmp_path / "real" / "deep" / "x.txt").write_text("", encoding="utf-8")
+    (tmp_path / "link").symlink_to("real/deep", target_is_directory=True)
+    files = {"README.md": "```sh\ncd link && make -C .. y\n```\n", "real/Makefile": "y:\n\ttrue\n"}
+    assert all(status != "missing" for _, status in _command_statuses(tmp_path, files))

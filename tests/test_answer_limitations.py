@@ -29,7 +29,7 @@ from mcp_fixtures import (
     write,
 )
 
-from stack_intel import di_map, include_model, limitation_sites, presenters, problems, queries, route_map
+from stack_intel import di_map, include_model, limitation_sites, presenters, problems, queries, route_map, tool_answers
 from stack_intel import server as mcp_server
 from stack_intel.result_types import MountSiteRow
 from stack_intel.router_graph import build_backend_model
@@ -89,7 +89,7 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     fakes = FakeAnalyzers()
     repo = make_repo(tmp_path / "repo")
     write(repo / MAIN_FILE, MAIN)
-    monkeypatch.setattr(mcp_server, "runtime", make_runtime(repo, fakes))
+    monkeypatch.setattr(tool_answers, "runtime", make_runtime(repo, fakes))
     return SimpleNamespace(fakes=fakes, repo=repo)
 
 
@@ -823,7 +823,7 @@ def test_the_source_is_read_once_per_analysis(server: SimpleNamespace, monkeypat
     real = limitation_sites.read_conditions
     monkeypatch.setattr(limitation_sites, "read_conditions", lambda *args: reads.append(1) or real(*args))
     _app(server)
-    monkeypatch.setattr(mcp_server, "_conditions_of", {})
+    monkeypatch.setattr(tool_answers, "_conditions_of", {})
     for _ in range(3):
         mcp_server.route_match(path=WIDGETS_PATH)
         mcp_server.di_deps(path=WIDGETS_PATH)

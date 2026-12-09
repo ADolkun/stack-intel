@@ -449,7 +449,9 @@ def _route_table(
     """The ``app_routes`` table of the oracle's ``--routes-only`` dump, in dispatch order."""
     ordered: list[tuple[tuple[int, int, int], library_capture.AppRoute]] = []
     mounts: list[library_capture.AppMount] = [
-        {"path": mount["path"], "app": mount["app"]} for mount in result["mounts"] if mount["app"] != "FastAPI"
+        {"path": mount["path"], "app": mount["app"], **({"static_files": True} if mount.get("static_files") else {})}
+        for mount in result["mounts"]
+        if mount["app"] != "FastAPI"
     ]
     for index, row in enumerate(result["routes"]):
         ordered.append(((row["order"], 1, index), _app_route(row, row["method"])))
