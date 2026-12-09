@@ -1868,7 +1868,7 @@ class SymbolResolver:
             strict = SymbolResolver(self.ctx, lambda: lenient.strict, self.modules, self.agents)
             if strict._symbol(doc, mention, line, context, lead, trail).status != "ok":
                 return draft.set("not_checked", lenient.only_support(mention.parts), checked=False)
-        elif draft.status == "missing" and (why := lenient.may_hold(mention.parts)) is not None:
+        elif draft.status == "missing" and (why := lenient.may_hold(mention.parts, self.modules())) is not None:
             return draft.set("not_checked", why, checked=False)
         return draft
 

@@ -31,7 +31,7 @@ import os
 import posixpath
 import re
 import tokenize
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
@@ -410,7 +410,11 @@ def _words_from_bytes(rel: str, data: bytes, stage: str) -> tuple[CodeWords, lis
     if problem is not None:
         return (EMPTY if text is None else plain_words(text)), [problem]
     assert text is not None
-    return python_words(rel, text, stage=stage)
+    words, problems = python_words(rel, text, stage=stage)
+    if problems:
+        # A coding cookie may name a codec that is not ASCII-compatible (cp037), whose text spells no name.
+        words = union([words, plain_words(data.decode("utf-8", "replace"))])
+    return words, problems
 
 
 def union(found: Iterable[CodeWords | PlainWords]) -> CodeWords:
@@ -475,21 +479,22 @@ class LenientWords:
         )
         return f"used only in {file.rel}, which {_FAILED[file.kind]}, so its words are read from {file.read_as}"
 
-    def may_hold(self, parts: Sequence[str]) -> str | None:
-        """Why one of these files may define or bind the name ``parts`` spells, or None when none can: a
-        definition spells its name, which a file's lenient words then hold, and a module's bindings are
-        unknown. A file that could not be decoded may spell a name that is not ASCII in bytes it lost."""
-        last = parts[-1]
-        file = next((f for f in self.files if last in f.words.words), None)
-        if file is not None:
-            return f"{file.failed}, so whether it defines {last} is not known"
+    def may_hold(self, parts: Sequence[str], modules: ModuleBindings) -> str | None:
+        """Why one of these files may define or bind the name ``parts`` spells, or None when none can. A
+        module's bindings are unknown, and a definition spells its name, which a file's lenient words then
+        hold: the last name, or a qualifier (a class whose attributes the index does not see). A qualifier
+        that only modules which parse and bind no unseen name (``modules``) answer to rules out every
+        definition but theirs."""
         module = next((m for k in range(1, len(parts)) if (m := self.modules.get(tuple(parts[:k]))) is not None), None)
         if module is not None:
             return f"{module.failed}, so what it binds is not known"
-        if not ".".join(parts).isascii():
-            undecoded = next((f for f in self.files if f.kind == UNDECODABLE), None)
-            if undecoded is not None:
-                return f"{undecoded.failed}, so it may hold a name that is not ASCII"
+        qualifier = modules.get(tuple(parts[:-1]), ()) if len(parts) > 1 else ()
+        if qualifier and not any(bound.open for bound in qualifier):
+            return None
+        for part in reversed(parts):
+            file = next((f for f in self.files if part in f.words.words), None)
+            if file is not None:
+                return f"{file.failed}, so whether it defines {part} is not known"
         return None
 
 
@@ -650,17 +655,21 @@ def _module_key(file: str) -> tuple[str, ...]:
 IMPORT_ROOTS: tuple[str, ...] = ("", "src")
 
 
-def _star_targets(tops: Mapping[str, TopLevel], roots: Sequence[str]) -> dict[str, list[str | None]]:
+def _star_targets(
+    tops: Mapping[str, TopLevel], roots: Sequence[str], unread: Collection[str] = ()
+) -> dict[str, list[str | None]]:
     """Each file's star-import targets in order, None for one that is not a
-    single tracked module. A relative import resolves from the file's
+    single tracked module or is one of ``unread`` (Python files whose top
+    level is not known). A relative import resolves from the file's
     package; an absolute one only from an import root (``roots``), so a
     tracked ``lib/enum.py`` does not stand in for the standard library's
     ``enum``."""
-    exact: dict[tuple[str, ...], str] = {}
+    exact: dict[tuple[str, ...], str | None] = {}
     # A package's `__init__.py` first: the import system picks the package
     # over a same-named `.py` beside it.
-    for file in sorted(tops, key=lambda f: (not f.endswith("/__init__.py"), f)):
-        exact.setdefault(_module_key(file), file)
+    unknown = frozenset(unread)
+    for file in sorted({*tops, *unknown}, key=lambda f: (not f.endswith("/__init__.py"), f)):
+        exact.setdefault(_module_key(file), None if file in unknown else file)
     root_parts = [tuple(root.strip("/").split("/")) if root.strip("/") else () for root in dict.fromkeys(roots)]
     out: dict[str, list[str | None]] = {}
     for file, top in tops.items():
@@ -722,12 +731,14 @@ def _components(nodes: Sequence[str], edges: Mapping[str, Sequence[str]]) -> lis
     return out
 
 
-def _resolved(tops: Mapping[str, TopLevel], roots: Sequence[str]) -> dict[str, tuple[frozenset[str], bool]]:
+def _resolved(
+    tops: Mapping[str, TopLevel], roots: Sequence[str], unread: Collection[str] = ()
+) -> dict[str, tuple[frozenset[str], bool]]:
     """Each file's names with its star imports followed, and whether it is
     open (``BoundModule.open``). Modules that star-import each other share
     what they export, settled by iterating to a fixed point; the work is
     linear in modules and imports otherwise."""
-    targets = _star_targets(tops, roots)
+    targets = _star_targets(tops, roots, unread)
     files = sorted(tops)
     edges = {file: sorted({t for t in targets[file] if t is not None}) for file in files}
     done: dict[str, tuple[frozenset[str], bool]] = {}
@@ -765,11 +776,14 @@ def _resolved(tops: Mapping[str, TopLevel], roots: Sequence[str]) -> dict[str, t
     return done
 
 
-def module_bindings(tops: Mapping[str, TopLevel], roots: Sequence[str] = IMPORT_ROOTS) -> ModuleBindings:
+def module_bindings(
+    tops: Mapping[str, TopLevel], roots: Sequence[str] = IMPORT_ROOTS, unread: Collection[str] = ()
+) -> ModuleBindings:
     """``ModuleBindings`` from each tracked Python file's ``TopLevel``; a
     package's ``__init__.py`` stands for its directory. ``roots``: the
-    directories an absolute import resolves from."""
-    resolved = _resolved(tops, roots)
+    directories an absolute import resolves from. ``unread``: the tracked
+    Python files whose top level is not known; a star import of one is open."""
+    resolved = _resolved(tops, roots, unread)
     index: dict[tuple[str, ...], list[BoundModule]] = {}
     for file in sorted(tops):
         names, is_open = resolved[file]

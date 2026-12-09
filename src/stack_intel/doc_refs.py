@@ -783,16 +783,16 @@ def _route_mentions(facts: DocFacts) -> Iterator[tuple[RouteMention, int, str, b
 _INDEX_FAILURES = frozenset({"parse_failed", "decode_failed"})
 
 
-def _one_per_file(problems: Iterable[Problem]) -> list[Problem]:
-    """``problems`` with one leniently read code file's limitation once: its words and its package bindings
-    each report it."""
-    seen: set[tuple[str, str | None]] = set()
+def _one_per_file(problems: Sequence[Problem]) -> list[Problem]:
+    """``problems`` with one leniently read code file's limitation once (its words and its package bindings
+    each report it), and not at all beside a diagnostic of the same file (the backend route analysis's)."""
+    seen = {problem.file for problem in problems if problem.is_diagnostic}
     out: list[Problem] = []
     for problem in problems:
         if problem.kind in LENIENT_KINDS:
-            if (problem.kind, problem.file) in seen:
+            if problem.file in seen:
                 continue
-            seen.add((problem.kind, problem.file))
+            seen.add(problem.file)
         out.append(problem)
     return out
 
@@ -1013,7 +1013,7 @@ class _Run:
             self._words = union(found)
             if lenient:
                 self._lenient = LenientWords.of(union(strict), lenient)
-            self._modules = module_bindings(tops, self._import_roots())
+            self._modules = module_bindings(tops, self._import_roots(), [file.rel for file in lenient])
         return self._words
 
     def lenient(self) -> LenientWords:

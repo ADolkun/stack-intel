@@ -9,7 +9,7 @@ import os
 import subprocess
 import textwrap
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -2555,9 +2555,17 @@ _BROKEN_FILES: dict[str, str] = {
 }
 
 
-def _broken_report(tmp_path: Path, doc: str, files: Mapping[str, str] = _BROKEN_FILES, **kw: Any) -> doc_refs.DocReport:
+def _broken_report(
+    tmp_path: Path,
+    doc: str,
+    files: Mapping[str, str] = _BROKEN_FILES,
+    *,
+    cfg: doc_refs.DocRefsConfig | None = None,
+    extra: Sequence[problems.Problem] = (),
+    **kw: Any,
+) -> doc_refs.DocReport:
     repo = make_repo(tmp_path / "repo", {**BASE_FILES, **files, "docs/a.md": doc})
-    return DocIndex(repo.repo_root).report(repo, ROUTES, [], [], SYMBOLS, True, doc_config(), **kw)
+    return DocIndex(repo.repo_root).report(repo, ROUTES, [], [], SYMBOLS, True, cfg or doc_config(), extra, **kw)
 
 
 def _statuses(report: doc_refs.DocReport) -> dict[str, tuple[str, str | None]]:
@@ -2633,6 +2641,63 @@ def test_each_unparsable_file_is_one_line_whoever_reads_it(tmp_path: Path) -> No
     assert (result.complete, sorted((lim["kind"], lim["file"]) for lim in result.limitations)) == (True, expected)
     _, notes = doc_presenters.doc_check_lines(result)
     assert "\n".join(notes).count("[unparsable_code_file]") == 2
+
+
+def test_a_class_an_unparsable_file_defines_may_have_the_attribute(tmp_path: Path) -> None:
+    # Without [backend], `Widget.MissingThing` is unresolved when `Widget` is a class the index sees.
+    files = {"app/tmpl.py": "class Widget(Base):\n    x = {% if y %}\n"}
+    report = _broken_report(tmp_path, "`Widget.MissingThing`\n", files, cfg=doc_config(layout=""))
+    assert _statuses(report) == {
+        "Widget.MissingThing": (
+            "not_checked",
+            "app/tmpl.py could not be parsed, so whether it defines Widget is not known",
+        )
+    }
+
+
+def test_an_unparsable_file_whose_cookie_names_a_codec_that_is_not_ascii_compatible_keeps_its_words(
+    tmp_path: Path,
+) -> None:
+    files = {"app/legacy.py": "# coding: cp037\nclass ZebraWidget:\n    pass\n"}
+    report = _broken_report(tmp_path, "`ZebraWidget`\n", files)
+    assert _statuses(report) == {
+        "ZebraWidget": (
+            "not_checked",
+            "used only in app/legacy.py, which could not be parsed, so its words are read from plain text",
+        )
+    }
+
+
+def test_a_star_import_of_an_unparsable_package_is_open(tmp_path: Path) -> None:
+    # `pkg.py` beside the package is shadowed by it, so it says nothing about what `api` binds.
+    files = {
+        "pkg/__init__.py": "from .impl import *\n{% broken %}\n",
+        "pkg/impl.py": "class ZebraWidget:\n    pass\n",
+        "pkg.py": "OTHER = 1\n",
+        "api.py": "from pkg import *\n",
+    }
+    report = _broken_report(tmp_path, "`api.ZebraWidget`\n", files)
+    assert report.complete
+    assert [ref.status for ref in refs(report, kind="symbol")] == ["unresolved"]
+
+
+def test_a_name_an_unparsable_file_spells_still_fails_under_a_closed_module(tmp_path: Path) -> None:
+    files = {
+        "app/models.py": "class Order:\n    pass\n",
+        "tests/fixtures/py2_sample.py": '# old: OrderService was here\nprint "hello"\n',
+    }
+    report = _broken_report(tmp_path, "`models.OrderService`\n", files)
+    assert [(f.text, f.status) for f in report.findings() if f.kind == "symbol"] == [("models.OrderService", "missing")]
+
+
+def test_a_route_analysis_diagnostic_of_a_file_supersedes_its_limitation(tmp_path: Path) -> None:
+    failed = problems.diagnostic(
+        "parse_failed", stage="load backend sources", step="parse file", file="backend/broken.py", exc=SyntaxError("x")
+    )
+    report = _broken_report(tmp_path, "`TotallyGone`\n", extra=[failed])
+    assert [(p.kind, p.file) for p in report.problems if p.file == "backend/broken.py"] == [
+        ("parse_failed", "backend/broken.py")
+    ]
 
 
 def test_a_symbol_index_failure_of_a_file_the_words_parse_stays_a_diagnostic(tmp_path: Path) -> None:
