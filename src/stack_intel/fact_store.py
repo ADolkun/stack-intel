@@ -648,8 +648,17 @@ def _release_free_pages(db: sqlite3.Connection) -> bool:
     free = _pragma(db, "freelist_count")
     if not free:
         return False
-    # Each step of the statement frees one page; fetching runs them all.
-    db.execute(f"PRAGMA incremental_vacuum({VACUUM_PAGES})").fetchall()
+    # Explicit, like the deletes, so that waiting for the lock (in BEGIN) and
+    # holding it are two statements.
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        # Each step of the statement frees one page; fetching runs them all.
+        db.execute(f"PRAGMA incremental_vacuum({VACUUM_PAGES})").fetchall()
+        db.execute("COMMIT")
+    except BaseException:
+        with contextlib.suppress(sqlite3.Error):
+            db.execute("ROLLBACK")
+        raise
     return _pragma(db, "freelist_count") < free
 
 
