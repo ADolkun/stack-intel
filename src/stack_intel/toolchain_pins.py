@@ -5,6 +5,7 @@ FastAPI that decides the include model) and the TypeScript helper's own
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 from pathlib import Path
 
@@ -47,6 +48,32 @@ def locked_versions(lock_path: Path, names: tuple[str, ...], root: Path | None =
             raise PinError(f"{lock_path}: package {name!r} is locked at several versions {sorted(found)}")
         pins[name] = next(iter(found))
     return pins
+
+
+def normalized_name(name: str) -> str:
+    """A distribution name as PEP 503 compares it."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def lock_packages(data: bytes, where: str) -> dict[str, list[dict]]:
+    """Every ``[[package]]`` table of a ``uv.lock``'s bytes, by normalized name, in lock order: a forked
+    lock holds several of one name. ``where`` names the lock in a ``PinError``."""
+    try:
+        lock = tomllib.loads(data.decode("utf-8"))
+    except RecursionError as exc:
+        raise PinError(f"{where} cannot be read as a lock (nested too deeply to parse)") from exc
+    except ValueError as exc:
+        raise PinError(f"{where} cannot be read as a lock ({type(exc).__name__}: {exc})") from exc
+    packages = lock.get("package")
+    if not isinstance(packages, list):
+        raise PinError(f"{where} cannot be read as a lock (it has no [[package]] list)")
+    found: dict[str, list[dict]] = {}
+    for package in packages:
+        name = package.get("name") if isinstance(package, dict) else None
+        if not isinstance(name, str):
+            raise PinError(f"{where} cannot be read as a lock (a [[package]] has no name)")
+        found.setdefault(normalized_name(name), []).append(package)
+    return found
 
 
 def helper_typescript_version(lock_path: Path = HELPER_LOCK) -> str | None:

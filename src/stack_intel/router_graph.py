@@ -3878,9 +3878,21 @@ def _app_routes(builder: _Builder, emitter: _Emitter, root: _Node | None, rest: 
             step="resolve app",
             file=mod.rel if mod else app_module,
             message=f"{app}: could not resolve the app ({reasons})",
+            fix=_factory_fix(app),
         )
     )
     return routes
+
+
+def _factory_fix(app: str) -> str | None:
+    """For ``module:factory()``, which the analysis does not call: the two configurations that give routes."""
+    module, _, attribute = app.partition(":")
+    if not attribute.endswith("()"):
+        return None
+    return (
+        f'bind the factory\'s app at module level (app = {attribute}) and set app = "{module}:app" (or the '
+        'module that binds it), or set source = "capture" and lock in [backend] with a [backend.capture] table'
+    )
 
 
 def _unmounted_routes(

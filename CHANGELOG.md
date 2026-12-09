@@ -13,6 +13,24 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - No Rust or Go name is ever a finding: macros, derives, outside traits and generated code define names no file shows. In a repository that tracks Rust or Go, a symbol nothing defines or uses is `unresolved`, except a JSX component and a dotted name headed by a Python or TypeScript symbol, which keep their rules ([languages](docs/docs-check.md#languages)).
 - `Cargo.toml`, `Cargo.lock`, `rust-toolchain(.toml)` and `go.mod`, `go.work`, `go.sum` written bare, and `.rs` and `.go` paths, are path-checked in a repository that tracks code of that language. A manifest name that is not tracked is `not_checked`.
 
+## 0.3.0rc2 - 2026-12-08
+
+A captured route table now goes stale only on lock changes the app's import can see, which ends the recaptures after dependency bumps that never reach the app. A schema bump makes every table captured before stale once. The full `doc-check` now fails (exit 2) when the captured route table is missing or untracked, and `config-check` fails on `source = "capture"` without `lock`. Also a getting-started guide, and clearer messages for a new setup.
+
+### Changed
+
+- A captured route table (`[backend] source = "capture"`) goes stale on a `uv.lock` change only when the import could see it. The digest covers every name the lock holds, and the lock entries of the workspace's own projects and of each installed distribution the import ran a module of, opened a file of, read metadata other than entry points of, owns a `.pth` file of, or listed a library directory holding a file of (`input_distributions`): a bump of a type-stub package the import never touched leaves the table fresh, while a bump of an imported distribution makes it stale. A capture is refused when a distribution the import read is not locked at its installed version (a workspace project aside), or when it cannot tell which installed files belong to `fastapi` or a handler's distribution. `capture --check` exits 0 with a note when only the distributions the import reads differ (a table captured on another platform). The table's schema is 7, so a table captured before is stale once.
+- With `[backend] source = "capture"`, the full `doc-check` exits 2 (incomplete) when the captured route table is missing or git does not track the capture file, since no route mention was checked: a new `routes_capture_absent` diagnostic, in place of the `routes_capture_stale` limitation, says why and gives the fix (`run stack-intel capture and commit <file>`, or `run git add <file>`). A capture file that is both untracked and stale counts as untracked. It used to exit 0 with a limitation. A stale table still exits 0 with a limitation, as `capture --check` gates it in CI, and `doc-check --files`, `doc-impact` and the hooks are unchanged.
+- The README states the current scope and the supported repository shapes, with a quickstart that runs as written, and the new [Getting started](docs/getting-started.md) is one ordered path to adopt stack-intel.
+
+### Fixed
+
+- `stack-intel --help` shows its description without reST markup.
+- A limitation without a file (`routes_capture_stale`) is printed without a `?:` location.
+- `routes_capture_stale` gives each case its own fix: a missing table `run stack-intel capture and commit <file>`, an untracked capture file `run git add <file>` (it said `commit it: run stack-intel capture`), or, when git ignores it, `remove the ignore rule for <file>, or run git add -f <file>`, a stale table `run stack-intel capture`. `capture --if-stale` and `capture` say when git does not track the capture file.
+- `config-check` fails (exit 1) on `source = "capture"` without `lock`, which `capture` refuses; `capture`'s refusal now ends with its fix.
+- `unresolved_app` for `app = "module:factory()"` has a fix: bind the factory's app at module level and point `app` at it, or use `source = "capture"` with `lock`. `dump di` and the MCP tools' diagnostic lines print a diagnostic's fix.
+
 ## 0.3.0rc1 - 2026-12-08
 
 The first release on PyPI as `stack-intel`, and a release candidate: 0.3.0 follows once TypeScript 7.1 is stable. The main changes:
