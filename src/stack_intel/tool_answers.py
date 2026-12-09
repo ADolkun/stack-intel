@@ -659,8 +659,8 @@ def symbol_refs(
             return respond(presenters.invalid_argument("at", at, (), 'must be "path:line"'), output_format)
         if current_runtime().symbol_side(side) != "frontend" and (refusal := backend_refusal()):
             return respond(refusal, output_format)
-        answer = current_runtime().symbol_refs(name, view=view, at=at, file_hint=file_hint, side=side)
-        result = queries.symbol_refs(answer, limit=limit, framework=_framework(answer))
+        found = current_runtime().symbol_refs(name, view=view, at=at, file_hint=file_hint, side=side)
+        result = queries.symbol_refs(found, limit=limit, framework=_framework(found))
         budget = nav.TEXT_BUDGET[view] if isinstance(limit, DefaultLimit) else None
         return respond(presenters.navigation(result, budget=budget), output_format, result.analysis)
 

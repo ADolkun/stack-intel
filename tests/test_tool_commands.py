@@ -273,3 +273,16 @@ def test_the_help_of_a_command_does_not_import_mcp(command: str) -> None:
     done = subprocess.run([sys.executable, "-I", "-c", probe], capture_output=True, text=True, check=True)
     assert "usage: stack-intel " + command in done.stdout
     assert done.stderr.strip() == "[]"
+
+
+def test_a_command_builds_its_runtime_from_the_config_it_is_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(tool_answers, "runtime", None)
+    repo = make_repo(tmp_path / "repo")
+    docs_only = tmp_path / "docs-only.toml"
+    docs_only.write_text('[docs]\nscope = ["README.md"]\n')
+    status = cli.main(["route-unmatched", "--repo-root", str(repo), "--config", str(docs_only)])
+    reply = capsys.readouterr().out
+    assert status == 2
+    assert "docs-only.toml has neither" in reply

@@ -86,6 +86,7 @@ def unflipped() -> Mapping[str, Mapping[str, Provider]]:
 FLIP_STATES: dict[str, Mapping[str, Mapping[str, Provider]]] = {
     "none-flipped": unflipped(),
     "today": PROVIDES,
+    "python-flipped": flipped(*NAV_KEYS),
     "both-flipped": both_flipped(),
 }
 LAUNCHERS = ("stack-intel", "uv run stack-intel")
@@ -545,8 +546,15 @@ def test_the_cli_cards_state_the_launcher_once_and_name_commands_without_argumen
         assert "_" not in text and "<path>" not in text
 
 
-@pytest.mark.parametrize("launcher", REAL_LAUNCHERS)
-@pytest.mark.parametrize("state", FLIP_STATES)
+# With Python's navigation moved alone, a full config's CLI block has room for a launcher of 19 characters.
+CLI_BUDGET_CASES = [
+    (state, launcher)
+    for state in FLIP_STATES
+    for launcher in (LAUNCHERS if state == "python-flipped" else REAL_LAUNCHERS)
+]
+
+
+@pytest.mark.parametrize(("state", "launcher"), CLI_BUDGET_CASES)
 @pytest.mark.parametrize("shape", SHAPES)
 def test_every_cli_text_fits_its_budget(shape: str, state: str, launcher: str) -> None:
     cfg = config(shape, f'\n[agents]\nlauncher = "{launcher}"\ntools = "cli"\n')
