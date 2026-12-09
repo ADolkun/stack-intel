@@ -27,7 +27,10 @@ from typing import Literal, NamedTuple
 from stack_intel.definition_files import Target, Unreadable, unreadable
 
 JUSTFILE_NAMES = ("justfile", ".justfile")
+JUSTFILE_LOWER_NAMES = frozenset(JUSTFILE_NAMES)
 _DEDENT_RE = re.compile(r"[ \t\r\n]*\n[^ \t\r\n]")
+_BODY_STOP_RE = re.compile(r"\{\{\{\{|\{\{|\r\n|\n")
+_LINE_END_RE = re.compile(r"\r\n|\n")
 _KEYWORD_SETTINGS = frozenset(
     """allow-duplicate-recipes allow-duplicate-variables default-list default-script dotenv-load dotenv-override
     dotenv-required export fallback guards ignore-comments lazy no-cd no-exit-message positional-arguments quiet
@@ -81,8 +84,8 @@ class _Lexer:
         self.recipe_body_pending = False
         self.tokens: list[_Token] = []
 
-    def rest(self) -> str:
-        return self.src[self.end :]
+    def at(self, *prefixes: str) -> bool:
+        return any(self.src.startswith(prefix, self.end) for prefix in prefixes)
 
     def next(self) -> str | None:
         return self.src[self.end] if self.end < len(self.src) else None
@@ -94,6 +97,11 @@ class _Lexer:
         if char == "\n" and self.line + 1 < self.lines:
             self.column = 0
             self.line += 1
+
+    def skip_to(self, position: int) -> None:
+        """Past text with no line break in it."""
+        self.column += position - self.end
+        self.end = position
 
     def accepted(self, char: str) -> bool:
         if self.next() == char:
@@ -113,7 +121,7 @@ class _Lexer:
         return bool(self.delimiters) or self.interpolations > 0
 
     def at_eol_or_eof(self) -> bool:
-        return self.next() in ("\n", None) or self.rest().startswith("\r\n")
+        return self.next() in ("\n", None) or self.at("\r\n")
 
     def whitespace(self) -> None:
         while self.next() in (" ", "\t"):
@@ -140,9 +148,11 @@ class _Lexer:
         return self.tokens
 
     def line_start(self) -> None:
-        rest = self.rest()
-        blank_at = len(rest) - len(rest.lstrip(" \t"))
-        whitespace, after = rest[:blank_at], rest[blank_at:]
+        blank_at = self.end
+        while blank_at < len(self.src) and self.src[blank_at] in " \t":
+            blank_at += 1
+        whitespace = self.src[self.end : blank_at]
+        after_eol = self.src.startswith(("\n", "\r\n"), blank_at) or blank_at == len(self.src)
         if self.open_or_interpolating():
             if whitespace:
                 self.whitespace()
@@ -150,8 +160,8 @@ class _Lexer:
             return
         current = self.indentation[-1]
         body_whitespace = whitespace[: len(current)]
-        if after.startswith(("\n", "\r\n")) or not after:
-            if _DEDENT_RE.match(rest):
+        if after_eol:
+            if self.indentation[-1] and _DEDENT_RE.match(self.src, self.end):
                 while self.indentation[-1]:
                     self.dedent()
             if whitespace:
@@ -196,8 +206,8 @@ class _Lexer:
                 self.accepted("~")
             self.token("Bang")
         elif start == "#":
-            while not self.at_eol_or_eof():
-                self.advance()
+            found = _LINE_END_RE.search(self.src, self.end)
+            self.skip_to(found.start() if found is not None else len(self.src))
             self.token("Comment")
         elif start in "&|":
             self.advance()
@@ -213,7 +223,7 @@ class _Lexer:
             self.close({")": "ParenR", "]": "BracketR"}[start])
         elif start == "}":
             top = self.delimiters[-1] if self.delimiters else None
-            if top is not None and top[0] == "FormatStringStart" and self.rest().startswith("}}"):
+            if top is not None and top[0] == "FormatStringStart" and self.at("}}"):
                 self.string(top[1])
             else:
                 self.close("BraceR")
@@ -272,7 +282,7 @@ class _Lexer:
         self.token(kind)
 
     def interpolation(self, start: str) -> None:
-        if self.rest().startswith("}}") and not self.delimiters:
+        if self.at("}}") and not self.delimiters:
             self.interpolations -= 1
             self.presume("}}")
             self.token("InterpolationEnd")
@@ -283,23 +293,21 @@ class _Lexer:
 
     def body(self) -> None:
         while True:
-            rest = self.rest()
-            if rest.startswith("{{{{"):
-                self.presume("{{{{")
-                continue
-            if rest.startswith(("\n", "\r\n", "{{")) or not rest:
+            found = _BODY_STOP_RE.search(self.src, self.end)
+            stop = found.start() if found is not None else len(self.src)
+            self.skip_to(stop)
+            if found is None or found[0] != "{{{{":
                 break
-            self.advance()
+            self.skip_to(found.end())
         if self.end > self.start:
             self.token("Text")
-        rest = self.rest()
-        if rest.startswith("\n"):
+        if self.at("\n"):
             self.advance()
             self.token("Eol")
-        elif rest.startswith("\r\n"):
+        elif self.at("\r\n"):
             self.presume("\r\n")
             self.token("Eol")
-        elif rest.startswith("{{"):
+        elif self.at("{{"):
             self.presume("{{")
             self.token("InterpolationStart")
             self.interpolations += 1
@@ -329,8 +337,7 @@ class _Lexer:
             self.presume("}}")
             delimiter = continued
         else:
-            rest = self.rest()
-            delimiter = next(d for d in ("```", "`", '"""', '"', "'''", "'") if rest.startswith(d))
+            delimiter = next(d for d in ("```", "`", '"""', '"', "'''", "'") if self.at(d))
             self.presume(delimiter)
         cooked = delimiter.startswith('"')
         last = self.tokens[-1] if self.tokens else None
@@ -342,20 +349,19 @@ class _Lexer:
             char = self.next()
             if char is None:
                 raise _Rejected("an unterminated string")
-            rest = self.rest()
             if not escaped and cooked and char == "\\":
                 escaped = True
             elif escaped and cooked and char == "u":
                 escaped = False
-            elif formatted and rest.startswith("{{{{"):
+            elif formatted and self.at("{{{{"):
                 escaped = False
                 self.presume("{{{")
-            elif not escaped and (rest.startswith(delimiter) or (formatted and rest.startswith("{{"))):
+            elif not escaped and (self.at(delimiter) or (formatted and self.at("{{"))):
                 break
             else:
                 escaped = False
             self.advance()
-        if formatted and self.rest().startswith("{{"):
+        if formatted and self.at("{{"):
             self.presume("{{")
             if continued is not None:
                 self.token("FormatStringContinue")
@@ -678,10 +684,10 @@ class _Parser:
         """just's ``take_doc_comment``: the comment on the line above, unless ``[doc]`` says otherwise."""
         if attributes is not None and attributes.has_doc:
             return attributes.doc
-        items = self.items[::-1]
+        items = self.items[-1:-4:-1]
         if len(items) < 2 or items[0][0] != "newline" or items[1][0] != "comment":
             return None
-        first = len(items) == 2
+        first = len(self.items) == 2
         if not first and items[2][0] != "newline":
             return None
         text = items[1][1]
@@ -721,6 +727,8 @@ def just_file_from_bytes(rel: str, data: bytes) -> JustFile | Unreadable:
         return _Parser(_Lexer(text).tokenize()).parse()
     except _Rejected as exc:
         return JustFile(opaque=str(exc))
+    except Exception as exc:  # noqa: BLE001 - a file this reader fails on must not stop the check
+        return JustFile(opaque=f"the docs check cannot read it ({type(exc).__name__})")
 
 
 def recipes(rel: str, data: bytes) -> frozenset[str] | Unreadable:
@@ -748,10 +756,11 @@ def ordered_recipes_of(found: JustFile) -> list[Target]:
 
 @dataclass(frozen=True)
 class _Callable:
-    """A recipe or an alias as the command line finds it: its definition file, and whether it takes parameters."""
+    """A recipe or an alias as the command line finds it: its definition file, and whether it takes parameters
+    (None: not known, for a duplicated recipe whose definitions differ and whose winner is not settled)."""
 
     file: str
-    parameters: bool
+    parameters: bool | None
 
 
 @dataclass
@@ -763,6 +772,8 @@ class _Module:
     systems: set[str] = field(default_factory=set)
     modules: dict[str, _Module] = field(default_factory=dict)
     variables: set[str] = field(default_factory=set)
+    shadows: list[str] = field(default_factory=list)
+    aliases: set[str] = field(default_factory=set)
 
 
 Outcome = Literal["ok", "fail", "other", "unknown", "module", "argument", "after"]
@@ -778,19 +789,26 @@ class Step(NamedTuple):
     outcome: Outcome
     detail: str
     file: str | None = None
-    parameters: bool = False
+    parameters: bool | None = False
 
 
 class JustProject:
     """A repository's justfiles read through ``read``. ``files`` are the files the repository shows,
-    ``tracked`` the ones it tracks (only those are read) and ``dirs`` its directories. Where just's
-    answer depends on something this reading cannot settle, a method raises ``Unsettled`` or returns
-    the reason as a string."""
+    ``tracked`` the ones it tracks (only those are read) and ``dirs`` its directories; ``on_disk``
+    lists a directory of the work tree, where a file git ignores may sit. Where just's answer depends
+    on something this reading cannot settle, a method raises ``Unsettled`` or returns the reason as a
+    string."""
 
     def __init__(
-        self, files: Collection[str], tracked: Collection[str], dirs: Collection[str], read: JustReader
+        self,
+        files: Collection[str],
+        tracked: Collection[str],
+        dirs: Collection[str],
+        read: JustReader,
+        on_disk: Callable[[str], Collection[str]] = lambda _: (),
     ) -> None:
         self._read = read
+        self._on_disk = on_disk
         self._tracked = frozenset(tracked)
         self._by_dir: dict[str, list[str]] = {}
         for path in sorted(files):
@@ -824,14 +842,20 @@ class JustProject:
         return None
 
     def candidates(self, directory: str, justfile: str) -> list[str]:
-        """Where a justfile git ignores would come before ``justfile``, searched from ``directory``."""
+        """Where a justfile git ignores would be read before or beside ``justfile``, searched from
+        ``directory``, and the module files a ``mod`` it reaches would also find. just matches the
+        name in any letter case, so each case variant in the work tree is one."""
         stop = posixpath.dirname(justfile)
         out: list[str] = []
         for current in (directory, *_parents(directory)):
+            names = [*JUSTFILE_NAMES, "Justfile", *(n for n in self._on_disk(current) if is_justfile_name(n))]
+            out.extend(posixpath.join(current, name) for name in dict.fromkeys(names))
             if current == stop:
                 break
-            out.extend(posixpath.join(current, name) for name in JUSTFILE_NAMES)
-        return out
+        root = self.module(justfile) if justfile else None
+        if isinstance(root, _Module):
+            out.extend(root.shadows)
+        return [path for path in dict.fromkeys(out) if path != justfile]
 
     def steps(self, cwd: str, words: Sequence[str], overrides: frozenset[str]) -> list[Step]:
         """What just makes of each of ``words`` run from ``cwd``. Raises ``Unsettled``."""
@@ -870,6 +894,27 @@ class JustProject:
             self._modules[rel] = self._build(rel, (*chain, rel))
         return self._modules[rel]
 
+    def names(self, rel: str) -> dict[str, str] | None:
+        """Every name the command line reaches from the justfile ``rel`` (``db``, ``db::migrate``),
+        each with the file that defines it (a module, its file), None when ``rel`` is not settled."""
+        root = self.module(rel)
+        if isinstance(root, str):
+            return None
+        out: dict[str, str] = {}
+
+        def walk(module: _Module, prefix: str, seen: tuple[str, ...]) -> None:
+            for name in sorted(module.systems):
+                out.setdefault(prefix + name, module.root)
+            for name, callable_ in sorted(module.names.items()):
+                out.setdefault(prefix + name, callable_.file)
+            for name, sub in sorted(module.modules.items()):
+                out.setdefault(prefix + name, sub.root)
+                if sub.root not in seen:
+                    walk(sub, f"{prefix}{name}::", (*seen, sub.root))
+
+        walk(root, "", (root.root,))
+        return out
+
     def read(self, rel: str) -> JustFile | str:
         found = self._read(rel)
         if isinstance(found, Unreadable):
@@ -879,14 +924,15 @@ class JustProject:
         return found
 
     def _build(self, rel: str, chain: tuple[str, ...]) -> _Module | str:
-        files: list[tuple[str, JustFile]] = []
+        files: list[tuple[str, JustFile, int]] = []
         reason = self._imports(rel, (rel,), files, set())
         if reason is not None:
             return reason
         module = _Module(rel)
         kinds: dict[str, str] = {}
-        duplicates = any(found.duplicate_recipes for _, found in files)
-        for path, found in files:
+        duplicates = any(found.duplicate_recipes for _, found, _ in files)
+        definitions: dict[str, list[tuple[int, str, bool]]] = {}
+        for path, found, depth in files:
             module.variables.update(found.variables)
             for recipe in found.recipes:
                 if recipe.systems:
@@ -895,8 +941,10 @@ class JustProject:
                 if kinds.get(recipe.name, "recipe") != "recipe" or (recipe.name in kinds and not duplicates):
                     return f"{rel} defines {recipe.name!r} twice, which just rejects"
                 kinds[recipe.name] = "recipe"
-                module.names.setdefault(recipe.name, _Callable(path, recipe.parameters))
-        for path, found in files:
+                definitions.setdefault(recipe.name, []).append((depth, path, recipe.parameters))
+        for name, found_at in definitions.items():
+            module.names[name] = _winner(found_at)
+        for path, found, _ in files:
             for inclusion in found.modules:
                 name = inclusion.name or ""
                 if name in kinds:
@@ -910,7 +958,9 @@ class JustProject:
                 if isinstance(sub, str):
                     return sub
                 module.modules[name] = sub
-        for path, found in files:
+                module.shadows.extend(self._module_shadows(path, inclusion, target))
+                module.shadows.extend(sub.shadows)
+        for path, found, _ in files:
             for alias in found.aliases:
                 if alias.name in kinds:
                     return f"{rel} defines {alias.name!r} twice, which just rejects"
@@ -927,10 +977,11 @@ class JustProject:
                     module.systems.add(alias.name)
                 else:
                     module.names[alias.name] = _Callable(path, target.parameters)
+                    module.aliases.add(alias.name)
         return module
 
     def _imports(
-        self, rel: str, chain: tuple[str, ...], files: list[tuple[str, JustFile]], seen: set[str]
+        self, rel: str, chain: tuple[str, ...], files: list[tuple[str, JustFile, int]], seen: set[str]
     ) -> str | None:
         """Read ``rel`` and every file it imports, recursively, into ``files``."""
         if rel in seen:
@@ -939,7 +990,7 @@ class JustProject:
         found = self.read(rel)
         if isinstance(found, str):
             return found
-        files.append((rel, found))
+        files.append((rel, found, len(chain) - 1))
         for inclusion in found.imports:
             target = _join(posixpath.dirname(rel), inclusion.path or "")
             if target is None:
@@ -952,6 +1003,20 @@ class JustProject:
             if reason is not None:
                 return reason
         return None
+
+    def _module_shadows(self, rel: str, inclusion: JustInclusion, target: str) -> list[str]:
+        """The other files just would look at for a ``mod``: one git ignores there makes just fail
+        before it looks up a recipe."""
+        parent = posixpath.dirname(rel)
+        if inclusion.path is not None:
+            full = _join(parent, inclusion.path) or ""
+            paths = [full, posixpath.join(full, "mod.just")]
+            paths += [posixpath.join(full, name) for name in (*JUSTFILE_NAMES, "Justfile")]
+        else:
+            name = inclusion.name or ""
+            paths = [_join(parent, f"{name}.just") or "", _join(parent, f"{name}/mod.just") or ""]
+            paths += [_join(parent, f"{name}/{n}") or "" for n in (*JUSTFILE_NAMES, "Justfile")]
+        return [path for path in paths if path and path != target]
 
     def _module_file(self, rel: str, inclusion: JustInclusion) -> str:
         """just's ``find_module_file``: the file of a ``mod``. Raises ``Unsettled``, also for an absent
@@ -999,6 +1064,18 @@ class Unsettled(Exception):
     pass
 
 
+def _winner(definitions: Sequence[tuple[int, str, bool]]) -> _Callable:
+    """The definition just keeps of a recipe ``set allow-duplicate-recipes`` lets several files or lines
+    define: the one at the shallowest import depth, the last there. Which file comes last at one depth
+    follows just's import stack, which is not modelled, so there it is settled only within one file."""
+    shallowest = min(depth for depth, _, _ in definitions)
+    kept = [(path, parameters) for depth, path, parameters in definitions if depth == shallowest]
+    path, parameters = kept[-1]
+    if len({path for path, _ in kept}) > 1 and len({parameters for _, parameters in kept}) > 1:
+        return _Callable(path, None)
+    return _Callable(path, parameters)
+
+
 def _alias_target(module: _Module, target: Sequence[str]) -> _Module | _Callable | Literal["systems"] | None:
     current = module
     for index, part in enumerate(target):
@@ -1007,7 +1084,7 @@ def _alias_target(module: _Module, target: Sequence[str]) -> _Module | _Callable
             current = current.modules[part]
             if last:
                 return current
-        elif last and part in current.names:
+        elif last and part in current.names and part not in current.aliases:
             return current.names[part]
         elif last and part in current.systems:
             return "systems"
@@ -1028,7 +1105,10 @@ def _walk(root: _Module, words: Sequence[str]) -> list[Step]:
         else:
             steps.extend(_spaced(root, words[start:]))
         last = steps[-1]
-        if last.parameters:
+        if last.parameters is None:
+            reason = "the recipe before it is defined more than once, so whether it takes arguments is not settled"
+            steps.extend(Step("unknown", reason) for _ in words[len(steps) :])
+        elif last.parameters:
             steps.extend(Step("argument", "an argument of the recipe before it") for _ in words[len(steps) :])
         elif last.outcome in ("fail", "other", "unknown"):
             steps.extend(Step("after", "after a word just stops at") for _ in words[len(steps) :])
@@ -1042,7 +1122,7 @@ def _found(callable_: _Callable) -> Step:
 def _module_path(root: _Module, word: str, last: bool) -> Step:
     path = word.removesuffix("::") if last else word
     if path.startswith(":") or path.endswith(":") or ":::" in path:
-        return Step("fail", f"{root.root} does not contain recipe {word!r}")
+        return Step("fail", f"no recipe {word!r} in {root.root}")
     parts = path.split("::")
     current = root
     for index, part in enumerate(parts):
@@ -1058,7 +1138,7 @@ def _module_path(root: _Module, word: str, last: bool) -> Step:
             return _found(current.names[part])
         if not final:
             return Step("other", f"just reports the missing module of {word!r}, not a missing recipe")
-        return Step("fail", f"{root.root} does not contain recipe {word!r}")
+        return Step("fail", f"no recipe {word!r} in {root.root}")
     return Step("ok", f"runs the default recipe of module {path} ({current.root})", None)
 
 
@@ -1079,7 +1159,7 @@ def _spaced(root: _Module, words: Sequence[str]) -> Iterator[Step]:
             yield _found(current.names[word])
             return
         shown = " ".join(words[: index + 1])
-        yield Step("fail", f"{root.root} does not contain recipe {shown!r}")
+        yield Step("fail", f"no recipe {shown!r} in {root.root}")
         return
 
 

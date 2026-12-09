@@ -40,6 +40,7 @@ OVERRIDE_NAMES = ("Taskfile.override.yml", "taskfile.override.yml", "Taskfile.ov
 TASKRC_NAMES = (".taskrc.yml", ".taskrc.yaml")
 _LOWER_NAMES = frozenset(name.lower() for name in TASKFILE_NAMES)
 _LOWER_OVERRIDES = frozenset(name.lower() for name in OVERRIDE_NAMES)
+TASK_LOWER_NAMES = _LOWER_NAMES | _LOWER_OVERRIDES | frozenset(TASKRC_NAMES)
 # Before 3.55 Task matched every task name as an unescaped regular expression.
 _REGEX = re.compile(r"[.+?()\[\]{}|^$\\]")
 _INCLUDE_KEYS = frozenset({"taskfile", "dir", "optional", "internal", "flatten", "aliases", "excludes", "vars"})
@@ -96,19 +97,26 @@ def _line(node: yaml.Node) -> int:
     return node.start_mark.line + 1
 
 
-def _scalar(node: yaml.Node, what: str) -> object:
+_STR = "tag:yaml.org,2002:str"
+_NULL = "tag:yaml.org,2002:null"
+_BOOLS = {"true": True, "True": True, "TRUE": True, "false": False, "False": False, "FALSE": False}
+
+
+def _scalar(node: yaml.Node, what: str) -> yaml.ScalarNode:
+    """A scalar as written. Values are never constructed: PyYAML's constructors raise on a timestamp
+    or number Go reads differently or not at all, and only the tag PyYAML resolves is needed."""
     if not isinstance(node, yaml.ScalarNode):
         raise _Opaque(f"line {_line(node)}: {what} is not a scalar")
-    return yaml.SafeLoader("").construct_object(node)
+    return node
 
 
 def _string(node: yaml.Node, what: str) -> str:
-    value = _scalar(node, what)
-    if not isinstance(value, str):
+    scalar = _scalar(node, what)
+    if scalar.tag != _STR:
         raise _Opaque(
-            f"line {_line(node)}: {what} {node.value!r} is not a string in YAML 1.1, so Task may read it differently"
+            f"line {_line(node)}: {what} {scalar.value!r} is not a string in YAML 1.1, so Task may read it differently"
         )
-    return value
+    return scalar.value
 
 
 def _mapping(node: yaml.Node, what: str) -> Iterator[tuple[str, yaml.Node, int]]:
@@ -132,10 +140,10 @@ def _strings(node: yaml.Node, what: str) -> tuple[str, ...]:
 
 
 def _bool(node: yaml.Node, what: str) -> bool:
-    value = _scalar(node, what)
-    if not isinstance(value, bool):
+    scalar = _scalar(node, what)
+    if scalar.tag != "tag:yaml.org,2002:bool" or scalar.value not in _BOOLS:
         raise _Opaque(f"line {_line(node)}: {what} is not true or false")
-    return value
+    return _BOOLS[scalar.value]
 
 
 def _task(name: str, node: yaml.Node) -> TaskDef:
@@ -153,7 +161,7 @@ def _task(name: str, node: yaml.Node) -> TaskDef:
             internal = _bool(value, f"internal of {name}")
         elif key == "desc":
             desc = _scalar(value, f"desc of {name}")
-            description = desc.strip() or None if isinstance(desc, str) else None
+            description = None if desc.tag == _NULL else desc.value.strip() or None
     return TaskDef(name, aliases, internal, description)
 
 
@@ -182,7 +190,7 @@ def _include(namespace: str, node: yaml.Node, line: int) -> TaskInclude:
 
 
 def _read(document: yaml.Node) -> TaskFile:
-    version: object = None
+    version: yaml.ScalarNode | None = None
     tasks: list[TaskDef] = []
     includes: list[TaskInclude] = []
     dotenv = False
@@ -190,13 +198,13 @@ def _read(document: yaml.Node) -> TaskFile:
         if key == "version":
             version = _scalar(value, "version")
         elif key == "tasks":
-            if not (isinstance(value, yaml.ScalarNode) and value.tag == "tag:yaml.org,2002:null"):
+            if not (isinstance(value, yaml.ScalarNode) and value.tag == _NULL):
                 for name, task, task_line in _mapping(value, "tasks"):
                     if "{{" in name:
                         raise _Opaque(f"line {task_line}: the templated task name {name!r}")
                     tasks.append(_task(name, task))
         elif key == "includes":
-            if not (isinstance(value, yaml.ScalarNode) and value.tag == "tag:yaml.org,2002:null"):
+            if not (isinstance(value, yaml.ScalarNode) and value.tag == _NULL):
                 for namespace, include, include_line in _mapping(value, "includes"):
                     if "{{" in namespace:
                         raise _Opaque(f"line {include_line}: the templated include {namespace!r}")
@@ -204,8 +212,9 @@ def _read(document: yaml.Node) -> TaskFile:
         elif key == "dotenv":
             dotenv = not (isinstance(value, yaml.SequenceNode) and not value.value)
         del line
-    if not (version == "3" or (type(version) is int and version == 3)):
-        raise _Opaque(f"version {version!r}, where the docs check reads version 3")
+    if version is None or version.value != "3" or version.tag not in (_STR, "tag:yaml.org,2002:int"):
+        shown = "none" if version is None else repr(version.value[:20])
+        raise _Opaque(f"version {shown}, where the docs check reads version 3")
     return TaskFile(tuple(tasks), tuple(includes), dotenv)
 
 
@@ -214,14 +223,16 @@ def task_file_from_bytes(rel: str, data: bytes) -> TaskFile | Unreadable:
         documents = list(yaml.compose_all(data, Loader=yaml.SafeLoader))
     except (yaml.YAMLError, RecursionError, UnicodeDecodeError) as exc:
         return unreadable(rel, exc)
+    except Exception as exc:  # noqa: BLE001 - a file this reader fails on must not stop the check
+        return TaskFile(opaque=f"the docs check cannot read it ({type(exc).__name__})")
     if len(documents) != 1 or documents[0] is None:
         return TaskFile(opaque="is not one YAML document")
     try:
         return _read(documents[0])
     except _Opaque as exc:
         return TaskFile(opaque=str(exc))
-    except yaml.YAMLError as exc:
-        return TaskFile(opaque=str(exc).splitlines()[0])
+    except Exception as exc:  # noqa: BLE001 - a file this reader fails on must not stop the check
+        return TaskFile(opaque=f"the docs check cannot read it ({type(exc).__name__})")
 
 
 def tasks(rel: str, data: bytes) -> frozenset[str] | Unreadable:
@@ -254,6 +265,7 @@ class _Entry:
 @dataclass
 class _Merged:
     tasks: dict[str, _Entry] = field(default_factory=dict)
+    shadows: list[str] = field(default_factory=list)
 
 
 class Lookup(NamedTuple):
@@ -268,12 +280,19 @@ class Unsettled(Exception):
 
 class TaskProject:
     """A repository's Taskfiles read through ``read``; ``files`` are every file the repository
-    shows and ``tracked`` the ones it tracks, ``dirs`` its directories."""
+    shows and ``tracked`` the ones it tracks, ``dirs`` its directories; ``on_disk`` lists a directory
+    of the work tree, where a file git ignores may sit."""
 
     def __init__(
-        self, files: Collection[str], tracked: Collection[str], dirs: Collection[str], read: TaskReader
+        self,
+        files: Collection[str],
+        tracked: Collection[str],
+        dirs: Collection[str],
+        read: TaskReader,
+        on_disk: Callable[[str], Collection[str]] = lambda _: (),
     ) -> None:
         self._read = read
+        self._on_disk = on_disk
         self._tracked = frozenset(tracked)
         self._names: dict[str, set[str]] = {}
         for path in (*files, *dirs):
@@ -288,15 +307,23 @@ class TaskProject:
         }
 
     def candidates(self, directory: str, taskfile: str) -> list[str]:
-        """Where a Taskfile git ignores would come before ``taskfile``, searched from ``directory``."""
-        stop, found = posixpath.split(taskfile)
+        """Where a Taskfile, override or ``.taskrc`` git ignores would change what ``task`` reads from
+        ``directory``: before ``taskfile`` in the search, beside it, or before the Taskfile of a
+        directory an include names. A case variant in the work tree is one too."""
+        stop = posixpath.dirname(taskfile)
         out: list[str] = []
         for current in (directory, *_parents(directory)):
-            names = TASKFILE_NAMES[: TASKFILE_NAMES.index(found)] if current == stop else TASKFILE_NAMES
-            out.extend(posixpath.join(current, name) for name in names)
+            out.extend(posixpath.join(current, name) for name in self._local_names(current))
             if current == stop:
                 break
-        return out
+        merged = self.merged(taskfile)
+        if isinstance(merged, _Merged):
+            out.extend(merged.shadows)
+        return [path for path in dict.fromkeys(out) if path != taskfile]
+
+    def _local_names(self, directory: str) -> list[str]:
+        on_disk = [name for name in self._on_disk(directory) if is_task_file(name)]
+        return list(dict.fromkeys((*TASKFILE_NAMES, *OVERRIDE_NAMES, *TASKRC_NAMES, *on_disk)))
 
     def taskfile(self, directory: str) -> str | None:
         """The Taskfile ``task`` finds from ``directory``, None for none in the repository (Task then
@@ -334,6 +361,18 @@ class TaskProject:
             raise Unsettled(merged)
         return _find(merged, name, rel)
 
+    def names(self, rel: str) -> dict[str, str] | None:
+        """Every task name and alias ``task`` finds from the Taskfile ``rel``, includes merged under their
+        namespaces, each with the file that defines it; None when ``rel`` is not settled."""
+        merged = self.merged(rel)
+        if isinstance(merged, str):
+            return None
+        out: dict[str, str] = {}
+        for name, entry in merged.tasks.items():
+            for each in (name, *entry.aliases):
+                out.setdefault(each, entry.file)
+        return out
+
     def merged(self, rel: str, chain: tuple[str, ...] = ()) -> _Merged | str:
         if rel in chain:
             return f"{rel} includes itself"
@@ -358,6 +397,11 @@ class TaskProject:
             sub = self.merged(target, chain)
             if isinstance(sub, str):
                 return sub
+            directory = posixpath.dirname(target)
+            if not include.taskfile.rstrip("/").endswith(posixpath.basename(target)):
+                shadows = (posixpath.join(directory, name) for name in self._local_names(directory))
+                merged.shadows.extend(path for path in shadows if path != target)
+            merged.shadows.extend(sub.shadows)
             reason = _merge_into(merged, sub, include)
             if reason is not None:
                 return f"{rel}: {reason}"
@@ -448,7 +492,7 @@ def _find(merged: _Merged, name: str, rel: str) -> Lookup:
             return Lookup(
                 "unknown", f"Task before 3.55 reads the name {patterns[0]!r} as a pattern, which may match it"
             )
-        return Lookup("fail", f"Task '{name}' does not exist ({rel})")
+        return Lookup("fail", f"no task {name!r} in {rel}")
     if entry.excluded:
         return Lookup("unknown", f"an include excludes {name}")
     if entry.internal:

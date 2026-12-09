@@ -10,6 +10,8 @@ import pytest
 
 from stack_intel.definition_files import Target, Unreadable
 from stack_intel.task_tasks import (
+    OVERRIDE_NAMES,
+    TASKFILE_NAMES,
     TaskFile,
     TaskProject,
     Unsettled,
@@ -56,9 +58,9 @@ def test_tasks_aliases_internal_and_desc() -> None:
 @pytest.mark.parametrize(
     ("text", "reason"),
     [
-        pytest.param("tasks:\n  a: x\n", "version None", id="no-version"),
+        pytest.param("tasks:\n  a: x\n", "version none", id="no-version"),
         pytest.param("version: '2'\ntasks:\n  a: x\n", "version '2'", id="version-2"),
-        pytest.param("version: 3.0\ntasks:\n  a: x\n", "version 3.0", id="float-version"),
+        pytest.param("version: 3.0\ntasks:\n  a: x\n", "version '3.0'", id="float-version"),
         pytest.param("version: 3\ntasks:\n  yes: x\n", "not a string", id="yes-key"),
         pytest.param("version: 3\ntasks:\n  on: x\n", "not a string", id="on-key"),
         pytest.param("version: 3\ntasks:\n  1: x\n", "not a string", id="number-key"),
@@ -182,7 +184,7 @@ def test_a_name_is_looked_up_as_task_looks_it_up(name: str, outcome: str) -> Non
 
 
 def test_the_missing_detail_names_the_taskfile() -> None:
-    assert _project(REPO).lookup("", "nope").detail == "Task 'nope' does not exist (Taskfile.yml)"
+    assert _project(REPO).lookup("", "nope").detail == "no task 'nope' in Taskfile.yml"
 
 
 def test_a_name_task_before_3_55_reads_as_a_pattern_is_unknown() -> None:
@@ -202,11 +204,8 @@ def test_the_first_taskfile_at_or_above_the_directory_is_read() -> None:
     assert project.taskfile("web") == "web/taskfile.yaml"
     assert project.taskfile("docs") == "Taskfile.yml"
     assert project.lookup("web", "a").outcome == "fail"
-    assert project.candidates("web", "web/taskfile.yaml") == [
-        "web/Taskfile.yml",
-        "web/taskfile.yml",
-        "web/Taskfile.yaml",
-    ]
+    names = (*TASKFILE_NAMES, *OVERRIDE_NAMES, ".taskrc.yml", ".taskrc.yaml")
+    assert project.candidates("web", "web/taskfile.yaml") == [f"web/{n}" for n in names if n != "taskfile.yaml"]
     assert project.taskfile("") == "Taskfile.yml"
     assert _project({"web/Taskfile.yml": "version: 3\n"}).taskfile("") is None
 
@@ -298,3 +297,86 @@ def test_an_excluded_name_that_another_include_defines_is_the_other() -> None:
     )
     found = project.lookup("", "x")
     assert (found.outcome, found.file) == ("ok", "b.yml")
+
+
+_ODD_SCALARS = (
+    "2024-02-30",
+    "2024-13-01T25:61:61Z",
+    "0x_",
+    "0b_",
+    "0o_",
+    "1_",
+    "_1",
+    "1:2:3:x",
+    "9" * 5000,
+    "-.inf",
+    ".nan",
+    "1e9999",
+    "!!timestamp nope",
+    "!!int x",
+    "!!float x",
+    "!!bool maybe",
+    "!!binary '***'",
+    "!!python/name:os.system",
+    "!custom 3",
+    "~",
+    "yes",
+    "'3'",
+    "&a 3",
+    "*a",
+    "[1, 2]",
+    "{a: 1}",
+    '"\\x"',
+)
+_SLOTS = (
+    "version: {v}\ntasks:\n  a: echo\n",
+    "version: '3'\ntasks:\n  a:\n    desc: {v}\n",
+    "version: '3'\ntasks:\n  {v}: echo\n",
+    "version: '3'\ntasks:\n  a:\n    aliases: [{v}]\n",
+    "version: '3'\ntasks:\n  a:\n    internal: {v}\n",
+    "version: '3'\nincludes:\n  {v}: ./x\n",
+    "version: '3'\nincludes:\n  a:\n    taskfile: {v}\n    optional: {v}\n",
+    "version: '3'\ntasks: {v}\n",
+    "{v}: '3'\n",
+)
+
+
+@pytest.mark.parametrize("slot", _SLOTS)
+def test_no_scalar_stops_the_reader(slot: str) -> None:
+    for value in _ODD_SCALARS:
+        data = slot.replace("{v}", value).encode()
+        for cut in (data, data[: len(data) // 2], data.replace(b"\n", b"\r")):
+            found = task_file_from_bytes("Taskfile.yml", cut)
+            assert isinstance(found, TaskFile | Unreadable), (slot, value)
+
+
+def test_an_invalid_timestamp_in_a_description_is_read_as_text() -> None:
+    found = _read("""\
+        version: '3'
+        tasks:
+          a:
+            desc: 2024-02-30
+        """)
+    assert found.opaque is None
+    assert found.tasks[0].description == "2024-02-30"
+
+
+def test_a_huge_version_number_is_opaque_not_a_crash() -> None:
+    found = task_file_from_bytes("Taskfile.yml", b"version: " + b"9" * 5000 + b"\ntasks:\n  a: echo\n")
+    assert isinstance(found, TaskFile)
+    assert found.opaque is not None
+    assert "version" in found.opaque
+
+
+def test_random_bytes_never_stop_the_reader() -> None:
+    import random
+
+    rng = random.Random(7)
+    seed = b"version: '3'\nincludes:\n  db: ./db\ntasks:\n  a:\n    desc: 2024-01-01\n    aliases: [b, c]\n"
+    alphabet = b" :-'\"!&*[]{}#|>\n\t0123456789abcxyz_.~\\%@`"
+    for _ in range(3000):
+        data = bytearray(seed)
+        for _ in range(rng.randint(1, 6)):
+            data[rng.randrange(len(data))] = rng.choice(alphabet)
+        found = task_file_from_bytes("Taskfile.yml", bytes(data))
+        assert isinstance(found, TaskFile | Unreadable), bytes(data)

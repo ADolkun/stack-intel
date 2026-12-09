@@ -25,14 +25,22 @@ ALL_DOCS = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": [
 
 JUST_FORMS: list[tuple[str, list[Row]]] = [
     ("just build", [("just", "build", None, "check")]),
-    ("just @build", [("just", "@build", None, "check")]),
+    ("just @build", []),
     ("just build test", [("just", "build", None, "check"), ("just", "test", None, "check")]),
     ("just -n build", [("just", "build", None, "check")]),
     ("just -nv build", [("just", "build", None, "check")]),
     ("just --dry-run --yes build", [("just", "build", None, "check")]),
     ("just --color never build", [("just", "build", None, "check")]),
     ("just --color=never build", [("just", "build", None, "check")]),
-    ("just build --verbose", [("just", "build", None, "check"), ("just", "--verbose", None, "check")]),
+    ("just build --verbose", [("just", "build", None, "check")]),
+    ("just deploy prod 3", [("just", "deploy", None, "check"), ("just", "prod", None, "check")]),
+    ("just /nope", [("just", "nope", None, "unchecked")]),
+    ("just ~/x/build", [("just", "build", None, "unchecked")]),
+    ("just --no-dependencies build", [("just", "build", None, "unchecked")]),
+    ("just --one build", [("just", "build", None, "unchecked")]),
+    ("just -u --no-dotenv build", [("just", "build", None, "check")]),
+    ("just = foo(bar)", []),
+    ("just foo(bar)", []),
     ("just X=1 build", [("just", "build", None, "check")]),
     ("just backend/build", [("just", "build", "backend", "check")]),
     ("just ./build", [("just", "build", None, "check")]),
@@ -78,6 +86,15 @@ TASK_FORMS: list[tuple[str, list[Row]]] = [
     ("task build -- extra args", [("task", "build", None, "check")]),
     ("task ns:build", [("task", "ns:build", None, "check")]),
     ("cd web && task dev", [("task", "dev", "web", "check")]),
+    ("task --no-status build", [("task", "build", None, "unchecked")]),
+    ("task --nested build", [("task", "build", None, "unchecked")]),
+    ("task --download build", [("task", "build", None, "check")]),
+    ("task = asyncio.create_task(main())", []),
+    ("task = None", []),
+    ("task => task.id", []),
+    ("task 1: install deps", []),
+    ("task build x=1", [("task", "build", None, "check")]),
+    ("task build 2=x", []),
     ("task -o group build", [("task", "build", None, "unchecked")]),
     ("task --output=group build", [("task", "build", None, "unchecked")]),
     ("task -C 2 build", [("task", "build", None, "unchecked")]),
@@ -113,8 +130,7 @@ def test_every_unchecked_form_says_why(text: str) -> None:
 def test_a_just_mention_carries_the_words_before_it_and_its_text_ends_at_it() -> None:
     assert [(m.name, m.args, m.text) for m in command_mentions("just -n db seed 3")] == [
         ("db", (), "just -n db"),
-        ("seed", ("db",), "just -n db seed"),
-        ("3", ("db", "seed"), "just -n db seed 3"),
+        ("seed", ("db",), "just -n db seed 3"),
     ]
 
 
@@ -181,11 +197,11 @@ def test_a_doc_below_the_root_may_run_from_the_root_or_its_own_directory(fixture
 
 def test_missing_details_and_fixes(fixture_report: DocReport) -> None:
     refs = {ref.text: ref for ref in fixture_report.docs["README.md"].references if ref.status == "missing"}
-    assert refs["just nope"].detail == "justfile does not contain recipe 'nope'"
-    assert refs["just db nope"].detail == "justfile does not contain recipe 'db nope'"
-    assert refs["just backend/build"].detail == "backend/justfile does not contain recipe 'build'"
+    assert refs["just nope"].detail == "no recipe 'nope' in justfile"
+    assert refs["just db nope"].detail == "no recipe 'db nope' in justfile"
+    assert refs["just backend/build"].detail == "no recipe 'build' in backend/justfile"
     tasks = {ref.text: ref for ref in fixture_report.docs["docs/task.md"].references if ref.status == "missing"}
-    assert tasks["task nope"].detail == "Task 'nope' does not exist (Taskfile.yml)"
+    assert tasks["task nope"].detail == "no task 'nope' in Taskfile.yml"
 
 
 def test_a_misspelt_name_gets_the_closest_one(tmp_path: Path) -> None:
@@ -278,3 +294,178 @@ def test_doc_impact_lists_nothing_for_a_body_edit(repo: Path, capsys: pytest.Cap
     _put(repo, "justfile", JUSTFILE.replace("echo", "echo done"))
     _put(repo, "Taskfile.yml", TASKFILE.replace("echo", "echo done"))
     assert _impact(repo, capsys) == []
+
+
+def test_a_word_another_directory_reads_as_an_argument_is_not_missing(tmp_path: Path) -> None:
+    files = {
+        "justfile": "test:\n    echo\n",
+        "backend/justfile": "test *args:\n    echo\n",
+        "README.md": "`just test unit`\n",
+    }
+    assert _verdicts(_report(tmp_path, files), "README.md") == [
+        ("just test", "ok"),
+        ("just test unit", "not_checked"),
+    ]
+
+
+def test_a_duplicated_recipe_takes_the_arguments_of_the_one_just_keeps(tmp_path: Path) -> None:
+    files = {
+        "justfile": "set allow-duplicate-recipes\nbuild:\n    echo\nbuild target:\n    echo\n",
+        "README.md": "`just build api`\n",
+    }
+    assert _verdicts(_report(tmp_path, files), "README.md") == [("just build", "ok")]
+
+
+def _committed(root: Path, files: Mapping[str, str], ignore: str) -> Path:
+    git_init(root)
+    for rel, text in files.items():
+        _put(root, rel, text)
+    _put(root, ".gitignore", ignore)
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    return root
+
+
+def test_an_ignored_justfile_near_the_doc_is_local_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = _committed(
+        tmp_path / "repo", {"justfile": "build:\n    echo\n", "sub/README.md": "`just local`\n"}, "/sub/Justfile\n"
+    )
+    _put(root, "sub/Justfile", "local:\n    echo\n")
+    report = build_report(list_repo_files(root), [], [], [], [], True, doc_config(ALL_DOCS))
+    assert _verdicts(report, "sub/README.md") == [("just local", "local_only")]
+
+
+def test_a_nested_repository_is_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = _committed(
+        tmp_path / "repo",
+        {
+            "justfile": "x:\n    echo\n",
+            "Taskfile.yml": "version: '3'\ntasks:\n  x: echo\n",
+            "README.md": "`cd nested && just y`, `just nested/y`, `cd nested && task y`\n",
+        },
+        "",
+    )
+    nested = git_init(root / "nested")
+    _put(nested, "justfile", "y:\n    echo\n")
+    _put(nested, "Taskfile.yml", "version: '3'\ntasks:\n  y: echo\n")
+    report = build_report(list_repo_files(root), [], [], [], [], True, doc_config(ALL_DOCS))
+    assert [status for _, status in _verdicts(report, "README.md")] == ["skipped", "skipped", "skipped"]
+
+
+def test_code_and_prose_that_start_with_just_or_task_are_not_commands(tmp_path: Path) -> None:
+    files = {
+        "justfile": "build:\n    echo\n",
+        "Taskfile.yml": "version: '3'\ntasks:\n  build: echo\n",
+        "README.md": (
+            "`task = asyncio.create_task(main())`, `task = None`, `task => task.id`, `task 1: install deps`\n\n"
+            "```\njust a comment\n```\n\n"
+            "```\ngit clone https://example.com/x\ncd x\njust nope\n```\n\n"
+            "```sh\njust gone\n```\n\n"
+            "```\n$ task missing\n```\n"
+        ),
+    }
+    assert _verdicts(_report(tmp_path, files), "README.md") == [
+        ("just a", "not_checked"),
+        ("just nope", "not_checked"),
+        ("just gone", "missing"),
+        ("task missing", "missing"),
+    ]
+
+
+def test_an_unlabeled_fence_of_commands_keeps_its_verdicts(tmp_path: Path) -> None:
+    files = {
+        "justfile": "build:\n    echo\n",
+        "README.md": "```\ngit clone https://example.com/x\nnpm install\njust nope\n```\n",
+    }
+    assert _verdicts(_report(tmp_path, files), "README.md") == [("just nope", "missing")]
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        ("Bash(task db:*)", [("task db", "not_checked")]),
+        ("Bash(task db:mig:*)", [("task db:mig", "not_checked")]),
+        ("Bash(task zz:*)", [("task zz", "missing")]),
+        ("Bash(just db::*)", []),
+        ("Bash(just db mi:*)", []),
+        ("Bash(just zz:*)", [("just zz", "missing")]),
+    ],
+)
+def test_a_prefix_rule_may_allow_a_namespaced_name(tmp_path: Path, entry: str, expected: list[tuple[str, str]]) -> None:
+    import json
+
+    files = {
+        "justfile": "mod db\nbuild:\n    echo\n",
+        "db.just": "migrate:\n    echo\n",
+        "Taskfile.yml": "version: '3'\nincludes:\n  db: ./db\ntasks:\n  build: echo\n",
+        "db/Taskfile.yml": "version: '3'\ntasks:\n  migrate: echo\n",
+        ".claude/settings.json": json.dumps({"permissions": {"allow": [entry]}}),
+    }
+    entry_refs = _report(tmp_path, files).docs.get(".claude/settings.json")
+    found = [] if entry_refs is None else [(r.text, r.status) for r in entry_refs.references if r.kind == "command"]
+    assert found == expected
+
+
+@pytest.mark.parametrize(
+    ("doc", "fix"),
+    [
+        ("`task db:migrat`", "did you mean task db:migrate?"),
+        ("`task db:zzz`", "define zzz in db/Taskfile.yml, or remove the mention"),
+        ("`task qq:zzz`", "define qq:zzz in Taskfile.yml, or remove the mention"),
+        ("`just db::migrat`", "did you mean just db::migrate?"),
+        ("`just db migrat`", "did you mean just db migrate?"),
+        ("`just db::zzz`", "define zzz in db.just, or remove the mention"),
+        ("`just biuld`", "did you mean just build?"),
+    ],
+)
+def test_a_fix_looks_in_the_namespace_the_mention_names(tmp_path: Path, doc: str, fix: str) -> None:
+    files = {
+        "justfile": "mod db\nbuild:\n    echo\n",
+        "db.just": "migrate:\n    echo\n",
+        "Taskfile.yml": "version: '3'\nincludes:\n  db: ./db\ntasks:\n  migrate-all: echo\n",
+        "db/Taskfile.yml": "version: '3'\ntasks:\n  migrate: echo\n",
+        "README.md": doc + "\n",
+    }
+    refs = [ref for ref in _report(tmp_path, files).docs["README.md"].references if ref.status == "missing"]
+    assert [ref.fix for ref in refs] == [fix]
+
+
+def test_doc_impact_says_when_the_change_leaves_a_file_unread(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _put(repo, "justfile", "set fallback\n" + JUSTFILE)
+    assert _impact(repo, capsys) == [
+        "README.md:1: changed: `just build` (the change leaves justfile unreadable to the docs check)",
+        "README.md:1: changed: `just migrate` (the change leaves justfile unreadable to the docs check)",
+    ]
+
+
+def test_doc_impact_does_not_break_a_recipe_a_duplicate_keeps(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _put(repo, "README.md", "Run `just build api`.\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "doc")
+    _put(repo, "justfile", "set allow-duplicate-recipes\nbuild:\n    echo\nbuild target:\n    echo\n")
+    assert [line for line in _impact(repo, capsys) if "broken" in line] == []
+
+
+def test_a_search_directory_word_is_no_path_reference(tmp_path: Path) -> None:
+    files = {"backend/justfile": "serve:\n    echo\n", "README.md": "`just backend/serve` and `just backend/gone`\n"}
+    refs = _report(tmp_path, files).docs["README.md"].references
+    assert sorted((ref.kind, ref.text, ref.status) for ref in refs) == [
+        ("command", "just backend/gone", "missing"),
+        ("command", "just backend/serve", "ok"),
+    ]
+
+
+@pytest.mark.parametrize("scalar", ["2024-02-30", "0x_", "9" * 5000])
+def test_a_taskfile_scalar_the_yaml_library_cannot_convert_does_not_stop_the_check(tmp_path: Path, scalar: str) -> None:
+    files = {
+        "Taskfile.yml": f"version: '3'\ntasks:\n  build:\n    desc: {scalar}\n  lint: echo\n",
+        "README.md": "`task build` `task nope`\n",
+    }
+    assert _verdicts(_report(tmp_path, files), "README.md") == [("task build", "ok"), ("task nope", "missing")]
+    files["Taskfile.yml"] = f"version: {scalar}\ntasks:\n  build: echo\n"
+    assert _verdicts(_report(tmp_path / "v", files), "README.md") == [
+        ("task build", "not_checked"),
+        ("task nope", "not_checked"),
+    ]

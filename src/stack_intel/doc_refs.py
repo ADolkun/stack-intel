@@ -682,7 +682,7 @@ def _command_mentions(facts: DocFacts) -> list[tuple[CommandMention, int, str]]:
         if isinstance(read, Fence):
             found.extend(
                 (mention, read.content_line + offset, "fence")
-                for offset, mention in fence_command_mentions(read.lines, created)
+                for offset, mention in fence_command_mentions(read.lines, created, labeled=bool(read.info.split()))
             )
             continue
         found.extend((mention, read.line, read.context) for mention in command_mentions(read.text, created))
@@ -1454,7 +1454,8 @@ class _Run:
 
     def _allowed(self, draft: Draft, mention: CommandMention, prefix: bool) -> Draft:
         """A prefix rule may allow longer names (``make lint:*`` and ``lint-all``), so a miss that
-        starts a defined name is not proven."""
+        starts a defined name is not proven. A namespaced name counts: ``task db:*`` allows
+        ``db:migrate``."""
         if draft.status == "missing" and prefix:
             names, _ = self.commands.definitions(draft.doc, mention)
             longer = next((name for name in sorted(names) if name.startswith(mention.name)), None)

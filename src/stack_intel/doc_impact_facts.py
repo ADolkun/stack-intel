@@ -93,7 +93,8 @@ class RemovedCommand:
     """A script, make target or mise task a definition file defined at the base and no longer does
     (``runner``: ``script`` for package.json, ``make`` or ``mise``), or what a cargo, go, just or task
     command may run differently after the change (``cargo``, ``go``, ``go main``, ``go module``,
-    ``just``, ``just removed``, ``task``, ``task removed``: see ``touched_commands``). ``directory``: where the file is."""
+    ``just``, ``just removed``, ``just unread``, ``task``, ``task removed``, ``task unread``: see
+    ``touched_commands``). ``directory``: where the file is."""
 
     runner: str
     name: str
@@ -617,7 +618,8 @@ def touched_commands(repo_root: Path, blobs: BaseBlobs, changes: Iterable[FileCh
     or of one whose package clause changes to or from ``main`` (``go main``); and ``go module`` with
     the directory of a changed ``go.mod`` or ``go.work``; ``just`` and ``task`` with each recipe, alias,
     module, task or include name whose declaration a justfile, ``.just`` file or Taskfile added or
-    changed, and ``just removed`` and ``task removed`` with each it removed. Nothing is proven but a
+    changed, ``just removed`` and ``task removed`` with each it removed, and ``just unread`` and
+    ``task unread`` with each name of a file the reader cannot read after the change. Nothing is proven but a
     removal: a doc mention that names one is listed, and one the removal leaves missing is broken."""
     from stack_intel.cargo_manifest import is_cargo_file
     from stack_intel.go_modules import is_go_file
@@ -648,21 +650,30 @@ def touched_commands(repo_root: Path, blobs: BaseBlobs, changes: Iterable[FileCh
                 runner = "just" if is_just_file(path) else "task"
                 before = blobs.of(change) if path == old_path and change.status != "A" else None
                 after = None if path in gone else _read_or_none(repo_root / path)
-                for name, removed in _changed_declarations(path, before, after).items():
-                    out.setdefault((f"{runner} removed" if removed else runner, name), path)
+                for name, how in _changed_declarations(path, before, after).items():
+                    out.setdefault((runner if how == "changed" else f"{runner} {how}", name), path)
     cargo.aliases()
     out.update({("cargo", name): path for name, path in cargo.names.items()})
     return [RemovedCommand(runner, name, path) for (runner, name), path in sorted(out.items())]
 
 
-def _changed_declarations(rel: str, before: bytes | None, after: bytes | None) -> dict[str, bool]:
+def _changed_declarations(rel: str, before: bytes | None, after: bytes | None) -> dict[str, str]:
     """The names whose declaration differs between two versions of a justfile or Taskfile, each with
-    whether the change removed it."""
+    ``removed``, ``changed``, or ``unread`` when the reader cannot read the version after it."""
     old, new = _runner_declarations(rel, before), _runner_declarations(rel, after)
-    return {name: name not in new for name in old.keys() | new.keys() if old.get(name) != new.get(name)}
+    if new is None:
+        return dict.fromkeys(old or {}, "unread")
+    if old is None:
+        return dict.fromkeys(new, "changed")
+    return {
+        name: "removed" if name not in new else "changed"
+        for name in old.keys() | new.keys()
+        if old.get(name) != new.get(name)
+    }
 
 
-def _runner_declarations(rel: str, data: bytes | None) -> dict[str, object]:
+def _runner_declarations(rel: str, data: bytes | None) -> dict[str, object] | None:
+    """The names a justfile or Taskfile declares, {} for no file, None for one the reader cannot read."""
     from stack_intel.definition_files import Unreadable
     from stack_intel.just_recipes import is_just_file, just_file_from_bytes
     from stack_intel.task_tasks import task_file_from_bytes
@@ -671,15 +682,15 @@ def _runner_declarations(rel: str, data: bytes | None) -> dict[str, object]:
         return {}
     if is_just_file(rel):
         just = just_file_from_bytes(rel, data)
-        if isinstance(just, Unreadable):
-            return {}
+        if isinstance(just, Unreadable) or just.opaque is not None:
+            return None
         declared: dict[str, object] = {r.name: (r.parameters, r.private, r.systems) for r in just.recipes}
         declared.update({a.name: a.target for a in just.aliases})
         declared.update({m.name or "": (m.path, m.optional) for m in just.modules})
         return declared
     task = task_file_from_bytes(rel, data)
-    if isinstance(task, Unreadable):
-        return {}
+    if isinstance(task, Unreadable) or task.opaque is not None:
+        return None
     declared = {t.name: (t.aliases, t.internal) for t in task.tasks}
     declared.update({alias: t.name for t in task.tasks for alias in t.aliases})
     declared.update({i.namespace: (i.taskfile, i.flatten, i.internal, i.aliases, i.excludes) for i in task.includes})

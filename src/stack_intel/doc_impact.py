@@ -971,6 +971,9 @@ class _Classifier:
                 if command.runner.endswith(" removed"):
                     removed = f"the change removes `{command.name}` from {command.file}"
                     return _Cause(removed, None, _settled(True))
+                if command.runner.endswith(" unread"):
+                    unread = f"the change leaves {command.file} unreadable to the docs check"
+                    return _Cause(unread, None, _settled(False))
                 what = f"`{command.name}`"
             elif command.runner == "go module" and mention.runner == "go":
                 what = "the module"

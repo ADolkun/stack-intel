@@ -14,6 +14,7 @@ settles the git-ignored paths, applies the ignore entries and builds the report.
 from __future__ import annotations
 
 import bisect
+import functools
 import posixpath
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -50,6 +51,7 @@ from stack_intel.doc_commands import (
     CommandMention,
     cargo_mentions,
     command_directories,
+    name_words,
 )
 from stack_intel.doc_context import other_repository
 from stack_intel.doc_history import history_context, is_adr
@@ -118,7 +120,7 @@ from stack_intel.doc_rules import (
     symbol_tier,
 )
 from stack_intel.go_modules import BUILT_IN_TOOLS, GoProject, GoReader
-from stack_intel.just_recipes import JustProject, JustReader, Step
+from stack_intel.just_recipes import JUSTFILE_LOWER_NAMES, JustProject, JustReader, Step
 from stack_intel.just_recipes import Unsettled as JustUnsettled
 from stack_intel.make_targets import MAKEFILE_NAMES, MakeTargets, strip_dot_slash
 from stack_intel.markdown_facts import CodeSpan, DocFacts, FileClaim, Link, match_anchor
@@ -135,7 +137,7 @@ from stack_intel.native_symbols import (
 from stack_intel.package_manifest import Workspaces
 from stack_intel.problems import gap_text, hidden_under
 from stack_intel.repo_files import RepoFiles
-from stack_intel.task_tasks import TaskProject, TaskReader
+from stack_intel.task_tasks import TASK_LOWER_NAMES, TaskProject, TaskReader
 from stack_intel.task_tasks import Unsettled as TaskUnsettled
 
 PYPROJECT = "pyproject.toml"
@@ -672,7 +674,10 @@ class PathResolver:
         out: list[Draft] = []
         for part, cwd in self._parts(text, form):
             head = self._command_word(part) if command else None
+            names = name_words(part) if form != "span" else frozenset()
             for token in path_tokens(part, form):
+                if token in names:
+                    continue
                 draft = self.path(doc, token, form, line, context, cwd, command_word=token == head)
                 if draft is None:
                     continue
@@ -2147,6 +2152,7 @@ class CommandResolver:
         self._go_project: GoProject | None = None
         self._just_project: JustProject | None = None
         self._task_project: TaskProject | None = None
+        self._hidden: frozenset[str] | None = None
         self.scripts = scripts
         self.make = make
         self.mise = mise
@@ -2226,17 +2232,21 @@ class CommandResolver:
             project = self._just_repo()
             for _, files in sorted(project.justfiles.items()):
                 for rel in files:
-                    names.update({name: rel for name in self._just_names(rel) if name not in names})
+                    reached = project.names(rel)
+                    for name, file in (reached or dict.fromkeys(self._just_names(rel), rel)).items():
+                        names.setdefault(name, file)
             place = next((project.justfiles[d][0] for d in near if project.justfiles.get(d)), None)
         elif mention.runner == "task":
             tasks = self._task_repo()
             for _, files in sorted(tasks.taskfiles.items()):
                 for rel in files:
-                    found = self.task(rel)
-                    if not isinstance(found, Unreadable):
-                        for task in found.tasks:
-                            for name in (task.name, *task.aliases):
-                                names.setdefault(name, rel)
+                    reached = tasks.names(rel)
+                    if reached is None:
+                        found = self.task(rel)
+                        own = () if isinstance(found, Unreadable) else found.tasks
+                        reached = {name: rel for task in own for name in (task.name, *task.aliases)}
+                    for name, file in reached.items():
+                        names.setdefault(name, file)
             place = next((tasks.taskfiles[d][0] for d in near if tasks.taskfiles.get(d)), None)
         elif mention.runner == "go" and mention.kind == "path":
             for directory, files in sorted(ctx.files_by_dir.items()):
@@ -3034,8 +3044,32 @@ class CommandResolver:
     def _just_repo(self) -> JustProject:
         if self._just_project is None:
             repo = self.ctx.repo
-            self._just_project = JustProject(repo.files, repo.tracked, repo.dirs, self.just)
+            on_disk = functools.cache(lambda directory: repo.named_in(directory, JUSTFILE_LOWER_NAMES))
+            self._just_project = JustProject(repo.files, repo.tracked, repo.dirs, self.just, on_disk)
         return self._just_project
+
+    def _hidden_dir(self, directory: str) -> str | None:
+        """The directory at or above ``directory`` whose content the repository does not show: a
+        nested repository git lists as one entry, or a submodule with no file checked out."""
+        if self._hidden is None:
+            repo = self.ctx.repo
+            parents = {posixpath.dirname(path) for path in (*repo.files, *repo.dirs)}
+            self._hidden = frozenset(repo.dirs - parents)
+        return next((d for d in (directory, *_parents(directory)) if d in self._hidden), None)
+
+    def _hidden_places(self, draft: Draft, mention: CommandMention, tool: str) -> Draft | None:
+        """``skipped`` when every directory a named directory may be is one the repository does not
+        show: the tool reads that repository's files, as make does."""
+        places = self._working_directories(draft.doc, mention)
+        if mention.directory is None or not places:
+            return None
+        hidden = [self._hidden_dir(place) for place in places]
+        if not all(hidden):
+            return None
+        where = _where(hidden[0] or "")
+        return draft.set(
+            "skipped", f"{where} is another repository, whose {tool} the docs check does not read", checked=False
+        )
 
     def _just_names(self, rel: str) -> set[str]:
         found = self.just(rel)
@@ -3050,6 +3084,8 @@ class CommandResolver:
         project = self._just_repo()
         if not project.justfiles:
             return draft.set("not_checked", "the repository has no justfile", checked=False)
+        if (hidden := self._hidden_places(draft, mention, "justfile")) is not None:
+            return hidden
         words = (*mention.args, mention.name)
         steps: dict[str, Step | str | None] = {}
 
@@ -3069,6 +3105,8 @@ class CommandResolver:
         tried: dict[str, list[str]] = {}
 
         def at(cwd: str) -> _Selection | None:
+            if (hidden := self._hidden_dir(cwd)) is not None:
+                return _Selection("unknown", f"{_where(hidden)} is another repository")
             found = step(cwd)
             if found is None or isinstance(found, str):
                 return None if found is None else _Selection("unknown", found)
@@ -3077,8 +3115,9 @@ class CommandResolver:
             if found.outcome == "fail":
                 tried[cwd] = project.candidates(cwd, project.justfile(cwd) or "")
                 return _Selection("fail", found.detail)
-            if found.outcome == "unknown" or cwd in places:
-                # Where the doc may run it, a word just reads as an argument, or never reaches, still runs.
+            if found.outcome in ("unknown", "argument") or cwd in places:
+                # A word just reads as an argument somewhere runs from there; where the doc may run it,
+                # one just never reaches is no proof either.
                 return _Selection("unknown", f"{found.detail}, when run from {_where(cwd)}")
             return None
 
@@ -3104,7 +3143,8 @@ class CommandResolver:
     def _task_repo(self) -> TaskProject:
         if self._task_project is None:
             repo = self.ctx.repo
-            self._task_project = TaskProject(repo.files, repo.tracked, repo.dirs, self.task)
+            on_disk = functools.cache(lambda directory: repo.named_in(directory, TASK_LOWER_NAMES))
+            self._task_project = TaskProject(repo.files, repo.tracked, repo.dirs, self.task, on_disk)
         return self._task_project
 
     def _taskfile(self, draft: Draft, mention: CommandMention) -> Draft:
@@ -3113,9 +3153,13 @@ class CommandResolver:
         project = self._task_repo()
         if not project.taskfiles:
             return draft.set("not_checked", "the repository has no Taskfile", checked=False)
+        if (hidden := self._hidden_places(draft, mention, "Taskfile")) is not None:
+            return hidden
         tried: dict[str, list[str]] = {}
 
         def at(cwd: str) -> _Selection | None:
+            if (hidden := self._hidden_dir(cwd)) is not None:
+                return _Selection("unknown", f"{_where(hidden)} is another repository")
             try:
                 rel = project.taskfile(cwd)
                 if rel is None:

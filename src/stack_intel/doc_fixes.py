@@ -12,13 +12,13 @@ from __future__ import annotations
 import difflib
 import posixpath
 import re
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import Protocol
 from urllib.parse import quote, unquote
 
 from stack_intel.code_words import CodeWords
-from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
+from stack_intel.doc_commands import PACKAGE_RUNNERS, CommandMention, command_mentions
 from stack_intel.doc_regions import DEFAULT_STALE_FIX
 from stack_intel.doc_resolvers import NO_DEFINITION, CommandResolver, Draft, ResolutionContext, RouteResolver
 from stack_intel.doc_rules import (
@@ -395,12 +395,11 @@ class FixBuilder:
             return f"fix the alias {mention.name} or the arguments after it, or remove the mention"
         name = strip_dot_slash(mention.name) if mention.runner == "make" else mention.name
         names, place = self.commands.definitions(draft.doc, mention)
+        if mention.runner in ("just", "task"):
+            return _namespaced_fix(draft.text, mention, names, place)
         close = _close(name, names, count=1, cutoff=_CLOSE_NAME)
         if close and mention.runner in ("cargo", "go"):
             return f"did you mean {draft.text.replace(mention.name, close[0], 1)}?"
-        if close and mention.runner in ("just", "task"):
-            head, _, tail = draft.text.rpartition(mention.name)
-            return f"did you mean {head}{close[0]}{tail}?"
         if close:
             if mention.runner in PACKAGE_RUNNERS:
                 invocation = f"{mention.runner} run"
@@ -411,3 +410,34 @@ class FixBuilder:
             return f"did you mean {invocation} {close[0]}?"
         where = f" in {place}" if place else ""
         return f"define {name}{where}, or remove the mention"
+
+
+def _namespaced_fix(text: str, mention: CommandMention, names: Mapping[str, str], place: str | None) -> str:
+    """A just recipe or task looked for in the module or namespace the mention names (``db::x``,
+    ``just db x``, ``task db:x``): a close name there, or the file that defines the namespace."""
+    separator = "::" if mention.runner == "just" else ":"
+    namespace, _, leaf = mention.name.rpartition(separator)
+    written = namespace + separator if namespace else ""
+    if mention.runner == "just" and not namespace:
+        for start in range(len(mention.args)):
+            path = "::".join(mention.args[start:])
+            if any(other.startswith(path + "::") for other in names):
+                namespace = path
+                break
+    prefix = namespace + separator if namespace else ""
+    here = {
+        other[len(prefix) :]: file
+        for other, file in names.items()
+        if other.startswith(prefix) and separator not in other[len(prefix) :]
+    }
+    close = _close(leaf, here, count=1, cutoff=_CLOSE_NAME)
+    if close:
+        head, _, tail = text.rpartition(mention.name)
+        return f"did you mean {head}{written}{close[0]}{tail}?"
+    if namespace:
+        owner = names.get(namespace) if mention.runner == "just" else next(iter(sorted(set(here.values()))), None)
+        if owner is None:
+            leaf = mention.name
+        place = owner or place
+    where = f" in {place}" if place else ""
+    return f"define {leaf}{where}, or remove the mention"

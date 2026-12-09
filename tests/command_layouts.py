@@ -346,6 +346,31 @@ JUST_TASK_LAYOUTS: tuple[Layout, ...] = (
         ignored={"backend/justfile": "worker:\n    @echo worker\n"},
     ),
     Layout(
+        "an ignored justfile in another letter case below the root",
+        {
+            "justfile": "build:\n    @echo build\n",
+            ".gitignore": "/sub/Justfile\n/lib/JUSTFILE\n",
+            "sub/main.py": "",
+            "lib/main.py": "",
+            "README.md": "Run `cd sub && just local` and `cd lib && just shout`.\n",
+        },
+        (("just local", "local_only"), ("just shout", "local_only")),
+        ("cd sub && just local", "cd lib && just shout"),
+        ignored={"sub/Justfile": "local:\n    @echo local\n", "lib/JUSTFILE": "shout:\n    @echo shout\n"},
+    ),
+    Layout(
+        "an ignored Taskfile before the tracked one of an included directory",
+        {
+            "Taskfile.yml": "version: '3'\n\nincludes:\n  a: ./a\n\ntasks:\n  build: echo build\n",
+            "a/Taskfile.dist.yml": "version: '3'\n\ntasks:\n  dist: echo dist\n",
+            ".gitignore": "/a/Taskfile.yml\n",
+            "README.md": "Run `task a:local`.\n",
+        },
+        (("task a:local", "local_only"),),
+        ("task a:local",),
+        ignored={"a/Taskfile.yml": "version: '3'\n\ntasks:\n  local: echo local\n"},
+    ),
+    Layout(
         "an untracked Taskfile below the root",
         {
             "Taskfile.yml": "version: '3'\n\ntasks:\n  build: echo build\n",

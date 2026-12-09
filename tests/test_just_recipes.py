@@ -228,7 +228,13 @@ def test_the_nearest_justfile_at_or_above_the_directory_is_read() -> None:
     assert project.justfile("backend/app") == "backend/justfile"
     assert project.justfile("docs") == "justfile"
     assert _outcomes(project, "root", "backend") == ["fail"]
-    assert project.candidates("backend/app", "backend/justfile") == ["backend/app/justfile", "backend/app/.justfile"]
+    assert project.candidates("backend/app", "backend/justfile") == [
+        "backend/app/justfile",
+        "backend/app/.justfile",
+        "backend/app/Justfile",
+        "backend/.justfile",
+        "backend/Justfile",
+    ]
 
 
 def test_no_justfile_in_the_repository_is_none() -> None:
@@ -258,6 +264,7 @@ def test_no_justfile_in_the_repository_is_none() -> None:
         pytest.param({"justfile": "a:\na:\n"}, "twice", id="duplicate-recipe"),
         pytest.param({"justfile": "alias a := b\na:\n"}, "twice", id="alias-and-recipe"),
         pytest.param({"justfile": "alias a := nope\nb:\n"}, "the alias a", id="alias-to-nothing"),
+        pytest.param({"justfile": "alias a := b\nalias c := a\nb:\n"}, "the alias c", id="alias-to-an-alias"),
         pytest.param({"justfile": "set fallback\na:\n"}, "sets fallback", id="fallback"),
         pytest.param({"justfile": "import 'a.just'\nx:\n", "a.just": "import 'justfile'\n"}, "imports it", id="cycle"),
     ],
@@ -269,6 +276,50 @@ def test_what_just_rejects_or_the_reader_cannot_settle(files: Mapping[str, str],
 
 def test_duplicate_recipes_are_allowed_by_the_setting() -> None:
     assert _outcomes(_project({"justfile": "set allow-duplicate-recipes\na:\na:\n"}), "a") == ["ok"]
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        pytest.param(
+            {"justfile": "set allow-duplicate-recipes\nbuild:\n    echo\nbuild target:\n    echo\n"},
+            ["ok", "argument"],
+            id="the-last-in-one-file-wins",
+        ),
+        pytest.param(
+            {"justfile": "set allow-duplicate-recipes\nbuild target:\n    echo\nbuild:\n    echo\n"},
+            ["ok", "fail"],
+            id="the-last-takes-none",
+        ),
+        pytest.param(
+            {
+                "justfile": "set allow-duplicate-recipes\nimport 'x.just'\nbuild target:\n    echo\n",
+                "x.just": "build:\n    echo\n",
+            },
+            ["ok", "argument"],
+            id="the-shallower-wins-over-an-import",
+        ),
+        pytest.param(
+            {
+                "justfile": "set allow-duplicate-recipes\nbuild:\n    echo\nimport 'x.just'\n",
+                "x.just": "build target:\n    echo\n",
+            },
+            ["ok", "fail"],
+            id="the-shallower-wins-even-before-the-import",
+        ),
+        pytest.param(
+            {
+                "justfile": "set allow-duplicate-recipes\nimport 'x.just'\nimport 'y.just'\n",
+                "x.just": "build:\n    echo\n",
+                "y.just": "build target:\n    echo\n",
+            },
+            ["ok", "unknown"],
+            id="two-imports-at-one-depth-are-not-settled",
+        ),
+    ],
+)
+def test_duplicate_recipes_follow_justs_precedence(files: Mapping[str, str], expected: list[str]) -> None:
+    assert _outcomes(_project(files), "build api") == expected
 
 
 def test_a_directory_named_like_a_justfile_is_unsettled() -> None:
@@ -286,3 +337,36 @@ def test_an_untracked_justfile_is_unsettled() -> None:
 def test_a_module_directory_holds_its_justfile() -> None:
     project = _project({"justfile": "mod tools\n", "tools/Justfile": "fmt:\n"})
     assert _outcomes(project, "tools fmt") == ["module", "ok"]
+
+
+def test_random_bytes_never_stop_the_reader() -> None:
+    import random
+
+    rng = random.Random(11)
+    seed = (
+        b'set shell := ["bash", "-c"]\nimport? "x.just"\nmod db\nalias b := build\n'
+        b'[private]\nbuild target="x" *rest: dep\n    echo "{{target}}" {{ f"a{{b}}" }}\n'
+    )
+    alphabet = b" :=-'\"`{}()[]@*+$?!&|,/\\\n\t\r#abcxyz_019"
+    for _ in range(3000):
+        data = bytearray(seed)
+        for _ in range(rng.randint(1, 6)):
+            data[rng.randrange(len(data))] = rng.choice(alphabet)
+        found = just_file_from_bytes("justfile", bytes(data))
+        assert isinstance(found, JustFile | Unreadable), bytes(data)
+
+
+def test_a_large_justfile_reads_in_linear_time() -> None:
+    import time
+
+    unit = (
+        'build{n} target="x":\n    echo "{{{{target}}}} \'q\' {{{{ "a" + "b" }}}}" && ls\n\n# note\nv{n} := "{n}"\n\n'
+    )
+    data = "".join(unit.format(n=n) for n in range(11000)).encode()
+    assert len(data) > 1_000_000
+    started = time.perf_counter()
+    found = just_file_from_bytes("justfile", data)
+    assert time.perf_counter() - started < 1
+    assert isinstance(found, JustFile)
+    assert found.opaque is None
+    assert len(found.recipes) == 11000

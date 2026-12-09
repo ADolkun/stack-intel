@@ -93,6 +93,8 @@ _PLACEHOLDER_WORD_RE = re.compile(r"<[^<>\s]+>")
 _HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 # `$` and `%` only: a `#` line in a doc is far more often a comment than a root prompt.
 _PROMPT_RE = re.compile(r"^\s*[$%]\s+")
+# `name(` after `just` or `task`: a call in code, not a command line.
+_CALL_RE = re.compile(r"[\w)]\(")
 # Environment variables that change which makefile or config is read.
 _MAKE_ENVIRONMENT = frozenset({"MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEFILES", "MAKEFILE_LIST"})
 
@@ -1608,14 +1610,17 @@ def _short_option(cluster: str, attached: bool, flags: str, valued: frozenset[st
     return None, attached
 
 
+# The options of just 1.59's --help. A flag here leaves the recipe lookup and its error as they are
+# (each checked with the real just); any other option makes the command's names unchecked.
 _JUST_FLAGS = frozenset(
-    "-n --dry-run -q --quiet -v --verbose --yes --time --timestamp --highlight --no-highlight --explain --no-deps"
-    " --no-dependencies".split()
+    """-n --dry-run -q --quiet -v --verbose -u --unsorted --yes --time --timestamp --highlight --no-highlight
+    --explain --no-deps --clear-shell-args --complete-aliases --default-list --list-submodules --no-aliases
+    --no-cache --no-dotenv""".split()
 )
-_JUST_SHORT_FLAGS = "nqv"
+_JUST_SHORT_FLAGS = "nqvu"
 _JUST_INFO = frozenset(
     """-h --help -V --version --changelog --choose --clean -c --command --completions --dump -e --edit --evaluate
-    --fmt --groups --init --json -l --list --man --request -s --show --summary --usage --variables""".split()
+    --fmt --groups --init --json -l --list --man -s --show --summary --usage --variables""".split()
 )
 _JUST_COLOR = "--color"
 _JUST_OPAQUE_REASON = "names the justfile, its directory or its variables, which the docs check does not follow"
@@ -1624,9 +1629,11 @@ _JUST_OPAQUE = frozenset(
 )
 _JUST_VALUED = frozenset(
     """-f --justfile -d --working-directory --justfile-name --ceiling --shell --shell-arg --tempdir --chooser
-    --dotenv-filename --dotenv-path -E --command-color --list-heading --list-prefix --timestamp-format --indentation
-    --cygpath --alias-style --dump-format --evaluate-format -j --jobs --group""".split()
+    --dotenv-command -F --dotenv-filename -E --dotenv-path --command-color --list-heading --list-prefix
+    --timestamp-format --indentation --cygpath --alias-style --dump-format --evaluate-format --jobs --group""".split()
 )
+_JUST_OVERRIDE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*=")
+_JUST_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*(?:::[A-Za-z_][A-Za-z0-9_-]*)*(?:::)?")
 
 
 def _just(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMention]:
@@ -1658,21 +1665,28 @@ def _just(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMenti
     overrides: set[str] = set()
     directory = cwd
     while index < len(words) and "=" in words[index]:
+        if not _JUST_OVERRIDE_RE.match(words[index]):
+            return []
         overrides.add(words[index].split("=", 1)[0])
         index += 1
     recipes = [(word, at) for at, word in enumerate(words[index:], start=index)]
     if recipes and (recipes[0][0] in (".", "..") or "/" in recipes[0][0]):
         first = recipes.pop(0)[0]
         search, _, tail = (first, "", "") if first in (".", "..") else first.rpartition("/")
-        if search.startswith(("/", "~")) or ".." in search.split("/"):
+        if first.startswith(("/", "~")) or ".." in search.split("/"):
             opaque = opaque or f"{search or '/'}/ starts the justfile search outside the repository"
         elif search != ".":
             directory = _join_dir(cwd, search)
         if tail:
             recipes.insert(0, (tail, index))
+    if recipes and not _just_name(recipes[0][0]):
+        return []
+    last = max((position for position, (word, _) in enumerate(recipes) if _just_name(word)), default=-1)
     out: list[CommandMention] = []
     for position, (word, at) in enumerate(recipes):
-        shown = text if position == len(recipes) - 1 else " ".join(["just", *words[: at + 1]])
+        if not _just_name(word):
+            continue
+        shown = text if position == last else " ".join(["just", *words[: at + 1]])
         if opaque is not None:
             mention = _named("just", word, directory, shown, "unchecked", opaque)
         else:
@@ -1681,9 +1695,10 @@ def _just(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMenti
     return out
 
 
+# The options of task 3.54's and 3.55's --help, as for _JUST_FLAGS.
 _TASK_FLAGS = frozenset(
     """-v --verbose -s --silent -n --dry -y --yes -p --parallel -x --exit-code -f --force -F --failfast -c --color
-    --disable-fuzzy --interactive -w --watch --insecure --offline --no-status --nested""".split()
+    --disable-fuzzy --interactive -w --watch --insecure --offline --download""".split()
 )
 _TASK_SHORT_FLAGS = "vsnypxfFcw"
 _TASK_INFO = frozenset(
@@ -1695,6 +1710,21 @@ _TASK_VALUED = frozenset(
     --output-group-end --trusted-hosts --timeout --expiry --remote-cache-dir --cacert --cert --cert-key""".split()
 )
 _TASK_OPAQUE_REASON = "names the Taskfile or its directory, which the docs check does not follow"
+_TASK_VARIABLE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_TASK_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:/@+-]*")
+
+
+def _just_name(word: str) -> bool:
+    """A word just may read as a recipe or module: an identifier or a ``::`` path of them. Anything
+    else (``=``, ``f(x)``, ``1:``) makes the line code or prose, not a command, or is an argument."""
+    return _JUST_NAME_RE.fullmatch(word) is not None or _placeholder(word) or any(c in word for c in _WILDCARD_CHARS)
+
+
+def _task_name(word: str) -> bool:
+    """A word that may be a task name as a command line writes one, as for ``_just_name``."""
+    if _placeholder(word) or any(c in word for c in _WILDCARD_CHARS):
+        return True
+    return _TASK_NAME_RE.fullmatch(word) is not None and not word.endswith(":")
 
 
 def _task(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMention]:
@@ -1728,8 +1758,13 @@ def _task(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMenti
                 opaque = f"{flag} runs the Taskfile in the home directory"
             else:
                 opaque = _option_reason(flag)
-        elif "=" not in word:
+        elif "=" in word:
+            if not _TASK_VARIABLE_RE.match(word):
+                return []
+        elif _task_name(word):
             names.append((word, index))
+        else:
+            return []
     out: list[CommandMention] = []
     for position, (name, after) in enumerate(names):
         shown = text if position == len(names) - 1 else " ".join(["task", *words[:after]])
@@ -1813,6 +1848,10 @@ def _line_mentions(
         if found is None:
             continue
         index, assigned = found
+        if command.words[index] in ("just", "task") and _CALL_RE.search(
+            line, command.spans[index][1], command.spans[-1][1] + 1
+        ):
+            continue
         parse = _PARSERS[command.words[index]]
         # Unquoted once here, as the shell passes them: `'-bb'` is an option.
         arguments = [_unquote(word) for word in command.words[index + 1 :]]
@@ -1855,6 +1894,20 @@ def command_directories(line: str) -> list[tuple[int, str | None]]:
     return [(command.spans[0][0], command.cwd) for command in _commands(_end_of_input(line), _LineState())]
 
 
+def name_words(line: str) -> frozenset[str]:
+    """The words of ``line`` a ``just`` or ``task`` command reads as a recipe or task name, with
+    just's ``dir/`` search directory: names, not paths."""
+    out: set[str] = set()
+    for command in _commands(_end_of_input(line), _LineState()):
+        found = _runner_at(command.words)
+        if found is None or command.words[found[0]] not in ("just", "task"):
+            continue
+        arguments = [_unquote(word) for word in command.words[found[0] + 1 :]]
+        names = {mention.name for mention in _PARSERS[command.words[found[0]]](arguments, None, "")}
+        out.update(word for word in arguments if word in names or word.rpartition("/")[2] in names)
+    return frozenset(out)
+
+
 def command_mentions(text: str, created: Creations | None = None) -> list[CommandMention]:
     """Every script, target or task a code span runs. ``created`` holds what the
     commands before it may have made, and takes what this one may make."""
@@ -1880,14 +1933,20 @@ def _joined(lines: Sequence[str], *, prompted: bool = False) -> Iterator[tuple[i
         yield start, _end_of_input(line), breaks
 
 
-def fence_command_mentions(lines: Sequence[str], created: Creations | None = None) -> list[tuple[int, CommandMention]]:
+def fence_command_mentions(
+    lines: Sequence[str], created: Creations | None = None, *, labeled: bool = True
+) -> list[tuple[int, CommandMention]]:
     """Every script, target or task the lines of a shell fence run, as
     ``(line offset, mention)``. Where any line starts with a ``$`` or ``%``
     prompt, only the prompt lines are commands;
     the rest are output. A line after one that changed directory runs where
-    the reader cannot tell. ``created`` is as for ``command_mentions``."""
+    the reader cannot tell. ``created`` is as for ``command_mentions``.
+    ``labeled``: the fence names a shell; an unlabeled one may hold prose, so
+    there a ``just`` or ``task`` line is unproven unless the fence reads as a
+    list of commands."""
     prompt = _PROMPT_RE
     prompted = any(prompt.match(line) for line in lines)
+    prose = not labeled and not prompted and not _command_list(lines)
     joined = list(_joined(lines, prompted=prompted))
     out: list[tuple[int, CommandMention]] = []
     env: dict[str, str | None] = {}
@@ -1907,8 +1966,40 @@ def fence_command_mentions(lines: Sequence[str], created: Creations | None = Non
         heredocs = [match.group(2) for match in _HEREDOC_RE.finditer(line)]
         state = _LineState(cwd=_LOST if moved else None, env=env)
         out.extend(
-            (offset + bisect.bisect_right(breaks, position), mention)
+            (offset + bisect.bisect_right(breaks, position), _in_prose(mention) if prose else mention)
             for position, mention in _line_mentions(line, state, fence=not prompted, created=created)
         )
         moved = moved or state.moved
     return out
+
+
+# Commands a fence of setup steps holds besides the runners: with them it reads as a list of commands.
+_COMMAND_WORDS = frozenset(
+    """cd git export source . cp mv rm mkdir echo printf cat ls ln chmod touch curl wget brew apt apt-get dnf yum
+    pacman pip pip3 pipx python python3 docker podman kubectl helm sh bash zsh gh rustup asdf direnv npx pnpx
+    deno""".split()
+)
+
+
+def _command_list(lines: Sequence[str]) -> bool:
+    """Whether an unprompted fence reads as a list of commands: two or more lines, every one that is
+    not blank or a comment a command, run by a runner or a common shell command."""
+    commands = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
+    return len(commands) > 1 and all(_command_line(line) for line in commands)
+
+
+def _command_line(line: str) -> bool:
+    for command in _commands(_end_of_input(line), _LineState()):
+        found = _runner_at(command.words)
+        if found is not None or (command.words and command.words[0] in _COMMAND_WORDS):
+            continue
+        if command.words and command.words[0].startswith(("./", "/")):
+            continue
+        return False
+    return True
+
+
+def _in_prose(mention: CommandMention) -> CommandMention:
+    if mention.runner not in ("just", "task") or mention.verdict != "check":
+        return mention
+    return replace(mention, verdict="unproven", reason="an unlabeled fence line may be prose, not a command")

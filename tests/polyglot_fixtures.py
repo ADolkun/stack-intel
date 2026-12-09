@@ -377,7 +377,7 @@ JUST_COMMANDS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ("just lint", (("just lint", "ok"),)),
     ("just db migrate", (("just db", "ok"), ("just db migrate", "ok"))),
     ("just db::migrate", (("just db::migrate", "ok"),)),
-    ("just db seed 3", (("just db", "ok"), ("just db seed", "ok"))),
+    ("just db seed 3", (("just db", "ok"), ("just db seed 3", "ok"))),
     ("just site serve", (("just site", "ok"), ("just site serve", "ok"))),
     ("just _helper", (("just _helper", "ok"),)),
     ("just hidden", (("just hidden", "ok"),)),
