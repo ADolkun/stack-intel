@@ -29,6 +29,7 @@ def checkout_report(
     too and ``forced`` added although ignored."""
     hermetic_git(monkeypatch, tmp_path / "home")
     root = tmp_path / "git"
+    root.mkdir(exist_ok=True)
     for rel, text in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(text, encoding="utf-8")
@@ -90,50 +91,65 @@ def test_a_symlink_that_leaves_the_repository_or_leads_to_another_symlink_is_not
 
 
 GENERATED = {
-    ".gitignore": "*.pb.go\nlogs\ninternal/pb/*.json\n",
+    ".gitignore": "*.pb.go\n!keep.pb.go\nlogs\ninternal/pb/*.json\ndist/\n",
     "internal/.gitignore": "*_pb2.py\n",
+    "other/.gitignore": "*.gen.ts\n",
+    "other/x.ts": "export {};\n",
     "logs/.gitignore": "*\n",
+    "tmp/.gitignore": "*\n*.*\n.*\n**\n!.gitignore\n",
     "internal/pb/service.proto": 'syntax = "proto3";\n',
+    "app/config/base.py": "x = 1\n",
+    "app/config/app.toml": "x = 1\n",
+    "web/utils/x.ts": "export {};\n",
+    "web/pb/y.ts": "export {};\n",
+    "a/dist/keep.js": "x\n",
     "models/base.py": "class Base: pass\n",
     "cmd/server/main.go": "package main\n",
 }
 
 
-def test_a_shortened_path_to_a_file_git_would_ignore_is_not_checked(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("text", "status", "cited"),
+    [
+        # A specific file-name rule of the root, or of a .gitignore above where the file would be.
+        ("pb/hello.pb.go", "not_checked", "*.pb.go"),
+        ("pb/hello_pb2.py", "not_checked", "*_pb2.py"),
+        # A full-path rule, where the file would be under the tracked `internal/pb`.
+        ("pb/schema.json", "not_checked", "internal/pb/*.json"),
+        # An ignored directory on the shortened path's way (`a/dist/keep.js` is force-added).
+        ("dist/old.js", "not_checked", "dist/"),
+        # Nothing ignores these.
+        ("pb/gone.py", "missing", None),
+        ("models/gone.py", "missing", None),
+        # A later negation re-includes the name.
+        ("pb/keep.pb.go", "missing", None),
+        # `logs` ignores `logs/gone.py` as a directory, not by its name.
+        ("pb/gone.ts", "missing", None),
+        # `*`, `*.*`, `.*` and `**` say nothing about a name (`tmp/.gitignore` keeps a directory).
+        ("config/settings.py", "missing", None),
+        ("utils/gone.ts", "missing", None),
+        # A rule of `other/.gitignore` applies only under `other/`.
+        ("pb/x.gen.ts", "missing", None),
+        # Only tracked .gitignore files count: not info/exclude or the global excludes file.
+        ("config/app.yaml", "missing", None),
+        ("pb/x_gen.go", "missing", None),
+    ],
+)
+def test_a_shortened_path_is_not_checked_only_where_a_specific_tracked_rule_ignores_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, status: str, cited: str | None
 ) -> None:
-    doc = "`pb/hello.pb.go` `pb/hello_pb2.py` `pb/schema.json`\n\n`pb/gone.py` `models/gone.py`\n"
-    report = checkout_report(tmp_path, monkeypatch, {**GENERATED, "docs/guide.md": doc}, forced=("logs/.gitignore",))
-    found = {r.text: (r.status, r.detail) for r in report.docs["docs/guide.md"].references if r.kind == "path"}
-    status = {text: verdict[0] for text, verdict in found.items()}
-    assert status == {
-        # A file-name rule of any ignore file: the root's, or one in a subdirectory.
-        "pb/hello.pb.go": "not_checked",
-        "pb/hello_pb2.py": "not_checked",
-        # Placed under the tracked directory that ends with `pb`, git ignores it.
-        "pb/schema.json": "not_checked",
-        # Nothing ignores these; `logs` ignores `logs/gone.py` as a directory, not by its name.
-        "pb/gone.py": "missing",
-        "models/gone.py": "missing",
-    }
-    assert "*.pb.go" in (found["pb/hello.pb.go"][1] or "")
-    assert "*_pb2.py" in (found["pb/hello_pb2.py"][1] or "")
-    assert "internal/pb/schema.json" in (found["pb/schema.json"][1] or "")
-
-
-def test_shortened_paths_ask_git_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[bytes | None] = []
-    real_run = subprocess.run
-
-    def counting(argv, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
-        if "check-ignore" in argv:
-            calls.append(kwargs.get("input"))
-        return real_run(argv, *args, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", counting)
-    doc = "`pb/a.pb.go` `pb/b.pb.go` `pb/schema.json` `pb/gone.py` `models/gone.py`\n"
-    checkout_report(tmp_path, monkeypatch, {**GENERATED, "docs/guide.md": doc}, forced=("logs/.gitignore",))
-    assert len(calls) == 1
+    hermetic_git(monkeypatch, tmp_path / "home")
+    (tmp_path / "home" / ".config" / "git").mkdir(parents=True)
+    (tmp_path / "home" / ".config" / "git" / "ignore").write_text("*.yaml\n", encoding="utf-8")
+    files = {**GENERATED, "docs/guide.md": f"`{text}`\n"}
+    root = tmp_path / "git"
+    (root / ".git" / "info").mkdir(parents=True)
+    (root / ".git" / "info" / "exclude").write_text("*_gen.go\n", encoding="utf-8")
+    report = checkout_report(tmp_path, monkeypatch, files, forced=("logs/.gitignore", "a/dist/keep.js"))
+    (found,) = [r for r in report.docs["docs/guide.md"].references if r.kind == "path"]
+    assert found.status == status, found
+    if cited is not None:
+        assert f"({cited}, line" in (found.detail or "")
 
 
 def test_a_link_through_a_directory_symlink_fails_with_the_link_to_its_target(
@@ -173,3 +189,40 @@ def test_a_link_through_a_directory_symlink_fails_with_the_link_to_its_target(
     )
     assert links["../../alias/gone.py"].detail == "alias/gone.py does not exist"
     assert (links["../../out/x.py"].status, links["../../loop/x.py"].status) == ("not_checked", "not_checked")
+
+
+def test_a_checkout_without_symlinks_reads_each_target_from_its_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Git for Windows checks a symlink out as a plain file holding its target (`core.symlinks=false`).
+    files = {
+        "real/mod.py": "x = 1\n",
+        "docs/guide.md": "`alias/mod.py` `alias/gone.py`\n\n[a](../alias/mod.py)\n",
+    }
+    checkout_report(tmp_path / "source", monkeypatch, files, symlinks={"alias": "real"})
+    source = tmp_path / "source" / "git"
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"], cwd=source, check=True
+    )
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", "-c", "core.symlinks=false", str(source), str(clone)], check=True)
+    assert (clone / "alias").is_file()
+    config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": []})
+    report = DocIndex(clone).report(list_repo_files(clone), [], [], [], [], True, config)
+    found = {r.text: r for r in report.docs["docs/guide.md"].references}
+    assert (found["alias/mod.py"].status, found["alias/mod.py"].target) == ("ok", "real/mod.py")
+    assert found["alias/gone.py"].status == "missing"
+    assert found["../alias/mod.py"].status == "missing"
+    assert "GitHub does not follow" in (found["../alias/mod.py"].detail or "")
+
+
+def test_a_file_claim_through_a_directory_symlink_is_checked_at_the_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {
+        "real/mod.py": "class Foo:\n    pass\n",
+        "docs/guide.md": "`Foo` is defined in `alias/mod.py`.\n\n`Gone` is defined in `alias/mod.py`.\n",
+    }
+    report = checkout_report(tmp_path, monkeypatch, files, symlinks={"alias": "real"})
+    claims = [(r.status, r.target) for r in report.docs["docs/guide.md"].references if r.kind == "file_claim"]
+    assert claims == [("ok", "real/mod.py::Foo"), ("wrong_file", "real/mod.py::Gone")]

@@ -21,7 +21,6 @@ runs on every report.
 
 from __future__ import annotations
 
-import fnmatch
 import posixpath
 import re
 import sys
@@ -32,6 +31,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, S
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, NamedTuple
 
 from stack_intel import agent_json, doc_generate, doc_regions, doc_universe, git_history
@@ -114,6 +114,7 @@ from stack_intel.doc_rules import (
     is_shell_fence,
     method_route_mentions,
     slash_command,
+    tracked_by_name,
 )
 from stack_intel.doc_universe import PlainWords
 from stack_intel.fact_store import NO_STORE, FactStore
@@ -139,7 +140,7 @@ from stack_intel.package_manifest import (
     workspaces_from_bytes,
 )
 from stack_intel.problems import ROUTES_CAPTURE_STALE, Problem, diagnostic, limitation, may_hide_routes
-from stack_intel.repo_files import IgnoreRule, RepoFiles
+from stack_intel.repo_files import RepoFiles
 
 # A limitation, not the `frontend_unavailable` diagnostic: existence still
 # resolves through code words, so no status depends on frontend definitions.
@@ -206,7 +207,8 @@ _UNREAD_NATIVE = NativeRead(EMPTY, NativeFacts())
 
 
 def mention_forms(tracked: Collection[str]) -> MentionForms:
-    return MentionForms(tracks_rust(tracked), go_package_dirs(tracked), frozenset(tracked))
+    go_dirs = go_package_dirs(tracked)
+    return MentionForms(tracks_rust(tracked), go_dirs, tracked_by_name(tracked) if go_dirs else MappingProxyType({}))
 
 
 def _load_native(path: Path, rel: str, store: FactStore) -> tuple[Any, str | None, list[Problem], bool]:
@@ -741,21 +743,6 @@ def _route_mentions(facts: DocFacts) -> Iterator[tuple[RouteMention, int, str, b
     for run in facts.text_runs:
         for mention in method_route_mentions(run.text):
             yield mention, run.line, run.context, False
-
-
-def _may_be_generated(draft: Draft, rules: Mapping[str, IgnoreRule]) -> str | None:
-    """Why a shortened path's file may exist once code is generated: git ignores it under a
-    tracked directory it fits, or a rule without a ``/`` ignores its name. A rule that ignores a
-    directory above the name is no such rule, so the name must match the pattern itself."""
-    for path in draft.generated:
-        if (rule := rules.get(path)) is not None:
-            return f"git ignores {path} ({rule}), so a generated file may be there"
-    for path in draft.generated_names:
-        rule = rules.get(path)
-        name = posixpath.basename(path)
-        if rule is not None and "/" not in rule.pattern and fnmatch.fnmatchcase(name, rule.pattern):
-            return f"git ignores files named like {name} ({rule}), so it may be a generated file"
-    return None
 
 
 class _Run:
@@ -1486,17 +1473,13 @@ class _Run:
                 draft.set("historical", context.reason, checked=False)
 
     def _settle_pending(self, drafts: Sequence[Draft]) -> None:
-        """One ``git check-ignore`` for every path a ``missing`` verdict waits on."""
-        pending = [d for d in drafts if d.pending or d.generated or d.generated_names]
+        pending = [d for d in drafts if d.pending]
         asked = {path for d in pending for p in d.pending for path in (p, p + "/")}
-        asked.update(path for d in pending for path in (*d.generated, *d.generated_names))
-        rules = self.repo.ignore_rules(asked) if asked else {}
+        ignored = self.repo.ignored(asked) if asked else frozenset()
         for draft in pending:
-            if any(p in rules or p + "/" in rules for p in draft.pending):
+            if any(p in ignored or p + "/" in ignored for p in draft.pending):
                 draft.set("local_only", "ignored by git, so it exists only locally")
-            elif draft.status == "missing" and (why := _may_be_generated(draft, rules)) is not None:
-                draft.set("not_checked", why, checked=False)
-            draft.pending = draft.generated = draft.generated_names = ()
+            draft.pending = ()
 
     # Reachability ----------------------------------------------------------
 

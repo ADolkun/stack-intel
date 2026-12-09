@@ -68,8 +68,7 @@ _GIT_COMMANDS: dict[str, tuple[str, ...]] = {
     # each initialized one.
     "ls_deleted": ("git", "ls-files", "-z", "--deleted"),
     "ls_untracked": ("git", *_CASE_SENSITIVE, "ls-files", "-z", "--others", "--exclude-standard"),
-    # `-v` names the rule that decided each path, a negated one (`!keep.log`) included.
-    "check_ignore": ("git", *_CASE_SENSITIVE, "check-ignore", "-z", "-v", "--stdin"),
+    "check_ignore": ("git", *_CASE_SENSITIVE, "check-ignore", "-z", "--stdin"),
 }
 
 
@@ -132,17 +131,6 @@ def _parents(path: str) -> Iterable[str]:
         parent = posixpath.dirname(parent)
 
 
-class IgnoreRule(NamedTuple):
-    """The ignore-file line that makes git ignore a path: ``pattern`` as written, at ``line`` of ``source``."""
-
-    source: str
-    line: int
-    pattern: str
-
-    def __str__(self) -> str:
-        return f"{self.pattern} ({self.source}:{self.line})"
-
-
 class Unfollowed(NamedTuple):
     """A tracked symlink a path looks into that the docs check does not follow, and why."""
 
@@ -158,8 +146,10 @@ class ProbeLog:
     result kept for later is still good only while each question gets the
     same answer (``still_hold``)."""
 
-    ignored: dict[str, IgnoreRule | None] = field(default_factory=dict)
+    ignored: dict[str, bool] = field(default_factory=dict)
     on_disk: dict[str, bool] = field(default_factory=dict)
+    # A tracked file's text, None when it could not be read (`tracked_text`).
+    texts: dict[str, str | None] = field(default_factory=dict)
 
     def still_hold(self, files: RepoFiles) -> bool:
         """Whether ``files`` (another listing of the same checkout) answers every question the same way.
@@ -167,7 +157,9 @@ class ProbeLog:
         asked = dataclasses.replace(files, probes=None)
         if any(asked.on_disk(path) != answer for path, answer in self.on_disk.items()):
             return False
-        return asked.ignore_rules(self.ignored) == {path: rule for path, rule in self.ignored.items() if rule}
+        if any(asked.tracked_text(path) != text for path, text in self.texts.items()):
+            return False
+        return asked.ignored(self.ignored) == {path for path, answer in self.ignored.items() if answer}
 
 
 @dataclass(frozen=True)
@@ -216,12 +208,18 @@ class RepoFiles:
                 return sub
         return None
 
-    def ignored(self, paths: Iterable[str]) -> frozenset[str]:
-        """The subset of ``paths`` that git ignores, as ``ignore_rules`` finds them."""
-        return frozenset(self.ignore_rules(paths))
+    def tracked_text(self, path: str) -> str | None:
+        """The work-tree text of the tracked file ``path``, None when it cannot be read as UTF-8."""
+        try:
+            text: str | None = (self.repo_root / path).read_text(encoding="utf-8")
+        except OSError, UnicodeDecodeError:
+            text = None
+        if self.probes is not None:
+            self.probes.texts[path] = text
+        return text
 
-    def ignore_rules(self, paths: Iterable[str]) -> dict[str, IgnoreRule]:
-        """Each of ``paths`` that git ignores, with the rule that ignores it (``git check-ignore``).
+    def ignored(self, paths: Iterable[str]) -> frozenset[str]:
+        """The subset of ``paths`` that git ignores (``git check-ignore``).
 
         Paths are repo-relative POSIX; a trailing ``/`` asks about a directory
         pattern such as ``build/``. Some paths are answered "not ignored"
@@ -236,16 +234,16 @@ class RepoFiles:
         component can't hide a symlink (``./.env/``, ``.env/.``).
         """
         paths = list(paths)
-        found = self._ignore_rules(paths)
+        found = self._ignored(paths)
         if self.probes is not None:
-            self.probes.ignored.update((path, found.get(path)) for path in paths)
+            self.probes.ignored.update((path, path in found) for path in paths)
         return found
 
-    def _ignore_rules(self, paths: Iterable[str]) -> dict[str, IgnoreRule]:
+    def _ignored(self, paths: Iterable[str]) -> frozenset[str]:
         query = {p: self._query_for(p) for p in paths if self._askable(p)}
         asked = sorted(set(query.values()))
         if not asked:
-            return {}
+            return frozenset()
         # git reads a leading ':' as pathspec magic (`:!x`) and fails the whole
         # batch; check-ignore refuses --literal-pathspecs, but a `./` prefix
         # makes it a plain path, and git echoes each path as it was sent.
@@ -253,14 +251,8 @@ class RepoFiles:
         payload = b"".join(p.encode("utf-8", "surrogateescape") + b"\0" for p in sent)
         # Exit 1 means "nothing is ignored"; only >1 is a failure.
         out = _run_git(self.repo_root, "check_ignore", stdin=payload, ok=(0, 1))
-        # Four fields a path: source, line number, pattern, path. Empty fields are kept.
-        fields = [item.decode("utf-8", "surrogateescape") for item in out.split(b"\0")]
-        answered: dict[str, IgnoreRule] = {}
-        for at in range(0, len(fields) - 3, 4):
-            source, line, pattern, path = fields[at : at + 4]
-            if pattern and not pattern.startswith("!"):
-                answered[sent.get(path, path)] = IgnoreRule(source, int(line or 0), pattern)
-        return {p: answered[q] for p, q in query.items() if q in answered}
+        answered = frozenset(sent.get(p, p) for p in _split_z(out))
+        return frozenset(p for p, q in query.items() if q in answered)
 
     def through_symlink(self, path: str) -> str | Unfollowed | None:
         """The repository path ``path`` reaches through the outermost tracked symlink it looks
@@ -276,12 +268,17 @@ class RepoFiles:
             return Unfollowed(link, f"{link} is a symlink whose target cannot be read")
         if target.startswith("/"):
             return Unfollowed(link, f"{link} is a symlink to the absolute path {target}")
-        reached = posixpath.normpath(posixpath.join(posixpath.dirname(link), target))
+        joined = posixpath.join(posixpath.dirname(link), target)
+        reached = posixpath.normpath(joined)
         if reached == ".." or reached.startswith("../"):
             return Unfollowed(link, f"{link} is a symlink to {target}, outside the repository")
         rest = path[len(link) + 1 :]
         followed = rest if reached == "." else posixpath.join(reached, rest)
-        if self.tracked_symlink_in(followed) is not None:
+        # The OS resolves each component in turn, so `deep/../real` goes through `deep` even
+        # though `normpath` drops it.
+        parts = joined.split("/")
+        passed = (posixpath.normpath("/".join(parts[:end])) for end in range(1, len(parts) + 1))
+        if any(step in self.symlinks for step in passed) or self.tracked_symlink_in(followed) is not None:
             return Unfollowed(link, f"{link} is a symlink to {target}, which leads through another symlink")
         return followed
 
@@ -319,7 +316,7 @@ class RepoFiles:
         looked_into = len(parts) if path.endswith("/") else len(parts) - 1
         for end in range(1, looked_into + 1):
             prefix = "/".join(parts[:end])
-            if (self.repo_root / prefix).is_symlink():
+            if prefix in self.symlinks or (self.repo_root / prefix).is_symlink():
                 return prefix
         return None
 
@@ -478,7 +475,13 @@ def _list_repo_files(repo_root: Path) -> RepoFiles:
 
 
 def _link_target(path: Path) -> str | None:
+    """A symlink's target; with ``core.symlinks=false`` (Git for Windows' default) git checks one
+    out as a plain file holding the target."""
     try:
         return os.readlink(path)
     except OSError:
+        pass
+    try:
+        return path.read_text(encoding="utf-8") if path.is_file() else None
+    except OSError, UnicodeDecodeError:
         return None

@@ -499,3 +499,10 @@ def test_without_go_a_path_head_qualified_name_stays_a_missing_path(tmp_path: Pa
     files = {"database/db.py": "x = 1\n", "net/conn.py": "x = 1\n", "docs/README.md": "# Docs\n"}
     found = report(tmp_path, f"`{text}`\n", files)
     assert [(ref.kind, ref.status) for ref in found.docs["docs/a.md"].references] == [("path", "missing")]
+
+
+@pytest.mark.parametrize("text", ["../pkg/foo.Bar", "./pkg/foo.Bar", "pkg/foo.Bar", "pkg/thing.Conf"])
+def test_a_go_shaped_name_that_any_path_form_finds_stays_a_path(tmp_path: Path, text: str) -> None:
+    files = {**RUST_GO_REPO, "pkg/foo.Bar": "x\n", "src/pkg/thing.Conf": "x\n", "docs/pkg/foo.Bar": "x\n"}
+    found = report(tmp_path, f"`{text}`\n", files)
+    assert [(ref.kind, ref.status) for ref in found.docs["docs/a.md"].references] == [("path", "ok")]

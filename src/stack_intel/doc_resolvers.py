@@ -25,7 +25,7 @@ from urllib.parse import unquote
 from stack_intel.agent_globs import MAX_GLOB_LENGTH, path_glob
 from stack_intel.agent_names import NO_NAMES, AgentNames
 from stack_intel.cargo_manifest import CargoProject, CargoReader
-from stack_intel.code_paths import directories_of, is_under
+from stack_intel.code_paths import is_under
 from stack_intel.code_words import BUILTIN_WORDS, CodeWords, ModuleBindings, bound_by_module, open_module
 from stack_intel.definition_files import Unreadable
 from stack_intel.doc_claims import (
@@ -116,6 +116,7 @@ from stack_intel.doc_rules import (
     strict_suffix,
     strict_window,
     symbol_tier,
+    tracked_by_name,
 )
 from stack_intel.go_modules import BUILT_IN_TOOLS, GoProject, GoReader
 from stack_intel.make_targets import MAKEFILE_NAMES, MakeTargets, strip_dot_slash
@@ -133,6 +134,7 @@ from stack_intel.native_symbols import (
 from stack_intel.package_manifest import Workspaces
 from stack_intel.problems import gap_text, hidden_under
 from stack_intel.repo_files import RepoFiles, Unfollowed
+from stack_intel.tracked_ignores import TrackedIgnores
 
 PYPROJECT = "pyproject.toml"
 _INDEX_NAMES: tuple[str, ...] = ("readme.md", "index.md")
@@ -213,10 +215,6 @@ class Draft:
     pending: tuple[str, ...] = field(default=())
     # Every path a `missing` path or link was looked for at, in the order tried.
     tried: tuple[str, ...] = field(default=())
-    # Where a shortened path's file may be generated: a path git ignoring makes `missing` unproven,
-    # and in `generated_names` only when a rule without a `/` ignores it by its name.
-    generated: tuple[str, ...] = field(default=())
-    generated_names: tuple[str, ...] = field(default=())
     fix: str | None = None
     # An `ambiguous` tail among literal live routes: a route that is not visible only adds a candidate.
     literal: bool = False
@@ -323,10 +321,10 @@ class ResolutionContext:
     native_code: bool
     # The directories of its Go files: `internal/server.NewServer` names a Go package, not a file.
     go_dirs: frozenset[str]
-    # The repository root, then every directory holding a git-visible .gitignore.
-    ignore_dirs: tuple[str, ...]
-    # Last segment → the tracked directories of that name.
-    tracked_dirs_by_name: Mapping[str, tuple[str, ...]]
+    # File name → the tracked files of that name, where the repository tracks Go (`go_qualified`).
+    tracked_by_name: Mapping[str, tuple[str, ...]]
+    # Last segment → the git-visible directories of that name.
+    dirs_by_name: Mapping[str, tuple[str, ...]]
 
     @classmethod
     def build(
@@ -387,9 +385,9 @@ class ResolutionContext:
             else frozenset(row.name for row in kept_symbols if row.kind in CLASS_KINDS and row.language == "python")
         )
         definitions = _definition_files(repo)
-        tracked_dirs_by_name: dict[str, list[str]] = {}
-        for directory in sorted(directories_of(repo.tracked)):
-            tracked_dirs_by_name.setdefault(posixpath.basename(directory), []).append(directory)
+        dirs_by_name: dict[str, list[str]] = {}
+        for directory in sorted(repo.dirs):
+            dirs_by_name.setdefault(posixpath.basename(directory), []).append(directory)
         return cls(
             repo=repo,
             config=config,
@@ -432,11 +430,8 @@ class ResolutionContext:
             extensions=extensions,
             native_code=tracks_rust(repo.tracked) or tracks_go(repo.tracked),
             go_dirs=go_package_dirs(repo.tracked),
-            ignore_dirs=(
-                "",
-                *sorted(posixpath.dirname(path) for path in repo.files if path.endswith("/.gitignore")),
-            ),
-            tracked_dirs_by_name=MappingProxyType({name: tuple(dirs) for name, dirs in tracked_dirs_by_name.items()}),
+            tracked_by_name=tracked_by_name(repo.tracked) if tracks_go(repo.tracked) else MappingProxyType({}),
+            dirs_by_name=MappingProxyType({name: tuple(dirs) for name, dirs in dirs_by_name.items()}),
             native=native,
         )
 
@@ -694,6 +689,8 @@ class PathResolver:
         self.ctx = ctx
         self.remotes = remotes
         self.known = known
+        self._ignores: TrackedIgnores | None = None
+        self._parents: dict[str, tuple[str, ...]] = {}
 
     def paths(
         self,
@@ -869,7 +866,7 @@ class PathResolver:
         relative = form == "span" and token.lstrip("\"'`([").startswith("./")
         script = command_word and token.startswith("./")
         parsed = split_path_token(token, self.ctx.extensions, self.ctx.file_names)
-        if parsed is None or go_qualified(parsed.path, self.ctx.go_dirs, self.ctx.repo.tracked) is not None:
+        if parsed is None or go_qualified(parsed.path, self.ctx.go_dirs, self.ctx.tracked_by_name) is not None:
             return None
         path = parsed.path
         cls, bases = self.classify(doc, path, relative, form)
@@ -982,7 +979,8 @@ class PathResolver:
                 self.ctx, draft, asked, f"no repository file path ends with {expansion}", example_of=path
             )
             if missed.status == "missing" and not bare and not has_glob(expansion):
-                self._generated_at(missed, expansion)
+                if (why := self._may_be_generated(expansion)) is not None:
+                    return missed.set("not_checked", why, checked=False)
             return missed
         draft.target = tries[0]
         where = (
@@ -994,19 +992,20 @@ class PathResolver:
             where = "the pattern matches no file"
         return mark_missing(self.ctx, draft, tries, where, example_of=path)
 
-    def _generated_at(self, draft: Draft, shortened: str) -> None:
-        """Where code generation may put the file ``shortened`` names, for the report to ask git
-        about: the file's name in each directory with an ignore file (a rule without a ``/``
-        ignores it there by name), and the file under each tracked directory whose path ends with
-        ``shortened``'s directory. A directory git ignores as a whole is not asked about, so a
-        shortened path into ``node_modules/`` or ``dist/`` stays checked."""
-        directory, name = posixpath.split(shortened.rstrip("/"))
-        draft.generated_names = tuple(posixpath.join(d, name) for d in self.ctx.ignore_dirs)
-        draft.generated = tuple(
-            posixpath.join(d, name)
-            for d in self.ctx.tracked_dirs_by_name.get(posixpath.basename(directory), ())
-            if d == directory or d.endswith("/" + directory)
-        )
+    def _may_be_generated(self, shortened: str) -> str | None:
+        """Why a shortened path's file may exist once code is generated: a specific rule of a
+        tracked ``.gitignore`` ignores it, or a directory on its way, where it would be. It would
+        be at the path as written, or under the parent of each directory named like its first one."""
+        if self._ignores is None:
+            self._ignores = TrackedIgnores(self.ctx.repo.tracked, self.ctx.repo.tracked_text)
+        head = shortened.split("/", 1)[0]
+        if head not in self._parents:
+            named = self.ctx.dirs_by_name.get(head, ())
+            self._parents[head] = ("", *dict.fromkeys(posixpath.dirname(d) for d in named if "/" in d))
+        if (found := self._ignores.first_ignored(self._parents[head], shortened)) is not None:
+            where, rule = found
+            return f"{rule.source} ignores {where} ({rule.pattern}, line {rule.line}), so it may be generated"
+        return None
 
     def _anchored(self, bases: Sequence[str], path: str) -> list[str]:
         """The ``bases`` under which the first directory ``path`` names (after
@@ -1189,8 +1188,8 @@ class FileClaimResolver:
 
     def _locate(self, doc: str, path: str) -> tuple[str | None, str]:
         """The one tracked file ``path`` names, read from the repository root, the doc's directory, a
-        path root or the doc's skill, or as the end of a longer path; else None and why. Two
-        files that fit are no file."""
+        path root or the doc's skill, or as the end of a longer path, each also through a tracked
+        directory symlink; else None and why. Two files that fit are no file."""
         repo = self.ctx.repo
         config = self.ctx.config
         skill = config.skill_dir(doc)
@@ -1203,6 +1202,7 @@ class FileClaimResolver:
             for candidate in self.ctx.by_basename.get(base, ())
             if candidate == wanted or candidate.endswith("/" + wanted)
         )
+        found.update(reached for path in list(found) if isinstance(reached := repo.through_symlink(path), str))
         files = found & repo.files
         dirs = found & repo.dirs
         if path.endswith("/") or (dirs and not files):

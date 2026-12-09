@@ -8,21 +8,21 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from stack_intel.repo_files import IgnoreRule, RepoFiles
+from stack_intel.repo_files import RepoFiles
 
 
 @dataclass(frozen=True)
 class FakeRepoFiles(RepoFiles):
-    """``RepoFiles`` without git: ``ignore_rules()`` answers from a fixed set, each path
-    ignored by a rule that names it whole, and records each batch it was asked in ``asked``."""
+    """``RepoFiles`` without git: ``ignored()`` answers from a fixed set and
+    records each batch it was asked in ``asked``."""
 
     ignored_paths: frozenset[str] = field(default_factory=frozenset)
     asked: list[set[str]] = field(default_factory=list, compare=False)
 
-    def ignore_rules(self, paths: Iterable[str]) -> dict[str, IgnoreRule]:
+    def ignored(self, paths: Iterable[str]) -> frozenset[str]:
         wanted = set(paths)
         self.asked.append(wanted)
-        return {p: IgnoreRule(".gitignore", 1, p.rstrip("/")) for p in wanted if p.rstrip("/") in self.ignored_paths}
+        return frozenset(p for p in wanted if p.rstrip("/") in self.ignored_paths)
 
 
 def repo_files_on_disk(repo_root: Path, *, untracked: Iterable[str] = ()) -> FakeRepoFiles:
