@@ -78,8 +78,7 @@ class Fake:
         if spec.get("upstream"):
             self.upstream = subprocess.Popen(spec["upstream"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             if "upstream_pidfile" in spec:
-                with open(spec["upstream_pidfile"], "w", encoding="utf-8") as pid_file:
-                    pid_file.write(str(self.upstream.pid))
+                write_pid(spec["upstream_pidfile"], self.upstream.pid)
 
     def write(self, message: dict[str, Any]) -> None:
         body = json.dumps({"jsonrpc": "2.0", **message}).encode()
@@ -212,12 +211,18 @@ class Fake:
         self.stop(0)
 
 
+def write_pid(path: str, pid: int) -> None:
+    # Tests poll for the file to exist; the rename makes it appear with its content.
+    with open(f"{path}.tmp", "w", encoding="utf-8") as pid_file:
+        pid_file.write(str(pid))
+    os.replace(f"{path}.tmp", path)
+
+
 if __name__ == "__main__":
     with open(sys.argv[1], encoding="utf-8") as spec_file:
         loaded = json.load(spec_file)
     if "pidfile" in loaded:
-        with open(loaded["pidfile"], "w", encoding="utf-8") as pid_file:
-            pid_file.write(str(os.getpid()))
+        write_pid(loaded["pidfile"], os.getpid())
     if loaded.get("own_session"):
         os.setsid()
     if loaded.get("ignore_sigterm"):
