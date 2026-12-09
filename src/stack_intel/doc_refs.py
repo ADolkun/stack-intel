@@ -98,6 +98,7 @@ from stack_intel.doc_resolvers import (
     ResolutionContext,
     RouteResolver,
     SymbolResolver,
+    drop_english,
     untracked_path,
 )
 from stack_intel.doc_rules import (
@@ -595,6 +596,7 @@ class DocIndex:
         lines: Mapping[str, Sequence[range]] | None = None,
         loaded: Loaded = EVERYTHING,
         hints: bool = True,
+        prose_commands: bool = False,
     ) -> DocReport:
         """Resolve every scope doc, or with ``only`` just those of them
         (``DocReport.only`` says what such a report leaves out; the caller may
@@ -607,7 +609,9 @@ class DocIndex:
         (rows with ``kind``, ``file`` and ``line``), which a generated routes table must not
         hide; ``routes_error`` says the backend analysis raised, so none was built. ``pages`` finds the frontend's pages;
         without one only the backend routes are known. ``hints=False`` leaves out the removal hints of the
-        names that pass (``FixBuilder.apply``)."""
+        names that pass (``FixBuilder.apply``). A code span of ``just`` or ``task`` and plain words
+        (`just works`) is a command only when a recipe or task has its first word; ``prose_commands``
+        keeps it as one anyway, for ``doc-impact``, whose change may have removed that recipe."""
         with self._lock:
             self.last_read = {}
             page_set = (pages or NoPages()).pages(repo.tracked)
@@ -624,6 +628,7 @@ class DocIndex:
                 routes_error,
                 lines,
                 loaded,
+                prose_commands,
             )
             self._report_words.clear()
             try:
@@ -681,10 +686,13 @@ _EXAMPLE_FENCE = "a config example: no file of this repository that the doc name
 _CREATING_LEAD_RE = re.compile(r"\b(?:creat|writ|sav|add|mak|generat|touch|scaffold|copy|download|new|nam|call)")
 
 
-def _command_mentions(facts: DocFacts, programs: ProgramWrites | None = None) -> list[tuple[CommandMention, int, str]]:
+def _command_mentions(
+    facts: DocFacts, programs: ProgramWrites | None = None, *, prose: bool = True
+) -> list[tuple[CommandMention, int, str]]:
     """Every command mention of a doc as ``(mention, line, context)``, read in
     document order so each is told what the doc has created before it, in any
-    section: a tutorial's later step runs what an earlier one made."""
+    section: a tutorial's later step runs what an earlier one made. ``prose``: a code
+    span may be English (``command_mentions``)."""
     created = Creations(programs)
     reads: list[tuple[int, CodeSpan | Fence]] = [(span.line, span) for span in facts.code_spans]
     reads.extend((fence.line, fence) for fence in facts.fences if is_shell_fence(fence.info))
@@ -696,7 +704,7 @@ def _command_mentions(facts: DocFacts, programs: ProgramWrites | None = None) ->
                 for offset, mention in fence_command_mentions(read.lines, created, labeled=bool(read.info.split()))
             )
             continue
-        found.extend((mention, read.line, read.context) for mention in command_mentions(read.text, created))
+        found.extend((mention, read.line, read.context) for mention in command_mentions(read.text, created, span=prose))
         if " " not in read.text and _CREATING_LEAD_RE.search(read.lead):
             created.add_path(read.text)
     return found
@@ -798,9 +806,11 @@ class _Run:
         routes_error: str | None = None,
         lines: Mapping[str, Sequence[range]] | None = None,
         loaded: Loaded = EVERYTHING,
+        prose_commands: bool = False,
     ) -> None:
         self.index = index
         self.lines = lines
+        self.prose_commands = prose_commands
         self.loaded = loaded
         self.route_diagnostics = route_diagnostics
         self.routes_error = routes_error
@@ -1094,6 +1104,8 @@ class _Run:
                 json_docs.append(doc)
         every = [d for items in drafts.values() for d in items]
         self._settle_pending(every)
+        drafts = {doc: drop_english(items) for doc, items in drafts.items()}
+        every = [d for items in drafts.values() for d in items]
         self._history_roles(every)
         config_findings = self._apply_ignores(drafts)
         history = HistoryReader(self.repo.repo_root, cache_dir=git_history.history_cache_dir(self.repo.repo_root))
@@ -1434,7 +1446,13 @@ class _Run:
                 if (
                     mention is not None
                     and mention.go_import
-                    and (doc, span.line, mention.text.removesuffix("()")) in self.paths.kept
+                    and (
+                        (doc, span.line, mention.text.removesuffix("()")) in self.paths.kept
+                        or (
+                            "paths" not in checks
+                            and self.paths.names_existing_path(doc, span.text, span.line, span.context)
+                        )
+                    )
                 ):
                     continue
                 if mention is not None:
@@ -1450,7 +1468,11 @@ class _Run:
                     self._need("symbols", doc, claim.line)
                 out.append(self.claims.claim(doc, claim, facts.external_host_at(claim.line)))
         if "commands" in checks:
-            found = _command_mentions(facts, partial(self.local_programs.runners, directory=posixpath.dirname(doc)))
+            found = _command_mentions(
+                facts,
+                partial(self.local_programs.runners, directory=posixpath.dirname(doc)),
+                prose=not self.prose_commands,
+            )
             drafts = (
                 self.commands.command(doc, mention, line, context) for mention, line, context in found if selected(line)
             )

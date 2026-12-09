@@ -202,11 +202,11 @@ def test_a_doc_below_the_root_may_run_from_the_root_or_its_own_directory(fixture
 
 def test_an_unfound_name_is_unresolved_with_where_it_was_looked_for_and_no_fix(fixture_report: DocReport) -> None:
     refs = {ref.text: ref for ref in fixture_report.docs["README.md"].references if ref.status == "unresolved"}
-    assert (refs["just nope"].detail or "").startswith("no recipe 'nope' in justfile; not proof it is gone: ")
+    assert (refs["just -n nope"].detail or "").startswith("no recipe 'nope' in justfile; not proof it is gone: ")
     assert (refs["just db nope"].detail or "").startswith("no recipe 'db nope' in justfile;")
     assert (refs["just backend/build"].detail or "").startswith("no recipe 'build' in backend/justfile;")
     tasks = {ref.text: ref for ref in fixture_report.docs["docs/task.md"].references if ref.status == "unresolved"}
-    assert (tasks["task nope"].detail or "").startswith("no task 'nope' in Taskfile.yml; not proof it is gone: ")
+    assert (tasks["task -n nope"].detail or "").startswith("no task 'nope' in Taskfile.yml; not proof it is gone: ")
     every = [ref for entry in fixture_report.docs.values() for ref in entry.references]
     assert not any(ref.fix for ref in every if ref.status == "unresolved")
 
@@ -217,7 +217,52 @@ def test_both_runners_in_one_repository_and_common_words(tmp_path: Path) -> None
         "Taskfile.yml": "version: '3'\ntasks:\n  build: echo\n",
         "README.md": "Set `task.name`, `task_name` or `task: build`, run `task` or `task --list`, `just now`.\n",
     }
-    assert _verdicts(_report(tmp_path, files), "README.md") == [("just now", "unresolved")]
+    assert _verdicts(_report(tmp_path, files), "README.md") == []
+
+
+ENGLISH = "It `just works` out of the box, `task done`, `just in time`.\n"
+
+
+@pytest.mark.parametrize(
+    "definitions",
+    [
+        {"justfile": "build:\n    echo\n"},
+        {"Taskfile.yml": "version: '3'\ntasks:\n  build: echo\n"},
+        {"justfile": "build:\n    echo\n", "Taskfile.yml": "version: '3'\ntasks:\n  build: echo\n"},
+        {"Makefile": "build:\n\techo hi\n"},
+    ],
+    ids=["justfile", "taskfile", "both", "makefile"],
+)
+def test_a_span_of_plain_words_that_names_no_recipe_or_task_is_english(
+    tmp_path: Path, definitions: dict[str, str]
+) -> None:
+    assert _verdicts(_report(tmp_path, {**definitions, "README.md": ENGLISH}), "README.md") == []
+
+
+def test_a_span_of_plain_words_is_a_command_when_its_first_word_is_defined_or_its_shape_says_so(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "justfile": "build:\n    echo\n\nworks:\n    echo\n",
+        "Taskfile.yml": "version: '3'\ntasks:\n  done: echo\n",
+        "README.md": (
+            "`just works`, `task done`, `just build now`, `just -n gone`, `just gone --fast`, `just gone 8080`, "
+            "`just tools/gone`, `task gone:x`, `task gone VAR=1`\n\n```sh\njust in time\n```\n"
+        ),
+    }
+    assert sorted(_verdicts(_report(tmp_path, files), "README.md")) == [
+        ("just -n gone", "unresolved"),
+        ("just build", "ok"),
+        ("just build now", "unresolved"),
+        ("just gone", "unresolved"),
+        ("just gone", "unresolved"),
+        ("just in", "unresolved"),
+        ("just tools/gone", "skipped"),
+        ("just works", "ok"),
+        ("task done", "ok"),
+        ("task gone VAR=1", "unresolved"),
+        ("task gone:x", "unresolved"),
+    ]
 
 
 def test_a_word_one_place_reads_as_an_argument_is_not_missing_where_another_fails(tmp_path: Path) -> None:
@@ -440,7 +485,7 @@ def test_a_taskfile_scalar_the_yaml_library_cannot_convert_does_not_stop_the_che
         "Taskfile.yml": f"version: '3'\ntasks:\n  build:\n    desc: {scalar}\n  lint: echo\n",
         "README.md": "`task build` `task nope`\n",
     }
-    assert _verdicts(_report(tmp_path, files), "README.md") == [("task build", "ok"), ("task nope", "unresolved")]
+    assert _verdicts(_report(tmp_path, files), "README.md") == [("task build", "ok")]
     files["Taskfile.yml"] = f"version: {scalar}\ntasks:\n  build: echo\n"
     assert _verdicts(_report(tmp_path / "v", files), "README.md") == [
         ("task build", "not_checked"),

@@ -252,3 +252,17 @@ def test_differences_name_each_added_removed_and_changed_unfilled_gap() -> None:
         "unfilled dependency external extlib.Missing: added",
         "unfilled dependency pkg.main:mine: added",
     ]
+
+
+def test_a_mount_that_only_gains_or_loses_the_static_files_flag_is_one_changed_line() -> None:
+    def with_mounts(*mounts: dict[str, object]) -> library_capture.LibraryCapture:
+        data = sample()
+        data["app_routes"] = {"inputs": "x", "redirect_slashes": True, "routes": [], "mounts": list(mounts)}
+        return library_capture.from_json(data)
+
+    plain = with_mounts({"path": "/files", "app": "StaticFiles"}, {"path": "/old", "app": "Starlette"})
+    flagged = with_mounts({"path": "/files", "app": "StaticFiles", "static_files": True})
+    assert library_capture.differences(plain, flagged) == [
+        "mount /files (StaticFiles): changed static_files False -> True",
+        "mount /old (Starlette): removed",
+    ]

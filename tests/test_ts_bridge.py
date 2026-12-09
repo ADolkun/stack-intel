@@ -1086,10 +1086,13 @@ class TestRunningUnderBun:
             ts_bridge.run_helper(self._bun(tmp_path), "facts", {}, timeout_s=3, run=run)
 
 
+# The pid file appears whole or not at all, so a kill mid-write leaves no empty file to misread.
 _SPAWNING_HELPER = """
-import subprocess, sys, time
+import os, subprocess, sys, time
 child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-open(sys.argv[1], "w").write(str(child.pid))
+with open(sys.argv[1] + ".tmp", "w") as pid_file:
+    pid_file.write(str(child.pid))
+os.replace(sys.argv[1] + ".tmp", sys.argv[1])
 time.sleep(120)
 """
 
@@ -1108,9 +1111,13 @@ class TestHelperSession:
         pid_file = tmp_path / "child.pid"
         script = _SPAWNING_HELPER.replace("sys.argv[1]", repr(str(pid_file)))
         toolchain = self._toolchain(tmp_path, monkeypatch, script)
-        with pytest.raises(ts_bridge.HelperError) as info:
-            ts_bridge.run_helper(toolchain, "facts", {}, timeout_s=2)
-        assert info.value.step == "timeout"
+        # A helper slow to start under load can be killed before it writes the pid: once more, with time to start.
+        for timeout_s in (2, 10):
+            with pytest.raises(ts_bridge.HelperError) as info:
+                ts_bridge.run_helper(toolchain, "facts", {}, timeout_s=timeout_s)
+            assert info.value.step == "timeout"
+            if pid_file.exists():
+                break
         child = int(pid_file.read_text())
         deadline = time.monotonic() + 5
         while alive(child) and time.monotonic() < deadline:

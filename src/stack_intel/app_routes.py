@@ -77,7 +77,7 @@ from stack_intel.library_capture import AppRoute, AppRoutes, CaptureFormatError,
 from stack_intel.problems import Problem
 
 # Part of the digest: a change to what the table records or how it is read makes every older table stale.
-SCHEMA = 7
+SCHEMA = 8
 STAGE = "captured routes"
 FIX = "run stack-intel capture"
 
@@ -1060,7 +1060,9 @@ def _mount_limitations(table: AppRoutes) -> tuple[Problem, ...]:
             ),
         )
         found.append(
-            dataclasses.replace(problem, prefix=mount["path"].rstrip("/"), static_files=mount["app"] == "StaticFiles")
+            dataclasses.replace(
+                problem, prefix=mount["path"].rstrip("/"), static_files=mount.get("static_files", False)
+            )
         )
     return tuple(found)
 
