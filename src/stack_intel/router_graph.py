@@ -2012,11 +2012,15 @@ class _Builder:
     def with_include_prefixes(self) -> list[Problem]:
         """The problems, with the full prefix on each unresolved include and each ASGI mount that every emission of it agrees on."""
         out = []
+        # An override made outside a class body can reach any StaticFiles instance or class, so none is proven.
+        static_mounts = self.static_mounts
+        if static_mounts and any(_sets_dispatch_attribute(mod.tree) for mod in self.sources.modules.values()):
+            static_mounts = set()
         for problem in self.problems:
             prefixes = self.include_prefixes.get((problem.kind, problem.file, problem.line, problem.message))
             if prefixes is not None and len(prefixes) == 1 and None not in prefixes:
                 problem = replace(problem, prefix=next(iter(prefixes)))
-            if (problem.kind, problem.file, problem.line, problem.message) in self.static_mounts:
+            if (problem.kind, problem.file, problem.line, problem.message) in static_mounts:
                 problem = replace(problem, static_files=True)
             out.append(problem)
         return out
@@ -4021,16 +4025,35 @@ _STATIC_FILES_DISPATCH = frozenset({"__call__", "get_response"})
 
 
 def _binds_dispatch(node: ast.AST) -> bool:
-    """Whether ``node`` defines or assigns ``__call__`` or ``get_response``, as a name or an attribute
-    (``self.get_response = ...`` shadows the method for that instance)."""
+    """Whether ``node``, inside a class body, binds ``__call__`` or ``get_response``: a ``def``, an
+    assignment to the name, or an import under that name."""
     if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
         return node.name in _STATIC_FILES_DISPATCH
-    targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
-    return any(
-        (isinstance(t, ast.Name) and t.id in _STATIC_FILES_DISPATCH)
-        or (isinstance(t, ast.Attribute) and t.attr in _STATIC_FILES_DISPATCH)
-        for t in targets
+    if isinstance(node, ast.Import | ast.ImportFrom):
+        return any((alias.asname or alias.name.partition(".")[0]) in _STATIC_FILES_DISPATCH for alias in node.names)
+    return (
+        isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del) and node.id in _STATIC_FILES_DISPATCH
     )
+
+
+def _sets_dispatch_attribute(tree: ast.AST) -> bool:
+    """Whether a module assigns or deletes the attribute ``__call__`` or ``get_response`` of anything
+    (``G.get_response = f``, ``files.get_response = f``), or names either in a ``setattr`` call."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            if isinstance(node.ctx, ast.Store | ast.Del) and node.attr in _STATIC_FILES_DISPATCH:
+                return True
+        elif isinstance(node, ast.Call):
+            func = node.func
+            name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+            if (
+                name in ("setattr", "__setattr__")
+                and len(node.args) >= 2
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value in _STATIC_FILES_DISPATCH
+            ):
+                return True
+    return False
 
 
 def _nested_defs(fn: ast.AST, name: str) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:

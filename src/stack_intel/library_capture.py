@@ -670,11 +670,23 @@ def _app_routes_change(old: AppRoutes | None, new: AppRoutes | None) -> list[str
     lines += [f"{label}: changed" for label, rows in before.items() if label in after and after[label] != rows]
     if not lines and old["routes"] != new["routes"]:
         lines.append("app_routes: the dispatch order changed")
+    flagged = [
+        (was, mount)
+        for was in old["mounts"]
+        for mount in new["mounts"]
+        if was != mount and (was["path"], was["app"]) == (mount["path"], mount["app"])
+    ]
+    lines += [
+        f"mount {mount['path']} ({mount['app']}): changed static_files "
+        f"{was.get('static_files', False)} -> {mount.get('static_files', False)}"
+        for was, mount in flagged
+    ]
+    same = [m for pair in flagged for m in pair]
     for mount in old["mounts"]:
-        if mount not in new["mounts"]:
+        if mount not in new["mounts"] and mount not in same:
             lines.append(f"mount {mount['path']} ({mount['app']}): removed")
     for mount in new["mounts"]:
-        if mount not in old["mounts"]:
+        if mount not in old["mounts"] and mount not in same:
             lines.append(f"mount {mount['path']} ({mount['app']}): added")
     return lines
 

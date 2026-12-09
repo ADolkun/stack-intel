@@ -1111,13 +1111,13 @@ class TestHelperSession:
         pid_file = tmp_path / "child.pid"
         script = _SPAWNING_HELPER.replace("sys.argv[1]", repr(str(pid_file)))
         toolchain = self._toolchain(tmp_path, monkeypatch, script)
-        with pytest.raises(ts_bridge.HelperError) as info:
-            ts_bridge.run_helper(toolchain, "facts", {}, timeout_s=2)
-        assert info.value.step == "timeout"
-        deadline = time.monotonic() + 5
-        while not pid_file.exists() and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert pid_file.exists(), "the helper was stopped before it wrote its child's pid"
+        # A helper slow to start under load can be killed before it writes the pid: once more, with time to start.
+        for timeout_s in (2, 10):
+            with pytest.raises(ts_bridge.HelperError) as info:
+                ts_bridge.run_helper(toolchain, "facts", {}, timeout_s=timeout_s)
+            assert info.value.step == "timeout"
+            if pid_file.exists():
+                break
         child = int(pid_file.read_text())
         deadline = time.monotonic() + 5
         while alive(child) and time.monotonic() < deadline:

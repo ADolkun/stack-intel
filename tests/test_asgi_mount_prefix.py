@@ -254,13 +254,8 @@ app = FastAPI()
 """
 
 
-@pytest.mark.parametrize(
-    ("mounted", "verdict"),
-    [("Gateway", "not_checked"), ("StaticFiles", "missing"), ("Kept", "missing")],
-)
-def test_a_non_get_mention_fails_under_static_files_only_while_it_keeps_get_response(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mounted: str, verdict: str
-) -> None:
+def route_verdicts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, main: str, **package: str) -> dict[str, str]:
+    """The verdicts on ``POST`` and ``DELETE`` under ``/files`` with ``main`` as ``pkg/main.py``, in static mode."""
     hermetic_git(monkeypatch, tmp_path / "home")
     root = tmp_path / "repo"
     mentions = ["POST /files/upload", "DELETE /files/a.txt"]
@@ -269,7 +264,8 @@ def test_a_non_get_mention_fails_under_static_files_only_while_it_keeps_get_resp
             '[docs]\nscope = ["README.md"]\n\n[backend]\nroot = "."\npackage = "pkg"\napp = "pkg.main:app"\n'
         ),
         "pkg/__init__.py": "",
-        "pkg/main.py": STATIC_CLASSES + f'app.mount("/files", {mounted}(directory="public"), name="files")\n',
+        "pkg/main.py": main,
+        **{f"pkg/{name}.py": text for name, text in package.items()},
         "README.md": "".join(f"- `{text}`\n" for text in mentions),
     }
     for rel, text in files.items():
@@ -278,5 +274,45 @@ def test_a_non_get_mention_fails_under_static_files_only_while_it_keeps_get_resp
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     subprocess.run(["git", "add", "-A"], cwd=root, check=True)
     report = AnalysisRuntime(root, ConfigFile.locate(root), []).get_doc_report().report
-    verdicts = {ref.text: ref.status for ref in report.docs["README.md"].references if ref.kind == "route"}
-    assert verdicts == dict.fromkeys(mentions, verdict)
+    return {ref.text: ref.status for ref in report.docs["README.md"].references if ref.kind == "route"}
+
+
+@pytest.mark.parametrize(
+    ("mounted", "verdict"),
+    [("Gateway", "not_checked"), ("StaticFiles", "missing"), ("Kept", "missing")],
+)
+def test_a_non_get_mention_fails_under_static_files_only_while_it_keeps_get_response(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mounted: str, verdict: str
+) -> None:
+    main = STATIC_CLASSES + f'app.mount("/files", {mounted}(directory="public"), name="files")\n'
+    verdicts = route_verdicts(tmp_path, monkeypatch, main)
+    assert verdicts == {"POST /files/upload": verdict, "DELETE /files/a.txt": verdict}
+
+
+HANDLER = "async def handle(self, path, scope):\n    return None\n"
+
+
+@pytest.mark.parametrize(
+    ("mount", "impl"),
+    [
+        ("class G(StaticFiles):\n    pass\nG.get_response = handle\napp.mount('/files', G(directory='x'))\n", None),
+        (
+            "class G(StaticFiles):\n    pass\nsetattr(G, 'get_response', handle)\n"
+            "app.mount('/files', G(directory='x'))\n",
+            None,
+        ),
+        ("files = StaticFiles(directory='x')\nfiles.get_response = handle\napp.mount('/files', files)\n", None),
+        (
+            "class G(StaticFiles):\n    from pkg.impl import handle as get_response\n"
+            "app.mount('/files', G(directory='x'))\n",
+            HANDLER,
+        ),
+    ],
+    ids=["class-attribute", "setattr", "instance-attribute", "import-in-class"],
+)
+def test_get_response_set_outside_a_def_in_the_class_leaves_the_mount_opaque(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mount: str, impl: str | None
+) -> None:
+    main = STATIC_CLASSES + HANDLER + mount
+    verdicts = route_verdicts(tmp_path, monkeypatch, main, **({"impl": impl} if impl else {}))
+    assert verdicts == {"POST /files/upload": "not_checked", "DELETE /files/a.txt": "not_checked"}
