@@ -19,6 +19,8 @@ Run `cargo run --bin admin`, then `cargo run --bin seed`, `cargo run --example d
 `cargo run -p app`, `cargo xt`, `cargo run -p other` and `cargo run -p lib`.
 
 Serve with `go run ./cmd/server`, check with `go vet ./...`, and build `go build ./cmd/other`.
+
+Install with `go install ./cmd/server`.
 """
 
 
@@ -128,14 +130,16 @@ def test_a_deleted_go_package_lists_the_commands_that_name_its_directory(
     # The path in `go run ./cmd/server` is a path reference, broken by the deletion as on main.
     assert _impact(repo, capsys) == [
         "README.md:4: broken: `./cmd/server` (cmd/server was deleted). Fix: remove the mention, or restore cmd/server",
+        "README.md:6: broken: `./cmd/server` (cmd/server was deleted). Fix: remove the mention, or restore cmd/server",
         "README.md:4: changed: `go run ./cmd/server` (the change touches cmd/server (cmd/server/main.go))",
         "README.md:4: changed: `go vet ./...` (the change touches cmd/server (cmd/server/main.go))",
+        "README.md:6: changed: `go install ./cmd/server` (the change touches cmd/server (cmd/server/main.go))",
     ]
 
 
 def test_a_go_mod_change_lists_every_go_command(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _put(repo, "go.mod", "module example.com/renamed\n\ngo 1.22\n")
-    assert len(_impact(repo, capsys)) == 3
+    assert len(_impact(repo, capsys)) == 4
 
 
 def test_a_package_clause_that_leaves_main_lists_the_commands_that_build_the_directory(
@@ -144,6 +148,7 @@ def test_a_package_clause_that_leaves_main_lists_the_commands_that_build_the_dir
     _put(repo, "cmd/server/main.go", "package server\n")
     assert _impact(repo, capsys) == [
         "README.md:4: changed: `go run ./cmd/server` (the change touches cmd/server (cmd/server/main.go))",
+        "README.md:6: changed: `go install ./cmd/server` (the change touches cmd/server (cmd/server/main.go))",
     ]
 
 

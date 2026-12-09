@@ -955,7 +955,8 @@ class _Classifier:
                     command.runner == "go"
                     or (command.runner == "go main" and _go_subcommand(mention.text) in ("run", "build", "install"))
                 )
-                and mention.kind == "path"
+                # `go install` mentions are unchecked scripts; their relative package paths still count.
+                and (mention.kind == "path" or mention.name.startswith("."))
                 and _names_dir(mention.name, command.name)
             ):
                 what = command.name or "the root package"
