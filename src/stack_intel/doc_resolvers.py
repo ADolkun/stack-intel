@@ -626,7 +626,15 @@ class LinkResolver:
         if draft.status not in ("missing", "anchor_missing"):
             return draft
         site = self.sites(doc)
-        return draft if site is None else self._on_site(site, doc, link, draft)
+        if site is None:
+            return draft
+        try:
+            return self._on_site(site, doc, link, draft)
+        except Exception as exc:  # noqa: BLE001 - a site the check misreads leaves one link unchecked
+            why = f"missing on GitHub, and the check could not read it as {site.name} does ({type(exc).__name__})"
+            return Draft(doc, link.line, "link", draft.text, link.context, raw_text=draft.raw_text).set(
+                "not_checked", why, checked=False
+            )
 
     def _on_github(self, doc: str, link: Link) -> Draft:
         href = link.href
@@ -740,7 +748,12 @@ class LinkResolver:
         if target is not None and self._is_dir(target):
             return self.ctx.dir_landing(target)
         site = self.sites(doc)
-        hit = site.resolve(doc, path_part, self.ctx.repo.files) if site is not None and site.modeled else None
+        if site is None or not site.modeled:
+            return None
+        try:
+            hit = site.resolve(doc, path_part, self.ctx.repo.files)
+        except Exception:  # noqa: BLE001 - a link the site's reading cannot follow reaches no doc
+            return None
         return hit.path if hit is not None and hit.page and is_markdown(hit.path) else None
 
 

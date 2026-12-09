@@ -11,8 +11,9 @@ import pytest
 from doc_config import doc_config
 from fake_repo_files import repo_files_on_disk
 
+from stack_intel import doc_refs
 from stack_intel.doc_refs import DocIndex, Reference
-from stack_intel.doc_sites import build_site, parse_site_config
+from stack_intel.doc_sites import Site, build_site, parse_site_config
 from stack_intel.markdown_facts import parse_markdown, vitepress_slug
 
 LINKS_ONLY = {"scope": ["**/*.md", "**/*.mdx"], "route_prefixes": [], "reachability": None}
@@ -524,3 +525,61 @@ def test_a_vitepress_link_to_a_non_asset_file_outside_public_is_missing(tmp_path
 )
 def test_a_raw_html_heading_id_keeps_githubs_leading_whitespace(html: str, anchor: str) -> None:
     assert anchor in parse_markdown(f"{html}\n\nText.\n").anchors
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        "export default { rewrites: { ':a\u00b2/index.md': 'x/index.md' } };\n",
+        "export default { rewrites: { ':\u0661/index.md': ':\u0661.md' } };\n",
+        "export default { rewrites: { 'a/:x*/:y*': ':y*/:x*' } };\n",
+        "export default { srcExclude: ['\u00b2**/*?'] };\n",
+    ],
+)
+def test_a_hostile_vitepress_config_leaves_a_miss_unchecked_or_missing(tmp_path: Path, config: str) -> None:
+    [(_, status, _)] = _vitepress(tmp_path, "[x](/gone)", config)
+    assert status in ("missing", "not_checked")
+
+
+def test_a_site_reading_that_raises_leaves_one_link_unchecked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_args: object) -> None:
+        raise RuntimeError("misread")
+
+    monkeypatch.setattr(Site, "resolve", broken)
+    assert _vitepress(tmp_path, "[x](/gone)") == [
+        ("/gone", "not_checked", "missing on GitHub, and the check could not read it as VitePress does (RuntimeError)")
+    ]
+
+
+def test_a_site_that_cannot_be_built_is_a_doubt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_args: object) -> None:
+        raise ValueError("misread")
+
+    monkeypatch.setattr(doc_refs, "build_site", broken)
+    assert _vitepress(tmp_path, "[x](/gone)") == [
+        (
+            "/gone",
+            "not_checked",
+            "the check could not read the site's config (ValueError)",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        "import path from 'path';\nmodule.exports = { baseUrl: '/path/', title: path.join('a', 'b') };\n",
+        "const path = require('path');\nmodule.exports = { plugins: [path.resolve(__dirname, 'x')] };\n",
+    ],
+)
+def test_a_path_word_that_is_no_option_keeps_docusaurus_to_its_content(tmp_path: Path, config: str) -> None:
+    rows = _links(tmp_path, {"docusaurus.config.js": config}, "backend/README.md", "# B\n\n[a](gone.md)\n")
+    assert rows == [("gone.md", "missing", "backend/gone.md does not exist")]
+
+
+def test_docusaurus_translations_are_its_content(tmp_path: Path) -> None:
+    doc = "i18n/fr/docusaurus-plugin-content-docs/current/a.md"
+    [(_, status, detail)] = _links(
+        tmp_path, {"docusaurus.config.js": "module.exports = {};\n"}, doc, "# A\n\n[x](./intro)\n"
+    )
+    assert (status, detail) == ("not_checked", f"Docusaurus renders {doc}, and the check does not model its links")

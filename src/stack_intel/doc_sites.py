@@ -26,7 +26,7 @@ import tomllib
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from stack_intel.definition_files import Unreadable
 from stack_intel.markdown_facts import github_slug
@@ -343,7 +343,9 @@ def _starlight_config(text: str) -> SiteConfig:
 
 
 _MKDOCS_DIR = re.compile(rf"^docs_dir[ \t]*:[ \t]*(?:{_STRING}|([\w./-]+))[ \t]*(?:#.*)?$", re.MULTILINE)
-_DOCUSAURUS_CONTENT = ("docs", "blog", "src/pages", "versioned_docs")
+# `i18n/<locale>/docusaurus-plugin-content-*` holds the translations of the others.
+_DOCUSAURUS_CONTENT = ("docs", "blog", "src/pages", "versioned_docs", "i18n")
+_PATH_KEY = re.compile(r"""(?:[{,]|^)\s*(?:path|'path'|"path")\s*:""", re.MULTILINE)
 
 
 def _mkdocs_config(text: str) -> SiteConfig:
@@ -369,8 +371,8 @@ def _docusaurus_config(text: str) -> SiteConfig:
     """Docusaurus serves the content directories, which ``path`` options of its plugins may add to."""
     code = _strip_js_comments(text)
     content = list(_DOCUSAURUS_CONTENT)
-    for found in re.finditer(_KEY.format("path"), code):
-        literal = re.compile(rf"\s*:\s*{_STRING}").match(code, found.end())
+    for found in _PATH_KEY.finditer(code):
+        literal = re.compile(rf"\s*{_STRING}").match(code, found.end())
         if literal is None:
             return SiteConfig("docusaurus", link_doubt="a path option of the site is not a string literal")
         content.append(literal[1] if literal[1] is not None else literal[2])
@@ -379,8 +381,16 @@ def _docusaurus_config(text: str) -> SiteConfig:
 
 def parse_site_config(rel: str, data: bytes) -> SiteConfig:
     """The site a config file declares; ``NOT_A_SITE`` for an Astro project without Starlight."""
-    text = data.decode("utf-8", "replace")
     generator = next(kind for pattern, kind in _CONFIG_NAMES if pattern.search(rel))
+    try:
+        return _parse_site_config(generator, data.decode("utf-8", "replace"))
+    except Exception as exc:  # noqa: BLE001 - one config the check misreads must not stop it
+        return SiteConfig(
+            generator, None, link_doubt=f"the check could not read the site's config ({type(exc).__name__})"
+        )
+
+
+def _parse_site_config(generator: Generator | None, text: str) -> SiteConfig:
     if generator == "vitepress":
         return _vitepress_config(text)
     if generator is None:
@@ -405,27 +415,35 @@ _VITEPRESS_PAGES = (".md",)
 _STARLIGHT_PAGES = (".md", ".mdx", ".mdoc")
 
 
-def _compile_rewrite(pattern: str) -> re.Pattern[str]:
-    parts = []
-    for segment in pattern.split("/"):
-        if segment.endswith("*") and segment.startswith(":"):
-            parts.append(f"(?P<{segment[1:-1]}>.*)")
-        elif segment.startswith(":"):
-            parts.append(f"(?P<{segment[1:]}>[^/]+)")
+class _Rule(NamedTuple):
+    """A compiled rewrite: its pattern, with one positional group per parameter, ``names`` in that order."""
+
+    pattern: re.Pattern[str]
+    names: tuple[str, ...]
+    target: str
+
+
+def _compile_rewrite(source: str, target: str) -> _Rule:
+    parts: list[str] = []
+    names: list[str] = []
+    for segment in source.split("/"):
+        if segment.startswith(":"):
+            names.append(segment[1:].removesuffix("*"))
+            parts.append("(.*)" if segment.endswith("*") else "([^/]+)")
         else:
             parts.append(re.escape(segment))
-    return re.compile("/".join(parts))
+    return _Rule(re.compile("/".join(parts)), tuple(names), target)
 
 
 def _fill(pattern: str, params: Mapping[str, str | None]) -> str:
-    return re.sub(r":([A-Za-z_]\w*)\*?", lambda name: params.get(name[1]) or "", pattern)
+    return re.sub(r":(\w+)\*?", lambda name: params.get(name[1]) or "", pattern)
 
 
-def _rewrite(path: str, rules: Iterable[tuple[re.Pattern[str], str]]) -> str:
-    for compiled, target in rules:
-        found = compiled.fullmatch(path)
+def _rewrite(path: str, rules: Iterable[_Rule]) -> str:
+    for rule in rules:
+        found = rule.pattern.fullmatch(path)
         if found is not None:
-            return _fill(target, found.groupdict())
+            return _fill(rule.target, dict(zip(rule.names, found.groups(), strict=True)))
     return path
 
 
@@ -608,7 +626,7 @@ def build_site(
         return Site(generator, config_rel, root, link_doubt=config.link_doubt, content=config.content)
     suffixes = _VITEPRESS_PAGES if generator == "vitepress" else _STARLIGHT_PAGES
     public = posixpath.join(root if generator == "vitepress" else project, "public").lstrip("/")
-    rules = [(_compile_rewrite(source), target) for source, target in config.rewrites]
+    rules = [_compile_rewrite(source, target) for source, target in config.rewrites]
     excluded = [pattern for glob in config.excluded if (pattern := glob_pattern(glob)) is not None]
     routes: dict[str, str] = {}
     link_doubt = config.link_doubt
@@ -656,6 +674,17 @@ _FRONT_SLUG = re.compile(rb"\A---[ \t]*\r?\n(?:(?!---).*\r?\n)*?slug[ \t]*:", re
 def front_slug_from_bytes(_rel: str, data: bytes) -> bool:
     """Whether a page's YAML frontmatter sets ``slug``."""
     return _FRONT_SLUG.match(data) is not None
+
+
+def failed_site(config_rel: str, config: SiteConfig, error: Exception) -> Site | None:
+    """The site of a config whose site could not be built: every miss under its project is a doubt."""
+    if config.generator is None:
+        return None
+    project = posixpath.dirname(config_rel)
+    if config.generator in ("vitepress", "vuepress"):
+        project = posixpath.dirname(project)
+    doubt = f"the check could not read the site's config ({type(error).__name__})"
+    return Site(config.generator, config_rel, project, link_doubt=doubt, readable=False)
 
 
 def site_of(sites: Iterable[Site], doc: str) -> Site | None:

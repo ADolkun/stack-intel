@@ -122,6 +122,7 @@ from stack_intel.doc_sites import (
     Site,
     SiteConfig,
     build_site,
+    failed_site,
     front_slug_from_bytes,
     parse_site_config,
     site_config_files,
@@ -1009,7 +1010,10 @@ class _Run:
                 config = self._definition(rel, self.index.site_config)
                 if isinstance(config, Unreadable):
                     continue
-                site = build_site(rel, config, paths, partial(self._definition, read=self.index.front_slug))
+                try:
+                    site = build_site(rel, config, paths, partial(self._definition, read=self.index.front_slug))
+                except Exception as exc:  # noqa: BLE001 - one site's config must not stop the check
+                    site = failed_site(rel, config, exc)
                 if site is not None:
                     sites.append(site)
             self._sites = tuple(sites)
