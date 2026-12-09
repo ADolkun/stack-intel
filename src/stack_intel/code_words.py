@@ -31,7 +31,7 @@ import os
 import posixpath
 import re
 import tokenize
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
@@ -534,7 +534,35 @@ def definition_names(text: str) -> frozenset[str]:
     return frozenset(names)
 
 
+_COMPOUND_KEYWORDS = frozenset(
+    {"if", "elif", "else", "for", "while", "with", "try", "except", "finally", "class", "def", "async", "match", "case"}
+)
+
+
 def _bound_in_line(line: Sequence[tokenize.TokenInfo], names: set[str]) -> None:
+    for statement in _statements(line):
+        _bound_in_statement(statement, names)
+
+
+def _statements(line: Sequence[tokenize.TokenInfo]) -> Iterator[Sequence[tokenize.TokenInfo]]:
+    """A logical line's simple statements: split at a top-level ``;``, and after the top-level ``:`` of a
+    compound statement's header (kept with the header) when a statement follows on the line."""
+    depth = 0
+    start = 0
+    header = bool(line) and line[0].string in _COMPOUND_KEYWORDS
+    for i, token in enumerate(line):
+        if token.string in _CLOSERS:
+            depth = max(depth - 1, 0)
+        elif token.string in _OPENERS:
+            depth += 1
+        elif depth == 0 and token.type == tokenize.OP and (token.string == ";" or (token.string == ":" and header)):
+            yield line[start : i + 1 if token.string == ":" else i]
+            start = i + 1
+            header = start < len(line) and line[start].string in _COMPOUND_KEYWORDS
+    yield line[start:]
+
+
+def _bound_in_statement(line: Sequence[tokenize.TokenInfo], names: set[str]) -> None:
     strings = [token.string for token in line]
     kinds = [token.type for token in line]
     depths: list[int] = []

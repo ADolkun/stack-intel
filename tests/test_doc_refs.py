@@ -2711,6 +2711,9 @@ def test_a_qualifier_an_unparsable_file_binds_anywhere_on_a_line_may_have_the_at
         ("for (b,\n     Cog) in []:\n    pass\n{% x %}\n", "Cog"),
         ("x = 1\r\rclass Sprocket:\r    pass\r{% x %}\r", "Sprocket"),
         ("type Sprocket[T] = list[T]\n{% x %}\n", "Sprocket"),
+        ("x = 1; type Sprocket[T] = list[T]\n{% x %}\n", "Sprocket"),
+        ("if c: type Sprocket[T] = int\n{% x %}\n", "Sprocket"),
+        ("x = 1; class Cog: pass\n{% x %}\n", "Cog"),
     ],
 )
 def test_a_qualifier_an_unparsable_file_binds_over_several_lines_may_have_the_attribute(
