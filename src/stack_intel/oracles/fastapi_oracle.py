@@ -376,7 +376,10 @@ def walk_app(app, repo_root: Path | None, installed: _Installed | None = None, *
             mounts.append({"path": prefix + route.path, "app": "FastAPI"})
             visit(sub_app.routes, prefix + route.path, len(sub_app.router.dependencies), f"mount:{prefix + route.path}")
             return
-        mounts.append({"path": prefix + route.path, "app": type(sub_app).__name__})
+        row: dict[str, Any] = {"path": prefix + route.path, "app": type(sub_app).__name__}
+        if _keeps_static_files_dispatch(sub_app):
+            row["static_files"] = True
+        mounts.append(row)
         if getattr(route, "routes", None):
             visit(route.routes, prefix + route.path, 0, app_id)
 
@@ -392,6 +395,18 @@ def walk_app(app, repo_root: Path | None, installed: _Installed | None = None, *
             "websocket": sum(1 for r in routes if r["kind"] == "websocket"),
         },
     }
+
+
+def _keeps_static_files_dispatch(app) -> bool:
+    """Whether ``app`` is Starlette's StaticFiles with its ``__call__`` and ``get_response``, which answer
+    405 to every method but GET and HEAD, whatever its class is named."""
+    static = getattr(sys.modules.get("starlette.staticfiles"), "StaticFiles", None)
+    return (
+        static is not None
+        and isinstance(app, static)
+        and type(app).__call__ is static.__call__
+        and getattr(app.get_response, "__func__", None) is static.get_response
+    )
 
 
 def _api_route_rows(

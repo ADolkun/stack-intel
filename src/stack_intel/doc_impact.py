@@ -173,7 +173,7 @@ class RuntimeHead:
         self, docs: Sequence[str], *, lines: Mapping[str, Sequence[range]] | None = None, symbols: bool = False
     ) -> DocReportResult:
         # No hints: an impact is a failing reference, or a passing one touched by what the change itself did.
-        return self.runtime.get_doc_report(docs, symbols=symbols, hints=False, lines=lines)
+        return self.runtime.get_doc_report(docs, symbols=symbols, hints=False, lines=lines, prose_commands=True)
 
     def facts_cache(self) -> FactsCache:
         return self.runtime.facts_cache()
