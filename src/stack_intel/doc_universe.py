@@ -95,7 +95,7 @@ def _top_level(data: Any) -> TopLevel | None:
 
 
 def plain_words(data: Any) -> PlainWords | None:
-    """A ``code_words.PYTHON_WORDS`` or ``PLAIN_WORDS`` row."""
+    """A ``code_words.PYTHON_WORDS``, ``PLAIN_WORDS`` or ``C_WORDS`` row."""
     try:
         words, dotted, top = _list(data, 3)
         return PlainWords(_strs(words), _strs(dotted), _top_level(top))

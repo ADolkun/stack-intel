@@ -7,7 +7,8 @@ to catch, such as a removed helper still described in a docstring) does not
 count, while names inside ordinary string constants do (settings keys, dotted
 import paths). Other code files have no parser here and contribute every
 identifier-shaped word, except Rust and Go, whose comments a lexer
-(``native_symbols``) removes first.
+(``native_symbols``) removes first, and C and C++, whose comments
+``c_source`` removes.
 
 Dotted texts (``HeartbeatConfig.pg_max_retry_seconds``) are kept as wholes,
 every contiguous window of two to ``MAX_DOTTED_PARTS`` parts of each attribute
@@ -36,7 +37,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import NamedTuple
 
-from stack_intel import native_symbols
+from stack_intel import c_source, native_symbols
 from stack_intel.code_paths import PARSE_ERRORS, bytes_digest
 from stack_intel.doc_rules import STAGE
 from stack_intel.fact_store import NO_STORE, Fact, FactStore
@@ -67,6 +68,7 @@ CODE_SUFFIXES: tuple[str, ...] = (
     ".cfg",
     ".rs",
     ".go",
+    *c_source.C_SUFFIXES,
 )
 CODE_FILE_NAMES = frozenset({".env.example"})
 CODE_FILE_PREFIXES: tuple[str, ...] = ("Dockerfile",)
@@ -325,11 +327,13 @@ def python_words(rel: str, text: str, *, stage: str = STAGE) -> tuple[CodeWords,
 
 
 def code_words(rel: str, text: str, *, stage: str = STAGE) -> tuple[CodeWords, list[Problem]]:
-    """Words of one code file: ``ast`` for Python, a lexer for Rust and Go, plain words otherwise."""
+    """Words of one code file: ``ast`` for Python, a lexer for Rust, Go, C and C++, plain words otherwise."""
     if is_python_file(rel):
         return python_words(rel, text, stage=stage)
     if native_symbols.is_native_file(rel):
         return native_words(rel, text), []
+    if c_source.is_c_file(rel):
+        return plain_words(c_source.without_comments(text)), []
     return plain_words(text), []
 
 
@@ -477,6 +481,7 @@ def top_level(tree: ast.Module) -> TopLevel:
 # What `code_words_from_bytes` keeps in a fact store, by the function that read the bytes.
 PYTHON_WORDS = Fact("code_words.python_words", CodeWords)
 PLAIN_WORDS = Fact("code_words.plain_words", CodeWords)
+C_WORDS = Fact("code_words.c_words", CodeWords)
 # Rust and Go keep words and definitions in one row, read by one pass of the lexer.
 RUST_READ = Fact("code_words.native_read.rust", NativeRead)
 GO_READ = Fact("code_words.native_read.go", NativeRead)
@@ -484,7 +489,9 @@ GO_READ = Fact("code_words.native_read.go", NativeRead)
 
 def words_fact(rel: str) -> Fact:
     """The fact a Python or other non-native code file's words are kept under, by the reader that reads it."""
-    return PYTHON_WORDS if is_python_file(rel) else PLAIN_WORDS
+    if is_python_file(rel):
+        return PYTHON_WORDS
+    return C_WORDS if c_source.is_c_file(rel) else PLAIN_WORDS
 
 
 def package_bindings_from_bytes(rel: str, data: bytes, *, stage: str = STAGE) -> tuple[frozenset[str], list[Problem]]:
