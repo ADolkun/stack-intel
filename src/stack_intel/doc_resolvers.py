@@ -21,12 +21,12 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Literal, NamedTuple
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from stack_intel.agent_globs import MAX_GLOB_LENGTH, path_glob
 from stack_intel.agent_names import NO_NAMES, AgentNames
 from stack_intel.cargo_manifest import CargoProject, CargoReader
-from stack_intel.code_paths import directories_of, is_under
+from stack_intel.code_paths import TS_SUFFIXES, directories_of, is_under
 from stack_intel.code_words import BUILTIN_WORDS, CodeWords, ModuleBindings, bound_by_module, open_module
 from stack_intel.definition_files import Unreadable
 from stack_intel.doc_claims import (
@@ -82,6 +82,7 @@ from stack_intel.doc_rules import (
     added_prefix_variants,
     agent_kinds,
     agent_name,
+    declared_names,
     expand_braces,
     glob_could_fit,
     go_import_name,
@@ -120,6 +121,7 @@ from stack_intel.doc_rules import (
     strict_window,
     symbol_tier,
 )
+from stack_intel.git_history import repository_slug
 from stack_intel.go_modules import BUILT_IN_TOOLS, GoProject, GoReader
 from stack_intel.just_recipes import JUSTFILE_LOWER_NAMES, JustProject, JustReader, Step
 from stack_intel.just_recipes import Unsettled as JustUnsettled
@@ -136,6 +138,7 @@ from stack_intel.native_symbols import (
     tracks_rust,
 )
 from stack_intel.package_manifest import Workspaces
+from stack_intel.platform_names import JS_GLOBALS, NODE_MODULES
 from stack_intel.problems import gap_text, hidden_under
 from stack_intel.repo_files import RepoFiles, Unfollowed
 from stack_intel.task_tasks import TASK_LOWER_NAMES, TaskProject, TaskReader
@@ -1841,6 +1844,10 @@ _NATIVE_UNPROVEN = (
 )
 
 
+_PLATFORM = "a JavaScript, Web or Node.js global, or a Node.js core module: the platform's, not this repository's"
+_LINKED_DOC_SUFFIXES = (".md", ".markdown", ".mdx")
+
+
 class SymbolResolver:
     """Symbol mentions against the symbol index, then what tracked code binds
     and uses: the top-level names of each Python module (``modules``) and the
@@ -1849,7 +1856,12 @@ class SymbolResolver:
     ``agent``, ``skill``, ``command`` or ``prompt``, or is written ``/name``,
     also resolves to the subagent, skill or command of that name the
     repository defines (``agents``); that only ever turns ``unresolved`` or
-    ``missing`` into ``ok``."""
+    ``missing`` into ``ok``.
+
+    A name nothing in the repository defines or uses is no finding when its
+    code span places it elsewhere (``_elsewhere``): a link to another site, a
+    sentence that gives it to another name, or a code block of the doc (or of
+    the doc the span links to) that declares it."""
 
     def __init__(
         self,
@@ -1857,16 +1869,30 @@ class SymbolResolver:
         words: WordsReader,
         modules: ModulesReader,
         agents: AgentNamesReader = lambda: NO_NAMES,
+        facts: FactsReader = lambda rel: None,
+        remotes: RemotesReader = frozenset,
     ) -> None:
         self.ctx = ctx
         self.words = words
         self.modules = modules
         self.agents = agents
+        self.facts = facts
+        self.remotes = remotes
+        self._declared: dict[str, frozenset[str]] = {}
 
     def symbol(
-        self, doc: str, mention: SymbolMention, line: int, context: str, lead: str = "", trail: str = ""
+        self,
+        doc: str,
+        mention: SymbolMention,
+        line: int,
+        context: str,
+        lead: str = "",
+        trail: str = "",
+        span: CodeSpan | None = None,
     ) -> Draft:
         draft = self._lookup(doc, mention, line, context)
+        if draft.status == "missing" and span is not None:
+            draft = self._elsewhere(draft, doc, mention, span)
         if draft.status in ("unresolved", "missing") and doc in self.ctx.config.agent_files:
             if kinds := agent_kinds(lead, trail):
                 draft = self._defined(draft, mention.name, kinds)
@@ -1895,6 +1921,76 @@ class SymbolResolver:
 
     def _python_defined(self, name: str) -> bool:
         return any(row.language == "python" for row in self.ctx.by_name.get(name, ()))
+
+    def _elsewhere(self, draft: Draft, doc: str, mention: SymbolMention, span: CodeSpan) -> Draft:
+        if (host := self._other_site(span.link)) is not None:
+            return draft.set("not_checked", f"the span links to {host}, which documents it", checked=False)
+        if span.holder and self._other_holder(span.holder):
+            return draft.set("unresolved", f"the sentence lists it as {span.holder}'s", checked=False)
+        head = mention.parts[0]
+        for where in (doc, *self._linked_docs(span.link)):
+            if head in self._declared_in(where):
+                owner = "the doc" if where == doc else where
+                return draft.set("not_checked", f"{owner} declares {head} in its own example", checked=False)
+        return draft
+
+    def _other_site(self, link: str | None) -> str | None:
+        """The host of a web link that is not to one of the repository's own remotes."""
+        if link is None or not is_external_href(link):
+            return None
+        parts = urlsplit(link)
+        if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+            return None
+        slug = repository_slug(link)
+        return None if slug is not None and slug in self.remotes() else parts.hostname
+
+    def _other_holder(self, name: str) -> bool:
+        """A name that is neither this repository's (a remote's or its directory's) nor one it defines."""
+        own = {slug.rsplit("/", 1)[-1] for slug in self.remotes()} | {self.ctx.repo.repo_root.name.lower()}
+        return name.lower() not in own and name not in self.ctx.by_name
+
+    def _declared_in(self, doc: str) -> frozenset[str]:
+        if doc not in self._declared:
+            facts = self.facts(doc)
+            self._declared[doc] = (
+                declared_names(line for fence in facts.fences for line in fence.lines) if facts else frozenset()
+            )
+        return self._declared[doc]
+
+    def _linked_docs(self, link: str | None) -> list[str]:
+        """The docs whose path ends with the path of a relative or site-root link
+        (``/reference/configuration/#badgeconfig``), as a docs site serves them:
+        without the extension, a directory by its index page."""
+        if not link or is_external_href(link):
+            return []
+        segments = [s for s in unquote(link.partition("#")[0].split("?", 1)[0]).split("/") if s not in ("", ".", "..")]
+        if not segments:
+            return []
+        if segments[-1].lower().endswith((".html", *_LINKED_DOC_SUFFIXES)):
+            segments[-1] = posixpath.splitext(segments[-1])[0]
+        key = "/".join(segments)
+        found = []
+        for rel in sorted(self.ctx.repo.files):
+            if not rel.lower().endswith(_LINKED_DOC_SUFFIXES):
+                continue
+            stem = posixpath.splitext(rel)[0].removesuffix("/index")
+            if stem == key or stem.endswith("/" + key):
+                found.append(rel)
+        return found
+
+    @functools.cached_property
+    def _javascript(self) -> bool:
+        return bool(self.ctx.manifest_dirs) or any(rel.endswith(TS_SUFFIXES) for rel in self.ctx.repo.tracked)
+
+    def _platform(self, mention: SymbolMention) -> bool:
+        parts = mention.parts
+        head = parts[0]
+        return (
+            not mention.jsx
+            and self._javascript
+            and (head in JS_GLOBALS or (len(parts) > 1 and head in NODE_MODULES))
+            and not self._other_language_head(parts)
+        )
 
     def _defined(self, draft: Draft, name: str, kinds: tuple[str, ...]) -> Draft:
         found = self.agents().find(name, kinds)
@@ -2076,6 +2172,8 @@ class SymbolResolver:
             return draft.set(
                 "unresolved", "an attribute of a definition whose attributes the index does not all see", checked=False
             )
+        if self._platform(mention):
+            return draft.set("unresolved", _PLATFORM, checked=False)
         if self.ctx.native_code and not mention.jsx and not self._other_language_head(parts):
             return draft.set("unresolved", _NATIVE_UNPROVEN, checked=False)
         # No submodule exemption: backend code imports and names what it uses

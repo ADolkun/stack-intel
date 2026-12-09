@@ -110,6 +110,24 @@ def span_host_before_method(lead: str, text: str) -> list[str]:
     return _hosts([match.group(1)]) if match else []
 
 
+# A sentence that opens "<name> includes ..." lists what <name> has: `zx includes many builtin utilities: ...`.
+_HOLDER_RE = re.compile(r"[\W_]*([A-Za-z][\w.-]*)\s+(?:includes|provides|offers|ships|exposes)\b")
+_NOT_NAMES = frozenset(
+    "a all also an each every everything he here it it's its now our she that the there these they this those "
+    "we which who you".split()
+)
+
+
+def sentence_holder(sentence: str) -> str:
+    """The name a sentence opens with when it says that name includes or provides what follows
+    (``zx`` in "zx includes `retry()`"); ``""`` for any other sentence, or one that opens with a
+    pronoun or determiner."""
+    match = _HOLDER_RE.match(sentence)
+    if match is None or match.group(1).lower() in _NOT_NAMES:
+        return ""
+    return match.group(1)
+
+
 def other_repository(lead: str, links_before: Iterable[str], own: Callable[[], Collection[str]]) -> bool:
     """Whether the sentence places a name in a repository other than this one:
     a link to another repository earlier in it (``own`` reads this repository's

@@ -24,6 +24,7 @@ from stack_intel.code_paths import FileStamp
 from stack_intel.config import CONFIG_REL, NotConfigured, load_config, parse_config
 from stack_intel.doc_refs import DocIndex, Reference
 from stack_intel.doc_report import route_rows, symbol_rows
+from stack_intel.doc_resolvers import NO_DEFINITION
 from stack_intel.doc_rules import (
     CATCH,
     CATCH_OPT,
@@ -1113,6 +1114,117 @@ def test_symbols_are_checked_with_uninitialized_submodules(tmp_path: Path) -> No
     report = build(tmp_path, {"docs/a.md": "`GoneManager`\n"}, uninitialized=["backend/packages/core_security"])
     symbol = one(report, "symbol")
     assert (symbol.status, symbol.checked) == ("missing", True)
+
+
+def _symbol_results(report: doc_refs.DocReport, doc: str = "docs/a.md") -> list[tuple[str, str, str | None]]:
+    return sorted((r.text, r.status, r.detail) for r in refs(report, doc, kind="symbol"))
+
+
+def test_a_symbol_in_the_text_of_a_link_to_another_site_is_not_checked(tmp_path: Path) -> None:
+    markdown = "[`GoneWidget()`](https://developer.example.org/x) and [`GoneWidget`](b.md) and `GoneWidget`\n"
+    assert _symbol_results(build(tmp_path, {"docs/a.md": markdown})) == [
+        ("GoneWidget", "missing", NO_DEFINITION),
+        ("GoneWidget", "missing", NO_DEFINITION),
+        ("GoneWidget()", "not_checked", "the span links to developer.example.org, which documents it"),
+    ]
+
+
+def test_a_link_to_the_repositorys_own_remote_does_not_take_the_symbol_elsewhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    files = {**BASE_FILES, "docs/a.md": "[`GoneWidget`](https://github.com/acme/shop/blob/main/x.py)\n"}
+    repo = make_repo(tmp_path / "repo", files)
+    run = subprocess.run
+    run(["git", "init", "-q", str(repo.repo_root)], check=True)
+    run(["git", "-C", str(repo.repo_root), "remote", "add", "origin", "https://github.com/acme/shop"], check=True)
+    report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], [*SYMBOLS, *TS_SYMBOLS], True, doc_config())
+    assert _symbol_results(report) == [("GoneWidget", "missing", NO_DEFINITION)]
+
+
+@pytest.mark.parametrize(
+    ("span", "status"),
+    [
+        ("BigInt", "unresolved"),
+        ("structuredClone()", "unresolved"),
+        ("Intl.NumberFormat", "unresolved"),
+        ("https.ServerOptions", "unresolved"),
+        ("BigIntHelper", "missing"),
+        ("GoneWidget.ServerOptions", "missing"),
+        ("<Blob />", "missing"),
+    ],
+)
+def test_javascript_platform_names_are_never_missing(tmp_path: Path, span: str, status: str) -> None:
+    symbol = one(build(tmp_path, {"docs/a.md": f"`{span}`\n"}), "symbol")
+    assert symbol.status == status
+    if status == "unresolved":
+        assert symbol.detail is not None and symbol.detail.startswith("a JavaScript, Web or Node.js global")
+
+
+def test_platform_names_count_only_where_the_repository_has_javascript(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo", {"backend/app.py": APP_PY, "docs/a.md": "`BigInt`\n"})
+    report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], SYMBOLS, True, doc_config())
+    assert _symbol_results(report) == [("BigInt", "missing", NO_DEFINITION)]
+
+
+@pytest.mark.parametrize(
+    ("sentence", "status"),
+    [
+        ("zx includes many builtin utilities: [`GoneHelper()`](#retry), [`GoneOther()`](#retry).", "unresolved"),
+        ("Docker provides `GoneHelper()`.", "unresolved"),
+        ("It includes `GoneHelper()`.", "missing"),
+        ("This library provides `GoneHelper()`.", "missing"),
+        ("repo includes `GoneHelper()`.", "missing"),
+        ("AppointmentService provides `GoneHelper()`.", "missing"),
+        ("Use `GoneHelper()`; zx includes others.", "missing"),
+    ],
+)
+def test_a_sentence_that_gives_a_name_to_another_holder_leaves_it_unresolved(
+    tmp_path: Path, sentence: str, status: str
+) -> None:
+    results = _symbol_results(build(tmp_path, {"docs/a.md": sentence + "\n"}))
+    assert {result[1] for result in results if result[0] != "AppointmentService"} == {status}
+
+
+def test_a_name_the_doc_declares_in_its_own_code_block_is_not_checked(tmp_path: Path) -> None:
+    markdown = """\
+        **type:** [`HeroConfig`](#heroconfig), `ssrReload()`, `defaultTheme`, `BadgeText`, `AppointmentService` and `UsedOnly`.
+
+        #### `HeroConfig`
+
+        ```ts
+        interface HeroConfig {
+          title?: string;
+          badge?: UsedOnly;
+        }
+        export function ssrReload(): Plugin {}
+        export const defaultTheme: Theme = {};
+        type BadgeText<T> = { text: T };
+        class AppointmentService {}
+        ```
+        """
+    assert _symbol_results(build(tmp_path, {"docs/a.md": markdown})) == [
+        ("AppointmentService", "ok", "defined in the symbol index"),
+        ("BadgeText", "not_checked", "the doc declares BadgeText in its own example"),
+        ("HeroConfig", "not_checked", "the doc declares HeroConfig in its own example"),
+        ("HeroConfig", "not_checked", "the doc declares HeroConfig in its own example"),
+        ("UsedOnly", "missing", NO_DEFINITION),
+        ("defaultTheme", "unresolved", NO_DEFINITION),
+        ("ssrReload()", "not_checked", "the doc declares ssrReload in its own example"),
+    ]
+
+
+def test_a_name_the_linked_doc_declares_in_its_own_code_block_is_not_checked(tmp_path: Path) -> None:
+    declaring = "# Configuration\n\n#### `BadgeConfig`\n\n```ts\ninterface BadgeConfig {}\n```\n"
+    markdown = (
+        "Pass a [`BadgeConfig` object](/reference/configuration/#badgeconfig) or a"
+        " [`BadgeConfig` object](../b.md#section).\n"
+    )
+    report = build(tmp_path, {"docs/a.md": markdown, "docs/reference/configuration.mdx": declaring})
+    assert _symbol_results(report) == [
+        ("BadgeConfig", "missing", NO_DEFINITION),
+        ("BadgeConfig", "not_checked", "docs/reference/configuration.mdx declares BadgeConfig in its own example"),
+    ]
 
 
 _MODELS = "backend/service_backend/models/appointment.py"

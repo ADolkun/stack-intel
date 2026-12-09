@@ -897,7 +897,7 @@ class _Run:
         self.paths = PathResolver(self.ctx, self.remotes, self.known_path)
         self._agent_names: AgentNames = NO_NAMES
         self._agent_names_read = False
-        self.symbols = SymbolResolver(self.ctx, self.words, self.modules, self.agent_names)
+        self.symbols = SymbolResolver(self.ctx, self.words, self.modules, self.agent_names, self.facts, self.remotes)
         self.claims = FileClaimResolver(self.ctx, self.claimed_text, self.facts, self.remotes)
         self.local_programs = LocalPrograms(repo.tracked, self.claimed_text)
         self.commands = CommandResolver(
@@ -1449,7 +1449,9 @@ class _Run:
                     continue
                 if mention is not None:
                     self._need("symbols", doc, span.line)
-                    out.append(self.symbols.symbol(doc, mention, span.line, span.context, span.lead, span.trail))
+                    out.append(
+                        self.symbols.symbol(doc, mention, span.line, span.context, span.lead, span.trail, span=span)
+                    )
                 elif index in named:
                     out.append(named[index])
         if "paths" in checks and "symbols" in checks:

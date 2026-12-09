@@ -1079,6 +1079,19 @@ _ID_DIGITS = 4
 _HEX_RUN_RE = re.compile(r"[0-9A-Fa-f]{8,}")
 _CAMEL_WORD_RE = re.compile(r"[A-Z][a-z]{2,}")
 CLASS_KINDS = frozenset({"class", "enum"})
+_DECLARATION_RE = re.compile(
+    r"\b(?:(?:interface|class|function\*?)\s+([A-Za-z_$][\w$]*)"
+    r"|type\s+([A-Za-z_$][\w$]*)\s*(?:<[^=\n]*>)?\s*="
+    r"|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*[=:])"
+)
+
+
+def declared_names(lines: Iterable[str]) -> frozenset[str]:
+    """The names code lines declare: ``interface X``, ``class X``, ``function x``, ``type X =`` and
+    ``const``, ``let`` or ``var x =``."""
+    return frozenset(
+        name for line in lines for match in _DECLARATION_RE.finditer(line) for name in match.groups() if name
+    )
 
 
 @dataclass(frozen=True)
