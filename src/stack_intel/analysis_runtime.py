@@ -2113,6 +2113,7 @@ class AnalysisRuntime:
         keep_going: bool = False,
         hints: bool = True,
         lines: Mapping[str, Sequence[range]] | None = None,
+        prose_commands: bool = False,
     ) -> DocReportResult:
         """The docs-vs-code report (`doc_refs.DocReport`) for the current
         checkout, with its frontend problems (`DocReportResult`).
@@ -2165,7 +2166,9 @@ class AnalysisRuntime:
 
         ``hints=False`` leaves out the search for the commit that removed a
         name that passes (`doc_fixes.FixBuilder.apply`), for a caller that
-        shows no detail or fix of a passing reference.
+        shows no detail or fix of a passing reference. ``prose_commands``
+        keeps a code span such as `just works` as a command when no recipe or
+        task has its word (`DocIndex.report`).
 
         The full report is kept in memory and returned again while nothing it
         was built from has changed (`_ReportInputs`). Only a report of every
@@ -2192,7 +2195,7 @@ class AnalysisRuntime:
                 )
                 doc_config = build(config, self.repo_root, instruction, roots)
             index = self._doc_index_cache()
-            inputs = self._report_inputs(config, files) if docs is None and hints else None
+            inputs = self._report_inputs(config, files) if docs is None and hints and not prose_commands else None
             kept_report = self._kept_report
             if inputs is not None and kept_report is not None and kept_report.holds(inputs, files, doc_config, index):
                 return kept_report.result
@@ -2256,6 +2259,7 @@ class AnalysisRuntime:
                         lines=lines,
                         loaded=doc_refs.Loaded(needs_routes, needs_symbols),
                         hints=hints,
+                        prose_commands=prose_commands,
                     )
                 except RepoFilesError as exc:
                     raise AnalysisFailed.build(
