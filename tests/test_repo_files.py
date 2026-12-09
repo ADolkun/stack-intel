@@ -527,6 +527,17 @@ def test_a_directory_that_is_no_repository_raises_the_tracked_listings_error(
     )
 
 
+def test_named_in_finds_ignored_files_in_any_case_and_its_answer_is_kept(repo: Path) -> None:
+    (repo / ".gitignore").write_text("JustFile\n")
+    (repo / "JustFile").write_text("x:\n")
+    probes = repo_files.ProbeLog()
+    files = dataclasses.replace(list_repo_files(repo), probes=probes)
+    assert files.named_in("", frozenset({"justfile"})) == ("JustFile",)
+    assert probes.still_hold(list_repo_files(repo))
+    (repo / "JustFile").unlink()
+    assert not probes.still_hold(list_repo_files(repo))
+
+
 def test_tracked_symlinks_are_listed_with_their_targets(repo: Path) -> None:
     (repo / "alias").symlink_to("backend")
     (repo / "docs/up").symlink_to("../backend/app")

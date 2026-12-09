@@ -1,4 +1,4 @@
-"""Checkouts where cargo or go reads what the repository listing does not show,
+"""Checkouts where cargo, go, just or task reads what the repository listing does not show,
 or what the doc makes before it runs the command: a submodule that is not
 checked out, an untracked or ignored file, a link, a file the doc generates or
 tells the reader to create, go's flags and patterns, and a placeholder.
@@ -328,6 +328,74 @@ LAYOUTS: tuple[Layout, ...] = (
             ("cargo run --example upstreamd", "unresolved"),
         ),
         (),
+    ),
+)
+
+# Layouts whose commands run just or task; the oracle runs them with those tools.
+JUST_TASK_LAYOUTS: tuple[Layout, ...] = (
+    Layout(
+        "an ignored justfile below the root",
+        {
+            "justfile": "build:\n    @echo build\n",
+            ".gitignore": "/backend/justfile\n",
+            "backend/main.py": "",
+            "README.md": "Run `cd backend && just worker`.\n",
+        },
+        (("just worker", "local_only"),),
+        ("cd backend && just worker",),
+        ignored={"backend/justfile": "worker:\n    @echo worker\n"},
+    ),
+    Layout(
+        "an ignored justfile in another letter case below the root",
+        {
+            "justfile": "build:\n    @echo build\n",
+            ".gitignore": "/sub/Justfile\n/lib/JUSTFILE\n",
+            "sub/main.py": "",
+            "lib/main.py": "",
+            "README.md": "Run `cd sub && just local` and `cd lib && just shout`.\n",
+        },
+        (("just local", "local_only"), ("just shout", "local_only")),
+        ("cd sub && just local", "cd lib && just shout"),
+        ignored={"sub/Justfile": "local:\n    @echo local\n", "lib/JUSTFILE": "shout:\n    @echo shout\n"},
+    ),
+    Layout(
+        "an ignored Taskfile before the tracked one of an included directory",
+        {
+            "Taskfile.yml": "version: '3'\n\nincludes:\n  a: ./a\n\ntasks:\n  build: echo build\n",
+            "a/Taskfile.dist.yml": "version: '3'\n\ntasks:\n  dist: echo dist\n",
+            ".gitignore": "/a/Taskfile.yml\n",
+            "README.md": "Run `task a:local`.\n",
+        },
+        (("task a:local", "local_only"),),
+        ("task a:local",),
+        ignored={"a/Taskfile.yml": "version: '3'\n\ntasks:\n  local: echo local\n"},
+    ),
+    Layout(
+        "an untracked Taskfile below the root",
+        {
+            "Taskfile.yml": "version: '3'\n\ntasks:\n  build: echo build\n",
+            "web/index.html": "",
+            "README.md": "Run `cd web && task dev`.\n",
+        },
+        (("task dev", "not_checked"),),
+        ("cd web && task dev",),
+        untracked={"web/Taskfile.yml": "version: '3'\n\ntasks:\n  dev: echo dev\n"},
+    ),
+    Layout(
+        "a justfile and a Taskfile the doc writes",
+        {
+            "tools/justfile": "lint:\n    @echo lint\n",
+            "tools/Taskfile.yml": "version: '3'\n\ntasks:\n  lint: echo lint\n",
+            "README.md": (
+                "```sh\nprintf 'hello:\\n    @echo hello\\n' > justfile\njust hello\n"
+                "printf 'version: 3\\ntasks:\\n  hi: echo hi\\n' > Taskfile.yml\ntask hi\n```\n"
+            ),
+        },
+        (("just hello", "not_checked"), ("task hi", "not_checked")),
+        (
+            "printf 'hello:\\n    @echo hello\\n' > justfile && just hello",
+            "printf 'version: 3\\ntasks:\\n  hi: echo hi\\n' > Taskfile.yml && task hi",
+        ),
     ),
 )
 

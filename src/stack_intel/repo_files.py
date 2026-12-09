@@ -148,6 +148,7 @@ class ProbeLog:
 
     ignored: dict[str, bool] = field(default_factory=dict)
     on_disk: dict[str, bool] = field(default_factory=dict)
+    named: dict[tuple[str, frozenset[str]], tuple[str, ...]] = field(default_factory=dict)
     # A tracked file's text, None when it could not be read (`tracked_text`).
     texts: dict[str, str | None] = field(default_factory=dict)
 
@@ -156,6 +157,8 @@ class ProbeLog:
         Raises ``RepoFilesError``."""
         asked = dataclasses.replace(files, probes=None)
         if any(asked.on_disk(path) != answer for path, answer in self.on_disk.items()):
+            return False
+        if any(asked.named_in(directory, names) != answer for (directory, names), answer in self.named.items()):
             return False
         if any(asked.tracked_text(path) != text for path, text in self.texts.items()):
             return False
@@ -195,6 +198,17 @@ class RepoFiles:
         found = (self.repo_root / path).exists()
         if self.probes is not None:
             self.probes.on_disk[path] = found
+        return found
+
+    def named_in(self, directory: str, names: frozenset[str]) -> tuple[str, ...]:
+        """The entries of ``directory`` in the work tree whose lowercase name is one of ``names``, whether
+        git lists them or not (a file it ignores, a letter-case variant), sorted; () when it cannot be read."""
+        try:
+            found = tuple(sorted(n for n in os.listdir(self.repo_root / directory) if n.lower() in names))
+        except OSError, ValueError:
+            found = ()
+        if self.probes is not None:
+            self.probes.named[(directory, names)] = found
         return found
 
     def exists(self, path: str) -> bool:

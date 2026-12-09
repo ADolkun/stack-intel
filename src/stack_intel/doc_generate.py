@@ -41,11 +41,13 @@ from stack_intel.doc_regions import Region, Unavailable, options
 from stack_intel.doc_report import RouteRow
 from stack_intel.doc_rules import FrontendPage
 from stack_intel.file_reads import read_regular_file
+from stack_intel.just_recipes import is_justfile_name, just_file_from_bytes, ordered_recipes_of
 from stack_intel.make_targets import MAKEFILE_NAMES, read_make_targets
 from stack_intel.package_manifest import ordered_scripts, package_manager_field
 from stack_intel.problems import Problem, gap_text, hidden_under, listed, may_hide_routes
 from stack_intel.repo_files import RepoFiles
 from stack_intel.settings_class import COMPUTED, REQUIRED, SettingsClasses
+from stack_intel.task_tasks import OVERRIDE_NAMES, TASKFILE_NAMES, task_file_from_bytes
 
 _LOCKFILES = {
     "package-lock.json": "npm",
@@ -216,7 +218,10 @@ def _pages(prefix: str | None, sources: Sources) -> str | Unavailable:
 def commands(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
     rel = posixpath.normpath(given["file"])
     if rel not in sources.files.tracked or rel not in sources.files.files:
-        return Unavailable(f"{rel} is not a tracked file; name a Makefile, package.json or mise config that git tracks")
+        return Unavailable(
+            f"{rel} is not a tracked file; name a Makefile, package.json, mise config, justfile or Taskfile that git"
+            " tracks"
+        )
     try:
         data = read_regular_file(sources.root / rel, sources.root)
     except OSError as exc:
@@ -232,8 +237,14 @@ def commands(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
         result = _package(rel, data, sources)
     elif mise_tasks.config_file(rel) is not None:
         result = _mise(rel, data, sources)
+    elif is_justfile_name(name):
+        result = _just(rel, data)
+    elif name in TASKFILE_NAMES:
+        result = _task(rel, data, sources)
     else:
-        return Unavailable(f"{rel} is not a Makefile, a package.json or a mise config, the files this kind reads")
+        return Unavailable(
+            f"{rel} is not a Makefile, a package.json, a mise config, a justfile or a Taskfile, the files this kind reads"
+        )
     if isinstance(result, Unavailable):
         return result
     prefix, targets = result
@@ -252,6 +263,33 @@ def _make(rel: str, text: str) -> tuple[str, list[Target]] | Unavailable:
     if read.opaque is not None:
         return Unavailable(f"{rel} {read.opaque}, so its targets may not all be listed")
     return "make ", list(read.ordered)
+
+
+def _just(rel: str, data: bytes) -> tuple[str, list[Target]] | Unavailable:
+    read = just_file_from_bytes(rel, data)
+    if isinstance(read, Unreadable):
+        return Unavailable(read.reason)
+    if read.opaque is not None:
+        return Unavailable(f"{rel}: {read.opaque}, so its recipes may not all be listed")
+    if read.imports or read.modules:
+        return Unavailable(f"{rel} imports files or declares modules, so its recipes may not all be listed")
+    if read.unread_docs:
+        return Unavailable(f"{rel} has a [doc] attribute whose text is not a plain string")
+    return "just ", ordered_recipes_of(read)
+
+
+def _task(rel: str, data: bytes, sources: Sources) -> tuple[str, list[Target]] | Unavailable:
+    read = task_file_from_bytes(rel, data)
+    if isinstance(read, Unreadable):
+        return Unavailable(read.reason)
+    if read.opaque is not None:
+        return Unavailable(f"{rel}: {read.opaque}, so its tasks may not all be listed")
+    if read.includes:
+        return Unavailable(f"{rel} includes other Taskfiles, so its tasks may not all be listed")
+    directory = posixpath.dirname(rel)
+    if override := next((n for n in OVERRIDE_NAMES if posixpath.join(directory, n) in sources.files.files), None):
+        return Unavailable(f"{posixpath.join(directory, override)} overrides {rel}, so its tasks may not all be listed")
+    return "task ", [Target(task.name, task.description, task.internal) for task in read.tasks]
 
 
 def _package(rel: str, data: bytes, sources: Sources) -> tuple[str, list[Target]] | Unavailable:
