@@ -43,7 +43,7 @@ make nothing
 Claims: `backend/service_backend/api/extra.py::delete_item`.
 `ItemStore` lives in `backend/service_backend/api/items.py`, and `ping` is defined in `tools/report.py`.
 
-Paths: `backend/service_backend/main.py`, `backend/gone/file.py` and `local/only.txt`.
+Paths: `backend/service_backend/main.py`, `backend/gone_file.py` and `local/only.txt`.
 
 Create `scripts/new.sh`, then run `./scripts/new.sh`.
 Create `server.js` first.
@@ -133,7 +133,7 @@ CORPUS = {
     ".gitignore": "local/\n",
 }
 IGNORES = [
-    {"file": FORMS, "kind": "path", "text": "backend/gone/file.py", "reason": "an example"},
+    {"file": FORMS, "kind": "path", "text": "backend/gone_file.py", "reason": "an example"},
     {"file": FORMS, "kind": "symbol", "text": "never_named", "reason": "unused"},
 ]
 

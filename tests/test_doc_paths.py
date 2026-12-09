@@ -15,7 +15,8 @@ import pytest
 from doc_config import doc_config
 from fixture_repo import hermetic_git
 
-from stack_intel import git_history
+from stack_intel import doc_resolvers, git_history
+from stack_intel.doc_context import span_doubt
 from stack_intel.doc_refs import DocIndex
 from stack_intel.doc_resolvers import PathHistory
 from stack_intel.repo_files import list_repo_files
@@ -544,3 +545,26 @@ def test_a_history_longer_than_the_commit_limit_reads_as_cut_off_and_says_so(
     report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
     assert [ref.status for ref in report.docs["docs/a.md"].references if ref.kind == "path"] == ["missing"]
     assert [problem.kind for problem in report.limitations] == ["history_too_long"]
+
+
+@pytest.mark.parametrize("separator", ["", ","])
+@pytest.mark.scaling
+def test_a_long_run_of_empty_code_spans_before_a_span_reads_in_linear_time(separator: str) -> None:
+    import scaling_check
+
+    def sentence(n: int, tail: str = "x") -> str:
+        return "generated ``" + f"{separator} ``" * n + f"{tail} `x.py`"
+
+    assert span_doubt("x.py", "", "", sentence(10, "")) == "the sentence says it is generated"
+    assert span_doubt("x.py", "", "", sentence(10)) is None
+    scaling_check.assert_scales_linearly(sentence, lambda text: span_doubt("x.py", "", "", text), 50_000)
+
+
+@pytest.mark.scaling
+def test_a_long_run_of_brackets_and_an_unclosed_quote_read_in_linear_time() -> None:
+    import scaling_check
+
+    scaling_check.assert_scales_linearly(lambda n: "a/" + "[" * n + "*.py", doc_resolvers._class_reading, 50_000)
+    scaling_check.assert_scales_linearly(
+        lambda n: "'" + "a b " * n, lambda text: list(doc_resolvers._QUOTED_RE.finditer(text)), 50_000
+    )

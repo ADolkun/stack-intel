@@ -146,12 +146,12 @@ from stack_intel.tracked_ignores import TrackedIgnores
 PYPROJECT = "pyproject.toml"
 _INDEX_NAMES: tuple[str, ...] = ("readme.md", "index.md")
 # A bracket may be a glob class, as `fnmatch` reads it (`_class_reading`); the literal reading comes first.
-_GLOB_CHARS = re.compile(r"\[[^\]/]+\]|[*?]")
-_CLASS_RE = re.compile(r"\[[^\]/]+\]")
-# A range (`[1-9]`) or a negation (`[!x]`, `[^x]`) is a class; `[id]` or `[locale]` alone reads as a name.
-_CLASS_SYNTAX_RE = re.compile(r"\[[!^]|\[[^\]/]*[^\]/\[]-[^\]/]")
+# A bracket holds no `[`, so a run of `[` is scanned once, not once per bracket.
+_GLOB_CHARS = re.compile(r"\[[^\]/\[]+\]|[*?]")
+_CLASS_RE = re.compile(r"\[[^\]/\[]+\]")
 _SAID_REMOVED = "the sentence says it was removed, and git history shows it"
-_SPACED_QUOTE_RE = re.compile(r"""(['"])([^'"\n]*\S\s+\S[^'"\n]*)\1""")
+_QUOTED_RE = re.compile(r"""(['"])([^'"\n]*)\1""")
+_INNER_SPACE_RE = re.compile(r"\S\s")
 _ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*=\S*")
 _PROMPT_LINE_RE = re.compile(r"\s*[$%]\s")
 _HEREDOC_LINE_RE = re.compile(r"(?<!<)<<(?!<)")
@@ -228,11 +228,18 @@ def _class_reading(path: str) -> bool:
     """Whether ``path``'s brackets may also be read as glob classes: the path has ``*`` or ``?``, or a
     bracket holds a range or a negation, and no bracket is a whole segment. A Next.js dynamic segment
     (``app/[id]/page.tsx``, ``[...slug]``, ``[[...x]]``) is a name, never a class."""
-    if _CLASS_RE.search(path) is None:
+    brackets = [match.group(0)[1:-1] for match in _CLASS_RE.finditer(path)]
+    if not brackets:
         return False
     if any(segment.startswith("[") and segment.endswith("]") for segment in path.split("/")):
         return False
-    return has_glob(path) or _CLASS_SYNTAX_RE.search(path) is not None
+    return has_glob(path) or any(_class_syntax(inner) for inner in brackets)
+
+
+def _class_syntax(inner: str) -> bool:
+    """A bracket holding ``inner`` is a negation (``[!x]``, ``[^x]``) or a range (``[1-9]``); ``[id]`` or
+    ``[locale]`` alone reads as a name."""
+    return inner[0] in "!^" or "-" in inner[1:-1]
 
 
 def _is_pattern(path: str) -> bool:
@@ -840,7 +847,11 @@ class PathResolver:
         span with spaces as a whole (``test/fast/Unit tests/``), and ``text`` without them. A
         quoted word with a space that names no existing path is read word by word, as before."""
         found: list[Draft] = []
-        candidates = [(match.group(0), match.group(2)) for match in _SPACED_QUOTE_RE.finditer(text)]
+        candidates = [
+            (match.group(0), match.group(2))
+            for match in _QUOTED_RE.finditer(text)
+            if _INNER_SPACE_RE.search(match.group(2).strip())
+        ]
         if form == "command":
             candidates.append((text, text.strip()))
         for outer, inner in candidates:
@@ -1216,7 +1227,7 @@ class PathResolver:
                 checked=False,
             )
         for parent in parents:
-            if not parent or parent in self.ctx.repo.dirs or history.had(parent):
+            if not parent or parent in self.ctx.repo.dirs or history.had(parent) or self._under_symlink(parent):
                 return draft
             if cls == "other" and (self._ends_directory(parent) or history.ended(parent)):
                 return draft
@@ -1225,6 +1236,12 @@ class PathResolver:
             f"git history never had it, nor {parents[0]}/: it may be a path in the reader's own project",
             checked=False,
         )
+
+    def _under_symlink(self, directory: str) -> bool:
+        """``directory`` is, or is under, a tracked symlink: this repository's, though a checkout without
+        symlink support holds it as a file."""
+        parts = directory.split("/")
+        return any("/".join(parts[:end]) in self.ctx.repo.symlinks for end in range(1, len(parts) + 1))
 
     def _once_tracked_version_file(self, name: str) -> bool:
         """A version file history deleted at the root was this repository's, so a doc that still names it is

@@ -137,7 +137,7 @@ def test_a_failing_doc_check_leaves_as_main_does(repo: Path, tmp_path: Path) -> 
 
 
 def test_json_output_over_64_kib_is_written_whole(repo: Path, tmp_path: Path) -> None:
-    long = "a_long_directory_name_that_does_not_exist/" * 4
+    long = "a_long_file_name_part_that_does_not_exist_" * 4
     _put(repo, "docs/api.md", DOC + "".join(f"\nSee `backend/svc/{long}gone_{n}.py`.\n" for n in range(200)))
     old, new = _both("doc-check", "--repo-root", str(repo), "--json", tmp_path=tmp_path)
     assert len(old.stdout) > 64 * 1024

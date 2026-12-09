@@ -23,7 +23,7 @@ def corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Checkout:
 
 
 NOTES = "docs/notes.md"
-BROKEN_PATH = "See `backend/never/there.py`."
+BROKEN_PATH = "See `backend/never_there.py`."
 
 
 def _staged_impact(corpus: Checkout, capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:
@@ -43,7 +43,7 @@ def test_the_command_fails_a_commit_on_a_broken_path_though_an_analysis_its_docs
     corpus.write(NOTES, CORPUS[NOTES] + f"\n{BROKEN_PATH}\n")
     code, out, err = _staged_impact(corpus, capsys)
     assert code == 1
-    assert out.startswith(f"{NOTES}:{len(CORPUS[NOTES].splitlines()) + 2}: broken: `backend/never/there.py`")
+    assert out.startswith(f"{NOTES}:{len(CORPUS[NOTES].splitlines()) + 2}: broken: `backend/never_there.py`")
     assert "analysis_unavailable" not in err
 
 
@@ -72,7 +72,7 @@ def test_a_focused_analysis_reports_a_broken_path_though_what_the_other_lines_re
     corpus.write(FORMS, FORMS_MD.replace("Paths: ", f"{BROKEN_PATH} Paths: "))
     report = _focused_impact(corpus)
     assert [(impact.doc, impact.line, impact.cls, impact.text) for impact in report.impacts] == [
-        (FORMS, 27, "broken", "backend/never/there.py")
+        (FORMS, 27, "broken", "backend/never_there.py")
     ]
     assert report.limitations == ()
 
@@ -85,7 +85,7 @@ def test_a_focused_analysis_is_silent_when_what_a_changed_line_reads_fails(
     corpus: Checkout, analysis_fails: Callable[..., None], part: str, written: str
 ) -> None:
     corpus.write(FORMS, FORMS_MD.replace("Paths: ", f"{BROKEN_PATH} And {written}. Paths: "))
-    assert {impact.text for impact in _focused_impact(corpus).impacts} >= {"backend/never/there.py"}
+    assert {impact.text for impact in _focused_impact(corpus).impacts} >= {"backend/never_there.py"}
     analysis_fails(part)
     report = _focused_impact(corpus)
     assert report.impacts == ()

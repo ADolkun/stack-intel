@@ -169,7 +169,7 @@ def test_no_history_role_makes_a_current_reference_fail_that_did_not(repo: Repo)
     assert not [ref for ref in report.docs[doc].references if ref.status in BROKEN_STATUSES]
 
 
-BODY = "Run `make migrate-db`, edit `app/alembic/env.py`, call `ApplyPending()`.\n"
+BODY = "Run `make migrate-db`, edit `app/env.py`, call `ApplyPending()`.\n"
 
 
 @pytest.mark.parametrize(
@@ -188,7 +188,7 @@ BODY = "Run `make migrate-db`, edit `app/alembic/env.py`, call `ApplyPending()`.
 def test_a_heading_that_only_mentions_history_keeps_its_section_current(repo: Repo, text: str) -> None:
     doc = "docs/guide.md"
     statuses = {ref.text: ref.status for ref in _report(repo.root, {doc: text}).docs[doc].references}
-    assert statuses == dict.fromkeys(("make migrate-db", "app/alembic/env.py", "ApplyPending()"), "missing")
+    assert statuses == dict.fromkeys(("make migrate-db", "app/env.py", "ApplyPending()"), "missing")
 
 
 HISTORY_DOC = "# Guide\n\n## Breaking changes\n\n### 0.1.0\n\n" + BODY
@@ -207,7 +207,7 @@ def test_an_agent_file_has_no_history_sections(repo: Repo) -> None:
     report = _report(repo.root, {"AGENTS.md": HISTORY_DOC}, agent_files={"AGENTS.md"})
     statuses = {ref.text: ref.status for ref in report.docs["AGENTS.md"].references}
     assert statuses["make migrate-db"] == "missing"
-    assert statuses["app/alembic/env.py"] == "missing"
+    assert statuses["app/env.py"] == "missing"
 
 
 def test_a_failing_name_after_a_cut_short_hint_at_the_same_head_gets_the_cold_fix(
