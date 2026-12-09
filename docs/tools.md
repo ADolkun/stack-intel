@@ -458,6 +458,7 @@ A reply that found no route and has a relevant limitation that can hide one name
 | `unresolved_http_method` | a frontend call's HTTP method could not be evaluated; it is reported as `UNKNOWN` |
 | `url_variants_truncated` | a frontend URL has more variants than the evaluator keeps |
 | `unresolved_prop_value` | a component prop that feeds a URL receives a non-literal value at some call site |
+| `history_timeout` | the one `git log` that lists the paths the history deleted ran past 3 seconds, so the docs check reads the history as cut off, as in a shallow clone: a removal sentence and the never-in-history rules do not apply, and a missing path stays `missing` ([paths in the reader's project](docs-check.md)) |
 | `submodule_missing` | a git submodule is not checked out (`git submodule update --init --recursive`), so documentation links and paths into it get status `not_checked`; the docs check still passes |
 | `frontend_definitions_unavailable` | the JavaScript runtime (Node.js or Bun) or TypeScript is unavailable, so the docs check indexes no frontend definitions: frontend symbols named in docs carry no definition location, but their existence still resolves through tracked code, so no status and no exit code changes |
 | `frontend_pages_unavailable` | the frontend pages could not be read (the JavaScript runtime or TypeScript is unavailable), so a bare path that only a page could satisfy is `not_checked` |

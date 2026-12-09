@@ -127,6 +127,9 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "the name they bind)"
     ),
     "submodule_missing": "a git submodule is not checked out, so documentation references into it are not checked",
+    "history_timeout": (
+        "git did not list the paths the history deleted in time, so the docs check reads the history as cut off"
+    ),
     "frontend_definitions_unavailable": (
         "the JavaScript runtime (Node.js or Bun) or TypeScript is unavailable, so the docs check has no frontend "
         "definition locations; "

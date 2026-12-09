@@ -898,8 +898,22 @@ class _Run:
         be missing (a shallow clone, a partial one whose filter may omit trees) git cannot say, and nothing is known."""
         if not self._removed_read:
             removed = git_history.removed_paths(self.repo.repo_root)
-            self._removed = PathHistory(removed) if removed is not None else None
+            self._removed = PathHistory(removed.paths) if removed.paths is not None else None
             self._removed_read = True
+            if removed.timed_out:
+                self.problems.append(
+                    limitation(
+                        "history_timeout",
+                        stage=STAGE,
+                        file=None,
+                        line=None,
+                        message=(
+                            f"git log listed no deleted paths within {git_history.REMOVED_PATHS_TIMEOUT_S:g} s, so "
+                            "paths a doc says were removed, or that history never had, are checked as if the "
+                            "history were cut off"
+                        ),
+                    )
+                )
         return self._removed
 
     def claimed_text(self, rel: str) -> str | None:

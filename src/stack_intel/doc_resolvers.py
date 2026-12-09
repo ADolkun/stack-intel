@@ -72,6 +72,7 @@ from stack_intel.doc_rules import (
     PARAM,
     RUST_EXTENSIONS,
     RUST_FILE_NAMES,
+    VERSION_FILE_NAMES,
     WILD,
     DocRefsConfig,
     FrontendPage,
@@ -144,9 +145,11 @@ from stack_intel.tracked_ignores import TrackedIgnores
 
 PYPROJECT = "pyproject.toml"
 _INDEX_NAMES: tuple[str, ...] = ("readme.md", "index.md")
-# A bracket class is a glob character, as `fnmatch` reads it; the literal reading is tried too.
+# A bracket may be a glob class, as `fnmatch` reads it (`_class_reading`); the literal reading comes first.
 _GLOB_CHARS = re.compile(r"\[[^\]/]+\]|[*?]")
 _CLASS_RE = re.compile(r"\[[^\]/]+\]")
+# A range (`[1-9]`) or a negation (`[!x]`, `[^x]`) is a class; `[id]` or `[locale]` alone reads as a name.
+_CLASS_SYNTAX_RE = re.compile(r"\[[!^]|\[[^\]/]*[^\]/\[]-[^\]/]")
 _SAID_REMOVED = "the sentence says it was removed, and git history shows it"
 _SPACED_QUOTE_RE = re.compile(r"""(['"])([^'"\n]*\S\s+\S[^'"\n]*)\1""")
 _ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*=\S*")
@@ -210,24 +213,36 @@ class PathHistory:
         """Whether history deleted a file the glob ``pattern`` matches, a bracket read as a class or literally.
         Only the paths starting with its literal head are read."""
         head = _GLOB_CHARS.split(pattern, 1)[0]
-        matchers = _glob_readings(pattern)
-        for index in range(bisect.bisect_left(self._paths, head), len(self._paths)):
-            path = self._paths[index]
-            if not path.startswith(head):
-                break
-            if any(matcher.matches(path) for matcher in matchers):
-                return True
+        start = bisect.bisect_left(self._paths, head)
+        for matcher in _glob_readings(pattern):
+            for index in range(start, len(self._paths)):
+                path = self._paths[index]
+                if not path.startswith(head):
+                    break
+                if matcher.matches(path):
+                    return True
         return False
 
 
+def _class_reading(path: str) -> bool:
+    """Whether ``path``'s brackets may also be read as glob classes: the path has ``*`` or ``?``, or a
+    bracket holds a range or a negation, and no bracket is a whole segment. A Next.js dynamic segment
+    (``app/[id]/page.tsx``, ``[...slug]``, ``[[...x]]``) is a name, never a class."""
+    if _CLASS_RE.search(path) is None:
+        return False
+    if any(segment.startswith("[") and segment.endswith("]") for segment in path.split("/")):
+        return False
+    return has_glob(path) or _CLASS_SYNTAX_RE.search(path) is not None
+
+
 def _is_pattern(path: str) -> bool:
-    return has_glob(path) or _CLASS_RE.search(path) is not None
+    return has_glob(path) or _class_reading(path)
 
 
 def _glob_readings(pattern: str) -> list[GlobMatcher]:
-    """``pattern`` with brackets literal (``app/[id]/page.tsx``) and, when it has one, read as a class."""
+    """``pattern`` with brackets literal, then, where ``_class_reading`` allows it, read as classes."""
     readings = [path_glob(pattern)]
-    if _CLASS_RE.search(pattern):
+    if _class_reading(pattern):
         try:
             readings.append(path_glob(pattern, classes=True))
         except re.error:
@@ -841,7 +856,7 @@ class PathResolver:
         if doubt is not None and not self._belongs_here(draft, token):
             draft.pending = ()
             draft.set("not_checked", doubt, checked=False)
-        elif span is not None and removal_cue(span.sentence) and self._removed_here(draft, token):
+        elif span is not None and removal_cue(span.sentence, span.text) and self._removed_here(draft, token):
             draft.pending = ()
             draft.set("not_checked", _SAID_REMOVED, checked=False)
 
@@ -1115,8 +1130,13 @@ class PathResolver:
     def _ending_with(self, path: str) -> str | None:
         """The first git-visible path that is ``path`` or ends with ``/path``,
         trying ``path_variants`` in turn."""
-        if _is_pattern(path):
+        if has_glob(path):
             return self._first_match("**/" + path)
+        if (found := self._ending_literally(path)) is not None or not _is_pattern(path):
+            return found
+        return self._first_match("**/" + path)
+
+    def _ending_literally(self, path: str) -> str | None:
         want_dir = path.endswith("/")
         for variant in path_variants(path, self.ctx.extensions):
             tail = variant.rstrip("/")
@@ -1151,13 +1171,13 @@ class PathResolver:
             bare = path in self.ctx.file_names
             if bare and path in MAKEFILE_NAMES and (source := self.ctx.makefile_source) is not None:
                 return draft.set("not_checked", f"{source} may generate it", checked=False)
-            if bare and path in OPTIONAL_MANIFESTS:
+            if bare and path in OPTIONAL_MANIFESTS and not self._once_tracked_version_file(path):
                 return draft.set("not_checked", f"a project may have no {path}", checked=False)
             asked = [*tries, expansion] if bare else []
             missed = mark_missing(
                 self.ctx, draft, asked, f"no repository file path ends with {expansion}", example_of=path
             )
-            if missed.status == "missing" and not bare and not _is_pattern(expansion):
+            if missed.status == "missing" and not bare and not has_glob(expansion):
                 if (why := self._may_be_generated(expansion)) is not None:
                     return missed.set("not_checked", why, checked=False)
             return self._never_here(missed, cls, [expansion])
@@ -1206,6 +1226,12 @@ class PathResolver:
             checked=False,
         )
 
+    def _once_tracked_version_file(self, name: str) -> bool:
+        """A version file history deleted at the root was this repository's, so a doc that still names it is
+        stale. One deleted deeper (a test fixture's) says nothing about the root."""
+        history = self.history()
+        return name in VERSION_FILE_NAMES and history is not None and history.had(name)
+
     def _tool_named(self, written: str) -> str | None:
         """The repository's name (from its remotes), when the path as written starts with a file or
         directory named after it that the repository root does not have: ``.config/mise.toml``,
@@ -1220,6 +1246,9 @@ class PathResolver:
             return None
         for slug in self.remotes():
             name = slug.rsplit("/", 1)[-1]
+            if name in self.ctx.dirs_by_name:
+                # `web/src/indx.ts` may be a typo under `packages/web/`, not the tool's convention.
+                continue
             if stem == name or stem == name + "rc" or stem.startswith((name + "-", name + "_")):
                 return name
         return None
@@ -1264,13 +1293,14 @@ class PathResolver:
         paths = self.ctx.paths
         head = _GLOB_CHARS.split(pattern, 1)[0]
         piece = max((part.strip("/") for part in _GLOB_CHARS.split(pattern)), key=len)
-        matchers = _glob_readings(pattern)
-        for index in range(bisect.bisect_left(paths, head), len(paths)):
-            candidate = paths[index]
-            if not candidate.startswith(head):
-                break
-            if piece in candidate and any(matcher.matches(candidate) for matcher in matchers):
-                return candidate
+        start = bisect.bisect_left(paths, head)
+        for matcher in _glob_readings(pattern):
+            for index in range(start, len(paths)):
+                candidate = paths[index]
+                if not candidate.startswith(head):
+                    break
+                if piece in candidate and matcher.matches(candidate):
+                    return candidate
         return None
 
     def resolve_in(self, bases: Sequence[str], path: str) -> tuple[str | None, list[str]]:
@@ -1284,13 +1314,10 @@ class PathResolver:
             tries.append(full)
             if full == "":
                 return full, tries
-            if _is_pattern(full):
-                hit = self._first_match(full)
-                if hit is not None:
-                    return hit, tries
-                continue
-            if (found := self._existing(full + "/" if want_dir else full)) is not None:
+            if not has_glob(full) and (found := self._existing(full + "/" if want_dir else full)) is not None:
                 return found, tries
+            if _is_pattern(full) and (hit := self._first_match(full)) is not None:
+                return hit, tries
         return None, tries
 
     def _existing(self, path: str) -> str | None:

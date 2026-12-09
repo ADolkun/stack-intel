@@ -216,13 +216,25 @@ def lacks_objects(repo_root: Path, base: str) -> bool | None:
     return any(line.endswith(b" missing") for line in out.splitlines())
 
 
-def removed_paths(repo_root: Path) -> frozenset[str] | None:
-    """Every file path a commit reachable from HEAD deleted, from one ``git log`` over trees only: a rename
-    deletes its old path, and a merge is read against its first parent, so a file only a side branch added
-    and its merge dropped is not seen. None where ``path_history_readable`` says the history may be cut off,
-    or git failed."""
+# The deleted-paths scan runs once per docs check; past this it reads as a cut-off history.
+REMOVED_PATHS_TIMEOUT_S = 3.0
+
+
+class RemovedPaths(NamedTuple):
+    """``paths``: every file path a commit reachable from HEAD deleted, None when git cannot say.
+    ``timed_out``: the scan ran past ``REMOVED_PATHS_TIMEOUT_S``."""
+
+    paths: frozenset[str] | None
+    timed_out: bool = False
+
+
+def removed_paths(repo_root: Path, *, timeout: float = REMOVED_PATHS_TIMEOUT_S) -> RemovedPaths:
+    """The file paths history deleted, from one ``git log`` over trees only: a rename deletes its old
+    path, and a merge is read against its first parent, so a file only a side branch added and its
+    merge dropped is not seen. Unknown where ``path_history_readable`` says the history may be cut
+    off, where git failed, and where it did not answer within ``timeout`` seconds."""
     if not path_history_readable(repo_root):
-        return None
+        return RemovedPaths(None)
     code, out = git_bytes(
         repo_root,
         "log",
@@ -233,11 +245,12 @@ def removed_paths(repo_root: Path) -> frozenset[str] | None:
         "--diff-merges=first-parent",
         "-z",
         "HEAD",
+        timeout=timeout,
     )
     if code != 0:
-        return None
+        return RemovedPaths(None, timed_out=code is None)
     names = (item.strip(b"\n").decode("utf-8", "replace") for item in out.split(b"\0"))
-    return frozenset(name for name in names if name)
+    return RemovedPaths(frozenset(name for name in names if name))
 
 
 IDENTICAL = 100
