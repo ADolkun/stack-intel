@@ -221,7 +221,7 @@ def lacks_objects(repo_root: Path, base: str) -> bool | None:
 MAX_HISTORY_COMMITS = 50_000
 REMOVED_PATHS_TIMEOUT_S = 10.0
 
-HistoryUnknown = Literal["history_too_long", "history_timeout"]
+HistoryUnknown = Literal["history_too_long", "history_timeout", "history_unreadable"]
 
 
 class RemovedPaths(NamedTuple):
@@ -243,10 +243,10 @@ def removed_paths(
     if not path_history_readable(repo_root):
         return RemovedPaths(None)
     limit = MAX_HISTORY_COMMITS if max_commits is None else max_commits
-    code, out = git_bytes(repo_root, "rev-list", "--count", f"--max-count={limit + 1}", "HEAD")
-    if code != 0:
-        return RemovedPaths(None)
-    if int(out.strip() or 0) > limit:
+    code, out = git_bytes(repo_root, "rev-list", "--count", f"--max-count={limit + 1}", "HEAD", timeout=timeout)
+    if code != 0 or not out.strip().isdigit():
+        return RemovedPaths(None, _failure(code))
+    if int(out) > limit:
         return RemovedPaths(None, "history_too_long")
     code, out = git_bytes(
         repo_root,
@@ -261,9 +261,13 @@ def removed_paths(
         timeout=timeout,
     )
     if code != 0:
-        return RemovedPaths(None, "history_timeout" if code is None else None)
+        return RemovedPaths(None, _failure(code))
     names = (item.strip(b"\n").decode("utf-8", "replace") for item in out.split(b"\0"))
     return RemovedPaths(frozenset(name for name in names if name))
+
+
+def _failure(code: int | None) -> HistoryUnknown:
+    return "history_timeout" if code is None else "history_unreadable"
 
 
 IDENTICAL = 100

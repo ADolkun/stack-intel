@@ -937,12 +937,14 @@ class _Run:
             self._removed = PathHistory(removed.paths) if removed.paths is not None else None
             self._removed_read = True
             if removed.unknown is not None:
-                why = (
-                    f"HEAD has more than {git_history.MAX_HISTORY_COMMITS:,} commits, so the deleted paths are "
-                    "not listed"
-                    if removed.unknown == "history_too_long"
-                    else f"git log listed no deleted paths within {git_history.REMOVED_PATHS_TIMEOUT_S:g} s"
-                )
+                why = {
+                    "history_too_long": (
+                        f"HEAD has more than {git_history.MAX_HISTORY_COMMITS:,} commits, so the deleted paths are "
+                        "not listed"
+                    ),
+                    "history_timeout": f"git did not list the deleted paths within {git_history.REMOVED_PATHS_TIMEOUT_S:g} s",
+                    "history_unreadable": "git failed to list the deleted paths",
+                }[removed.unknown]
                 self.problems.append(
                     limitation(
                         removed.unknown,

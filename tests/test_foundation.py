@@ -471,6 +471,7 @@ EXPECTED_LIMITATIONS = {
     "submodule_missing",
     "history_too_long",
     "history_timeout",
+    "history_unreadable",
     "frontend_definitions_unavailable",
     "frontend_pages_unavailable",
     "frontend_provisioning",

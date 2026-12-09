@@ -133,6 +133,10 @@ LIMITATION_KINDS: Mapping[str, str] = {
     "history_timeout": (
         "git did not list the paths the history deleted in time, so the docs check reads the history as cut off"
     ),
+    "history_unreadable": (
+        "git failed to count the commits or list the paths the history deleted, so the docs check reads the "
+        "history as cut off"
+    ),
     "frontend_definitions_unavailable": (
         "the JavaScript runtime (Node.js or Bun) or TypeScript is unavailable, so the docs check has no frontend "
         "definition locations; "

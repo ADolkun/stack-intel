@@ -177,6 +177,7 @@ RELEVANT_KINDS: Mapping[str, frozenset[str]] = {
             "submodule_missing",
             "history_too_long",
             "history_timeout",
+            "history_unreadable",
         ),
         frozenset({DOCS}),
     ),

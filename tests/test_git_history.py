@@ -480,6 +480,10 @@ def test_removed_paths_lists_every_deleted_and_renamed_away_path_in_one_scan(rep
     assert git_history.removed_paths(repo) == ({"a.py", "old/b.py", "side.py"}, None)
     assert git_history.removed_paths(repo, timeout=0) == (None, "history_timeout")
     assert git_history.removed_paths(repo, max_commits=1) == (None, "history_too_long")
+    head = (repo / ".git/HEAD").read_text(encoding="utf-8")
+    (repo / ".git/HEAD").write_text("ref: refs/heads/no-such-branch\n", encoding="utf-8")
+    assert git_history.removed_paths(repo) == (None, "history_unreadable")
+    (repo / ".git/HEAD").write_text(head, encoding="utf-8")
     shallow = tmp_path / "shallow"
     _git(tmp_path, "clone", "-q", "--depth", "1", "--no-local", f"file://{repo}", str(shallow))
     assert git_history.removed_paths(shallow) == (None, None)
