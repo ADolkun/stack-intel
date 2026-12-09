@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import bisect
 import functools
+import json
 import posixpath
 import re
+import tomllib
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -162,7 +164,7 @@ _INDEX_NAMES: tuple[str, ...] = ("readme.md", "index.md")
 _GLOB_CHARS = re.compile(r"\[[^\]/\[]+\]|[*?]")
 _CLASS_RE = re.compile(r"\[[^\]/\[]+\]")
 _SAID_REMOVED = "the sentence says it was removed, and git history shows it"
-_IMPORTED = "the sentence imports it relative to a module it does not name"
+_IMPORTED = "an import in its sentence names it, relative to the importing module rather than the doc"
 _QUOTED_RE = re.compile(r"""(['"])([^'"\n]*)\1""")
 _INNER_SPACE_RE = re.compile(r"\S\s")
 _ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*=\S*")
@@ -863,15 +865,24 @@ class LinkResolver:
 _COMMENT_SPAN = re.compile(r"\s*(?://|#)\s")
 
 
-# The file names protoc and its plugins give their output: a repository that tracks a `.proto` file
-# and no file of such a name builds them rather than committing them.
-_PROTOC_OUTPUTS = (
-    *(".pb.go", ".pb.gw.go", ".pb.validate.go"),
-    *("_pb2.py", "_pb2.pyi", "_pb2_grpc.py"),
-    *(".pb.cc", ".pb.h", ".pbobjc.h", ".pbobjc.m"),
-    *("_pb.js", "_pb.d.ts", "_grpc_pb.js", "_grpc_pb.d.ts", "_pb.ts"),
-    *("_pb.rb", "_services_pb.rb", ".pb.swift", ".grpc.swift"),
-    *(".pb.dart", ".pbenum.dart", ".pbgrpc.dart", ".pbjson.dart"),
+# The names protoc and its plugins give the output for `<stem>.proto`, by the suffix after the stem:
+# protoc's --cpp_out, --python_out, --pyi_out, --objc_out and --ruby_out; protoc-gen-go, protoc-gen-go-grpc,
+# grpc-gateway, protoc-gen-validate; grpcio-tools; grpc's C++, Node.js and Ruby plugins; protoc-gen-js,
+# ts-protoc-gen, protobuf-es; swift-protobuf, grpc-swift; Dart's protoc_plugin. Longest first, so a gRPC
+# name takes its whole suffix.
+_PROTOC_OUTPUTS = tuple(
+    sorted(
+        (
+            *(".pb.go", "_grpc.pb.go", ".pb.gw.go", ".pb.validate.go"),
+            *("_pb2.py", "_pb2.pyi", "_pb2_grpc.py"),
+            *(".pb.cc", ".pb.h", ".grpc.pb.cc", ".grpc.pb.h", ".pbobjc.h", ".pbobjc.m"),
+            *("_pb.js", "_pb.d.ts", "_grpc_pb.js", "_grpc_pb.d.ts", "_pb.ts"),
+            *("_pb.rb", "_services_pb.rb", ".pb.swift", ".grpc.swift"),
+            *(".pb.dart", ".pbenum.dart", ".pbgrpc.dart", ".pbjson.dart"),
+        ),
+        key=len,
+        reverse=True,
+    )
 )
 
 
@@ -1209,7 +1220,11 @@ class PathResolver:
             if found is None:
                 expansion = group[0] if len(group) == 1 else path
                 missed = self._miss(draft, cls, bases, path, expansion, tries)
-                if missed.status == "missing" and (why := self._built_output(expansion)) is not None:
+                if (
+                    missed.status == "missing"
+                    and (why := self._built_output(expansion)) is not None
+                    and not self._belongs_here(missed, token)
+                ):
                     missed.set("not_checked", why, checked=False)
                 # An earlier command may have made the file (a download, a build output).
                 return None if unchecked_before and missed.status == "missing" else missed
@@ -1373,22 +1388,26 @@ class PathResolver:
         )
 
     def _built_output(self, path: str) -> str | None:
-        """Why the file may be one the build writes: protoc names it so, and the repository tracks a
-        ``.proto`` file but no file of that name."""
-        suffixes = {suffix for suffix in _PROTOC_OUTPUTS if path.endswith(suffix)}
-        protos, outputs = self._protoc_build
-        if not suffixes or not protos or suffixes & outputs:
+        """Why the file may be one the build writes: protoc names the output of a tracked ``.proto`` file in
+        the same directory so (``api/hello.proto`` → ``api/hello_grpc.pb.go``, as ``paths=source_relative``
+        and ``--python_out`` place it), and the repository tracks no file with that suffix, so it commits
+        none of that output."""
+        suffix = next((suffix for suffix in _PROTOC_OUTPUTS if path.endswith(suffix)), None)
+        if suffix is None or suffix in self._protoc_committed:
             return None
-        suffix = max(suffixes, key=len)
-        return f"the repository tracks .proto files and no {suffix} file, so a protoc build may write it"
+        source = path[: -len(suffix)] + ".proto"
+        if source not in self.ctx.repo.tracked:
+            return None
+        return f"protoc writes it from {source}, and the repository commits no {suffix} file"
 
     @functools.cached_property
-    def _protoc_build(self) -> tuple[bool, frozenset[str]]:
-        """Whether the repository tracks a ``.proto`` file, and the protoc output names it tracks."""
-        tracked = self.ctx.repo.tracked
-        outputs = [rel for rel in tracked if rel.endswith(_PROTOC_OUTPUTS)]
-        found = {suffix for rel in outputs for suffix in _PROTOC_OUTPUTS if rel.endswith(suffix)}
-        return any(rel.endswith(".proto") for rel in tracked), frozenset(found)
+    def _protoc_committed(self) -> frozenset[str]:
+        """The protoc output suffixes of the tracked files."""
+        return frozenset(
+            next(suffix for suffix in _PROTOC_OUTPUTS if rel.endswith(suffix))
+            for rel in self.ctx.repo.tracked
+            if rel.endswith(_PROTOC_OUTPUTS)
+        )
 
     def _may_be_generated(self, shortened: str) -> str | None:
         """Why a shortened path's file may exist once code is generated: a specific rule of a
@@ -2195,6 +2214,21 @@ def _page_stem(path: str) -> str:
     return "" if path == "index" else path.removesuffix("/index")
 
 
+def _package_name(manifest: str, text: str | None) -> str | None:
+    """The package name a ``package.json``, ``pyproject.toml`` or ``Cargo.toml`` text declares, if it parses."""
+    if text is None:
+        return None
+    try:
+        data = json.loads(text) if manifest == "package.json" else tomllib.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    table = data if manifest == "package.json" else data.get("project" if manifest == "pyproject.toml" else "package")
+    name = table.get("name") if isinstance(table, dict) else None
+    return name if isinstance(name, str) else None
+
+
 _FENCE_LABEL_RE = re.compile(r"\s*(?://|#)\s*([\w.-]+)\s*")
 
 
@@ -2333,7 +2367,10 @@ class SymbolResolver:
         """``(label, repository)`` when the section the span links to shows ``name`` as another repository's
         code: a code block of that section uses it, and each one that does opens with a comment that is
         only the name of a repository the page links to (``// zx`` beside ``[zx](https://github.com/google/zx)``),
-        not one of this repository's remotes."""
+        not one of this repository's remotes. A repository without a remote cannot tell another repository
+        from itself, and a label that is this repository's own name never counts (``_own_names``)."""
+        if not self.remotes():
+            return None
         path, _, fragment = link.partition("#")
         target = linked[0] if linked else doc if not path else None
         facts = self.facts(target) if target is not None and fragment else None
@@ -2356,9 +2393,25 @@ class SymbolResolver:
                 label = _fence_label(fence)
                 if used.search("\n".join(fence.lines[1:] if label else fence.lines)):
                     labels.add(label)
-        if len(labels) != 1 or (label := labels.pop()) is None or label not in others:
+        if len(labels) != 1 or (label := labels.pop()) is None or label not in others or label in self._own_names:
             return None
         return label, others[label]
+
+    @functools.cached_property
+    def _own_names(self) -> frozenset[str]:
+        """This repository's own names, lower case: the name part of each remote (a fork's is upstream's), the
+        checkout directory's name, and the package name of each tracked ``package.json`` (its scope dropped),
+        ``pyproject.toml`` ``[project]`` and ``Cargo.toml`` ``[package]``."""
+        names = {slug.rsplit("/", 1)[-1] for slug in self.remotes()}
+        names.add(self.ctx.repo.repo_root.name)
+        for rel in self.ctx.repo.tracked:
+            base = posixpath.basename(rel)
+            if base not in ("package.json", "pyproject.toml", "Cargo.toml"):
+                continue
+            name = _package_name(base, self.ctx.repo.tracked_text(rel))
+            if name:
+                names.add(name.rsplit("/", 1)[-1])
+        return frozenset(name.lower() for name in names)
 
     def _repository_names(self, parts: Sequence[str]) -> bool:
         """Whether the repository defines the name or its head, in any language the index reads, or has a

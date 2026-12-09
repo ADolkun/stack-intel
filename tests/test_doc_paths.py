@@ -230,6 +230,8 @@ def test_a_recipe_the_tracked_justfile_holds_still_fails(tmp_path: Path, monkeyp
 # ── Sentence cues ────────────────────────────────────────────────────────
 
 CUE_FILES = {
+    "config/app.yaml": "a: 1\n",
+    "scripts/setup.sh": "",
     ".github/workflows/ci.yml": "on: push\n",
     ".github/aw/other.md": "x\n",
     "src/metering/meter.ts": "",
@@ -260,10 +262,11 @@ CUE_FILES = {
         (
             "When you try to import `./Component.jsx` with `import './Component'`, Vite resolves it.",
             "./Component.jsx",
-            "imports",
+            "an import",
         ),
-        ("Load `../utils/dep.cjs` through `const dep = require('../utils/dep.cjs')`.", "../utils/dep.cjs", "imports"),
-        ('`./utils/home.ts` loads lazily: `import("./utils/home")`.', "./utils/home.ts", "imports"),
+        ("Load `../utils/dep.cjs` through `const dep = require('../utils/dep.cjs')`.", "../utils/dep.cjs", "an import"),
+        ('`./utils/home.ts` loads lazily: `import("./utils/home")`.', "./utils/home.ts", "an import"),
+        ("Re-export `../utils/z.ts` with `export * from '../utils/z'`.", "../utils/z.ts", "an import"),
     ],
 )
 def test_a_path_the_sentence_does_not_claim_for_this_repository_is_not_checked(
@@ -290,6 +293,9 @@ def test_a_path_the_sentence_does_not_claim_for_this_repository_is_not_checked(
         ("Copy `./Component.jsx` with `cp './Component' out`.", "./Component.jsx"),
         ("Import `utils/Component.jsx` with `import 'utils/Component'`.", "utils/Component.jsx"),
         ("Use `import x from 'utils/y.js'` here.", "utils/y.js"),
+        # A shell `export` imports nothing.
+        ("Set `export APP_CONFIG='./config/ap.yaml'`.", "./config/ap.yaml"),
+        ('Run `./scripts/setpu.sh` with `export SETUP="./scripts/setpu.sh"` set.', "./scripts/setpu.sh"),
     ],
 )
 def test_a_path_in_a_sentence_without_a_cue_still_fails(
@@ -308,8 +314,8 @@ def test_a_cue_does_not_excuse_a_path_this_repository_once_had(tmp_path: Path, m
 
 PROTO_BUILD = {
     "cmd/main.go": "package main\n",
-    "api/pb/service.proto": 'syntax = "proto3";\n',
-    "Makefile": "proto:\n\tprotoc --go_out=. api/pb/service.proto\n",
+    "api/pb/hello.proto": 'syntax = "proto3";\n',
+    "Makefile": "proto:\n\tprotoc --go_out=. --go_opt=paths=source_relative api/pb/hello.proto\n",
 }
 
 
@@ -318,11 +324,16 @@ PROTO_BUILD = {
     [
         (PROTO_BUILD, "api/pb/hello.pb.go", "not_checked"),
         (PROTO_BUILD, "api/pb/hello_grpc.pb.go", "not_checked"),
-        ({**PROTO_BUILD, "api/py/__init__.py": ""}, "api/py/hello_pb2.py", "not_checked"),
+        ({**PROTO_BUILD, "api/py/hello.proto": ""}, "api/py/hello_pb2.py", "not_checked"),
         # No `.proto` file, a name protoc does not give, or the repository commits protoc's output.
         ({"cmd/main.go": "package main\n", "api/pb/doc.go": "package pb\n"}, "api/pb/hello.pb.go", "missing"),
         (PROTO_BUILD, "api/pb/hello.go", "missing"),
-        ({**PROTO_BUILD, "api/pb/service.pb.go": "package pb\n"}, "api/pb/hello.pb.go", "missing"),
+        ({**PROTO_BUILD, "api/pb/other.pb.go": "package pb\n"}, "api/pb/hello.pb.go", "missing"),
+        # protoc names the output after its `.proto` file, which must be beside it: a typo, another
+        # file's output or a vendored `.proto` elsewhere excuses nothing.
+        (PROTO_BUILD, "api/pb/helo_grpc.pb.go", "missing"),
+        ({**PROTO_BUILD, "third_party/google/api/annotations.proto": ""}, "api/pb/helo_grpc.pb.go", "missing"),
+        ({**PROTO_BUILD, "proto/svc.proto": ""}, "api/pb/svc.pb.go", "missing"),
     ],
 )
 def test_a_file_protoc_would_write_is_not_checked_where_the_repository_builds_it(
@@ -330,6 +341,14 @@ def test_a_file_protoc_would_write_is_not_checked_where_the_repository_builds_it
 ) -> None:
     markdown = f"The stubs live in `{text}`; run `make proto` first.\n"
     assert path_status(tmp_path, monkeypatch, markdown, files) == {text: status}
+
+
+def test_a_protoc_output_the_repository_once_committed_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = "The stubs live in `api/pb/hello.pb.go`.\n"
+    found = path_status(tmp_path, monkeypatch, markdown, PROTO_BUILD, removed=["api/pb/hello.pb.go"])
+    assert found == {"api/pb/hello.pb.go": "missing"}
 
 
 # ── A sentence that says the file was removed ────────────────────────────

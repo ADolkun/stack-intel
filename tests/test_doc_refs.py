@@ -1268,12 +1268,50 @@ def test_a_name_the_linked_section_shows_only_in_another_repositorys_code_block_
     assert [(r.text, r.status) for r in refs(report, kind="symbol")] == expected
 
 
+_UPSTREAM_PAGE = """\
+    Compare with [execa](https://github.com/sindresorhus/execa): [`execaSnyc()`](#sync).
+
+    ### Sync
+
+    ```js
+    // execa
+    execaSnyc('npm');
+    ```
+    """
+
+
+@pytest.mark.parametrize(
+    ("directory", "remote", "files", "status"),
+    [
+        ("repo", "https://github.com/me/b", {}, "not_checked"),
+        # A fork, no remote, the checkout's own name, or its package's: the label may be this repository.
+        ("repo", "https://github.com/albert/execa", {}, "missing"),
+        ("repo", None, {}, "missing"),
+        ("execa", "https://github.com/me/b", {}, "missing"),
+        ("repo", "https://github.com/me/b", {"package.json": json.dumps({"name": "@me/execa"})}, "missing"),
+        ("repo", "https://github.com/me/b", {"pyproject.toml": '[project]\nname = "execa"\n'}, "missing"),
+        ("repo", "https://github.com/me/b", {"lib/Cargo.toml": '[package]\nname = "execa"\n'}, "missing"),
+    ],
+)
+def test_a_block_labelled_with_this_repositorys_own_name_excuses_nothing(
+    tmp_path: Path, directory: str, remote: str | None, files: Mapping[str, str], status: str
+) -> None:
+    repo = make_repo(tmp_path / directory, {**BASE_FILES, **files, "docs/a.md": textwrap.dedent(_UPSTREAM_PAGE)})
+    subprocess.run(["git", "init", "-q", str(repo.repo_root)], check=True)
+    if remote is not None:
+        subprocess.run(["git", "-C", str(repo.repo_root), "remote", "add", "origin", remote], check=True)
+    report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], SYMBOLS, True, doc_config())
+    assert [(r.text, r.status) for r in refs(report, kind="symbol")] == [("execaSnyc()", status)]
+
+
 def test_a_block_labelled_with_a_name_the_page_links_to_no_repository_under_excuses_nothing(tmp_path: Path) -> None:
     doc = textwrap.dedent(_ZX_SECTIONS).format(spans="[`question()`](#cli-prompts)", own="// b")
     doc = doc.replace("https://github.com/google/zx", "https://zx.example.com")
-    assert [(r.text, r.status) for r in refs(build(tmp_path, {"docs/a.md": doc}), kind="symbol")] == [
-        ("question()", "missing")
-    ]
+    repo = make_repo(tmp_path / "repo", {**BASE_FILES, "docs/a.md": doc})
+    subprocess.run(["git", "init", "-q", str(repo.repo_root)], check=True)
+    subprocess.run(["git", "-C", str(repo.repo_root), "remote", "add", "origin", "https://github.com/me/b"], check=True)
+    report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], SYMBOLS, True, doc_config())
+    assert [(r.text, r.status) for r in refs(report, kind="symbol")] == [("question()", "missing")]
 
 
 def test_a_name_the_doc_declares_in_its_own_code_block_is_not_checked(tmp_path: Path) -> None:

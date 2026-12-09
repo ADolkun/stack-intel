@@ -160,10 +160,13 @@ _GENERATOR_FOLLOWERS = frozenset({"by", "from", "using", "with"})
 _LIST_SEPARATORS = (",", "and", "or")
 _WORD_EDGES = "\"',;:()[]"
 _CODE_SPAN_RE = re.compile(r"`[^`]*`")
-# A span that is a JavaScript module import: `import './x'`, `import a from "./x"`, `export * from './x'`,
-# `require('./x')`, `import('./x')`.
-_IMPORT_SPAN_RE = re.compile(r"^\s*(?:import|export)\b|\b(?:require|import)\s*\(")
-_QUOTED_RE = re.compile(r"""['"]([^'"]+)['"]""")
+# The specifier of a JavaScript module import: `import './x'`, `import a from "./x"`, `export * from './x'`,
+# `require('./x')`, `import('./x')`. A shell `export NAME='./x'` has no `from`, so it imports nothing.
+_IMPORT_SPECIFIER_RE = re.compile(
+    r"""^\s*import\s+(?:[^'"]*?\sfrom\s*)?(['"])([^'"]+)\1"""
+    r"""|^\s*export\s[^'"]*?\sfrom\s*(['"])([^'"]+)\3"""
+    r"""|\b(?:require|import)\s*\(\s*(['"])([^'"]+)\5"""
+)
 
 
 def _words(text: str) -> list[str]:
@@ -248,16 +251,16 @@ def span_doubt(text: str, lead: str, trail: str, sentence: str) -> str | None:
 
 
 def relatively_imported(path: str, sentence: str) -> bool:
-    """A span of the sentence imports ``path`` by a relative specifier (``./x`` or ``../x``), as written or
-    without its extension: ``import `./Component.jsx` with `import './Component'```, or the import span
-    itself. The specifier is relative to the importing module, which the sentence does not name, not to
-    the doc."""
+    """A JavaScript import in a code span of the sentence, or in the span itself, names ``path`` by a relative
+    specifier (``./x`` or ``../x``), as written or without its extension: ``import `./Component.jsx` with
+    `import './Component'```. A relative specifier is read from the importing module's directory, not from
+    the doc's, so the check cannot place it."""
     if not path.startswith(("./", "../")):
         return False
     stem = posixpath.splitext(path)[0]
     for match in _CODE_SPAN_RE.finditer(sentence):
-        span = match.group(0)[1:-1]
-        if _IMPORT_SPAN_RE.search(span) and any(quoted in (path, stem) for quoted in _QUOTED_RE.findall(span)):
+        found = _IMPORT_SPECIFIER_RE.search(match.group(0)[1:-1])
+        if found is not None and (found.group(2) or found.group(4) or found.group(6)) in (path, stem):
             return True
     return False
 
