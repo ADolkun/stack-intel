@@ -249,16 +249,18 @@ class FactStore:
         self._imported_checked = len(self._imported)
         return True
 
-    def _ready(self, use: Literal["read", "write"]) -> sqlite3.Connection | None:
+    def _ready(self, use: Literal["read", "queue", "flush"]) -> sqlite3.Connection | None:
         """The open database, or None while it may not be used: the store is
         off, or it was busy moments ago. A busy write leaves reads alone (in
-        WAL mode a writer does not block them), and a ``"write"`` is a flush,
-        which is only started when the wait is over or when it was asked for."""
+        WAL mode a writer does not block them). A flush is only started when
+        the wait is over or when it was asked for, so it opens the database
+        whatever the wait; a read or a queued row does not, or a database busy
+        on open would cost a wait per row."""
         if self.state == "off" or not self._running_code_is_described():
             return None
         now = self._monotonic()
         if self._db is None:
-            if now < self._busy_until:
+            if use != "flush" and now < self._busy_until:
                 return None
             self._open()
         elif use == "read" and now < self._reads_busy_until:
@@ -267,13 +269,18 @@ class FactStore:
 
     def _was_busy(self, *, read: bool = False) -> None:
         """Each busy answer costs up to ``BUSY_TIMEOUT_S``, so the next try waits:
-        a lock held for a whole run costs a few such waits, not one per row."""
+        a lock held for a whole run costs a few such waits, not one per row.
+        An open tried during the wait (only a flush that was asked for tries
+        one) does not count toward ``MAX_BUSY_OPENS``: a process flushing in a
+        loop would otherwise reach it within a fraction of a second."""
         self.busy += 1
-        self._busy_until = self._monotonic() + BATCH_SECONDS * 2 ** min(self._busy_run, MAX_BUSY_DOUBLINGS)
+        now = self._monotonic()
+        waiting = now < self._busy_until
+        self._busy_until = now + BATCH_SECONDS * 2 ** min(self._busy_run, MAX_BUSY_DOUBLINGS)
         self._busy_run += 1
         if read:
             self._reads_busy_until = self._busy_until
-        if self._db is None:
+        if self._db is None and not waiting:
             self._busy_opens += 1
             if self._busy_opens >= MAX_BUSY_OPENS:
                 self._turn_off("the fact store stayed locked by another process")
@@ -422,7 +429,7 @@ class FactStore:
                 return
             # Queued even while the database is busy (the batch is written when
             # it answers), but not for a store that cannot be opened at all.
-            if self._ready("write") is None and self.state == "off":
+            if self._ready("queue") is None and self.state == "off":
                 return
             self._pending[(extractor, content)] = text
             while len(self._pending) > MAX_PENDING_ROWS:
@@ -445,7 +452,7 @@ class FactStore:
             if not self._pending and not self._touched:
                 return
             # A flush that was asked for (at exit) tries once more whatever happened before.
-            db = self._ready("write")
+            db = self._ready("flush")
             if db is None:
                 return
             # A reload replaces a module without adding one, so the count
