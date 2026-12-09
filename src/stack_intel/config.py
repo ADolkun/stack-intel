@@ -178,6 +178,8 @@ class InstructionMap:
 
 
 DEFAULT_LAUNCHER = "stack-intel"
+AgentTools = Literal["mcp", "cli"]
+AGENT_TOOLS: tuple[AgentTools, ...] = ("mcp", "cli")
 
 
 @dataclass(frozen=True)
@@ -188,6 +190,7 @@ class AgentsConfig:
     strict: bool = False
     instruction_map: InstructionMap | None = None
     launcher: str = DEFAULT_LAUNCHER  # the command prefix the generated cards and snippets show
+    tools: AgentTools = "mcp"  # what the routing block and the cards name: MCP tools or CLI commands
 
 
 LOCK_FIX = "set lock in [backend] to the uv.lock the capture interpreter is synced from"
@@ -616,13 +619,14 @@ def _parse_agents(table: _Table) -> AgentsConfig:
             f"'launcher' in {table.where} must be one printable line with no backtick and no surrounding "
             "space: the generated text shows it inside a code span"
         )
+    tools: AgentTools = table.opt_choice("tools", AGENT_TOOLS, "mcp")
     map_table = table.table("instruction_map")
     instruction_map = None
     if map_table is not None:
         instruction_map = InstructionMap(file=map_table.relpath("file"), heading=map_table.text("heading"))
         map_table.done()
     table.done()
-    return AgentsConfig(skill_dirs, strict, instruction_map, launcher)
+    return AgentsConfig(skill_dirs, strict, instruction_map, launcher, tools)
 
 
 def _parse_symbols(table: _Table | None) -> SymbolsConfig:

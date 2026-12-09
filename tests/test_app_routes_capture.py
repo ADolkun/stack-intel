@@ -30,7 +30,7 @@ import pytest
 import test_verify
 from fixture_repo import hermetic_git
 
-from stack_intel import app_routes, cli, library_capture, runner, toolchain_pins
+from stack_intel import app_routes, cli, library_capture, runner, tool_answers, toolchain_pins
 from stack_intel import server as mcp_server
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile, load_config
@@ -1641,7 +1641,7 @@ def test_each_reason_for_no_table_gives_its_own_fix(repo: Path) -> None:
 
 
 def test_the_docs_tool_gives_a_missing_table_its_fix(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mcp_server, "runtime", AnalysisRuntime(repo, ConfigFile.locate(repo), []))
+    monkeypatch.setattr(tool_answers, "runtime", AnalysisRuntime(repo, ConfigFile.locate(repo), []))
     payload = json.loads(mcp_server.doc_refs(route="GET /api/items", output_format="json"))
     [limitation] = [lim for lim in payload["analysis_limitations"] if lim["kind"] == "routes_capture_stale"]
     assert limitation["fix"] == f"run stack-intel capture and commit {CAPTURE_FILE}"
@@ -2691,7 +2691,7 @@ def frontend_repo(repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolch
 
 def test_route_match_answers_with_the_captured_handlers(frontend_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runtime = AnalysisRuntime(frontend_repo, ConfigFile.locate(frontend_repo), [])
-    monkeypatch.setattr(mcp_server, "runtime", runtime)
+    monkeypatch.setattr(tool_answers, "runtime", runtime)
     payload = json.loads(mcp_server.route_match(path="/jobs/{job_id}/runs/{run_id}", output_format="json"))
     assert [m["backend"]["handler"] for m in payload["matches"]] == ["get_run"]
     payload = json.loads(mcp_server.route_match(path="/api/items", output_format="json"))
@@ -2713,7 +2713,7 @@ def test_symbol_refs_on_a_captured_app_keeps_route_lines_and_adds_no_fastapi_lin
         guarded.replace("def list_items():", "def list_items(space=Depends(current_space)):"),
     )
     capture_and_commit(frontend_repo)
-    monkeypatch.setattr(mcp_server, "runtime", AnalysisRuntime(frontend_repo, ConfigFile.locate(frontend_repo), []))
+    monkeypatch.setattr(tool_answers, "runtime", AnalysisRuntime(frontend_repo, ConfigFile.locate(frontend_repo), []))
     for name in ("current_space", "list_items"):
         text = mcp_server.symbol_refs(name=name)
         assert "backend/pkg/api.py" in text, text
@@ -2740,7 +2740,7 @@ def test_a_stale_table_lists_no_route_and_confirms_no_unmatched_call(
     routes = runtime.get_routes()
     assert routes["backend_routes"] == [] and routes["library_routes"] == []
     assert [lim["kind"] for lim in routes["analysis_limitations"]] == ["routes_capture_stale"]
-    monkeypatch.setattr(mcp_server, "runtime", runtime)
+    monkeypatch.setattr(tool_answers, "runtime", runtime)
     text = mcp_server.route_unmatched(side="frontend")
     assert "routes_capture_stale" in text
     payload = json.loads(mcp_server.route_unmatched(side="frontend", output_format="json"))
@@ -2749,7 +2749,7 @@ def test_a_stale_table_lists_no_route_and_confirms_no_unmatched_call(
 
 def test_the_dependency_tools_say_dependencies_are_not_analysed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     capture_and_commit(repo)
-    monkeypatch.setattr(mcp_server, "runtime", AnalysisRuntime(repo, ConfigFile.locate(repo), []))
+    monkeypatch.setattr(tool_answers, "runtime", AnalysisRuntime(repo, ConfigFile.locate(repo), []))
     payload = json.loads(mcp_server.di_deps(path="/api/items", output_format="json"))
     assert payload["error"] == "not_analysed"
     assert "route tools use the captured table" in payload["message"]
