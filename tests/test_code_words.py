@@ -17,6 +17,7 @@ from stack_intel.code_words import (
     bound_by_module,
     code_words,
     code_words_from_bytes,
+    definition_names,
     is_code_file,
     module_bindings,
     open_module,
@@ -388,3 +389,18 @@ def test_a_dotted_name_past_the_window_cap_is_found_by_its_windows() -> None:
     assert not words.has_dotted(other)
     assert not words.has_dotted(f"{name}.more")
     assert not plain_words(f"x = {other}").has_dotted(name)
+
+
+def test_definition_names_are_what_a_line_may_bind_and_not_what_it_only_uses() -> None:
+    text = (
+        "class Box(Base):\n"
+        "    async def run(self, item):\n"
+        "        self.size = os.sep\n"
+        "        if (found := item) == other: pass\n"
+        "        global hits, misses\n"
+        "        counts[key] += 1\n"
+        "label: str\n"
+        "print(value, sep=sep2)\n"
+    )
+    # `value` is an argument, not a binding: reading more names than a file binds only costs recall.
+    assert definition_names(text) == {"Box", "run", "found", "hits", "misses", "key", "label", "sep", "value"}

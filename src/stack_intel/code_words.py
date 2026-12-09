@@ -508,13 +508,29 @@ class LenientWords:
 
 
 _DEFINED_RE = re.compile(r"^[ \t]*(?:async[ \t]+def|def|class)[ \t]+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
-_BOUND_RE = re.compile(r"^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?::|=(?!=))", re.MULTILINE)
+_ANNOTATED_RE = re.compile(r"^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*:", re.MULTILINE)
+# An `=` that is not part of `==`, `!=`, `<=` or `>=`; `:=` and `+=` count.
+_LONE_EQUALS_RE = re.compile(r"(?<![=!<>])=(?!=)")
+# Neither an attribute nor a name an attribute, call or subscript follows is what an assignment binds
+# (`self.x = 1`, `items[k] = 1`).
+_TARGET_RE = re.compile(r"(?<![A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_]|[ \t]*[.(\[])")
+_FOR_RE = re.compile(r"\bfor\b(.*?)\bin\b")
+_DECLARED_RE = re.compile(r"\b(?:global|nonlocal)\b([A-Za-z0-9_, \t]*)")
 
 
 def definition_names(text: str) -> frozenset[str]:
-    """The names a line of ``text`` starts to define, read without parsing: ``class X``, ``def X``, ``async
-    def X``, ``X =`` or ``X:``, indented or not."""
-    return frozenset(_DEFINED_RE.findall(text)) | frozenset(_BOUND_RE.findall(text))
+    """The names ``text`` may bind, read without parsing, line by line: ``class``, ``def`` and ``async
+    def`` names, an annotated name at the start of a line, every name left of the last lone ``=``
+    (chained, tuple, star, ``:=`` and ``;``-separated targets, ``type X =``), ``for`` targets and
+    ``global`` and ``nonlocal`` names. It may name more than the file binds, never fewer."""
+    names = set(_DEFINED_RE.findall(text)) | set(_ANNOTATED_RE.findall(text))
+    for line in text.splitlines():
+        equals = [match.start() for match in _LONE_EQUALS_RE.finditer(line)]
+        if equals:
+            names.update(_TARGET_RE.findall(line[: equals[-1]]))
+        for targets in (*_FOR_RE.findall(line), *_DECLARED_RE.findall(line)):
+            names.update(_TARGET_RE.findall(targets))
+    return frozenset(names)
 
 
 def _bound_targets(target: ast.expr) -> Iterable[str]:

@@ -2690,6 +2690,20 @@ def test_a_name_an_unparsable_file_spells_still_fails_under_a_closed_module(tmp_
     assert [(f.text, f.status) for f in report.findings() if f.kind == "symbol"] == [("models.OrderService", "missing")]
 
 
+@pytest.mark.parametrize(
+    "binding",
+    ["a, Gizmo = 1, 2", "A = Gizmo = 1", "x = 1; Gizmo = 2", "type Gizmo = int", "for (i, *Gizmo) in []: pass"],
+)
+def test_a_qualifier_an_unparsable_file_binds_anywhere_on_a_line_may_have_the_attribute(
+    tmp_path: Path, binding: str
+) -> None:
+    files = {"t.py": f"{binding}\n{{% x %}}\n"}
+    report = _broken_report(tmp_path, "`Gizmo.OtherThing`\n", files, cfg=doc_config(layout=""))
+    assert _statuses(report) == {
+        "Gizmo.OtherThing": ("not_checked", "t.py could not be parsed, so whether it defines Gizmo is not known")
+    }
+
+
 def test_a_qualifier_an_unparsable_file_only_uses_does_not_hide_a_missing_name(tmp_path: Path) -> None:
     files = {
         "app/models.py": "import os\n\nclass Order:\n    def total(self):\n        return os.getcwd()\n",
