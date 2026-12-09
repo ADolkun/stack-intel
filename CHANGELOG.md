@@ -6,6 +6,10 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+### Added
+
+- Five commands answer as the tools of the same names, for an agent that reads `AGENTS.md` without the MCP server: `route-match`, `route-unmatched`, `di-deps`, `di-reverse` and `symbol-resolve`. Each prints its tool's reply for the same arguments, text or `--json`, and exits 2 for an error body. Their options are the tool's arguments by one rule (a required argument is positional, an optional one is `--its-name`, `limit` takes a number or `all`), read from the tool itself, so the two cannot drift apart. A route or DI command builds its model on each run ([commands for the tools](docs/tools.md#commands-for-the-tools)).
+
 ### Fixed
 
 - `doc-sync --check` without a `DOC` no longer fails on an agent card git does not see; one that is there still fails as `stale` when it differs ([doc-sync](docs/commands.md#doc-sync)).
