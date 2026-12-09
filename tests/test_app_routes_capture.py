@@ -2289,6 +2289,25 @@ def test_a_distribution_module_run_from_its_cache_counts_though_its_import_raise
     assert_stale(repo, because=f"{LOCK}: fakefail 1.0 -> 1.1")
 
 
+@pytest.mark.parametrize("where", ["inside", "outside"])
+def test_a_module_run_from_a_pycache_prefix_counts_though_its_import_raised(
+    repo: Path, own_python: Path, tmp_path: Path, where: str
+) -> None:
+    site = site_of(own_python)
+    prefix = site / "pycache-prefix" if where == "inside" else tmp_path / "pycache-prefix"
+    install(site, "fakefail", "1.0", {"fakefail/__init__.py": "raise ImportError('not on this machine')\n"})
+    environment = {**os.environ, "PYTHONPYCACHEPREFIX": str(prefix)}
+    subprocess.run([str(own_python), "-m", "compileall", "-q", str(site / "fakefail")], check=True, env=environment)
+    config = repo / ".stack-intel" / "config.toml"
+    text = config.read_text(encoding="utf-8").replace('"1" }', f'"1", PYTHONPYCACHEPREFIX = "{prefix}" }}')
+    config.write_text(text, encoding="utf-8")
+    relock(repo)
+    with_server(repo, OPTIONAL_FAKEFAIL + SERVER)
+    assert "fakefail" in counted(repo)
+    relock(repo, fakefail=registry_entry("fakefail", "1.1"))
+    assert_stale(repo, because=f"{LOCK}: fakefail 1.0 -> 1.1")
+
+
 def test_a_distribution_module_that_replaces_itself_counts(repo: Path, own_python: Path) -> None:
     site = site_of(own_python)
     module = "import sys\nimport types\n\nsys.modules[__name__] = types.SimpleNamespace()\n"
@@ -2360,6 +2379,18 @@ def test_a_lock_rewritten_while_it_is_read_is_kept_under_the_bytes_parsed(
     assert app_routes.load(repo, backend, tree).stale is None
     relock(repo, fakehost=registry_entry("fakehost", "2.0.1"))
     assert "fakehost 2.0.0 -> 2.0.1" in (app_routes.load(repo, backend, tree).stale or "")
+
+
+def test_the_index_reads_the_lock_by_the_blob_id_it_listed(repo: Path) -> None:
+    committed_capture(repo)
+    index = app_routes.Index(repo)
+    listed = index.ids([LOCK])[LOCK]
+    staged = (repo / LOCK).read_bytes()
+    # Staged again after the index was listed: the id the digest used is the old blob's.
+    relock(repo, fakehost=registry_entry("fakehost", "2.0.1"))
+    test_verify.git(repo, "add", LOCK)
+    assert index.blob(LOCK, listed) == staged
+    assert app_routes.locked(index, LOCK).versions["fakehost"] == (FAKEHOST_VERSION,)
 
 
 def test_a_warm_run_reads_no_byte_of_the_lock(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

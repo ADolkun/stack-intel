@@ -772,8 +772,8 @@ class _Reads:
     listed (``os.listdir`` and ``os.scandir``, which ``glob``, ``os.walk``, ``pathlib`` and
     ``pkgutil.iter_modules`` go through). Each is kept as opened (made absolute) and as its realpath.
     A file inside ``repo_root`` is hashed when first opened, so an edit while the app is imported is
-    seen. The oracle's own files are left out. A ``__pycache__`` file read counts as its source, or as
-    itself when it has none."""
+    seen. The oracle's own files are left out. A bytecode cache read (in ``__pycache__`` or under
+    ``sys.pycache_prefix``) counts as its source, or as itself when it has none."""
 
     # The import system lists sys.path entries to find modules and distributions: the modules it finds
     # are recorded as files, and distribution metadata is what the lock pins.
@@ -843,7 +843,11 @@ class _Reads:
 
     def _add_file(self, path: str) -> None:
         opened = os.path.abspath(path)
-        if opened.endswith(".pyc") and "__pycache__" in Path(opened).parts:
+        prefix = sys.pycache_prefix
+        if opened.endswith(".pyc") and (
+            "__pycache__" in Path(opened).parts
+            or (prefix is not None and Path(opened).is_relative_to(os.path.abspath(prefix)))
+        ):
             # A module run from its cache was read as its source: one whose import raised, or that replaced
             # itself in sys.modules, leaves no other trace. A cache without its source counts as itself.
             try:
