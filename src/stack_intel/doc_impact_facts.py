@@ -92,7 +92,7 @@ class Definition:
 class RemovedCommand:
     """A script, make target or mise task a definition file defined at the base and no longer does
     (``runner``: ``script`` for package.json, ``make`` or ``mise``), or what a cargo or go command
-    may run differently after the change (``cargo``, ``go``, ``go module``: see
+    may run differently after the change (``cargo``, ``go``, ``go main``, ``go module``: see
     ``touched_commands``). ``directory``: where the file is."""
 
     runner: str
@@ -303,7 +303,9 @@ class BaseBlobs:
     def of(self, change: FileChange) -> bytes | None:
         if change.status == "A":
             return None
-        path = change.old_path or change.path
+        return self.at(change.old_path or change.path)
+
+    def at(self, path: str) -> bytes | None:
         if path not in self._blobs:
             self._blobs[path] = git_history.show(self._repo_root, self._base, path)
         return self._blobs[path]
@@ -469,6 +471,7 @@ def _definition_names(name: str, data: bytes) -> tuple[frozenset[tuple[str, str]
 
 # A target file by its place: `src/bin/x.rs`, `src/bin/x/main.rs`, `examples/x.rs`, `examples/x/main.rs`.
 _CARGO_TARGET_RE = re.compile(r"(?:.*/)?(?:src/bin|examples)/(?P<name>[^/]+?)(?:\.rs|/.*\.rs)")
+_GO_PACKAGE_RE = re.compile(rb"^package\s+(\w+)", re.MULTILINE)
 
 
 def touches_cargo_or_go(path: str) -> bool:
@@ -479,46 +482,172 @@ def touches_cargo_or_go(path: str) -> bool:
     return is_cargo_file(path) or is_go_file(path) or path.endswith((".rs", ".go"))
 
 
-def _cargo_names(rel: str, data: bytes | None) -> set[str]:
-    """The package, target and alias names a ``Cargo.toml`` or ``.cargo`` config declares."""
-    from stack_intel.cargo_manifest import CargoConfig, Manifest, cargo_file_from_bytes
+def _toml(rel: str, data: bytes | None) -> dict[str, Any]:
+    from stack_intel.definition_files import toml_from_bytes
 
-    found = cargo_file_from_bytes(rel, data) if data is not None else None
-    if isinstance(found, Manifest):
-        return {*([found.name] if found.name else []), *found.bins.names, *found.examples.names}
-    if isinstance(found, CargoConfig):
-        return set(found.aliases)
-    return set()
+    parsed = toml_from_bytes(rel, data) if data is not None else None
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _declarations(rel: str, data: bytes | None) -> dict[tuple[str, str], Any]:
+    """What a ``Cargo.toml`` or ``.cargo`` config declares, keyed by (kind, name): each target with its
+    ``path``, the package's name, each alias with its expansion, and the workspace's ``members``,
+    ``exclude`` and ``default-members`` patterns."""
+    table = _toml(rel, data)
+    out: dict[tuple[str, str], Any] = {}
+    if posixpath.basename(rel) != "Cargo.toml":
+        aliases = table.get("alias")
+        for name, words in (aliases if isinstance(aliases, dict) else {}).items():
+            out["alias", name] = words
+        return out
+    package = table.get("package")
+    if isinstance(package, dict) and isinstance(package.get("name"), str):
+        out["package", package["name"]] = None
+    for kind in ("bin", "example"):
+        entries = table.get(kind)
+        for entry in entries if isinstance(entries, list) else ():
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+                out[kind, entry["name"]] = entry.get("path")
+    workspace = table.get("workspace")
+    for key in ("members", "exclude", "default-members"):
+        patterns = workspace.get(key) if isinstance(workspace, dict) else None
+        for pattern in patterns if isinstance(patterns, list) else ():
+            if isinstance(pattern, str):
+                out["member", pattern] = None
+    return out
+
+
+class _CargoTouched:
+    """The cargo names a change touches, read from both sides of each changed file."""
+
+    def __init__(self, repo_root: Path, blobs: BaseBlobs) -> None:
+        self.repo_root = repo_root
+        self.blobs = blobs
+        self.names: dict[str, str] = {}
+
+    def add(self, name: str, path: str) -> None:
+        self.names.setdefault(name, path)
+
+    def manifest(self, rel: str, before: bytes | None, after: bytes | None) -> None:
+        old, new = _declarations(rel, before), _declarations(rel, after)
+        for kind, name in {key for key in old.keys() | new.keys() if old.get(key, ...) != new.get(key, ...)}:
+            if kind == "member":
+                for package in self._packages_at(posixpath.dirname(rel), name):
+                    self.add(package, rel)
+            else:
+                self.add(name, rel)
+
+    def target_file(self, rel: str) -> None:
+        """An added or deleted ``.rs`` file: the target its place makes, the package's own bin for
+        ``src/main.rs``, and any target a manifest above it declares at its path."""
+        if (found := _CARGO_TARGET_RE.fullmatch(rel)) is not None:
+            self.add(found["name"], rel)
+        directory = posixpath.dirname(rel)
+        while True:
+            manifest = posixpath.join(directory, "Cargo.toml")
+            declared = {**_declarations(manifest, self.blobs.at(manifest)), **self._now(manifest)}
+            if declared:
+                for (kind, name), path in declared.items():
+                    at = posixpath.normpath(posixpath.join(directory, path)) if isinstance(path, str) else None
+                    if (kind in ("bin", "example") and at == rel) or (
+                        kind == "package" and rel == posixpath.join(directory, "src/main.rs")
+                    ):
+                        self.add(name, rel)
+                return
+            if not directory:
+                return
+            directory = posixpath.dirname(directory)
+
+    def aliases(self) -> None:
+        """Every alias whose expansion names a touched target or package."""
+        if not self.names:
+            return
+        code, out = git_history.git_bytes(
+            self.repo_root,
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ":(glob)**/.cargo/config",
+            ":(glob)**/.cargo/config.toml",
+        )
+        if code != 0:
+            return
+        for item in out.split(b"\0"):
+            rel = item.decode("utf-8", "surrogateescape")
+            if not rel:
+                continue
+            for (_, alias), words in _declarations(rel, _read_or_none(self.repo_root / rel)).items():
+                split = words.split() if isinstance(words, str) else words if isinstance(words, list) else []
+                named = {part for word in split if isinstance(word, str) for part in word.split("=")}
+                if named & self.names.keys():
+                    self.add(alias, rel)
+
+    def _now(self, rel: str) -> dict[tuple[str, str], Any]:
+        return _declarations(rel, _read_or_none(self.repo_root / rel))
+
+    def _packages_at(self, root: str, pattern: str) -> set[str]:
+        """The package names of the member directories ``pattern`` matches, in the work tree or at the base."""
+        names: set[str] = set()
+        literal = not any(ch in pattern for ch in "*?[")
+        directories = (
+            [posixpath.normpath(posixpath.join(root, pattern))]
+            if literal
+            else [
+                posixpath.relpath(str(path.parent), self.repo_root)
+                for path in (self.repo_root / root).glob(f"{pattern}/Cargo.toml")
+            ]
+        )
+        for directory in directories:
+            manifest = posixpath.join(directory, "Cargo.toml")
+            for kind, name in {**_declarations(manifest, self.blobs.at(manifest)), **self._now(manifest)}:
+                if kind == "package":
+                    names.add(name)
+        return names
 
 
 def touched_commands(repo_root: Path, blobs: BaseBlobs, changes: Iterable[FileChange]) -> list[RemovedCommand]:
-    """What a cargo or go command may run differently after the change, as ``RemovedCommand``
-    rows: ``cargo`` with each package, target or alias name a changed ``Cargo.toml``, ``.cargo``
-    config or target file names (before or after), ``go`` with the directory of each changed ``.go``
-    file, and ``go module`` with the directory of a changed ``go.mod`` or ``go.work``. Nothing is
-    proven: a doc mention that names one is listed, never failed."""
-    from stack_intel.cargo_manifest import CARGO_MANIFEST, is_cargo_file
+    """What a cargo or go command may run differently after the change, as ``RemovedCommand`` rows:
+    ``cargo`` with each package, target or alias name whose declaration changed (a target added,
+    removed, renamed or moved to another ``path``, a package renamed, a ``members``, ``exclude`` or
+    ``default-members`` entry, an alias, and an alias whose expansion names one of those), or that a
+    target file added or deleted makes; ``go`` with the directory of an added or deleted ``.go`` file,
+    or of one whose package clause changes to or from ``main`` (``go main``); and ``go module`` with
+    the directory of a changed ``go.mod`` or ``go.work``. Nothing is proven: a doc mention that names
+    one is listed, never failed."""
+    from stack_intel.cargo_manifest import is_cargo_file
     from stack_intel.go_modules import is_go_file
 
+    cargo = _CargoTouched(repo_root, blobs)
     out: dict[tuple[str, str], str] = {}
     for change in changes:
+        old_path = change.old_path or change.path
+        gone = (old_path,) if change.status in ("D", "R") else ()
+        added = (change.path,) if change.status in ("A", "R") else ()
         for path in dict.fromkeys(change.paths):
             if is_go_file(path):
                 out.setdefault(("go module", posixpath.dirname(path)), path)
             elif path.endswith(".go"):
-                out.setdefault(("go", posixpath.dirname(path)), path)
+                if path in gone or path in added:
+                    out.setdefault(("go", posixpath.dirname(path)), path)
+                elif _go_main(blobs.of(change)) != _go_main(_read_or_none(repo_root / path)):
+                    out.setdefault(("go main", posixpath.dirname(path)), path)
             elif is_cargo_file(path):
-                now = None if path != change.path or change.status == "D" else _read_or_none(repo_root / path)
-                old = blobs.of(change) if path == (change.old_path or change.path) else None
-                for name in _cargo_names(path, old) | _cargo_names(path, now):
-                    out.setdefault(("cargo", name), path)
-            elif (target := _CARGO_TARGET_RE.fullmatch(path)) is not None:
-                out.setdefault(("cargo", target["name"]), path)
-            elif path.endswith("src/main.rs"):
-                manifest = posixpath.join(posixpath.dirname(posixpath.dirname(path)), CARGO_MANIFEST)
-                for name in _cargo_names(manifest, _read_or_none(repo_root / manifest)):
-                    out.setdefault(("cargo", name), path)
+                before = blobs.of(change) if path == old_path and change.status != "A" else None
+                after = None if path in gone else _read_or_none(repo_root / path)
+                cargo.manifest(path, before, after)
+            elif path.endswith(".rs") and (path in gone or path in added):
+                cargo.target_file(path)
+    cargo.aliases()
+    out.update({("cargo", name): path for name, path in cargo.names.items()})
     return [RemovedCommand(runner, name, path) for (runner, name), path in sorted(out.items())]
+
+
+def _go_main(data: bytes | None) -> bool:
+    found = _GO_PACKAGE_RE.search(data) if data is not None else None
+    return found is not None and found[1] == b"main"
 
 
 def _read_or_none(path: Path) -> bytes | None:

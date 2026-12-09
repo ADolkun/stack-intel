@@ -416,13 +416,31 @@ def test_a_placeholder_the_shell_splits_is_skipped(text: str) -> None:
     assert (mention.name, mention.verdict) == ("name>" if "name" in text else "b>", "skipped")
 
 
+REDIRECT_REPO = {
+    "Makefile": "a:\n\ttrue\nbuild:\n\ttrue\n",
+    "mise.toml": '[tasks.lint]\nrun = "true"\n',
+    "package.json": '{"name": "web", "scripts": {"dev": "true"}}\n',
+}
+
+
 @pytest.mark.parametrize(
-    ("text", "name"),
-    [("make gone>log.txt", "gone>log.txt"), ("npm run gone>out.txt", "gone>out.txt"), ("make gone 2>err", "gone")],
+    ("text", "verdicts"),
+    [
+        ("make gone<b", [("gone", "missing")]),
+        ("make gone<in.txt build", [("gone", "missing"), ("build", "ok")]),
+        ("mise run gone<x", [("gone", "missing")]),
+        ("make a<b", [("a", "ok")]),
+        ("make <target>", [("<target>", "skipped")]),
+        ("make <target name>", [("name>", "skipped")]),
+        ("make gone>log.txt", [("gone", "missing")]),
+        ("npm run gone 2>err", [("gone", "missing")]),
+    ],
 )
-def test_an_attached_redirect_is_read_as_on_main(text: str, name: str) -> None:
-    (mention,) = command_mentions(text)
-    assert (mention.name, mention.verdict) == (name, "check")
+def test_a_redirect_attached_to_a_name_is_split_off_as_the_shell_does(
+    tmp_path: Path, text: str, verdicts: list[tuple[str, str]]
+) -> None:
+    refs = _commands(_report(tmp_path, {**REDIRECT_REPO, "README.md": f"`{text}`\n"}), "README.md")
+    assert [(mention.name, ref.status) for ref, mention in zip(refs, command_mentions(text), strict=True)] == verdicts
 
 
 @pytest.mark.parametrize(

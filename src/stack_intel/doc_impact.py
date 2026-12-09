@@ -212,6 +212,9 @@ class Relevance:
             or self.is_code(change.path)
             or is_definition_file(change.path)
             or change.path == self._captured_lock
+            # A package clause can turn a go directory into a command or out of one.
+            or change.path.endswith(".go")
+            or (change.status == "A" and change.path.endswith(".rs"))
         )
 
 
@@ -594,6 +597,12 @@ class _Cause:
     proof: Callable[[], bool]
 
 
+def _go_subcommand(text: str) -> str | None:
+    from stack_intel.doc_commands import subcommand
+
+    return subcommand("go", text.split()[1:])
+
+
 def _names_dir(written: str, directory: str) -> bool:
     """Whether a go package path as a doc writes it (``./cmd/x``, ``./...``, ``../a/b/...``, ``x.go``)
     may name ``directory``, read from any directory: its path ends that directory, or for a
@@ -941,7 +950,14 @@ class _Classifier:
                 what = f"`{command.name}`"
             elif command.runner == "go module" and mention.runner == "go":
                 what = "the module"
-            elif command.runner == "go" and mention.kind == "path" and _names_dir(mention.name, command.name):
+            elif (
+                (
+                    command.runner == "go"
+                    or (command.runner == "go main" and _go_subcommand(mention.text) in ("run", "build", "install"))
+                )
+                and mention.kind == "path"
+                and _names_dir(mention.name, command.name)
+            ):
                 what = command.name or "the root package"
             else:
                 continue

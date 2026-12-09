@@ -279,7 +279,7 @@ _PRODUCER_WORD_RE = re.compile(
 _COMPILE_ONLY = {"go": frozenset({"build", "test", "vet"})}
 
 
-def _subcommand(head: str, args: Sequence[str]) -> str | None:
+def subcommand(head: str, args: Sequence[str]) -> str | None:
     """The subcommand of a cargo or go command: its first word after go's ``-C dir``, cargo's
     ``+toolchain`` and the options."""
     index = 0
@@ -355,7 +355,7 @@ class Creations:
             self._download(*_DOWNLOADERS[head], args, operands)
         if head == "cargo" and operands[:1] in (["new"], ["init"], ["generate"]):
             self.cargo_packages = True
-        if _subcommand(head, args) in _COMPILE_ONLY.get(head, ()):
+        if subcommand(head, args) in _COMPILE_ONLY.get(head, ()):
             return
         if head in _BUILDERS or any(_PRODUCER_WORD_RE.fullmatch(word) for word in words[index:]):
             self._anything = True
@@ -380,6 +380,31 @@ class Creations:
                 self.add_path(posixpath.basename(operand.partition("?")[0].rstrip("/")))
 
 
+def _attached_redirect(word: str) -> int:
+    """Where a redirect attached to ``word`` starts (``gone>log.txt``, ``gone<in.txt``): its first
+    unquoted ``<`` or ``>``, or ``len(word)`` for none. A word that ends with ``>`` is kept whole as
+    the end of a ``<placeholder with spaces>`` (``name>``)."""
+    if word.endswith(">"):
+        return len(word)
+    quote: str | None = None
+    index = 0
+    while index < len(word):
+        char = word[index]
+        if quote is not None:
+            if char == quote:
+                quote = None
+            elif char == "\\" and quote == '"':
+                index += 1
+        elif char in "'\"":
+            quote = char
+        elif char == "\\":
+            index += 1
+        elif char in "<>":
+            return index
+        index += 1
+    return len(word)
+
+
 def _commands(line: str, state: _LineState) -> Iterator[_Command]:
     cwd = state.cwd
     stack: list[tuple[str | None, dict[str, str | None]]] = []
@@ -395,8 +420,11 @@ def _commands(line: str, state: _LineState) -> Iterator[_Command]:
                 redirect_target = redirect is not None and redirect.end() == len(word)
                 continue
             if word != "\\":
-                words.append(word)
-                spans.append((item[1], item[2]))
+                at = _attached_redirect(word)
+                words.append(word[:at])
+                spans.append((item[1], item[1] + at))
+                if at < len(word) and (attached := _REDIRECT_RE.match(word, at)) is not None:
+                    redirect_target = attached.end() == len(word)
             continue
         redirect_target = False
         while words and words[0] == "{":
@@ -457,10 +485,9 @@ _WILDCARD_CHARS = "*?[{"
 def _placeholder(name: str) -> bool:
     """A placeholder, or a name the shell expands: any ``$`` form, ANSI-C
     ``$'…'`` and locale ``$"…"`` quoting included, which the reader does not
-    model. A ``<``, or a ``>`` that ends the name, is left of a ``<placeholder
-    with spaces>`` the shell split (``name>``); a redirect attached to a name
-    (``gone>log.txt``) is not."""
-    return is_placeholder_path(name) or "$" in name or "<" in name or name.endswith(">") or name in ("-", "--")
+    model. A name that ends with ``>`` is the end of a ``<placeholder with
+    spaces>`` the shell split (``name>``)."""
+    return is_placeholder_path(name) or "$" in name or name.endswith(">") or name in ("-", "--")
 
 
 def _named(

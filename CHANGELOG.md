@@ -14,11 +14,11 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `Cargo.toml`, `Cargo.lock`, `rust-toolchain(.toml)` and `go.mod`, `go.work`, `go.sum` written bare, and `.rs` and `.go` paths, are path-checked in a repository that tracks code of that language. A manifest name that is not tracked is `not_checked`.
 - The docs check reads the `cargo` and `go` commands a doc runs and confirms what the repository defines: `cargo run --bin`, `--example` and `-p` against the packages cargo searches, cargo aliases of `.cargo/config.toml` expanded and checked, and the relative package paths of `go run`, `build`, `test`, `vet` and `generate`. It never fails one: a name nothing in the repository defines is `unresolved`, since cargo and go may run a generated or ignored target, a package of another repository or one the doc builds first, and the detail says where it looked ([docs check](docs/docs-check.md)).
 - `status` has a `repo` block: the Cargo workspace and Go modules, with their toolchain pins (`rust-toolchain`, `rust-version`, the `go` and `toolchain` lines) ([status](docs/tools.md#status)).
-- `doc-impact` and the hooks count a change to a `Cargo.toml`, `.cargo/config.toml`, a cargo target file, `go.mod`, `go.work` or a `.go` file as a change to a command definition, and list the cargo and go commands of the docs that name the package, target, alias or go directory as `changed`, never `broken`.
+- `doc-impact` and the hooks count changes to `Cargo.toml`, `.cargo/config.toml`, `go.mod`, `go.work` and `.go` files, and added `.rs` files. A cargo or go command is never `broken`; one is `changed` when a target, package, workspace member or alias it names is declared differently after the change (or a target file is added or deleted), when a go directory it names gains or loses a `.go` file or a `main` package clause, or, for go, when a `go.mod` or `go.work` changes. A version, dependency or profile edit lists nothing.
 
 ### Fixed
 
-- A placeholder with spaces that the shell splits (`make <target name>`, `npm run <script name>`) is `skipped`, not a missing `name>`. A redirect attached to a name (`make gone>log.txt`) is read as before.
+- A placeholder the shell splits (`make <target name>`, `npm run <script name>`) is `skipped`, not a missing `name>`: a word that starts with `<` or ends with `>` is part of a placeholder. A redirect attached to a name is split off as the shell does, so `make gone<in.txt` and `make gone>log.txt` check `gone`, and `make a<b` is `ok` when `a` is defined instead of a missing `a<b`.
 
 ## 0.3.0rc2 - 2026-12-08
 
