@@ -38,7 +38,7 @@ mise use -g pypi:stack-intel            # the stack-intel command, managed by mi
 A repository that uses it pins the version in one file, `.stack-intel/requirements.txt`, so every caller runs the same release (or in `mise.toml`; see [With mise](#with-mise)):
 
 ```
-stack-intel==0.3.0
+stack-intel==<version>
 ```
 
 A commit not yet released is pinned by its full SHA instead: `stack-intel @ git+https://github.com/ADolkun/stack-intel@<full commit sha>`. A full SHA is immutable, so `uv` serves later launches from its cache without fetching.
@@ -114,7 +114,7 @@ Environment variables:
 
 ```toml
 [tools]
-"pypi:stack-intel" = "0.3.0"
+"pypi:stack-intel" = "<version>"
 ```
 
 `mise install` installs it. Callers run `mise exec -- stack-intel <command>`, or `stack-intel <command>` in a shell where mise is activated. A commit not yet released is pinned by its full SHA: `"pypi:ADolkun/stack-intel" = "<full commit sha>"`.

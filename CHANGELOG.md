@@ -15,6 +15,7 @@ The first release on PyPI as `stack-intel`, and a release candidate: 0.3.0 follo
 - `doc-check` checks the agent instruction files on every run and ends every finding with its fix; `doc-impact` lists the docs a change touches; `doc-sync` writes generated regions and agent texts.
 - Recipes run the docs checks from git hooks (lefthook), CI and Claude Code hooks.
 - `[backend] source = "capture"` records the route table of an app the static analysis cannot assemble.
+- Breaking for code-intel 0.2.3 users: the rename to stack-intel (below), the docs check `scripts` is `commands`, `status` reports `toolchain.runtime` instead of `toolchain.node`, and routes replies are `schema_version` 3.
 
 ### Added
 
@@ -61,6 +62,7 @@ The first release on PyPI as `stack-intel`, and a release candidate: 0.3.0 follo
 
 ### Changed
 
+- code-intel is renamed stack-intel: the distribution and the command `stack-intel`, the import package `stack_intel`, the config directory `.stack-intel/` and the environment variables `STACK_INTEL_*`. A repository that still has `.code-intel/config.toml` gets an error that says what to rename.
 - The TypeScript the helper is pinned to moves from 7.1.0-beta to 7.1.1-rc. Its compiler is built with Go 1.27.4 and is still affected by [golang/go#81759](https://github.com/golang/go/issues/81759), whose fix is not merged or backported, so the helper keeps sending its `ping` requests.
 - When the change a hook checks is docs alone (docs written or edited, nothing deleted or renamed, no code or definition file changed), the PostToolUse and Stop hooks resolve only what such a change can break: the references on the changed lines, and the links of the changed docs and of the docs that link to them. A PostToolUse checks the change to the edited file, so on a doc it always works this way; a Stop checks the session's whole change. They read the symbol index only when a changed line names a symbol, and the routes only when one names a route, so the hook after a doc edit is faster, most when the changed lines name neither: on a large app it takes 0.23 s instead of 0.60 s when the changed lines name no symbol, and about 0.53 s instead of 0.66 s when one names an existing symbol, and its peak memory falls from about 110 MB to 40 MB. The reply is the same (see [Claude Code hooks](docs/agents.md#claude-code-hooks)).
 - `doc-check --files`, `doc-sync`, `doc-impact` and the hooks skip the search for [removal hints](docs/docs-check.md#removed-names): a hint goes in the detail or the fix of a reference that passes, and these commands print no detail or fix of a passing reference. `doc-impact` and the hooks read the symbol index only when a doc the change touches names a symbol or the change removed a definition; before, they always read it. On a large app, `doc-check --files` on the largest doc takes 0.49 s instead of 0.56 s.
