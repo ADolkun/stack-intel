@@ -852,6 +852,38 @@ def test_an_app_that_cannot_be_resolved_is_a_diagnostic(tmp_path: Path) -> None:
     assert model.routes == ()
     assert [(d.kind, d.step) for d in model.diagnostics] == [("unresolved_app", "resolve app")]
     assert model.diagnostics[0].message.startswith("pkg.main:app: could not resolve the app")
+    assert model.diagnostics[0].fix is None
+
+
+FACTORY = """\
+from fastapi import FastAPI
+
+
+def create_app():
+    app = FastAPI()
+
+    @app.get("/ok")
+    def ok(): ...
+
+    return app
+"""
+
+
+def test_a_factory_app_names_the_configurations_that_give_routes(tmp_path: Path) -> None:
+    model = build(tmp_path, {"pkg/main.py": FACTORY}, app="pkg.main:create_app()")
+    assert model.routes == ()
+    [diagnostic] = model.diagnostics
+    assert diagnostic.kind == "unresolved_app"
+    assert diagnostic.fix == (
+        'bind the factory\'s app at module level (app = create_app()) and set app = "pkg.main:app" (or the module '
+        'that binds it), or set source = "capture" in [backend] with a [backend.capture] table'
+    )
+
+
+def test_a_factory_bound_at_module_level_resolves_as_the_fix_says(tmp_path: Path) -> None:
+    model = build(tmp_path, {"pkg/main.py": FACTORY + "\n\napp = create_app()\n"}, app="pkg.main:app")
+    assert [r.path for r in model.routes] == ["/ok"]
+    assert model.diagnostics == ()
 
 
 # ── Prefilter and cache ──────────────────────────────────────────────────

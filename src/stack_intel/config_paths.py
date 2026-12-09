@@ -13,7 +13,7 @@ import posixpath
 from collections.abc import Iterator
 from pathlib import Path
 
-from stack_intel.config import Config
+from stack_intel.config import LOCK_FIX, Config
 from stack_intel.repo_files import list_repo_files
 
 DIRECTORY_KEYS = frozenset({"backend.root", "frontend.root", "frontend.pages.public_dir", "agents.skill_dirs"})
@@ -64,3 +64,11 @@ def missing_paths(config: Config, repo_root: Path) -> list[tuple[str, str, str]]
         if problem is not None:
             found.append((key, path, problem))
     return found
+
+
+def missing_keys(config: Config) -> list[tuple[str, str, str]]:
+    """``(key, what needs it, fix)`` for each optional key the rest of the config makes required."""
+    backend = config.backend
+    if backend is not None and backend.source == "capture" and backend.lock is None:
+        return [("backend.lock", 'which source = "capture" needs', LOCK_FIX)]
+    return []

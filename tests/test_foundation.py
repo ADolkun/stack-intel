@@ -631,6 +631,12 @@ def test_limitations_banner_lists_each_with_location() -> None:
     assert lines[2] == lines[1]
 
 
+def test_a_limitation_of_no_file_has_no_location_prefix() -> None:
+    lim = problems.limitation("routes_capture_stale", stage="g", file=None, line=None, message="no table: fix")
+    banner = problems.limitations_banner([lim, lim.as_dict()])
+    assert banner.splitlines()[1:] == ["  • [routes_capture_stale] no table: fix"] * 2
+
+
 @pytest.mark.parametrize(
     "running,minimum,expected",
     [

@@ -28,8 +28,9 @@ Exit codes:
 - 2: the check could not run (interpreter older than the backend's, a git
   failure, a config error, an analyzer error, nothing to check) or the
   report is incomplete (a diagnostic: a file could not be read, decoded or
-  parsed), whether or not there are findings, because an incomplete report
-  can hide findings.
+  parsed; or, for the full check of an app with ``source = "capture"``, the
+  route table is missing or git does not track it), whether or not there are
+  findings, because an incomplete report can hide findings.
 
 No GitHub workflow commands (``::error``) are printed: messages quote doc
 text, which a pull request controls, so every line is ``terminal.printable``.
@@ -42,9 +43,9 @@ import dataclasses
 import os
 import sys
 import traceback
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 from stack_intel import analysis_runtime, doc_presenters, doc_queries, presenters, repo_files
 from stack_intel.analysis_runtime import AnalysisRuntime
@@ -106,6 +107,19 @@ def repo_relative(paths: Sequence[str], repo_root: Path, cwd: Path) -> list[str]
     return list(dict.fromkeys(found))
 
 
+def _absent_route_table(runtime: AnalysisRuntime, result: doc_queries.DocCheck) -> Mapping[str, Any] | None:
+    """The limitation saying a captured app has no route table a checkout of the commit holds. Only the
+    full check fails on it: ``--files`` and the hooks run on uncommitted work, and a stale table stays a
+    limitation because ``capture --check`` gates it in CI."""
+    from stack_intel import app_routes
+
+    backend = runtime.config().backend
+    if backend is None or backend.source != "capture" or backend.capture is None:
+        return None
+    file = backend.capture.file
+    return next((lim for lim in result.limitations if app_routes.is_absent_table(lim, file)), None)
+
+
 def check(
     runtime: AnalysisRuntime,
     out: TextIO,
@@ -161,6 +175,9 @@ def check(
         return EXIT_CANNOT_RUN
 
     result = doc_queries.doc_check(report, agents.findings, config_path=config_path, agent_files=agents.files)
+    absent = None if files is not None else _absent_route_table(runtime, result)
+    if absent is not None:
+        result = dataclasses.replace(result, complete=False)
     if as_json:
         body = doc_presenters.doc_check(result)
         print(presenters.envelope(body, "json", stale=False, analysis=result.analysis), file=out)
@@ -170,6 +187,10 @@ def check(
             print(line, file=out)
         for line in notes:
             print(line, file=err)
+    if absent is not None:
+        fix = absent["fix"]
+        reason = absent["message"].removesuffix(f": {fix}")
+        print(printable(f"{PROG}: INCOMPLETE: {reason}, so no route mention was checked. Fix: {fix}"), file=err)
     print(_summary(result), file=err)
     if not result.complete:
         return EXIT_CANNOT_RUN

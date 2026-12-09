@@ -82,6 +82,23 @@ STAGE = "captured routes"
 FIX = "run stack-intel capture"
 
 
+def missing_fix(capture_file: str) -> str:
+    return f"run stack-intel capture and commit {capture_file}"
+
+
+def untracked_fix(capture_file: str) -> str:
+    return f"run git add {capture_file}"
+
+
+def is_absent_table(limitation: Mapping[str, Any], capture_file: str) -> bool:
+    """Whether ``limitation`` says there is no table a checkout of the commit holds: the capture file is
+    missing, has no table, or git does not track it. A stale table is not absent."""
+    return limitation.get("kind") == problems.ROUTES_CAPTURE_STALE and limitation.get("fix") in (
+        missing_fix(capture_file),
+        untracked_fix(capture_file),
+    )
+
+
 class InputsUnknown(Exception):
     """The digest cannot be computed; the message says why."""
 
@@ -1035,20 +1052,28 @@ def _mount_limitations(table: AppRoutes) -> tuple[Problem, ...]:
     return tuple(found)
 
 
-def read_capture(repo_root: Path, capture: CaptureConfig) -> LibraryCapture | str:
+@dataclass(frozen=True)
+class NoTable:
+    """Why the capture file gives no table, and what makes one."""
+
+    reason: str
+    fix: str
+
+
+def read_capture(repo_root: Path, capture: CaptureConfig) -> LibraryCapture | NoTable:
     """The capture file, or why there is no table to read."""
     from stack_intel import library_capture
 
     try:
         data = library_capture.read(repo_root / capture.file, repo_root)
     except FileNotFoundError:
-        return f"there is no route capture ({capture.file} does not exist)"
+        return NoTable(f"there is no route capture ({capture.file} does not exist)", missing_fix(capture.file))
     except (OSError, UnicodeDecodeError) as exc:
-        return f"the route capture {capture.file} cannot be read ({type(exc).__name__})"
+        return NoTable(f"the route capture {capture.file} cannot be read ({type(exc).__name__})", FIX)
     except CaptureFormatError as exc:
-        return f"the route capture {capture.file} is not valid ({exc})"
+        return NoTable(f"the route capture {capture.file} is not valid ({exc})", FIX)
     if "app_routes" not in data:
-        return f"there is no route capture ({capture.file} has no app_routes)"
+        return NoTable(f"there is no route capture ({capture.file} has no app_routes)", missing_fix(capture.file))
     return data
 
 
@@ -1059,8 +1084,8 @@ def load(repo_root: Path, backend: BackendConfig, tree: Snapshot) -> CapturedApp
     if capture is None:
         return stale(backend, 'source = "capture" needs [backend.capture]')
     data = read_capture(repo_root, capture)
-    if isinstance(data, str):
-        return stale(backend, data)
+    if isinstance(data, NoTable):
+        return stale(backend, data.reason, data.fix)
     table = data["app_routes"]
     if not any((repo_root / candidate).is_file() for candidate in pyvenv_candidates(capture.python)):
         return stale(

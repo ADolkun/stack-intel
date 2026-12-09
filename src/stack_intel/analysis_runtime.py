@@ -2311,7 +2311,11 @@ class AnalysisRuntime:
         captured = self._backend_model("doc_refs", config, key, files.files)
         capture_file = backend.capture.file if backend.capture is not None else ""
         if captured.stale is None and capture_file not in files.tracked:
-            captured = app_routes.stale(backend, f"the route capture {capture_file} is not tracked by git; commit it")
+            captured = app_routes.stale(
+                backend,
+                f"the route capture {capture_file} is not tracked by git",
+                app_routes.untracked_fix(capture_file),
+            )
         return {
             "routes": [dict(route_map.backend_row(route)) for route in captured.routes],
             "unmounted_routes": [],

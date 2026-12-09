@@ -375,10 +375,8 @@ def problems_text(items: Sequence[Mapping]) -> list[str]:
     """One line per diagnostic, naming its file and failed step (it is in the message)."""
     lines = []
     for p in items[:5]:
-        loc = p.get("file") or "?"
-        if p.get("line"):
-            loc = f"{loc}:{p['line']}"
-        lines.append(f"  [{p.get('kind')}] {loc}: {p.get('message')}")
+        fix = f" Fix: {p['fix']}" if p.get("fix") else ""
+        lines.append(f"  [{p.get('kind')}] {problems.location_prefix(p)}{p.get('message')}{fix}")
     if len(items) > 5:
         lines.append(f"  ... and {len(items) - 5} more; see output_format='json'")
     return lines
@@ -1912,7 +1910,7 @@ def _limitation_places(items: Sequence[Mapping], cap: int | None) -> str:
     seen_file = None
     for lim in items[:cap]:
         file, line = lim.get("file"), lim.get("line")
-        places.append(f":{line}" if file and line and file == seen_file else _location(lim) or "?")
+        places.append(f":{line}" if file and line and file == seen_file else _location(lim) or "no file")
         seen_file = file
     if cap is not None and len(items) > cap:
         places.append(f"+{len(items) - cap} more")

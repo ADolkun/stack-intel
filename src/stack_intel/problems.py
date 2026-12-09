@@ -504,12 +504,18 @@ def limitations_banner(limitations: Sequence[ProblemLike], *, total: int | None 
         f"usable but may look more confident than they are:"
     ]
     for lim in limitations:
-        loc = _field(lim, "file") or "?"
-        line = _field(lim, "line")
-        if line:
-            loc = f"{loc}:{line}"
-        lines.append(printable(f"  • [{_field(lim, 'kind') or '?'}] {loc}: {_field(lim, 'message') or ''}"))
+        lines.append(
+            printable(f"  • [{_field(lim, 'kind') or '?'}] {location_prefix(lim)}{_field(lim, 'message') or ''}")
+        )
     return "\n".join(lines)
+
+
+def location_prefix(problem: ProblemLike) -> str:
+    """``file:line: ``, ``file: ``, or nothing for a problem of no file."""
+    file, line = _field(problem, "file"), _field(problem, "line")
+    if not file:
+        return ""
+    return f"{file}:{line}: " if line else f"{file}: "
 
 
 # ── Interpreter floor ─────────────────────────────────────────────────────

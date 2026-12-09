@@ -291,3 +291,19 @@ def test_a_hook_run_keeps_the_route_rows_and_a_fresh_check_builds_no_backend(
         result = run_check(runtime, "docs/api.md")
     assert result.code == 1
     assert checkout.counts.backend_models == 0
+
+
+HELP_COMMANDS = sorted(
+    {(), ("config-check",)}
+    | {tuple(name.split()) for name in cli.COMMANDS}
+    | {(name.split()[0],) for name in cli.COMMANDS if " " in name}
+)
+
+
+@pytest.mark.parametrize("command", HELP_COMMANDS, ids=lambda command: " ".join(command) or "stack-intel")
+def test_help_shows_no_rest_markup(command: tuple[str, ...], capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.main([*command, "--help"])
+    text = capsys.readouterr().out
+    assert text.startswith("usage: stack-intel")
+    assert not re.search(r"``|:(?:func|class|mod|meth|ref):`", text), text

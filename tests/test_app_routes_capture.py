@@ -1623,6 +1623,30 @@ def test_without_capture_the_route_mentions_are_not_checked(repo: Path) -> None:
     assert all("there is no route capture" in (detail or "") for _, detail in verdicts.values())
 
 
+def capture_limitation(repo: Path) -> dict[str, Any]:
+    report = AnalysisRuntime(repo, ConfigFile.locate(repo), []).get_doc_report().report
+    [limitation] = [lim for lim in report.route_limitations if lim["kind"] == "routes_capture_stale"]
+    return limitation
+
+
+def test_each_reason_for_no_table_gives_its_own_fix(repo: Path) -> None:
+    assert capture_limitation(repo)["fix"] == f"run stack-intel capture and commit {CAPTURE_FILE}"
+    assert run_capture(repo)[0] == 0
+    untracked = capture_limitation(repo)
+    assert untracked["fix"] == f"run git add {CAPTURE_FILE}"
+    assert untracked["message"] == f"the route capture {CAPTURE_FILE} is not tracked by git: run git add {CAPTURE_FILE}"
+    test_verify.git(repo, "add", "-A")
+    write(repo, "backend/pkg/api.py", API + "\n")
+    assert capture_limitation(repo)["fix"] == "run stack-intel capture"
+
+
+def test_the_docs_tool_gives_a_missing_table_its_fix(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mcp_server, "runtime", AnalysisRuntime(repo, ConfigFile.locate(repo), []))
+    payload = json.loads(mcp_server.doc_refs(route="GET /api/items", output_format="json"))
+    [limitation] = [lim for lim in payload["analysis_limitations"] if lim["kind"] == "routes_capture_stale"]
+    assert limitation["fix"] == f"run stack-intel capture and commit {CAPTURE_FILE}"
+
+
 # ── Staleness: no route finding from a stale table ──────────────────────
 
 
@@ -2486,6 +2510,57 @@ def test_a_capture_file_git_does_not_track_is_no_table_for_the_docs_check(repo: 
     verdicts = route_verdicts(repo)
     assert {status for status, _ in verdicts.values()} == {"not_checked"}
     assert all("not tracked by git" in (detail or "") for _, detail in verdicts.values())
+
+
+def test_doc_check_is_incomplete_without_a_table_and_says_how_to_make_one(repo: Path) -> None:
+    code, _, err = run_cli("doc-check", "--repo-root", str(repo))
+    assert code == 2
+    assert "[routes_capture_stale] there is no route capture" in err and "?:" not in err
+    assert (
+        f"doc-check: INCOMPLETE: there is no route capture ({CAPTURE_FILE} does not exist), so no route mention "
+        f"was checked. Fix: run stack-intel capture and commit {CAPTURE_FILE}\n"
+    ) in err
+    code, out, _ = run_cli("doc-check", "--repo-root", str(repo), "--json")
+    assert code == 2 and json.loads(out)["complete"] is False
+
+
+def test_doc_check_is_incomplete_while_git_does_not_track_the_table(repo: Path) -> None:
+    assert run_capture(repo)[0] == 0
+    code, _, err = run_cli("doc-check", "--repo-root", str(repo))
+    assert code == 2
+    assert (
+        f"doc-check: INCOMPLETE: the route capture {CAPTURE_FILE} is not tracked by git, so no route mention was "
+        f"checked. Fix: run git add {CAPTURE_FILE}\n"
+    ) in err
+    test_verify.git(repo, "add", CAPTURE_FILE)
+    assert run_cli("doc-check", "--repo-root", str(repo))[0] == 0
+
+
+def test_a_missing_table_leaves_the_checks_of_uncommitted_work_passing(repo: Path) -> None:
+    assert run_cli("doc-check", "--repo-root", str(repo), "--files", str(repo / "docs/guide.md"))[0] == 0
+    assert run_cli("doc-impact", "--repo-root", str(repo))[0] == 0
+
+
+def test_if_stale_says_to_add_a_table_git_does_not_track(repo: Path) -> None:
+    code, out, err = run_capture(repo, "--if-stale")
+    assert code == 0
+    assert f"capture: there is no route capture ({CAPTURE_FILE} does not exist); starting the app" in err
+    assert f"capture: wrote {CAPTURE_FILE}" in out
+    note = f"capture: git does not track {CAPTURE_FILE}, so the docs check in CI has no route table; run git add"
+    assert note in err
+    code, out, err = run_capture(repo, "--if-stale")
+    assert code == 0 and "is up to date" in out and note in err
+    test_verify.git(repo, "add", CAPTURE_FILE)
+    code, out, err = run_capture(repo, "--if-stale")
+    assert code == 0 and "is up to date" in out and err == ""
+
+
+def test_capture_without_a_lock_says_how_to_set_one(repo: Path) -> None:
+    config = repo / ".stack-intel" / "config.toml"
+    config.write_text(CONFIG.replace('lock = "backend/uv.lock"\n', ""), encoding="utf-8")
+    code, _, err = run_capture(repo)
+    assert code == 2
+    assert "Fix: set lock in [backend] to the uv.lock the capture interpreter is synced from" in err
 
 
 def test_doc_check_exits_0_with_a_stale_table(repo: Path) -> None:
