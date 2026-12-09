@@ -3,12 +3,16 @@ the two agent cards and the MCP server instructions."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
+import shlex
 from collections.abc import Mapping
+from pathlib import Path
 
 import pytest
 
-from stack_intel import agent_card, doc_regions
+from stack_intel import agent_card, cli, doc_regions
 from stack_intel.agent_card import (
     CAPABILITIES,
     CARD_MAX_CHARS,
@@ -85,6 +89,8 @@ FLIP_STATES: dict[str, Mapping[str, Mapping[str, Provider]]] = {
     "both-flipped": both_flipped(),
 }
 LAUNCHERS = ("stack-intel", "uv run stack-intel")
+REAL_LAUNCHERS = (*LAUNCHERS, "uv run --project tools/stack-intel --frozen stack-intel")
+CLI = '\n[agents]\ntools = "cli"\n'
 
 
 def content(text: str) -> list[str]:
@@ -448,3 +454,155 @@ def test_doc_refs_is_named_only_where_a_docs_table_exists() -> None:
     assert "doc_refs" not in agent_card.render_instructions(config("frontend-only"))
     assert "doc_refs" in agent_card.tool_names(config("docs-only"))
     assert "doc_refs" in agent_card.tool_names(None)
+
+
+# ── Commands instead of MCP tools ────────────────────────────────────────
+
+# sha256 of each text as 0.3.0rc3 rendered it: shape|launcher|flip state|text.
+MCP_SNAPSHOT: Mapping[str, str] = json.loads((Path(__file__).parent / "agent_texts_mcp.json").read_text())
+
+
+def _texts(cfg, provides: Mapping[str, Mapping[str, Provider]]) -> dict[str, str]:
+    return {
+        "block": agent_card.render_routing(cfg, provides),
+        "session": agent_card.render_card(cfg, "session", provides),
+        "subagent": agent_card.render_card(cfg, "subagent", provides),
+        "instructions": agent_card.render_instructions(cfg, provides),
+    }
+
+
+SNAPSHOT_CASES = sorted({key.rpartition("|")[0] for key in MCP_SNAPSHOT})
+
+
+@pytest.mark.parametrize(
+    ("case", "tools"),
+    [
+        (case, tools)
+        for case in SNAPSHOT_CASES
+        for tools in ("absent", "mcp")
+        if not (case.startswith("none|") and tools == "mcp")
+    ],
+)
+def test_without_the_key_or_with_mcp_every_text_is_the_one_rc3_wrote(case: str, tools: str) -> None:
+    shape, launcher, state = case.split("|")
+    keys = [
+        *([] if launcher == "-" else [f'launcher = "{launcher}"']),
+        *([] if tools == "absent" else ['tools = "mcp"']),
+    ]
+    cfg = (
+        None
+        if shape == "none"
+        else config(shape, "".join(f"{line}\n" for line in ["\n[agents]", *keys]) if keys else "")
+    )
+    for name, text in _texts(cfg, FLIP_STATES[state]).items():
+        assert hashlib.sha256(text.encode()).hexdigest() == MCP_SNAPSHOT[f"{case}|{name}"], name
+
+
+ROUTING_FULL_CLI = """\
+<!-- stack-intel:begin agents -->
+
+## Which tool answers what
+
+- stack-intel runs as `stack-intel <command>`; `--help` after a command lists its options.
+- Which backend handler a frontend call hits, and orphaned routes: `route-match --path <path>`, `route-unmatched`.
+- Which guards a route has, and which routes a dependency guards: `di-deps --path <path>`, `di-reverse <dependency>`.
+- Whether docs and agent files still match the code: `doc-check`.
+- What a change touches in docs and agent files: `doc-impact`.
+- Definitions, references and callers of a Python or TypeScript name in repository files: `symbol-resolve <name>`, `refs <name>`, `refs <name> --callers`. Rename impact, types of expressions, errors while editing, every other language and installed packages: LSP.
+- LSP needs the Claude Code code-intelligence plugins for Python and TypeScript; confirm a no-references answer with `rg`.
+- A known identifier or literal: `rg` with a path.
+
+<!-- stack-intel:end agents -->
+"""
+
+
+def test_the_cli_routing_block_of_a_full_repository() -> None:
+    assert agent_card.render_routing(config("backend-and-frontend", CLI)) == ROUTING_FULL_CLI
+
+
+def test_a_docs_only_cli_block_states_the_launcher_and_names_the_doc_commands_and_rg() -> None:
+    block = agent_card.render_routing(
+        config("docs-only", '\n[agents]\nlauncher = "uv run stack-intel"\ntools = "cli"\n')
+    )
+    assert content(block)[2:-1] == [
+        "- stack-intel runs as `uv run stack-intel <command>`; `--help` after a command lists its options.",
+        "- Whether docs and agent files still match the code: `doc-check`.",
+        "- What a change touches in docs and agent files: `doc-impact`.",
+        "- A known identifier or literal: `rg` with a path.",
+    ]
+
+
+def test_the_cli_cards_state_the_launcher_once_and_name_commands_without_arguments() -> None:
+    cfg = config("backend-and-frontend", '\n[agents]\nlauncher = "uv run stack-intel"\ntools = "cli"\n')
+    session = agent_card.card_text(cfg, "session")
+    assert "- stack-intel runs as `uv run stack-intel <command>`" in session
+    assert "- Route guards, routes a guard covers: `di-deps`, `di-reverse`." in session
+    assert "(Python or TypeScript, repository files): `symbol-resolve`, `refs`. Rename impact" in session
+    subagent = agent_card.card_text(cfg, "subagent")
+    assert subagent.startswith("Use stack-intel, as `uv run stack-intel <command>`:\n- ")
+    for text in (session, subagent):
+        assert text.count("uv run stack-intel") == 1
+        assert "_" not in text and "<path>" not in text
+
+
+@pytest.mark.parametrize("launcher", REAL_LAUNCHERS)
+@pytest.mark.parametrize("state", FLIP_STATES)
+@pytest.mark.parametrize("shape", SHAPES)
+def test_every_cli_text_fits_its_budget(shape: str, state: str, launcher: str) -> None:
+    cfg = config(shape, f'\n[agents]\nlauncher = "{launcher}"\ntools = "cli"\n')
+    provides = FLIP_STATES[state]
+    block = agent_card.render_routing(cfg, provides)
+    assert len(block) <= ROUTING_MAX_CHARS and agent_card.content_lines(block) <= ROUTING_MAX_LINES
+    for form in ("session", "subagent"):
+        assert len(agent_card.card_text(cfg, form, provides)) <= CARD_MAX_CHARS[form], form
+
+
+def questions(text: str, lead: int) -> list[str]:
+    return [line.split(": ", 1)[0] for line in content(text)[lead:]]
+
+
+@pytest.mark.parametrize("state", FLIP_STATES)
+@pytest.mark.parametrize("shape", SHAPES)
+def test_cli_texts_render_the_same_rows_in_the_same_order_and_the_same_instructions(shape: str, state: str) -> None:
+    provides = FLIP_STATES[state]
+    mcp, cli_ = config(shape), config(shape, CLI)
+    assert questions(agent_card.render_routing(cli_, provides), 3) == questions(
+        agent_card.render_routing(mcp, provides), 2
+    )
+    assert questions(agent_card.card_text(cli_, "session", provides), 2) == questions(
+        agent_card.card_text(mcp, "session", provides), 1
+    )
+    assert questions(agent_card.card_text(cli_, "subagent", provides), 1) == questions(
+        agent_card.card_text(mcp, "subagent", provides), 1
+    )
+    assert agent_card.render_instructions(cli_, provides) == agent_card.render_instructions(mcp, provides)
+
+
+PLACEHOLDERS = {"<path>": "/items/{item_id}", "<name>": "get_user", "<dependency>": "get_current_user"}
+
+
+def shown_commands() -> set[str]:
+    """Every command a CLI text names, as it is shown, without the lead line and `rg`."""
+    found: set[str] = set()
+    for shape in SHAPES:
+        for provides in FLIP_STATES.values():
+            cfg = config(shape, CLI)
+            texts = (
+                agent_card.render_routing(cfg, provides).split("\n")[5:],
+                agent_card.card_text(cfg, "session", provides).split("\n")[3:],
+                agent_card.card_text(cfg, "subagent", provides).split("\n")[1:],
+            )
+            found.update(span for lines in texts for line in lines for span in re.findall(r"`([^`]+)`", line))
+    return found - {"rg"}
+
+
+def test_every_command_a_cli_text_names_exists_and_its_shown_arguments_parse() -> None:
+    shown = shown_commands()
+    assert {"route-match --path <path>", "di-reverse <dependency>", "refs <name> --callers", "doc-check"} <= shown
+    for command in sorted(shown):
+        argv = [PLACEHOLDERS.get(word, word) for word in shlex.split(command)]
+        assert argv[0] in cli.COMMANDS, command
+        if len(argv) == 1:
+            continue
+        args = cli.build_parser().parse_args([*argv, "--repo-root", "."])
+        assert args.command == argv[0], command

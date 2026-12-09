@@ -616,6 +616,12 @@ def test_an_empty_agents_table_takes_the_defaults() -> None:
     assert parse(MINIMAL_CONFIG + "\n[agents]\n").agents == config.AgentsConfig((), False, None)
 
 
+@pytest.mark.parametrize("tools", ["mcp", "cli"])
+def test_agents_tools_names_what_the_generated_texts_route_to(tools: config.AgentTools) -> None:
+    assert parse(MINIMAL_CONFIG + "\n[agents]\n").agents == config.AgentsConfig(tools="mcp")
+    assert parse(f'{MINIMAL_CONFIG}\n[agents]\ntools = "{tools}"\n').agents == config.AgentsConfig(tools=tools)
+
+
 def test_agents_skill_dirs_are_normalized() -> None:
     cfg = parse(MINIMAL_CONFIG + '\n[agents]\nskill_dirs = ["skills/", "./more/skills"]\n')
     assert cfg.agents == config.AgentsConfig(("skills", "more/skills"))
@@ -678,8 +684,19 @@ def test_the_removed_agents_keys_say_what_to_do(table: str, expected: str) -> No
         ('skill_dirs = ["../skills"]', "cfg.toml: 'skill_dirs' in [agents] must be a repository-relative path"),
         ('strict = "yes"', "cfg.toml: 'strict' in [agents] must be true or false"),
         ("colour = 1", "cfg.toml: unknown key 'colour' in [agents]"),
+        ('tools = "both"', "cfg.toml: invalid value for 'tools' in [agents]: 'both' is not one of mcp, cli"),
+        ("tools = true", "cfg.toml: invalid value for 'tools' in [agents]: True is not one of mcp, cli"),
     ],
-    ids=["conventional-root", "conventional-root-with-slash", "string", "outside", "strict-type", "unknown-key"],
+    ids=[
+        "conventional-root",
+        "conventional-root-with-slash",
+        "string",
+        "outside",
+        "strict-type",
+        "unknown-key",
+        "tools-value",
+        "tools-type",
+    ],
 )
 def test_invalid_agents_values_name_the_key_and_the_file(table: str, expected: str) -> None:
     assert error_of(f"{MINIMAL_CONFIG}\n[agents]\n{table}\n").startswith(expected)
