@@ -19,7 +19,12 @@ Each `not_checked` a change adds costs recall. So a rule is as narrow as its evi
    - Command runners: `tests/command_oracle.py`.
    - FastAPI routes: `tests/test_fastapi_routes_oracle.py`.
    - Done when they agree on every fixture, including the failing ones.
-4. **Suite.** Fixtures all over the test suite hold verdicts, so a verdict change breaks tests far from its rule. Done when the full suite (`docs/development.md`) passes, each failure settled by fixing the rule or by a fixture that still means what its test says, never by loosening an assertion.
+4. **Suite.** Fixtures all over the test suite hold verdicts, so a verdict change breaks tests far from its rule. Done when the full suite (`docs/development.md`) passes. Settle each failure one of three ways:
+   - the rule is wrong: fix it;
+   - the test checks a verdict the change means to move: assert the new verdict;
+   - otherwise: give the test a fixture that still means what it says.
+
+   Loosening an assertion settles nothing.
 5. **Audit.** Run `uv run scripts/audit-verdicts.py --base origin/main --head . --corpus <corpus>` over repositories that exercise the rule. `--head .` checks the working tree: a revision is checked out in a temporary worktree, which misses uncommitted changes. Done when it reports no change toward a finding.
 6. **Exposure.** The audit's `became not_checked` line gives what the change turned `not_checked`, and its share of the references of the kinds it touched. The pull request states both.
 7. **Adversarial review.** A reviewer tries to make the rule report a wrong finding.
