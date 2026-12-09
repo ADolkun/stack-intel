@@ -116,6 +116,8 @@ from stack_intel.doc_rules import (
     RouteMention,
     agent_name,
     bare_route_mention,
+    code_literals,
+    fence_title,
     is_markdown,
     is_shell_fence,
     method_route_mentions,
@@ -724,6 +726,48 @@ def _command_mentions(
                 heading = bisect.bisect_right(heading_lines, line) - 1
                 created.add_program_span(read.text, section_ends[heading] if heading >= 0 else None)
     return found
+
+
+class _Examples:
+    """What marks a doc's command as an example's rather than one the reader runs here: a code
+    block titled with a file the repository does not track (the example file's content), or the
+    same command run from a string or template literal of the doc's other code blocks (``await
+    $`npm run build```, ``run = "npm run build"``), which makes it the example's subject."""
+
+    def __init__(self, doc: str, facts: DocFacts, repo: RepoFiles) -> None:
+        self.doc = doc
+        self.facts = facts
+        self.repo = repo
+        self._run: frozenset[tuple[str, str]] | None = None
+
+    def settle(self, draft: Draft, mention: CommandMention, line: int) -> None:
+        title = self._untracked_title(line)
+        if title is not None:
+            draft.set(
+                "not_checked", f"the block shows {title}, an example file the repository does not track", checked=False
+            )
+        elif (mention.runner, mention.name) in self.run_from_code():
+            draft.set("not_checked", "the doc's code runs it as the subject of an example", checked=False)
+
+    def _untracked_title(self, line: int) -> str | None:
+        fence = next((f for f in self.facts.fences if f.content_line <= line < f.content_line + len(f.lines)), None)
+        title = fence_title(fence.info) if fence is not None else None
+        if title is None:
+            return None
+        written = title.lstrip("/")
+        places = {posixpath.normpath(written), posixpath.normpath(posixpath.join(posixpath.dirname(self.doc), written))}
+        return None if any(self.repo.exists(place) for place in places) else title
+
+    def run_from_code(self) -> frozenset[tuple[str, str]]:
+        if self._run is None:
+            self._run = frozenset(
+                (mention.runner, mention.name)
+                for fence in self.facts.fences
+                if fence.info.split() and not is_shell_fence(fence.info)
+                for literal in code_literals(fence.lines)
+                for mention in command_mentions(literal)
+            )
+        return self._run
 
 
 def _section_ends(headings: Sequence[Heading]) -> tuple[list[int], list[int | None]]:
@@ -1467,8 +1511,15 @@ class _Run:
                 partial(self.local_programs.runners, directory=posixpath.dirname(doc)),
                 prose=not self.prose_commands,
             )
-            drafts = (self._command(doc, mention, line, context) for mention, line, context in found if selected(line))
-            out.extend(draft for draft in drafts if draft is not None)
+            examples = _Examples(doc, facts, self.repo)
+            for mention, line, context in found:
+                if not selected(line):
+                    continue
+                draft = self._command(doc, mention, line, context)
+                if draft is not None and draft.status == "missing":
+                    examples.settle(draft, mention, line)
+                if draft is not None:
+                    out.append(draft)
         return out
 
     def _command(self, doc: str, mention: CommandMention, line: int, context: str) -> Draft | None:

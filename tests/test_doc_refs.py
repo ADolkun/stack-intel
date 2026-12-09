@@ -1542,6 +1542,76 @@ def test_an_unqualified_script_is_looked_up_near_the_doc_and_under_the_frontend_
     )
 
 
+def test_a_script_name_with_a_slash_is_a_name_not_a_path(tmp_path: Path) -> None:
+    manifests = {"package.json": _manifest("test/installation", "test/installation/node")}
+    fence = (
+        "```sh\nnpm run test/installation\nnpm run-script test/installation/node --silent\n"
+        "node --run test/installation\nnpm run test/installation && cat backend/scripts/gone.sh\n```\n"
+    )
+    report = _scripts(tmp_path, fence, manifests)
+    assert {(r.text, r.status) for r in refs(report, kind="command")} == {
+        ("npm run test/installation", "ok"),
+        ("npm run-script test/installation/node --silent", "ok"),
+        ("node --run test/installation", "ok"),
+    }
+    assert [(r.text, r.status) for r in refs(report, kind="path")] == [("backend/scripts/gone.sh", "missing")]
+
+
+def test_a_block_titled_with_an_untracked_file_shows_an_examples_commands(tmp_path: Path) -> None:
+    markdown = """\
+        ```sh [mise-tasks/build]
+        npm run deploy
+        ```
+
+        ```bash title="scripts/release.sh"
+        npm run deploy
+        ```
+
+        ```sh [npm]
+        npm run deploy
+        ```
+
+        ```sh [frontend/package.json]
+        npm run deploy
+        ```
+        """
+    assert [(r.line, r.status, r.detail) for r in refs(_scripts(tmp_path, markdown), kind="command")] == [
+        (2, "not_checked", "the block shows mise-tasks/build, an example file the repository does not track"),
+        (6, "not_checked", "the block shows scripts/release.sh, an example file the repository does not track"),
+        (10, "missing", "frontend/package.json defines no script 'deploy'"),
+        (14, "missing", "frontend/package.json defines no script 'deploy'"),
+    ]
+
+
+def test_a_command_the_docs_code_also_runs_is_the_subject_of_an_example(tmp_path: Path) -> None:
+    markdown = """\
+        ```sh
+        # Bash
+        npm run deploy --flag
+        npm run gone
+        ```
+
+        ```js
+        // Execa
+        await $`npm run deploy
+        \t--flag`;
+        ```
+
+        Then `node --run dev` runs, and `npm run other`.
+
+        ```toml
+        [tasks.dev]
+        run = "node --run dev"
+        ```
+        """
+    assert [(r.text, r.status) for r in refs(_scripts(tmp_path, markdown), kind="command")] == [
+        ("npm run deploy --flag", "not_checked"),
+        ("npm run gone", "missing"),
+        ("node --run dev", "not_checked"),
+        ("npm run other", "missing"),
+    ]
+
+
 def test_the_doc_directory_package_json_counts_for_an_unqualified_script(tmp_path: Path) -> None:
     manifests = {**FRONTEND_MANIFEST, "docs/package.json": _manifest("docs:serve")}
     assert _script_results(_scripts(tmp_path, "`npm run docs:serve`", manifests)) == [("npm run docs:serve", "ok")]
