@@ -220,9 +220,6 @@ CARGO_COMMANDS: tuple[str, ...] = (
     "cargo run -p app@0.1.0",
     "cargo run -p shared",
     "cargo run --package=xtask -- hello",
-    "cargo build -p shared",
-    "cargo build -p serde",
-    "cargo test -p ghost",
     "cargo xtask hello",
     "cargo seed",
     "cargo again",
@@ -240,6 +237,10 @@ CARGO_COMMANDS: tuple[str, ...] = (
     "CARGO_TARGET_DIR=out cargo run --bin gone",
     "(cd crates/worker && cargo run --bin worker)",
     "(cd crates/worker && cargo run --bin app-admin)",
+    # Last: `build` is a producer word, after which a missing name may have been made.
+    "cargo build -p shared",
+    "cargo build -p serde",
+    "cargo test -p ghost",
 )
 GO_COMMANDS: tuple[str, ...] = (
     "go run ./cmd/server",

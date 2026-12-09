@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import posixpath
 import re
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
@@ -47,16 +47,22 @@ class Targets:
 
 @dataclass(frozen=True)
 class WorkspaceTable:
+    """``[workspace]``. ``dependencies``: the ``[workspace.dependencies]`` with a
+    ``path`` (name → path), which a member takes with ``workspace = true``."""
+
     members: tuple[str, ...]
     exclude: tuple[str, ...]
     default_members: tuple[str, ...] | None
     rust_version: str | None
+    dependencies: Mapping[str, str] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
 class Manifest:
     """One ``Cargo.toml``. ``edition`` is None when the manifest inherits it or
-    sets none (cargo's 2015). ``workspace_path`` is ``package.workspace``."""
+    sets none (cargo's 2015). ``workspace_path`` is ``package.workspace``.
+    ``inherited_dependencies``: the dependencies it takes from the workspace
+    (``workspace = true``)."""
 
     name: str | None
     edition: str | None
@@ -66,6 +72,7 @@ class Manifest:
     workspace_path: str | None
     workspace: WorkspaceTable | None
     rust_version: str | None
+    inherited_dependencies: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -144,7 +151,8 @@ def _targets(entries: Any, auto: Any) -> Targets:
     )
 
 
-def _path_dependencies(table: Mapping[str, Any]) -> list[str]:
+def _dependencies(table: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """Every ``(key, entry)`` of the dependency tables, the per-target ones included, that is a table."""
     tables = [table.get(name) for name in _DEPENDENCY_TABLES]
     targets = table.get("target")
     if isinstance(targets, dict):
@@ -155,11 +163,7 @@ def _path_dependencies(table: Mapping[str, Any]) -> list[str]:
             for name in _DEPENDENCY_TABLES
         ]
     return [
-        path
-        for deps in tables
-        if isinstance(deps, dict)
-        for dep in deps.values()
-        if isinstance(dep, dict) and isinstance(path := dep.get("path"), str)
+        (key, dep) for deps in tables if isinstance(deps, dict) for key, dep in deps.items() if isinstance(dep, dict)
     ]
 
 
@@ -171,21 +175,31 @@ def _manifest(parsed: Mapping[str, Any]) -> Manifest:
     if isinstance(workspace, dict):
         shared = workspace.get("package")
         default = workspace.get("default-members")
+        shared_dependencies = workspace.get("dependencies")
         table = WorkspaceTable(
             _strings(workspace.get("members")),
             _strings(workspace.get("exclude")),
             _strings(default) if isinstance(default, list) else None,
             _string(shared.get("rust-version")) if isinstance(shared, dict) else None,
+            MappingProxyType(
+                {
+                    key: path
+                    for key, dep in (shared_dependencies.items() if isinstance(shared_dependencies, dict) else ())
+                    if isinstance(dep, dict) and isinstance(path := dep.get("path"), str)
+                }
+            ),
         )
+    dependencies = _dependencies(parsed)
     return Manifest(
         name=_string(package.get("name")) if parsed.get("package") is not None else None,
         edition=_string(package.get("edition")),
         bins=_targets(parsed.get("bin"), package.get("autobins")),
         examples=_targets(parsed.get("example"), package.get("autoexamples")),
-        path_dependencies=tuple(_path_dependencies(parsed)),
+        path_dependencies=tuple(path for _, dep in dependencies if isinstance(path := dep.get("path"), str)),
         workspace_path=_string(package.get("workspace")),
         workspace=table,
         rust_version=_string(package.get("rust-version")),
+        inherited_dependencies=tuple(key for key, dep in dependencies if dep.get("workspace") is True),
     )
 
 
@@ -236,17 +250,29 @@ class Alias:
 
 
 class CargoProject:
-    """A repository's tracked Cargo files, read through ``read``, resolved the
-    way cargo does from a working directory. A method returns a reason string
-    where cargo's answer depends on something this reading cannot settle."""
+    """A repository's Cargo files (``files``: the git-visible ones, untracked
+    included), read through ``read``, resolved the way cargo does from a
+    working directory. A method returns a reason string where cargo's answer
+    depends on something this reading cannot settle: a member in a submodule
+    that is not checked out (``unseen``), or a listed file that ``is_link``
+    says is a symbolic link, where cargo may find a directory the listing does
+    not show."""
 
-    def __init__(self, tracked: Collection[str], read: CargoReader) -> None:
+    def __init__(
+        self,
+        files: Collection[str],
+        read: CargoReader,
+        unseen: Collection[str] = (),
+        is_link: Callable[[str], bool] = lambda _: False,
+    ) -> None:
         self._read = read
-        self._tracked = frozenset(tracked)
+        self._files = frozenset(files)
+        self._unseen = frozenset(unseen)
+        self._is_link = is_link
         self.manifests: dict[str, str] = {}
         self.configs: dict[str, str] = {}
         self.toolchains: dict[str, str] = {}
-        for rel in sorted(self._tracked):
+        for rel in sorted(rel for rel in self._files if is_cargo_file(rel)):
             directory, name = posixpath.split(rel)
             if name == CARGO_MANIFEST:
                 self.manifests[directory] = rel
@@ -257,8 +283,24 @@ class CargoProject:
                 self.configs.setdefault(posixpath.dirname(directory), rel)
         self._workspaces: dict[str, Workspace | str] = {}
         self._members: dict[str, tuple[str, ...] | str] = {}
+        self._manifests: dict[str, Manifest | str] = {}
+        self._packages: dict[str, Package | str] = {}
+        self._all: list[Package] | str | None = None
+        self._anywhere: dict[tuple[str, str], str | None] = {}
+        self._listing: _Listing | None = None
+
+    @property
+    def _listed(self) -> _Listing:
+        if self._listing is None:
+            self._listing = _Listing(self._files, self._unseen, self._is_link)
+        return self._listing
 
     def manifest(self, directory: str) -> Manifest | str:
+        if directory not in self._manifests:
+            self._manifests[directory] = self._manifest(directory)
+        return self._manifests[directory]
+
+    def _manifest(self, directory: str) -> Manifest | str:
         found = self._read(self.manifests[directory])
         if isinstance(found, Unreadable):
             return found.reason
@@ -269,15 +311,21 @@ class CargoProject:
         return next((d for d in (cwd, *_parents(cwd)) if d in self.manifests), None)
 
     def package(self, directory: str) -> Package | str:
+        if directory not in self._packages:
+            self._packages[directory] = self._package(directory)
+        return self._packages[directory]
+
+    def _package(self, directory: str) -> Package | str:
         manifest = self.manifest(directory)
         if isinstance(manifest, str):
             return manifest
         if manifest.name is None:
             return f"{self.manifests[directory]} declares no package name"
-        bins = _auto_targets(self._tracked, directory, "src/bin")
-        if posixpath.join(directory, "src/main.rs") in self._tracked:
+        listed = self._listed
+        bins = listed.targets(directory, "src/bin")
+        if bins is not None and listed.has_file(posixpath.join(directory, "src/main.rs")):
             bins["src/main.rs"] = manifest.name
-        examples = _auto_targets(self._tracked, directory, "examples")
+        examples = listed.targets(directory, "examples")
         sure_bins, possible_bins = _target_names(manifest.bins, bins, manifest.edition)
         sure_examples, possible_examples = _target_names(manifest.examples, examples, manifest.edition)
         return Package(
@@ -292,6 +340,11 @@ class CargoProject:
 
     def packages(self) -> list[Package] | str:
         """Every package of the repository, or why one cannot be read."""
+        if self._all is None:
+            self._all = self._every_package()
+        return self._all
+
+    def _every_package(self) -> list[Package] | str:
         out: list[Package] = []
         for directory in sorted(self.manifests):
             manifest = self.manifest(directory)
@@ -303,6 +356,47 @@ class CargoProject:
                     return found
                 out.append(found)
         return out
+
+    def target_anywhere(self, kind: str, name: str) -> str | None:
+        """Why the ``kind`` (bin or example) ``name`` may exist after all: a package of the repository
+        defines it, or may."""
+        if (kind, name) not in self._anywhere:
+            self._anywhere[kind, name] = self._target_anywhere(kind, name)
+        return self._anywhere[kind, name]
+
+    def _target_anywhere(self, kind: str, name: str) -> str | None:
+        packages = self.packages()
+        if isinstance(packages, str):
+            return packages
+        for package in packages:
+            possible = package.possible_bins if kind == "bin" else package.possible_examples
+            if possible is None:
+                return (
+                    f"{package.manifest} may define {kind} targets the docs check cannot name: "
+                    "one without a name, or one behind a link or in a submodule"
+                )
+            if name in possible:
+                return f"{package.manifest} defines the {kind} {name!r}, which cargo run does not search from here"
+        return None
+
+    def target_paths(self, package: Package, kind: str, name: str) -> list[str]:
+        """Where cargo would discover the ``kind`` (bin or example) ``name`` of ``package``."""
+        folder = posixpath.join(package.directory, "src/bin" if kind == "bin" else "examples")
+        found = [posixpath.join(folder, f"{name}.rs"), posixpath.join(folder, name, "main.rs")]
+        if kind == "bin" and name == package.name:
+            found.append(posixpath.join(package.directory, "src/main.rs"))
+        return found
+
+    def member_paths(self, root: str, name: str) -> list[str]:
+        """Where a member named ``name`` could be under the workspace's ``members`` patterns."""
+        found = self._read(self.manifests[root])
+        if not isinstance(found, Manifest) or found.workspace is None:
+            return []
+        return [
+            posixpath.join(posixpath.dirname(pattern), name)
+            for entry in found.workspace.members
+            if any(ch in entry for ch in "*?") and not (pattern := _join(root, entry)).startswith(("..", "/"))
+        ]
 
     def workspace(self, directory: str) -> Workspace | str:
         """The workspace of the manifest in ``directory`` (itself alone when it has none)."""
@@ -384,12 +478,14 @@ class CargoProject:
             elif _MEMBER_GLOB_RE.fullmatch(entry.strip("/")) is None or "**" in entry:
                 return f"{rel} lists the members pattern {entry!r}, which the docs check does not expand"
             else:
-                matched = [d for d in self._dirs() if _glob_matches(pattern, d)]
+                matched = self._listed.matching(pattern)
             for directory in matched:
                 if any(_at_or_under(directory, path) for path in excluded):
                     continue
+                if (why := self._unreadable_dir(directory)) is not None:
+                    return f"{rel} lists the member {directory}: {why}"
                 if directory not in self.manifests:
-                    return f"{rel} lists the member {directory or '.'}, which has no tracked Cargo.toml"
+                    return f"{rel} lists the member {directory or '.'}, which has no Cargo.toml"
                 members.add(directory)
         root_manifest = self.manifest(root)
         if isinstance(root_manifest, str):
@@ -402,20 +498,37 @@ class CargoProject:
             manifest = self.manifest(directory)
             if isinstance(manifest, str):
                 return manifest
-            for path in manifest.path_dependencies:
-                dependency = _join(directory, path)
+            paths = [_join(directory, path) for path in manifest.path_dependencies]
+            paths += [
+                _join(root, table.dependencies[name])
+                for name in manifest.inherited_dependencies
+                if name in table.dependencies
+            ]
+            for dependency in paths:
                 if dependency in members or not _at_or_under(dependency, root):
                     continue
                 if any(_at_or_under(dependency, path) for path in excluded):
                     continue
+                if (why := self._unreadable_dir(dependency)) is not None:
+                    return f"{self.manifests[directory]} depends on {dependency}: {why}"
                 if dependency not in self.manifests:
-                    return f"{self.manifests[directory]} depends on {dependency}, which has no tracked Cargo.toml"
+                    return f"{self.manifests[directory]} depends on {dependency}, which has no Cargo.toml"
                 members.add(dependency)
                 pending.append(dependency)
         return tuple(sorted(members))
 
-    def _dirs(self) -> Iterable[str]:
-        return {parent for rel in self._tracked for parent in _parents(rel)}
+    def _unreadable_dir(self, directory: str) -> str | None:
+        """Why cargo may read a directory the listing does not show: a submodule not checked out, or a link."""
+        listed = self._listed
+        if (unseen := listed.unseen_at(directory)) is not None:
+            return f"the submodule {unseen} is not checked out"
+        if (link := listed.link_at(directory)) is not None:
+            return f"{link} is a link, whose target the docs check does not follow"
+        return None
+
+    def unseen(self, cwd: str) -> str | None:
+        """Why cargo, run from ``cwd``, may read what the listing does not show."""
+        return self._unreadable_dir(cwd) if cwd else None
 
     def default_run(self, cwd: str) -> list[Package] | str | None:
         """The packages ``cargo run --bin`` searches from ``cwd``: the package
@@ -453,9 +566,9 @@ class CargoProject:
         return workspace, names
 
     def locked(self, root: str) -> frozenset[str]:
-        """The package names the workspace's tracked ``Cargo.lock`` lists (none when it has none)."""
+        """The package names the workspace's ``Cargo.lock`` lists (none when it has none)."""
         rel = posixpath.join(root, CARGO_LOCK)
-        found = self._read(rel) if rel in self._tracked else None
+        found = self._read(rel) if rel in self._files else None
         return found.packages if isinstance(found, Lockfile) else frozenset()
 
     def alias(self, cwd: str, name: str) -> Alias | str | None:
@@ -516,37 +629,90 @@ class CargoProject:
         return {"root": root, "members": members, "reason": reason, "pins": self.pins()}
 
 
-def _auto_targets(tracked: Collection[str], package: str, folder: str) -> dict[str, str]:
-    """Path (relative to the package) → name of each target cargo discovers in
-    ``folder``: ``folder/x.rs`` and ``folder/x/main.rs``."""
-    prefix = posixpath.join(package, folder) + "/"
-    out: dict[str, str] = {}
-    for rel in tracked:
-        if not rel.startswith(prefix):
-            continue
-        inner = rel[len(prefix) :]
-        parts = inner.split("/")
-        if len(parts) == 1 and parts[0].endswith(".rs"):
-            out[posixpath.join(folder, inner)] = parts[0][:-3]
-        elif len(parts) == 2 and parts[1] == "main.rs":
-            out[posixpath.join(folder, inner)] = parts[0]
-    return out
+class _Listing:
+    """The repository's files indexed for target discovery: each directory's
+    file names, and the parents of every file."""
+
+    def __init__(self, files: Collection[str], unseen: Collection[str], is_link: Callable[[str], bool]) -> None:
+        self.files = files
+        self.unseen = tuple(unseen)
+        self.is_link = is_link
+        self.by_dir: dict[str, list[str]] = {}
+        for rel in files:
+            directory, name = posixpath.split(rel)
+            self.by_dir.setdefault(directory, []).append(name)
+        self.dirs = {parent for directory in self.by_dir for parent in (directory, *_parents(directory))}
+        self.dirs.update(self.unseen)
+        self.children: dict[str, set[str]] = {}
+        for directory in self.dirs:
+            if directory:
+                parent, name = posixpath.split(directory)
+                self.children.setdefault(parent, set()).add(name)
+
+    def has_file(self, rel: str) -> bool:
+        return rel in self.files
+
+    def link_at(self, directory: str) -> str | None:
+        """The link at ``directory`` or a parent of it, where cargo expects a directory."""
+        return next((d for d in (directory, *_parents(directory)) if d in self.files and self.is_link(d)), None)
+
+    def unseen_at(self, directory: str) -> str | None:
+        return next((sub for sub in self.unseen if _at_or_under(directory, sub)), None)
+
+    def matching(self, pattern: str) -> list[str]:
+        """The directories, and links, whose path ``pattern`` (``*`` and ``?``
+        per segment) matches; cargo skips the other files."""
+        parent = posixpath.dirname(pattern)
+        if any(ch in parent for ch in "*?"):
+            found = {d for d in self.dirs if _glob_matches(pattern, d)}
+            found |= {f for f in self.files if _glob_matches(pattern, f) and self.is_link(f)}
+            return sorted(found)
+        leaf = posixpath.basename(pattern)
+        names = set(self.children.get(parent, ()))
+        names |= {n for n in self.by_dir.get(parent, ()) if self.is_link(posixpath.join(parent, n))}
+        return sorted(posixpath.join(parent, name) for name in names if _segment_matches(leaf, name))
+
+    def targets(self, package: str, folder: str) -> dict[str, str] | None:
+        """Path (relative to the package) → name of each target cargo discovers
+        in ``folder``: ``folder/x.rs`` and ``folder/x/main.rs``. A link there
+        may be a target directory, and is named for it. None when the folder
+        may hold what the listing does not show: it, or a directory above it,
+        is a link, or a submodule not checked out."""
+        path = posixpath.join(package, folder)
+        if self.link_at(path) is not None or self.unseen_at(path) is not None:
+            return None
+        out: dict[str, str] = {}
+        for name in self.by_dir.get(path, ()):
+            if name.endswith(".rs"):
+                out[posixpath.join(folder, name)] = name[:-3]
+            elif self.is_link(posixpath.join(path, name)):
+                out[posixpath.join(folder, name)] = name
+        for name in self.children.get(path, ()):
+            inner = posixpath.join(path, name)
+            if "main.rs" in self.by_dir.get(inner, ()):
+                out[posixpath.join(folder, name, "main.rs")] = name
+            elif self.unseen_at(inner) is not None:
+                return None
+        return out
 
 
 def _target_names(
-    declared: Targets, discovered: Mapping[str, str], edition: str | None
+    declared: Targets, discovered: Mapping[str, str] | None, edition: str | None
 ) -> tuple[frozenset[str], frozenset[str] | None]:
     """The names cargo certainly gives targets of one kind, and every name it
     may give one. Discovery is certain only when ``auto`` is on, or unset in an
     edition after 2015 or without declared targets (2015 turns it off once any
-    is declared); a discovered file a declared target claims by path is that target."""
+    is declared); a discovered file a declared target claims by path is that
+    target. ``discovered`` None: the folder may hold any target."""
+    if discovered is None:
+        return frozenset(declared.names), None
     possible = None if declared.unnamed else frozenset({*declared.names, *discovered.values()})
     auto = declared.auto
     if auto is None:
         auto = (edition is not None and edition != "2015") or not (declared.names or declared.unnamed)
     sure = set(declared.names)
     if auto:
-        sure.update(name for path, name in discovered.items() if path not in declared.paths)
+        sure.update(name for path, name in discovered.items() if path not in declared.paths and path.endswith(".rs"))
     return frozenset(sure), possible
 
 

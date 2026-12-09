@@ -409,12 +409,17 @@ class _Analysis:
         self.limitations: list[dict[str, Any]] = []
 
     def run(self, kind: str) -> ImpactReport:
-        from stack_intel.doc_impact_facts import code_delta
+        from stack_intel.doc_impact_facts import code_delta, discovered_target
 
         changes = self.changes
         base = self.scope.base or ""
         docs = [c for c in changes if c.status != "D" and self.relevance.is_doc(c.path)]
-        source = [c for c in changes if any(self.relevance.is_code(p) or is_definition_file(p) for p in c.paths)]
+        source = [
+            c
+            for c in changes
+            if any(self.relevance.is_code(p) or is_definition_file(p) for p in c.paths)
+            or (c.status in ("D", "R") and discovered_target(c.old_path or c.path) is not None)
+        ]
         lines = git_history.changed_lines(self.repo_root, self.scope, [*docs, *source])
         delta = code_delta(self.repo_root, self.config, source, base, self.head.facts_cache)
         self.limitations.extend(delta.limitations)
@@ -872,6 +877,8 @@ class _Classifier:
         from stack_intel.make_targets import strip_dot_slash
 
         mention = next(iter(command_mentions(ref.text)), None)
+        if mention is not None and mention.runner == "cargo" and mention.kind in ("bin", "example", "package"):
+            return self._removed_cargo(mention.kind, mention.name, ref.target)
         if mention is None or mention.kind != "script" or mention.selection or mention.workspaces:
             return None
         doc_dir = posixpath.dirname(ref.doc)
@@ -907,6 +914,28 @@ class _Classifier:
             if family == "make":
                 return _Cause(cause, None, partial(self._read_first, command.file))
             return _Cause(cause, None, _settled(True))
+        return None
+
+    def _removed_cargo(self, kind: str, name: str, looked: str | None) -> _Cause | None:
+        """A cargo target or package the change removed. ``looked``: where the docs check first looked
+        for the target, in the first package ``cargo run`` searches from where the doc runs it. The
+        mention resolved at the base when the removed target was in that package: its file is that
+        path or the ``<name>/main.rs`` beside it, or its manifest is that package's."""
+        for command in self.delta.commands:
+            if command.runner != f"cargo {kind}" or command.name != name:
+                continue
+            noun = {"bin": "bin target", "example": "example target", "package": "package"}[kind]
+            folder = posixpath.dirname(looked) if looked is not None and kind != "package" else None
+            if command.file.endswith("Cargo.toml"):
+                text = f"cargo {noun} `{name}` was removed from {command.file}"
+                proven = folder is not None and posixpath.dirname(folder) in (
+                    posixpath.join(posixpath.dirname(command.file), "src"),
+                    posixpath.dirname(command.file),
+                )
+            else:
+                text = f"cargo {noun} `{name}` was deleted with {command.file}"
+                proven = folder is not None and command.file in (looked, posixpath.join(folder, name, "main.rs"))
+            return _Cause(text, None, _settled(proven))
         return None
 
     def _read_first(self, makefile: str) -> bool:

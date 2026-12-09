@@ -15,6 +15,7 @@ on:
       - src/stack_intel/go_modules.py
       - tests/command_oracle.py
       - tests/polyglot_fixtures.py
+      - tests/command_layouts.py
       - .github/workflows/command-oracle.yml
 
 permissions:
@@ -40,7 +41,7 @@ jobs:
           enable-cache: true
           save-cache: false
 
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
         with:
           cache: false
           mise_toml: |
@@ -50,4 +51,7 @@ jobs:
 
       - run: uv sync --locked
 
+      # rustup's proxy runs this toolchain whatever cargo is first on PATH; the oracle checks the versions.
       - run: uv run --no-sync python tests/command_oracle.py
+        env:
+          RUSTUP_TOOLCHAIN: "1.100.1"

@@ -53,7 +53,7 @@ from stack_intel import (
     ts_bridge,
 )
 from stack_intel import include_model as include_models
-from stack_intel.cargo_manifest import CargoProject, cargo_file_from_bytes
+from stack_intel.cargo_manifest import CargoProject
 from stack_intel.code_paths import GIT_CREATIONFLAGS as _GIT_CREATIONFLAGS
 from stack_intel.code_paths import GIT_ERRORS as _GIT_ERRORS
 from stack_intel.code_paths import FileStamp, SourceFile, git_environment
@@ -67,9 +67,8 @@ from stack_intel.config import (
     NotConfigured,
     PagesConfig,
 )
-from stack_intel.definition_files import Unreadable, unreadable
 from stack_intel.file_reads import RefusedFile, read_regular_file
-from stack_intel.go_modules import GoProject, go_file_from_bytes
+from stack_intel.go_modules import GoProject
 from stack_intel.repo_files import ProbeLog, RepoFiles, RepoFilesError, one_listing
 from stack_intel.ts_bridge import Toolchain, ToolchainProblem, ToolchainUnavailable
 
@@ -2086,19 +2085,10 @@ class AnalysisRuntime:
 
     def repo_status(self, tracked: Collection[str]) -> dict[str, Any] | None:
         """The `status` repo block: the Cargo workspace and Go modules with their toolchain pins, read
-        from the tracked files as they are, with no range check. None without either."""
-
-        def reader[T](parse: Callable[[str, bytes], T]) -> Callable[[str], T | Unreadable]:
-            def read(rel: str) -> T | Unreadable:
-                try:
-                    return parse(rel, read_regular_file(self.repo_root / rel, self.repo_root))
-                except OSError as exc:
-                    return unreadable(rel, exc)
-
-            return read
-
-        cargo = CargoProject(tracked, reader(cargo_file_from_bytes)).status()
-        go = GoProject(tracked, reader(go_file_from_bytes)).status()
+        from the tracked files as they are (through the doc index, which keeps them parsed by stamp),
+        with no range check. None without either."""
+        cargo = CargoProject(tracked, lambda rel: self._doc_index_cache().cargo_file(rel)).status()
+        go = GoProject(tracked, lambda rel: self._doc_index_cache().go_file(rel)).status()
         return None if cargo is None and go is None else {"cargo": cargo, "go": go}
 
     def navigation_status(self) -> dict[str, Any]:

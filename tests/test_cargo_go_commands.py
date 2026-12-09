@@ -10,12 +10,15 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+from command_layouts import LAYOUTS, Layout, write_layout
 from doc_config import doc_config
 from fake_repo_files import repo_files_on_disk
+from fixture_repo import hermetic_git
 from polyglot_fixtures import COMMANDS_REPO, commands_repo
 
 from stack_intel.doc_commands import command_mentions
 from stack_intel.doc_refs import DocReport, Reference, build_report
+from stack_intel.repo_files import list_repo_files
 
 Row = tuple[str, str, str | None, str]
 
@@ -167,9 +170,6 @@ CARGO = [
     ("cargo run -p app@0.1.0", "ok"),
     ("cargo run -p shared", "ok"),
     ("cargo run --package=xtask -- hello", "ok"),
-    ("cargo build -p shared", "ok"),
-    ("cargo build -p serde", "not_checked"),
-    ("cargo test -p ghost", "not_checked"),
     ("cargo xtask hello", "ok"),
     ("cargo seed", "ok"),
     ("cargo again", "ok"),
@@ -187,6 +187,9 @@ CARGO = [
     ("cargo run --bin gone", "not_checked"),
     ("cargo run --bin worker", "ok"),
     ("cargo run --bin app-admin", "not_checked"),
+    ("cargo build -p shared", "ok"),
+    ("cargo build -p serde", "not_checked"),
+    ("cargo test -p ghost", "not_checked"),
 ]
 GO = [
     ("go run ./cmd/server", "not_checked"),
@@ -298,7 +301,7 @@ def _cargo_repo(**files: str) -> dict[str, str]:
         pytest.param(
             {"vendor/tool/Cargo.toml": '[package]\nname = "tool"\n[[bin]]\npath = "x.rs"\n'},
             "cargo run --bin gone",
-            "vendor/tool/Cargo.toml declares a bin target without a name",
+            "vendor/tool/Cargo.toml may define bin targets the docs check cannot name",
             id="a target that may have any name",
         ),
         pytest.param(
@@ -339,7 +342,11 @@ def test_a_go_directory_go_generate_may_create_is_not_checked(tmp_path: Path) ->
 
 
 def test_cargo_build_does_not_make_a_go_directory(tmp_path: Path) -> None:
-    files = {"go.mod": "module a\n", "README.md": "```sh\ngo build ./...\ngo run ./cmd/gone\n```\n"}
+    files = {
+        "go.mod": "module a\n",
+        "cmd/app/main.go": "package main\n",
+        "README.md": "```sh\ngo build ./...\ngo run ./cmd/gone\n```\n",
+    }
     assert _verdicts(_report(tmp_path, files), "README.md") == [
         ("go build ./...", "ok"),
         ("go run ./cmd/gone", "missing"),
@@ -364,3 +371,50 @@ def test_a_repository_without_the_project_file_is_not_checked(
 ) -> None:
     (ref,) = _commands(_report(tmp_path, files), "README.md")
     assert (ref.text, ref.status, ref.detail) == (text, "not_checked", detail)
+
+
+@pytest.mark.parametrize("layout", LAYOUTS, ids=[layout.name for layout in LAYOUTS])
+def test_what_the_listing_does_not_show_is_never_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: Layout
+) -> None:
+    """Each layout's commands succeed with the real tools (``tests/command_oracle.py``)."""
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = write_layout(tmp_path, layout)
+    report = build_report(list_repo_files(root), [], [], [], [], True, doc_config(ALL_DOCS))
+    assert report.diagnostics == []
+    assert sorted(_verdicts(report, "README.md")) == sorted(layout.verdicts)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["`cargo xtask dist`", "`cargo b`", "`cargo t`"],
+)
+def test_an_alias_whose_project_is_below_the_root_has_no_fix_and_no_crash(tmp_path: Path, text: str) -> None:
+    files = {
+        "rust/Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\n',
+        "rust/.cargo/config.toml": '[alias]\nxtask = "build"\n',
+        "README.md": f"{text}\n",
+    }
+    (ref,) = _commands(_report(tmp_path, files), "README.md")
+    assert (ref.status, ref.fix) == ("not_checked", None)
+
+
+@pytest.mark.parametrize(
+    "text", ["make <target name>", "npm run <script name>", "mise run <task name>", "cargo run --example <a b>"]
+)
+def test_a_placeholder_the_shell_splits_is_skipped(text: str) -> None:
+    (mention,) = command_mentions(text)
+    assert (mention.name, mention.verdict) == ("name>" if "name" in text else "b>", "skipped")
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ("go vet ./int...", [("./int...", "skipped")]),
+        ("go test ./a -run TestX -v ./b", [("./a", "check")]),
+        ("go build -overlay o.json ./virtual", [("./virtual", "unchecked")]),
+        ("go build ./a/... ./b", [("./a/...", "check"), ("./b", "check")]),
+    ],
+)
+def test_go_patterns_flags_and_overlays(text: str, names: list[tuple[str, str]]) -> None:
+    assert [(m.name, m.verdict) for m in command_mentions(text)] == names

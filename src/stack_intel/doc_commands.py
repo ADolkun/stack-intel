@@ -274,6 +274,25 @@ _BUILDERS = frozenset(
 _PRODUCER_WORD_RE = re.compile(
     r"(?:build|compile|generate|gen|codegen|bundle|scaffold|create|init|new|setup|clone|startproject|startapp)(?:[-:_].*)?"
 )
+# go commands that write only a binary or test output, which no later command runs as a source:
+# their `build` word is no producer.
+_COMPILE_ONLY = {"go": frozenset({"build", "test", "vet"})}
+
+
+def _subcommand(head: str, args: Sequence[str]) -> str | None:
+    """The subcommand of a cargo or go command: its first word after go's ``-C dir``, cargo's
+    ``+toolchain`` and the options."""
+    index = 0
+    while index < len(args):
+        word = args[index]
+        if head == "go" and word in ("-C", "--C"):
+            index += 2
+            continue
+        if word.startswith("-") or (head == "cargo" and word.startswith("+")):
+            index += 1
+            continue
+        return word
+    return None
 
 
 class Creations:
@@ -336,10 +355,9 @@ class Creations:
             self._download(*_DOWNLOADERS[head], args, operands)
         if head == "cargo" and operands[:1] in (["new"], ["init"], ["generate"]):
             self.cargo_packages = True
-        if head == "go":
-            # Of go's commands only `generate` writes files a later command may run; `go build` writes a binary.
-            self._anything = self._anything or "generate" in operands[:2]
-        elif head in _BUILDERS or any(_PRODUCER_WORD_RE.fullmatch(word) for word in words[index:]):
+        if _subcommand(head, args) in _COMPILE_ONLY.get(head, ()):
+            return
+        if head in _BUILDERS or any(_PRODUCER_WORD_RE.fullmatch(word) for word in words[index:]):
             self._anything = True
 
     def _download(self, short: str, long: str, args: list[str], operands: list[str]) -> None:
@@ -438,8 +456,10 @@ _WILDCARD_CHARS = "*?[{"
 
 def _placeholder(name: str) -> bool:
     """A placeholder, or a name the shell expands: any ``$`` form, ANSI-C
-    ``$'…'`` and locale ``$"…"`` quoting included, which the reader does not model."""
-    return is_placeholder_path(name) or "$" in name or name in ("-", "--")
+    ``$'…'`` and locale ``$"…"`` quoting included, which the reader does not
+    model. A ``<`` or ``>`` is left of a ``<placeholder with spaces>`` the shell
+    split (``name>``)."""
+    return is_placeholder_path(name) or "$" in name or "<" in name or ">" in name or name in ("-", "--")
 
 
 def _named(
@@ -1488,19 +1508,28 @@ def _go(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMention
     directory, index = _go_directory(words, index + 1, directory)
     out: list[CommandMention] = []
     unknown: str | None = None
+    overlay = False
     while index < len(words):
         word = words[index]
         index += 1
         if word.startswith("-") and word != "-":
+            # After the packages, go test passes the words on to the test binary.
+            if out:
+                break
             flag, written = _go_flag(word)
             if command == "test" and flag == "-args":
                 break
+            overlay = overlay or flag == "-overlay"
             if flag in _GO_VALUED and not written:
                 index += 1
             elif flag not in _GO_FLAGS and flag not in _GO_VALUED:
                 unknown = None if written else flag
             continue
-        out.append(_go_package(word, directory, text, unknown))
+        if overlay:
+            reason = "-overlay replaces files with ones the overlay file names, which the docs check does not read"
+            out.append(_named("go", word, directory, text, "unchecked", reason))
+        else:
+            out.append(_go_package(word, directory, text, unknown))
         unknown = None
         if command == "run" and not (word.endswith(".go") and index < len(words) and words[index].endswith(".go")):
             break
@@ -1515,9 +1544,14 @@ def _go_package(word: str, directory: str | None, text: str, unknown: str | None
         reason = f"{unknown} is an option the docs check does not know, so {word} may be its value"
         return _named("go", word, directory, text, "unchecked", reason)
     if word in (".", "..") or word.startswith(("./", "../")) or word.endswith(".go"):
-        # `...` is go's pattern, not a placeholder: the directory before it is what may be missing.
-        base = word.removesuffix("...").rstrip("/") or "."
-        return replace(_named("go", base, directory, text), name=word, kind="path")
+        # `/...` is go's pattern for a directory and everything under it, not a placeholder:
+        # the directory before it is what may be missing.
+        base = word.removesuffix("/...") if word.endswith("/...") else word
+        if "..." in base.replace("../", "").removeprefix(".."):
+            return _named(
+                "go", word, directory, text, "skipped", "a package pattern, which go matches against package paths"
+            )
+        return replace(_named("go", base or ".", directory, text), name=word, kind="path")
     reason = "an import path, which go may resolve through the module cache, the network or the standard library"
     return _named("go", word, directory, text, "unchecked", reason)
 
@@ -1608,7 +1642,7 @@ def _after_creation(mention: CommandMention, created: Creations | None) -> Comma
     if created is None or mention.verdict != "check":
         return mention
     if mention.runner == "cargo" and mention.kind in ("bin", "example", "package", "subcommand"):
-        if not created.cargo_packages:
+        if not created.cargo_packages and not created.covers(mention.name):
             return mention
     elif mention.kind not in ("file", "path") or not created.covers(
         posixpath.basename(mention.name.removesuffix("...").rstrip("/"))

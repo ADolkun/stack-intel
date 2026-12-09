@@ -90,8 +90,10 @@ class Definition:
 
 @dataclass(frozen=True)
 class RemovedCommand:
-    """A script, make target or mise task a definition file defined at the base and no longer does.
-    ``runner``: ``script`` (package.json), ``make`` or ``mise``; ``directory``: where the file is."""
+    """A script, make target, mise task, or cargo target or package, a definition file defined at the
+    base and no longer does, or a cargo target whose file was deleted. ``runner``: ``script``
+    (package.json), ``make``, ``mise``, ``cargo bin``, ``cargo example`` or ``cargo package``;
+    ``directory``: where the file is."""
 
     runner: str
     name: str
@@ -439,25 +441,48 @@ def _removed_fragments(repo_root: Path, blobs: BaseBlobs, changes: Iterable[File
     return {fragment: first[fragment] for fragment in (before - after)}
 
 
-def _definition_names(name: str, data: bytes) -> tuple[str, frozenset[str], bool] | None:
-    """``(runner, names, complete)`` a command definition file defines, None for any other file.
-    ``complete`` is False when the file may define more than the reader sees."""
+def _definition_names(name: str, data: bytes) -> tuple[frozenset[tuple[str, str]], bool] | None:
+    """``(names, complete)`` a command definition file defines, each name with its runner (``script``,
+    ``make``, ``mise``, or ``cargo bin``, ``cargo example`` and ``cargo package`` for the targets and
+    package a ``Cargo.toml`` declares), None for any other file. ``complete`` is False when the file may
+    define more than the reader sees."""
+    from stack_intel.cargo_manifest import CARGO_MANIFEST, Manifest, cargo_file_from_bytes
     from stack_intel.definition_files import Unreadable
     from stack_intel.make_targets import MAKEFILE_NAMES, make_targets_from_bytes
     from stack_intel.mise_tasks import config_file, mise_file_from_bytes
     from stack_intel.package_manifest import package_scripts_from_bytes
 
+    def of(runner: str, names: Iterable[str]) -> frozenset[tuple[str, str]]:
+        return frozenset((runner, n) for n in names)
+
     base = posixpath.basename(name)
     if base == "package.json":
         scripts = package_scripts_from_bytes(name, data)
-        return None if isinstance(scripts, Unreadable) else ("script", scripts, True)
+        return None if isinstance(scripts, Unreadable) else (of("script", scripts), True)
     if base in MAKEFILE_NAMES:
         targets = make_targets_from_bytes(data)
-        return "make", targets.targets, targets.opaque is None
+        return of("make", targets.targets), targets.opaque is None
     if config_file(name) is not None:
         mise = mise_file_from_bytes(name, data)
-        return None if isinstance(mise, Unreadable) else ("mise", mise.tasks, mise.opaque is None)
+        return None if isinstance(mise, Unreadable) else (of("mise", mise.tasks), mise.opaque is None)
+    if base == CARGO_MANIFEST:
+        manifest = cargo_file_from_bytes(name, data)
+        if not isinstance(manifest, Manifest):
+            return None
+        names = of("cargo bin", manifest.bins.names) | of("cargo example", manifest.examples.names)
+        return names | of("cargo package", [manifest.name] if manifest.name else []), True
     return None
+
+
+_CARGO_TARGET_RE = re.compile(r"(?:.*/)?(?P<folder>src/bin|examples)/(?P<name>[^/]+?)(?:\.rs|/main\.rs)")
+
+
+def discovered_target(path: str) -> tuple[str, str] | None:
+    """The cargo bin or example a file at ``path`` is by its place: ``src/bin/x.rs``, ``examples/x/main.rs``."""
+    found = _CARGO_TARGET_RE.fullmatch(path)
+    if found is None:
+        return None
+    return ("cargo bin" if found["folder"] == "src/bin" else "cargo example"), found["name"]
 
 
 def removed_commands(
@@ -468,6 +493,9 @@ def removed_commands(
     proves nothing missing, so it removes nothing."""
     out: list[RemovedCommand] = []
     for change in changes:
+        if change.status in ("D", "R") and (target := discovered_target(change.old_path or change.path)) is not None:
+            out.append(RemovedCommand(*target, change.old_path or change.path))
+            continue
         if not is_definition_file(change.path):
             continue
         old = blobs.of(change)
@@ -476,17 +504,17 @@ def removed_commands(
         before = _definition_names(change.old_path or change.path, old)
         if before is None:
             continue
-        now: frozenset[str] = frozenset()
+        now: frozenset[tuple[str, str]] = frozenset()
         if change.status != "D":
             try:
                 data = read_file_bytes(repo_root / change.path)
             except OSError:
                 continue
             after = _definition_names(change.path, data)
-            if after is None or not after[2]:
+            if after is None or not after[1]:
                 continue
-            now = after[1]
-        out.extend(RemovedCommand(before[0], name, change.path) for name in sorted(before[1] - now))
+            now = after[0]
+        out.extend(RemovedCommand(runner, name, change.path) for runner, name in sorted(before[0] - now))
     return out
 
 

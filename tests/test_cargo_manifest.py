@@ -257,12 +257,12 @@ def test_no_manifest_above_the_directory_is_no_project() -> None:
         (
             {"Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n', "crates/notes/a.txt": ""},
             "",
-            "Cargo.toml lists the member crates/notes, which has no tracked Cargo.toml",
+            "Cargo.toml lists the member crates/notes, which has no Cargo.toml",
         ),
         (
             {"Cargo.toml": '[workspace]\nmembers = ["gone"]\n'},
             "",
-            "Cargo.toml lists the member gone, which has no tracked Cargo.toml",
+            "Cargo.toml lists the member gone, which has no Cargo.toml",
         ),
         (
             {"Cargo.toml": _crate("a", 'workspace = "../up"\n')},
@@ -277,7 +277,7 @@ def test_no_manifest_above_the_directory_is_no_project() -> None:
         (
             {"Cargo.toml": _crate("a", '[dependencies]\nb = { path = "b" }\n[workspace]\n'), "b/x.rs": ""},
             "",
-            "Cargo.toml depends on b, which has no tracked Cargo.toml",
+            "Cargo.toml depends on b, which has no Cargo.toml",
         ),
         (
             {"Cargo.toml": '[workspace]\nmembers = ["a"]\ndefault-members = ["z"]\n', "a/Cargo.toml": _crate("a")},
@@ -341,3 +341,37 @@ def test_status_names_the_top_workspace_and_its_pins() -> None:
         "pins": _project(WORKSPACE).pins(),
     }
     assert _project({"README.md": ""}).status() is None
+
+
+def test_a_path_dependency_taken_from_the_workspace_makes_a_member() -> None:
+    files = {
+        "Cargo.toml": '[workspace]\nmembers = ["app"]\n[workspace.dependencies]\ncore = { path = "libs/core" }\n',
+        "app/Cargo.toml": _crate("app", "[dependencies]\ncore = { workspace = true }\n"),
+        "libs/core/Cargo.toml": _crate("core"),
+    }
+    assert _project(files).workspace("app") == Workspace("", ("app", "libs/core"), ("app", "libs/core"))
+
+
+def test_a_member_in_a_submodule_not_checked_out_is_not_settled() -> None:
+    files = {"Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n', "crates/a/Cargo.toml": _crate("a")}
+    project = CargoProject(files, lambda rel: _read(rel, files[rel]), unseen=["crates/ext"])
+    assert project.workspace("") == (
+        "Cargo.toml lists the member crates/ext: the submodule crates/ext is not checked out"
+    )
+    assert project.unseen("crates/ext/src") == "the submodule crates/ext is not checked out"
+
+
+def test_a_linked_target_folder_leaves_every_name_possible() -> None:
+    files = {"Cargo.toml": _crate("app"), "src/main.rs": "", "src/bin": "../tools"}
+    project = CargoProject(files, lambda rel: _read(rel, files[rel]), is_link=lambda rel: rel == "src/bin")
+    package = project.package("")
+    assert not isinstance(package, str)
+    assert (package.sure_bins, package.possible_bins) == (frozenset(), None)
+
+
+def test_a_linked_member_matches_the_members_glob() -> None:
+    files = {"Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n', "crates/linked": "", "crates/notes.md": ""}
+    project = CargoProject(files, lambda rel: _read(rel, files[rel]), is_link=lambda rel: rel == "crates/linked")
+    assert project.workspace("") == (
+        "Cargo.toml lists the member crates/linked: crates/linked is a link, whose target the docs check does not follow"
+    )

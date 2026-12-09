@@ -14,9 +14,14 @@ in a copy:
   directory, from where that directory is), must not fail with the not-found
   error.
 
+Then it writes each ``command_layouts.LAYOUTS`` repository, checks the
+verdicts there, checks its submodules out and runs its ``run`` lines, which
+must all succeed: what the docs check does not call ``missing`` there works.
+
 The tools run in a clean environment: no cargo or go variables, an empty
 ``CARGO_HOME``, no go env file, no network and no toolchain switching.
-Exits 1 when a verdict disagrees with the tool, 2 when a tool is missing.
+Exits 1 when a verdict disagrees with the tool, 2 when a tool is missing or
+is not the version the verdicts were confirmed with (``VERSIONS``).
 """
 
 from __future__ import annotations
@@ -30,13 +35,19 @@ import sys
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
+from command_layouts import LAYOUTS, check_out_submodules, write_layout
 from doc_config import doc_config
 from fake_repo_files import repo_files_on_disk
 from polyglot_fixtures import commands_repo
 
 from stack_intel.doc_commands import command_mentions
 from stack_intel.doc_refs import build_report
+from stack_intel.repo_files import list_repo_files
+
+# The versions docs/docs-check.md names; the workflow installs them.
+VERSIONS = {"cargo": ("cargo --version", "cargo 1.100."), "go": ("go version", "go version go1.27.")}
 
 NOT_FOUND = {
     "cargo": re.compile(r"no (?:bin|example) target named|package\(s\) `[^`]*` not found in workspace"),
@@ -50,9 +61,8 @@ _SPAN_RE = re.compile(r"`([^`]+)`")
 
 
 def _clean_env(home: Path) -> dict[str, str]:
-    env = {
-        name: value for name, value in os.environ.items() if not name.startswith(("CARGO", "RUSTUP_TOOLCHAIN", "GO"))
-    }
+    # RUSTUP_TOOLCHAIN stays: it picks the cargo under test over a toolchain file's.
+    env = {name: value for name, value in os.environ.items() if not name.startswith(("CARGO", "GO"))}
     env.update(
         CARGO_HOME=str(home / "cargo"),
         CARGO_NET_OFFLINE="true",
@@ -117,6 +127,12 @@ def main() -> int:
         config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []})
         report = build_report(repo_files_on_disk(analysed), [], [], [], [], True, config)
         env = _clean_env(base)
+        for tool, (command, expected) in VERSIONS.items():
+            _, version = _run(command, ran, env)
+            print(version.strip())
+            if not version.startswith(expected):
+                print(f"command oracle: {tool} is not {expected.split()[-1]}*", file=sys.stderr)
+                return 2
         everywhere = _dirs(files)
         failures: list[str] = []
         checked = 0
@@ -153,10 +169,33 @@ def main() -> int:
                         sample = _first_line(output, not_found)
                 checked += 1
                 print(f"{ref.status:8} {doc:24} `{line}` from {len(where)} dir(s) {sample}")
-        print(f"\n{checked} verdicts checked against cargo and go, {len(failures)} disagreements")
+        layouts = _layouts(base / "layouts", config, env, failures)
+        print(f"\n{checked} verdicts and {layouts} layout commands checked against cargo and go, ", end="")
+        print(f"{len(failures)} disagreements")
         for failure in failures:
             print(f"  {failure}")
         return 1 if failures else 0
+
+
+def _layouts(base: Path, config: Any, env: Mapping[str, str], failures: list[str]) -> int:
+    """Check each layout's verdicts, then run its commands with its submodules checked out."""
+    ran = 0
+    for index, layout in enumerate(LAYOUTS):
+        root = write_layout(base / str(index), layout)
+        report = build_report(list_repo_files(root), [], [], [], [], True, config)
+        verdicts = sorted(
+            (ref.text, ref.status) for ref in report.docs["README.md"].references if ref.kind == "command"
+        )
+        if verdicts != sorted(layout.verdicts):
+            failures.append(f"{layout.name}: verdicts {verdicts}, expected {sorted(layout.verdicts)}")
+        check_out_submodules(root)
+        for line in layout.run:
+            code, output = _run(line, root, env)
+            ran += 1
+            print(f"{'ok' if code == 0 else 'FAILED':8} {layout.name}: `{line}`")
+            if code != 0:
+                failures.append(f"{layout.name}: `{line}` exits {code}: {output.strip()[-300:]}")
+    return ran
 
 
 if __name__ == "__main__":
