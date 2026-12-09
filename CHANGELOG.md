@@ -6,6 +6,10 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+## 0.3.0rc2 - 2026-12-08
+
+A captured route table now goes stale only on lock changes the app's import can see, which ends the recaptures after dependency bumps that never reach the app. A schema bump makes every table captured before stale once. Also a getting-started guide, and clearer messages for a new setup.
+
 ### Changed
 
 - A captured route table (`[backend] source = "capture"`) goes stale on a `uv.lock` change only when the import could see it. The digest covers every name the lock holds, and the lock entries of the workspace's own projects and of each installed distribution the import ran a module of, opened a file of, read metadata other than entry points of, owns a `.pth` file of, or listed a library directory holding a file of (`input_distributions`): a bump of a type-stub package the import never touched leaves the table fresh, while a bump of an imported distribution makes it stale. A capture is refused when a distribution the import read is not locked at its installed version (a workspace project aside), or when it cannot tell which installed files belong to `fastapi` or a handler's distribution. `capture --check` exits 0 with a note when only the distributions the import reads differ (a table captured on another platform). The table's schema is 7, so a table captured before is stale once.
