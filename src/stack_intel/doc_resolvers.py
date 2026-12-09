@@ -27,7 +27,15 @@ from stack_intel.agent_globs import MAX_GLOB_LENGTH, path_glob
 from stack_intel.agent_names import NO_NAMES, AgentNames
 from stack_intel.cargo_manifest import CargoProject, CargoReader
 from stack_intel.code_paths import directories_of, is_under
-from stack_intel.code_words import BUILTIN_WORDS, CodeWords, ModuleBindings, bound_by_module, open_module
+from stack_intel.code_words import (
+    BUILTIN_WORDS,
+    EMPTY,
+    CodeWords,
+    LenientWords,
+    ModuleBindings,
+    bound_by_module,
+    open_module,
+)
 from stack_intel.definition_files import Unreadable
 from stack_intel.doc_claims import (
     STRONG_FORMS,
@@ -155,6 +163,8 @@ _EXISTS_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError)
 FactsReader = Callable[[str], "DocFacts | None"]
 WordsReader = Callable[[], CodeWords]
 ModulesReader = Callable[[], ModuleBindings]
+LenientReader = Callable[[], LenientWords]
+NO_LENIENT = LenientWords(EMPTY)
 AgentNamesReader = Callable[[], AgentNames]
 ScriptsReader = Callable[[str], "frozenset[str] | Unreadable"]
 MakeReader = Callable[[str], "MakeTargets | Unreadable"]
@@ -1849,7 +1859,12 @@ class SymbolResolver:
     ``agent``, ``skill``, ``command`` or ``prompt``, or is written ``/name``,
     also resolves to the subagent, skill or command of that name the
     repository defines (``agents``); that only ever turns ``unresolved`` or
-    ``missing`` into ``ok``."""
+    ``missing`` into ``ok``.
+
+    ``words`` also holds the words of the code files that could not be parsed or
+    decoded (``lenient``), which are read as plain text and whose definitions the
+    index does not see. A mention ``ok`` only with their words is ``not_checked``,
+    and so is a ``missing`` one that such a file may define or bind."""
 
     def __init__(
         self,
@@ -1857,15 +1872,30 @@ class SymbolResolver:
         words: WordsReader,
         modules: ModulesReader,
         agents: AgentNamesReader = lambda: NO_NAMES,
+        lenient: LenientReader = lambda: NO_LENIENT,
     ) -> None:
         self.ctx = ctx
         self.words = words
         self.modules = modules
         self.agents = agents
+        self.lenient = lenient
 
     def symbol(
         self, doc: str, mention: SymbolMention, line: int, context: str, lead: str = "", trail: str = ""
     ) -> Draft:
+        draft = self._symbol(doc, mention, line, context, lead, trail)
+        lenient = self.lenient()
+        if not lenient.files:
+            return draft
+        if draft.status == "ok":
+            strict = SymbolResolver(self.ctx, lambda: lenient.strict, self.modules, self.agents)
+            if strict._symbol(doc, mention, line, context, lead, trail).status != "ok":
+                return draft.set("not_checked", lenient.only_support(mention.parts), checked=False)
+        elif draft.status == "missing" and (why := lenient.may_hold(mention.parts, self.modules())) is not None:
+            return draft.set("not_checked", why, checked=False)
+        return draft
+
+    def _symbol(self, doc: str, mention: SymbolMention, line: int, context: str, lead: str, trail: str) -> Draft:
         draft = self._lookup(doc, mention, line, context)
         if draft.status in ("unresolved", "missing") and doc in self.ctx.config.agent_files:
             if kinds := agent_kinds(lead, trail):

@@ -50,17 +50,22 @@ from stack_intel.code_paths import (
 from stack_intel.code_words import (
     EMPTY,
     IMPORT_ROOTS,
+    LENIENT_KINDS,
     NO_MODULES,
     PARALLEL_WORKERS,
     CodeWords,
+    LenientFile,
+    LenientWords,
     ModuleBindings,
     NativeRead,
     TopLevel,
     code_words_from_bytes,
+    definition_names,
     is_code_file,
     module_bindings,
     native_read_from_bytes,
     package_bindings_from_bytes,
+    union,
     words_fact,
 )
 from stack_intel.config import DocIgnore
@@ -597,6 +602,7 @@ class DocIndex:
         lines: Mapping[str, Sequence[range]] | None = None,
         loaded: Loaded = EVERYTHING,
         hints: bool = True,
+        index_problems: Sequence[Problem] = (),
         prose_commands: bool = False,
     ) -> DocReport:
         """Resolve every scope doc, or with ``only`` just those of them
@@ -605,8 +611,10 @@ class DocIndex:
         says so in ``loaded``: a reference that reads one of them anyway
         raises ``NotLoaded``, since without its table it would get another
         verdict). ``lines`` focuses the report further (``DocReport.lines``).
-        ``extra_problems`` (DI diagnostics, symbol table problems) are carried
-        into the report as they are. ``route_diagnostics`` are the backend analysis's own diagnostics
+        ``extra_problems`` (DI diagnostics) are carried into the report as they
+        are; ``index_problems`` (the Python symbol index's) too, except a parse
+        or decode failure of a code file whose words the report reads leniently,
+        which that file's limitation already reports. ``route_diagnostics`` are the backend analysis's own diagnostics
         (rows with ``kind``, ``file`` and ``line``), which a generated routes table must not
         hide; ``routes_error`` says the backend analysis raised, so none was built. ``pages`` finds the frontend's pages;
         without one only the backend routes are known. ``hints=False`` leaves out the removal hints of the
@@ -635,7 +643,11 @@ class DocIndex:
             try:
                 self._prefetch(run.checked, run.code_files() if run.checks_symbols else ())
                 report = run.build(
-                    tuple(route_limitations), frontend_available, [*extra_problems, *page_set.problems], hints
+                    tuple(route_limitations),
+                    frontend_available,
+                    [*extra_problems, *page_set.problems],
+                    hints,
+                    index_problems,
                 )
             finally:
                 self._report_words.clear()
@@ -813,6 +825,23 @@ def _route_mentions(facts: DocFacts) -> Iterator[tuple[RouteMention, int, str, b
             yield mention, run.line, run.context, False
 
 
+_INDEX_FAILURES = frozenset({"parse_failed", "decode_failed"})
+
+
+def _one_per_file(problems: Sequence[Problem]) -> list[Problem]:
+    """``problems`` with one leniently read code file's limitation once (its words and its package bindings
+    each report it), and not at all beside a diagnostic of the same file (the backend route analysis's)."""
+    seen = {problem.file for problem in problems if problem.is_diagnostic}
+    out: list[Problem] = []
+    for problem in problems:
+        if problem.kind in LENIENT_KINDS:
+            if problem.file in seen:
+                continue
+            seen.add(problem.file)
+        out.append(problem)
+    return out
+
+
 class _Run:
     """One report: walks the scope docs, hands each reference to its resolver
     (``doc_resolvers``), settles the git-ignored paths in one batch, applies
@@ -884,6 +913,7 @@ class _Run:
             only is None or any((reads := self._reads(doc)) is not None and reads.symbol_spans() for doc in symbol_docs)
         )
         self._words: CodeWords | None = None
+        self._lenient = LenientWords(EMPTY)
         self._remotes: frozenset[str] | None = None
         self._full_history: bool | None = None
         self._known: dict[str, bool] = {}
@@ -897,7 +927,7 @@ class _Run:
         self.paths = PathResolver(self.ctx, self.remotes, self.known_path)
         self._agent_names: AgentNames = NO_NAMES
         self._agent_names_read = False
-        self.symbols = SymbolResolver(self.ctx, self.words, self.modules, self.agent_names)
+        self.symbols = SymbolResolver(self.ctx, self.words, self.modules, self.agent_names, self.lenient)
         self.claims = FileClaimResolver(self.ctx, self.claimed_text, self.facts, self.remotes)
         self.local_programs = LocalPrograms(repo.tracked, self.claimed_text)
         self.commands = CommandResolver(
@@ -1011,19 +1041,55 @@ class _Run:
     def words(self) -> CodeWords:
         """Identifier words of the `code_files`, read on first use."""
         if self._words is None:
-            words: set[str] = set()
-            dotted: set[str] = set()
+            found: list[CodeWords | PlainWords] = []
+            strict: list[CodeWords | PlainWords] = []
+            lenient: list[LenientFile] = []
             tops: dict[str, TopLevel] = {}
             for rel in self.code_files():
                 self.words_read.add(rel)
-                found = self.index.code_words(rel, self.problems)
-                words.update(found.words)
-                dotted.update(found.dotted)
-                if found.top is not None:
-                    tops[rel] = found.top
-            self._words = CodeWords(frozenset(words), frozenset(dotted))
-            self._modules = module_bindings(tops, self._import_roots())
+                problems: list[Problem] = []
+                words = self.index.code_words(rel, problems)
+                self.problems.extend(problems)
+                found.append(words)
+                if (kind := next((p.kind for p in problems if p.kind in LENIENT_KINDS), None)) is not None:
+                    lenient.append(self._lenient_file(rel, kind, words))
+                else:
+                    strict.append(words)
+                if words.top is not None:
+                    tops[rel] = words.top
+            self._words = union(found)
+            if lenient:
+                self._lenient = LenientWords.of(union(strict), lenient)
+            self._modules = module_bindings(tops, self._import_roots(), [file.rel for file in lenient])
         return self._words
+
+    def _lenient_file(self, rel: str, kind: str, words: CodeWords | PlainWords) -> LenientFile:
+        """``rel`` with the names its text defines; every word of it when it can no longer be read."""
+        held = CodeWords(frozenset(words.words), frozenset(words.dotted))
+        try:
+            text = read_file_bytes(self.repo.repo_root / rel).decode("utf-8", "replace")
+        except OSError:
+            return LenientFile(rel, kind, held, held.words)
+        return LenientFile(rel, kind, held, definition_names(text))
+
+    def lenient(self) -> LenientWords:
+        """The code files whose words were read leniently, read with the words."""
+        self.words()
+        return self._lenient
+
+    def strict_words(self) -> CodeWords:
+        """The words of the code files that were not read leniently: what a fix may suggest."""
+        words = self.words()
+        return self._lenient.strict if self._lenient.files else words
+
+    def _index_problems(self, found: Sequence[Problem]) -> list[Problem]:
+        """``found`` without the parse or decode failures of the code files whose words were read leniently:
+        the symbol index does not see their definitions, and their words keep a name it cannot see from
+        passing or failing (`SymbolResolver`)."""
+        if not any(p.kind in _INDEX_FAILURES for p in found):
+            return list(found)
+        lenient = {file.rel for file in self.lenient().files}
+        return [p for p in found if not (p.kind in _INDEX_FAILURES and p.file in lenient)]
 
     def _import_roots(self) -> tuple[str, ...]:
         """Where an absolute import may resolve from: ``IMPORT_ROOTS``, the
@@ -1103,6 +1169,7 @@ class _Run:
         frontend_available: bool,
         extra_problems: Sequence[Problem],
         hints: bool = True,
+        index_problems: Sequence[Problem] = (),
     ) -> DocReport:
         scope = self.checked
         unknown = next(
@@ -1137,7 +1204,7 @@ class _Run:
         self._history_roles(every)
         config_findings = self._apply_ignores(drafts)
         history = HistoryReader(self.repo.repo_root, cache_dir=git_history.history_cache_dir(self.repo.repo_root))
-        FixBuilder(self.ctx, routes, self.commands, self.facts, self.words, history).apply(every, hints=hints)
+        FixBuilder(self.ctx, routes, self.commands, self.facts, self.strict_words, history).apply(every, hints=hints)
 
         docs: dict[str, DocEntry] = {}
         for doc in scope:
@@ -1178,12 +1245,16 @@ class _Run:
             if self.only is None
             else ()
         )
-        problems: list[Problem] = [
-            *self.repo.submodule_limitations(STAGE),
-            *self.problems,
-            *extra_problems,
-            *self._not_configured(scope),
-        ]
+        from_index = self._index_problems(index_problems)
+        problems = _one_per_file(
+            [
+                *self.repo.submodule_limitations(STAGE),
+                *self.problems,
+                *extra_problems,
+                *from_index,
+                *self._not_configured(scope),
+            ]
+        )
         if not frontend_available:
             problems.append(
                 Problem(

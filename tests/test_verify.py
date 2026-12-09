@@ -437,7 +437,7 @@ def test_a_python_definition_that_is_not_a_code_word_of_its_file_is_reported() -
     assert verify.absent_code_words(rows, lambda rel: b"def present(): pass\n") == ["a.py: absent"]
     assert verify.absent_code_words(rows[:1], lambda rel: b"def present(): pass\n") == []
     [row] = verify.absent_code_words(rows[:1], lambda rel: b"\xff\xfe not python")
-    assert row.startswith("a.py: [decode_failed]")
+    assert row.startswith("a.py: [undecodable_code_file]")
 
 
 # ── Outcomes, rendering and exit codes ───────────────────────────────────
