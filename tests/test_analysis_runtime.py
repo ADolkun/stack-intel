@@ -745,6 +745,36 @@ def test_status_names_the_locked_fastapi_and_its_include_model(repo: Path, fakes
     assert rt.status().fastapi["include_model"] == "live"
 
 
+def test_status_repo_block_reads_the_cargo_and_go_files_from_the_listing(repo: Path, fakes: FakeAnalyzers) -> None:
+    rt = make_runtime(repo, fakes)
+    assert rt.status().repo is None, "neither Cargo nor Go"
+    write(repo / "Cargo.toml", '[workspace]\nmembers = ["crates/a"]\n', 3000)
+    write(repo / "crates" / "a" / "Cargo.toml", '[package]\nname = "a"\nrust-version = "1.85"\n', 3000)
+    write(repo / "rust-toolchain.toml", '[toolchain]\nchannel = "1.95"\n', 3000)
+    write(repo / "svc" / "go.mod", "module example.com/svc\n\ngo 1.27\ntoolchain go1.27.4\n", 3000)
+    fakes.repo_files = repo_files_on_disk(repo)
+    assert rt.status().repo == {
+        "cargo": {
+            "root": "",
+            "members": ["crates/a"],
+            "reason": None,
+            "pins": [
+                {"file": "rust-toolchain.toml", "kind": "toolchain", "value": "1.95"},
+                {"file": "crates/a/Cargo.toml", "kind": "rust-version", "value": "1.85"},
+            ],
+        },
+        "go": {
+            "modules": [{"directory": "svc", "module": "example.com/svc"}],
+            "workspace": None,
+            "pins": [
+                {"file": "svc/go.mod", "kind": "go", "value": "1.27"},
+                {"file": "svc/go.mod", "kind": "toolchain", "value": "go1.27.4"},
+            ],
+        },
+    }
+    assert fakes.calls["list_repo_files"] == 2, "one listing per status call, shared with the revalidation"
+
+
 def test_status_toolchain_block(repo: Path, fakes: FakeAnalyzers) -> None:
     rt = make_runtime(repo, fakes)
     block = rt.status().toolchain

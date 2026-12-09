@@ -36,7 +36,11 @@ from stack_intel.doc_rules import is_placeholder_path
 
 PACKAGE_MANIFEST = "package.json"
 
-Runner = Literal["npm", "pnpm", "yarn", "bun", "bunx", "node", "uv", "make", "mise"]
+Runner = Literal["npm", "pnpm", "yarn", "bun", "bunx", "node", "uv", "make", "mise", "cargo", "go"]
+# What a mention names: a script, target or task (``script``), a file a runtime runs, a cargo
+# bin, example, ``cargo run`` package, other ``-p`` package or subcommand (an alias or an
+# external ``cargo-X``), or a go package path or tool.
+MentionKind = Literal["script", "file", "bin", "example", "package", "dependency", "subcommand", "path", "tool"]
 PACKAGE_RUNNERS: tuple[Runner, ...] = ("npm", "pnpm", "yarn", "bun")
 
 # How a mention resolves: `check` is ok or missing; `unproven` is ok when the
@@ -57,8 +61,10 @@ class CommandMention:
     ``environments``: the mise environments the command selects (``-E`` or
     ``MISE_ENV``). ``kind``: ``file`` when ``name`` is a file the runner runs
     (``node app``, ``bun ./x``, ``uv run x.py``), without a directory part:
-    a path with one is the path check's. ``selection``: the ``--filter``
-    patterns of a bun run, and ``workspaces`` its ``--workspaces`` flag.
+    a path with one is the path check's; the cargo and go kinds are
+    ``MentionKind``'s. ``selection``: the ``--filter`` patterns of a bun run,
+    and ``workspaces`` its ``--workspaces`` flag. ``args``: the words after a
+    cargo subcommand, which an alias's expansion runs with.
     """
 
     runner: Runner
@@ -69,9 +75,10 @@ class CommandMention:
     reason: str | None = None
     overrides: frozenset[str] = field(default=frozenset())
     environments: frozenset[str] = field(default=frozenset())
-    kind: Literal["script", "file"] = "script"
+    kind: MentionKind = "script"
     selection: tuple[str, ...] = ()
     workspaces: bool = False
+    args: tuple[str, ...] = ()
 
 
 _QUOTES = "\"'"
@@ -267,18 +274,39 @@ _BUILDERS = frozenset(
 _PRODUCER_WORD_RE = re.compile(
     r"(?:build|compile|generate|gen|codegen|bundle|scaffold|create|init|new|setup|clone|startproject|startapp)(?:[-:_].*)?"
 )
+# go commands that write only a binary or test output, which no later command runs as a source:
+# their `build` word is no producer.
+_COMPILE_ONLY = {"go": frozenset({"build", "test", "vet"})}
+
+
+def subcommand(head: str, args: Sequence[str]) -> str | None:
+    """The subcommand of a cargo or go command: its first word after go's ``-C dir``, cargo's
+    ``+toolchain`` and the options."""
+    index = 0
+    while index < len(args):
+        word = args[index]
+        if head == "go" and word in ("-C", "--C"):
+            index += 2
+            continue
+        if word.startswith("-") or (head == "cargo" and word.startswith("+")):
+            index += 1
+            continue
+        return word
+    return None
 
 
 class Creations:
     """What the commands read so far may have made: the paths they write to by
     name, and whether one of them scaffolds, builds or extracts files it does not
-    name (``npm init``, ``bun create``, ``npm run build``, ``make``). A file
-    mention the doc could have made before running it is not certain to be
-    missing."""
+    name (``npm init``, ``bun create``, ``npm run build``, ``make``), and whether
+    one makes a cargo package (``cargo new``, ``cargo init``, ``cargo generate``).
+    A file, go package, or cargo target or package the doc could have made
+    before running it is not certain to be missing."""
 
     def __init__(self) -> None:
         self._paths: set[str] = set()
         self._anything = False
+        self.cargo_packages = False
 
     def covers(self, name: str) -> bool:
         return self._anything or any(
@@ -325,6 +353,10 @@ class Creations:
             self._paths.add(operands[-1])
         elif head in _DOWNLOADERS:
             self._download(*_DOWNLOADERS[head], args, operands)
+        if head == "cargo" and operands[:1] in (["new"], ["init"], ["generate"]):
+            self.cargo_packages = True
+        if subcommand(head, args) in _COMPILE_ONLY.get(head, ()):
+            return
         if head in _BUILDERS or any(_PRODUCER_WORD_RE.fullmatch(word) for word in words[index:]):
             self._anything = True
 
@@ -348,6 +380,31 @@ class Creations:
                 self.add_path(posixpath.basename(operand.partition("?")[0].rstrip("/")))
 
 
+def _attached_redirect(word: str) -> int:
+    """Where a redirect attached to ``word`` starts (``gone>log.txt``, ``gone<in.txt``): its first
+    unquoted ``<`` or ``>``, or ``len(word)`` for none. A word that ends with ``>`` is kept whole as
+    the end of a ``<placeholder with spaces>`` (``name>``)."""
+    if word.endswith(">"):
+        return len(word)
+    quote: str | None = None
+    index = 0
+    while index < len(word):
+        char = word[index]
+        if quote is not None:
+            if char == quote:
+                quote = None
+            elif char == "\\" and quote == '"':
+                index += 1
+        elif char in "'\"":
+            quote = char
+        elif char == "\\":
+            index += 1
+        elif char in "<>":
+            return index
+        index += 1
+    return len(word)
+
+
 def _commands(line: str, state: _LineState) -> Iterator[_Command]:
     cwd = state.cwd
     stack: list[tuple[str | None, dict[str, str | None]]] = []
@@ -363,8 +420,11 @@ def _commands(line: str, state: _LineState) -> Iterator[_Command]:
                 redirect_target = redirect is not None and redirect.end() == len(word)
                 continue
             if word != "\\":
-                words.append(word)
-                spans.append((item[1], item[2]))
+                at = _attached_redirect(word)
+                words.append(word[:at])
+                spans.append((item[1], item[1] + at))
+                if at < len(word) and (attached := _REDIRECT_RE.match(word, at)) is not None:
+                    redirect_target = attached.end() == len(word)
             continue
         redirect_target = False
         while words and words[0] == "{":
@@ -424,8 +484,10 @@ _WILDCARD_CHARS = "*?[{"
 
 def _placeholder(name: str) -> bool:
     """A placeholder, or a name the shell expands: any ``$`` form, ANSI-C
-    ``$'…'`` and locale ``$"…"`` quoting included, which the reader does not model."""
-    return is_placeholder_path(name) or "$" in name or name in ("-", "--")
+    ``$'…'`` and locale ``$"…"`` quoting included, which the reader does not
+    model. A name that ends with ``>`` is the end of a ``<placeholder with
+    spaces>`` the shell split (``name>``)."""
+    return is_placeholder_path(name) or "$" in name or name.endswith(">") or name in ("-", "--")
 
 
 def _named(
@@ -1287,6 +1349,244 @@ def _mise(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMenti
     return out
 
 
+# `cargo --list` of cargo 1.100.1, without the external commands it lists beside them.
+_CARGO_COMMANDS = frozenset(
+    """add bench build check clean config doc fetch fix generate-lockfile git-checkout help info init install
+    locate-project login logout metadata new owner package pkgid publish read-manifest remove report run rustc
+    rustdoc search test tree uninstall update vendor verify-project version yank""".split()
+)
+# Cargo's built-in aliases; a repository's own alias of the same name replaces one.
+CARGO_BUILT_IN_ALIASES: Mapping[str, str] = {
+    "b": "build",
+    "c": "check",
+    "d": "doc",
+    "t": "test",
+    "r": "run",
+    "rm": "remove",
+}
+# The commands whose `-p` the checker reads besides `run`'s.
+_CARGO_SELECTING = frozenset({"build", "check", "test", "doc", "bench"})
+_CARGO_NO_COMMAND = frozenset({"--list", "-V", "--version", "-h", "--help", "--explain"})
+# Options under which cargo reads another manifest, config, lockfile or toolchain.
+_CARGO_OPAQUE = frozenset({"--config", "-Z", "-C", "--manifest-path", "--lockfile-path"})
+_CARGO_FLAGS = frozenset(
+    """-v -vv -vvv --verbose -q --quiet --locked --offline --frozen --release -r --all-features
+    --no-default-features --ignore-rust-version --keep-going --timings --unit-graph --future-incompat-report
+    --workspace --all --lib --bins --examples --tests --benches --all-targets --doc --no-run --no-fail-fast
+    --open --no-deps --document-private-items""".split()
+)
+_CARGO_VALUED = frozenset(
+    """--color --profile --features -F --target --target-dir -j --jobs --message-format --exclude --test
+    --bench --artifact-dir""".split()
+)
+# Short options whose value may be written attached (`-pworker`).
+_CARGO_SHORT_VALUED = frozenset({"-p", "-F", "-j", "-Z", "-C"})
+_CARGO_NAMING = {"-p": "package", "--package": "package", "--bin": "bin", "--example": "example"}
+_CARGO_SUBCOMMAND_RE = re.compile(r"[\w][\w-]*")
+
+
+def _cargo_option(word: str) -> tuple[str, str | None]:
+    """A cargo option's name and its value when the word holds one (``--x=v``, ``-pv``)."""
+    if word.startswith("--"):
+        flag, equals, value = word.partition("=")
+        return flag, value if equals else None
+    if len(word) > 2 and word[:2] in _CARGO_SHORT_VALUED:
+        return word[:2], word[2:].removeprefix("=")
+    return word, None
+
+
+def _cargo(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMention]:
+    opaque: str | None = None
+    index = 0
+    if words and words[0].startswith("+"):
+        opaque, index = words[0], 1
+    while index < len(words) and words[index].startswith("-"):
+        flag, value = _cargo_option(words[index])
+        if flag in _CARGO_NO_COMMAND or words[index] == "--":
+            return []
+        if flag in _CARGO_OPAQUE:
+            opaque = opaque or flag
+        elif flag not in _CARGO_FLAGS and flag != "--color":
+            # Whether it takes the next word, and so which word is the command, is unknown.
+            return []
+        index += 1 if value is not None or flag not in (*_CARGO_OPAQUE, "--color") else 2
+    if index >= len(words):
+        return []
+    command, rest = words[index], words[index + 1 :]
+    if command == "run" or command in _CARGO_SELECTING:
+        mentions = _cargo_named(command, rest, cwd, text)
+    elif command in _CARGO_COMMANDS or not _CARGO_SUBCOMMAND_RE.fullmatch(command):
+        return []
+    else:
+        mentions = [replace(_named("cargo", command, cwd, text), kind="subcommand", args=tuple(rest))]
+    if opaque is None:
+        return mentions
+    reason = f"{opaque} changes the manifest, config or toolchain cargo reads"
+    return [replace(m, verdict="unchecked", reason=reason) if m.verdict != "skipped" else m for m in mentions]
+
+
+def cargo_mentions(words: Sequence[str], text: str) -> list[CommandMention]:
+    """The mentions of ``cargo`` run with ``words``: what an alias expands to."""
+    return _cargo(words, None, text)
+
+
+def _cargo_named(command: str, rest: Sequence[str], cwd: str | None, text: str) -> list[CommandMention]:
+    """The packages, bins and examples ``cargo run`` names, or the packages another command's ``-p`` names."""
+    named: dict[str, list[str]] = {"package": [], "bin": [], "example": []}
+    unknown: str | None = None
+    index = 0
+    while index < len(rest) and rest[index] != "--":
+        word = rest[index]
+        index += 1
+        if not word.startswith("-") or word == "-":
+            # cargo run passes everything from its first positional word on to the program.
+            if command == "run":
+                break
+            continue
+        flag, value = _cargo_option(word)
+        if flag in _CARGO_NAMING:
+            if value is None and index < len(rest) and not rest[index].startswith("-"):
+                value = rest[index]
+                index += 1
+            if value is not None:
+                named[_CARGO_NAMING[flag]].append(value)
+        elif flag in _CARGO_OPAQUE:
+            unknown = unknown or flag
+            index += 0 if value is not None else 1
+        elif flag in _CARGO_VALUED or flag in _CARGO_SHORT_VALUED:
+            index += 0 if value is not None else 1
+        elif flag not in _CARGO_FLAGS:
+            unknown = unknown or flag
+    reason = None
+    if unknown in _CARGO_OPAQUE:
+        reason = f"{unknown} changes the manifest, config or toolchain cargo reads"
+    elif unknown is not None:
+        reason = _option_reason(unknown)
+    if command != "run":
+        return [_cargo_package(spec, "dependency", cwd, text, reason) for spec in named["package"]]
+    out = [_cargo_package(spec, "package", cwd, text, reason) for spec in named["package"]]
+    for kind in ("bin", "example"):
+        for name in named[kind]:
+            verdict: Verdict = "unchecked" if reason or named["package"] else "check"
+            why = reason or (f"--{kind} with -p searches the packages -p names" if named["package"] else None)
+            out.append(replace(_named("cargo", name, cwd, text, verdict, why), kind=kind))
+    return out
+
+
+def _cargo_package(spec: str, kind: MentionKind, cwd: str | None, text: str, reason: str | None) -> CommandMention:
+    """A ``-p`` value: a name, or ``name@version`` (the name is checked)."""
+    if any(ch in spec for ch in "*?["):
+        reason = reason or f"-p {spec} is a pattern, which cargo run rejects and other commands match"
+    elif any(ch in spec for ch in ":/#"):
+        reason = reason or f"-p {spec} is a package ID spec the docs check does not model"
+    name = spec.split("@", 1)[0] if reason is None else spec
+    return replace(_named("cargo", name, cwd, text, "unchecked" if reason else "check", reason), kind=kind)
+
+
+_GO_PACKAGE_COMMANDS = frozenset({"run", "build", "test", "vet", "generate"})
+_GO_FLAGS = frozenset(
+    """-a -n -race -msan -asan -cover -v -work -x -trimpath -linkshared -modcacherw -json -buildvcs -c -short
+    -failfast -benchmem""".split()
+)
+_GO_VALUED = frozenset(
+    """-p -covermode -coverpkg -asmflags -buildmode -compiler -gccgoflags -gcflags -installsuffix -ldflags -mod
+    -modfile -overlay -pgo -pkgdir -tags -toolexec -o -exec -run -skip -bench -benchtime -count -cpu -parallel
+    -timeout -coverprofile -cpuprofile -memprofile -memprofilerate -blockprofile -blockprofilerate
+    -mutexprofile -mutexprofilefraction -trace -outputdir -fuzz -fuzztime -fuzzminimizetime -list -shuffle
+    -vet""".split()
+)
+
+
+def _go_flag(word: str) -> tuple[str, bool]:
+    """A go flag's name (``--x`` is ``-x``) and whether the word holds its value."""
+    flag, equals, _ = word.removeprefix("-").partition("=")
+    return "-" + flag.removeprefix("-"), bool(equals)
+
+
+def _go_directory(words: Sequence[str], index: int, cwd: str | None) -> tuple[str | None, int]:
+    """The directory a ``-C`` at ``index`` sets (go reads it only as the first flag), and the next index."""
+    if index >= len(words) or _go_flag(words[index])[0] != "-C":
+        return cwd, index
+    word = words[index]
+    if "=" in word:
+        return _join_dir(cwd, word.split("=", 1)[1]), index + 1
+    if index + 1 < len(words):
+        return _join_dir(cwd, words[index + 1]), index + 2
+    return cwd, index + 1
+
+
+def _go(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMention]:
+    directory, index = _go_directory(words, 0, cwd)
+    if index >= len(words) or words[index].startswith("-"):
+        return []
+    command = words[index]
+    if command == "tool":
+        name = next((word for word in words[index + 1 :] if not word.startswith("-")), None)
+        if name is None:
+            return []
+        if words[index + 1].startswith("-"):
+            return [_named("go", name, directory, text, "unchecked", _option_reason(words[index + 1]))]
+        return [replace(_named("go", name, directory, text), kind="tool")]
+    if command == "install":
+        reason = "go install builds a package by import path or version, which the docs check does not model"
+        return [
+            _named("go", word, directory, text, "unchecked", reason)
+            for word in words[index + 1 :]
+            if not word.startswith("-")
+        ]
+    if command not in _GO_PACKAGE_COMMANDS:
+        return []
+    directory, index = _go_directory(words, index + 1, directory)
+    out: list[CommandMention] = []
+    unknown: str | None = None
+    overlay = False
+    while index < len(words):
+        word = words[index]
+        index += 1
+        if word.startswith("-") and word != "-":
+            # After the packages, go test passes the words on to the test binary.
+            if out:
+                break
+            flag, written = _go_flag(word)
+            if command == "test" and flag == "-args":
+                break
+            overlay = overlay or flag == "-overlay"
+            if flag in _GO_VALUED and not written:
+                index += 1
+            elif flag not in _GO_FLAGS and flag not in _GO_VALUED:
+                unknown = None if written else flag
+            continue
+        if overlay:
+            reason = "-overlay replaces files with ones the overlay file names, which the docs check does not read"
+            out.append(_named("go", word, directory, text, "unchecked", reason))
+        else:
+            out.append(_go_package(word, directory, text, unknown))
+        unknown = None
+        if command == "run" and not (word.endswith(".go") and index < len(words) and words[index].endswith(".go")):
+            break
+    return out
+
+
+def _go_package(word: str, directory: str | None, text: str, unknown: str | None) -> CommandMention:
+    """A package argument: a relative path (``./x``, ``./x/...``) or a ``.go``
+    file is checked; an import path may resolve through the module cache or
+    the network, and ``cmd/x`` is read as a standard-library path."""
+    if unknown is not None:
+        reason = f"{unknown} is an option the docs check does not know, so {word} may be its value"
+        return _named("go", word, directory, text, "unchecked", reason)
+    if word in (".", "..") or word.startswith(("./", "../")) or word.endswith(".go"):
+        # `/...` is go's pattern for a directory and everything under it, not a placeholder:
+        # the directory before it is what may be missing.
+        base = word.removesuffix("/...") if word.endswith("/...") else word
+        if "..." in base.replace("../", "").removeprefix(".."):
+            return _named(
+                "go", word, directory, text, "skipped", "a package pattern, which go matches against package paths"
+            )
+        return replace(_named("go", base or ".", directory, text), name=word, kind="path")
+    reason = "an import path, which go may resolve through the module cache, the network or the standard library"
+    return _named("go", word, directory, text, "unchecked", reason)
+
+
 _PARSERS: dict[str, Callable[[Sequence[str], str | None, str], list[CommandMention]]] = {
     "npm": _npm,
     "pnpm": _pnpm,
@@ -1299,7 +1599,12 @@ _PARSERS: dict[str, Callable[[Sequence[str], str | None, str], list[CommandMenti
     "make": _make,
     "gmake": _make,
     "mise": _mise,
+    "cargo": _cargo,
+    "go": _go,
 }
+# Variables under which cargo or go reads another config, alias, workspace or flag set.
+_CARGO_ENVIRONMENT = ("CARGO_", "RUSTUP_")
+_GO_ENVIRONMENT = frozenset({"GOFLAGS", "GOWORK", "GO111MODULE"})
 
 
 def _in_environment(mention: CommandMention, env: Mapping[str, str | None], listing: bool) -> CommandMention:
@@ -1327,6 +1632,10 @@ def _in_environment(mention: CommandMention, env: Mapping[str, str | None], list
         set_here := sorted(name for name in env if name.lower().startswith("npm_config_"))
     ):
         return replace(mention, verdict="unproven", reason=f"the command sets {set_here[0]}")
+    elif (mention.runner == "cargo" and (set_here := sorted(n for n in env if n.startswith(_CARGO_ENVIRONMENT)))) or (
+        mention.runner == "go" and (set_here := sorted(env.keys() & _GO_ENVIRONMENT))
+    ):
+        return replace(mention, verdict="unchecked", reason=f"the command sets {set_here[0]}")
     if listing and mention.verdict == "check":
         reason = "an unprompted fence line naming several goals may be a listing, not a command"
         return replace(mention, verdict="unproven", reason=reason)
@@ -1361,7 +1670,14 @@ def _line_mentions(
 
 
 def _after_creation(mention: CommandMention, created: Creations | None) -> CommandMention:
-    if created is None or mention.kind != "file" or mention.verdict != "check" or not created.covers(mention.name):
+    if created is None or mention.verdict != "check":
+        return mention
+    if mention.runner == "cargo" and mention.kind in ("bin", "example", "package", "subcommand"):
+        if not created.cargo_packages and not created.covers(mention.name):
+            return mention
+    elif mention.kind not in ("file", "path") or not created.covers(
+        posixpath.basename(mention.name.removesuffix("...").rstrip("/"))
+    ):
         return mention
     return replace(mention, verdict="unproven", reason="an earlier command of the doc may create it")
 

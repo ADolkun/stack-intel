@@ -141,3 +141,144 @@ def report(
 
 def refs(found: DocReport, kind: str = "symbol") -> dict[str, Reference]:
     return {ref.text: ref for ref in found.docs["docs/a.md"].references if ref.kind == kind}
+
+
+def _crate(name: str, extra: str = "") -> str:
+    return f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n{extra}'
+
+
+_MAIN = 'fn main() {\n    println!("{:?}", std::env::args().skip(1).collect::<Vec<_>>());\n}\n'
+_GO_MAIN = "package main\n\nfunc main() {}\n"
+
+# A Cargo workspace (a default member, a non-default one, a library, an xtask crate and
+# aliases) and Go modules (one with a go.work and a tool directive, one alone), each command
+# form in a doc. `tests/command_oracle.py` runs these commands with the real cargo and go.
+COMMANDS_REPO: dict[str, str] = {
+    "Cargo.toml": textwrap.dedent(
+        """\
+        [workspace]
+        members = ["crates/*", "xtask"]
+        default-members = ["crates/app"]
+        resolver = "2"
+
+        [workspace.package]
+        rust-version = "1.85"
+        """
+    ),
+    ".cargo/config.toml": textwrap.dedent(
+        """\
+        [alias]
+        xtask = "run --package xtask --"
+        seed = "run --bin seed"
+        again = "seed"
+        demo = ["run", "--example", "demo"]
+        gone = "run --bin gone"
+        """
+    ),
+    "rust-toolchain.toml": '[toolchain]\nchannel = "stable"\n',
+    "crates/app/Cargo.toml": _crate(
+        "app", 'default-run = "app"\n\n[[bin]]\nname = "app-admin"\npath = "src/admin.rs"\n'
+    ),
+    "crates/app/src/main.rs": _MAIN,
+    "crates/app/src/admin.rs": _MAIN,
+    "crates/app/src/bin/seed.rs": _MAIN,
+    "crates/app/examples/demo.rs": _MAIN,
+    "crates/worker/Cargo.toml": _crate("worker"),
+    "crates/worker/src/main.rs": _MAIN,
+    "crates/worker/README.md": "Run `cargo run --bin worker` here, or `cargo run --bin gone`.\n",
+    "crates/shared/Cargo.toml": _crate("shared"),
+    "crates/shared/src/lib.rs": "pub fn shared() {}\n",
+    "xtask/Cargo.toml": _crate("xtask"),
+    "xtask/src/main.rs": _MAIN,
+    "go/go.mod": "module example.com/shop\n\ngo 1.27\n\ntool example.com/shop/cmd/gen\n",
+    "go/go.work": "go 1.27\n\nuse (\n\t.\n\t./plugins/extra\n)\n",
+    "go/cmd/server/main.go": _GO_MAIN,
+    "go/cmd/gen/main.go": _GO_MAIN,
+    "go/internal/store/store.go": "package store\n",
+    "go/empty/README.md": "No Go here.\n",
+    "go/plugins/extra/go.mod": "module example.com/extra\n\ngo 1.27\n",
+    "go/plugins/extra/cmd/extra/main.go": _GO_MAIN,
+    "go/README.md": "Run `go run ./cmd/server`, `go run ./cmd/gone` and `go test ./...` here.\n",
+    "services/api/go.mod": "module example.com/api\n\ngo 1.27\n",
+    "services/api/cmd/api/main.go": _GO_MAIN,
+}
+
+# The root README's cargo commands and docs/go.md's go commands: each its own code span, so
+# each runs from wherever the reader is. Apart, so no `cargo build` before a go command
+# may have made its directory.
+CARGO_COMMANDS: tuple[str, ...] = (
+    "cargo run --bin app",
+    "cargo run --bin app-admin",
+    "cargo run --bin seed",
+    "cargo run --bin worker",
+    "cargo run --bin gone",
+    "cargo run --bin app_admin",
+    "cargo run --example demo",
+    "cargo run --example nope",
+    "cargo run -p worker",
+    "cargo run -p ghost",
+    "cargo run -p app@0.1.0",
+    "cargo run -p shared",
+    "cargo run --package=xtask -- hello",
+    "cargo xtask hello",
+    "cargo seed",
+    "cargo again",
+    "cargo demo",
+    "cargo gone",
+    "cargo r --bin seed",
+    "cargo r --bin gone",
+    "cargo fmt",
+    "cargo +nightly run --bin gone",
+    "cargo --config alias.x=1 run --bin gone",
+    "cargo run --manifest-path crates/app/Cargo.toml --bin gone",
+    "cargo run -Z unstable-options --bin gone",
+    "cargo -C crates/worker run --bin gone",
+    "cargo run -p 'g*'",
+    "CARGO_TARGET_DIR=out cargo run --bin gone",
+    "(cd crates/worker && cargo run --bin worker)",
+    "(cd crates/worker && cargo run --bin app-admin)",
+    # Last: `build` is a producer word, after which a missing name may have been made.
+    "cargo build -p shared",
+    "cargo build -p serde",
+    "cargo test -p ghost",
+)
+GO_COMMANDS: tuple[str, ...] = (
+    "go run ./cmd/server",
+    "go run ./cmd/gone",
+    "go -C go run ./cmd/server",
+    "go run -C go ./cmd/server",
+    "go -C go run ./cmd/gone",
+    "go -C go test ./...",
+    "go -C go build ./cmd/...",
+    "go -C go build ./nope/...",
+    "go -C go test ./nope",
+    "go -C go vet ./internal/store",
+    "go -C go run ./cmd/server/main.go",
+    "go -C go run ./cmd/gone/main.go",
+    "go -C go run ./empty",
+    "go -C go run ./plugins/extra/cmd/extra",
+    "go -C go tool gen",
+    "go -C go tool vet",
+    "go -C go tool nope",
+    "go -C services/api run ./cmd/api",
+    "go -C services/api run ./cmd/server",
+    "go install ./cmd/server",
+    "go run example.com/shop/cmd/server",
+    "go run cmd/server",
+    "GOFLAGS=-mod=mod go -C go run ./cmd/gone",
+    "go -C go test -coverprofile ./cover.out ./...",
+    "go -C go test -mystery ./nope",
+)
+
+
+def _listing(title: str, commands: Sequence[str]) -> str:
+    return f"# {title}\n\n" + "".join(f"- `{command}`\n" for command in commands)
+
+
+def commands_repo() -> dict[str, str]:
+    """``COMMANDS_REPO`` with ``README.md`` listing ``CARGO_COMMANDS`` and ``docs/go.md`` ``GO_COMMANDS``."""
+    return {
+        **COMMANDS_REPO,
+        "README.md": _listing("Cargo", CARGO_COMMANDS),
+        "docs/go.md": _listing("Go", GO_COMMANDS),
+    }

@@ -389,9 +389,13 @@ class FixBuilder:
             return "define it, or remove the mention"
         if mention.kind == "file":
             return f"create {mention.name}, or remove the mention"
+        if mention.kind == "subcommand":
+            return f"fix the alias {mention.name} or the arguments after it, or remove the mention"
         name = strip_dot_slash(mention.name) if mention.runner == "make" else mention.name
         names, place = self.commands.definitions(draft.doc, mention)
         close = _close(name, names, count=1, cutoff=_CLOSE_NAME)
+        if close and mention.runner in ("cargo", "go"):
+            return f"did you mean {draft.text.replace(mention.name, close[0], 1)}?"
         if close:
             if mention.runner in PACKAGE_RUNNERS:
                 invocation = f"{mention.runner} run"

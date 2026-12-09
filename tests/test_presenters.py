@@ -1062,6 +1062,38 @@ def test_not_configured_names_the_tool_the_tables_and_the_fix() -> None:
     }
 
 
+def test_status_names_the_cargo_workspace_go_modules_and_their_pins() -> None:
+    block = {
+        "cargo": {
+            "root": "",
+            "members": ["crates/a", "crates/b"],
+            "reason": None,
+            "pins": [{"file": "rust-toolchain.toml", "kind": "toolchain", "value": "1.95"}],
+        },
+        "go": {
+            "modules": [{"directory": "svc", "module": "example.com/svc"}],
+            "workspace": "go.work",
+            "pins": [{"file": "svc/go.mod", "kind": "go", "value": "1.27"}],
+        },
+    }
+    body = presenters.status(_snapshot(repo=block))
+    assert (
+        "  Repo:           Cargo workspace at . (2 members), toolchain 1.95 (rust-toolchain.toml); "
+        "Go: 1 module, workspace go.work, go 1.27 (svc/go.mod)"
+    ) in body.text.splitlines()
+    assert body.payload["repo"] == block
+    unsettled = {
+        "cargo": {"root": "", "members": [], "reason": "Cargo.toml could not be read: x", "pins": []},
+        "go": None,
+    }
+    assert (
+        "  Repo:           Cargo workspace at .: Cargo.toml could not be read: x"
+        in presenters.status(_snapshot(repo=unsettled)).text.splitlines()
+    )
+    assert "Repo:" not in presenters.status(_snapshot()).text
+    assert presenters.status(_snapshot()).payload["repo"] is None
+
+
 def test_status_text_says_what_is_not_configured() -> None:
     from stack_intel.analysis_runtime import toolchain_not_configured
 

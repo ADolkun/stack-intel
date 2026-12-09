@@ -35,6 +35,7 @@ from typing import Any, NamedTuple
 
 from stack_intel import agent_json, doc_generate, doc_regions, doc_universe, git_history
 from stack_intel.agent_names import NO_NAMES, AgentNames, read_names
+from stack_intel.cargo_manifest import CargoFile, cargo_file_from_bytes
 from stack_intel.code_paths import (
     FileStamp,
     bytes_digest,
@@ -117,6 +118,7 @@ from stack_intel.doc_universe import PlainWords
 from stack_intel.fact_store import NO_STORE, FactStore
 from stack_intel.file_reads import NotRegularFile, read_regular_file, read_regular_text, regular_file_stat
 from stack_intel.git_history import HistoryReader, remote_slugs
+from stack_intel.go_modules import GoFile, go_file_from_bytes
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
 from stack_intel.markdown_facts import CodeSpan, DocFacts, Fence, read_doc_facts
 from stack_intel.mise_tasks import MiseFile, mise_file_from_bytes
@@ -258,6 +260,14 @@ def _load_mise_file(path: Path, rel: str) -> tuple[Any, str | None, list[Problem
     return _load_definition(path, rel, mise_file_from_bytes)
 
 
+def _load_cargo_file(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+    return _load_definition(path, rel, cargo_file_from_bytes)
+
+
+def _load_go_file(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+    return _load_definition(path, rel, go_file_from_bytes)
+
+
 def _try_digest(path: Path) -> str | None:
     try:
         return content_digest(path)
@@ -300,6 +310,8 @@ class DocIndex:
         self._npmrc: dict[str, _Entry] = {}
         self._workspaces: dict[str, _Entry] = {}
         self._pyprojects: dict[str, _Entry] = {}
+        self._cargo_files: dict[str, _Entry] = {}
+        self._go_files: dict[str, _Entry] = {}
         self._natives: dict[str, _Entry] = {}
         # Each code file's words and problems as the running report's prefetch read them: the words
         # pass takes them from here, so a file is statted and gated once per report.
@@ -316,6 +328,8 @@ class DocIndex:
             self._npmrc.clear()
             self._workspaces.clear()
             self._pyprojects.clear()
+            self._cargo_files.clear()
+            self._go_files.clear()
             self._natives.clear()
 
     def _load_doc(self, path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
@@ -376,6 +390,14 @@ class DocIndex:
         with self._lock:
             return self._definition(self._pyprojects, rel, _load_pyproject)
 
+    def cargo_file(self, rel: str) -> CargoFile | Unreadable:
+        with self._lock:
+            return self._definition(self._cargo_files, rel, _load_cargo_file)
+
+    def go_file(self, rel: str) -> GoFile | Unreadable:
+        with self._lock:
+            return self._definition(self._go_files, rel, _load_go_file)
+
     def _definition(self, cache: dict[str, _Entry], rel: str, load: _Loader) -> Any:
         """A definition file's parsed value, or ``Unreadable`` when it cannot
         be read: a definition file is not a report problem."""
@@ -395,7 +417,7 @@ class DocIndex:
     ) -> None:
         """Drop entries for files a report no longer read. ``words`` is None
         when the report needed no words, which says nothing about the files.
-        ``definitions``: the package.json, .npmrc, makefile and mise files it read. ``natives``: the
+        ``definitions``: the command definition files (package.json, makefile, Cargo.toml, go.mod and so on) it read. ``natives``: the
         Rust and Go files it read the definitions of, None when it read no symbol table; their words
         share those entries."""
         with self._lock:
@@ -407,6 +429,8 @@ class DocIndex:
                 self._npmrc,
                 self._workspaces,
                 self._pyprojects,
+                self._cargo_files,
+                self._go_files,
             ):
                 for key in [k for k in cache if k not in keep_definitions]:
                     del cache[key]
@@ -810,6 +834,8 @@ class _Run:
             self.npmrc_if_present,
             self.package_workspaces,
             self.pyproject_scripts,
+            self.cargo_file,
+            self.go_file,
         )
 
     # Inputs ----------------------------------------------------------------
@@ -885,6 +911,12 @@ class _Run:
 
     def make_targets(self, rel: str) -> MakeTargets | Unreadable:
         return self._definition(rel, self.index.make_targets)
+
+    def cargo_file(self, rel: str) -> CargoFile | Unreadable:
+        return self._definition(rel, self.index.cargo_file)
+
+    def go_file(self, rel: str) -> GoFile | Unreadable:
+        return self._definition(rel, self.index.go_file)
 
     def mise_file(self, rel: str) -> MiseFile | Unreadable:
         return self._definition(rel, self.index.mise_file)
