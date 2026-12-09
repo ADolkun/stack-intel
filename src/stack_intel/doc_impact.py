@@ -191,6 +191,9 @@ class Relevance:
         self._scope = tuple(path_glob(pattern) for pattern in config.docs.scope) if config.docs is not None else ()
         skill_dirs = config.agents.skill_dirs if config.agents is not None else ()
         self._skill_dirs = tuple(f"{posixpath.normpath(root)}/" for root in skill_dirs)
+        backend = config.backend
+        # A captured app's routes can go stale on a lock change (`_Analysis._captured_stale`).
+        self._captured_lock = backend.lock if backend is not None and backend.source == "capture" else None
 
     def is_doc(self, path: str) -> bool:
         return is_agent_file(path) or path.startswith(self._skill_dirs) or any(g.matches(path) for g in self._scope)
@@ -204,7 +207,15 @@ class Relevance:
     def relevant(self, change: FileChange) -> bool:
         if change.status in ("D", "R"):
             return True
-        return self.is_doc(change.path) or self.is_code(change.path) or is_definition_file(change.path)
+        return (
+            self.is_doc(change.path)
+            or self.is_code(change.path)
+            or is_definition_file(change.path)
+            or change.path == self._captured_lock
+            # A package clause can turn a go directory into a command or out of one.
+            or change.path.endswith(".go")
+            or (change.status == "A" and change.path.endswith(".rs"))
+        )
 
 
 # ── Command line ─────────────────────────────────────────────────────────
@@ -246,7 +257,9 @@ def run(args: argparse.Namespace, context: Context) -> int:
 
 
 def unstaged_changes(repo_root: Path, config: Config) -> bool:
-    """Whether the work tree holds a change under the docs or the code roots that the index lacks."""
+    """Whether the work tree holds a change under the docs or the code roots that the index lacks, or (for a
+    captured app) to the lock, which can make the captured table stale: so ``--staged --fail-on-broken``
+    does not fail while the lock has an unstaged edit."""
     changes = git_history.changed_files(repo_root, Scope("unstaged"))
     relevance = Relevance(config)
     return any(relevance.relevant(change) for change in changes or ())
@@ -359,7 +372,19 @@ def analyze(
 
 
 def _identifier_words(delta: CodeDelta, changed: Iterable[Definition]) -> set[str]:
-    return {d.name for d in delta.removed} | {d.name for d in changed} | {c.name for c in delta.commands}
+    # A go pattern (`./...`) names no changed directory, and an alias need not name a package, so a
+    # cargo or go change looks at every doc that runs the tool.
+    commands = {
+        c.runner.split()[0] if c.runner.startswith(("cargo", "go", "just", "task")) else c.name for c in delta.commands
+    }
+    return {d.name for d in delta.removed} | {d.name for d in changed} | commands
+
+
+def _namespace_parts(mention: Any) -> tuple[str, ...]:
+    """The parts of a namespaced just or task name: ``a::b`` or ``a:b`` and the module words before a
+    just recipe each name a declaration of their own file."""
+    separator = "::" if mention.runner == "just" else ":"
+    return (*mention.args, *mention.name.split(separator))
 
 
 def _route_terms(fragments: Iterable[str]) -> set[str]:
@@ -399,19 +424,24 @@ class _Analysis:
         self.limitations: list[dict[str, Any]] = []
 
     def run(self, kind: str) -> ImpactReport:
-        from stack_intel.doc_impact_facts import code_delta
+        from stack_intel.doc_impact_facts import code_delta, touches_cargo_or_go
 
         changes = self.changes
         base = self.scope.base or ""
         docs = [c for c in changes if c.status != "D" and self.relevance.is_doc(c.path)]
-        source = [c for c in changes if any(self.relevance.is_code(p) or is_definition_file(p) for p in c.paths)]
+        source = [
+            c
+            for c in changes
+            if any(self.relevance.is_code(p) or is_definition_file(p) for p in c.paths)
+            or any(touches_cargo_or_go(p) for p in c.paths)
+        ]
         lines = git_history.changed_lines(self.repo_root, self.scope, [*docs, *source])
         delta = code_delta(self.repo_root, self.config, source, base, self.head.facts_cache)
         self.limitations.extend(delta.limitations)
         changed = [d for defs in delta.head.values() for d in defs if _intersects(d.header, lines.get(d.file, ()))]
         candidates = self._candidates([c.path for c in docs], delta, changed, changes)
         if not candidates:
-            self._note_captured_routes(None)
+            self._note_captured_routes(self._captured_stale())
             return ImpactReport(kind, self.scope.base, limitations=tuple(self.limitations))
         focus = self._focus(docs, source, lines) if self.focused else None
         impacts = self._classify(candidates, docs, lines, delta, changed, focus)
@@ -526,6 +556,23 @@ class _Analysis:
         self._note_captured_routes(stale)
         return _Classifier(self, result, candidates, docs, lines, delta, changed).impacts()
 
+    def _captured_stale(self) -> str | None:
+        """Why a captured app's table is stale, when the change edits the lock and no analysis ran to say:
+        the lock is no input of ``is_input``, since a lock change makes the table stale or leaves it fresh."""
+        backend = self.config.backend
+        if backend is None or backend.source != "capture" or backend.lock is None:
+            return None
+        if not any(path == backend.lock for change in self.changes for path in change.paths):
+            return None
+        from stack_intel import app_routes
+        from stack_intel.repo_files import RepoFilesError, list_repo_files
+
+        try:
+            visible = list_repo_files(self.repo_root).files
+        except RepoFilesError as exc:
+            return str(exc)
+        return app_routes.load(self.repo_root, backend, app_routes.WorkTree(self.repo_root, visible)).stale
+
     def _note_captured_routes(self, stale: str | None) -> None:
         """A captured app's routes are a committed table, not the code: say so whenever the table is
         stale or the change edits what it was captured from, so no route impact is ever implied absent."""
@@ -557,6 +604,26 @@ class _Cause:
     text: str
     fix: str | None
     proof: Callable[[], bool]
+
+
+def _go_subcommand(text: str) -> str | None:
+    from stack_intel.doc_commands import subcommand
+
+    return subcommand("go", text.split()[1:])
+
+
+def _names_dir(written: str, directory: str) -> bool:
+    """Whether a go package path as a doc writes it (``./cmd/x``, ``./...``, ``../a/b/...``, ``x.go``)
+    may name ``directory``, read from any directory: its path ends that directory, or for a
+    ``/...`` pattern, a directory above it."""
+    path = written.removesuffix("...").rstrip("/") if written.endswith("...") else written
+    if path.endswith(".go"):
+        path = posixpath.dirname(path)
+    parts = [part for part in path.split("/") if part not in ("", ".", "..")]
+    tail = "/".join(parts)
+    if written.endswith("..."):
+        return not tail or f"/{tail}/" in f"/{directory}/"
+    return directory == tail or directory.endswith("/" + tail) if tail else True
 
 
 def _settled(value: bool) -> Callable[[], bool]:
@@ -839,13 +906,18 @@ class _Classifier:
         not where the doc runs it), so the mention resolved at the base. Not proven: a mise task run in a
         named directory (a monorepo looks only in the nearest config root), and a make target whose
         directory had a makefile make reads first."""
-        if ref.kind != "command" or not self.delta.commands or ref.status == "ok":
+        if ref.kind != "command" or not self.delta.commands:
             return None
         from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
         from stack_intel.make_targets import strip_dot_slash
 
-        mention = next(iter(command_mentions(ref.text)), None)
-        if mention is None or mention.kind != "script" or mention.selection or mention.workspaces:
+        mentions = command_mentions(ref.text)
+        mention = next(iter(mentions), None)
+        if mention is not None and mention.runner in ("cargo", "go"):
+            return self._touched(mention)
+        if mentions and mentions[-1].runner in ("just", "task"):
+            return self._touched(mentions[-1])
+        if ref.status == "ok" or mention is None or mention.kind != "script" or mention.selection or mention.workspaces:
             return None
         doc_dir = posixpath.dirname(ref.doc)
         frontend = self.analysis.config.frontend
@@ -880,6 +952,41 @@ class _Classifier:
             if family == "make":
                 return _Cause(cause, None, partial(self._read_first, command.file))
             return _Cause(cause, None, _settled(True))
+        return None
+
+    def _touched(self, mention: Any) -> _Cause | None:
+        """A cargo, go, just or task command whose package, target, alias, recipe, task or directory the
+        change touched. Nothing is proven (cargo and go may find what the files do not show, and the
+        justfile and Taskfile readers are not proven exact), so it is listed as changed, a removal too."""
+        for command in self.delta.commands:
+            if command.runner == "cargo" and mention.runner == "cargo" and command.name == mention.name:
+                what = f"`{command.name}`"
+            elif (
+                command.runner.split()[0] == mention.runner
+                and mention.runner in ("just", "task")
+                and command.name in (mention.name, *_namespace_parts(mention))
+            ):
+                if command.runner.endswith(" removed"):
+                    return _Cause(f"the change removes `{command.name}` from {command.file}", None, _settled(False))
+                if command.runner.endswith(" unread"):
+                    unread = f"the change leaves {command.file} unreadable to the docs check"
+                    return _Cause(unread, None, _settled(False))
+                what = f"`{command.name}`"
+            elif command.runner == "go module" and mention.runner == "go":
+                what = "the module"
+            elif (
+                (
+                    command.runner == "go"
+                    or (command.runner == "go main" and _go_subcommand(mention.text) in ("run", "build", "install"))
+                )
+                # `go install` mentions are unchecked scripts; their relative package paths still count.
+                and (mention.kind == "path" or mention.name.startswith("."))
+                and _names_dir(mention.name, command.name)
+            ):
+                what = command.name or "the root package"
+            else:
+                continue
+            return _Cause(f"the change touches {what} ({command.file})", None, _settled(False))
         return None
 
     def _read_first(self, makefile: str) -> bool:
@@ -938,10 +1045,10 @@ class _Classifier:
         root or a code root is tried there wherever the doc is. A path only ``target``'s ending matches
         was found when the docs check takes any path with that ending: its first directory was a
         top-level entry, or none under a code root (so no code root claimed the path)."""
-        from stack_intel.doc_rules import split_path_token
+        from stack_intel.doc_rules import ALL_EXTENSIONS, ALL_FILE_NAMES, split_path_token
 
         doc = self._doc_at_base(ref.doc)
-        parsed = split_path_token(ref.text)
+        parsed = split_path_token(ref.text, ALL_EXTENSIONS, ALL_FILE_NAMES)
         if doc is None or parsed is None:
             return False
         written = posixpath.normpath(parsed.path)

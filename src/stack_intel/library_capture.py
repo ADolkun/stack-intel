@@ -28,7 +28,9 @@ app (``format: 1``); the analysis reads it without running anything.
   listed (``.`` for the root), by the names git lists in each (``input_module_dirs``:
   those listed to discover modules, by the names that could be modules); ``entry_points``,
   the directory of each project in the repository whose installed metadata it
-  read, by its static entry-point tables or else its metadata files.
+  read, by its static entry-point tables or else its metadata files; and
+  ``input_distributions``, the installed distributions whose lock entries the
+  digest reads, by normalized name.
 - ``unfilled`` (optional, never empty): the gaps the capture tried and could not
   fill, or filled with something the analysis does not apply, so that
   ``capture --if-stale`` does not start the app again for them. It has
@@ -53,6 +55,7 @@ from pathlib import Path, PurePosixPath
 from typing import Literal, NotRequired, TypedDict
 
 from stack_intel.file_reads import read_regular_text
+from stack_intel.toolchain_pins import normalized_name
 
 FORMAT = 1
 ROUTE_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "WS")
@@ -153,6 +156,8 @@ class AppRoutes(TypedDict):
     input_module_dirs: NotRequired[list[str]]
     # Directories of repository projects whose installed metadata the import read.
     entry_points: NotRequired[list[str]]
+    # Installed distributions the import read, by normalized name; their lock entries are part of `inputs`.
+    input_distributions: NotRequired[list[str]]
     redirect_slashes: bool
     routes: list[AppRoute]
     mounts: list[AppMount]
@@ -423,7 +428,17 @@ def _text_map(value: object, where: str) -> dict[str, str]:
     return dict(value)
 
 
-_READ_KEYS = ("input_ids", "input_parts", "input_files", "input_dirs", "input_module_dirs", "entry_points")
+_READ_KEYS = (
+    "input_ids",
+    "input_parts",
+    "input_files",
+    "input_dirs",
+    "input_module_dirs",
+    "entry_points",
+    "input_distributions",
+)
+# The lists of what the import read, which `--check` names the changes of.
+_READ_LISTS = ("input_files", "input_dirs", "input_module_dirs", "entry_points")
 
 
 def _repository_paths(data: dict, key: str) -> list[str]:
@@ -462,6 +477,12 @@ def _app_routes(value: object) -> AppRoutes:
         table["input_module_dirs"] = _repository_paths(data, "input_module_dirs")
     if "entry_points" in data:
         table["entry_points"] = _repository_paths(data, "entry_points")
+    if "input_distributions" in data:
+        where = "app_routes.input_distributions"
+        names = [_text(item, f"{where}[{k}]") for k, item in enumerate(_items(data["input_distributions"], where))]
+        if names != sorted(set(names)) or any(name != normalized_name(name) for name in names):
+            raise _fail(where, "must be sorted, distinct, normalized distribution names")
+        table["input_distributions"] = names
     return table
 
 
@@ -626,8 +647,13 @@ def _app_routes_change(old: AppRoutes | None, new: AppRoutes | None) -> list[str
     if old is None or new is None:
         return [] if old is new else [f"app_routes: {'added' if old is None else 'removed'}"]
     lines: list[str] = []
-    if old["inputs"] != new["inputs"]:
+    if any(old.get(key) != new.get(key) for key in ("inputs", "input_ids", "input_parts")):
         lines.append(f"{INPUTS_CHANGED}: the code, lock, config or interpreter the table was captured from changed")
+    for key in _READ_LISTS:
+        was, is_ = set(_read_list(old, key)), set(_read_list(new, key))
+        if was != is_:
+            moved = [f"+{rel}" for rel in sorted(is_ - was)] + [f"-{rel}" for rel in sorted(was - is_)]
+            lines.append(f"app_routes {key}: {', '.join(moved)}")
     if old["redirect_slashes"] != new["redirect_slashes"]:
         lines.append(f"app_routes redirect_slashes: {old['redirect_slashes']} -> {new['redirect_slashes']}")
     before, after = _by_label(old["routes"]), _by_label(new["routes"])
@@ -643,6 +669,11 @@ def _app_routes_change(old: AppRoutes | None, new: AppRoutes | None) -> list[str
         if mount not in old["mounts"]:
             lines.append(f"mount {mount['path']} ({mount['app']}): added")
     return lines
+
+
+def _read_list(table: AppRoutes, key: str) -> list[str]:
+    paths = table.get(key, [])
+    return paths if isinstance(paths, list) else []
 
 
 def unfilled_of(capture: LibraryCapture) -> Unfilled:

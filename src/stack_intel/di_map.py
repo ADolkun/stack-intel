@@ -458,7 +458,8 @@ def run(args: argparse.Namespace, context: Context) -> int:
     else:
         print(format_text(result))
     for diagnostic in result["diagnostics"]:
-        print(printable(f"  [{diagnostic['kind']}] {diagnostic['message']}"), file=sys.stderr)
+        fix = f" Fix: {diagnostic['fix']}" if diagnostic.get("fix") else ""
+        print(printable(f"  [{diagnostic['kind']}] {diagnostic['message']}{fix}"), file=sys.stderr)
     if result["diagnostics"]:
         return 2
     return 0

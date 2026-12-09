@@ -28,7 +28,7 @@ from __future__ import annotations
 import importlib.metadata
 import posixpath
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -152,6 +152,11 @@ class Generated:
 
     def file(self, path: str) -> str | None:
         return next((text for name, text in self.files if name == path), None)
+
+    def present_files(self, visible: Collection[str]) -> tuple[tuple[str, str], ...]:
+        """The generated files git sees (``visible``: ``RepoFiles.files``). A generated file is optional, so one
+        that is not there is checked by neither ``doc-check`` nor ``doc-sync --check``; once there, it must be current."""
+        return tuple((rel, text) for rel, text in self.files if rel in visible)
 
 
 def wrap(kind: str, body: str) -> str:

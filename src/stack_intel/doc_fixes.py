@@ -20,11 +20,21 @@ from urllib.parse import quote, unquote
 from stack_intel.code_words import CodeWords
 from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
 from stack_intel.doc_regions import DEFAULT_STALE_FIX
-from stack_intel.doc_resolvers import NO_DEFINITION, CommandResolver, Draft, ResolutionContext, RouteResolver
+from stack_intel.doc_resolvers import (
+    NO_DEFINITION,
+    CommandResolver,
+    Draft,
+    ResolutionContext,
+    RouteResolver,
+    through_directory_link,
+)
 from stack_intel.doc_rules import (
+    ALL_EXTENSIONS,
+    ALL_FILE_NAMES,
     BROKEN_STATUSES,
     PARAM,
     has_glob,
+    last_part,
     match_suffix,
     mention_segments,
     methods_compatible,
@@ -153,7 +163,8 @@ class FixBuilder:
             return False
         if draft.status == "historical":
             return True
-        return draft.status == "unresolved" and draft.detail == NO_DEFINITION and "." not in (draft.target or "")
+        target = draft.target or ""
+        return draft.status == "unresolved" and draft.detail == NO_DEFINITION and last_part(target) == target
 
     def _hint(self, draft: Draft) -> None:
         name = self._symbol_name(draft)
@@ -176,6 +187,8 @@ class FixBuilder:
             return "point the link at a file inside the repository, or remove it"
         if has_glob(path):
             return f"remove the mention, or add a file that matches {path}"
+        if draft.kind == "link" and (linked := self._linked(draft, path)) is not None:
+            return linked
         for candidate in self._candidates(draft, path):
             if (moved := self._moved_to(candidate)) is not None:
                 return self._written(draft, moved)
@@ -194,10 +207,23 @@ class FixBuilder:
             return f"remove the mention, or restore {path} (the check also tried {also})"
         return f"remove the mention, or restore {path}"
 
+    def _linked(self, draft: Draft, path: str) -> str | None:
+        """The link to the file a tracked directory symlink leads to, its query and fragment kept:
+        GitHub serves no page through a directory symlink."""
+        written = draft.raw_text or draft.text
+        directory = written.split("#", 1)[0].split("?", 1)[0].endswith("/")
+        linked = through_directory_link(self.ctx.repo, path, directory)
+        if linked is None:
+            return None
+        link, found = linked
+        cut = min((i for i in (written.find("?"), written.find("#")) if i >= 0), default=len(written))
+        new = self._written_path(draft, found) + ("/" if directory else "") + written[cut:]
+        return f"link to {new}, since GitHub does not follow the directory symlink {link}"
+
     def _candidates(self, draft: Draft, path: str) -> list[str]:
         """``path``, and for a ``./`` path every directory the check read it
         from (the doc's own, then the repository root)."""
-        parsed = split_path_token(draft.text) if draft.kind == "path" else None
+        parsed = split_path_token(draft.text, ALL_EXTENSIONS, ALL_FILE_NAMES) if draft.kind == "path" else None
         if parsed is None or not draft.text.lstrip("\"'`([").startswith("./"):
             return [path]
         written = posixpath.normpath(parsed.path)
@@ -351,7 +377,7 @@ class FixBuilder:
 
     @staticmethod
     def _symbol_name(draft: Draft) -> str:
-        return (draft.target or draft.text).rsplit(".", 1)[-1]
+        return last_part(draft.target or draft.text)
 
     def _symbol(self, draft: Draft) -> str:
         name = self._symbol_name(draft)
@@ -385,9 +411,13 @@ class FixBuilder:
             return "define it, or remove the mention"
         if mention.kind == "file":
             return f"create {mention.name}, or remove the mention"
+        if mention.kind == "subcommand":
+            return f"fix the alias {mention.name} or the arguments after it, or remove the mention"
         name = strip_dot_slash(mention.name) if mention.runner == "make" else mention.name
         names, place = self.commands.definitions(draft.doc, mention)
         close = _close(name, names, count=1, cutoff=_CLOSE_NAME)
+        if close and mention.runner in ("cargo", "go"):
+            return f"did you mean {draft.text.replace(mention.name, close[0], 1)}?"
         if close:
             if mention.runner in PACKAGE_RUNNERS:
                 invocation = f"{mention.runner} run"

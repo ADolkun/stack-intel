@@ -30,11 +30,13 @@ from collections import deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from stack_intel import agent_json, doc_generate, doc_regions, doc_universe, git_history
 from stack_intel.agent_names import NO_NAMES, AgentNames, read_names
+from stack_intel.cargo_manifest import CargoFile, cargo_file_from_bytes
 from stack_intel.code_paths import (
     FileStamp,
     bytes_digest,
@@ -49,16 +51,16 @@ from stack_intel.code_words import (
     IMPORT_ROOTS,
     NO_MODULES,
     PARALLEL_WORKERS,
-    PLAIN_WORDS,
-    PYTHON_WORDS,
     CodeWords,
     ModuleBindings,
+    NativeRead,
     TopLevel,
     code_words_from_bytes,
     is_code_file,
-    is_python_file,
     module_bindings,
+    native_read_from_bytes,
     package_bindings_from_bytes,
+    words_fact,
 )
 from stack_intel.config import DocIgnore
 from stack_intel.definition_files import Unreadable, unreadable
@@ -67,6 +69,8 @@ from stack_intel.doc_commands import (
     PACKAGE_MANIFEST,
     CommandMention,
     Creations,
+    LocalPrograms,
+    ProgramWrites,
     command_mentions,
     fence_command_mentions,
 )
@@ -100,6 +104,7 @@ from stack_intel.doc_rules import (
     DEFAULT_RULES,
     STAGE,
     DocRefsConfig,
+    MentionForms,
     NoPages,
     PageProvider,
     PageSet,
@@ -111,15 +116,24 @@ from stack_intel.doc_rules import (
     is_shell_fence,
     method_route_mentions,
     slash_command,
-    symbol_mention,
 )
 from stack_intel.doc_universe import PlainWords
 from stack_intel.fact_store import NO_STORE, FactStore
 from stack_intel.file_reads import NotRegularFile, read_regular_file, read_regular_text, regular_file_stat
 from stack_intel.git_history import HistoryReader, remote_slugs
+from stack_intel.go_modules import GoFile, go_file_from_bytes
+from stack_intel.just_recipes import JustFile, just_file_from_bytes
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
 from stack_intel.markdown_facts import CodeSpan, DocFacts, Fence, read_doc_facts
 from stack_intel.mise_tasks import MiseFile, mise_file_from_bytes
+from stack_intel.native_symbols import (
+    NO_NATIVE,
+    NativeFacts,
+    go_package_dirs,
+    is_native_file,
+    native_index,
+    tracks_rust,
+)
 from stack_intel.package_manifest import (
     Workspaces,
     npmrc_sets_if_present,
@@ -129,6 +143,7 @@ from stack_intel.package_manifest import (
 )
 from stack_intel.problems import ROUTES_CAPTURE_STALE, Problem, diagnostic, limitation, may_hide_routes
 from stack_intel.repo_files import RepoFiles
+from stack_intel.task_tasks import TaskFile, task_file_from_bytes
 
 # A limitation, not the `frontend_unavailable` diagnostic: existence still
 # resolves through code words, so no status depends on frontend definitions.
@@ -183,13 +198,27 @@ def _load_words(path: Path, rel: str, store: FactStore) -> tuple[Any, str | None
     if data is None:
         return EMPTY, None, [problem] if problem is not None else [], True
     if store is not NO_STORE and digest is not None:
-        fact = PYTHON_WORDS if is_python_file(rel) else PLAIN_WORDS
-        stored = store.get(fact.extractor, digest)
+        stored = store.get(words_fact(rel).extractor, digest)
         plain = None if stored is None else doc_universe.plain_words(stored)
         if plain is not None:
             return plain, digest, [], False
     words, problems = code_words_from_bytes(rel, data, stage=STAGE, store=store, digest=digest)
     return words, digest, problems, False
+
+
+_UNREAD_NATIVE = NativeRead(EMPTY, NativeFacts())
+
+
+def mention_forms(tracked: Collection[str]) -> MentionForms:
+    return MentionForms(tracks_rust(tracked), go_package_dirs(tracked))
+
+
+def _load_native(path: Path, rel: str, store: FactStore) -> tuple[Any, str | None, list[Problem], bool]:
+    """A Rust or Go file's words and ``NativeFacts``, from the store when it has them."""
+    data, digest, problem = read_bytes_with_digest(path, rel, stage=STAGE)
+    if data is None:
+        return _UNREAD_NATIVE, None, [problem] if problem is not None else [], True
+    return native_read_from_bytes(rel, data, store=store, digest=digest), digest, [], False
 
 
 def _load_bindings(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
@@ -236,6 +265,22 @@ def _load_mise_file(path: Path, rel: str) -> tuple[Any, str | None, list[Problem
     return _load_definition(path, rel, mise_file_from_bytes)
 
 
+def _load_cargo_file(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+    return _load_definition(path, rel, cargo_file_from_bytes)
+
+
+def _load_go_file(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+    return _load_definition(path, rel, go_file_from_bytes)
+
+
+def _load_just_file(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+    return _load_definition(path, rel, just_file_from_bytes)
+
+
+def _load_task_file(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+    return _load_definition(path, rel, task_file_from_bytes)
+
+
 def _try_digest(path: Path) -> str | None:
     try:
         return content_digest(path)
@@ -278,6 +323,11 @@ class DocIndex:
         self._npmrc: dict[str, _Entry] = {}
         self._workspaces: dict[str, _Entry] = {}
         self._pyprojects: dict[str, _Entry] = {}
+        self._cargo_files: dict[str, _Entry] = {}
+        self._go_files: dict[str, _Entry] = {}
+        self._just_files: dict[str, _Entry] = {}
+        self._task_files: dict[str, _Entry] = {}
+        self._natives: dict[str, _Entry] = {}
         # Each code file's words and problems as the running report's prefetch read them: the words
         # pass takes them from here, so a file is statted and gated once per report.
         self._report_words: dict[str, tuple[Any, list[Problem]]] = {}
@@ -293,6 +343,11 @@ class DocIndex:
             self._npmrc.clear()
             self._workspaces.clear()
             self._pyprojects.clear()
+            self._cargo_files.clear()
+            self._go_files.clear()
+            self._just_files.clear()
+            self._task_files.clear()
+            self._natives.clear()
 
     def _load_doc(self, path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
         return _load_doc(path, rel, self._store)
@@ -310,7 +365,19 @@ class DocIndex:
             if read is not None:
                 problems.extend(read[1])
                 return read[0]
+            if is_native_file(rel):
+                return self._native_read(rel, problems).words
             return self._cached(self._words, rel, self._load_words, problems, EMPTY)
+
+    def native_facts(self, rel: str, problems: list[Problem]) -> NativeFacts:
+        with self._lock:
+            return self._native_read(rel, problems).facts
+
+    def _native_read(self, rel: str, problems: list[Problem]) -> NativeRead:
+        return self._cached(self._natives, rel, self._load_native, problems, _UNREAD_NATIVE)
+
+    def _load_native(self, path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+        return _load_native(path, rel, self._store)
 
     def package_bindings(self, rel: str, problems: list[Problem]) -> frozenset[str]:
         with self._lock:
@@ -340,6 +407,22 @@ class DocIndex:
         with self._lock:
             return self._definition(self._pyprojects, rel, _load_pyproject)
 
+    def cargo_file(self, rel: str) -> CargoFile | Unreadable:
+        with self._lock:
+            return self._definition(self._cargo_files, rel, _load_cargo_file)
+
+    def go_file(self, rel: str) -> GoFile | Unreadable:
+        with self._lock:
+            return self._definition(self._go_files, rel, _load_go_file)
+
+    def just_file(self, rel: str) -> JustFile | Unreadable:
+        with self._lock:
+            return self._definition(self._just_files, rel, _load_just_file)
+
+    def task_file(self, rel: str) -> TaskFile | Unreadable:
+        with self._lock:
+            return self._definition(self._task_files, rel, _load_task_file)
+
     def _definition(self, cache: dict[str, _Entry], rel: str, load: _Loader) -> Any:
         """A definition file's parsed value, or ``Unreadable`` when it cannot
         be read: a definition file is not a report problem."""
@@ -355,10 +438,13 @@ class DocIndex:
         words: Iterable[str] | None,
         inits: Iterable[str],
         definitions: Iterable[str],
+        natives: Iterable[str] | None = None,
     ) -> None:
         """Drop entries for files a report no longer read. ``words`` is None
         when the report needed no words, which says nothing about the files.
-        ``definitions``: the package.json, .npmrc, makefile and mise files it read."""
+        ``definitions``: the command definition files (package.json, makefile, Cargo.toml, go.mod and so on) it read. ``natives``: the
+        Rust and Go files it read the definitions of, None when it read no symbol table; their words
+        share those entries."""
         with self._lock:
             keep_definitions = set(definitions)
             for cache in (
@@ -368,6 +454,10 @@ class DocIndex:
                 self._npmrc,
                 self._workspaces,
                 self._pyprojects,
+                self._cargo_files,
+                self._go_files,
+                self._just_files,
+                self._task_files,
             ):
                 for key in [k for k in cache if k not in keep_definitions]:
                     del cache[key]
@@ -377,10 +467,14 @@ class DocIndex:
             keep_inits = set(inits)
             for key in [k for k in self._bindings if k not in keep_inits]:
                 del self._bindings[key]
-            if words is not None:
-                keep_words = set(words)
-                for key in [k for k in self._words if k not in keep_words]:
-                    del self._words[key]
+            native_words = None if words is None else [rel for rel in words if is_native_file(rel)]
+            if natives is not None or native_words is not None:
+                natives = [*(natives or ()), *(native_words or ())]
+            for cache, keep in ((self._words, words), (self._natives, natives)):
+                if keep is not None:
+                    kept = set(keep)
+                    for key in [k for k in cache if k not in kept]:
+                        del cache[key]
 
     def seed_words(self, rel: str, stamp: FileStamp, words: CodeWords | PlainWords) -> None:
         """Code words another reader built from this stamp's content (the symbol
@@ -402,13 +496,20 @@ class DocIndex:
         Python (CI's docs check uses one): under the GIL, threads only contend
         for it. The caller holds the lock for the whole report."""
         jobs = [(self._docs, rel, self._load_doc, None) for rel in docs]
-        jobs += [(self._words, rel, self._load_words, EMPTY) for rel in code]
+        jobs += [
+            (self._natives, rel, self._load_native, _UNREAD_NATIVE)
+            if is_native_file(rel)
+            else (self._words, rel, self._load_words, EMPTY)
+            for rel in code
+        ]
 
         def load(job: tuple[dict[str, _Entry], str, _Loader, Any]) -> None:
             cache, rel, loader, failed = job
             found: list[Problem] = []
             value = self._cached(cache, rel, loader, found, failed)
-            if cache is self._words:
+            if cache is self._natives:
+                self._report_words[rel] = (value.words, found)
+            elif cache is self._words:
                 self._report_words[rel] = (value, found)
 
         if sys._is_gil_enabled():
@@ -533,7 +634,11 @@ class DocIndex:
             # A scoped report reads only some of the files, which says nothing about the others.
             if only is None:
                 self.prune(
-                    run.facts_read, run.words_read if run.words_used else None, run.inits_read, run.definitions_read
+                    run.facts_read,
+                    run.words_read if run.words_used else None,
+                    run.inits_read,
+                    run.definitions_read,
+                    run.natives_read if loaded.symbols else None,
                 )
             return report
 
@@ -548,13 +653,14 @@ class DocIndex:
         and pages and the symbol table with the code words: what the references it resolves read (``_Reads``)."""
         with self._lock:
             routes = symbols = False
+            forms = mention_forms(repo.tracked)
             for doc in sorted(only):
                 if doc not in repo.files or not config.in_scope(doc):
                     continue
                 facts = self.doc_facts(doc, [])
                 if facts is None:
                     continue
-                reads = _Reads(facts, config.checks_for(doc), doc in config.agent_files, _selects(lines, doc))
+                reads = _Reads(facts, config.checks_for(doc), doc in config.agent_files, _selects(lines, doc), forms)
                 symbols = symbols or reads.symbols()
                 routes = routes or reads.routes()
             return Loaded(routes, symbols)
@@ -567,11 +673,11 @@ _HISTORY_KINDS = frozenset({"symbol", "path", "route", "command"})
 _CREATING_LEAD_RE = re.compile(r"\b(?:creat|writ|sav|add|mak|generat|touch|scaffold|copy|download|new|nam|call)")
 
 
-def _command_mentions(facts: DocFacts) -> list[tuple[CommandMention, int, str]]:
+def _command_mentions(facts: DocFacts, programs: ProgramWrites | None = None) -> list[tuple[CommandMention, int, str]]:
     """Every command mention of a doc as ``(mention, line, context)``, read in
     document order so each is told what the doc has created before it, in any
     section: a tutorial's later step runs what an earlier one made."""
-    created = Creations()
+    created = Creations(programs)
     reads: list[tuple[int, CodeSpan | Fence]] = [(span.line, span) for span in facts.code_spans]
     reads.extend((fence.line, fence) for fence in facts.fences if is_shell_fence(fence.info))
     found: list[tuple[CommandMention, int, str]] = []
@@ -579,7 +685,7 @@ def _command_mentions(facts: DocFacts) -> list[tuple[CommandMention, int, str]]:
         if isinstance(read, Fence):
             found.extend(
                 (mention, read.content_line + offset, "fence")
-                for offset, mention in fence_command_mentions(read.lines, created)
+                for offset, mention in fence_command_mentions(read.lines, created, labeled=bool(read.info.split()))
             )
             continue
         found.extend((mention, read.line, read.context) for mention in command_mentions(read.text, created))
@@ -610,12 +716,13 @@ class _Reads:
     checks: tuple[str, ...]
     agent_file: bool
     selected: Selected
+    forms: MentionForms
 
     def symbol_spans(self) -> bool:
         """A span the symbols check resolves: one shaped like a symbol or, in an agent file, like the
         name of a subagent, skill or command. Only those spans read the symbol table and the code words."""
         return "symbols" in self.checks and any(
-            symbol_mention(span.text) is not None
+            self.forms.mention(span.text) is not None
             or (self.agent_file and (slash_command(span.text) is not None or agent_name(span.text) is not None))
             for span in self.facts.code_spans
             if self.selected(span.line)
@@ -699,7 +806,19 @@ class _Run:
         # Read for every report, not on demand: the lookup qualifies dotted
         # names with the same bindings the check used.
         bindings = {posixpath.dirname(rel): index.package_bindings(rel, self.problems) for rel in self.inits_read}
-        self.ctx = ResolutionContext.build(repo, config, routes, unmounted, symbols, bindings, page_set)
+        self.forms = mention_forms(repo.tracked)
+        # With the symbol table: a Rust or Go definition is one of its rows.
+        self.natives_read = (
+            [rel for rel in sorted(repo.tracked) if is_native_file(rel) and not config.is_config_file(rel)]
+            if loaded.symbols
+            else []
+        )
+        native = (
+            native_index({rel: index.native_facts(rel, self.problems) for rel in self.natives_read})
+            if self.natives_read
+            else NO_NATIVE
+        )
+        self.ctx = ResolutionContext.build(repo, config, routes, unmounted, symbols, bindings, page_set, native)
         self.scope = sorted(rel for rel in repo.files if config.in_scope(rel))
         in_scope = set(self.scope)
         # The docs this report resolves: all of `scope`, or the ones a scoped report names.
@@ -734,6 +853,7 @@ class _Run:
         self._agent_names_read = False
         self.symbols = SymbolResolver(self.ctx, self.words, self.modules, self.agent_names)
         self.claims = FileClaimResolver(self.ctx, self.claimed_text, self.facts, self.remotes)
+        self.local_programs = LocalPrograms(repo.tracked, self.claimed_text)
         self.commands = CommandResolver(
             self.ctx,
             self.package_scripts,
@@ -742,6 +862,10 @@ class _Run:
             self.npmrc_if_present,
             self.package_workspaces,
             self.pyproject_scripts,
+            self.cargo_file,
+            self.go_file,
+            self.just_file,
+            self.task_file,
         )
 
     # Inputs ----------------------------------------------------------------
@@ -779,7 +903,13 @@ class _Run:
         facts = self.facts(doc)
         if facts is None:
             return None
-        return _Reads(facts, self.config.checks_for(doc), doc in self.config.agent_files, _selects(self.lines, doc))
+        return _Reads(
+            facts,
+            self.config.checks_for(doc),
+            doc in self.config.agent_files,
+            _selects(self.lines, doc),
+            self.forms,
+        )
 
     def _need(self, table: str, doc: str, line: int) -> None:
         if not getattr(self.loaded, table):
@@ -811,6 +941,18 @@ class _Run:
 
     def make_targets(self, rel: str) -> MakeTargets | Unreadable:
         return self._definition(rel, self.index.make_targets)
+
+    def cargo_file(self, rel: str) -> CargoFile | Unreadable:
+        return self._definition(rel, self.index.cargo_file)
+
+    def go_file(self, rel: str) -> GoFile | Unreadable:
+        return self._definition(rel, self.index.go_file)
+
+    def just_file(self, rel: str) -> JustFile | Unreadable:
+        return self._definition(rel, self.index.just_file)
+
+    def task_file(self, rel: str) -> TaskFile | Unreadable:
+        return self._definition(rel, self.index.task_file)
 
     def mise_file(self, rel: str) -> MiseFile | Unreadable:
         return self._definition(rel, self.index.mise_file)
@@ -1143,8 +1285,8 @@ class _Run:
         cards): ``ok`` when it holds what is generated, else ``stale``."""
         root = self.repo.repo_root
         found: list[Reference] = []
-        for rel, expected in self.config.generated.files:
-            if rel not in self.repo.files or (self.only is not None and rel not in self.only):
+        for rel, expected in self.config.generated.present_files(self.repo.files):
+            if self.only is not None and rel not in self.only:
                 continue
             try:
                 same = doc_regions.same_file(read_regular_file(root / rel, root), expected)
@@ -1227,7 +1369,7 @@ class _Run:
         named: dict[int, Draft] = {}
         if "symbols" in checks:
             for index, span in enumerate(facts.code_spans):
-                if selected(span.line) and symbol_mention(span.text) is None:
+                if selected(span.line) and self.forms.mention(span.text) is None:
                     found_name = self.symbols.agent_name(doc, span.text, span.line, span.context, span.lead, span.trail)
                     if found_name is not None:
                         named[index] = found_name
@@ -1244,7 +1386,13 @@ class _Run:
             for index, span in enumerate(facts.code_spans):
                 if not selected(span.line):
                     continue
-                mention = symbol_mention(span.text)
+                mention = self.forms.mention(span.text)
+                if (
+                    mention is not None
+                    and mention.go_import
+                    and (doc, span.line, mention.text.removesuffix("()")) in self.paths.kept
+                ):
+                    continue
                 if mention is not None:
                     self._need("symbols", doc, span.line)
                     out.append(self.symbols.symbol(doc, mention, span.line, span.context, span.lead, span.trail))
@@ -1258,7 +1406,7 @@ class _Run:
                     self._need("symbols", doc, claim.line)
                 out.append(self.claims.claim(doc, claim, facts.external_host_at(claim.line)))
         if "commands" in checks:
-            found = _command_mentions(facts)
+            found = _command_mentions(facts, partial(self.local_programs.runners, directory=posixpath.dirname(doc)))
             drafts = (
                 self.commands.command(doc, mention, line, context) for mention, line, context in found if selected(line)
             )
@@ -1316,8 +1464,10 @@ class _Run:
 
     def _allowed(self, draft: Draft, mention: CommandMention, prefix: bool) -> Draft:
         """A prefix rule may allow longer names (``make lint:*`` and ``lint-all``), so a miss that
-        starts a defined name is not proven."""
-        if draft.status == "missing" and prefix:
+        starts a defined name is not proven. A namespaced name counts: ``task db:*`` allows
+        ``db:migrate``."""
+        unfound = draft.status == "missing" or (draft.status == "unresolved" and mention.runner in ("just", "task"))
+        if unfound and prefix:
             names, _ = self.commands.definitions(draft.doc, mention)
             longer = next((name for name in sorted(names) if name.startswith(mention.name)), None)
             if longer is not None:

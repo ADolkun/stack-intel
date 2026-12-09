@@ -319,6 +319,33 @@ CASES = [
         ],
         id="mise-file-task-names",
     ),
+    pytest.param(
+        {
+            "backend/justfile": "migrate:\n    @echo migrate\n",
+            "justfile": "build:\n    @echo build\n",
+            "Taskfile.yml": "version: '3'\ntasks:\n  build: echo build\n",
+            "README.md": "`just migrate` `just nothere` `task missing` `task build`\n",
+        },
+        [
+            ("README.md", "just migrate", "not_checked"),
+            ("README.md", "just nothere", "unresolved"),
+            ("README.md", "task build", "ok"),
+            ("README.md", "task missing", "unresolved"),
+        ],
+        id="just-and-task",
+    ),
+    pytest.param(
+        {
+            "backend/justfile": "migrate:\n    @echo migrate\n",
+            "README.md": "`just migrate` `just nothere` `task missing`\n",
+        },
+        [
+            ("README.md", "just migrate", "not_checked"),
+            ("README.md", "just nothere", "not_checked"),
+            ("README.md", "task missing", "not_checked"),
+        ],
+        id="just-and-task-without-a-definition-file-where-they-run",
+    ),
 ]
 
 

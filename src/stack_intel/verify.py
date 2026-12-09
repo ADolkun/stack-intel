@@ -614,16 +614,19 @@ def check_library_capture(s: Subject) -> Verdict:
             f"{exc}. Fix: install the backend's dependencies so the interpreter exists, for example "
             f"`uv sync --locked` in {backend.root}"
         ) from exc
+    note = None
     try:
         if backend.source == "capture":
             made = capture.capture_app_routes(s.repo_root, backend, configured, python)
+            different, note = capture.check_app_routes(s.repo_root, backend, configured, made)
         else:
             made, _ = capture.make_capture(s.repo_root, backend, configured, python)
-        different = capture.compare(s.repo_root / configured.file, made, s.repo_root)
+            different = capture.compare(s.repo_root / configured.file, made, s.repo_root)
     except (capture.CaptureError, runner.OracleRunError) as exc:
         raise CannotRun(str(exc)) from exc
     if "app_routes" in made:
-        return Verdict(f"{configured.file}: {len(made['app_routes']['routes'])} captured app routes", different)
+        detail = f"{configured.file}: {len(made['app_routes']['routes'])} captured app routes"
+        return Verdict(detail if note is None else f"{detail}; note: {note}", different)
     routes = sum(len(include["routes"]) for include in made["includes"])
     detail = f"{configured.file}: {len(made['includes'])} includes ({routes} routes), {len(made['dependencies'])} dependencies"
     return Verdict(detail, different)

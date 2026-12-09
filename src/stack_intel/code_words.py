@@ -6,7 +6,8 @@ name that survives only in a comment or docstring (the drift the check exists
 to catch, such as a removed helper still described in a docstring) does not
 count, while names inside ordinary string constants do (settings keys, dotted
 import paths). Other code files have no parser here and contribute every
-identifier-shaped word.
+identifier-shaped word, except Rust and Go, whose comments a lexer
+(``native_symbols``) removes first.
 
 Dotted texts (``HeartbeatConfig.pg_max_retry_seconds``) are kept as wholes,
 every contiguous window of two to ``MAX_DOTTED_PARTS`` parts of each attribute
@@ -35,6 +36,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import NamedTuple
 
+from stack_intel import native_symbols
 from stack_intel.code_paths import PARSE_ERRORS, bytes_digest
 from stack_intel.doc_rules import STAGE
 from stack_intel.fact_store import NO_STORE, Fact, FactStore
@@ -63,6 +65,8 @@ CODE_SUFFIXES: tuple[str, ...] = (
     ".css",
     ".ini",
     ".cfg",
+    ".rs",
+    ".go",
 )
 CODE_FILE_NAMES = frozenset({".env.example"})
 CODE_FILE_PREFIXES: tuple[str, ...] = ("Dockerfile",)
@@ -76,6 +80,8 @@ LOCKFILE_NAMES = frozenset(
         "poetry.lock",
         "bun.lock",
         "bun.lockb",
+        "Cargo.lock",
+        "go.sum",
     }
 )
 
@@ -83,6 +89,7 @@ BUILTIN_WORDS: frozenset[str] = frozenset(dir(builtins))
 
 _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _DOTTED_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
+_RUST_PATH_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+")
 # A bad or unknown coding cookie raises SyntaxError from detect_encoding,
 # LookupError for an unknown codec, UnicodeDecodeError for rejected bytes.
 _DECODE_ERRORS: tuple[type[Exception], ...] = (SyntaxError, LookupError, UnicodeDecodeError)
@@ -194,6 +201,54 @@ def _node_fields(cls: type) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return fields
 
 
+@dataclass(frozen=True)
+class NativeRead:
+    """A Rust or Go file's words and definitions, from one pass of its lexer."""
+
+    words: CodeWords
+    facts: native_symbols.NativeFacts
+
+
+def native_read(rel: str, text: str) -> NativeRead:
+    lexed = native_symbols.lex(rel, text)
+    return NativeRead(_native_words(rel, text, lexed), native_symbols.facts_of(rel, lexed))
+
+
+def native_read_from_bytes(
+    rel: str, data: bytes, *, store: FactStore = NO_STORE, digest: str | None = None
+) -> NativeRead:
+    """``native_read`` on bytes read as UTF-8, kept in ``store`` under ``digest`` like ``code_words_from_bytes``."""
+    fact = RUST_READ if rel.endswith(native_symbols.RUST_SUFFIX) else GO_READ
+    if store is not NO_STORE:
+        digest = digest if digest is not None else bytes_digest(data)
+        stored = fact.load(store, digest)
+        if stored is not None:
+            return stored
+    found = native_read(rel, data.decode("utf-8", "replace"))
+    if store is not NO_STORE and digest is not None:
+        fact.save(store, digest, found)
+    return found
+
+
+def native_words(rel: str, text: str) -> CodeWords:
+    """Words of a Rust or Go file with its comments removed; a Rust path
+    (``config::Settings``) also counts as the dotted text ``config.Settings``.
+    A file the lexer cannot read gives every word of its text."""
+    return _native_words(rel, text, native_symbols.lex(rel, text))
+
+
+def _native_words(rel: str, text: str, lexed: native_symbols.Lexed | None) -> CodeWords:
+    if lexed is None:
+        return plain_words(text)
+    words: set[str] = set()
+    dotted: set[str] = set()
+    _add_text(lexed.code, words, dotted)
+    if rel.endswith(native_symbols.RUST_SUFFIX):
+        for match in _RUST_PATH_RE.findall(lexed.code):
+            dotted.update(_windows(match.split("::")))
+    return CodeWords(frozenset(words), frozenset(dotted))
+
+
 def python_tree_words(tree: ast.AST) -> CodeWords:
     """Identifiers of a parsed Python module (see the module docstring).
 
@@ -270,9 +325,11 @@ def python_words(rel: str, text: str, *, stage: str = STAGE) -> tuple[CodeWords,
 
 
 def code_words(rel: str, text: str, *, stage: str = STAGE) -> tuple[CodeWords, list[Problem]]:
-    """Words of one code file: ``ast`` for Python, plain words otherwise."""
+    """Words of one code file: ``ast`` for Python, a lexer for Rust and Go, plain words otherwise."""
     if is_python_file(rel):
         return python_words(rel, text, stage=stage)
+    if native_symbols.is_native_file(rel):
+        return native_words(rel, text), []
     return plain_words(text), []
 
 
@@ -286,10 +343,12 @@ def code_words_from_bytes(
 
     With a ``store``, the words are kept there under ``digest`` (the SHA-256 of
     ``data``, taken here when not given) and read from it the next time. Each
-    reader has its own rows (``PYTHON_WORDS``, ``PLAIN_WORDS``), so the same
-    bytes under ``.py`` and under another suffix never share one, and a result
-    with a problem is not kept."""
-    fact = PYTHON_WORDS if is_python_file(rel) else PLAIN_WORDS
+    reader has its own rows (``words_fact``), so the same bytes under ``.py``
+    and under another suffix never share one, and a result with a problem is
+    not kept."""
+    if native_symbols.is_native_file(rel):
+        return native_read_from_bytes(rel, data, store=store, digest=digest).words, []
+    fact = words_fact(rel)
     if store is not NO_STORE:
         digest = digest if digest is not None else bytes_digest(data)
         stored = fact.load(store, digest)
@@ -303,7 +362,7 @@ def code_words_from_bytes(
 
 def _words_from_bytes(rel: str, data: bytes, stage: str) -> tuple[CodeWords, list[Problem]]:
     if not is_python_file(rel):
-        return plain_words(data.decode("utf-8", "replace")), []
+        return code_words(rel, data.decode("utf-8", "replace"), stage=stage)
     try:
         encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
         text = data.decode(encoding)
@@ -418,6 +477,14 @@ def top_level(tree: ast.Module) -> TopLevel:
 # What `code_words_from_bytes` keeps in a fact store, by the function that read the bytes.
 PYTHON_WORDS = Fact("code_words.python_words", CodeWords)
 PLAIN_WORDS = Fact("code_words.plain_words", CodeWords)
+# Rust and Go keep words and definitions in one row, read by one pass of the lexer.
+RUST_READ = Fact("code_words.native_read.rust", NativeRead)
+GO_READ = Fact("code_words.native_read.go", NativeRead)
+
+
+def words_fact(rel: str) -> Fact:
+    """The fact a Python or other non-native code file's words are kept under, by the reader that reads it."""
+    return PYTHON_WORDS if is_python_file(rel) else PLAIN_WORDS
 
 
 def package_bindings_from_bytes(rel: str, data: bytes, *, stage: str = STAGE) -> tuple[frozenset[str], list[Problem]]:

@@ -190,6 +190,8 @@ class AgentsConfig:
     launcher: str = DEFAULT_LAUNCHER  # the command prefix the generated cards and snippets show
 
 
+LOCK_FIX = "set lock in [backend] to the uv.lock the capture interpreter is synced from"
+
 _TABLE_FIXES: Mapping[str, str] = {
     "backend": "add [backend] with root, package and app",
     "frontend": "add [frontend] with root and tsconfig",

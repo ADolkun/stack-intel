@@ -90,8 +90,11 @@ class Definition:
 
 @dataclass(frozen=True)
 class RemovedCommand:
-    """A script, make target or mise task a definition file defined at the base and no longer does.
-    ``runner``: ``script`` (package.json), ``make`` or ``mise``; ``directory``: where the file is."""
+    """A script, make target or mise task a definition file defined at the base and no longer does
+    (``runner``: ``script`` for package.json, ``make`` or ``mise``), or what a cargo, go, just or task
+    command may run differently after the change (``cargo``, ``go``, ``go main``, ``go module``,
+    ``just``, ``just removed``, ``just unread``, ``task``, ``task removed``, ``task unread``: see
+    ``touched_commands``). ``directory``: where the file is."""
 
     runner: str
     name: str
@@ -301,7 +304,9 @@ class BaseBlobs:
     def of(self, change: FileChange) -> bytes | None:
         if change.status == "A":
             return None
-        path = change.old_path or change.path
+        return self.at(change.old_path or change.path)
+
+    def at(self, path: str) -> bytes | None:
         if path not in self._blobs:
             self._blobs[path] = git_history.show(self._repo_root, self._base, path)
         return self._blobs[path]
@@ -355,6 +360,7 @@ def code_delta(
     _settle_removed(delta, source)
     delta.fragments = _removed_fragments(repo_root, blobs, [c for c in source if not is_test_path(c.path)])
     delta.commands = removed_commands(repo_root, blobs, changes, delta.limitations)
+    delta.commands += touched_commands(repo_root, blobs, changes)
     return delta
 
 
@@ -439,25 +445,268 @@ def _removed_fragments(repo_root: Path, blobs: BaseBlobs, changes: Iterable[File
     return {fragment: first[fragment] for fragment in (before - after)}
 
 
-def _definition_names(name: str, data: bytes) -> tuple[str, frozenset[str], bool] | None:
-    """``(runner, names, complete)`` a command definition file defines, None for any other file.
-    ``complete`` is False when the file may define more than the reader sees."""
+def _definition_names(name: str, data: bytes) -> tuple[frozenset[tuple[str, str]], bool] | None:
+    """``(names, complete)`` a command definition file defines, each name with its runner (``script``,
+    ``make`` or ``mise``), None for any other file. ``complete`` is False when the file may define more
+    than the reader sees."""
     from stack_intel.definition_files import Unreadable
     from stack_intel.make_targets import MAKEFILE_NAMES, make_targets_from_bytes
     from stack_intel.mise_tasks import config_file, mise_file_from_bytes
     from stack_intel.package_manifest import package_scripts_from_bytes
 
+    def of(runner: str, names: Iterable[str]) -> frozenset[tuple[str, str]]:
+        return frozenset((runner, n) for n in names)
+
     base = posixpath.basename(name)
     if base == "package.json":
         scripts = package_scripts_from_bytes(name, data)
-        return None if isinstance(scripts, Unreadable) else ("script", scripts, True)
+        return None if isinstance(scripts, Unreadable) else (of("script", scripts), True)
     if base in MAKEFILE_NAMES:
         targets = make_targets_from_bytes(data)
-        return "make", targets.targets, targets.opaque is None
+        return of("make", targets.targets), targets.opaque is None
     if config_file(name) is not None:
         mise = mise_file_from_bytes(name, data)
-        return None if isinstance(mise, Unreadable) else ("mise", mise.tasks, mise.opaque is None)
+        return None if isinstance(mise, Unreadable) else (of("mise", mise.tasks), mise.opaque is None)
     return None
+
+
+# A target file by its place: `src/bin/x.rs`, `src/bin/x/main.rs`, `examples/x.rs`, `examples/x/main.rs`.
+_CARGO_TARGET_RE = re.compile(r"(?:.*/)?(?:src/bin|examples)/(?P<name>[^/]+?)(?:\.rs|/.*\.rs)")
+_GO_PACKAGE_RE = re.compile(rb"^package\s+(\w+)", re.MULTILINE)
+
+
+def touches_cargo_or_go(path: str) -> bool:
+    """A file whose change can change what a cargo or go command runs."""
+    from stack_intel.cargo_manifest import is_cargo_file
+    from stack_intel.go_modules import is_go_file
+
+    return is_cargo_file(path) or is_go_file(path) or path.endswith((".rs", ".go"))
+
+
+def _toml(rel: str, data: bytes | None) -> dict[str, Any]:
+    from stack_intel.definition_files import toml_from_bytes
+
+    parsed = toml_from_bytes(rel, data) if data is not None else None
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _declarations(rel: str, data: bytes | None) -> dict[tuple[str, str], Any]:
+    """What a ``Cargo.toml`` or ``.cargo`` config declares, keyed by (kind, name): each target with its
+    ``path``, the package's name, each alias with its expansion, and the workspace's ``members``,
+    ``exclude`` and ``default-members`` patterns."""
+    table = _toml(rel, data)
+    out: dict[tuple[str, str], Any] = {}
+    if posixpath.basename(rel) != "Cargo.toml":
+        aliases = table.get("alias")
+        for name, words in (aliases if isinstance(aliases, dict) else {}).items():
+            out["alias", name] = words
+        return out
+    package = table.get("package")
+    if isinstance(package, dict) and isinstance(package.get("name"), str):
+        out["package", package["name"]] = None
+    for kind in ("bin", "example"):
+        entries = table.get(kind)
+        for entry in entries if isinstance(entries, list) else ():
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+                out[kind, entry["name"]] = entry.get("path")
+    workspace = table.get("workspace")
+    for key in ("members", "exclude", "default-members"):
+        patterns = workspace.get(key) if isinstance(workspace, dict) else None
+        for pattern in patterns if isinstance(patterns, list) else ():
+            if isinstance(pattern, str):
+                out["member", pattern] = None
+    return out
+
+
+class _CargoTouched:
+    """The cargo names a change touches, read from both sides of each changed file."""
+
+    def __init__(self, repo_root: Path, blobs: BaseBlobs) -> None:
+        self.repo_root = repo_root
+        self.blobs = blobs
+        self.names: dict[str, str] = {}
+
+    def add(self, name: str, path: str) -> None:
+        self.names.setdefault(name, path)
+
+    def manifest(self, rel: str, before: bytes | None, after: bytes | None) -> None:
+        old, new = _declarations(rel, before), _declarations(rel, after)
+        for kind, name in {key for key in old.keys() | new.keys() if old.get(key, ...) != new.get(key, ...)}:
+            if kind == "member":
+                for package in self._packages_at(posixpath.dirname(rel), name):
+                    self.add(package, rel)
+            else:
+                self.add(name, rel)
+
+    def target_file(self, rel: str) -> None:
+        """An added or deleted ``.rs`` file: the target its place makes, the package's own bin for
+        ``src/main.rs``, and any target a manifest above it declares at its path."""
+        if (found := _CARGO_TARGET_RE.fullmatch(rel)) is not None:
+            self.add(found["name"], rel)
+        directory = posixpath.dirname(rel)
+        while True:
+            manifest = posixpath.join(directory, "Cargo.toml")
+            declared = {**_declarations(manifest, self.blobs.at(manifest)), **self._now(manifest)}
+            if declared:
+                for (kind, name), path in declared.items():
+                    at = posixpath.normpath(posixpath.join(directory, path)) if isinstance(path, str) else None
+                    if (kind in ("bin", "example") and at == rel) or (
+                        kind == "package" and rel == posixpath.join(directory, "src/main.rs")
+                    ):
+                        self.add(name, rel)
+                return
+            if not directory:
+                return
+            directory = posixpath.dirname(directory)
+
+    def aliases(self) -> None:
+        """Every alias whose expansion names a touched target or package."""
+        if not self.names:
+            return
+        code, out = git_history.git_bytes(
+            self.repo_root,
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ":(glob)**/.cargo/config",
+            ":(glob)**/.cargo/config.toml",
+        )
+        if code != 0:
+            return
+        for item in out.split(b"\0"):
+            rel = item.decode("utf-8", "surrogateescape")
+            if not rel:
+                continue
+            for (_, alias), words in _declarations(rel, _read_or_none(self.repo_root / rel)).items():
+                split = words.split() if isinstance(words, str) else words if isinstance(words, list) else []
+                named = {part for word in split if isinstance(word, str) for part in word.split("=")}
+                if named & self.names.keys():
+                    self.add(alias, rel)
+
+    def _now(self, rel: str) -> dict[tuple[str, str], Any]:
+        return _declarations(rel, _read_or_none(self.repo_root / rel))
+
+    def _packages_at(self, root: str, pattern: str) -> set[str]:
+        """The package names of the member directories ``pattern`` matches, in the work tree or at the base."""
+        names: set[str] = set()
+        literal = not any(ch in pattern for ch in "*?[")
+        directories = (
+            [posixpath.normpath(posixpath.join(root, pattern))]
+            if literal
+            else [
+                posixpath.relpath(str(path.parent), self.repo_root)
+                for path in (self.repo_root / root).glob(f"{pattern}/Cargo.toml")
+            ]
+        )
+        for directory in directories:
+            manifest = posixpath.join(directory, "Cargo.toml")
+            for kind, name in {**_declarations(manifest, self.blobs.at(manifest)), **self._now(manifest)}:
+                if kind == "package":
+                    names.add(name)
+        return names
+
+
+def touched_commands(repo_root: Path, blobs: BaseBlobs, changes: Iterable[FileChange]) -> list[RemovedCommand]:
+    """What a cargo or go command may run differently after the change, as ``RemovedCommand`` rows:
+    ``cargo`` with each package, target or alias name whose declaration changed (a target added,
+    removed, renamed or moved to another ``path``, a package renamed, a ``members``, ``exclude`` or
+    ``default-members`` entry, an alias, and an alias whose expansion names one of those), or that a
+    target file added or deleted makes; ``go`` with the directory of an added or deleted ``.go`` file,
+    or of one whose package clause changes to or from ``main`` (``go main``); and ``go module`` with
+    the directory of a changed ``go.mod`` or ``go.work``; ``just`` and ``task`` with each recipe, alias,
+    module, task or include name whose declaration a justfile, ``.just`` file or Taskfile added or
+    changed, ``just removed`` and ``task removed`` with each it removed, and ``just unread`` and
+    ``task unread`` with each name of a file the reader cannot read after the change. Nothing is
+    proven: a doc mention that names one is listed as changed."""
+    from stack_intel.cargo_manifest import is_cargo_file
+    from stack_intel.go_modules import is_go_file
+    from stack_intel.just_recipes import is_just_file
+    from stack_intel.task_tasks import is_task_file
+
+    cargo = _CargoTouched(repo_root, blobs)
+    out: dict[tuple[str, str], str] = {}
+    for change in changes:
+        old_path = change.old_path or change.path
+        gone = (old_path,) if change.status in ("D", "R") else ()
+        added = (change.path,) if change.status in ("A", "R") else ()
+        for path in dict.fromkeys(change.paths):
+            if is_go_file(path):
+                out.setdefault(("go module", posixpath.dirname(path)), path)
+            elif path.endswith(".go"):
+                if path in gone or path in added:
+                    out.setdefault(("go", posixpath.dirname(path)), path)
+                elif _go_main(blobs.of(change)) != _go_main(_read_or_none(repo_root / path)):
+                    out.setdefault(("go main", posixpath.dirname(path)), path)
+            elif is_cargo_file(path):
+                before = blobs.of(change) if path == old_path and change.status != "A" else None
+                after = None if path in gone else _read_or_none(repo_root / path)
+                cargo.manifest(path, before, after)
+            elif path.endswith(".rs") and (path in gone or path in added):
+                cargo.target_file(path)
+            elif is_just_file(path) or is_task_file(path):
+                runner = "just" if is_just_file(path) else "task"
+                before = blobs.of(change) if path == old_path and change.status != "A" else None
+                after = None if path in gone else _read_or_none(repo_root / path)
+                for name, how in _changed_declarations(path, before, after).items():
+                    out.setdefault((runner if how == "changed" else f"{runner} {how}", name), path)
+    cargo.aliases()
+    out.update({("cargo", name): path for name, path in cargo.names.items()})
+    return [RemovedCommand(runner, name, path) for (runner, name), path in sorted(out.items())]
+
+
+def _changed_declarations(rel: str, before: bytes | None, after: bytes | None) -> dict[str, str]:
+    """The names whose declaration differs between two versions of a justfile or Taskfile, each with
+    ``removed``, ``changed``, or ``unread`` when the reader cannot read the version after it."""
+    old, new = _runner_declarations(rel, before), _runner_declarations(rel, after)
+    if new is None:
+        return dict.fromkeys(old or {}, "unread")
+    if old is None:
+        return dict.fromkeys(new, "changed")
+    return {
+        name: "removed" if name not in new else "changed"
+        for name in old.keys() | new.keys()
+        if old.get(name) != new.get(name)
+    }
+
+
+def _runner_declarations(rel: str, data: bytes | None) -> dict[str, object] | None:
+    """The names a justfile or Taskfile declares, {} for no file, None for one the reader cannot read."""
+    from stack_intel.definition_files import Unreadable
+    from stack_intel.just_recipes import is_just_file, just_file_from_bytes
+    from stack_intel.task_tasks import task_file_from_bytes
+
+    if data is None:
+        return {}
+    if is_just_file(rel):
+        just = just_file_from_bytes(rel, data)
+        if isinstance(just, Unreadable) or just.opaque is not None:
+            return None
+        declared: dict[str, object] = {r.name: (r.parameters, r.private, r.systems) for r in just.recipes}
+        declared.update({a.name: a.target for a in just.aliases})
+        declared.update({m.name or "": (m.path, m.optional) for m in just.modules})
+        return declared
+    task = task_file_from_bytes(rel, data)
+    if isinstance(task, Unreadable) or task.opaque is not None:
+        return None
+    declared = {t.name: (t.aliases, t.internal) for t in task.tasks}
+    declared.update({alias: t.name for t in task.tasks for alias in t.aliases})
+    declared.update({i.namespace: (i.taskfile, i.flatten, i.internal, i.aliases, i.excludes) for i in task.includes})
+    return declared
+
+
+def _go_main(data: bytes | None) -> bool:
+    found = _GO_PACKAGE_RE.search(data) if data is not None else None
+    return found is not None and found[1] == b"main"
+
+
+def _read_or_none(path: Path) -> bytes | None:
+    try:
+        return read_file_bytes(path)
+    except OSError:
+        return None
 
 
 def removed_commands(
@@ -476,17 +725,17 @@ def removed_commands(
         before = _definition_names(change.old_path or change.path, old)
         if before is None:
             continue
-        now: frozenset[str] = frozenset()
+        now: frozenset[tuple[str, str]] = frozenset()
         if change.status != "D":
             try:
                 data = read_file_bytes(repo_root / change.path)
             except OSError:
                 continue
             after = _definition_names(change.path, data)
-            if after is None or not after[2]:
+            if after is None or not after[1]:
                 continue
-            now = after[1]
-        out.extend(RemovedCommand(before[0], name, change.path) for name in sorted(before[1] - now))
+            now = after[0]
+        out.extend(RemovedCommand(runner, name, change.path) for runner, name in sorted(before[0] - now))
     return out
 
 

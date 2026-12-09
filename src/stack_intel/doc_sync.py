@@ -8,7 +8,8 @@ is not rewritten, so a second run changes nothing.
 
 A DOC is a repository-relative path: a Markdown file whose regions to sync, or
 a card file. Without DOCs it syncs the card files and the regions of every doc
-in scope, the agent instruction files included.
+in scope, the agent instruction files included. A card is optional: ``--check``
+without DOCs skips one git does not see, as ``doc-check`` does.
 
 A target is refused, with the reason and the fix, when it is not a regular file
 inside the repository (a symlink out of it, a FIFO, a device), is not UTF-8, has
@@ -295,6 +296,17 @@ def _candidates(root: Path, files: RepoFiles, config: Config) -> list[str]:
     return sorted(found - set(agent_card.CARD_FILES))
 
 
+def _checked_cards(root: Path, generated: Generated, files: RepoFiles) -> list[str]:
+    """The card files ``--check`` compares: those git sees, as ``doc-check`` has it, and any path that is there but
+    not a regular file (a directory), which git does not list and the write would refuse."""
+    present = {rel for rel, _ in generated.present_files(files.files)}
+    return [
+        rel
+        for rel, _ in generated.files
+        if rel in present or (os.path.lexists(root / rel) and not (root / rel).is_file())
+    ]
+
+
 def _holds_markers(root: Path, rel: str) -> bool:
     try:
         return b"stack-intel:" in read_regular_file(root / rel, root)
@@ -326,13 +338,16 @@ def _plans(
     docs: list[str],
     err: TextIO,
     config_path: Path | None = None,
+    *,
+    check: bool = False,
 ) -> Planned:
     cards = dict(generated.files)
     plans: dict[Path, Plan] = {}
     refused: list[Refused] = []
     if not docs:
         files = list_repo_files(root)
-        docs = [*cards, *(rel for rel in _candidates(root, files, config) if _holds_markers(root, rel))]
+        card_docs = _checked_cards(root, generated, files) if check else list(cards)
+        docs = [*card_docs, *(rel for rel in _candidates(root, files, config) if _holds_markers(root, rel))]
     has_agents_region = False
     read: dict[str, Doc] = {}
     for rel in docs:
@@ -406,7 +421,7 @@ def sync(
     """``config_path``: the config file the doc report reads, for the regions that need analysis (default: the repository's)."""
     generated = agent_card.generated(config)
     try:
-        planned = _plans(root, config, generated, _normalize_docs(root, docs), err, config_path)
+        planned = _plans(root, config, generated, _normalize_docs(root, docs), err, config_path, check=check)
     except RepoFilesError as exc:
         print(f"{PROG}: {exc}", file=err)
         return EXIT_REFUSED

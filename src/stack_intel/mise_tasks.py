@@ -18,13 +18,12 @@ from __future__ import annotations
 
 import posixpath
 import re
-import sys
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
-from stack_intel.definition_files import Target, Unreadable, unreadable
+from stack_intel.definition_files import Target, Unreadable, toml_from_bytes, unreadable
 
 # For a prefix P: P.toml and P.local.toml always, P.<env>.toml and
 # P.<env>.local.toml for that environment; mise/mise.toml and .mise/mise.toml
@@ -53,10 +52,6 @@ _KEPT_EXTENSIONS = frozenset(
     pwsh pyw ash dash csh tcsh coffee groovy ps xonsh jl dart scala kt hs ml mk make just bun sql cs fsx vb sed
     perl ruby python node rake bb clj nim zig v d""".split()
 )
-
-
-# tomllib reads TOML 1.1 from Python 3.15; older versions reject it with an ordinary syntax error.
-_TOML_1_1_HINT = "; if the file uses TOML 1.1 syntax, run stack-intel with Python 3.15"
 
 
 @dataclass(frozen=True)
@@ -250,11 +245,7 @@ def mise_file_from_bytes(rel: str, data: bytes) -> MiseFile | Unreadable:
     be any script or binary, so its bytes are decoded leniently."""
     if config_owner(rel) is None and not rel.endswith(".toml"):
         return file_task_header(rel, data.decode("utf-8", "replace"))
-    try:
-        parsed = tomllib.loads(data.decode("utf-8"))
-    except tomllib.TOMLDecodeError as exc:
-        found = unreadable(rel, exc)
-        return found if sys.version_info >= (3, 15) else Unreadable(rel, found.error + _TOML_1_1_HINT)
-    except (UnicodeDecodeError, RecursionError) as exc:
-        return unreadable(rel, exc)
+    parsed = toml_from_bytes(rel, data)
+    if isinstance(parsed, Unreadable):
+        return parsed
     return read_mise_file(parsed, rel, task_file=config_owner(rel) is None)

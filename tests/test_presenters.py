@@ -1062,6 +1062,38 @@ def test_not_configured_names_the_tool_the_tables_and_the_fix() -> None:
     }
 
 
+def test_status_names_the_cargo_workspace_go_modules_and_their_pins() -> None:
+    block = {
+        "cargo": {
+            "root": "",
+            "members": ["crates/a", "crates/b"],
+            "reason": None,
+            "pins": [{"file": "rust-toolchain.toml", "kind": "toolchain", "value": "1.95"}],
+        },
+        "go": {
+            "modules": [{"directory": "svc", "module": "example.com/svc"}],
+            "workspace": "go.work",
+            "pins": [{"file": "svc/go.mod", "kind": "go", "value": "1.27"}],
+        },
+    }
+    body = presenters.status(_snapshot(repo=block))
+    assert (
+        "  Repo:           Cargo workspace at . (2 members), toolchain 1.95 (rust-toolchain.toml); "
+        "Go: 1 module, workspace go.work, go 1.27 (svc/go.mod)"
+    ) in body.text.splitlines()
+    assert body.payload["repo"] == block
+    unsettled = {
+        "cargo": {"root": "", "members": [], "reason": "Cargo.toml could not be read: x", "pins": []},
+        "go": None,
+    }
+    assert (
+        "  Repo:           Cargo workspace at .: Cargo.toml could not be read: x"
+        in presenters.status(_snapshot(repo=unsettled)).text.splitlines()
+    )
+    assert "Repo:" not in presenters.status(_snapshot()).text
+    assert presenters.status(_snapshot()).payload["repo"] is None
+
+
 def test_status_text_says_what_is_not_configured() -> None:
     from stack_intel.analysis_runtime import toolchain_not_configured
 
@@ -1112,3 +1144,19 @@ def test_status_text_says_which_runtime_runs_the_helper_and_why(runtime: dict, s
     text = presenters.status(_snapshot(toolchain={**_snapshot().toolchain, "runtime": runtime})).text
     line = next(line for line in text.splitlines() if "Frontend toolchain:" in line)
     assert line == f"  Frontend toolchain: {shown}, typescript 7.1.1-rc (ts-cache/node_modules/typescript): ok"
+
+
+def test_diagnostic_lines_end_with_the_fix_and_name_no_unknown_location() -> None:
+    rows = [
+        {"kind": "unresolved_app", "file": "pkg/main.py", "line": None, "message": "m", "fix": "set app"},
+        {"kind": "routes_capture_absent", "file": None, "line": None, "message": "no table"},
+    ]
+    assert presenters.problems_text(rows) == [
+        "  [unresolved_app] pkg/main.py: m Fix: set app",
+        "  [routes_capture_absent] no table",
+    ]
+
+
+def test_status_names_a_limitation_of_no_file_as_such() -> None:
+    limitations = [{"kind": "routes_capture_stale", "file": None, "line": None, "message": "no table"}]
+    assert presenters._status_limitations(limitations, 200)[1:] == ["    routes_capture_stale ×1: no file"]

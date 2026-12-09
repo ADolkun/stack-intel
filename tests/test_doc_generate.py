@@ -259,11 +259,71 @@ def test_a_mise_config_whose_tasks_are_not_all_in_it_is_unavailable(tmp_path: Pa
     assert message in reason(generate(region("commands", "file=mise.toml"), sources(tmp_path, files)))
 
 
+def test_just_recipes_keep_file_order_with_descriptions_and_leave_out_private_ones(tmp_path: Path) -> None:
+    files = {
+        "tools/justfile": textwrap.dedent(
+            """\
+            # Build it
+            build:
+                echo
+            [doc('Run the tests')]
+            test *args:
+                echo
+            _helper:
+            [private]
+            hidden:
+            lint:
+            """
+        )
+    }
+    assert lines(generate(region("commands", "file=tools/justfile"), sources(tmp_path, files))) == [
+        "- `cd tools && just build`: Build it",
+        "- `cd tools && just test`: Run the tests",
+        "- `cd tools && just lint`",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("files", "message"),
+    [
+        ({"justfile": "import 'x.just'\na:\n", "x.just": "b:\n"}, "imports files or declares modules"),
+        ({"justfile": "mod x\na:\n", "x.just": "b:\n"}, "imports files or declares modules"),
+        ({"justfile": "set fallback\na:\n"}, "sets fallback"),
+        ({"justfile": "[doc(x)]\na:\n"}, "not a plain string"),
+    ],
+)
+def test_a_justfile_whose_recipes_are_not_all_known_is_unavailable(tmp_path: Path, files: dict, message: str) -> None:
+    assert message in reason(generate(region("commands", "file=justfile"), sources(tmp_path, files)))
+
+
+def test_taskfile_tasks_keep_file_order_with_descriptions_and_leave_out_internal_ones(tmp_path: Path) -> None:
+    files = {
+        "Taskfile.yml": "version: '3'\ntasks:\n  build:\n    desc: Build it\n    cmds: [x]\n"
+        "  hidden:\n    internal: true\n  lint: x\n"
+    }
+    assert lines(generate(region("commands", "file=Taskfile.yml"), sources(tmp_path, files))) == [
+        "- `task build`: Build it",
+        "- `task lint`",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("files", "message"),
+    [
+        ({"Taskfile.yml": "version: 3\nincludes:\n  a: a.yml\n", "a.yml": "version: 3\n"}, "includes other"),
+        ({"Taskfile.yml": "version: 3\n", "Taskfile.override.yml": "version: 3\n"}, "overrides"),
+        ({"Taskfile.yml": "version: 2\n"}, "version"),
+    ],
+)
+def test_a_taskfile_whose_tasks_are_not_all_known_is_unavailable(tmp_path: Path, files: dict, message: str) -> None:
+    assert message in reason(generate(region("commands", "file=Taskfile.yml"), sources(tmp_path, files)))
+
+
 def test_a_file_that_is_missing_untracked_unsupported_or_empty_is_unavailable(tmp_path: Path) -> None:
     src = sources(tmp_path, {"Makefile": "x:\n", "notes.txt": "", "empty/Makefile": "_a:\n"}, untracked=("Makefile",))
     assert "is not a tracked file" in reason(generate(region("commands", "file=Makefile"), src))
     assert "is not a tracked file" in reason(generate(region("commands", "file=gone/Makefile"), src))
-    assert "is not a Makefile, a package.json or a mise config" in reason(
+    assert "is not a Makefile, a package.json, a mise config, a justfile or a Taskfile" in reason(
         generate(region("commands", "file=notes.txt"), src)
     )
     assert "defines no public commands" in reason(generate(region("commands", "file=empty/Makefile"), src))

@@ -375,10 +375,8 @@ def problems_text(items: Sequence[Mapping]) -> list[str]:
     """One line per diagnostic, naming its file and failed step (it is in the message)."""
     lines = []
     for p in items[:5]:
-        loc = p.get("file") or "?"
-        if p.get("line"):
-            loc = f"{loc}:{p['line']}"
-        lines.append(f"  [{p.get('kind')}] {loc}: {p.get('message')}")
+        fix = f" Fix: {p['fix']}" if p.get("fix") else ""
+        lines.append(f"  [{p.get('kind')}] {problems.location_prefix(p)}{p.get('message')}{fix}")
     if len(items) > 5:
         lines.append(f"  ... and {len(items) - 5} more; see output_format='json'")
     return lines
@@ -1912,7 +1910,7 @@ def _limitation_places(items: Sequence[Mapping], cap: int | None) -> str:
     seen_file = None
     for lim in items[:cap]:
         file, line = lim.get("file"), lim.get("line")
-        places.append(f":{line}" if file and line and file == seen_file else _location(lim) or "?")
+        places.append(f":{line}" if file and line and file == seen_file else _location(lim) or "no file")
         seen_file = file
     if cap is not None and len(items) > cap:
         places.append(f"+{len(items) - cap} more")
@@ -1964,6 +1962,8 @@ def status(s: Any, *, budget: int | None = None) -> Body:
         lines.append(f"  Include model:  {s.fastapi['include_model']} ({s.fastapi['summary']})")
     if s.library_capture is not None:
         lines.append(f"  Library capture: {_library_capture_text(s.library_capture)}")
+    if s.repo is not None:
+        lines.append(f"  Repo:           {_repo_text(s.repo)}")
     if s.config.get("error"):
         lines.append(f"  Config error:   {s.config['error']}")
     if s.python_version_file is not None:
@@ -2000,6 +2000,31 @@ def _navigation_text(block: Mapping[str, Any]) -> str:
     return (
         f"{found} and {tested} is tested, so symbol_refs proves nothing; run `uv sync` where stack-intel is installed"
     )
+
+
+def _repo_text(block: Mapping[str, Any]) -> str:
+    parts: list[str] = []
+    if (cargo := block["cargo"]) is not None:
+        root = cargo["root"]
+        if root is None:
+            head = "Cargo: no Cargo.toml"
+        elif cargo["reason"] is not None:
+            head = f"Cargo workspace at {root or '.'}: {cargo['reason']}"
+        else:
+            count = len(cargo["members"])
+            head = f"Cargo workspace at {root or '.'} ({count} member{'' if count == 1 else 's'})"
+        parts.append(head + _pins_text(cargo["pins"]))
+    if (go := block["go"]) is not None:
+        count = len(go["modules"])
+        head = f"Go: {count} module{'' if count == 1 else 's'}"
+        if go["workspace"] is not None:
+            head += f", workspace {go['workspace']}"
+        parts.append(head + _pins_text(go["pins"]))
+    return "; ".join(parts)
+
+
+def _pins_text(pins: Sequence[Mapping[str, str]]) -> str:
+    return "".join(f", {pin['kind']} {pin['value']} ({pin['file']})" for pin in pins)
 
 
 def _library_capture_text(block: Mapping[str, Any]) -> str:
@@ -2039,6 +2064,7 @@ def _status_payload(s: Any) -> dict[str, Any]:
         "library_capture": s.library_capture,
         "config": s.config,
         "navigation": s.navigation,
+        "repo": s.repo,
         "counts": s.counts,
     }
     if s.counts_error is not None:

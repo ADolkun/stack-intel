@@ -28,8 +28,9 @@ Exit codes:
 - 2: the check could not run (interpreter older than the backend's, a git
   failure, a config error, an analyzer error, nothing to check) or the
   report is incomplete (a diagnostic: a file could not be read, decoded or
-  parsed), whether or not there are findings, because an incomplete report
-  can hide findings.
+  parsed; or, for the full check of an app with ``source = "capture"``, the
+  route table is missing or git does not track it), whether or not there are
+  findings, because an incomplete report can hide findings.
 
 No GitHub workflow commands (``::error``) are printed: messages quote doc
 text, which a pull request controls, so every line is ``terminal.printable``.
@@ -106,6 +107,37 @@ def repo_relative(paths: Sequence[str], repo_root: Path, cwd: Path) -> list[str]
     return list(dict.fromkeys(found))
 
 
+def _absent_route_table_fails(runtime: AnalysisRuntime, result: doc_queries.DocCheck) -> doc_queries.DocCheck:
+    """``result`` with the limitation saying a captured app has no route table a checkout of the commit
+    holds turned into a diagnostic, which makes it incomplete. Only the full check does this: ``--files``
+    and the hooks run on uncommitted work, and a stale table stays a limitation because
+    ``capture --check`` gates it in CI."""
+    from stack_intel import app_routes, problems
+
+    backend = runtime.config().backend
+    if backend is None or backend.source != "capture" or backend.capture is None:
+        return result
+    file = backend.capture.file
+    absent = next((lim for lim in result.limitations if app_routes.is_absent_table(lim, file)), None)
+    if absent is None:
+        return result
+    fix = absent["fix"]
+    diagnostic = problems.diagnostic(
+        problems.ROUTES_CAPTURE_ABSENT,
+        stage=absent["stage"],
+        step="read route capture",
+        file=None,
+        message=f"{absent['message'].removesuffix(f': {fix}')}, so no route mention was checked",
+        fix=fix,
+    )
+    return dataclasses.replace(
+        result,
+        complete=False,
+        diagnostics=[*result.diagnostics, dict(diagnostic.as_diagnostic())],
+        limitations=[lim for lim in result.limitations if lim is not absent],
+    )
+
+
 def check(
     runtime: AnalysisRuntime,
     out: TextIO,
@@ -161,6 +193,8 @@ def check(
         return EXIT_CANNOT_RUN
 
     result = doc_queries.doc_check(report, agents.findings, config_path=config_path, agent_files=agents.files)
+    if files is None:
+        result = _absent_route_table_fails(runtime, result)
     if as_json:
         body = doc_presenters.doc_check(result)
         print(presenters.envelope(body, "json", stale=False, analysis=result.analysis), file=out)

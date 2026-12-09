@@ -378,6 +378,28 @@ def test_config_check_rejects_a_bad_config_naming_key_and_file(
     assert captured.err == f"stack-intel: {bad}: unknown key 'colour' in [frontend]\n"
 
 
+CAPTURE_CONFIG = MINIMAL_CONFIG.replace(
+    'app = "service_backend.main:app"\n',
+    'app = "service_backend.main:app"\nsource = "capture"\n\n[backend.capture]\npython = ".venv/bin/python"\n',
+)
+
+
+def test_config_check_requires_a_lock_for_captured_routes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = make_repo(tmp_path / "repo", CAPTURE_CONFIG)
+    create_configured_paths(repo, CAPTURE_CONFIG)
+    assert cli.main(["config-check", "--repo-root", str(repo)]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        f'stack-intel: {config.CONFIG_REL}: backend.lock is not set, which source = "capture" needs; '
+        "set lock in [backend] to the uv.lock the capture interpreter is synced from\n"
+    )
+    with_lock = CAPTURE_CONFIG.replace('source = "capture"\n', 'source = "capture"\nlock = "uv.lock"\n')
+    make_repo(repo, with_lock)
+    create_configured_paths(repo, with_lock)
+    assert cli.main(["config-check", "--repo-root", str(repo)]) == 0
+
+
 def test_config_check_finds_the_repo_root_from_git(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

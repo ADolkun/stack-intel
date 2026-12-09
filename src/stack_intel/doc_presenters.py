@@ -33,11 +33,8 @@ def doc_check_lines(result: doc_queries.DocCheck) -> tuple[list[str], list[str]]
     if not result.complete:
         notes.append(incomplete_banner(result.diagnostics))
         for p in result.diagnostics:
-            loc = p.get("file") or "?"
-            if p.get("line"):
-                loc = f"{loc}:{p['line']}"
             fix = f" Fix: {p['fix']}" if p.get("fix") else ""
-            notes.append(printable(f"  [{p.get('kind')}] {loc}: {p.get('message')}{fix}"))
+            notes.append(printable(f"  [{p.get('kind')}] {problems.location_prefix(p)}{p.get('message')}{fix}"))
     if shown := result.relevance.relevant:
         notes.append(problems.limitations_banner(shown, total=len(result.limitations)))
     return findings, notes

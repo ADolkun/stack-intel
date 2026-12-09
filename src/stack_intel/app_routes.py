@@ -22,7 +22,15 @@ table while the table's own text stays the same:
   attributes and its mode do not. A capture whose import read or listed what
   the digest cannot cover (what git ignores, or what lies outside the
   repository and the places ``import_reads`` leaves out) is refused;
-- ``backend.lock``, by its blob id;
+- of ``backend.lock`` (``lock_inputs``): every name it locks, and the entries
+  of each counted distribution: the workspace's own projects (an ``editable`` or
+  ``virtual`` source) and each installed distribution the import ran a module
+  of, opened a file of, read metadata other than ``entry_points.txt`` of, owns a
+  ``.pth`` file in a site directory or holds a file in a library directory the
+  import listed itself (``input_distributions``, counted by the oracle). An entry
+  counts without its requested specifiers (``metadata``) and without the
+  ``url``, ``size`` and ``upload-time`` of its artifacts, so a bump of a
+  distribution the import never touched leaves the table fresh;
 - ``app``, ``package`` and the ``[backend.capture] env`` names and values;
 - the capture interpreter's ``major.minor`` version, read from its
   ``pyvenv.cfg`` without starting it;
@@ -56,7 +64,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from stack_intel import problems
+from stack_intel import fact_store, problems, toolchain_pins
 from stack_intel.backend_model import (
     NO_INCLUDE_MODEL,
     CapturedEndpoint,
@@ -69,9 +77,39 @@ from stack_intel.library_capture import AppRoute, AppRoutes, CaptureFormatError,
 from stack_intel.problems import Problem
 
 # Part of the digest: a change to what the table records or how it is read makes every older table stale.
-SCHEMA = 6
+SCHEMA = 7
 STAGE = "captured routes"
 FIX = "run stack-intel capture"
+
+
+def missing_fix(capture_file: str) -> str:
+    return f"run stack-intel capture and commit {capture_file}"
+
+
+def untracked_fix(capture_file: str) -> str:
+    return f"run git add {capture_file}"
+
+
+def ignored_fix(capture_file: str) -> str:
+    return f"remove the ignore rule for {capture_file}, or run git add -f {capture_file}"
+
+
+def untracked_reason(capture_file: str, files: AbstractSet[str]) -> tuple[str, str]:
+    """Why git does not track the capture file and what makes it tracked. ``files``: the git-visible
+    paths, which leave out an ignored file, so telling the two apart costs no git call."""
+    if capture_file in files:
+        return f"the route capture {capture_file} is not tracked by git", untracked_fix(capture_file)
+    return f"the route capture {capture_file} is ignored by git, so it is not tracked", ignored_fix(capture_file)
+
+
+def is_absent_table(limitation: Mapping[str, Any], capture_file: str) -> bool:
+    """Whether ``limitation`` says there is no table a checkout of the commit holds: the capture file is
+    missing, has no table, or git does not track it (ignored or not). A stale table is not absent."""
+    return limitation.get("kind") == problems.ROUTES_CAPTURE_STALE and limitation.get("fix") in (
+        missing_fix(capture_file),
+        untracked_fix(capture_file),
+        ignored_fix(capture_file),
+    )
 
 
 class InputsUnknown(Exception):
@@ -177,12 +215,14 @@ def named_paths(backend: BackendConfig, files: AbstractSet[str], read: Iterable[
 @dataclass(frozen=True)
 class Recorded:
     """What else the import read that a table's digest covers (``input_files``, ``input_dirs`` with
-    ``input_module_dirs``, those of them listed only to discover modules, and ``entry_points``)."""
+    ``input_module_dirs``, those of them listed only to discover modules, ``entry_points``, and
+    ``input_distributions``, the installed distributions whose lock entries count)."""
 
     files: tuple[str, ...] = ()
     dirs: tuple[str, ...] = ()
     projects: tuple[str, ...] = ()
     module_dirs: tuple[str, ...] = ()
+    distributions: tuple[str, ...] = ()
 
     @property
     def project_files(self) -> tuple[str, ...]:
@@ -196,6 +236,7 @@ class Recorded:
             tuple(table.get("input_dirs", ())),
             tuple(table.get("entry_points", ())),
             tuple(table.get("input_module_dirs", ())),
+            tuple(table.get("input_distributions", ())),
         )
 
 
@@ -205,15 +246,14 @@ def _under(rel: str, directory: str) -> bool:
 
 def is_input(rel: str, backend: BackendConfig, recorded: Recorded = Recorded()) -> bool:
     """Whether a change to ``rel`` can make the table stale or replace it: a module file of the
-    package, a file the table records reading or in a directory it records listing, the lock or the
-    capture file."""
+    package, a file the table records reading or in a directory it records listing, or the capture file.
+    Not the lock: a lock change that matters makes the table stale, and one that does not leaves it fresh."""
     capture = backend.capture
     return (
         _in_package(rel, backend)
         or rel in recorded.files
         or rel in recorded.project_files
         or any(_under(rel, directory) for directory in recorded.dirs)
-        or rel == backend.lock
         or (capture is not None and rel == capture.file)
     )
 
@@ -455,6 +495,7 @@ class Snapshot:
     """The files a digest reads: those of the work tree git lists (``WorkTree``) or the staged ones (``Index``),
     each by the blob id git stores for it, so a clean file has the same id on both sides and in a clone."""
 
+    repo_root: Path
     files: frozenset[str]
 
     def ids(self, rels: Sequence[str]) -> dict[str, str]:
@@ -468,6 +509,11 @@ class Snapshot:
     def untracked(self, rels: Sequence[str]) -> frozenset[str]:
         """Which of ``rels`` git does not track."""
         return frozenset()
+
+    def blob(self, rel: str, blob: str) -> bytes:
+        """The content of ``rel``, whose blob id ``ids`` gave as ``blob``. Raises ``InputsUnknown`` when it
+        cannot be read, or no longer has that id."""
+        raise NotImplementedError
 
 
 class WorkTree(Snapshot):
@@ -488,6 +534,18 @@ class WorkTree(Snapshot):
             except OSError as exc:
                 raise InputsUnknown(f"{rel} cannot be read ({type(exc).__name__})") from exc
         return found
+
+    def blob(self, rel: str, blob: str) -> bytes:
+        from stack_intel import git_history
+
+        data = self.read([rel]).get(rel)
+        if data is None:
+            raise InputsUnknown(f"{rel} cannot be read (there is no such file)")
+        # Hashed as git hashes the path, its attributes applied, so the id compares with `ids`.
+        code, out = git_history.git_bytes(self.repo_root, "hash-object", f"--path={rel}", "--stdin", stdin=data)
+        if code != 0 or out.decode("ascii", "replace").strip() != blob:
+            raise InputsUnknown(f"{rel} changed while it was read; run again")
+        return data
 
     def untracked(self, rels: Sequence[str]) -> frozenset[str]:
         from stack_intel import git_history
@@ -554,6 +612,15 @@ class Index(Snapshot):
             raise InputsUnknown(f"git could not read the staged {lost[0]}")
         return found
 
+    def blob(self, rel: str, blob: str) -> bytes:
+        from stack_intel import git_history
+
+        self._staged([rel])
+        code, out = git_history.git_bytes(self.repo_root, "cat-file", "blob", blob)
+        if code != 0:
+            raise InputsUnknown(f"git could not read the staged {rel}")
+        return out
+
     def differing(self, rels: Iterable[str]) -> frozenset[str]:
         """Which of ``rels``, staged, the work tree holds otherwise: edited or deleted. A change of mode
         alone is not one."""
@@ -562,13 +629,100 @@ class Index(Snapshot):
         return frozenset(rel for rel in staged if work.get(rel) != self.blobs[rel])
 
 
+_DYNAMIC = "(dynamic)"
+# What an artifact entry holds that says where it was fetched from, not what it is.
+_ARTIFACT_PLACE = ("url", "size", "upload-time")
+
+
+@dataclass(frozen=True)
+class LockInputs:
+    """What the digest reads of a lock: ``names``, every name it locks (normalized, whatever the markers
+    or group), ``members``, the workspace's own projects (an ``editable`` or ``virtual`` source), and for
+    each name the versions of its entries ("" for one without a version) with ``hashes``, a hash of the
+    entries without what does not change what is installed (``_projection``)."""
+
+    names: tuple[str, ...]
+    members: tuple[str, ...]
+    versions: dict[str, tuple[str, ...]]
+    hashes: dict[str, str]
+
+    def entry(self, name: str, digits: int = 16) -> str:
+        """The name's entries as ``input_parts`` records them: their versions and the hash, or ``absent``."""
+        if name not in self.hashes:
+            return "absent"
+        return f"{self.versions_text(name)} {self.hashes[name][:digits]}"
+
+    def versions_text(self, name: str, separator: str = ", ") -> str:
+        return separator.join(version or _DYNAMIC for version in self.versions[name])
+
+
+LOCK_INPUTS = fact_store.Fact("app_routes.lock_inputs", LockInputs)
+
+
+def _projection(package: Mapping[str, Any]) -> dict[str, Any]:
+    """A ``[[package]]`` table without its requested specifiers and where its artifacts were fetched from.
+    The version, the source (a git commit, a url, an editable path), the artifact hashes, the dependency
+    edges with their markers and extras, and any field a later uv adds all count. An artifact without a
+    hash keeps its url, which is then all that says what it is."""
+    kept = {key: value for key, value in package.items() if key != "metadata"}
+
+    def artifact(value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        place = _ARTIFACT_PLACE if "hash" in value else tuple(k for k in _ARTIFACT_PLACE if k != "url")
+        return {k: v for k, v in value.items() if k not in place}
+
+    if "sdist" in kept:
+        kept["sdist"] = artifact(kept["sdist"])
+    if isinstance(kept.get("wheels"), list):
+        kept["wheels"] = [artifact(wheel) for wheel in kept["wheels"]]
+    return kept
+
+
+def lock_inputs(data: bytes, where: str) -> LockInputs:
+    """``LockInputs`` of a ``uv.lock``'s bytes. Raises ``InputsUnknown`` when it does not parse."""
+    try:
+        packages = toolchain_pins.lock_packages(data, where)
+    except toolchain_pins.PinError as exc:
+        raise InputsUnknown(str(exc)) from exc
+    members: list[str] = []
+    versions: dict[str, tuple[str, ...]] = {}
+    hashes: dict[str, str] = {}
+    for name, entries in sorted(packages.items()):
+        sources = [entry.get("source") for entry in entries]
+        if any(isinstance(source, dict) and ("editable" in source or "virtual" in source) for source in sources):
+            members.append(name)
+        found = {entry.get("version") for entry in entries}
+        versions[name] = tuple(sorted(v if isinstance(v, str) else "" for v in found))
+        projected = sorted(json.dumps(_projection(entry), sort_keys=True, default=str) for entry in entries)
+        hashes[name] = hashlib.sha256(json.dumps(projected).encode(), usedforsecurity=False).hexdigest()
+    return LockInputs(tuple(sorted(packages)), tuple(members), versions, hashes)
+
+
+def locked(tree: Snapshot, lock: str, blob: str | None = None) -> LockInputs:
+    """``lock_inputs`` of the lock ``lock`` as ``tree`` holds it, kept in the fact store by ``blob``, its blob
+    id (``tree.ids``), so a run that finds the row reads no byte of it. Raises ``InputsUnknown``."""
+    if blob is None:
+        blob = tree.ids([lock]).get(lock)
+    if blob is None:
+        raise InputsUnknown(f"{lock} cannot be read as a lock (there is no such file)")
+    store = fact_store.shared(tree.repo_root)
+    found = LOCK_INPUTS.load(store, blob)
+    if found is None:
+        found = lock_inputs(tree.blob(lock, blob), lock)
+        LOCK_INPUTS.save(store, blob, found)
+    return found
+
+
 @dataclass(frozen=True)
 class Inputs:
     """``digest``, of everything that can change the table; ``ids``, the blob id of each file it reads
     whole and ``name`` for each other path it reads by name (``named_paths``); and ``parts``, what else it is built
     from (``schema``, ``app``, ``package``, ``python``, ``env:NAME`` by a hash of the value,
-    ``listing:DIR`` by the names joined with ``/``, ``entry points:PROJECT`` by a hash of the tables),
-    so that a stale table can say what changed (``what_changed``)."""
+    ``listing:DIR`` by the names joined with ``/``, ``entry points:PROJECT`` by a hash of the tables,
+    ``lock``, the lock's path, ``locked``, the names it locks joined with ``/``, and ``locked:NAME``,
+    each counted distribution's entries by ``LockInputs.entry``), so that a stale table can say what
+    changed (``what_changed``)."""
 
     digest: str
     ids: dict[str, str]
@@ -592,7 +746,6 @@ def inputs_digest(
     for rel in recorded.files:
         if rel not in tree.files:
             raise InputsUnknown(f"{rel}, which the import read, is no longer a file git lists")
-    lock = [backend.lock] if backend.lock is not None else []
     own = own_project(backend, tree)
     sources: dict[str, EntryPointSource] = {}
     for project in sorted({*recorded.projects, *([own] if own is not None else [])}):
@@ -604,7 +757,7 @@ def inputs_digest(
         # A project the import read the metadata of, though its sources no longer make one.
         sources[project] = entry_point_source(project, tree) or EntryPointSource(None, found)
     whole = [rel for source in sources.values() for rel in source.whole]
-    ids = tree.ids([*lock, *recorded.files, *whole])
+    ids = tree.ids([*([backend.lock] if backend.lock is not None else []), *recorded.files, *whole])
     if lost := [rel for rel in (*recorded.files, *whole) if rel not in ids]:
         raise InputsUnknown(f"{lost[0]} is listed by git but does not exist")
 
@@ -615,8 +768,15 @@ def inputs_digest(
         add("env", name, value)
         parts[f"env:{name}"] = _short_hash(value)
     add("python", python_version)
-    for rel in lock:
-        add("lock", rel, ids.get(rel, "absent"))
+    if backend.lock is not None:
+        locks = locked(tree, backend.lock, ids.get(backend.lock))
+        add("lock", backend.lock)
+        add("locked", *locks.names)
+        parts["lock"] = backend.lock
+        parts["locked"] = "/".join(locks.names)
+        for name in sorted({*locks.members, *recorded.distributions}):
+            add("locked entry", name, locks.entry(name, digits=64))
+            parts[f"locked:{name}"] = locks.entry(name)
     add("modules", *modules)
     for rel in recorded.files:
         add("read", rel, ids[rel])
@@ -631,7 +791,8 @@ def inputs_digest(
             add("metadata", rel, ids[rel])
     # A module the import did not read counts by its name alone, so the stale reason can say it came or went.
     named = {rel: "name" for rel in modules if rel not in ids}
-    return Inputs(digest.hexdigest(), dict(sorted({**ids, **named}.items())), dict(sorted(parts.items())))
+    read = {rel: blob for rel, blob in ids.items() if rel != backend.lock or rel in recorded.files}
+    return Inputs(digest.hexdigest(), dict(sorted({**read, **named}.items())), dict(sorted(parts.items())))
 
 
 def _short_hash(text: str) -> str:
@@ -651,15 +812,21 @@ def what_changed(table: AppRoutes, now: Inputs, tree: Snapshot) -> str:
     if files := changed_inputs(table.get("input_ids", {}), now.ids, tree):
         causes.append(f"{files} changed")
     before = table.get("input_parts", {})
+    lock = now.parts.get("lock") or before.get("lock", "the lock")
+    entries: list[str] = []
     for key in sorted({*before, *now.parts}):
         old, new = before.get(key), now.parts.get(key)
         if old == new:
             continue
         kind, _, name = key.partition(":")
         if kind == "listing":
-            was, is_ = set((old or "").split("/")) - {""}, set((new or "").split("/")) - {""}
-            moved = [f"+{n}" for n in sorted(is_ - was)] + [f"-{n}" for n in sorted(was - is_)]
-            causes.append(f"the names in {name}/ changed ({', '.join(moved)})")
+            causes.append(f"the names in {name}/ changed ({', '.join(_moved(old, new))})")
+        elif key == "lock":
+            causes.append(f"the lock changed ({old or 'none'} -> {new or 'none'})")
+        elif key == "locked":
+            causes.append(f"{lock}: the distributions it locks changed ({', '.join(_moved(old, new))})")
+        elif kind == "locked":
+            entries.append(_locked_change(lock, name, old, new))
         elif kind == "env":
             state = "was added" if old is None else "was removed" if new is None else "changed"
             causes.append(f"the capture env {name} {state}")
@@ -667,7 +834,27 @@ def what_changed(table: AppRoutes, now: Inputs, tree: Snapshot) -> str:
             causes.append(f"the entry points of {name} changed")
         else:
             causes.append(f"{_PART_LABELS.get(kind, kind)} changed ({old or 'none'} -> {new or 'none'})")
+    if entries:
+        causes.append(", ".join(entries[:3]) + (f" and {len(entries) - 3} more" if len(entries) > 3 else ""))
     return "; ".join(causes) or "the code, lock, config or interpreter changed"
+
+
+def _moved(old: str | None, new: str | None) -> list[str]:
+    """The names added to and removed from a ``/``-joined list."""
+    was, is_ = set((old or "").split("/")) - {""}, set((new or "").split("/")) - {""}
+    return [f"+{n}" for n in sorted(is_ - was)] + [f"-{n}" for n in sorted(was - is_)]
+
+
+def _locked_change(lock: str, name: str, old: str | None, new: str | None) -> str:
+    """How the entries of ``name`` changed, from two ``LockInputs.entry`` texts (None: not counted then)."""
+    if new in (None, "absent"):
+        return f"{lock} no longer locks {name}"
+    if old in (None, "absent"):
+        return f"{lock}: {name} {new.rpartition(' ')[0]} is now locked"
+    was, is_ = old.rpartition(" ")[0], new.rpartition(" ")[0]
+    if was != is_:
+        return f"{lock}: {name} {was} -> {is_}"
+    return f"{lock}: {name} {was} changed its source, artifacts or dependencies"
 
 
 def _schema_of(table: AppRoutes) -> str:
@@ -703,7 +890,8 @@ class ImportReads:
     ``projects``, the directory of each repository project whose installed metadata it read, and
     ``installed``, the entry points each copy of that metadata holds (empty without an
     ``entry_points.txt``, None when it does not parse). ``refused``: what the digest cannot cover, as the
-    user knows it."""
+    user knows it. ``distributions``: the installed distributions whose lock entries count, with their
+    installed versions, as the oracle counted them."""
 
     files: dict[str, str | None]
     dirs: tuple[str, ...]
@@ -711,6 +899,7 @@ class ImportReads:
     refused: tuple[str, ...]
     module_dirs: tuple[str, ...] = ()
     installed: Mapping[str, tuple[EntryPoints | None, ...]] = dataclasses.field(default_factory=dict)
+    distributions: Mapping[str, str] = dataclasses.field(default_factory=dict)
 
 
 def import_reads(
@@ -790,6 +979,7 @@ def import_reads(
         tuple(dict.fromkeys(refused)),
         tuple(sorted(dirs - generic)),
         {rel: tuple(found) for rel, found in sorted(installed.items())},
+        dict(sorted(reads["distributions"].items())),
     )
 
 
@@ -875,20 +1065,28 @@ def _mount_limitations(table: AppRoutes) -> tuple[Problem, ...]:
     return tuple(found)
 
 
-def read_capture(repo_root: Path, capture: CaptureConfig) -> LibraryCapture | str:
+@dataclass(frozen=True)
+class NoTable:
+    """Why the capture file gives no table, and what makes one."""
+
+    reason: str
+    fix: str
+
+
+def read_capture(repo_root: Path, capture: CaptureConfig) -> LibraryCapture | NoTable:
     """The capture file, or why there is no table to read."""
     from stack_intel import library_capture
 
     try:
         data = library_capture.read(repo_root / capture.file, repo_root)
     except FileNotFoundError:
-        return f"there is no route capture ({capture.file} does not exist)"
+        return NoTable(f"there is no route capture ({capture.file} does not exist)", missing_fix(capture.file))
     except (OSError, UnicodeDecodeError) as exc:
-        return f"the route capture {capture.file} cannot be read ({type(exc).__name__})"
+        return NoTable(f"the route capture {capture.file} cannot be read ({type(exc).__name__})", FIX)
     except CaptureFormatError as exc:
-        return f"the route capture {capture.file} is not valid ({exc})"
+        return NoTable(f"the route capture {capture.file} is not valid ({exc})", FIX)
     if "app_routes" not in data:
-        return f"there is no route capture ({capture.file} has no app_routes)"
+        return NoTable(f"there is no route capture ({capture.file} has no app_routes)", missing_fix(capture.file))
     return data
 
 
@@ -899,8 +1097,8 @@ def load(repo_root: Path, backend: BackendConfig, tree: Snapshot) -> CapturedApp
     if capture is None:
         return stale(backend, 'source = "capture" needs [backend.capture]')
     data = read_capture(repo_root, capture)
-    if isinstance(data, str):
-        return stale(backend, data)
+    if isinstance(data, NoTable):
+        return stale(backend, data.reason, data.fix)
     table = data["app_routes"]
     if not any((repo_root / candidate).is_file() for candidate in pyvenv_candidates(capture.python)):
         return stale(

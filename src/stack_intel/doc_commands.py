@@ -13,10 +13,12 @@ and never ``missing``. ``doc_resolvers.CommandResolver`` resolves the mentions.
 
 The line is split into commands at ``&&``, ``||``, ``;``, ``|``, ``&`` and the
 parentheses of a subshell. A ``cd <dir>`` or an ``export`` applies to the commands
-after it until the subshell it is in closes. A fence is read as a whole
-(``fence_command_mentions``): continued lines are joined, heredoc bodies are
-skipped, a fence with prompts is read only on its prompt lines, and a ``cd`` or an
-``export`` on one line leaves every later line unprovable for what it changes.
+after it until the subshell it is in closes; any other directory change (``cd`` in an
+``if`` or a loop, ``builtin cd``, ``eval``) leaves them where the reader cannot tell. A
+fence is read as a whole (``fence_command_mentions``): continued lines are joined,
+heredoc bodies are skipped, a fence with prompts is read only on its prompt lines, and
+a ``cd`` or an ``export`` on one line leaves every later line unprovable for what it
+changes.
 
 Whatever the reader cannot place is unprovable rather than modeled: a directory
 it cannot name, an option it does not know, a variable the command sets.
@@ -27,16 +29,26 @@ from __future__ import annotations
 import bisect
 import posixpath
 import re
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import takewhile
 from typing import Literal
 
+from stack_intel.cargo_manifest import is_cargo_file
 from stack_intel.doc_rules import is_placeholder_path
+from stack_intel.go_modules import is_go_file
+from stack_intel.just_recipes import is_just_file
+from stack_intel.make_targets import MAKEFILE_NAMES
+from stack_intel.mise_tasks import config_file
+from stack_intel.task_tasks import is_task_file, is_taskfile_name
 
 PACKAGE_MANIFEST = "package.json"
 
-Runner = Literal["npm", "pnpm", "yarn", "bun", "bunx", "node", "uv", "make", "mise"]
+Runner = Literal["npm", "pnpm", "yarn", "bun", "bunx", "node", "uv", "make", "mise", "cargo", "go", "just", "task"]
+# What a mention names: a script, target or task (``script``), a file a runtime runs, a cargo
+# bin, example, ``cargo run`` package, other ``-p`` package or subcommand (an alias or an
+# external ``cargo-X``), or a go package path or tool.
+MentionKind = Literal["script", "file", "bin", "example", "package", "dependency", "subcommand", "path", "tool"]
 PACKAGE_RUNNERS: tuple[Runner, ...] = ("npm", "pnpm", "yarn", "bun")
 
 # How a mention resolves: `check` is ok or missing; `unproven` is ok when the
@@ -57,8 +69,11 @@ class CommandMention:
     ``environments``: the mise environments the command selects (``-E`` or
     ``MISE_ENV``). ``kind``: ``file`` when ``name`` is a file the runner runs
     (``node app``, ``bun ./x``, ``uv run x.py``), without a directory part:
-    a path with one is the path check's. ``selection``: the ``--filter``
-    patterns of a bun run, and ``workspaces`` its ``--workspaces`` flag.
+    a path with one is the path check's; the cargo and go kinds are
+    ``MentionKind``'s. ``selection``: the ``--filter`` patterns of a bun run,
+    and ``workspaces`` its ``--workspaces`` flag. ``args``: the words after a
+    cargo subcommand, which an alias's expansion runs with, or the words before
+    a just recipe word. ``followed``: more just recipe words come after it.
     """
 
     runner: Runner
@@ -69,9 +84,11 @@ class CommandMention:
     reason: str | None = None
     overrides: frozenset[str] = field(default=frozenset())
     environments: frozenset[str] = field(default=frozenset())
-    kind: Literal["script", "file"] = "script"
+    kind: MentionKind = "script"
     selection: tuple[str, ...] = ()
     workspaces: bool = False
+    args: tuple[str, ...] = ()
+    followed: bool = False
 
 
 _QUOTES = "\"'"
@@ -84,11 +101,18 @@ _PLACEHOLDER_WORD_RE = re.compile(r"<[^<>\s]+>")
 _HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 # `$` and `%` only: a `#` line in a doc is far more often a comment than a root prompt.
 _PROMPT_RE = re.compile(r"^\s*[$%]\s+")
+# `name(` after `just` or `task`: a call in code, not a command line.
+_CALL_RE = re.compile(r"[\w)]\(")
 # Environment variables that change which makefile or config is read.
 _MAKE_ENVIRONMENT = frozenset({"MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEFILES", "MAKEFILE_LIST"})
 
 # A `cd` to a path that is not a repository path: later relative `cd`s stay unknown.
 _LOST = "\0"
+
+_COMPOUND_OPENERS = frozenset({"if", "for", "while", "until", "case", "select"})
+_COMPOUND_CLOSERS = frozenset({"fi", "done", "esac"})
+_COMPOUND_PREFIXES = frozenset({"then", "do", "else", "elif", "!"})
+_DIRECTORY_COMMANDS = frozenset({"cd", "pushd", "popd", "eval"})
 
 
 def _unquote(token: str) -> str:
@@ -135,7 +159,7 @@ def _end_of_input(line: str) -> str:
 def _repo_dir(raw: str) -> str | None:
     """A repository-relative directory, None for one outside the repository or not literal."""
     path = posixpath.normpath(raw)
-    if path.startswith(("/", "~", "..")) or is_placeholder_path(path) or any(ch in path for ch in "\"'`$%*?"):
+    if path.startswith(("/", "~", "..")) or is_placeholder_path(path) or any(ch in path for ch in "\"'`$%*?["):
         return None
     return "" if path == "." else path
 
@@ -246,19 +270,24 @@ def _closing(line: str, index: int) -> int:
 class _LineState:
     """What a line's commands change for the commands after them: the
     directory (None: the reader's own), the variables exported (with their
-    values, None when not set on the line), and whether the line changed
-    directory at all."""
+    values, None when not set on the line), whether the line changed
+    directory at all, and how many ``if``, ``for``, ``while``, ``until``, ``case`` or ``select``
+    commands are open, where a ``cd`` may or may not run."""
 
     cwd: str | None = None
     env: dict[str, str | None] = field(default_factory=dict)
     moved: bool = False
+    compound: int = 0
 
 
 _OUTPUT_REDIRECT_RE = re.compile(r"\d*(?:&>>?|>>?)")
 # Downloaders: the short and the long option that name the file written.
 _DOWNLOADERS = {"curl": ("o", "--output"), "wget": ("O", "--output-document")}
 _WRITERS = frozenset({"touch", "tee", "mkdir"})
-_COPIERS = frozenset({"cp", "mv", "ln", "install"})
+_COPIERS = frozenset({"cp", "mv", "ln", "install", "rsync"})
+# Commands that change files they name in place (`sed -i`, `perl -pi`, `truncate`): only a
+# definition file among their words counts, since the rest are scripts, sizes or other files.
+_EDITORS = frozenset({"sed", "perl", "truncate"})
 # Commands that write files their line does not name.
 _BUILDERS = frozenset(
     {"make", "gmake", "tsc", "esbuild", "webpack", "rollup", "tsup", "swc", "babel", "parcel"}
@@ -267,25 +296,85 @@ _BUILDERS = frozenset(
 _PRODUCER_WORD_RE = re.compile(
     r"(?:build|compile|generate|gen|codegen|bundle|scaffold|create|init|new|setup|clone|startproject|startapp)(?:[-:_].*)?"
 )
+# go commands that write only a binary or test output, which no later command runs as a source:
+# their `build` word is no producer.
+_COMPILE_ONLY = {"go": frozenset({"build", "test", "vet"})}
+
+
+def subcommand(head: str, args: Sequence[str]) -> str | None:
+    """The subcommand of a cargo or go command: its first word after go's ``-C dir``, cargo's
+    ``+toolchain`` and the options."""
+    index = 0
+    while index < len(args):
+        word = args[index]
+        if head == "go" and word in ("-C", "--C"):
+            index += 2
+            continue
+        if word.startswith("-") or (head == "cargo" and word.startswith("+")):
+            index += 1
+            continue
+        return word
+    return None
+
+
+# The runners whose definition files the tracked program a doc runs may write, from the path as
+# the doc writes it and the doc's directory (``LocalPrograms.runners``).
+ProgramWrites = Callable[[str], frozenset[Runner]]
 
 
 class Creations:
     """What the commands read so far may have made: the paths they write to by
     name, and whether one of them scaffolds, builds or extracts files it does not
-    name (``npm init``, ``bun create``, ``npm run build``, ``make``). A file
-    mention the doc could have made before running it is not certain to be
-    missing."""
+    name (``npm init``, ``bun create``, ``npm run build``, ``make``), and whether
+    one makes a cargo package (``cargo new``, ``cargo init``, ``cargo generate``).
+    A file, go package, or cargo target or package the doc could have made
+    before running it is not certain to be missing.
 
-    def __init__(self) -> None:
+    So is a script, target, task or recipe after a command of a shell fence that
+    may write the file defining it (a code span is weak evidence the reader ran
+    it, and a line written as code, ``f(x)`` or ``x = y``, is no command): one
+    naming the file (``cp``, ``sed -i``, a redirect, ``npm pkg set``, ``just
+    --init``), a tree copied where the command runs, a generator that writes a
+    Makefile in place (``perl Makefile.PL``, ``cmake .``), a git command that
+    brings in other content, or a tracked program whose text names the file
+    (``programs``)."""
+
+    def __init__(self, programs: ProgramWrites | None = None) -> None:
         self._paths: set[str] = set()
         self._anything = False
+        self.cargo_packages = False
+        self._programs = programs
+        self._defined: set[Runner] = set()
+        self._any_definitions = False
+        # Directories a tree was copied into: any definition file there may be new.
+        self._trees: set[str] = set()
+        self._in_command = False
+
+    def makes_definitions(self, runner: Runner, directory: str | None = None) -> bool:
+        """An earlier command may have written a file that defines what ``runner`` runs from
+        ``directory`` (None: the reader's own). A justfile or Taskfile also counts wherever the doc
+        names it as written, prose too (``Create a `justfile` ``): a just or task name is never
+        ``missing``, so nothing is lost there."""
+        if self._any_definitions or runner in self._defined:
+            return True
+        if any(
+            tree == "" or (directory or "") == tree or (directory or "").startswith(tree + "/") for tree in self._trees
+        ):
+            return True
+        named = {"just": is_just_file, "task": is_taskfile_name}.get(runner)
+        return named is not None and any(named(posixpath.basename(path)) for path in self._paths)
 
     def covers(self, name: str) -> bool:
         return self._anything or any(
             name in (part, posixpath.splitext(part)[0]) for path in self._paths for part in path.split("/")
         )
 
-    def add(self, line: str) -> None:
+    def add(self, line: str, *, command: bool = True) -> None:
+        """Read ``line``; ``command``: the doc runs it as a command, so what it writes counts for
+        the definition files too, unless it is written as code (a call, an assignment)."""
+        words = [item[0] for item in _scan(line) if not isinstance(item, str)]
+        code = _CALL_RE.search(line) is not None or words[1:2] in (["="], [":="], ["+="], ["=="])
+        self._in_command = command and not code
         words: list[str] = []
         redirected = False
         for item in [*_scan(line), ";"]:
@@ -295,7 +384,7 @@ class Creations:
                 continue
             word = item[0]
             if redirected:
-                self.add_path(_unquote(word))
+                self._write(_unquote(word).removeprefix("./"))
                 redirected = False
                 continue
             redirect = _OUTPUT_REDIRECT_RE.match(word)
@@ -306,27 +395,92 @@ class Creations:
             if not target:
                 redirected = True
             elif not target.startswith("&"):
-                self.add_path(_unquote(target))
+                self._write(_unquote(target).removeprefix("./"))
+        self._in_command = False
 
     def add_path(self, path: str) -> None:
-        self._paths.add(path.removeprefix("./"))
+        self._write(path.removeprefix("./"))
+
+    def _write(self, path: str) -> None:
+        self._paths.add(path)
+        if self._in_command:
+            self._defined.update(_definition_runners(path))
 
     def _command(self, words: list[str]) -> None:
         index = 0
-        while index < len(words) and (_ASSIGNMENT_RE.match(words[index]) or words[index] in _WRAPPERS):
+        while index < len(words) and (
+            _ASSIGNMENT_RE.match(words[index])
+            or words[index] in _WRAPPERS
+            or words[index] in _COMPOUND_PREFIXES
+            or words[index] in ("{", "if", "while", "until")
+        ):
             index += 1
         if index >= len(words):
             return
         head, args = words[index], words[index + 1 :]
         operands = [arg for arg in args if not arg.startswith("-")]
         if head in _WRITERS:
-            self._paths.update(operands)
-        elif head in _COPIERS and len(operands) >= 2:
-            self._paths.add(operands[-1])
+            for operand in operands:
+                self._write(operand)
+        elif head in _COPIERS:
+            self._copy(head, args, operands)
         elif head in _DOWNLOADERS:
             self._download(*_DOWNLOADERS[head], args, operands)
+        if self._in_command:
+            self._definitions(head, args, operands)
+        if head == "cargo" and operands[:1] in (["new"], ["init"], ["generate"]):
+            self.cargo_packages = True
+        if subcommand(head, args) in _COMPILE_ONLY.get(head, ()):
+            return
         if head in _BUILDERS or any(_PRODUCER_WORD_RE.fullmatch(word) for word in words[index:]):
             self._anything = True
+
+    def _definitions(self, head: str, args: list[str], operands: list[str]) -> None:
+        """What a command the doc runs may write of the definition files without the plain
+        ``>``, ``tee``, copy or download that names them."""
+        if head == "dd":
+            for arg in args:
+                if arg.startswith("of="):
+                    self._write(arg.removeprefix("of="))
+        elif head in _EDITORS and (head == "truncate" or any(_in_place(arg) for arg in args)):
+            for operand in operands:
+                if _definition_runners(operand):
+                    self._write(operand)
+        elif head == "patch" or (head == "git" and _git_brings_content(args)):
+            self._any_definitions = True
+        elif (head == "just" and "--init" in args) or (head == "task" and {"--init", "-i"} & set(args)):
+            self._defined.add(head)
+        elif head in PACKAGE_RUNNERS and (operands[:2] == ["pkg", "set"] or operands[:1] == ["set-script"]):
+            self._defined.update(_definition_runners(PACKAGE_MANIFEST))
+        elif (head == "perl" and any(posixpath.basename(op) == "Makefile.PL" for op in operands)) or (
+            head == "cmake" and _cmake_generates_here(args)
+        ):
+            self._defined.add("make")
+        program = _local_program(head, args)
+        if program is not None and self._programs is not None:
+            self._defined.update(self._programs(program))
+
+    def _copy(self, head: str, args: list[str], operands: list[str]) -> None:
+        """A copy or link lands at its last operand, or inside it when that is a directory (``cp
+        ../x/Makefile .``); ``ln`` with one operand makes a link of the same name here. A tree
+        (``rsync``, ``cp -r``, a source ending in ``/``) or a wildcard brings files it does not name."""
+        sources = operands[:-1] if len(operands) >= 2 else operands
+        recursive = head == "rsync" or any(
+            arg.startswith("--recursive") or (not arg.startswith("--") and set(arg[1:]) & set("rRa"))
+            for arg in args
+            if arg.startswith("-")
+        )
+        tree = recursive or any(source.endswith("/") or any(ch in source for ch in "*?[") for source in sources)
+        if self._in_command and tree and len(operands) >= 2:
+            target = posixpath.normpath(operands[-1])
+            self._trees.add("" if target == "." else target)
+        if len(operands) >= 2:
+            *sources, target = operands
+            self._write(target)
+            for source in sources:
+                self._write(posixpath.join(target, posixpath.basename(source.rstrip("/"))))
+        elif head == "ln" and operands:
+            self._write(posixpath.basename(operands[0].rstrip("/")))
 
     def _download(self, short: str, long: str, args: list[str], operands: list[str]) -> None:
         """A download goes to the name the output option gives, else to the last
@@ -348,6 +502,214 @@ class Creations:
                 self.add_path(posixpath.basename(operand.partition("?")[0].rstrip("/")))
 
 
+def _definition_runners(path: str) -> tuple[Runner, ...]:
+    """The runners whose scripts, targets or tasks the file at ``path`` may define."""
+    path = path.rstrip("/")
+    name = posixpath.basename(path)
+    if name == PACKAGE_MANIFEST:
+        return (*PACKAGE_RUNNERS, "node")
+    if name == "pyproject.toml":
+        return ("uv",)
+    if name in MAKEFILE_NAMES:
+        return ("make",)
+    if is_cargo_file(path):
+        return ("cargo",)
+    if is_go_file(path):
+        return ("go",)
+    if is_just_file(path):
+        return ("just",)
+    if is_task_file(path):
+        return ("task",)
+    return ("mise",) if "mise" in path and config_file(path) is not None else ()
+
+
+def _in_place(arg: str) -> bool:
+    """A ``sed`` or ``perl`` option that edits its files in place (``-i``, ``-i.bak``, ``-pi``)."""
+    return arg.startswith("--in-place") or (arg.startswith("-") and not arg.startswith("--") and "i" in arg)
+
+
+# cmake options that take the next word as their value when it is not attached (`-G Ninja`).
+_CMAKE_VALUED = frozenset(
+    {"-S", "-B", "-G", "-T", "-A", "-C", "-D", "-U", "--preset", "--toolchain", "--install-prefix"}
+)
+
+
+def _cmake_generates_here(args: Sequence[str]) -> bool:
+    """``cmake`` configures with the directory it runs in as both its source and build directory
+    (``cmake .``, ``cmake -S . -B .``), so it writes a Makefile there. Any other mode (``--build``,
+    ``-P``, ``-E``, ``--system-information``) or a long option it does not know is not one."""
+    source: str | None = None
+    build = "."
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        flag = arg[:2]
+        if arg in _CMAKE_VALUED or (flag in _CMAKE_VALUED and len(arg) > 2 and not arg.startswith("--")):
+            value = arg[2:] if arg not in _CMAKE_VALUED else "".join(args[index + 1 : index + 2])
+            index += 1 if arg not in _CMAKE_VALUED else 2
+            if flag == "-S":
+                source = value
+            elif flag == "-B":
+                build = value
+                # With a build directory given, the source directory defaults to the current one.
+                source = "." if source is None else source
+            continue
+        if arg.startswith("-"):
+            if not arg.startswith(("-W", "--log-", "--fresh")):
+                return False
+        elif source is None:
+            source = arg
+        index += 1
+    return source is not None and posixpath.normpath(source) == "." and posixpath.normpath(build) == "."
+
+
+def _git_brings_content(args: Sequence[str]) -> bool:
+    """A git command that may put content other than the checked-out version in the work tree: a
+    branch switch, a patch or commit applied, a pull, merge or rebase, ``stash pop`` or ``apply``,
+    ``reset --hard`` to another commit and ``restore --source``. A return to the checked-out
+    version (``git stash``, ``git restore X``, ``git checkout -- X``, ``git reset --hard``) is not."""
+    index = 0
+    while index < len(args) and args[index].startswith("-"):
+        index += 2 if args[index] in ("-C", "-c") else 1
+    if index >= len(args):
+        return False
+    name, rest = args[index], list(args[index + 1 :])
+    before = rest[: rest.index("--")] if "--" in rest else rest
+    operands = [arg for arg in before if not arg.startswith("-") or arg == "-"]
+    flags = set(before)
+    if name in ("checkout", "switch"):
+        if {"-b", "-B", "-c", "-C", "--create", "--force-create", "--orphan"} & flags:
+            return len(operands) > 1
+        return bool(operands)
+    if name in ("pull", "merge", "rebase", "am", "cherry-pick", "revert"):
+        return not {"--abort", "--quit", "--skip", "--show-current-patch"} & flags
+    if name == "apply":
+        return not {"--check", "--stat", "--numstat", "--summary"} & flags
+    if name == "stash":
+        return operands[:1] in (["pop"], ["apply"])
+    if name == "reset":
+        return bool({"--hard", "--merge", "--keep"} & flags) and any(op not in ("HEAD", "@") for op in operands)
+    if name == "restore":
+        return any(arg in ("-s", "--source") or arg.startswith(("--source=", "-s")) for arg in before)
+    return False
+
+
+# Interpreters that run a script given as their first operand.
+_INTERPRETERS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "source", "."})
+
+
+def _local_program(head: str, args: Sequence[str]) -> str | None:
+    """The path of the program a command runs when it may be one of the repository: a head with a
+    ``/`` (``./setup.sh``, ``bin/setup``, ``../x``) or a script an interpreter is given (``sh
+    setup.sh``, ``source scripts/env``). None for a script read from stdin, ``-c`` code, or a
+    path under ``~``, ``/`` or a variable (``curl … | sh``, ``source ~/.bashrc``)."""
+    if "/" in head:
+        program: str | None = head
+    elif head in _INTERPRETERS and "-c" not in args:
+        program = next((arg for arg in args if not arg.startswith(("-", "+"))), None)
+    else:
+        return None
+    if program is None or program.startswith(("/", "~", "$", "<")):
+        return None
+    return program
+
+
+# What a program's text may be read as: a path, a file name or a word.
+_PROGRAM_WORD_RE = re.compile(r"[\w.@+-][\w./@+-]*")
+_SCRIPT_SUFFIXES = frozenset({"", ".sh", ".bash", ".zsh", ".ksh"})
+# How deep and how many local scripts one program's reading follows.
+_PROGRAM_DEPTH = 4
+_PROGRAM_FILES = 64
+
+
+class LocalPrograms:
+    """Which runners' definition files a tracked program of the repository may write: those whose
+    file its text names (``Makefile``, ``package.json``), in it or in the tracked shell scripts it
+    names, followed ``_PROGRAM_DEPTH`` deep. An untracked program (a built binary, a generated
+    script) is no writer: what it writes is untracked too, where a name is already unproven.
+    ``read`` gives a tracked file's text, None when it is not text."""
+
+    def __init__(self, tracked: Collection[str], read: Callable[[str], str | None]) -> None:
+        self._tracked = frozenset(tracked)
+        self._read = read
+        self._by_name: dict[str, list[str]] | None = None
+        self._found: dict[str, frozenset[Runner]] = {}
+
+    def runners(self, program: str, directory: str = "") -> frozenset[Runner]:
+        """The runners ``program``, as a doc in ``directory`` writes it, may write files of."""
+        out: set[Runner] = set()
+        for path in self._places(program, directory):
+            if path not in self._found:
+                self._found[path] = self._follow(path)
+            out |= self._found[path]
+        return frozenset(out)
+
+    def _places(self, written: str, directory: str) -> list[str]:
+        """The tracked files ``written`` may name: from the repository root, from ``directory``, or
+        below any directory a ``cd`` may have moved to."""
+        if written.startswith(("/", "~")) or any(ch in written for ch in "$`*?[{"):
+            return []
+        found = [
+            path
+            for path in (posixpath.normpath(written), posixpath.normpath(posixpath.join(directory, written)))
+            if not path.startswith("..") and path in self._tracked
+        ]
+        if self._by_name is None:
+            self._by_name = {}
+            for path in sorted(self._tracked):
+                self._by_name.setdefault(posixpath.basename(path), []).append(path)
+        relative = posixpath.normpath(written)
+        while relative.startswith("../"):
+            relative = relative[3:]
+        tail = "/" + relative
+        found.extend(path for path in self._by_name.get(posixpath.basename(written), ()) if ("/" + path).endswith(tail))
+        return list(dict.fromkeys(found))
+
+    def _follow(self, start: str) -> frozenset[Runner]:
+        out: set[Runner] = set()
+        seen = {start}
+        queue = [(start, 0)]
+        while queue and len(seen) <= _PROGRAM_FILES:
+            path, depth = queue.pop(0)
+            text = self._read(path)
+            if text is None:
+                continue
+            for word in dict.fromkeys(_PROGRAM_WORD_RE.findall(text)):
+                out.update(_definition_runners(word))
+                if depth + 1 >= _PROGRAM_DEPTH or posixpath.splitext(word)[1] not in _SCRIPT_SUFFIXES:
+                    continue
+                for script in self._places(word, posixpath.dirname(path)) if "/" in word or "." in word else ():
+                    if script not in seen:
+                        seen.add(script)
+                        queue.append((script, depth + 1))
+        return frozenset(out)
+
+
+def _attached_redirect(word: str) -> int:
+    """Where a redirect attached to ``word`` starts (``gone>log.txt``, ``gone<in.txt``): its first
+    unquoted ``<`` or ``>``, or ``len(word)`` for none. A word that ends with ``>`` is kept whole as
+    the end of a ``<placeholder with spaces>`` (``name>``)."""
+    if word.endswith(">"):
+        return len(word)
+    quote: str | None = None
+    index = 0
+    while index < len(word):
+        char = word[index]
+        if quote is not None:
+            if char == quote:
+                quote = None
+            elif char == "\\" and quote == '"':
+                index += 1
+        elif char in "'\"":
+            quote = char
+        elif char == "\\":
+            index += 1
+        elif char in "<>":
+            return index
+        index += 1
+    return len(word)
+
+
 def _commands(line: str, state: _LineState) -> Iterator[_Command]:
     cwd = state.cwd
     stack: list[tuple[str | None, dict[str, str | None]]] = []
@@ -363,14 +725,26 @@ def _commands(line: str, state: _LineState) -> Iterator[_Command]:
                 redirect_target = redirect is not None and redirect.end() == len(word)
                 continue
             if word != "\\":
-                words.append(word)
-                spans.append((item[1], item[2]))
+                at = _attached_redirect(word)
+                words.append(word[:at])
+                spans.append((item[1], item[1] + at))
+                if at < len(word) and (attached := _REDIRECT_RE.match(word, at)) is not None:
+                    redirect_target = attached.end() == len(word)
             continue
         redirect_target = False
         while words and words[0] == "{":
             del words[0], spans[0]
-        if words and words[0] in ("cd", "pushd", "popd"):
-            cwd = _join_dir(cwd, _unquote(words[1])) if len(words) == 2 and words[0] != "popd" else _LOST
+        keywords = list(takewhile(lambda word: word in _COMPOUND_PREFIXES, words))
+        head = words[len(keywords) : len(keywords) + 1]
+        if head and head[0] in _COMPOUND_CLOSERS:
+            state.compound = max(state.compound - 1, 0)
+        elif head and head[0] in _COMPOUND_OPENERS:
+            state.compound += 1
+            keywords.append(head[0])
+        change = _directory_change(words[len(keywords) :])
+        if change is not None:
+            plain = change == "plain" and not keywords and not state.compound
+            cwd = _join_dir(cwd, _unquote(words[1])) if plain else _LOST
             if stack:
                 moved_in[-1] = True
             else:
@@ -391,6 +765,24 @@ def _commands(line: str, state: _LineState) -> Iterator[_Command]:
     # A subshell still open at the end of the line (`(cd web &&`, the rest on
     # the next line) leaves the later lines where they cannot be told.
     state.moved = state.moved or any(moved_in)
+
+
+def _directory_change(words: Sequence[str]) -> Literal["plain", "other"] | None:
+    """How a command changes the shell's directory: ``plain`` for ``cd <word>`` or ``pushd <word>``,
+    ``other`` for any other form that may (``cd -``, ``popd``, ``builtin cd``, ``X= cd``, ``eval``),
+    None when it cannot."""
+    if not words:
+        return None
+    if _unquote(words[0]) in ("cd", "pushd"):
+        return "plain" if len(words) == 2 and not words[1].startswith(("-", "+")) else "other"
+    index = 0
+    while index < len(words) and (
+        _ASSIGNMENT_RE.match(words[index]) or words[index] in _WRAPPERS or words[index] == "builtin"
+    ):
+        index += 1
+        while index < len(words) and words[index].startswith("-"):
+            index += 1
+    return "other" if words[index : index + 1] and words[index] in _DIRECTORY_COMMANDS else None
 
 
 def _assignment(word: str) -> tuple[str, str | None]:
@@ -424,8 +816,10 @@ _WILDCARD_CHARS = "*?[{"
 
 def _placeholder(name: str) -> bool:
     """A placeholder, or a name the shell expands: any ``$`` form, ANSI-C
-    ``$'…'`` and locale ``$"…"`` quoting included, which the reader does not model."""
-    return is_placeholder_path(name) or "$" in name or name in ("-", "--")
+    ``$'…'`` and locale ``$"…"`` quoting included, which the reader does not
+    model. A name that ends with ``>`` is the end of a ``<placeholder with
+    spaces>`` the shell split (``name>``)."""
+    return is_placeholder_path(name) or "$" in name or name.endswith(">") or name in ("-", "--")
 
 
 def _named(
@@ -1287,6 +1681,421 @@ def _mise(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMenti
     return out
 
 
+# `cargo --list` of cargo 1.100.1, without the external commands it lists beside them.
+_CARGO_COMMANDS = frozenset(
+    """add bench build check clean config doc fetch fix generate-lockfile git-checkout help info init install
+    locate-project login logout metadata new owner package pkgid publish read-manifest remove report run rustc
+    rustdoc search test tree uninstall update vendor verify-project version yank""".split()
+)
+# Cargo's built-in aliases; a repository's own alias of the same name replaces one.
+CARGO_BUILT_IN_ALIASES: Mapping[str, str] = {
+    "b": "build",
+    "c": "check",
+    "d": "doc",
+    "t": "test",
+    "r": "run",
+    "rm": "remove",
+}
+# The commands whose `-p` the checker reads besides `run`'s.
+_CARGO_SELECTING = frozenset({"build", "check", "test", "doc", "bench"})
+_CARGO_NO_COMMAND = frozenset({"--list", "-V", "--version", "-h", "--help", "--explain"})
+# Options under which cargo reads another manifest, config, lockfile or toolchain.
+_CARGO_OPAQUE = frozenset({"--config", "-Z", "-C", "--manifest-path", "--lockfile-path"})
+_CARGO_FLAGS = frozenset(
+    """-v -vv -vvv --verbose -q --quiet --locked --offline --frozen --release -r --all-features
+    --no-default-features --ignore-rust-version --keep-going --timings --unit-graph --future-incompat-report
+    --workspace --all --lib --bins --examples --tests --benches --all-targets --doc --no-run --no-fail-fast
+    --open --no-deps --document-private-items""".split()
+)
+_CARGO_VALUED = frozenset(
+    """--color --profile --features -F --target --target-dir -j --jobs --message-format --exclude --test
+    --bench --artifact-dir""".split()
+)
+# Short options whose value may be written attached (`-pworker`).
+_CARGO_SHORT_VALUED = frozenset({"-p", "-F", "-j", "-Z", "-C"})
+_CARGO_NAMING = {"-p": "package", "--package": "package", "--bin": "bin", "--example": "example"}
+_CARGO_SUBCOMMAND_RE = re.compile(r"[\w][\w-]*")
+
+
+def _cargo_option(word: str) -> tuple[str, str | None]:
+    """A cargo option's name and its value when the word holds one (``--x=v``, ``-pv``)."""
+    if word.startswith("--"):
+        flag, equals, value = word.partition("=")
+        return flag, value if equals else None
+    if len(word) > 2 and word[:2] in _CARGO_SHORT_VALUED:
+        return word[:2], word[2:].removeprefix("=")
+    return word, None
+
+
+def _cargo(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMention]:
+    opaque: str | None = None
+    index = 0
+    if words and words[0].startswith("+"):
+        opaque, index = words[0], 1
+    while index < len(words) and words[index].startswith("-"):
+        flag, value = _cargo_option(words[index])
+        if flag in _CARGO_NO_COMMAND or words[index] == "--":
+            return []
+        if flag in _CARGO_OPAQUE:
+            opaque = opaque or flag
+        elif flag not in _CARGO_FLAGS and flag != "--color":
+            # Whether it takes the next word, and so which word is the command, is unknown.
+            return []
+        index += 1 if value is not None or flag not in (*_CARGO_OPAQUE, "--color") else 2
+    if index >= len(words):
+        return []
+    command, rest = words[index], words[index + 1 :]
+    if command == "run" or command in _CARGO_SELECTING:
+        mentions = _cargo_named(command, rest, cwd, text)
+    elif command in _CARGO_COMMANDS or not _CARGO_SUBCOMMAND_RE.fullmatch(command):
+        return []
+    else:
+        mentions = [replace(_named("cargo", command, cwd, text), kind="subcommand", args=tuple(rest))]
+    if opaque is None:
+        return mentions
+    reason = f"{opaque} changes the manifest, config or toolchain cargo reads"
+    return [replace(m, verdict="unchecked", reason=reason) if m.verdict != "skipped" else m for m in mentions]
+
+
+def cargo_mentions(words: Sequence[str], text: str) -> list[CommandMention]:
+    """The mentions of ``cargo`` run with ``words``: what an alias expands to."""
+    return _cargo(words, None, text)
+
+
+def _cargo_named(command: str, rest: Sequence[str], cwd: str | None, text: str) -> list[CommandMention]:
+    """The packages, bins and examples ``cargo run`` names, or the packages another command's ``-p`` names."""
+    named: dict[str, list[str]] = {"package": [], "bin": [], "example": []}
+    unknown: str | None = None
+    index = 0
+    while index < len(rest) and rest[index] != "--":
+        word = rest[index]
+        index += 1
+        if not word.startswith("-") or word == "-":
+            # cargo run passes everything from its first positional word on to the program.
+            if command == "run":
+                break
+            continue
+        flag, value = _cargo_option(word)
+        if flag in _CARGO_NAMING:
+            if value is None and index < len(rest) and not rest[index].startswith("-"):
+                value = rest[index]
+                index += 1
+            if value is not None:
+                named[_CARGO_NAMING[flag]].append(value)
+        elif flag in _CARGO_OPAQUE:
+            unknown = unknown or flag
+            index += 0 if value is not None else 1
+        elif flag in _CARGO_VALUED or flag in _CARGO_SHORT_VALUED:
+            index += 0 if value is not None else 1
+        elif flag not in _CARGO_FLAGS:
+            unknown = unknown or flag
+    reason = None
+    if unknown in _CARGO_OPAQUE:
+        reason = f"{unknown} changes the manifest, config or toolchain cargo reads"
+    elif unknown is not None:
+        reason = _option_reason(unknown)
+    if command != "run":
+        return [_cargo_package(spec, "dependency", cwd, text, reason) for spec in named["package"]]
+    out = [_cargo_package(spec, "package", cwd, text, reason) for spec in named["package"]]
+    for kind in ("bin", "example"):
+        for name in named[kind]:
+            verdict: Verdict = "unchecked" if reason or named["package"] else "check"
+            why = reason or (f"--{kind} with -p searches the packages -p names" if named["package"] else None)
+            out.append(replace(_named("cargo", name, cwd, text, verdict, why), kind=kind))
+    return out
+
+
+def _cargo_package(spec: str, kind: MentionKind, cwd: str | None, text: str, reason: str | None) -> CommandMention:
+    """A ``-p`` value: a name, or ``name@version`` (the name is checked)."""
+    if any(ch in spec for ch in "*?["):
+        reason = reason or f"-p {spec} is a pattern, which cargo run rejects and other commands match"
+    elif any(ch in spec for ch in ":/#"):
+        reason = reason or f"-p {spec} is a package ID spec the docs check does not model"
+    name = spec.split("@", 1)[0] if reason is None else spec
+    return replace(_named("cargo", name, cwd, text, "unchecked" if reason else "check", reason), kind=kind)
+
+
+_GO_PACKAGE_COMMANDS = frozenset({"run", "build", "test", "vet", "generate"})
+_GO_FLAGS = frozenset(
+    """-a -n -race -msan -asan -cover -v -work -x -trimpath -linkshared -modcacherw -json -buildvcs -c -short
+    -failfast -benchmem""".split()
+)
+_GO_VALUED = frozenset(
+    """-p -covermode -coverpkg -asmflags -buildmode -compiler -gccgoflags -gcflags -installsuffix -ldflags -mod
+    -modfile -overlay -pgo -pkgdir -tags -toolexec -o -exec -run -skip -bench -benchtime -count -cpu -parallel
+    -timeout -coverprofile -cpuprofile -memprofile -memprofilerate -blockprofile -blockprofilerate
+    -mutexprofile -mutexprofilefraction -trace -outputdir -fuzz -fuzztime -fuzzminimizetime -list -shuffle
+    -vet""".split()
+)
+
+
+def _go_flag(word: str) -> tuple[str, bool]:
+    """A go flag's name (``--x`` is ``-x``) and whether the word holds its value."""
+    flag, equals, _ = word.removeprefix("-").partition("=")
+    return "-" + flag.removeprefix("-"), bool(equals)
+
+
+def _go_directory(words: Sequence[str], index: int, cwd: str | None) -> tuple[str | None, int]:
+    """The directory a ``-C`` at ``index`` sets (go reads it only as the first flag), and the next index."""
+    if index >= len(words) or _go_flag(words[index])[0] != "-C":
+        return cwd, index
+    word = words[index]
+    if "=" in word:
+        return _join_dir(cwd, word.split("=", 1)[1]), index + 1
+    if index + 1 < len(words):
+        return _join_dir(cwd, words[index + 1]), index + 2
+    return cwd, index + 1
+
+
+def _go(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMention]:
+    directory, index = _go_directory(words, 0, cwd)
+    if index >= len(words) or words[index].startswith("-"):
+        return []
+    command = words[index]
+    if command == "tool":
+        name = next((word for word in words[index + 1 :] if not word.startswith("-")), None)
+        if name is None:
+            return []
+        if words[index + 1].startswith("-"):
+            return [_named("go", name, directory, text, "unchecked", _option_reason(words[index + 1]))]
+        return [replace(_named("go", name, directory, text), kind="tool")]
+    if command == "install":
+        reason = "go install builds a package by import path or version, which the docs check does not model"
+        return [
+            _named("go", word, directory, text, "unchecked", reason)
+            for word in words[index + 1 :]
+            if not word.startswith("-")
+        ]
+    if command not in _GO_PACKAGE_COMMANDS:
+        return []
+    directory, index = _go_directory(words, index + 1, directory)
+    out: list[CommandMention] = []
+    unknown: str | None = None
+    overlay = False
+    while index < len(words):
+        word = words[index]
+        index += 1
+        if word.startswith("-") and word != "-":
+            # After the packages, go test passes the words on to the test binary.
+            if out:
+                break
+            flag, written = _go_flag(word)
+            if command == "test" and flag == "-args":
+                break
+            overlay = overlay or flag == "-overlay"
+            if flag in _GO_VALUED and not written:
+                index += 1
+            elif flag not in _GO_FLAGS and flag not in _GO_VALUED:
+                unknown = None if written else flag
+            continue
+        if overlay:
+            reason = "-overlay replaces files with ones the overlay file names, which the docs check does not read"
+            out.append(_named("go", word, directory, text, "unchecked", reason))
+        else:
+            out.append(_go_package(word, directory, text, unknown))
+        unknown = None
+        if command == "run" and not (word.endswith(".go") and index < len(words) and words[index].endswith(".go")):
+            break
+    return out
+
+
+def _go_package(word: str, directory: str | None, text: str, unknown: str | None) -> CommandMention:
+    """A package argument: a relative path (``./x``, ``./x/...``) or a ``.go``
+    file is checked; an import path may resolve through the module cache or
+    the network, and ``cmd/x`` is read as a standard-library path."""
+    if unknown is not None:
+        reason = f"{unknown} is an option the docs check does not know, so {word} may be its value"
+        return _named("go", word, directory, text, "unchecked", reason)
+    if word in (".", "..") or word.startswith(("./", "../")) or word.endswith(".go"):
+        # `/...` is go's pattern for a directory and everything under it, not a placeholder:
+        # the directory before it is what may be missing.
+        base = word.removesuffix("/...") if word.endswith("/...") else word
+        if "..." in base.replace("../", "").removeprefix(".."):
+            return _named(
+                "go", word, directory, text, "skipped", "a package pattern, which go matches against package paths"
+            )
+        return replace(_named("go", base or ".", directory, text), name=word, kind="path")
+    reason = "an import path, which go may resolve through the module cache, the network or the standard library"
+    return _named("go", word, directory, text, "unchecked", reason)
+
+
+def _short_option(cluster: str, attached: bool, flags: str, valued: frozenset[str]) -> tuple[str | None, bool]:
+    """A cluster of short options (``-nv``, ``-fjustfile``) as its first option that is not one of
+    ``flags``, None when every one is, and whether that option's value is attached to it."""
+    for position, char in enumerate(cluster[1:], start=2):
+        if char in flags:
+            continue
+        option = f"-{char}"
+        return option, attached or (option in valued and position < len(cluster))
+    return None, attached
+
+
+# The options of just 1.59's --help. A flag here leaves the recipe lookup and its error as they are
+# (each checked with the real just); any other option makes the command's names unchecked.
+_JUST_FLAGS = frozenset(
+    """-n --dry-run -q --quiet -v --verbose -u --unsorted --yes --time --timestamp --highlight --no-highlight
+    --explain --no-deps --clear-shell-args --complete-aliases --default-list --list-submodules --no-aliases
+    --no-cache --no-dotenv""".split()
+)
+_JUST_SHORT_FLAGS = "nqvu"
+_JUST_INFO = frozenset(
+    """-h --help -V --version --changelog --choose --clean -c --command --completions --dump -e --edit --evaluate
+    --fmt --groups --init --json -l --list --man -s --show --summary --usage --variables""".split()
+)
+_JUST_COLOR = "--color"
+_JUST_OPAQUE_REASON = "names the justfile, its directory or its variables, which the docs check does not follow"
+_JUST_OPAQUE = frozenset(
+    "-f --justfile -d --working-directory --set -g --global-justfile --justfile-name --ceiling --allow-missing".split()
+)
+_JUST_VALUED = frozenset(
+    """-f --justfile -d --working-directory --justfile-name --ceiling --shell --shell-arg --tempdir --chooser
+    --dotenv-command -F --dotenv-filename -E --dotenv-path --command-color --list-heading --list-prefix
+    --timestamp-format --indentation --cygpath --alias-style --dump-format --evaluate-format --jobs --group""".split()
+)
+_JUST_OVERRIDE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*=")
+_JUST_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*(?:::[A-Za-z_][A-Za-z0-9_-]*)*(?:::)?")
+
+
+def _just(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMention]:
+    """``just [OPTIONS] [NAME=VALUE...] [DIR/][RECIPE...]``: options only before the first
+    positional word (clap's trailing var arg), then overrides, an optional search directory,
+    and the recipe words, one mention each. Which words are recipes, modules or arguments is
+    the justfile's to say, so each mention carries the words before it."""
+    index = 0
+    opaque: str | None = None
+    while index < len(words) and words[index].startswith("-") and words[index] != "-":
+        word = words[index]
+        index += 1
+        if word == "--":
+            break
+        flag, attached = word.split("=", 1)[0], "=" in word
+        if not flag.startswith("--"):
+            flag, attached = _short_option(flag, attached, _JUST_SHORT_FLAGS, _JUST_VALUED)
+            if flag is None:
+                continue
+        if flag in _JUST_INFO:
+            return []
+        if flag == "--set":
+            index += 1 if attached else 2
+        elif flag in _JUST_VALUED or flag == _JUST_COLOR:
+            index += not attached
+        if flag in _JUST_FLAGS or flag == _JUST_COLOR or opaque is not None:
+            continue
+        opaque = f"{flag} {_JUST_OPAQUE_REASON}" if flag in _JUST_OPAQUE else _option_reason(flag)
+    overrides: set[str] = set()
+    directory = cwd
+    while index < len(words) and "=" in words[index]:
+        if not _JUST_OVERRIDE_RE.match(words[index]):
+            return []
+        overrides.add(words[index].split("=", 1)[0])
+        index += 1
+    recipes = [(word, at) for at, word in enumerate(words[index:], start=index)]
+    if recipes and (recipes[0][0] in (".", "..") or "/" in recipes[0][0]):
+        first = recipes.pop(0)[0]
+        search, _, tail = (first, "", "") if first in (".", "..") else first.rpartition("/")
+        if first.startswith(("/", "~")) or ".." in search.split("/"):
+            opaque = opaque or f"{search or '/'}/ starts the justfile search outside the repository"
+        elif search != ".":
+            directory = _join_dir(cwd, search)
+        if tail:
+            recipes.insert(0, (tail, index))
+    if recipes and not _just_name(recipes[0][0]):
+        return []
+    # Every later word is a recipe word to just (an option or `NAME=VALUE` too); which ones are
+    # arguments is the justfile's to say, so each mention carries the words around it.
+    out: list[CommandMention] = []
+    for position, (word, at) in enumerate(recipes):
+        shown = text if position == len(recipes) - 1 else " ".join(["just", *words[: at + 1]])
+        if opaque is not None:
+            mention = _named("just", word, directory, shown, "unchecked", opaque)
+        else:
+            mention = _named("just", word, directory, shown, overrides=frozenset(overrides))
+        words_before = tuple(word for word, _ in recipes[:position])
+        out.append(replace(mention, args=words_before, followed=position < len(recipes) - 1))
+    return out
+
+
+# The options of task 3.54's and 3.55's --help, as for _JUST_FLAGS.
+_TASK_FLAGS = frozenset(
+    """-v --verbose -s --silent -n --dry -y --yes -p --parallel -x --exit-code -f --force -F --failfast -c --color
+    --disable-fuzzy --interactive -w --watch --insecure --offline --download""".split()
+)
+_TASK_SHORT_FLAGS = "vsnypxfFcw"
+_TASK_INFO = frozenset(
+    """--version -h --help -i --init -l --list -a --list-all -j --json --summary --status --completion --experiments
+    --clear-cache""".split()
+)
+_TASK_VALUED = frozenset(
+    """-d --dir -t --taskfile -o --output -C --concurrency -I --interval --sort --temp-dir --output-group-begin
+    --output-group-end --trusted-hosts --timeout --expiry --remote-cache-dir --cacert --cert --cert-key""".split()
+)
+_TASK_OPAQUE_REASON = "names the Taskfile or its directory, which the docs check does not follow"
+_TASK_VARIABLE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_TASK_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:/@+-]*")
+
+
+def _just_name(word: str) -> bool:
+    """A first word just may read as a recipe or module: an identifier or a ``::`` path of them.
+    Anything else (``=``, ``f(x)``, ``1:``) makes the line code or prose, not a command."""
+    return _JUST_NAME_RE.fullmatch(word) is not None or _placeholder(word) or any(c in word for c in _WILDCARD_CHARS)
+
+
+def _task_name(word: str) -> bool:
+    """A word that may be a task name as a command line writes one, as for ``_just_name``."""
+    if _placeholder(word) or any(c in word for c in _WILDCARD_CHARS):
+        return True
+    return _TASK_NAME_RE.fullmatch(word) is not None and not word.endswith(":")
+
+
+def _task(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMention]:
+    """``task [OPTIONS] [TASK...] [VAR=VALUE...] [-- CLI_ARGS]``: options anywhere before ``--``;
+    a word with ``=`` sets a variable; every other word is a task name. No name runs ``default``.
+    A first name that cannot be a task's makes the line code, not a command."""
+    names: list[tuple[str, int]] = []
+    opaque: str | None = None
+    index = 0
+    while index < len(words):
+        word = words[index]
+        index += 1
+        if word == "--":
+            break
+        if word.startswith("-") and word != "-":
+            flag, attached = word.split("=", 1)[0], "=" in word
+            if not flag.startswith("--"):
+                flag, attached = _short_option(flag, attached, _TASK_SHORT_FLAGS, _TASK_VALUED)
+                if flag is None:
+                    continue
+            if flag in _TASK_INFO:
+                return []
+            if flag in _TASK_VALUED:
+                index += not attached
+            if flag in _TASK_FLAGS or opaque is not None:
+                continue
+            if flag in ("-d", "--dir", "-t", "--taskfile"):
+                opaque = f"{flag} {_TASK_OPAQUE_REASON}"
+            elif flag in _TASK_VALUED:
+                opaque = f"{flag} takes a value, which the docs check does not follow"
+            elif flag in ("-g", "--global"):
+                opaque = f"{flag} runs the Taskfile in the home directory"
+            else:
+                opaque = _option_reason(flag)
+        elif "=" in word:
+            if not names and not _TASK_VARIABLE_RE.match(word):
+                return []
+        elif names or _task_name(word):
+            names.append((word, index))
+        else:
+            return []
+    out: list[CommandMention] = []
+    for position, (name, after) in enumerate(names):
+        shown = text if position == len(names) - 1 else " ".join(["task", *words[:after]])
+        if opaque is not None:
+            out.append(_named("task", name, cwd, shown, "unchecked", opaque))
+        else:
+            out.append(_named("task", name, cwd, shown))
+    return out
+
+
 _PARSERS: dict[str, Callable[[Sequence[str], str | None, str], list[CommandMention]]] = {
     "npm": _npm,
     "pnpm": _pnpm,
@@ -1299,7 +2108,14 @@ _PARSERS: dict[str, Callable[[Sequence[str], str | None, str], list[CommandMenti
     "make": _make,
     "gmake": _make,
     "mise": _mise,
+    "cargo": _cargo,
+    "go": _go,
+    "just": _just,
+    "task": _task,
 }
+# Variables under which cargo or go reads another config, alias, workspace or flag set.
+_CARGO_ENVIRONMENT = ("CARGO_", "RUSTUP_")
+_GO_ENVIRONMENT = frozenset({"GOFLAGS", "GOWORK", "GO111MODULE"})
 
 
 def _in_environment(mention: CommandMention, env: Mapping[str, str | None], listing: bool) -> CommandMention:
@@ -1327,6 +2143,14 @@ def _in_environment(mention: CommandMention, env: Mapping[str, str | None], list
         set_here := sorted(name for name in env if name.lower().startswith("npm_config_"))
     ):
         return replace(mention, verdict="unproven", reason=f"the command sets {set_here[0]}")
+    elif mention.runner in ("just", "task") and (
+        set_here := sorted(name for name in env if name.startswith(f"{mention.runner.upper()}_"))
+    ):
+        return replace(mention, verdict="unchecked", reason=f"the command sets {set_here[0]}")
+    elif (mention.runner == "cargo" and (set_here := sorted(n for n in env if n.startswith(_CARGO_ENVIRONMENT)))) or (
+        mention.runner == "go" and (set_here := sorted(env.keys() & _GO_ENVIRONMENT))
+    ):
+        return replace(mention, verdict="unchecked", reason=f"the command sets {set_here[0]}")
     if listing and mention.verdict == "check":
         reason = "an unprompted fence line naming several goals may be a listing, not a command"
         return replace(mention, verdict="unproven", reason=reason)
@@ -1334,17 +2158,22 @@ def _in_environment(mention: CommandMention, env: Mapping[str, str | None], list
 
 
 def _line_mentions(
-    line: str, state: _LineState, *, fence: bool, created: Creations | None = None
+    line: str, state: _LineState, *, fence: bool, created: Creations | None = None, runs: bool = True
 ) -> list[tuple[int, CommandMention]]:
-    """Each mention with the position in ``line`` where its command word starts."""
+    """Each mention with the position in ``line`` where its command word starts. ``runs``: the doc
+    runs the line as a command (``Creations.add``)."""
     out: list[tuple[int, CommandMention]] = []
     if created is not None:
-        created.add(line)
+        created.add(line, command=runs)
     for command in _commands(line, state):
         found = _runner_at(command.words)
         if found is None:
             continue
         index, assigned = found
+        if command.words[index] in ("just", "task") and _CALL_RE.search(
+            line, command.spans[index][1], command.spans[-1][1] + 1
+        ):
+            continue
         parse = _PARSERS[command.words[index]]
         # Unquoted once here, as the shell passes them: `'-bb'` is an option.
         arguments = [_unquote(word) for word in command.words[index + 1 :]]
@@ -1361,7 +2190,20 @@ def _line_mentions(
 
 
 def _after_creation(mention: CommandMention, created: Creations | None) -> CommandMention:
-    if created is None or mention.kind != "file" or mention.verdict != "check" or not created.covers(mention.name):
+    if created is None or mention.verdict != "check":
+        return mention
+    if mention.kind != "file" and created.makes_definitions(mention.runner, mention.directory):
+        return replace(
+            mention, verdict="unproven", reason="an earlier command of the doc may change the file that defines it"
+        )
+    if mention.runner in ("just", "task"):
+        return mention
+    if mention.runner == "cargo" and mention.kind in ("bin", "example", "package", "subcommand"):
+        if not created.cargo_packages and not created.covers(mention.name):
+            return mention
+    elif mention.kind not in ("file", "path") or not created.covers(
+        posixpath.basename(mention.name.removesuffix("...").rstrip("/"))
+    ):
         return mention
     return replace(mention, verdict="unproven", reason="an earlier command of the doc may create it")
 
@@ -1377,10 +2219,27 @@ def command_directories(line: str) -> list[tuple[int, str | None]]:
     return [(command.spans[0][0], command.cwd) for command in _commands(_end_of_input(line), _LineState())]
 
 
+def name_words(line: str) -> frozenset[str]:
+    """The words of ``line`` a ``just`` or ``task`` command reads as a recipe or task name, with
+    just's ``dir/`` search directory: names, not paths."""
+    out: set[str] = set()
+    for command in _commands(_end_of_input(line), _LineState()):
+        found = _runner_at(command.words)
+        if found is None or command.words[found[0]] not in ("just", "task"):
+            continue
+        arguments = [_unquote(word) for word in command.words[found[0] + 1 :]]
+        runner = command.words[found[0]]
+        # A just word that cannot be a recipe may be an argument naming a file.
+        names = {m.name for m in _PARSERS[runner](arguments, None, "") if runner == "task" or _just_name(m.name)}
+        out.update(word for word in arguments if word in names or word.rpartition("/")[2] in names)
+    return frozenset(out)
+
+
 def command_mentions(text: str, created: Creations | None = None) -> list[CommandMention]:
     """Every script, target or task a code span runs. ``created`` holds what the
     commands before it may have made, and takes what this one may make."""
-    return [mention for _, mention in _line_mentions(_end_of_input(text), _LineState(), fence=False, created=created)]
+    found = _line_mentions(_end_of_input(text), _LineState(), fence=False, created=created, runs=False)
+    return [mention for _, mention in found]
 
 
 def _joined(lines: Sequence[str], *, prompted: bool = False) -> Iterator[tuple[int, str, list[int]]]:
@@ -1402,18 +2261,25 @@ def _joined(lines: Sequence[str], *, prompted: bool = False) -> Iterator[tuple[i
         yield start, _end_of_input(line), breaks
 
 
-def fence_command_mentions(lines: Sequence[str], created: Creations | None = None) -> list[tuple[int, CommandMention]]:
+def fence_command_mentions(
+    lines: Sequence[str], created: Creations | None = None, *, labeled: bool = True
+) -> list[tuple[int, CommandMention]]:
     """Every script, target or task the lines of a shell fence run, as
     ``(line offset, mention)``. Where any line starts with a ``$`` or ``%``
     prompt, only the prompt lines are commands;
     the rest are output. A line after one that changed directory runs where
-    the reader cannot tell. ``created`` is as for ``command_mentions``."""
+    the reader cannot tell. ``created`` is as for ``command_mentions``.
+    ``labeled``: the fence names a shell; an unlabeled one may hold prose, so
+    there a ``just`` or ``task`` line is unproven unless the fence reads as a
+    list of commands."""
     prompt = _PROMPT_RE
     prompted = any(prompt.match(line) for line in lines)
+    prose = not labeled and not prompted and not _command_list(lines)
     joined = list(_joined(lines, prompted=prompted))
     out: list[tuple[int, CommandMention]] = []
     env: dict[str, str | None] = {}
     moved = False
+    compound = 0
     heredocs: list[str] = []
     for offset, line, breaks in joined:
         if heredocs:
@@ -1427,10 +2293,43 @@ def fence_command_mentions(lines: Sequence[str], created: Creations | None = Non
             line = line[match.end() :]
             breaks = [position - match.end() for position in breaks]
         heredocs = [match.group(2) for match in _HEREDOC_RE.finditer(line)]
-        state = _LineState(cwd=_LOST if moved else None, env=env)
+        state = _LineState(cwd=_LOST if moved else None, env=env, compound=compound)
         out.extend(
-            (offset + bisect.bisect_right(breaks, position), mention)
-            for position, mention in _line_mentions(line, state, fence=not prompted, created=created)
+            (offset + bisect.bisect_right(breaks, position), _in_prose(mention) if prose else mention)
+            for position, mention in _line_mentions(line, state, fence=not prompted, created=created, runs=not prose)
         )
         moved = moved or state.moved
+        compound = state.compound
     return out
+
+
+# Commands a fence of setup steps holds besides the runners: with them it reads as a list of commands.
+_COMMAND_WORDS = frozenset(
+    """cd git export source . cp mv rm mkdir echo printf cat ls ln chmod touch curl wget brew apt apt-get dnf yum
+    pacman pip pip3 pipx python python3 docker podman kubectl helm sh bash zsh gh rustup asdf direnv npx pnpx
+    deno""".split()
+)
+
+
+def _command_list(lines: Sequence[str]) -> bool:
+    """Whether an unprompted fence reads as a list of commands: two or more lines, every one that is
+    not blank or a comment a command, run by a runner or a common shell command."""
+    commands = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
+    return len(commands) > 1 and all(_command_line(line) for line in commands)
+
+
+def _command_line(line: str) -> bool:
+    for command in _commands(_end_of_input(line), _LineState()):
+        found = _runner_at(command.words)
+        if found is not None or (command.words and command.words[0] in _COMMAND_WORDS):
+            continue
+        if command.words and command.words[0].startswith(("./", "/")):
+            continue
+        return False
+    return True
+
+
+def _in_prose(mention: CommandMention) -> CommandMention:
+    if mention.runner not in ("just", "task") or mention.verdict != "check":
+        return mention
+    return replace(mention, verdict="unproven", reason="an unlabeled fence line may be prose, not a command")

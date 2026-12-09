@@ -59,7 +59,7 @@ The block is checked like any [generated region](docs-check.md#generated-regions
 - `agent-card.md`: the session card, Markdown. A repository that has no block can print it at session start.
 - `agent-card-subagent.json`: the subagent card, already the JSON a `SubagentStart` hook prints (`hookSpecificOutput` with `additionalContext`), so the hook is a `cat` of the file. A hook that prints it tells a subagent the tools without relying on `CLAUDE.md` or `AGENTS.md` reaching it.
 
-Commit them. `doc-check` compares each with what `doc-sync` would write and fails with `stale` when they differ.
+Commit them. `doc-check` compares each with what `doc-sync` would write and fails with `stale` when they differ. A card is optional: one git does not see fails neither `doc-check` nor `doc-sync --check`, and once there it must be current.
 
 ## MCP server instructions
 
@@ -101,7 +101,7 @@ Each hook is silent when nothing broke, and capped when something did. Hooks are
         "hooks": [
           {
             "type": "command",
-            "command": "b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook session-start; exit 0",
+            "command": "b=\"$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel\"; [ -x \"$b\" ] || b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook session-start; exit 0",
             "timeout": 5
           }
         ]
@@ -125,7 +125,7 @@ Each hook is silent when nothing broke, and capped when something did. Hooks are
         "hooks": [
           {
             "type": "command",
-            "command": "b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook post-edit; exit 0",
+            "command": "b=\"$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel\"; [ -x \"$b\" ] || b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook post-edit; exit 0",
             "timeout": 10
           }
         ]
@@ -136,7 +136,7 @@ Each hook is silent when nothing broke, and capped when something did. Hooks are
         "hooks": [
           {
             "type": "command",
-            "command": "b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook stop; exit 0",
+            "command": "b=\"$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel\"; [ -x \"$b\" ] || b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook stop; exit 0",
             "timeout": 10
           }
         ]
@@ -146,7 +146,12 @@ Each hook is silent when nothing broke, and capped when something did. Hooks are
 }
 ```
 
-**The launcher.** Each line runs a stack-intel that is already on disk, behind a guard, and ends with `exit 0`: when stack-intel is missing (a fresh worktree has no `.venv`), the hook prints nothing and blocks nothing. The snippet is for a repository that has stack-intel in its own virtual environment (`uv add --dev stack-intel`). With stack-intel installed as a tool (`uv tool install stack-intel` or `pipx install stack-intel`), use these commands instead:
+**The launcher.** Each line runs a stack-intel that is already on disk, behind a guard, and ends with `exit 0`: when stack-intel is missing, the hook prints nothing and blocks nothing. It runs the virtual environment of the repository's own pin, so the hooks run the version its CI and git hooks run:
+
+- **A uv project for the pin** (recommended): `tools/stack-intel/` holds a `pyproject.toml` with `stack-intel` as its dependency and its `uv.lock` ([A uv project instead of the requirements file](install.md#install-and-launch)), and every other caller (lefthook, CI, the MCP server) launches with `uv run --project tools/stack-intel --frozen stack-intel`. Each line runs `tools/stack-intel/.venv/bin/stack-intel`. A fresh worktree has no `.venv` yet, so its hooks are silent until the next `uv run --project tools/stack-intel --frozen` call creates it; that call also syncs the environment after a bump of the pin. `uv sync --project tools/stack-intel --frozen` does it at once.
+- **The repository's root uv project**, with stack-intel as a dev dependency (`uv add --dev stack-intel`): each line falls back to `.venv/bin/stack-intel`.
+
+A repository that pins in `.stack-intel/requirements.txt` has neither file, so its hooks never run. Moving the pin to `tools/stack-intel/` fixes that. The fallback is a global tool install of the pinned version, `uv tool install "$(cat .stack-intel/requirements.txt)"`, with these lines in place of the snippet's. A tool install is shared by every repository on the machine and the last install wins, so another repository's install can make these hooks, and an agent's `stack-intel doc-check`, run a version other than the one this repository's CI and git hooks run; install it again after each bump of the pin.
 
 ```sh
 command -v stack-intel >/dev/null 2>&1 && stack-intel hook session-start; exit 0
@@ -154,7 +159,7 @@ command -v stack-intel >/dev/null 2>&1 && stack-intel hook post-edit; exit 0
 command -v stack-intel >/dev/null 2>&1 && stack-intel hook stop; exit 0
 ```
 
-The `uv run --with-requirements` launcher from [Install](install.md#install-and-launch) is not used for hooks. It starts uv on every edit and every turn end, and the first run after the pin changes installs stack-intel, which can take longer than the hook's `timeout`. It also has no file a guard can test, so a hook cannot tell a missing tool from a failing one.
+The `uv run --with-requirements` launcher from [Install](install.md#install-and-launch) is not used for hooks. It starts uv on every edit and every turn end, and the first run after the pin changes installs stack-intel, which can take longer than the hook's `timeout`. It also has no file a guard can test, so a hook cannot tell a missing tool from a failing one. For the same reasons the lines run the `.venv` binary, not `uv run --project … --frozen`.
 
 **The repository analysed** is the git work tree of the directory Claude Code reports to the hook (`cwd`), which follows Claude into a worktree. `$CLAUDE_PROJECT_DIR` stays where the session started, so it only locates the launcher and the card. A repository without `.stack-intel/config.toml` gets nothing.
 
@@ -202,7 +207,7 @@ A PostToolUse checks the change to the file just edited, and a Stop the session'
         "hooks": [
           {
             "type": "command",
-            "command": "b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook route-context --experimental; exit 0",
+            "command": "b=\"$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel\"; [ -x \"$b\" ] || b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook route-context --experimental; exit 0",
             "timeout": 5
           }
         ]
@@ -213,7 +218,7 @@ A PostToolUse checks the change to the file just edited, and a Stop the session'
           {
             "type": "command",
             "if": "Bash(rg *)",
-            "command": "b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook route-context --experimental; exit 0",
+            "command": "b=\"$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel\"; [ -x \"$b\" ] || b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook route-context --experimental; exit 0",
             "timeout": 5
           }
         ]
@@ -243,7 +248,7 @@ pre-push:
 
 Put it in `lefthook.yml` (merge the two hooks into one you already have). The launcher is the one [Install](install.md#install-and-launch) gives for hooks and CI, which runs the version your repository pins; any launcher from that page works in its place, and so does the one `[agents] launcher` names.
 
-- **Pre-commit** runs [`doc-impact --staged`](docs-check.md#docs-impact). It lists the docs and agent-file references the staged change touches, and fails only on `broken` ones: a reference that resolved before the change and no longer does, with the line `Fix:` that repairs it. A change that touches no doc ends after reading git (about 0.11 s).
+- **Pre-commit** runs [`doc-impact --staged`](docs-check.md#docs-impact). It lists the docs and agent-file references the staged change touches, and fails only on `broken` ones: a reference that resolved before the change and fails now as `doc-check` reports it, with the line `Fix:` that repairs it. A removed name the check cannot prove missing, such as a bare lowercase name ([Symbol tiers](docs-check.md#symbol-tiers)), is listed as `changed` and does not fail. A change that touches no doc ends after reading git (about 0.11 s).
 - **Pre-push** runs the full [`doc-check`](docs-check.md), which also catches what a commit did not touch.
 - **Silent when clean.** `output: [failure, execution_out]` prints a command's output, and nothing else, so a run that finds nothing prints nothing. `doc-impact` prints only what it found, so a commit that passes with impacts (a `changed` line, or `broken` lines it did not fail on) shows them, at most 20 lines. `doc-check` prints a summary even when clean, so the pre-push command holds its output back and prints it only when the check fails.
 - **Unrelated work in progress cannot block a commit.** When the work tree holds a change the index lacks (unstaged or untracked) to a doc or agent file, a Python file, a frontend script, a command definition file (`package.json`, a makefile, a mise file), or a deleted or renamed path, `--staged --fail-on-broken` lists the impacts but does not fail, and says `unstaged_changes_present` on standard error: the work tree is not what the commit will hold, so the docs `doc-impact` reads are not the commit's. A commit is blocked only on breakage the staged change proves. The pre-push `doc-check` still checks what is committed.
