@@ -2237,7 +2237,8 @@ def _package_name(manifest: str, text: str | None) -> str | None:
     return name if isinstance(name, str) else None
 
 
-_GO_MODULE_RE = re.compile(r"""^\s*module\s+"?([^\s"]+)""", re.MULTILINE)
+# `module path` or the block form `module (` newline path newline `)`; each part matches its own characters.
+_GO_MODULE_RE = re.compile(r"""^[ \t]*module(?:[ \t]*\([ \t]*\r?\n[ \t]*|[ \t]+)"?([^\s"()]+)""", re.MULTILINE)
 _FENCE_LABEL_RE = re.compile(r"\s*(?://|#)\s*([\w.-]+)\s*")
 
 

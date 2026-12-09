@@ -1298,6 +1298,12 @@ _UPSTREAM_PAGE = """\
             {"go.mod": "module github.com/sindresorhus/execa\n\ngo 1.22\n"},
             "missing",
         ),
+        (
+            "execa-fork",
+            "https://github.com/albert/my-execa",
+            {"go.mod": "module (\n\tgithub.com/sindresorhus/execa\n)\n"},
+            "missing",
+        ),
         ("repo", "https://github.com/me/b", {"go.mod": "module example.com/b/v2\n"}, "not_checked"),
     ],
 )
@@ -1310,6 +1316,19 @@ def test_a_block_labelled_with_this_repositorys_own_name_excuses_nothing(
         subprocess.run(["git", "-C", str(repo.repo_root), "remote", "add", "origin", remote], check=True)
     report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], SYMBOLS, True, doc_config())
     assert [(r.text, r.status) for r in refs(report, kind="symbol")] == [("execaSnyc()", status)]
+
+
+@pytest.mark.scaling
+def test_a_go_mod_of_blank_lines_reads_in_linear_time() -> None:
+    import scaling_check
+
+    from stack_intel.doc_resolvers import _GO_MODULE_RE
+
+    def go_mod(n: int) -> str:
+        return "\n" * n + "modulex\n"
+
+    assert _GO_MODULE_RE.search(go_mod(10)) is None
+    scaling_check.assert_scales_linearly(go_mod, _GO_MODULE_RE.search, 50_000)
 
 
 def test_a_block_labelled_with_a_name_the_page_links_to_no_repository_under_excuses_nothing(tmp_path: Path) -> None:
