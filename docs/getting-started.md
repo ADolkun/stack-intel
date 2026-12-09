@@ -93,6 +93,8 @@ The block names the command as `stack-intel doc-check`, which an agent's shell d
 launcher = "tools/stack-intel/.venv/bin/stack-intel"
 ```
 
+The path is relative to the repository root, and the binary exists once that environment is synced: a fresh clone or worktree has it after its first launcher call, or at once with `uv sync --project tools/stack-intel --frozen`.
+
 A longer launcher, such as the `uv run` launcher of the requirements file, makes the cards longer, and `doc-sync` can warn that a card is over its budget. What the block, the cards and the server instructions say: [Agents](agents.md).
 
 ## 5. Check every commit and pull request
