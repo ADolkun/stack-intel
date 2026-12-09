@@ -59,7 +59,7 @@ The block is checked like any [generated region](docs-check.md#generated-regions
 - `agent-card.md`: the session card, Markdown. A repository that has no block can print it at session start.
 - `agent-card-subagent.json`: the subagent card, already the JSON a `SubagentStart` hook prints (`hookSpecificOutput` with `additionalContext`), so the hook is a `cat` of the file. A hook that prints it tells a subagent the tools without relying on `CLAUDE.md` or `AGENTS.md` reaching it.
 
-Commit them. `doc-check` compares each with what `doc-sync` would write and fails with `stale` when they differ.
+Commit them. `doc-check` compares each with what `doc-sync` would write and fails with `stale` when they differ. A card is optional: one git does not see fails neither `doc-check` nor `doc-sync --check`, and once there it must be current.
 
 ## MCP server instructions
 

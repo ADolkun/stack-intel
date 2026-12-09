@@ -6,6 +6,10 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+### Fixed
+
+- `doc-sync --check` no longer fails on an agent card that was never generated. A card is optional, as `doc-check` already treats it; one that is there still fails as `stale` when it differs ([doc-sync](docs/commands.md#doc-sync)).
+
 ## 0.3.0rc3 - 2026-12-09
 
 Rust and Go repositories are now read: a name a `.rs` or `.go` file defines or uses passes, and the `cargo`, `go`, `just` and `task` commands a doc runs are confirmed against what the repository defines, for awareness only, so none of them is ever a finding. Where Rust or Go is tracked, `.rs` and `.go` paths and bare `Cargo.toml`, `go.mod`, `go.work` and the other manifest names are now path-checked, so a stale one newly fails as `missing`; `doc-impact` and the hooks now also react to Cargo and Go changes. Correct doc paths no longer fail as `missing` through a directory symlink, as a shortened path to an ignored generated file, or as a Go name qualified by its import path (`net/http.Client`), and a command no longer fails after a shell step the check cannot follow. The fact store keeps to its 200 MB cap, returns freed space to the disk and moves to `facts-v2.sqlite`; the old `facts-v1.sqlite` is deleted once it has gone 7 days without a write and nothing has it open, and `rm ~/.cache/stack-intel/facts-v1.sqlite*` frees the space at once.

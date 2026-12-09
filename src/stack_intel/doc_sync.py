@@ -8,7 +8,8 @@ is not rewritten, so a second run changes nothing.
 
 A DOC is a repository-relative path: a Markdown file whose regions to sync, or
 a card file. Without DOCs it syncs the card files and the regions of every doc
-in scope, the agent instruction files included.
+in scope, the agent instruction files included. A card is optional: ``--check``
+without DOCs skips one git does not see, as ``doc-check`` does.
 
 A target is refused, with the reason and the fix, when it is not a regular file
 inside the repository (a symlink out of it, a FIFO, a device), is not UTF-8, has
@@ -326,13 +327,16 @@ def _plans(
     docs: list[str],
     err: TextIO,
     config_path: Path | None = None,
+    *,
+    check: bool = False,
 ) -> Planned:
     cards = dict(generated.files)
     plans: dict[Path, Plan] = {}
     refused: list[Refused] = []
     if not docs:
         files = list_repo_files(root)
-        docs = [*cards, *(rel for rel in _candidates(root, files, config) if _holds_markers(root, rel))]
+        card_docs = [rel for rel, _ in generated.present_files(files.files)] if check else list(cards)
+        docs = [*card_docs, *(rel for rel in _candidates(root, files, config) if _holds_markers(root, rel))]
     has_agents_region = False
     read: dict[str, Doc] = {}
     for rel in docs:
@@ -406,7 +410,7 @@ def sync(
     """``config_path``: the config file the doc report reads, for the regions that need analysis (default: the repository's)."""
     generated = agent_card.generated(config)
     try:
-        planned = _plans(root, config, generated, _normalize_docs(root, docs), err, config_path)
+        planned = _plans(root, config, generated, _normalize_docs(root, docs), err, config_path, check=check)
     except RepoFilesError as exc:
         print(f"{PROG}: {exc}", file=err)
         return EXIT_REFUSED
