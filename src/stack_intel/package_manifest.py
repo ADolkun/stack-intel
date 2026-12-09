@@ -1,10 +1,12 @@
 """The script names a ``package.json`` defines, its workspace globs, the
 console scripts a ``pyproject.toml`` declares, and whether an ``.npmrc`` sets
-``if-present``, for the docs check's command references."""
+``if-present``, for the docs check's command references; and the project's own
+name and the packages it depends on, for its symbol references."""
 
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 from dataclasses import dataclass
 
@@ -114,3 +116,79 @@ def pyproject_scripts_from_bytes(rel: str, data: bytes) -> frozenset[str] | Unre
         if isinstance(scripts, dict):
             names.update(scripts)
     return frozenset(names)
+
+
+_NAME_RE = re.compile(r"[A-Za-z0-9@][A-Za-z0-9._/@-]*")
+_PACKAGE_DEPENDENCY_FIELDS = (
+    "dependencies",
+    "devDependencies",
+    "peerDependencies",
+    "optionalDependencies",
+    "bundleDependencies",
+    "bundledDependencies",
+)
+
+
+def project_key(name: str) -> str:
+    """A package name as both registries compare it: lower case, and runs of ``-``, ``_`` and ``.`` as one ``-``."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+@dataclass(frozen=True)
+class ProjectNames:
+    """The ``project_key`` of a manifest's own name (``own``) and of each package it depends on."""
+
+    own: frozenset[str] = frozenset()
+    dependencies: frozenset[str] = frozenset()
+
+    def __or__(self, other: ProjectNames) -> ProjectNames:
+        return ProjectNames(self.own | other.own, self.dependencies | other.dependencies)
+
+
+NO_PROJECT = ProjectNames()
+
+
+def package_json_names(text: str) -> ProjectNames:
+    """A ``package.json``'s ``name`` and every dependency group's names; nothing for one that does not parse."""
+    try:
+        manifest = json.loads(text)
+    except ValueError, RecursionError:
+        return NO_PROJECT
+    if not isinstance(manifest, dict):
+        return NO_PROJECT
+    name = manifest.get("name")
+    names: set[str] = set()
+    for field in _PACKAGE_DEPENDENCY_FIELDS:
+        group = manifest.get(field)
+        if isinstance(group, dict):
+            names.update(key for key in group if isinstance(key, str))
+        elif isinstance(group, list):
+            names.update(item for item in group if isinstance(item, str))
+    own = frozenset({project_key(name)}) if isinstance(name, str) and name else frozenset()
+    return ProjectNames(own, frozenset(project_key(n) for n in names))
+
+
+def _requirement_name(requirement: object) -> str | None:
+    match = _NAME_RE.match(requirement.strip()) if isinstance(requirement, str) else None
+    return project_key(match.group().split("[", 1)[0]) if match else None
+
+
+def pyproject_names(text: str) -> ProjectNames:
+    """A ``pyproject.toml``'s ``project.name`` and the names its ``project.dependencies``,
+    ``project.optional-dependencies`` and ``dependency-groups`` require; nothing for one that does not parse."""
+    try:
+        document = tomllib.loads(text)
+    except tomllib.TOMLDecodeError, RecursionError:
+        return NO_PROJECT
+    project = document.get("project")
+    project = project if isinstance(project, dict) else {}
+    requirements: list[object] = []
+    dependencies = project.get("dependencies")
+    if isinstance(dependencies, list):
+        requirements.extend(dependencies)
+    for table in (project.get("optional-dependencies"), document.get("dependency-groups")):
+        if isinstance(table, dict):
+            requirements.extend(item for group in table.values() if isinstance(group, list) for item in group)
+    name = project.get("name")
+    own = frozenset({project_key(name)}) if isinstance(name, str) and name else frozenset()
+    return ProjectNames(own, frozenset(n for r in requirements if (n := _requirement_name(r)) is not None))

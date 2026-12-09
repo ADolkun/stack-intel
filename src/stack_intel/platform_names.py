@@ -45,3 +45,7 @@ NODE_MODULES: frozenset[str] = frozenset(
     http http2 https inspector module net os path perf_hooks process punycode querystring readline repl stream
     string_decoder timers tls trace_events tty url util v8 vm wasi worker_threads zlib""".split()
 )
+
+# Globals a program adds its own members to (`window.AppConfig`, `process.env.API_TOKEN`): a name
+# on one of them is the program's, not the platform's.
+OPEN_NAMESPACES: frozenset[str] = frozenset({"window", "globalThis", "global", "self", "process", "module", "exports"})

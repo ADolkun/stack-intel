@@ -1081,7 +1081,7 @@ _CAMEL_WORD_RE = re.compile(r"[A-Z][a-z]{2,}")
 CLASS_KINDS = frozenset({"class", "enum"})
 _DECLARATION_RE = re.compile(
     r"\b(?:(?:interface|class|function\*?)\s+([A-Za-z_$][\w$]*)"
-    r"|type\s+([A-Za-z_$][\w$]*)\s*(?:<[^=\n]*>)?\s*="
+    r"|type\s+([A-Za-z_$][\w$]*)\s*(?:<[^=\n]*>\s*)?="
     r"|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*[=:])"
 )
 

@@ -92,6 +92,7 @@ from stack_intel.doc_report import (
     symbol_rows,
 )
 from stack_intel.doc_resolvers import (
+    PYPROJECT,
     CommandResolver,
     Draft,
     FileClaimResolver,
@@ -118,6 +119,7 @@ from stack_intel.doc_rules import (
     bare_route_mention,
     code_literals,
     fence_title,
+    has_skip_dir,
     is_markdown,
     is_shell_fence,
     method_route_mentions,
@@ -141,9 +143,13 @@ from stack_intel.native_symbols import (
     tracks_rust,
 )
 from stack_intel.package_manifest import (
+    NO_PROJECT,
+    ProjectNames,
     Workspaces,
     npmrc_sets_if_present,
+    package_json_names,
     package_scripts_from_bytes,
+    pyproject_names,
     pyproject_scripts_from_bytes,
     workspaces_from_bytes,
 )
@@ -728,16 +734,23 @@ def _command_mentions(
     return found
 
 
+# The code blocks whose string and template literals a program runs commands from (`` $`npm run build` ``).
+_SCRIPT_FENCES = frozenset({"js", "jsx", "ts", "tsx", "mjs", "cjs", "javascript", "typescript"})
+
+
 class _Examples:
     """What marks a doc's command as an example's rather than one the reader runs here: a code
-    block titled with a file the repository does not track (the example file's content), or the
-    same command run from a string or template literal of the doc's other code blocks (``await
-    $`npm run build```, ``run = "npm run build"``), which makes it the example's subject."""
+    block titled with a file outside the repository's tree (the example file's content: no tracked
+    directory holds it, and git never had it), or the same command run from a string or template
+    literal of the doc's JavaScript or TypeScript blocks (``await $`npm run build```), which makes it
+    the example's subject. Config blocks (JSON, YAML, TOML) are left out: they are usually the
+    repository's own, whose commands are the reader's too."""
 
-    def __init__(self, doc: str, facts: DocFacts, repo: RepoFiles) -> None:
+    def __init__(self, doc: str, facts: DocFacts, repo: RepoFiles, known: Callable[[str], bool]) -> None:
         self.doc = doc
         self.facts = facts
         self.repo = repo
+        self.known = known
         self._run: frozenset[tuple[str, str]] | None = None
 
     def settle(self, draft: Draft, mention: CommandMention, line: int) -> None:
@@ -756,14 +769,20 @@ class _Examples:
             return None
         written = title.lstrip("/")
         places = {posixpath.normpath(written), posixpath.normpath(posixpath.join(posixpath.dirname(self.doc), written))}
-        return None if any(self.repo.exists(place) for place in places) else title
+        if any(
+            (parent := posixpath.dirname(place)) == "" or parent in self.repo.dirs or self.known(place)
+            for place in places
+            if not place.startswith("..")
+        ):
+            return None
+        return title
 
     def run_from_code(self) -> frozenset[tuple[str, str]]:
         if self._run is None:
             self._run = frozenset(
                 (mention.runner, mention.name)
                 for fence in self.facts.fences
-                if fence.info.split() and not is_shell_fence(fence.info)
+                if fence.info.split() and fence.info.split()[0].lower() in _SCRIPT_FENCES
                 for literal in code_literals(fence.lines)
                 for mention in command_mentions(literal)
             )
@@ -941,7 +960,10 @@ class _Run:
         self.paths = PathResolver(self.ctx, self.remotes, self.known_path)
         self._agent_names: AgentNames = NO_NAMES
         self._agent_names_read = False
-        self.symbols = SymbolResolver(self.ctx, self.words, self.modules, self.agent_names, self.facts, self.remotes)
+        self._projects: ProjectNames | None = None
+        self.symbols = SymbolResolver(
+            self.ctx, self.words, self.modules, self.agent_names, self.facts, self.remotes, self.project_names
+        )
         self.claims = FileClaimResolver(self.ctx, self.claimed_text, self.facts, self.remotes)
         self.local_programs = LocalPrograms(repo.tracked, self.claimed_text)
         self.commands = CommandResolver(
@@ -973,6 +995,19 @@ class _Run:
         if path not in self._known:
             self._known[path] = self._full_history and git_history.path_in_history(self.repo.repo_root, path)
         return self._known[path]
+
+    def project_names(self) -> ProjectNames:
+        """The own names and dependencies of every tracked ``package.json`` and ``pyproject.toml``, vendored ones aside."""
+        if self._projects is None:
+            names = NO_PROJECT
+            for rel in sorted(self.repo.tracked):
+                name = posixpath.basename(rel)
+                if name not in (PACKAGE_MANIFEST, PYPROJECT) or has_skip_dir(posixpath.dirname(rel)):
+                    continue
+                if (text := self.claimed_text(rel)) is not None:
+                    names |= package_json_names(text) if name == PACKAGE_MANIFEST else pyproject_names(text)
+            self._projects = names
+        return self._projects
 
     def claimed_text(self, rel: str) -> str | None:
         """A file a doc claims a name is in, read once per report; None when it is not UTF-8 text."""
@@ -1511,7 +1546,7 @@ class _Run:
                 partial(self.local_programs.runners, directory=posixpath.dirname(doc)),
                 prose=not self.prose_commands,
             )
-            examples = _Examples(doc, facts, self.repo)
+            examples = _Examples(doc, facts, self.repo, self.known_path)
             for mention, line, context in found:
                 if not selected(line):
                     continue

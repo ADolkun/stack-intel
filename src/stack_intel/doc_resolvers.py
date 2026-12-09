@@ -137,8 +137,8 @@ from stack_intel.native_symbols import (
     tracks_go,
     tracks_rust,
 )
-from stack_intel.package_manifest import Workspaces
-from stack_intel.platform_names import JS_GLOBALS, NODE_MODULES
+from stack_intel.package_manifest import NO_PROJECT, ProjectNames, Workspaces, project_key
+from stack_intel.platform_names import JS_GLOBALS, NODE_MODULES, OPEN_NAMESPACES
 from stack_intel.problems import gap_text, hidden_under
 from stack_intel.repo_files import RepoFiles, Unfollowed
 from stack_intel.task_tasks import TASK_LOWER_NAMES, TaskProject, TaskReader
@@ -173,6 +173,7 @@ TextReader = Callable[[str], "str | None"]
 RemotesReader = Callable[[], Collection[str]]
 # Whether git has ever had a repository path in this repository (full history only).
 KnownPathReader = Callable[[str], bool]
+ProjectsReader = Callable[[], ProjectNames]
 
 
 def untracked_path(repo: RepoFiles, file: str | None) -> bool:
@@ -1846,6 +1847,16 @@ _NATIVE_UNPROVEN = (
 
 _PLATFORM = "a JavaScript, Web or Node.js global, or a Node.js core module: the platform's, not this repository's"
 _LINKED_DOC_SUFFIXES = (".md", ".markdown", ".mdx")
+_PAGE_SUFFIXES = (".html", *_LINKED_DOC_SUFFIXES)
+# Package pages of a registry, whose last path segments name the package.
+_PACKAGE_PAGE_RE = re.compile(r"(?:www\.)?(?:npmjs\.com/package|pypi\.org/project)/((?:@[^/]+/)?[^/]+)", re.IGNORECASE)
+
+
+def _page_stem(path: str) -> str:
+    """A docs page's path as a docs site serves it: without its extension, and a directory index as the directory."""
+    if path.lower().endswith(_PAGE_SUFFIXES):
+        path = posixpath.splitext(path)[0]
+    return "" if path == "index" else path.removesuffix("/index")
 
 
 class SymbolResolver:
@@ -1871,6 +1882,7 @@ class SymbolResolver:
         agents: AgentNamesReader = lambda: NO_NAMES,
         facts: FactsReader = lambda rel: None,
         remotes: RemotesReader = frozenset,
+        projects: ProjectsReader = lambda: NO_PROJECT,
     ) -> None:
         self.ctx = ctx
         self.words = words
@@ -1878,7 +1890,9 @@ class SymbolResolver:
         self.agents = agents
         self.facts = facts
         self.remotes = remotes
+        self.projects = projects
         self._declared: dict[str, frozenset[str]] = {}
+        self._linked_names: dict[str, frozenset[str]] = {}
 
     def symbol(
         self,
@@ -1925,14 +1939,22 @@ class SymbolResolver:
     def _elsewhere(self, draft: Draft, doc: str, mention: SymbolMention, span: CodeSpan) -> Draft:
         if (host := self._other_site(span.link)) is not None:
             return draft.set("not_checked", f"the span links to {host}, which documents it", checked=False)
-        if span.holder and self._other_holder(span.holder):
+        if span.holder and self._other_project(doc, span.holder):
             return draft.set("unresolved", f"the sentence lists it as {span.holder}'s", checked=False)
         head = mention.parts[0]
-        for where in (doc, *self._linked_docs(span.link)):
+        if self._repository_names(mention.parts):
+            return draft
+        for where in (doc, *self._linked_docs(doc, span.link)):
             if head in self._declared_in(where):
                 owner = "the doc" if where == doc else where
                 return draft.set("not_checked", f"{owner} declares {head} in its own example", checked=False)
         return draft
+
+    def _repository_names(self, parts: Sequence[str]) -> bool:
+        """Whether the repository defines the name or its head, in any language the index reads, or has a
+        module of the head's name: a doc's excerpt of that code does not excuse a misspelled member."""
+        head = parts[0]
+        return head in self.ctx.by_name or parts[-1] in self.ctx.by_name or bool(self.modules().get((head,)))
 
     def _other_site(self, link: str | None) -> str | None:
         """The host of a web link that is not to one of the repository's own remotes."""
@@ -1944,10 +1966,30 @@ class SymbolResolver:
         slug = repository_slug(link)
         return None if slug is not None and slug in self.remotes() else parts.hostname
 
-    def _other_holder(self, name: str) -> bool:
-        """A name that is neither this repository's (a remote's or its directory's) nor one it defines."""
-        own = {slug.rsplit("/", 1)[-1] for slug in self.remotes()} | {self.ctx.repo.repo_root.name.lower()}
-        return name.lower() not in own and name not in self.ctx.by_name
+    def _other_project(self, doc: str, name: str) -> bool:
+        """A project the repository depends on, or one the doc links to another site or repository by name;
+        never the repository's own (a remote's name or its package's) or a name it defines."""
+        key = project_key(name)
+        projects = self.projects()
+        own = projects.own | {project_key(slug.rsplit("/", 1)[-1]) for slug in self.remotes()}
+        if key in own or name in self.ctx.by_name:
+            return False
+        return key in projects.dependencies or key in self._linked_projects(doc)
+
+    def _linked_projects(self, doc: str) -> frozenset[str]:
+        """The ``project_key`` of each repository and registry package a doc links to, its own remotes aside."""
+        if doc not in self._linked_names:
+            facts = self.facts(doc)
+            names: set[str] = set()
+            for link in facts.links if facts else ():
+                if self._other_site(link.href) is None:
+                    continue
+                if (slug := repository_slug(link.href)) is not None:
+                    names.add(project_key(slug.rsplit("/", 1)[-1]))
+                elif (page := _PACKAGE_PAGE_RE.search(link.href.partition("://")[2])) is not None:
+                    names.add(project_key(page.group(1)))
+            self._linked_names[doc] = frozenset(names)
+        return self._linked_names[doc]
 
     def _declared_in(self, doc: str) -> frozenset[str]:
         if doc not in self._declared:
@@ -1957,40 +1999,56 @@ class SymbolResolver:
             )
         return self._declared[doc]
 
-    def _linked_docs(self, link: str | None) -> list[str]:
-        """The docs whose path ends with the path of a relative or site-root link
-        (``/reference/configuration/#badgeconfig``), as a docs site serves them:
-        without the extension, a directory by its index page."""
+    @functools.cached_property
+    def _scope_pages(self) -> Mapping[str, tuple[str, ...]]:
+        """Every trailing run of the path segments of each scope doc's ``_page_stem`` → those docs."""
+        index: dict[str, list[str]] = {}
+        for rel in sorted(self.ctx.repo.files):
+            if not self.ctx.config.in_scope(rel) or not rel.lower().endswith(_LINKED_DOC_SUFFIXES):
+                continue
+            segments = _page_stem(rel).split("/")
+            for start in range(len(segments)):
+                index.setdefault("/".join(segments[start:]), []).append(rel)
+        return MappingProxyType({key: tuple(docs) for key, docs in index.items()})
+
+    def _linked_docs(self, doc: str, link: str | None) -> list[str]:
+        """The doc a link reaches: a relative link from the doc's directory, to the file or, as a docs site
+        serves it, to the page without its extension or a directory's index; a site-root link
+        (``/reference/configuration/#badgeconfig``) to the one scope doc whose path ends with it."""
         if not link or is_external_href(link):
             return []
-        segments = [s for s in unquote(link.partition("#")[0].split("?", 1)[0]).split("/") if s not in ("", ".", "..")]
-        if not segments:
+        path = unquote(link.partition("#")[0].split("?", 1)[0])
+        if not path:
             return []
-        if segments[-1].lower().endswith((".html", *_LINKED_DOC_SUFFIXES)):
-            segments[-1] = posixpath.splitext(segments[-1])[0]
-        key = "/".join(segments)
-        found = []
-        for rel in sorted(self.ctx.repo.files):
-            if not rel.lower().endswith(_LINKED_DOC_SUFFIXES):
-                continue
-            stem = posixpath.splitext(rel)[0].removesuffix("/index")
-            if stem == key or stem.endswith("/" + key):
-                found.append(rel)
-        return found
+        if path.startswith("/"):
+            found = self._scope_pages.get(_page_stem(path.strip("/")), ())
+            return list(found) if len(found) == 1 else []
+        target = _repo_path(posixpath.join(posixpath.dirname(doc), path))
+        if not target:
+            return []
+        files = self.ctx.repo.files
+        if target in files:
+            return [target] if target.lower().endswith(_LINKED_DOC_SUFFIXES) else []
+        stem = _page_stem(target)
+        candidates = [stem + suffix for suffix in _LINKED_DOC_SUFFIXES]
+        candidates += [f"{stem}/{name}{suffix}" for name in ("index", "README") for suffix in _LINKED_DOC_SUFFIXES]
+        return [c for c in candidates if c in files][:1]
 
     @functools.cached_property
     def _javascript(self) -> bool:
         return bool(self.ctx.manifest_dirs) or any(rel.endswith(TS_SUFFIXES) for rel in self.ctx.repo.tracked)
 
     def _platform(self, mention: SymbolMention) -> bool:
+        """A JavaScript global, or a member of a global or Node.js core module whose members the
+        platform fixes (``URL.createObjectURL``, ``https.ServerOptions``); never a member of an open
+        namespace (``window.AppConfig``)."""
         parts = mention.parts
         head = parts[0]
-        return (
-            not mention.jsx
-            and self._javascript
-            and (head in JS_GLOBALS or (len(parts) > 1 and head in NODE_MODULES))
-            and not self._other_language_head(parts)
-        )
+        if mention.jsx or not self._javascript or self._other_language_head(parts):
+            return False
+        if len(parts) == 1:
+            return head in JS_GLOBALS
+        return head not in OPEN_NAMESPACES and (head in JS_GLOBALS or head in NODE_MODULES)
 
     def _defined(self, draft: Draft, name: str, kinds: tuple[str, ...]) -> Draft:
         found = self.agents().find(name, kinds)

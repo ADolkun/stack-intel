@@ -1149,6 +1149,10 @@ def test_a_link_to_the_repositorys_own_remote_does_not_take_the_symbol_elsewhere
         ("structuredClone()", "unresolved"),
         ("Intl.NumberFormat", "unresolved"),
         ("https.ServerOptions", "unresolved"),
+        ("window.AppConfig", "missing"),
+        ("globalThis.AppConfig", "missing"),
+        ("process.env.ApiToken", "missing"),
+        ("module.exports.AppConfig", "missing"),
         ("BigIntHelper", "missing"),
         ("GoneWidget.ServerOptions", "missing"),
         ("<Blob />", "missing"),
@@ -1167,23 +1171,67 @@ def test_platform_names_count_only_where_the_repository_has_javascript(tmp_path:
     assert _symbol_results(report) == [("BigInt", "missing", NO_DEFINITION)]
 
 
+_ZX_LINK = "[zx](https://github.com/google/zx)"
+
+
 @pytest.mark.parametrize(
-    ("sentence", "status"),
+    ("sentence", "files", "status"),
     [
-        ("zx includes many builtin utilities: [`GoneHelper()`](#retry), [`GoneOther()`](#retry).", "unresolved"),
-        ("Docker provides `GoneHelper()`.", "unresolved"),
-        ("It includes `GoneHelper()`.", "missing"),
-        ("This library provides `GoneHelper()`.", "missing"),
-        ("repo includes `GoneHelper()`.", "missing"),
-        ("AppointmentService provides `GoneHelper()`.", "missing"),
-        ("Use `GoneHelper()`; zx includes others.", "missing"),
+        (
+            "zx includes many builtin utilities: [`GoneHelper()`](#retry), [`GoneOther()`](#retry).",
+            {"package.json": json.dumps({"name": "shop", "devDependencies": {"zx": "8"}})},
+            "unresolved",
+        ),
+        (f"Compared with {_ZX_LINK}.\n\nzx includes `GoneHelper()`.", {}, "unresolved"),
+        (
+            "Py_Lib provides `GoneHelper()`.",
+            {"pyproject.toml": '[project]\nname = "shop"\n[dependency-groups]\ndev = ["py-lib>=1"]\n'},
+            "unresolved",
+        ),
+        ("zx includes `GoneHelper()`.", {}, "missing"),
+        ("Backend exposes `GoneHelper()`.", {}, "missing"),
+        ("It includes `GoneHelper()`.", {"package.json": json.dumps({"dependencies": {"it": "1"}})}, "missing"),
+        (
+            "Use `GoneHelper()`; zx includes others.",
+            {"package.json": json.dumps({"dependencies": {"zx": "8"}})},
+            "missing",
+        ),
+        # The repository's own package, even where the doc links it or another manifest depends on it.
+        (
+            "[Shop](https://github.com/acme/shop) provides `GoneHelper()`.",
+            {
+                "package.json": json.dumps({"name": "shop"}),
+                "web/package.json": json.dumps({"dependencies": {"shop": "1"}}),
+            },
+            "missing",
+        ),
+        # The checkout's folder name (`repo`) is no project name.
+        ("repo includes `GoneHelper()`.", {}, "missing"),
+        ("repo includes `GoneHelper()`.", {"package.json": json.dumps({"dependencies": {"repo": "1"}})}, "unresolved"),
+        (
+            "AppointmentService provides `GoneHelper()`.",
+            {"package.json": json.dumps({"dependencies": {"appointmentservice": "1"}})},
+            "missing",
+        ),
     ],
 )
-def test_a_sentence_that_gives_a_name_to_another_holder_leaves_it_unresolved(
-    tmp_path: Path, sentence: str, status: str
+def test_a_sentence_that_gives_a_name_to_another_project_leaves_it_unresolved(
+    tmp_path: Path, sentence: str, files: Mapping[str, str], status: str
 ) -> None:
-    results = _symbol_results(build(tmp_path, {"docs/a.md": sentence + "\n"}))
+    results = _symbol_results(build(tmp_path, {"docs/a.md": sentence + "\n", **files}))
     assert {result[1] for result in results if result[0] != "AppointmentService"} == {status}
+
+
+def test_the_repositorys_own_remote_is_no_other_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    files = {**BASE_FILES, "docs/a.md": "Acme provides `OrderManagr`.\n\nShop exposes `OrderManagr`.\n"}
+    repo = make_repo(tmp_path / "repo", files)
+    subprocess.run(["git", "init", "-q", str(repo.repo_root)], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo.repo_root), "remote", "add", "origin", "https://github.com/acme/shop"], check=True
+    )
+    report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], [*SYMBOLS, *TS_SYMBOLS], True, doc_config())
+    assert _symbol_results(report) == [("OrderManagr", "missing", NO_DEFINITION)] * 2
 
 
 def test_a_name_the_doc_declares_in_its_own_code_block_is_not_checked(tmp_path: Path) -> None:
@@ -1214,17 +1262,48 @@ def test_a_name_the_doc_declares_in_its_own_code_block_is_not_checked(tmp_path: 
     ]
 
 
-def test_a_name_the_linked_doc_declares_in_its_own_code_block_is_not_checked(tmp_path: Path) -> None:
-    declaring = "# Configuration\n\n#### `BadgeConfig`\n\n```ts\ninterface BadgeConfig {}\n```\n"
-    markdown = (
-        "Pass a [`BadgeConfig` object](/reference/configuration/#badgeconfig) or a"
-        " [`BadgeConfig` object](../b.md#section).\n"
-    )
-    report = build(tmp_path, {"docs/a.md": markdown, "docs/reference/configuration.mdx": declaring})
-    assert _symbol_results(report) == [
-        ("BadgeConfig", "missing", NO_DEFINITION),
-        ("BadgeConfig", "not_checked", "docs/reference/configuration.mdx declares BadgeConfig in its own example"),
+def test_a_docs_excerpt_of_a_real_class_does_not_hide_a_misspelled_member(tmp_path: Path) -> None:
+    markdown = """\
+        ```python
+        class AppointmentService:
+            def approve(self): ...
+        ```
+
+        Call `AppointmentService.approvee()` or `AppointmentService.refund()`.
+        """
+    assert _symbol_results(build(tmp_path, {"docs/a.md": markdown})) == [
+        ("AppointmentService.approvee()", "missing", NO_DEFINITION),
+        ("AppointmentService.refund()", "missing", NO_DEFINITION),
     ]
+
+
+_DECLARES_BADGE = "# Configuration\n\n```ts\ninterface BadgeConfig {}\n```\n"
+
+
+@pytest.mark.parametrize(
+    ("link", "files", "status"),
+    [
+        ("/reference/configuration/#badgeconfig", {"docs/reference/configuration.md": _DECLARES_BADGE}, "not_checked"),
+        ("./reference/configuration.md", {"docs/reference/configuration.md": _DECLARES_BADGE}, "not_checked"),
+        ("reference/configuration", {"docs/reference/configuration/index.md": _DECLARES_BADGE}, "not_checked"),
+        ("../b.md#section", {"docs/reference/configuration.md": _DECLARES_BADGE}, "missing"),
+        # A broken relative link reaches no other file that happens to end the same way.
+        ("./api.md", {"examples/demo/api.md": "```ts\nconst BadgeConfig = {};\n```\n"}, "missing"),
+        # A site-root link that two scope docs end with reaches neither.
+        (
+            "/configuration/",
+            {"docs/en/configuration.md": _DECLARES_BADGE, "docs/de/configuration.md": _DECLARES_BADGE},
+            "missing",
+        ),
+        # Only scope docs answer a site-root link.
+        ("/reference/configuration/", {"docs/reference/configuration.mdx": _DECLARES_BADGE}, "missing"),
+    ],
+)
+def test_a_name_the_linked_doc_declares_in_its_own_code_block_is_not_checked(
+    tmp_path: Path, link: str, files: Mapping[str, str], status: str
+) -> None:
+    report = build(tmp_path, {"docs/a.md": f"Pass a [`BadgeConfig` object]({link}).\n", **files})
+    assert [(r.text, r.status) for r in refs(report, kind="symbol")] == [("BadgeConfig", status)]
 
 
 _MODELS = "backend/service_backend/models/appointment.py"
@@ -1574,13 +1653,42 @@ def test_a_block_titled_with_an_untracked_file_shows_an_examples_commands(tmp_pa
         ```sh [frontend/package.json]
         npm run deploy
         ```
+
+        ```sh [backend/scripts/setup.sh]
+        npm run deploy
+        ```
+
+        ```sh [setup.sh]
+        npm run deploy
+        ```
         """
     assert [(r.line, r.status, r.detail) for r in refs(_scripts(tmp_path, markdown), kind="command")] == [
         (2, "not_checked", "the block shows mise-tasks/build, an example file the repository does not track"),
         (6, "not_checked", "the block shows scripts/release.sh, an example file the repository does not track"),
         (10, "missing", "frontend/package.json defines no script 'deploy'"),
         (14, "missing", "frontend/package.json defines no script 'deploy'"),
+        # A file under a tracked directory, the root included, may be one the repository deleted.
+        (18, "missing", "frontend/package.json defines no script 'deploy'"),
+        (22, "missing", "frontend/package.json defines no script 'deploy'"),
     ]
+
+
+def test_a_block_titled_with_a_file_git_once_had_stays_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = tmp_path / "repo"
+    (root / "tools/old").mkdir(parents=True)
+    (root / "tools/old/setup.sh").write_text("npm run setup\n")
+    git = ["git", "-C", str(root)]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "add"], check=True)
+    subprocess.run([*git, "rm", "-rq", "tools"], check=True)
+    subprocess.run([*git, "commit", "-qm", "remove"], check=True)
+    markdown = "```sh [tools/old/setup.sh]\nnpm run setp\n```\n"
+    files = {**BASE_FILES, **FRONTEND_MANIFEST, "docs/a.md": markdown}
+    repo = make_repo(root, files)
+    report = DocIndex(root).report(repo, ROUTES, UNMOUNTED, [], [*SYMBOLS, *TS_SYMBOLS], True, doc_config())
+    assert [(r.text, r.status) for r in refs(report, kind="command")] == [("npm run setp", "missing")]
 
 
 def test_a_command_the_docs_code_also_runs_is_the_subject_of_an_example(tmp_path: Path) -> None:
@@ -1597,18 +1705,22 @@ def test_a_command_the_docs_code_also_runs_is_the_subject_of_an_example(tmp_path
         \t--flag`;
         ```
 
-        Then `node --run dev` runs, and `npm run other`.
+        Then `node --run dev` runs, and `npm run lint`.
 
-        ```toml
-        [tasks.dev]
-        run = "node --run dev"
+        ```ts
+        execSync("node --run dev");
+        ```
+
+        ```yaml
+        - run: "npm run lint"
         ```
         """
     assert [(r.text, r.status) for r in refs(_scripts(tmp_path, markdown), kind="command")] == [
         ("npm run deploy --flag", "not_checked"),
         ("npm run gone", "missing"),
         ("node --run dev", "not_checked"),
-        ("npm run other", "missing"),
+        # A config block is usually the repository's own: its command is the reader's too.
+        ("npm run lint", "missing"),
     ]
 
 
