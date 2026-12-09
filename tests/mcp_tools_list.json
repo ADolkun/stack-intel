@@ -1,0 +1,618 @@
+[
+  {
+    "name": "di_deps",
+    "description": "Which guards and dependencies does a FastAPI route have? The dependency\nchain of a route: app, router and include guards, route-decorator guards,\nhandler parameters, and the transitive closure. With no handler or path,\nlists every dependency target. Lines are `def` lines.\n\nArgs:\n    handler: Handler short name (\"create_item\") or its module:qualname id.\n    path: Route path (\"/items\"); parameter names are ignored.\n    method: HTTP method (upper case); needs handler or path.\n    match: \"exact\" (default), \"suffix\", \"contains\", or \"auto\".\n    limit: Max rows; default 50, null for every row.\n    output_format: \"text\" (default) or \"json\".\n",
+    "inputSchema": {
+      "properties": {
+        "handler": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Handler"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "method": {
+          "anyOf": [
+            {
+              "enum": [
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "HEAD",
+                "OPTIONS",
+                "TRACE",
+                "WS"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Method"
+        },
+        "match": {
+          "default": "exact",
+          "enum": [
+            "exact",
+            "suffix",
+            "contains",
+            "auto"
+          ],
+          "title": "Match",
+          "type": "string"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 50,
+          "title": "Limit"
+        },
+        "output_format": {
+          "default": "text",
+          "enum": [
+            "text",
+            "json"
+          ],
+          "title": "Output Format",
+          "type": "string"
+        }
+      },
+      "title": "di_depsArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "di_reverse",
+    "description": "Which routes does a FastAPI dependency guard? The blast radius: every\nroute using it, labelled direct, route decorator, router, app or\ntransitive. Compact rows by default, grouped by router, each with the\ndependency path it goes through; `detail` adds each handler's `def` line.\n\nMatches an exact module:qualname id, then an exact short name, then an exact\nalias. A name defined in several modules returns one group per definition.\n\nArgs:\n    dep_function: Id (\"pkg.deps:get_db\", \"pkg.svc:Svc().get\" for a bound\n        method), name or alias (\"get_db\"); a factory call such as\n        \"require_permission(X)\" matches on the text before \"(\".\n    limit: Max rows across all groups; default 50, null for every row.\n    detail: One full line per route (handler, file:line and how it reaches\n        the dependency) instead of compact rows.\n    output_format: \"text\" (default) or \"json\".\n",
+    "inputSchema": {
+      "properties": {
+        "dep_function": {
+          "minLength": 1,
+          "title": "Dep Function",
+          "type": "string"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 50,
+          "title": "Limit"
+        },
+        "detail": {
+          "default": false,
+          "title": "Detail",
+          "type": "boolean"
+        },
+        "output_format": {
+          "default": "text",
+          "enum": [
+            "text",
+            "json"
+          ],
+          "title": "Output Format",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dep_function"
+      ],
+      "title": "di_reverseArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "route_match",
+    "description": "Which backend handler does a frontend API call hit, and which frontend\ncalls reach a handler? Matches a frontend API call to its backend handler,\nor the reverse.\n\nWith no arguments, returns a coverage summary. A handler, function or path\nthat exists but is unmatched falls back to the orphan lists. Backend lines\nare handler `def` lines; frontend rows show `def D · call C`. Without Node.js\nor Bun, or without TypeScript, returns the backend routes that fit, marked\nincomplete, and makes no claim about their frontend consumers.\n\nArgs:\n    path: Route path; parameter names are ignored (\"/items/{id}\").\n    handler: Backend handler short name (\"create_item\").\n    frontend_func: Frontend function name (\"createItem\").\n    match: \"exact\" (default), \"suffix\", \"contains\", or \"auto\".\n    limit: Max rows; default 50, null for every row.\n    consumers: Also who uses each matched call's function (slower).\n    output_format: \"text\" (default) or \"json\".\n",
+    "inputSchema": {
+      "properties": {
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "handler": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Handler"
+        },
+        "frontend_func": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Frontend Func"
+        },
+        "match": {
+          "default": "exact",
+          "enum": [
+            "exact",
+            "suffix",
+            "contains",
+            "auto"
+          ],
+          "title": "Match",
+          "type": "string"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 50,
+          "title": "Limit"
+        },
+        "consumers": {
+          "default": false,
+          "title": "Consumers",
+          "type": "boolean"
+        },
+        "output_format": {
+          "default": "text",
+          "enum": [
+            "text",
+            "json"
+          ],
+          "title": "Output Format",
+          "type": "string"
+        }
+      },
+      "title": "route_matchArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "route_unmatched",
+    "description": "Which backend routes have no frontend consumer, and which frontend calls\npoint at no backend route? Lists the orphans of either side; treat them as\ncandidates, since a string or a non-call reference can still use a route.\nNeeds Node.js or Bun, and TypeScript, for every side, because without the\nfrontend every route would look unused.\n\nArgs:\n    side: \"backend\", \"frontend\", or \"both\" (default).\n    limit: Max rows per side; default 50, null for every row.\n    output_format: \"text\" (default) or \"json\".\n",
+    "inputSchema": {
+      "properties": {
+        "side": {
+          "default": "both",
+          "enum": [
+            "backend",
+            "frontend",
+            "both"
+          ],
+          "title": "Side",
+          "type": "string"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 50,
+          "title": "Limit"
+        },
+        "output_format": {
+          "default": "text",
+          "enum": [
+            "text",
+            "json"
+          ],
+          "title": "Output Format",
+          "type": "string"
+        }
+      },
+      "title": "route_unmatchedArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "status",
+    "description": "Is the server healthy and its analysis complete? Reports completeness,\ncache freshness, stale analyzer code, git SHA, Python, the config, the\nfrontend toolchain (Node.js or Bun, and TypeScript), diagnostics and\nanalysis limitations.\n\nArgs:\n    load_counts: If true, run DI and routes to include their counts. Each\n        analyzer reports its own failure; on an old interpreter none runs.\n    output_format: \"text\" (default) or \"json\".\n",
+    "inputSchema": {
+      "properties": {
+        "load_counts": {
+          "default": false,
+          "title": "Load Counts",
+          "type": "boolean"
+        },
+        "output_format": {
+          "default": "text",
+          "enum": [
+            "text",
+            "json"
+          ],
+          "title": "Output Format",
+          "type": "string"
+        }
+      },
+      "title": "statusArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "jsx_usage",
+    "description": "Where is a React component rendered? Every JSX render site of a component\n(`<Comp/>`, `<Comp>…</Comp>`) with file:line:column, tag kind and parent\nfunction, from the TypeScript parser.\nScans .tsx, .jsx, .js, .mjs and .cjs files git sees. Needs Node.js or Bun,\nand TypeScript.\n\nArgs:\n    component_name: Exact tag name (\"DataTable\", \"Ctx.Provider\").\n    root: Directory to scan, relative to the repo root. Default: the\n        configured frontend root.\n    limit: Max rows; default 50, null for every row.\n    include_self_close: Include `<Foo />` usages. Default true.\n    include_tests: Include test, spec and mock files. Default false.\n    output_format: \"text\" (default) or \"json\".\n",
+    "inputSchema": {
+      "properties": {
+        "component_name": {
+          "minLength": 1,
+          "title": "Component Name",
+          "type": "string"
+        },
+        "root": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Root"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 50,
+          "title": "Limit"
+        },
+        "include_self_close": {
+          "default": true,
+          "title": "Include Self Close",
+          "type": "boolean"
+        },
+        "include_tests": {
+          "default": false,
+          "title": "Include Tests",
+          "type": "boolean"
+        },
+        "output_format": {
+          "default": "text",
+          "enum": [
+            "text",
+            "json"
+          ],
+          "title": "Output Format",
+          "type": "string"
+        }
+      },
+      "required": [
+        "component_name"
+      ],
+      "title": "jsx_usageArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "symbol_resolve",
+    "description": "Where is a Python or TypeScript name defined, and which definition does\na same-name symbol mean? Ranked candidates across the repository's Python\nand frontend TypeScript/JavaScript (.ts, .tsx, .mts, .cts, .js, .jsx, .mjs,\n.cjs) with file, line range, kind, scope, signature and score. A Python\nmethod also names the Protocol methods that calls typed as a Protocol\nresolve to (LSP files those calls there, not under the class). Repository\nfiles only; references and callers are `symbol_refs`.\n\nArgs:\n    name: Exact symbol name (\"DataTable\", \"list_items\").\n    kind: Optional filter: function, class, component, method, const,\n        variable, type_alias, interface, enum, namespace, or none (any).\n    file_hint: Substring or glob of the path; matches score 1.0.\n    side: \"backend\" (Python anywhere in the repository, with or without\n        [backend]), \"frontend\" (TypeScript under [frontend] root), or\n        \"both\" (default).\n    limit: Max rows; default 20, null for every row.\n    output_format: \"text\" (default) or \"json\".\n",
+    "inputSchema": {
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "function",
+                "class",
+                "component",
+                "method",
+                "const",
+                "variable",
+                "type_alias",
+                "interface",
+                "enum",
+                "namespace",
+                "none"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kind"
+        },
+        "file_hint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File Hint"
+        },
+        "side": {
+          "default": "both",
+          "enum": [
+            "backend",
+            "frontend",
+            "both"
+          ],
+          "title": "Side",
+          "type": "string"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 20,
+          "title": "Limit"
+        },
+        "output_format": {
+          "default": "text",
+          "enum": [
+            "text",
+            "json"
+          ],
+          "title": "Output Format",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "symbol_resolveArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "symbol_refs",
+    "description": "Where is this Python or TypeScript name used, who calls it, and what\nwould renaming it touch? Whole project with tests, read from disk. Lists\nthe sites the engine proves, then every other place that spells the name\nas not proven or not checked. Rename impact: limit=null.\n\nArgs:\n    name: \"current_user\", \"Store.call\".\n    view: \"references\" (default) or \"callers\".\n    at: \"path:line\" of the definition or of a use.\n    file_hint: Part of the defining file's path.\n    side: \"backend\", \"frontend\" or \"both\" (default).\n    limit: Files or callers listed; default 12, null for all.\n    output_format: \"text\" (default) or \"json\".\n",
+    "inputSchema": {
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "view": {
+          "default": "references",
+          "enum": [
+            "references",
+            "callers"
+          ],
+          "title": "View",
+          "type": "string"
+        },
+        "at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "At"
+        },
+        "file_hint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File Hint"
+        },
+        "side": {
+          "default": "both",
+          "enum": [
+            "backend",
+            "frontend",
+            "both"
+          ],
+          "title": "Side",
+          "type": "string"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 12,
+          "title": "Limit"
+        },
+        "output_format": {
+          "default": "text",
+          "enum": [
+            "text",
+            "json"
+          ],
+          "title": "Output Format",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "symbol_refsArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "doc_refs",
+    "description": "Which docs mention a file, route or symbol, and does each mention still\nmatch the code? Lists the docs with the line and the status; or, for a doc,\nits links, code references and the docs linking to it. Give exactly one\nargument.\n\nArgs:\n    file: Repository path of a file or directory; need not exist, so the\n        docs naming a deleted file are found. Also finds docs naming a\n        route it handles or a symbol it defines.\n    route: \"METHOD /path\" or \"/path\" (\"POST /items/{id}/checkout\");\n        parameter names are ignored, a mention without a method matches\n        any method, and a configured route prefix may be added or omitted.\n    symbol: Name or dotted name (\"CheckoutBlockedDetail\", \"Item.status\").\n        A name also matches the first or last part of a dotted mention,\n        and the reply says `ambiguous` when its definitions span more than\n        one owner or file; a dotted name matches only that owner's attribute.\n    doc: A Markdown doc (\"docs/items.md\").\n    limit: Max rows per list; default 50, null for every row.\n    output_format: \"text\" (default) or \"json\".\n",
+    "inputSchema": {
+      "properties": {
+        "file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File"
+        },
+        "route": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Route"
+        },
+        "symbol": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Symbol"
+        },
+        "doc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Doc"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 50,
+          "title": "Limit"
+        },
+        "output_format": {
+          "default": "text",
+          "enum": [
+            "text",
+            "json"
+          ],
+          "title": "Output Format",
+          "type": "string"
+        }
+      },
+      "title": "doc_refsArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "refresh",
+    "description": "Rebuild every cache, to troubleshoot a stale answer: drops every cache\nand rebuilds DI and routes. Caches already refresh themselves on source and\nconfig changes. Does not reload\nanalyzer code (restart the server for that).\n\nArgs:\n    output_format: \"text\" (default) or \"json\".\n",
+    "inputSchema": {
+      "properties": {
+        "output_format": {
+          "default": "text",
+          "enum": [
+            "text",
+            "json"
+          ],
+          "title": "Output Format",
+          "type": "string"
+        }
+      },
+      "title": "refreshArguments",
+      "type": "object"
+    }
+  }
+]

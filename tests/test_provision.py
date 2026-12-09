@@ -14,7 +14,7 @@ import pytest
 from fake_npm import BUN, NODE, NPM, FakeInstaller, bun_probe, which, which_bun
 from fixture_repo import FULL_CONFIG, git_init, hermetic_git, make_repo, write
 
-from stack_intel import analysis_runtime, cli, provision, setup, toolchain_pins, ts_bridge
+from stack_intel import analysis_runtime, cli, provision, setup, tool_answers, toolchain_pins, ts_bridge
 from stack_intel import server as mcp_server
 from stack_intel.config import ConfigFile
 
@@ -290,7 +290,7 @@ def test_the_mcp_server_answers_provisioning_and_then_in_full(
         [],
         find_toolchain=functools.partial(provision.find_toolchain, background=True, env=env, which=find, run=run),
     )
-    monkeypatch.setattr(mcp_server, "runtime", runtime)
+    monkeypatch.setattr(tool_answers, "runtime", runtime)
 
     waiting = json.loads(mcp_server.jsx_usage("Page", output_format="json"))
     assert (waiting["error"], waiting["problem"]) == ("frontend_unavailable", "frontend_provisioning")

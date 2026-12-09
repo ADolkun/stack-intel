@@ -47,6 +47,7 @@ from stack_intel import (
     fact_store,
     repo_files,
     router_facts,
+    tool_answers,
     ts_bridge,
 )
 from stack_intel import server as mcp_server
@@ -1212,7 +1213,7 @@ def served(runtime: analysis_runtime.AnalysisRuntime, monkeypatch: pytest.Monkey
     """``symbol_resolve`` on both sides and on the backend for each name, then ``doc_refs``, whose
     TypeScript rows then come from the facts those calls kept."""
     with monkeypatch.context() as patch:
-        patch.setattr(mcp_server, "runtime", runtime)
+        patch.setattr(tool_answers, "runtime", runtime)
         out = [mcp_server.symbol_resolve(name, side=side) for name in SERVED_NAMES for side in ("both", "backend")]
         out.append(mcp_server.doc_refs(doc="docs/odd.md"))
         out.extend(mcp_server.doc_refs(symbol=name) for name in SERVED_NAMES)
