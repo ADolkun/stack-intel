@@ -876,7 +876,7 @@ def test_a_factory_app_names_the_configurations_that_give_routes(tmp_path: Path)
     assert diagnostic.kind == "unresolved_app"
     assert diagnostic.fix == (
         'bind the factory\'s app at module level (app = create_app()) and set app = "pkg.main:app" (or the module '
-        'that binds it), or set source = "capture" in [backend] with a [backend.capture] table'
+        'that binds it), or set source = "capture" and lock in [backend] with a [backend.capture] table'
     )
 
 

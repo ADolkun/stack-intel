@@ -467,6 +467,16 @@ def test_cli_reports_diagnostics_by_their_own_message_on_stderr(monkeypatch, tmp
     assert "could not parse" not in err
 
 
+def test_cli_prints_a_diagnostics_fix(monkeypatch, tmp_path, capsys) -> None:
+    factory = problems.diagnostic(
+        "unresolved_app", stage="build", step="resolve app", file="pkg/main.py", message="m", fix="set app"
+    )
+    model, _ = _model(diagnostics=(factory,))
+    monkeypatch.setattr(di_map, "compute", lambda root, backend: di_map.build_di(model))
+    assert _dump_di("--json", "--repo-root", _repo(tmp_path)) == 2
+    assert "  [unresolved_app] m Fix: set app\n" in capsys.readouterr().err
+
+
 def test_cli_text_report_prints_the_incomplete_banner_once_on_stdout(monkeypatch, tmp_path, capsys) -> None:
     read = problems.diagnostic(
         "read_failed",

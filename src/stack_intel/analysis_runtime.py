@@ -2310,7 +2310,8 @@ class AnalysisRuntime:
         key = self._backend_fingerprint("doc_refs", config, files.files)
         captured = self._backend_model("doc_refs", config, key, files.files)
         capture_file = backend.capture.file if backend.capture is not None else ""
-        if captured.stale is None and capture_file not in files.tracked:
+        # Before staleness: CI's checkout has no untracked file, so a stale one there is a missing one.
+        if capture_file not in files.tracked and (self.repo_root / capture_file).is_file():
             captured = app_routes.stale(
                 backend,
                 f"the route capture {capture_file} is not tracked by git",

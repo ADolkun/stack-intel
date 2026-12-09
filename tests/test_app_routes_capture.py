@@ -2515,13 +2515,19 @@ def test_a_capture_file_git_does_not_track_is_no_table_for_the_docs_check(repo: 
 def test_doc_check_is_incomplete_without_a_table_and_says_how_to_make_one(repo: Path) -> None:
     code, _, err = run_cli("doc-check", "--repo-root", str(repo))
     assert code == 2
-    assert "[routes_capture_stale] there is no route capture" in err and "?:" not in err
+    assert err.startswith("⚠ INCOMPLETE — 1 captured route table is not in the commit; results may be imprecise.\n")
     assert (
-        f"doc-check: INCOMPLETE: there is no route capture ({CAPTURE_FILE} does not exist), so no route mention "
-        f"was checked. Fix: run stack-intel capture and commit {CAPTURE_FILE}\n"
+        f"  [routes_capture_absent] there is no route capture ({CAPTURE_FILE} does not exist), so no route mention "
+        f"was checked Fix: run stack-intel capture and commit {CAPTURE_FILE}\n"
     ) in err
+    assert err.count("there is no route capture") == 1 and "routes_capture_stale" not in err and "?:" not in err
     code, out, _ = run_cli("doc-check", "--repo-root", str(repo), "--json")
-    assert code == 2 and json.loads(out)["complete"] is False
+    payload = json.loads(out)
+    assert code == 2 and payload["complete"] is False
+    assert [(d["kind"], d["fix"]) for d in payload["diagnostics"]] == [
+        ("routes_capture_absent", f"run stack-intel capture and commit {CAPTURE_FILE}")
+    ]
+    assert "routes_capture_stale" not in {lim["kind"] for lim in payload["analysis_limitations"]}
 
 
 def test_doc_check_is_incomplete_while_git_does_not_track_the_table(repo: Path) -> None:
@@ -2529,16 +2535,39 @@ def test_doc_check_is_incomplete_while_git_does_not_track_the_table(repo: Path) 
     code, _, err = run_cli("doc-check", "--repo-root", str(repo))
     assert code == 2
     assert (
-        f"doc-check: INCOMPLETE: the route capture {CAPTURE_FILE} is not tracked by git, so no route mention was "
-        f"checked. Fix: run git add {CAPTURE_FILE}\n"
+        f"  [routes_capture_absent] the route capture {CAPTURE_FILE} is not tracked by git, so no route mention was "
+        f"checked Fix: run git add {CAPTURE_FILE}\n"
     ) in err
     test_verify.git(repo, "add", CAPTURE_FILE)
     assert run_cli("doc-check", "--repo-root", str(repo))[0] == 0
 
 
+def test_a_table_both_untracked_and_stale_is_untracked(repo: Path) -> None:
+    assert run_capture(repo)[0] == 0
+    write(repo, "backend/pkg/api.py", API + "\n")
+    assert capture_limitation(repo)["fix"] == f"run git add {CAPTURE_FILE}"
+    code, _, err = run_cli("doc-check", "--repo-root", str(repo))
+    assert code == 2 and f"Fix: run git add {CAPTURE_FILE}" in err
+
+
 def test_a_missing_table_leaves_the_checks_of_uncommitted_work_passing(repo: Path) -> None:
     assert run_cli("doc-check", "--repo-root", str(repo), "--files", str(repo / "docs/guide.md"))[0] == 0
     assert run_cli("doc-impact", "--repo-root", str(repo))[0] == 0
+
+
+def test_the_hooks_stay_silent_about_a_missing_table(repo: Path) -> None:
+    from stack_intel import hooks
+
+    test_verify.git(repo, "commit", "-q", "-m", "base")
+
+    def payload(event: str, **fields: Any) -> dict[str, Any]:
+        return {"session_id": "s1", "cwd": str(repo), "hook_event_name": event, **fields}
+
+    assert hooks.respond("session-start", payload("SessionStart", source="startup")) is None
+    write(repo, "docs/guide.md", GUIDE + "- `GET /api/items/{item_id}` reads one.\n")
+    edited = {"file_path": str(repo / "docs/guide.md")}
+    assert hooks.respond("post-edit", payload("PostToolUse", tool_name="Edit", tool_input=edited)) is None
+    assert hooks.respond("stop", payload("Stop", stop_hook_active=False)) is None
 
 
 def test_if_stale_says_to_add_a_table_git_does_not_track(repo: Path) -> None:

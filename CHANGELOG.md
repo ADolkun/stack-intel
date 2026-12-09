@@ -8,7 +8,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Changed
 
-- With `[backend] source = "capture"`, the full `doc-check` exits 2 (incomplete) when the captured route table is missing or git does not track the capture file, since no route mention was checked; it prints why and the fix (`run stack-intel capture and commit <file>`, or `run git add <file>`). It used to exit 0 with a limitation. A stale table still exits 0 with a limitation, as `capture --check` gates it in CI, and `doc-check --files`, `doc-impact` and the hooks are unchanged.
+- With `[backend] source = "capture"`, the full `doc-check` exits 2 (incomplete) when the captured route table is missing or git does not track the capture file, since no route mention was checked: a new `routes_capture_absent` diagnostic, in place of the `routes_capture_stale` limitation, says why and gives the fix (`run stack-intel capture and commit <file>`, or `run git add <file>`). A capture file that is both untracked and stale counts as untracked. It used to exit 0 with a limitation. A stale table still exits 0 with a limitation, as `capture --check` gates it in CI, and `doc-check --files`, `doc-impact` and the hooks are unchanged.
 
 ### Fixed
 
@@ -16,7 +16,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A limitation without a file (`routes_capture_stale`) is printed without a `?:` location.
 - `routes_capture_stale` gives each case its own fix: a missing table `run stack-intel capture and commit <file>`, an untracked capture file `run git add <file>` (it said `commit it: run stack-intel capture`), a stale table `run stack-intel capture`. `capture --if-stale` and `capture` say when git does not track the capture file.
 - `config-check` fails (exit 1) on `source = "capture"` without `lock`, which `capture` refuses; `capture`'s refusal now ends with its fix.
-- `unresolved_app` for `app = "module:factory()"` has a fix: bind the factory's app at module level and point `app` at it, or use `source = "capture"`. `dump di` and the MCP tools' diagnostic lines print a diagnostic's fix.
+- `unresolved_app` for `app = "module:factory()"` has a fix: bind the factory's app at module level and point `app` at it, or use `source = "capture"` with `lock`. `dump di` and the MCP tools' diagnostic lines print a diagnostic's fix.
 
 ## 0.3.0rc1 - 2026-12-08
 

@@ -490,6 +490,7 @@ EXPECTED_DIAGNOSTICS = {
     "frontend_client_module_missing",
     "unparsed_frontend_callsite",
     "unresolved_frontend_path",
+    "routes_capture_absent",
 }
 REMOVED_KINDS = {"duplicate_router_mount", "ambiguous_router_binding", "unresolved_guarded_mount", "invalid_annotation"}
 
@@ -600,6 +601,7 @@ _KIND_PHRASED_STEPS = {
     "resolve app": "unresolved_app",
     "evaluate url": "unresolved_frontend_path",
     "read call": "unparsed_frontend_callsite",
+    "read route capture": "routes_capture_absent",
 }
 _STEP_LITERAL = re.compile(r"""\bstep\s*(?:=|:)\s*["']([^"']+)["']""")
 

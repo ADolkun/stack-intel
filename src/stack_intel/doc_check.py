@@ -43,9 +43,9 @@ import dataclasses
 import os
 import sys
 import traceback
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TextIO
+from typing import TYPE_CHECKING, TextIO
 
 from stack_intel import analysis_runtime, doc_presenters, doc_queries, presenters, repo_files
 from stack_intel.analysis_runtime import AnalysisRuntime
@@ -107,17 +107,35 @@ def repo_relative(paths: Sequence[str], repo_root: Path, cwd: Path) -> list[str]
     return list(dict.fromkeys(found))
 
 
-def _absent_route_table(runtime: AnalysisRuntime, result: doc_queries.DocCheck) -> Mapping[str, Any] | None:
-    """The limitation saying a captured app has no route table a checkout of the commit holds. Only the
-    full check fails on it: ``--files`` and the hooks run on uncommitted work, and a stale table stays a
-    limitation because ``capture --check`` gates it in CI."""
-    from stack_intel import app_routes
+def _absent_route_table_fails(runtime: AnalysisRuntime, result: doc_queries.DocCheck) -> doc_queries.DocCheck:
+    """``result`` with the limitation saying a captured app has no route table a checkout of the commit
+    holds turned into a diagnostic, which makes it incomplete. Only the full check does this: ``--files``
+    and the hooks run on uncommitted work, and a stale table stays a limitation because
+    ``capture --check`` gates it in CI."""
+    from stack_intel import app_routes, problems
 
     backend = runtime.config().backend
     if backend is None or backend.source != "capture" or backend.capture is None:
-        return None
+        return result
     file = backend.capture.file
-    return next((lim for lim in result.limitations if app_routes.is_absent_table(lim, file)), None)
+    absent = next((lim for lim in result.limitations if app_routes.is_absent_table(lim, file)), None)
+    if absent is None:
+        return result
+    fix = absent["fix"]
+    diagnostic = problems.diagnostic(
+        problems.ROUTES_CAPTURE_ABSENT,
+        stage=absent["stage"],
+        step="read route capture",
+        file=None,
+        message=f"{absent['message'].removesuffix(f': {fix}')}, so no route mention was checked",
+        fix=fix,
+    )
+    return dataclasses.replace(
+        result,
+        complete=False,
+        diagnostics=[*result.diagnostics, dict(diagnostic.as_diagnostic())],
+        limitations=[lim for lim in result.limitations if lim is not absent],
+    )
 
 
 def check(
@@ -175,9 +193,8 @@ def check(
         return EXIT_CANNOT_RUN
 
     result = doc_queries.doc_check(report, agents.findings, config_path=config_path, agent_files=agents.files)
-    absent = None if files is not None else _absent_route_table(runtime, result)
-    if absent is not None:
-        result = dataclasses.replace(result, complete=False)
+    if files is None:
+        result = _absent_route_table_fails(runtime, result)
     if as_json:
         body = doc_presenters.doc_check(result)
         print(presenters.envelope(body, "json", stale=False, analysis=result.analysis), file=out)
@@ -187,10 +204,6 @@ def check(
             print(line, file=out)
         for line in notes:
             print(line, file=err)
-    if absent is not None:
-        fix = absent["fix"]
-        reason = absent["message"].removesuffix(f": {fix}")
-        print(printable(f"{PROG}: INCOMPLETE: {reason}, so no route mention was checked. Fix: {fix}"), file=err)
     print(_summary(result), file=err)
     if not result.complete:
         return EXIT_CANNOT_RUN

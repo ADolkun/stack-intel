@@ -61,6 +61,11 @@ DIAGNOSTIC_KINDS: Mapping[str, tuple[Category, str]] = {
         "resolver",
         "a frontend API call's URL does not evaluate to a path starting with /",
     ),
+    "routes_capture_absent": (
+        "resolver",
+        'with [backend] source = "capture", the full docs check found no captured route table in the commit (the '
+        "capture file is missing, has no table, or git does not track it), so no route mention was checked",
+    ),
 }
 
 LIMITATION_KINDS: Mapping[str, str] = {
@@ -162,6 +167,8 @@ LIMITATION_KINDS: Mapping[str, str] = {
 
 # With `[backend] source = "capture"`: no route is known, so every route reference is not checked (`app_routes`).
 ROUTES_CAPTURE_STALE = "routes_capture_stale"
+# The same, reported by the full docs check when the commit holds no table (`doc_check`).
+ROUTES_CAPTURE_ABSENT = "routes_capture_absent"
 
 # The limitations that explain a route's `mount` state, by the state: the
 # routes they concern carry it, so `queries.relevant_limitations` shows them
@@ -454,6 +461,10 @@ _KIND_PHRASES: Mapping[str, tuple[str, str]] = {
     "unparsed_frontend_callsite": ("API client reference could not be read", "API client references could not be read"),
     "unresolved_frontend_path": ("frontend URL is not a path", "frontend URLs are not paths"),
     "unresolved_app": ("app could not be resolved", "apps could not be resolved"),
+    "routes_capture_absent": (
+        "captured route table is not in the commit",
+        "captured route tables are not in the commit",
+    ),
 }
 
 

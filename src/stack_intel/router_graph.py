@@ -3891,7 +3891,7 @@ def _factory_fix(app: str) -> str | None:
         return None
     return (
         f'bind the factory\'s app at module level (app = {attribute}) and set app = "{module}:app" (or the '
-        'module that binds it), or set source = "capture" in [backend] with a [backend.capture] table'
+        'module that binds it), or set source = "capture" and lock in [backend] with a [backend.capture] table'
     )
 
 

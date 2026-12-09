@@ -30,7 +30,7 @@ def doc_check_lines(result: doc_queries.DocCheck) -> tuple[list[str], list[str]]
     apart, so its standard output holds only findings."""
     findings = [printable(_finding_line(f)) for f in result.findings]
     notes: list[str] = []
-    if result.diagnostics:
+    if not result.complete:
         notes.append(incomplete_banner(result.diagnostics))
         for p in result.diagnostics:
             fix = f" Fix: {p['fix']}" if p.get("fix") else ""
