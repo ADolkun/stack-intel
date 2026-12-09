@@ -374,6 +374,7 @@ def _scan(
     since: str | None,
     pathspecs: Collection[str],
     budget: Budget | None,
+    every: set[str] | None = None,
 ) -> tuple[dict[str, Change], bool]:
     """The latest removal of each name in ``since..HEAD`` (all history without
     ``since``), and whether the whole range was read.
@@ -381,17 +382,16 @@ def _scan(
     One pattern holds every name, so git prints a file when any of them is on one of its changed lines.
     A name's answer must not depend on the others searched with it: the definitions its commit added
     are read only from the files that hold the name itself on a changed line, which are the files git
-    prints when the name is searched alone."""
-    alternatives = "|".join(re.escape(name) for name in names)
-    pattern = f"(^|[^A-Za-z0-9_])({alternatives})([^A-Za-z0-9_]|$)"
-    argv = [
-        "git",
-        "-C",
-        str(repo_root),
-        "log",
-        "-E",
-        "-G",
-        pattern,
+    prints when the name is searched alone.
+
+    With ``every``, git prints every changed file, which gives each name the same answer (a file that
+    holds none of the names adds nothing to one), and the name of each definition a removed line held
+    is added to ``every``: no name outside it had a definition removed in the range."""
+    argv = ["git", "-C", str(repo_root), "log"]
+    if every is None:
+        alternatives = "|".join(re.escape(name) for name in names)
+        argv += ["-E", "-G", f"(^|[^A-Za-z0-9_])({alternatives})([^A-Za-z0-9_]|$)"]
+    argv += [
         "-p",
         "-U0",
         # ``-G`` always diffs with this algorithm, whatever ``diff.algorithm`` says: with another one the
@@ -418,7 +418,7 @@ def _scan(
     except GIT_ERRORS:
         return {}, False
     assert proc.stdout is not None
-    wanted = _definition_patterns("|".join(re.escape(name) for name in names))
+    wanted = _definition_patterns("|".join(re.escape(name) for name in names)) if names else None
     anything = _definition_patterns(r"[A-Za-z_$][A-Za-z0-9_$]*")
     mentioned = _mentions(names)
     found: dict[str, Change] = {}
@@ -461,8 +461,11 @@ def _scan(
                 if len(held) < len(names):
                     held.update(mentioned(raw[1:].rstrip(b"\n")))
                 if line.startswith("-"):
-                    removed.update(_defined_names(wanted, line[1:]))
-                else:
+                    if wanted is not None:
+                        removed.update(_defined_names(wanted, line[1:]))
+                    if every is not None:
+                        every.update(_defined_names(anything, line[1:]))
+                elif names:
                     defined.extend(_defined_names(anything, line[1:]))
     finally:
         if watchdog is not None:
@@ -479,9 +482,9 @@ def _scan(
     return found, returncode == 0
 
 
-def _cache_path(cache_dir: Path, repo_root: Path, pathspecs: Collection[str]) -> Path:
+def _cache_path(cache_dir: Path, repo_root: Path, pathspecs: Collection[str], kind: str = "removed") -> Path:
     key = hashlib.sha256("\0".join([str(repo_root.resolve()), *sorted(pathspecs)]).encode()).hexdigest()[:24]
-    return cache_dir / f"removed-{key}.json"
+    return cache_dir / f"{kind}-{key}.json"
 
 
 class _Cached(NamedTuple):
@@ -531,6 +534,26 @@ def _save_cache(path: Path | None, entries: Mapping[str, _Cached]) -> None:
             for name, entry in sorted(entries.items())
         },
     }
+    _save_json(path, data)
+
+
+_DEFINED_VERSION = 1
+
+
+def _load_defined(path: Path) -> tuple[str, frozenset[str]] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data["version"] != _DEFINED_VERSION or not isinstance(data["sha"], str):
+            return None
+        names = data["names"]
+        if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+            return None
+        return data["sha"], frozenset(names)
+    except OSError, ValueError, KeyError, TypeError:
+        return None
+
+
+def _save_json(path: Path, data: object) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
@@ -538,6 +561,31 @@ def _save_cache(path: Path | None, entries: Mapping[str, _Cached]) -> None:
         temporary.replace(path)
     except OSError:
         return
+
+
+def _save_defined(path: Path, head: str, names: Iterable[str]) -> None:
+    _save_json(path, {"version": _DEFINED_VERSION, "sha": head, "names": sorted(names)})
+
+
+def _defined_at(
+    repo_root: Path, head: str, pathspecs: Collection[str], path: Path, budget: Budget | None
+) -> frozenset[str] | None:
+    """Every name a definition of which a commit reachable from ``head`` removed, or more: the names kept at
+    an earlier commit with those of the commits since (``kept..head``, which holds every commit ``head``
+    reaches and the kept commit does not, whether or not ``head`` descends from it). None when nothing is
+    kept or git could not read the commits since."""
+    kept = _load_defined(path)
+    if kept is None:
+        return None
+    sha, names = kept
+    if sha == head:
+        return names
+    since: set[str] = set()
+    _, complete = _scan(repo_root, (), sha, pathspecs, budget, every=since)
+    if not complete:
+        return None
+    _save_defined(path, head, names | since)
+    return names | since
 
 
 def removed_definitions(
@@ -565,7 +613,11 @@ def removed_definitions(
     and is kept; the commit git was cut short in is not read. A name not found
     by then is marked as cut short at this ``HEAD``, so the next run at the same
     ``HEAD`` does not pay for the same pass again;
-    a mark a ``capped`` search left is redone by one that is not."""
+    a mark a ``capped`` search left is redone by one that is not.
+
+    A name no answer is kept for needs a pass over the whole history. The first such pass reads every
+    change, and keeps the names of all the definitions history removed (``_defined_at``), extended by
+    the commits since at a later ``HEAD``: a name outside them is answered without git."""
     wanted = sorted({name for name in names if _NAME_RE.fullmatch(name)})
     code, head_out = git(repo_root, "rev-parse", "HEAD", budget=budget)
     head = head_out.strip()
@@ -591,8 +643,25 @@ def removed_definitions(
                 continue
         searched_from.setdefault(None, []).append(name)
     updated = dict(cached)
+    roots = searched_from.pop(None, [])
+    every: set[str] | None = None
+    defined_file = None if cache_dir is None else _cache_path(cache_dir, repo_root, pathspecs, "defined")
+    if roots and defined_file is not None:
+        defined = _defined_at(repo_root, head, pathspecs, defined_file, budget)
+        if defined is None:
+            every = set()
+        else:
+            for name in roots:
+                if name not in defined:
+                    answers[name] = None
+                    updated[name] = _Cached(head, None)
+            roots = [name for name in roots if name in defined]
+    if roots:
+        searched_from[None] = roots
     for since, group in searched_from.items():
-        found, complete = _scan(repo_root, group, since, pathspecs, budget)
+        found, complete = _scan(repo_root, group, since, pathspecs, budget, every if since is None else None)
+        if since is None and complete and every is not None and defined_file is not None:
+            _save_defined(defined_file, head, every)
         for name in group:
             change = found.get(name) or (cached[name].change if since is not None else None)
             if complete or name in found:
