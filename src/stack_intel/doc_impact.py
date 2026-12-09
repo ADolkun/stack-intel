@@ -191,6 +191,9 @@ class Relevance:
         self._scope = tuple(path_glob(pattern) for pattern in config.docs.scope) if config.docs is not None else ()
         skill_dirs = config.agents.skill_dirs if config.agents is not None else ()
         self._skill_dirs = tuple(f"{posixpath.normpath(root)}/" for root in skill_dirs)
+        backend = config.backend
+        # A captured app's routes can go stale on a lock change (`_Analysis._captured_stale`).
+        self._captured_lock = backend.lock if backend is not None and backend.source == "capture" else None
 
     def is_doc(self, path: str) -> bool:
         return is_agent_file(path) or path.startswith(self._skill_dirs) or any(g.matches(path) for g in self._scope)
@@ -204,7 +207,12 @@ class Relevance:
     def relevant(self, change: FileChange) -> bool:
         if change.status in ("D", "R"):
             return True
-        return self.is_doc(change.path) or self.is_code(change.path) or is_definition_file(change.path)
+        return (
+            self.is_doc(change.path)
+            or self.is_code(change.path)
+            or is_definition_file(change.path)
+            or change.path == self._captured_lock
+        )
 
 
 # ── Command line ─────────────────────────────────────────────────────────
@@ -411,7 +419,7 @@ class _Analysis:
         changed = [d for defs in delta.head.values() for d in defs if _intersects(d.header, lines.get(d.file, ()))]
         candidates = self._candidates([c.path for c in docs], delta, changed, changes)
         if not candidates:
-            self._note_captured_routes(None)
+            self._note_captured_routes(self._captured_stale())
             return ImpactReport(kind, self.scope.base, limitations=tuple(self.limitations))
         focus = self._focus(docs, source, lines) if self.focused else None
         impacts = self._classify(candidates, docs, lines, delta, changed, focus)
@@ -525,6 +533,23 @@ class _Analysis:
         )
         self._note_captured_routes(stale)
         return _Classifier(self, result, candidates, docs, lines, delta, changed).impacts()
+
+    def _captured_stale(self) -> str | None:
+        """Why a captured app's table is stale, when the change edits the lock and no analysis ran to say:
+        the lock is no input of ``is_input``, since a lock change makes the table stale or leaves it fresh."""
+        backend = self.config.backend
+        if backend is None or backend.source != "capture" or backend.lock is None:
+            return None
+        if not any(path == backend.lock for change in self.changes for path in change.paths):
+            return None
+        from stack_intel import app_routes
+        from stack_intel.repo_files import RepoFilesError, list_repo_files
+
+        try:
+            visible = list_repo_files(self.repo_root).files
+        except RepoFilesError as exc:
+            return str(exc)
+        return app_routes.load(self.repo_root, backend, app_routes.WorkTree(self.repo_root, visible)).stale
 
     def _note_captured_routes(self, stale: str | None) -> None:
         """A captured app's routes are a committed table, not the code: say so whenever the table is
