@@ -226,6 +226,8 @@ class Draft:
     literal: bool = False
     # A verdict that a frontend page decided: a route that is not visible could still outrank the page.
     page_decided: bool = False
+    # A command of a code span that English reads too (`CommandMention.prose_span`): the span.
+    prose_span: str | None = None
 
     def set(self, status: str, detail: str | None = None, *, checked: bool | None = None) -> Draft:
         self.status = status
@@ -520,6 +522,20 @@ def _definition_files(repo: RepoFiles) -> _DefinitionFiles:
 
 def _roots(segment_lists: Iterable[Sequence[str]], prefixes: Sequence[str]) -> frozenset[str]:
     return frozenset(root for segments in segment_lists if (root := route_root(segments, prefixes)) is not None)
+
+
+def drop_english(drafts: Sequence[Draft]) -> list[Draft]:
+    """``drafts`` without the commands of a span that reads as English (`just works`) whose first
+    word, settled, is ``unresolved``: no recipe or task has it, so the span is prose, not a command.
+    The first draft of a span is its first word's."""
+    leads: dict[tuple[str, int, str], Draft] = {}
+    for draft in drafts:
+        if draft.prose_span is not None:
+            leads.setdefault((draft.doc, draft.line, draft.prose_span), draft)
+    english = {key for key, lead in leads.items() if lead.status == "unresolved"}
+    if not english:
+        return list(drafts)
+    return [d for d in drafts if d.prose_span is None or (d.doc, d.line, d.prose_span) not in english]
 
 
 def mark_missing(
@@ -2279,6 +2295,19 @@ class CommandResolver:
         self._folded: dict[str, str] | None = None
 
     def command(self, doc: str, mention: CommandMention, line: int, context: str) -> Draft | None:
+        """The verdict on one mention. One of a span that reads as English (``prose_span``) is no
+        reference where the repository has no file of its runner; where it has one, the report drops
+        the span once its first word is ``unresolved`` (``drop_english``)."""
+        if mention.prose_span is not None:
+            if not (self._just_repo().justfiles if mention.runner == "just" else self._task_repo().taskfiles):
+                return None
+            found = self._command(doc, mention, line, context)
+            if found is not None:
+                found.prose_span = mention.prose_span
+            return found
+        return self._command(doc, mention, line, context)
+
+    def _command(self, doc: str, mention: CommandMention, line: int, context: str) -> Draft | None:
         draft = Draft(doc, line, "command", mention.text, context)
         if mention.verdict == "skipped":
             return draft.set("skipped", mention.reason, checked=False)
