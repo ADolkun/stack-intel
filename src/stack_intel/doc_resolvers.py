@@ -1820,15 +1820,17 @@ class SymbolResolver:
     def _native_dotted(self, draft: Draft, parts: Sequence[str]) -> Draft | None:
         """``pkg.Name``, ``Type.Member`` or a longer chain whose head is no Python or TypeScript
         name: ``ok`` when a Go package (its clause or directory) or a Go type defines the last
-        name, or the head is a Rust or Go type or Go package and code uses the last name; else None."""
-        if self._other_language_head(parts):
-            return None
-        native = self.ctx.native
+        name, or the head is a Rust or Go type or Go package and code uses the last name; else None.
+        A Go definition counts whatever else the head names (a Python module ``foo`` beside a Go
+        ``package foo``); the use of the last name does not when the head is a Python or TypeScript name."""
         rows = [row for row in self.ctx.by_name.get(parts[-1], ()) if self._in_go_package(row, parts[:-1])]
         if rows:
             ordered = sorted(rows, key=lambda r: (r.file, r.line))
             draft.defined_in = tuple(dict.fromkeys(row.location for row in ordered))
             return draft.set("ok", "defined in the symbol index")
+        if self._other_language_head(parts):
+            return None
+        native = self.ctx.native
         head = parts[0]
         if (head in native.types or head in native.go_packages) and parts[-1] in self.words().words:
             return draft.set("ok", "used in tracked code")

@@ -1138,9 +1138,9 @@ _GO_QUALIFIED_RE = re.compile(r"((?:[\w.-]+/)+[\w-]+)\.([A-Za-z_]\w*(?:\.[A-Za-z
 
 def go_qualified(text: str, go_dirs: frozenset[str]) -> tuple[str, str, bool] | None:
     """``(directory, name, call)`` of ``dir/pkg.Name`` whose path ends with a directory of Go
-    files: a Go name qualified by its package's path, not a file path."""
+    files: a Go name qualified by its package's path, not a file path (``color/color.go``)."""
     match = _GO_QUALIFIED_RE.fullmatch(text.strip())
-    if match is None:
+    if match is None or has_known_extension(text.strip(), ALL_EXTENSIONS):
         return None
     segments = match.group(1).split("/")
     directory = next(

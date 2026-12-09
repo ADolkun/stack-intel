@@ -417,3 +417,39 @@ def test_a_second_report_reuses_the_definitions_and_sees_an_edit(tmp_path: Path)
     assert status_of(tmp_path, "Server.ResetAll", index=index) == "unresolved"
     edited = {**RUST_GO_REPO, "internal/server/reset.go": "package server\n\nfunc (s *Server) ResetAll() {}\n"}
     assert status_of(tmp_path, "Server.ResetAll", edited, index=index) == "ok"
+
+
+# ── Go names and Go file paths beside other languages ────────────────────
+
+FOO_GO = "package foo\n\ntype Client struct{}\n\nfunc NewClient() *Client { return nil }\n\nfunc (c *Client) DoRequest() {}\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "status", "extra"),
+    [
+        ("client/client.go", "ok", {"client/client.go": "package client\n"}),
+        ("internal/server/server.go", "ok", {"server/main.go": "package main\n"}),
+        ("color/color.go:1", "ok", {"color/color.go": "package color\n"}),
+        ("client/client.md", "missing", {"client/client.go": "package client\n"}),
+    ],
+)
+def test_a_go_file_path_is_a_path_not_a_go_name(tmp_path: Path, text: str, status: str, extra: dict[str, str]) -> None:
+    found = report(tmp_path, f"`{text}`\n", {**RUST_GO_REPO, **extra})
+    assert [(ref.kind, ref.status) for ref in found.docs["docs/a.md"].references] == [("path", status)]
+
+
+@pytest.mark.parametrize(
+    ("extra", "symbols"),
+    [
+        ({"foo.go": FOO_GO, "foo.py": "x = 1\n"}, []),
+        ({"foo.go": FOO_GO, "foo/__init__.py": "x = 1\n"}, []),
+        ({"foo.go": FOO_GO}, [{"name": "foo", "kind": "variable", "file": "web/x.ts", "line": 1}]),
+    ],
+    ids=["python module", "python package", "typescript name"],
+)
+@pytest.mark.parametrize("text", ["foo.NewClient", "foo.Client.DoRequest", "foo.Client.DoRequest()"])
+def test_a_go_definition_proves_a_name_whose_head_another_language_also_has(
+    tmp_path: Path, text: str, extra: dict[str, str], symbols: list[dict[str, object]]
+) -> None:
+    files = {**RUST_GO_REPO, "web/x.ts": "export const foo = 1;\n", **extra}
+    assert status_of(tmp_path, text, files, symbols=symbols) == "ok"
