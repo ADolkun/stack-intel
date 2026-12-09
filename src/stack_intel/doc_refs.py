@@ -49,16 +49,14 @@ from stack_intel.code_words import (
     IMPORT_ROOTS,
     NO_MODULES,
     PARALLEL_WORKERS,
-    PLAIN_WORDS,
-    PYTHON_WORDS,
     CodeWords,
     ModuleBindings,
     TopLevel,
     code_words_from_bytes,
     is_code_file,
-    is_python_file,
     module_bindings,
     package_bindings_from_bytes,
+    words_fact,
 )
 from stack_intel.config import DocIgnore
 from stack_intel.definition_files import Unreadable, unreadable
@@ -120,6 +118,16 @@ from stack_intel.git_history import HistoryReader, remote_slugs
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
 from stack_intel.markdown_facts import CodeSpan, DocFacts, Fence, read_doc_facts
 from stack_intel.mise_tasks import MiseFile, mise_file_from_bytes
+from stack_intel.native_symbols import (
+    NO_NATIVE,
+    NativeFacts,
+    crate_names,
+    is_native_file,
+    native_facts,
+    native_facts_fact,
+    native_index,
+    tracks_rust,
+)
 from stack_intel.package_manifest import (
     Workspaces,
     npmrc_sets_if_present,
@@ -183,13 +191,26 @@ def _load_words(path: Path, rel: str, store: FactStore) -> tuple[Any, str | None
     if data is None:
         return EMPTY, None, [problem] if problem is not None else [], True
     if store is not NO_STORE and digest is not None:
-        fact = PYTHON_WORDS if is_python_file(rel) else PLAIN_WORDS
-        stored = store.get(fact.extractor, digest)
+        stored = store.get(words_fact(rel).extractor, digest)
         plain = None if stored is None else doc_universe.plain_words(stored)
         if plain is not None:
             return plain, digest, [], False
     words, problems = code_words_from_bytes(rel, data, stage=STAGE, store=store, digest=digest)
     return words, digest, problems, False
+
+
+def _load_native(path: Path, rel: str, store: FactStore) -> tuple[Any, str | None, list[Problem], bool]:
+    """A Rust or Go file's ``NativeFacts``, from the store when it has them."""
+    data, digest, problem = read_bytes_with_digest(path, rel, stage=STAGE)
+    if data is None:
+        return NativeFacts(), None, [problem] if problem is not None else [], True
+    fact = native_facts_fact(rel)
+    if store is not NO_STORE and digest is not None and (stored := fact.load(store, digest)) is not None:
+        return stored, digest, [], False
+    found = native_facts(rel, data.decode("utf-8", "replace"))
+    if store is not NO_STORE and digest is not None:
+        fact.save(store, digest, found)
+    return found, digest, [], False
 
 
 def _load_bindings(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
@@ -278,6 +299,7 @@ class DocIndex:
         self._npmrc: dict[str, _Entry] = {}
         self._workspaces: dict[str, _Entry] = {}
         self._pyprojects: dict[str, _Entry] = {}
+        self._natives: dict[str, _Entry] = {}
         # Each code file's words and problems as the running report's prefetch read them: the words
         # pass takes them from here, so a file is statted and gated once per report.
         self._report_words: dict[str, tuple[Any, list[Problem]]] = {}
@@ -293,6 +315,7 @@ class DocIndex:
             self._npmrc.clear()
             self._workspaces.clear()
             self._pyprojects.clear()
+            self._natives.clear()
 
     def _load_doc(self, path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
         return _load_doc(path, rel, self._store)
@@ -311,6 +334,13 @@ class DocIndex:
                 problems.extend(read[1])
                 return read[0]
             return self._cached(self._words, rel, self._load_words, problems, EMPTY)
+
+    def native_facts(self, rel: str, problems: list[Problem]) -> NativeFacts:
+        with self._lock:
+            return self._cached(self._natives, rel, self._load_native, problems, NativeFacts())
+
+    def _load_native(self, path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+        return _load_native(path, rel, self._store)
 
     def package_bindings(self, rel: str, problems: list[Problem]) -> frozenset[str]:
         with self._lock:
@@ -355,10 +385,12 @@ class DocIndex:
         words: Iterable[str] | None,
         inits: Iterable[str],
         definitions: Iterable[str],
+        natives: Iterable[str] | None = None,
     ) -> None:
         """Drop entries for files a report no longer read. ``words`` is None
         when the report needed no words, which says nothing about the files.
-        ``definitions``: the package.json, .npmrc, makefile and mise files it read."""
+        ``definitions``: the package.json, .npmrc, makefile and mise files it read. ``natives``: the
+        Rust and Go files it read the definitions of, None when it read no symbol table."""
         with self._lock:
             keep_definitions = set(definitions)
             for cache in (
@@ -377,10 +409,11 @@ class DocIndex:
             keep_inits = set(inits)
             for key in [k for k in self._bindings if k not in keep_inits]:
                 del self._bindings[key]
-            if words is not None:
-                keep_words = set(words)
-                for key in [k for k in self._words if k not in keep_words]:
-                    del self._words[key]
+            for cache, keep in ((self._words, words), (self._natives, natives)):
+                if keep is not None:
+                    kept = set(keep)
+                    for key in [k for k in cache if k not in kept]:
+                        del cache[key]
 
     def seed_words(self, rel: str, stamp: FileStamp, words: CodeWords | PlainWords) -> None:
         """Code words another reader built from this stamp's content (the symbol
@@ -533,7 +566,11 @@ class DocIndex:
             # A scoped report reads only some of the files, which says nothing about the others.
             if only is None:
                 self.prune(
-                    run.facts_read, run.words_read if run.words_used else None, run.inits_read, run.definitions_read
+                    run.facts_read,
+                    run.words_read if run.words_used else None,
+                    run.inits_read,
+                    run.definitions_read,
+                    run.natives_read if loaded.symbols else None,
                 )
             return report
 
@@ -548,13 +585,16 @@ class DocIndex:
         and pages and the symbol table with the code words: what the references it resolves read (``_Reads``)."""
         with self._lock:
             routes = symbols = False
+            rust_paths = tracks_rust(repo.tracked)
             for doc in sorted(only):
                 if doc not in repo.files or not config.in_scope(doc):
                     continue
                 facts = self.doc_facts(doc, [])
                 if facts is None:
                     continue
-                reads = _Reads(facts, config.checks_for(doc), doc in config.agent_files, _selects(lines, doc))
+                reads = _Reads(
+                    facts, config.checks_for(doc), doc in config.agent_files, _selects(lines, doc), rust_paths
+                )
                 symbols = symbols or reads.symbols()
                 routes = routes or reads.routes()
             return Loaded(routes, symbols)
@@ -610,12 +650,13 @@ class _Reads:
     checks: tuple[str, ...]
     agent_file: bool
     selected: Selected
+    rust_paths: bool
 
     def symbol_spans(self) -> bool:
         """A span the symbols check resolves: one shaped like a symbol or, in an agent file, like the
         name of a subagent, skill or command. Only those spans read the symbol table and the code words."""
         return "symbols" in self.checks and any(
-            symbol_mention(span.text) is not None
+            symbol_mention(span.text, rust_paths=self.rust_paths) is not None
             or (self.agent_file and (slash_command(span.text) is not None or agent_name(span.text) is not None))
             for span in self.facts.code_spans
             if self.selected(span.line)
@@ -699,7 +740,22 @@ class _Run:
         # Read for every report, not on demand: the lookup qualifies dotted
         # names with the same bindings the check used.
         bindings = {posixpath.dirname(rel): index.package_bindings(rel, self.problems) for rel in self.inits_read}
-        self.ctx = ResolutionContext.build(repo, config, routes, unmounted, symbols, bindings, page_set)
+        self.rust_paths = tracks_rust(repo.tracked)
+        # With the symbol table: a Rust or Go definition is one of its rows.
+        self.natives_read = (
+            [rel for rel in sorted(repo.tracked) if is_native_file(rel) and not config.is_config_file(rel)]
+            if loaded.symbols
+            else []
+        )
+        native = (
+            native_index(
+                {rel: index.native_facts(rel, self.problems) for rel in self.natives_read},
+                crate_names(repo.tracked),
+            )
+            if self.natives_read
+            else NO_NATIVE
+        )
+        self.ctx = ResolutionContext.build(repo, config, routes, unmounted, symbols, bindings, page_set, native)
         self.scope = sorted(rel for rel in repo.files if config.in_scope(rel))
         in_scope = set(self.scope)
         # The docs this report resolves: all of `scope`, or the ones a scoped report names.
@@ -779,7 +835,13 @@ class _Run:
         facts = self.facts(doc)
         if facts is None:
             return None
-        return _Reads(facts, self.config.checks_for(doc), doc in self.config.agent_files, _selects(self.lines, doc))
+        return _Reads(
+            facts,
+            self.config.checks_for(doc),
+            doc in self.config.agent_files,
+            _selects(self.lines, doc),
+            self.rust_paths,
+        )
 
     def _need(self, table: str, doc: str, line: int) -> None:
         if not getattr(self.loaded, table):
@@ -1227,7 +1289,7 @@ class _Run:
         named: dict[int, Draft] = {}
         if "symbols" in checks:
             for index, span in enumerate(facts.code_spans):
-                if selected(span.line) and symbol_mention(span.text) is None:
+                if selected(span.line) and symbol_mention(span.text, rust_paths=self.rust_paths) is None:
                     found_name = self.symbols.agent_name(doc, span.text, span.line, span.context, span.lead, span.trail)
                     if found_name is not None:
                         named[index] = found_name
@@ -1244,7 +1306,7 @@ class _Run:
             for index, span in enumerate(facts.code_spans):
                 if not selected(span.line):
                     continue
-                mention = symbol_mention(span.text)
+                mention = symbol_mention(span.text, rust_paths=self.rust_paths)
                 if mention is not None:
                     self._need("symbols", doc, span.line)
                     out.append(self.symbols.symbol(doc, mention, span.line, span.context, span.lead, span.trail))

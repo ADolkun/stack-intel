@@ -25,6 +25,7 @@ from stack_intel.doc_rules import (
     BROKEN_STATUSES,
     PARAM,
     has_glob,
+    last_part,
     match_suffix,
     mention_segments,
     methods_compatible,
@@ -153,7 +154,8 @@ class FixBuilder:
             return False
         if draft.status == "historical":
             return True
-        return draft.status == "unresolved" and draft.detail == NO_DEFINITION and "." not in (draft.target or "")
+        target = draft.target or ""
+        return draft.status == "unresolved" and draft.detail == NO_DEFINITION and last_part(target) == target
 
     def _hint(self, draft: Draft) -> None:
         name = self._symbol_name(draft)
@@ -351,7 +353,7 @@ class FixBuilder:
 
     @staticmethod
     def _symbol_name(draft: Draft) -> str:
-        return (draft.target or draft.text).rsplit(".", 1)[-1]
+        return last_part(draft.target or draft.text)
 
     def _symbol(self, draft: Draft) -> str:
         name = self._symbol_name(draft)

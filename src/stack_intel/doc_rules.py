@@ -842,6 +842,8 @@ KNOWN_EXTENSIONS = frozenset(
         "proto",
         "css",
         "cfg",
+        "rs",
+        "go",
         "txt",
         "csv",
         "lock",
@@ -859,6 +861,11 @@ KNOWN_EXTENSIONS = frozenset(
 # Names that are paths without a slash or a known extension: a bare mention of one is checked
 # like a path, found anywhere in the repository.
 KNOWN_FILE_NAMES = frozenset({"Makefile", "GNUmakefile", ".nvmrc", ".node-version", ".python-version"})
+# Checked the same way only in a repository that tracks code of that language: elsewhere a doc
+# names them for another project.
+RUST_FILE_NAMES = frozenset({"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"})
+GO_FILE_NAMES = frozenset({"go.mod", "go.work", "go.sum"})
+_FILE_NAMES = KNOWN_FILE_NAMES | RUST_FILE_NAMES | GO_FILE_NAMES
 # `:12`, `:12-30`, `:12–30`, `:12:4`, `#L12`, `#L12-L30`, `#symbol`, `::node`,
 # `::Class.{test_a,test_b}`, each reversed and matched once at the start of the
 # reversed token: an end-anchored pattern tried from every position is quadratic
@@ -946,13 +953,14 @@ def _strip_path_suffix(token: str) -> str:
 def split_path_token(token: str) -> PathToken | None:
     """The token as a path candidate, or None when it is not one: a URL, a
     flag, ``~/…``, an absolute ``/…`` (a route or a filesystem path), or text
-    with no ``/``, no known extension and not a ``KNOWN_FILE_NAMES`` name."""
+    with no ``/``, no known extension and not a ``KNOWN_FILE_NAMES``,
+    ``RUST_FILE_NAMES`` or ``GO_FILE_NAMES`` name."""
     if not token or token.startswith(("-", "~", "/")) or "://" in token or token.startswith(_URL_PREFIXES):
         return None
     path = _strip_path_suffix(token)
     while path.startswith("./"):
         path = path[2:]
-    if not path or ("/" not in path and not has_known_extension(path) and path not in KNOWN_FILE_NAMES):
+    if not path or ("/" not in path and not has_known_extension(path) and path not in _FILE_NAMES):
         return None
     return PathToken(token, path)
 
@@ -1055,6 +1063,8 @@ def is_markdown(rel: str) -> bool:
 # ── Symbols ──────────────────────────────────────────────────────────────
 
 _SYMBOL_RE = re.compile(r"(<\s*)?([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)(\(\))?(\s*/?\s*>)?")
+# `Type::method`, `crate::config::Settings()`, `name!`, `crate::make!`.
+_RUST_PATH_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)(\(\)|!)?")
 _HUMP_RE = re.compile(r"[A-Z][a-z0-9]+|[A-Z]+(?![a-z])")
 _ID_DIGITS = 4
 _HEX_RUN_RE = re.compile(r"[0-9A-Fa-f]{8,}")
@@ -1064,24 +1074,40 @@ CLASS_KINDS = frozenset({"class", "enum"})
 
 @dataclass(frozen=True)
 class SymbolMention:
-    """``name`` without ``()`` or JSX brackets; ``text`` as written."""
+    """``name`` without ``()``, ``!`` or JSX brackets; ``text`` as written.
+    ``rust_path``: the parts are joined by ``::``, or it names a macro."""
 
     text: str
     name: str
     call: bool
     jsx: bool
+    rust_path: bool = False
 
     @property
     def parts(self) -> list[str]:
-        return self.name.split(".")
+        return self.name.split("::" if "::" in self.name else ".")
 
 
-def symbol_mention(span: str) -> SymbolMention | None:
+def last_part(name: str) -> str:
+    """``Class.attr`` → ``attr``, ``Type::method`` → ``method``."""
+    return name.rsplit("::" if "::" in name else ".", 1)[-1]
+
+
+def symbol_mention(span: str, *, rust_paths: bool = False) -> SymbolMention | None:
     """A whole code span that names a symbol: ``Ident(.Ident)*``, optionally
     ``()``, or JSX ``<Comp>``/``<Comp />``. Lowercase or all-caps JSX (``<div>``, ``<ENTRY>``)
     is an HTML tag or a placeholder, and a dotted name ending in a file
-    extension (``config.py``) is a file name; neither is a symbol."""
+    extension (``config.py``) or a manifest name (``go.mod``) is a file name;
+    neither is a symbol.
+
+    With ``rust_paths`` (the repository tracks Rust), ``Ident(::Ident)+`` and
+    a macro ``Ident(::Ident)*!`` are symbols too, the path optionally with
+    ``()``. Elsewhere a ``::`` path is another language's (PHP, C++), and no symbol."""
     text = span.strip()
+    if rust_paths and (rust := _RUST_PATH_RE.fullmatch(text)) is not None:
+        name, suffix = rust.group(1), rust.group(2)
+        if "::" in name or suffix == "!":
+            return SymbolMention(text, name, suffix == "()", False, rust_path=True)
     match = _SYMBOL_RE.fullmatch(text)
     if match is None:
         return None
@@ -1093,7 +1119,7 @@ def symbol_mention(span: str) -> SymbolMention | None:
     # A component name is capitalized and not all caps; `<ENTRY>` is a placeholder.
     if jsx and not (last[:1].isupper() and any(ch.islower() for ch in last)):
         return None
-    if "." in name and name.rsplit(".", 1)[-1].lower() in KNOWN_EXTENSIONS:
+    if ("." in name and name.rsplit(".", 1)[-1].lower() in KNOWN_EXTENSIONS) or name in GO_FILE_NAMES:
         return None
     return SymbolMention(text, name, call is not None, jsx)
 
@@ -1182,16 +1208,22 @@ def symbol_tier(mention: SymbolMention, python_classes: frozenset[str] | set[str
 
 
 _MODULE_INDEX_NAMES = frozenset({"__init__", "index"})
+_RUST_MODULE_INDEX_NAMES = frozenset({"mod", "lib", "main"})
 # No package binds anything: a report built without reading `__init__.py`.
 NO_BINDINGS: Mapping[str, frozenset[str]] = MappingProxyType({})
 
 
 def module_path(file: str) -> tuple[str, ...]:
     """The import path of a source file as its parts: ``pkg/mod.py`` is
-    ``pkg.mod``; a package's ``__init__.py`` or a folder's ``index.ts`` stands
-    for its directory."""
-    parts = posixpath.splitext(file)[0].split("/")
-    return tuple(parts[:-1] if parts[-1] in _MODULE_INDEX_NAMES else parts)
+    ``pkg.mod``; a package's ``__init__.py``, a folder's ``index.ts`` or a
+    Rust ``mod.rs``, ``lib.rs`` or ``main.rs`` stands for its directory, and a
+    Go file for its directory (its package)."""
+    stem, suffix = posixpath.splitext(file)
+    parts = stem.split("/")
+    if suffix == ".go":
+        return tuple(parts[:-1])
+    index = _RUST_MODULE_INDEX_NAMES if suffix == ".rs" else _MODULE_INDEX_NAMES
+    return tuple(parts[:-1] if parts[-1] in index else parts)
 
 
 def qualifiers_match(

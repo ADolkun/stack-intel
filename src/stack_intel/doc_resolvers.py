@@ -51,10 +51,12 @@ from stack_intel.doc_rules import (
     CATCH_OPT,
     CLASS_KINDS,
     FRAMEWORK_PATHS,
+    GO_FILE_NAMES,
     KNOWN_FILE_NAMES,
     NO_BINDINGS,
     NO_PAGES,
     PARAM,
+    RUST_FILE_NAMES,
     WILD,
     DocRefsConfig,
     FrontendPage,
@@ -104,6 +106,7 @@ from stack_intel.doc_rules import (
 from stack_intel.make_targets import MAKEFILE_NAMES, MakeTargets, strip_dot_slash
 from stack_intel.markdown_facts import CodeSpan, DocFacts, FileClaim, Link, match_anchor
 from stack_intel.mise_tasks import MiseFile, config_file, config_owner, file_task_names, task_dir_entry
+from stack_intel.native_symbols import NO_NATIVE, NativeIndex, tracks_go, tracks_rust
 from stack_intel.package_manifest import Workspaces
 from stack_intel.problems import gap_text, hidden_under
 from stack_intel.repo_files import RepoFiles
@@ -283,6 +286,10 @@ class ResolutionContext:
     pyprojects: Mapping[str, str]
     # A tracked file a makefile may be generated from (configure, CMakeLists.txt, Makefile.in).
     makefile_source: str | None
+    # The names a bare mention of is checked as a file (`KNOWN_FILE_NAMES`, and the Rust or Go
+    # manifests in a repository that tracks that language's code).
+    file_names: frozenset[str]
+    native: NativeIndex
 
     @classmethod
     def build(
@@ -294,11 +301,19 @@ class ResolutionContext:
         symbols: Sequence[SymbolRow],
         package_bindings: Mapping[str, frozenset[str]] = NO_BINDINGS,
         page_set: PageSet = NO_PAGES,
+        native: NativeIndex = NO_NATIVE,
     ) -> ResolutionContext:
         # Routes of untracked files are dropped as their symbol rows are.
         kept_routes = tuple(row for row in routes if not untracked_path(repo, row.file))
         kept_unmounted = tuple(row for row in unmounted if not untracked_path(repo, row.file))
-        kept_symbols = tuple(row for row in symbols if row.file in repo.tracked and not config.is_config_file(row.file))
+        kept_symbols = tuple(
+            row for row in (*symbols, *native.rows) if row.file in repo.tracked and not config.is_config_file(row.file)
+        )
+        file_names = KNOWN_FILE_NAMES
+        if tracks_rust(repo.tracked):
+            file_names |= RUST_FILE_NAMES
+        if tracks_go(repo.tracked):
+            file_names |= GO_FILE_NAMES
 
         everything = repo.files | repo.dirs
         children = {
@@ -373,6 +388,8 @@ class ResolutionContext:
                     if posixpath.basename(path) == PYPROJECT
                 }
             ),
+            file_names=file_names,
+            native=native,
         )
 
     def dir_landing(self, directory: str) -> str | None:
@@ -714,7 +731,7 @@ class PathResolver:
             return "doc-rel", [doc_dir, *(base for base in fallback if base != doc_dir)]
         if "/" not in path:
             # Wherever the repository has such a file: a Makefile or .nvmrc may sit in any project directory.
-            return ("other", [doc_dir]) if form == "span" and path in KNOWN_FILE_NAMES else (None, [])
+            return ("other", [doc_dir]) if form == "span" and path in self.ctx.file_names else (None, [])
         bases: list[str] = []
         cls: str | None = None
         if first in self.ctx.top:
@@ -874,7 +891,7 @@ class PathResolver:
                 if _ends_inside(expansion, sub):
                     return draft.set("not_checked", f"submodule {sub} is not checked out", checked=False)
             draft.target = expansion
-            bare = path in KNOWN_FILE_NAMES
+            bare = path in self.ctx.file_names
             if bare and path in MAKEFILE_NAMES and (source := self.ctx.makefile_source) is not None:
                 return draft.set("not_checked", f"{source} may generate it", checked=False)
             asked = [*tries, expansion] if bare else []
@@ -1649,6 +1666,13 @@ _EVERY_CLASS_HAS = frozenset(
 NO_DEFINITION = "no definition in the symbol index and no use in tracked code"
 
 
+def _unseen_members(qualifier: str) -> str:
+    return (
+        f"{qualifier} may have members no definition in the repository shows (a derive or attribute, a trait from"
+        " outside the repository, an embedded field, a macro, or a name it shares with another crate or package)"
+    )
+
+
 class SymbolResolver:
     """Symbol mentions against the symbol index, then what tracked code binds
     and uses: the top-level names of each Python module (``modules``) and the
@@ -1738,7 +1762,74 @@ class SymbolResolver:
             return []
         return sorted(rows, key=lambda row: (row.file, row.line))
 
+    def _rust_path(self, doc: str, mention: SymbolMention, line: int, context: str) -> Draft:
+        """A Rust path or macro (``AppState::new``, ``crate::config::load()``, ``make!``). It fails
+        only through a repository type, or an anchored path through repository modules
+        (``NativeIndex.path_tier_a``), and only when that qualifier shows all its members:
+        ``std::process::abort()`` never fails, nor does a member a derive, an outside trait or a
+        macro may give the type."""
+        native = self.ctx.native
+        tier_a = native.path_tier_a(mention.parts)
+        draft = Draft(doc, line, "symbol", mention.text, context, target=mention.name, checked=tier_a)
+        parts, _ = native.strip(mention.parts)
+        definitions = [
+            row
+            for row in self.ctx.by_name.get(parts[-1], ())
+            if len(parts) == 1
+            or qualifiers_match(
+                row.container, row.file, parts[:-1], name=row.name, scope=row.scope, bindings=self.ctx.package_bindings
+            )
+        ]
+        if definitions:
+            ordered = sorted(definitions, key=lambda r: (r.file, r.line))
+            draft.defined_in = tuple(dict.fromkeys(row.location for row in ordered))
+            return draft.set("ok", "defined in the symbol index")
+        if parts[-1] in self.words().words:
+            return draft.set("ok", "used in tracked code")
+        if is_example_symbol(mention):
+            return draft.set("skipped", "placeholder or example name", checked=False)
+        if any(is_id_like(part) for part in parts):
+            return draft.set("skipped", "looks like an identifier value", checked=False)
+        if not tier_a:
+            return draft.set("unresolved", NO_DEFINITION)
+        qualifier = parts[-2]
+        if parts[-1] in native.members(qualifier):
+            return draft.set("ok", f"a member the standard library or a derive gives {qualifier}")
+        if native.unseen_members(qualifier):
+            return draft.set("unresolved", _unseen_members(qualifier), checked=False)
+        return draft.set("missing", NO_DEFINITION)
+
+    def _native_member(self, draft: Draft, qualifier: str, member: str) -> Draft | None:
+        """``Type.member`` of a Rust or Go type, written with a dot: settled here when another
+        type's code uses the name, the type has it without a definition showing it, or the type
+        may have members no definition shows; otherwise None."""
+        native = self.ctx.native
+        if qualifier not in native.types or qualifier in self.ctx.python_classes:
+            return None
+        if member in self.words().words:
+            return draft.set("ok", "used in tracked code")
+        if member in native.members(qualifier):
+            return draft.set("ok", f"a member the standard library or a derive gives {qualifier}")
+        if native.unseen_members(qualifier):
+            return draft.set("unresolved", _unseen_members(qualifier), checked=False)
+        return None
+
+    def _outside_go_package(self, parts: Sequence[str]) -> bool:
+        """``pkg.Name`` in a repository with Go, where ``pkg`` is neither one of its Go packages
+        nor a Python module it binds: ``http.HandleFunc`` or ``errors.Join``, from outside."""
+        head = parts[0]
+        packages = self.ctx.native.go_packages
+        return (
+            bool(packages)
+            and len(parts) == 2
+            and head[:1].islower()
+            and head not in packages
+            and not self.modules().get((head,))
+        )
+
     def _lookup(self, doc: str, mention: SymbolMention, line: int, context: str) -> Draft:
+        if mention.rust_path:
+            return self._rust_path(doc, mention, line, context)
         tier = symbol_tier(mention, self.ctx.python_classes)
         draft = Draft(doc, line, "symbol", mention.text, context, target=mention.name, checked=tier == "A")
         parts = mention.parts
@@ -1773,6 +1864,8 @@ class SymbolResolver:
             return draft.set("ok", "used in tracked code")
         if len(parts) == 1 and is_upper_fragment(mention.name) and any(w.endswith(mention.name) for w in words.words):
             return draft.set("ok", "the end of a name used in tracked code")
+        if len(parts) == 2 and (found := self._native_member(draft, parts[0], parts[1])) is not None:
+            return found
         if is_example_symbol(mention):
             return draft.set("skipped", "placeholder or example name", checked=False)
         if any(is_id_like(part) for part in parts):
@@ -1793,6 +1886,12 @@ class SymbolResolver:
             return draft.set("ok", f"a {members[0].kind} {parts[-1]} is defined in {where}", checked=False)
         if tier == "B":
             return draft.set("unresolved", NO_DEFINITION)
+        if self._outside_go_package(parts):
+            return draft.set(
+                "unresolved",
+                f"{parts[0]} is no Go package of this repository, so it may name one from outside it",
+                checked=False,
+            )
         if not self.ctx.config.backend_configured and any(self._python_defined(part) for part in parts[:-1]):
             # `Box.Attr`, `pkg.m.Box.Attr`, `Alias.Attr`: tier A by the CamelCase end, but without a
             # backend no definition's attributes are proven, only a module's top-level bindings.

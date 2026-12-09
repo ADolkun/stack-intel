@@ -6,6 +6,12 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+### Added
+
+- The docs check reads Rust and Go: a name a `.rs` or `.go` file defines or uses passes instead of failing as `symbol not found`, and one left only in a comment does not count. A small lexer per language reads the definitions (Rust items, `impl` and `trait` members, enum variants; Go functions, methods, types, struct fields, `var` and `const`), with no new dependency ([languages](docs/docs-check.md#languages)).
+- In a repository that tracks Rust, `Type::member`, `crate::module::name()` and `name!` are symbol mentions. A path fails only through a repository type or an anchored repository module, and only when the type shows all its members; `std::process::abort()` and a member a derive, a trait from outside or an embedded field may give are never a finding. Elsewhere a `::` path is still no mention.
+- `Cargo.toml`, `Cargo.lock`, `rust-toolchain(.toml)` and `go.mod`, `go.work`, `go.sum` written bare are path-checked in a repository that tracks code of that language.
+
 ## 0.3.0rc1 - 2026-12-08
 
 The first release on PyPI as `stack-intel`, and a release candidate: 0.3.0 follows once TypeScript 7.1 is stable. The main changes:
