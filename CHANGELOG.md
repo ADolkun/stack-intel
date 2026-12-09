@@ -14,7 +14,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 - `stack-intel --help` shows its description without reST markup.
 - A limitation without a file (`routes_capture_stale`) is printed without a `?:` location.
-- `routes_capture_stale` gives each case its own fix: a missing table `run stack-intel capture and commit <file>`, an untracked capture file `run git add <file>` (it said `commit it: run stack-intel capture`), a stale table `run stack-intel capture`. `capture --if-stale` and `capture` say when git does not track the capture file.
+- `routes_capture_stale` gives each case its own fix: a missing table `run stack-intel capture and commit <file>`, an untracked capture file `run git add <file>` (it said `commit it: run stack-intel capture`), or, when git ignores it, `remove the ignore rule for <file>, or run git add -f <file>`, a stale table `run stack-intel capture`. `capture --if-stale` and `capture` say when git does not track the capture file.
 - `config-check` fails (exit 1) on `source = "capture"` without `lock`, which `capture` refuses; `capture`'s refusal now ends with its fix.
 - `unresolved_app` for `app = "module:factory()"` has a fix: bind the factory's app at module level and point `app` at it, or use `source = "capture"` with `lock`. `dump di` and the MCP tools' diagnostic lines print a diagnostic's fix.
 

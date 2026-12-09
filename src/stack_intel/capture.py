@@ -847,14 +847,9 @@ def _counted_note(old: library_capture.AppRoutes, new: library_capture.AppRoutes
     )
 
 
-def _untracked_note(capture_file: str) -> None:
-    print(
-        printable(
-            f"capture: git does not track {capture_file}, so the docs check in CI has no route table; "
-            f"{app_routes.untracked_fix(capture_file)}"
-        ),
-        file=sys.stderr,
-    )
+def _untracked_note(capture_file: str, files: AbstractSet[str]) -> None:
+    reason, fix = app_routes.untracked_reason(capture_file, files)
+    print(printable(f"capture: {reason}, so the docs check in CI has no route table; {fix}"), file=sys.stderr)
 
 
 def _run_app_routes(
@@ -877,7 +872,7 @@ def _run_app_routes(
             if loaded.stale is None:
                 print(f"capture: {capture_config.file} is up to date (its staged inputs are unchanged)")
                 if untracked:
-                    _untracked_note(capture_config.file)
+                    _untracked_note(capture_config.file, files)
                 return 0
             named = named_files(backend, index, files, app_routes.recorded_inputs(repo_root, backend).files)
             if differ := unstaged(index, files, _digested(backend, config_file), named=named):
@@ -913,7 +908,7 @@ def _run_app_routes(
     path.write_text(library_capture.dumps(capture), encoding="utf-8")
     print(f"capture: wrote {capture_config.file}: {summary}")
     if untracked:
-        _untracked_note(capture_config.file)
+        _untracked_note(capture_config.file, list_repo_files(repo_root).files)
     if warn:
         print(
             printable(

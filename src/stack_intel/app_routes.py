@@ -90,12 +90,25 @@ def untracked_fix(capture_file: str) -> str:
     return f"run git add {capture_file}"
 
 
+def ignored_fix(capture_file: str) -> str:
+    return f"remove the ignore rule for {capture_file}, or run git add -f {capture_file}"
+
+
+def untracked_reason(capture_file: str, files: AbstractSet[str]) -> tuple[str, str]:
+    """Why git does not track the capture file and what makes it tracked. ``files``: the git-visible
+    paths, which leave out an ignored file, so telling the two apart costs no git call."""
+    if capture_file in files:
+        return f"the route capture {capture_file} is not tracked by git", untracked_fix(capture_file)
+    return f"the route capture {capture_file} is ignored by git, so it is not tracked", ignored_fix(capture_file)
+
+
 def is_absent_table(limitation: Mapping[str, Any], capture_file: str) -> bool:
     """Whether ``limitation`` says there is no table a checkout of the commit holds: the capture file is
-    missing, has no table, or git does not track it. A stale table is not absent."""
+    missing, has no table, or git does not track it (ignored or not). A stale table is not absent."""
     return limitation.get("kind") == problems.ROUTES_CAPTURE_STALE and limitation.get("fix") in (
         missing_fix(capture_file),
         untracked_fix(capture_file),
+        ignored_fix(capture_file),
     )
 
 

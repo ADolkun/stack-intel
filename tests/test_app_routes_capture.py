@@ -2542,6 +2542,18 @@ def test_doc_check_is_incomplete_while_git_does_not_track_the_table(repo: Path) 
     assert run_cli("doc-check", "--repo-root", str(repo))[0] == 0
 
 
+def test_an_ignored_capture_file_says_git_ignores_it(repo: Path) -> None:
+    write(repo, ".gitignore", ".venv/\n.stack-intel/library-capture.json\n")
+    test_verify.git(repo, "add", ".gitignore")
+    code, _, err = run_capture(repo)
+    assert code == 0
+    fix = f"remove the ignore rule for {CAPTURE_FILE}, or run git add -f {CAPTURE_FILE}"
+    assert f"capture: the route capture {CAPTURE_FILE} is ignored by git, so it is not tracked" in err and fix in err
+    assert capture_limitation(repo)["fix"] == fix
+    code, _, err = run_cli("doc-check", "--repo-root", str(repo))
+    assert code == 2 and f"Fix: {fix}" in err
+
+
 def test_a_table_both_untracked_and_stale_is_untracked(repo: Path) -> None:
     assert run_capture(repo)[0] == 0
     write(repo, "backend/pkg/api.py", API + "\n")
@@ -2575,7 +2587,10 @@ def test_if_stale_says_to_add_a_table_git_does_not_track(repo: Path) -> None:
     assert code == 0
     assert f"capture: there is no route capture ({CAPTURE_FILE} does not exist); starting the app" in err
     assert f"capture: wrote {CAPTURE_FILE}" in out
-    note = f"capture: git does not track {CAPTURE_FILE}, so the docs check in CI has no route table; run git add"
+    note = (
+        f"capture: the route capture {CAPTURE_FILE} is not tracked by git, so the docs check in CI has no route "
+        f"table; run git add {CAPTURE_FILE}\n"
+    )
     assert note in err
     code, out, err = run_capture(repo, "--if-stale")
     assert code == 0 and "is up to date" in out and note in err

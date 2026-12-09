@@ -2312,11 +2312,7 @@ class AnalysisRuntime:
         capture_file = backend.capture.file if backend.capture is not None else ""
         # Before staleness: CI's checkout has no untracked file, so a stale one there is a missing one.
         if capture_file not in files.tracked and (self.repo_root / capture_file).is_file():
-            captured = app_routes.stale(
-                backend,
-                f"the route capture {capture_file} is not tracked by git",
-                app_routes.untracked_fix(capture_file),
-            )
+            captured = app_routes.stale(backend, *app_routes.untracked_reason(capture_file, files.files))
         return {
             "routes": [dict(route_map.backend_row(route)) for route in captured.routes],
             "unmounted_routes": [],
