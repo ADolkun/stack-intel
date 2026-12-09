@@ -16,9 +16,12 @@ helper's timeout.
 
 from __future__ import annotations
 
+import contextvars
 import errno
 import os
 import stat
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 
 # Far above any source, doc, lock or capture file stack-intel reads; a file
@@ -30,6 +33,35 @@ for _flag in ("O_NONBLOCK", "O_NOFOLLOW", "O_NOCTTY", "O_BINARY"):
     _OPEN_FLAGS |= getattr(os, _flag, 0)
 _DANGLING = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
 _CHUNK = 64 * 1024
+_real_roots: contextvars.ContextVar[dict[Path, str] | None] = contextvars.ContextVar("real_roots", default=None)
+
+
+@contextmanager
+def one_root_resolution() -> Generator[None]:
+    """Inside the block, a ``root`` is resolved to its real path on its first read and that path is
+    used for every later read under it, instead of resolving it on each read. It holds for the
+    block's own call chain only (a context variable), like ``repo_files.one_listing``, which enters
+    it: one check reads the checkout through one resolution of its root, and the next check, in
+    the same server process, resolves it again. Blocks nest; the resolutions end with the outermost
+    one."""
+    if _real_roots.get() is not None:
+        yield
+        return
+    token = _real_roots.set({})
+    try:
+        yield
+    finally:
+        _real_roots.reset(token)
+
+
+def _real_root(root: Path) -> str:
+    resolved = _real_roots.get()
+    if resolved is None:
+        return os.path.realpath(root)
+    real = resolved.get(root)
+    if real is None:
+        real = resolved[root] = os.path.realpath(root)
+    return real
 
 
 class RefusedFile(OSError):
@@ -71,7 +103,7 @@ def _regular(path: Path, root: Path | None) -> tuple[str, os.stat_result]:
     st = os.lstat(path)
     link = stat.S_ISLNK(st.st_mode)
     target = os.path.realpath(path) if link or root is not None else os.fspath(path)
-    if root is not None and not Path(target).is_relative_to(os.path.realpath(root)):
+    if root is not None and not Path(target).is_relative_to(_real_root(root)):
         raise NotRegularFile(
             "symlink points outside the repository" if link else "a symlinked directory leads outside the repository"
         )
