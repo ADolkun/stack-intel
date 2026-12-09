@@ -302,6 +302,17 @@ def test_a_link_that_climbs_above_the_root_is_a_github_page(tmp_path: Path) -> N
         ("Café & Bar", "cafe-bar"),
         ("1. Start", "_1-start"),
         ("ASDF_CONFIG_FILE", "asdf-config-file"),
+        ("🎉 Party", "🎉-party"),
+        ("⚠\ufe0f Warn", "⚠\ufe0f-warn"),
+        ("👨\u200d👩\u200d👧 Family", "👨\u200d👩\u200d👧-family"),
+        ("🏳\ufe0f\u200d🌈 👍🏽", "🏳\ufe0f\u200d🌈-👍🏽"),
+        ("1\ufe0f\u20e3 Install", "_1\ufe0f\u20e3-install"),
+        ("Cafe\u0301 n\u0303", "cafe-n"),
+        ("e\u20dd x\u1ab0y", "e\u20dd-x\u1ab0y"),
+        ("x\ufeffy", "x-y"),
+        ("x\u0085y", "x\u0085y"),
+        ("٣ apples", "٣-apples"),
+        ("３ apples", "_3-apples"),
     ],
 )
 def test_vitepress_slugs_as_mdit_vue_does(text: str, slug: str) -> None:
@@ -312,6 +323,65 @@ def test_vitepress_anchors_number_repeats_and_take_heading_attributes() -> None:
     facts = parse_markdown("# A\n\n## A\n\n## Install it {#install .wide}\n\n## `task.shell` {#task.shell}\n\n## A\n")
     assert facts.vitepress_anchors == {"a", "a-1", "install", "task.shell", "a-2"}
     assert "install" not in facts.anchors
+
+
+@pytest.mark.parametrize(
+    ("heading", "anchors"),
+    [
+        ("Q &amp; A", {"q-amp-a"}),
+        ("&amp;", {""}),
+        ("x \\& y", {"x-amp-y"}),
+        ("Img ![alt text](x.png) end", {"img-end", "img-alt-text-end"}),
+        ("a~~b~~c", {"abc"}),
+        ("See <b>bold</b> `code`", {"see-bold-code"}),
+    ],
+)
+def test_vitepress_slugs_a_heading_from_the_text_versions_1_and_2_read(heading: str, anchors: set[str]) -> None:
+    assert parse_markdown(f"## {heading}\n").vitepress_anchors == anchors
+
+
+@pytest.mark.parametrize(
+    ("heading", "status"),
+    [
+        (":tada: Done", "not_checked"),
+        ("Done :)", "not_checked"),
+        ("Done[^1]\n\n[^1]: note", "not_checked"),
+        ("Garay \U00010d50", "not_checked"),
+        ("Done 🎉", "anchor_missing"),
+        ("Done:)", "anchor_missing"),
+        ("Port 80:443", "anchor_missing"),
+    ],
+)
+def test_a_heading_whose_vitepress_id_is_uncertain_leaves_a_miss_on_its_page_unchecked(
+    heading: str, status: str, tmp_path: Path
+) -> None:
+    [(_, found, _)] = _vitepress(
+        tmp_path, "[x](./notes#gone)", **{"docs__guide__notes.md": f"# Notes\n\n## {heading}\n"}
+    )
+    assert found == status
+
+
+NOTES = (
+    "# Notes\n\nSee [the API](https://example.com){#api} and ![logo](/logo.png){#logo .wide}.\n\nA paragraph {#para}\n"
+)
+
+
+def test_vitepress_reads_the_ids_attributes_give_links_images_and_blocks(tmp_path: Path) -> None:
+    body = "[a](./notes#api) [b](./notes#logo) [c](./notes#para) [d](./notes#gone)"
+    rows = _vitepress(tmp_path, body, **{"docs__guide__notes.md": NOTES})
+    assert [(text, status) for text, status, _ in rows] == [
+        ("./notes#api", "ok"),
+        ("./notes#gone", "anchor_missing"),
+        ("./notes#logo", "ok"),
+        ("./notes#para", "ok"),
+    ]
+    assert not {"api", "logo", "para"} & parse_markdown(NOTES).anchors
+
+
+def test_a_site_that_configures_attributes_leaves_an_anchor_miss_unchecked(tmp_path: Path) -> None:
+    config = "export default { markdown: { attrs: { leftDelimiter: '{{' } } };\n"
+    rows = _vitepress(tmp_path, "[a](./notes#api) [b](./notes#gone)", config, **{"docs__guide__notes.md": NOTES})
+    assert [(text, status) for text, status, _ in rows] == [("./notes#api", "ok"), ("./notes#gone", "not_checked")]
 
 
 @pytest.mark.parametrize(
