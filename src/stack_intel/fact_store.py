@@ -32,8 +32,11 @@ Nothing here can make an analysis fail or answer wrongly:
 - a file SQLite calls corrupt is moved aside and started again;
 - any other error turns the store off for the process.
 
-Rows not read for ``UNUSED_DAYS`` are deleted, and beyond ``MAX_BYTES`` of
-values the least recently read go first; both at most once a day.
+Rows not read for ``UNUSED_DAYS`` are deleted at most once a day. When the
+file grows a tenth beyond ``MAX_BYTES``, whatever the day, the least recently
+read rows go until what they fill is back under it, and the freed pages are
+returned to the disk. The size is the file's page count, read from its header,
+so no flush scans the rows.
 """
 
 from __future__ import annotations
@@ -59,7 +62,9 @@ from typing import Any, Literal
 
 from stack_intel import loaded_code, ts_bridge
 
-FILE_NAME = "facts-v1.sqlite"
+FILE_NAME = "facts-v2.sqlite"
+# Store files of earlier versions, deleted once no process has them open.
+OLD_FILE_NAMES = ("facts-v1.sqlite",)
 
 BUSY_TIMEOUT_S = 0.05
 # After a busy answer the database is left alone for ``BATCH_SECONDS``, twice
@@ -75,6 +80,12 @@ BATCH_SECONDS = 0.25
 MAX_PENDING_ROWS = 5_000
 UNUSED_DAYS = 30
 MAX_BYTES = 200 * 1024 * 1024
+# Pages returned to the disk per transaction, so that no step holds the write
+# lock longer than a batch of rows does.
+VACUUM_PAGES = 1_024
+# A log grown past this (by a long reader or a large trim) is cut back to it
+# once it is reset.
+JOURNAL_SIZE_LIMIT = 16 * 1024 * 1024
 _DAY_S = 86_400
 
 State = Literal["unopened", "ok", "off"]
@@ -272,8 +283,13 @@ class FactStore:
             os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         db = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_S, isolation_level=None, check_same_thread=False)
         try:
+            # Takes effect only before the first table is created, and setting
+            # it on an existing file waits for the write lock.
+            if _pragma(db, "page_count") == 0:
+                db.execute("PRAGMA auto_vacuum = INCREMENTAL")
             db.execute("PRAGMA journal_mode = WAL")
             db.execute("PRAGMA synchronous = NORMAL")
+            db.execute(f"PRAGMA journal_size_limit = {JOURNAL_SIZE_LIMIT}")
             for statement in _SCHEMA:
                 db.execute(statement)
         except BaseException:
@@ -464,39 +480,62 @@ class FactStore:
                 self._failed(exc)
 
     def _collect(self, db: sqlite3.Connection, today: int) -> None:
-        """At most once a day: drop what was not read for ``UNUSED_DAYS``, then
-        the least recently read beyond the cap. Each step is its own short
-        transaction of at most ``COLLECT_ROWS`` rows, and the sizes are summed
-        outside any, so no other process finds the database locked for long."""
+        """Once a day, drop what was not read for ``UNUSED_DAYS`` and the store
+        files of earlier versions. Whenever the file is a tenth beyond the cap,
+        drop the least recently read rows until the pages they fill are within
+        it, which leaves a tenth of the cap to grow before the next trim. Then
+        give the free pages back to the disk. Every step is its own short
+        transaction, so no other process finds the database locked for long."""
+        swept = False
         row = db.execute("SELECT value FROM meta WHERE name = 'collected'").fetchone()
-        if row is not None and row[0] == today:
+        if row is None or row[0] != today:
+            db.execute("INSERT OR REPLACE INTO meta (name, value) VALUES ('collected', ?)", (today,))
+            self._remove_old_files()
+            while True:
+                deleted = db.execute(
+                    "DELETE FROM facts WHERE rowid IN (SELECT rowid FROM facts WHERE used < ? LIMIT ?)",
+                    (today - UNUSED_DAYS, COLLECT_ROWS),
+                ).rowcount
+                swept = swept or deleted > 0
+                if deleted < COLLECT_ROWS:
+                    break
+        page_size = _pragma(db, "page_size")
+        if not swept and _pragma(db, "page_count") * page_size <= self._max_bytes + self._max_bytes // 10:
             return
-        db.execute("INSERT OR REPLACE INTO meta (name, value) VALUES ('collected', ?)", (today,))
-        while True:
-            deleted = db.execute(
-                "DELETE FROM facts WHERE rowid IN (SELECT rowid FROM facts WHERE used < ? LIMIT ?)",
-                (today - UNUSED_DAYS, COLLECT_ROWS),
-            ).rowcount
-            if deleted < COLLECT_ROWS:
+        while (excess := (_pragma(db, "page_count") - _pragma(db, "freelist_count")) * page_size - self._max_bytes) > 0:
+            if not _delete_least_used(db, excess):
                 break
-        total = db.execute("SELECT COALESCE(SUM(LENGTH(value)), 0) FROM facts").fetchone()[0]
-        if total <= self._max_bytes:
-            return
-        doomed: list[tuple[int]] = []
-        for rowid, size in db.execute("SELECT rowid, LENGTH(value) FROM facts ORDER BY used, rowid"):
-            doomed.append((rowid,))
-            total -= size
-            if total <= self._max_bytes:
-                break
-        for start in range(0, len(doomed), COLLECT_ROWS):
-            db.execute("BEGIN IMMEDIATE")
+        _release_free_pages(db)
+
+    def _remove_old_files(self) -> None:
+        """Delete the store files of earlier versions, but only while this
+        connection holds the database exclusively: another process may still
+        use one, and deleting a log it reads would corrupt its database. Leaving
+        WAL mode takes that lock and folds the log in, and fails at once while
+        any other connection is open; then it is tried again another day."""
+        assert self.path is not None
+        for name in OLD_FILE_NAMES:
+            old = self.path.with_name(name)
+            with contextlib.suppress(OSError):
+                os.unlink(old.with_name(name + ".corrupt"))
+            files = [old.with_name(name + suffix) for suffix in ("", "-wal", "-shm", "-journal")]
+            if not old.is_file() or any(file.is_symlink() for file in files):
+                continue
             try:
-                db.executemany("DELETE FROM facts WHERE rowid = ?", doomed[start : start + COLLECT_ROWS])
-                db.execute("COMMIT")
-            except BaseException:
-                with contextlib.suppress(sqlite3.Error):
-                    db.execute("ROLLBACK")
-                raise
+                db = sqlite3.connect(f"{old.absolute().as_uri()}?mode=rw", uri=True, timeout=0, isolation_level=None)
+            except sqlite3.Error:
+                continue
+            try:
+                db.execute("PRAGMA locking_mode = EXCLUSIVE")
+                if db.execute("PRAGMA journal_mode = DELETE").fetchone() != ("delete",):
+                    continue
+                db.execute("BEGIN EXCLUSIVE")
+                for file in files:
+                    file.unlink(missing_ok=True)
+            except sqlite3.Error, OSError:
+                continue
+            finally:
+                db.close()
 
     def close(self) -> None:
         with self._lock:
@@ -520,6 +559,46 @@ class FactStore:
                 "busy": self.busy,
                 "resets": self.resets,
             }
+
+
+def _pragma(db: sqlite3.Connection, name: str) -> int:
+    return db.execute(f"PRAGMA {name}").fetchone()[0]
+
+
+def _delete_least_used(db: sqlite3.Connection, excess: int) -> int:
+    """Delete the least recently read rows whose values add up to ``excess``
+    bytes, at most ``COLLECT_ROWS`` of them, in one transaction."""
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        doomed: list[tuple[int]] = []
+        rows = db.execute("SELECT rowid, LENGTH(value) FROM facts ORDER BY used, rowid LIMIT ?", (COLLECT_ROWS,))
+        for rowid, size in rows:
+            doomed.append((rowid,))
+            excess -= size
+            if excess <= 0:
+                break
+        rows.close()
+        db.executemany("DELETE FROM facts WHERE rowid = ?", doomed)
+        db.execute("COMMIT")
+    except BaseException:
+        with contextlib.suppress(sqlite3.Error):
+            db.execute("ROLLBACK")
+        raise
+    return len(doomed)
+
+
+def _release_free_pages(db: sqlite3.Connection) -> None:
+    """Move pages from the file's end into free ones, ``VACUUM_PAGES`` per
+    transaction, then fold the log into the file, which truncates it."""
+    free = _pragma(db, "freelist_count")
+    while free:
+        # Each step of the statement frees one page; fetching runs them all.
+        db.execute(f"PRAGMA incremental_vacuum({VACUUM_PAGES})").fetchall()
+        free, before = _pragma(db, "freelist_count"), free
+        # A file created without incremental auto-vacuum frees nothing.
+        if free >= before:
+            break
+    db.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
 
 
 def _is_text(*parts: str) -> bool:

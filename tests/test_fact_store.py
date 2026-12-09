@@ -738,35 +738,285 @@ def test_rows_unread_for_thirty_days_are_dropped_once_a_day(path: Path) -> None:
     assert (store.get("x", "old"), store.get("x", "read"), store.get("x", "new")) == (None, {"a": 2}, {"a": 3})
 
 
+KB = 1024
+PAD = "p" * (100 * KB)
+
+
+def file_bytes(path: Path) -> int:
+    return sum(
+        path.with_name(path.name + suffix).stat().st_size
+        for suffix in ("", "-wal")
+        if path.with_name(path.name + suffix).exists()
+    )
+
+
+def used_bytes(path: Path) -> int:
+    db = sqlite3.connect(path)
+    try:
+        pages, free, size = (
+            db.execute(f"PRAGMA {name}").fetchone()[0] for name in ("page_count", "freelist_count", "page_size")
+        )
+    finally:
+        db.close()
+    return (pages - free) * size
+
+
+def traced(store: FactStore, statements: list[str]) -> None:
+    """Opens the store and records every statement its connection runs from then on."""
+    store.get("x", "open")
+    assert store._db is not None
+    store._db.set_trace_callback(statements.append)
+
+
 def test_beyond_the_size_cap_the_least_recently_read_rows_go_first(path: Path) -> None:
     clock = Clock()
-    store = open_store(path, clock=clock, max_bytes=2_500)
-    for i in range(4):
-        store.put("x", f"row-{i}", {"pad": "p" * 1_000})
+    store = open_store(path, clock=clock, max_bytes=350 * KB)
+    for i in range(3):
+        store.put("x", f"row-{i}", {"pad": PAD})
         store.close()
     clock.now += DAY
     assert store.get("x", "row-0") is not None
     store.close()
     clock.now += DAY
-    store.put("x", "row-4", {"pad": "p" * 1_000})
-    store.close()
+    for i in (3, 4):
+        store.put("x", f"row-{i}", {"pad": PAD})
+        store.close()
     kept = [i for i in range(5) if store.get("x", f"row-{i}") is not None]
-    assert kept == [0, 4]
+    assert kept == [0, 3, 4]
+    assert used_bytes(path) <= 350 * KB
+
+
+def test_growth_past_the_cap_within_a_day_is_trimmed_and_the_file_shrinks(path: Path) -> None:
+    """The case the daily collection missed: worktrees filling the store in one
+    day kept it growing until the next, and the file never gave space back."""
+    clock = Clock()
+    unbounded = open_store(path, clock=clock, max_bytes=10**12)
+    for i in range(30):
+        unbounded.put("x", f"row-{i}", {"pad": PAD, "i": i})
+        unbounded.flush()
+    unbounded.close()
+    before = file_bytes(path)
+    assert before > 3_000 * KB
+    capped = open_store(path, clock=clock, max_bytes=1_000 * KB)
+    sizes = []
+    for i in range(30, 60):
+        capped.put("x", f"row-{i}", {"pad": PAD, "i": i})
+        capped.flush()
+        sizes.append(path.stat().st_size)
+    capped.close()
+    after = file_bytes(path)
+    print(f"fact store file: {before} bytes before, {after} after, {max(sizes)} at most after a flush")
+    assert max(sizes) <= 1_100 * KB + len(PAD), sizes
+    assert after < before / 2
+    kept = sorted(int(content.removeprefix("row-")) for _, content in rows(path))
+    assert kept == list(range(60 - len(kept), 60)) and len(kept) >= 7
+    for i in kept:
+        assert capped.get("x", f"row-{i}") == {"pad": PAD, "i": i}
+
+
+def test_after_a_trim_small_writes_do_not_trim_again_until_the_margin_is_used(path: Path) -> None:
+    clock = Clock()
+    cap = 1_000 * KB
+    store = open_store(path, clock=clock, max_bytes=cap)
+    for i in range(15):
+        store.put("x", f"row-{i}", {"pad": PAD})
+        store.flush()
+    store.close()
+    trims = 0
+    for i in range(200):
+        process = open_store(path, clock=clock, max_bytes=cap)
+        statements: list[str] = []
+        traced(process, statements)
+        process.put("x", f"small-{i}", {"pad": "s" * 2_000})
+        process.close()
+        trims += any(statement.startswith("DELETE") for statement in statements)
+    # 200 rows of 2 KB are 400 KB, four times the margin of a tenth: a few trims, not one per process.
+    assert 1 <= trims <= 6, trims
+
+
+def test_measuring_the_size_after_a_flush_does_not_read_the_rows(path: Path) -> None:
+    def steps_of_one_flush(rows_before: int) -> int:
+        target = path.with_name(f"{rows_before}.sqlite")
+        clock = Clock()
+        store = open_store(target, clock=clock)
+        for i in range(rows_before):
+            store.put("x", f"row-{i}", {"pad": "p" * 500, "i": i})
+        store.close()
+        clock.now += DAY
+        statements: list[str] = []
+        steps = [0]
+
+        def step() -> int:
+            steps[0] += 1
+            return 0
+
+        traced(store, statements)
+        assert store._db is not None
+        store._db.set_progress_handler(step, 1)
+        store.put("x", "last", {"pad": "p" * 500})
+        store.flush()
+        assert not any("SUM(" in statement or "LENGTH(" in statement for statement in statements), statements
+        return steps[0]
+
+    small, large = steps_of_one_flush(10), steps_of_one_flush(5_000)
+    assert large < small * 1.5, (small, large)
 
 
 def test_collection_deletes_in_short_transactions(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(fact_store, "COLLECT_ROWS", 3)
+    monkeypatch.setattr(fact_store, "VACUUM_PAGES", 16)
     clock = Clock()
-    store = open_store(path, clock=clock, max_bytes=4_500)
+    store = open_store(path, clock=clock, max_bytes=300 * KB)
     for i in range(10):
-        store.put("x", f"old-{i}", {"pad": "p" * 1_000})
+        store.put("x", f"old-{i}", {"pad": "p" * (20 * KB)})
     store.close()
     clock.now += 40 * DAY
+    statements: list[str] = []
+    traced(store, statements)
     for i in range(10):
-        store.put("x", f"new-{i}", {"pad": "p" * 1_000})
+        store.put("x", f"new-{i}", {"pad": "p" * (100 * KB)})
     store.close()
-    kept = sorted(content for _, content in rows(path))
-    assert kept == ["new-6", "new-7", "new-8", "new-9"]
+    kept = sorted(int(content.removeprefix("new-")) for _, content in rows(path))
+    assert kept == list(range(10 - len(kept), 10)) and len(kept) >= 2
+    transactions: list[list[str]] = []
+    for statement in statements:
+        if statement in ("BEGIN IMMEDIATE", "BEGIN EXCLUSIVE") or statement.startswith("PRAGMA incremental_vacuum"):
+            transactions.append([])
+        if transactions:
+            transactions[-1].append(statement)
+    deletes = [sum(s.startswith("DELETE FROM facts WHERE rowid =") for s in t) for t in transactions]
+    assert max(deletes) <= 3 and sum(deletes) >= 8
+    assert sum(s.startswith("PRAGMA incremental_vacuum(16)") for s in statements) > 1
+    swept = [s for s in statements if s.startswith("DELETE FROM facts WHERE rowid IN")]
+    assert len(swept) == 4, "ten unused rows, three at a time"
+
+
+def test_a_new_store_returns_freed_pages_to_the_disk(path: Path) -> None:
+    written(path)
+    db = sqlite3.connect(path)
+    assert db.execute("PRAGMA auto_vacuum").fetchone() == (2,)
+    db.close()
+
+
+def test_an_error_while_trimming_turns_the_store_off_and_keeps_the_rows(
+    path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    written(path, {("x", f"row-{i}"): {"pad": PAD} for i in range(3)})
+
+    def broken(db: sqlite3.Connection, excess: int) -> int:
+        raise sqlite3.DatabaseError("disk I/O error")
+
+    monkeypatch.setattr(fact_store, "_delete_least_used", broken)
+    store = open_store(path, max_bytes=100 * KB)
+    store.put("x", "more", {"pad": PAD})
+    store.flush()
+    assert store.state == "off"
+    assert "disk I/O error" in (store.reason or "")
+    assert open_store(path).get("x", "row-0") == {"pad": PAD}
+
+
+TRIMMER = """
+import sys, time
+from pathlib import Path
+from stack_intel.fact_store import CodeIdentity, FactStore
+
+path, name, cap = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+store = FactStore(path, identity=CodeIdentity("code-a", {}), imported={}, python="py-a", max_bytes=cap)
+for i in range(120):
+    store.put("x", f"{name}-{i}", {"pad": "p" * 20_000, "i": i})
+    for j in range(20):
+        store.put("small", f"{name}-{i}-{j}", {"j": j})
+    store.flush()
+store.close()
+assert (store.resets, store.state) == (0, "unopened"), (store.resets, store.state, store.reason)
+"""
+
+
+def test_writers_and_a_trimming_process_share_the_file_without_long_locks(path: Path) -> None:
+    written(path)
+    procs = [
+        run_script(TRIMMER, path, "trim", 600 * KB),
+        run_script(TRIMMER, path, "a", 10**12),
+        run_script(TRIMMER, path, "b", 10**12),
+    ]
+    prober = sqlite3.connect(path, timeout=0, isolation_level=None)
+    longest, locked_since = 0.0, None
+    while any(proc.poll() is None for proc in procs):
+        try:
+            prober.execute("BEGIN IMMEDIATE")
+            prober.execute("ROLLBACK")
+        except sqlite3.OperationalError:
+            if locked_since is None:
+                locked_since = time.monotonic()
+            continue
+        if locked_since is not None:
+            longest = max(longest, time.monotonic() - locked_since)
+            locked_since = None
+    prober.close()
+    for proc in procs:
+        _, err = proc.communicate(timeout=120)
+        assert proc.returncode == 0, err
+    assert sqlite3.connect(path).execute("PRAGMA quick_check").fetchone() == ("ok",)
+    print(f"longest lock: {longest * 1000:.1f} ms")
+    assert longest < fact_store.BUSY_TIMEOUT_S, f"the write lock was held for {longest * 1000:.0f} ms"
+    assert path.stat().st_size < 4_000 * KB
+
+
+# ── Earlier store files ──────────────────────────────────────────────────
+
+
+def old_store(cache: Path) -> Path:
+    old = cache / "facts-v1.sqlite"
+    db = sqlite3.connect(old, isolation_level=None)
+    db.execute("PRAGMA journal_mode = WAL")
+    db.execute("CREATE TABLE facts (value TEXT)")
+    db.execute("INSERT INTO facts VALUES ('old')")
+    db.close()
+    (cache / "facts-v1.sqlite.corrupt").write_bytes(b"moved aside")
+    return old
+
+
+def store_files(cache: Path) -> set[str]:
+    return {entry.name for entry in cache.iterdir() if entry.name.startswith("facts-v1")}
+
+
+def test_an_old_store_file_no_process_holds_is_deleted(path: Path) -> None:
+    path.parent.mkdir(parents=True)
+    old_store(path.parent)
+    written(path)
+    assert store_files(path.parent) == set()
+
+
+HOLDER = """
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1], isolation_level=None)
+assert db.execute("SELECT value FROM facts").fetchall() == [("old",)]
+print("open", flush=True)
+sys.stdin.readline()
+assert db.execute("SELECT value FROM facts").fetchall() == [("old",)]
+db.execute("INSERT INTO facts VALUES ('still written')")
+"""
+
+
+def test_an_old_store_file_another_process_holds_is_kept_until_another_day(path: Path) -> None:
+    path.parent.mkdir(parents=True)
+    old = old_store(path.parent)
+    holder = subprocess.Popen(
+        [sys.executable, "-c", HOLDER, str(old)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    assert holder.stdout is not None and holder.stdout.readline() == "open\n"
+    clock = Clock()
+    try:
+        written(path, clock=clock)
+        assert store_files(path.parent) == {"facts-v1.sqlite", "facts-v1.sqlite-wal", "facts-v1.sqlite-shm"}
+    finally:
+        holder.communicate("\n", timeout=60)
+    assert holder.returncode == 0
+    written(path, {("x", "same day"): 1}, clock=clock)
+    assert "facts-v1.sqlite" in store_files(path.parent)
+    clock.now += DAY
+    written(path, {("x", "next day"): 1}, clock=clock)
+    assert store_files(path.parent) == set()
 
 
 # ── Where it lives ───────────────────────────────────────────────────────
