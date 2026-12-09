@@ -30,6 +30,7 @@ from collections import deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -68,6 +69,8 @@ from stack_intel.doc_commands import (
     PACKAGE_MANIFEST,
     CommandMention,
     Creations,
+    LocalPrograms,
+    ProgramWrites,
     command_mentions,
     fence_command_mentions,
 )
@@ -670,11 +673,11 @@ _HISTORY_KINDS = frozenset({"symbol", "path", "route", "command"})
 _CREATING_LEAD_RE = re.compile(r"\b(?:creat|writ|sav|add|mak|generat|touch|scaffold|copy|download|new|nam|call)")
 
 
-def _command_mentions(facts: DocFacts) -> list[tuple[CommandMention, int, str]]:
+def _command_mentions(facts: DocFacts, programs: ProgramWrites | None = None) -> list[tuple[CommandMention, int, str]]:
     """Every command mention of a doc as ``(mention, line, context)``, read in
     document order so each is told what the doc has created before it, in any
     section: a tutorial's later step runs what an earlier one made."""
-    created = Creations()
+    created = Creations(programs)
     reads: list[tuple[int, CodeSpan | Fence]] = [(span.line, span) for span in facts.code_spans]
     reads.extend((fence.line, fence) for fence in facts.fences if is_shell_fence(fence.info))
     found: list[tuple[CommandMention, int, str]] = []
@@ -850,6 +853,7 @@ class _Run:
         self._agent_names_read = False
         self.symbols = SymbolResolver(self.ctx, self.words, self.modules, self.agent_names)
         self.claims = FileClaimResolver(self.ctx, self.claimed_text, self.facts, self.remotes)
+        self.local_programs = LocalPrograms(repo.tracked, self.claimed_text)
         self.commands = CommandResolver(
             self.ctx,
             self.package_scripts,
@@ -1402,7 +1406,7 @@ class _Run:
                     self._need("symbols", doc, claim.line)
                 out.append(self.claims.claim(doc, claim, facts.external_host_at(claim.line)))
         if "commands" in checks:
-            found = _command_mentions(facts)
+            found = _command_mentions(facts, partial(self.local_programs.runners, directory=posixpath.dirname(doc)))
             drafts = (
                 self.commands.command(doc, mention, line, context) for mention, line, context in found if selected(line)
             )
