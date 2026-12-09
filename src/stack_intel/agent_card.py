@@ -15,16 +15,21 @@ the same on every run:
 A row the config cannot serve (its ``requires`` tables are missing) is not
 rendered, so a docs-only repository gets no route lines. Moving a navigation
 question to stack-intel is a change to ``PROVIDES`` and nothing else.
+
+``[agents] tools`` picks what the block and the cards name: MCP tools
+(``"mcp"``, the default), or CLI commands (``"cli"``) after a lead line that
+states the launcher once. The instructions name tools in both, since only an
+MCP client receives them.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from stack_intel.config import DEFAULT_LAUNCHER, Config
+from stack_intel.config import DEFAULT_LAUNCHER, AgentTools, Config
 from stack_intel.doc_regions import Generated, wrap
 
 Provider = Literal["stack-intel", "lsp"]
@@ -46,9 +51,6 @@ INSTRUCTIONS_MAP_CHARS = 512
 
 CARD_BUDGETS: Mapping[str, int] = {CARD_SESSION: CARD_MAX_CHARS["session"], CARD_SUBAGENT: CARD_MAX_CHARS["subagent"]}
 
-# Placeholder in a CLI command; replaced with the `[agents] launcher`.
-LAUNCHER = "{launcher}"
-
 Surface = Literal["routing", "card", "instructions"]
 _EVERYWHERE: tuple[Surface, ...] = ("routing", "card", "instructions")
 
@@ -57,9 +59,11 @@ _EVERYWHERE: tuple[Surface, ...] = ("routing", "card", "instructions")
 class Capability:
     """One question and what answers it. For a navigation row (``nav.*``) the
     question is the noun phrase the navigation lines join (``rename impact``).
-    ``tools``: the MCP tools, or CLI commands starting with ``{launcher}``, that
-    answer it when stack-intel is the provider. ``brief``: the wording of the
-    cards and the instructions. ``requires``: config tables, all needed.
+    ``tools``: the MCP tools that answer it when stack-intel is the provider;
+    none for a question only a command answers. ``commands``: the CLI commands
+    that answer it, with their main argument and without the launcher; a brief
+    text shows their first word. ``brief``: the wording of the cards and the
+    instructions. ``requires``: config tables, all needed.
     ``languages``: the languages a navigation row covers. ``surfaces``: where the
     row is shown; none for a question no tool Claude Code has can answer."""
 
@@ -67,6 +71,7 @@ class Capability:
     question: str
     brief: str
     tools: tuple[str, ...]
+    commands: tuple[str, ...] = ()
     requires: tuple[str, ...] = ()
     languages: tuple[str, ...] = ()
     surfaces: tuple[Surface, ...] = _EVERYWHERE
@@ -82,6 +87,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         "Which backend handler a frontend call hits, and orphaned routes",
         "Frontend call to handler, orphan routes",
         ("route_match", "route_unmatched"),
+        ("route-match --path <path>", "route-unmatched"),
         requires=("backend", "frontend"),
     ),
     Capability(
@@ -89,19 +95,22 @@ CAPABILITIES: tuple[Capability, ...] = (
         "Which guards a route has, and which routes a dependency guards",
         "Route guards, routes a guard covers",
         ("di_deps", "di_reverse"),
+        ("di-deps --path <path>", "di-reverse <dependency>"),
         requires=("backend",),
     ),
     Capability(
         "docs.check",
         "Whether docs and agent files still match the code",
         "Docs and agent files vs code",
-        (f"{LAUNCHER} doc-check",),
+        (),
+        ("doc-check",),
     ),
     Capability(
         "docs.impact",
         "What a change touches in docs and agent files",
         "Docs a change touches",
-        (f"{LAUNCHER} doc-impact",),
+        (),
+        ("doc-impact",),
     ),
     Capability(
         "docs.lookup",
@@ -131,11 +140,23 @@ CAPABILITIES: tuple[Capability, ...] = (
         "definitions",
         "definitions",
         ("symbol_resolve",),
+        ("symbol-resolve <name>",),
         languages=NAV_LANGUAGES,
     ),
-    Capability("nav.references", "references", "references", ("symbol_refs",), languages=NAV_LANGUAGES),
-    Capability("nav.callers", "callers", "callers", ("symbol_refs",), languages=NAV_LANGUAGES),
-    Capability("nav.rename_impact", "rename impact", "rename impact", ("symbol_refs",), languages=NAV_LANGUAGES),
+    Capability(
+        "nav.references", "references", "references", ("symbol_refs",), ("refs <name>",), languages=NAV_LANGUAGES
+    ),
+    Capability(
+        "nav.callers", "callers", "callers", ("symbol_refs",), ("refs <name> --callers",), languages=NAV_LANGUAGES
+    ),
+    Capability(
+        "nav.rename_impact",
+        "rename impact",
+        "rename impact",
+        ("symbol_refs",),
+        ("refs <name>",),
+        languages=NAV_LANGUAGES,
+    ),
     Capability("nav.rename_edits", "rename edits", "rename edits", (), languages=NAV_LANGUAGES, surfaces=()),
     Capability("nav.type", "types of expressions", "types", (), languages=NAV_LANGUAGES),
     Capability("nav.diagnostics", "errors while editing", "errors", (), languages=NAV_LANGUAGES),
@@ -176,6 +197,8 @@ _INSTRUCTIONS_CAVEATS: tuple[tuple[tuple[str, ...], str], ...] = (
     ((), "Caches refresh themselves on file and config changes."),
 )
 _SUBAGENT_LEAD = "Use stack-intel:"
+_CLI_LEAD = "stack-intel runs as `{launcher} <command>`; `--help` after a command lists its options."
+_CLI_SUBAGENT_LEAD = "Use stack-intel, as `{launcher} <command>`:"
 _SUBAGENT_REST = "Else: LSP (other languages, installed packages); known names or strings: `rg`."
 
 
@@ -188,6 +211,10 @@ def _tables(config: Config | None) -> frozenset[str]:
 
 def launcher_of(config: Config | None) -> str:
     return config.agents.launcher if config is not None and config.agents is not None else DEFAULT_LAUNCHER
+
+
+def tools_of(config: Config | None) -> AgentTools:
+    return config.agents.tools if config is not None and config.agents is not None else "mcp"
 
 
 def _provider(provides: Mapping[str, Mapping[str, Provider]], key: str, language: str) -> Provider:
@@ -203,10 +230,30 @@ def _list(items: list[str], *, last: str = "and") -> str:
     return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} {last} {items[-1]}"
 
 
-def _tools_text(tools: tuple[str, ...], launcher: str, prefix: str) -> str:
-    """CLI commands as they are typed; MCP tools after ``prefix``."""
-    spelled = [f"`{tool.replace(LAUNCHER, launcher)}`" for tool in tools]
-    return ", ".join(spelled) if LAUNCHER in tools[0] else prefix + ", ".join(spelled)
+@dataclass(frozen=True)
+class _Spelling:
+    """How a text names what answers a row: ``tools`` says MCP tools or CLI
+    commands; ``prefix`` goes before MCP tools; ``brief`` shows a command's first word."""
+
+    tools: AgentTools
+    launcher: str
+    prefix: str
+    brief: bool
+
+    def answer(self, rows: Sequence[Capability]) -> str:
+        """In MCP texts a row only a command answers shows it after the launcher;
+        CLI texts state the launcher once, in their lead line."""
+        if self.tools == "cli":
+            names = (command.split(" ", 1)[0] if self.brief else command for row in rows for command in row.commands)
+            return ", ".join(f"`{name}`" for name in dict.fromkeys(names))
+        tools = dict.fromkeys(tool for row in rows for tool in row.tools)
+        if tools:
+            return self.prefix + ", ".join(f"`{tool}`" for tool in tools)
+        return ", ".join(f"`{self.launcher} {command}`" for row in rows for command in row.commands)
+
+
+def _spelling(config: Config | None, *, prefix: str, brief: bool, tools: AgentTools | None = None) -> _Spelling:
+    return _Spelling(tools or tools_of(config), launcher_of(config), prefix, brief)
 
 
 Nav = Literal["both", "stack-intel", "lsp"]
@@ -215,15 +262,15 @@ Nav = Literal["both", "stack-intel", "lsp"]
 def _navigation(
     tables: frozenset[str],
     provides: Mapping[str, Mapping[str, Provider]],
+    spelling: _Spelling,
     *,
-    brief: bool,
-    prefix: str,
     parts: Nav = "both",
     files: bool = True,
 ) -> list[str]:
     """The navigation lines: languages that share their providers share a line.
     Each line names what stack-intel answers, then what stays with LSP; the last
     names every other language, which is LSP's. ``parts`` keeps one of the two."""
+    brief = spelling.brief
     languages = [language for language in NAV_LANGUAGES if LANGUAGE_TABLES[language] in tables]
     rows = [row for row in CAPABILITIES if row.key.startswith("nav.") and row.surfaces]
     groups: dict[tuple[Provider, ...], list[str]] = {}
@@ -246,10 +293,9 @@ def _navigation(
         sentences: list[str] = []
         if mine and parts != "lsp":
             topics = join([row.brief if brief else row.question for row in mine])
-            tools = ", ".join(f"`{tool}`" for tool in dict.fromkeys(tool for row in mine for tool in row.tools))
             scope = ", repository files" if files else ""
             where = f"({names}{scope})" if brief else f"of a {names} name in repository files"
-            sentences.append(f"{_sentence_case(topics)} {where}: {prefix}{tools}.")
+            sentences.append(f"{_sentence_case(topics)} {where}: {spelling.answer(mine)}.")
         if rest and parts != "stack-intel":
             if mine and len(groups) == 1:
                 sentences.append(f"{_sentence_case(join(rest))}: LSP.")
@@ -267,39 +313,33 @@ def _navigation(
     return lines
 
 
-def _is_cli(row: Capability) -> bool:
-    return any(LAUNCHER in tool for tool in row.tools)
-
-
 def _lines(
     config: Config | None,
     provides: Mapping[str, Mapping[str, Provider]],
     surface: Surface,
+    spelling: _Spelling,
     *,
-    brief: bool,
-    prefix: str,
-    cli: bool | None = None,
+    answered_by: Literal["tool", "command"] | None = None,
     nav: Nav = "both",
     files: bool = True,
 ) -> list[str]:
     """The ``question: answer`` lines of ``surface`` in registry order, the
     navigation lines (``nav`` says which parts) where the first navigation row
-    stands. ``cli``: only the rows answered by a command (True) or only the others (False)."""
+    stands. ``answered_by``: only the rows an MCP tool answers, or only those only a command answers."""
     tables = _tables(config)
-    launcher = launcher_of(config)
     lines: list[str] = []
     navigated = False
     for row in CAPABILITIES:
         if row.key.startswith("nav."):
-            if not navigated and cli is not True:
-                lines.extend(_navigation(tables, provides, brief=brief, prefix=prefix, parts=nav, files=files))
+            if not navigated and answered_by != "command":
+                lines.extend(_navigation(tables, provides, spelling, parts=nav, files=files))
             navigated = True
         elif (
             surface in row.surfaces
             and all(table in tables for table in row.requires)
-            and (cli is None or cli == _is_cli(row))
+            and (answered_by is None or answered_by == ("tool" if row.tools else "command"))
         ):
-            lines.append(f"{row.brief if brief else row.question}: {_tools_text(row.tools, launcher, prefix)}.")
+            lines.append(f"{row.brief if spelling.brief else row.question}: {spelling.answer([row])}.")
     return lines
 
 
@@ -312,15 +352,20 @@ def tool_names(config: Config | None, provides: Mapping[str, Mapping[str, Provid
         if row.key.startswith("nav."):
             if any(_provider(provides, row.key, language) == "stack-intel" for language in languages):
                 names.extend(row.tools)
-        elif "instructions" in row.surfaces and all(table in tables for table in row.requires) and not _is_cli(row):
+        elif "instructions" in row.surfaces and all(table in tables for table in row.requires):
             names.extend(row.tools)
     return tuple(dict.fromkeys(names))
 
 
+def _cli_lead(config: Config | None) -> list[str]:
+    """The line that states the launcher once, in a CLI text; none in an MCP text."""
+    return [_CLI_LEAD.format(launcher=launcher_of(config))] if tools_of(config) == "cli" else []
+
+
 def routing_body(config: Config | None, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES) -> str:
     """The lines of the ``agents`` region."""
-    lines = _lines(config, provides, "routing", brief=False, prefix="stack-intel ")
-    return "\n".join(["", _ROUTING_TITLE, "", *(f"- {line}" for line in (*lines, _RG)), ""])
+    lines = _lines(config, provides, "routing", _spelling(config, prefix="stack-intel ", brief=False))
+    return "\n".join(["", _ROUTING_TITLE, "", *(f"- {line}" for line in (*_cli_lead(config), *lines, _RG)), ""])
 
 
 def content_lines(text: str) -> int:
@@ -336,16 +381,18 @@ def render_routing(config: Config | None, provides: Mapping[str, Mapping[str, Pr
 def card_text(config: Config | None, form: Form, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES) -> str:
     """The text an agent reads from a card. The subagent card names what stack-intel
     answers and sends everything else to LSP and `rg` in one line."""
+    spelling = _spelling(config, prefix="", brief=True)
     if form == "session":
-        lines = [*_lines(config, provides, "card", brief=True, prefix=""), _RG_BRIEF]
+        lines = [*_cli_lead(config), *_lines(config, provides, "card", spelling), _RG_BRIEF]
         return "\n".join([_ROUTING_TITLE, "", *(f"- {line}" for line in lines), ""])
     tables = _tables(config)
     navigates = any(LANGUAGE_TABLES[language] in tables for language in NAV_LANGUAGES)
     lines = [
-        *_lines(config, provides, "card", brief=True, prefix="", nav="stack-intel", files=False),
+        *_lines(config, provides, "card", spelling, nav="stack-intel", files=False),
         _SUBAGENT_REST if navigates else _RG_BRIEF,
     ]
-    return "\n".join([_SUBAGENT_LEAD, *(f"- {line}" for line in lines)])
+    lead = _CLI_SUBAGENT_LEAD.format(launcher=launcher_of(config)) if spelling.tools == "cli" else _SUBAGENT_LEAD
+    return "\n".join([lead, *(f"- {line}" for line in lines)])
 
 
 def render_card(config: Config | None, form: Form, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES) -> str:
@@ -360,9 +407,10 @@ def render_card(config: Config | None, form: Form, provides: Mapping[str, Mappin
 
 def render_instructions(config: Config | None, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES) -> str:
     """The MCP server instructions. ``config`` None names every tool."""
-    tools = _lines(config, provides, "instructions", brief=True, prefix="", cli=False, nav="stack-intel")
-    stays = _navigation(_tables(config), provides, brief=True, prefix="", parts="lsp")
-    commands = _lines(config, provides, "instructions", brief=True, prefix="", cli=True)
+    spelling = _spelling(config, prefix="", brief=True, tools="mcp")
+    tools = _lines(config, provides, "instructions", spelling, answered_by="tool", nav="stack-intel")
+    stays = _navigation(_tables(config), provides, spelling, parts="lsp")
+    commands = _lines(config, provides, "instructions", spelling, answered_by="command")
     lines = [
         _INSTRUCTIONS_LEAD,
         *(f"- {line}" for line in tools),

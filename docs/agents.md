@@ -65,6 +65,35 @@ Commit them. `doc-check` compares each with what `doc-sync` would write and fail
 
 `stack-intel mcp` sends instructions built for the repository's config. The first 512 characters map each question to a tool by its exact name, because Codex documents that the first 512 characters of server instructions matter, and a client that defers its tools leans on the start of the instructions to decide what to search for; a tool the agent never saw named is not used. The rest says what stays with LSP and warns that an orphan marked `confirmed` is evidence, not proof: check a candidate with `rg` for strings and non-call references. Each tool's description opens with the question it answers.
 
+## Commands instead of MCP tools
+
+With `[agents] tools = "cli"` the block and both cards name commands where they name MCP tools: the same rows in the same order, each command spelled as a tool's name with dashes. The launcher is stated once, in a lead line, instead of before every command. For a repository with `[backend]`, `[frontend]` and `[docs]` the block is:
+
+```markdown
+<!-- stack-intel:begin agents -->
+
+## Which tool answers what
+
+- stack-intel runs as `stack-intel <command>`; `--help` after a command lists its options.
+- Which backend handler a frontend call hits, and orphaned routes: `route-match --path <path>`, `route-unmatched`.
+- Which guards a route has, and which routes a dependency guards: `di-deps --path <path>`, `di-reverse <dependency>`.
+- Whether docs and agent files still match the code: `doc-check`.
+- What a change touches in docs and agent files: `doc-impact`.
+- Definitions, references and callers of a Python or TypeScript name in repository files: `symbol-resolve <name>`, `refs <name>`, `refs <name> --callers`. Rename impact, types of expressions, errors while editing, every other language and installed packages: LSP.
+- LSP needs the Claude Code code-intelligence plugins for Python and TypeScript; confirm a no-references answer with `rg`.
+- A known identifier or literal: `rg` with a path.
+
+<!-- stack-intel:end agents -->
+```
+
+The block shows each command with its main argument, since a command has no schema and an agent that has to guess one pays for a `--help` call. The cards show the command names only, after the same lead; the subagent card's lead is ``Use stack-intel, as `<launcher> <command>`:``. The MCP instructions do not change: only an MCP client receives them, and it has the tools. The default, `"mcp"`, writes the texts above, and no value writes both forms, which would not fit the budgets.
+
+**When to choose it.** When an agent reads `AGENTS.md` without the MCP server: another harness, a subagent, or a CI job. Every agent with a shell can run a command, so a repository whose agents use both transports picks `"cli"`. The texts are the same on every machine, so the choice is the repository's, not each client's.
+
+**What a call costs.** A command is a new process: it reads the config and, for a route or DI question, builds the route or DI model anew on each run (about 1.5 s on a FastAPI and React repository of about 1,700 tracked files, [measured](#claude-code-hooks) for the route-context hook), where a running server answers from memory in milliseconds after its first call. A command also runs the version the launcher pins, while a server keeps the code it started with until it restarts.
+
+**The launcher** should work from any directory an agent may `cd` to, since the agent runs it from wherever it is: a command on `PATH` or `uv run --project <dir> --frozen stack-intel` does, a path relative to the repository root does not. A harness that asks before shell commands needs an allow rule for the launcher, or every call waits for a person to approve it.
+
 ## Navigation
 
 stack-intel answers definitions of a Python or TypeScript name in repository files (`symbol_resolve`), and its references and callers (`symbol_refs`; see [Navigation](analysis.md#navigation)). The type at a position and errors while editing are LSP's, for every language; so are rename impact of a Python or TypeScript name (until a real rename has been checked against the `symbol_refs` list, and for Python until it tells an override from an unrelated method of the same name), everything in a language other than Python and TypeScript, and a definition inside an installed package. The texts do not route rename edits: Claude Code's LSP tool has none, so an agent renames by editing and checks the old name with `rg`. Which provider answers which question is one table in the registry (`PROVIDES`): moving a question changes the generated lines and nothing else. The block tells the agent to install the Claude Code code-intelligence plugins for the languages the config has, and to confirm a no-references answer with `rg`.
@@ -317,4 +346,4 @@ jobs:
 
 ## Sizes
 
-The budgets above are tested in characters for every config shape (docs only, backend only, frontend only, both), for the launchers `stack-intel` and `uv run stack-intel`, and for each state of the provider table: navigation as it is today, references, callers and rename impact moved to stack-intel for Python, and moved for both languages. In every state the subagent card stays within 500 characters and every tool name stays within the first 512 characters of the instructions. The subagent card is the tightest: it lists only what stack-intel answers and sends everything else to LSP and `rg` in one line. A launcher much longer than `uv run stack-intel` grows the texts; `doc-sync` writes them anyway and warns on standard error when one goes over its budget.
+The budgets above are tested in characters for every config shape (docs only, backend only, frontend only, both), for the launchers `stack-intel` and `uv run stack-intel`, and for each state of the provider table: navigation as it is today, references, callers and rename impact moved to stack-intel for Python, and moved for both languages. In every state the subagent card stays within 500 characters and every tool name stays within the first 512 characters of the instructions. With `tools = "cli"` the block and the cards are tested in every state with those launchers, and with the launcher `uv run --project tools/stack-intel --frozen stack-intel` in every shape and in three states of the table (no reference question at stack-intel; today's; references, callers and rename impact moved for both languages): the block stays within 1,031 characters and 11 lines, the session card within 600 and the subagent card within 494. With them moved for Python alone, a full config's CLI block leaves room for a launcher of 19 characters. The subagent card is the tightest: it lists only what stack-intel answers and sends everything else to LSP and `rg` in one line. A launcher much longer than `uv run stack-intel` grows the texts; `doc-sync` writes them anyway and warns on standard error when one goes over its budget.

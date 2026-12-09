@@ -24,7 +24,7 @@ from mcp_fixtures import write
 from oracle_group import outlived
 from test_runtime_check import LEFTOVERS, assert_left_nothing
 
-from stack_intel import capture, cli, library_capture, runner, ts_bridge, verify
+from stack_intel import capture, cli, library_capture, runner, tool_answers, ts_bridge, verify
 from stack_intel import server as mcp_server
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile
@@ -842,7 +842,7 @@ def test_reading_the_capture_file_never_starts_the_interpreter(marker_repo: Path
 @pytest.mark.skipif(os.name == "nt", reason="the marker interpreter is a shell script")
 def test_no_mcp_tool_starts_the_interpreter(marker_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runtime = AnalysisRuntime(marker_repo, ConfigFile.locate(marker_repo), [])
-    monkeypatch.setattr(mcp_server, "runtime", runtime)
+    monkeypatch.setattr(tool_answers, "runtime", runtime)
     assert "Route matching summary:" in mcp_server.route_match()
     assert mcp_server.route_match(path="/api/items")
     assert mcp_server.di_deps(path="/api/items")

@@ -31,7 +31,7 @@ from mcp_fixtures import (
     write,
 )
 
-from stack_intel import nav, presenters, problems
+from stack_intel import nav, presenters, problems, tool_answers
 from stack_intel import server as mcp_server
 
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
@@ -53,7 +53,7 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     repo = make_repo(tmp_path / "repo")
     doc_lookup_repo(repo)
     write(repo / "docs" / "many.md", "# Many\n\n" + "".join(f"`Holder` appears here ({i}).\n" for i in range(150)))
-    monkeypatch.setattr(mcp_server, "runtime", make_runtime(repo, fakes))
+    monkeypatch.setattr(tool_answers, "runtime", make_runtime(repo, fakes))
     fakes.py_symbols = list(DOC_LOOKUP_SYMBOLS)
     return SimpleNamespace(fakes=fakes, repo=repo)
 
@@ -136,7 +136,7 @@ def test_the_budgets_and_default_limits_are_the_documented_ones() -> None:
         "doc_refs": 5_000,
         "status": 3_000,
     }
-    assert dict(mcp_server.DEFAULT_LIMITS) == {
+    assert dict(tool_answers.DEFAULT_LIMITS) == {
         "route_match": 50,
         "route_unmatched": 50,
         "di_deps": 50,
@@ -293,7 +293,7 @@ def test_a_limit_equal_to_the_default_is_explicit_and_gets_every_row_it_asks_for
 ) -> None:
     fill, call = REPLIES[tool]
     fill(server)
-    asked = int(mcp_server.DEFAULT_LIMITS[tool])
+    asked = int(tool_answers.DEFAULT_LIMITS[tool])
     rows = {"route_match": "matches", "di_deps": "matches", "jsx_usage": "usages", "symbol_resolve": "candidates"}[tool]
     assert len(j(call(limit=asked, output_format="json"))[rows]) == asked
     explicit = call(limit=asked)

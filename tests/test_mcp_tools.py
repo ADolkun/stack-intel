@@ -51,7 +51,7 @@ from mcp_fixtures import (
     write_config,
 )
 
-from stack_intel import analysis_runtime, library_capture, loaded_code, presenters, problems, ts_bridge
+from stack_intel import analysis_runtime, library_capture, loaded_code, presenters, problems, tool_answers, ts_bridge
 from stack_intel import server as mcp_server
 from stack_intel.config import ConfigFile
 from stack_intel.doc_rules import FrontendPage, PageSet
@@ -72,7 +72,7 @@ def _server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **runtime_kwargs) -
     fakes = FakeAnalyzers()
     repo = make_repo(tmp_path / "repo")
     rt = make_runtime(repo, fakes, **runtime_kwargs)
-    monkeypatch.setattr(mcp_server, "runtime", rt)
+    monkeypatch.setattr(tool_answers, "runtime", rt)
     return SimpleNamespace(fakes=fakes, repo=repo, rt=rt)
 
 
@@ -94,16 +94,16 @@ def _raise_unexpected(*_args: object, **_kwargs: object) -> NoReturn:
 
 def test_configure_watches_the_package_and_the_pin_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = make_repo(tmp_path / "repo")
-    monkeypatch.setattr(mcp_server, "runtime", None)
+    monkeypatch.setattr(tool_answers, "runtime", None)
     rt = mcp_server.configure(repo, ConfigFile.locate(repo), prefix=tmp_path / "env")
-    assert mcp_server.runtime is rt
+    assert tool_answers.runtime is rt
     assert rt.code_watch.modules == tuple(analysis_runtime.watched_files())
     assert rt.code_watch.pins == (repo / ".stack-intel" / "requirements.txt",)
     assert rt.config().require_backend().package == "service_backend"
 
 
 def test_a_server_without_a_repository_says_how_to_start_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mcp_server, "runtime", None)
+    monkeypatch.setattr(tool_answers, "runtime", None)
     with pytest.raises(RuntimeError, match="stack-intel mcp"):
         mcp_server.status()
 
@@ -477,7 +477,7 @@ def test_analysis_failures_return_analysis_failed_with_the_stale_banner(
 
 
 def test_unexpected_exceptions_are_internal_errors_naming_the_tool(server: SimpleNamespace, monkeypatch) -> None:
-    monkeypatch.setattr(mcp_server.queries, "di_deps", _raise_unexpected)
+    monkeypatch.setattr(tool_answers.queries, "di_deps", _raise_unexpected)
     payload = j(mcp_server.di_deps(output_format="json"))
     assert payload["error"] == "internal_error"
     assert payload["tool"] == "di_deps"
@@ -847,10 +847,10 @@ def test_path_match_ignores_param_names_in_every_mode(server: SimpleNamespace) -
         assert (
             j(mcp_server.route_match(path="/articles/{id}", match=match, output_format="json"))["match_count"] == 1
         ), match
-    assert mcp_server.queries.path_matches("/{id}", "/articles/{article_id}", match="suffix")
-    assert mcp_server.queries.path_matches("{id}", "/articles/{article_id}", match="contains")
-    assert mcp_server.queries.path_matches("{article_id}", "/articles/{article_id}", match="contains")
-    assert not mcp_server.queries.path_matches("/articles/{id}/x", "/articles/{article_id}", match="contains")
+    assert tool_answers.queries.path_matches("/{id}", "/articles/{article_id}", match="suffix")
+    assert tool_answers.queries.path_matches("{id}", "/articles/{article_id}", match="contains")
+    assert tool_answers.queries.path_matches("{article_id}", "/articles/{article_id}", match="contains")
+    assert not tool_answers.queries.path_matches("/articles/{id}/x", "/articles/{article_id}", match="contains")
 
 
 def test_route_match_summary_splits_routes_and_calls_and_marks_possible(server: SimpleNamespace) -> None:
@@ -997,9 +997,9 @@ def test_symbol_kind_argument_is_every_symbol_kind_plus_none(server: SimpleNames
     unknown kind is answered with the full list."""
     from stack_intel import symbol_resolve
 
-    assert mcp_server._SYMBOL_KINDS == (*symbol_resolve.SYMBOL_KINDS, "none")
+    assert tool_answers._SYMBOL_KINDS == (*symbol_resolve.SYMBOL_KINDS, "none")
     payload = j(mcp_server.symbol_resolve("X", kind=cast(Any, "struct"), output_format="json"))
-    assert payload["allowed"] == list(mcp_server._SYMBOL_KINDS)
+    assert payload["allowed"] == list(tool_answers._SYMBOL_KINDS)
 
 
 def test_symbol_resolve_surfaces_file_problems(server: SimpleNamespace) -> None:
@@ -1370,7 +1370,7 @@ def test_a_real_helper_crash_carries_its_problem_code_on_every_symbol_side(
     hermetic_git(monkeypatch, tmp_path / "home")
     repo = make_repo(git_init(tmp_path / "repo"))
     rt = analysis_runtime.AnalysisRuntime(repo, ConfigFile.locate(repo), [])
-    monkeypatch.setattr(mcp_server, "runtime", rt)
+    monkeypatch.setattr(tool_answers, "runtime", rt)
 
     frontend = j(mcp_server.symbol_resolve("Page", side="frontend", output_format="json"))
     assert (frontend["error"], frontend["problem"]) == ("frontend_unavailable", "helper_failed")
@@ -1454,7 +1454,7 @@ def test_a_nul_in_root_is_an_invalid_root(server: SimpleNamespace) -> None:
 
 
 def test_internal_errors_name_the_frame_that_raised(server: SimpleNamespace, monkeypatch, caplog) -> None:
-    monkeypatch.setattr(mcp_server.queries, "di_deps", _raise_unexpected)
+    monkeypatch.setattr(tool_answers.queries, "di_deps", _raise_unexpected)
     with caplog.at_level("ERROR", logger="server"):
         payload = j(mcp_server.di_deps(output_format="json"))
     assert "failed unexpectedly at test_mcp_tools.py:" in payload["message"]
@@ -1695,7 +1695,7 @@ def _orphan_server(
     rt = analysis_runtime.AnalysisRuntime(
         root, ConfigFile.locate(root), [], clock=lambda: 10**19, find_toolchain=lambda _root: toolchain
     )
-    monkeypatch.setattr(mcp_server, "runtime", rt)
+    monkeypatch.setattr(tool_answers, "runtime", rt)
 
 
 _CALLS_ITEMS = 'import { apiJson } from "./api";\nexport const items = () => apiJson("/items");\n'
@@ -2197,7 +2197,7 @@ def test_doc_refs_a_missing_config_is_an_analysis_failure(docs: SimpleNamespace)
 
 
 def test_doc_refs_internal_errors_name_the_tool_and_frame(docs: SimpleNamespace, monkeypatch, caplog) -> None:
-    monkeypatch.setattr(mcp_server.doc_queries, "doc_refs_lookup", _raise_unexpected)
+    monkeypatch.setattr(tool_answers.doc_queries, "doc_refs_lookup", _raise_unexpected)
     with caplog.at_level("ERROR", logger="server"):
         payload = j(mcp_server.doc_refs(doc="docs/a.md", output_format="json"))
     assert (payload["error"], payload["tool"]) == ("internal_error", "doc_refs")
@@ -2460,7 +2460,7 @@ def test_the_server_never_provisions_typescript_without_a_frontend(
     repo = make_repo(git_init(tmp_path / "repo"))
     write_config(repo, CONFIGS[config], 2000)
     write(repo / "docs" / "a.md", "# A\n\nSee `Page` and `GET /api/x`.\n", 2000)
-    monkeypatch.setattr(mcp_server, "runtime", None)
+    monkeypatch.setattr(tool_answers, "runtime", None)
     mcp_server.configure(repo, ConfigFile.locate(repo), prefix=tmp_path / "env")
     assert j(mcp_server.status(output_format="json"))["toolchain"]["state"] == "not_configured"
     assert "error" not in j(mcp_server.doc_refs(doc="docs/a.md", output_format="json"))

@@ -39,6 +39,7 @@ from stack_intel import (
     presenters,
     provision,
     queries,
+    tool_answers,
     ts_bridge,
 )
 from stack_intel import server as mcp_server
@@ -2601,7 +2602,7 @@ def test_sites_past_the_cap_are_not_checked(fresh: Callable[..., Path], monkeypa
 def test_the_tool_and_the_command_answer_for_typescript(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(mcp_server, "runtime", AnalysisRuntime(repo, ConfigFile.locate(repo), []))
+    monkeypatch.setattr(tool_answers, "runtime", AnalysisRuntime(repo, ConfigFile.locate(repo), []))
     text = mcp_server.symbol_refs("accounts.list")
     assert text.startswith("accounts.list  web/src/lib/api.ts:4\n") and "11 references in 6 files" in text
     payload = json.loads(mcp_server.symbol_refs("PageHeader", view="callers", output_format="json"))
