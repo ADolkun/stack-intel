@@ -341,8 +341,8 @@ Reports the FastAPI version `backend.lock` locks and the include model it gives 
 `complete` counts only the configured analyzers, and is `null` when none is configured. The toolchain state is `ok`, `unavailable` (the probe found a problem), `helper_failed` (the probe is fine, but the last TypeScript helper run in some mode crashed) or `not_configured` (no `[frontend]`: nothing needs the toolchain, so it is never probed or installed). `helper_failures` maps each helper mode whose last run crashed (`facts`, `routes`) to its problem; an entry clears when a run in that mode succeeds. The probe itself never runs the helper:
 
 ```
-Frontend toolchain: node 26.13.0 (/usr/local/bin/node, from PATH), typescript 7.1.0-beta (~/.cache/stack-intel/ts/<digest>/node_modules/typescript): ok
-Frontend toolchain: bun 1.4.5 (/usr/local/bin/bun, from PATH; node not found), typescript 7.1.0-beta (~/.cache/stack-intel/ts/<digest>/node_modules/typescript): ok
+Frontend toolchain: node 26.13.0 (/usr/local/bin/node, from PATH), typescript 7.1.1-rc (~/.cache/stack-intel/ts/<digest>/node_modules/typescript): ok
+Frontend toolchain: bun 1.4.5 (/usr/local/bin/bun, from PATH; node not found), typescript 7.1.1-rc (~/.cache/stack-intel/ts/<digest>/node_modules/typescript): ok
 Frontend toolchain: unavailable: …/node_modules/typescript/package.json not found. Fix: run "stack-intel setup" (or set STACK_INTEL_TYPESCRIPT_DIR to a typescript package directory). DI tools are unaffected; JSX usage, frontend symbols and route matching need it.
 ```
 

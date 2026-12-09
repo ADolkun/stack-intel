@@ -479,7 +479,7 @@ def _typescript_package(
 
 
 def _major_minor(version: str) -> tuple[int, int] | None:
-    """``(7, 1)`` for ``7.1.0-beta``; None for a version that does not start with two numbers."""
+    """``(7, 1)`` for ``7.1.1-rc``; None for a version that does not start with two numbers."""
     match = re.match(r"(\d+)\.(\d+)", version)
     return (int(match.group(1)), int(match.group(2))) if match else None
 

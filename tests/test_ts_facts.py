@@ -36,9 +36,9 @@ def _toolchain(runtime_version: str = "24.0.0", available: bool = True) -> ts_br
         runtime_version=runtime_version,
         runtime_source="path" if available else None,
         typescript_dir=Path("/ts"),
-        typescript_version="7.1.0-beta",
+        typescript_version="7.1.1-rc",
         typescript_source="env",
-        lockfile_typescript_version="7.1.0-beta",
+        lockfile_typescript_version="7.1.1-rc",
         problem=problem,
         warnings=(),
     )
@@ -78,7 +78,7 @@ class FakeHelper:
         return {
             "protocol": 1,
             "mode": "facts",
-            "typescript_version": "7.1.0-beta",
+            "typescript_version": "7.1.1-rc",
             "facts_schema": self.schema,
             "files": [self.entry(path) for path in request["files"]],
         }

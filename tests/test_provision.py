@@ -151,13 +151,13 @@ def test_a_typescript_a_checkout_planted_in_the_cache_directory_is_not_run(tmp_p
     repo.mkdir()
     env = {ts_bridge.CACHE_ENV: str(repo / ".cache")}
     planted = ts_bridge.install_dir(env) / "node_modules" / "typescript"
-    write(planted / "package.json", json.dumps({"name": "typescript", "version": "7.1.0-beta"}))
+    write(planted / "package.json", json.dumps({"name": "typescript", "version": "7.1.1-rc"}))
     found = ts_bridge.find_toolchain(repo, env=env, which=which, run=FakeInstaller())
     assert not found.available and found.typescript_dir is None
     assert found.problem is not None and found.problem.code == "cache_dir_inside_repository"
 
     elsewhere = tmp_path / "elsewhere" / "typescript"
-    write(elsewhere / "package.json", json.dumps({"name": "typescript", "version": "7.1.0-beta"}))
+    write(elsewhere / "package.json", json.dumps({"name": "typescript", "version": "7.1.1-rc"}))
     chosen = ts_bridge.find_toolchain(
         repo, env={**env, ts_bridge.TS_DIR_ENV: str(elsewhere)}, which=which, run=FakeInstaller()
     )

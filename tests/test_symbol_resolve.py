@@ -1313,7 +1313,7 @@ def test_both_sides_keep_the_backend_when_the_helper_fails(tmp_path: Path) -> No
     _write_tree(tmp_path / "backend", PY_FIXTURES)
     _write_tree(tmp_path / "frontend", {"a.ts": "export const Appointment = 1;\n"})
     toolchain = ts_bridge.Toolchain(
-        "/node", "node", "24.0.0", "path", Path("/ts"), "7.1.0-beta", "env", "7.1.0-beta", None, ()
+        "/node", "node", "24.0.0", "path", Path("/ts"), "7.1.1-rc", "env", "7.1.1-rc", None, ()
     )
 
     def crashed(*_args, **_kwargs):
@@ -1353,7 +1353,7 @@ def test_a_checkout_without_frontend_reports_frontend_not_found(typescript_toolc
 def test_resolve_typescript_extract_failures_are_diagnostics(tmp_path: Path) -> None:
     """A file the helper could not analyze is a named diagnostic; others still resolve."""
     toolchain = ts_bridge.Toolchain(
-        "/node", "node", "24.0.0", "path", Path("/ts"), "7.1.0-beta", "env", "7.1.0-beta", None, ()
+        "/node", "node", "24.0.0", "path", Path("/ts"), "7.1.1-rc", "env", "7.1.1-rc", None, ()
     )
 
     def helper(toolchain, mode, request, *, timeout_s):

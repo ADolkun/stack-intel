@@ -520,7 +520,7 @@ def test_a_vanished_or_replaced_node_is_rediscovered(
     the next helper call without a TypeScript change."""
     write(
         repo / TS_DIR / "package.json",
-        '{"name": "typescript", "version": "7.1.0-beta"}\n',
+        '{"name": "typescript", "version": "7.1.1-rc"}\n',
     )
     first, second = tmp_path / "bin-a", tmp_path / "bin-b"
     monkeypatch.delenv(ts_bridge.NODE_ENV, raising=False)
@@ -752,9 +752,9 @@ def test_status_toolchain_block(repo: Path, fakes: FakeAnalyzers) -> None:
     assert block["runtime"] == {"kind": "node", "path": "/usr/bin/node", "version": "24.21.0", "source": "path"}
     assert block["typescript"] == {
         "dir": "ts-cache/node_modules/typescript",
-        "version": "7.1.0-beta",
+        "version": "7.1.1-rc",
         "source": "helper",
-        "lockfile_version": "7.1.0-beta",
+        "lockfile_version": "7.1.1-rc",
         "installer": None,
     }
     assert block["facts_cache"] is None, "the probe never runs the helper"
@@ -1522,7 +1522,7 @@ def test_an_unusable_toolchain_without_a_problem_names_the_missing_part(repo: Pa
         runtime_version=None,
         runtime_source=None,
         typescript_dir=repo / "ts",
-        typescript_version="7.1.0-beta",
+        typescript_version="7.1.1-rc",
         typescript_source="env",
         lockfile_typescript_version=None,
         problem=None,

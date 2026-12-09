@@ -136,7 +136,7 @@ const stdinWriteErrors = new WeakSet();
 
 // How often an open compiler is sent a `ping`, which it answers beside whatever else it is doing.
 //
-// Workaround for golang/go#81759. The compiler in TypeScript 7.1.0-beta is built with Go 1.27, and
+// Workaround for golang/go#81759. The compiler in TypeScript 7.1.1-rc is built with Go 1.27.4, and
 // since 1.26 a garbage collection that starts while a thread enters a blocking read can miss that
 // thread: it then waits for the read to return, with every other thread of the compiler stopped,
 // until the runtime's monitor wakes, up to 60 s later. The compiler's read of its stdin is such a
