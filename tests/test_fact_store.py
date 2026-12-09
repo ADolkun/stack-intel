@@ -626,6 +626,50 @@ def test_a_database_that_stays_locked_on_open_is_not_used_by_the_process(path: P
     assert open_store(path).get("x", CONTENT) == {"a": 1}
 
 
+def test_a_flush_asked_for_while_waiting_after_a_busy_open_writes_the_rows(path: Path) -> None:
+    """A short process, such as a hook, that found the database busy on its
+    first open still writes its rows at exit, without waiting out the pause."""
+    written(path)
+    now = Clock(1_000.0)
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("PRAGMA locking_mode = EXCLUSIVE")
+    holder.execute("BEGIN EXCLUSIVE")
+    store = open_store(path, monotonic=now)
+    try:
+        store.put("x", "early", {"i": 0})
+        assert (store.busy, store.written, store.state) == (1, 0, "unopened")
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    store.put("x", "late", {"i": 1})
+    assert (store.written, store.state) == (0, "unopened"), "a queued row does not open the database during the pause"
+    store.close()
+    assert store.written == 2
+    assert open_store(path).get("x", "late") == {"i": 1}
+
+
+def test_flushes_asked_for_during_the_pause_do_not_turn_the_store_off(path: Path) -> None:
+    """A process that flushes in a loop tries an open each time while the lock
+    is held, and none of those tries counts toward ``MAX_BUSY_OPENS``."""
+    written(path)
+    now = Clock(1_000.0)
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("PRAGMA locking_mode = EXCLUSIVE")
+    holder.execute("BEGIN EXCLUSIVE")
+    store = open_store(path, monotonic=now)
+    try:
+        store.put("x", "queued", {"i": 0})
+        for _ in range(3 * fact_store.MAX_BUSY_OPENS):
+            store.flush()
+        assert (store.busy, store.written, store.state) == (1 + 3 * fact_store.MAX_BUSY_OPENS, 0, "unopened")
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    store.flush()
+    assert (store.written, store.state) == (1, "ok")
+    assert open_store(path).get("x", "queued") == {"i": 0}
+
+
 # ── Damage ───────────────────────────────────────────────────────────────
 
 
