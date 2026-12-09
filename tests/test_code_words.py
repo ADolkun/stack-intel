@@ -198,6 +198,10 @@ def test_non_python_bytes_tolerate_undecodable_bytes() -> None:
         ("lib/x.cc", True),
         ("lib/x.cpp", True),
         ("lib/x.hpp", True),
+        ("lib/x.hh", True),
+        ("lib/x.hxx", True),
+        ("lib/x.cxx", True),
+        ("lib/x.inl", True),
         ("backend/Dockerfile", True),
         ("frontend/Dockerfile.dev", True),
         (".env.example", True),
@@ -240,8 +244,10 @@ def test_c_words_drop_comments_and_keep_literals() -> None:
             "stop_reading",
         } <= words.words
         assert not {"removed_helper", "old_call"} & words.words
-    # A comment that never closes stays code: the words may be more, never fewer.
-    assert {"kept", "tail"} <= code_words("src/a.c", "int kept; /* tail")[0].words
+    # A comment or raw string that never closes runs to the end of the file, as a compiler reads it.
+    words = code_words("src/a.c", "int kept; /* tail\nint more;")[0].words
+    assert "kept" in words and not {"tail", "more"} & words
+    assert {"kept", "tail"} <= code_words("src/a.cxx", 'int kept; auto s = R"(tail')[0].words
 
 
 def test_c_words_have_their_own_fact_rows() -> None:
@@ -258,6 +264,17 @@ def test_c_comments_are_removed_in_linear_time() -> None:
         return "".join(f'int f{i}(void) {{ return g("a // b", \'"\'); }} /* c{i} */ // d{i}\n' for i in range(n))
 
     scaling_check.assert_scales_linearly(make, lambda text: code_words("src/big.c", text), 4000)
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize("stray", ["/*", 'R"('])
+def test_unterminated_c_comments_and_raw_strings_are_read_in_linear_time(stray: str) -> None:
+    import scaling_check
+
+    def make(n: int) -> str:
+        return f"int x{n};\n" + f"{stray} y\n" * n
+
+    scaling_check.assert_scales_linearly(make, lambda text: code_words("src/bad.cpp", text), 10000)
 
 
 def test_bun_lockfiles_are_lockfiles() -> None:

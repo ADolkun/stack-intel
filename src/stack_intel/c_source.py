@@ -7,21 +7,21 @@ as they do for Python, Rust and Go: ``#include "scandir.h"`` names
 ``scandir``. A string or character literal ends at its line, so a quote the
 expression cannot pair (a C++14 digit separator, an apostrophe in an
 ``#error``) leaves the rest of the file as code. An unterminated block
-comment is kept as code too: the words may then be more than the file uses,
-never fewer.
+comment or raw string runs to the end of the file, as a compiler reads it,
+so no stray ``/*`` makes the scan start over.
 """
 
 from __future__ import annotations
 
 import re
 
-C_SUFFIXES: tuple[str, ...] = (".c", ".h", ".cc", ".cpp", ".hpp")
+C_SUFFIXES: tuple[str, ...] = (".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx", ".inl")
 
 _COMMENT_OR_LITERAL = re.compile(
     r"""
       (?P<line>//(?:[^\n\\]|\\.)*)
-    | (?P<block>/\*.*?\*/)
-    | (?<!\w)(?:u8|[uUL])?R"(?P<delim>[^()\\\s"]{0,16})\(.*?\)(?P=delim)"
+    | (?P<block>/\*.*?(?:\*/|\Z))
+    | (?<!\w)(?:u8|[uUL])?R"(?P<delim>[^()\\\s"]{0,16})\(.*?(?:\)(?P=delim)"|\Z)
     | "(?:[^"\\\n]|\\.)*"
     | '(?:[^'\\\n]|\\.)*'
     """,
