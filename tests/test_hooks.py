@@ -96,6 +96,14 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return Path(_git(root, "rev-parse", "--show-toplevel"))
 
 
+# A run's own alarm ends it `ceil(GIVE_UP_S) + 2` s after the fork, too close to the deadline for a wall-clock
+# bound to tell the two apart on a loaded runner. Pushed `ALARM_PUSHED_S` later, the alarm is out of reach of
+# `LATE_S`, so a run that only the alarm ends fails the bound by seconds rather than by scheduling noise.
+ALARM_PUSHED_S = 10
+PUSH_ALARM = f"import signal; alarm = signal.alarm; signal.alarm = lambda s: alarm(s + {ALARM_PUSHED_S}); "
+LATE_S = 3.0
+
+
 def _payload(repo: Path, event: str, **fields: Any) -> dict[str, Any]:
     return {"session_id": "s1", "cwd": str(repo), "hook_event_name": event, **fields}
 
@@ -422,9 +430,10 @@ def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(re
     fake.chmod(0o755)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
     event = "session-start"
+    run = f"{PUSH_ALARM}import sys; from stack_intel import cli; sys.argv[1:] = ['hook', '{event}']; cli.entry()"
     # As the documented command runs it: its `exit 0` hides the SIGKILL the run ends with.
     proc = subprocess.run(
-        ["sh", "-c", f'"{sys.executable}" -m stack_intel.cli hook {event}; exit 0'],
+        ["sh", "-c", f'"{sys.executable}" -c "{run}"; exit 0'],
         input=json.dumps(_payload(repo, "SessionStart")).encode(),
         capture_output=True,
         env=env,
@@ -432,11 +441,10 @@ def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(re
         check=False,
     )
     # Counted from the fake git's start, which comes after the deadline's, so the interpreter's start-up on a
-    # slow runner is not in it. The slack must stay under the run's own alarm, `ceil(GIVE_UP_S) + 2` s after the
-    # fork: a run that only the alarm ends would otherwise pass this bound.
+    # slow runner is not in it.
     since_git_started = time.time() - pids.stat().st_mtime
     assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
-    assert since_git_started < hooks.GIVE_UP_S[event] + hooks.GRACE_S + 1.0
+    assert since_git_started < hooks.GIVE_UP_S[event] + hooks.GRACE_S + LATE_S
     started_pids = [int(line) for line in pids.read_text(encoding="utf-8").split()]
     assert len(started_pids) >= 2
     time.sleep(1.0)
@@ -554,7 +562,7 @@ def test_a_hook_stuck_in_one_call_that_holds_the_gil_is_ended_silently(repo: Pat
     # A backtracking regex holds the GIL for its whole match, so no thread of the run could end it.
     began = tmp_path / "began"
     stuck = (
-        "import re, sys; from stack_intel import cli, hooks; "
+        f"{PUSH_ALARM}import re, sys; from stack_intel import cli, hooks; "
         f"hooks.respond = lambda *a, **k: (open({str(began)!r}, 'w').close(), re.match('(a*)*b', 'a' * 40)); "
         "sys.exit(cli.main(['hook', 'session-start']))"
     )
@@ -566,9 +574,8 @@ def test_a_hook_stuck_in_one_call_that_holds_the_gil_is_ended_silently(repo: Pat
         check=False,
     )
     assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
-    # Counted from the start of the stuck call, so the interpreter's start-up is not in it. The run's own
-    # alarm would end it 2 s after the deadline, which this bound excludes.
-    assert time.time() - began.stat().st_mtime < hooks.GIVE_UP_S["session-start"] + hooks.GRACE_S + 0.5
+    # Counted from the start of the stuck call, so the interpreter's start-up is not in it.
+    assert time.time() - began.stat().st_mtime < hooks.GIVE_UP_S["session-start"] + hooks.GRACE_S + LATE_S
 
 
 def _gone(pid: int) -> bool:
@@ -1035,7 +1042,10 @@ def test_a_git_hung_in_the_worker_of_the_worktree_listing_ends_with_the_group(
     )
     fake.chmod(0o755)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
-    shorter = "from stack_intel import cli, hooks; hooks.GIVE_UP_S['session-start'] = 1.0; cli.main(['hook', 'session-start'])"
+    shorter = (
+        f"{PUSH_ALARM}from stack_intel import cli, hooks; "
+        "hooks.GIVE_UP_S['session-start'] = 1.0; cli.main(['hook', 'session-start'])"
+    )
     guard = subprocess.Popen(
         ["sh", "-c", f'"{sys.executable}" -c "{shorter}"; exit 0'],
         stdin=subprocess.PIPE,
@@ -1058,7 +1068,7 @@ def test_a_git_hung_in_the_worker_of_the_worktree_listing_ends_with_the_group(
     out, err = guard.stdout.read(), guard.stderr.read()
     assert guard.wait(timeout=15) == (0 if how == "deadline" else -signal.SIGTERM)
     assert (out, err) == (b"", b"")
-    assert time.monotonic() - began < (hooks.GRACE_S + 1.0 if how == "SIGTERM" else 1.0 + hooks.GRACE_S + 1.0)
+    assert time.monotonic() - began < (0.0 if how == "SIGTERM" else 1.0) + hooks.GRACE_S + LATE_S
     started = [int(pid) for pid in pids.read_text(encoding="utf-8").split()]
     deadline = time.monotonic() + 1.5
     while not all(_gone(pid) for pid in started) and time.monotonic() < deadline:
