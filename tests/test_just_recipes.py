@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import textwrap
 from collections.abc import Mapping
+from typing import SupportsIndex
 
 import pytest
 
@@ -13,6 +14,7 @@ from stack_intel.just_recipes import (
     JustFile,
     JustProject,
     Unsettled,
+    _Lexer,
     just_file_from_bytes,
     ordered_recipes,
     recipes,
@@ -356,17 +358,38 @@ def test_random_bytes_never_stop_the_reader() -> None:
         assert isinstance(found, JustFile | Unreadable), bytes(data)
 
 
-def test_a_large_justfile_reads_in_linear_time() -> None:
-    import time
-
+def _justfile_of(units: int) -> bytes:
     unit = (
         'build{n} target="x":\n    echo "{{{{target}}}} \'q\' {{{{ "a" + "b" }}}}" && ls\n\n# note\nv{n} := "{n}"\n\n'
     )
-    data = "".join(unit.format(n=n) for n in range(11000)).encode()
-    assert len(data) > 1_000_000
-    started = time.perf_counter()
-    found = just_file_from_bytes("justfile", data)
-    assert time.perf_counter() - started < 1
+    return "".join(unit.format(n=n) for n in range(units)).encode()
+
+
+class _CopyCounter(str):
+    """A source that counts the characters each slice of it copies."""
+
+    copied = 0
+
+    def __getitem__(self, key: SupportsIndex | slice) -> str:
+        part = str.__getitem__(self, key)
+        _CopyCounter.copied += len(part)
+        return part
+
+
+def test_the_lexer_copies_each_character_a_bounded_number_of_times() -> None:
+    data = _justfile_of(2000).decode()
+    _CopyCounter.copied = 0
+    tokens = _Lexer(_CopyCounter(data)).tokenize()
+    assert tokens[-1].kind == "Eof"
+    assert _CopyCounter.copied < 5 * len(data)
+
+
+@pytest.mark.scaling
+def test_a_large_justfile_reads_in_linear_time() -> None:
+    import scaling_check
+
+    found = just_file_from_bytes("justfile", _justfile_of(11000))
     assert isinstance(found, JustFile)
     assert found.opaque is None
     assert len(found.recipes) == 11000
+    scaling_check.assert_scales_linearly(_justfile_of, lambda data: just_file_from_bytes("justfile", data), 4000)
