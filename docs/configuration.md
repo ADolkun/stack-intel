@@ -115,7 +115,7 @@ scope = ["docs/**/*.md"]
 
 A `[backend]` added only to get Python symbols (with a placeholder `app`) can be deleted: Python definitions are indexed without it, and the placeholder caused `unresolved_app`. A `not_configured` answer describes the config, not the machine: it never sets `complete: false` and is not worth retrying. Every tool checks its arguments first, then its tables, then the interpreter floor.
 
-Without `[backend]` the interpreter floor is the tool's own (Python 3.14): docs that name Python files still have their code words parsed, and a file needing a newer Python is a `parse_failed` diagnostic.
+Without `[backend]` the interpreter floor is the tool's own (Python 3.14): docs that name Python files still have their code words parsed, and a file needing a newer Python is an `unparsable_code_file` limitation, whose words the docs check reads as plain text ([docs check](docs-check.md#docs-check)).
 
 ## `[backend]`
 

@@ -19,6 +19,7 @@ from stack_intel.code_words import (
     bound_by_module,
     code_words,
     code_words_from_bytes,
+    definition_names,
     is_code_file,
     module_bindings,
     open_module,
@@ -135,20 +136,28 @@ def test_imports_give_dotted_texts() -> None:
     )
 
 
-def test_python_syntax_error_falls_back_to_plain_words_with_a_diagnostic() -> None:
+def test_python_syntax_error_falls_back_to_plain_words_with_a_limitation() -> None:
     words, problems = python_words("backend/broken.py", "def ok(:\n    # mentioned_in_comment\n")
     assert "mentioned_in_comment" in words.words
     (problem,) = problems
-    assert (problem.kind, problem.step, problem.file, problem.line) == (
-        "parse_failed",
-        "parse file",
+    assert (problem.kind, problem.is_diagnostic, problem.file, problem.line) == (
+        "unparsable_code_file",
+        False,
         "backend/broken.py",
         1,
     )
 
 
-def test_python_bytes_decode_failure_is_a_diagnostic() -> None:
-    words, problems = code_words_from_bytes("backend/bad.py", b"x = '\xff'\n")
+def test_python_bytes_that_do_not_decode_give_the_words_of_a_lossy_decode_with_a_limitation() -> None:
+    words, problems = code_words_from_bytes("backend/bad.py", b"latin_name = '\xff'\n")
+    assert "latin_name" in words.words
+    assert words.top is None
+    assert [(p.kind, p.is_diagnostic) for p in problems] == [("undecodable_code_file", False)]
+
+
+def test_python_bytes_with_a_nul_are_not_read_lossily() -> None:
+    # UTF-16 spells an ASCII name with a NUL between its letters, so a lossy decode would not see it.
+    words, problems = code_words_from_bytes("backend/wide.py", "\ufeffwide_name = 1\n".encode("utf-16-le"))
     assert words.words == frozenset()
     assert [(p.kind, p.step) for p in problems] == [("decode_failed", "decode file")]
 
@@ -315,10 +324,10 @@ def test_package_bindings(source: str, expected: set[str]) -> None:
     assert (names, problems) == (frozenset(expected), [])
 
 
-def test_package_bindings_of_a_file_that_does_not_parse_are_empty_with_a_diagnostic() -> None:
+def test_package_bindings_of_a_file_that_does_not_parse_are_empty_with_its_limitation() -> None:
     names, problems = package_bindings_from_bytes("backend/pkg/__init__.py", b"def (:\n")
     assert names == frozenset()
-    assert [p.kind for p in problems] == ["parse_failed"]
+    assert [p.kind for p in problems] == ["unparsable_code_file"]
 
 
 def test_a_python_file_carries_what_it_binds_at_top_level_and_other_files_nothing() -> None:
@@ -450,3 +459,22 @@ def test_a_dotted_name_past_the_window_cap_is_found_by_its_windows() -> None:
     assert not words.has_dotted(other)
     assert not words.has_dotted(f"{name}.more")
     assert not plain_words(f"x = {other}").has_dotted(name)
+
+
+def test_definition_names_are_what_a_line_may_bind_and_not_what_it_only_uses() -> None:
+    text = (
+        "class Box(Base):\n"
+        "    async def run(self, item):\n"
+        "        self.size = os.sep\n"
+        "        if (found := item) == other: pass\n"
+        "        global hits, misses\n"
+        "        counts[key] += 1\n"
+        "label: str\n"
+        "print(value, sep=sep2)\n"
+    )
+    assert definition_names(text) == {"Box", "run", "found", "hits", "misses", "label"}
+
+
+def test_definition_names_of_text_that_does_not_tokenize_are_every_word() -> None:
+    # Since Python 3.12 the tokenizer rejects a control character such as ESC.
+    assert definition_names("used_name \x1b[0m\n") == {"used_name", "m"}

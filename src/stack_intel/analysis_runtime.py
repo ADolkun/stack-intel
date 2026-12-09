@@ -2231,10 +2231,7 @@ class AnalysisRuntime:
             def kept(file: Any) -> bool:
                 return not doc_refs.untracked_path(files, file if isinstance(file, str) else None)
 
-            extra = [
-                *(_as_problem(row) for row in di["diagnostics"] if kept(row.get("file"))),
-                *(p for p in symbol_problems if kept(p.file)),
-            ]
+            extra = [_as_problem(row) for row in di["diagnostics"] if kept(row.get("file"))]
             route_diagnostics = [row for row in di["diagnostics"] if kept(row.get("file"))]
             route_gaps = [
                 row
@@ -2259,6 +2256,7 @@ class AnalysisRuntime:
                         lines=lines,
                         loaded=doc_refs.Loaded(needs_routes, needs_symbols),
                         hints=hints,
+                        index_problems=list(dict.fromkeys(p for p in symbol_problems if kept(p.file))),
                         prose_commands=prose_commands,
                     )
                 except RepoFilesError as exc:

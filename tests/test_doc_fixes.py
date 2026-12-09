@@ -112,11 +112,18 @@ def test_a_pattern_is_never_looked_up_in_git(tmp_path: Path, history: Callable[.
 
 def test_a_link_is_fixed_like_a_path(tmp_path: Path, history: Callable[..., FakeHistory]) -> None:
     history(renames={"docs/old.md": Rename("docs/old.md", "docs/b.md", "4f2a9c1", 100)})
-    assert fixes(tmp_path, "[x](old.md) [y](missing.md) [z](../../outside.md)\n") == {
+    assert fixes(tmp_path, "[x](old.md) [y](missing.md)\n") == {
         "old.md": "renamed to b.md in 4f2a9c1; point the mention at b.md",
         "missing.md": "remove the mention, or restore docs/missing.md",
-        "../../outside.md": "point the link at a file inside the repository, or remove it",
     }
+
+
+def test_a_link_above_the_root_is_a_github_page_with_no_fix(tmp_path: Path) -> None:
+    report = build(tmp_path, {"docs/a.md": "[z](../../outside.md)\n"})
+    assert not ref_findings(report)
+    assert [(r.status, r.detail) for r in refs(report, kind="link")] == [
+        ("not_checked", "climbs above the repository root, to a GitHub page")
+    ]
 
 
 def test_a_moved_link_is_written_relative_to_its_doc_and_encoded_like_the_original(

@@ -32,16 +32,19 @@ import os
 import posixpath
 import re
 import tokenize
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from stack_intel import c_source, native_symbols
 from stack_intel.code_paths import PARSE_ERRORS, bytes_digest
 from stack_intel.doc_rules import STAGE
 from stack_intel.fact_store import NO_STORE, Fact, FactStore
-from stack_intel.problems import Problem, diagnostic
+from stack_intel.problems import Problem, diagnostic, failure_message, limitation
+
+if TYPE_CHECKING:
+    from stack_intel.doc_universe import PlainWords
 
 # More threads stopped helping at 4 on a 14-core Mac.
 PARALLEL_WORKERS = min(8, os.process_cpu_count() or 1)
@@ -95,6 +98,11 @@ _RUST_PATH_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+
 # A bad or unknown coding cookie raises SyntaxError from detect_encoding,
 # LookupError for an unknown codec, UnicodeDecodeError for rejected bytes.
 _DECODE_ERRORS: tuple[type[Exception], ...] = (SyntaxError, LookupError, UnicodeDecodeError)
+# The limitations of a Python file whose words are read leniently: every identifier-shaped word of
+# its text, and none of its definitions (``LenientWords``).
+UNPARSABLE = "unparsable_code_file"
+UNDECODABLE = "undecodable_code_file"
+LENIENT_KINDS = frozenset({UNPARSABLE, UNDECODABLE})
 # Node fields that hold identifiers: Name.id, Attribute.attr, arg.arg,
 # keyword.arg, alias.name/asname, ImportFrom.module, the name of a def, class,
 # except handler, match capture or type parameter, Global/Nonlocal.names, and
@@ -315,15 +323,50 @@ def python_tree_facts(tree: ast.Module) -> CodeWords:
 
 
 def python_words(rel: str, text: str, *, stage: str = STAGE) -> tuple[CodeWords, list[Problem]]:
-    """Words of Python source. A file that does not parse yields a
-    ``parse_failed`` diagnostic and falls back to ``plain_words``, which also
-    reads comments and docstrings, so the result may be too lenient for that
-    file; the diagnostic marks the check incomplete."""
+    """Words of Python source. A file that does not parse falls back to
+    ``plain_words``, which also reads comments and docstrings, with an
+    ``unparsable_code_file`` limitation: the docs check keeps a verdict that
+    only such a file's words support from passing (``LenientWords``)."""
     try:
         tree = ast.parse(text, filename=rel)
     except PARSE_ERRORS as exc:
-        return plain_words(text), [diagnostic("parse_failed", stage=stage, step="parse file", file=rel, exc=exc)]
+        return plain_words(text), [_unparsable(rel, exc, stage)]
     return python_tree_facts(tree), []
+
+
+def _unparsable(rel: str, exc: BaseException, stage: str) -> Problem:
+    lineno = getattr(exc, "lineno", None)
+    return limitation(
+        UNPARSABLE,
+        stage=stage,
+        file=rel,
+        line=lineno if isinstance(lineno, int) else None,
+        message=f"{failure_message(None, 'parse file', exc)}; its words are read as plain text and its definitions "
+        "are not seen, so a name only it holds is not checked",
+    )
+
+
+def python_text(rel: str, data: bytes, *, stage: str = STAGE) -> tuple[str | None, Problem | None]:
+    """Python bytes decoded the way the interpreter does (PEP 263, BOM). Bytes
+    that do not decode are read as UTF-8 with the undecodable ones replaced, so
+    their ASCII names still count, with an ``undecodable_code_file``
+    limitation. Bytes with a NUL (UTF-16, UTF-32 or binary) give no text, so
+    that lossy reading cannot miss a name: a ``decode_failed`` diagnostic."""
+    try:
+        encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+        return data.decode(encoding), None
+    except _DECODE_ERRORS as exc:
+        if b"\x00" in data:
+            return None, diagnostic("decode_failed", stage=stage, step="decode file", file=rel, exc=exc)
+        lossy = limitation(
+            UNDECODABLE,
+            stage=stage,
+            file=rel,
+            line=None,
+            message=f"{failure_message(None, 'decode file', exc)}; its words are read from a lossy UTF-8 decode and "
+            "its definitions are not seen, so a name only it holds is not checked",
+        )
+        return data.decode("utf-8", "replace"), lossy
 
 
 def code_words(rel: str, text: str, *, stage: str = STAGE) -> tuple[CodeWords, list[Problem]]:
@@ -340,8 +383,8 @@ def code_words(rel: str, text: str, *, stage: str = STAGE) -> tuple[CodeWords, l
 def code_words_from_bytes(
     rel: str, data: bytes, *, stage: str = STAGE, store: FactStore = NO_STORE, digest: str | None = None
 ) -> tuple[CodeWords, list[Problem]]:
-    """``code_words`` on raw bytes. Python is decoded the way the interpreter
-    does (PEP 263, BOM) and a failure is a ``decode_failed`` diagnostic. Other
+    """``code_words`` on raw bytes. Python is decoded by ``python_text``, and
+    bytes that do not decode give ``plain_words`` of its lossy text. Other
     files are read as UTF-8 with undecodable bytes replaced: identifier words
     are ASCII, so a stray byte cannot hide one.
 
@@ -367,12 +410,201 @@ def code_words_from_bytes(
 def _words_from_bytes(rel: str, data: bytes, stage: str) -> tuple[CodeWords, list[Problem]]:
     if not is_python_file(rel):
         return code_words(rel, data.decode("utf-8", "replace"), stage=stage)
+    text, problem = python_text(rel, data, stage=stage)
+    if problem is not None:
+        return (EMPTY if text is None else plain_words(text)), [problem]
+    assert text is not None
+    words, problems = python_words(rel, text, stage=stage)
+    if problems:
+        # A coding cookie may name a codec that is not ASCII-compatible (cp037), whose text spells no name.
+        words = union([words, plain_words(data.decode("utf-8", "replace"))])
+    return words, problems
+
+
+def union(found: Iterable[CodeWords | PlainWords]) -> CodeWords:
+    """The words and dotted texts of several files as one ``CodeWords`` (no ``top``)."""
+    words: set[str] = set()
+    dotted: set[str] = set()
+    for one in found:
+        words.update(one.words)
+        dotted.update(one.dotted)
+    return CodeWords(frozenset(words), frozenset(dotted))
+
+
+_FAILED: Mapping[str, str] = {UNPARSABLE: "could not be parsed", UNDECODABLE: "could not be decoded"}
+
+
+@dataclass(frozen=True)
+class LenientFile:
+    """A code file whose words were read leniently: ``kind`` is one of ``LENIENT_KINDS``. ``defined``: the
+    names its text spells as a definition (``definition_names``)."""
+
+    rel: str
+    kind: str
+    words: CodeWords
+    defined: frozenset[str] = frozenset()
+
+    @property
+    def failed(self) -> str:
+        return f"{self.rel} {_FAILED[self.kind]}"
+
+    @property
+    def read_as(self) -> str:
+        return "plain text" if self.kind == UNPARSABLE else "a lossy decode"
+
+
+@dataclass(frozen=True)
+class LenientWords:
+    """The code files whose words were read leniently and the words of every
+    other code file (``strict``). Such a file's definitions are not seen and
+    its words may come from comments, so a name only its words support is not
+    proven, and a name it holds or may bind is not proven absent.
+    ``modules``: every trailing run of each such Python file's module path
+    (``_module_key``), to the first file it names."""
+
+    strict: CodeWords
+    files: tuple[LenientFile, ...] = ()
+    modules: Mapping[tuple[str, ...], LenientFile] = field(default_factory=dict)
+
+    @classmethod
+    def of(cls, strict: CodeWords, files: Sequence[LenientFile]) -> LenientWords:
+        modules: dict[tuple[str, ...], LenientFile] = {}
+        for file in files:
+            if is_python_file(file.rel):
+                key = _module_key(file.rel)
+                for start in range(len(key)):
+                    modules.setdefault(key[start:], file)
+        return cls(strict, tuple(files), MappingProxyType(modules))
+
+    def only_support(self, parts: Sequence[str]) -> str:
+        """Why a name that only these files' words support is not checked."""
+        name = ".".join(parts)
+        file = next(
+            (f for f in self.files if parts[-1] in f.words.words or f.words.has_dotted(name)),
+            self.files[0],
+        )
+        return f"used only in {file.rel}, which {_FAILED[file.kind]}, so its words are read from {file.read_as}"
+
+    def may_hold(self, parts: Sequence[str], modules: ModuleBindings) -> str | None:
+        """Why one of these files may define or bind the name ``parts`` spells, or None when none can. A
+        module's bindings are unknown, and a definition spells its name, which a file's lenient words then
+        hold: the last name, or a qualifier it spells as a definition (a class whose attributes the index does
+        not see). A qualifier
+        that only modules which parse and bind no unseen name (``modules``) answer to rules out every
+        definition but theirs."""
+        module = next((m for k in range(1, len(parts)) if (m := self.modules.get(tuple(parts[:k]))) is not None), None)
+        if module is not None:
+            return f"{module.failed}, so what it binds is not known"
+        qualifier = modules.get(tuple(parts[:-1]), ()) if len(parts) > 1 else ()
+        if qualifier and not any(bound.open for bound in qualifier):
+            return None
+        last = parts[-1]
+        file = next((f for f in self.files if last in f.words.words), None)
+        if file is not None:
+            return f"{file.failed}, so whether it defines {last} is not known"
+        # A qualifier counts only where a file spells it as a definition: `self`, `os` and `cls` are
+        # words of almost every Python file.
+        for part in parts[:-1]:
+            file = next((f for f in self.files if part in f.defined), None)
+            if file is not None:
+                return f"{file.failed}, so whether it defines {part} is not known"
+        return None
+
+
+_SKIPPED_TOKENS = frozenset({tokenize.NL, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT})
+_OPENERS = frozenset({"(", "[", "{"})
+_CLOSERS = frozenset({")", "]", "}"})
+
+
+def definition_names(text: str) -> frozenset[str]:
+    """The names ``text`` may bind, read from its tokens without parsing, per logical line: every name in
+    the targets of an assignment (left of its last top-level ``=``, not an attribute or a name an
+    attribute, call or subscript follows), the name before ``:=``, ``for`` targets, ``global`` and
+    ``nonlocal`` names, ``class``, ``def``, ``async def`` and ``type`` names, and a name that starts a line before
+    ``:``. Text that does not tokenize gives every word: the names may be more than the file binds, never
+    fewer."""
     try:
-        encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
-        text = data.decode(encoding)
-    except _DECODE_ERRORS as exc:
-        return EMPTY, [diagnostic("decode_failed", stage=stage, step="decode file", file=rel, exc=exc)]
-    return python_words(rel, text, stage=stage)
+        tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
+    except tokenize.TokenError, SyntaxError:
+        return plain_words(text).words
+    names: set[str] = set()
+    line: list[tokenize.TokenInfo] = []
+    for token in tokens:
+        if token.type in (tokenize.NEWLINE, tokenize.ENDMARKER):
+            _bound_in_line(line, names)
+            line = []
+        elif token.type not in _SKIPPED_TOKENS:
+            line.append(token)
+    return frozenset(names)
+
+
+_COMPOUND_KEYWORDS = frozenset(
+    {"if", "elif", "else", "for", "while", "with", "try", "except", "finally", "class", "def", "async", "match", "case"}
+)
+
+
+def _bound_in_line(line: Sequence[tokenize.TokenInfo], names: set[str]) -> None:
+    for statement in _statements(line):
+        _bound_in_statement(statement, names)
+
+
+def _statements(line: Sequence[tokenize.TokenInfo]) -> Iterator[Sequence[tokenize.TokenInfo]]:
+    """A logical line's simple statements: split at a top-level ``;``, and after the top-level ``:`` of a
+    compound statement's header (kept with the header) when a statement follows on the line."""
+    depth = 0
+    start = 0
+    header = bool(line) and line[0].string in _COMPOUND_KEYWORDS
+    for i, token in enumerate(line):
+        if token.string in _CLOSERS:
+            depth = max(depth - 1, 0)
+        elif token.string in _OPENERS:
+            depth += 1
+        elif depth == 0 and token.type == tokenize.OP and (token.string == ";" or (token.string == ":" and header)):
+            yield line[start : i + 1 if token.string == ":" else i]
+            start = i + 1
+            header = start < len(line) and line[start].string in _COMPOUND_KEYWORDS
+    yield line[start:]
+
+
+def _bound_in_statement(line: Sequence[tokenize.TokenInfo], names: set[str]) -> None:
+    strings = [token.string for token in line]
+    kinds = [token.type for token in line]
+    depths: list[int] = []
+    depth = 0
+    for text in strings:
+        if text in _CLOSERS:
+            depth = max(depth - 1, 0)
+        depths.append(depth)
+        if text in _OPENERS:
+            depth += 1
+
+    def is_name(i: int) -> bool:
+        return 0 <= i < len(line) and kinds[i] == tokenize.NAME
+
+    def text_at(i: int) -> str:
+        return strings[i] if 0 <= i < len(line) else ""
+
+    if is_name(0) and text_at(1) == ":":
+        names.add(strings[0])
+    if text_at(0) == "type" and is_name(1):
+        names.add(strings[1])
+    if text_at(0) in ("global", "nonlocal"):
+        names.update(strings[i] for i in range(1, len(line)) if is_name(i))
+    assigned = [i for i, text in enumerate(strings) if text == "=" and kinds[i] == tokenize.OP and depths[i] == 0]
+    if assigned:
+        names.update(
+            strings[i]
+            for i in range(assigned[-1])
+            if is_name(i) and text_at(i - 1) != "." and text_at(i + 1) not in (".", "(", "[")
+        )
+    for i, text in enumerate(strings):
+        if text in ("class", "def") and is_name(i + 1):
+            names.add(strings[i + 1])
+        elif text == ":=" and is_name(i - 1):
+            names.add(strings[i - 1])
+        elif text == "for" and is_name(i):
+            end = next((j for j in range(i + 1, len(line)) if strings[j] == "in" and depths[j] == depths[i]), len(line))
+            names.update(strings[j] for j in range(i + 1, end) if is_name(j))
 
 
 def _bound_targets(target: ast.expr) -> Iterable[str]:
@@ -496,17 +728,16 @@ def words_fact(rel: str) -> Fact:
 
 def package_bindings_from_bytes(rel: str, data: bytes, *, stage: str = STAGE) -> tuple[frozenset[str], list[Problem]]:
     """``TopLevel.names`` of a package's ``__init__.py``; star imports are not
-    followed. A file that cannot be decoded or parsed binds nothing, with a
-    diagnostic."""
-    try:
-        encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
-        text = data.decode(encoding)
-    except _DECODE_ERRORS as exc:
-        return frozenset(), [diagnostic("decode_failed", stage=stage, step="decode file", file=rel, exc=exc)]
+    followed. A file that cannot be decoded or parsed binds nothing, with the
+    problem its words have (``python_text``, ``python_words``)."""
+    text, problem = python_text(rel, data, stage=stage)
+    if problem is not None:
+        return frozenset(), [problem]
+    assert text is not None
     try:
         tree = ast.parse(text, filename=rel)
     except PARSE_ERRORS as exc:
-        return frozenset(), [diagnostic("parse_failed", stage=stage, step="parse file", file=rel, exc=exc)]
+        return frozenset(), [_unparsable(rel, exc, stage)]
     return top_level(tree).names, []
 
 
@@ -536,17 +767,21 @@ def _module_key(file: str) -> tuple[str, ...]:
 IMPORT_ROOTS: tuple[str, ...] = ("", "src")
 
 
-def _star_targets(tops: Mapping[str, TopLevel], roots: Sequence[str]) -> dict[str, list[str | None]]:
+def _star_targets(
+    tops: Mapping[str, TopLevel], roots: Sequence[str], unread: Collection[str] = ()
+) -> dict[str, list[str | None]]:
     """Each file's star-import targets in order, None for one that is not a
-    single tracked module. A relative import resolves from the file's
+    single tracked module or is one of ``unread`` (Python files whose top
+    level is not known). A relative import resolves from the file's
     package; an absolute one only from an import root (``roots``), so a
     tracked ``lib/enum.py`` does not stand in for the standard library's
     ``enum``."""
-    exact: dict[tuple[str, ...], str] = {}
+    exact: dict[tuple[str, ...], str | None] = {}
     # A package's `__init__.py` first: the import system picks the package
     # over a same-named `.py` beside it.
-    for file in sorted(tops, key=lambda f: (not f.endswith("/__init__.py"), f)):
-        exact.setdefault(_module_key(file), file)
+    unknown = frozenset(unread)
+    for file in sorted({*tops, *unknown}, key=lambda f: (not f.endswith("/__init__.py"), f)):
+        exact.setdefault(_module_key(file), None if file in unknown else file)
     root_parts = [tuple(root.strip("/").split("/")) if root.strip("/") else () for root in dict.fromkeys(roots)]
     out: dict[str, list[str | None]] = {}
     for file, top in tops.items():
@@ -608,12 +843,14 @@ def _components(nodes: Sequence[str], edges: Mapping[str, Sequence[str]]) -> lis
     return out
 
 
-def _resolved(tops: Mapping[str, TopLevel], roots: Sequence[str]) -> dict[str, tuple[frozenset[str], bool]]:
+def _resolved(
+    tops: Mapping[str, TopLevel], roots: Sequence[str], unread: Collection[str] = ()
+) -> dict[str, tuple[frozenset[str], bool]]:
     """Each file's names with its star imports followed, and whether it is
     open (``BoundModule.open``). Modules that star-import each other share
     what they export, settled by iterating to a fixed point; the work is
     linear in modules and imports otherwise."""
-    targets = _star_targets(tops, roots)
+    targets = _star_targets(tops, roots, unread)
     files = sorted(tops)
     edges = {file: sorted({t for t in targets[file] if t is not None}) for file in files}
     done: dict[str, tuple[frozenset[str], bool]] = {}
@@ -651,11 +888,14 @@ def _resolved(tops: Mapping[str, TopLevel], roots: Sequence[str]) -> dict[str, t
     return done
 
 
-def module_bindings(tops: Mapping[str, TopLevel], roots: Sequence[str] = IMPORT_ROOTS) -> ModuleBindings:
+def module_bindings(
+    tops: Mapping[str, TopLevel], roots: Sequence[str] = IMPORT_ROOTS, unread: Collection[str] = ()
+) -> ModuleBindings:
     """``ModuleBindings`` from each tracked Python file's ``TopLevel``; a
     package's ``__init__.py`` stands for its directory. ``roots``: the
-    directories an absolute import resolves from."""
-    resolved = _resolved(tops, roots)
+    directories an absolute import resolves from. ``unread``: the tracked
+    Python files whose top level is not known; a star import of one is open."""
+    resolved = _resolved(tops, roots, unread)
     index: dict[tuple[str, ...], list[BoundModule]] = {}
     for file in sorted(tops):
         names, is_open = resolved[file]
