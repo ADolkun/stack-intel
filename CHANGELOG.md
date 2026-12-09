@@ -15,7 +15,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- The fact store keeps to its size cap. It was trimmed at most once a day and its file never shrank, so a day of new worktrees grew it past 1 GB. Now, after a write, a file a tenth beyond 200 MB drops its least recently read rows until it is back under the cap, whatever the day, and returns the freed pages to the disk in short steps. The size is read from the file's header, so a write no longer sums every value. The store moved to `facts-v2.sqlite`, created to give space back; `facts-v1.sqlite` and its `-wal` and `-shm` are deleted once no process has them open ([the fact store](docs/analysis.md#the-fact-store)).
+- The fact store keeps to its size cap. It was trimmed at most once a day and its file never shrank, so a day of new worktrees grew it past 1 GB. Now, after a write, a file a tenth beyond 200 MB drops its least recently read rows until it is back under the cap, whatever the day, and returns the freed pages to the disk in short steps. The size is read from the file's header, so a write no longer sums every value. The store moved to `facts-v2.sqlite`, created to give space back; `facts-v1.sqlite` and its `-wal` and `-shm` are deleted once they have not been written for 7 days and no process has them open, so an older install still in use keeps its store; `rm ~/.cache/stack-intel/facts-v1.sqlite*` reclaims the space at once ([the fact store](docs/analysis.md#the-fact-store)).
 
 ## 0.3.0rc2 - 2026-12-08
 

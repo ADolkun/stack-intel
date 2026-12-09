@@ -63,8 +63,10 @@ from typing import Any, Literal
 from stack_intel import loaded_code, ts_bridge
 
 FILE_NAME = "facts-v2.sqlite"
-# Store files of earlier versions, deleted once no process has them open.
+# Store files of earlier versions, deleted once unused for ``OLD_FILE_DAYS``
+# and no process has them open: an older install may still use one daily.
 OLD_FILE_NAMES = ("facts-v1.sqlite",)
+OLD_FILE_DAYS = 7
 
 BUSY_TIMEOUT_S = 0.05
 # After a busy answer the database is left alone for ``BATCH_SECONDS``, twice
@@ -83,6 +85,9 @@ MAX_BYTES = 200 * 1024 * 1024
 # Pages returned to the disk per transaction, so that no step holds the write
 # lock longer than a batch of rows does.
 VACUUM_PAGES = 1_024
+# Write transactions of trimming per flush: back to back, they would keep
+# other writers waiting past ``BUSY_TIMEOUT_S``. The next flush goes on.
+TRIM_STEPS = 4
 # A log grown past this (by a long reader or a large trim) is cut back to it
 # once it is reset.
 JOURNAL_SIZE_LIMIT = 16 * 1024 * 1024
@@ -485,7 +490,8 @@ class FactStore:
         drop the least recently read rows until the pages they fill are within
         it, which leaves a tenth of the cap to grow before the next trim. Then
         give the free pages back to the disk. Every step is its own short
-        transaction, so no other process finds the database locked for long."""
+        transaction, at most ``TRIM_STEPS`` of them per flush (the next flush
+        goes on), so no other process finds the database locked for long."""
         swept = False
         row = db.execute("SELECT value FROM meta WHERE name = 'collected'").fetchone()
         if row is None or row[0] != today:
@@ -502,17 +508,22 @@ class FactStore:
         page_size = _pragma(db, "page_size")
         if not swept and _pragma(db, "page_count") * page_size <= self._max_bytes + self._max_bytes // 10:
             return
-        while (excess := (_pragma(db, "page_count") - _pragma(db, "freelist_count")) * page_size - self._max_bytes) > 0:
-            if not _delete_least_used(db, excess):
-                break
-        _release_free_pages(db)
+        steps = TRIM_STEPS
+        while steps and _delete_least_used(db, page_size, self._max_bytes):
+            steps -= 1
+        _release_free_pages(db, steps)
 
     def _remove_old_files(self) -> None:
-        """Delete the store files of earlier versions, but only while this
-        connection holds the database exclusively: another process may still
-        use one, and deleting a log it reads would corrupt its database. Leaving
-        WAL mode takes that lock and folds the log in, and fails at once while
-        any other connection is open; then it is tried again another day."""
+        """Delete the store files of earlier versions that were not written for
+        ``OLD_FILE_DAYS`` (an older install's hooks still use one, without
+        holding it open between runs), and only while this connection holds the
+        database exclusively: deleting a log another process reads would
+        corrupt its database. Leaving WAL mode takes that lock and folds the log
+        in, and fails at once while any other connection is open; then it is
+        tried again another day. The switch to DELETE mode is what protects a
+        process that opened the file but has not read it yet: its first read
+        goes through SQLite's check that the file was not moved or deleted
+        (``SQLITE_READONLY_DBMOVED``), which a WAL connection would skip."""
         assert self.path is not None
         for name in OLD_FILE_NAMES:
             old = self.path.with_name(name)
@@ -520,6 +531,12 @@ class FactStore:
                 os.unlink(old.with_name(name + ".corrupt"))
             files = [old.with_name(name + suffix) for suffix in ("", "-wal", "-shm", "-journal")]
             if not old.is_file() or any(file.is_symlink() for file in files):
+                continue
+            try:
+                written = max(file.stat().st_mtime for file in files[:2] if file.exists())
+            except OSError, ValueError:
+                continue
+            if self._clock() - written < OLD_FILE_DAYS * _DAY_S:
                 continue
             try:
                 db = sqlite3.connect(f"{old.absolute().as_uri()}?mode=rw", uri=True, timeout=0, isolation_level=None)
@@ -565,19 +582,40 @@ def _pragma(db: sqlite3.Connection, name: str) -> int:
     return db.execute(f"PRAGMA {name}").fetchone()[0]
 
 
-def _delete_least_used(db: sqlite3.Connection, excess: int) -> int:
-    """Delete the least recently read rows whose values add up to ``excess``
-    bytes, at most ``COLLECT_ROWS`` of them, in one transaction."""
+def _used_bytes(db: sqlite3.Connection, page_size: int) -> int:
+    return (_pragma(db, "page_count") - _pragma(db, "freelist_count")) * page_size
+
+
+def _delete_least_used(db: sqlite3.Connection, page_size: int, max_bytes: int) -> int:
+    """Delete the least recently read rows whose values add up to what the
+    file fills beyond ``max_bytes``, at most ``COLLECT_ROWS`` of them, in one
+    transaction. The rows are chosen before it, since reading their values is
+    most of the work; the excess is measured again inside it, so that two
+    processes trimming at once do not both delete it.
+
+    A page is freed only once every row on it is gone, so where small rows
+    of different ages share pages, more rows go than the bytes alone need.
+    That costs only misses."""
+    estimate = _used_bytes(db, page_size) - max_bytes
+    if estimate <= 0:
+        return 0
+    candidates: list[tuple[int, int]] = []
+    rows = db.execute("SELECT rowid, LENGTH(value) FROM facts ORDER BY used, rowid LIMIT ?", (COLLECT_ROWS,))
+    for rowid, size in rows:
+        candidates.append((rowid, size))
+        estimate -= size
+        if estimate <= 0:
+            break
+    rows.close()
     db.execute("BEGIN IMMEDIATE")
     try:
+        excess = _used_bytes(db, page_size) - max_bytes
         doomed: list[tuple[int]] = []
-        rows = db.execute("SELECT rowid, LENGTH(value) FROM facts ORDER BY used, rowid LIMIT ?", (COLLECT_ROWS,))
-        for rowid, size in rows:
-            doomed.append((rowid,))
-            excess -= size
+        for rowid, size in candidates:
             if excess <= 0:
                 break
-        rows.close()
+            doomed.append((rowid,))
+            excess -= size
         db.executemany("DELETE FROM facts WHERE rowid = ?", doomed)
         db.execute("COMMIT")
     except BaseException:
@@ -587,13 +625,15 @@ def _delete_least_used(db: sqlite3.Connection, excess: int) -> int:
     return len(doomed)
 
 
-def _release_free_pages(db: sqlite3.Connection) -> None:
+def _release_free_pages(db: sqlite3.Connection, steps: int) -> None:
     """Move pages from the file's end into free ones, ``VACUUM_PAGES`` per
-    transaction, then fold the log into the file, which truncates it."""
+    transaction and at most ``steps`` transactions, then fold the log into the
+    file, which truncates it."""
     free = _pragma(db, "freelist_count")
-    while free:
+    while free and steps:
         # Each step of the statement frees one page; fetching runs them all.
         db.execute(f"PRAGMA incremental_vacuum({VACUUM_PAGES})").fetchall()
+        steps -= 1
         free, before = _pragma(db, "freelist_count"), free
         # A file created without incremental auto-vacuum frees nothing.
         if free >= before:
