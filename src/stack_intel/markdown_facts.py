@@ -104,7 +104,8 @@ class CodeSpan:
     characters around it. ``links_before``: the destination of the link the
     span directly follows (only spaces and light punctuation between), and the
     last link of an earlier cell of the same table row.
-    ``headings``: the texts of the enclosing headings, outermost first."""
+    ``headings``: the texts of the enclosing headings, outermost first.
+    ``link``: the destination of the link whose text holds the span."""
 
     text: str
     line: int
@@ -114,6 +115,7 @@ class CodeSpan:
     sentence: str = ""
     headings: tuple[str, ...] = ()
     links_before: tuple[str, ...] = ()
+    link: str | None = None
 
 
 @dataclass(frozen=True)
@@ -669,6 +671,7 @@ class _Collector:
                 )
         run: list[str] = []
         run_line = 0
+        open_link: str | None = None
 
         def flush() -> None:
             if run and "".join(run).strip():
@@ -691,8 +694,11 @@ class _Collector:
                     link_kind: LinkKind = "autolink" if child.markup == "autolink" else "link"
                     href = str(child.attrGet("href") or "")
                     self.links.append(Link(href, link_kind, line, context))
+                    open_link = href
                     if context == "table":
                         self.row_links.append(href)
+                elif kind == "link_close":
+                    open_link = None
                 continue
             flush()
             if kind == "code_inline":
@@ -707,6 +713,7 @@ class _Collector:
                         sentence=around.sentence,
                         headings=self.path,
                         links_before=(*row_links[-1:], *around.links_before),
+                        link=open_link,
                     )
                 )
                 self.host_cues.extend(

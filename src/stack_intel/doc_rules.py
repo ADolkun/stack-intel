@@ -1109,6 +1109,19 @@ _ID_DIGITS = 4
 _HEX_RUN_RE = re.compile(r"[0-9A-Fa-f]{8,}")
 _CAMEL_WORD_RE = re.compile(r"[A-Z][a-z]{2,}")
 CLASS_KINDS = frozenset({"class", "enum"})
+_DECLARATION_RE = re.compile(
+    r"\b(?:(?:interface|class|function\*?)\s+([A-Za-z_$][\w$]*)"
+    r"|type\s+([A-Za-z_$][\w$]*)\s*(?:<[^=\n]*>\s*)?="
+    r"|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*[=:])"
+)
+
+
+def declared_names(lines: Iterable[str]) -> frozenset[str]:
+    """The names code lines declare: ``interface X``, ``class X``, ``function x``, ``type X =`` and
+    ``const``, ``let`` or ``var x =``."""
+    return frozenset(
+        name for line in lines for match in _DECLARATION_RE.finditer(line) for name in match.groups() if name
+    )
 
 
 @dataclass(frozen=True)
@@ -1411,3 +1424,26 @@ _SHELL_FENCE_INFOS = frozenset({"", "sh", "bash", "shell", "zsh", "console", "sh
 def is_shell_fence(info: str) -> bool:
     words = info.split()
     return (words[0].lower() if words else "") in _SHELL_FENCE_INFOS
+
+
+# A code block's title naming the file it shows: VitePress ```` ```sh [mise-tasks/build] ````, or `title="path"`.
+_FENCE_TITLE_RE = re.compile(r"""\[([^\]\s]+)\]|\btitle=(["'])([^"'\s]+)\2""")
+# A code tab's label is also bracketed (```` ```sh [npm] ````); only a path or a file name with an extension names a file.
+_FILE_TITLE_RE = re.compile(r"[^/]*/.*|[^.]+\.\w+")
+_LITERAL_RE = re.compile(r"""`([^`]*)`|"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'""")
+
+
+def fence_title(info: str) -> str | None:
+    """The file a code block's info string titles it with, as written."""
+    match = _FENCE_TITLE_RE.search(info)
+    if match is None:
+        return None
+    title = match.group(1) or match.group(3)
+    return title if _FILE_TITLE_RE.fullmatch(title) else None
+
+
+def code_literals(lines: Sequence[str]) -> list[str]:
+    """The template and string literals of a code block's lines; a template literal may span lines."""
+    return [
+        next(group for group in match.groups() if group is not None) for match in _LITERAL_RE.finditer("\n".join(lines))
+    ]

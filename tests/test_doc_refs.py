@@ -24,6 +24,7 @@ from stack_intel.code_paths import FileStamp
 from stack_intel.config import CONFIG_REL, NotConfigured, load_config, parse_config
 from stack_intel.doc_refs import DocIndex, Reference
 from stack_intel.doc_report import route_rows, symbol_rows
+from stack_intel.doc_resolvers import NO_DEFINITION
 from stack_intel.doc_rules import (
     CATCH,
     CATCH_OPT,
@@ -1115,6 +1116,173 @@ def test_symbols_are_checked_with_uninitialized_submodules(tmp_path: Path) -> No
     assert (symbol.status, symbol.checked) == ("missing", True)
 
 
+def _symbol_results(report: doc_refs.DocReport, doc: str = "docs/a.md") -> list[tuple[str, str, str | None]]:
+    return sorted((r.text, r.status, r.detail) for r in refs(report, doc, kind="symbol"))
+
+
+def test_a_symbol_in_the_text_of_a_link_to_another_site_is_not_checked(tmp_path: Path) -> None:
+    markdown = "[`GoneWidget()`](https://developer.example.org/x) and [`GoneWidget`](b.md) and `GoneWidget`\n"
+    assert _symbol_results(build(tmp_path, {"docs/a.md": markdown})) == [
+        ("GoneWidget", "missing", NO_DEFINITION),
+        ("GoneWidget", "missing", NO_DEFINITION),
+        ("GoneWidget()", "not_checked", "the span links to developer.example.org, which documents it"),
+    ]
+
+
+def test_a_link_to_the_repositorys_own_remote_does_not_take_the_symbol_elsewhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    files = {**BASE_FILES, "docs/a.md": "[`GoneWidget`](https://github.com/acme/shop/blob/main/x.py)\n"}
+    repo = make_repo(tmp_path / "repo", files)
+    run = subprocess.run
+    run(["git", "init", "-q", str(repo.repo_root)], check=True)
+    run(["git", "-C", str(repo.repo_root), "remote", "add", "origin", "https://github.com/acme/shop"], check=True)
+    report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], [*SYMBOLS, *TS_SYMBOLS], True, doc_config())
+    assert _symbol_results(report) == [("GoneWidget", "missing", NO_DEFINITION)]
+
+
+@pytest.mark.parametrize(
+    ("span", "status"),
+    [
+        ("BigInt", "unresolved"),
+        ("structuredClone()", "unresolved"),
+        ("Intl.NumberFormat", "unresolved"),
+        ("https.ServerOptions", "unresolved"),
+        ("window.AppConfig", "missing"),
+        ("globalThis.AppConfig", "missing"),
+        ("process.env.ApiToken", "missing"),
+        ("module.exports.AppConfig", "missing"),
+        ("BigIntHelper", "missing"),
+        ("GoneWidget.ServerOptions", "missing"),
+        ("<Blob />", "missing"),
+    ],
+)
+def test_javascript_platform_names_are_never_missing(tmp_path: Path, span: str, status: str) -> None:
+    symbol = one(build(tmp_path, {"docs/a.md": f"`{span}`\n"}), "symbol")
+    assert symbol.status == status
+    if status == "unresolved":
+        assert symbol.detail is not None and symbol.detail.startswith("a JavaScript, Web or Node.js global")
+
+
+def test_platform_names_count_only_where_the_repository_has_javascript(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo", {"backend/app.py": APP_PY, "docs/a.md": "`BigInt`\n"})
+    report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], SYMBOLS, True, doc_config())
+    assert _symbol_results(report) == [("BigInt", "missing", NO_DEFINITION)]
+
+
+def test_a_sentence_that_gives_a_name_to_another_project_keeps_the_normal_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Wording that names a project cannot tell its API from a misspelling of the repository's own:
+    # zx's `spinner()` in execa's docs stays a known false finding rather than hiding `TaskRunnr`.
+    hermetic_git(monkeypatch, tmp_path / "home")
+    doc = """\
+        Celery provides the queue, and our `TaskRunnr` wraps it.
+
+        Rich provides colors; `TaskRunnr` prints them.
+
+        See [server](https://github.com/acme/server). Server exposes `HandlerFactry` to plugins.
+
+        Acme provides `TaskRunnr`. Backend exposes `HandlerFactry`.
+
+        [zx](https://github.com/google/zx) is a shell library. zx includes many builtin utilities: [`spinner()`](#spinner).
+        """
+    files = {
+        **BASE_FILES,
+        "backend/runner.py": "class TaskRunner: ...\n\n\nclass HandlerFactory: ...\n",
+        "pyproject.toml": '[project]\nname = "b"\ndependencies = ["celery>=5", "rich"]\n',
+        "package.json": json.dumps({"name": "b", "devDependencies": {"zx": "8"}}),
+        "docs/a.md": textwrap.dedent(doc),
+    }
+    repo = make_repo(tmp_path / "repo", files)
+    subprocess.run(["git", "init", "-q", str(repo.repo_root)], check=True)
+    subprocess.run(["git", "-C", str(repo.repo_root), "remote", "add", "origin", "https://github.com/me/b"], check=True)
+    defined = [
+        {"name": "TaskRunner", "kind": "class", "container": None, "file": "backend/runner.py", "line": 1},
+        {"name": "HandlerFactory", "kind": "class", "container": None, "file": "backend/runner.py", "line": 4},
+    ]
+    report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], [*SYMBOLS, *defined], True, doc_config())
+    assert {(name, status) for name, status, _ in _symbol_results(report)} == {
+        ("TaskRunnr", "missing"),
+        ("HandlerFactry", "missing"),
+        ("spinner()", "missing"),
+    }
+    assert len(_symbol_results(report)) == 6
+
+
+def test_a_name_the_doc_declares_in_its_own_code_block_is_not_checked(tmp_path: Path) -> None:
+    markdown = """\
+        **type:** [`HeroConfig`](#heroconfig), `ssrReload()`, `defaultTheme`, `BadgeText`, `AppointmentService` and `UsedOnly`.
+
+        #### `HeroConfig`
+
+        ```ts
+        interface HeroConfig {
+          title?: string;
+          badge?: UsedOnly;
+        }
+        export function ssrReload(): Plugin {}
+        export const defaultTheme: Theme = {};
+        type BadgeText<T> = { text: T };
+        class AppointmentService {}
+        ```
+        """
+    assert _symbol_results(build(tmp_path, {"docs/a.md": markdown})) == [
+        ("AppointmentService", "ok", "defined in the symbol index"),
+        ("BadgeText", "not_checked", "the doc declares BadgeText in its own example"),
+        ("HeroConfig", "not_checked", "the doc declares HeroConfig in its own example"),
+        ("HeroConfig", "not_checked", "the doc declares HeroConfig in its own example"),
+        ("UsedOnly", "missing", NO_DEFINITION),
+        ("defaultTheme", "unresolved", NO_DEFINITION),
+        ("ssrReload()", "not_checked", "the doc declares ssrReload in its own example"),
+    ]
+
+
+def test_a_docs_excerpt_of_a_real_class_does_not_hide_a_misspelled_member(tmp_path: Path) -> None:
+    markdown = """\
+        ```python
+        class AppointmentService:
+            def approve(self): ...
+        ```
+
+        Call `AppointmentService.approvee()` or `AppointmentService.refund()`.
+        """
+    assert _symbol_results(build(tmp_path, {"docs/a.md": markdown})) == [
+        ("AppointmentService.approvee()", "missing", NO_DEFINITION),
+        ("AppointmentService.refund()", "missing", NO_DEFINITION),
+    ]
+
+
+_DECLARES_BADGE = "# Configuration\n\n```ts\ninterface BadgeConfig {}\n```\n"
+
+
+@pytest.mark.parametrize(
+    ("link", "files", "status"),
+    [
+        ("/reference/configuration/#badgeconfig", {"docs/reference/configuration.md": _DECLARES_BADGE}, "not_checked"),
+        ("./reference/configuration.md", {"docs/reference/configuration.md": _DECLARES_BADGE}, "not_checked"),
+        ("reference/configuration", {"docs/reference/configuration/index.md": _DECLARES_BADGE}, "not_checked"),
+        ("../b.md#section", {"docs/reference/configuration.md": _DECLARES_BADGE}, "missing"),
+        # A broken relative link reaches no other file that happens to end the same way.
+        ("./api.md", {"examples/demo/api.md": "```ts\nconst BadgeConfig = {};\n```\n"}, "missing"),
+        # A site-root link that two scope docs end with reaches neither.
+        (
+            "/configuration/",
+            {"docs/en/configuration.md": _DECLARES_BADGE, "docs/de/configuration.md": _DECLARES_BADGE},
+            "missing",
+        ),
+        # Only scope docs answer a site-root link.
+        ("/reference/configuration/", {"docs/reference/configuration.mdx": _DECLARES_BADGE}, "missing"),
+    ],
+)
+def test_a_name_the_linked_doc_declares_in_its_own_code_block_is_not_checked(
+    tmp_path: Path, link: str, files: Mapping[str, str], status: str
+) -> None:
+    report = build(tmp_path, {"docs/a.md": f"Pass a [`BadgeConfig` object]({link}).\n", **files})
+    assert [(r.text, r.status) for r in refs(report, kind="symbol")] == [("BadgeConfig", status)]
+
+
 _MODELS = "backend/service_backend/models/appointment.py"
 # What the packages' `__init__.py` files bind: `models` re-exports
 # `Appointment`, `service_backend` and `pkg` re-export nothing.
@@ -1428,6 +1596,109 @@ def test_an_unqualified_script_is_looked_up_near_the_doc_and_under_the_frontend_
         "(package.json, frontend/package.json, frontend/packages/ui/package.json or tools/web/package.json "
         "defines no script 'nowhere')"
     )
+
+
+def test_a_script_name_with_a_slash_is_a_name_not_a_path(tmp_path: Path) -> None:
+    manifests = {"package.json": _manifest("test/installation", "test/installation/node")}
+    fence = (
+        "```sh\nnpm run test/installation\nnpm run-script test/installation/node --silent\n"
+        "node --run test/installation\nnpm run test/installation && cat backend/scripts/gone.sh\n```\n"
+    )
+    report = _scripts(tmp_path, fence, manifests)
+    assert {(r.text, r.status) for r in refs(report, kind="command")} == {
+        ("npm run test/installation", "ok"),
+        ("npm run-script test/installation/node --silent", "ok"),
+        ("node --run test/installation", "ok"),
+    }
+    assert [(r.text, r.status) for r in refs(report, kind="path")] == [("backend/scripts/gone.sh", "missing")]
+
+
+def test_a_block_titled_with_an_untracked_file_shows_an_examples_commands(tmp_path: Path) -> None:
+    markdown = """\
+        ```sh [mise-tasks/build]
+        npm run deploy
+        ```
+
+        ```bash title="scripts/release.sh"
+        npm run deploy
+        ```
+
+        ```sh [npm]
+        npm run deploy
+        ```
+
+        ```sh [frontend/package.json]
+        npm run deploy
+        ```
+
+        ```sh [backend/scripts/setup.sh]
+        npm run deploy
+        ```
+
+        ```sh [setup.sh]
+        npm run deploy
+        ```
+        """
+    assert [(r.line, r.status, r.detail) for r in refs(_scripts(tmp_path, markdown), kind="command")] == [
+        (2, "not_checked", "the block shows mise-tasks/build, an example file the repository does not track"),
+        (6, "not_checked", "the block shows scripts/release.sh, an example file the repository does not track"),
+        (10, "missing", "frontend/package.json defines no script 'deploy'"),
+        (14, "missing", "frontend/package.json defines no script 'deploy'"),
+        # A file under a tracked directory, the root included, may be one the repository deleted.
+        (18, "missing", "frontend/package.json defines no script 'deploy'"),
+        (22, "missing", "frontend/package.json defines no script 'deploy'"),
+    ]
+
+
+def test_a_block_titled_with_a_file_git_once_had_stays_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = tmp_path / "repo"
+    (root / "tools/old").mkdir(parents=True)
+    (root / "tools/old/setup.sh").write_text("npm run setup\n")
+    git = ["git", "-C", str(root)]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "add"], check=True)
+    subprocess.run([*git, "rm", "-rq", "tools"], check=True)
+    subprocess.run([*git, "commit", "-qm", "remove"], check=True)
+    markdown = "```sh [tools/old/setup.sh]\nnpm run setp\n```\n"
+    files = {**BASE_FILES, **FRONTEND_MANIFEST, "docs/a.md": markdown}
+    repo = make_repo(root, files)
+    report = DocIndex(root).report(repo, ROUTES, UNMOUNTED, [], [*SYMBOLS, *TS_SYMBOLS], True, doc_config())
+    assert [(r.text, r.status) for r in refs(report, kind="command")] == [("npm run setp", "missing")]
+
+
+def test_a_command_the_docs_code_also_runs_is_the_subject_of_an_example(tmp_path: Path) -> None:
+    markdown = """\
+        ```sh
+        # Bash
+        npm run deploy --flag
+        npm run gone
+        ```
+
+        ```js
+        // Execa
+        await $`npm run deploy
+        \t--flag`;
+        ```
+
+        Then `node --run dev` runs, and `npm run lint`.
+
+        ```ts
+        execSync("node --run dev");
+        ```
+
+        ```yaml
+        - run: "npm run lint"
+        ```
+        """
+    assert [(r.text, r.status) for r in refs(_scripts(tmp_path, markdown), kind="command")] == [
+        ("npm run deploy --flag", "not_checked"),
+        ("npm run gone", "missing"),
+        ("node --run dev", "not_checked"),
+        # A config block is usually the repository's own: its command is the reader's too.
+        ("npm run lint", "missing"),
+    ]
 
 
 def test_the_doc_directory_package_json_counts_for_an_unqualified_script(tmp_path: Path) -> None:
@@ -2729,14 +3000,14 @@ def test_a_qualifier_an_unparsable_file_binds_over_several_lines_may_have_the_at
 
 def test_a_qualifier_an_unparsable_file_only_uses_does_not_hide_a_missing_name(tmp_path: Path) -> None:
     files = {
-        "app/models.py": "import os\n\nclass Order:\n    def total(self):\n        return os.getcwd()\n",
-        "tests/fixtures/py2_sample.py": 'import os\nclass Thing(object):\n    def run(self):\n        print "hi", os.sep\n',
+        "app/models.py": "import shlex\n\nclass Order:\n    def total(self):\n        return shlex.quote('a')\n",
+        "tests/fixtures/py2_sample.py": 'import shlex\nclass Thing(object):\n    def run(self):\n        print "hi", shlex.quote("b")\n',
     }
-    report = _broken_report(tmp_path, "`self.MissingThing` and `os.MissingThing`\n", files)
+    report = _broken_report(tmp_path, "`self.MissingThing` and `shlex.MissingThing`\n", files)
     assert [(p.kind, p.file) for p in report.limitations] == [("unparsable_code_file", "tests/fixtures/py2_sample.py")]
     assert [(f.text, f.status) for f in report.findings() if f.kind == "symbol"] == [
-        ("os.MissingThing", "missing"),
         ("self.MissingThing", "missing"),
+        ("shlex.MissingThing", "missing"),
     ]
 
 

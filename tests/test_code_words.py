@@ -9,9 +9,11 @@ import pytest
 
 from stack_intel.code_words import (
     BUILTIN_WORDS,
+    C_WORDS,
     IMPORT_ROOTS,
     LOCKFILE_NAMES,
     MAX_DOTTED_PARTS,
+    PLAIN_WORDS,
     BoundModule,
     TopLevel,
     bound_by_module,
@@ -24,6 +26,7 @@ from stack_intel.code_words import (
     package_bindings_from_bytes,
     plain_words,
     python_words,
+    words_fact,
 )
 
 
@@ -199,6 +202,15 @@ def test_non_python_bytes_tolerate_undecodable_bytes() -> None:
         ("db/schema.sql", True),
         (".github/workflows/ci.yml", True),
         ("protos/x.proto", True),
+        ("src/search.c", True),
+        ("src/util.h", True),
+        ("lib/x.cc", True),
+        ("lib/x.cpp", True),
+        ("lib/x.hpp", True),
+        ("lib/x.hh", True),
+        ("lib/x.hxx", True),
+        ("lib/x.cxx", True),
+        ("lib/x.inl", True),
         ("backend/Dockerfile", True),
         ("frontend/Dockerfile.dev", True),
         (".env.example", True),
@@ -214,6 +226,64 @@ def test_non_python_bytes_tolerate_undecodable_bytes() -> None:
 )
 def test_code_file_selection(rel: str, expected: bool) -> None:
     assert is_code_file(rel) is expected
+
+
+def test_c_words_drop_comments_and_keep_literals() -> None:
+    source = textwrap.dedent(
+        """
+        #include "scandir.h"
+        /* removed_helper() was here */
+        void *f(int fd) { return mmap(0, 1, 1, 1, fd, 0); } // old_call()
+        const char *url = "http://host/path"; int after_url;
+        char quote = '"'; int after_quote;
+        const char *raw = R"x(/* not_a_comment */)x"; int after_raw;
+        #error don't stop_reading
+        """
+    )
+    for rel in ("src/search.c", "src/a.h", "src/a.cc", "src/a.cpp", "src/a.hpp"):
+        words, problems = code_words(rel, source)
+        assert problems == []
+        assert {
+            "mmap",
+            "scandir",
+            "after_url",
+            "after_quote",
+            "not_a_comment",
+            "after_raw",
+            "stop_reading",
+        } <= words.words
+        assert not {"removed_helper", "old_call"} & words.words
+    # A comment or raw string that never closes runs to the end of the file, as a compiler reads it.
+    words = code_words("src/a.c", "int kept; /* tail\nint more;")[0].words
+    assert "kept" in words and not {"tail", "more"} & words
+    assert {"kept", "tail"} <= code_words("src/a.cxx", 'int kept; auto s = R"(tail')[0].words
+
+
+def test_c_words_have_their_own_fact_rows() -> None:
+    # The same bytes under `.c` and under a suffix read as plain words give different words.
+    assert words_fact("src/a.c") is C_WORDS
+    assert words_fact("conf/a.yml") is PLAIN_WORDS
+
+
+@pytest.mark.scaling
+def test_c_comments_are_removed_in_linear_time() -> None:
+    import scaling_check
+
+    def make(n: int) -> str:
+        return "".join(f'int f{i}(void) {{ return g("a // b", \'"\'); }} /* c{i} */ // d{i}\n' for i in range(n))
+
+    scaling_check.assert_scales_linearly(make, lambda text: code_words("src/big.c", text), 4000)
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize("stray", ["/*", 'R"('])
+def test_unterminated_c_comments_and_raw_strings_are_read_in_linear_time(stray: str) -> None:
+    import scaling_check
+
+    def make(n: int) -> str:
+        return f"int x{n};\n" + f"{stray} y\n" * n
+
+    scaling_check.assert_scales_linearly(make, lambda text: code_words("src/bad.cpp", text), 10000)
 
 
 def test_bun_lockfiles_are_lockfiles() -> None:

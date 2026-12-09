@@ -2476,18 +2476,41 @@ def command_directories(line: str) -> list[tuple[int, str | None]]:
 
 def name_words(line: str) -> frozenset[str]:
     """The words of ``line`` a ``just`` or ``task`` command reads as a recipe or task name, with
-    just's ``dir/`` search directory: names, not paths."""
+    just's ``dir/`` search directory, and the script name of an ``npm run``, ``pnpm run``,
+    ``yarn run`` or ``node --run`` (``npm run test/installation``): names, not paths."""
     out: set[str] = set()
     for command in _commands(_end_of_input(line), _LineState()):
         found = _runner_at(command.words)
-        if found is None or command.words[found[0]] not in ("just", "task"):
+        if found is None:
             continue
         arguments = [_unquote(word) for word in command.words[found[0] + 1 :]]
         runner = command.words[found[0]]
+        if runner in _SCRIPT_RUN_WORDS:
+            out.update(_script_names(runner, arguments))
+            continue
+        if runner not in ("just", "task"):
+            continue
         # A just word that cannot be a recipe may be an argument naming a file.
         names = {m.name for m in _PARSERS[runner](arguments, None, "") if runner == "task" or _just_name(m.name)}
         out.update(word for word in arguments if word in names or word.rpartition("/")[2] in names)
     return frozenset(out)
+
+
+# The word that makes a runner read the next name as a package.json script and never as a file;
+# `bun run` is left out, since it runs a source file of that path too.
+_SCRIPT_RUN_WORDS: dict[str, frozenset[str]] = {
+    "npm": _NPM_RUN,
+    "pnpm": _PNPM_RUN,
+    "yarn": frozenset({"run"}),
+    "node": frozenset({"--run"}),
+}
+
+
+def _script_names(runner: str, arguments: Sequence[str]) -> set[str]:
+    lead = next((word for word in arguments if not word.startswith("-") or word == "--run"), None)
+    if lead not in _SCRIPT_RUN_WORDS[runner]:
+        return set()
+    return {m.name for m in _PARSERS[runner](arguments, None, "") if m.kind == "script" and m.name in arguments}
 
 
 def command_mentions(text: str, created: Creations | None = None, *, span: bool = False) -> list[CommandMention]:
