@@ -1171,67 +1171,44 @@ def test_platform_names_count_only_where_the_repository_has_javascript(tmp_path:
     assert _symbol_results(report) == [("BigInt", "missing", NO_DEFINITION)]
 
 
-_ZX_LINK = "[zx](https://github.com/google/zx)"
-
-
-@pytest.mark.parametrize(
-    ("sentence", "files", "status"),
-    [
-        (
-            "zx includes many builtin utilities: [`GoneHelper()`](#retry), [`GoneOther()`](#retry).",
-            {"package.json": json.dumps({"name": "shop", "devDependencies": {"zx": "8"}})},
-            "unresolved",
-        ),
-        (f"Compared with {_ZX_LINK}.\n\nzx includes `GoneHelper()`.", {}, "unresolved"),
-        (
-            "Py_Lib provides `GoneHelper()`.",
-            {"pyproject.toml": '[project]\nname = "shop"\n[dependency-groups]\ndev = ["py-lib>=1"]\n'},
-            "unresolved",
-        ),
-        ("zx includes `GoneHelper()`.", {}, "missing"),
-        ("Backend exposes `GoneHelper()`.", {}, "missing"),
-        ("It includes `GoneHelper()`.", {"package.json": json.dumps({"dependencies": {"it": "1"}})}, "missing"),
-        (
-            "Use `GoneHelper()`; zx includes others.",
-            {"package.json": json.dumps({"dependencies": {"zx": "8"}})},
-            "missing",
-        ),
-        # The repository's own package, even where the doc links it or another manifest depends on it.
-        (
-            "[Shop](https://github.com/acme/shop) provides `GoneHelper()`.",
-            {
-                "package.json": json.dumps({"name": "shop"}),
-                "web/package.json": json.dumps({"dependencies": {"shop": "1"}}),
-            },
-            "missing",
-        ),
-        # The checkout's folder name (`repo`) is no project name.
-        ("repo includes `GoneHelper()`.", {}, "missing"),
-        ("repo includes `GoneHelper()`.", {"package.json": json.dumps({"dependencies": {"repo": "1"}})}, "unresolved"),
-        (
-            "AppointmentService provides `GoneHelper()`.",
-            {"package.json": json.dumps({"dependencies": {"appointmentservice": "1"}})},
-            "missing",
-        ),
-    ],
-)
-def test_a_sentence_that_gives_a_name_to_another_project_leaves_it_unresolved(
-    tmp_path: Path, sentence: str, files: Mapping[str, str], status: str
+def test_a_sentence_that_gives_a_name_to_another_project_keeps_the_normal_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    results = _symbol_results(build(tmp_path, {"docs/a.md": sentence + "\n", **files}))
-    assert {result[1] for result in results if result[0] != "AppointmentService"} == {status}
-
-
-def test_the_repositorys_own_remote_is_no_other_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Wording that names a project cannot tell its API from a misspelling of the repository's own:
+    # zx's `spinner()` in execa's docs stays a known false finding rather than hiding `TaskRunnr`.
     hermetic_git(monkeypatch, tmp_path / "home")
-    files = {**BASE_FILES, "docs/a.md": "Acme provides `OrderManagr`.\n\nShop exposes `OrderManagr`.\n"}
+    doc = """\
+        Celery provides the queue, and our `TaskRunnr` wraps it.
+
+        Rich provides colors; `TaskRunnr` prints them.
+
+        See [server](https://github.com/acme/server). Server exposes `HandlerFactry` to plugins.
+
+        Acme provides `TaskRunnr`. Backend exposes `HandlerFactry`.
+
+        [zx](https://github.com/google/zx) is a shell library. zx includes many builtin utilities: [`spinner()`](#spinner).
+        """
+    files = {
+        **BASE_FILES,
+        "backend/runner.py": "class TaskRunner: ...\n\n\nclass HandlerFactory: ...\n",
+        "pyproject.toml": '[project]\nname = "b"\ndependencies = ["celery>=5", "rich"]\n',
+        "package.json": json.dumps({"name": "b", "devDependencies": {"zx": "8"}}),
+        "docs/a.md": textwrap.dedent(doc),
+    }
     repo = make_repo(tmp_path / "repo", files)
     subprocess.run(["git", "init", "-q", str(repo.repo_root)], check=True)
-    subprocess.run(
-        ["git", "-C", str(repo.repo_root), "remote", "add", "origin", "https://github.com/acme/shop"], check=True
-    )
-    report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], [*SYMBOLS, *TS_SYMBOLS], True, doc_config())
-    assert _symbol_results(report) == [("OrderManagr", "missing", NO_DEFINITION)] * 2
+    subprocess.run(["git", "-C", str(repo.repo_root), "remote", "add", "origin", "https://github.com/me/b"], check=True)
+    defined = [
+        {"name": "TaskRunner", "kind": "class", "container": None, "file": "backend/runner.py", "line": 1},
+        {"name": "HandlerFactory", "kind": "class", "container": None, "file": "backend/runner.py", "line": 4},
+    ]
+    report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], [*SYMBOLS, *defined], True, doc_config())
+    assert {(name, status) for name, status, _ in _symbol_results(report)} == {
+        ("TaskRunnr", "missing"),
+        ("HandlerFactry", "missing"),
+        ("spinner()", "missing"),
+    }
+    assert len(_symbol_results(report)) == 6
 
 
 def test_a_name_the_doc_declares_in_its_own_code_block_is_not_checked(tmp_path: Path) -> None:

@@ -32,7 +32,6 @@ from stack_intel.doc_context import (
     fence_hosts,
     is_local_host,
     prose_hosts_before_method,
-    sentence_holder,
     span_host_before_method,
 )
 from stack_intel.doc_history import NO_MARKS, AdrMarks, adr_marks
@@ -105,8 +104,7 @@ class CodeSpan:
     span directly follows (only spaces and light punctuation between), and the
     last link of an earlier cell of the same table row.
     ``headings``: the texts of the enclosing headings, outermost first.
-    ``link``: the destination of the link whose text holds the span.
-    ``holder``: the name the whole sentence says includes or provides it (``sentence_holder``)."""
+    ``link``: the destination of the link whose text holds the span."""
 
     text: str
     line: int
@@ -117,7 +115,6 @@ class CodeSpan:
     headings: tuple[str, ...] = ()
     links_before: tuple[str, ...] = ()
     link: str | None = None
-    holder: str = ""
 
 
 @dataclass(frozen=True)
@@ -355,7 +352,6 @@ class _SpanContext(NamedTuple):
     trail: str
     sentence: str
     links_before: tuple[str, ...]
-    holder: str
 
 
 def _flow(children: Sequence[Token]) -> list[tuple[int, _Piece]]:
@@ -410,15 +406,13 @@ def _span_contexts(flow: Sequence[tuple[int, _Piece]]) -> dict[int, _SpanContext
         after = bisect.bisect_left(ends, end + 1)
         first = ends[before - 1] if before else 0
         last = ends[after] if after < len(ends) else len(full)
-        whole = full[first:last].strip()
-        sentence = _sentence_window(whole, start - first, end - first)
+        sentence = _sentence_window(full[first:last].strip(), start - first, end - first)
         links = _link_just_before(flow, position)
         out[index] = _SpanContext(
             lead=_edge_words(flow, position, -1),
             trail=_edge_words(flow, position, 1),
             sentence=sentence,
             links_before=links,
-            holder=sentence_holder(whole),
         )
     return out
 
@@ -630,7 +624,6 @@ class _Collector:
                         headings=self.path,
                         links_before=(*row_links[-1:], *around.links_before),
                         link=open_link,
-                        holder=around.holder,
                     )
                 )
                 self.host_cues.extend(

@@ -137,7 +137,7 @@ from stack_intel.native_symbols import (
     tracks_go,
     tracks_rust,
 )
-from stack_intel.package_manifest import NO_PROJECT, ProjectNames, Workspaces, project_key
+from stack_intel.package_manifest import Workspaces
 from stack_intel.platform_names import JS_GLOBALS, NODE_MODULES, OPEN_NAMESPACES
 from stack_intel.problems import gap_text, hidden_under
 from stack_intel.repo_files import RepoFiles, Unfollowed
@@ -173,7 +173,6 @@ TextReader = Callable[[str], "str | None"]
 RemotesReader = Callable[[], Collection[str]]
 # Whether git has ever had a repository path in this repository (full history only).
 KnownPathReader = Callable[[str], bool]
-ProjectsReader = Callable[[], ProjectNames]
 
 
 def untracked_path(repo: RepoFiles, file: str | None) -> bool:
@@ -1848,8 +1847,6 @@ _NATIVE_UNPROVEN = (
 _PLATFORM = "a JavaScript, Web or Node.js global, or a Node.js core module: the platform's, not this repository's"
 _LINKED_DOC_SUFFIXES = (".md", ".markdown", ".mdx")
 _PAGE_SUFFIXES = (".html", *_LINKED_DOC_SUFFIXES)
-# Package pages of a registry, whose last path segments name the package.
-_PACKAGE_PAGE_RE = re.compile(r"(?:www\.)?(?:npmjs\.com/package|pypi\.org/project)/((?:@[^/]+/)?[^/]+)", re.IGNORECASE)
 
 
 def _page_stem(path: str) -> str:
@@ -1870,9 +1867,8 @@ class SymbolResolver:
     ``missing`` into ``ok``.
 
     A name nothing in the repository defines or uses is no finding when its
-    code span places it elsewhere (``_elsewhere``): a link to another site, a
-    sentence that gives it to another name, or a code block of the doc (or of
-    the doc the span links to) that declares it."""
+    code span places it elsewhere (``_elsewhere``): a link to another site, or a
+    code block of the doc (or of the doc the span links to) that declares it."""
 
     def __init__(
         self,
@@ -1882,7 +1878,6 @@ class SymbolResolver:
         agents: AgentNamesReader = lambda: NO_NAMES,
         facts: FactsReader = lambda rel: None,
         remotes: RemotesReader = frozenset,
-        projects: ProjectsReader = lambda: NO_PROJECT,
     ) -> None:
         self.ctx = ctx
         self.words = words
@@ -1890,9 +1885,7 @@ class SymbolResolver:
         self.agents = agents
         self.facts = facts
         self.remotes = remotes
-        self.projects = projects
         self._declared: dict[str, frozenset[str]] = {}
-        self._linked_names: dict[str, frozenset[str]] = {}
 
     def symbol(
         self,
@@ -1939,8 +1932,6 @@ class SymbolResolver:
     def _elsewhere(self, draft: Draft, doc: str, mention: SymbolMention, span: CodeSpan) -> Draft:
         if (host := self._other_site(span.link)) is not None:
             return draft.set("not_checked", f"the span links to {host}, which documents it", checked=False)
-        if span.holder and self._other_project(doc, span.holder):
-            return draft.set("unresolved", f"the sentence lists it as {span.holder}'s", checked=False)
         head = mention.parts[0]
         if self._repository_names(mention.parts):
             return draft
@@ -1965,31 +1956,6 @@ class SymbolResolver:
             return None
         slug = repository_slug(link)
         return None if slug is not None and slug in self.remotes() else parts.hostname
-
-    def _other_project(self, doc: str, name: str) -> bool:
-        """A project the repository depends on, or one the doc links to another site or repository by name;
-        never the repository's own (a remote's name or its package's) or a name it defines."""
-        key = project_key(name)
-        projects = self.projects()
-        own = projects.own | {project_key(slug.rsplit("/", 1)[-1]) for slug in self.remotes()}
-        if key in own or name in self.ctx.by_name:
-            return False
-        return key in projects.dependencies or key in self._linked_projects(doc)
-
-    def _linked_projects(self, doc: str) -> frozenset[str]:
-        """The ``project_key`` of each repository and registry package a doc links to, its own remotes aside."""
-        if doc not in self._linked_names:
-            facts = self.facts(doc)
-            names: set[str] = set()
-            for link in facts.links if facts else ():
-                if self._other_site(link.href) is None:
-                    continue
-                if (slug := repository_slug(link.href)) is not None:
-                    names.add(project_key(slug.rsplit("/", 1)[-1]))
-                elif (page := _PACKAGE_PAGE_RE.search(link.href.partition("://")[2])) is not None:
-                    names.add(project_key(page.group(1)))
-            self._linked_names[doc] = frozenset(names)
-        return self._linked_names[doc]
 
     def _declared_in(self, doc: str) -> frozenset[str]:
         if doc not in self._declared:

@@ -92,7 +92,6 @@ from stack_intel.doc_report import (
     symbol_rows,
 )
 from stack_intel.doc_resolvers import (
-    PYPROJECT,
     CommandResolver,
     Draft,
     FileClaimResolver,
@@ -119,7 +118,6 @@ from stack_intel.doc_rules import (
     bare_route_mention,
     code_literals,
     fence_title,
-    has_skip_dir,
     is_markdown,
     is_shell_fence,
     method_route_mentions,
@@ -143,13 +141,9 @@ from stack_intel.native_symbols import (
     tracks_rust,
 )
 from stack_intel.package_manifest import (
-    NO_PROJECT,
-    ProjectNames,
     Workspaces,
     npmrc_sets_if_present,
-    package_json_names,
     package_scripts_from_bytes,
-    pyproject_names,
     pyproject_scripts_from_bytes,
     workspaces_from_bytes,
 )
@@ -960,10 +954,7 @@ class _Run:
         self.paths = PathResolver(self.ctx, self.remotes, self.known_path)
         self._agent_names: AgentNames = NO_NAMES
         self._agent_names_read = False
-        self._projects: ProjectNames | None = None
-        self.symbols = SymbolResolver(
-            self.ctx, self.words, self.modules, self.agent_names, self.facts, self.remotes, self.project_names
-        )
+        self.symbols = SymbolResolver(self.ctx, self.words, self.modules, self.agent_names, self.facts, self.remotes)
         self.claims = FileClaimResolver(self.ctx, self.claimed_text, self.facts, self.remotes)
         self.local_programs = LocalPrograms(repo.tracked, self.claimed_text)
         self.commands = CommandResolver(
@@ -995,19 +986,6 @@ class _Run:
         if path not in self._known:
             self._known[path] = self._full_history and git_history.path_in_history(self.repo.repo_root, path)
         return self._known[path]
-
-    def project_names(self) -> ProjectNames:
-        """The own names and dependencies of every tracked ``package.json`` and ``pyproject.toml``, vendored ones aside."""
-        if self._projects is None:
-            names = NO_PROJECT
-            for rel in sorted(self.repo.tracked):
-                name = posixpath.basename(rel)
-                if name not in (PACKAGE_MANIFEST, PYPROJECT) or has_skip_dir(posixpath.dirname(rel)):
-                    continue
-                if (text := self.claimed_text(rel)) is not None:
-                    names |= package_json_names(text) if name == PACKAGE_MANIFEST else pyproject_names(text)
-            self._projects = names
-        return self._projects
 
     def claimed_text(self, rel: str) -> str | None:
         """A file a doc claims a name is in, read once per report; None when it is not UTF-8 text."""
