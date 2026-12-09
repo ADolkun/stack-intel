@@ -8,7 +8,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- `doc-sync --check` no longer fails on an agent card that was never generated. A card is optional, as `doc-check` already treats it; one that is there still fails as `stale` when it differs ([doc-sync](docs/commands.md#doc-sync)).
+- `doc-sync --check` without a `DOC` no longer fails on an agent card git does not see; one that is there still fails as `stale` when it differs ([doc-sync](docs/commands.md#doc-sync)).
 
 ## 0.3.0rc3 - 2026-12-09
 

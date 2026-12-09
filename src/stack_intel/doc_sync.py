@@ -296,6 +296,17 @@ def _candidates(root: Path, files: RepoFiles, config: Config) -> list[str]:
     return sorted(found - set(agent_card.CARD_FILES))
 
 
+def _checked_cards(root: Path, generated: Generated, files: RepoFiles) -> list[str]:
+    """The card files ``--check`` compares: those git sees, as ``doc-check`` has it, and any path that is there but
+    not a regular file (a directory), which git does not list and the write would refuse."""
+    present = {rel for rel, _ in generated.present_files(files.files)}
+    return [
+        rel
+        for rel, _ in generated.files
+        if rel in present or (os.path.lexists(root / rel) and not (root / rel).is_file())
+    ]
+
+
 def _holds_markers(root: Path, rel: str) -> bool:
     try:
         return b"stack-intel:" in read_regular_file(root / rel, root)
@@ -335,7 +346,7 @@ def _plans(
     refused: list[Refused] = []
     if not docs:
         files = list_repo_files(root)
-        card_docs = [rel for rel, _ in generated.present_files(files.files)] if check else list(cards)
+        card_docs = _checked_cards(root, generated, files) if check else list(cards)
         docs = [*card_docs, *(rel for rel in _candidates(root, files, config) if _holds_markers(root, rel))]
     has_agents_region = False
     read: dict[str, Doc] = {}

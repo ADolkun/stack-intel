@@ -122,6 +122,28 @@ def test_check_reports_a_stale_card_and_not_the_missing_one(tmp_path: Path) -> N
     assert run(root, check=True) == (1, f"{agent_card.CARD_SESSION}:1: stale generated file. Fix: {FIX}\n", "")
 
 
+def test_check_reports_a_missing_card_named_as_a_doc(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    assert run(root, agent_card.CARD_SESSION, check=True) == (
+        1,
+        f"{agent_card.CARD_SESSION}:1: stale generated file. Fix: {FIX}\n",
+        "",
+    )
+
+
+def test_check_skips_a_stale_card_git_ignores(tmp_path: Path) -> None:
+    root = make_repo(tmp_path, {".gitignore": ".stack-intel/agent-card*\n", agent_card.CARD_SESSION: "hand written\n"})
+    assert run(root, check=True) == (0, "", "")
+
+
+def test_check_reports_a_directory_at_a_card_path_as_the_write_would_refuse_it(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    (root / agent_card.CARD_SESSION).mkdir(parents=True)
+    code, _, err = run(root, check=True)
+    assert code == 2 and err.startswith(f"{agent_card.CARD_SESSION}:")
+    assert run(root)[0] == 2
+
+
 def test_without_check_both_missing_cards_are_created(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     code, out, _ = run(root)
