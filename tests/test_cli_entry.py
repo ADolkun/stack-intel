@@ -20,7 +20,7 @@ from fact_cache_repo import Checkout, run_check
 from fixture_repo import git_init, hermetic_git
 
 from stack_intel import analysis_runtime, cli, fact_store, ts_bridge
-from stack_intel.code_paths import bytes_digest
+from stack_intel.code_paths import RACY_WINDOW_NS, bytes_digest
 
 CONFIG = """\
 [backend]
@@ -198,10 +198,19 @@ def test_a_closed_standard_stream_leaves_as_main_does(repo: Path, fd: int) -> No
     assert (new.stdout, _without_frames(new.stderr)) == (old.stdout, _without_frames(old.stderr))
 
 
+def _past_the_racy_window(repo: Path) -> None:
+    """Return once no file in ``repo`` changed within the racy window. A run stores no route rows built
+    from a file that recent, so without the wait whether they are stored depends on how long it took to start."""
+    paths = [path for path in repo.rglob("*") if ".git" not in path.relative_to(repo).parts]
+    newest = max(max(st.st_mtime_ns, st.st_ctime_ns) for st in (path.stat() for path in paths))
+    time.sleep(max(0, newest + RACY_WINDOW_NS - time.time_ns()) / 1e9 + 0.1)
+
+
 def test_a_run_keeps_the_rows_it_computed(repo: Path, tmp_path: Path) -> None:
+    _past_the_racy_window(repo)
     _both("doc-check", "--repo-root", str(repo), tmp_path=tmp_path)
     kept = _rows(tmp_path / "entry-cache")
-    assert kept
+    assert _rows(tmp_path / "entry-cache", analysis_runtime.DOC_DI_ROWS)
     assert kept == _rows(tmp_path / "main-cache")
 
 
@@ -279,8 +288,7 @@ def test_a_hook_run_keeps_the_route_rows_and_a_fresh_check_builds_no_backend(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _route_change(repo)
-    # Route rows built from a file changed in the last two seconds are not stored.
-    time.sleep(2.1)
+    _past_the_racy_window(repo)
     before = _rows(tmp_path / "cache", analysis_runtime.DOC_DI_ROWS)
     _stop(repo)
     assert _rows(tmp_path / "cache", analysis_runtime.DOC_DI_ROWS) - before
