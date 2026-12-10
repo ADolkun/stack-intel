@@ -13,10 +13,10 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, hermetic_git, write
+from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, git_init, hermetic_git, write
 from mcp_fixtures import LAYOUT, FakeAnalyzers, doc_lookup_report, make_repo, make_runtime, write_config
 
-from stack_intel import cli, code_paths, doc_queries, ts_bridge, verify
+from stack_intel import cli, code_paths, doc_queries, symbol_resolve, ts_bridge, verify
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile
 from stack_intel.doc_refs import reference_message
@@ -115,8 +115,88 @@ def test_find_definition_skips_a_module_too_deep_to_parse(tmp_path: Path) -> Non
 
 def test_the_python_index_check_skips_a_module_too_deep_to_parse(tmp_path: Path) -> None:
     subject = subject_for(tmp_path, docs=True)
+    git_init(subject.repo_root)
     write(subject.repo_root / "backend" / "service_backend" / "gen.py", TOO_DEEP_TO_PARSE)
     assert verify.run_check(verify.Check("python-index", verify.check_python_index), subject).status != "error"
+
+
+def python_index_outcome(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, bytes]) -> verify.Outcome:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    write(root / ".stack-intel" / "config.toml", DOCS_ONLY_CONFIG)
+    for rel, data in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(data)
+    runtime = AnalysisRuntime(root, ConfigFile.locate(root), [])
+    return verify.run_check(verify.Check("python-index", verify.check_python_index), verify.Subject(runtime))
+
+
+def test_a_python_file_python_itself_rejects_is_a_limitation_of_the_index_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outcome = python_index_outcome(
+        tmp_path,
+        monkeypatch,
+        {
+            "pkg/api.py": b"def handler():\n    pass\n",
+            "template/client.py": b"{% if async %}\nasync def get(): ...\n{% endif %}\n",
+            "fixtures/latin.py": b"a = '\xe9'\n",
+        },
+    )
+    assert (outcome.status, outcome.rows) == ("pass", ())
+    assert outcome.detail == "1 module-level definitions; files Python rejects, counted as limitations: 2"
+
+
+def test_a_python_file_python_parses_but_the_index_does_not_fails_the_index_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse_api(text: str, filename: str = "<unknown>") -> ast.Module:
+        if filename == "pkg/api.py":
+            raise SyntaxError("invalid syntax")
+        return ast.parse(text, filename=filename)
+
+    monkeypatch.setattr(symbol_resolve, "parse_python", refuse_api)
+    outcome = python_index_outcome(
+        tmp_path,
+        monkeypatch,
+        {"pkg/api.py": b"def handler():\n    pass\n", "template/client.py": b"{{ name }}\n"},
+    )
+    assert outcome.status == "fail"
+    assert [row.split(": [")[0] for row in outcome.rows] == ["pkg/api.py", "pkg/api.py:1: handler"]
+
+
+@pytest.mark.parametrize("files", [{}, {"tools/hello.py": b"print('hi')\n"}])
+def test_the_index_check_is_skipped_without_a_module_level_python_definition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, bytes]
+) -> None:
+    outcome = python_index_outcome(tmp_path, monkeypatch, {"docs/a.md": b"# A\n", **files})
+    assert (outcome.status, outcome.detail) == (
+        "skipped",
+        "git lists no Python file with a module-level function or class",
+    )
+
+
+def test_the_index_check_fails_when_its_scan_and_the_index_both_miss_every_python_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(code_paths, "iter_source_files", lambda *args, **kwargs: [])
+    monkeypatch.setattr(symbol_resolve, "iter_source_files", lambda *args, **kwargs: [])
+    outcome = python_index_outcome(tmp_path, monkeypatch, {"pkg/api.py": b"def a(): pass\nclass B: pass\n"})
+    assert (outcome.status, outcome.rows) == (
+        "fail",
+        ("git lists Python files with module-level definitions, the check's scan found none",),
+    )
+
+
+def test_the_index_check_fails_when_only_its_scan_misses_every_python_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(code_paths, "iter_source_files", lambda *args, **kwargs: [])
+    outcome = python_index_outcome(tmp_path, monkeypatch, {"pkg/api.py": b"def a(): pass\nclass B: pass\n"})
+    assert (outcome.status, outcome.rows) == (
+        "fail",
+        ("pkg/api.py: in the index, but the check's scan did not read it",),
+    )
 
 
 def test_route_sets_that_differ_are_reported_both_ways() -> None:
@@ -721,6 +801,7 @@ NEEDS = {
 def test_a_check_whose_tables_are_missing_is_skipped_and_never_runs(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "repo")
     write_config(repo, DOCS_ONLY_CONFIG)
+    write(repo / "backend" / "service_backend" / "api.py", "def handler():\n    pass\n")
     fakes = FakeAnalyzers()
     runtime = make_runtime(repo, fakes)
     outcomes = {o.name: o for o in verify.verify(runtime)}
@@ -729,7 +810,7 @@ def test_a_check_whose_tables_are_missing_is_skipped_and_never_runs(tmp_path: Pa
     }
     assert {o.status for name, o in outcomes.items() if name not in NEEDS | {"python-index": ""}} == {"pass"}
     # It runs on any config; the fake index holds no symbols, so it cannot pass against the repository's files.
-    assert outcomes["python-index"].status != "skipped"
+    assert outcomes["python-index"].status == "fail"
     assert not {"build_backend_model", "scan_frontend"} & set(fakes.calls)
     assert "python_symbols" in fakes.calls
     assert runtime.toolchain_state["probes"] == 0
