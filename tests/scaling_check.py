@@ -39,8 +39,8 @@ T = TypeVar("T")
 # Whether the running test carries the `scaling` marker; `tests/conftest.py` sets it before each test.
 running_a_scaling_test = False
 
-# Calls shorter than this are repeated until one measurement reaches it, so
-# timer resolution and scheduler jitter don't decide the ratio.
+# Calls shorter than this in CPU time are repeated until one measurement
+# reaches it, so timer resolution and scheduler jitter don't decide the ratio.
 _MIN_MEASUREMENT_SECONDS = 0.02
 # Hang guard only; the ratio carries the actual check.
 HANG_GUARD_SECONDS = 60.0
@@ -87,12 +87,32 @@ class _Side[T]:
         self._cpu = 0.0
         # The calibration call also warms caches. It is a sample only if `keep_calibration` says so.
         self._first = self._time(1)
-        self.loops = int(_MIN_MEASUREMENT_SECONDS / max(self._first[0], 1e-9)) + 1
+        self.loops = self._calibrate()
+
+    def _calibrate(self) -> int:
+        """Loops per sample, grown from the first call until a timed batch spends `_MIN_MEASUREMENT_SECONDS`
+        of CPU time. CPU time, not wall time: a call descheduled for longer than that would otherwise leave
+        every sample one call long, too short for either clock to measure. A batch that took that long on the
+        wall clock but not on the CPU is timed once more at the same count; if it is short on the CPU again,
+        the work waits or leaves the thread, growing it would only stretch the run, and the CPU-share check
+        reports it."""
+        loops, (wall, cpu) = 1, self._first
+        retried = False
+        while cpu < _MIN_MEASUREMENT_SECONDS:
+            if wall >= _MIN_MEASUREMENT_SECONDS:
+                if retried:
+                    break
+                retried = True
+            else:
+                # At most tenfold per batch, so work that waits between short calls cannot grow into a hang.
+                loops = int(loops * min(10.0, max(2.0, _MIN_MEASUREMENT_SECONDS / max(cpu, 1e-9))))
+            wall, cpu = self._time(loops)
+        return loops
 
     @property
     def calibration_is_a_sample(self) -> bool:
-        """A call already as long as a sample measures what a sample would."""
-        return self.loops == 1
+        """A first call already as long as a sample measures what a sample would."""
+        return self.loops == 1 and self._first[1] >= _MIN_MEASUREMENT_SECONDS
 
     def keep_calibration(self) -> None:
         self._record(*self._first, 1)
@@ -101,6 +121,8 @@ class _Side[T]:
         self._record(*self._time(self.loops), self.loops)
 
     def check_ran_on_this_thread(self) -> None:
+        """Judged on the samples that lasted `_MIN_MEASUREMENT_SECONDS` of wall time: at microseconds,
+        timer resolution and one context switch decide the share."""
         assert self._cpu >= _MIN_CPU_SHARE * self._wall, (
             f"the samples took {self._wall:.3f} s but only {self._cpu:.3f} s of this thread's CPU time: "
             "the work ran in another thread or process, or waited, so thread time cannot measure it"
@@ -115,8 +137,9 @@ class _Side[T]:
         return wall, cpu
 
     def _record(self, wall: float, cpu: float, loops: int) -> None:
-        self._wall += wall
-        self._cpu += cpu
+        if wall >= _MIN_MEASUREMENT_SECONDS:
+            self._wall += wall
+            self._cpu += cpu
         self.best = min(self.best, cpu / loops)
 
 
