@@ -152,7 +152,9 @@ class _Files:
         """Across the repository: every attribute name assigned or deleted through an object
         (``X.attr = ...``), and every ``setattr``/``delattr`` as (target, name). The target is its plain
         name, or ``*`` when it may be a module: not a plain name, or a name an import binds in its file.
-        The name is the literal, or ``*`` when it is not one."""
+        The name is the literal, or ``*`` when it is not one. A computed name written through an alias of a
+        class (``inst = Paths``, a parameter, ``type.__setattr__``) is not traced to the class: a known miss,
+        recorded with the other residuals in the plan, kept so a ``setattr`` on an instance does not count."""
         written: set[str] = set()
         writes: set[tuple[str, str]] = set()
         for rel in self.python:
@@ -547,9 +549,11 @@ def _stray(files: _Files, registrations: Sequence[_Registration], model: Backend
     """The registrations ``model``'s app does not serve. One on an ``APIRouter`` is let pass when an include
     of a served router that the analysis could not resolve can be shown to include it (its own module names
     it, or a class binds it to the attribute the include reads): the analysis reports that router's routes
-    unmounted, and the docs check makes a mention of them with the include's prefix ``not_checked``; one
-    without it is ``not_checked`` too unless a live route holds its root, where it stays ``route not
-    mounted``, the docs check's own verdict on any unmounted router."""
+    unmounted, and the docs check makes a mention of them with the include's prefix ``not_checked``. A
+    mention without the prefix is ``not_checked`` too, unless a live route holds its root: then a bare or
+    wildcard mention that starts a live route passes as ``prefix``, and one with a method stays ``route not
+    mounted``. The docs check reads any router mounted nowhere the same way when an unresolved include
+    exists, which is the recall cost its changelog entry names."""
     served = {node.id for node in model.routers if node.served}
     # A served router or app by the name it is bound to and the file that binds it.
     served_files = {(node.id.rpartition(":")[2], node.file) for node in model.routers if node.served}
