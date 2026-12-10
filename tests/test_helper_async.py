@@ -117,6 +117,26 @@ _NEVER_ANSWERS_AND_STAYS_BUSY = r"""
   }
 """
 
+# The compiler holds each answer until a message reaches it after the request, as one that
+# golang/go#81759 stopped does: its read of stdin returns only then. A client waiting for its
+# answers has nothing else to send, so only a ping ends the wait.
+_STALLS_UNTIL_PINGED = r"""
+  async createSourceFile(...args) {
+    const connection = this.client.connection;
+    if (!connection.pingsWake) {
+      connection.pingsWake = [];
+      const send = connection.sendRequest.bind(connection);
+      connection.sendRequest = (type, ...rest) => {
+        if (type === "ping") for (const wake of connection.pingsWake.splice(0)) wake();
+        return send(type, ...rest);
+      };
+    }
+    const answer = await super.createSourceFile(...args);
+    await new Promise((resolve) => connection.pingsWake.push(resolve));
+    return answer;
+  }
+"""
+
 # Within each window of requests, the first sent is the last answered.
 _ANSWERS_OUT_OF_ORDER = r"""
   async createSourceFile(...args) {
@@ -439,6 +459,47 @@ def test_an_oracle_killed_at_the_timeout_leaves_no_busy_compiler(
             [str(fake), str(source), str(tmp_path / "out.json")],
         )
     _assert_compilers_gone(pid_file, started=1)
+
+
+# Far above the oracle's run on five files and its pings 100 ms apart, and far below the 300 s it
+# would otherwise be given: without the pings the compiler never answers, and the run ends here.
+_PINGED_AWAKE_WITHIN_S = 60
+
+
+@posix_only
+@pytest.mark.parametrize("oracle", ["decl_oracle.cjs", "jsx_oracle.cjs"])
+def test_an_oracle_pings_its_stalled_compiler_awake(
+    oracle: str,
+    runtime: str,
+    typescript_toolchain: ts_bridge.Toolchain,
+    real_typescript: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An oracle pings its compiler as the helper does, so a compiler stopped
+    in its read of stdin goes on, and the oracle's answer is the one it gives
+    with the unwrapped compiler."""
+    source = tmp_path / "src"
+    source.mkdir()
+    for i in range(5):
+        (source / f"c{i}.tsx").write_text(f"export const C{i} = () => <div />;\n", encoding="utf-8")
+    fake = _wrapped_typescript(tmp_path, real_typescript, _STALLS_UNTIL_PINGED)
+    monkeypatch.setattr(verify, "ORACLE_TIMEOUT_S", _PINGED_AWAKE_WITHIN_S)
+
+    def answer(typescript_dir: Path) -> dict:
+        out = tmp_path / "out.json"
+        arguments = {
+            "decl_oracle.cjs": [str(typescript_dir), str(source), str(out)],
+            "jsx_oracle.cjs": [str(typescript_dir), str(tmp_path), "src", str(source), str(out)],
+        }[oracle]
+        toolchain = _toolchain_under(runtime, typescript_toolchain, typescript_dir)
+        verify.run_oracle(toolchain.runtime_argv(), verify.ORACLES_DIR / oracle, arguments)
+        return json.loads(out.read_text(encoding="utf-8"))
+
+    pinged = answer(fake)
+    unwrapped = answer(real_typescript)
+    assert len(unwrapped["decls" if oracle == "decl_oracle.cjs" else "elements"]) == 5
+    assert pinged == unwrapped
 
 
 # The Python process that starts a script the way the tool does, and waits for it.

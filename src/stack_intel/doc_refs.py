@@ -125,8 +125,10 @@ from stack_intel.doc_rules import (
     bare_route_mention,
     code_literals,
     fence_title,
+    has_glob,
     is_markdown,
     is_shell_fence,
+    matches_any,
     method_route_mentions,
     normalize_repo_path,
     slash_command,
@@ -733,6 +735,8 @@ _FENCE_COMMENT_RE = re.compile(r"\s*(?:#|//)\s*(\S+)\s*$")
 # How many lines above the last line of prose before a fence still introduce it.
 _INTRO_LINES = 3
 _EXAMPLE_FENCE = "a config example: no file of this repository that the doc names holds this line"
+_TITLED_EXAMPLE = "the doc shows it in a block titled with it, an example file the repository never had"
+_CODE_NAMES = "the repository's code names it ({}): a place the program reads or writes, not a file of this repository"
 _CREATING_LEAD_RE = re.compile(r"\b(?:creat|writ|sav|add|mak|generat|touch|scaffold|copy|download|new|nam|call)")
 # Words before a span that say the doc runs what it names (Run `./bootstrap.sh` first.).
 _RUN_CUE_RE = re.compile(
@@ -794,22 +798,31 @@ class _Spare:
 
 # The code blocks whose string and template literals a program runs commands from (`` $`npm run build` ``).
 _SCRIPT_FENCES = frozenset({"js", "jsx", "ts", "tsx", "mjs", "cjs", "javascript", "typescript"})
+_RUN_IN_CODE = "the doc's code runs it as the subject of an example"
 
 
 class _Examples:
     """What marks a doc's command as an example's rather than one the reader runs here: a code
     block titled with a file outside the repository's tree (the example file's content: no tracked
-    directory holds it, and git never had it), or the same command run from a string or template
-    literal of the doc's JavaScript or TypeScript blocks (``await $`npm run build```), which makes it
-    the example's subject. Config blocks (JSON, YAML, TOML) are left out: they are usually the
-    repository's own, whose commands are the reader's too."""
+    directory holds it, and git never had it), or the same command run by the doc's code
+    (``run_from_code``), which makes it the example's subject."""
 
-    def __init__(self, doc: str, facts: DocFacts, repo: RepoFiles, known: Callable[[str], bool]) -> None:
+    def __init__(
+        self,
+        doc: str,
+        facts: DocFacts,
+        repo: RepoFiles,
+        known: Callable[[str], bool],
+        quoted: Callable[[Fence], list[str] | None],
+        quotes: Callable[[Sequence[str], str], bool],
+    ) -> None:
         self.doc = doc
         self.facts = facts
         self.repo = repo
         self.known = known
-        self._run: frozenset[tuple[str, str]] | None = None
+        self.quoted = quoted
+        self.quotes = quotes
+        self._run: dict[tuple[str, str], str] | None = None
 
     def settle(self, draft: Draft, mention: CommandMention, line: int) -> None:
         title = self._untracked_title(line)
@@ -817,8 +830,8 @@ class _Examples:
             draft.set(
                 "not_checked", f"the block shows {title}, an example file the repository does not track", checked=False
             )
-        elif (mention.runner, mention.name) in self.run_from_code():
-            draft.set("not_checked", "the doc's code runs it as the subject of an example", checked=False)
+        elif (why := self.run_from_code().get((mention.runner, mention.name))) is not None:
+            draft.set("not_checked", why, checked=False)
 
     def _untracked_title(self, line: int) -> str | None:
         fence = next((f for f in self.facts.fences if f.content_line <= line < f.content_line + len(f.lines)), None)
@@ -835,16 +848,96 @@ class _Examples:
             return None
         return title
 
-    def run_from_code(self) -> frozenset[tuple[str, str]]:
+    def run_from_code(self) -> dict[tuple[str, str], str]:
+        """The ``(runner, name)`` of each command the doc's code runs, with why it is an example's: a
+        string or template literal of a JavaScript or TypeScript block (``await $`npm run build```), or
+        a string value on a config-example line (``run = "npm run build"`` in a ``toml`` block that no
+        tracked file it may quote holds, as ``_EXAMPLE_FENCE`` reads it). A config line a tracked file
+        holds is the repository's own, whose commands are the reader's too."""
         if self._run is None:
-            self._run = frozenset(
-                (mention.runner, mention.name)
-                for fence in self.facts.fences
-                if fence.info.split() and fence.info.split()[0].lower() in _SCRIPT_FENCES
-                for literal in code_literals(fence.lines)
-                for mention in command_mentions(literal)
-            )
+            run: dict[tuple[str, str], str] = {}
+            for fence in self.facts.fences:
+                words = fence.info.split()
+                if words and words[0].lower() in _SCRIPT_FENCES:
+                    for literal in code_literals(fence.lines):
+                        for mention in command_mentions(literal):
+                            run.setdefault((mention.runner, mention.name), _RUN_IN_CODE)
+                    continue
+                files = self.quoted(fence)
+                if files is None:
+                    continue
+                for offset, line in enumerate(fence.lines):
+                    if self.quotes(files, line):
+                        continue
+                    for literal in code_literals([line]):
+                        for mention in command_mentions(literal):
+                            run.setdefault(
+                                (mention.runner, mention.name),
+                                f"a config example of the doc runs it (line {fence.content_line + offset})",
+                            )
+            self._run = run
         return self._run
+
+
+def _unrooted(path: str) -> str:
+    return path[2:] if path.startswith("./") else path.removeprefix("/")
+
+
+_TEST_SEGMENTS = frozenset({"test", "tests", "__tests__", "fixtures", "testdata", "spec"})
+_TEST_NAME_RE = re.compile(r"test_.*\.py|.*_test\..*|.*\.(?:test|spec)\..*")
+# Characters that end the token a path is spelled in: white space, quotes, brackets and separators.
+_TOKEN_END = frozenset(" \t\r\n\"'`<>()[]{},;")
+
+
+def is_test_file(rel: str) -> bool:
+    """A test or fixture file, by its path: it may name any path, a typo of this repository's included."""
+    *dirs, name = rel.split("/")
+    return any(part in _TEST_SEGMENTS for part in dirs) or _TEST_NAME_RE.fullmatch(name) is not None
+
+
+def first_spellings(files: Iterable[tuple[str, str]], paths: Sequence[str]) -> dict[str, str]:
+    """For each of ``paths``, the first of ``files`` (``(rel, text)``) that spells it (``spells_path``)."""
+    named: dict[str, str] = {}
+    for rel, text in files:
+        for path in paths:
+            if path not in named and spells_path(text, path):
+                named[path] = rel
+        if len(named) == len(paths):
+            break
+    return named
+
+
+def spells_path(text: str, path: str) -> bool:
+    """Whether ``text`` holds ``path`` with no letter, digit, ``_``, ``.`` or ``-`` right before or after it:
+    ``"$HOME/.config/tool"`` and ``./.config/tool/x.toml`` spell ``.config/tool``, ``.config/tool.bak`` does not.
+    One inside a URL or a ref (a token holding ``://`` or ``@``) names another repository's file."""
+    start = text.find(path)
+    # The end of the last URL or ref token read: a match before it is inside it, so no token is read twice.
+    foreign_end = -1
+    while start >= 0:
+        end = start + len(path)
+        whole = not (start and _path_char(text[start - 1])) and not (end < len(text) and _path_char(text[end]))
+        if whole and start >= foreign_end:
+            head, tail = _token_around(text, start, end)
+            if "://" not in text[head:tail] and "@" not in text[head:tail]:
+                return True
+            foreign_end = tail
+        start = text.find(path, start + 1)
+    return False
+
+
+def _token_around(text: str, start: int, end: int) -> tuple[int, int]:
+    head = start
+    while head > 0 and text[head - 1] not in _TOKEN_END:
+        head -= 1
+    tail = end
+    while tail < len(text) and text[tail] not in _TOKEN_END:
+        tail += 1
+    return head, tail
+
+
+def _path_char(char: str) -> bool:
+    return char.isalnum() or char in "_.-"
 
 
 def _section_ends(headings: Sequence[Heading]) -> tuple[list[int], list[int | None]]:
@@ -1026,6 +1119,8 @@ class _Run:
         self._remotes: frozenset[str] | None = None
         self._removed: PathHistory | None = None
         self._removed_read = False
+        # `(doc, line)` of each config-fence line a tracked file the fence may quote holds: the repository's own.
+        self._quoted_lines: set[tuple[str, int]] = set()
         self._modules: ModuleBindings = NO_MODULES
         self._definitions: dict[tuple[Callable[[str], Any], str], Any] = {}
         self._texts: dict[str, str | None] = {}
@@ -1367,6 +1462,7 @@ class _Run:
         drafts = {doc: drop_english(items) for doc, items in drafts.items()}
         every = [d for items in drafts.values() for d in items]
         self._history_roles(every)
+        self._reader_paths([d for doc in scope for d in drafts[doc]])
         config_findings = self._apply_ignores(drafts)
         history = HistoryReader(self.repo.repo_root, cache_dir=git_history.history_cache_dir(self.repo.repo_root))
         FixBuilder(self.ctx, routes, self.commands, self.facts, self.strict_words, history).apply(every, hints=hints)
@@ -1682,7 +1778,10 @@ class _Run:
                 for offset, text in enumerate(fence.lines):
                     line = fence.content_line + offset
                     if selected(line):
-                        doubt = None if quoted is None or self._quotes(quoted, text) else _EXAMPLE_FENCE
+                        held = quoted is not None and self._quotes(quoted, text)
+                        if held:
+                            self._quoted_lines.add((doc, line))
+                        doubt = _EXAMPLE_FENCE if quoted is not None and not held else None
                         out.extend(
                             self.paths.paths(doc, text, "fence", line, "fence", command=commands[offset], doubt=doubt)
                         )
@@ -1740,7 +1839,9 @@ class _Run:
                 partial(self.local_programs.runners, directory=posixpath.dirname(doc)),
                 prose=not self.prose_commands,
             )
-            examples = _Examples(doc, facts, self.repo, self.once_had)
+            examples = _Examples(
+                doc, facts, self.repo, self.once_had, partial(self._quoted_files, doc, facts), self._quotes
+            )
             spare = _Spare(_CARRY_CHECKS_PER_LINE * (facts.line_count + len(found)))
             for mention, line, context in found:
                 if not selected(line):
@@ -1890,6 +1991,56 @@ class _Run:
             context = history_context(draft.doc, facts, draft.line) if facts is not None else None
             if context is not None:
                 draft.set("historical", context.reason, checked=False)
+
+    def _reader_paths(self, drafts: Sequence[Draft]) -> None:
+        """``not_checked`` for a ``missing`` path this repository never had that is one of the reader's
+        project: the doc titles one of its blocks with it (the example's own file), or, when it has two
+        segments or more, a code file spells it as a whole path (a place the program reads or writes).
+        A line the doc quotes from a tracked file names this repository's paths."""
+        spelled: list[tuple[Draft, str]] = []
+        for draft in drafts:
+            if draft.kind != "path" or draft.status != "missing" or (draft.doc, draft.line) in self._quoted_lines:
+                continue
+            written = self.paths.never_here(draft)
+            if written is None:
+                continue
+            if written in self._block_titles(draft.doc):
+                draft.set("not_checked", _TITLED_EXAMPLE, checked=False)
+            elif "/" in written and not self._docs_path(draft, written):
+                spelled.append((draft, written))
+        if not spelled:
+            return
+        named = self._code_naming(sorted({written for _, written in spelled}))
+        for draft, written in spelled:
+            if (rel := named.get(written)) is not None:
+                draft.set("not_checked", _CODE_NAMES.format(rel), checked=False)
+
+    def _docs_path(self, draft: Draft, written: str) -> bool:
+        """A literal path the docs scope covers: code that points at a doc never written is stale too. A
+        glob names no one doc."""
+        return any(
+            path and not has_glob(path) and matches_any(path, self.config.scope) for path in (written, draft.target)
+        )
+
+    def _block_titles(self, doc: str) -> frozenset[str]:
+        facts = self.facts(doc)
+        titles = (fence_title(fence.info) for fence in facts.fences) if facts is not None else ()
+        return frozenset(_unrooted(title) for title in titles if title is not None)
+
+    def _code_naming(self, paths: Sequence[str]) -> dict[str, str]:
+        """For each of ``paths``, the first code file in sorted order (``code_files``) that spells it whole
+        (``spells_path``), comments included. One ``git grep`` finds the files that hold any of them."""
+        holding = git_history.files_holding(self.repo.repo_root, None, paths)
+        if holding is None:
+            return {}
+        code = (
+            (rel, text)
+            for rel in sorted(holding)
+            if rel in self.repo.tracked and is_code_file(rel) and not self.config.is_config_file(rel)
+            if not is_test_file(rel)
+            if (text := self.claimed_text(rel)) is not None
+        )
+        return first_spellings(code, paths)
 
     def _settle_pending(self, drafts: Sequence[Draft]) -> None:
         pending = [d for d in drafts if d.pending]

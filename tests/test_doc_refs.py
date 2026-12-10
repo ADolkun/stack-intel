@@ -1862,9 +1862,62 @@ def test_a_command_the_docs_code_also_runs_is_the_subject_of_an_example(tmp_path
         ("npm run deploy --flag", "not_checked"),
         ("npm run gone", "missing"),
         ("node --run dev", "not_checked"),
-        # A config block is usually the repository's own: its command is the reader's too.
-        ("npm run lint", "missing"),
+        # The block quotes no tracked file, so it is a config example of the doc.
+        ("npm run lint", "not_checked"),
     ]
+
+
+CONFIG_EXAMPLES = {
+    # A `toml` block titled with the config file, as a tool's manual shows the reader's.
+    "nodejs": """\
+        ```toml [mise.toml]
+        [tasks.dev]
+        run = "node --run dev"
+        ```
+
+        Then `node --run dev` starts it.
+        """,
+    # A dialect of the language, untitled.
+    "caching": """\
+        ```mise-toml
+        [tasks.build]
+        run = 'npm run build'
+        ```
+
+        So `npm run build` runs once.
+        """,
+}
+
+
+@pytest.mark.parametrize("markdown", CONFIG_EXAMPLES.values(), ids=CONFIG_EXAMPLES)
+def test_a_command_a_config_example_of_the_doc_runs_is_not_checked(tmp_path: Path, markdown: str) -> None:
+    found = refs(
+        _scripts(tmp_path, markdown, {"package.json": _manifest("start"), "mise.toml": "[tools]\n"}), kind="command"
+    )
+    assert [(r.text, r.status) for r in found] == [(found[0].text, "not_checked")]
+    assert found[0].detail == "a config example of the doc runs it (line 3)"
+
+
+@pytest.mark.parametrize(
+    ("markdown", "files"),
+    [
+        # The repository's own mise.toml holds the line: its command is the reader's too.
+        (CONFIG_EXAMPLES["nodejs"], {"mise.toml": '[tasks.dev]\nrun = "node --run dev"\n'}),
+        (
+            CONFIG_EXAMPLES["caching"].replace("```mise-toml", "Our `mise.toml`:\n\n        ```mise-toml"),
+            {"mise.toml": "[tasks.build]\nrun = 'npm run build'\n"},
+        ),
+        # The example runs another script, or the block is a shell's, whose lines the reader runs.
+        (CONFIG_EXAMPLES["nodejs"].replace('"node --run dev"', '"node --run serve"'), {"mise.toml": "[tools]\n"}),
+        (CONFIG_EXAMPLES["caching"].replace("```mise-toml", "```sh"), {"mise.toml": "[tools]\n"}),
+        # A YAML plain scalar is not read as a string value.
+        ("```yaml\n- run: npm run build\n```\n\nSo `npm run build` runs once.\n", {}),
+    ],
+)
+def test_a_command_no_config_example_runs_still_fails(tmp_path: Path, markdown: str, files: dict[str, str]) -> None:
+    found = refs(_scripts(tmp_path, markdown, {"package.json": _manifest("start"), **files}), kind="command")
+    assert "missing" in {r.status for r in found}
+    assert all(r.status in ("missing", "ok") for r in found)
 
 
 def test_the_doc_directory_package_json_counts_for_an_unqualified_script(tmp_path: Path) -> None:
