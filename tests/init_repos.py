@@ -75,6 +75,8 @@ FASTAPI_LOCK = (
     'version = 1\n\n[[package]]\nname = "fastapi"\nversion = "0.139.0"\n\n'
     '[[package]]\nname = "starlette"\nversion = "0.50.0"\n'
 )
+SERVED_APP = APP + '\n\n@app.get("/ping")\ndef ping():\n    return {}\n'
+RUN_HERE = '\n\nif __name__ == "__main__":\n    import uvicorn\n\n    uvicorn.run(app)\n'
 OTHER_LOCK = 'version = 1\n\n[[package]]\nname = "httpx"\nversion = "0.28.1"\n'
 
 
@@ -95,6 +97,7 @@ def package_backend(root: Path, **extra: str) -> Path:
             "backend/uv.lock": FASTAPI_LOCK,
             "backend/.python-version": "3.14\n",
             "frontend/package.json": "{}\n",
+            "backend/Dockerfile": 'FROM python:3.14\nCMD ["fastapi", "run", "app/main.py", "--port", "80"]\n',
             **extra,
         },
     )
@@ -108,6 +111,7 @@ def relative_package(root: Path, **extra: str) -> Path:
             "app/__init__.py": "",
             "app/main.py": _main("from .routes import router"),
             "app/routes.py": ITEMS,
+            "Procfile": "web: uvicorn app.main:app --port $PORT\n",
             **extra,
         },
     )
@@ -121,22 +125,34 @@ def src_package(root: Path) -> Path:
             "src/shop/main.py": _main("from shop.routes import router"),
             "src/shop/routes.py": ITEMS,
             "uv.lock": FASTAPI_LOCK,
+            "Makefile": "run:\n\tuv run uvicorn --app-dir src shop.main:app\n",
         },
     )
 
 
 def namespace_package(root: Path) -> Path:
     """``svc/`` without ``__init__.py``, importing itself relatively: read as the package ``svc``."""
-    return scratch_repo(root, {"svc/main.py": _main("from .routes import router"), "svc/routes.py": ITEMS})
+    return scratch_repo(
+        root,
+        {
+            "svc/main.py": _main("from .routes import router"),
+            "svc/routes.py": ITEMS,
+            "compose.yaml": "services:\n  api:\n    command: gunicorn -k uvicorn.workers.UvicornWorker svc.main:app\n",
+        },
+    )
 
 
 def lone_main(root: Path) -> Path:
-    return scratch_repo(root, {"main.py": APP + '\n\n@app.get("/")\ndef home():\n    return {}\n'})
+    return scratch_repo(root, {"main.py": APP + '\n\n@app.get("/")\ndef home():\n    return {}\n' + RUN_HERE})
 
 
 def flat_backend(root: Path, *, init_file: bool = True) -> Path:
     """``main.py`` beside ``routers/``, which has an ``__init__.py`` when ``init_file``."""
-    files = {"main.py": _main("from routers.items import router"), "routers/items.py": ITEMS}
+    files = {
+        "main.py": _main("from routers.items import router"),
+        "routers/items.py": ITEMS,
+        "start.sh": "#!/bin/sh\nexec uvicorn main:app --host 0.0.0.0\n",
+    }
     if init_file:
         files["routers/__init__.py"] = ""
     return scratch_repo(root, files)
@@ -147,6 +163,7 @@ def factory_backend(root: Path, *, bound: bool = True, **extra: str) -> Path:
     files = {"app/__init__.py": "", "app/factory.py": FACTORY, **extra}
     if bound:
         files["app/main.py"] = "from app.factory import create_app\n\napp = create_app()\n"
+        files["pyproject.toml"] = '[tool.poe.tasks]\nserve = "uvicorn app.main:app"\n'
     return scratch_repo(root, files)
 
 
@@ -159,6 +176,7 @@ def mounted_subapp(root: Path) -> Path:
             'app.mount("/v1", v1)\n',
             "app/v1.py": "from fastapi import FastAPI\n\nv1 = FastAPI()\n\n\n"
             '@v1.get("/items")\ndef items():\n    return []\n',
+            "Procfile": "web: uvicorn app.main:app\n",
         },
     )
 
@@ -180,3 +198,34 @@ def router_named_app(root: Path) -> Path:
 
 def apps_in_tests(root: Path) -> Path:
     return scratch_repo(root, {"tests/test_api.py": APP, "tests/conftest.py": APP, "lib.py": "X = 1\n"})
+
+
+def starlette_root(root: Path) -> Path:
+    """A FastAPI app mounted into a Starlette app, which is what runs."""
+    return scratch_repo(
+        root,
+        {
+            "main.py": "from fastapi import FastAPI\nfrom starlette.applications import Starlette\n\n"
+            'api = FastAPI()\n\n\n@api.get("/items")\ndef items():\n    return []\n\n\n'
+            'app = Starlette()\napp.mount("/api", api)\n',
+            "Procfile": "web: uvicorn main:app\n",
+        },
+    )
+
+
+def package_with_worker(root: Path) -> Path:
+    """``app/`` importing itself relatively, with a sibling module that imports ``config`` absolutely."""
+    return relative_package(root, **{"app/config.py": "DEBUG = False\n", "app/worker.py": "import config\n"})
+
+
+def subclass_app_with_mock(root: Path) -> Path:
+    """The app is built by a subclass of FastAPI; ``scripts/mock_server.py`` builds a plain one."""
+    return scratch_repo(
+        root,
+        {
+            "app/__init__.py": "",
+            "app/main.py": "from fastapi import FastAPI\n\n\nclass App(FastAPI):\n    pass\n\n\napp = App()\n",
+            "scripts/mock_server.py": APP + '\n\n@app.get("/items")\ndef items():\n    return []\n',
+            "Procfile": "web: uvicorn app.main:app\n",
+        },
+    )

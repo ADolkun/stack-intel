@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -14,6 +17,8 @@ from init_repos import (
     FACTORY,
     FASTAPI_LOCK,
     OTHER_LOCK,
+    RUN_HERE,
+    SERVED_APP,
     apps_in_tests,
     factory_backend,
     flat_backend,
@@ -21,19 +26,22 @@ from init_repos import (
     mounted_subapp,
     namespace_package,
     package_backend,
+    package_with_worker,
     readme_only,
     relative_package,
     router_named_app,
     scratch_repo,
     snapshot,
     src_package,
+    starlette_root,
+    subclass_app_with_mock,
     two_services,
 )
 
-from stack_intel import cli, repo_init, repo_shape, shape_backend, ts_bridge
-from stack_intel.config import CONFIG_REL, BackendConfig
+from stack_intel import cli, config_text, repo_init, repo_shape, shape_backend, ts_bridge
+from stack_intel.config import CONFIG_REL, BackendConfig, DocsConfig
 from stack_intel.repo_files import list_repo_files
-from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
+from stack_intel.repo_shape import Absent, LeftOut, Proven, Row, empty_config
 
 
 @pytest.fixture
@@ -68,41 +76,73 @@ def config(root: str, app: str, package: str | None = None, lock: str | None = N
     return BackendConfig(root=root, package=package, app=app, lock=lock, python_version_file=pvf)
 
 
-def assert_analyzer_agrees(repo: Path, capsys: pytest.CaptureFixture[str], expected: BackendConfig) -> None:
-    """``init --yes`` writes the table, ``config-check`` passes and ``dump di`` resolves the app completely."""
-    assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
-    assert f'app = "{expected.app}"' in (repo / CONFIG_REL).read_text(encoding="utf-8")
+ROUTE_README = "# Shop\n\n`GET /api/items`, `GET /items`, `GET /users`, `GET /v1/items`, `GET /ping` and `GET /nope`.\n"
+
+
+def commit(repo: Path) -> None:
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
+
+
+def doc_check(repo: Path, config_file: Path, capsys: pytest.CaptureFixture[str]) -> list[dict]:
     capsys.readouterr()
-    assert cli.main(["config-check", "--repo-root", str(repo)]) == 0
-    assert cli.main(["dump", "di", "--json", "--repo-root", str(repo)]) == 0
-    di = json.loads(capsys.readouterr().out.split("\n", 2)[2])
-    assert di["complete"] and di["app"]["id"] == expected.app
-    assert not [p for p in di["analysis_limitations"] if p["kind"] == "unresolved_include"]
-    assert di["routes"]
+    cli.main(["doc-check", "--json", "--repo-root", str(repo), "--config", str(config_file)])
+    report = json.loads(capsys.readouterr().out)
+    assert report["complete"], report["diagnostics"]
+    return sorted(report["findings"], key=lambda f: json.dumps(f, sort_keys=True))
+
+
+def right_config(repo: Path, backend: BackendConfig | None, prefixes: tuple[str, ...] = ()) -> Path:
+    """The config a person who knows the repository writes, outside it."""
+    docs = DocsConfig(scope=("README.md",), route_prefixes=prefixes, reachability=None, rules=(), ignore=())
+    path = repo.parent / "right.toml"
+    path.write_text(config_text.render(replace(empty_config(path), backend=backend, docs=docs)), encoding="utf-8")
+    return path
+
+
+def assert_doc_check_agrees(
+    repo: Path, capsys: pytest.CaptureFixture[str], backend: BackendConfig | None, prefixes: tuple[str, ...] = ()
+) -> list[dict]:
+    """With the routes a README names committed, ``init --yes`` writes a config under which ``doc-check``
+    reports exactly what it reports under the right config, and ``config-check`` passes."""
+    scratch_repo(repo, {"README.md": ROUTE_README})
+    commit(repo)
+    assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
+    written = (repo / CONFIG_REL).read_text(encoding="utf-8")
+    assert written.startswith("[backend]") == (backend is not None)
+    if backend is not None:
+        capsys.readouterr()
+        assert cli.main(["config-check", "--repo-root", str(repo)]) == 0
+    found = doc_check(repo, repo / CONFIG_REL, capsys)
+    assert found == doc_check(repo, right_config(repo, backend, prefixes), capsys)
+    return found
 
 
 PROVEN = {
     "package": (
         package_backend,
         config("backend", "app.main:app", "app", "backend/uv.lock", "backend/.python-version"),
+        ("/api",),
     ),
-    "relative-package": (relative_package, config(".", "app.main:app", "app")),
-    "src-package": (src_package, config("src", "shop.main:app", "shop", "uv.lock")),
-    "namespace-package": (namespace_package, config(".", "svc.main:app", "svc")),
-    "factory-bound": (factory_backend, config(".", "app.main:app", "app")),
-    "lone-main": (lone_main, config(".", "main:app")),
-    "flat": (flat_backend, config(".", "main:app")),
-    "mounted-subapp": (mounted_subapp, config(".", "app.main:app", "app")),
+    "relative-package": (relative_package, config(".", "app.main:app", "app"), ("/api",)),
+    "src-package": (src_package, config("src", "shop.main:app", "shop", "uv.lock"), ("/api",)),
+    "namespace-package": (namespace_package, config(".", "svc.main:app", "svc"), ("/api",)),
+    "factory-bound": (factory_backend, config(".", "app.main:app", "app"), ()),
+    "lone-main": (lone_main, config(".", "main:app"), ()),
+    "flat": (flat_backend, config(".", "main:app"), ("/api",)),
+    "mounted-subapp": (mounted_subapp, config(".", "app.main:app", "app"), ()),
+    "package-with-worker": (package_with_worker, config(".", "app.main:app", "app"), ("/api",)),
 }
 
 
-@pytest.mark.parametrize(("build", "expected"), PROVEN.values(), ids=PROVEN.keys())
+@pytest.mark.parametrize(("build", "expected", "prefixes"), PROVEN.values(), ids=PROVEN.keys())
 def test_one_app_the_analyzer_resolves_is_proven(
-    isolated: Path, capsys: pytest.CaptureFixture[str], build, expected: BackendConfig
+    isolated: Path, capsys: pytest.CaptureFixture[str], build, expected: BackendConfig, prefixes: tuple[str, ...]
 ) -> None:
     repo = build(isolated / "repo")
     assert proven(repo) == expected
-    assert_analyzer_agrees(repo, capsys, expected)
+    found = assert_doc_check_agrees(repo, capsys, expected, prefixes)
+    assert any(f["kind"] == "route" and "/nope" in f["text"] for f in found)
 
 
 def test_a_flat_backend_including_from_a_directory_without_init_is_left_out(
@@ -141,7 +181,7 @@ def test_a_factory_nothing_binds_is_left_out_with_the_capture_hint(isolated: Pat
 
 
 def test_a_mock_server_beside_a_factory_is_not_proven(isolated: Path) -> None:
-    repo = factory_backend(isolated / "repo", bound=False, **{"scripts/mock_server.py": APP})
+    repo = factory_backend(isolated / "repo", bound=False, **{"scripts/mock_server.py": SERVED_APP})
     finding, notes = left_out(repo)
     assert finding.reason == "a FastAPI( call that is not this app or an app it mounts"
     assert finding.candidates == (config("scripts", "mock_server:app"),)
@@ -160,7 +200,7 @@ def test_tests_that_build_their_own_app_leave_the_backend_proven(isolated: Path)
 
 
 def test_an_examples_directory_with_its_own_app_is_left_out(isolated: Path) -> None:
-    repo = package_backend(isolated / "repo", **{"examples/hello.py": APP})
+    repo = package_backend(isolated / "repo", **{"examples/hello.py": SERVED_APP})
     finding, notes = left_out(repo)
     assert len(finding.candidates) == 2
     assert "2 apps or import roots fit" in finding.reason
@@ -265,7 +305,10 @@ def test_a_mounted_app_without_routes_is_part_of_the_app(isolated: Path) -> None
 def test_an_app_nothing_mounts_beside_the_app_is_left_out(isolated: Path) -> None:
     repo = package_backend(isolated / "repo")
     main = (repo / "backend/app/main.py").read_text(encoding="utf-8")
-    scratch_repo(repo, {"backend/app/main.py": main + "admin = FastAPI()\n"})
+    scratch_repo(
+        repo,
+        {"backend/app/main.py": main + 'admin = FastAPI()\n\n\n@admin.get("/stats")\ndef stats():\n    return {}\n'},
+    )
     finding, _ = left_out(repo)
     assert [c.app for c in finding.candidates] == ["app.main:admin", "app.main:app"]
 
@@ -289,3 +332,128 @@ def test_a_file_that_calls_fastapi_but_does_not_parse_leaves_the_backend_out(iso
     finding, notes = left_out(repo)
     assert finding.reason == "a file that calls FastAPI( cannot be read as Python"
     assert notes == ("templates/app.py calls FastAPI( but cannot be read as Python",)
+
+
+def test_route_prefixes_never_come_from_route_strings(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = lone_main(isolated / "repo")
+    scratch_repo(
+        repo,
+        {
+            "main.py": APP + '\n\n@app.get("/api/items")\ndef items():\n    return []\n\n\n'
+            '@app.get("/api/items/{item_id}")\ndef item(item_id: int):\n    return {}\n' + RUN_HERE
+        },
+    )
+    scratch_repo(repo, {"README.md": "# Shop\n"})
+    assert shape_backend.PREFIXES_LABEL not in rows(repo)
+    assert_doc_check_agrees(repo, capsys, config(".", "main:app"))
+
+
+def test_a_prefix_that_makes_a_route_a_catch_all_is_left_out(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = lone_main(isolated / "repo")
+    files = (
+        'from fastapi import APIRouter, FastAPI\n\nfiles = APIRouter(prefix="/files")\n\n\n'
+        '@files.get("")\ndef listing():\n    return []\n\n\n'
+        '@files.get("/{path:path}")\ndef one(path: str):\n    return {}\n\n\n'
+        "app = FastAPI()\napp.include_router(files)\n" + RUN_HERE
+    )
+    scratch_repo(repo, {"main.py": files, "README.md": "# Shop\n"})
+    row = rows(repo)[shape_backend.PREFIXES_LABEL]
+    assert isinstance(row.finding, LeftOut)
+    assert row.finding.reason.startswith('route_prefixes = ["/files"] would let /files/{path:path} match any path')
+    assert_doc_check_agrees(repo, capsys, config(".", "main:app"))
+
+
+def test_a_fastapi_app_mounted_into_a_starlette_app_is_left_out(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = starlette_root(isolated / "repo")
+    finding, _ = left_out(repo)
+    assert finding.reason.startswith("main.py:13 mounts it into another application: ")
+    assert 'source = "capture"' in finding.reason
+    assert_doc_check_agrees(repo, capsys, None)
+
+
+def test_a_mock_server_beside_an_app_the_analysis_cannot_see_is_left_out(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = subclass_app_with_mock(isolated / "repo")
+    finding, _ = left_out(repo)
+    assert finding.candidates == (config("scripts", "mock_server:app"),)
+    assert_doc_check_agrees(repo, capsys, None)
+
+
+def test_a_mock_server_beside_an_app_built_under_main_is_left_out(isolated: Path) -> None:
+    repo = scratch_repo(
+        isolated / "repo",
+        {
+            "server.py": 'import uvicorn\nfrom fastapi import FastAPI\n\nif __name__ == "__main__":\n'
+            "    app = FastAPI()\n    uvicorn.run(app)\n",
+            "scripts/mock_server.py": SERVED_APP,
+        },
+    )
+    finding, _ = left_out(repo)
+    assert finding.candidates == (config("scripts", "mock_server:app"),)
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {},
+        {"examples/Procfile": "web: uvicorn main:app\n"},
+        {"docs/deploy.sh": "uvicorn main:app\n"},
+        {"vendor/run.sh": "uvicorn main:app\n"},
+        {"README.md": "Run `uvicorn main:app`.\n"},
+        {"tests/run.sh": "uvicorn main:app\n"},
+    ],
+    ids=["nothing", "examples", "docs", "vendor", "markdown", "tests"],
+)
+def test_an_app_nothing_runs_by_name_is_left_out(isolated: Path, files: dict[str, str]) -> None:
+    repo = scratch_repo(isolated / "repo", {"main.py": SERVED_APP, **files})
+    finding, _ = left_out(repo)
+    assert finding.reason.startswith("nothing in the repository runs main:app by name")
+    assert finding.candidates == (config(".", "main:app"),)
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"Procfile": "web: uvicorn main:app\n"},
+        {"Dockerfile": 'CMD ["gunicorn", "-k", "uvicorn.workers.UvicornWorker", "main:app"]\n'},
+        {"Dockerfile": 'CMD ["fastapi", "run", "main.py"]\n'},
+        {"package.json": '{"scripts": {"api": "uvicorn main:app --reload"}}\n'},
+        {"serve.py": 'import uvicorn\n\nuvicorn.run("main:app", port=8000)\n'},
+        {"justfile": "serve:\n    hypercorn main:app\n"},
+        {"pyproject.toml": '[project]\nname = "shop"\n\n[tool.fastapi]\nentrypoint = "main:app"\n'},
+    ],
+    ids=["procfile", "gunicorn", "fastapi-run", "package-json", "uvicorn-run-string", "justfile", "entrypoint"],
+)
+def test_a_command_that_runs_the_app_by_name_proves_it(isolated: Path, files: dict[str, str]) -> None:
+    repo = scratch_repo(isolated / "repo", {"main.py": SERVED_APP, **files})
+    assert proven(repo) == config(".", "main:app")
+
+
+def test_a_command_for_another_module_of_the_same_name_is_no_evidence(isolated: Path) -> None:
+    repo = scratch_repo(
+        isolated / "repo",
+        {"main.py": SERVED_APP, "tools/main.py": "X = 1\n", "tools/Procfile": "web: uvicorn main:app\n"},
+    )
+    finding, _ = left_out(repo)
+    assert finding.reason.startswith("nothing in the repository runs main:app by name")
+
+
+def test_the_nearest_lock_is_the_only_one_read(isolated: Path) -> None:
+    repo = package_backend(isolated / "repo", **{"backend/uv.lock": OTHER_LOCK, "uv.lock": FASTAPI_LOCK})
+    assert proven(repo).lock is None
+    assert backend(repo).notes == (
+        "backend/uv.lock does not lock one fastapi version; lock left out, so the include model is unknown",
+    )
+
+
+def test_a_symlink_to_a_fifo_is_not_read(isolated: Path) -> None:
+    repo = scratch_repo(isolated / "repo", {"main.py": SERVED_APP, "Procfile": "web: uvicorn main:app\n"})
+    os.mkfifo(isolated / "pipe")
+    for name in ("FastAPI_app.py", "run.sh", "uv.lock"):
+        (repo / name).symlink_to(isolated / "pipe")
+    assert proven(repo) == config(".", "main:app")
