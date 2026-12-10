@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from stack_intel import launcher
 from stack_intel.config import Config
 from stack_intel.file_reads import read_regular_file
 from stack_intel.launcher import Launcher
@@ -41,7 +42,7 @@ class Change:
 @dataclass
 class Setup:
     """The repository as this run leaves it. ``config``: the config the run ends with (the existing one, or the
-    proposal; None when there is neither). ``first_run``: no config set up by ``init`` was there.
+    proposal; None when there is neither). ``first_run``: ``init`` had not recorded setting the repository up.
     ``pending``: the texts planned so far, by path. ``notes`` and ``next_steps``: lines a piece adds while
     planning, printed in the summary (a step may span lines). ``launcher``: the proved launcher the lines this
     run writes use, None when it writes none, with ``no_launcher`` the reason. ``init`` sets both before
@@ -94,6 +95,10 @@ class Piece(Protocol):
 PIECES: tuple[Piece, ...] = ()
 
 
-def set_up_by_init(config: Config) -> bool:
-    """Whether ``config`` records that ``init`` set this repository up (``[init]``), which makes a run a later one."""
-    return config.init is not None
+def recorded_version(root: Path) -> str | None:
+    """The release ``init`` recorded (``launcher.RECORD_REL``), which makes a run a later one; None when
+    ``init`` has not set the repository up. ``Stop`` when the record cannot be read."""
+    try:
+        return launcher.read_record(root)
+    except launcher.RecordError as exc:
+        raise Stop(f"{exc}; init writes it, so delete it and run init again") from exc

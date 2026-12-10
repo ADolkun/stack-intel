@@ -55,8 +55,6 @@ CONFIG_SHAPES = {
     "agents-every-key": '[agents]\nskill_dirs = ["skills/", "./more/skills"]\nstrict = true\n'
     + 'launcher = "uvx \'stack-intel[locked]@0.3.0\'"\ntools = "cli"\n'
     + '[agents.instruction_map]\nfile = "AGENTS.md"\nheading = "Map"\n',
-    "init-record": '[docs]\nscope = ["a.md"]\n[init]\nversion = "0.3.0rc5"\n',
-    "init-record-only": '[init]\nversion = "1.0.0"\n',
     "strings-to-escape": '[docs]\nscope = ["a.md"]\n[[docs.ignore]]\nfile = "a.md"\nkind = "route"\n'
     + 'text = "say \\"hi\\" \\\\ there\\ttab\\u007f\\u0001 é ✓"\nreason = "line one\\nline two"\n',
 }
@@ -79,9 +77,6 @@ def test_a_config_is_rendered_with_only_what_was_decided() -> None:
     )
 
 
-RECORD = '\n[init]\nversion = "1.0.0"\n'
-
-
 @pytest.fixture
 def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     hermetic_git(monkeypatch, tmp_path / "home")
@@ -102,9 +97,9 @@ def config_of(repo: Path) -> str:
 @pytest.mark.parametrize(
     ("build", "config"),
     [
-        (readme_only, '[docs]\nscope = ["README.md"]\n' + RECORD),
-        (with_docs, '[docs]\nscope = ["README.md", "docs/**/*.md"]\n' + RECORD),
-        (vitepress_outside_docs, '[docs]\nscope = ["Readme.md", "website/**/*.md"]\n' + RECORD),
+        (readme_only, '[docs]\nscope = ["README.md"]\n'),
+        (with_docs, '[docs]\nscope = ["README.md", "docs/**/*.md"]\n'),
+        (vitepress_outside_docs, '[docs]\nscope = ["Readme.md", "website/**/*.md"]\n'),
     ],
     ids=["readme", "docs", "vitepress"],
 )
@@ -112,6 +107,7 @@ def test_the_docs_scope_is_the_markdown_git_sees(isolated: Path, build, config: 
     repo = build(isolated / "repo")
     assert init(repo, "--yes") == 0
     assert config_of(repo) == config
+    assert (repo / launcher.RECORD_REL).read_text() == launcher.record_text("1.0.0")
 
 
 def test_markdown_outside_the_scope_and_a_computed_site_are_noted(
@@ -151,11 +147,11 @@ def test_an_existing_config_is_kept_and_what_it_lacks_is_noted(
     isolated: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     repo = scratch_repo(isolated / "repo", {"README.md": "# Shop\n", CONFIG_REL: "[agents]\nstrict = true\n"})
+    before = snapshot(repo)
     assert init(repo, "--yes") == 0
-    assert config_of(repo) == "[agents]\nstrict = true\n" + RECORD
+    assert snapshot(repo) == {**before, launcher.RECORD_REL: launcher.record_text("1.0.0").encode()}
     out = capsys.readouterr().out
     assert 'it has no [docs]; this was detected:\n    [docs]\n    scope = ["README.md"]\n' in out
-    assert "  updated       .stack-intel/config.toml ([init] version to 1.0.0)\n" in out
 
 
 @pytest.mark.parametrize(
@@ -251,7 +247,7 @@ def test_with_yes_an_ambiguity_is_left_out_and_written_as_a_comment(ambiguous: P
     assert init(ambiguous, "--yes") == 0
     text = config_of(ambiguous)
     assert text == (
-        '[docs]\nscope = ["README.md", "docs/**/*.md"]\n' + RECORD + "\n"
+        '[docs]\nscope = ["README.md", "docs/**/*.md"]\n\n'
         "# Left out, not proven. Uncomment a table when it is right.\n"
         "# docs: two readings\n"
         '# [docs]\n# scope = ["README.md"]\n'
@@ -265,7 +261,7 @@ def test_on_a_terminal_each_ambiguity_is_a_numbered_question(
     monkeypatch.setattr(repo_init, "_interactive", lambda: True)
     monkeypatch.setattr("sys.stdin", io.StringIO("9\n2\n\n"))
     assert init(ambiguous) == 0
-    assert config_of(ambiguous) == '[docs]\nscope = ["notes/**/*.md"]\n' + RECORD
+    assert config_of(ambiguous) == '[docs]\nscope = ["notes/**/*.md"]\n'
     out = capsys.readouterr().out
     assert 'docs: two readings. Which one?\n  1.  [docs]\n      scope = ["README.md"]\n' in out
     assert "  0.  none\n" in out and "Answer a number from 0 to 2." in out
@@ -307,9 +303,8 @@ def test_a_reason_over_several_lines_stays_a_comment(isolated: Path, monkeypatch
     repo = scratch_repo(isolated / "repo", {"README.md": "# Shop\n"})
     assert init(repo, "--yes") == 0
     text = config_of(repo)
-    head, sep, rest = text.partition("\n# Left out")
-    comments = sep.lstrip("\n") + rest
-    assert head == '[docs]\nscope = ["README.md"]\n' + RECORD
+    head, _, comments = text.partition("\n\n")
+    assert head == '[docs]\nscope = ["README.md"]'
     assert all(line.startswith("#") for line in comments.splitlines())
     assert '# [backend]\n# root = "."\n' in comments
     assert parse_config(text).tables == ("docs",)
@@ -432,7 +427,7 @@ def test_pieces_finish_after_writing_and_when_nothing_is_written(
 ) -> None:
     repo = piece_repo(isolated / "repo")
     assert init(repo, "--yes") == 0
-    assert config_of(repo) == "[agents]\n" + RECORD + '\n[docs]\nscope = ["README.md"]\n'
+    assert config_of(repo) == '[agents]\n\n[docs]\nscope = ["README.md"]\n'
     out = capsys.readouterr().out
     assert "  updated       .stack-intel/config.toml (docs)\n  fake finished\n" in out
     assert "  2. Review and commit: git status\n  3. Approve the server\n" in out

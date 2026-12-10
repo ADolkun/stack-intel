@@ -23,14 +23,15 @@ import re
 import shutil
 import subprocess
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
 from packaging.requirements import InvalidRequirement, Requirement
-from packaging.version import Version
+from packaging.version import InvalidVersion, Version
 
 from stack_intel import problems
+from stack_intel.code_paths import is_test_path
 from stack_intel.config import DEFAULT_LAUNCHER, Config
 from stack_intel.file_reads import read_regular_file
 from stack_intel.repo_files import RepoFiles
@@ -42,14 +43,26 @@ EXTRA = "locked"
 # declares a newer one gets `-p N.M`, so the analyzer can parse its syntax.
 BASE_PYTHON = (3, 14)
 UPGRADE = f"uvx {PACKAGE}@latest init"
+# The record of the release that set the repository up. A file of its own, not a table of the config: a
+# repository that pins an older release would otherwise give that release's parser a key it refuses.
+RECORD_REL = ".stack-intel/init.toml"
 
-# Every launcher `init` has written: `uvx`, an optional `--offline`, an optional `-p N.M`, then the
-# locked or the unlocked spelling of a release. A version starts with a digit, so `stack-intel@latest`
-# in a message is not one.
+# Every launcher `init` writes: `uvx`, an optional `--offline`, an optional `-p N.M`, then the locked or the
+# unlocked spelling of a release. A version starts with a digit, so `stack-intel@latest` in a message is not
+# one, and ends with a letter or digit, so a sentence's period is not part of it. The unlocked spelling is
+# `init`'s only on a line that also holds a locked one (a fallback); anywhere else it is someone's own pin.
+_VERSION = r"\d(?:[\w.!+-]*\w)?"
 _PATTERN = re.compile(
     r"(?<![\w./-])uvx(?P<offline>[ \t]+--offline)?(?:[ \t]+-p[ \t]+(?P<python>\d+\.\d+))?[ \t]+"
-    rf"(?:'{PACKAGE}\[{EXTRA}\]@(?P<locked>\d[^'\s]*)'|{PACKAGE}@(?P<unlocked>\d[\w.!+-]*))"
+    rf"(?:'{PACKAGE}\[{EXTRA}\]@(?P<locked>{_VERSION})'|{PACKAGE}@(?P<unlocked>{_VERSION}))"
 )
+# A stack-intel release named in a command or a pin: the name (with any extras) followed by a version
+# specifier or an `@` version or URL, or the name as the value of uv's `--from`.
+_RELEASE_NAMED = re.compile(
+    rf"(?<![\w./-]){PACKAGE}(?:\[[^\]\s]*\])?[ \t]*(?:===?|~=|>=|<=|@)[ \t]*['\"]?(?:\d|git\+|https?://|file:)"
+    rf"|--from[ \t=]+['\"]?{PACKAGE}(?![\w/-])"
+)
+_PROSE_SUFFIXES = (".md", ".mdx", ".markdown")
 _MISE_FILES = ("mise.toml", ".mise.toml", ".config/mise.toml", ".tool-versions")
 _NAMED = re.compile(rf"(?<![\w./-]){PACKAGE}(?![\w/-])")
 _REQUIREMENTS_FILE = re.compile(r"(?:^|/)requirements[^/]*\.txt$")
@@ -122,10 +135,10 @@ class Launcher:
         """The CI step: the locked release, else the unlocked one with a warning annotation. Only a check
         that cannot start either, or its findings, fail the job."""
         return (
-            f"if {self.text} --version >/dev/null 2>&1; then {self.text} {args}; else "
-            f'echo "::warning::the locked dependencies of {self.unlocked} cannot be installed, so it runs with '
-            f'current ones. Run {UPGRADE} to move to a fixed release."; '
-            f"{self.unlocked} {args}; fi"
+            f"if {self.text} --version >/dev/null; then {self.text} {args}; else "
+            f'echo "::warning::could not start the locked launcher {self.text}; running {self.unlocked} with '
+            f"current dependencies. If its locked dependencies cannot be installed, run {UPGRADE} to move to a "
+            f'fixed release."; {self.unlocked} {args}; fi'
         )
 
 
@@ -141,18 +154,58 @@ def move(text: str, new: Launcher) -> str:
     """``text`` with every launcher in it moved to ``new``: each keeps its ``--offline`` and its locked or
     unlocked form, and takes ``new``'s version and ``-p``."""
 
-    return _PATTERN.sub(lambda m: new.spelled(offline=bool(m["offline"]), locked=m["locked"] is not None), text)
+    return _on_inits_lines(text, lambda m: new.spelled(offline=bool(m["offline"]), locked=m["locked"] is not None))
 
 
 def without_launchers(text: str) -> str:
     """``text`` with every launcher ``init`` writes taken out, so what is left names stack-intel only when
     something else runs it."""
-    return _PATTERN.sub("", text)
+    return _on_inits_lines(text, lambda m: "")
+
+
+def _on_inits_lines(text: str, replacement: Callable[[re.Match[str]], str]) -> str:
+    """``text`` with each launcher replaced, on the lines that hold a locked one."""
+    lines = text.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        if any(match["locked"] for match in _PATTERN.finditer(line)):
+            lines[index] = _PATTERN.sub(replacement, line)
+    return "".join(lines)
 
 
 def newer(recorded: str, running: str) -> bool:
     """Whether the release ``recorded`` is newer than ``running``: ``init`` only moves a repository up."""
     return Version(recorded) > Version(running)
+
+
+class RecordError(ValueError):
+    """The record exists but does not hold a version."""
+
+
+def record_text(version: str) -> str:
+    return f'# Written by stack-intel init: the release that set this repository up.\nversion = "{version}"\n'
+
+
+def read_record(root: Path) -> str | None:
+    """The release ``init`` recorded for the repository at ``root``; None when there is no record.
+    Raises ``RecordError``."""
+    try:
+        data = read_regular_file(root / RECORD_REL, root)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise RecordError(f"{RECORD_REL} cannot be read ({type(exc).__name__}: {exc})") from exc
+    problem = f'{RECORD_REL} does not hold a version = "X.Y.Z" line'
+    try:
+        version = tomllib.loads(data.decode("utf-8-sig")).get("version")
+    except UnicodeDecodeError, tomllib.TOMLDecodeError:
+        raise RecordError(problem) from None
+    if not isinstance(version, str):
+        raise RecordError(problem)
+    try:
+        Version(version)
+    except InvalidVersion:
+        raise RecordError(problem) from None
+    return version
 
 
 def running_version() -> str:
@@ -202,10 +255,10 @@ def prove(launcher: Launcher) -> str | None:
 
 
 def _first_error(output: str) -> str:
-    """uv's first error line; one that ends with a colon (``No solution found when resolving tool
-    dependencies:``) is joined with the line that says why."""
+    """uv's first error line, past its ``warning:`` lines; one that ends with a colon (``No solution found
+    when resolving tool dependencies:``) is joined with the line that says why."""
     lines = [line.strip(" ×╰─▶│") for line in output.splitlines()]
-    lines = [line for line in lines if line]
+    lines = [line for line in lines if line and not line.startswith("warning:")]
     if not lines:
         return ""
     if lines[0].endswith(":") and len(lines) > 1:
@@ -236,8 +289,10 @@ def _names_package(requirement: str) -> bool:
 
 
 def _requirement_lines(text: str) -> Iterator[str]:
+    """Each requirement of a requirements file, without the options, hashes, comment and line
+    continuation a lock tool writes after it."""
     for line in text.splitlines():
-        line = line.split(" #", 1)[0].strip()
+        line = re.split(r"\s#|\s--|\\$", line, maxsplit=1)[0].strip()
         if line and not line.startswith(("#", "-")):
             yield line
 
@@ -269,33 +324,42 @@ def _list(value: object) -> list[object]:
 
 
 def evidence(root: Path, files: RepoFiles, config: Config | None) -> list[Evidence]:
-    """Each git-visible sign that the repository already runs stack-intel its own way: a pin file, a uv
-    project for it, a mise entry, a dependency on it, or an ``[agents] launcher`` not in ``init``'s form."""
-    found: list[Evidence] = []
+    """Each git-visible sign that the repository already runs stack-intel its own way, one per file: a pin
+    file, a uv project for it, a mise entry, a dependency on it, an ``[agents] launcher`` not in ``init``'s
+    form, or a text file outside the docs and tests that names a release outside ``init``'s own lines
+    (a Makefile variable, a script, an MCP entry, a hook, a workflow)."""
+    found: dict[str, str] = {}
     visible = files.files
     if ".stack-intel/requirements.txt" in visible:
-        found.append(Evidence(".stack-intel/requirements.txt", "a requirements file that pins stack-intel"))
+        found[".stack-intel/requirements.txt"] = "a requirements file that pins stack-intel"
     if "tools/stack-intel/pyproject.toml" in visible:
-        found.append(Evidence("tools/stack-intel/pyproject.toml", "a uv project that installs stack-intel"))
+        found["tools/stack-intel/pyproject.toml"] = "a uv project that installs stack-intel"
     for rel in _MISE_FILES:
         if rel in visible and (text := _text(root, rel)) is not None and _NAMED.search(without_launchers(text)):
-            found.append(Evidence(rel, "a mise file that names stack-intel"))
+            found.setdefault(rel, "a mise file that names stack-intel")
     for rel in sorted(visible):
-        if rel == ".stack-intel/requirements.txt":
-            continue
         if rel == "pyproject.toml" or rel.endswith("/pyproject.toml"):
             text = _text(root, rel)
             requirements = _pyproject_requirements(text) if text is not None else iter(())
             if any(isinstance(r, str) and _names_package(r) for r in requirements):
-                found.append(Evidence(rel, "a dependency on stack-intel"))
+                found.setdefault(rel, "a dependency on stack-intel")
         elif _REQUIREMENTS_FILE.search(rel):
             text = _text(root, rel)
             if text is not None and any(_names_package(line) for line in _requirement_lines(text)):
-                found.append(Evidence(rel, "a requirement on stack-intel"))
+                found.setdefault(rel, "a requirement on stack-intel")
     if config is not None and (agents := config.agents) is not None:
         if agents.launcher != DEFAULT_LAUNCHER and parse(agents.launcher) is None:
-            found.append(Evidence(config.display, f"[agents] launcher = {agents.launcher!r}"))
-    return found
+            found.setdefault(config.display, f"[agents] launcher = {agents.launcher!r}")
+    for rel in sorted(visible):
+        if rel in found or rel.lower().endswith(_PROSE_SUFFIXES) or is_test_path(rel):
+            continue
+        if (text := _text(root, rel)) is not None and PACKAGE in text:
+            rest = without_launchers(text)
+            if match := _RELEASE_NAMED.search(rest):
+                number = rest.count("\n", 0, match.start()) + 1
+                line = rest.splitlines()[number - 1].strip()
+                found[rel] = f"line {number} names a stack-intel release: {line[:100]}"
+    return [Evidence(rel, what) for rel, what in found.items()]
 
 
 @dataclass(frozen=True)

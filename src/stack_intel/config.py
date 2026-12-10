@@ -13,8 +13,6 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-from packaging.version import InvalidVersion, Version
-
 from stack_intel.file_reads import read_regular_file
 
 CONFIG_REL = ".stack-intel/config.toml"
@@ -195,13 +193,6 @@ class AgentsConfig:
     tools: AgentTools = "mcp"  # what the routing block and the cards name: MCP tools or CLI commands
 
 
-@dataclass(frozen=True)
-class InitRecord:
-    """``[init]``: written only by ``stack-intel init``, which set the repository up with release ``version``."""
-
-    version: str
-
-
 LOCK_FIX = "set lock in [backend] to the uv.lock the capture interpreter is synced from"
 
 _TABLE_FIXES: Mapping[str, str] = {
@@ -252,7 +243,6 @@ class Config:
     docs: DocsConfig | None
     agents: AgentsConfig | None
     display: str = CONFIG_REL  # how errors name the file
-    init: InitRecord | None = None
 
     @property
     def tables(self) -> tuple[str, ...]:
@@ -639,16 +629,6 @@ def _parse_agents(table: _Table) -> AgentsConfig:
     return AgentsConfig(skill_dirs, strict, instruction_map, launcher, tools)
 
 
-def _parse_init(table: _Table) -> InitRecord:
-    version = table.text("version")
-    try:
-        Version(version)
-    except InvalidVersion as exc:
-        raise table.fail(f"'version' in {table.where} is not a version number: {version!r}") from exc
-    table.done()
-    return InitRecord(version)
-
-
 def _parse_symbols(table: _Table | None) -> SymbolsConfig:
     if table is None:
         return SymbolsConfig()
@@ -674,10 +654,9 @@ def parse_config(text: str, display: str = CONFIG_REL, path: Path | None = None)
         docs=_parse_docs(docs) if (docs := top.table("docs")) is not None else None,
         agents=_parse_agents(agents) if (agents := top.table("agents")) is not None else None,
         display=display,
-        init=_parse_init(init) if (init := top.table("init")) is not None else None,
     )
     top.done()
-    if not config.tables and config.init is None:
+    if not config.tables:
         raise ConfigError(
             display, "the config configures nothing: add at least one of [backend], [frontend], [docs] or [agents]"
         )

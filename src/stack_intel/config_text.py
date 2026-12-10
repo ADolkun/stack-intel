@@ -8,7 +8,6 @@ and nothing else.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterator
 
 from stack_intel.config import (
@@ -20,7 +19,6 @@ from stack_intel.config import (
     Config,
     DocsConfig,
     FrontendConfig,
-    InitRecord,
     PagesConfig,
     SymbolsConfig,
 )
@@ -183,30 +181,6 @@ def _agents(agents: AgentsConfig) -> Iterator[str]:
         yield _line("heading", instruction_map.heading)
 
 
-def _init(record: InitRecord) -> Iterator[str]:
-    yield "[init]"
-    yield _line("version", record.version)
-
-
-# The `version` line of `[init]`, as `init` writes it or as a person may retype it: a basic or literal string.
-_INIT_VERSION = re.compile(
-    r"""(?ms)^[ \t]*\[[ \t]*init[ \t]*\][ \t]*(?:\#[^\r\n]*)?\r?$"""
-    r"""(?:(?!^[ \t]*\[).)*?^[ \t]*version[ \t]*=[ \t]*(?P<value>"[^"\\\n]*"|'[^'\n]*')"""
-)
-
-
-def with_init_version(text: str, version: str) -> str:
-    """``text`` (a config file's text) recording ``version`` in ``[init]``: the value of an existing
-    ``version`` line replaced, else the table appended after a blank line, in the file's own line
-    ends. Every other byte stays."""
-    if (match := _INIT_VERSION.search(text)) is not None:
-        return text[: match.start("value")] + _string(version) + text[match.end("value") :]
-    newline = "\r\n" if "\r\n" in text else "\n"
-    body = text if not text.strip("\ufeff") or text.endswith(("\n", "\r")) else text + newline
-    gap = newline if body.strip("\ufeff") else ""
-    return body + gap + newline.join(_init(InitRecord(version))) + newline
-
-
 def render(config: Config) -> str:
     """The config as TOML: each table in the order the docs list them, a blank line between tables.
     A config with no table is the empty string."""
@@ -221,6 +195,4 @@ def render(config: Config) -> str:
         tables.append(_docs(config.docs))
     if config.agents is not None:
         tables.append(_agents(config.agents))
-    if config.init is not None:
-        tables.append(_init(config.init))
     return "\n".join("\n".join(lines) + "\n" for lines in tables)

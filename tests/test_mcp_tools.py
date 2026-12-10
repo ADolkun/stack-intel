@@ -101,6 +101,7 @@ def test_configure_watches_the_package_and_the_pin_files(tmp_path: Path, monkeyp
     assert rt.code_watch.pins == (
         repo / ".stack-intel" / "requirements.txt",
         (repo / ".stack-intel" / "config.toml").resolve(),
+        repo / ".stack-intel" / "init.toml",
     )
     assert rt.config().require_backend().package == "service_backend"
 

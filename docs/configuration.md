@@ -248,7 +248,3 @@ Optional. The agent instruction files at their conventional locations are checke
 | `instruction_map` | `file` and `heading`: a section whose ``- `label`: `glob`, …`` lines must equal the `.claude/rules` files' stems and their `paths` exactly. |
 
 `rules_dir` and `skills_dir` were removed in 0.3; `config-check` says what replaces them.
-
-## `[init]`
-
-Written by `init`, never by hand: the release that set the repository up, as `version = "X"`. A run of `init` on a repository with the table updates what is there and adds nothing it did not set up before, and it moves `version` and every launcher it wrote together, only upward: a recorded release newer than the running one stops it. A config may hold only this table. `version` must be a version number.

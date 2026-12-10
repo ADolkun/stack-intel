@@ -44,6 +44,7 @@ from stack_intel import (
     code_paths,
     doc_rules,
     fact_store,
+    launcher,
     library_view,
     loaded_code,
     nav,
@@ -394,13 +395,21 @@ type PinDigest = Callable[[Path], str | None]
 
 def watched_pins(repo_root: Path, config_path: Path, prefix: Path = Path(sys.prefix)) -> dict[Path, PinDigest]:
     """The files a bump of the pinned version shows in, each with what of it counts: the repository's
-    ``.stack-intel/requirements.txt`` (all of it); the config, of which only ``[agents] launcher``
-    counts (``launcher_fingerprint``: ``init`` moves the version there and in the MCP entry together);
-    and, when the server runs from a virtual environment (``prefix``) that sits in a project's directory
-    (a uv project's ``.venv``), that project's ``uv.lock``, of which only the ``stack-intel`` entry counts
-    (``lock_fingerprint``). ``uv run --project`` syncs that environment on start, so the bump is on disk
-    before the code in the environment changes."""
-    pins: dict[Path, PinDigest] = {repo_root / REQUIREMENTS_REL: file_fingerprint, config_path: launcher_fingerprint}
+    ``.stack-intel/requirements.txt`` (all of it); the config's ``[agents] launcher`` and the release
+    ``init`` recorded, together (``launch_fingerprint``: ``init`` moves the version in both and in the MCP
+    entry at once); and, when the server runs from a virtual environment (``prefix``) that sits in a
+    project's directory (a uv project's ``.venv``), that project's ``uv.lock``, of which only the
+    ``stack-intel`` entry counts (``lock_fingerprint``). ``uv run --project`` syncs that environment on
+    start, so the bump is on disk before the code in the environment changes."""
+
+    def launch(_: Path) -> str | None:
+        return launch_fingerprint(config_path, repo_root)
+
+    pins: dict[Path, PinDigest] = {
+        repo_root / REQUIREMENTS_REL: file_fingerprint,
+        config_path: launch,
+        repo_root / launcher.RECORD_REL: launch,
+    }
     project = prefix.parent
     if prefix != Path(sys.base_prefix) and (project / "pyproject.toml").is_file():
         pins[project / LOCK_NAME] = lock_fingerprint
@@ -413,16 +422,24 @@ def file_fingerprint(path: Path) -> str:
     return source_digest(path) or "missing"
 
 
-def launcher_fingerprint(path: Path) -> str | None:
-    """Digest of the config's ``[agents] launcher`` value alone, so an edit of any other key is no
-    change. A config without one has a digest of its own. None when the file cannot be read or parsed."""
+def launch_fingerprint(config_path: Path, repo_root: Path) -> str | None:
+    """Digest of how the MCP entry ``init`` writes starts the server: the config's ``[agents] launcher``
+    value alone, so an edit of any other key is no change, and, when that value is absent (``--skip
+    agents``) or ``init``'s own, the release ``init`` recorded. With a launcher of the repository's own
+    the record says nothing about the server. None when a file cannot be read or parsed."""
     try:
-        data = tomllib.loads(read_regular_file(path).decode("utf-8-sig"))
+        data = tomllib.loads(read_regular_file(config_path).decode("utf-8-sig"))
     except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, RecursionError:
         return None
     agents = data.get("agents")
     value = agents.get("launcher") if isinstance(agents, dict) else None
-    return loaded_code.digest(json.dumps(value, default=str).encode())
+    recorded = None
+    if value is None or (isinstance(value, str) and launcher.parse(value) is not None):
+        try:
+            recorded = launcher.read_record(repo_root)
+        except launcher.RecordError:
+            return None
+    return loaded_code.digest(json.dumps([value, recorded], default=str).encode())
 
 
 def _distribution_hashes(package: Mapping[str, Any]) -> list[str]:

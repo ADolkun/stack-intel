@@ -15,8 +15,8 @@ import pytest
 from fixture_repo import hermetic_git, write
 from init_repos import scratch_repo, snapshot
 
-from stack_intel import config_text, launcher, repo_init, repo_wiring, ts_bridge
-from stack_intel.config import CONFIG_REL, ConfigError, parse_config
+from stack_intel import launcher, repo_init, repo_wiring, ts_bridge
+from stack_intel.config import CONFIG_REL, parse_config
 from stack_intel.launcher import Launcher
 from stack_intel.repo_files import list_repo_files
 
@@ -92,6 +92,19 @@ def test_a_move_leaves_other_spellings_alone() -> None:
     assert launcher.move(text, Launcher("2.0.0")) == text
 
 
+def test_an_unlocked_launcher_is_inits_only_beside_a_locked_one() -> None:
+    own = 'launcher = "uvx stack-intel@0.3.0rc5"\n'
+    assert launcher.move(own, Launcher("2.0.0")) == own
+    assert launcher.without_launchers(own) == own
+    fallback = f"{L.text} doc-check || {L.unlocked} doc-check\n"
+    assert launcher.move(own + fallback, Launcher("2.0.0")) == own + fallback.replace("1.0.0", "2.0.0")
+
+
+def test_a_move_keeps_a_sentences_period() -> None:
+    text = f"Run {L.text} doc-check or, failing that, {L.unlocked}.\n"
+    assert launcher.move(text, Launcher("2.0.0")) == text.replace("1.0.0", "2.0.0")
+
+
 @pytest.mark.parametrize(
     ("recorded", "running", "newer"),
     [("1.1.0", "1.0.0", True), ("1.0.0", "1.0.0", False), ("1.0.0rc5", "1.0.0", False), ("1.0.0", "1.0.0rc5", True)],
@@ -157,7 +170,11 @@ def test_a_git_hook_passes_with_a_note_when_the_launcher_cannot_start(fake_uvx: 
 def test_ci_warns_and_runs_the_unlocked_release(fake_uvx: Path, tmp_path: Path) -> None:
     out = sh(L.ci("doc-check"), fake_uvx, tmp_path, LOCKED_FAILS="1", CHECK_EXIT="1")
     assert out.returncode == 1
-    assert out.stdout.startswith("::warning::the locked dependencies of uvx stack-intel@1.0.0 cannot be installed")
+    assert "No solution found when resolving tool dependencies:" in out.stderr, "uv's error shows in the log"
+    assert out.stdout.startswith(
+        "::warning::could not start the locked launcher uvx 'stack-intel[locked]@1.0.0'; running "
+        "uvx stack-intel@1.0.0 with current dependencies."
+    )
     assert out.stdout.endswith("ran stack-intel@1.0.0 doc-check\n")
     assert sh(L.ci("doc-check"), fake_uvx, tmp_path).stdout == "ran stack-intel[locked]@1.0.0 doc-check\n"
 
@@ -185,6 +202,17 @@ def test_a_failed_proof_gives_uvs_error(fake_uvx: Path, tmp_path: Path, monkeypa
         " and stack-intel[locked]==1.0.0 depends on it, we can conclude that stack-intel[locked]==1.0.0 cannot"
         " be used."
     )
+
+
+def test_the_proof_skips_uvs_warnings(fake_uvx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in {
+        "PATH": f"{fake_uvx}:/usr/bin:/bin",
+        "UVX_LOG": str(tmp_path / "log"),
+        "YANKED": "warning: `VIRTUAL_ENV=x` does not match\nerror: Failed to fetch: `https://pypi.org/simple/x/`\n",
+        "LOCKED_FAILS": "1",
+    }.items():
+        monkeypatch.setenv(name, value)
+    assert launcher.prove(L) == "error: Failed to fetch: `https://pypi.org/simple/x/`"
 
 
 def test_without_uvx_the_proof_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -239,6 +267,12 @@ EVIDENCE = {
     "dev-group": {"api/pyproject.toml": "[dependency-groups]\ndev = ['stack-intel[locked]==0.2.0']\n"},
     "uv-dev": {"pyproject.toml": "[tool.uv]\ndev-dependencies = ['stack-intel']\n"},
     "requirements": {"requirements-dev.txt": "# tools\n-r base.txt\nstack-intel==0.2.0  # docs\n"},
+    "locked-requirements": {"tools/requirements.txt": "stack-intel==0.3.0 \\\n    --hash=sha256:ab\nx==1\t# y\n"},
+    "requirement-options": {"requirements.txt": "stack-intel==0.3.0 --hash=sha256:ab\n"},
+    "makefile": {"Makefile": "STACK_INTEL ?= uvx --from stack-intel==0.3.0rc3 stack-intel\n"},
+    "script": {"scripts/check.sh": "uvx stack-intel@0.3.0 doc-check\n"},
+    "mcp-entry": {".mcp.json": '{"mcpServers": {"s": {"command": "uvx", "args": ["stack-intel==0.3.0", "mcp"]}}}\n'},
+    "git-url": {"justfile": "check:\n    uvx --from 'stack-intel @ git+https://example.invalid/x' stack-intel\n"},
     "launcher": {CONFIG_REL: '[agents]\nlauncher = "uv run --project tools/stack-intel stack-intel"\n'},
 }
 NOT_EVIDENCE = {
@@ -248,6 +282,10 @@ NOT_EVIDENCE = {
     "inits-launcher": {CONFIG_REL: f'[agents]\nlauncher = "{P.text}"\n'},
     "default-launcher": {CONFIG_REL: "[agents]\n"},
     "broken-pyproject": {"pyproject.toml": "[project\n"},
+    "inits-own-lines": {".mcp.json": json.dumps({"args": L.mcp()}) + "\n", "ci.yml": f"run: {L.ci('doc-check')}\n"},
+    "prose": {"docs/install.md": "uvx stack-intel@0.3.0 doc-check\n"},
+    "tests": {"tests/test_x.py": "PIN = 'stack-intel==0.3.0'\n"},
+    "latest": {"Makefile": "setup:\n\tuvx stack-intel@latest init\n"},
 }
 
 
@@ -268,32 +306,27 @@ def test_what_is_not_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, f
     assert evidence_in(tmp_path, files, monkeypatch) == []
 
 
-# ── The record in the config text ────────────────────────────────────────
+def test_a_file_is_evidence_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    files = {"pyproject.toml": "[project]\nname = 'a'\ndependencies = ['stack-intel==0.3.0']\n"}
+    assert evidence_in(tmp_path, files, monkeypatch) == ["pyproject.toml"]
+
+
+# ── The record ───────────────────────────────────────────────────────────
+
+
+def test_the_record_reads_back(tmp_path: Path) -> None:
+    assert launcher.read_record(tmp_path) is None
+    write(tmp_path / launcher.RECORD_REL, launcher.record_text("1.0.0rc5"))
+    assert launcher.read_record(tmp_path) == "1.0.0rc5"
 
 
 @pytest.mark.parametrize(
-    ("before", "after"),
-    [
-        ("[docs]\n", '[docs]\n\n[init]\nversion = "2.0.0"\n'),
-        ("[docs]", '[docs]\n\n[init]\nversion = "2.0.0"\n'),
-        ("﻿[docs]\r\n", '﻿[docs]\r\n\r\n[init]\r\nversion = "2.0.0"\r\n'),
-        ('[init]\nversion = "1.0.0"  # by init\n\n[docs]\n', '[init]\nversion = "2.0.0"  # by init\n\n[docs]\n'),
-        ("[docs]\r\n\r\n[ init ] # x\r\nversion='1.0.0'\r\n", '[docs]\r\n\r\n[ init ] # x\r\nversion="2.0.0"\r\n'),
-    ],
-    ids=["append", "no-final-newline", "crlf-and-bom", "replace", "respelled"],
+    "text", ['version = "next"\n', "version = 1\n", "[x\n", ""], ids=["word", "int", "toml", "empty"]
 )
-def test_the_record_is_appended_or_moved(before: str, after: str) -> None:
-    assert config_text.with_init_version(before, "2.0.0") == after
-
-
-def test_a_version_that_is_not_one_is_refused() -> None:
-    with pytest.raises(ConfigError, match="'version' in \\[init\\] is not a version number: 'next'"):
-        parse_config('[init]\nversion = "next"\n')
-
-
-def test_a_config_holding_only_the_record_is_valid() -> None:
-    config = parse_config('[init]\nversion = "1.0.0"\n')
-    assert config.tables == () and config.init is not None and config.init.version == "1.0.0"
+def test_a_record_without_a_version_is_refused(tmp_path: Path, text: str) -> None:
+    write(tmp_path / launcher.RECORD_REL, text)
+    with pytest.raises(launcher.RecordError):
+        launcher.read_record(tmp_path)
 
 
 # ── init: the record, the proof and the pieces ───────────────────────────
@@ -374,8 +407,8 @@ def repo_with_readme(tmp_path: Path, files: dict[str, str] | None = None) -> Pat
     return scratch_repo(tmp_path / "repo", {"README.md": "# Shop\n", **(files or {})})
 
 
-def config_of(repo: Path) -> str:
-    return (repo / CONFIG_REL).read_text(encoding="utf-8")
+def recorded(repo: Path) -> str | None:
+    return launcher.read_record(repo)
 
 
 def test_a_release_records_itself_and_wires_the_proved_launcher(
@@ -383,7 +416,8 @@ def test_a_release_records_itself_and_wires_the_proved_launcher(
 ) -> None:
     repo = repo_with_readme(tmp_path)
     assert init(repo, "--yes") == 0
-    assert config_of(repo).endswith('\n[init]\nversion = "1.0.0"\n')
+    assert recorded(repo) == "1.0.0"
+    assert "[init]" not in (repo / CONFIG_REL).read_text(), "older releases read the config"
     assert json.loads((repo / ".mcp.json").read_text()) == L.mcp()
     assert (tmp_path / "uvx.log").read_text() == "stack-intel[locked]@1.0.0 --version\n", "proved once"
     after = snapshot(repo)
@@ -399,9 +433,9 @@ def test_the_record_moves_up_with_every_launcher_and_never_down(
     assert init(repo, "--yes") == 0
     release.version = "1.1.0"
     assert init(repo, "--yes") == 0
-    assert config_of(repo).endswith('\n[init]\nversion = "1.1.0"\n')
+    assert recorded(repo) == "1.1.0"
     assert json.loads((repo / ".mcp.json").read_text()) == Launcher("1.1.0").mcp()
-    assert "  updated       .stack-intel/config.toml ([init] version from 1.0.0 to 1.1.0)\n" in capsys.readouterr().out
+    assert "  updated       .stack-intel/init.toml (from 1.0.0 to 1.1.0)\n" in capsys.readouterr().out
     release.version = "1.0.0"
     before = snapshot(repo)
     assert init(repo, "--yes") == 2
@@ -424,7 +458,7 @@ def later_run_after_deleting(repo: Path, capsys: pytest.CaptureFixture[str], *de
 def test_skip_agents_still_records_setup(release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo = repo_with_readme(tmp_path)
     assert init(repo, "--yes", "--skip", "agents") == 0
-    assert 'version = "1.0.0"' in config_of(repo) and not (repo / "AGENTS.md").exists()
+    assert recorded(repo) == "1.0.0" and not (repo / "AGENTS.md").exists()
     out = later_run_after_deleting(repo, capsys, ".mcp.json")
     assert "Not set up\n  agents: stack-intel init --add agents\n  mcp: stack-intel init --add mcp\n" in out
 
@@ -438,7 +472,7 @@ def test_a_repository_with_its_own_launcher_still_records_setup(
     assert "  mcp: the repository runs stack-intel its own way (see Notes)\n" in out
     assert "  .stack-intel/requirements.txt: a requirements file that pins stack-intel\n" in out
     assert not (repo / ".mcp.json").exists() and not (tmp_path / "uvx.log").exists(), "nothing proved"
-    assert 'version = "1.0.0"' in config_of(repo) and (repo / "AGENTS.md").exists()
+    assert recorded(repo) == "1.0.0" and (repo / "AGENTS.md").exists()
     assert "Not set up\n  agents: stack-intel init --add agents\n" in later_run_after_deleting(
         repo, capsys, "AGENTS.md"
     )
@@ -451,7 +485,7 @@ def test_a_build_that_is_not_a_release_still_records_setup(
     repo = repo_with_readme(tmp_path)
     assert init(repo, "--yes") == 0
     assert f"  mcp: {release.problem}\n" in capsys.readouterr().out
-    assert 'version = "1.0.0"' in config_of(repo) and not (repo / ".mcp.json").exists()
+    assert recorded(repo) == "1.0.0" and not (repo / ".mcp.json").exists()
     assert "Not set up\n  agents: stack-intel init --add agents\n" in later_run_after_deleting(
         repo, capsys, "AGENTS.md"
     )
@@ -469,22 +503,20 @@ def test_a_launcher_that_does_not_start_skips_only_the_launched_pieces(
         "dependencies: Because attrs==21.1.0 was yanked"
     ) in out
     assert (repo / "AGENTS.md").exists() and not (repo / ".mcp.json").exists()
-    assert 'version = "1.0.0"' in config_of(repo)
+    assert recorded(repo) == "1.0.0"
 
 
 def test_a_later_run_with_nothing_present_proves_nothing(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo = repo_with_readme(tmp_path, {CONFIG_REL: '[docs]\nscope = ["README.md"]\n\n[init]\nversion = "1.0.0"\n'})
+    repo = repo_with_readme(tmp_path, {launcher.RECORD_REL: launcher.record_text("1.0.0")})
     assert init(repo, "--yes") == 0
     assert not (tmp_path / "uvx.log").exists()
 
 
-def test_a_record_init_cannot_find_stops_the_run(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    repo = repo_with_readme(tmp_path, {CONFIG_REL: 'init = { version = "0.9.0" }\n\n[docs]\nscope = ["README.md"]\n'})
+def test_a_broken_record_stops_the_run(release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = repo_with_readme(tmp_path, {launcher.RECORD_REL: "version = 3\n"})
     before = snapshot(repo)
     assert init(repo, "--yes") == 2
     assert snapshot(repo) == before
-    assert 'set [init] version = "1.0.0" there by hand' in capsys.readouterr().err
+    assert "init.toml does not hold a version" in capsys.readouterr().err
