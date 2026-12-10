@@ -237,7 +237,11 @@ def test_a_global_hooks_path_writes_the_piece_but_does_not_install(
     assert (repo / "lefthook.yml").is_file() and (repo / OURS).is_file()
     assert machine.installs() == []
     out = capsys.readouterr().out
-    assert "The git hooks are not on in this clone: core.hooksPath is set (/shared/hooks)" in out
+    assert (
+        "The git hooks are not on in this clone: core.hooksPath is set (/shared/hooks, in the global git config), "
+        "and lefthook refuses to install while it is; unset it first (git config --unset-all --global "
+        "core.hooksPath)"
+    ) in out
     assert "Then: lefthook install" in out
 
 
@@ -383,7 +387,7 @@ def test_another_workflow_that_runs_doc_check_counts_as_set_up(
     assert ".github/workflows/docs.yml already runs stack-intel doc-check" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("branch", ["main", None, "release/1.x", "weird: #branch"])
+@pytest.mark.parametrize("branch", ["main", None, "release/1.x", "weird: #branch", "1.0", "true", "null", "0x1f"])
 def test_the_workflow_is_safe(branch: str | None) -> None:
     text = wiring_git.workflow_text(L, branch)
     data = yaml.safe_load(text)
@@ -392,7 +396,7 @@ def test_the_workflow_is_safe(branch: str | None) -> None:
     steps = data["jobs"]["docs"]["steps"]
     assert steps[0]["with"] == {"fetch-depth": 0, "persist-credentials": False}
     runs = [step["run"] for step in steps if "run" in step]
-    assert runs[0] == L.ci("doc-check")
+    assert runs[0] == L.ci("doc-check") + "\n"
     assert not any("${{" in run for run in runs)
     assert launcher.move(text, NEW) == wiring_git.workflow_text(NEW, branch), "every launcher in it moves"
 
@@ -464,3 +468,51 @@ def test_an_edited_workflow_keeps_its_shape_and_its_launchers_move(
     out = capsys.readouterr().out
     assert f"{WORKFLOW} was edited, so init keeps it as it is" in out
     assert "  updated       .github/workflows/stack-intel.yml (stack-intel version)\n" in out
+
+
+@pytest.mark.parametrize("branch", ["c++", "!x"])
+def test_a_default_branch_github_reads_as_a_pattern_runs_on_pull_requests_only(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], branch: str
+) -> None:
+    repo = repo_with(tmp_path)
+    github_remote(repo)
+    origin_head(repo, branch)
+    assert init(repo) == 0
+    assert read(repo, WORKFLOW) == wiring_git.workflow_text(L, None)
+    assert f"The default branch {branch!r} has characters GitHub's branch filters read" in capsys.readouterr().out
+
+
+def test_an_unchanged_edited_workflow_is_not_noted(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {".github/workflows/build.yml": "on: push\njobs: {}\n"})
+    assert init(repo) == 0
+    write(repo / WORKFLOW, read(repo, WORKFLOW).replace("ubuntu-latest", "self-hosted"))
+    capsys.readouterr()
+    assert init(repo) == 0
+    out = capsys.readouterr().out
+    assert "was edited" not in out and "Nothing to write." in out
+
+
+def test_a_reformatted_workflow_still_upgrades_with_every_piece(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    github_remote(repo)
+    origin_head(repo, "main")
+    assert init(repo) == 0
+    unlocked = f"; {L.unlocked} doc-check"
+    original = read(repo, WORKFLOW)
+    assert unlocked in original
+    reformatted = original.replace(unlocked, f"\n            {L.unlocked} doc-check")
+    write(repo / WORKFLOW, reformatted)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "set up")
+    machine.version = "1.1.0"
+    capsys.readouterr()
+    assert init(repo) == 0
+    out = capsys.readouterr().out
+    assert "already says how stack-intel runs" not in out
+    assert "git-hooks:" not in out and "  ci:" not in out
+    assert read(repo, WORKFLOW) == reformatted.replace("1.0.0", "1.1.0")
+    assert read(repo, OURS) == wiring_git.hooks_text(NEW)

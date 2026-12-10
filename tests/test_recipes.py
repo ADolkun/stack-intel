@@ -116,7 +116,7 @@ def test_ci_lint_job_runs_the_template_steps() -> None:
     impact["run"] = impact["run"].replace(shown.text, REPO_CI_LAUNCHER)
     assert _step(actual, "doc-impact") == impact
     assert _step(actual, "stack-intel doc-check")["run"] == f"{REPO_CI_LAUNCHER} doc-check"
-    assert _step(template, "--version")["run"] == shown.ci("doc-check")
+    assert _step(template, "--version")["run"] == shown.ci("doc-check") + "\n"
     for steps in (actual, template):
         checkout = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
         assert [step["with"]["fetch-depth"] for step in checkout] == [0]

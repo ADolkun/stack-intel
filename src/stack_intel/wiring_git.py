@@ -50,6 +50,8 @@ _EXTENDS_LINES = ("extends:", f"  - {LEFTHOOK_REL}")
 _MAIN_TEXT = "\n".join(_EXTENDS_LINES) + "\noutput: [failure, execution_out]\n"
 _RUNS = re.compile(r"(?<![\w./-])stack-intel\S*\s+(doc-impact|doc-check)\b")
 _PLAIN_BRANCH = re.compile(r"[\w./-]+")
+# Characters GitHub's branch filters read as a pattern (`*`, `?`, `+`, `[ ]`, a leading `!`).
+_FILTER_CHARS = frozenset("*?+[]!")
 
 
 def _git(root: Path, *args: str) -> str | None:
@@ -68,7 +70,7 @@ def _shown(value: Launcher | None) -> str:
 def hooks_text(value: Launcher) -> str:
     """``.stack-intel/lefthook.yml``. Each command stays on one line, so a later ``init`` moves its launcher."""
     return (
-        f"# Written by stack-intel init, which rewrites it: run {launcher.UPGRADE} to update it.\n"
+        f"{launcher.HEADER}, which rewrites it: run {launcher.UPGRADE} to update it.\n"
         "pre-commit:\n"
         "  commands:\n"
         "    stack-intel-doc-impact:\n"
@@ -176,8 +178,12 @@ def _foreign_hooks(root: Path) -> list[str]:
 
 def _install_blocker(root: Path) -> str | None:
     """Why ``lefthook install`` must not run in this clone; None when it may."""
-    if (hooks_path := _git(root, "config", "--get", "core.hooksPath")) is not None:
-        return f"core.hooksPath is set ({hooks_path}), and lefthook refuses to install then"
+    if (found := _git(root, "config", "--show-scope", "--get", "core.hooksPath")) is not None:
+        scope, _, hooks_path = found.partition("\t")
+        return (
+            f"core.hooksPath is set ({hooks_path}, in the {scope} git config), and lefthook refuses to install "
+            f"while it is; unset it first (git config --unset-all --{scope} core.hooksPath)"
+        )
     if foreign := _foreign_hooks(root):
         return (
             f"the git hooks directory holds hooks lefthook did not write ({', '.join(foreign)}), and lefthook "
@@ -285,7 +291,8 @@ def _runs(text: str, command: str) -> bool:
 def _branches(branch: str | None) -> str:
     if branch is None:
         return ""
-    shown = branch if _PLAIN_BRANCH.fullmatch(branch) else json.dumps(branch)
+    plain = _PLAIN_BRANCH.fullmatch(branch) is not None and yaml.safe_load(branch) == branch
+    shown = branch if plain else json.dumps(branch)
     return f"  push:\n    branches: [{shown}]\n"
 
 
@@ -293,7 +300,7 @@ def workflow_text(value: Launcher, branch: str | None) -> str:
     """The workflow: ``doc-check`` gates every pull request (and each push to ``branch``), and the change's
     impacts go to the job summary. No ``${{ }}`` in a ``run:`` line: the base branch comes in through ``env``."""
     return (
-        f"# Written by stack-intel init: run {launcher.UPGRADE} to update it.\n"
+        f"{launcher.HEADER}: run {launcher.UPGRADE} to update it.\n"
         "name: stack-intel\n"
         "\n"
         "on:\n"
@@ -314,7 +321,8 @@ def workflow_text(value: Launcher, branch: str | None) -> str:
         "          persist-credentials: false\n"
         f"      - uses: {SETUP_UV}\n"
         "      - name: Docs check\n"
-        f"        run: {value.ci(CHECK_ARGS)}\n"
+        "        run: |\n"
+        f"{''.join(f'          {line}\n' for line in value.ci(CHECK_ARGS).splitlines())}"
         "      - name: Doc impact\n"
         "        if: ${{ !cancelled() && github.event_name == 'pull_request' }}\n"
         "        continue-on-error: true\n"
@@ -334,6 +342,19 @@ def default_branch(root: Path) -> str | None:
     """The branch ``refs/remotes/origin/HEAD`` names; None when it is not set."""
     ref = _git(root, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
     return ref.removeprefix("refs/remotes/origin/") if ref is not None else None
+
+
+def _push_branch(setup: Setup) -> str | None:
+    """The branch a new workflow runs on for a push: the default branch, unless GitHub would read its name
+    as a filter pattern, which then runs the workflow on pull requests only, with a note."""
+    branch = default_branch(setup.root)
+    if branch is not None and _FILTER_CHARS.intersection(branch):
+        setup.notes.append(
+            f"The default branch {branch!r} has characters GitHub's branch filters read as a pattern, so "
+            f"{WORKFLOW_REL} runs on pull requests only; add on.push.branches with them escaped (\\) to check pushes."
+        )
+        return None
+    return branch
 
 
 def _file_branch(text: str) -> str | None:
@@ -388,12 +409,14 @@ class CiPiece:
             if (other := _other_workflow(setup)) is not None:
                 setup.notes.append(f"{other} already runs stack-intel doc-check, so init adds no workflow.")
                 return []
-            return [Change(WORKFLOW_REL, WORKFLOWS[0](setup.launcher, default_branch(setup.root)))]
+            return [Change(WORKFLOW_REL, WORKFLOWS[0](setup.launcher, _push_branch(setup)))]
         # Compared with the branch the file holds: origin/HEAD may name another on this machine.
         branch = _file_branch(text)
         moved = launcher.move(text, setup.launcher)
         if any(moved == form(setup.launcher, branch) for form in WORKFLOWS):
             return [Change(WORKFLOW_REL, WORKFLOWS[0](setup.launcher, branch), "the current template")]
+        if moved == text:
+            return []
         setup.notes.append(
             f"{WORKFLOW_REL} was edited, so init keeps it as it is and moves only the stack-intel version in it."
         )

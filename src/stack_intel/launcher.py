@@ -48,6 +48,9 @@ _FALLBACK = f"'stack-intel: the locked release cannot start; serving the unlocke
 # The record of the release that set the repository up. A file of its own, not a table of the config: a
 # repository that pins an older release would otherwise give that release's parser a key it refuses.
 RECORD_REL = ".stack-intel/init.toml"
+# The first line of every file ``init`` wholly generates: every launcher in such a file is ``init``'s, on
+# whatever line someone's editor or formatter left it.
+HEADER = "# Written by stack-intel init"
 
 # Every launcher `init` writes: `uvx`, an optional `--offline`, an optional `-p N.M`, then the locked or the
 # unlocked spelling of a release. A version starts with a digit, so `stack-intel@latest` in a message is not
@@ -138,13 +141,17 @@ class Launcher:
         )
 
     def ci(self, args: str) -> str:
-        """The CI step: the locked release, else the unlocked one with a warning annotation. Only a check
-        that cannot start either, or its findings, fail the job."""
+        """The CI step, as lines of a script: the locked release, else the unlocked one with a warning
+        annotation. Only a check that cannot start either, or its findings, fail the job. The unlocked launcher
+        shares its line with the warning, which names the locked one, so the line reads as ``init``'s."""
         return (
-            f"if {self.text} --version >/dev/null; then {self.text} {args}; else "
-            f'echo "::warning::could not start the locked launcher {self.text}; running {self.unlocked} with '
+            f"if {self.text} --version >/dev/null; then\n"
+            f"  {self.text} {args}\n"
+            "else\n"
+            f'  echo "::warning::could not start the locked launcher {self.text}; running {self.unlocked} with '
             f"current dependencies. If its locked dependencies cannot be installed, run {UPGRADE} to move to a "
-            f'fixed release."; {self.unlocked} {args}; fi'
+            f'fixed release."; {self.unlocked} {args}\n'
+            "fi"
         )
 
 
@@ -171,10 +178,13 @@ def without_launchers(text: str) -> str:
 
 def _on_inits_lines(text: str, replacement: Callable[[re.Match[str]], str]) -> str:
     """``text`` with each launcher replaced, in the units that hold a locked one: each string of a JSON (or
-    JSONC) file, each line of any other file. Every line ``init`` generates (each caller's line, with its
-    fallback) must therefore stay in one unit: an unlocked launcher wrapped onto a line of its own would read
-    as someone else's pin, and would not move. In a JSON file a unit is one value, so a pin of the user's on
-    the same physical line as ``init``'s entry (a one-line file) stays theirs."""
+    JSONC) file, each line of any other file; in a file that starts with ``HEADER``, everywhere. Elsewhere
+    every line ``init`` generates (each caller's line, with its fallback) must stay in one unit: an unlocked
+    launcher wrapped onto a line of its own would read as someone else's pin, and would not move. In a JSON
+    file a unit is one value, so a pin of the user's on the same physical line as ``init``'s entry (a one-line
+    file) stays theirs."""
+    if text.removeprefix("\ufeff").startswith(HEADER):
+        return _PATTERN.sub(replacement, text)
     out: list[str] = []
     done = 0
     for start, end in _units(text):
@@ -219,7 +229,7 @@ class RecordError(ValueError):
 
 
 def record_text(version: str) -> str:
-    return f'# Written by stack-intel init: the release that set this repository up.\nversion = "{version}"\n'
+    return f'{HEADER}: the release that set this repository up.\nversion = "{version}"\n'
 
 
 def read_record(root: Path) -> str | None:

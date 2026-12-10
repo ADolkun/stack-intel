@@ -360,7 +360,12 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
       - name: Docs check
-        run: if uvx 'stack-intel[locked]@0.3.0' --version >/dev/null; then uvx 'stack-intel[locked]@0.3.0' doc-check; else echo "::warning::could not start the locked launcher uvx 'stack-intel[locked]@0.3.0'; running uvx stack-intel@0.3.0 with current dependencies. If its locked dependencies cannot be installed, run uvx stack-intel@latest init to move to a fixed release."; uvx stack-intel@0.3.0 doc-check; fi
+        run: |
+          if uvx 'stack-intel[locked]@0.3.0' --version >/dev/null; then
+            uvx 'stack-intel[locked]@0.3.0' doc-check
+          else
+            echo "::warning::could not start the locked launcher uvx 'stack-intel[locked]@0.3.0'; running uvx stack-intel@0.3.0 with current dependencies. If its locked dependencies cannot be installed, run uvx stack-intel@latest init to move to a fixed release."; uvx stack-intel@0.3.0 doc-check
+          fi
       - name: Doc impact
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         continue-on-error: true

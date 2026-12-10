@@ -319,7 +319,16 @@ NOT_EVIDENCE = {
     "txt": {"NOTES.txt": "uvx --from stack-intel==0.3.0 stack-intel\n"},
     "adoc": {"docs/install.adoc": "`uvx stack-intel@0.3.0 doc-check`\n"},
     "latest": {"Makefile": "setup:\n\tuvx stack-intel@latest init\n"},
+    "inits-header": {"ci/stack-intel.yml": f"{launcher.HEADER}.\nrun: |\n  {L.text} x ||\n  {L.unlocked} doc-check\n"},
 }
+
+
+def test_in_a_file_with_inits_header_every_launcher_is_inits() -> None:
+    wrapped = f"{launcher.HEADER}: run it.\nrun: |\n  {L.text} --version || \\\n  {L.unlocked} doc-check\n"
+    assert launcher.move(wrapped, Launcher("1.1.0")) == wrapped.replace("1.0.0", "1.1.0")
+    assert "stack-intel@" not in launcher.without_launchers(wrapped)
+    without_header = wrapped.split("\n", 1)[1]
+    assert launcher.move(without_header, Launcher("1.1.0")).count("stack-intel@1.0.0") == 1
 
 
 def test_a_pin_on_the_same_line_as_inits_entry_in_a_json_file_is_not_moved() -> None:
