@@ -400,30 +400,44 @@ def _leading_attrs_end(text: str) -> int:
     return end + 1
 
 
-def vitepress_titles(children: Sequence[Token]) -> tuple[str, str]:
+def _leading_attrs(text: str) -> tuple[int, int]:
+    """``(end, count)`` of the attribute blocks in a row at the start of ``text``."""
+    end = count = 0
+    while step := _leading_attrs_end(text[end:]):
+        end += step
+        count += 1
+    return end, count
+
+
+def vitepress_titles(children: Sequence[Token], *, cut: bool) -> tuple[str, str, int]:
     """The text VitePress 1 and VitePress 2 slug a heading from, given its inline tokens before
-    any text join: VitePress joins runs of text, writing each entity as it is written unless it
-    stands alone; version 1 then reads the text and code spans, version 2 everything but inline
-    HTML (an image's alt text too)."""
+    any text join, and how many attribute blocks it holds right after a link, image, code span or
+    emphasis, which ``cut`` leaves out. VitePress joins runs of text, writing each entity as it is
+    written unless it stands alone; version 1 then reads the text and code spans, version 2
+    everything but inline HTML (an image's alt text too). Its two attribute plugins do not cut the
+    same blocks, so a caller reads a heading both ways."""
     parts: list[tuple[str, str]] = []
     run: list[Token] = []
-    cut = 0
+    start = blocks = 0
     for index, child in enumerate([*children, None]):
         if child is not None and child.type in ("text", "text_special"):
             if not run:
-                after = index > 0 and _ends_element(children[index - 1])
-                cut = _leading_attrs_end(child.content) if after and child.type == "text" else 0
+                start = 0
+                if index > 0 and _ends_element(children[index - 1]) and child.type == "text":
+                    end, count = _leading_attrs(child.content)
+                    blocks += count
+                    start = end if cut else 0
             run.append(child)
             continue
         if run:
             joined = run[0].content if len(run) == 1 else "".join(_restored(t) for t in run)
-            parts.append(("text", joined[cut:]))
+            parts.append(("text", joined[start:]))
             run.clear()
         if child is not None:
             parts.append((child.type, child.content))
     first = "".join(content for kind, content in parts if kind in ("text", "code_inline"))
     second = "".join(content for kind, content in parts if kind != "html_inline")
-    return first, second
+    return first, second, blocks
 
 
 class VitePressSlugger:
@@ -811,7 +825,7 @@ class _Collector:
         self.fences: list[Fence] = []
         self.text_runs: list[TextRun] = []
         self.slugger = Slugger()
-        self.vitepress = (VitePressSlugger(), VitePressSlugger())
+        self.vitepress = tuple(VitePressSlugger() for _ in range(4))
         self.vitepress_ids: set[str] = set()
         self.vitepress_doubt: str | None = None
         self.components = False
@@ -949,7 +963,9 @@ class _Collector:
     def vitepress_heading(self, block: Token) -> None:
         (parsed,) = _vitepress_parser().parseInline(block.content, self.env)
         children = parsed.children or []
-        titles = vitepress_titles(children)
+        *cut_titles, blocks = vitepress_titles(children, cut=True)
+        *whole_titles, _ = vitepress_titles(children, cut=False)
+        titles = (*cut_titles, *whole_titles)
         for slugger, text in zip(self.vitepress, titles, strict=True):
             title, custom = heading_attrs(text)
             slugger.add(title, custom)
@@ -962,6 +978,8 @@ class _Collector:
             self.vitepress_doubt = "a heading may hold a footnote, which VitePress 2 leaves out of its id"
         elif any(_recoded_url(word) for text in texts for word in text.split()):
             self.vitepress_doubt = "a heading holds a URL whose text VitePress decodes when it links it"
+        elif blocks > 1:
+            self.vitepress_doubt = "a heading holds attribute blocks VitePress 1 and 2 may cut differently"
         elif any(_unsettled_slug(title) for title in titles):
             self.vitepress_doubt = "a heading holds a character whose slug depends on the Unicode version"
 

@@ -334,13 +334,16 @@ def test_vitepress_anchors_number_repeats_and_take_heading_attributes() -> None:
         ("Img ![alt text](x.png) end", {"img-end", "img-alt-text-end"}),
         ("a~~b~~c", {"abc"}),
         ("See <b>bold</b> `code`", {"see-bold-code"}),
-        ("Open [x](u){target=_blank} in a tab", {"open-x-in-a-tab"}),
-        ("A `c`{.x} b *e*{.k} z", {"a-c-b-e-z"}),
-        ("**s**{a=1}tail", {"stail"}),
+        ("Open [x](u){target=_blank} in a tab", {"open-x-in-a-tab", "open-x-target-blank-in-a-tab"}),
+        ("A `c`{.x} b *e*{.k} z", {"a-c-b-e-z", "a-c-x-b-e-k-z"}),
+        ("**s**{a=1}tail", {"stail", "s-a-1-tail"}),
         ("a{.x} b", {"a-x-b"}),
         ("[x](u){a}} b", {"x-a-b"}),
-        ("[x](u){.a} {.b} c", {"x-b-c"}),
+        ("[x](u){.a} {.b} c", {"x-b-c", "x-a-b-c"}),
         ("[x](u){#q} b {#h}", {"q", "h"}),
+        ("Code `x`{} and {y} more + q", {"code-x-and-y-more-q", "code-x-more-q"}),
+        ('Code `x`{.a"} c + q', {"code-x-a-c-q", "code-x-c-q"}),
+        ("Code `x`{.a}{.b} c", {"code-x-c", "code-x-a-b-c"}),
         ("see <https://example.com/%41b> here", {"see-https-example-com-ab-here"}),
     ],
 )
@@ -359,6 +362,8 @@ def test_vitepress_slugs_a_heading_from_the_text_versions_1_and_2_read(heading: 
         ("See https://xn--bcher-kva.ch here", "not_checked"),
         ("See https://example.com/ab here", "anchor_missing"),
         ("Title [note] end", "anchor_missing"),
+        ("Code `x`{.a}{.b} c", "not_checked"),
+        ("Code `x`{.a} c", "anchor_missing"),
         ("Garay \U00010d50", "not_checked"),
         ("Done 🎉", "anchor_missing"),
         ("Done:)", "anchor_missing"),
@@ -698,3 +703,19 @@ def test_a_long_run_of_spaces_before_a_block_end_parses_in_linear_time(prefix: s
     import scaling_check
 
     scaling_check.assert_scales_linearly(lambda n: f"{prefix}a{' ' * n}b\n", parse_markdown, 20_000)
+
+
+@pytest.mark.parametrize(
+    ("heading", "fragment"),
+    [
+        ("Code `x`{} and {y} more + q", "code-x-and-y-more-q"),
+        ("Code `x`{} and {y} more + q", "code-x-more-q"),
+        ('Code `x`{.a"} c + q', "code-x-c-q"),
+        ('Code `x`{.a"} c + q', "code-x-a-c-q"),
+        ("Code `x`{.a}{.b} c", "code-x-c"),
+    ],
+)
+def test_a_heading_id_either_vitepress_version_gives_is_ok(heading: str, fragment: str, tmp_path: Path) -> None:
+    page = f"# Notes\n\n## {heading}\n"
+    [(_, status, _)] = _vitepress(tmp_path, f"[x](./notes#{fragment})", **{"docs__guide__notes.md": page})
+    assert status == "ok"
