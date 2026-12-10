@@ -31,7 +31,7 @@ from mcp_fixtures import (
     write_doc_config,
 )
 
-from stack_intel import doc_check, ts_bridge
+from stack_intel import cli, doc_check, ts_bridge
 from stack_intel.doc_rules import STAGE
 from stack_intel.problems import limitation
 from stack_intel.repo_files import RepoFilesError
@@ -618,6 +618,72 @@ def test_end_to_end_a_route_behind_a_star_import_of_a_namespace_package_is_not_c
     assert result["reference_counts"]["route"] == {"ok": 1, "not_checked": 1}
     (gap,) = (g for g in result["analysis_limitations"] if g["kind"] == "unresolved_include")
     assert gap["file"] == "backend/service_backend/main.py"
+
+
+UNTRACKED_APP = """\
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/items")
+def list_items() -> list[int]:
+    return []
+
+
+class ItemModel:
+    pass
+"""
+
+
+def untracked_backend_repo(root: Path) -> Path:
+    """A fresh project: config and docs committed, the backend package created but not yet added."""
+    files = {
+        ".python-version": "3.14\n",
+        CONFIG_FILE: '[backend]\nroot = "."\npackage = "app"\napp = "app.main:app"\n\n[docs]\nscope = ["docs/**/*.md"]\n',
+        "docs/api.md": "# API\n\nList with `GET /items`, as `ItemModel`; `DELETE /orders` is not served.\n",
+    }
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    git(root, "init", "-q")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "base")
+    (root / "app").mkdir()
+    (root / "app/__init__.py").write_text("", encoding="utf-8")
+    (root / "app/main.py").write_text(UNTRACKED_APP, encoding="utf-8")
+    return root
+
+
+@pytest.mark.usefixtures("_hermetic_git")
+def test_end_to_end_untracked_backend_files_leave_their_routes_and_names_not_checked(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``dump di`` serves `GET /items` from the untracked package; CI's checkout lacks it until it is added, so
+    the docs check neither passes nor fails what only that package could satisfy. A route it does not serve
+    still fails."""
+    repo = untracked_backend_repo(tmp_path / "repo")
+    assert cli.main(["dump", "di", "--repo-root", str(repo), "--json"]) == 0
+    assert [(r["method"], r["path"]) for r in json.loads(capsys.readouterr().out)["routes"]] == [("GET", "/items")]
+
+    code, out, err = run_cli(repo, None, "--json")
+    assert code == 1, err
+    result = json.loads(out)
+    assert [(f["kind"], f["text"]) for f in result["findings"]] == [("route", "DELETE /orders")]
+    assert result["reference_counts"]["route"] == {"missing": 1, "not_checked": 1}
+    assert result["reference_counts"]["symbol"] == {"not_checked": 1}
+    (untracked,) = (lim for lim in result["analysis_limitations"] if lim["kind"] == "untracked_code_file")
+    assert (untracked["file"], untracked["fix"]) == ("app/main.py", "run git add app/main.py")
+
+    git(repo, "add", "-A")
+    code, out, err = run_cli(repo, None, "--json")
+    assert code == 1, err
+    result = json.loads(out)
+    assert [(f["kind"], f["text"]) for f in result["findings"]] == [("route", "DELETE /orders")]
+    assert result["reference_counts"]["route"] == {"missing": 1, "ok": 1}
+    assert result["reference_counts"]["symbol"] == {"ok": 1}
+    assert all(lim["kind"] != "untracked_code_file" for lim in result["analysis_limitations"])
 
 
 @pytest.mark.usefixtures("_hermetic_git")

@@ -29,7 +29,7 @@ from stack_intel import provision, queries, route_matching, route_strings, ts_br
 from stack_intel.backend_model import BackendModel, LiveRoute
 from stack_intel.cli import Context
 from stack_intel.code_paths import TS_SUFFIXES, SourceFile, is_test_path, iter_source_files, rel_posix
-from stack_intel.config import BackendConfig, Config, FrontendConfig, NotConfigured
+from stack_intel.config import CLIENTS_FIX, BackendConfig, Config, FrontendConfig, NotConfigured
 from stack_intel.problems import (
     Problem,
     diagnostic,
@@ -146,7 +146,7 @@ class FrontendUnavailable:
     fix: str
     problems: list[Problem] = field(default_factory=list)
     # The ts_bridge.ProblemCode behind it ("helper_failed" for a crashed helper),
-    # or "frontend_not_found"; the diagnostic carries it as ``problem``.
+    # "frontend_not_found" or "no_clients"; the diagnostic carries it as ``problem``.
     code: str | None = None
 
     def diagnostic(self) -> Problem:
@@ -200,8 +200,11 @@ def scan_frontend(
     frontend root (``RepoFilesError`` when git cannot list the repository). A
     missing frontend root, an unavailable toolchain or a failed helper run
     returns ``FrontendUnavailable`` instead of raising, so callers can still
-    report the backend.
+    report the backend. So does a frontend with no clients, without a scan.
     """
+    if not frontend.clients:
+        message = "[frontend] has no [[frontend.clients]] entry, so no frontend call to the backend can be found"
+        return FrontendUnavailable(message, None, CLIENTS_FIX, code=ts_bridge.NO_CLIENTS)
     frontend_root = repo_root / frontend.root
     missing_root = ts_bridge.frontend_not_found_problem(repo_root, frontend.root)
     if missing_root is not None:
@@ -555,6 +558,14 @@ def _fmt_front(side: MatchFrontendSide) -> str:
     return f"{fn}()  [{side['file']}:{defined}call {side['line']}]"
 
 
+def without_frontend(result: RoutesResult) -> dict[str, Any]:
+    """``result`` with the orphan lists and the counts that need the frontend set to null: a result whose
+    frontend was not analyzed has every route unmatched, which says nothing about its callers."""
+    summary = {**result["summary"], **dict.fromkeys(queries.FRONTEND_SUMMARY_KEYS)}
+    orphans = dict.fromkeys(("backend_only", "backend_only_string_referenced", "frontend_only"))
+    return {**result, **orphans, "summary": summary}
+
+
 def print_report(result: RoutesResult, *, unmatched_only: bool = False, out: Any = None) -> None:
     """Human-readable route map. An incomplete result leads with its banner."""
     out = out or sys.stdout
@@ -569,6 +580,19 @@ def print_report(result: RoutesResult, *, unmatched_only: bool = False, out: Any
     shown = queries.report_limitations(result, {queries.ROUTE_LIST}, result["backend_routes"])
     if shown:
         print(limitations_banner(shown, total=len(result["analysis_limitations"])), file=out)
+    if (unavailable := queries.frontend_unavailable_diagnostic(result)) is not None:
+        # Without the frontend no route can be called backend-only: list the routes, claim no orphan.
+        w()
+        w(f"Backend routes ({len(result['backend_routes'])})")
+        for r in result["backend_routes"]:
+            w(f"  {r['method']:<7} {r['path']}  {r['handler']}()  [{r['file']}:{r['line']}]")
+        w()
+        w("Summary")
+        w(f"  Backend routes:  {result['summary']['backend_routes']}")
+        if result["summary"]["library_routes"]:
+            w(f"  Library routes:  {result['summary']['library_routes']}")
+        w(f"  Frontend:        not analyzed: {queries.frontend_problem_text(unavailable)}")
+        return
     if not unmatched_only:
         w()
         w(f"Matched ({result['summary']['match_rows']} rows)")
@@ -622,7 +646,11 @@ def print_report(result: RoutesResult, *, unmatched_only: bool = False, out: Any
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true", help="print routes JSON v3")
-    parser.add_argument("--unmatched", action="store_true", help="text output: only unmatched routes and calls")
+    parser.add_argument(
+        "--unmatched",
+        action="store_true",
+        help="only unmatched routes and calls; refused when the frontend was not analyzed",
+    )
 
 
 def _fix_suffix(d: DiagnosticDict) -> str:
@@ -646,7 +674,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
         print(printable(f"stack-intel: {exc}"), file=sys.stderr)
         return 2
     unavailable = next((d for d in result["diagnostics"] if d["kind"] == "frontend_unavailable"), None)
-    if args.unmatched and not args.json and unavailable is not None:
+    if args.unmatched and unavailable is not None:
         print(
             printable(
                 "stack-intel: dump routes --unmatched: the frontend could not be analyzed, and backend-only and "
@@ -656,7 +684,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
         )
         return 2
     if args.json:
-        print(json.dumps(result, indent=2))
+        print(json.dumps(result if unavailable is None else without_frontend(result), indent=2))
         if result["diagnostics"]:
             print(incomplete_banner(result["diagnostics"]), file=sys.stderr)
     else:

@@ -155,6 +155,10 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "the docs check could not decode a code file, so it sees none of its definitions and reads its words from a "
         "lossy decode; a name only that file holds is not checked"
     ),
+    "untracked_code_file": (
+        "git does not track a code file, so the docs check reads no routes, pages or definitions from it, "
+        "as CI's checkout would not; a reference that only it could satisfy is not checked; run git add on it"
+    ),
     "frontend_definitions_unavailable": (
         "the JavaScript runtime (Node.js or Bun) or TypeScript is unavailable, so the docs check has no frontend "
         "definition locations; "
@@ -192,6 +196,9 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "TypeScript is being installed in the background (first use), so frontend results are n/a until it is ready"
     ),
 }
+
+# A code file git does not track, which a reference only it could satisfy names (`doc_refs`).
+UNTRACKED_CODE_FILE = "untracked_code_file"
 
 # With `[backend] source = "capture"`: no route is known, so every route reference is not checked (`app_routes`).
 ROUTES_CAPTURE_STALE = "routes_capture_stale"
@@ -309,7 +316,7 @@ class Problem:
     missing: str | None = None
     fix: str | None = None
     # frontend_unavailable only: the cause code (a toolchain probe code,
-    # ``helper_failed`` or ``frontend_not_found``).
+    # ``helper_failed``, ``frontend_not_found`` or ``no_clients``).
     problem: str | None = None
     # unresolved_include: the full path prefix its routes would have; asgi_mount: the path it is mounted at.
     # None when any part of it is not known.

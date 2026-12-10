@@ -18,14 +18,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from stack_intel import launcher
 from stack_intel.config import Config
 from stack_intel.file_reads import read_regular_file
+from stack_intel.launcher import Launcher
 from stack_intel.repo_files import RepoFiles
 
 
 class Stop(Exception):
-    """A piece refuses this run (a recorded version newer than the running one): ``init`` prints the message,
-    writes nothing more and exits 2. Raised from ``applies``, ``plan`` or ``finish``."""
+    """A piece refuses this run: ``init`` prints the message, writes nothing more and exits 2. Raised from
+    ``applies``, ``plan`` or ``finish``."""
 
 
 @dataclass(frozen=True)
@@ -40,9 +42,11 @@ class Change:
 @dataclass
 class Setup:
     """The repository as this run leaves it. ``config``: the config the run ends with (the existing one, or the
-    proposal; None when there is neither). ``first_run``: no config set up by ``init`` was there.
+    proposal; None when there is neither). ``first_run``: ``init`` had not recorded setting the repository up.
     ``pending``: the texts planned so far, by path. ``notes`` and ``next_steps``: lines a piece adds while
-    planning, printed in the summary (a step may span lines)."""
+    planning, printed in the summary (a step may span lines). ``launcher``: the proved launcher the lines this
+    run writes use, None when it writes none, with ``no_launcher`` the reason. ``init`` sets both before
+    any piece is planned, and only when one may be, so ``present`` must not read them."""
 
     root: Path
     files: RepoFiles
@@ -51,6 +55,8 @@ class Setup:
     pending: dict[str, Change] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     next_steps: list[str] = field(default_factory=list)
+    launcher: Launcher | None = None
+    no_launcher: str = ""
 
     def text(self, rel: str) -> str | None:
         """What ``rel`` holds once the planned changes are written: the planned text, else the file's own
@@ -65,6 +71,9 @@ class Setup:
 
 class Piece(Protocol):
     name: str
+    # Whether the files the piece writes start stack-intel (``mcp``, ``hooks``, ``git-hooks``, ``ci``): such a
+    # piece is planned only with a ``Setup.launcher``, and skipped with ``Setup.no_launcher`` otherwise.
+    launched: bool
 
     def applies(self, setup: Setup) -> str | None:
         """None when the piece applies to this repository; otherwise the reason it does not, printed."""
@@ -86,7 +95,10 @@ class Piece(Protocol):
 PIECES: tuple[Piece, ...] = ()
 
 
-def set_up_by_init(config: Config) -> bool:
-    """Whether ``config`` records that ``init`` set this repository up, which makes a run a later one.
-    No config does until the launcher is recorded."""
-    return False
+def recorded_version(root: Path) -> str | None:
+    """The release ``init`` recorded (``launcher.RECORD_REL``), which makes a run a later one; None when
+    ``init`` has not set the repository up. ``Stop`` when the record cannot be read."""
+    try:
+        return launcher.read_record(root)
+    except launcher.RecordError as exc:
+        raise Stop(f"{exc}; init writes it, so delete it and run init again") from exc

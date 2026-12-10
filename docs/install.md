@@ -4,7 +4,7 @@ To adopt stack-intel in a repository step by step, follow [Getting started](gett
 
 ## Requirements
 
-- **macOS or Linux.** Windows is not supported.
+- **Linux (glibc 2.28 or newer) on x86_64 or arm64, or macOS on Apple silicon.** Each release checks that every dependency of its [locked set](#the-locked-extra) has a wheel on these platforms. Intel macOS is not supported: the locked `cryptography` (a dependency of `mcp`) ships no wheel for it. Windows is not supported.
 - **Python 3.14 or 3.15** and [uv](https://docs.astral.sh/uv/). The backend analysis parses the analyzed code with the running interpreter, so it must be at least the version the backend declares (`backend.python_version_file`); see [Old interpreter](analysis.md#old-interpreter). The package depends on `mcp`, `markdown-it-py`, `PyYAML` and `ty`; `uv` installs them. `ty` is the engine of [`symbol_refs`](analysis.md#navigation): one binary of 15 to 18 MB to download, which makes the install about four times larger than without it. Python navigation needs no Node.js.
 - **git** on `PATH`. Whether a path exists is decided by git (tracked, or untracked and not ignored), never by the filesystem, so a local checkout full of generated or ignored files answers like a clean CI checkout. Every walk (backend, frontend, symbols, docs) is limited to the same git-visible files. A git failure is reported by name; there is no filesystem fallback.
 - **Node.js 18 or newer, or Bun 1.4.5 or newer**, for the frontend analysis: either one runs the TypeScript helper, and npm (with Node.js) or bun installs the helper's TypeScript. It is found on `PATH` or named by `STACK_INTEL_NODE` (a path or a command name); see [Which runtime](#which-runtime). MCP clients started from a GUI often lack the version manager's `PATH`, so set `STACK_INTEL_NODE` in the server entry's `env`. A relative `STACK_INTEL_NODE` containing a directory separator resolves against the repository root.
@@ -109,6 +109,18 @@ Environment variables:
 | `STACK_INTEL_NO_AUTO_SETUP` | Set to `1` to turn off the automatic TypeScript install: a missing TypeScript is reported as `frontend_unavailable`, as before 0.2.1. |
 | `STACK_INTEL_REQUIRE_TOOLCHAIN` | Set to `1` in the test suite: a test that needs a JavaScript runtime, TypeScript, git or FastAPI fails instead of skipping when it is missing. |
 | `STACK_INTEL_TEST_BUN` | In the test suite, the path of a Bun binary: the tests that install and analyze with a real Bun run only when it is set, as in the CI job that has Bun and no Node.js. |
+
+### The locked extra
+
+Every release after 0.3.0rc5 carries an extra, `locked`, that pins each of its runtime dependencies to the exact version the release was built and tested with (the `uv.lock` of its tag, with each package's platform marker):
+
+```sh
+uvx 'stack-intel[locked]@<version>' <command>
+```
+
+Without it, `uvx stack-intel@<version>` pins only stack-intel and resolves its dependencies again: an online run can install newer ones with no change in the repository, and an offline run fails once uv has seen newer versions elsewhere (`Failed to download … Network connectivity is disabled`). With it, online and offline runs use the same set on every machine. The extra exists for this `uvx` form. Do not install it into an application's environment, where its exact pins would conflict with the application's own dependencies. When a pinned version is yanked from PyPI, uv refuses it even under `==`, and the locked form of that release no longer installs; a patch release carries a fresh set.
+
+The extra is generated when the release is built and is not in the repository's `pyproject.toml`.
 
 ## With mise
 

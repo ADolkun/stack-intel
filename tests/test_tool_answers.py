@@ -9,7 +9,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+from no_clients_repo import NO_CLIENTS, no_clients_server
+
 from stack_intel import server as mcp_server
+from stack_intel.config import CLIENTS_FIX
 
 TOOLS_LIST = Path(__file__).with_name("mcp_tools_list.json")
 
@@ -27,3 +31,74 @@ def test_importing_the_tool_answers_loads_neither_mcp_nor_pydantic() -> None:
     )
     done = subprocess.run([sys.executable, "-I", "-c", probe], capture_output=True, text=True, check=True)
     assert done.stdout.strip() == "[]"
+
+
+def test_route_match_without_clients_answers_the_backend_and_claims_no_orphan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_clients_server(tmp_path, monkeypatch)
+    payload = json.loads(mcp_server.route_match(output_format="json"))
+    assert payload["complete"] is False
+    assert [(d["kind"], d["problem"], d["message"]) for d in payload["diagnostics"]] == [
+        ("frontend_unavailable", "no_clients", NO_CLIENTS)
+    ]
+    assert payload["summary"]["backend_routes"] == 1
+    assert payload["summary"]["backend_only"] is None and payload["backend_only_confirmed"] is None
+    text = mcp_server.route_match(path="/items")
+    assert "GET /items  →  list_items()  [backend/service_backend/main.py:7]" in text
+    assert "No frontend consumer can be confirmed or ruled out until the frontend is analyzed." in text
+
+
+def test_route_unmatched_without_clients_refuses_and_names_the_missing_clients(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_clients_server(tmp_path, monkeypatch)
+    payload = json.loads(mcp_server.route_unmatched(output_format="json"))
+    assert (payload["error"], payload["problem"], payload["missing"]) == ("frontend_unavailable", "no_clients", None)
+    assert payload["fix"] == CLIENTS_FIX
+    assert payload["message"] == f"Frontend analysis unavailable: {NO_CLIENTS}. Fix: {CLIENTS_FIX}."
+    assert "backend_only" not in payload
+
+
+_NOTE = f"{NO_CLIENTS}. Fix: {CLIENTS_FIX}"
+
+
+def test_route_match_consumers_without_clients_name_the_missing_clients(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_clients_server(tmp_path, monkeypatch)
+    text = mcp_server.route_match(path="/items", consumers=True)
+    assert f"not checked: consumers need the frontend calls ({_NOTE})" in text
+    assert "TypeScript helper" not in text
+
+
+def test_status_without_clients_reports_the_routes_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    no_clients_server(tmp_path, monkeypatch)
+    payload = json.loads(mcp_server.status(load_counts=True, output_format="json"))
+    assert payload["complete"] is False and payload["counts"]["routes"] is None
+    assert payload["counts"]["di"]["routes"] == 1
+    error = payload["counts_errors"]["routes"]
+    assert (error["error"], error["problem"], error["message"], error["fix"]) == (
+        "frontend_unavailable",
+        "no_clients",
+        NO_CLIENTS,
+        CLIENTS_FIX,
+    )
+
+
+def test_symbol_refs_on_a_handler_without_clients_does_not_count_its_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_clients_server(tmp_path, monkeypatch)
+    text = mcp_server.symbol_refs("list_items", file_hint="backend/*")
+    assert "FastAPI route handler: handles GET /items\n" in text
+    assert f"not checked: frontend calls: {_NOTE}\n" in text
+
+
+def test_symbol_refs_on_a_typescript_name_without_clients_has_no_route_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+) -> None:
+    no_clients_server(tmp_path, monkeypatch, typescript_toolchain)
+    text = mcp_server.symbol_refs("items", file_hint="frontend/*")
+    assert text.startswith("items  frontend/lib/api.ts:1\n")
+    assert f"not checked: route lines: {_NOTE}\n" in text

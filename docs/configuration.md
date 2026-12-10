@@ -213,7 +213,7 @@ Optional ([Partial configs](#partial-configs)); without it there is no route mat
 | `root` | yes | The frontend directory. JSX and symbol scans default to it. |
 | `tsconfig` | yes | The tsconfig whose options (paths, base URL, JSX) the routes analysis uses. Only the options matter; the file set is the walk. |
 | `lockfile` | no | The frontend lockfile; part of the routes fingerprint. |
-| `clients` | no | The calls that count as API calls; see below. Without any, no frontend call is found. |
+| `clients` | no | The calls that count as API calls; see below. Without any, no frontend call can be found, so route matching treats the frontend as not analyzed: `route_match` answers the backend side with no orphan claim, `route_unmatched` and `dump routes --unmatched` refuse (`problem: "no_clients"`), the routing block, the agent cards and the MCP instructions name no route tool, and `summary` and `verify` skip route matching. JSX usage and TypeScript symbols still work. |
 | `pages` | no | The frontend pages the docs check knows; see below. |
 
 ## `[[frontend.clients]]`
@@ -263,7 +263,7 @@ Optional. The agent instruction files at their conventional locations are checke
 | --- | --- |
 | `skill_dirs` | More Agent Skills roots, each holding `<name>/SKILL.md`, held to the Agent Skills rules; every `.md` inside such a skill directory is an agent instruction file. Repository-relative; a conventional root (`.claude/skills`, `.github/skills`, `.agents/skills`) or `.` is an error, and a directory listed twice counts once. |
 | `strict` | `true` adds this repository's policy to the checks: every `.claude/rules` file is scoped (frontmatter with `paths`, no `applyTo`), the Agent Skills rules apply to every skill root, every directory under a skill root holds a `SKILL.md`, and frontmatter that is not clean YAML and repeated keys are reported. Default `false`. |
-| `launcher` | The command prefix the generated [agent texts](agents.md) show before `doc-check` and `doc-impact`, default `stack-intel` (for example `uv run stack-intel`). One printable line without a backtick, since it is shown in a code span. A long launcher makes the cards longer; `doc-sync` warns when one goes over its budget. |
+| `launcher` | The command prefix the generated [agent texts](agents.md) show before `doc-check` and `doc-impact`, default `stack-intel` (for example `uv run stack-intel`). One printable line without a backtick, since it is shown in a code span. A long launcher makes the cards longer; `doc-sync` warns when one goes over its budget. The MCP server watches this value: when it changes, every reply says to restart the server (see [the restart rule](analysis.md#freshness-and-the-restart-rule)). |
 | `tools` | What the generated [routing block and cards](agents.md#commands-instead-of-mcp-tools) name: `"mcp"` (the default) names the MCP tools, `"cli"` names commands, after a line that states the launcher once. The MCP instructions are the same with either. Any other value is an error. |
 | `instruction_map` | `file` and `heading`: a section whose ``- `label`: `glob`, …`` lines must equal the `.claude/rules` files' stems and their `paths` exactly. |
 
