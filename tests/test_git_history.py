@@ -496,6 +496,36 @@ def test_a_kept_answer_extended_past_a_merge_finds_the_removal_on_the_side_branc
     assert _removed(repo, "gone") == found
 
 
+def test_a_removal_on_gits_walk_wins_over_a_newer_one_on_a_side_branch_a_merge_took_nothing_from(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``main`` removes ``name`` in M; ``side`` removes it a day later in S, and ``main`` merges ``side``
+    with ``-s ours``, so HEAD took nothing from S. The answer is M, whatever pass finds it."""
+
+    def at(day: int) -> None:
+        for variable in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
+            monkeypatch.setenv(variable, f"2026-01-{day:02d}T12:00:00")
+
+    at(1)
+    _put(repo, "a.py", "def name():\n    pass\n\n\ndef keep():\n    pass\n")
+    _commit(repo)
+    main = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    _git(repo, "switch", "-q", "-c", "side")
+    at(3)
+    _put(repo, "a.py", "def keep():\n    return 2\n")
+    newer = _commit(repo, "S: drop name on the side")
+    _git(repo, "switch", "-q", main)
+    at(2)
+    _put(repo, "a.py", "def keep():\n    pass\n")
+    walked = _commit(repo, "M: drop name")
+    at(4)
+    _git(repo, "merge", "-q", "-s", "ours", "--no-edit", "side")
+    assert newer != walked
+    assert _removed(repo, "name")["name"].sha == walked
+    assert _removed(repo, "name", cache_dir=tmp_path / "cache")["name"].sha == walked
+    assert _removed(repo, "name", "never_there", cache_dir=tmp_path / "cache")["name"].sha == walked
+
+
 def test_a_history_that_removed_more_names_than_the_list_keeps_greps_for_each_name(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -543,11 +573,11 @@ def test_an_answer_kept_by_an_earlier_cache_version_is_searched_again(repo: Path
     assert _removed(repo, "gone", cache_dir=cache)["gone"].added == ("came",)
     (file,) = cache.glob("removed-*.json")
     kept = file.read_text(encoding="utf-8")
-    assert '"version": 3' in kept
+    assert '"version": 4' in kept
     file.write_text(kept.replace('"came"', '"from_another_name"'), encoding="utf-8")
     assert _removed(repo, "gone", cache_dir=cache)["gone"].added == ("from_another_name",)
     file.write_text(
-        kept.replace('"came"', '"from_another_name"').replace('"version": 3', '"version": 2'), encoding="utf-8"
+        kept.replace('"came"', '"from_another_name"').replace('"version": 4', '"version": 3'), encoding="utf-8"
     )
     assert _removed(repo, "gone", cache_dir=cache)["gone"].added == ("came",)
 
@@ -807,11 +837,13 @@ def test_each_language_group_is_searched_in_turn_for_the_names_still_unfound(
     assert "*.ts" not in sum(runs, [])
 
 
-# One whole commit, then a second one git is still printing when the budget ends.
+# One whole commit, then a second one git is still printing when the budget ends. The first is the commit
+# the pass ends at (its first argument), so it is on git's walk; the second is on no walk.
 STALLS_IN_THE_SECOND_COMMIT = (
     "import sys, time\n"
-    "sys.stdout.write('\\x01abc1234\\t2026-01-01\\ndiff --git a/a.py b/a.py\\n@@ -1 +0,0 @@\\n-def early():\\n')\n"
-    "sys.stdout.write('\\x01def5678\\t2025-12-31\\ndiff --git a/a.py b/a.py\\n@@ -3 +0,0 @@\\n-def other():\\n')\n"
+    "head = sys.argv[1]\n"
+    "sys.stdout.write(f'\\x01abc1234\\t2026-01-01\\t{head}\\ndiff --git a/a.py b/a.py\\n@@ -1 +0,0 @@\\n-def early():\\n')\n"
+    "sys.stdout.write('\\x01def5678\\t2025-12-31\\t' + '0' * 40 + '\\ndiff --git a/a.py b/a.py\\n@@ -3 +0,0 @@\\n-def other():\\n')\n"
     "sys.stdout.flush()\n"
     "time.sleep(60)\n"
 )
@@ -823,7 +855,8 @@ def _stall(monkeypatch: pytest.MonkeyPatch, runs: list[list[str]]) -> None:
     def stalled(argv, *args, **kwargs):
         if _history_pass(argv):
             runs.append(argv)
-            argv = [sys.executable, "-c", STALLS_IN_THE_SECOND_COMMIT]
+            head = argv[argv.index("--") - 1].rpartition("..")[2]
+            argv = [sys.executable, "-c", STALLS_IN_THE_SECOND_COMMIT, head]
         return real(argv, *args, **kwargs)
 
     monkeypatch.setattr(git_history.subprocess, "Popen", stalled)
