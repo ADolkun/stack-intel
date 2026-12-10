@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -16,6 +17,14 @@ def scratch_repo(root: Path, files: Mapping[str, str]) -> Path:
     git_init(root)
     for rel, text in files.items():
         write(root / rel, text)
+    return root
+
+
+def committed_repo(root: Path, files: Mapping[str, str]) -> Path:
+    """``scratch_repo`` with every file committed, so git tracks it."""
+    scratch_repo(root, files)
+    for argv in (["git", "add", "-A"], ["git", "commit", "-q", "--allow-empty", "-m", "first"]):
+        subprocess.run(argv, cwd=root, check=True, capture_output=True)
     return root
 
 

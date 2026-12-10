@@ -62,7 +62,7 @@ _RELEASE_NAMED = re.compile(
     rf"(?<![\w./-]){PACKAGE}(?:\[[^\]\s]*\])?[ \t]*(?:===?|~=|>=|<=|@)[ \t]*['\"]?(?:\d|git\+|https?://|file:)"
     rf"|--from[ \t=]+['\"]?{PACKAGE}(?![\w/-])"
 )
-_PROSE_SUFFIXES = (".md", ".mdx", ".markdown")
+_PROSE_SUFFIXES = (".md", ".mdx", ".markdown", ".rst", ".txt", ".adoc")
 _MISE_FILES = ("mise.toml", ".mise.toml", ".config/mise.toml", ".tool-versions")
 _NAMED = re.compile(rf"(?<![\w./-]){PACKAGE}(?![\w/-])")
 _REQUIREMENTS_FILE = re.compile(r"(?:^|/)requirements[^/]*\.txt$")
@@ -164,7 +164,9 @@ def without_launchers(text: str) -> str:
 
 
 def _on_inits_lines(text: str, replacement: Callable[[re.Match[str]], str]) -> str:
-    """``text`` with each launcher replaced, on the lines that hold a locked one."""
+    """``text`` with each launcher replaced, on the lines that hold a locked one. Every line ``init``
+    generates (each caller's line, with its fallback) must therefore stay on one physical line: an unlocked
+    launcher wrapped onto a line of its own would read as someone else's pin, and would not move."""
     lines = text.splitlines(keepends=True)
     for index, line in enumerate(lines):
         if any(match["locked"] for match in _PATTERN.finditer(line)):
@@ -326,7 +328,7 @@ def _list(value: object) -> list[object]:
 def evidence(root: Path, files: RepoFiles, config: Config | None) -> list[Evidence]:
     """Each git-visible sign that the repository already runs stack-intel its own way, one per file: a pin
     file, a uv project for it, a mise entry, a dependency on it, an ``[agents] launcher`` not in ``init``'s
-    form, or a text file outside the docs and tests that names a release outside ``init``'s own lines
+    form, or a tracked text file outside the docs and tests that names a release outside ``init``'s own lines
     (a Makefile variable, a script, an MCP entry, a hook, a workflow)."""
     found: dict[str, str] = {}
     visible = files.files
@@ -350,7 +352,8 @@ def evidence(root: Path, files: RepoFiles, config: Config | None) -> list[Eviden
     if config is not None and (agents := config.agents) is not None:
         if agents.launcher != DEFAULT_LAUNCHER and parse(agents.launcher) is None:
             found.setdefault(config.display, f"[agents] launcher = {agents.launcher!r}")
-    for rel in sorted(visible):
+    # Tracked only: one person's untracked scratch file must not switch the launch-wired pieces off for everyone.
+    for rel in sorted(files.tracked):
         if rel in found or rel.lower().endswith(_PROSE_SUFFIXES) or is_test_path(rel):
             continue
         if (text := _text(root, rel)) is not None and PACKAGE in text:

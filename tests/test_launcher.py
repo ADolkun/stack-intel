@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 from fixture_repo import hermetic_git, write
-from init_repos import scratch_repo, snapshot
+from init_repos import committed_repo, scratch_repo, snapshot
 
 from stack_intel import launcher, repo_init, repo_wiring, ts_bridge
 from stack_intel.config import CONFIG_REL, parse_config
@@ -285,13 +285,16 @@ NOT_EVIDENCE = {
     "inits-own-lines": {".mcp.json": json.dumps({"args": L.mcp()}) + "\n", "ci.yml": f"run: {L.ci('doc-check')}\n"},
     "prose": {"docs/install.md": "uvx stack-intel@0.3.0 doc-check\n"},
     "tests": {"tests/test_x.py": "PIN = 'stack-intel==0.3.0'\n"},
+    "rst": {"docs/install.rst": "Run ``uvx stack-intel@0.3.0 doc-check``.\n"},
+    "txt": {"NOTES.txt": "uvx --from stack-intel==0.3.0 stack-intel\n"},
+    "adoc": {"docs/install.adoc": "`uvx stack-intel@0.3.0 doc-check`\n"},
     "latest": {"Makefile": "setup:\n\tuvx stack-intel@latest init\n"},
 }
 
 
 def evidence_in(tmp_path: Path, files: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> list[str]:
     hermetic_git(monkeypatch, tmp_path / "home")
-    repo = scratch_repo(tmp_path / "repo", files)
+    repo = committed_repo(tmp_path / "repo", files)
     config = parse_config(files[CONFIG_REL]) if CONFIG_REL in files else None
     return [item.rel for item in launcher.evidence(repo, list_repo_files(repo), config)]
 
@@ -304,6 +307,15 @@ def test_each_kind_of_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, 
 @pytest.mark.parametrize("files", NOT_EVIDENCE.values(), ids=NOT_EVIDENCE.keys())
 def test_what_is_not_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str]) -> None:
     assert evidence_in(tmp_path, files, monkeypatch) == []
+
+
+def test_an_untracked_file_is_not_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    repo = committed_repo(tmp_path / "repo", {"README.md": "# Shop\n"})
+    write(repo / "scratch.sh", "uvx stack-intel@0.3.0 doc-check\n")
+    write(repo / ".stack-intel" / "requirements.txt", "stack-intel==0.2.0\n")
+    found = [item.rel for item in launcher.evidence(repo, list_repo_files(repo), None)]
+    assert found == [".stack-intel/requirements.txt"], "a named pin file counts while git sees it"
 
 
 def test_a_file_is_evidence_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
