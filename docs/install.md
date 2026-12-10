@@ -76,14 +76,14 @@ uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.
       "command": "sh",
       "args": [
         "-c",
-        "uvx --offline 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || uvx 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 && exec uvx --offline 'stack-intel[locked]@0.3.0' mcp; exec uvx stack-intel@0.3.0 mcp"
+        "uvx --offline 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || uvx 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 && exec uvx --offline 'stack-intel[locked]@0.3.0' mcp; echo 'stack-intel: the locked release cannot start; serving the unlocked one. Run uvx stack-intel@latest init.' >&2; exec uvx stack-intel@0.3.0 mcp"
       ]
     }
   }
 }
 ```
 
-The script starts the release `init` recorded with its [locked](#the-locked-extra) dependencies from uv's cache, after one download the first time (`uvx --offline … --version || uvx … --version`), so once cached the server never needs the network to start. When the locked set cannot be installed it serves the same release with current dependencies (`uvx stack-intel@0.3.0 mcp`), since a server that does not start takes the tools from everyone ([When the locked set cannot be installed](#when-the-locked-set-cannot-be-installed)). `exec` makes the server the process the client holds. The launcher names no repository path, so it works from any subdirectory the client starts it in. Running `init` again with a newer release moves the version in the entry, whatever shape you gave it.
+The script starts the release `init` recorded with its [locked](#the-locked-extra) dependencies from uv's cache, after one download the first time (`uvx --offline … --version || uvx … --version`), so once cached the server never needs the network to start. When the locked set cannot be installed it prints a warning to standard error and serves the same release with current dependencies (`uvx stack-intel@0.3.0 mcp`), since a server that does not start takes the tools from everyone ([When the locked set cannot be installed](#when-the-locked-set-cannot-be-installed)). `exec` makes the server the process the client holds. The launcher names no repository path, so it works from any subdirectory the client starts it in. Running `init` again with a newer release moves the version in the entry, whatever shape you gave it.
 
 A repository that pins stack-intel its own way (below) keeps its own entry; `init` writes none beside it. With the requirements-file pin, the entry is:
 
@@ -143,12 +143,12 @@ The extra is generated when the release is built and is not in the repository's 
 
 ### When the locked set cannot be installed
 
-The locked form stops installing when uv refuses one of its pins: a pinned version was yanked from PyPI (uv refuses a yanked version even under `==`), or uv's settings on one machine contradict a pin, such as a `UV_CONSTRAINT` file or a `UV_EXCLUDE_NEWER` date in the environment or in `uv.toml`. `init` runs the launcher once before it writes a line that uses it, so on such a machine it writes none and says why, with uv's first error line. On a machine where it stops later, each caller does this:
+The locked form stops installing when uv refuses one of its pins: a pinned version was yanked from PyPI (uv refuses a yanked version even under `==`), or uv's settings on one machine contradict a pin, such as a `UV_CONSTRAINT` file or a `UV_EXCLUDE_NEWER` date in the environment or in `uv.toml`. A constraint that refuses one pin leaves the same release with current dependencies installable; a `UV_EXCLUDE_NEWER` date before the release's own upload usually does not, since the release pins `ty` exactly and sets lower bounds for the rest, so then nothing below starts, the MCP server included. `init` runs the launcher once before it writes a line that uses it, so on such a machine it writes none and says why, with uv's first error line. On a machine where it stops later, each caller does this:
 
 | Caller | What it does |
 | --- | --- |
 | Claude Code hooks | nothing; they print nothing and exit 0 |
-| MCP server | serves the same release with current dependencies |
+| MCP server | serves the same release with current dependencies, with a warning on standard error |
 | git hooks | pass, with a note that names `uvx stack-intel@latest init` |
 | CI | runs the same release with current dependencies and a warning annotation; it fails only on findings, or when that cannot start either |
 | the routing block and the cards (an agent's shell) | fail with uv's message, which names the package |

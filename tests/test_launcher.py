@@ -258,6 +258,18 @@ def test_a_backend_on_a_newer_python_gets_p(tmp_path: Path, declared: str | None
 
 # ── Repositories that already run stack-intel their own way (D11) ────────
 
+# init's entry and a user's own pin on one physical line: in a JSON file each value is judged alone.
+ONE_LINE = (
+    json.dumps(
+        {
+            "mcpServers": {
+                "stack-intel": {"command": "sh", "args": L.mcp()},
+                "pinned": {"command": "sh", "args": ["-c", "uvx stack-intel@0.3.0 mcp"]},
+            }
+        }
+    )
+    + "\n"
+)
 EVIDENCE = {
     "requirements-file": {".stack-intel/requirements.txt": "stack-intel==0.2.0\n"},
     "tool-project": {"tools/stack-intel/pyproject.toml": "[project]\nname = 'tool'\n"},
@@ -274,6 +286,23 @@ EVIDENCE = {
     "mcp-entry": {".mcp.json": '{"mcpServers": {"s": {"command": "uvx", "args": ["stack-intel==0.3.0", "mcp"]}}}\n'},
     "git-url": {"justfile": "check:\n    uvx --from 'stack-intel @ git+https://example.invalid/x' stack-intel\n"},
     "launcher": {CONFIG_REL: '[agents]\nlauncher = "uv run --project tools/stack-intel stack-intel"\n'},
+    "foreign-server": {".mcp.json": '{"mcpServers": {"docs": {"command": "stack-intel", "args": ["mcp"]}}}\n'},
+    "venv-hook": {
+        ".claude/settings.json": json.dumps(
+            {
+                "hooks": {
+                    "Stop": [
+                        {
+                            "hooks": [
+                                {"type": "command", "command": '"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel" hook stop'}
+                            ]
+                        }
+                    ]
+                }
+            }
+        )
+    },
+    "pin-on-inits-line": {".mcp.json": ONE_LINE},
 }
 NOT_EVIDENCE = {
     "mise-path": {"mise.toml": '[tasks.docs]\nrun = "cat .stack-intel/config.toml"\n'},
@@ -290,6 +319,13 @@ NOT_EVIDENCE = {
     "adoc": {"docs/install.adoc": "`uvx stack-intel@0.3.0 doc-check`\n"},
     "latest": {"Makefile": "setup:\n\tuvx stack-intel@latest init\n"},
 }
+
+
+def test_a_pin_on_the_same_line_as_inits_entry_in_a_json_file_is_not_moved() -> None:
+    moved = launcher.move(ONE_LINE, Launcher("1.1.0"))
+    assert "uvx stack-intel@0.3.0 mcp" in moved and L.offline not in moved
+    assert "stack-intel@1.1.0" in moved
+    assert "uvx stack-intel@0.3.0 mcp" in launcher.without_launchers(ONE_LINE)
 
 
 def evidence_in(tmp_path: Path, files: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> list[str]:

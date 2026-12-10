@@ -169,6 +169,54 @@ def test_a_file_with_comments_is_left_alone_and_the_entry_given(
     assert data(repo, ".mcp.json") == servers(L)
 
 
+def test_an_mcp_json_with_comments_is_left_alone_and_the_entry_given(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mcp = '{\n  // ours\n  "mcpServers": {},\n}\n'
+    repo = repo_with(tmp_path, {".mcp.json": mcp})
+    out = set_up_twice(repo, capsys)
+    assert read(repo, ".mcp.json") == mcp
+    assert ".mcp.json was not changed: it is not plain JSON (" in out and "to mcpServers by hand" in out
+    assert wiring_json.APPROVE not in out
+
+
+@pytest.mark.parametrize("target", ["outside", "nowhere"])
+def test_an_mcp_json_symlink_that_escapes_skips_the_piece_and_the_rest_is_written(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], target: str
+) -> None:
+    repo = repo_with(tmp_path)
+    outside = write(tmp_path / "elsewhere.json", "{}\n")
+    (repo / ".mcp.json").symlink_to(outside if target == "outside" else tmp_path / "missing.json")
+    assert init(repo) == 0
+    out = capsys.readouterr().out
+    assert "  mcp: .mcp.json is a symlink that leads outside the repository or nowhere" in out
+    assert outside.read_text() == "{}\n"
+    assert data(repo, SETTINGS) == wiring_json.settings(L)
+    agents = parse_config(read(repo, CONFIG_REL)).agents
+    assert agents is not None and agents.tools == "cli"
+
+
+def test_a_dry_run_plans_the_launched_pieces_and_writes_nothing(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    before = snapshot(repo)
+    assert init(repo, "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert snapshot(repo) == before
+    assert "  would create  .mcp.json (stack-intel server)\n" in out
+    assert "  would create  .claude/settings.json (4 hooks)\n" in out
+    assert wiring_json.APPROVE not in out
+
+
+def test_an_unknown_piece_names_every_piece(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    assert init(repo, "--skip", "bogus") == 2
+    assert "unknown piece 'bogus' (pieces: agents, mcp, hooks)" in capsys.readouterr().err
+
+
 # ── What is kept (D11) ───────────────────────────────────────────────────
 
 
@@ -196,17 +244,28 @@ def test_a_foreign_server_named_stack_intel_is_kept_and_reported(
     assert wiring_json.APPROVE not in out
 
 
-def test_a_server_of_another_name_that_runs_stack_intel_gets_no_second_one_beside_it(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    "mcp",
+    [
+        '{"mcpServers": {"docs": {"command": "stack-intel", "args": ["mcp"]}}}\n',
+        '{\n  // ours\n  "mcpServers": {"docs": {"command": "stack-intel", "args": ["mcp"]},},\n}\n',
+    ],
+    ids=["json", "jsonc"],
+)
+def test_a_tracked_server_that_runs_stack_intel_its_own_way_keeps_every_launched_piece_off(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], mcp: str
 ) -> None:
-    mcp = '{"mcpServers": {"docs": {"command": "stack-intel", "args": ["mcp"]}}}\n'
-    repo = repo_with(tmp_path, {".mcp.json": mcp})
+    repo = committed_repo(tmp_path / "repo", {**README, ".mcp.json": mcp})
     out = set_up_twice(repo, capsys)
     assert read(repo, ".mcp.json") == mcp
-    assert "  .mcp.json: the 'docs' server runs stack-intel its own way" in out
+    assert not (repo / SETTINGS).exists()
+    agents = parse_config(read(repo, CONFIG_REL)).agents
+    assert agents is not None and L.text not in agents.launcher
+    assert "  .mcp.json: the MCP server 'docs' runs stack-intel without init's launcher" in out
+    assert "  hooks: the repository runs stack-intel its own way (see Notes)" in out
 
 
-def test_venv_hooks_are_kept_and_no_other_copy_is_added(
+def test_tracked_venv_hooks_keep_every_launched_piece_off(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     hooks = {
@@ -214,11 +273,24 @@ def test_venv_hooks_are_kept_and_no_other_copy_is_added(
         "PostToolUse": [{"matcher": "Write|Edit", "hooks": [{"type": "command", "command": VENV.format("post-edit")}]}],
     }
     settings = json.dumps({"hooks": hooks}, indent=2) + "\n"
-    repo = repo_with(tmp_path, {SETTINGS: settings})
+    repo = committed_repo(tmp_path / "repo", {**README, SETTINGS: settings})
+    out = set_up_twice(repo, capsys)
+    assert read(repo, SETTINGS) == settings
+    assert not (repo / ".mcp.json").exists()
+    assert f"  {SETTINGS}: a hook runs stack-intel without init's launcher: " in out
+
+
+def test_untracked_venv_hooks_are_kept_and_no_other_copy_is_added(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Untracked, they are one person's and say nothing about the repository: init adds the missing events."""
+    hooks = {
+        "PostToolUse": [{"matcher": "Write|Edit", "hooks": [{"type": "command", "command": VENV.format("post-edit")}]}]
+    }
+    repo = repo_with(tmp_path, {SETTINGS: json.dumps({"hooks": hooks}, indent=2) + "\n"})
     out = set_up_twice(repo, capsys)
     written = data(repo, SETTINGS)
     assert isinstance(written, dict)
-    assert written["hooks"]["SessionStart"] == hooks["SessionStart"]
     assert written["hooks"]["PostToolUse"] == hooks["PostToolUse"]
     assert set(written["hooks"]) == {"SessionStart", "PostToolUse", "SubagentStart", "Stop"}
     assert f"{SETTINGS}: a PostToolUse hook runs stack-intel its own way, so init kept it as it is." in out
@@ -233,7 +305,7 @@ def test_pinned_hook_lines_keep_every_launched_piece_off(
     out = set_up_twice(repo, capsys)
     assert read(repo, SETTINGS) == settings
     assert not (repo / ".mcp.json").exists()
-    assert f"  {SETTINGS}: line 8 names a stack-intel release" in out
+    assert f"  {SETTINGS}: a hook runs stack-intel without init's launcher: uvx stack-intel@0.3.0 hook stop" in out
 
 
 def test_a_hook_in_settings_local_counts_as_there(
@@ -484,13 +556,16 @@ def test_when_the_locked_set_cannot_be_installed_hooks_are_silent_and_the_server
         assert (out.returncode, out.stdout) == (0, ""), event
     out = sh(lines["mcp"], tmp_path, fake_uvx, LOCKED_FAILS="1")
     assert out.stdout == "ran stack-intel@1.0.0 mcp\n"
+    assert out.stderr.endswith(
+        "stack-intel: the locked release cannot start; serving the unlocked one. Run uvx stack-intel@latest init.\n"
+    )
 
 
 def test_the_server_runs_the_locked_release_from_the_cache(
     lines: dict[str, str], fake_uvx: Path, tmp_path: Path
 ) -> None:
     out = sh(lines["mcp"], tmp_path, fake_uvx)
-    assert out.stdout == "ran --offline stack-intel[locked]@1.0.0 mcp\n"
+    assert (out.stdout, out.stderr) == ("ran --offline stack-intel[locked]@1.0.0 mcp\n", "")
     assert calls(tmp_path) == [
         "--offline stack-intel[locked]@1.0.0 --version",
         "--offline stack-intel[locked]@1.0.0 mcp",

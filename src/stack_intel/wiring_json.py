@@ -18,6 +18,7 @@ added to a piece that is already there (a hook someone deleted stays deleted) un
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
@@ -39,6 +40,7 @@ CARD_COMMAND = f'cat "$CLAUDE_PROJECT_DIR/{CARD_SUBAGENT}" 2>/dev/null; exit 0'
 _REFERENCE = Launcher("0")
 _ADDED = "stack-intel server"
 # The command named in a server's command line; not a path such as ``.stack-intel/requirements.txt``.
+_HOOK_RUN = re.compile(r"(?<![\w-])hook[ \t]+(?:session-start|post-edit|stop|route-context)(?![\w-])")
 _COMMAND = re.compile(r"(?<![\w./-])stack-intel(?![\w/-])")
 
 
@@ -172,6 +174,18 @@ def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kin
         setup.notes.append(f"{edit.rel}: {label} was edited, so init moved its launcher and kept the rest as it is.")
 
 
+def _unwritable(setup: Setup, rels: Sequence[str]) -> str | None:
+    """Why the piece cannot write one of ``rels`` that exists: a symlink that leads outside the repository or
+    nowhere, or a file that is not UTF-8 text. None when it can write them all."""
+    for rel in rels:
+        if rel in setup.pending or not os.path.lexists(setup.root / rel) or setup.text(rel) is not None:
+            continue
+        if os.path.islink(setup.root / rel):
+            return f"{rel} is a symlink that leads outside the repository or nowhere, so init does not write through it"
+        return f"{rel} is not a UTF-8 text file inside the repository, so init does not change it"
+    return None
+
+
 # ── mcp ──────────────────────────────────────────────────────────────────
 
 
@@ -197,11 +211,11 @@ MCP_FILES = (
 
 
 def _servers(text: str | None, file: _McpFile) -> dict[str, object]:
-    """The servers of an MCP file; VS Code's is read as the JSONC it may be."""
+    """The servers of an MCP file, read as the JSONC its readers accept (comments, trailing commas)."""
     if text is None:
         return {}
     data = json_splice.at(text, ())
-    if data is None and file.rel == agent_json.VSCODE_MCP:
+    if data is None:
         data = json_splice.at(agent_json.strip_jsonc(text), ())
     servers = json_splice.lookup(data, file.servers_path(data))
     return servers if isinstance(servers, dict) else {}
@@ -210,6 +224,22 @@ def _servers(text: str | None, file: _McpFile) -> dict[str, object]:
 def _runs_stack_intel(name: str, server: object) -> bool:
     """Whether a server is stack-intel's: named so, or naming the command in its command or arguments."""
     return name == SERVER or any(_COMMAND.search(text) for text in _strings(server))
+
+
+def foreign_entry(rel: str, text: str) -> str | None:
+    """What in ``rel`` runs stack-intel without ``init``'s launcher, an MCP server or a Claude Code hook;
+    None when nothing does. Such an entry says the repository runs stack-intel its own way."""
+    file = next((file for file in MCP_FILES if file.rel == rel), None)
+    if file is not None:
+        for name, server in _servers(text, file).items():
+            if not _holds_launcher(server) and _runs_stack_intel(name, server):
+                return f"the MCP server {name!r} runs stack-intel without init's launcher"
+    elif rel == SETTINGS:
+        hooks = json_splice.at(text, ("hooks",))
+        for command in agent_json.hook_commands(hooks):
+            if "stack-intel" in command and _HOOK_RUN.search(command) and not _holds_launcher(command):
+                return f"a hook runs stack-intel without init's launcher: {command[:80]}"
+    return None
 
 
 def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, adding: bool) -> list[Change]:
@@ -243,7 +273,7 @@ class McpPiece:
     launched: bool = True
 
     def applies(self, setup: Setup) -> str | None:
-        return None
+        return _unwritable(setup, [file.rel for file in MCP_FILES])
 
     def present(self, setup: Setup) -> bool:
         for file in MCP_FILES:
@@ -293,7 +323,7 @@ class HooksPiece:
     launched: bool = True
 
     def applies(self, setup: Setup) -> str | None:
-        return None
+        return _unwritable(setup, [SETTINGS])
 
     def present(self, setup: Setup) -> bool:
         files = (setup.text(SETTINGS), setup.text(LOCAL_SETTINGS))

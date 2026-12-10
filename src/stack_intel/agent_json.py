@@ -2,6 +2,8 @@
 
 - ``.mcp.json`` (Claude Code, Copilot CLI): an object with an ``mcpServers`` object.
 - ``.github/mcp.json`` (Copilot CLI): ``mcpServers``, or a bare map of servers.
+- The three MCP files are read as JSONC, as Copilot CLI and VS Code read them: comments and trailing
+  commas are not findings.
 - ``.vscode/mcp.json`` (VS Code, JSONC): a ``servers`` object, every
   ``${input:ID}`` declared in ``inputs``; a server without ``type`` is
   local with a ``command``, remote otherwise.
@@ -237,7 +239,7 @@ def _check_servers(
 
 
 def check_claude_mcp(text: str, findings: list[Finding]) -> None:
-    loaded = _load(CLAUDE_MCP, text, findings, jsonc=False, reader="Claude Code", blank_ok=True)
+    loaded = _load(CLAUDE_MCP, text, findings, jsonc=True, reader="Claude Code", blank_ok=True)
     if loaded is None:
         return
     data, source = loaded
@@ -253,7 +255,7 @@ def check_claude_mcp(text: str, findings: list[Finding]) -> None:
 
 
 def check_copilot_mcp(text: str, findings: list[Finding]) -> None:
-    loaded = _load(COPILOT_MCP, text, findings, jsonc=False, reader="Copilot CLI", blank_ok=True)
+    loaded = _load(COPILOT_MCP, text, findings, jsonc=True, reader="Copilot CLI", blank_ok=True)
     if loaded is None:
         return
     data, source = loaded
@@ -362,7 +364,7 @@ def reference_files(visible: Collection[str]) -> list[str]:
 
 
 def _parsed(rel: str, text: str) -> tuple[object, _Source] | None:
-    return _load(rel, text, [], jsonc=rel == VSCODE_MCP, reader="", blank_ok=True)
+    return _load(rel, text, [], jsonc=rel in (CLAUDE_MCP, COPILOT_MCP, VSCODE_MCP), reader="", blank_ok=True)
 
 
 def _mcp_servers(rel: str, data: object) -> dict[str, object]:

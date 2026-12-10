@@ -217,8 +217,8 @@ def test_when_the_locked_set_cannot_be_installed_hooks_are_silent_and_the_mcp_li
     warmed: Warmed, tmp_path: Path
 ) -> None:
     """A user-level constraint that refuses one pin: the locked launcher cannot resolve, the same release with
-    current dependencies can. (A ``UV_EXCLUDE_NEWER`` date cannot show this: the release pins ``ty`` exactly in
-    both forms, and no date refuses a locked pin while it admits that one.)"""
+    current dependencies can. (A ``UV_EXCLUDE_NEWER`` date does not show this for releases so far: each pins ``ty``
+    exactly in both forms, so a date that refuses a locked pin usually refuses the unlocked release too.)"""
     uv = warmed.uv
     idna = _pin(_wheel(), "idna")
     constraint = write(tmp_path / "constraints.txt", f"idna!={idna}\n")

@@ -30,6 +30,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- `doc-check` reads `.mcp.json` and `.github/mcp.json` as JSONC, as Copilot CLI does: a comment or a trailing comma there is no longer reported as invalid JSON the client cannot read, and the servers in such a file are checked.
 - `dump di` with a dotted `[backend] package` (`app.core`) no longer exits with `backend package directory not found`: it looks for `app/core`, as the analysis does.
 
 ## 0.3.0rc5 - 2026-12-09
