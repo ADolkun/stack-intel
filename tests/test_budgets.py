@@ -238,7 +238,7 @@ def test_a_walk_enters_only_directories_that_hold_a_visible_source(
 INIT_LAUNCHERS = {
     version: Launcher(version, python).text
     for version in ("0.3.0", "0.3.0rc6", "0.10.0rc10", "0.3.0.post1", "10.10.10rc10")
-    for python in (None, "3.15")
+    for python in ("3.14", "3.15")
 }
 
 
