@@ -688,6 +688,90 @@ def test_removed_paths_lists_every_deleted_and_renamed_away_path_in_one_scan(rep
     assert git_history.removed_paths(shallow) == (None, None)
 
 
+def _count_path_scans(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    scanned: list[Path] = []
+    real = git_history._scan_removed_paths
+
+    def counted(repo_root: Path, limit: int, timeout: float) -> git_history.RemovedPaths:
+        scanned.append(repo_root)
+        return real(repo_root, limit, timeout)
+
+    monkeypatch.setattr(git_history, "_scan_removed_paths", counted)
+    return scanned
+
+
+def _deleted_repo(repo: Path) -> None:
+    _put(repo, "a.py", "a\n")
+    _put(repo, "keep.py", "k\n")
+    _commit(repo)
+    (repo / "a.py").unlink()
+    _commit(repo)
+
+
+def test_the_deleted_paths_are_kept_until_head_moves(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _deleted_repo(repo)
+    cache = tmp_path / "cache"
+    scanned = _count_path_scans(monkeypatch)
+    assert git_history.removed_paths(repo, cache_dir=cache) == ({"a.py"}, None)
+    assert git_history.removed_paths(repo, cache_dir=cache) == ({"a.py"}, None)
+    assert len(scanned) == 1
+    (repo / "keep.py").unlink()
+    _commit(repo)
+    assert git_history.removed_paths(repo, cache_dir=cache) == ({"a.py", "keep.py"}, None)
+    assert len(scanned) == 2
+    assert git_history.removed_paths(repo, cache_dir=cache, max_commits=1) == (None, "history_too_long")
+    assert git_history.removed_paths(repo, cache_dir=cache, max_commits=1) == (None, "history_too_long")
+    assert len(scanned) == 3
+
+
+def test_kept_deleted_paths_miss_under_other_code_or_a_replaced_history(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _deleted_repo(repo)
+    cache = tmp_path / "cache"
+    git_history.removed_paths(repo, cache_dir=cache)
+    scanned = _count_path_scans(monkeypatch)
+    monkeypatch.setattr(git_history, "_analysis_code", lambda: "other code")
+    assert git_history.removed_paths(repo, cache_dir=cache) == ({"a.py"}, None)
+    assert len(scanned) == 1
+    # HEAD stays, but git now reads the deleting commit as the one before it.
+    _git(repo, "replace", "HEAD", "HEAD~1")
+    assert git_history.removed_paths(repo, cache_dir=cache) == (frozenset(), None)
+    assert len(scanned) == 2
+
+
+def test_a_damaged_or_unwritable_deleted_paths_cache_is_a_miss(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _deleted_repo(repo)
+    cache = tmp_path / "cache"
+    git_history.removed_paths(repo, cache_dir=cache)
+    (kept,) = cache.glob("deleted-*.json")
+    kept.write_text('{"version": 1, "key": ', encoding="utf-8")
+    scanned = _count_path_scans(monkeypatch)
+    assert git_history.removed_paths(repo, cache_dir=cache) == ({"a.py"}, None)
+    blocked = tmp_path / "file"
+    blocked.write_text("", encoding="utf-8")
+    assert git_history.removed_paths(repo, cache_dir=blocked) == ({"a.py"}, None)
+    assert git_history.removed_paths(repo, cache_dir=blocked) == ({"a.py"}, None)
+    assert len(scanned) == 3
+
+
+def test_a_deleted_submodule_is_listed_whatever_the_user_ignores(repo: Path, tmp_path: Path) -> None:
+    sub = git_init(tmp_path / "sub")
+    _git(sub, "commit", "-q", "--allow-empty", "-m", "s")
+    _put(repo, "a.py", "a\n")
+    _commit(repo)
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "vendor/sub")
+    _commit(repo)
+    _git(repo, "rm", "-q", "vendor/sub")
+    _commit(repo)
+    _git(repo, "config", "diff.ignoreSubmodules", "all")
+    assert git_history.removed_paths(repo) == ({"vendor/sub"}, None)
+
+
 def test_a_snapshot_lacks_the_blobs_of_the_paths_that_changed_since_it(repo: Path, tmp_path: Path) -> None:
     _put(repo, "a.py", "one\n")
     _put(repo, "b.py", "same\n")

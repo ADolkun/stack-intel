@@ -4,12 +4,14 @@ file leaves the names its runner reads there unproven, so neither gives a false 
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
 from doc_config import doc_config
 from fake_repo_files import repo_files_on_disk
 
+from stack_intel import doc_commands
 from stack_intel.doc_commands import (
     ALL_RUNNERS,
     UNKNOWN_DIR,
@@ -21,6 +23,7 @@ from stack_intel.doc_commands import (
     fence_command_mentions,
 )
 from stack_intel.doc_refs import build_report
+from stack_intel.fact_store import FILE_NAME, CodeIdentity, FactStore
 
 UNKNOWN = "runs in a directory outside the repository or not written literally"
 REWRITTEN = "an earlier command of the doc may change the file that defines it"
@@ -513,6 +516,76 @@ def test_a_configure_style_generator_writes_the_make_files_where_it_runs_and_bel
         (None, "check"),
         (None, "check"),
     ]
+
+
+def _store(path: Path, code: str = "code-a") -> FactStore:
+    return FactStore(path, identity=CodeIdentity(code, {}), imported={}, python="py-a")
+
+
+def _count_scans(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    scanned: list[str] = []
+    real = doc_commands._script_writes
+
+    def counted(text: str) -> frozenset[doc_commands.Runner]:
+        scanned.append(text)
+        return real(text)
+
+    monkeypatch.setattr(doc_commands, "_script_writes", counted)
+    return scanned
+
+
+def _stored_runners(store: FactStore, programs: dict[str, str] = PROGRAMS) -> frozenset[str]:
+    found = LocalPrograms(programs, programs.get, store).runners("./scripts/setup.sh")
+    store.close()
+    return found
+
+
+def test_a_program_text_read_once_is_read_from_the_store_in_the_next_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / FILE_NAME
+    expected = LocalPrograms(PROGRAMS, PROGRAMS.get).runners("./scripts/setup.sh")
+    assert expected == {"just"}
+    assert _stored_runners(_store(path)) == expected
+    scanned = _count_scans(monkeypatch)
+    store = _store(path)
+    assert _stored_runners(store) == expected
+    assert scanned == []
+    assert store.hits == 2
+
+
+def test_an_edited_program_text_misses_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / FILE_NAME
+    _stored_runners(_store(path))
+    edited = {**PROGRAMS, "scripts/gen.sh": "#!/bin/sh\ntar xzf skel.tgz\n"}
+    scanned = _count_scans(monkeypatch)
+    assert _stored_runners(_store(path), edited) == ALL_RUNNERS
+    assert scanned == [edited["scripts/gen.sh"]]
+
+
+def test_a_program_text_stored_by_other_code_misses_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / FILE_NAME
+    _stored_runners(_store(path))
+    scanned = _count_scans(monkeypatch)
+    assert _stored_runners(_store(path, code="code-b")) == {"just"}
+    assert len(scanned) == 2
+
+
+def test_a_locked_store_reads_every_program_text_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / FILE_NAME
+    _stored_runners(_store(path))
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("PRAGMA locking_mode = EXCLUSIVE")
+    holder.execute("BEGIN EXCLUSIVE")
+    try:
+        scanned = _count_scans(monkeypatch)
+        store = _store(path)
+        assert LocalPrograms(PROGRAMS, PROGRAMS.get, store).runners("./scripts/setup.sh") == {"just"}
+        assert len(scanned) == 2
+        assert store.hits == 0
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
 
 
 def test_a_tracked_configure_script_is_a_make_writer_and_one_a_script_runs_too() -> None:
