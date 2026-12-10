@@ -385,6 +385,13 @@ def _recoded_url(word: str) -> bool:
     return ("%" in word or "xn--" in lowered) and any(mark in lowered for mark in ("://", "www.", "@"))
 
 
+def _quoted_attrs(text: str) -> bool:
+    """Whether a quote follows a ``{`` in ``text``: VitePress 2 skips a ``}`` inside quotes in an
+    attribute block, and VitePress 1 does not."""
+    start = text.find("{")
+    return start >= 0 and any(quote in text[start:] for quote in "\"'")
+
+
 def _ends_element(token: Token) -> bool:
     """Whether an attribute block right after ``token`` is the attributes plugin's: after an image,
     a code span or the end of a link or emphasis."""
@@ -978,7 +985,7 @@ class _Collector:
             self.vitepress_doubt = "a heading may hold a footnote, which VitePress 2 leaves out of its id"
         elif any(_recoded_url(word) for text in texts for word in text.split()):
             self.vitepress_doubt = "a heading holds a URL whose text VitePress decodes when it links it"
-        elif blocks > 1:
+        elif blocks and titles[:2] != titles[2:] or _quoted_attrs(block.content):
             self.vitepress_doubt = "a heading holds attribute blocks VitePress 1 and 2 may cut differently"
         elif any(_unsettled_slug(title) for title in titles):
             self.vitepress_doubt = "a heading holds a character whose slug depends on the Unicode version"
