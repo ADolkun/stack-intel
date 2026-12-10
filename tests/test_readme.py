@@ -41,7 +41,7 @@ class _HtmlTargets(HTMLParser):
         for name, value in attrs:
             if not value:
                 continue
-            if name in ("href", "src"):
+            if name in ("href", "src", "poster", "data", "xlink:href"):
                 self.targets.append(value)
             elif name == "srcset":
                 self.targets.extend(candidate.split()[0] for candidate in value.split(",") if candidate.strip())

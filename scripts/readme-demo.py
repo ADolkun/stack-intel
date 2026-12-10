@@ -93,7 +93,18 @@ TEMPLATE = """<svg class="{unique_id}-terminal" viewBox="0 0 {width} {height}" x
 
 
 def git(repo: Path, *args: str) -> None:
-    command = ["git", "-c", "user.name=demo", "-c", "user.email=demo@example.com", "-c", "commit.gpgsign=false", *args]
+    command = [
+        "git",
+        "-c",
+        "user.name=demo",
+        "-c",
+        "user.email=demo@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        *args,
+    ]
     env = {**os.environ, "GIT_AUTHOR_DATE": COMMIT_DATE, "GIT_COMMITTER_DATE": COMMIT_DATE}
     subprocess.run(command, cwd=repo, check=True, capture_output=True, env=env)
 
