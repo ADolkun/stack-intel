@@ -2147,7 +2147,9 @@ def test_a_pin_bump_after_start_marks_the_code_stale(tmp_path: Path) -> None:
     reference, and only a content change (or its appearing) is stale."""
     pin = write(tmp_path / ".stack-intel" / "requirements.txt", "stack-intel @ git+https://example.invalid/x@aaa\n")
     missing = tmp_path / "other" / "requirements.txt"
-    watch = analysis_runtime.CodeWatch([], pins=[pin, missing], clock=Clock(), imported={})
+    watch = analysis_runtime.CodeWatch(
+        [], pins=dict.fromkeys([pin, missing], analysis_runtime.file_fingerprint), clock=Clock(), imported={}
+    )
     assert watch.state() == analysis_runtime.CodeState()
     os.utime(pin, (2000, 2000))
     assert watch.stale() is False, "a touch is not a bump"
@@ -2165,7 +2167,7 @@ def test_a_pin_file_symlinked_to_a_fifo_is_watched_without_being_read(tmp_path: 
     pin = tmp_path / ".stack-intel" / "requirements.txt"
     pin.parent.mkdir()
     pin.symlink_to("../pipe")
-    watch = analysis_runtime.CodeWatch([], pins=[pin], clock=Clock(), imported={})
+    watch = analysis_runtime.CodeWatch([], pins={pin: analysis_runtime.file_fingerprint}, clock=Clock(), imported={})
     assert watch.state() == analysis_runtime.CodeState()
 
 
@@ -2181,7 +2183,7 @@ def test_every_python_version_form_is_refused_on_an_older_interpreter(
 
 def test_the_runtime_watches_the_pin_file(repo: Path, fakes: FakeAnalyzers) -> None:
     pin = write(repo / ".stack-intel" / "requirements.txt", "stack-intel @ git+https://example.invalid/x@aaa\n")
-    rt = make_runtime(repo, fakes, pin_files=[pin])
+    rt = make_runtime(repo, fakes, pin_files={pin: analysis_runtime.file_fingerprint})
     assert rt.code_state().stale is False
     write(pin, "stack-intel @ git+https://example.invalid/x@bbb\n", 3000)
     assert rt.code_state().changed == (pin,)

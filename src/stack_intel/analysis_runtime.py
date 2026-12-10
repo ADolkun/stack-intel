@@ -44,6 +44,7 @@ from stack_intel import (
     code_paths,
     doc_rules,
     fact_store,
+    launcher,
     library_view,
     loaded_code,
     nav,
@@ -388,19 +389,57 @@ def watched_files(package_dir: Path = PACKAGE_DIR) -> list[Path]:
     return sorted({path.resolve() for path in package_dir.rglob("*.py")})
 
 
-def watched_pins(repo_root: Path, prefix: Path = Path(sys.prefix)) -> list[Path]:
-    """The files a bump of the pinned version shows in: the repository's
-    ``.stack-intel/requirements.txt`` and, when the server runs from a virtual
-    environment (``prefix``) that sits in a project's directory (a uv project's
-    ``.venv``), that project's ``uv.lock``, of which only the ``stack-intel``
-    entry counts (``lock_fingerprint``). ``uv run --project`` syncs that
-    environment on start, so the bump is on disk before the code in the
-    environment changes."""
-    pins = [repo_root / REQUIREMENTS_REL]
+# What a pin file says about the pinned version; None when it cannot say (unreadable), which is no change.
+type PinDigest = Callable[[Path], str | None]
+
+
+def watched_pins(repo_root: Path, config_path: Path, prefix: Path = Path(sys.prefix)) -> dict[Path, PinDigest]:
+    """The files a bump of the pinned version shows in, each with what of it counts: the repository's
+    ``.stack-intel/requirements.txt`` (all of it); the config's ``[agents] launcher`` and the release
+    ``init`` recorded, together (``launch_fingerprint``: ``init`` moves the version in both and in the MCP
+    entry at once); and, when the server runs from a virtual environment (``prefix``) that sits in a
+    project's directory (a uv project's ``.venv``), that project's ``uv.lock``, of which only the
+    ``stack-intel`` entry counts (``lock_fingerprint``). ``uv run --project`` syncs that environment on
+    start, so the bump is on disk before the code in the environment changes."""
+
+    def launch(_: Path) -> str | None:
+        return launch_fingerprint(config_path, repo_root)
+
+    pins: dict[Path, PinDigest] = {
+        repo_root / REQUIREMENTS_REL: file_fingerprint,
+        config_path: launch,
+        repo_root / launcher.RECORD_REL: launch,
+    }
     project = prefix.parent
     if prefix != Path(sys.base_prefix) and (project / "pyproject.toml").is_file():
-        pins.append(project / LOCK_NAME)
+        pins[project / LOCK_NAME] = lock_fingerprint
     return pins
+
+
+def file_fingerprint(path: Path) -> str:
+    """Digest of the whole file; a missing one has a digest of its own, so the file appearing or
+    disappearing is a change."""
+    return source_digest(path) or "missing"
+
+
+def launch_fingerprint(config_path: Path, repo_root: Path) -> str | None:
+    """Digest of how the MCP entry ``init`` writes starts the server: the config's ``[agents] launcher``
+    value alone, so an edit of any other key is no change, and, when that value is absent (``--skip
+    agents``) or ``init``'s own, the release ``init`` recorded. With a launcher of the repository's own
+    the record says nothing about the server. None when a file cannot be read or parsed."""
+    try:
+        data = tomllib.loads(read_regular_file(config_path).decode("utf-8-sig"))
+    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, RecursionError:
+        return None
+    agents = data.get("agents")
+    value = agents.get("launcher") if isinstance(agents, dict) else None
+    recorded = None
+    if value is None or (isinstance(value, str) and launcher.parse(value) is not None):
+        try:
+            recorded = launcher.read_record(repo_root)
+        except launcher.RecordError:
+            return None
+    return loaded_code.digest(json.dumps([value, recorded], default=str).encode())
 
 
 def _distribution_hashes(package: Mapping[str, Any]) -> list[str]:
@@ -435,10 +474,6 @@ def lock_fingerprint(path: Path) -> str | None:
     except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, RecursionError, TypeError:
         return None
     return loaded_code.digest("\n".join(entries).encode())
-
-
-def pin_digest(path: Path) -> str | None:
-    return lock_fingerprint(path) if path.name == LOCK_NAME else source_digest(path)
 
 
 def stat_signature(paths: Sequence[Path]) -> tuple[FileStamp | None, ...]:
@@ -521,10 +556,8 @@ class CodeWatch:
     is given, a file that has no record and no module in ``sys.modules`` has not
     been loaded yet, so nothing old runs from it; without ``imported`` every
     file counts as loaded. ``pins`` (the files that hold the consumer's pinned
-    version) are never loaded as code: their content at start is the reference, exactly,
-    and one that appears or disappears later is a change. A ``uv.lock`` is read
-    for its ``stack-intel`` entry only, and one that cannot be read, now or at
-    start, is not a change.
+    version, each with its ``PinDigest``) are never loaded as code: their digest at start
+    is the reference, exactly. A digest that is None, now or at start, is not a change.
 
     Replies are rendered on the MCP SDK's worker threads, so ``state`` holds a
     lock of its own (the runtime's lock is not held while rendering)."""
@@ -535,20 +568,21 @@ class CodeWatch:
         self,
         files: Sequence[Path],
         *,
-        pins: Sequence[Path] = (),
+        pins: Mapping[Path, PinDigest] | None = None,
         clock: Callable[[], int] = time.time_ns,
         loaded_at_ns: int | None = None,
         imported: Mapping[Path, str] | None = None,
     ) -> None:
         self.modules = tuple(files)
-        self.pins = tuple(pins)
+        self._pin_digests = dict(pins or {})
+        self.pins = tuple(self._pin_digests)
         self.files = [*self.modules, *self.pins]
         self._clock = clock
         self._imported = imported
         self._lock = threading.Lock()
         self._started = {
             **{path: source_digest(path) for path in self.modules},
-            **{path: pin_digest(path) for path in self.pins},
+            **{path: digest(path) for path, digest in self._pin_digests.items()},
         }
         sig = stat_signature(self.files)
         self._remember_stat(sig, clock())
@@ -600,10 +634,8 @@ class CodeWatch:
         return CodeState(tuple(changed), tuple(unconfirmed))
 
     def _pin_changed(self, path: Path) -> bool:
-        now, before = pin_digest(path), self._started[path]
-        if path.name == LOCK_NAME and (now is None or before is None):
-            return False
-        return now != before
+        now, before = self._pin_digests[path](path), self._started[path]
+        return now is not None and before is not None and now != before
 
     def state(self) -> CodeState:
         """The comparison, recomputed when a stat changes, a module imports, or
@@ -1204,7 +1236,7 @@ class AnalysisRuntime:
         code_files: Sequence[Path],
         *,
         tool_dir: Path = PACKAGE_DIR,
-        pin_files: Sequence[Path] = (),
+        pin_files: Mapping[Path, PinDigest] | None = None,
         clock: Callable[[], int] = time.time_ns,
         find_toolchain: Callable[[Path], Toolchain] = provision.find_toolchain,
         analyzers: Analyzers | None = None,

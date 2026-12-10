@@ -13,6 +13,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Changed
 
+- The MCP server also watches the config's `[agents] launcher` and, when it is absent or `init`'s own, the release recorded in `.stack-intel/init.toml`: when either changes, every reply leads with the restart warning, as for a bump of `.stack-intel/requirements.txt`. An edit of any other key of the config needs no restart, as before ([the restart rule](docs/analysis.md#freshness-and-the-restart-rule)).
 - A config with `[frontend]` and no `[[frontend.clients]]` entry no longer reports every backend route as unused. No frontend call can be found without a client, so route matching now treats the frontend as not analyzed, as it does without Node.js or TypeScript; for such a config:
   - the `route_match` tool and the `route-match` command answer the backend side, marked incomplete, with no orphan claim, and `consumers=true` says the consumers need the frontend calls;
   - the `route_unmatched` tool returns a `frontend_unavailable` error body whose `problem` is `no_clients` and whose fix names `[[frontend.clients]]`, and the `route-unmatched` command prints it and exits 2, where both listed every route;
