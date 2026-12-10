@@ -203,37 +203,118 @@ class _Sites:
     unreadable: list[str]
 
 
-def _defined(files: _Files, rel: str, name: str, depth: int = 0) -> tuple[str, ast.stmt] | None:
-    """The module-level statement of ``rel`` that binds ``name``, following one ``from ... import``."""
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp)
+
+
+def _scope_nodes(nodes: Iterable[ast.AST]) -> Iterator[ast.AST]:
+    """The nodes of one scope: ``nodes`` and what they hold, not the bodies of nested functions, classes or
+    comprehensions (each nested definition itself is yielded, since it binds its name here)."""
+    stack = list(nodes)
+    while stack:
+        node = stack.pop()
+        yield node
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (*_SCOPES, ast.GeneratorExp)):
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    yield child
+                    stack.extend(child.decorator_list)
+                continue
+            stack.append(child)
+
+
+def _binds(node: ast.AST, name: str) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id == name and isinstance(node.ctx, (ast.Store, ast.Del))
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return node.name == name
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        return any((alias.asname or alias.name.split(".")[0]) == name for alias in node.names)
+    if isinstance(node, ast.ExceptHandler):
+        return node.name == name
+    if isinstance(node, (ast.Global, ast.Nonlocal)):
+        return name in node.names
+    if isinstance(node, (ast.MatchAs, ast.MatchStar)):
+        return node.name == name
+    return False
+
+
+def _only_binding(scope: Iterable[ast.AST], name: str) -> ast.AST | None:
+    """The one node of ``scope`` that binds ``name``, when exactly one does."""
+    found = [node for node in scope if _binds(node, name)]
+    return found[0] if len(found) == 1 else None
+
+
+def _local_to(tree: ast.Module, line: int, name: str) -> bool:
+    """Whether ``name`` at ``line`` may be a parameter or a local of a function around it."""
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        if not fn.lineno <= line <= (fn.end_lineno or fn.lineno):
+            continue
+        params = fn.args
+        names = {a.arg for a in (*params.posonlyargs, *params.args, *params.kwonlyargs)}
+        names |= {a.arg for a in (params.vararg, params.kwarg) if a is not None}
+        body = fn.body if isinstance(fn.body, list) else [fn.body]
+        if name in names or any(_binds(node, name) for node in _scope_nodes(body)):
+            return True
+    return False
+
+
+def _module_constant(files: _Files, rel: str, name: str, follow: bool = True) -> tuple[str, ast.AST] | None:
+    """The statement that binds ``name`` in ``rel``'s module scope, when it is the only binding there (and,
+    for a ``from ... import``, the only binding of the imported name in its module)."""
     facts = files.facts(rel)
-    for node in facts.tree.body if facts is not None else ():
-        if isinstance(node, ast.ClassDef) and node.name == name:
-            return rel, node
-        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
-            return rel, node
-        if isinstance(node, ast.ImportFrom) and depth == 0:
-            for alias in node.names:
-                if (alias.asname or alias.name) == name and (source := _imported_from(files, rel, node)) is not None:
-                    return _defined(files, source, alias.name, 1)
+    if facts is None:
+        return None
+    node = _only_binding(_scope_nodes(facts.tree.body), name)
+    # A module-level ``for``, ``with`` or walrus target binds through a Name inside its statement.
+    if isinstance(node, ast.Name):
+        statement = next(
+            (s for s in facts.tree.body if any(n is node for n in ast.walk(s))),
+            None,
+        )
+        return (rel, statement) if isinstance(statement, ast.Assign) and len(statement.targets) == 1 else None
+    if isinstance(node, ast.ClassDef):
+        return rel, node
+    if isinstance(node, ast.ImportFrom) and follow:
+        alias = next(a for a in node.names if (a.asname or a.name) == name)
+        source = _imported_from(files, rel, node)
+        return _module_constant(files, source, alias.name, follow=False) if source is not None else None
     return None
 
 
-def _string_value(files: _Files, rel: str, expr: ast.expr) -> str | None:
-    """The string a path argument holds when it is a literal, a module constant or a class constant."""
+def _string_value(files: _Files, rel: str, expr: ast.expr, line: int | None = None) -> str | None:
+    """The string a path argument holds when it is a literal, or a name or class attribute that holds one
+    whatever runs: a module constant bound once, not shadowed at ``line`` by a parameter or local."""
     if isinstance(expr, ast.Constant):
         return expr.value if isinstance(expr.value, str) else None
+    facts = files.facts(rel)
+    if facts is None:
+        return None
     if isinstance(expr, ast.Name):
-        found = _defined(files, rel, expr.id)
+        if line is not None and _local_to(facts.tree, line, expr.id):
+            return None
+        found = _module_constant(files, rel, expr.id)
         if found is not None and isinstance(found[1], ast.Assign):
             return _string_value(files, found[0], found[1].value)
     if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
-        found = _defined(files, rel, expr.value.id)
-        if found is not None and isinstance(found[1], ast.ClassDef):
-            for stmt in found[1].body:
-                if isinstance(stmt, ast.Assign) and any(
-                    isinstance(t, ast.Name) and t.id == expr.attr for t in stmt.targets
-                ):
-                    return _string_value(files, found[0], stmt.value)
+        if line is not None and _local_to(facts.tree, line, expr.value.id):
+            return None
+        found = _module_constant(files, rel, expr.value.id)
+        if found is None or not isinstance(found[1], ast.ClassDef):
+            return None
+        cls_rel, cls = found[0], found[1]
+        cls_facts = files.facts(cls_rel)
+        changed = cls_facts is not None and any(
+            isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del)) and n.attr == expr.attr
+            for n in ast.walk(cls_facts.tree)
+        )
+        statement = _only_binding(_scope_nodes(cls.body), expr.attr)
+        if changed or not isinstance(statement, ast.Name):
+            return None
+        assign = next((s for s in cls.body if any(n is statement for n in ast.walk(s))), None)
+        if isinstance(assign, ast.Assign) and len(assign.targets) == 1:
+            return _string_value(files, cls_rel, assign.value)
     return None
 
 
@@ -248,7 +329,7 @@ def _registrations(files: _Files, rel: str, facts: ModuleRouterFacts) -> Iterato
             receiver, path = event.parent, event.path
         else:
             continue
-        text = _string_value(files, rel, path) if isinstance(path, ast.expr) else None
+        text = _string_value(files, rel, path, event.call.lineno) if isinstance(path, ast.expr) else None
         if text is not None and text[:1] not in ("", "/"):
             continue  # not an HTTP path: a session's mount("https://", ...), a Slack app's options(action_id)
         ctor = ctors.get(id(receiver[1])) if receiver[0] in ("router", "router_rebound") else None
@@ -360,9 +441,13 @@ def _include_reaches(files: _Files, include: OpenInclude) -> set[tuple[str, str]
 
 def _stray(files: _Files, registrations: Sequence[_Registration], model: BackendModel) -> list[tuple[str, int]]:
     """The registrations ``model``'s app does not serve. One on an ``APIRouter`` is let pass when an include
-    of a served router that the analysis could not resolve can be shown to include it: the analysis then
-    reports its routes unmounted, and docs that name them are not checked."""
+    of a served router that the analysis could not resolve can be shown to include it (its own module names
+    it, or a class binds it to the attribute the include reads): the analysis reports that router's routes
+    unmounted, and the docs check makes a mention of them ``not_checked`` with or without the include's
+    prefix, never a finding."""
     served = {node.id for node in model.routers if node.served}
+    # A served router or app by the name it is bound to and the file that binds it.
+    served_files = {(node.id.rpartition(":")[2], node.file) for node in model.routers if node.served}
     ctors = _covered(model)
     sites = {(route.registered_file, route.registered_line) for route in model.routes}
     sites |= {(site.file, site.line) for site in model.registered if site.router in served}
@@ -379,7 +464,7 @@ def _stray(files: _Files, registrations: Sequence[_Registration], model: Backend
             continue
         if reg.param is not None and (reg.rel, *reg.param) in handed:
             continue
-        if reg.imported is not None and ":".join(reg.imported) in served:
+        if reg.imported is not None and (reg.imported[1], _module_file(files, reg.imported[0])) in served_files:
             continue
         router = None
         if reg.ctor is not None and reg.ctor[2] == "APIRouter" and reg.ctor[3] is not None:

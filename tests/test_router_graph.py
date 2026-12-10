@@ -2678,3 +2678,25 @@ def test_a_module_only_a_conditional_import_reaches_keeps_the_condition(tmp_path
     assert [(p.kind, p.file, p.line) for p in model.limitations] == [
         ("conditional_import", "pkg/agents/__init__.py", 3)
     ]
+
+
+def test_a_router_handed_to_same_named_functions_is_reported_once_and_both_are_recorded(tmp_path: Path) -> None:
+    helper = "def ping():\n    return {}\n\n\ndef setup(r):\n    r.add_api_route('/a', ping)\n"
+    model = build(
+        tmp_path,
+        {
+            "pkg/a.py": helper,
+            "pkg/b.py": helper,
+            "pkg/main.py": (
+                "import os\n\nfrom fastapi import APIRouter, FastAPI\n\nif os.environ.get('X'):\n"
+                "    from pkg.a import setup\nelse:\n    from pkg.b import setup\n\nrouter = APIRouter()\n"
+                "app = FastAPI()\napp.include_router(router)\n\n\ndef later():\n    setup(router)\n"
+            ),
+        },
+    )
+    (opaque,) = [p for p in model.limitations if p.kind == "opaque_router_call"]
+    assert opaque.message.count("registers routes on it (.add_api_route) (in setup)") == 1
+    assert {(h.file, h.qualname, h.param) for h in model.handed} == {
+        ("pkg/a.py", "setup", "r"),
+        ("pkg/b.py", "setup", "r"),
+    }

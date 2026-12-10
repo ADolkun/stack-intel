@@ -32,7 +32,7 @@ from __future__ import annotations
 import ast
 import re
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -3424,6 +3424,12 @@ class _Effect(NamedTuple):
     reached: frozenset[tuple[str, str, str]] = frozenset()
 
 
+def _joined(effects: Sequence[_Effect]) -> _Effect:
+    """``effects`` as one: each distinct clause once, the functions all of them reach."""
+    texts = list(dict.fromkeys(e.text for e in effects))
+    return _Effect("; ".join(texts), any(e.changes for e in effects), frozenset().union(*(e.reached for e in effects)))
+
+
 class _Escapes:
     """Whether a router handed to other code can change routes: the callee is
     followed into the package (up to ``ESCAPE_MAX_DEPTH`` calls deep); a use
@@ -3557,11 +3563,7 @@ class _Escapes:
                 effects.append(_Effect("could not be resolved"))
         if not effects:
             return None
-        return _Effect(
-            "; ".join(e.text for e in effects),
-            any(e.changes for e in effects),
-            frozenset().union(*(e.reached for e in effects)),
-        )
+        return _joined(effects)
 
     def _function_effect(
         self,
@@ -3620,11 +3622,9 @@ class _Escapes:
                     effect = self._use_effect(target.module, node, parents, depth, seen, frame)
                     if effect is not None and effect.changes:
                         return effect
-                    if effect is not None and effect not in effects:
+                    if effect is not None:
                         effects.append(effect)
-        if not effects:
-            return None
-        return _Effect("; ".join(e.text for e in effects), reached=frozenset().union(*(e.reached for e in effects)))
+        return _joined(effects) if effects else None
 
     def _use_effect(
         self, module: str, node: ast.Name, parents: dict[int, ast.AST], depth: int, seen, frame: _Frame | None

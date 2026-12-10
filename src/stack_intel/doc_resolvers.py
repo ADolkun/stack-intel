@@ -1943,6 +1943,9 @@ class RouteResolver:
         self._with_untracked: RouteResolver | None = None
         prefixes = ctx.config.route_prefixes
         self.live_routes = tuple(row for row in ctx.routes if not is_root_catch_all(row.segments, prefixes))
+        # The roots of the routes that are served whatever a hidden include mounts: an unmounted router a
+        # hidden include may mount under a prefix no longer holds its own root there.
+        self.live_roots = _roots((row.segments for row in ctx.routes), prefixes)
         self.catch_alls = tuple(row for row in ctx.routes if is_root_catch_all(row.segments, prefixes))
 
     def _root(self, path: str) -> str | None:
@@ -2082,12 +2085,15 @@ class RouteResolver:
         segments = mention_segments(mention.path)
         root = route_root(segments, prefixes)
         outside = draft.status in _OUTSIDE_PREFIX_OVERTURNS or (draft.status == "weak_param" and draft.page_decided)
+        # A mention decided `unmounted` names a router a hidden include may mount under its prefix: its route
+        # then starts there, and the mention may be the end of it.
+        roots = self.live_roots if draft.status == "unmounted" else self.ctx.backend_roots
         return _Reach(
             variants=tuple(mention_segments(variant) for variant in route_path_variants(mention.path, prefixes)),
             segments=segments,
             glob=has_segment_glob(mention.path),
             above=outside and (mention.method is None or segments[-1:] == (WILD,)),
-            suffix_stage=outside and WILD not in segments and root not in self.ctx.backend_roots,
+            suffix_stage=outside and WILD not in segments and root not in roots,
             root=root,
         )
 

@@ -927,3 +927,102 @@ def test_a_registration_whose_path_constant_is_an_http_path_is_a_route(isolated:
     )
     finding, _ = left_out(repo)
     assert finding.reason == STRAY
+
+
+SHADOWED_PATHS = {
+    "loop-target": 'name = "orders-service"\nfor name in ("/orders",):\n    app.add_api_route(name, orders)\n',
+    "rebound": 'ORDERS = "orders"\nORDERS = "/" + ORDERS\napp.add_api_route(ORDERS, orders)\n',
+    "parameter": (
+        'path = "x"\n\n\ndef register(path):\n    app.add_api_route(path, orders)\n\n\nregister("/orders")\n'
+    ),
+}
+
+
+@pytest.mark.parametrize("tail", SHADOWED_PATHS.values(), ids=SHADOWED_PATHS.keys())
+def test_a_path_name_with_more_than_one_value_counts_as_a_route(isolated: Path, tail: str) -> None:
+    real = "from lib import make_app\n\napp = make_app()\n\n\ndef orders():\n    return []\n\n\n" + tail
+    repo = scratch_repo(isolated / "repo", {**FAKE_UPSTREAM, "src/svc/main.py": real})
+    finding, _ = left_out(repo)
+    assert finding.reason == STRAY
+
+
+def test_a_registration_on_an_import_of_another_module_of_the_same_name_is_not_served(isolated: Path) -> None:
+    repo = scratch_repo(
+        isolated / "repo",
+        {
+            **FAKE_UPSTREAM,
+            "backend/main.py": "from lib import make_app\n\napp = make_app()\n",
+            "backend/routes.py": 'from main import app\n\n\n@app.get("/orders")\ndef orders():\n    return []\n',
+        },
+    )
+    finding, notes = left_out(repo)
+    assert finding.reason == STRAY
+    assert "routes registered outside this app: backend/routes.py:4" in notes
+
+
+LONE_PACKAGES = {
+    "conda": {"environment.yml": "name: shop\ndependencies:\n  - python=3.12\n  - uvicorn\n  - gunicorn\n"},
+    "dependabot": {
+        ".github/dependabot.yml": (
+            "version: 2\nupdates:\n  - package-ecosystem: pip\n    groups:\n      web:\n        patterns:\n"
+            "          - uvicorn\n          - fastapi\n"
+        )
+    },
+    "ansible": {
+        "deploy/site.yml": "- hosts: web\n  tasks:\n    - pip:\n        name:\n          - uvicorn\n          - gunicorn\n"
+    },
+    "pre-commit": {
+        ".pre-commit-config.yaml": (
+            'repos:\n  - repo: local\n    hooks:\n      - id: mypy\n        additional_dependencies: ["uvicorn"]\n'
+            "        args: [--strict]\n"
+        )
+    },
+}
+
+
+@pytest.mark.parametrize("files", LONE_PACKAGES.values(), ids=LONE_PACKAGES.keys())
+def test_a_server_named_alone_outside_a_command_is_a_package(isolated: Path, files: dict[str, str]) -> None:
+    repo = lone_main(isolated / "repo")
+    scratch_repo(repo, files)
+    assert proven(repo) == config(".", "main:app")
+
+
+SPLIT_COMMANDS = {
+    "systemd-continuation": (
+        {
+            "deploy/api.service": "[Service]\nExecStart=/usr/bin/gunicorn \\\n    -k uvicorn.workers.UvicornWorker svc.main:app\n"
+        },
+        "deploy/api.service:2",
+    ),
+    "yaml-literal-continuation": (
+        {
+            ".github/workflows/e2e.yml": "jobs:\n  e2e:\n    steps:\n      - run: |\n          gunicorn \\\n            svc.main:app &\n"
+        },
+        ".github/workflows/e2e.yml:5",
+    ),
+    "python-m-with-args": (
+        {
+            "deploy/api.yaml": 'containers:\n  - name: api\n    command: ["python", "-m", "uvicorn"]\n    args: ["svc.main:app"]\n'
+        },
+        "deploy/api.yaml:3",
+    ),
+    "scalar-command-with-args": (
+        {"deploy/api.yaml": 'containers:\n  - name: api\n    command: uvicorn\n    args: ["svc.main:app"]\n'},
+        "deploy/api.yaml:3",
+    ),
+    "pm2": (
+        {
+            "ecosystem.config.json": '{"apps": [{"name": "api", "script": "uvicorn", "args": "svc.main:app --port 80"}]}\n'
+        },
+        "ecosystem.config.json:1",
+    ),
+}
+
+
+@pytest.mark.parametrize(("files", "where"), SPLIT_COMMANDS.values(), ids=SPLIT_COMMANDS.keys())
+def test_a_server_command_split_across_lines_or_keys_leaves_another_app_out(
+    isolated: Path, files: dict[str, str], where: str
+) -> None:
+    repo = scratch_repo(isolated / "repo", {**FAKE_UPSTREAM, **files})
+    finding, _ = left_out(repo)
+    assert finding.reason.startswith(f"{where} runs svc.main:app"), finding.reason
