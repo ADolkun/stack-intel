@@ -17,7 +17,7 @@ from fact_cache_repo import BACKEND_LAYOUT, FILES, Checkout, Counts, git, make_c
 from fixture_repo import hermetic_git
 from test_agent_card import SHAPES
 
-from stack_intel import agent_card, code_paths, launcher
+from stack_intel import agent_card, code_paths
 from stack_intel.config import parse_config
 from stack_intel.launcher import Launcher
 
@@ -234,19 +234,16 @@ def test_a_walk_enters_only_directories_that_hold_a_visible_source(
 
 # ── The routing block, the cards and the MCP instructions with init's launcher ──
 
+# Real release spellings, each with `-p 3.15`, the longest form init writes.
 INIT_LAUNCHERS = {
-    "release": Launcher("0.3.0").text,
-    "rc": Launcher("0.3.0rc6").text,
-    "rc-python": Launcher("0.3.0rc6", "3.15").text,
+    version: Launcher(version, python).text
+    for version in ("0.3.0", "0.3.0rc6", "0.10.0rc10", "0.3.0.post1", "10.10.10rc10")
+    for python in (None, "3.15")
 }
-# The longest launcher every text fits: `-p` with a version of 8 characters. One character more puts the
-# MCP subagent card, which shows the launcher twice, over its budget; doc-sync then warns and writes. The
-# MCP texts are not trimmed for it, since any change to them makes every committed card stale.
-WORST_LAUNCHER = "uvx -p 3.15 'stack-intel[locked]@0.10.0r1'"
 
 
 @pytest.mark.parametrize("tools", ["mcp", "cli"])
-@pytest.mark.parametrize("launcher", [*INIT_LAUNCHERS.values(), WORST_LAUNCHER], ids=[*INIT_LAUNCHERS, "worst-42"])
+@pytest.mark.parametrize("launcher", INIT_LAUNCHERS.values(), ids=INIT_LAUNCHERS.values())
 @pytest.mark.parametrize("shape", ["docs-only", "backend-only", "frontend-only", "backend-and-frontend", "no-clients"])
 def test_every_generated_text_fits_its_budget_with_inits_launcher(shape: str, launcher: str, tools: str) -> None:
     config = parse_config(f'{SHAPES[shape]}\n[agents]\nlauncher = "{launcher}"\ntools = "{tools}"\n')
@@ -260,7 +257,3 @@ def test_every_generated_text_fits_its_budget_with_inits_launcher(shape: str, la
     assert len(instructions) <= agent_card.INSTRUCTIONS_MAX_CHARS
     head = instructions[: agent_card.INSTRUCTIONS_MAP_CHARS]
     assert [name for name in agent_card.tool_names(config) if f"`{name}`" not in head] == []
-
-
-def test_the_worst_case_launcher_is_the_planned_length() -> None:
-    assert len(WORST_LAUNCHER) == 42 and launcher.parse(WORST_LAUNCHER) is not None

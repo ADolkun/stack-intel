@@ -130,8 +130,8 @@ _KEY_LINE = re.compile(r"[ \t]*([\w-]+)[ \t]*=")
 def _appended(text: str | None, lines: Sequence[str]) -> str:
     """``text`` with ``lines`` added after a blank line, each ended as the text's own lines are; the
     byte-order mark and every byte before the addition are kept."""
-    bom = "﻿" if text is not None and text.startswith("﻿") else ""
-    body = (text or "").removeprefix("﻿")
+    bom = "\ufeff" if text is not None and text.startswith("\ufeff") else ""
+    body = (text or "").removeprefix("\ufeff")
     end = "\r\n" if body.partition("\n")[0].endswith("\r") and "\n" in body else "\n"
     if body and not body.endswith("\n"):
         body += end
@@ -141,8 +141,18 @@ def _appended(text: str | None, lines: Sequence[str]) -> str:
 
 
 def _has_region(rel: str, text: str) -> bool:
-    facts, _ = markdown_facts.doc_facts_from_text(rel, text.removeprefix("﻿"))
+    facts, _ = markdown_facts.doc_facts_from_text(rel, text.removeprefix("\ufeff"))
     return facts is not None and any(region.kind == agent_card.ROUTING_KIND for region in facts.regions)
+
+
+def _check_regions(rel: str, text: str) -> None:
+    """``Stop`` when ``text`` would hold a generated region ``doc-sync`` refuses and ``doc-check`` reports."""
+    facts, _ = markdown_facts.doc_facts_from_text(rel, text.removeprefix("\ufeff"))
+    if facts is None:
+        raise Stop(f"{rel} could not be parsed as Markdown, so init does not change it")
+    if facts.region_problems:
+        first = facts.region_problems[0]
+        raise Stop(f"{rel}:{first.line}: {first.message}. Fix: {first.fix}, then run init again")
 
 
 def _region_file(setup: Setup) -> str | None:
@@ -158,26 +168,54 @@ def _unreadable(setup: Setup, rel: str) -> bool:
     return (rel in setup.pending or os.path.lexists(setup.root / rel)) and setup.text(rel) is None
 
 
+def _same_file(setup: Setup, rel: str, other: str) -> bool:
+    """Whether ``rel`` and ``other`` are one file, through a symlink either way."""
+    return os.path.realpath(setup.root / rel) == os.path.realpath(setup.root / other)
+
+
 def _loads_agents(setup: Setup, rel: str) -> bool:
-    """Whether Claude Code reads ``AGENTS.md`` through ``rel``: a symlink to it, or an import of it."""
-    path = setup.root / rel
-    if path.is_symlink() and os.path.realpath(path) == os.path.realpath(setup.root / AGENTS_REL):
+    """Whether Claude Code reads ``AGENTS.md`` through ``rel``: one file with it, or an import of it."""
+    if _same_file(setup, rel, AGENTS_REL):
         return True
     text = setup.text(rel)
     return text is not None and AGENTS_REL in agent_imports.claude_imports(rel, text)
 
 
+def _import_token(rel: str) -> str:
+    return "@" + posixpath.relpath(AGENTS_REL, posixpath.dirname(rel) or ".")
+
+
+def _not_seen(setup: Setup, rel: str) -> str:
+    path = setup.root / rel
+    return "a directory" if path.is_dir() and not path.is_symlink() else "not a file git sees (ignored)"
+
+
 def _claude_import(setup: Setup) -> list[Change]:
     """The import that makes Claude Code read ``AGENTS.md``. Claude Code reads ``AGENTS.md`` by itself only
     when no ``CLAUDE.md``, ``.claude/CLAUDE.md`` or ``CLAUDE.local.md`` exists, so a committed file always
-    imports it: a teammate's own ``CLAUDE.local.md`` would otherwise switch the block off for them."""
-    present = [rel for rel in CLAUDE_FILES if rel in setup.pending or os.path.lexists(setup.root / rel)]
-    if not present:
-        return [Change(CLAUDE_FILES[0], f"@{AGENTS_REL}\n", f"@{AGENTS_REL}")]
-    if any(_loads_agents(setup, rel) for rel in present):
+    imports it: a teammate's own ``CLAUDE.local.md`` would otherwise switch the block off for them. Only a
+    file git sees counts, since an ignored one never reaches a teammate."""
+    seen = [rel for rel in CLAUDE_FILES if rel in setup.pending or rel in setup.files.files]
+    if any(_loads_agents(setup, rel) for rel in seen):
         return []
-    rel = present[0]
-    token = "@" + posixpath.relpath(AGENTS_REL, posixpath.dirname(rel) or ".")
+    if not seen:
+        hidden = [rel for rel in CLAUDE_FILES if os.path.lexists(setup.root / rel)]
+        free = [rel for rel in CLAUDE_FILES if rel not in hidden]
+        if not free:
+            setup.notes.append(
+                f"{' and '.join(f'{rel} is {_not_seen(setup, rel)}' for rel in hidden)}, so init imported "
+                f"{AGENTS_REL} into neither; add {_import_token(CLAUDE_FILES[1])} to a committed .claude/CLAUDE.md."
+            )
+            return []
+        rel = free[0]
+        if hidden:
+            setup.notes.append(
+                f"{hidden[0]} is {_not_seen(setup, hidden[0])}, so the import of {AGENTS_REL} went into {rel}, "
+                "which teammates get once it is committed."
+            )
+        return [Change(rel, f"{_import_token(rel)}\n", _import_token(rel))]
+    rel = seen[0]
+    token = _import_token(rel)
     text = setup.text(rel)
     if text is None:
         setup.notes.append(f"{rel} is not UTF-8 text init can read; add {token} to it so Claude Code reads AGENTS.md.")
@@ -199,18 +237,20 @@ def _agents_marked(setup: Setup) -> list[Change]:
             raise Stop(f"{AGENTS_REL} is not a UTF-8 text file inside the repository, so init does not change it")
         text = setup.text(AGENTS_REL)
         new = _appended(text, _MARKERS) if text is not None else _NEW_AGENTS + "".join(f"{m}\n" for m in _MARKERS)
+        _check_regions(AGENTS_REL, new)
         if not _has_region(AGENTS_REL, new):
             raise Stop(
                 f"{AGENTS_REL}: the routing block's markers added at its end would not be a region (does it end "
                 "inside a code fence or an HTML block?); close it, then run init again"
             )
         return [Change(AGENTS_REL, new, "routing block"), *_claude_import(setup)]
+    _check_regions(holder, setup.text(holder) or "")
     if holder == AGENTS_REL:
         return _claude_import(setup)
-    if holder not in CLAUDE_FILES:
+    if holder.startswith(".github/"):
         setup.notes.append(
-            f"The routing block is in {holder}, which Claude Code does not read. Move its markers into "
-            f"{AGENTS_REL} and run init again, and init makes Claude Code read it."
+            f"The routing block is in {holder}, which only GitHub Copilot reads. Move its markers into "
+            f"{AGENTS_REL} and run init again, and init makes Claude Code read it too."
         )
     return []
 
@@ -246,10 +286,22 @@ def _with_agents_key(text: str, key: str, value: str, after: str | None = None) 
     return "".join(lines)
 
 
+def _before_comments(text: str, table: str) -> str:
+    """The config ``init`` creates, with ``table`` after its tables and before the left-out candidates,
+    the comment lines that end it."""
+    lines = text.splitlines(keepends=True)
+    cut = len(lines)
+    while cut and (not lines[cut - 1].strip() or lines[cut - 1].lstrip().startswith("#")):
+        cut -= 1
+    head, tail = "".join(lines[:cut]), "".join(lines[cut:])
+    return _appended(head, table.splitlines()) + ("\n" + tail.lstrip("\n") if tail.strip() else "")
+
+
 def _agents_config(setup: Setup) -> list[Change]:
-    """``[agents]`` with the launcher this run proved and the tools something serves: a table appended when
-    there is none; in one ``init`` wrote (its launcher is ``init``'s form), the two lines moved. A table of
-    the repository's own is left as it is."""
+    """``[agents]`` with the launcher this run proved: a table appended when there is none, its ``tools``
+    what something serves; in one ``init`` wrote (its launcher is ``init``'s form), the launcher moved and
+    ``tools`` turned to ``"mcp"`` once the ``mcp`` piece is set up, never back. A table of the repository's
+    own is left as it is."""
     tools: AgentTools = "mcp" if _serves_mcp(setup) else "cli"
     proved = setup.launcher.text if setup.launcher is not None else DEFAULT_LAUNCHER
     text = setup.text(CONFIG_REL)
@@ -265,7 +317,11 @@ def _agents_config(setup: Setup) -> list[Change]:
                 f"[agents] in {CONFIG_REL} has no launcher, so the routing block and the cards run `stack-intel` "
                 "from PATH; set launcher to the command this repository runs stack-intel with."
             )
-        return [Change(CONFIG_REL, _appended(text, table.splitlines()) if text is not None else table, "[agents]")]
+        if text is None:
+            return [Change(CONFIG_REL, table)]
+        if not os.path.lexists(setup.root / CONFIG_REL):
+            return [Change(CONFIG_REL, _before_comments(text, table))]
+        return [Change(CONFIG_REL, _appended(text, table.splitlines()), "[agents]")]
     if setup.launcher is None:
         return []
     if launcher.parse(agents.launcher) is None:
@@ -274,13 +330,16 @@ def _agents_config(setup: Setup) -> list[Change]:
             f'from PATH. To run the release init proved, add: launcher = "{proved}"'
         )
         return []
+    tools = "mcp" if agents.tools == "mcp" or "mcp" in setup.pieces else "cli"
     wanted = replace(agents, launcher=proved, tools=tools)
-    if wanted == agents:
+    changed = [key for key in ("launcher", "tools") if getattr(wanted, key) != getattr(agents, key)]
+    if not changed:
         return []
-    new = _with_agents_key(text or "", "launcher", proved)
-    new = _with_agents_key(new, "tools", tools, "launcher") if new is not None and tools != agents.tools else new
+    new: str | None = text or ""
+    for key in changed:
+        new = _with_agents_key(new, key, getattr(wanted, key), "launcher") if new is not None else None
     try:
-        same = new is not None and parse_config(new.removeprefix("﻿")).agents == wanted
+        same = new is not None and parse_config(new.removeprefix("\ufeff")).agents == wanted
     except ConfigError:
         same = False
     if new is None or not same:
@@ -288,7 +347,7 @@ def _agents_config(setup: Setup) -> list[Change]:
             f'Set launcher = "{proved}" and tools = "{tools}" in [agents] of {CONFIG_REL}; init could not edit it.'
         )
         return []
-    return [Change(CONFIG_REL, new, "[agents] launcher")]
+    return [Change(CONFIG_REL, new, f"[agents] {', '.join(changed)}")]
 
 
 @dataclass
@@ -327,7 +386,8 @@ def _written(line: str, new: set[str]) -> str:
     rel, found, what = line.partition(": updated ")
     if not found:
         return line
-    what = {"file": "", f"{agent_card.ROUTING_KIND} region": "routing block"}.get(what, what)
+    names = {"file": "", f"{agent_card.ROUTING_KIND} region": "routing block"}
+    what = ", ".join(name for name in dict.fromkeys(names.get(item, item) for item in what.split(", ")) if name)
     return f"{'created' if rel in new else 'updated':<14}{rel}{f' ({what})' if what else ''}"
 
 

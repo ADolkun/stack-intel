@@ -156,7 +156,7 @@ def test_a_region_in_copilot_instructions_gets_no_agents_md_and_no_import(
     assert holds_import(repo) == []
     assert (read(repo, "CLAUDE.md") if claude is not None else None) == claude
     assert L.text in read(repo, ".github/copilot-instructions.md")
-    assert "The routing block is in .github/copilot-instructions.md, which Claude Code does not read." in out
+    assert "The routing block is in .github/copilot-instructions.md, which only GitHub Copilot reads." in out
 
 
 def test_a_claude_md_gets_the_import_and_agents_md_is_created(
@@ -315,3 +315,67 @@ def test_a_dry_run_writes_no_agent_file(release: Release, tmp_path: Path, capsys
     assert snapshot(repo) == before
     out = capsys.readouterr().out
     assert "  would create  AGENTS.md (routing block)\n  would create  CLAUDE.md (@AGENTS.md)\n" in out
+
+
+def test_an_agents_md_symlinked_to_claude_md_is_one_file(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {"CLAUDE.md": "# Claude\n"})
+    os.symlink("CLAUDE.md", repo / "AGENTS.md")
+    out = set_up_twice(repo, capsys)
+    assert os.readlink(repo / "AGENTS.md") == "CLAUDE.md"
+    claude = read(repo, "CLAUDE.md")
+    assert claude.startswith(f"# Claude\n\n{BEGIN}\n") and "@AGENTS.md" not in claude
+    assert "changed while" not in out
+
+
+@pytest.mark.parametrize(
+    "agents",
+    [f"# Agents\n\n{END}\n", f"# Agents\n\n<!--\n{BEGIN}\n{END}\n-->\n"],
+    ids=["stray-end", "inside-a-comment"],
+)
+def test_a_file_whose_regions_would_be_invalid_stops_the_run(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], agents: str
+) -> None:
+    repo = repo_with(tmp_path, {"AGENTS.md": agents})
+    before = snapshot(repo)
+    assert init(repo) == 2
+    assert snapshot(repo) == before
+    assert capsys.readouterr().err.startswith("stack-intel init: AGENTS.md:")
+
+
+def test_an_existing_tools_value_is_never_turned_to_cli(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = Launcher("0.9.0").text
+    config = f'[docs]\nscope = ["README.md"]\n\n[agents]\nlauncher = "{old}"\ntools = "mcp"\n'
+    repo = repo_with(tmp_path, {CONFIG_REL: config, ".mcp.json": "{}\n"})
+    out = set_up_twice(repo, capsys)
+    assert read(repo, CONFIG_REL) == config.replace(old, L.text)
+    assert "  updated       .stack-intel/config.toml ([agents] launcher)\n" in out
+
+
+@pytest.mark.parametrize("hidden", ["ignored", "directory"])
+def test_a_claude_md_git_does_not_see_gets_a_committed_import_beside_it(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], hidden: str
+) -> None:
+    repo = repo_with(tmp_path, {".gitignore": "CLAUDE.md\n"} if hidden == "ignored" else {})
+    if hidden == "ignored":
+        (repo / "CLAUDE.md").write_text("# Mine\n")
+    else:
+        (repo / "CLAUDE.md").mkdir()
+    out = set_up_twice(repo, capsys)
+    assert read(repo, ".claude/CLAUDE.md") == "@../AGENTS.md\n"
+    if hidden == "ignored":
+        assert read(repo, "CLAUDE.md") == "# Mine\n"
+    what = "not a file git sees (ignored)" if hidden == "ignored" else "a directory"
+    assert f"CLAUDE.md is {what}, so the import of AGENTS.md went into .claude/CLAUDE.md" in out
+
+
+def test_an_import_after_a_byte_order_mark_counts(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    (repo / "CLAUDE.md").write_bytes(b"\xef\xbb\xbf@AGENTS.md\n")
+    set_up_twice(repo, capsys)
+    assert (repo / "CLAUDE.md").read_bytes() == b"\xef\xbb\xbf@AGENTS.md\n"

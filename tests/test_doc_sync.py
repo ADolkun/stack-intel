@@ -219,7 +219,7 @@ def test_without_an_agents_region_it_says_how_to_add_one(tmp_path: Path) -> None
 
 
 def test_a_card_over_its_budget_warns_and_still_writes(tmp_path: Path) -> None:
-    launcher = f"uv run --project tools/{'x' * 40}/stack-intel --frozen stack-intel"
+    launcher = f"uv run --project tools/{'x' * 200}/stack-intel --frozen stack-intel"
     root = make_repo(tmp_path)
     layout = '[backend]\nroot = "backend"\npackage = "service_backend"\napp = "service_backend.main:app"\n'
     layout += '[frontend]\nroot = "frontend"\ntsconfig = "frontend/tsconfig.json"\n'
@@ -474,7 +474,7 @@ def test_an_edited_card_file_makes_the_docs_check_fail(tmp_path: Path, capsys: p
     args = ["--repo-root", str(root)]
     cli.main(["doc-sync", *args])
     card = root / agent_card.CARD_SUBAGENT
-    card.write_text(card.read_text().replace("Use stack-intel:", "Use it:"))
+    card.write_text(card.read_text().replace("Use stack-intel;", "Use it;"))
     capsys.readouterr()
     assert cli.main(["doc-check", *args]) == 1
     assert f"{agent_card.CARD_SUBAGENT}:1: stale generated text: {agent_card.CARD_SUBAGENT}" in capsys.readouterr().out

@@ -269,7 +269,7 @@ def test_the_subagent_card_is_the_json_a_hook_prints() -> None:
             "additionalContext": agent_card.card_text(FULL, "subagent"),
         }
     }
-    assert agent_card.card_text(FULL, "subagent").startswith("Use stack-intel:\n- ")
+    assert agent_card.card_text(FULL, "subagent").startswith("Use stack-intel; run `stack-intel <command>`:\n- ")
 
 
 def test_the_subagent_card_sends_everything_else_to_lsp_and_rg() -> None:
@@ -279,9 +279,11 @@ def test_the_subagent_card_sends_everything_else_to_lsp_and_rg() -> None:
 
 
 def test_the_cards_name_the_same_tools_as_the_block() -> None:
-    for tool in ("route_match", "di_reverse", "symbol_resolve", "stack-intel doc-check", "stack-intel doc-impact"):
-        assert tool in agent_card.card_text(FULL, "subagent")
+    for tool in ("route_match", "di_reverse", "symbol_resolve", "doc-check", "doc-impact"):
+        assert f"`{tool}`" in agent_card.card_text(FULL, "subagent")
         assert tool in agent_card.render_routing(FULL)
+    for command in ("stack-intel doc-check", "stack-intel doc-impact"):
+        assert f"`{command}`" in agent_card.render_routing(FULL)
 
 
 # ── The MCP instructions ─────────────────────────────────────────────────
@@ -423,12 +425,14 @@ def test_the_launcher_is_the_command_prefix_every_text_shows() -> None:
     for text in (
         agent_card.render_routing(cfg),
         agent_card.card_text(cfg, "session"),
-        agent_card.card_text(cfg, "subagent"),
         agent_card.render_instructions(cfg),
     ):
         assert "`uv run stack-intel doc-check`" in text
         assert "`uv run stack-intel doc-impact`" in text
         assert "`stack-intel doc-check`" not in text
+    subagent = agent_card.card_text(cfg, "subagent")
+    assert subagent.startswith("Use stack-intel; run `uv run stack-intel <command>`:\n")
+    assert "`doc-check`" in subagent and "`doc-impact`" in subagent
     assert "`route_match`" in agent_card.render_routing(cfg)
 
 
@@ -478,7 +482,8 @@ def test_doc_refs_is_named_only_where_a_docs_table_exists() -> None:
 
 # ── Commands instead of MCP tools ────────────────────────────────────────
 
-# sha256 of each text as 0.3.0rc3 rendered it: shape|launcher|flip state|text.
+# sha256 of each text as 0.3.0rc3 rendered it, except the subagent card, which states the launcher once
+# since init's launchers: shape|launcher|flip state|text.
 MCP_SNAPSHOT: Mapping[str, str] = json.loads((Path(__file__).parent / "agent_texts_mcp.json").read_text())
 
 

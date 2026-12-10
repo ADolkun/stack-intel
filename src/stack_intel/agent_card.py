@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from stack_intel.config import DEFAULT_LAUNCHER, AgentTools, Config
@@ -196,7 +196,7 @@ _INSTRUCTIONS_CAVEATS: tuple[tuple[tuple[str, ...], str], ...] = (
     ),
     ((), "Caches refresh themselves on file and config changes."),
 )
-_SUBAGENT_LEAD = "Use stack-intel:"
+_SUBAGENT_LEAD = "Use stack-intel; run `{launcher} <command>`:"
 _CLI_LEAD = "stack-intel runs as `{launcher} <command>`; `--help` after a command lists its options."
 _CLI_SUBAGENT_LEAD = "Use stack-intel, as `{launcher} <command>`:"
 _SUBAGENT_REST = "Else: LSP (other languages, installed packages); known names or strings: `rg`."
@@ -240,17 +240,19 @@ class _Spelling:
     launcher: str
     prefix: str
     brief: bool
+    launcher_once: bool = False
 
     def answer(self, rows: Sequence[Capability]) -> str:
         """In MCP texts a row only a command answers shows it after the launcher;
-        CLI texts state the launcher once, in their lead line."""
+        CLI texts and the MCP subagent card state the launcher once, in their lead line."""
         if self.tools == "cli":
             names = (command.split(" ", 1)[0] if self.brief else command for row in rows for command in row.commands)
             return ", ".join(f"`{name}`" for name in dict.fromkeys(names))
         tools = dict.fromkeys(tool for row in rows for tool in row.tools)
         if tools:
             return self.prefix + ", ".join(f"`{tool}`" for tool in tools)
-        return ", ".join(f"`{self.launcher} {command}`" for row in rows for command in row.commands)
+        launcher = "" if self.launcher_once else f"{self.launcher} "
+        return ", ".join(f"`{launcher}{command}`" for row in rows for command in row.commands)
 
 
 def _spelling(config: Config | None, *, prefix: str, brief: bool, tools: AgentTools | None = None) -> _Spelling:
@@ -388,11 +390,12 @@ def card_text(config: Config | None, form: Form, provides: Mapping[str, Mapping[
         return "\n".join([_ROUTING_TITLE, "", *(f"- {line}" for line in lines), ""])
     tables = _tables(config)
     navigates = any(LANGUAGE_TABLES[language] in tables for language in NAV_LANGUAGES)
+    spelling = replace(spelling, launcher_once=True)
     lines = [
         *_lines(config, provides, "card", spelling, nav="stack-intel", files=False),
         _SUBAGENT_REST if navigates else _RG_BRIEF,
     ]
-    lead = _CLI_SUBAGENT_LEAD.format(launcher=launcher_of(config)) if spelling.tools == "cli" else _SUBAGENT_LEAD
+    lead = (_CLI_SUBAGENT_LEAD if spelling.tools == "cli" else _SUBAGENT_LEAD).format(launcher=spelling.launcher)
     return "\n".join([lead, *(f"- {line}" for line in lines)])
 
 

@@ -1,6 +1,6 @@
 {
   "hookSpecificOutput": {
     "hookEventName": "SubagentStart",
-    "additionalContext": "Use stack-intel:\n- Docs and agent files vs code: `stack-intel doc-check`.\n- Docs a change touches: `stack-intel doc-impact`.\n- Known identifier or literal: `rg`."
+    "additionalContext": "Use stack-intel; run `stack-intel <command>`:\n- Docs and agent files vs code: `doc-check`.\n- Docs a change touches: `doc-impact`.\n- Known identifier or literal: `rg`."
   }
 }
