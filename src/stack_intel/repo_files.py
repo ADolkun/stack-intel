@@ -43,6 +43,7 @@ from stack_intel.code_paths import (
     is_under,
 )
 from stack_intel.doc_rules import STAGE
+from stack_intel.file_reads import one_root_resolution
 from stack_intel.problems import Problem, limitation
 
 _GITLINK_MODE = "160000"
@@ -418,7 +419,8 @@ def one_listing() -> Generator[None]:
     """Inside the block, ``list_repo_files`` asks git once per repository and
     every caller gets that listing: one check reads the docs, the symbol index
     and the agent files from the same view of the checkout, and a listing is
-    four git processes. It holds for the block's own call chain only (a
+    four git processes. Its reads resolve each root once
+    (``file_reads.one_root_resolution``). It holds for the block's own call chain only (a
     context variable): another thread's calls list for themselves, and a
     worker thread shares the listing when it is started with a copy of the
     context. Blocks nest; the listing ends with the outermost one."""
@@ -427,7 +429,8 @@ def one_listing() -> Generator[None]:
         return
     token = _one_listing.set(_Listings())
     try:
-        yield
+        with one_root_resolution():
+            yield
     finally:
         _one_listing.reset(token)
 

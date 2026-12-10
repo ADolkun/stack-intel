@@ -7,6 +7,7 @@ which files exist and which of them are tests.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import io
 import os
@@ -46,6 +47,11 @@ GIT_TIMEOUT_S = 30
 # What `ast.parse` raises for source it cannot turn into a tree: bad syntax, a
 # null byte, or nesting deeper than the parser or the C stack allow.
 PARSE_ERRORS: tuple[type[BaseException], ...] = (SyntaxError, ValueError, RecursionError, MemoryError)
+# CPython's tree takes 100 to 600 bytes of memory per byte of source, by the
+# source's shape. A generated module of `NAME = value` lines this size peaks
+# under 1 GB in a docs check; the largest hand-written module measured is
+# 2.75 MiB.
+MAX_PARSE_SIZE = 5 * 1024 * 1024
 # Without CREATE_NO_WINDOW every `git` call flashes a console window on Windows;
 # the constant exists only there, and its value is fixed by the Win32 API.
 GIT_CREATIONFLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
@@ -70,6 +76,22 @@ _LINE_BREAK_RE = re.compile(r"\r\n|\r|\n")
 # tokenize.detect_encoding, LookupError for an unknown codec, and
 # UnicodeDecodeError for bytes the codec rejects.
 _DECODE_ERRORS: tuple[type[Exception], ...] = (SyntaxError, LookupError, UnicodeDecodeError)
+
+
+class SourceTooLarge(ValueError):
+    """Python source over ``MAX_PARSE_SIZE``, which is not parsed. A ``ValueError``, as ``ast.parse``
+    raises for a null byte, so every reader handles it as source that does not parse."""
+
+    def __init__(self) -> None:
+        super().__init__(f"the source is over the {MAX_PARSE_SIZE // (1024 * 1024)} MiB parse limit")
+
+
+def parse_python(source: str, filename: str = "<unknown>") -> ast.Module:
+    """``ast.parse`` of a repository's Python source, refusing source over ``MAX_PARSE_SIZE``
+    characters (bytes, for ASCII) with ``SourceTooLarge``. Bytes go through ``decode_python`` first."""
+    if len(source) > MAX_PARSE_SIZE:
+        raise SourceTooLarge
+    return ast.parse(source, filename=filename)
 
 
 @dataclass(frozen=True)
@@ -326,10 +348,17 @@ def _read_python(
         return None, None, diagnostic("read_failed", stage=stage, step="read file", file=name, exc=exc)
     hashed = bytes_digest(data) if digest else None
     try:
-        encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
-        return data.decode(encoding), hashed, None
+        return decode_python(data), hashed, None
     except _DECODE_ERRORS as exc:
         return None, hashed, diagnostic("decode_failed", stage=stage, step="decode file", file=name, exc=exc)
+
+
+def decode_python(data: bytes) -> str:
+    """Python bytes decoded as the interpreter does (PEP 263, BOM), so ``parse_python`` measures them in
+    characters as it does text. Raises ``SyntaxError`` (a bad coding cookie), ``LookupError`` (an
+    unknown codec) or ``UnicodeDecodeError``."""
+    encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+    return data.decode(encoding)
 
 
 def read_file_bytes(path: Path) -> bytes:

@@ -141,6 +141,11 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "the docs check could not parse a code file, so it sees none of its definitions and reads its words as plain "
         "text; a name only that file holds is not checked"
     ),
+    "oversized_code_file": (
+        "a Python file is over the parse limit, so it is not parsed: the docs check sees none of its definitions "
+        "and reads its words as plain text, so a name only that file holds is not checked, and the route analysis "
+        "sees none of its routes, so a route only it could serve is not checked"
+    ),
     "undecodable_code_file": (
         "the docs check could not decode a code file, so it sees none of its definitions and reads its words from a "
         "lossy decode; a name only that file holds is not checked"
@@ -211,6 +216,7 @@ BACKEND_ROUTE_GAP_KINDS: frozenset[str] = frozenset(
         "read_failed",
         "decode_failed",
         "parse_failed",
+        "oversized_code_file",
         "analysis_failed",
         "unresolved_app",
         "unresolved_include",

@@ -16,7 +16,7 @@ import re
 from collections.abc import Sequence
 from typing import Literal
 
-from stack_intel.code_paths import PARSE_ERRORS
+from stack_intel.code_paths import PARSE_ERRORS, parse_python
 from stack_intel.doc_rules import has_known_extension, split_path_token
 
 ClaimForm = Literal["node_id", "lives_in", "in", "parens", "colon"]
@@ -387,7 +387,7 @@ def calls_at_import(rel: str, text: str) -> str | None:
     statement that calls something (pytest-bdd's ``scenarios("x.feature")`` creates the test
     functions of its feature files). A module that does not parse counts as one."""
     try:
-        tree = ast.parse(text, filename=rel)
+        tree = parse_python(text, rel)
     except PARSE_ERRORS:
         return f"{rel} cannot be parsed"
     if _runs_call(tree.body):
@@ -405,7 +405,7 @@ def implicit_member(name: str) -> bool:
 def _plain_class(rel: str, text: str, name: str) -> bool:
     if rel.endswith(_PYTHON_SUFFIXES):
         try:
-            tree = ast.parse(text, filename=rel)
+            tree = parse_python(text, rel)
         except PARSE_ERRORS:
             return False
         classes = [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == name]

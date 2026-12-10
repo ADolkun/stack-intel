@@ -42,7 +42,7 @@ from typing import Any, Literal
 
 from stack_intel import fact_store, router_bases
 from stack_intel.backend_model import ModuleRouterFacts, PyModule
-from stack_intel.code_paths import FileStamp, SourceFile
+from stack_intel.code_paths import FileStamp, SourceFile, parse_python
 from stack_intel.problems import Problem
 from stack_intel.py_sources import (
     AttributeRead,
@@ -127,7 +127,7 @@ class ModuleRecord:
         with self._lock:
             if self._tree is None:
                 try:
-                    self._tree = ast.parse(self.text)
+                    self._tree = parse_python(self.text)
                 except Exception:
                     self._cache.failures += 1
                     raise
@@ -224,7 +224,7 @@ class ModuleCache:
             summary = self._load_summary(key)
             tree = None
             if summary is None:
-                tree = ast.parse(text, filename=file.rel)
+                tree = parse_python(text, file.rel)
             else:
                 self.stats.summaries_loaded += 1
             with self._lock:
