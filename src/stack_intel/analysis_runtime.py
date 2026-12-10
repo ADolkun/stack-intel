@@ -2113,6 +2113,7 @@ class AnalysisRuntime:
         keep_going: bool = False,
         hints: bool = True,
         lines: Mapping[str, Sequence[range]] | None = None,
+        whole_reads: bool = False,
         prose_commands: bool = False,
     ) -> DocReportResult:
         """The docs-vs-code report (`doc_refs.DocReport`) for the current
@@ -2162,7 +2163,10 @@ class AnalysisRuntime:
         references on the doc's lines there (none but the links for a doc it
         does not name), each as the full report resolves it, and reads the
         routes and the symbols only when one of those references does
-        (`DocReport.lines`).
+        (`DocReport.lines`). ``whole_reads`` still reads the routes and the
+        symbols when the docs' report without ``lines`` would, so an analysis
+        that fails, or a stale captured table, reaches the caller as it does
+        without ``lines``.
 
         ``hints=False`` leaves out the search for the commit that removed a
         name that passes (`doc_fixes.FixBuilder.apply`), for a caller that
@@ -2203,7 +2207,9 @@ class AnalysisRuntime:
             files = dataclasses.replace(files, probes=probes)
             only = None if docs is None else frozenset(docs)
             needs_routes, needs_symbols = (
-                doc_refs.EVERYTHING if only is None else index.needs(files, doc_config, only, lines)
+                doc_refs.EVERYTHING
+                if only is None
+                else index.needs(files, doc_config, only, None if whole_reads else lines)
             )
             needs_symbols = needs_symbols or symbols
             di, routes_error = _NO_DI, None
