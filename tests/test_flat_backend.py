@@ -167,6 +167,21 @@ def test_a_module_named_like_the_standard_library_is_not_the_backend(tmp_path: P
     assert "queue" not in built.sources.modules and built.sources.in_package("queue")
 
 
+def test_a_directory_named_like_the_standard_library_without_init_is_the_standard_library(tmp_path: Path) -> None:
+    """Python takes a regular package over a namespace portion, so ``email/`` here is never imported."""
+    built = model(tmp_path, {**FILES, "email/items.py": ITEMS})
+    assert not built.sources.in_package("email") and built.sources.unseen_reason("email.items") is None
+    assert built.limitations == ()
+
+
+def test_a_test_named_module_inside_a_package_has_the_test_reason(tmp_path: Path) -> None:
+    write(tmp_path, {"main.py": "", "routers/__init__.py": "", "routers/ab_test.py": ""})
+    sources = PySources(tmp_path, None, tmp_path).load()
+    assert sources.unseen_reason("routers.ab_test") == TEST_REASON
+    assert sources.unseen_reason("routers.ab_test.router") == TEST_REASON
+    assert sources.unseen_reason("routers") is None and sources.unseen_reason("routers.missing") is None
+
+
 def test_a_relative_import_from_a_top_level_module_climbs_above_the_package(tmp_path: Path) -> None:
     built = model(
         tmp_path,
@@ -339,6 +354,52 @@ def test_a_test_client_beside_the_app_leaves_route_checks_on(repo: Path, capsys:
     out = capsys.readouterr().out
     assert "GET /nope" in out and "POST /health" in out
     assert "unimported_router_change" not in out and "opaque_router_call" not in out
+
+
+SIDE_ROUTE = """\
+from routers.items import router
+
+
+@router.get("/extra")
+def extra():
+    return 1
+"""
+
+
+@pytest.mark.parametrize(
+    ("files", "importer"),
+    [
+        # A test-named module inside a package the app imports.
+        (
+            {"routers/__init__.py": "from routers import ab_test\n", "routers/ab_test.py": SIDE_ROUTE},
+            "routers/__init__.py",
+        ),
+        # A test-named module beside the app.
+        ({"load_test.py": SIDE_ROUTE, "main.py": "import load_test\n" + MAIN}, "main.py"),
+        # A directory without __init__.py.
+        ({"plugins/extra.py": SIDE_ROUTE, "main.py": "import plugins.extra\n" + MAIN}, "main.py"),
+        # A module named like the standard library.
+        ({"profile.py": SIDE_ROUTE, "main.py": "import profile\n" + MAIN}, "main.py"),
+    ],
+    ids=["test-in-package", "test-beside-app", "namespace", "stdlib"],
+)
+def test_an_unread_module_the_app_imports_leaves_its_routes_unchecked(
+    repo: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str], importer: str
+) -> None:
+    """The module adds ``GET /items/extra`` to a shared router by side effect: the app serves it."""
+    write(repo, {**files, "docs/api.md": DOC + "\n`GET /items/extra` is served.\n"})
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "side effect")
+    capsys.readouterr()
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 0
+    out, err = capsys.readouterr()
+    assert "route not found" not in out + err
+    assert f"[unread_module_import] {importer}:" in err
+
+
+def test_an_import_of_a_name_from_a_loaded_module_raises_nothing(tmp_path: Path) -> None:
+    built = model(tmp_path, FILES)
+    assert [p.kind for p in built.limitations] == []
 
 
 def test_summary_counts_the_flat_backend(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:

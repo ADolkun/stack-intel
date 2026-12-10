@@ -236,7 +236,7 @@ class ValueEvaluator:
                 return []
         if not star and self.sources.has_module(f"{source}.{name}"):
             return [ModuleRef(f"{source}.{name}")]
-        if (unseen := self.sources.unseen_reason(source)) is not None:
+        if (unseen := self.sources.unseen_reason(f"{source}.{name}")) is not None:
             return [Unknown(unseen, f"{source}.{name}")]
         if self.sources.has_module(source) or self.sources.in_package(source):
             return [Unknown("missing name", f"{source}.{name}")]

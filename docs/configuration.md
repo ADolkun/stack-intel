@@ -141,10 +141,12 @@ app = "main:app"
 Python finds a top-level module or regular package in `root` before anything installed, since the server puts `root` first on `sys.path`. Two kinds of name are not the backend:
 
 - A directory without `__init__.py`: Python makes it a namespace package only when no installed package has its name, which the analysis cannot see. Nothing in it is analyzed, and an include of a router from it is an `unresolved_include` limitation whose message says to add `__init__.py` to the directory. It never gives a route.
-- A module or package named like one of the standard library (`queue.py`): Python runs the local file only when the interpreter and the server have not imported the standard one first, which differs by module and server version. An import of it is unresolved, and the limitation says the file shadows the standard library module and to rename it. The list is the one of the Python running stack-intel, which can differ from the app's by a module another version added or removed.
+- A module or package named like one of the standard library (`queue.py`; a directory without `__init__.py` of such a name is the standard library's, since Python takes a regular package over it): Python runs the local file only when the interpreter and the server have not imported the standard one first, which differs by module and server version. An import of it is unresolved, and the limitation says the file shadows the standard library module and to rename it. The list is the one of the Python running stack-intel, which can differ from the app's by a module another version added or removed.
 - A test file (`test_*.py`, `*_test.py`, `conftest.py`, or under a `test`, `tests`, `e2e`, `__tests__` or `__mocks__` directory): no app imports one, and its `TestClient(app)` would read as a call that may change the app. An import of one is unresolved.
 
 A top-level name that the walk does not reach at all is read as an installed library, as any name outside the backend is: a symlinked module or package, one in a directory the walk skips (`dist`, `venv`, `node_modules`, `__pycache__` and every dot directory) and one git ignores.
+
+An import the app runs of any of these, even one whose names the app never uses (`import plugins.extra`, a test-named module a package imports), is an `unread_module_import` limitation with the same reason: the module may register routes on a shared router, so a route reference is `not_checked` rather than a finding.
 
 A relative import in a top-level module (`from . import items` in `main.py`) climbs above any package, as it does in Python, and is unresolved.
 

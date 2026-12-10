@@ -316,7 +316,8 @@ class FlatTops:
 
     - a directory holding Python files but no ``__init__.py``: Python makes it a namespace package only
       when no entry of ``sys.path`` has a regular module or package of that name, which depends on the
-      environment;
+      environment (one named like the standard library is the standard library's: Python always takes
+      a regular package over a namespace portion, so it is none of these);
     - a module or package named like the standard library: which one an import gets depends on whether
       the interpreter or the server imported the standard one first;
     - a name only test files have (``test_main.py``, ``conftest.py``, ``tests/``): no app imports them,
@@ -341,6 +342,13 @@ class FlatTops:
     def holds(self, top: str) -> bool:
         return top in self.modules or top in self.packages or top in self.unseen
 
+    def unread_reason(self, parts: tuple[str, ...]) -> str | None:
+        """Why the file at ``parts`` is not loaded, when an import of it would run code the app has."""
+        top = parts[0].removesuffix(".py") if len(parts) == 1 else parts[0]
+        if top in self.unseen:
+            return self.unseen[top]
+        return TEST_REASON if code_paths.is_test_path("/".join(parts)) else None
+
 
 def flat_tops(paths: Iterable[tuple[str, ...]]) -> FlatTops:
     """``FlatTops`` of the Python files at ``paths``, each the parts of its path under the import root."""
@@ -363,13 +371,16 @@ def flat_tops(paths: Iterable[tuple[str, ...]]) -> FlatTops:
     unseen: dict[str, str] = {}
     for top in sorted(modules | packages | directories):
         if top in _STDLIB_NAMES:
-            unseen[top] = stdlib_reason(f"{top}/" if top in packages or top not in modules else f"{top}.py", top)
+            if top in modules or top in packages:
+                unseen[top] = stdlib_reason(f"{top}/" if top in packages else f"{top}.py", top)
         elif top not in modules and top not in packages:
             unseen[top] = NAMESPACE_REASON
         elif top not in run:
             unseen[top] = TEST_REASON
     return FlatTops(
-        modules=frozenset(modules - unseen.keys()), packages=frozenset(packages - unseen.keys()), unseen=unseen
+        modules=frozenset(modules - _STDLIB_NAMES - unseen.keys()),
+        packages=frozenset(packages - _STDLIB_NAMES - unseen.keys()),
+        unseen=unseen,
     )
 
 
@@ -1559,6 +1570,7 @@ class PySources:
         self._escaped_elsewhere: dict[tuple[str, str], bool] = {}
         self._shared: SharedModules | None = None
         self._tops: FlatTops | None = None
+        self._unread: dict[str, str] = {}
 
     @property
     def files_scanned(self) -> int:
@@ -1578,6 +1590,12 @@ class PySources:
         if self.package is None:
             under = {file: file.path.relative_to(self.import_root).parts for file in files}
             self._tops = tops = flat_tops(under.values())
+            self._unread = {}
+            for file, parts in under.items():
+                reason = None if tops.loads(parts) else tops.unread_reason(parts)
+                name = module_name_for(file.path, self.import_root) if reason is not None else None
+                if name is not None and reason is not None:
+                    self._unread[name] = reason
             files = [file for file in files if tops.loads(under[file])]
         modules: dict[str, PyModule] = {}
         cache: dict[str, _CacheEntry] = {}
@@ -1698,8 +1716,15 @@ class PySources:
         return dotted == self.package or dotted.startswith(self.package + ".")
 
     def unseen_reason(self, dotted: str) -> str | None:
-        """Why nothing under ``dotted``'s top-level name is analyzed (``FlatTops.unseen``), if that is so."""
-        return self._tops.unseen.get(dotted.partition(".")[0]) if self._tops is not None else None
+        """Why the module ``dotted`` (or the one it is in) is found but not read (``FlatTops``), if it is."""
+        if self._tops is None:
+            return None
+        parts = dotted.split(".")
+        for depth in range(len(parts), 1, -1):
+            found = self._unread.get(".".join(parts[:depth]))
+            if found is not None:
+                return found
+        return self._tops.unseen.get(parts[0])
 
     def resolve_import(self, module: str, level: int, target: str | None) -> str | None:
         """Absolute module that ``from <level dots><target> import ...`` in ``module`` reads."""

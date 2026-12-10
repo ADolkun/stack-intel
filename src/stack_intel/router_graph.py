@@ -626,6 +626,7 @@ class _Builder:
         self._imported: set[str] = set()
         # Module -> (importing module, import) of the import that may not run.
         self._conditional_imports: dict[str, tuple[str, ImportRun]] = {}
+        self._unread_reported: set[tuple[str | None, int | None, str]] = set()
         # Every import the walk met, in order: (importing module, module, import, the top-level statements
         # being run when it ran, outermost first).
         self._import_edges: list[_ImportEdge] = []
@@ -933,6 +934,7 @@ class _Builder:
         what they and the modules they import first change is deferred
         (``_lazy_imports``)."""
         started: set[str] = set()
+        self._unread_reported = set()
         self._order = {}
         self._conditional_imports = {}
         self._import_edges = []
@@ -969,6 +971,8 @@ class _Builder:
                     continue
                 target, run = item
                 mod = self.sources.module(target)
+                if mod is None and (unread := self.sources.unseen_reason(target)) is not None:
+                    self._unread_import(top.module, target, run, unread)
                 if mod is not None:
                     chain = tuple((frame.module, frame.index) for frame in stack[1:])
                     self._import_edges.append(_ImportEdge(top.module, target, run, chain))
@@ -1122,6 +1126,20 @@ class _Builder:
     def _attribute_reads(self, module: str) -> Iterable[AttributeRead]:
         summary = self._summary(self.sources.modules[module])
         return summary.attribute_reads if summary is not None else self.sources.scope(module).attribute_reads()
+
+    def _unread_import(self, importer: str | None, target: str, run: ImportRun | None, reason: str) -> None:
+        """An import that runs a module the analysis found but does not read, whose routes it may register."""
+        mod = self.sources.module(importer) if importer is not None else None
+        key = (importer, run.line if run is not None else None, reason)
+        if key in self._unread_reported:
+            return
+        self._unread_reported.add(key)
+        self._limit(
+            "unread_module_import",
+            mod.rel if mod is not None else target,
+            run.line if run is not None else None,
+            f"{importer or 'the app'} imports {target}, {reason}; routes or dependencies it adds are not seen",
+        )
 
     def _unknown_lazy_modules(self, module: str, run: ImportRun) -> None:
         mod = self.sources.module(module)
