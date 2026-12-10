@@ -334,6 +334,14 @@ def test_vitepress_anchors_number_repeats_and_take_heading_attributes() -> None:
         ("Img ![alt text](x.png) end", {"img-end", "img-alt-text-end"}),
         ("a~~b~~c", {"abc"}),
         ("See <b>bold</b> `code`", {"see-bold-code"}),
+        ("Open [x](u){target=_blank} in a tab", {"open-x-in-a-tab"}),
+        ("A `c`{.x} b *e*{.k} z", {"a-c-b-e-z"}),
+        ("**s**{a=1}tail", {"stail"}),
+        ("a{.x} b", {"a-x-b"}),
+        ("[x](u){a}} b", {"x-a-b"}),
+        ("[x](u){.a} {.b} c", {"x-b-c"}),
+        ("[x](u){#q} b {#h}", {"q", "h"}),
+        ("see <https://example.com/%41b> here", {"see-https-example-com-ab-here"}),
     ],
 )
 def test_vitepress_slugs_a_heading_from_the_text_versions_1_and_2_read(heading: str, anchors: set[str]) -> None:
@@ -346,6 +354,11 @@ def test_vitepress_slugs_a_heading_from_the_text_versions_1_and_2_read(heading: 
         (":tada: Done", "not_checked"),
         ("Done :)", "not_checked"),
         ("Done[^1]\n\n[^1]: note", "not_checked"),
+        ("Title^[note] end", "not_checked"),
+        ("See https://example.com/%41b here", "not_checked"),
+        ("See https://xn--bcher-kva.ch here", "not_checked"),
+        ("See https://example.com/ab here", "anchor_missing"),
+        ("Title [note] end", "anchor_missing"),
         ("Garay \U00010d50", "not_checked"),
         ("Done 🎉", "anchor_missing"),
         ("Done:)", "anchor_missing"),
@@ -677,3 +690,11 @@ def test_two_repeating_or_nine_rewrite_parameters_are_a_doubt(source: str) -> No
         ".vitepress/config.ts", f"export default {{ rewrites: {{ '{source}': 'x.md' }} }};\n".encode()
     )
     assert config.link_doubt == "a rewrite pattern uses more than :name parameters"
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize("prefix", ["", "## "])
+def test_a_long_run_of_spaces_before_a_block_end_parses_in_linear_time(prefix: str) -> None:
+    import scaling_check
+
+    scaling_check.assert_scales_linearly(lambda n: f"{prefix}a{' ' * n}b\n", parse_markdown, 20_000)

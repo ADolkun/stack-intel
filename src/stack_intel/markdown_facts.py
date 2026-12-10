@@ -378,6 +378,28 @@ def _restored(token: Token) -> str:
     return "&amp;" if token.info == "escape" and token.content == "&" else token.content
 
 
+def _recoded_url(word: str) -> bool:
+    """Whether ``word`` may be a URL or email markdown-it's linkify links with text it decodes
+    (``%41``, an ``xn--`` host), which the check does not link."""
+    lowered = word.lower()
+    return ("%" in word or "xn--" in lowered) and any(mark in lowered for mark in ("://", "www.", "@"))
+
+
+def _ends_element(token: Token) -> bool:
+    """Whether an attribute block right after ``token`` is the attributes plugin's: after an image,
+    a code span or the end of a link or emphasis."""
+    return token.type in ("image", "code_inline") or token.nesting == -1
+
+
+def _leading_attrs_end(text: str) -> int:
+    """Where an attribute block at the start of ``text`` ends, as markdown-it-attrs finds one (a ``}``
+    from the third character on, not doubled, with a name after ``#`` or ``.``); 0 without one."""
+    end = text.find("}", 2) if text.startswith("{") else -1
+    if end < 0 or text[end + 1 : end + 2] == "}" or (text[1] in "#." and end < 3):
+        return 0
+    return end + 1
+
+
 def vitepress_titles(children: Sequence[Token]) -> tuple[str, str]:
     """The text VitePress 1 and VitePress 2 slug a heading from, given its inline tokens before
     any text join: VitePress joins runs of text, writing each entity as it is written unless it
@@ -385,12 +407,17 @@ def vitepress_titles(children: Sequence[Token]) -> tuple[str, str]:
     HTML (an image's alt text too)."""
     parts: list[tuple[str, str]] = []
     run: list[Token] = []
-    for child in [*children, None]:
+    cut = 0
+    for index, child in enumerate([*children, None]):
         if child is not None and child.type in ("text", "text_special"):
+            if not run:
+                after = index > 0 and _ends_element(children[index - 1])
+                cut = _leading_attrs_end(child.content) if after and child.type == "text" else 0
             run.append(child)
             continue
         if run:
-            parts.append(("text", run[0].content if len(run) == 1 else "".join(_restored(t) for t in run)))
+            joined = run[0].content if len(run) == 1 else "".join(_restored(t) for t in run)
+            parts.append(("text", joined[cut:]))
             run.clear()
         if child is not None:
             parts.append((child.type, child.content))
@@ -422,8 +449,20 @@ class VitePressSlugger:
 
 
 # A trailing attribute block of a heading (`## Title {#id .class}`), as @mdit/plugin-attrs reads it.
-_HEADING_ATTRS = re.compile(r"\s*\{([^{}]*)\}\s*$")
 _ATTR_ID = re.compile(r"(?:^|\s)#([^\s{}]+)")
+
+
+def _trailing_attrs(text: str) -> tuple[int, str] | None:
+    """``(start, inside)`` of a ``{...}`` block that ends ``text`` but for white space, ``start``
+    taking the white space before it; None without one. String methods, not a regex: a regex that
+    lets white space run before and after the block takes quadratic time on a long run of it."""
+    stripped = text.rstrip()
+    if not stripped.endswith("}"):
+        return None
+    start = stripped.rfind("{")
+    if start < 0 or "}" in stripped[start + 1 : -1]:
+        return None
+    return len(stripped[:start].rstrip()), stripped[start + 1 : -1]
 
 
 def inline_attr_ids(children: Sequence[Token]) -> set[str]:
@@ -438,18 +477,18 @@ def inline_attr_ids(children: Sequence[Token]) -> set[str]:
         if before is not None and (before.type in ("image", "code_inline") or before.nesting == -1):
             if child.content.startswith("{") and (end := child.content.find("}")) > 0:
                 curlies.append(child.content[1:end])
-        if index == len(children) - 1 and (found := _HEADING_ATTRS.search(child.content)) is not None:
+        if index == len(children) - 1 and (found := _trailing_attrs(child.content)) is not None:
             curlies.append(found[1])
     return {named for curly in curlies for named in _ATTR_ID.findall(curly)}
 
 
 def heading_attrs(text: str) -> tuple[str, str | None]:
     """``(title, id)``: the heading text without a trailing ``{...}`` block, and its ``#id``."""
-    found = _HEADING_ATTRS.search(text)
+    found = _trailing_attrs(text)
     if found is None:
         return text, None
     named = _ATTR_ID.search(found[1])
-    return text[: found.start()], named[1] if named is not None else None
+    return text[: found[0]], named[1] if named is not None else None
 
 
 # What makes a page render ids no Markdown text shows. VitePress's `<Badge>` and
@@ -919,8 +958,10 @@ class _Collector:
         texts = [child.content for child in children if child.type == "text"]
         if any(_EMOJI_SHORTCODE.search(text) or _EMOJI_SHORTCUT.search(text) for text in texts):
             self.vitepress_doubt = "a heading may hold an emoji shortcode, which VitePress leaves out of its id"
-        elif "[^" in block.content:
-            self.vitepress_doubt = "a heading may hold a footnote reference, which VitePress 2 leaves out of its id"
+        elif "[^" in block.content or "^[" in block.content:
+            self.vitepress_doubt = "a heading may hold a footnote, which VitePress 2 leaves out of its id"
+        elif any(_recoded_url(word) for text in texts for word in text.split()):
+            self.vitepress_doubt = "a heading holds a URL whose text VitePress decodes when it links it"
         elif any(_unsettled_slug(title) for title in titles):
             self.vitepress_doubt = "a heading holds a character whose slug depends on the Unicode version"
 
