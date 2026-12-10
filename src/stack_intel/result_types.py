@@ -42,7 +42,7 @@ class DiagnosticDict(DiagnosticBase, total=False):
     likely_cause: str
     missing: str  # frontend_unavailable: the missing path, when one is known
     fix: str  # frontend_unavailable: what to do about it
-    problem: str  # frontend_unavailable: the cause code (helper_failed, frontend_not_found, a probe code)
+    problem: str  # frontend_unavailable: the cause code (helper_failed, frontend_not_found, no_clients, a probe code)
 
 
 class LimitationDict(TypedDict):

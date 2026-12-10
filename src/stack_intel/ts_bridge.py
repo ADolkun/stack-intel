@@ -96,7 +96,11 @@ ProblemCode = Literal[
     "frontend_provisioning",
     "helper_failed",
     "frontend_not_found",
+    "no_clients",
 ]
+# The code of a `[frontend]` with no `[[frontend.clients]]`: no call can be found, so every backend route
+# would look unused. Route matching only; the other frontend analyses need no client.
+NO_CLIENTS: ProblemCode = "no_clients"
 RuntimeKind = Literal["node", "bun"]
 Installer = Literal["npm", "bun"]
 HelperMode = Literal["facts", "routes", "nav"]

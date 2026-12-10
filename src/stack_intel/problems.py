@@ -309,7 +309,7 @@ class Problem:
     missing: str | None = None
     fix: str | None = None
     # frontend_unavailable only: the cause code (a toolchain probe code,
-    # ``helper_failed`` or ``frontend_not_found``).
+    # ``helper_failed``, ``frontend_not_found`` or ``no_clients``).
     problem: str | None = None
     # unresolved_include: the full path prefix its routes would have; asgi_mount: the path it is mounted at.
     # None when any part of it is not known.

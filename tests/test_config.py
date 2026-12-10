@@ -768,6 +768,10 @@ def test_require_names_every_missing_table_in_order() -> None:
     assert cfg.missing("backend", "docs", "frontend", "backend.capture") == ("backend", "frontend")
     assert cfg.missing("backend.capture") == ("backend",)
     assert parse(BACKEND_ONLY_CONFIG).missing("backend.capture") == ("backend.capture",)
+    assert cfg.missing("frontend.clients") == ("frontend",)
+    assert parse(MINIMAL_CONFIG).missing("backend", "frontend", "frontend.clients") == ("frontend.clients",)
+    assert parse(FULL_CONFIG).missing("frontend.clients") == ()
+    assert config.table_names(("frontend", "frontend.clients"), "or") == "[frontend] or [[frontend.clients]]"
     with pytest.raises(config.NotConfigured) as caught:
         cfg.require("backend", "frontend")
     exc = caught.value

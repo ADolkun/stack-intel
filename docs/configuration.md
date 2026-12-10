@@ -213,7 +213,7 @@ Optional ([Partial configs](#partial-configs)); without it there is no route mat
 | `root` | yes | The frontend directory. JSX and symbol scans default to it. |
 | `tsconfig` | yes | The tsconfig whose options (paths, base URL, JSX) the routes analysis uses. Only the options matter; the file set is the walk. |
 | `lockfile` | no | The frontend lockfile; part of the routes fingerprint. |
-| `clients` | no | The calls that count as API calls; see below. Without any, no frontend call is found. |
+| `clients` | no | The calls that count as API calls; see below. Without any, no frontend call can be found, so route matching treats the frontend as not analyzed: `route_match` answers the backend side with no orphan claim, `route_unmatched` and `dump routes --unmatched` refuse (`problem: "no_clients"`), the routing block, the agent cards and the MCP instructions name no route tool, and `summary` and `verify` skip route matching. JSX usage and TypeScript symbols still work. |
 | `pages` | no | The frontend pages the docs check knows; see below. |
 
 ## `[[frontend.clients]]`

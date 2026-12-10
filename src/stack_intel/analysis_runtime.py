@@ -172,7 +172,7 @@ class InvalidRoot(ValueError):
 class FrontendProblem:
     """Why the frontend could not be analyzed, as a `frontend_unavailable` error
     reports it. ``code`` is a toolchain probe code (`ts_bridge.ProblemCode`),
-    `HELPER_FAILED` or `FRONTEND_NOT_FOUND`."""
+    `HELPER_FAILED`, `FRONTEND_NOT_FOUND` or `ts_bridge.NO_CLIENTS`."""
 
     code: str
     message: str  # names the missing path or the failed operation
