@@ -36,7 +36,8 @@ class Reference:
     ``checked``: the check's verdict depends on it (False for skipped,
     not-checked and Tier B references). ``defined_in``: ``file:line`` of the
     definitions it resolved to: owner-matched symbol-index entries for
-    symbols, handlers for routes, the page file for frontend routes.
+    symbols, line 1 of the defining file for a subagent, skill or command
+    name, handlers for routes, the page file for frontend routes.
     ``route``: ``(canonical method or None, path as written)`` for routes.
     ``fix``: for a failing reference, the one change that makes it pass, built
     from facts the check proved (``doc_fixes``); None otherwise.
@@ -187,6 +188,9 @@ class DocReport:
     # or why it is not generated: what ``doc-sync`` writes and ``doc-check`` compares.
     region_bodies: Mapping[tuple[str, str, tuple[str, ...], int], str | Unavailable] = NO_BODIES
     lines: Mapping[str, tuple[range, ...]] | None = None
+    # The subagents, skills and commands the repository defines (`agent_names.AgentNames.symbol_rows`):
+    # the definitions of the names an agent file's mentions resolve to outside the symbol index.
+    agent_symbols: tuple[SymbolRow, ...] = ()
 
     @property
     def diagnostics(self) -> list[Problem]:

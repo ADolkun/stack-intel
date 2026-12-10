@@ -14,6 +14,7 @@ from pathlib import Path
 from stack_intel import agent_skills
 from stack_intel.agent_files import AGENTS_DIR, COMMANDS_DIR, COPILOT_AGENTS_DIR, PROMPTS_DIR, PROMPTS_SUFFIX
 from stack_intel.agent_frontmatter import parse_frontmatter, read_text
+from stack_intel.doc_report import SymbolRow
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,14 @@ class AgentNames:
         ``skill``, ``command``) that has ``name``."""
         tables = {"subagent": self.subagents, "skill": self.skills, "command": self.commands}
         return next(((kind, tables[kind][name]) for kind in kinds if name in tables[kind]), None)
+
+    def symbol_rows(self) -> tuple[SymbolRow, ...]:
+        """Each name as a definition on line 1 of its file, where the docs
+        check places a mention that resolves to it."""
+        tables = (("subagent", self.subagents), ("skill", self.skills), ("command", self.commands))
+        return tuple(
+            SymbolRow(name, kind, None, rel, 1, "markdown") for kind, table in tables for name, rel in table.items()
+        )
 
 
 NO_NAMES = AgentNames()

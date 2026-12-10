@@ -358,12 +358,16 @@ def _definition_owners(definitions: Iterable[Mapping[str, Any]]) -> list[str]:
 
 
 def _symbol_definitions(
-    symbols: Iterable[Any], query: str, bindings: Mapping[str, frozenset[str]] = doc_rules.NO_BINDINGS
+    symbols: Iterable[Any],
+    query: str,
+    bindings: Mapping[str, frozenset[str]] = doc_rules.NO_BINDINGS,
+    agent_symbols: Iterable[Any] = (),
 ) -> list[dict]:
     """Symbol-table rows for ``query``; a dotted ``Owner.attr`` needs a row
     for ``attr`` whose container and module fit the qualifiers as the check
     resolves them (`doc_rules.qualifiers_match`, with the report's package
-    ``bindings``)."""
+    ``bindings``). A subagent, skill or command of ``agent_symbols`` is a
+    definition when its name is the whole query, as the check resolves it."""
     parts = query.split(".")
     if len(parts) == 1:
         rows = [s for s in symbols if s.name == query]
@@ -376,6 +380,7 @@ def _symbol_definitions(
                 s.container, s.file, parts[:-1], name=s.name, scope=s.scope, bindings=bindings
             )
         ]
+    rows.extend(s for s in agent_symbols if s.name == query)
     rows.sort(key=lambda s: (s.file, s.line, s.name))
     return [
         {
@@ -454,7 +459,9 @@ def doc_refs_lookup(
     config = report.config
     if file is not None:
         value = file
-        nonlocal_defs = frozenset((s.location, s.name) for s in report.symbols if s.scope != "local")
+        nonlocal_defs = frozenset(
+            (s.location, s.name) for s in (*report.symbols, *report.agent_symbols) if s.scope != "local"
+        )
         for ref in refs:
             hit, ambiguous = _file_mention(ref, file, nonlocal_defs)
             if hit:
@@ -480,7 +487,7 @@ def doc_refs_lookup(
     else:
         assert symbol is not None
         value = symbol
-        definitions = _symbol_definitions(report.symbols, symbol, report.package_bindings)
+        definitions = _symbol_definitions(report.symbols, symbol, report.package_bindings, report.agent_symbols)
         owners = _definition_owners(definitions)
         locations = frozenset(f"{d['file']}:{d['line']}" for d in definitions or ())
         rows = [
