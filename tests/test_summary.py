@@ -10,7 +10,16 @@ from pathlib import Path
 
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, FRONTEND_ONLY_CONFIG, hermetic_git
-from mcp_fixtures import LAYOUT, FakeAnalyzers, make_repo, make_runtime, write, write_config
+from mcp_fixtures import (
+    LAYOUT,
+    NO_CLIENTS_LAYOUT,
+    FakeAnalyzers,
+    config_toml,
+    make_repo,
+    make_runtime,
+    write,
+    write_config,
+)
 from test_verify import checkout
 
 from stack_intel import cli, summary, ts_bridge
@@ -165,6 +174,15 @@ def test_a_section_without_its_tables_is_skipped(tmp_path: Path, config: str, sk
         )
     assert text.count("| Skipped |") == len(skipped)
     assert runtime.toolchain_state["probes"] == 0
+
+
+def test_route_matching_is_skipped_without_a_client(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo")
+    write_config(repo, config_toml(NO_CLIENTS_LAYOUT))
+    text, _ = summary.summarize(make_runtime(repo, FakeAnalyzers()))
+    section = "### Frontend calls and matching\n\n| Metric | Value |\n| --- | --- |\n"
+    assert f"{section}| Skipped | the config has no [[frontend.clients]] table |" in text
+    assert text.count("| Skipped |") == 1
 
 
 def test_a_missing_table_is_named_before_the_interpreter_floor(tmp_path: Path) -> None:

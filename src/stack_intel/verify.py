@@ -964,7 +964,7 @@ class Check:
 
 
 BACKEND = ("backend",)
-BOTH_SIDES = ("backend", "frontend")
+BOTH_SIDES = ("backend", "frontend", "frontend.clients")
 FRONTEND = ("frontend",)
 DOCS = ("docs",)
 # The two docs checks that compare the report with the backend analysis.

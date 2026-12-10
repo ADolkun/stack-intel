@@ -194,18 +194,20 @@ class AgentsConfig:
 
 
 LOCK_FIX = "set lock in [backend] to the uv.lock the capture interpreter is synced from"
+CLIENTS_FIX = "add a [[frontend.clients]] entry for each client the frontend calls the backend through"
 
 _TABLE_FIXES: Mapping[str, str] = {
     "backend": "add [backend] with root, package and app",
     "frontend": "add [frontend] with root and tsconfig",
     "docs": "add [docs] with scope",
     "backend.capture": "add [backend.capture] with python",
+    "frontend.clients": CLIENTS_FIX,
 }
 
 
 def table_names(tables: tuple[str, ...], conjunction: str = "and") -> str:
-    """``[backend]``, or ``[backend] and [frontend]``."""
-    return f" {conjunction} ".join(f"[{table}]" for table in tables)
+    """``[backend]``, or ``[backend] and [[frontend.clients]]``."""
+    return f" {conjunction} ".join(f"[[{t}]]" if t == "frontend.clients" else f"[{t}]" for t in tables)
 
 
 class NotConfigured(Exception):
@@ -251,13 +253,17 @@ class Config:
         return tuple(name for name, table in present if table is not None)
 
     def missing(self, *tables: str) -> tuple[str, ...]:
-        """Those of ``tables`` (``backend.capture`` included) the config lacks, in the order given.
-        ``backend.capture`` without ``[backend]`` is named as ``backend``, the table to add first."""
+        """Those of ``tables`` (``backend.capture`` and ``frontend.clients`` included) the config lacks, in
+        the order given. A sub-table whose parent is missing is named as the parent, the table to add first."""
         capture = self.backend.capture if self.backend is not None else None
-        present = {*self.tables, *(("backend.capture",) if capture is not None else ())}
-        missing = (
-            "backend" if t == "backend.capture" and self.backend is None else t for t in tables if t not in present
-        )
+        clients = self.frontend.clients if self.frontend is not None else ()
+        present = {
+            *self.tables,
+            *(("backend.capture",) if capture is not None else ()),
+            *(("frontend.clients",) if clients else ()),
+        }
+        parent = {t: t.partition(".")[0] for t in tables}
+        missing = (t if parent[t] in present else parent[t] for t in tables if t not in present)
         return tuple(dict.fromkeys(missing))
 
     def require(self, *tables: str) -> None:

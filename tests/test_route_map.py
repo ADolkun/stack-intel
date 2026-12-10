@@ -19,13 +19,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, MINIMAL_CONFIG, git_init, make_repo
+from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, MINIMAL_CONFIG, git_init, make_repo, write
 from test_dependency_resolver import FakeResolver, FakeSources
 
 from stack_intel import cli, include_model, route_map, ts_bridge
 from stack_intel.backend_model import BackendModel, CapturedEndpoint, Library, LiveRoute, Located, RouteKind
 from stack_intel.code_paths import TS_SUFFIXES, iter_source_files
-from stack_intel.config import FrontendConfig, parse_config
+from stack_intel.config import CLIENTS_FIX, FrontendConfig, parse_config
 from stack_intel.dependency_resolver import DependencyResolver
 from stack_intel.problems import Problem, diagnostic, limitation
 
@@ -1851,6 +1851,36 @@ def test_missing_frontend_root_returns_the_backend_as_partial(tmp_path: Path, ty
     )
     # The fix travels in its own field, so renderers print it exactly once.
     assert diag["message"] == "frontend: frontend root not found"
+
+
+def test_a_frontend_without_clients_is_not_scanned_and_claims_no_orphan(tmp_path: Path) -> None:
+    def never(*_args, **_kwargs):
+        raise AssertionError("the helper ran without a client")
+
+    frontend = parse_config(MINIMAL_CONFIG).require_frontend()
+    problem = ts_bridge.ToolchainProblem("runtime_not_found", "node not found", None, ts_bridge.FRONTEND_TS_FIX)
+    toolchain = ts_bridge.Toolchain(None, None, None, None, None, None, None, None, problem, (), tmp_path)
+    scan = route_map.scan_frontend(tmp_path, frontend, toolchain, run_helper=never)
+    assert isinstance(scan, route_map.FrontendUnavailable)
+    assert (scan.code, scan.missing, scan.fix) == (route_map.NO_CLIENTS, None, CLIENTS_FIX)
+    assert "[[frontend.clients]]" in scan.message
+    result = route_map.build_routes(model(live("GET", "/a", 0)), scan)
+    assert result["complete"] is False and result["summary"]["coverage_pct"] is None
+    assert [d["problem"] for d in result["diagnostics"]] == [route_map.NO_CLIENTS]
+
+
+def test_cli_unmatched_refuses_without_clients(capsys, tmp_path: Path) -> None:
+    repo = make_repo(tmp_path, MINIMAL_CONFIG)
+    write(repo / "backend" / "service_backend" / "main.py", "from fastapi import FastAPI\napp = FastAPI()\n")
+    git_init(repo)
+    assert _dump_routes("--unmatched", "--repo-root", repo) == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == (
+        "stack-intel: dump routes --unmatched: the frontend could not be analyzed, and backend-only and frontend-only "
+        "lists need both sides: [frontend] has no [[frontend.clients]] entry, so no frontend call to the backend can "
+        f"be found. Fix: {CLIENTS_FIX}\n"
+    )
 
 
 def test_unavailable_toolchain_names_the_missing_piece_and_the_fix(tmp_path: Path) -> None:

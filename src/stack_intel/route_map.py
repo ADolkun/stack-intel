@@ -29,7 +29,7 @@ from stack_intel import provision, queries, route_matching, route_strings, ts_br
 from stack_intel.backend_model import BackendModel, LiveRoute
 from stack_intel.cli import Context
 from stack_intel.code_paths import TS_SUFFIXES, SourceFile, is_test_path, iter_source_files, rel_posix
-from stack_intel.config import BackendConfig, Config, FrontendConfig, NotConfigured
+from stack_intel.config import CLIENTS_FIX, BackendConfig, Config, FrontendConfig, NotConfigured
 from stack_intel.problems import (
     Problem,
     diagnostic,
@@ -59,6 +59,9 @@ if TYPE_CHECKING:
     from stack_intel.app_routes import CapturedApp
 
 STAGE = "frontend routes"
+# The `FrontendUnavailable` code of a `[frontend]` with no `[[frontend.clients]]`: no call can be found, so
+# every backend route would look unused.
+NO_CLIENTS = "no_clients"
 WEBSOCKET_MARKER = "/ws/"
 MAX_URL_VARIANTS = 16
 MAX_EVAL_DEPTH = 32
@@ -146,7 +149,7 @@ class FrontendUnavailable:
     fix: str
     problems: list[Problem] = field(default_factory=list)
     # The ts_bridge.ProblemCode behind it ("helper_failed" for a crashed helper),
-    # or "frontend_not_found"; the diagnostic carries it as ``problem``.
+    # "frontend_not_found" or NO_CLIENTS; the diagnostic carries it as ``problem``.
     code: str | None = None
 
     def diagnostic(self) -> Problem:
@@ -200,8 +203,11 @@ def scan_frontend(
     frontend root (``RepoFilesError`` when git cannot list the repository). A
     missing frontend root, an unavailable toolchain or a failed helper run
     returns ``FrontendUnavailable`` instead of raising, so callers can still
-    report the backend.
+    report the backend. So does a frontend with no clients, without a scan.
     """
+    if not frontend.clients:
+        message = "[frontend] has no [[frontend.clients]] entry, so no frontend call to the backend can be found"
+        return FrontendUnavailable(message, None, CLIENTS_FIX, code=NO_CLIENTS)
     frontend_root = repo_root / frontend.root
     missing_root = ts_bridge.frontend_not_found_problem(repo_root, frontend.root)
     if missing_root is not None:

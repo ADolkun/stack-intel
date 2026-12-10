@@ -679,13 +679,28 @@ def test_route_context_is_off_without_the_flag(repo: Path, monkeypatch: pytest.M
     assert hooks.respond("route-context", payload) is None
 
 
+FRONTEND_WITH_CLIENT = '\n[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n\n[[frontend.clients]]\nkind = "global"\nname = "fetch"\n'
+
+
+def test_route_context_is_off_without_a_client(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from stack_intel.analysis_runtime import AnalysisRuntime
+
+    def refuse(self: object) -> None:
+        raise AssertionError("analyzed")
+
+    _put(repo, ".stack-intel/config.toml", CONFIG + '\n[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n')
+    monkeypatch.setattr(AnalysisRuntime, "get_routes", refuse)
+    payload = _payload(repo, "PreToolUse", tool_name="Grep", tool_input={"pattern": "/api/printers"})
+    assert hooks.respond("route-context", payload, experimental=True) is None
+
+
 def test_route_context_gives_the_match_within_its_cap(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from types import SimpleNamespace
 
     from stack_intel import presenters, queries
     from stack_intel.analysis_runtime import AnalysisRuntime
 
-    _put(repo, ".stack-intel/config.toml", CONFIG + '\n[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n')
+    _put(repo, ".stack-intel/config.toml", CONFIG + FRONTEND_WITH_CLIENT)
 
     class Matches:
         pass
