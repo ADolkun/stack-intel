@@ -67,7 +67,25 @@ uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.
 
 **Prewarming.** `stack-intel setup` does the same install on demand, for CI or a machine that is about to go offline. It needs no repository and no config, and a second run finds the install and does not call the installer (`ok: typescript 7.1.1-rc already installed at … with npm 11.21.3 (runtime: node 26.13.0)`). Every checkout, worktree and repository shares the install; the tool needs no `npm ci` per worktree.
 
-**MCP client entry.** Register the server in the repository's `.mcp.json`:
+**MCP client entry.** `stack-intel init` registers the server in the repository's `.mcp.json` (Claude Code, Copilot CLI), creating the file when there is none, and in `.github/mcp.json` (Copilot CLI) and `.vscode/mcp.json` (VS Code, as `servers` with `"type": "stdio"`) when they exist. It adds the entry to the file as text, so the rest of the file keeps its bytes; a file with comments or trailing commas is left as it is and the entry printed to paste. By hand, with your release in place of `0.3.0`:
+
+```json
+{
+  "mcpServers": {
+    "stack-intel": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "uvx --offline 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || uvx 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 && exec uvx --offline 'stack-intel[locked]@0.3.0' mcp; echo 'stack-intel: the locked release cannot start; serving the unlocked one. Run uvx stack-intel@latest init.' >&2; exec uvx stack-intel@0.3.0 mcp"
+      ]
+    }
+  }
+}
+```
+
+The script starts the release `init` recorded with its [locked](#the-locked-extra) dependencies from uv's cache, after one download the first time (`uvx --offline … --version || uvx … --version`), so once cached the server never needs the network to start. When the locked set cannot be installed it prints a warning to standard error and serves the same release with current dependencies (`uvx stack-intel@0.3.0 mcp`), since a server that does not start takes the tools from everyone ([When the locked set cannot be installed](#when-the-locked-set-cannot-be-installed)). `exec` makes the server the process the client holds. The launcher names no repository path, so it works from any subdirectory the client starts it in. Running `init` again with a newer release moves the version in the entry, whatever shape you gave it.
+
+A repository that pins stack-intel its own way (below) keeps its own entry; `init` writes none beside it. With the requirements-file pin, the entry is:
 
 ```json
 {
@@ -84,7 +102,7 @@ uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.
 }
 ```
 
-The entry runs the server through a git shell alias because git runs a shell alias from the top level of the work tree on every platform, while a client started in a subdirectory (for example in `frontend/`) can load the root file and then starts the server from that subdirectory, where the relative requirements path does not exist. The server serves the repository that contains the current directory; `--repo-root PATH` names another. Clients show the tools as `mcp__stack-intel__<tool>` (Claude Code) or under the server name `stack-intel`. With the [uv project](#install-and-launch) pin, the alias runs `uv run --project tools/stack-intel --frozen stack-intel mcp`. Claude Code starts a server from a project's `.mcp.json` only once you approve it, which it asks for at the first session in the repository; until then `claude mcp list` shows it as pending approval.
+That entry runs the server through a git shell alias because git runs a shell alias from the top level of the work tree on every platform, while a client started in a subdirectory (for example in `frontend/`) can load the root file and then starts the server from that subdirectory, where the relative requirements path does not exist. The server serves the repository that contains the current directory; `--repo-root PATH` names another. Clients show the tools as `mcp__stack-intel__<tool>` (Claude Code) or under the server name `stack-intel`. With the [uv project](#install-and-launch) pin, the alias runs `uv run --project tools/stack-intel --frozen stack-intel mcp`. Claude Code starts a server from a project's `.mcp.json` only once you approve it, which it asks for at the first session in the repository; until then `claude mcp list` shows it as pending approval.
 
 MCP clients do not reliably pass your shell environment to the servers they start; the Python SDK's stdio client passes only a minimal default set. To point the server at a Node.js or Bun that is not on the client's `PATH`, or at a TypeScript outside the cache, add an `env` object to the entry:
 
@@ -109,6 +127,7 @@ Environment variables:
 | `STACK_INTEL_NO_AUTO_SETUP` | Set to `1` to turn off the automatic TypeScript install: a missing TypeScript is reported as `frontend_unavailable`, as before 0.2.1. |
 | `STACK_INTEL_REQUIRE_TOOLCHAIN` | Set to `1` in the test suite: a test that needs a JavaScript runtime, TypeScript, git or FastAPI fails instead of skipping when it is missing. |
 | `STACK_INTEL_TEST_BUN` | In the test suite, the path of a Bun binary: the tests that install and analyze with a real Bun run only when it is set, as in the CI job that has Bun and no Node.js. |
+| `STACK_INTEL_TEST_WHEEL_DIR` | In the test suite, a directory holding one wheel `scripts/build_locked.py` built: `tests/test_launch_lines.py` runs only when it is set, and runs the hook and MCP lines `init` writes through `sh` with real uv against that wheel (it needs network access to PyPI). |
 
 ### The locked extra
 
@@ -121,6 +140,20 @@ uvx 'stack-intel[locked]@<version>' <command>
 Without it, `uvx stack-intel@<version>` pins only stack-intel and resolves its dependencies again: an online run can install newer ones with no change in the repository, and an offline run fails once uv has seen newer versions elsewhere (`Failed to download … Network connectivity is disabled`). With it, online and offline runs use the same set on every machine. The extra exists for this `uvx` form. Do not install it into an application's environment, where its exact pins would conflict with the application's own dependencies. When a pinned version is yanked from PyPI, uv refuses it even under `==`, and the locked form of that release no longer installs; a patch release carries a fresh set.
 
 The extra is generated when the release is built and is not in the repository's `pyproject.toml`.
+
+### When the locked set cannot be installed
+
+The locked form stops installing when uv refuses one of its pins: a pinned version was yanked from PyPI (uv refuses a yanked version even under `==`), or uv's settings on one machine contradict a pin, such as a `UV_CONSTRAINT` file or a `UV_EXCLUDE_NEWER` date in the environment or in `uv.toml`. A constraint that refuses one pin leaves the same release with current dependencies installable; a `UV_EXCLUDE_NEWER` date before the release's own upload usually does not, since the release pins `ty` exactly and sets lower bounds for the rest, so then nothing below starts, the MCP server included. `init` runs the launcher once before it writes a line that uses it, so on such a machine it writes none and says why, with uv's first error line. On a machine where it stops later, each caller does this:
+
+| Caller | What it does |
+| --- | --- |
+| Claude Code hooks | nothing; they print nothing and exit 0 |
+| MCP server | serves the same release with current dependencies, with a warning on standard error |
+| git hooks | pass, with a note that names `uvx stack-intel@latest init` |
+| CI | runs the same release with current dependencies and a warning annotation; it fails only on findings, or when that cannot start either |
+| the routing block and the cards (an agent's shell) | fail with uv's message, which names the package |
+
+For a yanked pin, the fix is a patch release with a fresh set: run `uvx stack-intel@latest init` once it is out. For your own uv settings, leave stack-intel out of them, or unset them where the hooks run.
 
 ## With mise
 

@@ -97,11 +97,15 @@ NO_SERVERS = (
             '{\n  "mcpServers": {\n    "a": {"command": "x"},\n  }\n}\n',
             ".mcp.json:3: invalid JSON: Illegal trailing comma before end of object; Claude Code cannot read the file",
         ),
+        (
+            '{\n  // ours\n  "mcpServers": {}\n}\n',
+            ".mcp.json:2: invalid JSON: Expecting property name enclosed in double quotes; Claude Code cannot read the file",
+        ),
         ("[]", NO_SERVERS),
         ('{"mcpServers": []}', NO_SERVERS),
         ('{"servers": {}}', NO_SERVERS),
     ],
-    ids=["unclosed", "trailing-comma", "array", "servers-not-an-object", "vscode-key"],
+    ids=["unclosed", "trailing-comma", "comment", "array", "servers-not-an-object", "vscode-key"],
 )
 def test_an_mcp_json_that_is_not_an_object_with_servers_is_reported(tmp_path: Path, text: str, expected: str) -> None:
     write(tmp_path / ".mcp.json", text)
@@ -192,6 +196,18 @@ def test_a_valid_copilot_mcp_json_has_no_findings(tmp_path: Path, text: str) -> 
 def test_a_broken_copilot_mcp_json_is_reported(tmp_path: Path, text: str, expected: str) -> None:
     write(tmp_path / ".github/mcp.json", text)
     assert lines(tmp_path) == [expected]
+
+
+@pytest.mark.parametrize("rel", [".github/mcp.json"])
+def test_comments_and_trailing_commas_in_an_mcp_file_are_read_and_its_servers_still_checked(
+    tmp_path: Path, rel: str
+) -> None:
+    """Copilot CLI reads the file as JSONC, so neither a comment nor a trailing comma is a finding."""
+    write(
+        tmp_path / rel,
+        '{\n  // ours\n  "mcpServers": {\n    "a": {"command": "x"},\n    "b": {"type": "local"},\n  },\n}\n',
+    )
+    assert lines(tmp_path) == [f"{rel}:5: MCP server 'b' of type 'local' needs a non-blank string 'command'"]
 
 
 # ── .vscode/mcp.json ─────────────────────────────────────────────────────

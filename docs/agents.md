@@ -120,7 +120,7 @@ Claude Code hooks put the docs check where the agent acts, on the same turn:
 - **Stop** sends the turn back once when what the session changed broke a doc reference: edits, Bash commands (`sed`, `git mv`) and the agent's own commits alike.
 - **SessionStart** records where the session started, so the work the session found in the tree is not the agent's to fix. It prints nothing.
 
-Each hook is silent when nothing broke, and capped when something did. Hooks are opt-in: add them to `.claude/settings.json` (shared with the repository) or `.claude/settings.local.json` (yours only):
+Each hook is silent when nothing broke, and capped when something did. `stack-intel init` writes them into `.claude/settings.json`, shared with the repository: it adds each one unless a hook of that event already runs stack-intel there or in `.claude/settings.local.json` (yours only), and never changes a hook it did not write. By hand, put this in either file, with your release in place of `0.3.0`:
 
 ```json
 {
@@ -130,7 +130,7 @@ Each hook is silent when nothing broke, and capped when something did. Hooks are
         "hooks": [
           {
             "type": "command",
-            "command": "b=\"$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel\"; [ -x \"$b\" ] || b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook session-start; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 || exit 0; uvx --offline 'stack-intel[locked]@0.3.0' hook session-start || (uvx 'stack-intel[locked]@0.3.0' --version </dev/null >/dev/null 2>&1 &); exit 0",
             "timeout": 5
           }
         ]
@@ -154,7 +154,7 @@ Each hook is silent when nothing broke, and capped when something did. Hooks are
         "hooks": [
           {
             "type": "command",
-            "command": "b=\"$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel\"; [ -x \"$b\" ] || b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook post-edit; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline 'stack-intel[locked]@0.3.0' hook post-edit; exit 0",
             "timeout": 10
           }
         ]
@@ -165,7 +165,7 @@ Each hook is silent when nothing broke, and capped when something did. Hooks are
         "hooks": [
           {
             "type": "command",
-            "command": "b=\"$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel\"; [ -x \"$b\" ] || b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook stop; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline 'stack-intel[locked]@0.3.0' hook stop; exit 0",
             "timeout": 10
           }
         ]
@@ -175,12 +175,25 @@ Each hook is silent when nothing broke, and capped when something did. Hooks are
 }
 ```
 
-**The launcher.** Each line runs a stack-intel that is already on disk, behind a guard, and ends with `exit 0`: when stack-intel is missing, the hook prints nothing and blocks nothing. It runs the virtual environment of the repository's own pin, so the hooks run the version its CI and git hooks run:
+**The launcher.** Each line runs `uvx --offline 'stack-intel[locked]@0.3.0'`: the release `init` recorded, with the dependency set that release was built and tested with ([the locked extra](install.md#the-locked-extra)), so the hooks run what the MCP server, the git hooks and CI run, from any directory and in any worktree. `--offline` makes a hook run only from uv's cache: nothing downloads inside a hook, and each line ends with `exit 0`, so a hook that cannot start prints nothing on standard output and blocks nothing:
 
-- **A uv project for the pin** (recommended): `tools/stack-intel/` holds a `pyproject.toml` with `stack-intel` as its dependency and its `uv.lock` ([A uv project instead of the requirements file](install.md#install-and-launch)), and every other caller (lefthook, CI, the MCP server) launches with `uv run --project tools/stack-intel --frozen stack-intel`. Each line runs `tools/stack-intel/.venv/bin/stack-intel`. A fresh worktree has no `.venv` yet, so its hooks are silent until the next `uv run --project tools/stack-intel --frozen` call creates it; that call also syncs the environment after a bump of the pin. `uv sync --project tools/stack-intel --frozen` does it at once.
-- **The repository's root uv project**, with stack-intel as a dev dependency (`uv add --dev stack-intel`): each line falls back to `.venv/bin/stack-intel`.
+| When | What the hooks do |
+| --- | --- |
+| uv is not installed | nothing (`command -v uvx` fails), in about 5 ms |
+| the release is not in uv's cache yet (a new machine, a cleaned cache, a moved release) | the offline start fails at once, with uv's message on standard error, which `claude --debug` shows; SessionStart then fetches the release in the background, so the hooks after it run |
+| its locked dependencies cannot be installed (a pinned version was yanked, or your own `UV_CONSTRAINT` or `UV_EXCLUDE_NEWER` contradicts a pin) | nothing; see [When the locked set cannot be installed](install.md#when-the-locked-set-cannot-be-installed) |
 
-A repository that pins in `.stack-intel/requirements.txt` has neither file, so its hooks never run. Moving the pin to `tools/stack-intel/` fixes that. The fallback is a global tool install of the pinned version, `uv tool install "$(cat .stack-intel/requirements.txt)"`, with these lines in place of the snippet's. A tool install is shared by every repository on the machine and the last install wins, so another repository's install can make these hooks, and an agent's `stack-intel doc-check`, run a version other than the one this repository's CI and git hooks run; install it again after each bump of the pin.
+`init` proves the launcher starts before it writes a line that uses it, which also fills the cache, so the hooks work from the first edit. Running `init` again with a newer release moves the version in every line, and in the MCP entry, the git hooks and CI, in one commit.
+
+**A repository that runs stack-intel its own way** (a pin in `.stack-intel/requirements.txt`, a uv project in `tools/stack-intel/`, a mise entry or a dependency on it) gets no hooks from `init`, which says why. Its lines run the virtual environment of that pin, behind a guard, so the hooks run the version its CI and git hooks run. With a uv project for the pin, `tools/stack-intel/` holds a `pyproject.toml` with `stack-intel` as its dependency and its `uv.lock` ([A uv project instead of the requirements file](install.md#install-and-launch)), and every other caller launches with `uv run --project tools/stack-intel --frozen stack-intel`; with the repository's root uv project (`uv add --dev stack-intel`), the lines fall back to `.venv/bin/stack-intel`. A fresh worktree has no `.venv` yet, so its hooks are silent until the next `uv run --project tools/stack-intel --frozen` call creates it. Use these commands in place of the snippet's:
+
+```sh
+b="$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel"; [ -x "$b" ] || b="$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel"; [ -x "$b" ] && "$b" hook session-start; exit 0
+b="$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel"; [ -x "$b" ] || b="$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel"; [ -x "$b" ] && "$b" hook post-edit; exit 0
+b="$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel"; [ -x "$b" ] || b="$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel"; [ -x "$b" ] && "$b" hook stop; exit 0
+```
+
+A repository that pins in `.stack-intel/requirements.txt` has neither environment, so those lines never run; its fallback is a global tool install of the pinned version, `uv tool install "$(cat .stack-intel/requirements.txt)"`, with these lines. A tool install is shared by every repository on the machine and the last install wins, so install it again after each bump of the pin.
 
 ```sh
 command -v stack-intel >/dev/null 2>&1 && stack-intel hook session-start; exit 0
@@ -188,9 +201,9 @@ command -v stack-intel >/dev/null 2>&1 && stack-intel hook post-edit; exit 0
 command -v stack-intel >/dev/null 2>&1 && stack-intel hook stop; exit 0
 ```
 
-The `uv run --with-requirements` launcher from [Install](install.md#install-and-launch) is not used for hooks. It starts uv on every edit and every turn end, and the first run after the pin changes installs stack-intel, which can take longer than the hook's `timeout`. It also has no file a guard can test, so a hook cannot tell a missing tool from a failing one. For the same reasons the lines run the `.venv` binary, not `uv run --project … --frozen`.
+The `uv run --with-requirements` launcher from [Install](install.md#install-and-launch) is not used for hooks: the first run after the pin changes installs stack-intel, which can take longer than the hook's `timeout`, and it has no file a guard can test, so a hook cannot tell a missing tool from a failing one.
 
-**The repository analysed** is the git work tree of the directory Claude Code reports to the hook (`cwd`), which follows Claude into a worktree. `$CLAUDE_PROJECT_DIR` stays where the session started, so it only locates the launcher and the card. A repository without `.stack-intel/config.toml` gets nothing.
+**The repository analysed** is the git work tree of the directory Claude Code reports to the hook (`cwd`), which follows Claude into a worktree. `$CLAUDE_PROJECT_DIR` stays where the session started, so it only locates the card. A repository without `.stack-intel/config.toml` gets nothing.
 
 What each hook says, and when:
 
@@ -203,19 +216,19 @@ What each hook says, and when:
 
 `broken` and `changed` are the classes of [`doc-impact`](docs-check.md#docs-impact): a reference is `broken` only when it resolved when the session started and fails now, or when the session wrote it and it fails. Only what the session itself did counts. SessionStart keeps a copy of the docs, code and definition files you had already changed (up to 200 files and 4 MB), and every check compares the work tree with the tree as it was then, within the same limit: in a file you had changed, only the session's own edits count. A finding in any other file you had changed, or in a file past that limit, or caused by one, is never reported. The session's commits count while git's `HEAD` reflog records every commit since its start as made in that work tree (a commit, an amend, a cherry-pick or a revert); after a branch switch, a merge, fast-forward or pull, a rebase or a reset, or in a work tree with no reflog, the hooks start again from there and say nothing for that turn. So does the first hook in a work tree the session has no start for, such as a second repository or a worktree. A Stop with nothing changed since the last one ends after reading git, and so does one with the same changes as a Stop that ran out of time analyzing them.
 
-Budgets, with the time measured warm on this repository and on a large FastAPI and React repository (62 docs, about 1,700 tracked files), on an Apple M-series laptop, through the venv launcher:
+Budgets, with the time measured warm on this repository and on a large FastAPI and React repository (62 docs, about 1,750 tracked files), on an Apple M-series laptop, through the snippet's lines with uv 0.13.13 (the median of five runs). `uvx` costs about 15 ms over running the virtual environment's binary; one reached through a version manager's shim (mise) costs that shim's start on top.
 
 | Hook | Budget (warm) | This repository | Large repository |
 | --- | --- | --- | --- |
-| SessionStart | 150 ms | 0.08 s | 0.09 s |
+| SessionStart | 150 ms | 0.10 s | 0.11 s |
 | SubagentStart | 20 ms | under 0.01 s | under 0.01 s |
-| PostToolUse, a file that is neither a doc nor code | 100 ms | 0.06 s | 0.06 s |
-| PostToolUse, a code file, no name removed | 150 ms | 0.10 s | 0.11 s |
-| PostToolUse, a code file, a documented name removed | 800 ms | 0.38 s | 0.54 s |
-| PostToolUse, a doc | 600 ms | 0.25 s | 0.23 s |
-| Stop, nothing changed since the last Stop | 150 ms | 0.08 s | 0.08 s |
-| Stop, after a doc edit | 1.5 s | 0.25 s | 0.25 s |
-| Stop, after a route decorator changed | 4.5 s | n/a | 1.8 s |
+| PostToolUse, a file that is neither a doc nor code | 100 ms | 0.09 s | 0.09 s |
+| PostToolUse, a code file, no name removed | 150 ms | 0.13 s | 0.15 s |
+| PostToolUse, a code file, a documented name removed | 800 ms | 0.67 s | 0.58 s |
+| PostToolUse, a doc | 600 ms | 0.33 s | 0.44 s |
+| Stop, nothing changed since the last Stop | 150 ms | 0.10 s | 0.11 s |
+| Stop, after a doc edit | 1.5 s | 0.33 s | 0.44 s |
+| Stop, after a route decorator changed | 4.5 s | n/a | 1.87 s |
 
 The first time a doc edit writes a backticked name the code lacks in a clone, the PostToolUse hook costs about 2.6 s on the large repository, because it reads the git history once for the commit that removed a definition of that name, to put it in the finding's fix. That pass keeps the name of every definition the history removed in the cache directory, so a later new name that is none of them costs what a name already seen costs (about 0.6 s there), and after a commit only the commits since are read; both are inside the hook's 5 s limit.
 
@@ -223,9 +236,9 @@ A PostToolUse checks the change to the file just edited, and a Stop the session'
 
 **Errors never reach the session.** A hook that fails exits 0 and prints nothing; set `STACK_INTEL_HOOK_DEBUG=1` in Claude Code's environment to print the error to standard error, which `claude --debug` shows. The hooks never write the repository: they read git through a copy of its index, so a `git add` or `git commit` running at the same time never finds the index locked; they run git with `core.fsmonitor`, automatic gc and automatic maintenance off, so they leave no process behind (the settings are appended to `GIT_CONFIG_PARAMETERS`, which a `git -c` from the caller's environment fills, so they win over it and over repository and user config); and they keep the session's state, the copy of your changed files included, under `~/.cache/stack-intel/hooks/` (or `$STACK_INTEL_CACHE_DIR`; a cache directory inside the repository is not used, and the default `~/.cache/stack-intel` serves instead; when that is inside the repository too, because `~` is itself a git repository, the hooks do nothing). A session's folder is deleted 7 days after its last write.
 
-**Turning one off.** Delete its entry from the settings file. `"disableAllHooks": true` in a settings file turns off every hook, and the `/hooks` menu in Claude Code lists the ones in effect.
+**Turning one off.** Delete its entry from the settings file; `init` run again does not add it back. `"disableAllHooks": true` in a settings file turns off every hook, and the `/hooks` menu in Claude Code lists the ones in effect.
 
-**Experimental: route context.** `stack-intel hook route-context --experimental`, as a PreToolUse hook on `Grep` and on `rg` through Bash, adds the handler and the frontend call sites of a route path the search names (at most 600 characters); it adds nothing without `[backend]` and a `[[frontend.clients]]` entry. It builds the route model in the hook, which takes about 1.5 s on the large repository, inside the hook's own 2 s limit, so it prints there unless the machine is busy; it is not in the snippet above:
+**Experimental: route context.** `stack-intel hook route-context --experimental`, as a PreToolUse hook on `Grep` and on `rg` through Bash, adds the handler and the frontend call sites of a route path the search names (at most 600 characters); it adds nothing without `[backend]` and a `[[frontend.clients]]` entry. It builds the route model in the hook, which takes about 1.5 s on the large repository, inside the hook's own 2 s limit, so it prints there unless the machine is busy; it is not in the snippet above, and `init` does not write it:
 
 ```json
 {
@@ -236,7 +249,7 @@ A PostToolUse checks the change to the file just edited, and a Stop the session'
         "hooks": [
           {
             "type": "command",
-            "command": "b=\"$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel\"; [ -x \"$b\" ] || b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook route-context --experimental; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline 'stack-intel[locked]@0.3.0' hook route-context --experimental; exit 0",
             "timeout": 5
           }
         ]
@@ -247,7 +260,7 @@ A PostToolUse checks the change to the file just edited, and a Stop the session'
           {
             "type": "command",
             "if": "Bash(rg *)",
-            "command": "b=\"$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel\"; [ -x \"$b\" ] || b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook route-context --experimental; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline 'stack-intel[locked]@0.3.0' hook route-context --experimental; exit 0",
             "timeout": 5
           }
         ]

@@ -23,16 +23,12 @@ import tomllib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import yaml
 
 from stack_intel import agent_json, git_history, launcher
 from stack_intel.launcher import Launcher
-
-if TYPE_CHECKING:
-    # repo_wiring imports this module for PIECES, so the functions here import it when they run.
-    from stack_intel.repo_wiring import Change, Setup
+from stack_intel.wiring_plan import Change, Setup, appended
 
 LEFTHOOK_REL = ".stack-intel/lefthook.yml"
 LEFTHOOK_MAIN = "lefthook.yml"
@@ -124,12 +120,10 @@ def _top_keys(text: str) -> list[str] | None:
 
 def _with_extends(text: str) -> str | None:
     """A YAML config with ``extends`` appended, when it has none and the result reads as the old data plus it."""
-    from stack_intel.repo_wiring import _appended
-
     keys = _top_keys(text)
     if keys is None or "extends" in keys:
         return None
-    new = _appended(text, _EXTENDS_LINES)
+    new = appended(text, _EXTENDS_LINES)
     try:
         old_data, new_data = yaml.safe_load(text) or {}, yaml.safe_load(new)
     except yaml.YAMLError:
@@ -227,8 +221,6 @@ class GitHooksPiece:
         return text is not None and (_extends_ours(main or "", text) or _runs(text, "doc-impact"))
 
     def plan(self, setup: Setup) -> Sequence[Change]:
-        from stack_intel.repo_wiring import Change
-
         assert setup.launcher is not None
         ours = Change(LEFTHOOK_REL, hooks_text(setup.launcher))
         main = _main_config(setup)
@@ -390,8 +382,6 @@ class CiPiece:
         return _exists(setup, WORKFLOW_REL) or _other_workflow(setup) is not None
 
     def plan(self, setup: Setup) -> Sequence[Change]:
-        from stack_intel.repo_wiring import Change
-
         assert setup.launcher is not None
         text = setup.text(WORKFLOW_REL)
         if text is None:

@@ -15,16 +15,15 @@ from __future__ import annotations
 
 import io
 import os
-import posixpath
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol
 
 from stack_intel import (
     agent_card,
     agent_files,
+    agent_frontmatter,
     agent_imports,
     config_text,
     doc_sync,
@@ -32,91 +31,19 @@ from stack_intel import (
     markdown_facts,
     repo_shape,
     wiring_git,
+    wiring_json,
 )
 from stack_intel.config import (
     CONFIG_REL,
     DEFAULT_LAUNCHER,
     AgentsConfig,
     AgentTools,
-    Config,
     ConfigError,
     ConfigFile,
     parse_config,
 )
 from stack_intel.doc_regions import MARKER_PREFIX
-from stack_intel.file_reads import read_regular_file
-from stack_intel.launcher import Launcher
-from stack_intel.repo_files import RepoFiles
-
-
-class Stop(Exception):
-    """A piece refuses this run: ``init`` prints the message, writes nothing more and exits 2. Raised from
-    ``applies``, ``plan`` or ``finish``."""
-
-
-@dataclass(frozen=True)
-class Change:
-    """The whole new text of ``rel``; ``what`` names the change in the summary (``routing block``)."""
-
-    rel: str
-    text: str
-    what: str = ""
-
-
-@dataclass
-class Setup:
-    """The repository as this run leaves it. ``config``: the config the run ends with (the existing one, or the
-    proposal; None when there is neither). ``first_run``: ``init`` had not recorded setting the repository up.
-    ``pending``: the texts planned so far, by path. ``notes`` and ``next_steps``: lines a piece adds while
-    planning, printed in the summary (a step may span lines). ``launcher``: the proved launcher the lines this
-    run writes use, None when it writes none, with ``no_launcher`` the reason. ``init`` sets both before
-    any piece is planned, and only when one may be, so ``present`` must not read them. ``pieces``: the names
-    of the pieces this run sets up or brings up to date, set before any is planned."""
-
-    root: Path
-    files: RepoFiles
-    config: Config | None
-    first_run: bool
-    pending: dict[str, Change] = field(default_factory=dict)
-    notes: list[str] = field(default_factory=list)
-    next_steps: list[str] = field(default_factory=list)
-    launcher: Launcher | None = None
-    no_launcher: str = ""
-    pieces: frozenset[str] = frozenset()
-
-    def text(self, rel: str) -> str | None:
-        """What ``rel`` holds once the planned changes are written: the planned text, else the file's own
-        (None when it does not exist or is not UTF-8). A byte-order mark stays, as ``\ufeff``."""
-        if rel in self.pending:
-            return self.pending[rel].text
-        try:
-            return read_regular_file(self.root / rel, self.root).decode("utf-8")
-        except OSError, UnicodeDecodeError:
-            return None
-
-
-class Piece(Protocol):
-    name: str
-    # Whether the files the piece writes start stack-intel (``mcp``, ``hooks``, ``git-hooks``, ``ci``): such a
-    # piece is planned only with a ``Setup.launcher``, and skipped with ``Setup.no_launcher`` otherwise.
-    launched: bool
-
-    def applies(self, setup: Setup) -> str | None:
-        """None when the piece applies to this repository; otherwise the reason it does not, printed."""
-        ...
-
-    def present(self, setup: Setup) -> bool:
-        """Whether the repository already has this piece, in any form."""
-        ...
-
-    def plan(self, setup: Setup) -> Sequence[Change]:
-        """The changes that set the piece up or bring it up to date; none when it is current."""
-        ...
-
-    def finish(self, setup: Setup) -> Sequence[str]:
-        """Run after the writes (not on a dry run); the summary lines of what it did."""
-        ...
-
+from stack_intel.wiring_plan import Change, Piece, Setup, Stop, appended
 
 AGENTS_REL = "AGENTS.md"
 # The committed files Claude Code loads at the root; ``CLAUDE.local.md`` is one person's and never touched.
@@ -127,19 +54,6 @@ _MARKERS = tuple(f"<!-- {MARKER_PREFIX}{verb} {agent_card.ROUTING_KIND} -->" for
 _AGENTS_HEADER = re.compile(r"[ \t]*\[[ \t]*agents[ \t]*\][ \t]*(?:#.*)?")
 _TABLE_HEADER = re.compile(r"[ \t]*\[")
 _KEY_LINE = re.compile(r"[ \t]*([\w-]+)[ \t]*=")
-
-
-def _appended(text: str | None, lines: Sequence[str]) -> str:
-    """``text`` with ``lines`` added after a blank line, each ended as the text's own lines are; the
-    byte-order mark and every byte before the addition are kept."""
-    bom = "\ufeff" if text is not None and text.startswith("\ufeff") else ""
-    body = (text or "").removeprefix("\ufeff")
-    end = "\r\n" if body.partition("\n")[0].endswith("\r") and "\n" in body else "\n"
-    if body and not body.endswith("\n"):
-        body += end
-    if body.strip() and not body.endswith(end + end):
-        body += end
-    return bom + body + "".join(line + end for line in lines)
 
 
 def _has_region(rel: str, text: str) -> bool:
@@ -203,8 +117,10 @@ def _block_files(setup: Setup) -> list[str]:
 
 
 def _claude_has_block(setup: Setup, claude: Sequence[str]) -> bool:
-    """Whether a file Claude Code loads already holds the block: a Claude file, a rule under ``.claude/rules/``,
-    a nested ``CLAUDE.md`` or ``AGENTS.md``, or a file a Claude file imports."""
+    """Whether a file Claude Code loads at the start of a session at the root already holds the block: a Claude
+    file, a file a Claude file imports, or a rule under ``.claude/rules/`` without ``paths``. A nested
+    ``CLAUDE.md`` loads only once Claude reads a file below it, a rule with ``paths`` only once it reads a file
+    they match, and a nested ``AGENTS.md`` never, so none of them serves a session at the root."""
     imported = {
         target
         for rel in claude
@@ -212,10 +128,22 @@ def _claude_has_block(setup: Setup, claude: Sequence[str]) -> bool:
         for target in agent_imports.claude_imports(rel, text)
     }
     for rel in _region_files(setup):
-        nested = "/" in rel and posixpath.basename(rel) in ("CLAUDE.md", AGENTS_REL) and rel not in CLAUDE_FILES
-        if nested or rel in claude or rel.startswith(f"{agent_files.RULES_DIR}/") or rel in imported:
+        if rel in claude or rel in imported:
             return True
+        if rel.startswith(f"{agent_files.RULES_DIR}/") and (text := setup.text(rel)) is not None:
+            if _loaded_always(text):
+                return True
     return False
+
+
+def _loaded_always(rule: str) -> bool:
+    """Whether Claude Code loads a ``.claude/rules`` file into every session: it has no frontmatter, or
+    frontmatter that parses without a ``paths`` key. Frontmatter that does not parse counts as scoped, so a
+    block it may not load gets a copy where it is loaded."""
+    read = agent_frontmatter.parse_frontmatter(rule.removeprefix("\ufeff"), claude=True)
+    if not read.present:
+        return True
+    return read.error is None and read.meta is not None and "paths" not in read.meta.keys
 
 
 def _not_seen(setup: Setup, rel: str) -> str:
@@ -256,7 +184,7 @@ def _agents_marked(setup: Setup) -> list[Change]:
         if text is not None and _has_region(rel, text):
             _check_regions(rel, text)
             continue
-        new = _appended(text, _MARKERS) if text is not None else _NEW_AGENTS + "".join(f"{m}\n" for m in _MARKERS)
+        new = appended(text, _MARKERS) if text is not None else _NEW_AGENTS + "".join(f"{m}\n" for m in _MARKERS)
         _check_regions(rel, new)
         if not _has_region(rel, new):
             raise Stop(
@@ -315,7 +243,7 @@ def _before_comments(text: str, table: str) -> str:
     while cut and (not lines[cut - 1].strip() or lines[cut - 1].lstrip().startswith("#")):
         cut -= 1
     head, tail = "".join(lines[:cut]), "".join(lines[cut:])
-    return _appended(head, table.splitlines()) + ("\n" + tail.lstrip("\n") if tail.strip() else "")
+    return appended(head, table.splitlines()) + ("\n" + tail.lstrip("\n") if tail.strip() else "")
 
 
 def _agents_config(setup: Setup) -> list[Change]:
@@ -342,7 +270,7 @@ def _agents_config(setup: Setup) -> list[Change]:
             return [Change(CONFIG_REL, table)]
         if not os.path.lexists(setup.root / CONFIG_REL):
             return [Change(CONFIG_REL, _before_comments(text, table))]
-        return [Change(CONFIG_REL, _appended(text, table.splitlines()), "[agents]")]
+        return [Change(CONFIG_REL, appended(text, table.splitlines()), "[agents]")]
     if setup.launcher is None:
         return []
     if launcher.parse(agents.launcher) is None:
@@ -410,7 +338,13 @@ def _written(line: str, new: set[str]) -> str:
     return f"{'created' if rel in new else 'updated':<14}{rel}{f' ({what})' if what else ''}"
 
 
-PIECES: tuple[Piece, ...] = (AgentsPiece(), wiring_git.GitHooksPiece(), wiring_git.CiPiece())
+PIECES: tuple[Piece, ...] = (
+    AgentsPiece(),
+    wiring_json.McpPiece(),
+    wiring_json.HooksPiece(),
+    wiring_git.GitHooksPiece(),
+    wiring_git.CiPiece(),
+)
 
 
 def recorded_version(root: Path) -> str | None:

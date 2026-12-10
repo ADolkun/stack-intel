@@ -77,6 +77,9 @@ def test_a_config_is_rendered_with_only_what_was_decided() -> None:
     )
 
 
+REAL_PIECES = repo_wiring.PIECES
+
+
 @pytest.fixture
 def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     hermetic_git(monkeypatch, tmp_path / "home")
@@ -85,6 +88,8 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(launcher, "running_version", lambda: "1.0.0")
     monkeypatch.setattr(launcher, "release_problem", lambda dist: None)
     monkeypatch.setattr(launcher, "prove", lambda value: None)
+    # The core's behaviour, with the one piece that is not launched; the others have tests of their own.
+    monkeypatch.setattr(repo_wiring, "PIECES", (repo_wiring.AgentsPiece(),))
     return tmp_path
 
 
@@ -96,7 +101,6 @@ def config_of(repo: Path) -> str:
     return (repo / CONFIG_REL).read_text(encoding="utf-8")
 
 
-EVERY_PIECE = ",".join(piece.name for piece in repo_wiring.PIECES)
 # What the agents piece adds to every config init creates.
 AGENTS_TABLE = '\n[agents]\nlauncher = "uvx \'stack-intel[locked]@1.0.0\'"\ntools = "cli"\n'
 
@@ -142,7 +146,7 @@ def test_a_repository_without_markdown_gets_only_the_agents_piece(
 def test_without_markdown_or_pieces_nothing_is_written(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo = no_markdown(isolated / "repo")
     before = snapshot(repo)
-    assert init(repo, "--yes", "--skip", EVERY_PIECE) == 0
+    assert init(repo, "--yes", "--skip", "agents") == 0
     assert snapshot(repo) == before
     assert "Nothing to write." in capsys.readouterr().out
 
@@ -164,7 +168,7 @@ def test_an_existing_config_is_kept_and_what_it_lacks_is_noted(
 ) -> None:
     repo = scratch_repo(isolated / "repo", {"README.md": "# Shop\n", CONFIG_REL: "[agents]\nstrict = true\n"})
     before = snapshot(repo)
-    assert init(repo, "--yes", "--skip", EVERY_PIECE) == 0
+    assert init(repo, "--yes", "--skip", "agents") == 0
     assert snapshot(repo) == {**before, launcher.RECORD_REL: launcher.record_text("1.0.0").encode()}
     out = capsys.readouterr().out
     assert 'it has no [docs]; this was detected:\n    [docs]\n    scope = ["README.md"]\n' in out
@@ -235,9 +239,26 @@ def test_outside_a_git_work_tree_init_stops(isolated: Path, capsys: pytest.Captu
 
 def test_an_unknown_piece_is_refused(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo = readme_only(isolated / "repo")
-    assert init(repo, "--yes", "--skip", "nope") == 2
-    names = ", ".join(piece.name for piece in repo_wiring.PIECES)
-    assert capsys.readouterr().err == f"stack-intel init: unknown piece 'nope' (pieces: {names})\n"
+    assert init(repo, "--yes", "--skip", "ci") == 2
+    assert capsys.readouterr().err == "stack-intel init: unknown piece 'ci' (pieces: agents)\n"
+
+
+def test_a_dry_run_with_every_real_piece_plans_them_and_writes_nothing(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The one run here with the real pieces, not the fixture's agents piece alone."""
+    monkeypatch.setattr(repo_wiring, "PIECES", REAL_PIECES)
+    repo = readme_only(isolated / "repo")
+    before = snapshot(repo)
+    assert init(repo, "--dry-run", "--yes") == 0
+    out = capsys.readouterr().out
+    assert snapshot(repo) == before
+    assert "  would create  .mcp.json (stack-intel server)\n" in out
+    assert "  would create  .claude/settings.json (4 hooks)\n" in out
+    assert "  would create  .stack-intel/lefthook.yml\n  would create  lefthook.yml\n" in out
+    assert "  ci: not a GitHub repository" in out
+    assert init(repo, "--yes", "--skip", "bogus") == 2
+    assert "(pieces: agents, mcp, hooks, git-hooks, ci)" in capsys.readouterr().err
 
 
 # ── Ambiguities: a detector that leaves a table out with candidates ─────
@@ -309,7 +330,7 @@ def test_candidates_are_printed_when_nothing_is_proven(
     monkeypatch.setattr(repo_shape, "DETECTORS", (_two_scopes,))
     repo = scratch_repo(isolated / "repo", {"README.md": "# Shop\n"})
     before = snapshot(repo)
-    assert init(repo, "--yes", "--skip", EVERY_PIECE) == 0
+    assert init(repo, "--yes", "--skip", "agents") == 0
     assert snapshot(repo) == before
     out = capsys.readouterr().out
     assert 'candidate 2:\n           [docs]\n           scope = ["notes/**/*.md"]\n' in out

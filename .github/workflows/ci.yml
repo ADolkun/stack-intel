@@ -219,3 +219,10 @@ jobs:
       - uses: $/.github/actions/wheel-smoke
         with:
           wheel: dist/*.whl
+
+      # The lines init writes for Claude Code's hooks and the MCP server, through sh with real uv, against
+      # this wheel: cold, warm, offline after a newer resolve, and with a locked set that cannot install.
+      - name: Test the launch lines with the wheel
+        env:
+          STACK_INTEL_TEST_WHEEL_DIR: dist
+        run: uv run --locked pytest tests/test_launch_lines.py
