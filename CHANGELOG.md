@@ -13,6 +13,11 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
   - a name whose span links to a section that uses it only in code blocks labelled, by a one-word first-line comment, with a repository the page links to (`// zx` beside `[zx](https://github.com/google/zx)`), in a repository with a remote whose own names (remotes, checkout directory, package names, Go module path) the label is not;
   - a `./x` or `../x` path that a JavaScript import in its sentence (`import`, `export … from`, `require`, `import()`) names, since a relative specifier is read from the importing module (`./Component.jsx` with `import './Component'`);
   - a path protoc would write beside a tracked `.proto` of the same name (`api/hello.pb.go` for `api/hello.proto`), in a repository that commits no protoc output in that language and whose history never had the path (where git history is complete; in a shallow clone such a deleted stub is `not_checked`).
+- Paths and commands in a tool's manual that belong to the reader's project are no longer findings; each moves a would-be `missing` to `not_checked`, no `ok` changes and no check fails where it passed before ([paths in the reader's project](docs/docs-check.md)):
+  - a path of two segments or more that the repository neither has nor ever had, and that a tracked code file spells as a whole path, comments included (`.config/mise/` where the Rust code reads `"$HOME/.config/mise"`);
+  - a path the repository never had that a code block of the same doc is titled with (`python [mise-tasks/print_peps.py]`);
+  - a command that a quoted string on a config-example line of the same doc runs (`run = "npm run build"` in a `toml` block that no tracked file holds).
+  Paths the docs check still cannot tell from stale ones, such as a build output of the doc's own example, stay findings; `docs/docs-check.md` gives the `[[docs.ignore]]` entry for them.
 
 ## 0.3.0rc4 - 2026-12-09
 

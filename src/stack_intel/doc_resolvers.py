@@ -1024,6 +1024,14 @@ class PathResolver:
             for path in self._written(draft, token)
         )
 
+    def never_here(self, draft: Draft) -> str | None:
+        """The path as written, without a leading ``./``, a trailing ``/`` or a line, ref or node-id
+        suffix, when it is not and never was a file or directory of this repository (``_belongs_here``)."""
+        parsed = split_path_token(draft.text, self.ctx.extensions, self.ctx.file_names)
+        if parsed is None or self._belongs_here(draft, draft.text):
+            return None
+        return parsed.path.rstrip("/") or None
+
     def _removed_here(self, draft: Draft, token: str) -> bool:
         """History deleted the path as written, at a place it was looked for, or, for a path found
         by its tail, at a path ending with it."""

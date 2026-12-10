@@ -15,7 +15,7 @@ import pytest
 from doc_config import doc_config
 from fixture_repo import hermetic_git
 
-from stack_intel import doc_resolvers, git_history
+from stack_intel import doc_refs, doc_resolvers, git_history
 from stack_intel.doc_context import span_doubt
 from stack_intel.doc_refs import DocIndex
 from stack_intel.doc_resolvers import PathHistory
@@ -169,6 +169,121 @@ def test_a_path_named_after_the_tool_fails_without_a_remote_or_once_tracked(
         removed=[".config/widget.toml"],
     )
     assert found[".config/widget.toml"] == "missing"
+
+
+# ── A path the repository's code names ───────────────────────────────────
+
+# `.config/` is tracked, so a path under it the code reads is not one git never had under a directory it never had.
+CODE_FILES = {".config/lint.toml": "x = 1\n", "src/main.rs": "fn main() {}\n"}
+CODE_DOC = "The tool reads `.config/tool.toml`.\n"
+
+
+@pytest.mark.parametrize(
+    ("rel", "text"),
+    [
+        ("src/cfg.rs", 'const CONFIG: &str = ".config/tool.toml";\n'),
+        ("src/cfg.rs", 'let path = format!("{}/.config/tool.toml", home);\n'),
+        ("src/cfg.rs", "// The user's ./.config/tool.toml overrides it.\n"),
+        ("scripts/install.sh", 'cat "$HOME/.config/tool.toml"\n'),
+        ("registry/tool.toml", 'path = ".config/tool.toml"\n'),
+        ("schema/tool.json", '{"files": [".config/tool.toml/"]}\n'),
+    ],
+)
+def test_a_path_the_repository_code_names_is_not_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rel: str, text: str
+) -> None:
+    root = checkout(tmp_path, monkeypatch, {**CODE_FILES, rel: text, "docs/a.md": CODE_DOC})
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    [ref] = [ref for ref in report.docs["docs/a.md"].references if ref.kind == "path"]
+    assert (ref.status, ref.detail) == (
+        "not_checked",
+        f"the repository's code names it ({rel}): a place the program reads or writes, not a file of this repository",
+    )
+
+
+def test_a_glob_and_a_relative_path_the_code_names_are_not_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {**CODE_FILES, "src/tasks.rs": 'const SOURCES: &str = "src/**/*.ts";\nlet up = "../services";\n'}
+    markdown = "Sources default to `src/**/*.ts`; start `../services` first.\n"
+    assert path_status(tmp_path, monkeypatch, markdown, files) == {
+        "src/**/*.ts": "not_checked",
+        "../services": "not_checked",
+    }
+
+
+@pytest.mark.parametrize(
+    "spelled",
+    [
+        {},
+        {"src/cfg.rs": 'const BACKUP: &str = ".config/tool.toml.bak";\n'},
+        {"src/cfg.rs": 'const OTHER: &str = ".config/tool.tomlx";\n'},
+        {"src/cfg.rs": 'const OTHER: &str = "my.config/tool.toml";\n'},
+        {"src/cfg.rs": 'const OTHER: &str = "x-.config/tool.toml";\n'},
+        # Only the docs check's own config, a Markdown file, or a file git does not track spells it.
+        {".stack-intel/config.toml": '[[docs.ignore]]\ntext = ".config/tool.toml"\n'},
+        {"docs/b.md": "`.config/tool.toml`\n"},
+    ],
+)
+def test_a_path_no_tracked_code_file_spells_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelled: Mapping[str, str]
+) -> None:
+    root = checkout(tmp_path, monkeypatch, {**CODE_FILES, **spelled, "docs/a.md": CODE_DOC})
+    assert paths(root) == {".config/tool.toml": "missing"}
+
+
+@pytest.mark.parametrize("ignored", [False, True])
+def test_an_untracked_code_file_naming_the_path_keeps_it_failing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ignored: bool
+) -> None:
+    files = {**CODE_FILES, "docs/a.md": CODE_DOC, **({".gitignore": "/local.rs\n"} if ignored else {})}
+    root = checkout(tmp_path, monkeypatch, files)
+    (root / "local.rs").write_text('const CONFIG: &str = ".config/tool.toml";\n', encoding="utf-8")
+    assert paths(root) == {".config/tool.toml": "missing"}
+
+
+def test_a_path_the_code_names_that_history_deleted_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {**CODE_FILES, "src/cfg.rs": 'const CONFIG: &str = ".config/tool.toml";\n'}
+    assert path_status(tmp_path, monkeypatch, CODE_DOC, files, removed=[".config/tool.toml"]) == {
+        ".config/tool.toml": "missing"
+    }
+
+
+def test_a_one_segment_path_the_code_names_still_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    files = {**CODE_FILES, "src/cfg.rs": 'const LIB: &str = "lib/";\n'}
+    assert path_status(tmp_path, monkeypatch, "Put it under `./lib/`.\n", files) == {"./lib/": "missing"}
+
+
+# ── The doc's own example file ───────────────────────────────────────────
+
+TITLED_FILES = {"tasks/other.py": ""}
+TITLED_DOC = "```python [{title}]\nprint(1)\n```\n\nThen run `tasks/x.py`.\n"
+
+
+@pytest.mark.parametrize("title", ["tasks/x.py", "./tasks/x.py", "/tasks/x.py"])
+def test_a_path_a_block_of_the_doc_is_titled_with_is_not_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, title: str
+) -> None:
+    root = checkout(tmp_path, monkeypatch, {**TITLED_FILES, "docs/a.md": TITLED_DOC.format(title=title)})
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    [ref] = [ref for ref in report.docs["docs/a.md"].references if ref.kind == "path"]
+    assert (ref.status, ref.detail) == (
+        "not_checked",
+        "the doc shows it in a block titled with it, an example file the repository never had",
+    )
+
+
+def test_a_path_a_block_is_titled_with_stays_failing_when_history_had_it_or_the_title_differs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = TITLED_DOC.format(title="tasks/x.py")
+    assert path_status(tmp_path, monkeypatch, markdown, TITLED_FILES, removed=["tasks/x.py"]) == {
+        "tasks/x.py": "missing"
+    }
+    other = TITLED_DOC.format(title="tasks/y.py")
+    assert path_status(tmp_path / "other", monkeypatch, other, TITLED_FILES) == {"tasks/x.py": "missing"}
 
 
 # ── Config and recipe fences ─────────────────────────────────────────────
@@ -501,6 +616,26 @@ def test_the_history_answers_each_path_without_reading_all_of_it() -> None:
     assert history.had("pkg3/mod3") and history.ended("mod3/file3.py") and history.matched("pkg3/mod3/*.py")
     assert not history.had("mod3") and not history.ended("od3/file3.py")
     scaling_check.assert_scales_linearly(_history_and_questions, _ask, 4000)
+
+
+def _code_and_paths(n: int) -> tuple[list[tuple[str, str]], list[str]]:
+    """``n`` files, each with near misses of every one of 20 paths, and the paths: no file spells one."""
+    paths = [f".config/tool{i}/conf.toml" for i in range(20)]
+    text = "".join(f'"{path}.bak" "x{path}" ' for path in paths)
+    return [(f"src/f{i}.rs", text) for i in range(n)], paths
+
+
+@pytest.mark.scaling
+def test_the_code_spelling_costs_the_paths_times_the_code_read() -> None:
+    import scaling_check
+
+    files, paths = _code_and_paths(2)
+    assert doc_refs.first_spellings(files, paths) == {}
+    assert doc_refs.first_spellings([*files, ("src/z.rs", f'"{paths[3]}"')], paths) == {paths[3]: "src/z.rs"}
+    scaling_check.assert_scales_linearly(_code_and_paths, lambda made: doc_refs.first_spellings(*made), 400)
+    scaling_check.assert_scales_linearly(
+        lambda n: [("src/f.rs", 'x"a/b.c" ' * n)], lambda files: doc_refs.first_spellings(files, ["a/b"]), 20_000
+    )
 
 
 # ── Review repros: each was a finding origin/main never gives, or a lost true finding ──

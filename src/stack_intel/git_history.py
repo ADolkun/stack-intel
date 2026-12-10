@@ -1058,16 +1058,17 @@ def tree_files(
 
 
 def files_holding(
-    repo_root: Path, rev: str, needles: Sequence[str], *, budget: Budget | None = None
+    repo_root: Path, rev: str | None, needles: Sequence[str], *, budget: Budget | None = None
 ) -> set[str] | None:
-    """The text files of ``rev`` that hold one of ``needles`` as a literal, None when git grep cannot say."""
+    """The text files of ``rev`` (None: the work tree's tracked files) that hold one of ``needles`` as a
+    literal, None when git grep cannot say."""
     found: set[str] = set()
-    prefix = f"{rev}:"
+    prefix = f"{rev}:" if rev is not None else ""
     for start in range(0, len(needles), _GREP_NEEDLES):
         argv = ["grep", "-l", "-z", "-F", "-I"]
         for needle in needles[start : start + _GREP_NEEDLES]:
             argv += ["-e", needle]
-        code, out = git_bytes(repo_root, *argv, rev, budget=budget)
+        code, out = git_bytes(repo_root, *argv, *([rev] if rev is not None else []), budget=budget)
         if code not in (0, 1):
             return None
         found.update(path.removeprefix(prefix) for path in _split_paths(out))
