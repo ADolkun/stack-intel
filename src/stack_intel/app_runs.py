@@ -1,18 +1,22 @@
 """Where a repository runs an ASGI app, read from syntax only.
 
 A reference is a server command (``uvicorn``, ``gunicorn``, ``hypercorn``, ``granian``, ``daphne``), a
-``fastapi run|dev`` command, a ``uvicorn.run(...)`` or ``uvicorn.Config(...)`` call, or a ``pyproject.toml``
-entry. Commands are read where they run: Dockerfile ``RUN`` instructions and the ``ENTRYPOINT`` and ``CMD``
-of each stage taken together, Procfile process lines, compose ``command`` and ``entrypoint``, Makefile and
-justfile recipe lines, shell scripts, and ``package.json`` scripts. Comments, docstrings, Markdown and CI
-workflows never count, nor do files under examples, docs, benchmarks, vendored code, tests or submodules.
+``fastapi run|dev`` command, a ``uvicorn.run(...)``, ``uvicorn.Config(...)`` or hypercorn ``serve(...)`` call,
+or a ``pyproject.toml`` entry. Commands are parsed where they run: Dockerfile ``RUN`` instructions and the
+``ENTRYPOINT`` and ``CMD`` of each stage taken together, Procfile process lines, compose ``command`` and
+``entrypoint``, Makefile and justfile recipe lines, shell scripts, and ``package.json`` scripts.
 
-Each reference keeps the repository directory its spec is resolved from: the file's own, moved by a ``cd``
-(``cd "$(dirname "$0")"`` included), a ``--app-dir`` or ``--chdir`` option, a compose build context, or the
-directory a Dockerfile ``WORKDIR`` holds by its ``COPY`` instructions. When that directory cannot be told
-(a ``cd`` to a variable, ``PYTHONPATH``, a compose ``working_dir``, a ``WORKDIR`` no ``COPY`` places) or the
-command names no app (``gunicorn -c conf.py``), the reference is still kept, with ``anchor`` None or an
-empty ``spec``: it runs something, and nobody can say it is not another app.
+Each parsed reference keeps the repository directory its spec is resolved from: the file's own, moved by a
+``cd`` (``cd "$(dirname "$0")"`` included), a ``--app-dir`` or ``--chdir`` option, or the directory a
+Dockerfile ``WORKDIR`` holds by its ``COPY`` instructions (a compose service's through its build). When that
+directory cannot be told (a ``cd`` to a variable, ``PYTHONPATH``, a compose ``working_dir``, a ``WORKDIR`` no
+``COPY`` places, a shell script that does not move to its own directory) or the command names no app
+(``gunicorn -c conf.py``), the reference is still kept, with ``anchor`` None or an empty ``spec``.
+
+Every other tracked text file that is not prose is scanned for a server command line by line (``mention``):
+CI workflows, ``render.yaml``, ``fly.toml``, manifests, units, argv lists in code. A mention, a reference
+in a test, an example, docs or a CI workflow, and a source that cannot be parsed but names a server
+(``unreadable``) may only contradict an app, never prove one (``evidence`` False).
 """
 
 from __future__ import annotations
@@ -23,8 +27,8 @@ import posixpath
 import re
 import shlex
 import tomllib
-from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
@@ -37,7 +41,9 @@ from stack_intel.file_reads import read_regular_file
 # ``fastapi run`` with no path, which serves the ``[tool.fastapi] entrypoint`` of the directory it runs in;
 # code: ``uvicorn.run("module:attribute")``; object: ``uvicorn.run(name)`` given an object of its module;
 # project: ``[tool.fastapi] entrypoint``; script: a ``[project.scripts]`` console script (a function to call).
-type Kind = Literal["command", "fastapi-default", "code", "object", "project", "script"]
+# mention: a server command found by the line scan, not parsed where it runs; unreadable: a run source that
+# names a server but does not parse.
+type Kind = Literal["command", "fastapi-default", "code", "object", "project", "script", "mention", "unreadable"]
 
 NOT_RUN_DIRS = frozenset(
     {"examples", "example", "samples", "sample", "demo", "demos", "docs", "doc", "benchmarks", "benchmark"}
@@ -49,6 +55,30 @@ _DIR_OPTIONS = frozenset({"--app-dir", "--chdir"})
 _SEPARATORS = frozenset({"&&", "||", ";", "|", "&", "(", ")"})
 _SPEC = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_]\w*")
 _ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)=(.*)", re.DOTALL)
+_SERVER_WORD = r"(?:uvicorn|gunicorn|hypercorn|granian|daphne)"
+_NAMES_A_SERVER = re.compile(rf"\b(?:{_SERVER_WORD}|fastapi)\b")
+# A server run as a shell command, not imported, installed or written about: ``uvicorn main:app``,
+# ``.venv/bin/gunicorn -c conf.py``, ``python -m uvicorn "$APP"``, ``hypercorn src/app.py``; ``fastapi run|dev``.
+_SHELL_SERVER = re.compile(
+    rf"(?<![\w.\-]){_SERVER_WORD}"
+    r"(?=\s+(?:-|\$|[\"'{]|[A-Za-z_][\w.]*:[A-Za-z_]|[\w./-]+\.py\b|[\w.-]*/))"
+    r"|(?<![\w.\-])fastapi\s+(?:run|dev)\b"
+)
+_NOT_RUN_BEFORE = re.compile(
+    r"(?:\b(?:import|from)\s+$)|\b(?:pip3?|uv|poetry|pipx|conda|mamba|pdm|hatch|rye|apk|apt(?:-get)?|brew|npm|yarn|"
+    r"pnpm)\b.*\b(?:install|add|remove|uninstall|show|freeze|lock)\b"
+)
+# An argv list: the server's name quoted, then an option or an app spec (a dependency list names packages).
+_ARGV_SERVER = re.compile(
+    rf"[\"']{_SERVER_WORD}[\"']\s*,\s*[\"'](?:-|[A-Za-z_][\w.]*:[A-Za-z_])|[\"']fastapi[\"']\s*,\s*[\"'](?:run|dev)[\"']"
+)
+_YAML_ITEM = re.compile(r"^(\s*)-\s+[\"']?([^\s\"']+)[\"']?\s*$")
+_SPEC_TOKEN = re.compile(r"(?<![\w.:/@$-])([A-Za-z_][\w.]*):([A-Za-z_]\w*)(?![\w.:/@(-])")
+_PY_PATH = re.compile(r"(?<![\w./-])([\w./-]+\.py)\b")
+_PROSE = (".md", ".mdx", ".markdown", ".rst", ".txt", ".adoc", ".org", ".ipynb", ".html", ".htm", ".svg")
+_LOCKS = frozenset({"uv.lock", "poetry.lock", "pdm.lock", "pipfile.lock", "package-lock.json", "yarn.lock"})
+_COMMENT = ("#", "//", "--", ";", "<!--", "rem ")
+_SCAN_LIMIT = 2_000_000
 _COMPOSE = re.compile(r"(?:docker-)?compose(?:[.-][\w.-]+)?\.ya?ml")
 # ``$(dirname "$0")``, ``$(dirname "${BASH_SOURCE[0]}")``, and ``$(cd "$(dirname ...)" && pwd)`` around it: the
 # directory of the script itself, written as _HERE before the line is split into words.
@@ -72,6 +102,8 @@ class RunRef:
     attribute: str
     path: bool = False
     kind: Kind = "command"
+    lines: tuple[int, ...] = ()  # the lines of ``file`` it was read from
+    evidence: bool = True  # whether it may prove an app, not only contradict one
 
 
 def _join(base: str | None, rel: str) -> str | None:
@@ -144,6 +176,9 @@ def segment_refs(words: Sequence[str], anchor: str | None, where: str, file: str
             anchor = None
         words = words[1:]
     names = [posixpath.basename(word) for word in words]
+    at = next((index for index, name in enumerate(names) if name in _SERVERS or name == "fastapi"), None)
+    if at is not None and _NOT_RUN_BEFORE.search(" ".join(words[:at])):
+        return  # installs the server, does not run it
     if names and names[0] in _SHELLS and "-c" in words[1:]:
         at = words.index("-c")
         if at + 1 < len(words):
@@ -183,24 +218,28 @@ def segment_refs(words: Sequence[str], anchor: str | None, where: str, file: str
 # ── Readers, one per file kind ───────────────────────────────────────────
 
 
-def _logical_lines(text: str, comment: str = "#") -> Iterator[tuple[int, str]]:
-    """Lines joined over a trailing backslash; comment lines and blank lines dropped."""
+def _logical_lines(text: str, comment: tuple[str, ...] = ("#",)) -> Iterator[tuple[tuple[int, ...], str]]:
+    """Lines joined over a trailing backslash, each with the lines it spans; comment and blank lines dropped."""
     pending: list[str] = []
-    start = 0
+    numbers: list[int] = []
     for number, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
-        if stripped.startswith(comment) or (not stripped and not pending):
+        if stripped.lower().startswith(comment) or (not stripped and not pending):
             continue
-        if not pending:
-            start = number
+        numbers.append(number)
         if stripped.endswith("\\"):
             pending.append(stripped[:-1])
             continue
         pending.append(stripped)
-        yield start, " ".join(pending)
-        pending = []
+        yield tuple(numbers), " ".join(pending)
+        pending, numbers = [], []
     if pending:
-        yield start, " ".join(pending)
+        yield tuple(numbers), " ".join(pending)
+
+
+def _at(refs: Iterable[RunRef], lines: tuple[int, ...]) -> Iterator[RunRef]:
+    for ref in refs:
+        yield replace(ref, lines=lines)
 
 
 class _Image:
@@ -211,8 +250,8 @@ class _Image:
         self.contexts = list(dict.fromkeys(contexts))
         self.name = name
         self.workdir = "/"
-        self.entry: tuple[int, list[str]] | None = None
-        self.cmd: tuple[int, list[str]] | None = None
+        self.entry: tuple[tuple[int, ...], list[str]] | None = None
+        self.cmd: tuple[tuple[int, ...], list[str]] | None = None
         self.copies: list[tuple[list[str], str, bool]] = []
 
     def _is_dir(self, rel: str) -> bool:
@@ -225,9 +264,11 @@ class _Image:
         if len(args) < 2:
             return
         *sources, dest = args
+        # A destination ending in "/", ".", or naming the WORKDIR itself is a directory the sources go into.
+        into = dest.endswith(("/", "/.")) or dest in (".", "./") or len(sources) > 1
         if not dest.startswith("/"):
             dest = posixpath.join(self.workdir, dest)
-        into = dest.endswith("/") or len(sources) > 1
+        into = into or posixpath.normpath(dest) == posixpath.normpath(self.workdir)
         self.copies.append((sources, posixpath.normpath(dest), into))
 
     def cwd(self) -> str | None:
@@ -298,14 +339,14 @@ def _command(entry: list[str] | None, cmd: list[str] | None) -> list[str] | None
 
 def _stages(
     text: str, contexts: Sequence[str], files: frozenset[str]
-) -> Iterator[tuple[int, list[str] | None, _Image]]:
-    """Each ``RUN`` (line, words, its stage) as it comes, and each finished stage (0, None, the stage)."""
+) -> Iterator[tuple[tuple[int, ...], list[str] | None, _Image]]:
+    """Each ``RUN`` (lines, words, its stage) as it comes, and each finished stage ((), None, the stage)."""
     image = _Image(contexts, files)
     for number, line in _logical_lines(text):
         keyword, _, argument = line.partition(" ")
         keyword, argument = keyword.upper(), argument.strip()
         if keyword == "FROM":
-            yield 0, None, image
+            yield (), None, image
             words = argument.split()
             name = words[2] if len(words) == 3 and words[1].lower() == "as" else None
             image = _Image(contexts, files, name)
@@ -319,18 +360,20 @@ def _stages(
             image.entry = (number, _exec_words(argument))
         elif keyword == "CMD":
             image.cmd = (number, _exec_words(argument))
-    yield 0, None, image
+    yield (), None, image
 
 
 def _dockerfile(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
-    for number, words, image in _stages(text, (posixpath.dirname(rel), ""), repo.files):
+    for lines, words, image in _stages(text, (posixpath.dirname(rel), ""), repo.files):
         if words is not None:
-            yield from segment_refs(words, image.cwd(), f"{rel}:{number}", rel)
+            yield from _at(segment_refs(words, image.cwd(), f"{rel}:{lines[0]}", rel), lines)
             continue
-        line = (image.cmd or image.entry or (0, None))[0]
         command = _command(image.entry[1] if image.entry else None, image.cmd[1] if image.cmd else None)
-        if command is not None:
-            yield from segment_refs(command, image.cwd(), f"{rel}:{line}", rel)
+        if command is None:
+            continue
+        spans = (*(image.entry[0] if image.entry else ()), *(image.cmd[0] if image.cmd else ()))
+        line = (image.cmd or image.entry or ((0,), None))[0][0]
+        yield from _at(segment_refs(command, image.cwd(), f"{rel}:{line}", rel), spans)
 
 
 def _image(repo: _Repo, compose_dir: str, build: object) -> _Image | None:
@@ -347,6 +390,9 @@ def _image(repo: _Repo, compose_dir: str, build: object) -> _Image | None:
     if base is None or text is None:
         return None
     stages = [image for _, words, image in _stages(text, (base,), repo.files) if words is None]
+    stages = stages[1:]  # the first is what comes before any FROM
+    if not stages:
+        return None
     if target is None:
         return stages[-1]
     return next((image for image in stages if image.name == target), None)
@@ -357,7 +403,7 @@ def _procfile(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
     for number, line in enumerate(text.splitlines(), 1):
         name, colon, command = line.partition(":")
         if colon and not name.lstrip().startswith("#") and re.fullmatch(r"[\w-]+", name.strip()):
-            yield from command_refs(command, anchor, f"{rel}:{number}", rel)
+            yield from _at(command_refs(command, anchor, f"{rel}:{number}", rel), (number,))
 
 
 def _recipes(text: str, anchor: str, rel: str, *, make: bool) -> Iterator[RunRef]:
@@ -366,7 +412,7 @@ def _recipes(text: str, anchor: str, rel: str, *, make: bool) -> Iterator[RunRef
             continue
         command = line.strip().lstrip("@-+").strip()
         if command and not command.startswith("#"):
-            yield from command_refs(command, anchor, f"{rel}:{number}", rel)
+            yield from _at(command_refs(command, anchor, f"{rel}:{number}", rel), (number,))
 
 
 def _makefile(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
@@ -380,14 +426,46 @@ def _justfile(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
 def _shell_script(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
     # A script runs in its caller's directory unless it moves to its own.
     shell = _Shell(None, rel)
-    for number, line in _logical_lines(text):
-        yield from shell.refs(line, f"{rel}:{number}")
+    for lines, line in _logical_lines(text):
+        yield from _at(shell.refs(line, f"{rel}:{lines[0]}"), lines)
+
+
+class _Unreadable(Exception):
+    """A run source that names a server but does not parse."""
+
+
+def _parse_failed(text: str) -> Iterator[RunRef]:
+    if _NAMES_A_SERVER.search(text):
+        raise _Unreadable
+    return iter(())
+
+
+def _node_lines(node: yaml.Node) -> tuple[int, ...]:
+    return tuple(range(node.start_mark.line + 1, node.end_mark.line + 2))
+
+
+def _compose_lines(text: str) -> dict[tuple[str, str], tuple[int, ...]]:
+    """The lines of each service's ``command`` and ``entrypoint``, by (service, key)."""
+    root = yaml.compose(text, Loader=yaml.SafeLoader)
+    lines: dict[tuple[str, str], tuple[int, ...]] = {}
+    if not isinstance(root, yaml.MappingNode):
+        return lines
+    for key, value in root.value:
+        if key.value != "services" or not isinstance(value, yaml.MappingNode):
+            continue
+        for name, service in value.value:
+            if isinstance(service, yaml.MappingNode):
+                for field, node in service.value:
+                    lines[(str(name.value), str(field.value))] = _node_lines(node)
+    return lines
 
 
 def _compose(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
     try:
         data = yaml.safe_load(text)
+        lines = _compose_lines(text)
     except Exception:  # noqa: BLE001 - PyYAML raises YAMLError, ValueError, RecursionError
+        yield from _parse_failed(text)
         return
     services = data.get("services") if isinstance(data, dict) else None
     for name, service in services.items() if isinstance(services, dict) else ():
@@ -402,8 +480,9 @@ def _compose(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
         cmd = given["command"] if "command" in service or "entrypoint" in service else None
         command = _command(entry, cmd)
         key = "command" if "command" in service else "entrypoint"
+        span = (*lines.get((str(name), "entrypoint"), ()), *lines.get((str(name), "command"), ()))
         if command is not None:
-            yield from segment_refs(command, base, f"{rel} (services.{name}.{key})", rel)
+            yield from _at(segment_refs(command, base, f"{rel} (services.{name}.{key})", rel), span)
 
 
 def _service_words(value: object) -> list[str] | None:
@@ -420,11 +499,15 @@ def _package_json(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
     try:
         data = json.loads(text)
     except ValueError:
+        yield from _parse_failed(text)
         return
     scripts = data.get("scripts") if isinstance(data, dict) else None
+    numbered = list(enumerate(text.splitlines(), 1))
     for name, command in scripts.items() if isinstance(scripts, dict) else ():
         if isinstance(command, str):
-            yield from command_refs(command, anchor, f"{rel} (scripts.{name})", rel)
+            written = json.dumps(command)
+            span = tuple(number for number, line in numbered if written in line or command in line)
+            yield from _at(command_refs(command, anchor, f"{rel} (scripts.{name})", rel), span)
 
 
 def _pyproject(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
@@ -432,6 +515,7 @@ def _pyproject(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
+        yield from _parse_failed(text)
         return
     tool = data.get("tool")
     fastapi = tool.get("fastapi") if isinstance(tool, dict) else None
@@ -451,15 +535,16 @@ def _pyproject(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
 
 
 def _python(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
-    """``uvicorn.run(...)`` and ``uvicorn.Config(...)`` calls: given ``"module:attribute"``, a name imported
-    from an absolute module (taken as that module's attribute), another name (``object``, a name of this
-    file), or anything else (an empty spec)."""
-    if "uvicorn" not in text:
+    """``uvicorn.run(...)``, ``uvicorn.Config(...)`` and hypercorn ``serve(...)`` calls: given
+    ``"module:attribute"``, a name imported from an absolute module (taken as that module's attribute), another
+    name (``object``, a name of this file), or anything else (an empty spec)."""
+    if "uvicorn" not in text and "hypercorn" not in text:
         return
     anchor = posixpath.dirname(rel)
     try:
         tree = code_paths.parse_python(text, rel)
     except code_paths.PARSE_ERRORS:
+        yield from _parse_failed(text)
         return
     imported = {
         alias.asname or alias.name: (node.module, alias.name)
@@ -467,29 +552,103 @@ def _python(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
         if isinstance(node, ast.ImportFrom) and node.module and not node.level
         for alias in node.names
     }
+    serves = {name for name, (module, attr) in imported.items() if module.startswith("hypercorn") and attr == "serve"}
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        if not (
-            isinstance(func, ast.Attribute)
-            and func.attr in ("run", "Config")
-            and isinstance(func.value, ast.Name)
-            and func.value.id == "uvicorn"
-        ):
+        if not (isinstance(node, ast.Call) and _runs_app(node.func, serves)):
             continue
         where = f"{rel}:{node.lineno}"
+        lines = tuple(range(node.lineno, (node.end_lineno or node.lineno) + 1))
         arg = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "app"), None)
         if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and _SPEC.fullmatch(arg.value):
             module, _, attribute = arg.value.partition(":")
-            yield RunRef(where, rel, anchor, module, attribute, kind="code")
+            yield RunRef(where, rel, anchor, module, attribute, kind="code", lines=lines)
         elif isinstance(arg, ast.Name) and arg.id in imported:
             module, attribute = imported[arg.id]
-            yield RunRef(where, rel, anchor, module, attribute, kind="code")
+            yield RunRef(where, rel, anchor, module, attribute, kind="code", lines=lines)
         elif isinstance(arg, ast.Name):
-            yield RunRef(where, rel, anchor, arg.id, arg.id, kind="object")
+            yield RunRef(where, rel, anchor, arg.id, arg.id, kind="object", lines=lines)
         else:
-            yield RunRef(where, rel, None, "", "", kind="code")
+            yield RunRef(where, rel, None, "", "", kind="code", lines=lines)
+
+
+def _runs_app(func: ast.expr, serves: set[str]) -> bool:
+    if isinstance(func, ast.Name):
+        return func.id in serves
+    if not isinstance(func, ast.Attribute) or not isinstance(func.value, ast.Name):
+        return False
+    owner = func.value.id
+    return (owner == "uvicorn" and func.attr in ("run", "Config")) or (
+        func.attr == "serve" and owner in ("asyncio", "trio") and bool(serves)
+    )
+
+
+# ── The line scan ────────────────────────────────────────────────────────
+
+
+def _region(lines: list[str], index: int, start: int) -> tuple[str, tuple[int, ...]]:
+    """The text a match at ``lines[index][start:]`` runs: through the closing bracket of an argv list, or the
+    line with its backslash continuations."""
+    text, numbers = lines[index][start:], [index + 1]
+    closing = "]" if "[" in lines[index][:start] else ")" if "(" in lines[index][:start] else None
+    while index + 1 < len(lines) and (
+        text.rstrip().endswith("\\") or (closing is not None and closing not in text and len(numbers) < 20)
+    ):
+        index += 1
+        text += "\n" + lines[index]
+        numbers.append(index + 1)
+    if closing is not None and closing in text:
+        text = text[: text.index(closing)]
+    return text, tuple(numbers)
+
+
+def _yaml_items(lines: list[str], index: int, indent: str) -> tuple[str, tuple[int, ...]]:
+    words, numbers = [], []
+    while index < len(lines) and (item := _YAML_ITEM.match(lines[index])) and item[1] == indent:
+        words.append(item[2])
+        numbers.append(index + 1)
+        index += 1
+    return " ".join(words), tuple(numbers)
+
+
+def _mention_refs(region: str, rel: str, lines: tuple[int, ...]) -> Iterator[RunRef]:
+    where = f"{rel}:{lines[0]}"
+    fastapi = re.search(r"\bfastapi\W+(?:run|dev)\b", region)
+    found = False
+    for match in _SPEC_TOKEN.finditer(region):
+        found = True
+        yield RunRef(where, rel, None, match[1], match[2], kind="mention", lines=lines, evidence=False)
+    if fastapi is not None:
+        app = re.search(r"--app\W+(\w+)", region)
+        for match in _PY_PATH.finditer(region[fastapi.end() :]):
+            found = True
+            path = posixpath.normpath(match[1])
+            attribute = app[1] if app else "app"
+            yield RunRef(where, rel, None, path, attribute, path=True, kind="mention", lines=lines, evidence=False)
+    if not found:
+        yield RunRef(where, rel, None, "", "", kind="mention", lines=lines, evidence=False)
+
+
+def _mentions(text: str, rel: str) -> Iterator[RunRef]:
+    """Every server command a line of ``text`` holds, read with no knowledge of the file's format."""
+    lines = text.splitlines()
+    skip_until = 0
+    for index, line in enumerate(lines):
+        if index < skip_until or line.strip().lower().startswith(_COMMENT):
+            continue
+        item = _YAML_ITEM.match(line)
+        if item and posixpath.basename(item[2]) in (*_SERVERS, "fastapi"):
+            region, numbers = _yaml_items(lines, index, item[1])
+            if posixpath.basename(item[2]) != "fastapi" or re.match(r"\S*fastapi (?:run|dev)\b", region):
+                skip_until = index + len(numbers)
+                yield from _mention_refs(region, rel, numbers)
+            continue
+        for pattern in (_ARGV_SERVER, _SHELL_SERVER):
+            match = next((m for m in pattern.finditer(line) if not _NOT_RUN_BEFORE.search(line[: m.start()])), None)
+            if match is not None:
+                region, numbers = _region(lines, index, match.start())
+                skip_until = index + len(numbers)
+                yield from _mention_refs(region, rel, numbers)
+                break
 
 
 def _reader(name: str) -> Reader | None:
@@ -525,23 +684,45 @@ class _Repo:
             return None
 
 
+def _scanned(rel: str) -> bool:
+    name = posixpath.basename(rel).lower()
+    return not name.endswith(_PROSE) and name not in _LOCKS
+
+
 def run_refs(root: Path, files: frozenset[str], submodules: frozenset[str]) -> list[RunRef]:
-    """Every reference in the git-visible ``files`` of the repository at ``root``."""
+    """Every reference in the git-visible ``files`` of the repository at ``root``: what each run source runs,
+    and each server command the line scan finds that no parsed reference covers."""
     repo = _Repo(root, files)
     skipped = tuple(f"{path}/" for path in submodules)
     found: list[RunRef] = []
     for rel in sorted(files):
         parts = rel.split("/")
-        if any(part.lower() in NOT_RUN_DIRS for part in parts[:-1]) or rel.startswith(skipped):
-            continue
-        if code_paths.is_test_path(rel) or rel.startswith(".github/"):
-            continue
         reader = _reader(parts[-1])
-        if reader is None:
+        if rel.startswith(skipped) or (reader is None and not _scanned(rel)):
             continue
-        text = repo.read(rel)
-        if text is not None:
-            found.extend(reader(text, repo, rel))
+        try:
+            raw = read_regular_file(root / rel, root)
+        except OSError:
+            continue
+        if len(raw) > _SCAN_LIMIT or b"\0" in raw[:8192] or not _NAMES_A_SERVER.search(raw.decode("utf-8", "replace")):
+            continue
+        text = raw.decode("utf-8", "replace")
+        aside = (
+            any(part.lower() in NOT_RUN_DIRS for part in parts[:-1])
+            or code_paths.is_test_path(rel)
+            or rel.startswith(".github/")
+        )
+        parsed: list[RunRef] = []
+        if reader is not None:
+            try:
+                parsed = list(reader(text, repo, rel))
+            except _Unreadable:
+                parsed = [RunRef(rel, rel, None, "", "", kind="unreadable", evidence=False)]
+        if aside:
+            parsed = [replace(ref, evidence=False) for ref in parsed]
+        covered = {line for ref in parsed for line in ref.lines}
+        found.extend(parsed)
+        found.extend(ref for ref in _mentions(text, rel) if not covered.intersection(ref.lines))
     return found
 
 

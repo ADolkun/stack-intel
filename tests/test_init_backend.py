@@ -566,6 +566,7 @@ def test_an_app_without_a_sound_run_reference_is_left_out(isolated: Path, files:
 
 
 NOT_THIS_APP = ", which is not shown to be this app"
+STRAY = "a route, include or mount registered on something this app does not serve"
 # The real app is built by a library at src/svc/main.py, so the analysis sees only the fake upstream, which its
 # own Dockerfile runs; each shape runs the real app in a way that leaves the fake one out.
 FAKE_UPSTREAM = {
@@ -611,7 +612,7 @@ RUNS_THE_REAL_APP = {
     ),
     "uvicorn-run-object": (
         {"src/svc/__main__.py": "import uvicorn\nfrom lib import make_app\n\napp = make_app()\nuvicorn.run(app)\n"},
-        "src/svc/__main__.py:5 runs app",
+        "src/svc/__main__.py:5 runs app of src/svc/__main__.py",
     ),
     "shell-c": (
         {"Procfile": "web: sh -c 'cd src && uvicorn svc.main:app'\n"},
@@ -639,8 +640,8 @@ def test_a_server_command_for_another_app_leaves_the_backend_out(
 def test_a_router_with_routes_the_app_does_not_serve_leaves_it_out(isolated: Path) -> None:
     repo = scratch_repo(isolated / "repo", {**FAKE_UPSTREAM, "src/svc/routes.py": ITEMS})
     finding, notes = left_out(repo)
-    assert finding.reason == "an APIRouter( with routes that this app does not serve"
-    assert "APIRouter( with routes outside this app: src/svc/routes.py:3" in notes
+    assert finding.reason == STRAY
+    assert "routes registered outside this app: src/svc/routes.py:6, src/svc/routes.py:11" in notes
 
 
 def test_uvicorn_run_of_its_own_module_by_file_name_is_not_another_app(isolated: Path) -> None:
@@ -700,3 +701,101 @@ def test_a_console_script_is_not_another_app(isolated: Path) -> None:
         repo, {"cli.py": "def main():\n    pass\n", "pyproject.toml": '[project.scripts]\nshop = "cli:main"\n'}
     )
     assert proven(repo) == config(".", "main:app")
+
+
+LIBRARY_APP_WITH_ROUTES = {
+    "src/svc/main.py": 'from lib import make_app\n\napp = make_app()\n\n\n@app.get("/orders")\ndef orders():\n    return []\n'
+}
+
+
+def test_a_route_on_an_app_the_analysis_cannot_see_leaves_the_other_app_out(isolated: Path) -> None:
+    repo = scratch_repo(isolated / "repo", {**FAKE_UPSTREAM, **LIBRARY_APP_WITH_ROUTES})
+    finding, notes = left_out(repo)
+    assert finding.reason == STRAY
+    assert "routes registered outside this app: src/svc/main.py:6" in notes
+
+
+def test_a_router_an_unresolved_include_may_serve_does_not_leave_it_out(isolated: Path) -> None:
+    app = (
+        "from fastapi import FastAPI\n\nfrom plugins import loaded\n\napp = FastAPI()\n\n\n"
+        '@app.get("/ping")\ndef ping():\n    return {}\n\n\n'
+        "for plugin in loaded():\n    app.include_router(plugin.router)\n"
+    )
+    files = {"main.py": app, "plugins/__init__.py": "def loaded():\n    return []\n", "plugins/slack.py": ITEMS}
+    repo = scratch_repo(isolated / "repo", {**files, "Procfile": "web: uvicorn main:app\n"})
+    assert proven(repo) == config(".", "main:app")
+
+
+def test_a_command_from_an_unknown_directory_naming_two_modules_is_not_this_app(isolated: Path) -> None:
+    repo = scratch_repo(
+        isolated / "repo",
+        {**FAKE_UPSTREAM, "src/main.py": "from lib import make_app\n\napp = make_app()\n"},
+    )
+    scratch_repo(repo, {"start.sh": "cd src && uvicorn main:app\n"})
+    finding, _ = left_out(repo)
+    assert finding.reason == f"start.sh:1 runs main:app from a directory init cannot tell{NOT_THIS_APP}"
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [("run.py", "import uvicorn\n\nuvicorn.run(\n"), ("compose.yaml", "services:\n  api:\n    command: [uvicorn\n")],
+    ids=["python", "compose"],
+)
+def test_a_run_source_that_cannot_be_parsed_leaves_the_backend_out(isolated: Path, name: str, text: str) -> None:
+    repo = lone_main(isolated / "repo")
+    scratch_repo(repo, {name: text})
+    finding, _ = left_out(repo)
+    assert finding.reason == f"{name} names a server but cannot be parsed, so what it runs is not shown to be this app"
+
+
+SCANNED_COMMANDS = {
+    "render": ({"render.yaml": "services:\n  - type: web\n    startCommand: uvicorn svc.main:app\n"}, "render.yaml:3"),
+    "fly": (
+        {"fly.toml": '[processes]\napp = "gunicorn -k uvicorn.workers.UvicornWorker svc.main:app"\n'},
+        "fly.toml:2",
+    ),
+    "k8s": (
+        {
+            "deploy/api.yaml": "spec:\n  containers:\n    - name: api\n      args:\n        - uvicorn\n        - svc.main:app\n"
+        },
+        "deploy/api.yaml:5",
+    ),
+    "systemd": ({"deploy/api.service": "[Service]\nExecStart=/usr/bin/uvicorn svc.main:app\n"}, "deploy/api.service:2"),
+    "ci": (
+        {".github/workflows/e2e.yml": "jobs:\n  e2e:\n    steps:\n      - run: uvicorn svc.main:app &\n"},
+        ".github/workflows/e2e.yml:4",
+    ),
+    "subprocess": ({"serve.py": 'import subprocess\n\nsubprocess.run(["uvicorn", "svc.main:app"])\n'}, "serve.py:3"),
+    "test-uvicorn-run": (
+        {"tests/test_live.py": 'import uvicorn\n\nuvicorn.run("svc.main:app")\n'},
+        "tests/test_live.py:3",
+    ),
+}
+
+
+@pytest.mark.parametrize(("files", "where"), SCANNED_COMMANDS.values(), ids=SCANNED_COMMANDS.keys())
+def test_a_server_command_anywhere_leaves_another_app_out(isolated: Path, files: dict[str, str], where: str) -> None:
+    repo = scratch_repo(isolated / "repo", {**FAKE_UPSTREAM, **files})
+    finding, _ = left_out(repo)
+    assert finding.reason.startswith(f"{where} runs svc.main:app"), finding.reason
+    assert finding.reason.endswith(NOT_THIS_APP)
+
+
+def test_hypercorn_serve_of_another_app_leaves_it_out(isolated: Path) -> None:
+    serve = (
+        "import asyncio\n\nfrom hypercorn.asyncio import serve\nfrom hypercorn.config import Config\n"
+        "from lib import make_app\n\napp = make_app()\nasyncio.run(serve(app, Config()))\n"
+    )
+    repo = scratch_repo(isolated / "repo", {**FAKE_UPSTREAM, "src/svc/__main__.py": serve})
+    finding, _ = left_out(repo)
+    assert finding.reason == f"src/svc/__main__.py:8 runs app of src/svc/__main__.py{NOT_THIS_APP}"
+
+
+@pytest.mark.parametrize("copy", ["COPY ./app ./app\n", "COPY . .\n"], ids=["app-dir", "everything"])
+def test_a_dockerfile_copying_into_its_workdir_runs_the_app(isolated: Path, copy: str) -> None:
+    dockerfile = f'FROM python\nWORKDIR /app\nCOPY requirements.txt .\n{copy}CMD ["uvicorn", "app.main:app"]\n'
+    repo = scratch_repo(
+        isolated / "repo",
+        {"app/__init__.py": "", "app/main.py": SERVED_APP, "requirements.txt": "fastapi\n", "Dockerfile": dockerfile},
+    )
+    assert proven(repo) == config(".", "app.main:app", package="app")
