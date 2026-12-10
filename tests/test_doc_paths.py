@@ -230,6 +230,8 @@ def test_a_recipe_the_tracked_justfile_holds_still_fails(tmp_path: Path, monkeyp
 # ── Sentence cues ────────────────────────────────────────────────────────
 
 CUE_FILES = {
+    "config/app.yaml": "a: 1\n",
+    "scripts/setup.sh": "",
     ".github/workflows/ci.yml": "on: push\n",
     ".github/aw/other.md": "x\n",
     "src/metering/meter.ts": "",
@@ -257,6 +259,14 @@ CUE_FILES = {
             ".github/aw/package.json",
             "generated",
         ),
+        (
+            "When you try to import `./Component.jsx` with `import './Component'`, Vite resolves it.",
+            "./Component.jsx",
+            "an import",
+        ),
+        ("Load `../utils/dep.cjs` through `const dep = require('../utils/dep.cjs')`.", "../utils/dep.cjs", "an import"),
+        ('`./utils/home.ts` loads lazily: `import("./utils/home")`.', "./utils/home.ts", "an import"),
+        ("Re-export `../utils/z.ts` with `export * from '../utils/z'`.", "../utils/z.ts", "an import"),
     ],
 )
 def test_a_path_the_sentence_does_not_claim_for_this_repository_is_not_checked(
@@ -277,6 +287,15 @@ def test_a_path_the_sentence_does_not_claim_for_this_repository_is_not_checked(
         ("The file `src/metering/buffered.ts` behaves like this.", "src/metering/buffered.ts"),
         ("If `.github/aw/instructions.md` is wrong, fix it.", ".github/aw/instructions.md"),
         ("It edits `.github/aw/package.json`, which is generated.", ".github/aw/package.json"),
+        # The import names another module, is not relative, or is no import; the path is not relative.
+        ("Import `./Component.jsx` with `import './Widget'`.", "./Component.jsx"),
+        ("Import `./Component.jsx` with `import 'Component'`.", "./Component.jsx"),
+        ("Copy `./Component.jsx` with `cp './Component' out`.", "./Component.jsx"),
+        ("Import `utils/Component.jsx` with `import 'utils/Component'`.", "utils/Component.jsx"),
+        ("Use `import x from 'utils/y.js'` here.", "utils/y.js"),
+        # A shell `export` imports nothing.
+        ("Set `export APP_CONFIG='./config/ap.yaml'`.", "./config/ap.yaml"),
+        ('Run `./scripts/setpu.sh` with `export SETUP="./scripts/setpu.sh"` set.', "./scripts/setpu.sh"),
     ],
 )
 def test_a_path_in_a_sentence_without_a_cue_still_fails(
@@ -289,6 +308,52 @@ def test_a_cue_does_not_excuse_a_path_this_repository_once_had(tmp_path: Path, m
     markdown = "Create a new file in your repository at `.github/workflows/deploy.yml`.\n"
     found = path_status(tmp_path, monkeypatch, markdown, CUE_FILES, removed=[".github/workflows/deploy.yml"])
     assert found == {".github/workflows/deploy.yml": "missing"}
+
+
+# ── A file the build writes ──────────────────────────────────────────────
+
+PROTO_BUILD = {
+    "cmd/main.go": "package main\n",
+    "api/pb/hello.proto": 'syntax = "proto3";\n',
+    "Makefile": "proto:\n\tprotoc --go_out=. --go_opt=paths=source_relative api/pb/hello.proto\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("files", "text", "status"),
+    [
+        (PROTO_BUILD, "api/pb/hello.pb.go", "not_checked"),
+        (PROTO_BUILD, "api/pb/hello_grpc.pb.go", "not_checked"),
+        ({**PROTO_BUILD, "api/py/hello.proto": ""}, "api/py/hello_pb2.py", "not_checked"),
+        # No `.proto` file, a name protoc does not give, or the repository commits protoc's output.
+        ({"cmd/main.go": "package main\n", "api/pb/doc.go": "package pb\n"}, "api/pb/hello.pb.go", "missing"),
+        (PROTO_BUILD, "api/pb/hello.go", "missing"),
+        ({**PROTO_BUILD, "api/pb/other.pb.go": "package pb\n"}, "api/pb/hello.pb.go", "missing"),
+        # Committed output of the language, under any of its suffixes, makes a missing sibling stale.
+        ({**PROTO_BUILD, "api/pb/hello.pb.go": "package pb\n"}, "api/pb/hello_grpc.pb.go", "missing"),
+        ({**PROTO_BUILD, "api/pb/hello.pb.go": "package pb\n"}, "api/pb/hello.pb.gw.go", "missing"),
+        ({**PROTO_BUILD, "api/pb/hello_pb2.pyi": ""}, "api/pb/hello_pb2.py", "missing"),
+        ({**PROTO_BUILD, "api/pb/hello_pb2.py": ""}, "api/pb/hello.pb.go", "not_checked"),
+        # protoc names the output after its `.proto` file, which must be beside it: a typo, another
+        # file's output or a vendored `.proto` elsewhere excuses nothing.
+        (PROTO_BUILD, "api/pb/helo_grpc.pb.go", "missing"),
+        ({**PROTO_BUILD, "third_party/google/api/annotations.proto": ""}, "api/pb/helo_grpc.pb.go", "missing"),
+        ({**PROTO_BUILD, "proto/svc.proto": ""}, "api/pb/svc.pb.go", "missing"),
+    ],
+)
+def test_a_file_protoc_would_write_is_not_checked_where_the_repository_builds_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: Mapping[str, str], text: str, status: str
+) -> None:
+    markdown = f"The stubs live in `{text}`; run `make proto` first.\n"
+    assert path_status(tmp_path, monkeypatch, markdown, files) == {text: status}
+
+
+def test_a_protoc_output_the_repository_once_committed_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = "The stubs live in `api/pb/hello.pb.go`.\n"
+    found = path_status(tmp_path, monkeypatch, markdown, PROTO_BUILD, removed=["api/pb/hello.pb.go"])
+    assert found == {"api/pb/hello.pb.go": "missing"}
 
 
 # ── A sentence that says the file was removed ────────────────────────────
@@ -558,6 +623,20 @@ def test_a_long_run_of_empty_code_spans_before_a_span_reads_in_linear_time(separ
     assert span_doubt("x.py", "", "", sentence(10, "")) == "the sentence says it is generated"
     assert span_doubt("x.py", "", "", sentence(10)) is None
     scaling_check.assert_scales_linearly(sentence, lambda text: span_doubt("x.py", "", "", text), 50_000)
+
+
+@pytest.mark.parametrize("opening", ["import", "export", "import a", "require("])
+@pytest.mark.scaling
+def test_a_long_import_span_reads_in_linear_time(opening: str) -> None:
+    import scaling_check
+
+    from stack_intel.doc_context import relatively_imported
+
+    def sentence(n: int) -> str:
+        return f"Load `./x.js` with `{opening}" + " " * n + "`."
+
+    assert not relatively_imported("./x.js", sentence(10))
+    scaling_check.assert_scales_linearly(sentence, lambda text: relatively_imported("./x.js", text), 50_000)
 
 
 @pytest.mark.scaling

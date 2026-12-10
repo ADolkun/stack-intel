@@ -780,6 +780,17 @@ def _command_mentions(
     return found
 
 
+# A doc retries its failing commands from the directories its earlier fences may leave the reader
+# in at most this many times per line and per command of the doc, which keeps that work linear in
+# the doc's size.
+_CARRY_CHECKS_PER_LINE = 8
+
+
+@dataclass
+class _Spare:
+    left: int
+
+
 # The code blocks whose string and template literals a program runs commands from (`` $`npm run build` ``).
 _SCRIPT_FENCES = frozenset({"js", "jsx", "ts", "tsx", "mjs", "cjs", "javascript", "typescript"})
 
@@ -1027,7 +1038,7 @@ class _Run:
         self._agent_names: AgentNames = NO_NAMES
         self._agent_names_read = False
         self.symbols = SymbolResolver(
-            self.ctx, self.words, self.modules, self.agent_names, self.lenient, self.facts, self.remotes
+            self.ctx, self.words, self.modules, self.agent_names, self.lenient, self.facts, self.remotes, self.site_of
         )
         self.claims = FileClaimResolver(self.ctx, self.claimed_text, self.facts, self.remotes)
         self.local_programs = LocalPrograms(repo.tracked, self.claimed_text)
@@ -1725,31 +1736,39 @@ class _Run:
                 prose=not self.prose_commands,
             )
             examples = _Examples(doc, facts, self.repo, self.once_had)
+            spare = _Spare(_CARRY_CHECKS_PER_LINE * (facts.line_count + len(found)))
             for mention, line, context in found:
                 if not selected(line):
                     continue
-                draft = self._command(doc, mention, line, context)
+                draft = self._command(doc, mention, line, context, spare)
                 if draft is not None and draft.status == "missing":
                     examples.settle(draft, mention, line)
                 if draft is not None:
                     out.append(draft)
         return out
 
-    def _command(self, doc: str, mention: CommandMention, line: int, context: str) -> Draft | None:
+    def _command(self, doc: str, mention: CommandMention, line: int, context: str, spare: _Spare) -> Draft | None:
         """A command's verdict; a failure stays one only when the command also fails from every
-        directory an earlier fence may have left the reader in (``CommandMention.carried``)."""
+        directory an earlier fence may have left the reader in (``CommandMention.carried``).
+        ``spare``: how many of those directories the doc may still check a failure from, which this
+        spends."""
         draft = self.commands.command(doc, mention, line, context)
-        if draft is None or draft.status != "missing":
+        if draft is None or draft.status != "missing" or not mention.carried:
             return draft
         lead = "an earlier fence of the doc may leave the reader"
+        if len(mention.carried) > spare.left:
+            detail = f"{lead} in more directories than the check resolves its commands from"
+            return draft.set("not_checked", detail, checked=False)
+        spare.left -= len(mention.carried)
+        carried = mention.carried_directories()
         doc_dir = posixpath.dirname(doc)
-        for place in mention.carried:
+        for place in carried:
             if place == UNKNOWN_DIR:
-                detail = f"{lead} in a directory the check cannot follow, or in too many to check from each"
+                detail = f"{lead} in a directory the check cannot follow"
                 return draft.set("not_checked", detail, checked=False)
             if not any(d in self.repo.dirs for d in (place, posixpath.normpath(posixpath.join(doc_dir, place)))):
                 return draft.set("not_checked", f"{lead} in {place}, which holds no tracked file", checked=False)
-        for place in mention.carried:
+        for place in carried:
             there = self.commands.command(doc, replace(mention, directory=place, carried=()), line, context)
             if there is not None and there.status != "missing":
                 detail = f"; from there: {there.detail}" if there.detail else ""

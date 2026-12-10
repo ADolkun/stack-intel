@@ -64,6 +64,15 @@ def _parser() -> MarkdownIt:
     return parser
 
 
+def _vitepress_parser() -> MarkdownIt:
+    """The inline syntax of VitePress's markdown-it (its default preset with HTML), stopped before
+    the text join, which VitePress replaces with its own."""
+    parser = getattr(_LOCAL, "vitepress", None)
+    if parser is None:
+        parser = _LOCAL.vitepress = MarkdownIt("js-default", {"html": True}).disable("text_join")
+    return parser
+
+
 _parser().parse("<https://example.com>")
 
 
@@ -184,8 +193,10 @@ class Section:
 class DocFacts:
     """``anchors`` holds every heading slug plus every HTML ``id``/``name``, and
     the GitHub slug of each raw HTML ``<h1>``–``<h6>`` block's text.
-    ``vitepress_anchors`` holds the ids VitePress gives the headings instead:
-    its own slugs and the ``{#id}`` attributes. ``components``: the page
+    ``vitepress_anchors`` holds the ids VitePress gives the headings instead,
+    as version 1 or 2 slugs them, and the ``{#id}`` attributes of headings, links,
+    images and other inline elements and blocks; ``vitepress_doubt`` says why a
+    heading's VitePress id may be none of those. ``components``: the page
     renders something whose ids no text shows (a Vue or MDX component, an
     MDX import, a ``<script setup>``, a bound ``:id``, a VitePress include).
     ``line_count`` is the number of source lines, as GitHub's plain view
@@ -209,6 +220,7 @@ class DocFacts:
     regions: tuple[Region, ...] = ()
     region_problems: tuple[RegionProblem, ...] = ()
     vitepress_anchors: frozenset[str] = frozenset()
+    vitepress_doubt: str | None = None
     components: bool = False
 
     def external_host_at(self, line: int) -> str | None:
@@ -248,16 +260,191 @@ class Slugger:
         return result
 
 
-# @mdit-vue/shared `slugify`, the default of VitePress's markdown.anchor.slugify.
-_VITEPRESS_SPECIAL = re.compile(r"[\s~`!@#$%^&*()\-_+=\[\]{}|\\;:\"'“”‘’<>,.?/]+")
+# @mdit-vue/shared `slugify`, the default of VitePress's markdown.anchor.slugify, as JavaScript reads
+# its patterns: `\s` is JavaScript's white space (U+FEFF but not U+0085) and `\d` an ASCII digit.
+_JS_SPACE = "\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_VITEPRESS_SPECIAL = re.compile(f"[{_JS_SPACE}~`!@#$%^&*()\\-_+=\\[\\]{{}}|\\\\;:\"'“”‘’<>,.?/]+")
 _COMBINING = re.compile("[\u0300-\u036f]")
 _CONTROL = re.compile("[\u0000-\u001f]")
+# Characters Unicode 16.0 and 17.0 added that lowercase or decompose (DerivedAge.txt, UnicodeData.txt):
+# a site built on a Node.js whose ICU predates them slugs them as written. A character this Python
+# does not know (category Cn) may be one a newer Node.js maps.
+_UNSETTLED = re.compile(
+    "[\u1c89\ua7cb\ua7cc\ua7ce\ua7d2\ua7d4\ua7da\ua7dc\ua7f1\U000105c9\U000105e4\U00010d50-\U00010d65"
+    "\U00011383\U00011385\U0001138e\U00011391\U000113c5\U000113c7\U000113c8\U00016121-\U00016128"
+    "\U00016d68-\U00016d6a\U00016ea0-\U00016eb8\U0001ccd6-\U0001ccf9]"
+)
 
 
 def vitepress_slug(text: str) -> str:
     slug = _CONTROL.sub("", _COMBINING.sub("", unicodedata.normalize("NFKD", text)))
     slug = re.sub("-{2,}", "-", _VITEPRESS_SPECIAL.sub("-", slug)).strip("-")
-    return re.sub(r"^(\d)", r"_\1", slug).lower()
+    return re.sub("^([0-9])", r"_\1", slug).lower()
+
+
+def _unsettled_slug(text: str) -> bool:
+    """Whether the Unicode version of the Node.js that builds the site may change ``text``'s slug."""
+    return _UNSETTLED.search(text) is not None or any(unicodedata.category(ch) == "Cn" for ch in text)
+
+
+# markdown-it-emoji 3's shortcuts.
+_EMOJI_SHORTCUTS = (
+    ">:(",
+    ">:-(",
+    ':")',
+    ':-")',
+    "</3",
+    "<\\3",
+    ":/",
+    ":-/",
+    ":'(",
+    ":'-(",
+    ":,(",
+    ":,-(",
+    ":(",
+    ":-(",
+    "<3",
+    "]:(",
+    "]:-(",
+    "o:)",
+    "O:)",
+    "o:-)",
+    "O:-)",
+    "0:)",
+    "0:-)",
+    ":')",
+    ":'-)",
+    ":,)",
+    ":,-)",
+    ":'D",
+    ":'-D",
+    ":,D",
+    ":,-D",
+    ":*",
+    ":-*",
+    "x-)",
+    "X-)",
+    ":|",
+    ":-|",
+    ":o",
+    ":-o",
+    ":O",
+    ":-O",
+    ":@",
+    ":-@",
+    ":D",
+    ":-D",
+    ":)",
+    ":-)",
+    "]:)",
+    "]:-)",
+    ":,'(",
+    ":,'-(",
+    ";(",
+    ";-(",
+    ":P",
+    ":-P",
+    "8-)",
+    "B-)",
+    ",:(",
+    ",:-(",
+    ",:)",
+    ",:-)",
+    ":s",
+    ":-S",
+    ":z",
+    ":-Z",
+    ":$",
+    ":-$",
+    ";)",
+    ";-)",
+)
+
+# markdown-it-emoji turns `:name:` and these shortcuts (with no letter or digit beside them) in a
+# heading's text into emoji, which VitePress leaves out of the heading's id. Which names it knows
+# depends on its version, so a heading that may hold one has an id the check cannot be sure of.
+_EMOJI_SHORTCODE = re.compile(r":[a-z0-9_+-]+:")
+_EMOJI_SHORTCUT = re.compile(
+    r"(?<![^\W_])(?:"
+    + "|".join(re.escape(alias) for alias in sorted(_EMOJI_SHORTCUTS, key=len, reverse=True))
+    + r")(?![^\W_])"
+)
+
+
+def _restored(token: Token) -> str:
+    """A text token as VitePress's text join writes it: an entity as written, an escaped ``&`` as ``&amp;``."""
+    if token.info == "entity":
+        return token.markup
+    return "&amp;" if token.info == "escape" and token.content == "&" else token.content
+
+
+def _recoded_url(word: str) -> bool:
+    """Whether ``word`` may be a URL or email markdown-it's linkify links with text it decodes
+    (``%41``, an ``xn--`` host), which the check does not link."""
+    lowered = word.lower()
+    return ("%" in word or "xn--" in lowered) and any(mark in lowered for mark in ("://", "www.", "@"))
+
+
+def _quoted_attrs(text: str) -> bool:
+    """Whether a quote follows a ``{`` in ``text``: VitePress 2 skips a ``}`` inside quotes in an
+    attribute block, and VitePress 1 does not."""
+    start = text.find("{")
+    return start >= 0 and any(quote in text[start:] for quote in "\"'")
+
+
+def _ends_element(token: Token) -> bool:
+    """Whether an attribute block right after ``token`` is the attributes plugin's: after an image,
+    a code span or the end of a link or emphasis."""
+    return token.type in ("image", "code_inline") or token.nesting == -1
+
+
+def _leading_attrs_end(text: str) -> int:
+    """Where an attribute block at the start of ``text`` ends, as markdown-it-attrs finds one (a ``}``
+    from the third character on, not doubled, with a name after ``#`` or ``.``); 0 without one."""
+    end = text.find("}", 2) if text.startswith("{") else -1
+    if end < 0 or text[end + 1 : end + 2] == "}" or (text[1] in "#." and end < 3):
+        return 0
+    return end + 1
+
+
+def _leading_attrs(text: str) -> tuple[int, int]:
+    """``(end, count)`` of the attribute blocks in a row at the start of ``text``."""
+    end = count = 0
+    while step := _leading_attrs_end(text[end:]):
+        end += step
+        count += 1
+    return end, count
+
+
+def vitepress_titles(children: Sequence[Token], *, cut: bool) -> tuple[str, str, int]:
+    """The text VitePress 1 and VitePress 2 slug a heading from, given its inline tokens before
+    any text join, and how many attribute blocks it holds right after a link, image, code span or
+    emphasis, which ``cut`` leaves out. VitePress joins runs of text, writing each entity as it is
+    written unless it stands alone; version 1 then reads the text and code spans, version 2
+    everything but inline HTML (an image's alt text too). Its two attribute plugins do not cut the
+    same blocks, so a caller reads a heading both ways."""
+    parts: list[tuple[str, str]] = []
+    run: list[Token] = []
+    start = blocks = 0
+    for index, child in enumerate([*children, None]):
+        if child is not None and child.type in ("text", "text_special"):
+            if not run:
+                start = 0
+                if index > 0 and _ends_element(children[index - 1]) and child.type == "text":
+                    end, count = _leading_attrs(child.content)
+                    blocks += count
+                    start = end if cut else 0
+            run.append(child)
+            continue
+        if run:
+            joined = run[0].content if len(run) == 1 else "".join(_restored(t) for t in run)
+            parts.append(("text", joined[start:]))
+            run.clear()
+        if child is not None:
+            parts.append((child.type, child.content))
+    first = "".join(content for kind, content in parts if kind in ("text", "code_inline"))
+    second = "".join(content for kind, content in parts if kind != "html_inline")
+    return first, second, blocks
 
 
 class VitePressSlugger:
@@ -271,7 +458,7 @@ class VitePressSlugger:
     def add(self, text: str, custom: str | None) -> str:
         found = custom
         if found is None:
-            slug = found = vitepress_slug(text) or "heading"
+            slug = found = vitepress_slug(text)
             if slug in self.taken:
                 index = self._next.get(slug, 1)
                 while f"{slug}-{index}" in self.taken:
@@ -283,17 +470,46 @@ class VitePressSlugger:
 
 
 # A trailing attribute block of a heading (`## Title {#id .class}`), as @mdit/plugin-attrs reads it.
-_HEADING_ATTRS = re.compile(r"\s*\{([^{}]*)\}\s*$")
 _ATTR_ID = re.compile(r"(?:^|\s)#([^\s{}]+)")
+
+
+def _trailing_attrs(text: str) -> tuple[int, str] | None:
+    """``(start, inside)`` of a ``{...}`` block that ends ``text`` but for white space, ``start``
+    taking the white space before it; None without one. String methods, not a regex: a regex that
+    lets white space run before and after the block takes quadratic time on a long run of it."""
+    stripped = text.rstrip()
+    if not stripped.endswith("}"):
+        return None
+    start = stripped.rfind("{")
+    if start < 0 or "}" in stripped[start + 1 : -1]:
+        return None
+    return len(stripped[:start].rstrip()), stripped[start + 1 : -1]
+
+
+def inline_attr_ids(children: Sequence[Token]) -> set[str]:
+    """The ``#id`` of each attribute block markdown-it-attrs reads in one inline run: right after an
+    image, a code span or the end of a link or emphasis (``[text](url){#id}``), or at the run's end,
+    where it names the block (``A paragraph {#id}``)."""
+    curlies: list[str] = []
+    for index, child in enumerate(children):
+        if child.type != "text":
+            continue
+        before = children[index - 1] if index else None
+        if before is not None and (before.type in ("image", "code_inline") or before.nesting == -1):
+            if child.content.startswith("{") and (end := child.content.find("}")) > 0:
+                curlies.append(child.content[1:end])
+        if index == len(children) - 1 and (found := _trailing_attrs(child.content)) is not None:
+            curlies.append(found[1])
+    return {named for curly in curlies for named in _ATTR_ID.findall(curly)}
 
 
 def heading_attrs(text: str) -> tuple[str, str | None]:
     """``(title, id)``: the heading text without a trailing ``{...}`` block, and its ``#id``."""
-    found = _HEADING_ATTRS.search(text)
+    found = _trailing_attrs(text)
     if found is None:
         return text, None
     named = _ATTR_ID.search(found[1])
-    return text[: found.start()], named[1] if named is not None else None
+    return text[: found[0]], named[1] if named is not None else None
 
 
 # What makes a page render ids no Markdown text shows. VitePress's `<Badge>` and
@@ -606,7 +822,8 @@ def _claims_at(flow: Sequence[tuple[int, _Piece]], position: int) -> list[_Found
 
 
 class _Collector:
-    def __init__(self) -> None:
+    def __init__(self, env: dict[str, object] | None = None) -> None:
+        self.env = env if env is not None else {}
         self.headings: list[Heading] = []
         self.anchors: set[str] = set()
         self.links: list[Link] = []
@@ -615,7 +832,9 @@ class _Collector:
         self.fences: list[Fence] = []
         self.text_runs: list[TextRun] = []
         self.slugger = Slugger()
-        self.vitepress = VitePressSlugger()
+        self.vitepress = tuple(VitePressSlugger() for _ in range(4))
+        self.vitepress_ids: set[str] = set()
+        self.vitepress_doubt: str | None = None
         self.components = False
         self.path: tuple[str, ...] = ()
         self._levels: list[tuple[int, str]] = []
@@ -724,6 +943,7 @@ class _Collector:
             elif kind == "html_inline":
                 self.html(child.content, line)
         flush()
+        self.vitepress_ids.update(inline_attr_ids(children))
 
     def heading(self, block: Token, level: int) -> None:
         line = block.map[0] + 1 if block.map else 1
@@ -740,14 +960,35 @@ class _Collector:
         slug = self.slugger.slug(text)
         self.headings.append(Heading(level, text.strip(), slug, line))
         self.anchors.add(slug)
-        # VitePress's title is every child's content but inline HTML, with the `{#id}` block removed.
-        title, custom = heading_attrs("".join(c.content for c in block.children or [] if c.type != "html_inline"))
-        self.vitepress.add(title, custom)
+        self.vitepress_heading(block)
         self._levels = [(other, name) for other, name in self._levels if other < level]
         self._levels.append((level, text.strip()))
         self.path = tuple(name for _, name in self._levels)
         self.section_paths.append(self.path)
         self.section_tops.append(self._levels[0][0])
+
+    def vitepress_heading(self, block: Token) -> None:
+        (parsed,) = _vitepress_parser().parseInline(block.content, self.env)
+        children = parsed.children or []
+        *cut_titles, blocks = vitepress_titles(children, cut=True)
+        *whole_titles, _ = vitepress_titles(children, cut=False)
+        titles = (*cut_titles, *whole_titles)
+        for slugger, text in zip(self.vitepress, titles, strict=True):
+            title, custom = heading_attrs(text)
+            slugger.add(title, custom)
+        if self.vitepress_doubt is not None:
+            return
+        texts = [child.content for child in children if child.type == "text"]
+        if any(_EMOJI_SHORTCODE.search(text) or _EMOJI_SHORTCUT.search(text) for text in texts):
+            self.vitepress_doubt = "a heading may hold an emoji shortcode, which VitePress leaves out of its id"
+        elif "[^" in block.content or "^[" in block.content:
+            self.vitepress_doubt = "a heading may hold a footnote, which VitePress 2 leaves out of its id"
+        elif any(_recoded_url(word) for text in texts for word in text.split()):
+            self.vitepress_doubt = "a heading holds a URL whose text VitePress decodes when it links it"
+        elif blocks and titles[:2] != titles[2:] or _quoted_attrs(block.content):
+            self.vitepress_doubt = "a heading holds attribute blocks VitePress 1 and 2 may cut differently"
+        elif any(_unsettled_slug(title) for title in titles):
+            self.vitepress_doubt = "a heading holds a character whose slug depends on the Unicode version"
 
     def fence_cues(self, info: str, lines: Sequence[str], line: int) -> None:
         self.host_cues.extend((line, cue) for cue in fence_hosts(info, lines))
@@ -796,7 +1037,8 @@ class _Collector:
             adr=adr,
             regions=regions,
             region_problems=region_problems,
-            vitepress_anchors=frozenset(self.vitepress.taken),
+            vitepress_anchors=frozenset(self.vitepress_ids.union(*(slugger.taken for slugger in self.vitepress))),
+            vitepress_doubt=self.vitepress_doubt,
             components=self.components,
         )
 
@@ -812,10 +1054,11 @@ def _content_lines(content: str) -> tuple[str, ...]:
 
 def parse_markdown(text: str) -> DocFacts:
     """Facts of one Markdown document. Raises whatever the parser raises."""
-    collector = _Collector()
+    env: dict[str, object] = {}
+    collector = _Collector(env)
     heading_level: int | None = None
     in_cell = False
-    for token in _parser().parse(text):
+    for token in _parser().parse(text, env):
         kind = token.type
         if kind == "heading_open":
             heading_level = int(token.tag[1:])

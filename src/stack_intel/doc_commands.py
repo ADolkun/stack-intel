@@ -98,6 +98,10 @@ class CommandMention:
     carried: tuple[str, ...] = ()
     prose_span: str | None = None
 
+    def carried_directories(self) -> tuple[str, ...]:
+        """The directories it may run in instead: ``directory`` from each of ``carried``."""
+        return tuple(dict.fromkeys(_join_dir(place, self.directory or ".") for place in self.carried))
+
 
 _QUOTES = "\"'"
 _PROMPTS = frozenset({"$", "%"})
@@ -2578,21 +2582,18 @@ def _cloned(command: _Command) -> str | None:
     return None if directory == _LOST else directory
 
 
-# Past this many directories, a doc's later commands may run in too many places to resolve from each.
-_CARRIED_LIMIT = 8
-
-
 class FenceDirectories:
     """Where the shell fences of a doc read so far may leave the reader: every directory one of them
     ended in other than the one it started in (``places``, ``UNKNOWN_DIR`` for one the check
-    cannot follow, and in place of any past ``_CARRIED_LIMIT``), read in order from the doc's
-    start. A ``cd`` into the directory a ``git clone`` of the doc made is the repository root
-    again: the clone is the repository the doc describes."""
+    cannot follow, after which it adds none), read in order from the doc's start. A ``cd`` into
+    the directory a ``git clone`` of the doc made is the repository root again: the clone is the
+    repository the doc describes."""
 
     def __init__(self) -> None:
         self.places: tuple[str, ...] = ()
         self.where: str | None = None
         self._clones: set[str] = set()
+        self._seen: set[str] = set()
 
     def leave(self, end: str | None, clones: Collection[str]) -> None:
         """A fence that started at ``where`` ended at ``end``, after cloning into ``clones``."""
@@ -2603,16 +2604,14 @@ class FenceDirectories:
                     end = end[len(clone) + 1 :]
                     break
         end = end or None
-        if end != self.where and end is not None and end not in self.places and _LOST not in self.places:
-            self.places = (*self.places, end if len(self.places) < _CARRIED_LIMIT else _LOST)
+        if end != self.where and end is not None and end not in self._seen and _LOST not in self._seen:
+            self._seen.add(end)
+            self.places = (*self.places, end)
         self.where = end
 
     def carry(self, mention: CommandMention) -> CommandMention:
-        """``mention`` with the directories it may run in instead, each joined with the one it names."""
-        if not self.places:
-            return mention
-        places = (_join_dir(place, mention.directory or ".") for place in self.places)
-        return replace(mention, carried=tuple(dict.fromkeys(places)))
+        """``mention`` with the directories it may have been left in (``CommandMention.carried``)."""
+        return replace(mention, carried=self.places) if self.places else mention
 
 
 def fence_command_mentions(
