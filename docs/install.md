@@ -76,14 +76,14 @@ uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.
       "command": "sh",
       "args": [
         "-c",
-        "uvx --offline 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || uvx 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 && exec uvx --offline 'stack-intel[locked]@0.3.0' mcp; echo 'stack-intel: the locked release cannot start; serving the unlocked one. Run uvx stack-intel@latest init.' >&2; exec uvx stack-intel@0.3.0 mcp"
+        "uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || uvx -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 && exec uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' mcp; echo 'stack-intel: the locked release cannot start; serving the unlocked one. Run uvx stack-intel@latest init.' >&2; exec uvx -p 3.14 stack-intel@0.3.0 mcp"
       ]
     }
   }
 }
 ```
 
-The script starts the release `init` recorded with its [locked](#the-locked-extra) dependencies from uv's cache, after one download the first time (`uvx --offline … --version || uvx … --version`), so once cached the server never needs the network to start. When the locked set cannot be installed it prints a warning to standard error and serves the same release with current dependencies (`uvx stack-intel@0.3.0 mcp`), since a server that does not start takes the tools from everyone ([When the locked set cannot be installed](#when-the-locked-set-cannot-be-installed)). `exec` makes the server the process the client holds. The launcher names no repository path, so it works from any subdirectory the client starts it in. Running `init` again with a newer release moves the version in the entry, whatever shape you gave it.
+The script starts the release `init` recorded with its [locked](#the-locked-extra) dependencies from uv's cache, after one download the first time (`uvx --offline … --version || uvx … --version`), so once cached the server never needs the network to start. When the locked set cannot be installed it prints a warning to standard error and serves the same release with current dependencies (`uvx -p 3.14 stack-intel@0.3.0 mcp`), since a server that does not start takes the tools from everyone ([When the locked set cannot be installed](#when-the-locked-set-cannot-be-installed)). `exec` makes the server the process the client holds. The launcher names no repository path, so it works from any subdirectory the client starts it in. Running `init` again with a newer release moves the version in the entry, whatever shape you gave it.
 
 A repository that pins stack-intel its own way (below) keeps its own entry; `init` writes none beside it. With the requirements-file pin, the entry is:
 

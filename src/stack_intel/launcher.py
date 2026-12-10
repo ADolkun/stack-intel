@@ -40,9 +40,12 @@ from stack_intel.toolchain_pins import normalized_name
 
 PACKAGE = "stack-intel"
 EXTRA = "locked"
-# The Python a launcher without `-p` runs: the oldest one the release supports. A backend that
-# declares a newer one gets `-p N.M`, so the analyzer can parse its syntax.
+# The Python every launcher asks for with `-p`: the oldest one the release supports, or a newer one the
+# backend declares, so the analyzer can parse its syntax. Without `-p`, uvx takes the first interpreter it
+# finds, and one older than the release's requires-python makes the tool unresolvable; with it, uv downloads
+# a managed Python when none is found (https://docs.astral.sh/uv/concepts/python-versions/).
 BASE_PYTHON = (3, 14)
+BASE = f"{BASE_PYTHON[0]}.{BASE_PYTHON[1]}"
 UPGRADE = f"uvx {PACKAGE}@latest init"
 _FALLBACK = f"'stack-intel: the locked release cannot start; serving the unlocked one. Run {UPGRADE}.'"
 # The record of the release that set the repository up. A file of its own, not a table of the config: a
@@ -72,10 +75,11 @@ _REQUIREMENTS_FILE = re.compile(r"(?:^|/)requirements[^/]*\.txt$")
 
 @dataclass(frozen=True)
 class Launcher:
-    """``uvx [-p python] 'stack-intel[locked]@version'`` and the lines built from it."""
+    """``uvx -p python 'stack-intel[locked]@version'`` and the lines built from it. ``python`` is None only
+    for a launcher an earlier release wrote without ``-p``, which ``parse`` reads and ``move`` gives one."""
 
     version: str
-    python: str | None = None
+    python: str | None = BASE
 
     def spelled(self, *, offline: bool = False, locked: bool = True) -> str:
         options = [*(["--offline"] if offline else []), *(["-p", self.python] if self.python else [])]
@@ -262,14 +266,15 @@ def release_problem(dist: importlib.metadata.Distribution) -> str | None:
     return None
 
 
-def python_for(root: Path, config: Config | None) -> str | None:
-    """``N.M`` for ``-p`` when the backend's ``.python-version`` names a Python newer than ``BASE_PYTHON``."""
+def python_for(root: Path, config: Config | None) -> str:
+    """``N.M`` for ``-p``: the backend's ``.python-version`` when it names a Python newer than ``BASE_PYTHON``,
+    else ``BASE_PYTHON``."""
     backend = config.backend if config is not None else None
     if backend is None or backend.python_version_file is None:
-        return None
+        return BASE
     declared = problems.declared_python_version(root / backend.python_version_file, root)
     if declared is None or declared <= BASE_PYTHON:
-        return None
+        return BASE
     return f"{declared[0]}.{declared[1]}"
 
 

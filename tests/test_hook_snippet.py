@@ -125,9 +125,9 @@ def test_every_uvx_line_runs_the_hook_it_names_from_uvs_cache(line: str, tmp_pat
     proc = _run(line, tmp_path, f"{tools}:{SYSTEM_PATH}", tmp_path)
     assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
     argv = calls.read_text(encoding="utf-8").split()
-    assert argv[:2] == ["--offline", "stack-intel[locked]@0.3.0"]
-    assert argv[2] == "hook" and argv[3] in hooks.GIVE_UP_S
-    assert argv[4:] == (["--experimental"] if argv[3] == "route-context" else [])
+    assert argv[:4] == ["--offline", "-p", "3.14", "stack-intel[locked]@0.3.0"]
+    assert argv[4] == "hook" and argv[5] in hooks.GIVE_UP_S
+    assert argv[6:] == (["--experimental"] if argv[5] == "route-context" else [])
 
 
 @pytest.mark.parametrize("line", [line for line in _lines() if "stack-intel hook" in line or '"$b" hook' in line])

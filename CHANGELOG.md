@@ -30,6 +30,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- Every launcher `init` writes asks for a Python: `uvx -p 3.14 'stack-intel[locked]@<version>'`, or the newer version a backend's `.python-version` names. Without `-p`, uvx picked the first interpreter it found, and on a machine whose default Python is older than 3.14 every hook, the MCP server, the git hooks and CI failed to resolve the release; with it, uv downloads a managed 3.14 when none is installed. A launcher an earlier `init` wrote without `-p` is still `init`'s own and gains `-p` when `init` runs again.
 - `doc-check` reads `.github/mcp.json` as JSONC, as Copilot CLI does: a comment or a trailing comma there is no longer reported as invalid JSON the client cannot read, and the servers in such a file are checked. `.mcp.json` is still reported, since Claude Code rejects both.
 - `doc-check`, `doc-impact` and the `doc_refs` tool no longer report `route not found` or `symbol not found` for a route, page or name that passes once the git-visible untracked files are read, as in a new project whose backend is not yet added, where `dump di` lists the routes. Such a reference is now `not_checked`, and an `untracked_code_file` limitation names each such file and says to `git add` it. No check can fail where it passed before; one that failed only on those references now passes.
 - `dump di` with a dotted `[backend] package` (`app.core`) no longer exits with `backend package directory not found`: it looks for `app/core`, as the analysis does.
