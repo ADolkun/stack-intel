@@ -134,8 +134,8 @@ _ON_CHAIN: frozenset[str] = frozenset()
 RELEVANT_KINDS: Mapping[str, frozenset[str]] = {
     "unresolved_include": _ALTERING,
     # A Python file not parsed: the docs check's words, the symbol index's definitions, and the routes
-    # of a backend file.
-    "oversized_code_file": frozenset({*_HIDING, SYMBOL}),
+    # of a backend file, which may shadow a route the analysis found.
+    "oversized_code_file": frozenset({*_ALTERING, SYMBOL}),
     **dict.fromkeys(("unresolved_route_router", "router_include_cycle"), _HIDING),
     **dict.fromkeys(
         (
