@@ -350,7 +350,8 @@ class DocIndex:
     def __init__(
         self, repo_root: Path, *, clock: Callable[[], int] = time.time_ns, store: FactStore | None = None
     ) -> None:
-        """``store``: where parsed docs and code words are kept between processes (default: nowhere)."""
+        """``store``: where parsed docs, code words and what tracked programs' texts give
+        (``doc_commands.program_text``) are kept between processes (default: nowhere)."""
         self.repo_root = repo_root
         self._clock = clock
         self._lock = threading.RLock()
@@ -376,6 +377,10 @@ class DocIndex:
         # Each code file's words and problems as the running report's prefetch read them: the words
         # pass takes them from here, so a file is statted and gated once per report.
         self._report_words: dict[str, tuple[Any, list[Problem]]] = {}
+
+    @property
+    def store(self) -> FactStore:
+        return self._store
 
     def clear(self) -> None:
         with self._lock:
@@ -1162,7 +1167,7 @@ class _Run:
             self.untracked_words,
         )
         self.claims = FileClaimResolver(self.ctx, self.claimed_text, self.facts, self.remotes)
-        self.local_programs = LocalPrograms(repo.tracked, self.claimed_text)
+        self.local_programs = LocalPrograms(repo.tracked, self.claimed_text, index.store)
         self.commands = CommandResolver(
             self.ctx,
             self.package_scripts,
@@ -1196,7 +1201,8 @@ class _Run:
         """The paths this repository's history deleted, read in one git call on first use. Where the history may
         be missing (a shallow clone, a partial one whose filter may omit trees) git cannot say, and nothing is known."""
         if not self._removed_read:
-            removed = git_history.removed_paths(self.repo.repo_root)
+            root = self.repo.repo_root
+            removed = git_history.removed_paths(root, cache_dir=git_history.history_cache_dir(root))
             self._removed = PathHistory(removed.paths) if removed.paths is not None else None
             self._removed_read = True
             if removed.unknown is not None:
