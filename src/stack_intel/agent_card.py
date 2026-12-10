@@ -88,7 +88,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         "Frontend call to handler, orphan routes",
         ("route_match", "route_unmatched"),
         ("route-match --path <path>", "route-unmatched"),
-        requires=("backend", "frontend"),
+        requires=("backend", "frontend", "frontend.clients"),
     ),
     Capability(
         "di.guards",
@@ -190,7 +190,7 @@ _INSTRUCTIONS_LEAD = "Call these by exact name:"
 # (config tables needed, text)
 _INSTRUCTIONS_CAVEATS: tuple[tuple[tuple[str, ...], str], ...] = (
     (
-        ("backend", "frontend"),
+        ("backend", "frontend", "frontend.clients"),
         'Results list what the analysis could not prove. A "confirmed" orphan is evidence, not proof: '
         "check a candidate with `rg` for string and non-call references.",
     ),
@@ -203,10 +203,11 @@ _SUBAGENT_REST = "Else: LSP (other languages, installed packages); known names o
 
 
 def _tables(config: Config | None) -> frozenset[str]:
-    """The config tables rows may require; None stands for a repository that has them all."""
+    """The config tables rows may require (``frontend.clients`` included); None stands for a repository that
+    has them all."""
     if config is None:
-        return frozenset({"backend", "frontend", "docs"})
-    return frozenset(config.tables)
+        return frozenset({"backend", "frontend", "frontend.clients", "docs"})
+    return frozenset({*config.tables, *(() if config.missing("frontend.clients") else ("frontend.clients",))})
 
 
 def launcher_of(config: Config | None) -> str:

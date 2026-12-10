@@ -1,0 +1,171 @@
+"""What a repository proves about its config: one row per table ``init`` would write.
+
+Each detector reads the git-visible files and returns rows. A row's finding is
+``Proven`` (one reading, and nothing seen contradicts it), ``LeftOut`` (a reason,
+and the readings a person may pick from) or ``Absent`` (nothing of the kind).
+Only a ``Proven`` value, or a candidate a person picked, goes into the config:
+a table that is not proven is never written.
+
+``init`` knows no table by name: a row carries its label, a line for the
+summary, its notes and ``place``, which puts a value into a config.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+from stack_intel import doc_sites
+from stack_intel.config import CONFIG_REL, Config, DocsConfig, SymbolsConfig
+from stack_intel.doc_rules import is_markdown, matches_any
+from stack_intel.file_reads import read_regular_file
+from stack_intel.repo_files import RepoFiles, one_listing
+
+
+@dataclass(frozen=True)
+class Proven[T]:
+    value: T
+
+
+@dataclass(frozen=True)
+class LeftOut[T]:
+    reason: str
+    candidates: tuple[T, ...] = ()
+
+
+@dataclass(frozen=True)
+class Absent:
+    pass
+
+
+type Finding[T] = Proven[T] | LeftOut[T] | Absent
+
+
+@dataclass(frozen=True)
+class Row[T]:
+    """One table, or one part of one. ``detail``: what was found, for the summary line of a proven row.
+    ``place(config, value)``: ``config`` with ``value`` in it."""
+
+    label: str
+    finding: Finding[T]
+    place: Callable[[Config, T], Config]
+    detail: str = ""
+    notes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Survey:
+    """What a detector reads: the repository, its git-visible files, and the rows the detectors before it found."""
+
+    root: Path
+    files: RepoFiles
+    rows: Sequence[Row[Any]] = field(default_factory=tuple)
+
+
+type Detector = Callable[[Survey], Iterable[Row[Any]]]
+
+
+def empty_config(path: Path, display: str = CONFIG_REL) -> Config:
+    """A config with no table, for rows to place their values into."""
+    return Config(path, None, None, SymbolsConfig(), None, None, display)
+
+
+# ── [docs] ───────────────────────────────────────────────────────────────
+
+_DOCS_DIR = "docs"
+
+
+def _site_roots(survey: Survey, paths: Sequence[str]) -> tuple[list[str], list[str]]:
+    """The source roots of the docs sites outside ``docs/`` that hold Markdown, and a note for each site
+    whose source root cannot be read."""
+    roots: list[str] = []
+    notes: list[str] = []
+    for rel in doc_sites.site_config_files(paths):
+        try:
+            data = read_regular_file(survey.root / rel, survey.root)
+        except OSError as exc:
+            notes.append(f"{rel}: the site's config cannot be read ({type(exc).__name__}); its pages are not in scope")
+            continue
+        site_config = doc_sites.parse_site_config(rel, data)
+        try:
+            site = doc_sites.build_site(rel, site_config, paths, lambda _page: False)
+        except Exception as exc:  # noqa: BLE001 - one site's config must not stop the detection
+            site = doc_sites.failed_site(rel, site_config, exc)
+        if site is None:
+            continue
+        if not site.readable:
+            notes.append(f"{rel}: {site.name} site whose source directory is not a literal path; add it to scope")
+            continue
+        if not site.root:
+            notes.append(f"{rel}: {site.name} site at the repository root; add its pages to scope by hand")
+            continue
+        if site.root == _DOCS_DIR or site.root.startswith(f"{_DOCS_DIR}/"):
+            continue
+        if any(rel.startswith(f"{site.root}/") and rel.endswith(".md") for rel in paths):
+            roots.append(site.root)
+    return sorted(set(roots)), notes
+
+
+def _readmes(paths: Iterable[str]) -> list[str]:
+    return sorted(rel for rel in paths if "/" not in rel and rel.lower() == "readme.md")
+
+
+def _other_markdown_dirs(paths: Iterable[str], scope: Sequence[str]) -> list[str]:
+    """The top-level directories, not hidden, that hold Markdown the scope leaves out."""
+    found = set()
+    for rel in paths:
+        top, sep, _ = rel.partition("/")
+        if sep and not top.startswith(".") and is_markdown(rel) and not matches_any(rel, scope):
+            found.add(top)
+    return sorted(found)
+
+
+def _place_docs(config: Config, docs: DocsConfig) -> Config:
+    return replace(config, docs=docs)
+
+
+def detect_docs(survey: Survey) -> Iterable[Row[DocsConfig]]:
+    """``[docs]``: the root README, ``docs/`` and the docs sites outside it, by the Markdown git sees."""
+    paths = sorted(survey.files.files)
+    scope = _readmes(paths)
+    if any(rel.startswith(f"{_DOCS_DIR}/") and rel.endswith(".md") for rel in paths):
+        scope.append(f"{_DOCS_DIR}/**/*.md")
+    site_roots, notes = _site_roots(survey, paths)
+    scope.extend(f"{root}/**/*.md" for root in site_roots)
+    if other := _other_markdown_dirs(paths, scope):
+        notes.append(f"Markdown also under {', '.join(f'{d}/' for d in other)}: add what is documentation to scope")
+    if not scope:
+        notes.append("no README.md, docs/ or docs site; the agent files are checked regardless")
+        yield Row("docs", Absent(), _place_docs, notes=tuple(notes))
+        return
+    count = sum(1 for rel in paths if is_markdown(rel) and matches_any(rel, scope))
+    docs = DocsConfig(scope=tuple(scope), route_prefixes=(), reachability=None, rules=(), ignore=())
+    detail = f"{', '.join(scope)} · {count} file{'' if count == 1 else 's'}"
+    yield Row("docs", Proven(docs), _place_docs, detail, tuple(notes))
+
+
+DETECTORS: tuple[Detector, ...] = (detect_docs,)
+
+
+def detect(root: Path, files: RepoFiles) -> tuple[Row[Any], ...]:
+    """Every detector's rows, in order, over ``files``, the git-visible files of ``root``."""
+    rows: list[Row[Any]] = []
+    with one_listing():
+        for detector in DETECTORS:
+            rows.extend(detector(Survey(root, files, tuple(rows))))
+    return tuple(rows)
+
+
+def proposal(rows: Sequence[Row[Any]], base: Config, chosen: Mapping[int, int] | None = None) -> Config:
+    """``base`` with every proven value placed, and for each left-out row whose index ``chosen`` maps,
+    the candidate at that index."""
+    config = base
+    for index, row in enumerate(rows):
+        finding = row.finding
+        if isinstance(finding, Proven):
+            config = row.place(config, finding.value)
+        elif isinstance(finding, LeftOut) and chosen is not None and index in chosen:
+            config = row.place(config, finding.candidates[chosen[index]])
+    return config

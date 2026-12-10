@@ -13,7 +13,7 @@ stack-intel answers what grep and the language server (LSP) cannot: which Python
 | [Subagent card](#the-agent-cards) | `.stack-intel/agent-card-subagent.json` | subagents that start without `AGENTS.md`, through a `SubagentStart` hook | 500 characters |
 | [MCP instructions](#mcp-server-instructions) | the server's `instructions` | an MCP client | 1,500 characters, the tool map in the first 512 |
 
-A row is rendered only when the config can serve it: a docs-only repository gets no route lines, and a repository without `[frontend]` no TypeScript.
+A row is rendered only when the config can serve it: a docs-only repository gets no route lines, a repository without `[frontend]` no TypeScript, and one whose `[frontend]` has no `[[frontend.clients]]` entry no route-matching line, because without a client every backend route would look unused.
 
 ## The routing block
 
@@ -225,7 +225,7 @@ A PostToolUse checks the change to the file just edited, and a Stop the session'
 
 **Turning one off.** Delete its entry from the settings file. `"disableAllHooks": true` in a settings file turns off every hook, and the `/hooks` menu in Claude Code lists the ones in effect.
 
-**Experimental: route context.** `stack-intel hook route-context --experimental`, as a PreToolUse hook on `Grep` and on `rg` through Bash, adds the handler and the frontend call sites of a route path the search names (at most 600 characters). It builds the route model in the hook, which takes about 1.5 s on the large repository, inside the hook's own 2 s limit, so it prints there unless the machine is busy; it is not in the snippet above:
+**Experimental: route context.** `stack-intel hook route-context --experimental`, as a PreToolUse hook on `Grep` and on `rg` through Bash, adds the handler and the frontend call sites of a route path the search names (at most 600 characters); it adds nothing without `[backend]` and a `[[frontend.clients]]` entry. It builds the route model in the hook, which takes about 1.5 s on the large repository, inside the hook's own 2 s limit, so it prints there unless the machine is busy; it is not in the snippet above:
 
 ```json
 {

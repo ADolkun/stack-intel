@@ -35,6 +35,7 @@ from stack_intel import (
     presenters,
     problems,
     queries,
+    ts_bridge,
 )
 from stack_intel.analysis_runtime import (
     AnalysisFailed,
@@ -428,6 +429,8 @@ def _consumers(result: queries.RouteMatchResult, data: Mapping[str, Any], budget
     """Who uses the functions around the pairs that fit the reply: one `nav` request for all."""
     if (diag := queries.frontend_unavailable_diagnostic(data)) is not None:
         why = queries.frontend_problem_text(diag)
+        if diag.get("problem") == ts_bridge.NO_CLIENTS:
+            return queries.Consumers(not_checked=f"consumers need the frontend calls ({why})")
         return queries.Consumers(not_checked=f"consumers need the TypeScript helper ({why})")
     plan = queries.consumers_plan(result, data, _conditions(data))
     wanted, fits = presenters.followed_functions(result, plan, budget)

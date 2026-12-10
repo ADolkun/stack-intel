@@ -32,13 +32,22 @@ from __future__ import annotations
 import ast
 import re
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple
 
-from stack_intel import fact_store, library_capture, library_view, py_escapes, router_bases, router_facts
+from stack_intel import (
+    code_paths,
+    fact_store,
+    library_capture,
+    library_view,
+    py_escapes,
+    router_bases,
+    router_facts,
+    toolchain_pins,
+)
 from stack_intel import include_model as include_models
 from stack_intel.backend_model import (
     NO_INCLUDE_MODEL,
@@ -73,9 +82,18 @@ from stack_intel.backend_model import (
 )
 from stack_intel.code_paths import PARSE_ERRORS
 from stack_intel.dependency_resolver import DependencyResolver
+from stack_intel.file_reads import read_regular_file
 from stack_intel.library_view import LibraryRoute, LibraryView
 from stack_intel.problems import Problem, declared_python_version, diagnostic, limitation, partition
-from stack_intel.py_sources import AttributeRead, ImportRun, PySources, may_import_lazily
+from stack_intel.py_sources import (
+    NAMESPACE_REASON,
+    TEST_REASON,
+    AttributeRead,
+    ImportRun,
+    PySources,
+    may_import_lazily,
+    resolve_relative,
+)
 from stack_intel.py_values import LocalFound, LocalLookup, ValueEvaluator, lambda_qualname, opaque_decorator
 from stack_intel.router_bases import ModuleAnalysis
 from stack_intel.router_facts import ModuleSummary
@@ -1123,6 +1141,96 @@ class _Builder:
         summary = self._summary(self.sources.modules[module])
         return summary.attribute_reads if summary is not None else self.sources.scope(module).attribute_reads()
 
+    def report_unread_changes(self, locked: AbstractSet[str]) -> None:
+        """A module the analysis found but does not read (``PySources.unread_files``) is parsed apart and adds
+        nothing. Whatever imports it (``importlib``, ``exec``, a library that imports by string), what it
+        registers is not counted, so it is reported: in a test file, a registration on a router or app it
+        imports from the analyzed modules; elsewhere, any registration or change of a route list whose
+        receiver is not provably the module's own (``_own_names``). A test-named module an analyzed module
+        imports is not a test file."""
+        imported_tests = self._imported_tests()
+        for name, (file, reason) in self.sources.unread_files.items():
+            text, problem = code_paths.read_python_source(file.path, file.rel, stage=STAGE)
+            if problem is not None or text is None:
+                if problem is not None:
+                    self.problems.append(problem)
+                continue
+            if len(text) > code_paths.MAX_PARSE_SIZE:
+                self._limit(
+                    "oversized_code_file",
+                    file.rel,
+                    None,
+                    f"is over the {code_paths.MAX_PARSE_SIZE // (1024 * 1024)} MiB parse limit for Python, so it "
+                    "is not parsed; a route it registers if something imports it is not seen",
+                )
+                continue
+            if not _MAY_REGISTER.search(text):
+                continue
+            test = reason == TEST_REASON and name not in imported_tests
+            try:
+                tree = code_paths.parse_python(text, file.rel)
+            except code_paths.PARSE_ERRORS as exc:
+                # It may be valid on the backend's newer Python; a test file nothing imports cannot matter.
+                if not test:
+                    self.problems.append(
+                        diagnostic("parse_failed", stage=STAGE, step="parse file", file=file.rel, exc=exc)
+                    )
+                continue
+            why = _unread_reason_text(name, reason, locked)
+            is_package = file.path.name == "__init__.py"
+            if test:
+                for line, dotted in _registrations(tree, name, is_package):
+                    owner = self._read_owner(dotted)
+                    if owner is not None:
+                        self._unread_change(file.rel, line, f"{name} changes {owner}", name, why)
+                continue
+            own = _own_names(tree, lambda source: not self.sources.in_package(source), name, is_package)
+            for line, receiver in _route_changes(tree):
+                if _base_name(receiver) not in own:
+                    text_of = ast.unparse(receiver)[:60]
+                    self._unread_change(file.rel, line, f"{name} registers on {text_of}", name, why)
+
+    def _imported_tests(self) -> set[str]:
+        """The test-named unread modules an import statement of an analyzed module names, wherever it stands."""
+        tests = {name for name, (_, reason) in self.sources.unread_files.items() if reason == TEST_REASON}
+        words = {name.rsplit(".", 1)[-1] for name in tests}
+        found: set[str] = set()
+        for module, mod in self.sources.modules.items() if tests else ():
+            if not any(word in mod.text for word in words):
+                continue
+            for node in ast.walk(mod.tree):
+                if isinstance(node, ast.Import):
+                    found.update(alias.name for alias in node.names)
+                elif isinstance(node, ast.ImportFrom):
+                    source = self.sources.resolve_import(module, node.level or 0, node.module)
+                    if source is not None:
+                        found.add(source)
+                        found.update(f"{source}.{alias.name}" for alias in node.names)
+        return found & tests
+
+    def _unread_change(self, rel: str, line: int, what: str, name: str, why: str) -> None:
+        self._limit(
+            "unread_router_change",
+            rel,
+            line,
+            f"{what}, but {name} is {why}; if anything imports it (importlib, exec, a library that imports by "
+            "string), the change is not counted",
+        )
+
+    def _read_owner(self, dotted: str) -> str | None:
+        """``module:name`` when ``dotted`` names a router, an app or anything unresolved that an analyzed
+        module binds."""
+        parts = dotted.split(".")
+        for depth in range(len(parts) - 1, 0, -1):
+            module = ".".join(parts[:depth])
+            if self.sources.module(module) is None:
+                continue
+            name = parts[depth]
+            if any(res[0] in ("node", "local", "unresolved") for res in self._name(module, name)):
+                return f"{module}:{name}"
+            return None
+        return None
+
     def _unknown_lazy_modules(self, module: str, run: ImportRun) -> None:
         mod = self.sources.module(module)
         self._limit(
@@ -1475,6 +1583,8 @@ class _Builder:
             return self._targets(self.ev.resolve_name(module, name, None))
         if self.sources.has_module(f"{module}.{name}"):
             return [("module", f"{module}.{name}")]
+        if (unseen := self.sources.unseen_reason(module)) is not None:
+            return [("unresolved", f"{module}.{name}: {unseen}")]
         if self.sources.in_package(module):
             return [("unresolved", f"{module}.{name} is not defined")]
         return [("external", f"{module}.{name}")]
@@ -3610,6 +3720,187 @@ def _parameter_for(fn: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call, a
 # ── Entry points ─────────────────────────────────────────────────────────
 
 
+# How code registers on a router or app: decorators, and calls that add routes, includes or mounts.
+_REGISTERING_DECORATORS = frozenset(
+    {
+        "get",
+        "post",
+        "put",
+        "patch",
+        "delete",
+        "head",
+        "options",
+        "trace",
+        "api_route",
+        "websocket",
+        "route",
+        "websocket_route",
+    }
+)
+_REGISTERING_CALLS = frozenset(
+    {"add_api_route", "add_api_websocket_route", "include_router", "mount", "add_route", "add_websocket_route", "host"}
+)
+_LIST_CHANGES = frozenset({"append", "extend", "insert"})
+_MAY_REGISTER = re.compile(
+    r"@[^\n]*\.(?:" + "|".join(sorted(_REGISTERING_DECORATORS)) + r")\b"
+    r"|\.(?:" + "|".join(sorted(_REGISTERING_CALLS)) + r")\s*\("
+    r"|\.routes\b"
+)
+
+
+def _unread_reason_text(name: str, reason: str, locked: AbstractSet[str]) -> str:
+    """``reason``, except that a directory named like a package the lock installs is that package's."""
+    top = name.split(".")[0]
+    if reason == NAMESPACE_REASON and toolchain_pins.normalized_name(top) in locked:
+        return (
+            f"a top-level directory without __init__.py named like {top}, which the backend's lock installs "
+            "and Python imports instead"
+        )
+    return reason
+
+
+def _locked_names(repo_root: Path, lock: str | None) -> frozenset[str]:
+    """The normalized names of the packages ``lock`` installs; none when it cannot be read."""
+    if lock is None:
+        return frozenset()
+    try:
+        return frozenset(toolchain_pins.lock_packages(read_regular_file(repo_root / lock, repo_root), lock))
+    except OSError, toolchain_pins.PinError:
+        return frozenset()
+
+
+def _route_changes(tree: ast.Module) -> Iterator[tuple[int, ast.expr]]:
+    """``(line, receiver)`` of each registration in ``tree`` and each change of a ``routes`` list."""
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            for decorator in node.decorator_list:
+                call = decorator.func if isinstance(decorator, ast.Call) else decorator
+                if isinstance(call, ast.Attribute) and call.attr in _REGISTERING_DECORATORS:
+                    yield decorator.lineno, call.value
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            func = node.func
+            if func.attr in _REGISTERING_CALLS:
+                yield node.lineno, func.value
+            elif func.attr in _LIST_CHANGES and isinstance(func.value, ast.Attribute) and func.value.attr == "routes":
+                yield node.lineno, func.value.value
+        elif (
+            isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Attribute) and node.target.attr == "routes"
+        ):
+            yield node.lineno, node.target.value
+
+
+def _base_name(expr: ast.expr) -> str | None:
+    """The name an attribute, subscript or call chain starts from (``app`` of ``app.router.routes``)."""
+    while True:
+        if isinstance(expr, (ast.Attribute, ast.Subscript)):
+            expr = expr.value
+        elif isinstance(expr, ast.Call):
+            expr = expr.func
+        else:
+            return expr.id if isinstance(expr, ast.Name) else None
+
+
+def _own_names(tree: ast.Module, outside: Callable[[str], bool], name: str, is_package: bool) -> frozenset[str]:
+    """The names ``tree`` binds only to a call of a constructor imported from outside the backend
+    (``app = FastAPI()``, ``session = requests.Session()``): never a parameter, an import or anything else."""
+    imported: dict[str, list[str | None]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.setdefault(alias.asname or alias.name.split(".")[0], []).append(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            source = resolve_relative(name, is_package, node.level or 0, node.module)
+            for alias in node.names:
+                imported.setdefault(alias.asname or alias.name, []).append(source)
+    stored: dict[str, int] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            stored[node.id] = stored.get(node.id, 0) + 1
+    other: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.arg):
+            other.add(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            other.add(node.name)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            other.update(node.names)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            other.add(node.name)
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            other.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            other.add(node.rest)
+    constructors = set(imported) - other - set(stored)
+
+    inside = {n for n, sources in imported.items() if any(source is None or not outside(source) for source in sources)}
+
+    def from_outside(call: ast.expr) -> bool:
+        """A class from outside the backend (``FastAPI()``, ``requests.Session()``), given nothing of the backend."""
+        if not isinstance(call, ast.Call):
+            return False
+        func = call.func
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            base, last = func.value.id, func.attr
+        elif isinstance(func, ast.Name):
+            base, last = func.id, func.id
+        else:
+            return False
+        arguments = [*call.args, *(kw.value for kw in call.keywords)]
+        return (
+            last[:1].isupper()
+            and base in constructors
+            and all(source is not None and outside(source) for source in imported[base])
+            and not any(isinstance(n, ast.Name) and n.id in inside for arg in arguments for n in ast.walk(arg))
+        )
+
+    own: dict[str, int] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and from_outside(node.value):
+            target = node.targets[0]
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None and from_outside(node.value):
+            target = node.target
+        else:
+            continue
+        if isinstance(target, ast.Name):
+            own[target.id] = own.get(target.id, 0) + 1
+    return frozenset(n for n, count in own.items() if count == stored.get(n) and n not in other and n not in imported)
+
+
+def _registrations(tree: ast.Module, name: str, is_package: bool) -> Iterator[tuple[int, str]]:
+    """``(line, dotted receiver)`` of each registration in ``tree`` (the unread module ``name``) on a name
+    one of its imports binds: ``@x.get(...)``, ``x.include_router(...)``, ``mod.router.add_api_route(...)``."""
+    bound: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                bound[alias.asname or alias.name.split(".")[0]] = (
+                    alias.name if alias.asname else alias.name.split(".")[0]
+                )
+        elif isinstance(node, ast.ImportFrom):
+            source = resolve_relative(name, is_package, node.level or 0, node.module)
+            for alias in node.names:
+                if source is not None and alias.name != "*":
+                    bound[alias.asname or alias.name] = f"{source}.{alias.name}"
+    receivers: list[tuple[int, ast.expr]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            for decorator in node.decorator_list:
+                call = decorator.func if isinstance(decorator, ast.Call) else decorator
+                if isinstance(call, ast.Attribute) and call.attr in _REGISTERING_DECORATORS:
+                    receivers.append((decorator.lineno, call.value))
+        elif (
+            isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _REGISTERING_CALLS
+        ):
+            receivers.append((node.lineno, node.func.value))
+    for line, receiver in receivers:
+        parts: list[str] = []
+        while isinstance(receiver, ast.Attribute):
+            parts.append(receiver.attr)
+            receiver = receiver.value
+        if isinstance(receiver, ast.Name) and receiver.id in bound:
+            yield line, ".".join([bound[receiver.id], *reversed(parts)])
+
+
 class BackendBuilder:
     """Builds ``BackendModel`` and keeps per-module router facts between builds,
     so after a one-file edit only that file is re-parsed and re-analyzed.
@@ -3622,7 +3913,7 @@ class BackendBuilder:
     def __init__(
         self,
         import_root: Path,
-        package: str,
+        package: str | None,
         app: str,
         repo_root: Path,
         *,
@@ -3752,12 +4043,13 @@ class BackendBuilder:
             include_model=model,
             library=view,
             lazy_modules=declared is None or declared >= _LAZY_IMPORTS_PYTHON,
+            locked=_locked_names(self.repo_root, self.lock) if sources.unread_files else frozenset(),
         )
 
 
 def build_backend_model(
     import_root: Path,
-    package: str,
+    package: str | None,
     app: str,
     repo_root: Path,
     *,
@@ -3771,7 +4063,8 @@ def build_backend_model(
     store: fact_store.FactStore | None = None,
 ) -> BackendModel:
     """The router graph and live routes of ``app`` (``"pkg.main:app"``) in
-    ``<import_root>/<package>``; file paths are relative to ``repo_root``.
+    ``<import_root>/<package>``, or with no package in ``import_root`` (``PySources``); file paths are
+    relative to ``repo_root``.
     ``include_model`` defaults to the one ``<repo_root>/<lock>`` gives;
     ``library`` is the library capture file to apply, or a ``LibraryView``; ``visible``
     limits the files read (``PySources.load``); ``store`` keeps per-module facts
@@ -3802,6 +4095,7 @@ def _build(
     include_model: IncludeModel,
     library: LibraryView | None = None,
     lazy_modules: bool = True,
+    locked: AbstractSet[str] = frozenset(),
 ) -> BackendModel:
     builder = _Builder(
         sources,
@@ -3819,6 +4113,7 @@ def _build(
     app_module, _, app_name = app.partition(":")
     builder.import_order(app_module)
     root_results = builder.discover(app_module, app_name.split(".")[0])
+    builder.report_unread_changes(locked)
     edges, escapes = builder.attach()
     builder.report_unmatched_captures()
     roots, rest = builder.nodes_of(root_results)

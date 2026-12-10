@@ -2237,7 +2237,7 @@ def test_a_config_edit_changes_the_next_reply_without_a_restart(server: SimpleNa
 # ── Partial configs ──────────────────────────────────────────────────────
 
 FIXES = {
-    "backend": "add [backend] with root, package and app",
+    "backend": "add [backend] with root and app",
     "frontend": "add [frontend] with root and tsconfig",
     "docs": "add [docs] with scope",
 }
