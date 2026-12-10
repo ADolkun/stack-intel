@@ -12,28 +12,43 @@ is written. An existing config is kept as it is.
 - ``--dry-run``: nothing is written in the repository; the first check runs
   against the proposed config from a temporary file outside it.
 
+Every run that writes records the running release as ``[init] version``,
+whatever pieces it sets up: that record is what makes a later run one that
+updates what is there and adds nothing. A recorded release newer than the
+running one stops the run: ``init`` only moves a repository up.
+
 Exit codes: 0 set up, or nothing to do (findings are printed, not counted);
 2 could not: not a git work tree, an invalid existing config, a pre-rename
-``.code-intel/config.toml``, a target refused or changed before it was written, a
-piece that refused the run, no terminal without ``--yes``, or no answer at a
-prompt; 130 interrupted at a prompt.
+``.code-intel/config.toml``, a recorded release newer than the running one, a
+target refused or changed before it was written, a piece that refused the run,
+no terminal without ``--yes``, or no answer at a prompt; 130 interrupted at a
+prompt.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
 import io
 import os
 import sys
 import tempfile
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from stack_intel import config_text, doc_sync, repo_shape, repo_wiring
+from stack_intel import config_text, doc_sync, launcher, repo_shape, repo_wiring
 from stack_intel.cli import Context, UsageError, resolve_repo_root, version_text
-from stack_intel.config import CONFIG_REL, DEFAULT_LAUNCHER, Config, ConfigError, ConfigFile, parse_config
+from stack_intel.config import (
+    CONFIG_REL,
+    DEFAULT_LAUNCHER,
+    Config,
+    ConfigError,
+    ConfigFile,
+    InitRecord,
+    parse_config,
+)
 from stack_intel.config_paths import missing_paths
 from stack_intel.repo_files import RepoFiles, RepoFilesError, list_repo_files
 from stack_intel.repo_shape import LeftOut, Proven, Row
@@ -67,7 +82,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--dry-run",
         action="store_true",
         help="print the plan and the first findings and write nothing in the repository (with a [frontend], "
-        "the first check installs TypeScript into ~/.cache/stack-intel, as any first doc-check does)",
+        "the first check installs TypeScript into ~/.cache/stack-intel, as any first doc-check does; proving "
+        "the launcher puts the release into uv's cache)",
     )
     parser.add_argument("--skip", default="", metavar="PIECE[,...]", help="pieces to leave out")
     parser.add_argument("--add", default="", metavar="PIECE[,...]", help="pieces to add on a later run")
@@ -113,6 +129,7 @@ class _Run:
     files: RepoFiles
     rows: tuple[Row[Any], ...]
     existing: Config | None
+    version: str
     chosen: dict[int, int] = field(default_factory=dict)
     skipped: list[tuple[str, str]] = field(default_factory=list)
     not_set_up: list[str] = field(default_factory=list)
@@ -122,20 +139,22 @@ class _Run:
     def base(self) -> Config:
         return repo_shape.empty_config((self.root / CONFIG_REL).resolve())
 
+    @property
+    def record(self) -> InitRecord:
+        return InitRecord(self.version)
+
     def table(self, row: Row[Any], value: object) -> str:
         """``value`` as the TOML table it would be."""
         return config_text.render(row.place(self.base, value))
 
     def new_config_text(self) -> str:
-        """The config file to create: the proposal, then each left-out reading as a comment.
-        Empty when there is a config already or nothing is proven. ``Stop`` when the text does not
-        read back as the proposal."""
+        """The config file to create: the proposal and the version record, then each left-out reading as
+        a comment. Empty when there is a config already. ``Stop`` when the text does not read back as the
+        proposal."""
         if self.existing is not None:
             return ""
-        proposal = repo_shape.proposal(self.rows, self.base, self.chosen)
+        proposal = replace(repo_shape.proposal(self.rows, self.base, self.chosen), init=self.record)
         text = config_text.render(proposal)
-        if not text:
-            return ""
         comments: list[str] = []
         for index, row in enumerate(self.rows):
             if isinstance(row.finding, LeftOut) and index not in self.chosen:
@@ -252,25 +271,80 @@ def _questions(state: _Run) -> None:
                 state.chosen[index] = picked
 
 
-def _plan(state: _Run, skip: set[str], add: set[str]) -> repo_wiring.Setup:
-    """The config file and every piece this run sets up or brings up to date."""
+def _running_version() -> str:
+    try:
+        return launcher.running_version()
+    except importlib.metadata.PackageNotFoundError as exc:
+        raise Stop("the stack-intel distribution is not installed, so there is no release to record") from exc
+
+
+def _only_upward(existing: Config | None, version: str) -> None:
+    if existing is not None and existing.init is not None and launcher.newer(existing.init.version, version):
+        recorded = existing.init.version
+        raise Stop(f"this repository was set up with stack-intel {recorded}; run uvx stack-intel@{recorded} init")
+
+
+def _record(state: _Run, setup: repo_wiring.Setup) -> None:
+    """Plan ``[init] version``: in the new config, appended to an existing one, or moved."""
     existing = state.existing
-    config = existing or repo_shape.proposal(state.rows, state.base, state.chosen)
+    if existing is None:
+        setup.pending[CONFIG_REL] = repo_wiring.Change(CONFIG_REL, state.new_config_text())
+        return
+    if existing.init == state.record:
+        return
+    before = setup.text(CONFIG_REL)
+    if before is None:
+        raise Stop(f"{existing.display} could not be read again to record the version")
+    text = config_text.with_init_version(before, state.version)
+    try:
+        same = parse_config(text.removeprefix("\ufeff"), existing.display, existing.path) == replace(
+            existing, init=state.record
+        )
+    except ConfigError:
+        same = False
+    if not same:
+        raise Stop(
+            f"could not record the version in {existing.display}; set [init] version = "
+            f'"{state.version}" there by hand, then run init again'
+        )
+    moved = f"from {existing.init.version} " if existing.init is not None else ""
+    setup.pending[CONFIG_REL] = repo_wiring.Change(CONFIG_REL, text, f"[init] version {moved}to {state.version}")
+
+
+def _kept(piece: repo_wiring.Piece, setup: repo_wiring.Setup, add: set[str]) -> bool:
+    """Whether the run sets ``piece`` up or brings it up to date: every piece on a first run; on a later run
+    the ones present and the ones ``--add`` names."""
+    return setup.first_run or piece.name in add or piece.present(setup)
+
+
+def _plan(state: _Run, skip: set[str], add: set[str]) -> repo_wiring.Setup:
+    """The version record, then every piece this run sets up or brings up to date."""
+    existing = state.existing
+    config = existing or replace(repo_shape.proposal(state.rows, state.base, state.chosen), init=state.record)
     first_run = existing is None or not repo_wiring.set_up_by_init(existing)
     setup = repo_wiring.Setup(state.root, state.files, config if config.tables else None, first_run)
-    if text := state.new_config_text():
-        setup.pending[CONFIG_REL] = repo_wiring.Change(CONFIG_REL, text)
+    _record(state, setup)
+    record_only = dict(setup.pending)
+    if any(piece.name not in skip and _kept(piece, setup, add) for piece in repo_wiring.PIECES):
+        choice = launcher.choose(state.root, state.files, setup.config)
+        setup.launcher, setup.no_launcher = choice.launcher, choice.reason
+        setup.notes.extend(choice.notes)
     for piece in repo_wiring.PIECES:
         if (reason := piece.applies(setup)) is not None:
             state.skipped.append((piece.name, reason))
         elif piece.name in skip:
             state.skipped.append((piece.name, "--skip"))
-        elif not first_run and piece.name not in add and not piece.present(setup):
+        elif not _kept(piece, setup, add):
             state.not_set_up.append(piece.name)
+        elif piece.launched and setup.launcher is None:
+            state.skipped.append((piece.name, setup.no_launcher))
         else:
             state.planned.append(piece)
             for change in piece.plan(setup):
                 setup.pending[change.rel] = change
+    if existing is None and setup.pending == record_only and setup.config is None:
+        # Nothing was detected and no piece wrote: a config holding only the record would set nothing up.
+        setup.pending.clear()
     return setup
 
 
@@ -407,8 +481,10 @@ def _init(args: argparse.Namespace) -> int:
     known = [piece.name for piece in repo_wiring.PIECES]
     skip, add = _pieces(args.skip, known), _pieces(args.add, known)
     root, existing = _resolve(args.repo_root)
+    version = _running_version()
+    _only_upward(existing, version)
     files = list_repo_files(root)
-    state = _Run(root, files, repo_shape.detect(root, files), existing)
+    state = _Run(root, files, repo_shape.detect(root, files), existing, version)
     _say(f"{version_text()} · {root}{' · dry run: nothing is written' if args.dry_run else ''}")
     _print_rows(state)
     if existing is not None:

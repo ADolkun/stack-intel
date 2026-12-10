@@ -735,7 +735,7 @@ def make_runtime(
     version_info: tuple[int, int] | None = None,
     clock: Callable[[], int] | None = None,
     code_files: list[Path] | None = None,
-    pin_files: Sequence[Path] = (),
+    pin_files: Mapping[Path, analysis_runtime.PinDigest] | None = None,
 ) -> FixtureRuntime:
     if code_files is None:
         watched = write(repo / "tools" / "watched.py", "VERSION = 1\n")

@@ -21,9 +21,10 @@ Architecture notes:
     version the consumer pins, needs a server restart; every response warns
     when that happens (`analysis_runtime.CodeWatch`, fed by `loaded_code`, which
     records the bytes each module was compiled from). The pin is watched in
-    `.stack-intel/requirements.txt` and, when the server runs from a uv
-    project's virtual environment, in the `stack-intel` entry of that project's
-    `uv.lock` (`analysis_runtime.watched_pins`).
+    `.stack-intel/requirements.txt`, in the config's `[agents] launcher` (where
+    `init` moves the version) and, when the server runs from a uv project's
+    virtual environment, in the `stack-intel` entry of that project's `uv.lock`
+    (`analysis_runtime.watched_pins`).
 """
 
 from __future__ import annotations
@@ -132,7 +133,7 @@ def configure(repo_root: Path, config_file: ConfigFile, prefix: Path = Path(sys.
         repo_root,
         config_file,
         analysis_runtime.watched_files(),
-        pin_files=analysis_runtime.watched_pins(repo_root, prefix),
+        pin_files=analysis_runtime.watched_pins(repo_root, config_file.path, prefix),
         find_toolchain=functools.partial(provision.find_toolchain, background=True),
         code_loaded_at_ns=loaded_code.LOADED_AT_NS,
         code_imported=loaded_code.IMPORTED,
