@@ -6,6 +6,14 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+### Changed
+
+- The docs check no longer fails four more kinds of reference; each moves a would-be `missing` to `not_checked`, no `ok` changes and no check can newly fail ([docs check](docs/docs-check.md)):
+  - a name whose span links, on a VitePress or Starlight page, to a page the site serves that declares it in a code block, now also when that page is `.mdx`, out of scope or one of several translations (`BadgeConfig` linked to `/de/reference/configuration/`);
+  - a name whose span links to a section that uses it only in code blocks labelled, by a one-word first-line comment, with a repository the page links to (`// zx` beside `[zx](https://github.com/google/zx)`), in a repository with a remote whose own names (remotes, checkout directory, package names, Go module path) the label is not;
+  - a `./x` or `../x` path that a JavaScript import in its sentence (`import`, `export … from`, `require`, `import()`) names, since a relative specifier is read from the importing module (`./Component.jsx` with `import './Component'`);
+  - a path protoc would write beside a tracked `.proto` of the same name (`api/hello.pb.go` for `api/hello.proto`), in a repository that commits no protoc output in that language and whose history never had the path (where git history is complete; in a shallow clone such a deleted stub is `not_checked`).
+
 ### Fixed
 
 - Docs check: a command after many shell fences that each end in another directory is resolved from each of them again, where it turned `not_checked` once a doc's fences ended in more than 8 directories. The retries now have a budget per doc (8 directories per line and per command), so the check's work stays linear in the doc's size. A check can fail where it passed before: such a command that fails from every directory is `missing` ([docs check](docs/docs-check.md)).

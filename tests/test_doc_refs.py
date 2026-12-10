@@ -1211,6 +1211,136 @@ def test_a_sentence_that_gives_a_name_to_another_project_keeps_the_normal_verdic
     assert len(_symbol_results(report)) == 6
 
 
+_ZX_SECTIONS = """\
+    ## Modularity
+
+    [zx](https://github.com/google/zx) and [b](https://github.com/me/b) differ: {spans}.
+
+    ### CLI prompts
+
+    ```js
+    // zx
+    const answer = await question('Question? ');
+    ```
+
+    ```sh
+    # Bash has no question builtin
+    ```
+
+    ```js
+    {own}
+    import input from '@inquirer/input';
+    import question from 'p-question';
+    ```
+
+    ### Sleep
+
+    ```js
+    // zx
+    await sleep(5000);
+    ```
+    """
+
+
+@pytest.mark.parametrize(
+    ("spans", "own", "expected"),
+    [
+        ("[`question()`](#cli-prompts)", "// b", [("question()", "not_checked")]),
+        ("[`question()`](a.md#cli-prompts)", "// b", [("question()", "not_checked")]),
+        # A misspelled name, a section that does not show the name, a link to no section.
+        ("[`questoin()`](#cli-prompts)", "// b", [("questoin()", "missing")]),
+        ("[`sleep()`](#cli-prompts)", "// b", [("sleep()", "missing")]),
+        ("[`question()`](#prompts)", "// b", [("question()", "missing")]),
+        # The section also uses it in a block that is not labelled, or labelled with this repository's own name.
+        ("[`question()`](#cli-prompts)", "question();", [("question()", "missing")]),
+        ("[`question()`](#cli-prompts)", "// b\nquestion();", [("question()", "missing")]),
+        ("[`ask()`](#cli-prompts)", "// b\nask();", [("ask()", "missing")]),
+    ],
+)
+def test_a_name_the_linked_section_shows_only_in_another_repositorys_code_block_is_not_checked(
+    tmp_path: Path, spans: str, own: str, expected: list[tuple[str, str]]
+) -> None:
+    doc = textwrap.dedent(_ZX_SECTIONS).format(spans=spans, own=own)
+    repo = make_repo(tmp_path / "repo", {**BASE_FILES, "docs/a.md": doc})
+    subprocess.run(["git", "init", "-q", str(repo.repo_root)], check=True)
+    subprocess.run(["git", "-C", str(repo.repo_root), "remote", "add", "origin", "https://github.com/me/b"], check=True)
+    report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], SYMBOLS, True, doc_config())
+    assert [(r.text, r.status) for r in refs(report, kind="symbol")] == expected
+
+
+_UPSTREAM_PAGE = """\
+    Compare with [execa](https://github.com/sindresorhus/execa): [`execaSnyc()`](#sync).
+
+    ### Sync
+
+    ```js
+    // execa
+    execaSnyc('npm');
+    ```
+    """
+
+
+@pytest.mark.parametrize(
+    ("directory", "remote", "files", "status"),
+    [
+        ("repo", "https://github.com/me/b", {}, "not_checked"),
+        # A fork, no remote, the checkout's own name, or its package's: the label may be this repository.
+        ("repo", "https://github.com/albert/execa", {}, "missing"),
+        ("repo", None, {}, "missing"),
+        ("execa", "https://github.com/me/b", {}, "missing"),
+        ("repo", "https://github.com/me/b", {"package.json": json.dumps({"name": "@me/execa"})}, "missing"),
+        ("repo", "https://github.com/me/b", {"pyproject.toml": '[project]\nname = "execa"\n'}, "missing"),
+        ("repo", "https://github.com/me/b", {"lib/Cargo.toml": '[package]\nname = "execa"\n'}, "missing"),
+        # A renamed fork whose Go module keeps its upstream's path.
+        (
+            "execa-fork",
+            "https://github.com/albert/my-execa",
+            {"go.mod": "module github.com/sindresorhus/execa\n\ngo 1.22\n"},
+            "missing",
+        ),
+        (
+            "execa-fork",
+            "https://github.com/albert/my-execa",
+            {"go.mod": "module (\n\tgithub.com/sindresorhus/execa\n)\n"},
+            "missing",
+        ),
+        ("repo", "https://github.com/me/b", {"go.mod": "module example.com/b/v2\n"}, "not_checked"),
+    ],
+)
+def test_a_block_labelled_with_this_repositorys_own_name_excuses_nothing(
+    tmp_path: Path, directory: str, remote: str | None, files: Mapping[str, str], status: str
+) -> None:
+    repo = make_repo(tmp_path / directory, {**BASE_FILES, **files, "docs/a.md": textwrap.dedent(_UPSTREAM_PAGE)})
+    subprocess.run(["git", "init", "-q", str(repo.repo_root)], check=True)
+    if remote is not None:
+        subprocess.run(["git", "-C", str(repo.repo_root), "remote", "add", "origin", remote], check=True)
+    report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], SYMBOLS, True, doc_config())
+    assert [(r.text, r.status) for r in refs(report, kind="symbol")] == [("execaSnyc()", status)]
+
+
+@pytest.mark.scaling
+def test_a_go_mod_of_blank_lines_reads_in_linear_time() -> None:
+    import scaling_check
+
+    from stack_intel.doc_resolvers import _GO_MODULE_RE
+
+    def go_mod(n: int) -> str:
+        return "\n" * n + "modulex\n"
+
+    assert _GO_MODULE_RE.search(go_mod(10)) is None
+    scaling_check.assert_scales_linearly(go_mod, _GO_MODULE_RE.search, 50_000)
+
+
+def test_a_block_labelled_with_a_name_the_page_links_to_no_repository_under_excuses_nothing(tmp_path: Path) -> None:
+    doc = textwrap.dedent(_ZX_SECTIONS).format(spans="[`question()`](#cli-prompts)", own="// b")
+    doc = doc.replace("https://github.com/google/zx", "https://zx.example.com")
+    repo = make_repo(tmp_path / "repo", {**BASE_FILES, "docs/a.md": doc})
+    subprocess.run(["git", "init", "-q", str(repo.repo_root)], check=True)
+    subprocess.run(["git", "-C", str(repo.repo_root), "remote", "add", "origin", "https://github.com/me/b"], check=True)
+    report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], SYMBOLS, True, doc_config())
+    assert [(r.text, r.status) for r in refs(report, kind="symbol")] == [("question()", "missing")]
+
+
 def test_a_name_the_doc_declares_in_its_own_code_block_is_not_checked(tmp_path: Path) -> None:
     markdown = """\
         **type:** [`HeroConfig`](#heroconfig), `ssrReload()`, `defaultTheme`, `BadgeText`, `AppointmentService` and `UsedOnly`.
@@ -1281,6 +1411,42 @@ def test_a_name_the_linked_doc_declares_in_its_own_code_block_is_not_checked(
 ) -> None:
     report = build(tmp_path, {"docs/a.md": f"Pass a [`BadgeConfig` object]({link}).\n", **files})
     assert [(r.text, r.status) for r in refs(report, kind="symbol")] == [("BadgeConfig", status)]
+
+
+_STARLIGHT_CONFIG = (
+    "import starlight from '@astrojs/starlight';\n"
+    "export default { integrations: [starlight({ title: 'Docs', locales: { root: { label: 'English' }, de: {} } })] };\n"
+)
+_PAGES = "docs/src/content/docs"
+
+
+@pytest.mark.parametrize(
+    ("doc", "link", "declares", "status"),
+    [
+        # Every locale has a `reference/configuration`, so only the site's reading picks the page, an `.mdx`
+        # page the scope does not hold.
+        (f"{_PAGES}/reference/frontmatter.md", "/reference/configuration/#badgeconfig", "BadgeConfig", "not_checked"),
+        (f"{_PAGES}/de/reference/frontmatter.md", "/de/reference/configuration/", "BadgeConfig", "not_checked"),
+        (f"{_PAGES}/de/reference/frontmatter.md", "../configuration/#badgeconfig", "BadgeConfig", "not_checked"),
+        # The page the site serves declares another name, or the link reaches no page.
+        (f"{_PAGES}/reference/frontmatter.md", "/reference/configuration/", "BadgeConfg", "missing"),
+        (f"{_PAGES}/reference/frontmatter.md", "/reference/config/", "BadgeConfig", "missing"),
+        # A doc the site does not render reads no site-root link as the site does.
+        ("docs/README.md", "/reference/configuration/", "BadgeConfig", "missing"),
+    ],
+)
+def test_a_name_the_page_a_docs_site_links_declares_is_not_checked(
+    tmp_path: Path, doc: str, link: str, declares: str, status: str
+) -> None:
+    page = f"---\ntitle: Configuration\n---\n\n```ts\ninterface {declares} {{}}\n```\n"
+    files = {
+        "docs/astro.config.mjs": _STARLIGHT_CONFIG,
+        f"{_PAGES}/reference/configuration.mdx": page,
+        f"{_PAGES}/de/reference/configuration.mdx": page,
+        doc: f"---\ntitle: Frontmatter\n---\n\nPass a [`BadgeConfig` object]({link}).\n",
+    }
+    report = build(tmp_path, files)
+    assert [(r.text, r.status) for r in refs(report, doc, kind="symbol")] == [("BadgeConfig", status)]
 
 
 _MODELS = "backend/service_backend/models/appointment.py"
