@@ -371,20 +371,81 @@ def test_an_instance_whose_calls_match_as_well_without_its_base_is_not_written(w
     )
 
 
-def test_one_chance_match_beside_an_unmatched_call_writes_none(with_toolchain: Path) -> None:
+# A router a library builds: an include the analysis cannot resolve, so a call with no route is unconfirmed.
+GAP = "\nfrom users_lib import make_router\n\napp.include_router(make_router())\n"
+
+
+def backend_files(main: str = BACKEND_FILES["app/main.py"], *, gap: bool = False) -> dict[str, str]:
+    return {**BACKEND_FILES, "app/main.py": main + (GAP if gap else "")}
+
+
+@pytest.mark.parametrize("gap", [False, True], ids=["no-gap", "gap"])
+def test_one_chance_match_beside_an_unmatched_call_writes_none(with_toolchain: Path, gap: bool) -> None:
     source = FETCH + 'export const gone = () => fetch("/nothing");\n'
-    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
-    reason, _ = left_out_clients(repo)
-    assert reason.startswith("fetch: 1 of its 2 calls match no route and fetch no public file")
+    files = {**backend_files(gap=gap), **frontend_files(**{"src/api.ts": source})}
+    reason, _ = left_out_clients(committed_repo(with_toolchain / "repo", files))
+    if gap:
+        assert reason == "fetch: only 1 of its 2 API calls match a route exactly, under the 90% init requires"
+    else:
+        assert reason.startswith("fetch: 1 of its 2 calls would be reported as calls to nothing")
 
 
+@pytest.mark.parametrize("gap", [False, True], ids=["no-gap", "gap"])
+def test_thirty_calls_under_a_wrong_base_write_none(with_toolchain: Path, gap: bool) -> None:
+    calls = "".join(f'export const thing{n} = () => api.get("/thing{n}");\n' for n in range(30))
+    api = (
+        'import axios from "axios";\n\nexport const api = axios.create({ baseURL: "/v9" });\n\n'
+        'export const items = () => api.get("/items");\n' + calls
+    )
+    main = 'from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get("/v9/items")\ndef items():\n    return []\n'
+    files = {**backend_files(main, gap=gap), **frontend_files(**{"src/api.ts": api})}
+    reason, _ = left_out_clients(committed_repo(with_toolchain / "repo", files))
+    if gap:
+        assert (
+            reason
+            == "api = axios.create(…): only 1 of its 31 API calls match a route exactly, under the 90% init requires"
+        )
+    else:
+        assert reason.startswith("api = axios.create(…): 30 of its 31 calls would be reported as calls to nothing")
+
+
+@pytest.mark.parametrize("gap", [False, True], ids=["no-gap", "gap"])
 @pytest.mark.parametrize("route", ["/{rest:path}", "/{slug}"])
-def test_a_match_on_a_catch_all_or_a_parameter_alone_proves_nothing(with_toolchain: Path, route: str) -> None:
+def test_a_match_on_a_catch_all_or_a_parameter_alone_proves_nothing(
+    with_toolchain: Path, route: str, gap: bool
+) -> None:
     main = f'from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get("{route}")\ndef page():\n    return {{}}\n'
-    files = {**BACKEND_FILES, "app/main.py": main, **frontend_files(**{"src/api.ts": FETCH})}
+    files = {**backend_files(main, gap=gap), **frontend_files(**{"src/api.ts": FETCH})}
     reason, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
     assert reason == "no client's calls match a backend route"
     assert notes[-1].startswith("fetch dropped: none of its 1 call matches a route")
+
+
+@pytest.mark.parametrize("gap", [False, True], ids=["no-gap", "gap"])
+def test_a_match_in_an_untracked_file_alone_proves_nothing(with_toolchain: Path, gap: bool) -> None:
+    tracked = 'export const gone = () => fetch("/nothing");\n'
+    files = {**backend_files(gap=gap), **frontend_files(**{"src/api.ts": tracked})}
+    repo = committed_repo(with_toolchain / "repo", files)
+    scratch_repo(repo, {"web/src/scratch.ts": FETCH})
+    reason, _ = left_out_clients(repo)
+    assert reason == "no client's calls match a backend route"
+
+
+@pytest.mark.parametrize(("exact", "kept"), [(19, True), (4, False)], ids=["95%", "80%"])
+def test_unconfirmed_calls_beside_a_library_router_need_most_calls_exact(
+    with_toolchain: Path, exact: int, kept: bool
+) -> None:
+    source = "".join(f'export const list{n} = () => fetch("/items");\n' for n in range(exact))
+    source += 'export const me = () => fetch("/users/me");\n'
+    files = {**backend_files(gap=True), **frontend_files(**{"src/api.ts": source})}
+    row = clients(committed_repo(with_toolchain / "repo", files))
+    if kept:
+        assert row.finding == Proven((FETCH_CLIENT,))
+        assert row.detail == "fetch: 20 calls, 19 match a route, 1 have no route the analysis can confirm"
+    else:
+        assert row.finding == LeftOut(
+            "fetch: only 4 of its 5 API calls match a route exactly, under the 90% init requires"
+        )
 
 
 def test_a_call_that_fetches_a_public_file_keeps_the_client(with_toolchain: Path) -> None:

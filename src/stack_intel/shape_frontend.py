@@ -15,10 +15,11 @@ is a path literal or absent. Any request a config cannot express (another librar
 whose ``baseURL`` is computed or set elsewhere, a generated client, Svelte, Vue or Astro components the route
 analysis does not read) leaves every client out, since a partial list would show the routes the missing client
 reaches as unreached. The rest go through the route analysis against the backend model, which must read every
-call. A client is written when every call of it in a tracked file matches a route exactly (not only a catch-all
-or path parameters) or fetches a file under ``public_dir``; one whose calls match nothing is dropped; one with
-some calls of each kind leaves every client out. So does an instance whose calls match as well without its
-``baseURL`` (a proxy that strips it).
+call. Counting calls in tracked files only, a client is written when one matches a route exactly (not only a
+catch-all or path parameters), at least 90% do, and each of the rest fetches a file under ``public_dir``,
+possibly matches, or has no route that the route tools keep unconfirmed because of a gap in the backend
+analysis. One whose calls match nothing is dropped; any other leaves every client out. So does an instance
+whose calls match as well without its ``baseURL`` (a proxy that strips it).
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from stack_intel import code_paths, provision, route_map, ts_bridge
+from stack_intel import code_paths, provision, queries, route_map, ts_bridge
 from stack_intel.agent_json import strip_jsonc
 from stack_intel.app_runs import NOT_RUN_DIRS
 from stack_intel.backend_model import BackendModel
@@ -64,6 +65,9 @@ _PAGE_FILE = re.compile(r"(?:^|/)page\.(?:tsx|ts|jsx|js)$")
 _AUXILIARY_DIRS = NOT_RUN_DIRS | {"scripts", "script", "tools", "tool"}
 _SOLUTION_APP = "tsconfig.app.json"
 _PROXY_NOTE = "a dev proxy or gateway may rewrite the path"
+# A backend gap (a library-built router) leaves every call with no route unconfirmed, so a wrong base_path would
+# pass as unconfirmed calls alone; most of a client's calls that fetch no public file must still match exactly.
+_EXACT_SHARE = 0.9
 _UI_PACKAGES = frozenset(
     {"react", "react-dom", "vue", "svelte", "solid-js", "preact", "next", "nuxt", "vite", "astro", "@angular/core"}
 )
@@ -593,15 +597,17 @@ def _place_clients(config: Config, clients: tuple[ClientSpec, ...]) -> Config:
 
 @dataclass(frozen=True)
 class _Tally:
-    """One client's calls in tracked files: those a route proves, those that fetch a public file, the rest."""
+    """One client's calls in tracked files, by what the route tools would say of each: a route proves it
+    (``exact``), it fetches a public file, it ``possible``-ly matches, it has no route but a gap in the
+    analysis keeps that unconfirmed, or a claim that may be wrong (a match through a catch-all or path
+    parameters alone, or a confirmed call to nothing)."""
 
     calls: int = 0
-    proven: int = 0
+    exact: int = 0
     assets: int = 0
-
-    @property
-    def unmatched(self) -> int:
-        return self.calls - self.proven - self.assets
+    possible: int = 0
+    unconfirmed: int = 0
+    wrong: int = 0
 
 
 def _proves(match: MatchRow) -> bool:
@@ -617,26 +623,34 @@ def _tallies(
     survey: Survey, frontend: FrontendConfig, model: BackendModel, scan: route_map.FrontendScan
 ) -> dict[str, _Tally]:
     result = route_map.build_routes(model, scan)
+    gaps = queries.orphan_gaps(result)
     tracked = survey.files.tracked
-    proven = {
-        (side["file"], side["line"], side["method"], side["path"])
-        for match in result["matches"]
-        if _proves(match)
-        for side in (match["frontend"],)
-    }
+    matches: dict[tuple[str, int, str, str], list[MatchRow]] = {}
+    for match in result["matches"]:
+        side = match["frontend"]
+        matches.setdefault((side["file"], side["line"], side["method"], side["path"]), []).append(match)
     public = frontend.pages.public_dir
-    counts: dict[str, list[int]] = {}
+    counts: dict[str, dict[str, int]] = {}
     for row in result["frontend_calls"]:
         if row["file"] not in tracked:
             continue
-        tally = counts.setdefault(row["client"] or "", [0, 0, 0])
-        tally[0] += 1
         path = row["path"]
-        if (row["file"], row["line"], row["method"], path) in proven:
-            tally[1] += 1
+        found = matches.get((row["file"], row["line"], row["method"], path), [])
+        if any(_proves(match) for match in found):
+            kind = "exact"
+        elif any(match["confidence"] == "possible" for match in found):
+            kind = "possible"
         elif public is not None and "{" not in path and _ASSET.search(path) and _join(public, path[1:]) in tracked:
-            tally[2] += 1
-    return {label: _Tally(*tally) for label, tally in counts.items()}
+            kind = "assets"
+        elif found:
+            kind = "wrong"
+        else:
+            confirmed = gaps.narrowed({"frontend_only": [path]}, {}).confirmed("frontend_only", 1)
+            kind = "wrong" if confirmed else "unconfirmed"
+        tally = counts.setdefault(row["client"] or "", {"calls": 0})
+        tally["calls"] += 1
+        tally[kind] = tally.get(kind, 0) + 1
+    return {label: _Tally(**tally) for label, tally in counts.items()}
 
 
 def _scan(
@@ -702,23 +716,29 @@ def _clients_row(
     notes: list[str] = []
     for client, spec, label in zip(found, specs, labels, strict=True):
         tally = tallies.get(label, _Tally())
-        if spec.base_path and (without := stripped.get(label, _Tally()).proven) and without >= tally.proven:
+        if spec.base_path and (without := stripped.get(label, _Tally()).exact) and without >= tally.exact:
             return left_out(
                 f"{client.what}: without its base_path {spec.base_path}, {without} of its calls match a route, "
-                f"against {tally.proven} with it; a proxy that strips the base is not something a client expresses"
+                f"against {tally.exact} with it; a proxy that strips the base is not something a client expresses"
             )
         if not tally.calls:
             notes.append(f"{client.what} dropped: the route analysis finds no call of it in tracked files")
-        elif not tally.proven:
+        elif not tally.exact:
             under = f" under base_path {spec.base_path}" if spec.base_path else ""
             notes.append(
                 f"{client.what} dropped: none of its {_calls(tally.calls)} matches a route{under}; {_PROXY_NOTE}"
             )
-        elif tally.unmatched:
+        elif tally.wrong:
             return left_out(
-                f"{client.what}: {tally.unmatched} of its {_calls(tally.calls)} match no route and fetch no public "
-                "file, so writing it would report them as calls to nothing; dropping it would show the routes its "
+                f"{client.what}: {tally.wrong} of its {_calls(tally.calls)} would be reported as calls to nothing "
+                "or matched only through a catch-all or path parameters; dropping it would show the routes its "
                 "other calls reach as unreached",
+                *notes,
+            )
+        elif tally.exact < _EXACT_SHARE * (api := tally.calls - tally.assets):
+            return left_out(
+                f"{client.what}: only {tally.exact} of its {api} API call{'' if api == 1 else 's'} match a route "
+                f"exactly, under the {_EXACT_SHARE:.0%} init requires",
                 *notes,
             )
         else:
@@ -729,8 +749,17 @@ def _clients_row(
     for spec in kept:
         tally = tallies[_label(spec)]
         place = f" ({spec.module}{', ' + spec.base_path if spec.base_path else ''})" if spec.module else ""
-        assets = f", {tally.assets} fetch a public file" if tally.assets else ""
-        shown.append(f"{_label(spec)}{place}: {_calls(tally.calls)}, {tally.proven} match a route{assets}")
+        rest = [
+            f"{count} {words}"
+            for count, words in (
+                (tally.assets, "fetch a public file"),
+                (tally.possible, "possibly match"),
+                (tally.unconfirmed, "have no route the analysis can confirm"),
+            )
+            if count
+        ]
+        tail = "".join(f", {part}" for part in rest)
+        shown.append(f"{_label(spec)}{place}: {_calls(tally.calls)}, {tally.exact} match a route{tail}")
     return Row(CLIENTS_LABEL, Proven(tuple(kept)), _place_clients, "; ".join(shown), tuple(notes))
 
 
