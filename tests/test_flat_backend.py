@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -372,6 +373,10 @@ def _main(before: str = "", after: str = "") -> dict[str, str]:
     return {"main.py": before + MAIN + after}
 
 
+def _plugin(text: str) -> dict[str, str]:
+    return {"plugins/extra.py": text, **_main("import plugins.extra\n")}
+
+
 @pytest.mark.parametrize(
     ("files", "where"),
     [
@@ -439,6 +444,48 @@ def _main(before: str = "", after: str = "") -> dict[str, str]:
             },
             "plugins/extra.py",
         ),
+        # Registrations whose receiver is not provably the module's own.
+        (
+            _plugin(
+                "import routers.items as shared\n\nr = shared.router\n\n\n@r.get('/extra')\ndef extra():\n    return 1\n"
+            ),
+            "plugins/extra.py",
+        ),
+        (
+            {
+                "routers/factory.py": "from routers.items import router\n\n\ndef get_router():\n    return router\n",
+                **_plugin(
+                    "from routers.factory import get_router\n\nrouter = get_router()\n\n\n@router.get('/extra')\ndef extra():\n    return 1\n"
+                ),
+            },
+            "plugins/extra.py",
+        ),
+        (
+            _plugin("import routers.items as shared\n\ngetattr(shared, 'router').add_api_route('/extra', lambda: 1)\n"),
+            "plugins/extra.py",
+        ),
+        (
+            _plugin("from routers.items import *\n\n\n@router.get('/extra')\ndef extra():\n    return 1\n"),
+            "plugins/extra.py",
+        ),
+        (
+            {
+                "plugins/a.py": "from plugins.b import register\nfrom routers.items import router\n\nregister(router)\n",
+                "plugins/b.py": "def register(r):\n    @r.get('/extra')\n    def extra():\n        return 1\n",
+                **_main("import plugins.a\n"),
+            },
+            "plugins/b.py",
+        ),
+        (
+            _plugin("import sys\n\nsys.modules['routers.items'].router.add_api_route('/extra', lambda: 1)\n"),
+            "plugins/extra.py",
+        ),
+        (
+            _plugin(
+                "from fastapi.routing import APIRoute\n\nfrom routers.items import router\n\nrouter.routes.append(APIRoute('/extra', lambda: 1))\n"
+            ),
+            "plugins/extra.py",
+        ),
     ],
     ids=[
         "test-in-package",
@@ -453,6 +500,13 @@ def _main(before: str = "", after: str = "") -> dict[str, str]:
         "pkgutil",
         "exec",
         "import-string",
+        "alias-variable",
+        "factory",
+        "getattr",
+        "star-import",
+        "parameter",
+        "sys-modules",
+        "routes-append",
     ],
 )
 def test_an_unread_module_that_registers_on_an_analyzed_router_leaves_routes_unchecked(
@@ -491,8 +545,13 @@ def test_an_unread_module_that_registers_on_an_analyzed_router_leaves_routes_unc
             "plugins/extra.py": "class Thing:\n    pass\n",
             **_main("from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from plugins.extra import Thing\n"),
         },
+        # A script that mounts an adapter on its own requests session (scripts/mock_server.py serves its own app).
+        {
+            "scripts/fetch.py": "import requests\nfrom requests.adapters import HTTPAdapter\n\nsession = requests.Session()\n"
+            "session.mount('https://', HTTPAdapter())\n"
+        },
     ],
-    ids=["register-nothing", "library-named-directory", "tests-without-init", "type-checking"],
+    ids=["register-nothing", "library-named-directory", "tests-without-init", "type-checking", "own-session"],
 )
 def test_unread_modules_that_register_nothing_leave_route_checks_on(
     repo: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str]
@@ -505,6 +564,18 @@ def test_unread_modules_that_register_nothing_leave_route_checks_on(
     out, err = capsys.readouterr()
     assert "route not found: GET /nope" in out
     assert "unread_router_change" not in out + err
+
+
+def test_an_unread_module_that_cannot_be_read_is_a_route_gap(tmp_path: Path) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root reads any file")
+    write(tmp_path, {**FILES, "plugins/extra.py": SIDE_ROUTE})
+    (tmp_path / "plugins/extra.py").chmod(0)
+    try:
+        built = build_backend_model(tmp_path, None, "main:app", tmp_path, include_model=COPY)
+    finally:
+        (tmp_path / "plugins/extra.py").chmod(0o644)
+    assert [(p.kind, p.file) for p in built.diagnostics] == [("read_failed", "plugins/extra.py")]
 
 
 def test_a_directory_named_like_a_locked_package_is_not_told_to_add_init(tmp_path: Path) -> None:

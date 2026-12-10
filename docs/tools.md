@@ -427,7 +427,7 @@ A reply that found no route and has a relevant limitation that can hide one name
 | `unmounted_router` | a router with registrations is not reachable from the app; its routes are listed under `unmounted_routes`, not as live routes |
 | `unimported_router_change` | a module that nothing imports when the app is imported changes another module's router; the change is not counted |
 | `unresolved_include` | an `include_router` child could not be resolved to a router (for example a router built by an installed library's factory function that the [library capture](analysis.md#library-routers-and-dependencies) has no entry for; the message then says so) |
-| `unread_router_change` | in a backend without `package`, a module the analysis found but does not read (a test file, a top-level directory without `__init__.py`, a module named like the standard library; [a flat backend](configuration.md#a-flat-backend)) registers on a router or app of the analyzed modules; whatever imports it, the change is not counted |
+| `unread_router_change` | in a backend without `package`, a module the analysis found but does not read (a test file, a top-level directory without `__init__.py`, a module named like the standard library; [a flat backend](configuration.md#a-flat-backend)) may change the app's routes (see there); whatever imports it, the change is not counted |
 | `unresolved_include_prefix` | an `include_router` `prefix=` could not be evaluated |
 | `unresolved_dependencies` | a `dependencies=` value or element could not be evaluated to `Depends`/`Security` calls |
 | `unresolved_route_path` | a route path could not be evaluated; the route is reported as `<unresolved: …>` and never matches |
