@@ -391,6 +391,35 @@ class IncludeModel:
 NO_INCLUDE_MODEL = IncludeModel("unknown", None, None, "no FastAPI version was given to the analysis")
 
 
+@dataclass(frozen=True, order=True)
+class RegisteredSite:
+    """A route registration, include, mount or escape at ``file``:``line`` that acts on ``router``."""
+
+    router: str  # RouterNode.id
+    file: str
+    line: int
+
+
+@dataclass(frozen=True, order=True)
+class HandedRouter:
+    """``router`` handed to the package function ``qualname`` of ``file`` as its parameter ``param``, which the
+    analysis does not run with it (it reports an opaque change or call instead)."""
+
+    router: str
+    file: str
+    qualname: str
+    param: str
+
+
+@dataclass(frozen=True, order=True)
+class OpenInclude:
+    """``router.include_router(...)`` at ``file``:``line`` whose included router did not resolve."""
+
+    router: str
+    file: str
+    line: int
+
+
 @dataclass(frozen=True)
 class BackendModel:
     app_id: str
@@ -409,6 +438,10 @@ class BackendModel:
     dependencies: DependencyResolver
     include_model: IncludeModel = NO_INCLUDE_MODEL
     library: LibraryView | None = None
+    # What the graph attributed to each router, as data rather than message text.
+    registered: tuple[RegisteredSite, ...] = ()
+    handed: tuple[HandedRouter, ...] = ()
+    open_includes: tuple[OpenInclude, ...] = ()
 
 
 # ── Dependencies ─────────────────────────────────────────────────────────

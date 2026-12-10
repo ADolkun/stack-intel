@@ -40,7 +40,15 @@ from typing import TYPE_CHECKING, Any
 
 from stack_intel import code_paths, config_text, router_bases
 from stack_intel.app_runs import NOT_RUN_DIRS, RunRef, run_refs
-from stack_intel.backend_model import BackendModel, IncludeCall, ModuleRouterFacts, MountCall, PyModule, RouteReg
+from stack_intel.backend_model import (
+    BackendModel,
+    IncludeCall,
+    ModuleRouterFacts,
+    MountCall,
+    OpenInclude,
+    PyModule,
+    RouteReg,
+)
 from stack_intel.config import BackendConfig, Config, ConfigFile
 from stack_intel.file_reads import read_regular_file
 from stack_intel.problems import declared_python_version
@@ -170,15 +178,15 @@ def _enclosing_functions(tree: ast.Module, line: int) -> set[str]:
 @dataclass(frozen=True)
 class _Registration:
     """A route, include or mount registered at ``rel``:``line`` on a receiver: the ``APIRouter(``/``FastAPI(``
-    call that built it (``ctor``, with its kind), the module attribute it was imported as (``imported``), or
-    the function whose parameter it is (``param``), or none of these when the analysis cannot tell what it is
-    (a library-built app)."""
+    call that built it (``ctor``: file, line, kind, module-level name), the module attribute it was imported as
+    (``imported``: module, name), the parameter of a function (``param``: qualname, name), or none of these
+    when the analysis cannot tell what it is (a library-built app)."""
 
     rel: str
     line: int
-    ctor: tuple[str, int, str] | None
-    imported: str | None
-    param: str | None
+    ctor: tuple[str, int, str, str | None] | None
+    imported: tuple[str, str] | None
+    param: tuple[str, str] | None
 
 
 @dataclass(frozen=True)
@@ -195,8 +203,42 @@ class _Sites:
     unreadable: list[str]
 
 
-def _registrations(rel: str, facts: ModuleRouterFacts) -> Iterator[_Registration]:
-    kinds = {id(ctor.node): (rel, ctor.node.lineno, ctor.kind) for ctor in facts.ctors}
+def _defined(files: _Files, rel: str, name: str, depth: int = 0) -> tuple[str, ast.stmt] | None:
+    """The module-level statement of ``rel`` that binds ``name``, following one ``from ... import``."""
+    facts = files.facts(rel)
+    for node in facts.tree.body if facts is not None else ():
+        if isinstance(node, ast.ClassDef) and node.name == name:
+            return rel, node
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+            return rel, node
+        if isinstance(node, ast.ImportFrom) and depth == 0:
+            for alias in node.names:
+                if (alias.asname or alias.name) == name and (source := _imported_from(files, rel, node)) is not None:
+                    return _defined(files, source, alias.name, 1)
+    return None
+
+
+def _string_value(files: _Files, rel: str, expr: ast.expr) -> str | None:
+    """The string a path argument holds when it is a literal, a module constant or a class constant."""
+    if isinstance(expr, ast.Constant):
+        return expr.value if isinstance(expr.value, str) else None
+    if isinstance(expr, ast.Name):
+        found = _defined(files, rel, expr.id)
+        if found is not None and isinstance(found[1], ast.Assign):
+            return _string_value(files, found[0], found[1].value)
+    if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+        found = _defined(files, rel, expr.value.id)
+        if found is not None and isinstance(found[1], ast.ClassDef):
+            for stmt in found[1].body:
+                if isinstance(stmt, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id == expr.attr for t in stmt.targets
+                ):
+                    return _string_value(files, found[0], stmt.value)
+    return None
+
+
+def _registrations(files: _Files, rel: str, facts: ModuleRouterFacts) -> Iterator[_Registration]:
+    ctors = {id(ctor.node): (rel, ctor.node.lineno, ctor.kind, ctor.binding) for ctor in facts.ctors}
     for event in facts.events:
         if isinstance(event, RouteReg):
             receiver, path = event.base, event.path
@@ -206,11 +248,12 @@ def _registrations(rel: str, facts: ModuleRouterFacts) -> Iterator[_Registration
             receiver, path = event.parent, event.path
         else:
             continue
-        if isinstance(path, ast.Constant) and isinstance(path.value, str) and path.value[:1] not in ("", "/"):
-            continue  # not an HTTP path: a session's mount("https://", ...), a cache's get("key")
-        ctor = kinds.get(id(receiver[1])) if receiver[0] in ("router", "router_rebound") else None
-        imported = f"{receiver[1]}:{receiver[2]}" if receiver[0] == "import" else None
-        param = receiver[1].rpartition(".")[2] if receiver[0] == "param" else None
+        text = _string_value(files, rel, path) if isinstance(path, ast.expr) else None
+        if text is not None and text[:1] not in ("", "/"):
+            continue  # not an HTTP path: a session's mount("https://", ...), a Slack app's options(action_id)
+        ctor = ctors.get(id(receiver[1])) if receiver[0] in ("router", "router_rebound") else None
+        imported = (receiver[1], receiver[2]) if receiver[0] == "import" else None
+        param = (receiver[1], receiver[2]) if receiver[0] == "param" else None
         yield _Registration(rel, event.call.lineno, ctor, imported, param)
 
 
@@ -229,7 +272,7 @@ def _sites(files: _Files) -> _Sites:
                 found.unreadable.append(rel)
             continue
         facts = router_bases.analyze(mod).facts
-        found.registrations.extend(_registrations(rel, facts))
+        found.registrations.extend(_registrations(files, rel, facts))
         for ctor in facts.ctors:
             if ctor.kind != "FastAPI":
                 continue
@@ -242,37 +285,108 @@ def _sites(files: _Files) -> _Sites:
     return found
 
 
-def _stray(registrations: Sequence[_Registration], model: BackendModel) -> list[tuple[str, int]]:
-    """The registrations ``model``'s app does not serve. One on an ``APIRouter`` (or an imported name) is let
-    pass when an include the analysis could not resolve may be what serves it: the analysis then reports its
-    routes unmounted, and docs that name them are not checked."""
+def _module_file(files: _Files, dotted: str) -> str | None:
+    """The one repository file the absolute module ``dotted`` can be, if there is exactly one."""
+    path = dotted.replace(".", "/")
+    ends = (f"{path}.py", f"{path}/__init__.py")
+    found = [rel for rel in files.all if rel in ends or rel.endswith(tuple(f"/{end}" for end in ends))]
+    return found[0] if len(found) == 1 else None
+
+
+def _imported_from(files: _Files, rel: str, node: ast.ImportFrom) -> str | None:
+    if not node.level:
+        return _module_file(files, node.module or "")
+    base = posixpath.dirname(rel)
+    for _ in range(node.level - 1):
+        base = posixpath.dirname(base)
+    path = posixpath.join(base, *(node.module or "").split(".")) if node.module else base
+    for candidate in (f"{path}.py", f"{path}/__init__.py"):
+        if candidate in files.all:
+            return candidate
+    return None
+
+
+def _bound_router(files: _Files, rel: str, name: str) -> set[tuple[str, str]]:
+    """The routers (file, module-level name) that ``name`` in ``rel``'s module scope holds: its own binding,
+    or the name it imports."""
+    found = {(rel, name)}
+    facts = files.facts(rel)
+    for node in facts.tree.body if facts is not None else ():
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if (alias.asname or alias.name) == name and (source := _imported_from(files, rel, node)) is not None:
+                    found.add((source, alias.name))
+    return found
+
+
+def _include_reaches(files: _Files, include: OpenInclude) -> set[tuple[str, str]]:
+    """The routers (file, module-level name) the unresolved include at ``include`` can be shown to include:
+    a name of its own module scope, or, for ``x.attr``, a router a class binds to ``attr``."""
+    facts = files.facts(include.file)
+    nodes = ast.walk(facts.tree) if facts is not None else iter(())
+    call = next(
+        (
+            node
+            for node in nodes
+            if isinstance(node, ast.Call)
+            and node.lineno == include.line
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "include_router"
+        ),
+        None,
+    )
+    child = router_bases.call_argument(call, 0, "router") if call is not None else None
+    if isinstance(child, ast.Name):
+        return _bound_router(files, include.file, child.id)
+    if not isinstance(child, ast.Attribute):
+        return set()
+    reached: set[tuple[str, str]] = set()
+    for rel in files.python:
+        facts = files.facts(rel)
+        if facts is None or child.attr not in facts.text:
+            continue
+        for cls in ast.walk(facts.tree):
+            if not isinstance(cls, ast.ClassDef):
+                continue
+            for stmt in cls.body:
+                if (
+                    isinstance(stmt, ast.Assign)
+                    and isinstance(stmt.value, ast.Name)
+                    and any(isinstance(t, ast.Name) and t.id == child.attr for t in stmt.targets)
+                ):
+                    reached |= _bound_router(files, rel, stmt.value.id)
+    return reached
+
+
+def _stray(files: _Files, registrations: Sequence[_Registration], model: BackendModel) -> list[tuple[str, int]]:
+    """The registrations ``model``'s app does not serve. One on an ``APIRouter`` is let pass when an include
+    of a served router that the analysis could not resolve can be shown to include it: the analysis then
+    reports its routes unmounted, and docs that name them are not checked."""
     served = {node.id for node in model.routers if node.served}
     ctors = _covered(model)
     sites = {(route.registered_file, route.registered_line) for route in model.routes}
-    sites |= {(edge.file, edge.line) for edge in model.edges if edge.parent in served}
-    problems = (*model.diagnostics, *model.limitations)
-    # The analysis followed a served router or app there and reported what it could not model: an
-    # include it could not resolve, a mount of another application.
-    on_served = [p for p in problems if p.message.split("(", 1)[0].rpartition(".")[0] in served]
-    sites |= {(p.file, p.line) for p in on_served}
-    # A served router passed to a function that changes its routes: that function's registrations on its
-    # parameter are the served router's.
-    changers = {
-        name
-        for p in problems
-        if p.kind == "opaque_router_change" and p.message.split(" ", 1)[0] in served
-        for name in re.findall(r"\(in (\w+)\)", p.message)
-    }
-    gap = any(p.kind == "unresolved_include" for p in problems)
+    sites |= {(site.file, site.line) for site in model.registered if site.router in served}
+    # A served router handed to a package function the analysis does not run with it: that function's
+    # registrations on that parameter are the served router's.
+    handed = {(h.file, h.qualname, h.param) for h in model.handed if h.router in served}
+    reachable: set[tuple[str, str]] = set()
+    for include in model.open_includes:
+        if include.router in served:
+            reachable |= _include_reaches(files, include)
     stray = []
     for reg in registrations:
         if (reg.rel, reg.line) in sites or (reg.ctor is not None and reg.ctor[:2] in ctors):
             continue
-        if reg.param is not None and reg.param in changers:
+        if reg.param is not None and (reg.rel, *reg.param) in handed:
             continue
-        if reg.imported is not None and reg.imported in served:
+        if reg.imported is not None and ":".join(reg.imported) in served:
             continue
-        if gap and ((reg.ctor is not None and reg.ctor[2] == "APIRouter") or reg.imported is not None):
+        router = None
+        if reg.ctor is not None and reg.ctor[2] == "APIRouter" and reg.ctor[3] is not None:
+            router = (reg.ctor[0], reg.ctor[3])
+        elif reg.imported is not None and (source := _module_file(files, reg.imported[0])) is not None:
+            router = (source, reg.imported[1])
+        if router is not None and router in reachable:
             continue
         stray.append((reg.rel, reg.line))
     return sorted(set(stray))
@@ -588,7 +702,8 @@ def _contradicts(ref: RunRef, reading: _Reading, refs: Sequence[RunRef], files: 
     if ref.kind == "script" or _runs(ref, reading, refs):
         return False
     if ref.kind == "object":
-        return (ref.file, ref.attribute) != (reading.file, attribute)
+        # An object a test builds and serves (a live-server fixture's stub) is not another app.
+        return (ref.file, ref.attribute) != (reading.file, attribute) and not code_paths.is_test_path(ref.file)
     if ref.kind == "code" and ref.attribute == attribute and ref.anchor is not None:
         # Run as a script, its own directory is first on sys.path: uvicorn.run("app:app") in app.py.
         here = posixpath.join(ref.anchor, *ref.spec.split("."))
@@ -756,7 +871,7 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     if others:
         notes.append(f"FastAPI( {outside} {_sites_text(others)}")
     single = top[0] if len(top) == 1 and not others and not unreadable and not blocked else None
-    stray = _stray(found.registrations, single.model) if single is not None and single.model is not None else []
+    stray = _stray(files, found.registrations, single.model) if single is not None and single.model is not None else []
     if stray:
         shown_stray = _sites_text(stray[:10]) + (f" and {len(stray) - 10} more" if len(stray) > 10 else "")
         notes.append(f"routes registered outside this app: {shown_stray}")

@@ -60,6 +60,7 @@ from stack_intel.backend_model import (
     Event,
     ExecContext,
     External,
+    HandedRouter,
     IncludeCall,
     IncludeEdge,
     IncludeModel,
@@ -70,7 +71,9 @@ from stack_intel.backend_model import (
     MountCall,
     MountSite,
     MountState,
+    OpenInclude,
     PyModule,
+    RegisteredSite,
     RouterCtor,
     RouteReg,
     RouterEscape,
@@ -664,6 +667,12 @@ class _Builder:
         # prefix the include itself gives. ``include_prefixes`` collects the full prefix each emission of it has,
         # and of an ASGI mount the path it is mounted at.
         self._unresolved_includes: dict[tuple, tuple[tuple, str | Unknown]] = {}
+        # Structured facts for callers that must not read messages: each (router, module, line) a route,
+        # include, mount or escape acts on; each (router, module, function qualname, parameter) an escape
+        # hands the router to; each include into a router whose included router did not resolve.
+        self.registered: set[tuple[str, str, int]] = set()
+        self.handed: set[tuple[str, str, str, str]] = set()
+        self.open_includes: set[tuple[str, str, int]] = set()
         self.include_prefixes: dict[tuple, set[str | None]] = {}
         # The limitations of mounts that serve static files, which can never add a route.
         self.static_mounts: set[tuple] = set()
@@ -2273,6 +2282,9 @@ class _Builder:
                 self._conditional_import(module, event, frame)
             key = self.key(module, event, frame, executed)
             owner.events.append((key, event, frame, executed))
+            line = getattr(event.call, "lineno", None)
+            if line is not None:
+                self.registered.add((owner.id, module, line))
             if isinstance(event, IncludeCall):
                 edges.extend(self._edges(module, owner, event, frame, executed, key))
             elif isinstance(event, RouterEscape) and not _passes_parameter(event):
@@ -2409,6 +2421,8 @@ class _Builder:
             )
             own = self._include_prefix(event, module, at, self.lookup(module, event.context.deferred_in, frame), frame)
             self._unresolved_includes[(id(event), frame.key if frame else None)] = (key, own[1])
+            if not children:
+                self.open_includes.add((parent.id, module, line))
             if not children or rest:
                 return []
         lookup = self.lookup(module, event.context.deferred_in, frame)
@@ -3406,6 +3420,8 @@ class _Effect(NamedTuple):
 
     text: str
     changes: bool = False
+    # The package functions (module, qualname, parameter) the router is handed to on the way.
+    reached: frozenset[tuple[str, str, str]] = frozenset()
 
 
 class _Escapes:
@@ -3469,6 +3485,7 @@ class _Escapes:
             return
         effect = self._call_effect(module, event.call, arg, 0, frozenset(), frame)
         if effect is not None:
+            b.handed.update((node.id, *reached) for reached in effect.reached)
             callee_text = b.sources.text(module, callee, 60)
             b._limit(
                 "opaque_router_change" if effect.changes else "opaque_router_call",
@@ -3540,7 +3557,11 @@ class _Escapes:
                 effects.append(_Effect("could not be resolved"))
         if not effects:
             return None
-        return _Effect("; ".join(e.text for e in effects), any(e.changes for e in effects))
+        return _Effect(
+            "; ".join(e.text for e in effects),
+            any(e.changes for e in effects),
+            frozenset().union(*(e.reached for e in effects)),
+        )
 
     def _function_effect(
         self,
@@ -3578,7 +3599,9 @@ class _Escapes:
             # Past a cut the result depends on the chain that led here.
             if b._escape_cuts == cuts:
                 b._escape_memo[memo] = inner
-        return _Effect(f"{inner.text} (in {target.qualname})", inner.changes) if inner is not None else None
+        if inner is None:
+            return None
+        return _Effect(f"{inner.text} (in {target.qualname})", inner.changes, inner.reached | {key})
 
     def _param_effect(
         self, target: Def, param: str, depth: int, seen: frozenset, frame: _Frame | None
@@ -3599,7 +3622,9 @@ class _Escapes:
                         return effect
                     if effect is not None and effect not in effects:
                         effects.append(effect)
-        return _Effect("; ".join(e.text for e in effects)) if effects else None
+        if not effects:
+            return None
+        return _Effect("; ".join(e.text for e in effects), reached=frozenset().union(*(e.reached for e in effects)))
 
     def _use_effect(
         self, module: str, node: ast.Name, parents: dict[int, ast.AST], depth: int, seen, frame: _Frame | None
@@ -4164,7 +4189,24 @@ def _build(
         dependencies=builder.dependencies,
         include_model=include_model,
         library=library,
+        registered=tuple(
+            sorted(RegisteredSite(router, _rel(sources, module), line) for router, module, line in builder.registered)
+        ),
+        handed=tuple(
+            sorted(
+                HandedRouter(router, _rel(sources, module), qualname, param)
+                for router, module, qualname, param in builder.handed
+            )
+        ),
+        open_includes=tuple(
+            sorted(OpenInclude(router, _rel(sources, module), line) for router, module, line in builder.open_includes)
+        ),
     )
+
+
+def _rel(sources: PySources, module: str) -> str:
+    mod = sources.module(module)
+    return mod.rel if mod is not None else module
 
 
 def _app_routes(builder: _Builder, emitter: _Emitter, root: _Node | None, rest: list, app: str) -> list[LiveRoute]:
