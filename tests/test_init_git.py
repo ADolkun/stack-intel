@@ -1,0 +1,466 @@
+"""The ``git-hooks`` and ``ci`` pieces of ``init``: lefthook's commands added to the repository's own config
+and turned on where that is safe, and the GitHub workflow, with what each line does when uv cannot start the
+release."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+import yaml
+from conftest import unavailable
+from fixture_repo import hermetic_git, write
+from init_repos import committed_repo, scratch_repo, snapshot
+
+from stack_intel import launcher, repo_init, ts_bridge, wiring_git
+from stack_intel.launcher import Launcher
+
+L = Launcher("1.0.0")
+NEW = Launcher("1.1.0")
+OURS = wiring_git.LEFTHOOK_REL
+WORKFLOW = wiring_git.WORKFLOW_REL
+EXTENDS = f"extends:\n  - {OURS}\n"
+REAL_PATH = os.environ.get("PATH", "")
+YANKED = "  × No solution found when resolving tool dependencies:\n"
+
+
+class Machine:
+    """The release ``init`` runs as, and a ``PATH`` of fakes: a ``uvx`` and (unless removed) a ``lefthook``,
+    each logging its calls."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.version = "1.0.0"
+        self.bin = tmp_path / "bin"
+        self.uvx_log = tmp_path / "uvx.log"
+        self.lefthook_log = tmp_path / "lefthook.log"
+        self.monkeypatch = monkeypatch
+        monkeypatch.setattr(launcher, "running_version", lambda: self.version)
+        monkeypatch.setattr(launcher, "release_problem", lambda dist: None)
+        monkeypatch.setattr(launcher, "prove", lambda value: None)
+        fake(self.bin / "uvx", f'echo "$*" >> {self.uvx_log}\nexit 1\n')
+        fake(self.bin / "lefthook", f'echo "$PWD $*" >> {self.lefthook_log}\n')
+        self.use_path(f"{self.bin}:/usr/bin:/bin")
+
+    def use_path(self, value: str) -> None:
+        self.monkeypatch.setenv("PATH", value)
+
+    def without_lefthook(self) -> None:
+        (self.bin / "lefthook").unlink()
+
+    def installs(self) -> list[str]:
+        return self.lefthook_log.read_text().splitlines() if self.lefthook_log.exists() else []
+
+
+def fake(path: Path, body: str) -> Path:
+    write(path, f"#!/bin/sh\n{body}")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.fixture
+def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "cache"))
+    monkeypatch.setattr(repo_init, "_interactive", lambda: False)
+    return Machine(tmp_path, monkeypatch)
+
+
+def init(repo: Path, *args: str) -> int:
+    return repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents", *args])
+
+
+def repo_with(tmp_path: Path, files: dict[str, str] | None = None) -> Path:
+    return scratch_repo(tmp_path / "repo", {"README.md": "# Shop\n", **(files or {})})
+
+
+def read(repo: Path, rel: str) -> str:
+    return (repo / rel).read_text(encoding="utf-8")
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout
+
+
+def real_lefthook() -> str:
+    found = shutil.which("lefthook", path=REAL_PATH)
+    if found is None:
+        unavailable("lefthook is not on PATH")
+    return found
+
+
+def test_without_a_hook_manager_both_files_are_created_and_the_hooks_turned_on(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    assert read(repo, "lefthook.yml") == f"{EXTENDS}output: [failure, execution_out]\n"
+    assert read(repo, OURS) == wiring_git.hooks_text(L)
+    assert machine.installs() == [f"{repo.resolve()} install"]
+    out = capsys.readouterr().out
+    assert "  created       .stack-intel/lefthook.yml\n  created       lefthook.yml\n" in out
+    assert "  git hooks are on in this clone (lefthook install)\n" in out
+    after = snapshot(repo)
+    assert init(repo) == 0
+    assert snapshot(repo) == after
+    assert "Nothing to write." in capsys.readouterr().out
+
+
+def test_without_lefthook_on_path_nothing_runs_and_the_step_is_printed(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.without_lefthook()
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    assert (repo / "lefthook.yml").is_file() and (repo / OURS).is_file()
+    assert not machine.uvx_log.exists(), "never uvx lefthook"
+    assert not [path for path in (repo / ".git" / "hooks").iterdir() if not path.name.endswith(".sample")]
+    out = capsys.readouterr().out
+    assert "lefthook is not on PATH):\n       uv tool install lefthook && lefthook install\n" in out
+
+
+def test_a_yaml_config_with_its_own_output_gets_only_the_extends_lines(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    own = "output:\n  - summary\npre-commit:\n  commands:\n    lint:\n      run: echo lint\n"
+    repo = repo_with(tmp_path, {"lefthook.yml": own})
+    assert init(repo) == 0
+    assert read(repo, "lefthook.yml") == f"{own}\n{EXTENDS}"
+    assert "  updated       lefthook.yml (extends .stack-intel/lefthook.yml)\n" in capsys.readouterr().out
+    dump = subprocess.run([real_lefthook(), "dump"], cwd=repo, capture_output=True, text=True, check=False)
+    assert dump.returncode == 0, dump.stderr
+    dumped = yaml.safe_load(dump.stdout)
+    assert dumped["output"] == ["summary"]
+    assert set(dumped["pre-commit"]["commands"]) == {"lint", "stack-intel-doc-impact"}
+    assert set(dumped["pre-push"]["commands"]) == {"stack-intel-doc-check"}
+
+
+@pytest.mark.parametrize("rel", [".config/lefthook.yml", ".lefthook.yaml"])
+def test_another_yaml_name_is_extended_and_no_lefthook_yml_appears(machine: Machine, tmp_path: Path, rel: str) -> None:
+    own = "pre-commit:\n  commands:\n    lint:\n      run: echo lint\n"
+    repo = repo_with(tmp_path, {rel: own})
+    assert init(repo) == 0
+    assert read(repo, rel) == f"{own}\n{EXTENDS}"
+    assert not (repo / "lefthook.yml").exists()
+    assert machine.installs() == [f"{repo.resolve()} install"]
+
+
+@pytest.mark.parametrize(
+    ("rel", "text", "entry"),
+    [
+        ("lefthook.toml", '[pre-commit.commands.lint]\nrun = "echo lint"\n', f'extends = ["{OURS}"]'),
+        ("lefthook.json", '{"pre-commit": {"commands": {"lint": {"run": "echo lint"}}}}\n', f'"extends": ["{OURS}"]'),
+        ("lefthook.yml", "extends:\n  - ci/lefthook.yml\n", f"- {OURS} (under extends)"),
+    ],
+    ids=["toml", "json", "extends-list"],
+)
+def test_a_config_init_cannot_extend_is_untouched_and_the_entry_printed(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], rel: str, text: str, entry: str
+) -> None:
+    repo = repo_with(tmp_path, {rel: text})
+    assert init(repo) == 0
+    assert read(repo, rel) == text
+    assert [path.name for path in repo.glob("lefthook.*")] == [rel]
+    assert read(repo, OURS) == wiring_git.hooks_text(L)
+    out = capsys.readouterr().out
+    assert f"Add {OURS} to the extends of {rel}; init does not edit it:\n       {entry}\n" in out
+    assert machine.installs() == [], "nothing runs the commands until the entry is added"
+
+
+def test_a_config_that_already_extends_the_file_is_kept(machine: Machine, tmp_path: Path) -> None:
+    text = f"extends: [./{OURS}]\npre-commit:\n  parallel: true\n"
+    repo = repo_with(tmp_path, {"lefthook.yml": text})
+    assert init(repo) == 0
+    assert read(repo, "lefthook.yml") == text
+    assert read(repo, OURS) == wiring_git.hooks_text(L)
+    assert machine.installs() == [f"{repo.resolve()} install"]
+
+
+def test_a_config_that_runs_doc_impact_itself_is_kept(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = "pre-commit:\n  commands:\n    docs:\n      run: uv run stack-intel doc-impact --staged --fail-on-broken\n"
+    repo = repo_with(tmp_path, {"lefthook.yml": text})
+    assert init(repo) == 0
+    assert read(repo, "lefthook.yml") == text
+    assert not (repo / OURS).exists()
+    assert "lefthook.yml already runs stack-intel doc-impact" in capsys.readouterr().out
+    assert machine.installs() == []
+
+
+def local_hooks_path(repo: Path) -> None:
+    git(repo, "config", "--local", "core.hooksPath", ".githooks")
+
+
+@pytest.mark.parametrize(
+    ("files", "setup", "manager"),
+    [
+        ({".pre-commit-config.yaml": "repos: []\n"}, None, "pre-commit (.pre-commit-config.yaml)"),
+        ({".husky/pre-commit": "npm test\n"}, None, "husky (.husky/)"),
+        ({}, local_hooks_path, "core.hooksPath (.githooks) in the repository's git config"),
+    ],
+    ids=["pre-commit", "husky", "local-hooks-path"],
+)
+def test_another_hook_manager_skips_the_piece_with_the_commands(
+    machine: Machine,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    files: dict[str, str],
+    setup: Callable[[Path], None] | None,
+    manager: str,
+) -> None:
+    repo = repo_with(tmp_path, files)
+    if setup is not None:
+        setup(repo)
+    assert init(repo) == 0
+    assert not (repo / "lefthook.yml").exists() and not (repo / OURS).exists()
+    assert machine.installs() == []
+    out = capsys.readouterr().out
+    assert (
+        f"  git-hooks: {manager} runs this repository's git hooks; add these two commands there:\n"
+        f"             before a commit: {L.text} doc-impact --staged --fail-on-broken\n"
+        f"             before a push:   {L.text} doc-check\n"
+    ) in out
+
+
+def test_a_global_hooks_path_writes_the_piece_but_does_not_install(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write(tmp_path / "gitconfig", "[core]\n\thooksPath = /shared/hooks\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    assert (repo / "lefthook.yml").is_file() and (repo / OURS).is_file()
+    assert machine.installs() == []
+    out = capsys.readouterr().out
+    assert "The git hooks are not on in this clone: core.hooksPath is set (/shared/hooks)" in out
+    assert "Then: lefthook install" in out
+
+
+def test_a_hook_of_someone_elses_is_never_renamed(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    hook = fake(repo / ".git" / "hooks" / "pre-commit", "make lint\n")
+    assert init(repo) == 0
+    assert (repo / OURS).is_file()
+    assert machine.installs() == []
+    assert hook.read_text() == "#!/bin/sh\nmake lint\n"
+    assert "holds hooks lefthook did not write (pre-commit)" in capsys.readouterr().out
+
+
+def test_hooks_lefthook_wrote_do_not_block_the_install(machine: Machine, tmp_path: Path) -> None:
+    repo = repo_with(tmp_path)
+    fake(repo / ".git" / "hooks" / "pre-commit", 'call_lefthook()\n{\n  lefthook "$@"\n}\n')
+    assert init(repo) == 0
+    assert machine.installs() == [f"{repo.resolve()} install"]
+
+
+def test_a_second_work_tree_does_not_install(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = committed_repo(tmp_path / "repo", {"README.md": "# Shop\n"})
+    git(repo, "worktree", "add", "-q", str(tmp_path / "other"))
+    assert init(repo) == 0
+    assert (repo / OURS).is_file()
+    assert machine.installs() == []
+    assert "this clone has 2 work trees" in capsys.readouterr().out
+
+
+def test_the_real_lefthook_runs_the_hook_and_passes_with_the_note(machine: Machine, tmp_path: Path) -> None:
+    binary = real_lefthook()
+    machine.without_lefthook()
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    git(repo, "add", "README.md")
+    env = {**os.environ, "PATH": f"{machine.bin}:/usr/bin:/bin"}
+    out = subprocess.run(
+        [binary, "run", "pre-commit", "--no-auto-install"], cwd=repo, env=env, capture_output=True, text=True
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "stack-intel: could not start (" in out.stdout + out.stderr
+
+
+def hook_lines() -> dict[str, str]:
+    data = yaml.safe_load(wiring_git.hooks_text(L))
+    return {hook: next(iter(data[hook]["commands"].values()))["run"] for hook in ("pre-commit", "pre-push")}
+
+
+def run_line(line: str, bin_dir: Path, tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    full = {"PATH": f"{bin_dir}:/usr/bin:/bin", "UVX_LOG": str(tmp_path / "uvx.log"), "YANKED": YANKED, **env}
+    return subprocess.run(["/bin/sh", "-c", line], capture_output=True, text=True, env=full, check=False)
+
+
+@pytest.fixture
+def uvx(tmp_path: Path) -> Path:
+    """A ``uvx`` that fails the locked spelling when ``LOCKED_FAILS`` is set, as uv does for a yanked pin,
+    and otherwise prints ``ran`` and a summary, exiting ``CHECK_EXIT``."""
+    bin_dir = tmp_path / "uvx-bin"
+    fake(
+        bin_dir / "uvx",
+        'echo "$*" >> "$UVX_LOG"\n'
+        'case "$*" in *"[locked]"*) if [ -n "$LOCKED_FAILS" ]; then printf %s "$YANKED" >&2; exit 1; fi;; esac\n'
+        'case "$*" in *--version*) echo "stack-intel 1.0.0";; *) echo "ran $*"; echo summary >&2; '
+        'exit "${CHECK_EXIT:-0}";; esac\n',
+    )
+    return bin_dir
+
+
+@pytest.mark.parametrize("hook", ["pre-commit", "pre-push"])
+def test_a_hook_line_passes_with_a_note_without_uvx_or_when_it_fails(uvx: Path, tmp_path: Path, hook: str) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    for out in (
+        run_line(hook_lines()[hook], empty, tmp_path),
+        run_line(hook_lines()[hook], uvx, tmp_path, LOCKED_FAILS="1"),
+    ):
+        assert out.returncode == 0
+        assert out.stdout.startswith("stack-intel: could not start (") and out.stdout.endswith("); skipped\n")
+
+
+def test_a_finding_fails_the_hook(uvx: Path, tmp_path: Path) -> None:
+    lines = hook_lines()
+    commit = run_line(lines["pre-commit"], uvx, tmp_path, CHECK_EXIT="1")
+    assert commit.returncode == 1
+    assert commit.stdout == "ran --offline stack-intel[locked]@1.0.0 doc-impact --staged --fail-on-broken\n"
+    push = run_line(lines["pre-push"], uvx, tmp_path, CHECK_EXIT="3")
+    assert (push.returncode, push.stdout) == (1, "ran --offline stack-intel[locked]@1.0.0 doc-check\nsummary\n")
+
+
+def test_a_clean_push_is_silent(uvx: Path, tmp_path: Path) -> None:
+    out = run_line(hook_lines()["pre-push"], uvx, tmp_path)
+    assert (out.returncode, out.stdout, out.stderr) == (0, "", "")
+
+
+def github_remote(repo: Path) -> None:
+    git(repo, "remote", "add", "origin", "https://github.com/acme/shop.git")
+
+
+def origin_head(repo: Path, branch: str) -> None:
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{branch}")
+
+
+def test_a_github_remote_gets_the_workflow_on_its_default_branch(machine: Machine, tmp_path: Path) -> None:
+    repo = repo_with(tmp_path)
+    github_remote(repo)
+    origin_head(repo, "trunk")
+    assert init(repo) == 0
+    assert read(repo, WORKFLOW) == wiring_git.workflow_text(L, "trunk")
+    assert yaml.safe_load(read(repo, WORKFLOW))[True] == {"push": {"branches": ["trunk"]}, "pull_request": None}
+
+
+def test_a_workflows_directory_without_a_remote_gets_it_on_pull_requests_only(machine: Machine, tmp_path: Path) -> None:
+    repo = repo_with(tmp_path, {".github/workflows/build.yml": "on: push\njobs: {}\n"})
+    assert init(repo) == 0
+    assert read(repo, WORKFLOW) == wiring_git.workflow_text(L, None)
+    assert yaml.safe_load(read(repo, WORKFLOW))[True] == {"pull_request": None}
+
+
+def test_without_github_the_piece_is_skipped_with_the_command(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    git(repo, "remote", "add", "origin", "https://gitlab.com/acme/shop.git")
+    assert init(repo) == 0
+    assert not (repo / ".github").exists()
+    assert (
+        "  ci: not a GitHub repository (no .github/workflows/ and no github.com remote); in another CI, run:\n"
+        f"      {L.text} doc-check\n"
+    ) in capsys.readouterr().out
+
+
+def test_another_workflow_that_runs_doc_check_counts_as_set_up(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    own = "on: pull_request\njobs:\n  d:\n    steps:\n      - run: uv run stack-intel doc-check\n"
+    repo = repo_with(tmp_path, {".github/workflows/docs.yml": own})
+    assert init(repo) == 0
+    assert not (repo / WORKFLOW).exists()
+    assert ".github/workflows/docs.yml already runs stack-intel doc-check" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("branch", ["main", None, "release/1.x", "weird: #branch"])
+def test_the_workflow_is_safe(branch: str | None) -> None:
+    text = wiring_git.workflow_text(L, branch)
+    data = yaml.safe_load(text)
+    assert data["permissions"] == {"contents": "read"}
+    assert data[True].get("push", {}).get("branches") == ([branch] if branch else None)
+    steps = data["jobs"]["docs"]["steps"]
+    assert steps[0]["with"] == {"fetch-depth": 0, "persist-credentials": False}
+    runs = [step["run"] for step in steps if "run" in step]
+    assert runs[0] == L.ci("doc-check")
+    assert not any("${{" in run for run in runs)
+    assert launcher.move(text, NEW) == wiring_git.workflow_text(NEW, branch), "every launcher in it moves"
+
+
+def test_the_workflow_passes_zizmor(tmp_path: Path) -> None:
+    zizmor = Path(sys.executable).parent / "zizmor"
+    if not zizmor.exists():
+        unavailable("zizmor is not installed in the environment (uv sync)")
+    path = write(tmp_path / ".github" / "workflows" / "stack-intel.yml", wiring_git.workflow_text(L, "main"))
+    out = subprocess.run([str(zizmor), "--offline", "--quiet", str(path)], capture_output=True, text=True)
+    assert out.returncode == 0, out.stdout + out.stderr
+
+
+def test_the_check_step_warns_then_gives_the_unlocked_checks_exit_code(uvx: Path, tmp_path: Path) -> None:
+    step = yaml.safe_load(wiring_git.workflow_text(L, "main"))["jobs"]["docs"]["steps"][2]
+    assert step["name"] == "Docs check"
+    out = run_line(step["run"], uvx, tmp_path, LOCKED_FAILS="1", CHECK_EXIT="1")
+    assert out.returncode == 1
+    lines = out.stdout.splitlines()
+    assert lines[0].startswith("::warning::could not start the locked launcher uvx 'stack-intel[locked]@1.0.0'")
+    assert lines[1:] == ["ran stack-intel@1.0.0 doc-check"]
+    assert run_line(step["run"], uvx, tmp_path, LOCKED_FAILS="1").returncode == 0
+
+
+def test_an_upgrade_replaces_a_pristine_workflow_keeping_its_branch(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    github_remote(repo)
+    origin_head(repo, "main")
+    assert init(repo) == 0
+    origin_head(repo, "trunk")
+    machine.version = "1.1.0"
+    assert init(repo) == 0
+    assert read(repo, WORKFLOW) == wiring_git.workflow_text(NEW, "main")
+    assert read(repo, OURS) == wiring_git.hooks_text(NEW)
+    out = capsys.readouterr().out
+    assert "  updated       .github/workflows/stack-intel.yml (the current template)\n" in out
+    assert "was edited" not in out
+
+
+def test_an_upgrade_brings_a_changed_template(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = repo_with(tmp_path, {".github/workflows/build.yml": "on: push\njobs: {}\n"})
+    assert init(repo) == 0
+
+    def changed(value: Launcher, branch: str | None) -> str:
+        return wiring_git.workflow_text(value, branch).replace("timeout-minutes: 15", "timeout-minutes: 20")
+
+    monkeypatch.setattr(wiring_git, "WORKFLOWS", (changed, *wiring_git.WORKFLOWS))
+    machine.version = "1.1.0"
+    assert init(repo) == 0
+    assert read(repo, WORKFLOW) == changed(NEW, None)
+
+
+def test_an_edited_workflow_keeps_its_shape_and_its_launchers_move(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {".github/workflows/build.yml": "on: push\njobs: {}\n"})
+    assert init(repo) == 0
+    edited = read(repo, WORKFLOW).replace("runs-on: ubuntu-latest", "runs-on: self-hosted")
+    write(repo / WORKFLOW, edited)
+    machine.version = "1.1.0"
+    capsys.readouterr()
+    assert init(repo) == 0
+    assert read(repo, WORKFLOW) == launcher.move(edited, NEW)
+    assert "runs-on: self-hosted" in read(repo, WORKFLOW) and L.text not in read(repo, WORKFLOW)
+    out = capsys.readouterr().out
+    assert f"{WORKFLOW} was edited, so init keeps it as it is" in out
+    assert "  updated       .github/workflows/stack-intel.yml (stack-intel version)\n" in out

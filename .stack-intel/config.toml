@@ -48,6 +48,18 @@ text = ".stack-intel/requirements.txt"
 reason = "Names the version pin an analyzed repository keeps; this repository does not launch stack-intel through a pin."
 
 [[docs.ignore]]
+file = "docs/agents.md"
+kind = "path"
+text = ".stack-intel/lefthook.yml"
+reason = "Names the lefthook commands init writes into an analyzed repository; this repository's lefthook.yml holds its own."
+
+[[docs.ignore]]
+file = "docs/agents.md"
+kind = "path"
+text = ".github/workflows/stack-intel.yml"
+reason = "Names the workflow init writes into an analyzed repository; this repository's ci.yml runs the docs check."
+
+[[docs.ignore]]
 file = "docs/configuration.md"
 kind = "path"
 text = ".stack-intel/requirements.txt"

@@ -122,13 +122,16 @@ class Launcher:
         server the process the client holds."""
         return ["-c", f"{self.warm} && exec {self.offline} {args}; exec {self.unlocked} {args}"]
 
-    def git_hook(self, args: str) -> str:
+    def git_hook(self, args: str, *, quiet: bool = False) -> str:
         """A lefthook command: passes with a note when the launcher cannot start, so a uv failure is never
-        read as a finding; CI is the gate."""
+        read as a finding; CI is the gate. ``quiet``: the check's output is printed only when it fails, for
+        a command that prints a summary even when clean (``doc-check``)."""
+        check = f"{self.offline} {args}"
+        if quiet:
+            check = f"out=$({check} 2>&1) || {{ printf '%s\\n' \"$out\"; exit 1; }}"
         return (
             f"{self.warm} || {{ echo 'stack-intel: could not start (no uv, offline before the first download, "
-            f"or its locked dependencies cannot be installed: run {UPGRADE}); skipped'; exit 0; }}; "
-            f"{self.offline} {args}"
+            f"or its locked dependencies cannot be installed: run {UPGRADE}); skipped'; exit 0; }}; {check}"
         )
 
     def ci(self, args: str) -> str:

@@ -31,6 +31,7 @@ from stack_intel import (
     launcher,
     markdown_facts,
     repo_shape,
+    wiring_git,
 )
 from stack_intel.config import (
     CONFIG_REL,
@@ -409,7 +410,7 @@ def _written(line: str, new: set[str]) -> str:
     return f"{'created' if rel in new else 'updated':<14}{rel}{f' ({what})' if what else ''}"
 
 
-PIECES: tuple[Piece, ...] = (AgentsPiece(),)
+PIECES: tuple[Piece, ...] = (AgentsPiece(), wiring_git.GitHooksPiece(), wiring_git.CiPiece())
 
 
 def recorded_version(root: Path) -> str | None:

@@ -63,6 +63,7 @@ def every_line(value: Launcher) -> str:
             value.session_start("hook session-start"),
             json.dumps(value.mcp()),
             value.git_hook("doc-impact --staged --fail-on-broken"),
+            value.git_hook("doc-check", quiet=True),
             value.ci("doc-check"),
         ]
     )

@@ -96,6 +96,7 @@ def config_of(repo: Path) -> str:
     return (repo / CONFIG_REL).read_text(encoding="utf-8")
 
 
+EVERY_PIECE = ",".join(piece.name for piece in repo_wiring.PIECES)
 # What the agents piece adds to every config init creates.
 AGENTS_TABLE = '\n[agents]\nlauncher = "uvx \'stack-intel[locked]@1.0.0\'"\ntools = "cli"\n'
 
@@ -141,7 +142,7 @@ def test_a_repository_without_markdown_gets_only_the_agents_piece(
 def test_without_markdown_or_pieces_nothing_is_written(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo = no_markdown(isolated / "repo")
     before = snapshot(repo)
-    assert init(repo, "--yes", "--skip", "agents") == 0
+    assert init(repo, "--yes", "--skip", EVERY_PIECE) == 0
     assert snapshot(repo) == before
     assert "Nothing to write." in capsys.readouterr().out
 
@@ -163,7 +164,7 @@ def test_an_existing_config_is_kept_and_what_it_lacks_is_noted(
 ) -> None:
     repo = scratch_repo(isolated / "repo", {"README.md": "# Shop\n", CONFIG_REL: "[agents]\nstrict = true\n"})
     before = snapshot(repo)
-    assert init(repo, "--yes", "--skip", "agents") == 0
+    assert init(repo, "--yes", "--skip", EVERY_PIECE) == 0
     assert snapshot(repo) == {**before, launcher.RECORD_REL: launcher.record_text("1.0.0").encode()}
     out = capsys.readouterr().out
     assert 'it has no [docs]; this was detected:\n    [docs]\n    scope = ["README.md"]\n' in out
@@ -234,8 +235,9 @@ def test_outside_a_git_work_tree_init_stops(isolated: Path, capsys: pytest.Captu
 
 def test_an_unknown_piece_is_refused(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo = readme_only(isolated / "repo")
-    assert init(repo, "--yes", "--skip", "ci") == 2
-    assert capsys.readouterr().err == "stack-intel init: unknown piece 'ci' (pieces: agents)\n"
+    assert init(repo, "--yes", "--skip", "nope") == 2
+    names = ", ".join(piece.name for piece in repo_wiring.PIECES)
+    assert capsys.readouterr().err == f"stack-intel init: unknown piece 'nope' (pieces: {names})\n"
 
 
 # ── Ambiguities: a detector that leaves a table out with candidates ─────
@@ -307,7 +309,7 @@ def test_candidates_are_printed_when_nothing_is_proven(
     monkeypatch.setattr(repo_shape, "DETECTORS", (_two_scopes,))
     repo = scratch_repo(isolated / "repo", {"README.md": "# Shop\n"})
     before = snapshot(repo)
-    assert init(repo, "--yes", "--skip", "agents") == 0
+    assert init(repo, "--yes", "--skip", EVERY_PIECE) == 0
     assert snapshot(repo) == before
     out = capsys.readouterr().out
     assert 'candidate 2:\n           [docs]\n           scope = ["notes/**/*.md"]\n' in out
