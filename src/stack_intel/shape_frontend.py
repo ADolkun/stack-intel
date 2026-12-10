@@ -1,21 +1,24 @@
 """``[frontend]`` detection, and the ``[[frontend.clients]]`` ``init`` can prove against the proven backend.
 
 The frontend is the one directory with a ``package.json`` and a ``tsconfig.json`` that owns TypeScript source
-(files under a deeper such directory are that one's; ``*.d.ts`` and ``*.config.ts`` are tooling, not source).
-Its ``tsconfig`` is ``tsconfig.json`` with compiler options and no ``references`` but to tool config projects,
-or ``tsconfig.app.json`` of a Vite solution file; any other ``references`` leaves it out. The lockfile is the one in the nearest directory at
-or above it that has any, picked by ``packageManager`` when there are several. Next.js ``app/`` pages and a
-``public/`` directory go into ``[frontend.pages]``.
+(files under a deeper such directory are that one's; ``*.d.ts`` and ``*.config.ts`` are tooling, not source),
+names a UI framework among its dependencies, and has no other package outside it with JavaScript, Vue, Svelte
+or Astro sources. Its ``tsconfig`` is ``tsconfig.json`` with compiler options and no ``references`` but to tool
+config projects, or ``tsconfig.app.json`` of a Vite solution file; any other ``references`` leaves it out. The
+lockfile is the one in the nearest directory at or above it that has any (above it only for a workspace that
+holds it), and the one ``packageManager`` names when it names one. Next.js ``app/`` pages (``next`` in
+``dependencies``) and a ``public/`` directory a framework serves go into ``[frontend.pages]``.
 
 Clients are proposed only beside a proven ``[backend]``, with a JavaScript runtime to confirm them. From the
 source text: the global ``fetch``, bare ``axios`` and each top-level ``axios.create`` instance whose ``baseURL``
-is a path literal or absent. Any HTTP client a config cannot express (another library, an instance whose
-``baseURL`` comes from the environment or is set elsewhere, a generated client, Svelte, Vue or Astro components
-the route analysis does not read) leaves every client out, since a partial list would show the routes the
-missing client reaches as unreached. The rest go through one route-map run against the backend model, which
-must read every call (a URL it cannot evaluate leaves every client out, for the same reason): a client is
-written when at least one of its calls matches a route. An instance whose calls match only without its
-``baseURL`` (a proxy that strips it) leaves every client out.
+is a path literal or absent. Any request a config cannot express (another library or browser API, an instance
+whose ``baseURL`` is computed or set elsewhere, a generated client, Svelte, Vue or Astro components the route
+analysis does not read) leaves every client out, since a partial list would show the routes the missing client
+reaches as unreached. The rest go through the route analysis against the backend model, which must read every
+call. A client is written when every call of it in a tracked file matches a route exactly (not only a catch-all
+or path parameters) or fetches a file under ``public_dir``; one whose calls match nothing is dropped; one with
+some calls of each kind leaves every client out. So does an instance whose calls match as well without its
+``baseURL`` (a proxy that strips it).
 """
 
 from __future__ import annotations
@@ -25,16 +28,19 @@ import posixpath
 import re
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
+
+import yaml
 
 from stack_intel import code_paths, provision, route_map, ts_bridge
 from stack_intel.agent_json import strip_jsonc
 from stack_intel.app_runs import NOT_RUN_DIRS
 from stack_intel.backend_model import BackendModel
 from stack_intel.config import BackendConfig, ClientSpec, Config, FrontendConfig, PagesConfig
-from stack_intel.definition_files import Unreadable
 from stack_intel.file_reads import read_regular_file
-from stack_intel.package_manifest import package_manager_field
+from stack_intel.package_manifest import Workspaces, package_manager_field, workspaces_from_bytes
+from stack_intel.result_types import MatchRow
 
 if TYPE_CHECKING:
     from stack_intel.repo_shape import Row, Survey
@@ -58,6 +64,17 @@ _PAGE_FILE = re.compile(r"(?:^|/)page\.(?:tsx|ts|jsx|js)$")
 _AUXILIARY_DIRS = NOT_RUN_DIRS | {"scripts", "script", "tools", "tool"}
 _SOLUTION_APP = "tsconfig.app.json"
 _PROXY_NOTE = "a dev proxy or gateway may rewrite the path"
+_UI_PACKAGES = frozenset(
+    {"react", "react-dom", "vue", "svelte", "solid-js", "preact", "next", "nuxt", "vite", "astro", "@angular/core"}
+)
+_UI_PREFIXES = ("@remix-run/", "@sveltejs/")
+# Frameworks that serve ``public/`` at the site root.
+_PUBLIC_SERVERS = frozenset({"vite", "next", "nuxt", "astro", "react-scripts", "@remix-run/dev", "@vue/cli-service"})
+_JS_SOURCES = (".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".astro")
+_ASSET = re.compile(
+    r"\.(?:json|png|jpe?g|gif|svg|webp|avif|ico|txt|xml|webmanifest|css|js|woff2?|ttf|mp3|mp4|pdf|csv)$"
+)
+_TOOL_FILE = re.compile(r"\.config\.[mc]?[jt]sx?$|\.d\.[mc]?ts$")
 
 _FETCH = re.compile(r"(?<![\w$.])fetch\s*\(")
 _MEMBER_FETCH = re.compile(r"\b(?:window|globalThis|self)\s*\.\s*fetch\s*\(")
@@ -70,8 +87,17 @@ _INSTANCE_VERBS = "get|post|put|patch|delete|head|options|request"
 _BASE_URL = re.compile(r"\bbaseURL\b")
 _LITERAL_PATH = re.compile(r"""(['"`])((?:/[^'"`$\\\n]*)?)\1""")
 _OTHER_CLIENTS = re.compile(
-    r"""(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)['"]"""
-    r"""(ky|ofetch|got|superagent|wretch|openapi-fetch|@hey-api/[\w./-]+)['"]"""
+    r"""(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s*)['"]"""
+    r"""(ky|ofetch|got|superagent|wretch|openapi-fetch|@hey-api/[\w./-]+|@angular/common/http|cross-fetch"""
+    r"""|node-fetch|isomorphic-fetch|graphql-request|swr)['"]""",
+    re.MULTILINE,
+)
+# Requests no config expresses: other browser APIs, jQuery, ofetch's global, and a query function whose URL is
+# the query key (TanStack Query's default ``queryFn``).
+_OTHER_CALLS = re.compile(
+    r"\bnew\s+(XMLHttpRequest|EventSource)\b|\b(navigator\s*\.\s*sendBeacon)\s*\("
+    r"|(?<![\w$.])((?:\$|jQuery)\s*\.\s*(?:ajax|get|post|getJSON))\s*\(|(?<![\w$.])(\$fetch)\s*\("
+    r"|\b(queryFn)\s*:\s*(?:async\s*)?\(?\s*\{\s*queryKey\b"
 )
 _COMPONENT_SUFFIXES = (".svelte", ".vue", ".astro")
 _GENERATED_DIRS = frozenset({"generated", "openapi"})
@@ -183,38 +209,87 @@ def _tsconfigs(survey: Survey, directory: str) -> tuple[list[str], str | None]:
     return visible, f"{rel} has references ({names}), and which one holds the app's options is not known"
 
 
+def _package_manager(survey: Survey, manifests: Iterable[str]) -> str | None:
+    """The manager the first of ``manifests`` that declares ``packageManager`` names."""
+    for manifest in dict.fromkeys(manifests):
+        if manifest not in survey.files.files:
+            continue
+        try:
+            declared = package_manager_field(manifest, read_regular_file(survey.root / manifest, survey.root))
+        except OSError:
+            continue
+        if isinstance(declared, str):
+            return declared
+    return None
+
+
+def _workspace_globs(survey: Survey, top: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The workspace globs ``top`` declares in ``package.json`` or ``pnpm-workspace.yaml``, and the negated ones."""
+    globs: list[str] = []
+    negated: list[str] = []
+    manifest = _join(top, "package.json")
+    if manifest in survey.files.files:
+        try:
+            declared = workspaces_from_bytes(manifest, read_regular_file(survey.root / manifest, survey.root))
+        except OSError:
+            declared = None
+        if isinstance(declared, Workspaces) and declared.globs is not None:
+            globs.extend(declared.globs)
+            negated.extend(declared.negated)
+    pnpm = _join(top, "pnpm-workspace.yaml")
+    if pnpm in survey.files.files:
+        try:
+            data = yaml.safe_load(read_regular_file(survey.root / pnpm, survey.root))
+        except OSError, yaml.YAMLError:
+            data = None
+        packages = data.get("packages") if isinstance(data, dict) else None
+        for entry in packages if isinstance(packages, list) else ():
+            if isinstance(entry, str):
+                (negated if entry.startswith("!") else globs).append(entry.removeprefix("!"))
+    return tuple(globs), tuple(negated)
+
+
+def _in_workspace(survey: Survey, top: str, directory: str) -> bool:
+    """Whether ``directory`` is one of the workspace packages ``top`` declares."""
+    rel = PurePosixPath(directory[len(top) + 1 :] if top else directory)
+    globs, negated = _workspace_globs(survey, top)
+
+    def matches(glob: str) -> bool:
+        return rel.full_match(glob.removeprefix("./").rstrip("/"))
+
+    return any(matches(glob) for glob in globs) and not any(matches(glob) for glob in negated)
+
+
 def _lockfile(survey: Survey, directory: str) -> tuple[str | None, str | None]:
-    """The lockfile of the nearest directory at or above ``directory`` that has any, or a note why none."""
+    """The lockfile of the nearest directory at or above ``directory`` that has any, when it is the
+    frontend's: above it only for a workspace that holds it, and the one ``packageManager`` names when it
+    names one. Otherwise None, with a note why."""
     current: str | None = directory
     while current is not None:
         found = sorted(rel for name in _LOCKFILES if (rel := _join(current, name)) in survey.files.files)
-        if len(found) == 1:
-            return found[0], None
         if found:
             names = ", ".join(found)
-            for manifest in dict.fromkeys((_join(current, "package.json"), _join(directory, "package.json"))):
-                if manifest not in survey.files.files:
-                    continue
-                try:
-                    declared = package_manager_field(manifest, read_regular_file(survey.root / manifest, survey.root))
-                except OSError:
-                    continue
-                if isinstance(declared, Unreadable) or declared is None:
-                    continue
-                named = [rel for rel in found if _LOCKFILES[posixpath.basename(rel)] == declared]
-                if len(named) == 1:
-                    return named[0], None
-                return None, f"lockfile left out: {names}, and packageManager {declared} does not pick one"
-            return None, f"lockfile left out: {names}, and no packageManager says which is used"
+            if current != directory and not _in_workspace(survey, current, directory):
+                return None, f"lockfile left out: {names} is above {_shown(directory)}, which no workspace there holds"
+            manifests = (_join(directory, "package.json"), _join(current, "package.json"))
+            declared = _package_manager(survey, manifests)
+            named = [rel for rel in found if declared is None or _LOCKFILES[posixpath.basename(rel)] == declared]
+            if len(named) == 1:
+                return named[0], None
+            if declared is None:
+                return None, f"lockfile left out: {names}, and no packageManager says which is used"
+            return None, f"lockfile left out: {names}, and packageManager {declared} names none of them alone"
         current = None if not current else _dir(current)
     return None, None
 
 
-def _dependencies(survey: Survey, directory: str) -> set[str]:
+def _dependencies(
+    survey: Survey, directory: str, keys: Sequence[str] = ("dependencies", "devDependencies")
+) -> set[str]:
     data, _ = _read_json(survey, _join(directory, "package.json"))
     names: set[str] = set()
     if isinstance(data, dict):
-        for key in ("dependencies", "devDependencies", "peerDependencies"):
+        for key in keys:
             if isinstance(table := data.get(key), dict):
                 names.update(table)
     return names
@@ -224,7 +299,7 @@ def _pages(survey: Survey, directory: str) -> tuple[PagesConfig, list[str]]:
     deps = _dependencies(survey, directory)
     notes: list[str] = []
     next_app = False
-    if "next" in deps:
+    if "next" in _dependencies(survey, directory, ("dependencies",)):
         app = _join(directory, "app")
         if any(_under(rel, app) and _PAGE_FILE.search(rel) for rel in survey.files.files):
             next_app = True
@@ -236,7 +311,12 @@ def _pages(survey: Survey, directory: str) -> tuple[PagesConfig, list[str]]:
             "by hand (docs/configuration.md#frontendpages)"
         )
     public = _join(directory, "public")
-    public_dir = public if any(_under(rel, public) for rel in survey.files.files) else None
+    public_dir = None
+    if any(_under(rel, public) for rel in survey.files.files):
+        if deps & _PUBLIC_SERVERS:
+            public_dir = public
+        else:
+            notes.append(f"{public}/ left out of pages: no framework that serves it at the site root is a dependency")
     return PagesConfig(kind="next-app" if next_app else "none", public_dir=public_dir), notes
 
 
@@ -272,6 +352,26 @@ def _detail(frontend: FrontendConfig, toolchain: ts_bridge.Toolchain) -> str:
     return " · ".join(parts)
 
 
+def _not_the_frontend(survey: Survey, directory: str, manifests: Iterable[str]) -> str | None:
+    """Why the one TypeScript project is not shown to be the frontend: no UI framework among its dependencies,
+    or another package outside it with JavaScript, Vue, Svelte or Astro sources."""
+    deps = _dependencies(survey, directory)
+    if not (deps & _UI_PACKAGES or any(dep.startswith(_UI_PREFIXES) for dep in deps)):
+        return f"{_join(directory, 'package.json')} names no UI framework, so it is not shown to be a frontend"
+    deepest = sorted(
+        (d for d in manifests if _auxiliary(survey, d) is None), key=lambda d: d.count("/") + bool(d), reverse=True
+    )
+    for rel in sorted(survey.files.files):
+        if not rel.endswith(_JS_SOURCES) or _TOOL_FILE.search(rel) or code_paths.is_test_path(rel):
+            continue
+        if _auxiliary(survey, _dir(rel)) is not None:
+            continue
+        owner = next((d for d in deepest if _under(rel, d)), None)
+        if owner is not None and owner != directory and not _under(owner, directory):
+            return f"{_shown(owner)} is another package with JavaScript sources ({rel}), so which is the frontend is not shown"
+    return None
+
+
 def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConfig | None]:
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 
@@ -301,6 +401,9 @@ def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConf
     notes.extend(reading.notes)
     if reading.config is None:
         return Row(LABEL, LeftOut(reading.why_not, reading.choices), _place_frontend, notes=tuple(notes)), None
+    why_not = _not_the_frontend(survey, reading.directory, manifests)
+    if why_not is not None:
+        return Row(LABEL, LeftOut(why_not, (reading.config,)), _place_frontend, notes=tuple(notes)), None
     return Row(LABEL, Proven(reading.config), _place_frontend, notes=tuple(notes)), reading.config
 
 
@@ -367,9 +470,13 @@ def _base_path(arguments: str) -> tuple[str | None, str]:
     rest = body[keys[0].end() :].lstrip()
     if not rest.startswith(":"):
         return None, "baseURL is not a literal"
-    value = _LITERAL_PATH.match(rest[1:].lstrip())
+    rest = rest[1:].lstrip()
+    value = _LITERAL_PATH.match(rest)
     if value is None:
         return None, "baseURL is not a path literal (an environment value or a full URL)"
+    after = rest[value.end() :].lstrip()
+    if after and after[0] not in ",}":
+        return None, "baseURL is not a literal"
     return value.group(2).rstrip("/"), ""
 
 
@@ -451,6 +558,9 @@ def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
             add(client)
         for match in _OTHER_CLIENTS.finditer(text):
             add(_Client(match.group(1), f"{rel}:{_line(text, match.start())}", None, "a client init does not write"))
+        for match in _OTHER_CALLS.finditer(text):
+            what = re.sub(r"\s+", "", next(group for group in match.groups() if group))
+            add(_Client(what, f"{rel}:{_line(text, match.start())}", None, "requests no client config expresses"))
         parts = rel.split("/")[:-1]
         if any(part.lower() in _GENERATED_DIRS for part in parts) and "export" in text and _REQUESTS.search(text):
             add(_Client(f"generated client {_dir(rel)}/", rel, None, "a generated client init does not write"))
@@ -483,20 +593,50 @@ def _place_clients(config: Config, clients: tuple[ClientSpec, ...]) -> Config:
 
 @dataclass(frozen=True)
 class _Tally:
-    calls: int
-    matched: int
+    """One client's calls in tracked files: those a route proves, those that fetch a public file, the rest."""
+
+    calls: int = 0
+    proven: int = 0
+    assets: int = 0
+
+    @property
+    def unmatched(self) -> int:
+        return self.calls - self.proven - self.assets
 
 
-def _tallies(model: BackendModel, scan: route_map.FrontendScan) -> dict[str, _Tally]:
+def _proves(match: MatchRow) -> bool:
+    """Whether a match row shows the call reaches the route: exact, and the route is not a catch-all (a
+    ``{x:path}`` segment) or made of path parameters alone."""
+    path = match["backend"]["path"]
+    segments = [segment for segment in path.split("/") if segment]
+    has_literal = any("{" not in segment for segment in segments)
+    return match["confidence"] == "exact" and has_literal and ":path}" not in path
+
+
+def _tallies(
+    survey: Survey, frontend: FrontendConfig, model: BackendModel, scan: route_map.FrontendScan
+) -> dict[str, _Tally]:
     result = route_map.build_routes(model, scan)
-    calls: dict[str, set[tuple[str, int]]] = {}
+    tracked = survey.files.tracked
+    proven = {
+        (side["file"], side["line"], side["method"], side["path"])
+        for match in result["matches"]
+        if _proves(match)
+        for side in (match["frontend"],)
+    }
+    public = frontend.pages.public_dir
+    counts: dict[str, list[int]] = {}
     for row in result["frontend_calls"]:
-        calls.setdefault(row["client"] or "", set()).add((row["file"], row["line"]))
-    matched: dict[str, set[tuple[str, int]]] = {}
-    for match in result["matches"]:
-        side = match["frontend"]
-        matched.setdefault(side["client"] or "", set()).add((side["file"], side["line"]))
-    return {label: _Tally(len(sites), len(matched.get(label, ()))) for label, sites in calls.items()}
+        if row["file"] not in tracked:
+            continue
+        tally = counts.setdefault(row["client"] or "", [0, 0, 0])
+        tally[0] += 1
+        path = row["path"]
+        if (row["file"], row["line"], row["method"], path) in proven:
+            tally[1] += 1
+        elif public is not None and "{" not in path and _ASSET.search(path) and _join(public, path[1:]) in tracked:
+            tally[2] += 1
+    return {label: _Tally(*tally) for label, tally in counts.items()}
 
 
 def _scan(
@@ -550,44 +690,47 @@ def _clients_row(
             f"{'' if len(unread) == 1 else 's'}, first: {first.message}), so the routes the calls it misses reach "
             "would show as unreached"
         )
-    tallies = _tallies(model, scan)
+    tallies = _tallies(survey, frontend, model, scan)
+    bases = [spec for spec in specs if spec.base_path]
+    stripped: dict[str, _Tally] = {}
+    if bases:
+        rescan = _scan(survey, frontend, [replace(spec, base_path="") for spec in specs], toolchain)
+        if isinstance(rescan, str):
+            return left_out(rescan)
+        stripped = _tallies(survey, frontend, model, rescan)
     kept: list[ClientSpec] = []
     notes: list[str] = []
-    unmatched_bases: list[ClientSpec] = []
     for client, spec, label in zip(found, specs, labels, strict=True):
-        tally = tallies.get(label, _Tally(0, 0))
-        if tally.matched:
-            kept.append(spec)
-            continue
+        tally = tallies.get(label, _Tally())
+        if spec.base_path and (without := stripped.get(label, _Tally()).proven) and without >= tally.proven:
+            return left_out(
+                f"{client.what}: without its base_path {spec.base_path}, {without} of its calls match a route, "
+                f"against {tally.proven} with it; a proxy that strips the base is not something a client expresses"
+            )
         if not tally.calls:
-            notes.append(f"{client.what} dropped: the route analysis finds no call of it")
-        else:
+            notes.append(f"{client.what} dropped: the route analysis finds no call of it in tracked files")
+        elif not tally.proven:
             under = f" under base_path {spec.base_path}" if spec.base_path else ""
             notes.append(
                 f"{client.what} dropped: none of its {_calls(tally.calls)} matches a route{under}; {_PROXY_NOTE}"
             )
-            if spec.base_path:
-                unmatched_bases.append(spec)
-    if unmatched_bases:
-        bare = [replace(spec, base_path="") if spec in unmatched_bases else spec for spec in specs]
-        rescan = _scan(survey, frontend, bare, toolchain)
-        if isinstance(rescan, str):
-            return left_out(rescan, *notes)
-        stripped = _tallies(model, rescan)
-        for spec in unmatched_bases:
-            if stripped.get(_label(spec), _Tally(0, 0)).matched:
-                return left_out(
-                    f"{_label(spec)}'s calls match routes only without its base_path {spec.base_path}: a proxy "
-                    "that strips it is not something a client expresses",
-                    *notes,
-                )
+        elif tally.unmatched:
+            return left_out(
+                f"{client.what}: {tally.unmatched} of its {_calls(tally.calls)} match no route and fetch no public "
+                "file, so writing it would report them as calls to nothing; dropping it would show the routes its "
+                "other calls reach as unreached",
+                *notes,
+            )
+        else:
+            kept.append(spec)
     if not kept:
         return left_out("no client's calls match a backend route", *notes)
     shown = []
     for spec in kept:
         tally = tallies[_label(spec)]
         place = f" ({spec.module}{', ' + spec.base_path if spec.base_path else ''})" if spec.module else ""
-        shown.append(f"{_label(spec)}{place}: {_calls(tally.calls)}, {tally.matched} match a route")
+        assets = f", {tally.assets} fetch a public file" if tally.assets else ""
+        shown.append(f"{_label(spec)}{place}: {_calls(tally.calls)}, {tally.proven} match a route{assets}")
     return Row(CLIENTS_LABEL, Proven(tuple(kept)), _place_clients, "; ".join(shown), tuple(notes))
 
 

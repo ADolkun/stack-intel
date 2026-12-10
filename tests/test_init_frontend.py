@@ -8,17 +8,18 @@ import json
 import subprocess
 from pathlib import Path
 
+import bun_shape
 import pytest
 from bun_shape import write_bun_shape
 from fixture_repo import hermetic_git
-from init_repos import package_backend, scratch_repo
+from init_repos import committed_repo, package_backend, scratch_repo
 
 from stack_intel import cli, repo_init, repo_shape, shape_frontend, ts_bridge
 from stack_intel.config import CONFIG_REL, BackendConfig, ClientSpec, FrontendConfig, PagesConfig, load_config
 from stack_intel.repo_files import list_repo_files, one_listing
 from stack_intel.repo_shape import Absent, LeftOut, Proven, Row, Survey
 
-PACKAGE = '{"name": "web", "private": true}\n'
+PACKAGE = '{"name": "web", "dependencies": {"react": "19"}, "devDependencies": {"vite": "7"}}\n'
 TSCONFIG = '{\n  // options\n  "compilerOptions": {"strict": true, "jsx": "react-jsx"},\n  "include": ["src"],\n}\n'
 SOURCE = "export const x = 1;\n"
 FETCH = 'await import("x");\nexport const list = () => fetch("/items");\n'
@@ -211,7 +212,7 @@ def test_public_files_without_next_and_the_react_router_note(isolated: Path) -> 
         isolated / "repo",
         {
             **frontend_files(),
-            "web/package.json": '{"dependencies": {"react-router-dom": "7"}}\n',
+            "web/package.json": '{"dependencies": {"react": "19", "react-router-dom": "7"}, "devDependencies": {"vite": "7"}}\n',
             "web/public/robots.txt": "x",
         },
     )
@@ -229,16 +230,32 @@ def test_each_lockfile(isolated: Path, name: str) -> None:
     assert frontend(repo).lockfile == f"web/{name}"
 
 
-def test_the_nearest_lockfile_above_the_frontend(isolated: Path) -> None:
-    repo = scratch_repo(
-        isolated / "repo", {**frontend_files("apps/web"), "pnpm-lock.yaml": "x\n", "other/yarn.lock": "x\n"}
-    )
+def test_the_lockfile_of_the_workspace_that_holds_the_frontend(isolated: Path) -> None:
+    files = {**frontend_files("apps/web"), "pnpm-lock.yaml": "x\n", "pnpm-workspace.yaml": "packages:\n  - apps/*\n"}
+    repo = scratch_repo(isolated / "repo", {**files, "other/yarn.lock": "x\n"})
     assert frontend(repo).lockfile == "pnpm-lock.yaml"
+
+
+def test_a_lockfile_above_the_frontend_outside_a_workspace_is_left_out(isolated: Path) -> None:
+    files = {**frontend_files("apps/web"), "package.json": '{"workspaces": ["packages/*"]}\n', "yarn.lock": "x\n"}
+    row = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL]
+    assert isinstance(row.finding, Proven)
+    assert row.finding.value.lockfile is None
+    assert "lockfile left out: yarn.lock is above apps/web/, which no workspace there holds" in row.notes
+
+
+def test_a_lone_lockfile_of_another_manager_than_package_manager_is_left_out(isolated: Path) -> None:
+    files = {**frontend_files(), "web/package-lock.json": "{}\n"}
+    files["web/package.json"] = PACKAGE.replace('{"name"', '{"packageManager": "pnpm@10.0.0", "name"')
+    row = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL]
+    assert isinstance(row.finding, Proven)
+    assert row.finding.value.lockfile is None
+    assert "lockfile left out: web/package-lock.json, and packageManager pnpm names none of them alone" in row.notes
 
 
 def test_two_lockfiles_with_package_manager_take_the_one_it_names(isolated: Path) -> None:
     files = {**frontend_files(), "web/yarn.lock": "x\n", "web/package-lock.json": "{}\n"}
-    files["web/package.json"] = '{"packageManager": "yarn@4.5.0"}\n'
+    files["web/package.json"] = PACKAGE.replace('{"name"', '{"packageManager": "yarn@4.5.0", "name"')
     repo = scratch_repo(isolated / "repo", files)
     assert frontend(repo).lockfile == "web/yarn.lock"
 
@@ -255,17 +272,55 @@ def test_two_lockfiles_without_package_manager_leave_the_lockfile_out(isolated: 
     )
 
 
-def test_a_bun_project(isolated: Path) -> None:
+def test_a_bun_project_without_a_ui_framework_is_left_out_with_its_reading(isolated: Path) -> None:
     repo = write_bun_shape(isolated / "repo")
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    finding = detect(repo)[shape_frontend.LABEL].finding
+    assert finding == LeftOut(
+        "web/package.json names no UI framework, so it is not shown to be a frontend",
+        (FrontendConfig("web", "web/tsconfig.json", "web/bun.lock", (), PagesConfig()),),
+    )
+
+
+def test_a_bun_project_with_react(isolated: Path) -> None:
+    package = json.dumps({**bun_shape.PACKAGE, "dependencies": {"react": "19"}})
+    files = {**bun_shape.FILES, "web/package.json": package, "web/tsconfig.json": json.dumps(bun_shape.TSCONFIG)}
+    repo = scratch_repo(isolated / "repo", {**files, "web/bun.lock": bun_shape.BUN_LOCK})
     assert frontend(repo) == FrontendConfig("web", "web/tsconfig.json", "web/bun.lock", (), PagesConfig())
+
+
+def test_another_package_with_javascript_outside_the_frontend_leaves_it_out(isolated: Path) -> None:
+    files = {**frontend_files(), "admin/package.json": PACKAGE, "admin/src/main.jsx": "export default 1;\n"}
+    finding = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL].finding
+    assert isinstance(finding, LeftOut)
+    assert finding.reason == (
+        "admin/ is another package with JavaScript sources (admin/src/main.jsx), so which is the frontend is not shown"
+    )
+
+
+def test_next_only_as_a_dev_dependency_gives_no_next_pages(isolated: Path) -> None:
+    files = {
+        "package.json": '{"dependencies": {"react": "19"}, "devDependencies": {"next": "16"}}\n',
+        "tsconfig.json": TSCONFIG,
+        "app/page.tsx": "export default function Home() { return null; }\n",
+    }
+    assert frontend(scratch_repo(isolated / "repo", files)).pages == PagesConfig()
+
+
+def test_public_without_a_framework_that_serves_it_is_left_out(isolated: Path) -> None:
+    files = {**frontend_files(), "web/public/robots.txt": "x"}
+    files["web/package.json"] = '{"dependencies": {"react": "19"}}\n'
+    row = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL]
+    assert isinstance(row.finding, Proven)
+    assert row.finding.value.pages == PagesConfig()
+    assert "web/public/ left out of pages: no framework that serves it at the site root is a dependency" in row.notes
 
 
 # ── [[frontend.clients]] ─────────────────────────────────────────────────
 
 
 def test_fetch_whose_calls_match_routes_is_kept(with_toolchain: Path) -> None:
-    repo = scratch_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH})})
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH})})
     row = clients(repo)
     assert row.finding == Proven((FETCH_CLIENT,))
     assert row.detail == "fetch: 1 call, 1 match a route"
@@ -278,7 +333,7 @@ def test_an_instance_with_matching_calls_is_kept_and_a_stray_fetch_dropped(with_
     )
     backend = {**BACKEND_FILES, "app/main.py": BACKEND_FILES["app/main.py"].replace('"/items"', '"/v1/items"')}
     stray = 'export const config = () => fetch("/config.json");\n'
-    repo = scratch_repo(
+    repo = committed_repo(
         with_toolchain / "repo", {**backend, **frontend_files(**{"src/api.ts": api, "src/config.ts": stray})}
     )
     row = clients(repo)
@@ -293,16 +348,95 @@ def test_an_instance_whose_base_a_proxy_strips_is_not_written(with_toolchain: Pa
         'import axios from "axios";\n\nexport const api = axios.create({ baseURL: "/api" });\n\n'
         'export const items = () => api.get("/items");\n'
     )
-    repo = scratch_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})})
-    reason, notes = left_out_clients(repo)
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})})
+    reason, _ = left_out_clients(repo)
     assert reason == (
-        "api's calls match routes only without its base_path /api: a proxy that strips it is not something a "
-        "client expresses"
+        "api = axios.create(…): without its base_path /api, 1 of its calls match a route, against 0 with it; "
+        "a proxy that strips the base is not something a client expresses"
     )
-    assert (
-        "api = axios.create(…) dropped: none of its 1 call matches a route under base_path /api; "
-        "a dev proxy or gateway may rewrite the path"
-    ) in notes
+
+
+def test_an_instance_whose_calls_match_as_well_without_its_base_is_not_written(with_toolchain: Path) -> None:
+    api = (
+        'import axios from "axios";\n\nexport const api = axios.create({ baseURL: "/api" });\n\n'
+        'export const items = () => api.get("/items");\n'
+    )
+    main = BACKEND_FILES["app/main.py"] + '\n\n@app.get("/api/items")\ndef api_items():\n    return []\n'
+    repo = committed_repo(
+        with_toolchain / "repo", {**BACKEND_FILES, "app/main.py": main, **frontend_files(**{"src/api.ts": api})}
+    )
+    reason, _ = left_out_clients(repo)
+    assert reason.startswith(
+        "api = axios.create(…): without its base_path /api, 1 of its calls match a route, against 1"
+    )
+
+
+def test_one_chance_match_beside_an_unmatched_call_writes_none(with_toolchain: Path) -> None:
+    source = FETCH + 'export const gone = () => fetch("/nothing");\n'
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
+    reason, _ = left_out_clients(repo)
+    assert reason.startswith("fetch: 1 of its 2 calls match no route and fetch no public file")
+
+
+@pytest.mark.parametrize("route", ["/{rest:path}", "/{slug}"])
+def test_a_match_on_a_catch_all_or_a_parameter_alone_proves_nothing(with_toolchain: Path, route: str) -> None:
+    main = f'from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get("{route}")\ndef page():\n    return {{}}\n'
+    files = {**BACKEND_FILES, "app/main.py": main, **frontend_files(**{"src/api.ts": FETCH})}
+    reason, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
+    assert reason == "no client's calls match a backend route"
+    assert notes[-1].startswith("fetch dropped: none of its 1 call matches a route")
+
+
+def test_a_call_that_fetches_a_public_file_keeps_the_client(with_toolchain: Path) -> None:
+    source = FETCH + 'export const config = () => fetch("/config.json");\n'
+    files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source}), "web/public/config.json": "{}\n"}
+    row = clients(committed_repo(with_toolchain / "repo", files))
+    assert row.finding == Proven((FETCH_CLIENT,))
+    assert row.detail == "fetch: 2 calls, 1 match a route, 1 fetch a public file"
+
+
+def test_calls_in_untracked_files_are_not_counted(with_toolchain: Path) -> None:
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH})})
+    scratch_repo(repo, {"web/src/scratch.ts": 'export const s = () => fetch("/nothing");\n'})
+    assert clients(repo).finding == Proven((FETCH_CLIENT,))
+
+
+@pytest.mark.parametrize(
+    "expression", ["'/api' + '/v1'", "'/api' + (env ?? '')", "'/api'.concat(suffix)", "'/api' ?? fallback"]
+)
+def test_a_base_url_that_only_starts_with_a_literal_writes_none(isolated: Path, expression: str) -> None:
+    api = f'import axios from "axios";\n\nexport const api = axios.create({{ baseURL: {expression} }});\n'
+    repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})})
+    reason, notes = left_out_clients(repo)
+    assert reason.startswith("an HTTP client no config expresses is used")
+    assert notes == ("candidate: api = axios.create(…) (web/src/api.ts:3, baseURL is not a literal)",)
+
+
+@pytest.mark.parametrize(
+    ("source", "what"),
+    [
+        ("const x = new XMLHttpRequest();\n", "XMLHttpRequest"),
+        ('const e = new EventSource("/items");\n', "EventSource"),
+        ('navigator.sendBeacon("/items");\n', "navigator.sendBeacon"),
+        ('$.ajax({ url: "/items" });\n', "$.ajax"),
+        ('jQuery.get("/items");\n', "jQuery.get"),
+        ('import { HttpClient } from "@angular/common/http";\n', "@angular/common/http"),
+        ('import fetch from "cross-fetch";\n', "cross-fetch"),
+        ('import fetch from "node-fetch";\n', "node-fetch"),
+        ('import { request } from "graphql-request";\n', "graphql-request"),
+        ('import { ofetch } from "ofetch";\n', "ofetch"),
+        ('$fetch("/items");\n', "$fetch"),
+        ('import superagent from "superagent";\n', "superagent"),
+        ('import got from "got";\n', "got"),
+        ('import useSWR from "swr";\n', "swr"),
+        ("useQuery({ queryFn: ({ queryKey }) => get(queryKey[0]) });\n", "queryFn"),
+    ],
+)
+def test_requests_no_config_expresses_write_none(isolated: Path, source: str, what: str) -> None:
+    files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH, "src/other.ts": source})}
+    reason, notes = left_out_clients(scratch_repo(isolated / "repo", files))
+    assert reason.startswith("an HTTP client no config expresses is used")
+    assert any(note.startswith(f"candidate: {what} (web/src/other.ts:1") for note in notes), notes
 
 
 def test_a_static_fetch_beside_an_instance_with_an_environment_base_writes_none(isolated: Path) -> None:
@@ -356,7 +490,7 @@ def test_vue_components_write_none(isolated: Path) -> None:
 
 def test_a_fetch_whose_url_the_analysis_cannot_read_writes_none(with_toolchain: Path) -> None:
     source = FETCH + "export const one = (base: string) => fetch(`${base}/items`);\n"
-    repo = scratch_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
     reason, _ = left_out_clients(repo)
     assert reason.startswith(
         "the route analysis cannot read all of the frontend (1 diagnostic, first: web/src/api.ts:3:"
