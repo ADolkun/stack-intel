@@ -846,7 +846,7 @@ def check_python_index(s: Subject) -> Verdict | Skip:
         return Skip("no tracked Python file has a module-level function or class")
     detail = f"{len(expected)} module-level definitions"
     if rejected:
-        detail += f"; {len(rejected)} files Python rejects are limitations"
+        detail += f"; files Python rejects, counted as limitations: {len(rejected)}"
     return Verdict(detail, rows)
 
 

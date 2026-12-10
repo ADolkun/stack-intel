@@ -143,7 +143,7 @@ def test_a_python_file_python_itself_rejects_is_a_limitation_of_the_index_check(
         },
     )
     assert (outcome.status, outcome.rows) == ("pass", ())
-    assert outcome.detail == "1 module-level definitions; 2 files Python rejects are limitations"
+    assert outcome.detail == "1 module-level definitions; files Python rejects, counted as limitations: 2"
 
 
 def test_a_python_file_python_parses_but_the_index_does_not_fails_the_index_check(
