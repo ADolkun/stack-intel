@@ -620,7 +620,8 @@ def test_a_fence_carries_the_directory_it_ends_in_to_later_fences() -> None:
         fence_command_mentions(lines, directories=directories)
     assert directories.places == ("web/app", "web/app/sub", UNKNOWN_DIR)
     ((_, mention),) = fence_command_mentions(["cd sub && make y"], directories=directories)
-    assert mention.carried == ("web/app/sub", "web/app/sub/sub", UNKNOWN_DIR)
+    assert mention.carried == directories.places
+    assert mention.carried_directories() == ("web/app/sub", "web/app/sub/sub", UNKNOWN_DIR)
 
 
 @pytest.mark.parametrize(
@@ -673,20 +674,56 @@ def test_a_failure_after_a_fence_that_moved_stands_only_when_it_fails_from_there
     assert found == status, text
 
 
-def test_past_the_limit_a_doc_carries_an_unknown_directory_in_place_of_more() -> None:
+def test_a_doc_carries_every_directory_its_fences_end_in() -> None:
     directories = FenceDirectories()
     for index in range(12):
         fence_command_mentions([f"cd d{index}"], directories=directories)
-    assert len(directories.places) == 9
-    assert directories.places[-1] == UNKNOWN_DIR
+    assert directories.places == tuple("/".join(f"d{i}" for i in range(end + 1)) for end in range(12))
     ((_, mention),) = fence_command_mentions(["make y"], directories=directories)
-    assert mention.carried[-1] == UNKNOWN_DIR
+    assert len(mention.carried_directories()) == 12
 
 
-def test_many_carried_directories_leave_a_failure_not_checked_without_resolving_from_each(tmp_path: Path) -> None:
-    fences = [f"cd d{index}" for index in range(10)] + ["make gone"]
-    statuses = _carried(fences, {f"d0/{'/'.join(f'd{i}' for i in range(1, 10))}/Makefile": "y:\n"}, tmp_path)
-    assert statuses == [("make gone", "not_checked")]
+@pytest.mark.parametrize(("command", "status"), [("make gone", "missing"), ("make y", "not_checked")])
+def test_a_failure_after_many_fences_that_moved_is_resolved_from_each(
+    command: str, status: str, tmp_path: Path
+) -> None:
+    fences = [f"cd d{index}" for index in range(10)] + [command]
+    makefiles = {"/".join(f"d{i}" for i in range(end + 1)) + "/Makefile": "x:\n" for end in range(9)}
+    makefiles["/".join(f"d{i}" for i in range(10)) + "/Makefile"] = "y:\n"
+    assert _carried(fences, makefiles, tmp_path) == [(command, status)]
+
+
+def _many_moves(root: Path, n: int, *, back: bool = False) -> Path:
+    """A doc of ``n`` fences that each end in another directory (``back``: where they started), then
+    ``n`` failing commands."""
+    moves = [f"cd d{index}" + (" && cd .." if back else "") for index in range(n)]
+    fences = [moves[0], *(move.replace("cd ", "cd ../", not back) for move in moves[1:])]
+    fences += [f"npm run gone{index}" for index in range(n)]
+    for directory in ("", *(f"d{index}" for index in range(n))):
+        (root / directory).mkdir(parents=True, exist_ok=True)
+        (root / directory / "package.json").write_text('{"scripts": {"y": "true"}}', encoding="utf-8")
+    readme = "\n\n".join(f"```sh\n{fence}\n```" for fence in fences) + "\n"
+    (root / "README.md").write_text(readme, encoding="utf-8")
+    return root
+
+
+def test_a_doc_checks_its_failures_from_a_bounded_number_of_carried_directories(tmp_path: Path) -> None:
+    statuses = _command_statuses(_many_moves(tmp_path, 100), {})
+    assert len(statuses) == 100
+    assert {status for _, status in statuses[:70]} == {"missing"}
+    assert {status for _, status in statuses[-20:]} == {"not_checked"}
+
+
+@pytest.mark.scaling
+def test_failures_after_many_fences_that_moved_cost_like_failures_after_fences_that_came_back(
+    tmp_path: Path,
+) -> None:
+    import scaling_check
+
+    config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []})
+    moved = repo_files_on_disk(_many_moves(tmp_path / "moved", 300))
+    back = repo_files_on_disk(_many_moves(tmp_path / "back", 300, back=True))
+    scaling_check.assert_costs_like(moved, back, lambda repo: build_report(repo, [], [], [], [], True, config), 2.0)
 
 
 @pytest.mark.parametrize(
