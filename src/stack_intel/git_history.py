@@ -330,7 +330,7 @@ _MODIFIERS = (
 )
 _KEYWORDS = r"(?:def|class|function|interface|type|enum|const|let|var|fn|struct|trait|func)"
 _HEADER = "\x01"
-_CACHE_VERSION = 2
+_CACHE_VERSION = 3
 _WORD_RE = re.compile(rb"[A-Za-z0-9_]+")
 
 
@@ -385,26 +385,17 @@ def _scan(
     are read only from the files that hold the name itself on a changed line, which are the files git
     prints when the name is searched alone.
 
-    With ``every``, git prints every changed file of every commit the range holds (``--full-history``:
-    a side branch a merge took nothing from too), and the name of each definition a removed line held
-    is added to ``every`` while it has at most ``MAX_DEFINED_NAMES``: no name outside it had a
-    definition removed in the range. The answers are still read from the commits ``-G`` walks (git
-    simplifies the history of the pathspecs there), the latest first in that walk, and a file that
-    holds none of the names adds nothing to one; a pass cut short answers only from the commits that
-    walk lists before the first one it did not read."""
-    revision = head if since is None else f"{since}..{head}"
-    argv = ["git", "-C", str(repo_root), "log"]
-    walk: dict[str, int] | None = None
+    Every commit of the range is read (``--full-history``): git's default walk of a pathspec skips a
+    side branch a merge took nothing from, whose removal a later merge can still make the one HEAD shows.
+
+    With ``every``, git prints every changed file, which gives each name the same answer (a file that
+    holds none of the names adds nothing to one), and the name of each definition a removed line held
+    is added to ``every`` while it has at most ``MAX_DEFINED_NAMES``: no name outside it had a definition
+    removed in the range."""
+    argv = ["git", "-C", str(repo_root), "log", "--full-history"]
     if every is None:
         alternatives = "|".join(re.escape(name) for name in names)
         argv += ["-E", "-G", f"(^|[^A-Za-z0-9_])({alternatives})([^A-Za-z0-9_]|$)"]
-    else:
-        argv.append("--full-history")
-        if names:
-            code, listed = git(repo_root, "rev-list", "--no-merges", revision, "--", *pathspecs, budget=budget)
-            if code != 0:
-                return {}, False
-            walk = {sha: index for index, sha in enumerate(listed.split())}
     argv += [
         "-p",
         "-U0",
@@ -414,8 +405,8 @@ def _scan(
         "--no-color",
         "--no-ext-diff",
         "--no-textconv",
-        f"--format={_HEADER}%h%x09%cs%x09%H",
-        revision,
+        f"--format={_HEADER}%h%x09%cs",
+        head if since is None else f"{since}..{head}",
         "--",
         *pathspecs,
     ]
@@ -436,30 +427,18 @@ def _scan(
     anything = _definition_patterns(r"[A-Za-z_$][A-Za-z0-9_$]*")
     mentioned = _mentions(names)
     found: dict[str, Change] = {}
-    commit: tuple[str, str, str] | None = None
+    commit: tuple[str, str] | None = None
     removed: set[str] = set()
     files: list[tuple[set[str], list[str]]] = []
     in_header = False
-    place: dict[str, int] = {}
-    read: set[int] = set()
 
     def finish() -> None:
         if commit is None:
             return
-        index = None if walk is None else walk.get(commit[2])
-        if walk is not None:
-            if index is None:
-                return
-            read.add(index)
         for name in sorted(removed):
             added = [new for held, defined in files if name in held for new in defined]
-            if name in added:
-                continue
-            if index is None:
+            if name not in added:
                 found.setdefault(name, Change(commit[0], commit[1], tuple(dict.fromkeys(added))))
-            elif name not in place or index < place[name]:
-                place[name] = index
-                found[name] = Change(commit[0], commit[1], tuple(dict.fromkeys(added)))
 
     # git can run for minutes before its first line, so the budget is a deadline on the process.
     remaining = None if budget is None else budget.remaining()
@@ -471,9 +450,8 @@ def _scan(
             line = raw.decode("utf-8", "replace").rstrip("\n")
             if line.startswith(_HEADER):
                 finish()
-                sha, _, rest = line[1:].partition("\t")
-                date, _, full = rest.partition("\t")
-                commit, removed, files, in_header = (sha, date, full), set(), [], False
+                sha, _, date = line[1:].partition("\t")
+                commit, removed, files, in_header = (sha, date), set(), [], False
             elif line.startswith("diff --git"):
                 in_header = True
                 files.append((set(), []))
@@ -506,9 +484,6 @@ def _scan(
     # define the name again in a file git had not printed yet, so it is no removal.
     if returncode == 0:
         finish()
-    elif walk is not None:
-        unread = next((index for index in range(len(walk)) if index not in read), len(walk))
-        found = {name: change for name, change in found.items() if place[name] < unread}
     return found, returncode == 0
 
 

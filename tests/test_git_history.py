@@ -466,6 +466,36 @@ def test_a_removal_on_a_side_branch_a_merge_took_nothing_from_stays_in_the_kept_
     assert _removed(repo, "gone", cache_dir=cache) == alone
 
 
+def test_a_kept_answer_extended_past_a_merge_finds_the_removal_on_the_side_branch(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As above, but ``gone`` has an answer of its own kept at K, which the commits since then extend."""
+    cache = tmp_path / "cache"
+    _put(repo, "a.py", "def gone():\n    pass\n\n\ndef keep():\n    pass\n")
+    _commit(repo)
+    main = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    _git(repo, "switch", "-q", "-c", "side")
+    _put(repo, "a.py", "def keep():\n    pass\n")
+    removal = _commit(repo, "X: drop gone")
+    _git(repo, "switch", "-q", main)
+    _put(repo, "b.py", "def other():\n    pass\n")
+    _commit(repo, "elsewhere")
+    _git(repo, "merge", "-q", "-s", "ours", "--no-edit", "side")
+    kept_at = _git(repo, "rev-parse", "HEAD")
+    _removed(repo, "gone", cache_dir=cache)
+    _git(repo, "switch", "-q", "side")
+    _put(repo, "a.py", "def kept():\n    return 1\n")
+    _commit(repo, "Y")
+    _git(repo, "switch", "-q", main)
+    _git(repo, "merge", "-q", "-X", "theirs", "--no-edit", "side")
+    assert "gone" not in (repo / "a.py").read_text()
+    runs = _passes(monkeypatch)
+    found = _removed(repo, "gone", cache_dir=cache)
+    assert found["gone"].sha == removal
+    assert [run for run in runs if any(arg.startswith(f"{kept_at}..") for arg in run)] == runs != []
+    assert _removed(repo, "gone") == found
+
+
 def test_a_history_that_removed_more_names_than_the_list_keeps_greps_for_each_name(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -488,33 +518,6 @@ def test_a_history_that_removed_more_names_than_the_list_keeps_greps_for_each_na
     runs.clear()
     assert _removed(repo, "three", cache_dir=cache)["three"].sha == sha
     assert len(runs) == 1 and "-G" in runs[0]
-
-
-def test_a_pass_cut_short_answers_only_from_the_commits_it_read_in_gits_walk(
-    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The pass of every change lists a side branch's commits that git's walk skips, in another order.
-    Cut short after one of them, it answers nothing it cannot place before the first commit it missed."""
-    _put(repo, "a.py", "def early():\n    pass\n")
-    _commit(repo)
-    _put(repo, "a.py", "")
-    newest = _commit(repo, "drop early")
-    real = subprocess.Popen
-    printed = tmp_path / "printed.patch"
-
-    def reorders(argv, *args, **kwargs):
-        if _history_pass(argv) and "--full-history" in argv:
-            full = _git(repo, "rev-parse", newest)
-            printed.write_text(
-                f"\x01aaaaaaa\t2026-01-02\t{'a' * 40}\ndiff --git a/a.py b/a.py\n@@ -1 +0,0 @@\n-def early():\n"
-                f"\x01{newest}\t2026-01-01\t{full}\n",
-                encoding="utf-8",
-            )
-            argv = [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed)]
-        return real(argv, *args, **kwargs)
-
-    monkeypatch.setattr(git_history.subprocess, "Popen", reorders)
-    assert _removed(repo, "early", cache_dir=tmp_path / "cache", budget=git_history.Budget(0.5)) == {}
 
 
 def test_a_cache_from_another_history_is_searched_again(repo: Path, tmp_path: Path) -> None:
@@ -540,11 +543,11 @@ def test_an_answer_kept_by_an_earlier_cache_version_is_searched_again(repo: Path
     assert _removed(repo, "gone", cache_dir=cache)["gone"].added == ("came",)
     (file,) = cache.glob("removed-*.json")
     kept = file.read_text(encoding="utf-8")
-    assert '"version": 2' in kept
+    assert '"version": 3' in kept
     file.write_text(kept.replace('"came"', '"from_another_name"'), encoding="utf-8")
     assert _removed(repo, "gone", cache_dir=cache)["gone"].added == ("from_another_name",)
     file.write_text(
-        kept.replace('"came"', '"from_another_name"').replace('"version": 2', '"version": 1'), encoding="utf-8"
+        kept.replace('"came"', '"from_another_name"').replace('"version": 3', '"version": 2'), encoding="utf-8"
     )
     assert _removed(repo, "gone", cache_dir=cache)["gone"].added == ("came",)
 
