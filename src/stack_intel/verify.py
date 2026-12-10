@@ -44,8 +44,10 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from functools import cached_property
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote, unquote
@@ -74,6 +76,10 @@ ORACLES_DIR = Path(compare_facts.__file__).resolve().parent
 ORACLE_TIMEOUT_S = 300
 SHOWN = 20
 WRAP_LINES = 8
+# The contexts of references read from an agent's JSON file: a launched script, an allowed command.
+JSON_CONTEXTS = frozenset({"project", "allow"})
+# An email autolink `<a@b.c>` is read as the link `mailto:a@b.c`.
+_MAILTO = "mailto:"
 
 Status = Literal["pass", "fail", "error", "skipped"]
 
@@ -294,16 +300,30 @@ def _between_backticks(text: str, line: str) -> bool:
     return any(text in part for part in line.split("`")[1:-1])
 
 
+# A reference's text is a whole token of its line: what a doc writes next to it
+# is white space, a quote, a bracket or punctuation, never more of a word, URL or path.
+_TOKEN_BEFORE = r"(?<![^\s\"'`<>()\[\]{},;=|])"
+_TOKEN_AFTER = r"(?![^\s\"'`<>()\[\]{},;:.!?|\\])"
+
+
+def _token_pattern(text: str) -> re.Pattern[str]:
+    return re.compile(_TOKEN_BEFORE + re.escape(text) + _TOKEN_AFTER)
+
+
+def _holds_token(text: str, line: str) -> bool:
+    return _token_pattern(text).search(line) is not None
+
+
 def _starts_on_line(text: str, lines: Sequence[str], line: int) -> bool:
     """``text`` starts on 1-based ``line``, where any whitespace in it may be a
     line break (a code span or link may wrap), after a backslash in a shell
     command. A shell command may continue over any number of lines."""
-    if text in lines[line - 1]:
+    if _holds_token(text, lines[line - 1]):
         return True
     words = text.split()
     if len(words) < 2:
         return False
-    pattern = re.compile(r"(?:\s*\\)?\s+".join(re.escape(word) for word in words))
+    pattern = re.compile(_TOKEN_BEFORE + r"(?:\s*\\)?\s+".join(re.escape(word) for word in words) + _TOKEN_AFTER)
     end = line
     while end < len(lines) and continues(lines[end - 1]):
         end += 1
@@ -378,6 +398,50 @@ def _link_opens_on_line(text: str, lines: Sequence[str], line: int) -> bool:
     )
 
 
+class _StartTags(HTMLParser):
+    """The attribute values of the tags that open on the first line fed, their
+    character references converted as a browser reads them."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.values: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.getpos()[0] == 1:
+            self.values.extend(value for _, value in attrs if value is not None)
+
+
+def _html_attribute_opens_on_line(text: str, lines: Sequence[str], line: int) -> bool:
+    """``text`` is an attribute value, percent-decoded or not, of an HTML tag whose ``<`` is on
+    1-based ``line``; the attribute itself may follow on a later line."""
+    tags = _StartTags()
+    try:
+        tags.feed("\n".join(lines[line - 1 : line - 1 + WRAP_LINES]))
+        tags.close()
+    except AssertionError:
+        return False
+    return any(text in (value, unquote(value)) for value in tags.values)
+
+
+_JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
+# `"$CLAUDE_PROJECT_DIR"/x.sh`: a reference to a launched script is read without the quotes.
+_QUOTED_VARIABLE = re.compile(r'"(\$\{?\w+(?::?-[^}"]*)?\}?)"/')
+
+
+def _in_json_string(text: str, line: str) -> bool:
+    """``text`` is a token of a JSON string value of ``line`` as decoded, escapes and all."""
+    for literal in _JSON_STRING.finditer(line):
+        if line[literal.end() :].lstrip().startswith(":"):
+            continue
+        try:
+            value = json.loads(literal.group())
+        except ValueError:
+            continue
+        if _holds_token(text, value) or _holds_token(text, _QUOTED_VARIABLE.sub(r"\1/", value)):
+            return True
+    return False
+
+
 def _region_on_marker(ref: Any, line: str) -> bool:
     """A region's reference sits on a marker: its begin marker for a generated
     region, a marker the finding names for a marker problem."""
@@ -400,12 +464,20 @@ def reference_on_its_line(ref: Any, lines: Sequence[str]) -> bool:
     line = lines[ref.line - 1]
     if ref.kind == "region":
         return _region_on_marker(ref, line)
+    if ref.context in JSON_CONTEXTS:
+        return _in_json_string(ref.text, line)
     if ref.kind == "symbol" or (ref.kind == "path" and ref.context != "fence"):
         return _between_backticks(ref.text, line)
+    if ref.kind == "link" and ref.context == "html":
+        return _html_attribute_opens_on_line(ref.text, lines, ref.line)
     if _starts_on_line(ref.text, lines, ref.line):
         return True
-    return ref.kind == "link" and (
-        quote(ref.text, safe="/#?&=:.-_~%") in line or _link_opens_on_line(ref.text, lines, ref.line)
+    if ref.kind != "link":
+        return False
+    return (
+        _holds_token(quote(ref.text, safe="/#?&=:.-_~%"), line)
+        or _link_opens_on_line(ref.text, lines, ref.line)
+        or (ref.text.startswith(_MAILTO) and f"<{ref.text.removeprefix(_MAILTO)}>" in line)
     )
 
 
@@ -743,30 +815,84 @@ def check_declaration_oracle(s: Subject) -> Verdict:
     return Verdict(f"{result['tool']} declarations", comparison_rows(result))
 
 
-def check_python_index(s: Subject) -> Verdict:
+def python_definitions(path: Path, root: Path) -> list[tuple[str, int]] | None:
+    """``(name, line)`` of the module-level functions and classes of one file, read by Python's
+    own decoder and parser (PEP 263, BOM), or None when Python rejects the file. A file that
+    cannot be read gives ``[]``, so the index's lost content on it still fails the check, and so
+    does source over the parse limit, which the index reports as a limitation."""
+    try:
+        data = read_regular_file(path, root)
+    except OSError:
+        return []
+    if len(data) > code_paths.MAX_PARSE_SIZE:
+        return []
+    try:
+        tree = ast.parse(data)
+    except code_paths.PARSE_ERRORS:
+        return None
+    return [
+        (node.name, node.lineno)
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+    ]
+
+
+def git_python_files(root: Path) -> list[str]:
+    """The ``.py`` and ``.pyi`` files git lists, tracked or untracked and not ignored: a listing
+    of its own, so a walk that misses every file cannot skip the check."""
+    found = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.py", "*.pyi"],
+        cwd=root,
+        env=code_paths.git_environment(),
+        capture_output=True,
+        check=False,
+        creationflags=code_paths.GIT_CREATIONFLAGS,
+    )
+    if found.returncode != 0:
+        raise CannotRun(f"git ls-files failed: {found.stderr.decode(errors='replace').strip()}")
+    return [rel for rel in found.stdout.decode(errors="surrogateescape").split("\0") if rel]
+
+
+def unscanned_files(indexed_files: AbstractSet[str], scanned: AbstractSet[str]) -> list[str]:
+    return [f"{rel}: in the index, but the check's scan did not read it" for rel in sorted(indexed_files - scanned)]
+
+
+def lost_python_content(diagnostics: Iterable[Mapping[str, Any]], rejected: AbstractSet[str]) -> list[str]:
+    """Lost content of the symbol index, but for files Python itself rejects: the index can do no
+    better there, so those are limitations, not discrepancies."""
+    return lost_content(d for d in diagnostics if d.get("file") not in rejected)
+
+
+def check_python_index(s: Subject) -> Verdict | Skip:
     found: list[problems.Problem] = []
     indexed = {(rel, symbol.name, symbol.line) for rel, symbol in s.runtime.symbol_index().python_symbols(found)}
-    lost = lost_content(p.as_dict() for p in found)
     expected: set[tuple[str, str, int]] = set()
+    rejected: set[str] = set()
+    scanned: set[str] = set()
     walk: list[problems.Problem] = []
     for source in code_paths.iter_source_files(
         s.repo_root, code_paths.PY_SUFFIXES, s.repo_root, walk, visible=s.visible
     ):
-        text, problem = code_paths.read_python_source(source.path, source.rel)
-        if problem is not None or text is None:
+        scanned.add(source.rel)
+        definitions = python_definitions(source.path, s.repo_root)
+        if definitions is None:
+            rejected.add(source.rel)
             continue
-        try:
-            tree = code_paths.parse_python(text)
-        except code_paths.PARSE_ERRORS:
-            continue
-        expected.update(
-            (source.rel, node.name, node.lineno)
-            for node in tree.body
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
-        )
-    if not expected:
-        return Verdict("the repository has no module-level definitions", ["no module-level definitions found"])
-    return Verdict(f"{len(expected)} module-level definitions", lost + unindexed_definitions(indexed, expected))
+        expected.update((source.rel, name, line) for name, line in definitions)
+    rows = (
+        lost_python_content((p.as_dict() for p in found), rejected)
+        + unindexed_definitions(indexed, expected)
+        + unscanned_files({rel for rel, _, _ in indexed}, scanned)
+    )
+    if not expected and not rows:
+        if any(python_definitions(s.repo_root / rel, s.repo_root) for rel in git_python_files(s.repo_root)):
+            rows = ["git lists Python files with module-level definitions, the check's scan found none"]
+        else:
+            return Skip("git lists no Python file with a module-level function or class")
+    detail = f"{len(expected)} module-level definitions"
+    if rejected:
+        detail += f"; files Python rejects, counted as limitations: {len(rejected)}"
+    return Verdict(detail, rows)
 
 
 def check_docs_content(s: Subject) -> Verdict:
@@ -833,7 +959,7 @@ def check_docs_lookups(s: Subject) -> Verdict:
 @dataclass(frozen=True)
 class Check:
     name: str
-    run: Callable[[Subject], Verdict]
+    run: Callable[[Subject], Verdict | Skip]
     needs: tuple[str, ...] = ()  # config tables, `backend.capture` included
 
 
@@ -872,6 +998,8 @@ def run_check(check: Check, subject: Subject) -> Outcome:
         if missing := subject.config.missing(*check.needs):
             return Outcome(check.name, "skipped", f"the config has no {table_names(missing, 'or')} table")
         verdict = check.run(subject)
+        if isinstance(verdict, Skip):
+            return Outcome(check.name, "skipped", verdict.reason)
     except NotConfigured as exc:
         return Outcome(check.name, "skipped", f"the config has no {table_names(exc.tables, 'or')} table")
     except NotAnalysed:
