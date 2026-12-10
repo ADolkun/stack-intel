@@ -36,7 +36,7 @@ jobs:
         if: github.ref_type == 'tag'
         run: test "${GITHUB_REF_NAME}" = "v$(uv version --short)"
 
-      - run: uv build --no-sources
+      - run: uv run scripts/build_locked.py
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

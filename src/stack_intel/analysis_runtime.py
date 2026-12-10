@@ -173,7 +173,7 @@ class InvalidRoot(ValueError):
 class FrontendProblem:
     """Why the frontend could not be analyzed, as a `frontend_unavailable` error
     reports it. ``code`` is a toolchain probe code (`ts_bridge.ProblemCode`),
-    `HELPER_FAILED` or `FRONTEND_NOT_FOUND`."""
+    `HELPER_FAILED`, `FRONTEND_NOT_FOUND` or `ts_bridge.NO_CLIENTS`."""
 
     code: str
     message: str  # names the missing path or the failed operation
@@ -1048,7 +1048,7 @@ def backend_walk(repo_root: Path, backend: BackendConfig, visible: AbstractSet[s
 
         # The table's digest reads every Python file under the root, not only the package.
         extras += app_routes.fingerprint_files(repo_root, backend, visible)
-    package = repo_root / backend.root / backend.package.replace(".", "/")
+    package = repo_root / backend.source_dir
     return walk_sources(repo_root, package, code_paths.PY_SUFFIXES, extras, "fingerprint backend sources", visible)
 
 
@@ -1523,7 +1523,7 @@ class AnalysisRuntime:
 
     def _backend_fingerprint(self, analyzer: str, config: Config, visible: AbstractSet[str]) -> _Fingerprint:
         backend = config.require_backend()
-        package = self.repo_root / backend.root / backend.package.replace(".", "/")
+        package = self.repo_root / backend.source_dir
         with self._step(analyzer, STEP_WALK_BACKEND):
             if not package.is_dir():
                 rel = code_paths.rel_posix(package, self.repo_root)

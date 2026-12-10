@@ -1050,7 +1050,7 @@ def test_not_configured_names_the_tool_the_tables_and_the_fix() -> None:
     assert body.is_error
     assert body.text == (
         "di_deps needs the [backend] table, and .stack-intel/config.toml has none. "
-        "Fix: add [backend] with root, package and app."
+        "Fix: add [backend] with root and app."
     )
     assert body.payload == {
         "schema_version": 3,
@@ -1058,7 +1058,7 @@ def test_not_configured_names_the_tool_the_tables_and_the_fix() -> None:
         "message": body.text,
         "tables": ["backend"],
         "config": ".stack-intel/config.toml",
-        "fix": "add [backend] with root, package and app",
+        "fix": "add [backend] with root and app",
     }
 
 

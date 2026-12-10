@@ -117,8 +117,8 @@ def runtime_refusal(running: str, required: str) -> Body:
 
 
 def frontend_unavailable(message: str, missing: str | None, fix: str, problem: str) -> Body:
-    """``problem`` is the cause code: a toolchain probe code, ``helper_failed`` or
-    ``frontend_not_found``. A message that already ends in the fix is not given it twice."""
+    """``problem`` is the cause code: a toolchain probe code, ``helper_failed``,
+    ``frontend_not_found`` or ``no_clients``. A message that already ends in the fix is not given it twice."""
     text = f"Frontend analysis unavailable: {problems.strip_fix(message, fix)}. Fix: {fix}."
     return error_body("frontend_unavailable", text, missing=missing, fix=fix, problem=problem)
 

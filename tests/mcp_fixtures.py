@@ -648,6 +648,12 @@ primary_prefixes = ["frontend/components/", "backend/service_backend/"]
 
 """
 
+# `LAYOUT` with no `[[frontend.clients]]`: the route tools treat the frontend as not analyzed.
+NO_CLIENTS_LAYOUT = LAYOUT.replace(
+    '[[frontend.clients]]\nkind = "call"\nmodule = "frontend/lib/api.ts"\nexport = "apiJson"\n\n', ""
+)
+assert NO_CLIENTS_LAYOUT != LAYOUT
+
 # Real-analyzer fixtures: the apiFetch/apiJson clients of frontend/lib/api.ts.
 E2E_LAYOUT = """\
 [backend]
