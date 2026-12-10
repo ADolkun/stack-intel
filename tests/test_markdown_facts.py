@@ -307,7 +307,7 @@ def test_read_returns_the_digest_of_the_bytes_parsed(tmp_path: Path) -> None:
 
 def test_parser_exception_is_a_parse_failed_diagnostic(monkeypatch: pytest.MonkeyPatch) -> None:
     class Exploding:
-        def parse(self, text: str) -> list:
+        def parse(self, text: str, env: object = None) -> list:
             raise RecursionError("maximum recursion depth exceeded")
 
     monkeypatch.setattr(mf, "_parser", Exploding)

@@ -813,6 +813,9 @@ class LinkResolver:
             return draft
         if site.anchor_doubt is not None:
             return draft.set("not_checked", f"no heading or id in {hit.path}, but {site.anchor_doubt}", checked=False)
+        if site.generator == "vitepress" and facts.vitepress_doubt is not None:
+            detail = f"no heading or id in {hit.path}, but {facts.vitepress_doubt}"
+            return draft.set("not_checked", detail, checked=False)
         if facts.components:
             return draft.set(
                 "not_checked", f"{hit.path} renders components, whose ids the check does not read", checked=False
