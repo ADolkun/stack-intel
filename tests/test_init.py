@@ -1,10 +1,12 @@
-"""Tests for ``init`` without pieces: ``[docs]`` detection, the config it writes, and when it writes nothing."""
+"""Tests for the ``init`` core: ``[docs]`` detection, the config it writes, when it writes nothing, and how it
+runs a piece (a stand-in; the real pieces have their own tests)."""
 
 from __future__ import annotations
 
+import builtins
 import io
-from collections.abc import Iterable
-from dataclasses import replace
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
@@ -20,7 +22,7 @@ from fixture_repo import (
 from init_repos import no_markdown, readme_only, scratch_repo, snapshot, vitepress_outside_docs, with_docs
 from test_config import CAPTURE_CONFIG
 
-from stack_intel import config_text, repo_init, repo_shape, ts_bridge
+from stack_intel import config_text, doc_sync, repo_init, repo_shape, repo_wiring, ts_bridge
 from stack_intel.config import CONFIG_REL, DocsConfig, parse_config
 
 CONFIG_SHAPES = {
@@ -222,9 +224,15 @@ def test_an_unknown_piece_is_refused(isolated: Path, capsys: pytest.CaptureFixtu
 # ── Ambiguities: a detector that leaves a table out with candidates ─────
 
 
-def _two_scopes(survey: repo_shape.Survey) -> Iterable[repo_shape.Row[DocsConfig]]:
-    candidates = tuple(DocsConfig((scope,), (), None, (), ()) for scope in ("README.md", "notes/**/*.md"))
-    yield repo_shape.Row("docs", repo_shape.LeftOut("two readings", candidates), lambda c, v: replace(c, docs=v))
+def _scopes(reason: str) -> repo_shape.Detector:
+    def detect(survey: repo_shape.Survey) -> Iterable[repo_shape.Row[DocsConfig]]:
+        candidates = tuple(DocsConfig((scope,), (), None, (), ()) for scope in ("README.md", "notes/**/*.md"))
+        yield repo_shape.Row("docs", repo_shape.LeftOut(reason, candidates), lambda c, v: replace(c, docs=v))
+
+    return detect
+
+
+_two_scopes = _scopes("two readings")
 
 
 @pytest.fixture
@@ -263,3 +271,182 @@ def test_on_a_terminal_declining_writes_nothing(ambiguous: Path, monkeypatch: py
     before = snapshot(ambiguous)
     assert init(ambiguous) == 0
     assert snapshot(ambiguous) == before
+
+
+def test_with_yes_each_candidate_is_printed_to_paste(ambiguous: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert init(ambiguous, "--yes") == 0
+    out = capsys.readouterr().out
+    assert (
+        "Left out (not proven)\n  docs   two readings\n"
+        '         candidate 1:\n           [docs]\n           scope = ["README.md"]\n'
+        '         candidate 2:\n           [docs]\n           scope = ["notes/**/*.md"]\n'
+    ) in out
+
+
+def test_candidates_are_printed_when_nothing_is_proven(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(repo_shape, "DETECTORS", (_two_scopes,))
+    repo = scratch_repo(isolated / "repo", {"README.md": "# Shop\n"})
+    before = snapshot(repo)
+    assert init(repo, "--yes") == 0
+    assert snapshot(repo) == before
+    out = capsys.readouterr().out
+    assert 'candidate 2:\n           [docs]\n           scope = ["notes/**/*.md"]\n' in out
+    assert "Nothing to write." in out
+
+
+def test_a_reason_over_several_lines_stays_a_comment(isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(repo_shape, "DETECTORS", (repo_shape.detect_docs, _scopes('two\n[backend]\nroot = "."')))
+    repo = scratch_repo(isolated / "repo", {"README.md": "# Shop\n"})
+    assert init(repo, "--yes") == 0
+    text = config_of(repo)
+    head, _, comments = text.partition("\n\n")
+    assert head == '[docs]\nscope = ["README.md"]'
+    assert all(line.startswith("#") for line in comments.splitlines())
+    assert '# [backend]\n# root = "."\n' in comments
+    assert parse_config(text).tables == ("docs",)
+
+
+def test_a_config_that_would_not_read_back_is_not_written(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(repo_shape, "DETECTORS", (repo_shape.detect_docs, _scopes("a control \x01 character")))
+    repo = scratch_repo(isolated / "repo", {"README.md": "# Shop\n"})
+    before = snapshot(repo)
+    assert init(repo, "--yes") == 2
+    assert snapshot(repo) == before
+    assert "does not read back as the one detected" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("error", "code"), [(EOFError, 2), (KeyboardInterrupt, 130)], ids=["eof", "ctrl-c"])
+def test_no_answer_at_proceed_writes_nothing(
+    isolated: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: type[BaseException],
+    code: int,
+) -> None:
+    repo = readme_only(isolated / "repo")
+    monkeypatch.setattr(repo_init, "_interactive", lambda: True)
+
+    def no_answer(prompt: str = "") -> str:
+        raise error
+
+    monkeypatch.setattr(builtins, "input", no_answer)
+    before = snapshot(repo)
+    assert init(repo) == code
+    assert snapshot(repo) == before
+    err = capsys.readouterr().err
+    assert "nothing was written" in err and "Traceback" not in err
+
+
+def test_a_target_changed_after_the_plan_is_left_as_it_is(isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = readme_only(isolated / "repo")
+    monkeypatch.setattr(repo_init, "_interactive", lambda: True)
+
+    def someone_writes() -> bool:
+        write(repo / CONFIG_REL, "[agents]\n")
+        return True
+
+    monkeypatch.setattr(repo_init, "_confirm", someone_writes)
+    assert init(repo) == 2
+    assert config_of(repo) == "[agents]\n"
+
+
+def test_a_dry_run_over_an_existing_config_checks_it(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    readme = "# Shop\n\nSee [gone](gone.md).\n"
+    repo = scratch_repo(isolated / "repo", {"README.md": readme, CONFIG_REL: '[docs]\nscope = ["README.md"]\n'})
+    before = snapshot(repo)
+    assert init(repo, "--dry-run") == 0
+    assert snapshot(repo) == before
+    out = capsys.readouterr().out
+    assert "Kept .stack-intel/config.toml" in out and "  README.md:3: broken link: gone.md" in out
+
+
+# ── Pieces: a stand-in that edits the config, adds notes and steps, and can refuse ──
+
+
+@dataclass
+class FakePiece:
+    name: str = "fake"
+    refuse: str | None = None
+    finished: list[str] = field(default_factory=list)
+
+    def applies(self, setup: repo_wiring.Setup) -> str | None:
+        if self.refuse is not None:
+            raise repo_wiring.Stop(self.refuse)
+        return None
+
+    def present(self, setup: repo_wiring.Setup) -> bool:
+        return True
+
+    def plan(self, setup: repo_wiring.Setup) -> Sequence[repo_wiring.Change]:
+        setup.notes.append("a note\nover two lines")
+        setup.next_steps.append("Approve the server")
+        text = setup.text(CONFIG_REL) or ""
+        if "[docs]" in text:
+            return ()
+        return (repo_wiring.Change(CONFIG_REL, text + '\n[docs]\nscope = ["README.md"]\n', "docs"),)
+
+    def finish(self, setup: repo_wiring.Setup) -> Sequence[str]:
+        self.finished.append(str(setup.root))
+        return ["fake finished"]
+
+
+@pytest.fixture
+def piece(isolated: Path, monkeypatch: pytest.MonkeyPatch) -> FakePiece:
+    fake = FakePiece()
+    monkeypatch.setattr(repo_wiring, "PIECES", (fake,))
+    return fake
+
+
+def piece_repo(root: Path) -> Path:
+    return scratch_repo(root, {"README.md": "# Shop\n\nSee [gone](gone.md).\n", CONFIG_REL: "[agents]\n"})
+
+
+def test_a_dry_run_checks_the_config_as_the_pieces_leave_it(
+    isolated: Path, piece: FakePiece, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = piece_repo(isolated / "repo")
+    before = snapshot(repo)
+    assert init(repo, "--dry-run") == 0
+    assert snapshot(repo) == before and piece.finished == []
+    out = capsys.readouterr().out
+    assert "  would update  .stack-intel/config.toml (docs)\n" in out
+    assert "  README.md:3: broken link: gone.md" in out
+    assert "Notes\n  a note\n  over two lines\n" in out
+    assert "Next\n  1. Fix each finding" in out and "  2. Approve the server\n" in out
+
+
+def test_pieces_finish_after_writing_and_when_nothing_is_written(
+    isolated: Path, piece: FakePiece, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = piece_repo(isolated / "repo")
+    assert init(repo, "--yes") == 0
+    assert config_of(repo) == '[agents]\n\n[docs]\nscope = ["README.md"]\n'
+    out = capsys.readouterr().out
+    assert "  updated       .stack-intel/config.toml (docs)\n  fake finished\n" in out
+    assert "  2. Review and commit: git status\n  3. Approve the server\n" in out
+    assert init(repo, "--yes") == 0
+    assert "Nothing to write.\n  fake finished\n" in capsys.readouterr().out
+    assert len(piece.finished) == 2
+
+
+def test_a_piece_can_stop_the_run(isolated: Path, piece: FakePiece, capsys: pytest.CaptureFixture[str]) -> None:
+    piece.refuse = "this repository was set up with stack-intel 9.0; run uvx stack-intel@9.0 init"
+    repo = piece_repo(isolated / "repo")
+    before = snapshot(repo)
+    assert init(repo, "--yes") == 2
+    assert snapshot(repo) == before
+    assert capsys.readouterr().err == f"stack-intel init: {piece.refuse}\n"
+
+
+def test_setup_text_keeps_a_byte_order_mark(isolated: Path) -> None:
+    repo = scratch_repo(isolated / "repo", {})
+    (repo / "AGENTS.md").write_bytes(b"\xef\xbb\xbf# Agents\n")
+    setup = repo_wiring.Setup(repo, repo_init.list_repo_files(repo), None, True)
+    text = setup.text("AGENTS.md")
+    assert text == "\ufeff# Agents\n"
+    plan = doc_sync.plan_card(repo, "AGENTS.md", text + "more\n")
+    assert plan is not None and plan.after == b"\xef\xbb\xbf# Agents\nmore\n"

@@ -23,6 +23,11 @@ from stack_intel.file_reads import read_regular_file
 from stack_intel.repo_files import RepoFiles
 
 
+class Stop(Exception):
+    """A piece refuses this run (a recorded version newer than the running one): ``init`` prints the message,
+    writes nothing more and exits 2. Raised from ``applies``, ``plan`` or ``finish``."""
+
+
 @dataclass(frozen=True)
 class Change:
     """The whole new text of ``rel``; ``what`` names the change in the summary (``routing block``)."""
@@ -36,21 +41,24 @@ class Change:
 class Setup:
     """The repository as this run leaves it. ``config``: the config the run ends with (the existing one, or the
     proposal; None when there is neither). ``first_run``: no config set up by ``init`` was there.
-    ``pending``: the texts planned so far, by path."""
+    ``pending``: the texts planned so far, by path. ``notes`` and ``next_steps``: lines a piece adds while
+    planning, printed in the summary (a step may span lines)."""
 
     root: Path
     files: RepoFiles
     config: Config | None
     first_run: bool
     pending: dict[str, Change] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+    next_steps: list[str] = field(default_factory=list)
 
     def text(self, rel: str) -> str | None:
         """What ``rel`` holds once the planned changes are written: the planned text, else the file's own
-        (None when it does not exist or is not UTF-8)."""
+        (None when it does not exist or is not UTF-8). A byte-order mark stays, as ``\ufeff``."""
         if rel in self.pending:
             return self.pending[rel].text
         try:
-            return read_regular_file(self.root / rel, self.root).decode("utf-8-sig")
+            return read_regular_file(self.root / rel, self.root).decode("utf-8")
         except OSError, UnicodeDecodeError:
             return None
 
