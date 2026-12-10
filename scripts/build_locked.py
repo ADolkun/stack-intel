@@ -8,8 +8,10 @@ The extra lists every package of the runtime closure at the version `uv.lock` ho
 platform marker, as `uv export` writes them, so `uvx 'stack-intel[locked]@X'` installs the set the
 release was built and tested with, online or offline, whatever uv resolved elsewhere.
 
-The extra is written into a copy of the git-tracked project, never into the checkout: a committed
-exact pin would stop `uv lock` from moving any runtime dependency, and `uv lock --check` would fail.
+The extra is written into an export of the checkout's HEAD commit, never into the checkout: a
+committed exact pin would stop `uv lock` from moving any runtime dependency, and `uv lock --check`
+would fail. The build refuses a checkout whose tracked files differ from HEAD, so what ships is
+the commit, and `uv export --locked` refuses a lock that no longer matches `pyproject.toml`.
 
     uv run scripts/build_locked.py [--out-dir DIR]
 
@@ -17,10 +19,11 @@ Writes to `<checkout>/dist` by default, as `uv build` does.
 """
 
 import argparse
+import io
 import json
-import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -31,7 +34,7 @@ TABLE = "[project.optional-dependencies]"
 
 def locked_requirements(project: Path) -> list[str]:
     exported = subprocess.run(
-        ["uv", "export", "--no-default-groups", "--no-emit-project", "--no-hashes", "--no-annotate", "--frozen"],
+        ["uv", "export", "--no-default-groups", "--no-emit-project", "--no-hashes", "--no-annotate", "--locked"],
         cwd=project,
         capture_output=True,
         text=True,
@@ -51,21 +54,29 @@ def with_locked_extra(pyproject: str, requirements: list[str]) -> str:
     return f"{pyproject}{separator}\n{TABLE}\n{extra}"
 
 
-def copy_tracked(checkout: Path, target: Path) -> None:
-    listed = subprocess.run(["git", "ls-files", "-z"], cwd=checkout, capture_output=True, check=True).stdout
-    for rel in filter(None, listed.decode().split("\0")):
-        source = checkout / rel
-        if not source.exists() and not source.is_symlink():
-            continue
-        destination = target / rel
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, destination, follow_symlinks=False)
+class BuildError(Exception):
+    pass
+
+
+def export_head(checkout: Path, target: Path) -> None:
+    changed = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=no"],
+        cwd=checkout,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    if changed:
+        raise BuildError(f"tracked files differ from HEAD; commit or revert them first:\n{changed}")
+    archive = subprocess.run(["git", "archive", "--format=tar", "HEAD"], cwd=checkout, capture_output=True, check=True)
+    with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+        tar.extractall(target, filter="data")
 
 
 def build(checkout: Path, out_dir: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="stack-intel-build-") as tmp:
         project = Path(tmp)
-        copy_tracked(checkout, project)
+        export_head(checkout, project)
         pyproject = project / "pyproject.toml"
         text = pyproject.read_text(encoding="utf-8")
         pyproject.write_text(with_locked_extra(text, locked_requirements(project)), encoding="utf-8")
@@ -78,8 +89,11 @@ def main() -> None:
     args = parser.parse_args()
     try:
         build(CHECKOUT, args.out_dir)
+    except BuildError as error:
+        sys.exit(f"build_locked: {error}")
     except subprocess.CalledProcessError as error:
-        sys.exit(f"build_locked: {' '.join(map(str, error.cmd))} exited {error.returncode}\n{error.stderr or ''}")
+        stderr = error.stderr.decode(errors="replace") if isinstance(error.stderr, bytes) else error.stderr or ""
+        sys.exit(f"build_locked: {' '.join(map(str, error.cmd))} exited {error.returncode}\n{stderr}")
 
 
 if __name__ == "__main__":

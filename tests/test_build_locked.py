@@ -1,8 +1,10 @@
 import hashlib
 import importlib.util
+import io
 import shutil
 import subprocess
 import sys
+import tarfile
 import tomllib
 import zipfile
 from pathlib import Path
@@ -105,6 +107,26 @@ def test_existing_extras_table_gains_the_locked_key() -> None:
     assert written.replace(inserted, "", 1) == pyproject
 
 
+@pytest.fixture(scope="module")
+def head_archive() -> bytes:
+    return subprocess.run(
+        ["git", "archive", "--format=tar", "HEAD"], cwd=CHECKOUT, capture_output=True, check=True
+    ).stdout
+
+
+@pytest.fixture
+def repo(tmp_path: Path, head_archive: bytes) -> Path:
+    """A committed copy of this checkout's HEAD, so the tests hold whatever the checkout's own state."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    with tarfile.open(fileobj=io.BytesIO(head_archive)) as tar:
+        tar.extractall(root, filter="data")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "head"]):
+        subprocess.run([*git, *args], cwd=root, check=True)
+    return root
+
+
 def _state(checkout: Path) -> tuple[bytes, dict[str, str]]:
     status = subprocess.run(
         ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"],
@@ -118,17 +140,47 @@ def _state(checkout: Path) -> tuple[bytes, dict[str, str]]:
     return status, digests
 
 
-def test_build_ships_the_extra_and_leaves_the_checkout_unchanged(tmp_path: Path, requirements: list[str]) -> None:
-    before = _state(CHECKOUT)
-    build_locked.build(CHECKOUT, tmp_path)
-    assert _state(CHECKOUT) == before
-    (wheel,) = tmp_path.glob("*.whl")
-    assert len(list(tmp_path.glob("*.tar.gz"))) == 1
+def test_build_ships_head_with_the_extra_and_leaves_the_checkout_unchanged(
+    repo: Path, tmp_path: Path, requirements: list[str]
+) -> None:
+    (repo / "src/stack_intel/untracked_stray.py").write_text("", encoding="utf-8")
+    out = tmp_path / "dist"
+    before = _state(repo)
+    build_locked.build(repo, out)
+    assert _state(repo) == before
+    (wheel,) = out.glob("*.whl")
+    assert len(list(out.glob("*.tar.gz"))) == 1
     with zipfile.ZipFile(wheel) as archive:
-        (name,) = [n for n in archive.namelist() if n.endswith(".dist-info/METADATA")]
+        names = archive.namelist()
+        (name,) = [n for n in names if n.endswith(".dist-info/METADATA")]
         metadata = archive.read(name).decode()
+    assert "stack_intel/untracked_stray.py" not in names
     assert "Provides-Extra: locked" in metadata.splitlines()
     shipped = [
         line for line in metadata.splitlines() if line.startswith("Requires-Dist:") and "extra == 'locked'" in line
     ]
     assert len(shipped) == len(requirements)
+
+
+@pytest.mark.parametrize("change", ["edit", "delete"])
+def test_build_refuses_tracked_changes(repo: Path, tmp_path: Path, change: str) -> None:
+    module = repo / "src/stack_intel/cli.py"
+    if change == "edit":
+        module.write_text(module.read_text(encoding="utf-8") + "\n# edited\n", encoding="utf-8")
+    else:
+        module.unlink()
+    with pytest.raises(build_locked.BuildError, match="src/stack_intel/cli.py"):
+        build_locked.build(repo, tmp_path / "dist")
+    assert not (tmp_path / "dist").exists()
+
+
+def test_build_refuses_a_lock_that_does_not_match_pyproject(repo: Path, tmp_path: Path) -> None:
+    pyproject = repo / "pyproject.toml"
+    text = pyproject.read_text(encoding="utf-8")
+    pyproject.write_text(text.replace('"PyYAML>=6.0.4",', '"PyYAML>=6.0.4",\n    "idna>=3",', 1), encoding="utf-8")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    subprocess.run([*git, "commit", "-qam", "new dependency"], cwd=repo, check=True)
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        build_locked.build(repo, tmp_path / "dist")
+    assert "uv export" in " ".join(map(str, raised.value.cmd))
+    assert not (tmp_path / "dist").exists()

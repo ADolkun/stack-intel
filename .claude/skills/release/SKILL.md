@@ -7,7 +7,7 @@ description: Release stack-intel to PyPI, a release candidate or a final release
 
 `release.yml` publishes to PyPI from a `v*` tag equal to the project version, once the `pypi` environment's deployment is approved. Run by hand, it publishes to TestPyPI.
 
-It builds with `uv run scripts/build_locked.py`, which adds the `locked` extra (every runtime dependency pinned to `uv.lock`) in a copy of the project; never build a release with a bare `uv build`.
+It builds with `uv run scripts/build_locked.py`, which adds the `locked` extra (every runtime dependency pinned to `uv.lock`) in an export of the HEAD commit and refuses a checkout with tracked changes; never build a release with a bare `uv build`.
 
 1. **Main holds the release.** Every pull request meant for it is merged, including the fix for every CI failure on main since `v<previous>`: a flaky test is fixed before the release, not after it.
    - `gh run list -R ADolkun/stack-intel --workflow CI --branch main --status failure --limit 200 --created ">=$(git log -1 --format=%cI v<previous>)"` lists the failures; `gh run view <id> --log-failed` shows each.
