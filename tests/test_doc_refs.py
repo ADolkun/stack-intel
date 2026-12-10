@@ -826,8 +826,8 @@ def test_a_route_failure_untracked_files_cannot_change_stands(tmp_path: Path) ->
     assert not any(p.kind == "untracked_code_file" for p in report.problems)
 
 
-def test_a_route_an_untracked_file_serves_with_another_method_is_not_checked(tmp_path: Path) -> None:
-    # Tracked code alone says `missing`; the work tree says `method_differs`.
+def test_a_route_failure_untracked_files_change_but_do_not_pass_stands(tmp_path: Path) -> None:
+    # Tracked code alone says `missing`; the work tree says `method_differs`, which fails too.
     scratch_route = {
         "method": "GET",
         "path": "/scratch",
@@ -842,7 +842,49 @@ def test_a_route_an_untracked_file_serves_with_another_method_is_not_checked(tmp
         routes=[*ROUTES, scratch_route],
         untracked=["backend/scratch.py"],
     )
-    assert [(r.text, r.status) for r in refs(report, kind="route")] == [("DELETE /scratch", "not_checked")]
+    assert [(r.text, r.status) for r in refs(report, kind="route")] == [("DELETE /scratch", "missing")]
+
+
+def _scratch_route(method: str, path: str) -> dict[str, Any]:
+    return {"method": method, "path": path, "kind": "http", "handler": "s", "file": "backend/scratch.py", "line": 1}
+
+
+def test_a_method_differs_that_untracked_routes_widen_stands(tmp_path: Path) -> None:
+    tracked = {**_scratch_route("GET", "/x"), "file": "backend/app.py"}
+    report = build(
+        tmp_path,
+        {"docs/a.md": "`DELETE /x`\n", "backend/scratch.py": "x = 1\n"},
+        routes=[*ROUTES, tracked, _scratch_route("PUT", "/x")],
+        untracked=["backend/scratch.py"],
+    )
+    route = one(report, "route")
+    assert (route.status, route.detail) == ("method_differs", "served: GET")
+    assert not any(p.kind == "untracked_code_file" for p in report.problems)
+
+
+def test_an_ambiguous_tail_an_untracked_route_widens_stands(tmp_path: Path) -> None:
+    report = build(
+        tmp_path,
+        {"docs/a.md": "`POST .../approve`\n", "backend/scratch.py": "x = 1\n"},
+        routes=[*ROUTES, *APPROVALS, _scratch_route("POST", "/c/approve")],
+        untracked=["backend/scratch.py"],
+    )
+    route = one(report, "route")
+    assert (route.status, route.defined_in) == ("ambiguous", ("backend/app.py:91", "backend/app.py:92"))
+
+
+def test_an_ignored_reference_names_no_untracked_file(tmp_path: Path) -> None:
+    entry = {"file": "docs/a.md", "kind": "route", "text": "GET /scratch", "reason": "added later"}
+    report = build(
+        tmp_path,
+        {"docs/a.md": "`GET /scratch`\n", "backend/scratch.py": "x = 1\n", CONFIG_REL: config_text(ignore=[entry])},
+        routes=[*ROUTES, _scratch_route("GET", "/scratch")],
+        untracked=["backend/scratch.py"],
+        cfg=doc_config(ignore=[entry]),
+    )
+    assert one(report, "route").status == "not_checked"
+    assert ref_findings(report) == []
+    assert not any(p.kind == "untracked_code_file" for p in report.problems)
 
 
 @pytest.mark.parametrize(
@@ -1112,6 +1154,23 @@ def test_names_only_in_untracked_files_are_not_checked(tmp_path: Path) -> None:
         ("_scratch_only()", "not_checked", held),
     ]
     assert [p.file for p in report.problems if p.kind == "untracked_code_file"] == ["backend/scratch.py"]
+
+
+def test_an_untracked_word_does_not_vouch_for_a_member_of_a_tracked_class(tmp_path: Path) -> None:
+    # The class's members are all seen; a word of an unrelated scratch file is no member of it.
+    report = build(
+        tmp_path,
+        {
+            "docs/a.md": "`AppointmentService.archive` and `AppointmentService.get`\n",
+            "tools/scratch.py": 'archive = {}.get("x")\n',
+        },
+        untracked=["tools/scratch.py"],
+    )
+    assert [(r.text, r.status) for r in refs(report, kind="symbol")] == [
+        ("AppointmentService.archive", "missing"),
+        ("AppointmentService.get", "missing"),
+    ]
+    assert not any(p.kind == "untracked_code_file" for p in report.problems)
 
 
 def test_a_name_no_untracked_file_holds_still_fails(tmp_path: Path) -> None:

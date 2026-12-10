@@ -197,6 +197,9 @@ LIMITATION_KINDS: Mapping[str, str] = {
     ),
 }
 
+# A code file git does not track, which a reference only it could satisfy names (`doc_refs`).
+UNTRACKED_CODE_FILE = "untracked_code_file"
+
 # With `[backend] source = "capture"`: no route is known, so every route reference is not checked (`app_routes`).
 ROUTES_CAPTURE_STALE = "routes_capture_stale"
 # The same, reported by the full docs check when the commit holds no table (`doc_check`).

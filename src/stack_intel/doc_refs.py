@@ -169,7 +169,14 @@ from stack_intel.package_manifest import (
     pyproject_scripts_from_bytes,
     workspaces_from_bytes,
 )
-from stack_intel.problems import ROUTES_CAPTURE_STALE, Problem, diagnostic, limitation, may_hide_routes
+from stack_intel.problems import (
+    ROUTES_CAPTURE_STALE,
+    UNTRACKED_CODE_FILE,
+    Problem,
+    diagnostic,
+    limitation,
+    may_hide_routes,
+)
 from stack_intel.repo_files import RepoFiles
 from stack_intel.task_tasks import TaskFile, task_file_from_bytes
 
@@ -1124,7 +1131,7 @@ class _Run:
             only is None or any((reads := self._reads(doc)) is not None and reads.symbol_spans() for doc in symbol_docs)
         )
         self._words: CodeWords | None = None
-        self._untracked_words: Mapping[str, frozenset[str]] | None = None
+        self._untracked_words: Mapping[str, CodeWords | PlainWords] | None = None
         self._lenient = LenientWords(EMPTY)
         self._remotes: frozenset[str] | None = None
         self._removed: PathHistory | None = None
@@ -1338,15 +1345,15 @@ class _Run:
             self._modules = module_bindings(tops, self._import_roots(), [file.rel for file in lenient])
         return self._words
 
-    def untracked_words(self) -> Mapping[str, frozenset[str]]:
+    def untracked_words(self) -> Mapping[str, CodeWords | PlainWords]:
         """The identifier words of each git-visible untracked code file, read on first use; their
         problems are dropped, as the report drops every problem of an untracked file."""
         if self._untracked_words is None:
-            found: dict[str, frozenset[str]] = {}
+            found: dict[str, CodeWords | PlainWords] = {}
             for rel in sorted(self.repo.files - self.repo.tracked):
                 if is_code_file(rel) and not self.config.is_config_file(rel):
                     self.words_read.add(rel)
-                    found[rel] = frozenset(self.index.code_words(rel, []).words)
+                    found[rel] = self.index.code_words(rel, [])
             self._untracked_words = MappingProxyType(found)
         return self._untracked_words
 
@@ -1544,7 +1551,7 @@ class _Run:
                 *extra_problems,
                 *from_index,
                 *self._not_configured(scope),
-                *self._untracked(routes.untracked_named | self.symbols.untracked_named),
+                *self._untracked(file for d in every if d.status == "not_checked" for file in d.untracked),
             ]
         )
         if not frontend_available:
@@ -1755,7 +1762,7 @@ class _Run:
     def _untracked(files: Iterable[str]) -> list[Problem]:
         return [
             limitation(
-                "untracked_code_file",
+                UNTRACKED_CODE_FILE,
                 stage=STAGE,
                 file=rel,
                 line=None,
@@ -2162,6 +2169,8 @@ class _Run:
                     used = True
                 elif draft.status == "not_checked":
                     used = True
+                    # An ignored reference names no untracked file to add (`_untracked`).
+                    draft.untracked = ()
             # Nor is it known of a doc a focused report resolved in part.
             if not used and self.lines is None:
                 findings.append(
