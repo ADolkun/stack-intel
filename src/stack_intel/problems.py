@@ -155,6 +155,10 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "the docs check could not decode a code file, so it sees none of its definitions and reads its words from a "
         "lossy decode; a name only that file holds is not checked"
     ),
+    "untracked_code_file": (
+        "git does not track a code file, so the docs check reads no routes, pages or definitions from it, "
+        "as CI's checkout would not; a reference that only it could satisfy is not checked; run git add on it"
+    ),
     "frontend_definitions_unavailable": (
         "the JavaScript runtime (Node.js or Bun) or TypeScript is unavailable, so the docs check has no frontend "
         "definition locations; "

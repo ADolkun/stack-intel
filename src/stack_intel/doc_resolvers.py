@@ -20,7 +20,7 @@ import posixpath
 import re
 import tomllib
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Literal, NamedTuple
 from urllib.parse import unquote, urlsplit
@@ -179,6 +179,8 @@ SiteReader = Callable[[str], "Site | None"]
 WordsReader = Callable[[], CodeWords]
 ModulesReader = Callable[[], ModuleBindings]
 LenientReader = Callable[[], LenientWords]
+# Each git-visible untracked code file → its identifier words.
+UntrackedWordsReader = Callable[[], Mapping[str, frozenset[str]]]
 NO_LENIENT = LenientWords(EMPTY)
 AgentNamesReader = Callable[[], AgentNames]
 ScriptsReader = Callable[[str], "frozenset[str] | Unreadable"]
@@ -288,6 +290,22 @@ def _glob_readings(pattern: str) -> list[GlobMatcher]:
     return readings
 
 
+_UNTRACKED_SHOWN = 3
+
+
+def untracked_files_text(files: Iterable[str], verb: str) -> str:
+    """Why a finding that git-visible untracked ``files`` may overturn is ``not_checked``."""
+    names = sorted(set(files))
+    shown = ", ".join(names[:_UNTRACKED_SHOWN])
+    if len(names) > _UNTRACKED_SHOWN:
+        shown += f" and {len(names) - _UNTRACKED_SHOWN} more"
+    one = len(names) == 1
+    return (
+        f"{shown} may {verb} it but {'is' if one else 'are'} not tracked by git; "
+        f"run git add on {'it' if one else 'them'} to check it"
+    )
+
+
 def untracked_path(repo: RepoFiles, file: str | None) -> bool:
     """``file`` names a repository path git does not track: CI's checkout has
     no such file, so a problem, route or page that comes from it would make a
@@ -393,7 +411,9 @@ def class_heads(rows: Sequence[SymbolRow], backend_prefix: str | None) -> frozen
 class ResolutionContext:
     """One report's inputs and the indexes derived from them. Routes, pages
     and symbols of untracked files are already dropped (``untracked_path``),
-    as are symbols of the checker's own files."""
+    as are symbols of the checker's own files. Those of git-visible untracked
+    files are kept apart (``untracked_routes`` and the like): a finding they
+    could overturn is ``not_checked`` (``untracked_files_text``)."""
 
     repo: RepoFiles
     config: DocRefsConfig
@@ -447,6 +467,10 @@ class ResolutionContext:
     go_dirs: frozenset[str]
     # Last segment → the tracked directories of that name.
     dirs_by_name: Mapping[str, tuple[str, ...]]
+    untracked_routes: tuple[RouteRow, ...] = ()
+    untracked_unmounted: tuple[RouteRow, ...] = ()
+    untracked_pages: tuple[FrontendPage, ...] = ()
+    untracked_symbols: tuple[SymbolRow, ...] = ()
 
     @classmethod
     def build(
@@ -459,6 +483,7 @@ class ResolutionContext:
         package_bindings: Mapping[str, frozenset[str]] = NO_BINDINGS,
         page_set: PageSet = NO_PAGES,
         native: NativeIndex = NO_NATIVE,
+        untracked_pages: Sequence[FrontendPage] = (),
     ) -> ResolutionContext:
         # Routes of untracked files are dropped as their symbol rows are.
         kept_routes = tuple(row for row in routes if not untracked_path(repo, row.file))
@@ -466,6 +491,7 @@ class ResolutionContext:
         kept_symbols = tuple(
             row for row in (*symbols, *native.rows) if row.file in repo.tracked and not config.is_config_file(row.file)
         )
+        untracked = repo.files - repo.tracked
         file_names, extensions = KNOWN_FILE_NAMES, KNOWN_EXTENSIONS
         if tracks_rust(repo.tracked):
             file_names, extensions = file_names | RUST_FILE_NAMES, extensions | RUST_EXTENSIONS
@@ -554,6 +580,31 @@ class ResolutionContext:
             go_dirs=go_package_dirs(repo.tracked),
             dirs_by_name=MappingProxyType({name: tuple(dirs) for name, dirs in dirs_by_name.items()}),
             native=native,
+            untracked_routes=tuple(row for row in routes if row.file in untracked),
+            untracked_unmounted=tuple(row for row in unmounted if row.file in untracked),
+            untracked_pages=tuple(page for page in untracked_pages if page.file in untracked),
+            untracked_symbols=tuple(
+                row for row in symbols if row.file in untracked and not config.is_config_file(row.file)
+            ),
+        )
+
+    def with_untracked_routes(self) -> ResolutionContext:
+        """This context with the routes and pages of the untracked files added, and none kept apart."""
+        routes = (*self.routes, *self.untracked_routes)
+        unmounted = (*self.unmounted, *self.untracked_unmounted)
+        pages = (*self.pages, *self.untracked_pages)
+        prefixes = self.config.route_prefixes
+        backend_roots = _roots((row.segments for row in (*routes, *unmounted)), prefixes)
+        return replace(
+            self,
+            routes=routes,
+            unmounted=unmounted,
+            pages=pages,
+            backend_roots=backend_roots,
+            gate_roots=self.gate_roots | backend_roots | _roots((page.segments for page in pages), prefixes),
+            untracked_routes=(),
+            untracked_unmounted=(),
+            untracked_pages=(),
         )
 
     def dir_landing(self, directory: str) -> str | None:
@@ -1857,7 +1908,11 @@ class RouteResolver:
         self.gaps = tuple((hidden_under(gap), gap) for gap in gaps)
         self.static_mounts = tuple(static_mounts)
         self.unknown = unknown if ctx.config.backend_configured else "no [backend] table"
+        self.declared_roots = declared_roots
         self.gate_roots = ctx.gate_roots | declared_roots
+        self._with_untracked: RouteResolver | None = None
+        # The untracked files a `not_checked` verdict named (`route`).
+        self.untracked_named: set[str] = set()
         prefixes = ctx.config.route_prefixes
         self.live_routes = tuple(row for row in ctx.routes if not is_root_catch_all(row.segments, prefixes))
         self.catch_alls = tuple(row for row in ctx.routes if is_root_catch_all(row.segments, prefixes))
@@ -1883,7 +1938,47 @@ class RouteResolver:
         external_host: str | None = None,
     ) -> Draft:
         """``external_host``: the host of another service the mention's section
-        shows requests to; a ``METHOD /path`` there is that service's route."""
+        shows requests to; a ``METHOD /path`` there is that service's route.
+
+        A failing verdict that the routes and pages of git-visible untracked
+        files would change is ``not_checked``: the work tree may serve the
+        route, and CI's checkout lacks those files only until they are added."""
+        draft = self._route(doc, mention, line, context, bare=bare, external_host=external_host)
+        ctx = self.ctx
+        if draft.status not in BROKEN_STATUSES or not (
+            ctx.untracked_routes or ctx.untracked_unmounted or ctx.untracked_pages
+        ):
+            return draft
+        if self._with_untracked is None:
+            self._with_untracked = RouteResolver(
+                ctx.with_untracked_routes(),
+                self.declared_roots,
+                self.unknown,
+                self.mounts,
+                [gap for _, gap in self.gaps],
+                self.static_mounts,
+            )
+        seen = self._with_untracked._route(doc, mention, line, context, bare=bare, external_host=external_host)
+        if (seen.status, seen.detail, seen.target) == (draft.status, draft.detail, draft.target):
+            return draft
+        untracked = {row.file for row in (*ctx.untracked_routes, *ctx.untracked_unmounted)} | {
+            page.file for page in ctx.untracked_pages
+        }
+        named = {file for where in seen.defined_in if (file := where.rpartition(":")[0]) in untracked} or untracked
+        self.untracked_named |= named
+        draft.target, draft.defined_in = None, ()
+        return draft.set("not_checked", untracked_files_text(named, "serve"), checked=False)
+
+    def _route(
+        self,
+        doc: str,
+        mention: RouteMention,
+        line: int,
+        context: str,
+        *,
+        bare: bool,
+        external_host: str | None,
+    ) -> Draft:
         draft = Draft(doc, line, "route", mention.text, context, route=(mention.method, mention.path))
         tail = route_tail(mention.path)
         if has_route_placeholder(mention.path if tail is None else tail):
@@ -2328,8 +2423,12 @@ class SymbolResolver:
         facts: FactsReader = lambda rel: None,
         remotes: RemotesReader = frozenset,
         sites: SiteReader = _no_site,
+        untracked_words: UntrackedWordsReader = lambda: MappingProxyType({}),
     ) -> None:
         self.ctx = ctx
+        self.untracked_words = untracked_words
+        # The untracked files a `not_checked` verdict named (`symbol`).
+        self.untracked_named: set[str] = set()
         self.words = words
         self.modules = modules
         self.agents = agents
@@ -2350,6 +2449,8 @@ class SymbolResolver:
         span: CodeSpan | None = None,
     ) -> Draft:
         draft = self._symbol(doc, mention, line, context, lead, trail, span)
+        if draft.status == "missing" and (why := self._untracked_may_hold(mention.parts)) is not None:
+            return draft.set("not_checked", why, checked=False)
         lenient = self.lenient()
         if not lenient.files:
             return draft
@@ -2360,6 +2461,16 @@ class SymbolResolver:
         elif draft.status == "missing" and (why := lenient.may_hold(mention.parts, self.modules())) is not None:
             return draft.set("not_checked", why, checked=False)
         return draft
+
+    def _untracked_may_hold(self, parts: Sequence[str]) -> str | None:
+        """Why a git-visible untracked code file may define or use the name ``parts`` spells, or None:
+        one defines a part of it, or uses its last part as a word."""
+        files = {row.file for row in self.ctx.untracked_symbols if row.name in parts}
+        files.update(rel for rel, words in self.untracked_words().items() if parts[-1] in words)
+        if not files:
+            return None
+        self.untracked_named |= files
+        return untracked_files_text(files, "define or use")
 
     def _symbol(
         self,

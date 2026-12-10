@@ -184,6 +184,7 @@ RELEVANT_KINDS: Mapping[str, frozenset[str]] = {
             "history_unreadable",
             "unparsable_code_file",
             "undecodable_code_file",
+            "untracked_code_file",
         ),
         frozenset({DOCS}),
     ),
