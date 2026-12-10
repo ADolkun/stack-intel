@@ -133,7 +133,7 @@ def test_a_repository_without_markdown_gets_only_the_agents_piece(
     repo = no_markdown(isolated / "repo")
     assert init(repo, "--yes") == 0
     assert config_of(repo) == AGENTS_TABLE.lstrip("\n")
-    assert (repo / "AGENTS.md").is_file() and (repo / "CLAUDE.md").is_file()
+    assert (repo / "AGENTS.md").is_file() and not (repo / "CLAUDE.md").exists()
     out = capsys.readouterr().out
     assert "Not found\n  docs   no README.md, docs/ or docs site; the agent files are checked regardless" in out
 
@@ -155,7 +155,7 @@ def test_a_second_run_writes_nothing(isolated: Path, capsys: pytest.CaptureFixtu
     assert snapshot(repo) == after_first
     out = capsys.readouterr().out
     assert "Kept .stack-intel/config.toml" in out and "Nothing to write." in out
-    assert "First check: 0 findings in 4 docs" in out
+    assert "First check: 0 findings in 3 docs" in out
 
 
 def test_an_existing_config_is_kept_and_what_it_lacks_is_noted(

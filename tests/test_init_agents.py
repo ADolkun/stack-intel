@@ -82,8 +82,13 @@ def agents_table(repo: Path) -> tuple[str, str]:
     return agents.launcher, agents.tools
 
 
-def holds_import(repo: Path) -> list[str]:
-    return [str(path.relative_to(repo)) for path in repo.rglob("*.md") if "@AGENTS.md" in path.read_text()]
+def no_import(repo: Path) -> bool:
+    return not any("@AGENTS.md" in path.read_text() for path in repo.rglob("*.md") if path.is_file())
+
+
+def block_in(repo: Path, rel: str) -> bool:
+    text = read(repo, rel)
+    return text.count(BEGIN) == 1 and L.text in text
 
 
 def set_up_twice(repo: Path, capsys: pytest.CaptureFixture[str], *args: str) -> str:
@@ -99,20 +104,19 @@ def set_up_twice(repo: Path, capsys: pytest.CaptureFixture[str], *args: str) -> 
     return out
 
 
-def test_without_agent_files_both_are_created_and_the_check_is_clean(
+def test_without_instruction_files_only_agents_md_is_created_and_the_check_is_clean(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     repo = repo_with(tmp_path)
     out = set_up_twice(repo, capsys)
     agents = read(repo, "AGENTS.md")
     assert agents.startswith(f"# Agent instructions\n\n{BEGIN}\n") and agents.endswith(f"\n{END}\n")
-    assert L.text in agents
-    assert read(repo, "CLAUDE.md") == "@AGENTS.md\n"
+    assert block_in(repo, "AGENTS.md")
+    assert not (repo / "CLAUDE.md").exists() and not (repo / ".claude").exists()
     assert agents_table(repo) == (L.text, "cli")
     for rel in agent_card.CARD_FILES:
         assert L.text in read(repo, rel)
     assert "  created       AGENTS.md (routing block)\n" in out
-    assert "  created       CLAUDE.md (@AGENTS.md)\n" in out
     assert "  created       .stack-intel/agent-card.md\n  created       .stack-intel/agent-card-subagent.json\n" in out
     assert "  updated       AGENTS.md (routing block)\n" in out
     assert "First check: 0 findings" in out and "stale" not in out
@@ -131,6 +135,7 @@ def test_markers_are_appended_to_an_agents_md_keeping_its_bytes(
     assert data.endswith(END.encode() + b"\r\n")
     assert b"\n" not in data.replace(b"\r\n", b""), "every line keeps CRLF"
     assert L.text.encode() in data
+    assert not (repo / "CLAUDE.md").exists()
 
 
 def test_a_region_already_in_agents_md_stays_where_it_is(
@@ -141,72 +146,90 @@ def test_a_region_already_in_agents_md_stays_where_it_is(
     set_up_twice(repo, capsys)
     agents = read(repo, "AGENTS.md")
     assert agents.startswith(f"{head}{BEGIN}\n") and agents.endswith(f"{END}\n{tail}")
-    assert agents.count(BEGIN) == 1 and L.text in agents
-    assert read(repo, "CLAUDE.md") == "@AGENTS.md\n"
+    assert block_in(repo, "AGENTS.md")
 
 
-@pytest.mark.parametrize("claude", [None, "# Claude\n"], ids=["no-claude-md", "claude-md"])
-def test_a_region_in_copilot_instructions_gets_no_agents_md_and_no_import(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], claude: str | None
+@pytest.mark.parametrize("rel", ["CLAUDE.md", ".claude/CLAUDE.md"])
+def test_a_claude_file_alone_gets_the_block_and_no_agents_md(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], rel: str
 ) -> None:
-    files = {".github/copilot-instructions.md": f"# Copilot\n\n{BEGIN}\n{END}\n"}
-    repo = repo_with(tmp_path, {**files, **({"CLAUDE.md": claude} if claude is not None else {})})
+    repo = repo_with(tmp_path, {rel: "# Claude\n\nRun the tests."})
     out = set_up_twice(repo, capsys)
-    assert not (repo / "AGENTS.md").exists()
-    assert holds_import(repo) == []
-    assert (read(repo, "CLAUDE.md") if claude is not None else None) == claude
-    assert L.text in read(repo, ".github/copilot-instructions.md")
-    assert "The routing block is in .github/copilot-instructions.md, which only GitHub Copilot reads." in out
+    assert read(repo, rel).startswith(f"# Claude\n\nRun the tests.\n\n{BEGIN}\n") and block_in(repo, rel)
+    assert not (repo / "AGENTS.md").exists() and no_import(repo)
+    assert f"  updated       {rel} (routing block)\n" in out
 
 
-def test_a_claude_md_gets_the_import_and_agents_md_is_created(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    "claude",
+    ["# Claude\n\nSee @./AGENTS.md for the rest.\n", "﻿@AGENTS.md\n"],
+    ids=["import", "import-after-a-bom"],
+)
+def test_a_claude_md_that_imports_agents_md_leaves_the_block_to_agents_md(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], claude: str
 ) -> None:
-    repo = repo_with(tmp_path, {"CLAUDE.md": "# Claude\n\nRun the tests."})
-    out = set_up_twice(repo, capsys)
-    assert read(repo, "CLAUDE.md") == "# Claude\n\nRun the tests.\n\n@AGENTS.md\n"
-    assert BEGIN in read(repo, "AGENTS.md")
-    assert "  updated       CLAUDE.md (@AGENTS.md)\n" in out
-
-
-def test_a_claude_md_that_imports_agents_md_is_left_alone(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    claude = "# Claude\n\nSee @./AGENTS.md for the rest.\n"
     repo = repo_with(tmp_path, {"CLAUDE.md": claude, "AGENTS.md": "# Agents\n"})
     set_up_twice(repo, capsys)
     assert read(repo, "CLAUDE.md") == claude
-    assert BEGIN in read(repo, "AGENTS.md")
+    assert block_in(repo, "AGENTS.md")
 
 
-def test_a_dot_claude_claude_md_imports_from_its_directory(
+@pytest.mark.parametrize(("link", "target"), [("CLAUDE.md", "AGENTS.md"), ("AGENTS.md", "CLAUDE.md")])
+def test_a_file_symlinked_to_the_other_is_written_once(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], link: str, target: str
+) -> None:
+    repo = repo_with(tmp_path, {target: "# Rules\n"})
+    os.symlink(target, repo / link)
+    out = set_up_twice(repo, capsys)
+    assert os.readlink(repo / link) == target
+    assert read(repo, target).startswith(f"# Rules\n\n{BEGIN}\n") and block_in(repo, target)
+    assert no_import(repo) and "changed while" not in out
+
+
+def test_two_unlinked_files_each_get_the_same_block(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo = repo_with(tmp_path, {".claude/CLAUDE.md": "# Claude\n"})
+    repo = repo_with(tmp_path, {"AGENTS.md": "# Agents\n", "CLAUDE.md": "# Claude\n"})
     set_up_twice(repo, capsys)
-    assert read(repo, ".claude/CLAUDE.md") == "# Claude\n\n@../AGENTS.md\n"
-    assert not (repo / "CLAUDE.md").exists()
-    assert BEGIN in read(repo, "AGENTS.md")
+    assert block_in(repo, "AGENTS.md") and block_in(repo, "CLAUDE.md") and no_import(repo)
+    assert read(repo, "AGENTS.md").removeprefix("# Agents\n") == read(repo, "CLAUDE.md").removeprefix("# Claude\n")
 
 
-def test_a_claude_local_md_is_untouched_and_claude_md_is_created(
+def test_a_claude_local_md_is_never_written_and_its_effect_is_noted(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     repo = repo_with(tmp_path, {"CLAUDE.local.md": "# Mine\n"})
-    set_up_twice(repo, capsys)
+    out = set_up_twice(repo, capsys)
     assert read(repo, "CLAUDE.local.md") == "# Mine\n"
-    assert read(repo, "CLAUDE.md") == "@AGENTS.md\n"
+    assert block_in(repo, "AGENTS.md") and not (repo / "CLAUDE.md").exists()
+    assert "CLAUDE.local.md stops Claude Code reading AGENTS.md for whoever has it" in out
 
 
-def test_a_claude_md_symlinked_to_agents_md_needs_no_import(
+@pytest.mark.parametrize("hidden", ["ignored", "directory"])
+def test_a_claude_md_git_does_not_see_counts_as_absent(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], hidden: str
+) -> None:
+    repo = repo_with(tmp_path, {".gitignore": "CLAUDE.md\n"} if hidden == "ignored" else {})
+    if hidden == "ignored":
+        (repo / "CLAUDE.md").write_text("# Mine\n")
+    else:
+        (repo / "CLAUDE.md").mkdir()
+    out = set_up_twice(repo, capsys)
+    assert block_in(repo, "AGENTS.md") and not (repo / ".claude").exists()
+    if hidden == "ignored":
+        assert read(repo, "CLAUDE.md") == "# Mine\n"
+        assert "CLAUDE.md is ignored by git, so init does not write it." in out
+    else:
+        assert "CLAUDE.md is a directory, not an instruction file, so init left it alone." in out
+
+
+def test_a_region_in_copilot_instructions_stays_and_agents_md_gets_one_too(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo = repo_with(tmp_path, {"AGENTS.md": "# Agents\n"})
-    os.symlink("AGENTS.md", repo / "CLAUDE.md")
+    copilot = ".github/copilot-instructions.md"
+    repo = repo_with(tmp_path, {copilot: f"# Copilot\n\n{BEGIN}\n{END}\n"})
     set_up_twice(repo, capsys)
-    assert os.readlink(repo / "CLAUDE.md") == "AGENTS.md"
-    assert "@AGENTS.md" not in read(repo, "AGENTS.md")
-    assert BEGIN in read(repo, "AGENTS.md")
+    assert block_in(repo, copilot) and block_in(repo, "AGENTS.md") and no_import(repo)
 
 
 def test_an_unclosed_code_fence_refuses_the_run(
@@ -313,20 +336,7 @@ def test_a_dry_run_writes_no_agent_file(release: Release, tmp_path: Path, capsys
     before = snapshot(repo)
     assert repo_init.main(["--repo-root", str(repo), "--dry-run"]) == 0
     assert snapshot(repo) == before
-    out = capsys.readouterr().out
-    assert "  would create  AGENTS.md (routing block)\n  would create  CLAUDE.md (@AGENTS.md)\n" in out
-
-
-def test_an_agents_md_symlinked_to_claude_md_is_one_file(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    repo = repo_with(tmp_path, {"CLAUDE.md": "# Claude\n"})
-    os.symlink("CLAUDE.md", repo / "AGENTS.md")
-    out = set_up_twice(repo, capsys)
-    assert os.readlink(repo / "AGENTS.md") == "CLAUDE.md"
-    claude = read(repo, "CLAUDE.md")
-    assert claude.startswith(f"# Claude\n\n{BEGIN}\n") and "@AGENTS.md" not in claude
-    assert "changed while" not in out
+    assert "  would create  AGENTS.md (routing block)\n" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -353,29 +363,3 @@ def test_an_existing_tools_value_is_never_turned_to_cli(
     out = set_up_twice(repo, capsys)
     assert read(repo, CONFIG_REL) == config.replace(old, L.text)
     assert "  updated       .stack-intel/config.toml ([agents] launcher)\n" in out
-
-
-@pytest.mark.parametrize("hidden", ["ignored", "directory"])
-def test_a_claude_md_git_does_not_see_gets_a_committed_import_beside_it(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], hidden: str
-) -> None:
-    repo = repo_with(tmp_path, {".gitignore": "CLAUDE.md\n"} if hidden == "ignored" else {})
-    if hidden == "ignored":
-        (repo / "CLAUDE.md").write_text("# Mine\n")
-    else:
-        (repo / "CLAUDE.md").mkdir()
-    out = set_up_twice(repo, capsys)
-    assert read(repo, ".claude/CLAUDE.md") == "@../AGENTS.md\n"
-    if hidden == "ignored":
-        assert read(repo, "CLAUDE.md") == "# Mine\n"
-    what = "not a file git sees (ignored)" if hidden == "ignored" else "a directory"
-    assert f"CLAUDE.md is {what}, so the import of AGENTS.md went into .claude/CLAUDE.md" in out
-
-
-def test_an_import_after_a_byte_order_mark_counts(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    repo = repo_with(tmp_path)
-    (repo / "CLAUDE.md").write_bytes(b"\xef\xbb\xbf@AGENTS.md\n")
-    set_up_twice(repo, capsys)
-    assert (repo / "CLAUDE.md").read_bytes() == b"\xef\xbb\xbf@AGENTS.md\n"

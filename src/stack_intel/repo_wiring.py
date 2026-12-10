@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import io
 import os
-import posixpath
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -120,6 +119,7 @@ class Piece(Protocol):
 AGENTS_REL = "AGENTS.md"
 # The committed files Claude Code loads at the root; ``CLAUDE.local.md`` is one person's and never touched.
 CLAUDE_FILES = ("CLAUDE.md", ".claude/CLAUDE.md")
+CLAUDE_LOCAL = "CLAUDE.local.md"
 _NEW_AGENTS = "# Agent instructions\n\n"
 _MARKERS = tuple(f"<!-- {MARKER_PREFIX}{verb} {agent_card.ROUTING_KIND} -->" for verb in ("begin", "end"))
 _AGENTS_HEADER = re.compile(r"[ \t]*\[[ \t]*agents[ \t]*\][ \t]*(?:#.*)?")
@@ -168,6 +168,11 @@ def _unreadable(setup: Setup, rel: str) -> bool:
     return (rel in setup.pending or os.path.lexists(setup.root / rel)) and setup.text(rel) is None
 
 
+def _seen(setup: Setup, rel: str) -> bool:
+    """Whether ``rel`` is a file init may write: one git sees. An ignored one never reaches a teammate."""
+    return rel in setup.pending or rel in setup.files.files
+
+
 def _same_file(setup: Setup, rel: str, other: str) -> bool:
     """Whether ``rel`` and ``other`` are one file, through a symlink either way."""
     return os.path.realpath(setup.root / rel) == os.path.realpath(setup.root / other)
@@ -181,78 +186,68 @@ def _loads_agents(setup: Setup, rel: str) -> bool:
     return text is not None and AGENTS_REL in agent_imports.claude_imports(rel, text)
 
 
-def _import_token(rel: str) -> str:
-    return "@" + posixpath.relpath(AGENTS_REL, posixpath.dirname(rel) or ".")
+def _block_files(setup: Setup) -> list[str]:
+    """The instruction files the routing block goes into. Claude Code reads a root ``AGENTS.md`` by itself only
+    when no ``CLAUDE.md``, ``.claude/CLAUDE.md`` or ``CLAUDE.local.md`` exists, so the block goes into the
+    files that exist: ``AGENTS.md`` (created when there is no instruction file), and the Claude file unless it
+    already loads ``AGENTS.md``. Two unlinked files each get the block, and ``doc_sync`` keeps them equal."""
+    claude = next((rel for rel in CLAUDE_FILES if _seen(setup, rel)), None)
+    has_agents = _seen(setup, AGENTS_REL)
+    if claude is None:
+        return [AGENTS_REL]
+    if not has_agents:
+        return [claude]
+    return [AGENTS_REL] if _loads_agents(setup, claude) else [AGENTS_REL, claude]
 
 
 def _not_seen(setup: Setup, rel: str) -> str:
     path = setup.root / rel
-    return "a directory" if path.is_dir() and not path.is_symlink() else "not a file git sees (ignored)"
+    if path.is_dir() and not path.is_symlink():
+        return f"{rel} is a directory, not an instruction file, so init left it alone."
+    return (
+        f"{rel} is ignored by git, so init does not write it. While it exists, Claude Code does not read "
+        f"{AGENTS_REL} on this machine unless {rel} imports it (@{AGENTS_REL})."
+    )
 
 
-def _claude_import(setup: Setup) -> list[Change]:
-    """The import that makes Claude Code read ``AGENTS.md``. Claude Code reads ``AGENTS.md`` by itself only
-    when no ``CLAUDE.md``, ``.claude/CLAUDE.md`` or ``CLAUDE.local.md`` exists, so a committed file always
-    imports it: a teammate's own ``CLAUDE.local.md`` would otherwise switch the block off for them. Only a
-    file git sees counts, since an ignored one never reaches a teammate."""
-    seen = [rel for rel in CLAUDE_FILES if rel in setup.pending or rel in setup.files.files]
-    if any(_loads_agents(setup, rel) for rel in seen):
-        return []
-    if not seen:
-        hidden = [rel for rel in CLAUDE_FILES if os.path.lexists(setup.root / rel)]
-        free = [rel for rel in CLAUDE_FILES if rel not in hidden]
-        if not free:
-            setup.notes.append(
-                f"{' and '.join(f'{rel} is {_not_seen(setup, rel)}' for rel in hidden)}, so init imported "
-                f"{AGENTS_REL} into neither; add {_import_token(CLAUDE_FILES[1])} to a committed .claude/CLAUDE.md."
-            )
-            return []
-        rel = free[0]
-        if hidden:
-            setup.notes.append(
-                f"{hidden[0]} is {_not_seen(setup, hidden[0])}, so the import of {AGENTS_REL} went into {rel}, "
-                "which teammates get once it is committed."
-            )
-        return [Change(rel, f"{_import_token(rel)}\n", _import_token(rel))]
-    rel = seen[0]
-    token = _import_token(rel)
-    text = setup.text(rel)
-    if text is None:
-        setup.notes.append(f"{rel} is not UTF-8 text init can read; add {token} to it so Claude Code reads AGENTS.md.")
-        return []
-    new = _appended(text, [token])
-    if AGENTS_REL not in agent_imports.claude_imports(rel, new):
-        raise Stop(
-            f"{rel}: {token} added at its end would not be an import (does it end inside a code fence?); "
-            "close it, then run init again"
+def _claude_notes(setup: Setup, targets: Sequence[str]) -> None:
+    """Notes for the Claude files init does not write that keep Claude Code from reading ``AGENTS.md``."""
+    for rel in CLAUDE_FILES:
+        if not _seen(setup, rel) and os.path.lexists(setup.root / rel) and not _loads_agents(setup, rel):
+            setup.notes.append(_not_seen(setup, rel))
+    if (
+        targets == [AGENTS_REL]
+        and not any(_seen(setup, rel) for rel in CLAUDE_FILES)
+        and os.path.lexists(setup.root / CLAUDE_LOCAL)
+        and not _loads_agents(setup, CLAUDE_LOCAL)
+    ):
+        setup.notes.append(
+            f"{CLAUDE_LOCAL} stops Claude Code reading {AGENTS_REL} for whoever has it; add @{AGENTS_REL} to it, "
+            "and teammates with one of their own do the same."
         )
-    return [Change(rel, new, token)]
 
 
 def _agents_marked(setup: Setup) -> list[Change]:
-    """The routing block's markers, and Claude Code's way to them. ``doc_sync`` fills the region later."""
-    holder = _region_file(setup)
-    if holder is None:
-        if _unreadable(setup, AGENTS_REL):
-            raise Stop(f"{AGENTS_REL} is not a UTF-8 text file inside the repository, so init does not change it")
-        text = setup.text(AGENTS_REL)
+    """The routing block's markers in each file it goes into. ``doc_sync`` fills the regions later."""
+    changes: list[Change] = []
+    targets = _block_files(setup)
+    for rel in targets:
+        if _unreadable(setup, rel):
+            raise Stop(f"{rel} is not a UTF-8 text file inside the repository, so init does not change it")
+        text = setup.text(rel)
+        if text is not None and _has_region(rel, text):
+            _check_regions(rel, text)
+            continue
         new = _appended(text, _MARKERS) if text is not None else _NEW_AGENTS + "".join(f"{m}\n" for m in _MARKERS)
-        _check_regions(AGENTS_REL, new)
-        if not _has_region(AGENTS_REL, new):
+        _check_regions(rel, new)
+        if not _has_region(rel, new):
             raise Stop(
-                f"{AGENTS_REL}: the routing block's markers added at its end would not be a region (does it end "
+                f"{rel}: the routing block's markers added at its end would not be a region (does it end "
                 "inside a code fence or an HTML block?); close it, then run init again"
             )
-        return [Change(AGENTS_REL, new, "routing block"), *_claude_import(setup)]
-    _check_regions(holder, setup.text(holder) or "")
-    if holder == AGENTS_REL:
-        return _claude_import(setup)
-    if holder.startswith(".github/"):
-        setup.notes.append(
-            f"The routing block is in {holder}, which only GitHub Copilot reads. Move its markers into "
-            f"{AGENTS_REL} and run init again, and init makes Claude Code read it too."
-        )
-    return []
+        changes.append(Change(rel, new, "routing block"))
+    _claude_notes(setup, targets)
+    return changes
 
 
 def _serves_mcp(setup: Setup) -> bool:
@@ -352,7 +347,7 @@ def _agents_config(setup: Setup) -> list[Change]:
 
 @dataclass
 class AgentsPiece:
-    """The routing block in ``AGENTS.md``, Claude Code's import of it, ``[agents]`` and the two cards."""
+    """The routing block in the instruction files Claude Code and Copilot read, ``[agents]`` and the two cards."""
 
     name: str = "agents"
     launched: bool = False
