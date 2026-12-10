@@ -22,7 +22,7 @@ from fixture_repo import (
 from init_repos import no_markdown, readme_only, scratch_repo, snapshot, vitepress_outside_docs, with_docs
 from test_config import CAPTURE_CONFIG
 
-from stack_intel import config_text, doc_sync, repo_init, repo_shape, repo_wiring, ts_bridge
+from stack_intel import config_text, doc_sync, launcher, repo_init, repo_shape, repo_wiring, ts_bridge
 from stack_intel.config import CONFIG_REL, DocsConfig, parse_config
 
 CONFIG_SHAPES = {
@@ -82,6 +82,7 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     hermetic_git(monkeypatch, tmp_path / "home")
     monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "cache"))
     monkeypatch.setattr(repo_init, "_interactive", lambda: False)
+    monkeypatch.setattr(launcher, "running_version", lambda: "1.0.0")
     return tmp_path
 
 
@@ -106,6 +107,7 @@ def test_the_docs_scope_is_the_markdown_git_sees(isolated: Path, build, config: 
     repo = build(isolated / "repo")
     assert init(repo, "--yes") == 0
     assert config_of(repo) == config
+    assert (repo / launcher.RECORD_REL).read_text() == launcher.record_text("1.0.0")
 
 
 def test_markdown_outside_the_scope_and_a_computed_site_are_noted(
@@ -147,7 +149,7 @@ def test_an_existing_config_is_kept_and_what_it_lacks_is_noted(
     repo = scratch_repo(isolated / "repo", {"README.md": "# Shop\n", CONFIG_REL: "[agents]\nstrict = true\n"})
     before = snapshot(repo)
     assert init(repo, "--yes") == 0
-    assert snapshot(repo) == before
+    assert snapshot(repo) == {**before, launcher.RECORD_REL: launcher.record_text("1.0.0").encode()}
     out = capsys.readouterr().out
     assert 'it has no [docs]; this was detected:\n    [docs]\n    scope = ["README.md"]\n' in out
 
@@ -370,6 +372,7 @@ def test_a_dry_run_over_an_existing_config_checks_it(isolated: Path, capsys: pyt
 @dataclass
 class FakePiece:
     name: str = "fake"
+    launched: bool = False
     refuse: str | None = None
     finished: list[str] = field(default_factory=list)
 

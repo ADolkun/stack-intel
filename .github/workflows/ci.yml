@@ -205,8 +205,8 @@ jobs:
           enable-cache: true
           save-cache: ${{ github.ref == 'refs/heads/main' }}
 
-      # Builds the sdist, then the wheel from it: a complete wheel proves the sdist complete.
-      - run: uv build --no-sources
+      # Builds the sdist with the locked extra, then the wheel from it: a complete wheel proves the sdist complete.
+      - run: uv run scripts/build_locked.py
 
       # PyPI renders README.md as the long description; --strict fails on any rendering warning.
       - name: Check the distributions' metadata
