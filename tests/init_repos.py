@@ -97,7 +97,9 @@ def package_backend(root: Path, **extra: str) -> Path:
             "backend/uv.lock": FASTAPI_LOCK,
             "backend/.python-version": "3.14\n",
             "frontend/package.json": "{}\n",
-            "backend/Dockerfile": 'FROM python:3.14\nCMD ["fastapi", "run", "app/main.py", "--port", "80"]\n',
+            "backend/Dockerfile": (
+                'FROM python:3.14\nWORKDIR /app\nCOPY . .\nCMD ["fastapi", "run", "app/main.py", "--port", "80"]\n'
+            ),
             **extra,
         },
     )
@@ -137,7 +139,10 @@ def namespace_package(root: Path) -> Path:
         {
             "svc/main.py": _main("from .routes import router"),
             "svc/routes.py": ITEMS,
-            "compose.yaml": "services:\n  api:\n    command: gunicorn -k uvicorn.workers.UvicornWorker svc.main:app\n",
+            "Dockerfile": "FROM python:3.14\nWORKDIR /srv\nCOPY svc/ svc/\n",
+            "compose.yaml": (
+                "services:\n  api:\n    build: .\n    command: gunicorn -k uvicorn.workers.UvicornWorker svc.main:app\n"
+            ),
         },
     )
 
