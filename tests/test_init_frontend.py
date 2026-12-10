@@ -456,6 +456,14 @@ def test_a_call_that_fetches_a_public_file_keeps_the_client(with_toolchain: Path
     assert row.detail == "fetch: 2 calls, 1 match a route, 1 fetch a public file"
 
 
+def test_a_client_whose_calls_only_fetch_public_files_is_not_written(with_toolchain: Path) -> None:
+    source = 'export const config = () => fetch("/config.json");\n'
+    files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source}), "web/public/config.json": "{}\n"}
+    reason, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
+    assert reason == "no client's calls match a backend route"
+    assert notes[-1].startswith("fetch dropped: none of its 1 call matches a route")
+
+
 def test_calls_in_untracked_files_are_not_counted(with_toolchain: Path) -> None:
     repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH})})
     scratch_repo(repo, {"web/src/scratch.ts": 'export const s = () => fetch("/nothing");\n'})
