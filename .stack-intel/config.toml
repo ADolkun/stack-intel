@@ -18,6 +18,18 @@ text = ".stack-intel/requirements.txt"
 reason = "Names the version pin an analyzed repository keeps; this repository does not launch stack-intel through a pin."
 
 [[docs.ignore]]
+file = "README.md"
+kind = "symbol"
+text = "_GNU_SOURCE"
+reason = "A macro of another project, named in the table of stale references the check found there."
+
+[[docs.ignore]]
+file = "README.md"
+kind = "symbol"
+text = "__GNU_SOURCE"
+reason = "A macro of another project, named in the table of stale references the check found there."
+
+[[docs.ignore]]
 file = "docs/install.md"
 kind = "path"
 text = ".stack-intel/requirements.txt"

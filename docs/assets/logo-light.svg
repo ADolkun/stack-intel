@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="stack-intel logo">
+  <defs>
+    <linearGradient id="tile" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4f46e5"/>
+      <stop offset="1" stop-color="#0d9488"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="30" fill="url(#tile)"/>
+  <g fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26 84 64 103 102 84" stroke-opacity=".5"/>
+    <path d="M26 68 64 87 102 68" stroke-opacity=".75"/>
+  </g>
+  <path d="M64 24 102 43 64 62 26 43Z" fill="#fff" stroke="#fff" stroke-width="7" stroke-linejoin="round"/>
+  <path d="M53 43.5 61 50 76 37" fill="none" stroke="#4338ca" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from html.parser import HTMLParser
 from pathlib import Path
 
 from markdown_it import MarkdownIt
@@ -31,9 +32,34 @@ def test_readme_links_are_absolute_or_same_page_anchors() -> None:
     assert [t for t in targets if not t.startswith(("https://", "http://", "#"))] == []
 
 
-def test_readme_has_no_raw_html() -> None:
+class _HtmlTargets(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.targets: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        for name, value in attrs:
+            if not value:
+                continue
+            if name in ("href", "src"):
+                self.targets.append(value)
+            elif name == "srcset":
+                self.targets.extend(candidate.split()[0] for candidate in value.split(",") if candidate.strip())
+
+
+def _html_fragments(tokens: list[Token]) -> Iterator[str]:
+    for token in tokens:
+        if token.type in ("html_block", "html_inline"):
+            yield token.content
+        if token.children:
+            yield from _html_fragments(token.children)
+
+
+def test_readme_html_links_are_absolute_or_same_page_anchors() -> None:
     """Links inside raw HTML are not link tokens, so the test above would not see them."""
-    tokens = _parse()
-    html = [t.content for t in tokens if t.type == "html_block"]
-    html += [c.content for t in tokens if t.children for c in t.children if c.type == "html_inline"]
-    assert html == []
+    parser = _HtmlTargets()
+    for fragment in _html_fragments(_parse()):
+        parser.feed(fragment)
+    parser.close()
+    assert parser.targets, "no href, src or srcset found: the parser no longer sees the README's HTML"
+    assert [t for t in parser.targets if not t.startswith(("https://", "http://", "#"))] == []
