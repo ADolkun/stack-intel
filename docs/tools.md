@@ -109,7 +109,7 @@ When nothing matches but the handler, function or path exists, the reply falls b
 | Calls missed | frontend `list_failed`, `stat_failed`, `read_failed`, `decode_failed`, `parse_failed`, `analysis_failed`, `frontend_client_module_missing`, `unparsed_frontend_callsite`, `unresolved_frontend_path`, `typescript_syntax_error` (the recovered tree can swallow the rest of a file), `unscanned_import` | calls and matches up, backend-only down, frontend-only up |
 | URL variants dropped | `url_variants_truncated` | matches up, backend-only down, frontend-only up |
 | Calls misread | frontend `decode_failed`, `typescript_syntax_error` | every match and orphan figure, either way |
-| Routes missed | backend `list_failed`, `stat_failed`, `read_failed`, `decode_failed`, `parse_failed`, `analysis_failed`, `unresolved_app`, `routes_capture_stale`, `unresolved_include`, `unresolved_route_router`, `opaque_router_call`, `asgi_mount`, `unsupported_route_registration`, `unsupported_router_argument`, `router_include_cycle` | routes, matched calls and backend-only up, frontend-only down; matched routes, match rows and coverage either way |
+| Routes missed | backend `list_failed`, `stat_failed`, `read_failed`, `decode_failed`, `parse_failed`, `analysis_failed`, `unresolved_app`, `routes_capture_stale`, `unresolved_include`, `unread_router_change`, `unresolved_route_router`, `opaque_router_call`, `asgi_mount`, `unsupported_route_registration`, `unsupported_router_argument`, `router_include_cycle` | routes, matched calls and backend-only up, frontend-only down; matched routes, match rows and coverage either way |
 | Calls unplaced | `unplaced_hole_call` (a frontend-only call whose hole may hold `/`) | matched routes, calls, rows and coverage up; backend-only and frontend-only down |
 | Strings unread | `string_search_unread` | backend-only down |
 | Named apart | the routes listed under `backend_only_string_referenced` (some may be unused) | backend-only up |
@@ -375,7 +375,7 @@ Rows use `file` and `line` (frontend rows add `def_line`); route matches nest `b
 | `runtime_incompatible` | `running`, `required` | backend analysis on an interpreter older than the backend's |
 | `analysis_failed` | `analyzer`, `step`, `missing` | an analyzer raised; the message names the step and the repository root |
 | `frontend_unavailable` | `missing`, `fix`, `problem` | the tool needs the frontend and it could not be analyzed; `problem` names the cause (below) |
-| `not_configured` | `tables`, `config`, `fix` | the tool needs config tables the config lacks: `tables` lists them in the order the tool names them (`["backend"]`, `["backend", "frontend"]`), `config` is the config file, `fix` says what to add. It describes the config, not the machine, so it is not worth retrying. Text: `di_deps needs the [backend] table, and .stack-intel/config.toml has none. Fix: add [backend] with root, package and app.` |
+| `not_configured` | `tables`, `config`, `fix` | the tool needs config tables the config lacks: `tables` lists them in the order the tool names them (`["backend"]`, `["backend", "frontend"]`), `config` is the config file, `fix` says what to add. It describes the config, not the machine, so it is not worth retrying. Text: `di_deps needs the [backend] table, and .stack-intel/config.toml has none. Fix: add [backend] with root and app.` |
 | `not_analysed` | | `di_deps` and `di_reverse` for an app with `[backend] source = "capture"`: its routes come from the [captured route table](configuration.md#captured-route-table), and its dependencies are not analysed |
 | `internal_error` | `tool` | an unexpected exception in the tool itself; the message names the file, line and function that raised, and the server log has the traceback |
 
@@ -427,6 +427,7 @@ A reply that found no route and has a relevant limitation that can hide one name
 | `unmounted_router` | a router with registrations is not reachable from the app; its routes are listed under `unmounted_routes`, not as live routes |
 | `unimported_router_change` | a module that nothing imports when the app is imported changes another module's router; the change is not counted |
 | `unresolved_include` | an `include_router` child could not be resolved to a router (for example a router built by an installed library's factory function that the [library capture](analysis.md#library-routers-and-dependencies) has no entry for; the message then says so) |
+| `unread_router_change` | in a backend without `package`, a module the analysis found but does not read (a test file, a top-level directory without `__init__.py`, a module named like the standard library; [a flat backend](configuration.md#a-flat-backend)) may change the app's routes (see there); whatever imports it, the change is not counted |
 | `unresolved_include_prefix` | an `include_router` `prefix=` could not be evaluated |
 | `unresolved_dependencies` | a `dependencies=` value or element could not be evaluated to `Depends`/`Security` calls |
 | `unresolved_route_path` | a route path could not be evaluated; the route is reported as `<unresolved: …>` and never matches |

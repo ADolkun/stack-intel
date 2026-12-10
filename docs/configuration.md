@@ -124,11 +124,31 @@ Optional ([Partial configs](#partial-configs)); without it there is no DI, route
 | Key | Required | Meaning |
 | --- | --- | --- |
 | `root` | yes | The import root: the directory holding the package. `.` when the package sits at the repository root. |
-| `package` | yes | The Python package to analyze, without importing it. |
+| `package` | no | The Python package to analyze, without importing it. Without it, the backend is every top-level module (`main.py`) and regular package (a directory with `__init__.py`) under `root`, the layout run as `uvicorn main:app` from `root` ([flat backend](#a-flat-backend)). |
 | `app` | yes | The FastAPI app as `module:attribute`, or `module:factory()` for an app factory. A factory validates but is not analysed yet: it is reported as `unresolved_app`, and `runtime-check` can still import it. The analysis does follow a factory the code calls at import, so bind its app at module level (`app = create_app()`) and point `app` at that name, or use `source = "capture"` with `lock`. With `source = "capture"` the app is imported instead of read. |
 | `source` | no | Where the routes come from: `static` (default) reads them from the source, `capture` from the route table `stack-intel capture` records by importing the app (see [Captured route table](#captured-route-table)). Needs `[backend.capture]`. |
 | `lock` | no | A `uv.lock` (or any file in that format) whose locked `fastapi` version picks the [include model](analysis.md#how-the-backend-analysis-works). Without it the model is `unknown`. `stack-intel capture` needs it, to check the installed versions against it, so a config with `[backend.capture]` or `source = "capture"` sets it. |
 | `python_version_file` | no | A `.python-version` file. `config-check` fails when it is missing. Backend analysis is refused (`runtime_incompatible`) on an interpreter older than the version it names. Its first line that is not a comment counts, in any form uv or pyenv writes (`3.15`, `3.15.2`, `3.15t`, `3.15+freethreaded`, `cpython@3.15`, `cpython-3.15`, `python3.15`, with or without a UTF-8 BOM); only the major and minor version matter. A missing or unparseable file leaves the floor at the tool's own 3.14, and one that exists but cannot be read (a symlink to a FIFO, a device or a file outside the repository, say) does too, with the reason in `status` (`runtime.python_version_file`). |
+
+### A flat backend
+
+```toml
+[backend]
+root = "."                             # main.py, dependencies.py and routers/__init__.py sit here
+app = "main:app"
+```
+
+Python finds a top-level module or regular package in `root` before anything installed, since the server puts `root` first on `sys.path`. Two kinds of name are not the backend:
+
+- A directory without `__init__.py`: Python makes it a namespace package only when no installed package has its name, which the analysis cannot see. Nothing in it is analyzed, and an include of a router from it is an `unresolved_include` limitation whose message says to add `__init__.py` to the directory. It never gives a route.
+- A module or package named like one of the standard library (`queue.py`; a directory without `__init__.py` of such a name is the standard library's, since Python takes a regular package over it): Python runs the local file only when the interpreter and the server have not imported the standard one first, which differs by module and server version. An import of it is unresolved, and the limitation says the file shadows the standard library module and to rename it. The list is the one of the Python running stack-intel, which can differ from the app's by a module another version added or removed.
+- A test file (`test_*.py`, `*_test.py`, `conftest.py`, or under a `test`, `tests`, `e2e`, `__tests__` or `__mocks__` directory): no app imports one, and its `TestClient(app)` would read as a call that may change the app. An import of one is unresolved.
+
+A top-level name that the walk does not reach at all is read as an installed library, as any name outside the backend is: a symlinked module or package, one in a directory the walk skips (`dist`, `venv`, `node_modules`, `__pycache__` and every dot directory) and one git ignores.
+
+Nothing in these modules adds a route. Each is still parsed on its own, and when it may change the app's routes, that is an `unread_router_change` limitation with its reason, whatever imports the module (`importlib`, `exec`, a library that imports a dotted name from a string): route references are then `not_checked` rather than findings. A test file nothing imports may: when it registers on a router or app it imports from the analyzed modules (`@router.get(...)`, `router.add_api_route(...)`, `app.include_router(...)`, `app.mount(...)`); a `TestClient(app)` or a fixture is not a registration. Any other such module, a test-named one an analyzed module imports included, may: when it registers, or changes a `routes` list, on anything it cannot be shown to own. It owns a name bound only to a call of a class imported from outside the backend (a capitalized `Name()` or `module.Name()`: `app = FastAPI()`, `session = requests.Session()`) with no argument naming anything of the backend, never a parameter, so a mock server with its own app or a script mounting an adapter on its own session changes nothing, while `def setup(app): @app.get(...)` counts even if nothing calls it. A module that cannot be read, or is over the parse limit, is a `read_failed` diagnostic or an `oversized_code_file` limitation, as an analyzed one is, and one that spells a registration but does not parse (it may on the backend's newer Python) is `parse_failed`, unless it is a test file nothing imports. For a directory named like a package the backend's `lock` installs, the reason says that package is the one Python imports, instead of suggesting `__init__.py`.
+
+A relative import in a top-level module (`from . import items` in `main.py`) climbs above any package, as it does in Python, and is unresolved.
 
 ## `[backend.capture]`
 

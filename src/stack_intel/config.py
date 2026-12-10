@@ -6,6 +6,7 @@ required keys are errors that name the key and the config file.
 
 from __future__ import annotations
 
+import posixpath
 import re
 import tomllib
 from collections.abc import Mapping
@@ -58,13 +59,18 @@ class CaptureConfig:
 @dataclass(frozen=True)
 class BackendConfig:
     root: str  # import root: the directory holding the package
-    package: str
+    package: str | None  # None: every top-level module and package under root is the backend
     app: str  # module:attribute, or module:factory()
     lock: str | None  # the locked FastAPI decides the include model
     python_version_file: str | None
     capture: CaptureConfig | None = None
     # "capture": the routes come from the table `stack-intel capture` records (app_routes.py), not from the source.
     source: RouteSource = "static"
+
+    @property
+    def source_dir(self) -> str:
+        """The directory the backend's modules are under: ``root``/the package's directory, or ``root``."""
+        return posixpath.join(self.root, self.package.replace(".", "/")) if self.package is not None else self.root
 
 
 @dataclass(frozen=True)
@@ -196,7 +202,7 @@ class AgentsConfig:
 LOCK_FIX = "set lock in [backend] to the uv.lock the capture interpreter is synced from"
 
 _TABLE_FIXES: Mapping[str, str] = {
-    "backend": "add [backend] with root, package and app",
+    "backend": "add [backend] with root and app",
     "frontend": "add [frontend] with root and tsconfig",
     "docs": "add [docs] with scope",
     "backend.capture": "add [backend.capture] with python",
@@ -419,7 +425,7 @@ def _parse_capture(table: _Table) -> CaptureConfig:
 
 def _parse_backend(table: _Table) -> BackendConfig:
     root = table.relpath("root")
-    package = table.text("package")
+    package = table.opt_text("package")
     app = table.text("app")
     if not _APP_RE.fullmatch(app):
         raise table.fail(f"'app' in {table.where} must be module:attribute or module:factory(), not {app!r}")
