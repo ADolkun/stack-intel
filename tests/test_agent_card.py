@@ -183,6 +183,8 @@ def test_a_frontend_without_clients_gets_no_route_match_anywhere() -> None:
     texts += [agent_card.render_card(cfg, form) for form in ("session", "subagent")]
     for text in texts:
         assert "route_match" not in text and "route_unmatched" not in text and "`di_deps`" in text
+        assert "orphan" not in text
+    assert "orphan" in agent_card.render_instructions(FULL)
     route_row = (
         "- Which backend handler a frontend call hits, and orphaned routes: "
         "stack-intel `route_match`, `route_unmatched`.\n"

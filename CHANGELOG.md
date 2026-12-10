@@ -8,7 +8,17 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Changed
 
-- A config with `[frontend]` and no `[[frontend.clients]]` entry no longer reports every backend route as unused. No frontend call can be found without a client, so route matching now treats the frontend as not analyzed, as it does without Node.js or TypeScript: `route_match` and `route-match` answer the backend side, marked incomplete, with no orphan claim; `route_unmatched`, `route-unmatched` and `dump routes --unmatched` refuse with a `frontend_unavailable` error whose `problem` is `no_clients` and whose fix names `[[frontend.clients]]`; `status` reports the routes analysis incomplete. The routing block, the agent cards and the MCP instructions drop the route-matching line, the experimental route-context hook adds nothing, and `summary` and `verify` skip route matching (`the config has no [[frontend.clients]] table`). For such a config `doc-check` reports a committed routing block stale until `doc-sync` rewrites it, and `route_unmatched` exits 2 where it listed every route. Configs with a client answer as before ([configuration](docs/configuration.md#frontendclients)).
+- A config with `[frontend]` and no `[[frontend.clients]]` entry no longer reports every backend route as unused. No frontend call can be found without a client, so route matching now treats the frontend as not analyzed, as it does without Node.js or TypeScript; for such a config:
+  - the `route_match` tool and the `route-match` command answer the backend side, marked incomplete, with no orphan claim, and `consumers=true` says the consumers need the frontend calls;
+  - the `route_unmatched` tool returns a `frontend_unavailable` error body whose `problem` is `no_clients` and whose fix names `[[frontend.clients]]`, and the `route-unmatched` command prints it and exits 2, where both listed every route;
+  - `dump routes`, `dump routes --json` and `dump routes --unmatched` exit 2 (incomplete) where they exited 0, the first two with no orphan list, the last refusing;
+  - `status` reports the routes analysis incomplete, with a `frontend_unavailable` counts error;
+  - `symbol_refs` on a route handler notes `frontend calls: <cause>` instead of counting its calls, and on a TypeScript name notes `route lines: <cause>` instead of listing the routes its calls reach;
+  - the routing block, the agent cards and the MCP instructions drop the route-matching line and the orphan caveat, the experimental route-context hook adds nothing, and `summary` and `verify` skip route matching (`the config has no [[frontend.clients]] table`);
+  - `doc-check` reports a committed routing block that still has the route line stale until `doc-sync` rewrites it.
+
+  Configs with a client answer as before ([configuration](docs/configuration.md#frontendclients)).
+- `dump routes` no longer lists every route as backend-only when the frontend could not be analyzed for any reason (no toolchain, no frontend root, a crashed helper): the text report lists them as `Backend routes (N)` with the cause and no matched, backend-only or frontend-only list, `--json` sets `backend_only`, `backend_only_string_referenced`, `frontend_only` and the summary counts that need the frontend to `null`, as the tools do, and `--unmatched --json` refuses like `--unmatched` ([commands](docs/commands.md)).
 
 ## 0.3.0rc5 - 2026-12-09
 

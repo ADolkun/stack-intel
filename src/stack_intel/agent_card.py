@@ -190,7 +190,7 @@ _INSTRUCTIONS_LEAD = "Call these by exact name:"
 # (config tables needed, text)
 _INSTRUCTIONS_CAVEATS: tuple[tuple[tuple[str, ...], str], ...] = (
     (
-        ("backend", "frontend"),
+        ("backend", "frontend", "frontend.clients"),
         'Results list what the analysis could not prove. A "confirmed" orphan is evidence, not proof: '
         "check a candidate with `rg` for string and non-call references.",
     ),

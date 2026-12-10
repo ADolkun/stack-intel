@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import inspect
+import json
 import subprocess
 import sys
 from collections.abc import Callable
@@ -29,6 +30,7 @@ from mcp_fixtures import (
     use,
     write_config,
 )
+from no_clients_repo import no_clients_repo
 
 from stack_intel import cli, tool_answers, tool_commands
 
@@ -286,3 +288,14 @@ def test_a_command_builds_its_runtime_from_the_config_it_is_given(
     reply = capsys.readouterr().out
     assert status == 2
     assert "docs-only.toml has neither" in reply
+
+
+def test_route_unmatched_without_clients_exits_2_with_the_error_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = no_clients_repo(tmp_path, monkeypatch)
+    assert cli.main(["route-unmatched", "--json", "--repo-root", str(repo)]) == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert (payload["error"], payload["problem"]) == ("frontend_unavailable", "no_clients")
+    assert cli.main(["route-match", "--path", "/items", "--repo-root", str(repo)]) == 0
+    assert "GET /items  →  list_items()" in capsys.readouterr().out

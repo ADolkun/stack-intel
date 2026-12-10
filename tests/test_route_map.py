@@ -19,7 +19,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, MINIMAL_CONFIG, git_init, make_repo, write
+from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, MINIMAL_CONFIG, git_init, make_repo
+from no_clients_repo import NO_CLIENTS, no_clients_repo
 from test_dependency_resolver import FakeResolver, FakeSources
 
 from stack_intel import cli, include_model, route_map, ts_bridge
@@ -1862,25 +1863,41 @@ def test_a_frontend_without_clients_is_not_scanned_and_claims_no_orphan(tmp_path
     toolchain = ts_bridge.Toolchain(None, None, None, None, None, None, None, None, problem, (), tmp_path)
     scan = route_map.scan_frontend(tmp_path, frontend, toolchain, run_helper=never)
     assert isinstance(scan, route_map.FrontendUnavailable)
-    assert (scan.code, scan.missing, scan.fix) == (route_map.NO_CLIENTS, None, CLIENTS_FIX)
+    assert (scan.code, scan.missing, scan.fix) == (ts_bridge.NO_CLIENTS, None, CLIENTS_FIX)
     assert "[[frontend.clients]]" in scan.message
     result = route_map.build_routes(model(live("GET", "/a", 0)), scan)
     assert result["complete"] is False and result["summary"]["coverage_pct"] is None
-    assert [d["problem"] for d in result["diagnostics"]] == [route_map.NO_CLIENTS]
+    assert [d["problem"] for d in result["diagnostics"]] == [ts_bridge.NO_CLIENTS]
 
 
-def test_cli_unmatched_refuses_without_clients(capsys, tmp_path: Path) -> None:
-    repo = make_repo(tmp_path, MINIMAL_CONFIG)
-    write(repo / "backend" / "service_backend" / "main.py", "from fastapi import FastAPI\napp = FastAPI()\n")
-    git_init(repo)
-    assert _dump_routes("--unmatched", "--repo-root", repo) == 2
+@pytest.mark.parametrize("json_flag", [[], ["--json"]])
+def test_cli_unmatched_refuses_without_clients(
+    capsys, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, json_flag: list[str]
+) -> None:
+    repo = no_clients_repo(tmp_path, monkeypatch)
+    assert _dump_routes("--unmatched", *json_flag, "--repo-root", repo) == 2
     out, err = capsys.readouterr()
     assert out == ""
     assert err == (
         "stack-intel: dump routes --unmatched: the frontend could not be analyzed, and backend-only and frontend-only "
-        "lists need both sides: [frontend] has no [[frontend.clients]] entry, so no frontend call to the backend can "
-        f"be found. Fix: {CLIENTS_FIX}\n"
+        f"lists need both sides: {NO_CLIENTS}. Fix: {CLIENTS_FIX}\n"
     )
+
+
+def test_cli_dump_without_clients_lists_the_routes_and_no_orphan(
+    capsys, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = no_clients_repo(tmp_path, monkeypatch)
+    assert _dump_routes("--repo-root", repo) == 2
+    out = capsys.readouterr().out
+    assert "Backend routes (1)\n  GET     /items  list_items()  [backend/service_backend/main.py:7]\n" in out
+    assert f"  Frontend:        not analyzed: {NO_CLIENTS}. Fix: {CLIENTS_FIX}\n" in out
+    assert "Backend only" not in out and "Frontend only" not in out and "Matched" not in out
+    assert _dump_routes("--json", "--repo-root", repo) == 2
+    data = json.loads(capsys.readouterr().out)
+    assert (data["backend_only"], data["frontend_only"], data["backend_only_string_referenced"]) == (None, None, None)
+    assert data["summary"]["backend_only"] is None and data["summary"]["backend_routes"] == 1
+    assert [r["path"] for r in data["backend_routes"]] == ["/items"]
 
 
 def test_unavailable_toolchain_names_the_missing_piece_and_the_fix(tmp_path: Path) -> None:
