@@ -196,10 +196,10 @@ _INSTRUCTIONS_CAVEATS: tuple[tuple[tuple[str, ...], str], ...] = (
     ),
     ((), "Caches refresh themselves on file and config changes."),
 )
-_SUBAGENT_LEAD = "Use stack-intel; run `{launcher} <command>`:"
+_SUBAGENT_LEAD = "Use stack-intel MCP tools; commands: `{launcher} <command>`:"
 _CLI_LEAD = "stack-intel runs as `{launcher} <command>`; `--help` after a command lists its options."
 _CLI_SUBAGENT_LEAD = "Use stack-intel, as `{launcher} <command>`:"
-_SUBAGENT_REST = "Else: LSP (other languages, installed packages); known names or strings: `rg`."
+_SUBAGENT_REST = "Else: LSP (other languages, packages); names or strings: `rg`."
 
 
 def _tables(config: Config | None) -> frozenset[str]:

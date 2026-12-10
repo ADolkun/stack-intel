@@ -269,12 +269,14 @@ def test_the_subagent_card_is_the_json_a_hook_prints() -> None:
             "additionalContext": agent_card.card_text(FULL, "subagent"),
         }
     }
-    assert agent_card.card_text(FULL, "subagent").startswith("Use stack-intel; run `stack-intel <command>`:\n- ")
+    assert agent_card.card_text(FULL, "subagent").startswith(
+        "Use stack-intel MCP tools; commands: `stack-intel <command>`:\n- "
+    )
 
 
 def test_the_subagent_card_sends_everything_else_to_lsp_and_rg() -> None:
     lines = agent_card.card_text(FULL, "subagent").splitlines()
-    assert lines[-1] == "- Else: LSP (other languages, installed packages); known names or strings: `rg`."
+    assert lines[-1] == "- Else: LSP (other languages, packages); names or strings: `rg`."
     assert not any("LSP" in line for line in lines[:-1])
 
 
@@ -431,7 +433,7 @@ def test_the_launcher_is_the_command_prefix_every_text_shows() -> None:
         assert "`uv run stack-intel doc-impact`" in text
         assert "`stack-intel doc-check`" not in text
     subagent = agent_card.card_text(cfg, "subagent")
-    assert subagent.startswith("Use stack-intel; run `uv run stack-intel <command>`:\n")
+    assert subagent.startswith("Use stack-intel MCP tools; commands: `uv run stack-intel <command>`:\n")
     assert "`doc-check`" in subagent and "`doc-impact`" in subagent
     assert "`route_match`" in agent_card.render_routing(cfg)
 

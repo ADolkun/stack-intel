@@ -474,7 +474,7 @@ def test_an_edited_card_file_makes_the_docs_check_fail(tmp_path: Path, capsys: p
     args = ["--repo-root", str(root)]
     cli.main(["doc-sync", *args])
     card = root / agent_card.CARD_SUBAGENT
-    card.write_text(card.read_text().replace("Use stack-intel;", "Use it;"))
+    card.write_text(card.read_text().replace("Use stack-intel MCP", "Use it"))
     capsys.readouterr()
     assert cli.main(["doc-check", *args]) == 1
     assert f"{agent_card.CARD_SUBAGENT}:1: stale generated text: {agent_card.CARD_SUBAGENT}" in capsys.readouterr().out

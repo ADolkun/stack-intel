@@ -228,8 +228,9 @@ def test_a_region_in_copilot_instructions_stays_and_agents_md_gets_one_too(
 ) -> None:
     copilot = ".github/copilot-instructions.md"
     repo = repo_with(tmp_path, {copilot: f"# Copilot\n\n{BEGIN}\n{END}\n"})
-    set_up_twice(repo, capsys)
+    out = set_up_twice(repo, capsys)
     assert block_in(repo, copilot) and block_in(repo, "AGENTS.md") and no_import(repo)
+    assert f"{copilot} holds the routing block too, and GitHub Copilot reads both it and AGENTS.md" in out
 
 
 def test_an_unclosed_code_fence_refuses_the_run(
@@ -363,3 +364,33 @@ def test_an_existing_tools_value_is_never_turned_to_cli(
     out = set_up_twice(repo, capsys)
     assert read(repo, CONFIG_REL) == config.replace(old, L.text)
     assert "  updated       .stack-intel/config.toml ([agents] launcher)\n" in out
+
+
+def test_an_import_in_either_claude_file_links_agents_md(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {"AGENTS.md": "# Agents\n", "CLAUDE.md": "# Claude\n", ".claude/CLAUDE.md": "@../AGENTS.md\n"}
+    repo = repo_with(tmp_path, files)
+    set_up_twice(repo, capsys)
+    assert block_in(repo, "AGENTS.md")
+    assert read(repo, "CLAUDE.md") == "# Claude\n" and read(repo, ".claude/CLAUDE.md") == "@../AGENTS.md\n"
+
+
+@pytest.mark.parametrize(
+    ("holder", "files"),
+    [
+        (".claude/rules/stack-intel.md", {}),
+        ("backend/AGENTS.md", {}),
+        ("docs/agents.md", {"CLAUDE.md": "# Claude\n\n@docs/agents.md\n"}),
+    ],
+    ids=["rule", "nested-agents-md", "imported"],
+)
+def test_a_block_claude_code_already_loads_gets_no_new_copy(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], holder: str, files: dict[str, str]
+) -> None:
+    repo = repo_with(tmp_path, {holder: f"# Stack\n\n{BEGIN}\n{END}\n", **files})
+    before = {rel: read(repo, rel) for rel in files}
+    set_up_twice(repo, capsys)
+    assert block_in(repo, holder)
+    assert not (repo / "AGENTS.md").exists() or holder == "AGENTS.md"
+    assert {rel: read(repo, rel) for rel in files} == before

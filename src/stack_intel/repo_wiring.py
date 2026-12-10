@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import io
 import os
+import posixpath
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -155,13 +156,14 @@ def _check_regions(rel: str, text: str) -> None:
         raise Stop(f"{rel}:{first.line}: {first.message}. Fix: {first.fix}, then run init again")
 
 
-def _region_file(setup: Setup) -> str | None:
-    """The agent instruction file that holds the routing block's region, ``AGENTS.md`` first."""
+def _region_files(setup: Setup) -> list[str]:
+    """The agent instruction files that hold the routing block's region, ``AGENTS.md`` first."""
     agents = setup.config.agents if setup.config is not None and setup.config.agents is not None else AgentsConfig()
-    for rel in dict.fromkeys((AGENTS_REL, *agent_files.instruction_files(setup.files.files, agents))):
-        if (text := setup.text(rel)) is not None and _has_region(rel, text):
-            return rel
-    return None
+    return [
+        rel
+        for rel in dict.fromkeys((AGENTS_REL, *agent_files.instruction_scope(setup.root, setup.files, agents)))
+        if (text := setup.text(rel)) is not None and _has_region(rel, text)
+    ]
 
 
 def _unreadable(setup: Setup, rel: str) -> bool:
@@ -191,13 +193,28 @@ def _block_files(setup: Setup) -> list[str]:
     when no ``CLAUDE.md``, ``.claude/CLAUDE.md`` or ``CLAUDE.local.md`` exists, so the block goes into the
     files that exist: ``AGENTS.md`` (created when there is no instruction file), and the Claude file unless it
     already loads ``AGENTS.md``. Two unlinked files each get the block, and ``doc_sync`` keeps them equal."""
-    claude = next((rel for rel in CLAUDE_FILES if _seen(setup, rel)), None)
+    claude = [rel for rel in CLAUDE_FILES if _seen(setup, rel)]
     has_agents = _seen(setup, AGENTS_REL)
-    if claude is None:
+    if has_agents and any(_loads_agents(setup, rel) for rel in claude):
         return [AGENTS_REL]
-    if not has_agents:
-        return [claude]
-    return [AGENTS_REL] if _loads_agents(setup, claude) else [AGENTS_REL, claude]
+    for_claude = [] if _claude_has_block(setup, claude) else claude[:1] or [AGENTS_REL]
+    return list(dict.fromkeys([*([AGENTS_REL] if has_agents else []), *for_claude]))
+
+
+def _claude_has_block(setup: Setup, claude: Sequence[str]) -> bool:
+    """Whether a file Claude Code loads already holds the block: a Claude file, a rule under ``.claude/rules/``,
+    a nested ``CLAUDE.md`` or ``AGENTS.md``, or a file a Claude file imports."""
+    imported = {
+        target
+        for rel in claude
+        if (text := setup.text(rel)) is not None
+        for target in agent_imports.claude_imports(rel, text)
+    }
+    for rel in _region_files(setup):
+        nested = "/" in rel and posixpath.basename(rel) in ("CLAUDE.md", AGENTS_REL) and rel not in CLAUDE_FILES
+        if nested or rel in claude or rel.startswith(f"{agent_files.RULES_DIR}/") or rel in imported:
+            return True
+    return False
 
 
 def _not_seen(setup: Setup, rel: str) -> str:
@@ -247,6 +264,14 @@ def _agents_marked(setup: Setup) -> list[Change]:
             )
         changes.append(Change(rel, new, "routing block"))
     _claude_notes(setup, targets)
+    copilot = ".github/copilot-instructions.md"
+    if any(
+        change.rel == AGENTS_REL and setup.text(AGENTS_REL) is None for change in changes
+    ) and copilot in _region_files(setup):
+        setup.notes.append(
+            f"{copilot} holds the routing block too, and GitHub Copilot reads both it and {AGENTS_REL}; delete "
+            f"the block's markers and lines from {copilot} to have it once."
+        )
     return changes
 
 
@@ -356,9 +381,7 @@ class AgentsPiece:
         return None
 
     def present(self, setup: Setup) -> bool:
-        return _region_file(setup) is not None or any(
-            os.path.lexists(setup.root / rel) for rel in agent_card.CARD_FILES
-        )
+        return bool(_region_files(setup)) or any(os.path.lexists(setup.root / rel) for rel in agent_card.CARD_FILES)
 
     def plan(self, setup: Setup) -> Sequence[Change]:
         return [*_agents_config(setup), *_agents_marked(setup)]
