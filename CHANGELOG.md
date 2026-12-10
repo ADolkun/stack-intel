@@ -4,7 +4,9 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
-## Unreleased
+## 0.3.0rc5 - 2026-12-09
+
+The docs check's false findings on the 44 public repositories measured drop from 68 to 7: this release removes 61 and keeps all 139 true ones, and the 7 left are paths a tool manual's own examples create (a build output), which the check cannot tell from stale ones; [docs check](docs/docs-check.md) gives the `[[docs.ignore]]` entry for them. `doc-impact` on a change of docs and a check after a doc gains a new missing name are faster, a huge generated Python module no longer costs minutes and gigabytes, and `doc_refs` answers a subagent, skill or command name. Three changes can fail a check that passed on 0.3.0rc4: an anchored glob or `{a,b}` brace path whose files git history deleted is `missing`, where a sentence cue, a config example or a rule for the reader's project hid it (`rules/*.md` after `rules/old.md` was deleted); a command after more than 8 directories carried from earlier shell fences that fails from every one of them is `missing`, where it was `not_checked`; and on a VitePress page a link to a heading's old, misread id is `anchor_missing` (`#q-a` for `Q &amp; A`, whose id is `q-amp-a`). A VitePress link the check misread before, to an id VitePress gives a heading or to a `{#id}` attribute of a link, image, code span or emphasis, is now `ok`, so an `[[docs.ignore]]` entry written for it is an `unused ignore entry` finding, to delete. No file moved: the git history cache gains a `defined-*.json` file beside `removed-*.json`, and the first check after the upgrade reads the history again.
 
 ### Changed
 
