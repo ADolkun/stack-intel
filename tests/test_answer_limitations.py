@@ -181,6 +181,15 @@ def test_a_found_route_is_affected_by_everything_that_can_shadow_it() -> None:
     assert queries.relevant_limitations(scope, [include]) == [include]
 
 
+def test_an_oversized_backend_file_reaches_every_answer_about_a_found_route_and_symbols() -> None:
+    row = di_route("list_items", "/items", file=ITEMS_FILE, line=10)
+    # Its routes are not seen, and one of them may shadow `/items`.
+    oversized = {**lim("oversized_code_file", "backend/service_backend/generated.py", 1), "line": None}
+    for answer_type in (queries.ROUTE, queries.DEPENDENCY, queries.SYMBOL):
+        scope = queries.AnswerScope(frozenset({answer_type}), routes=(row,))
+        assert queries.relevant_limitations(scope, [oversized]) == [oversized], answer_type
+
+
 def test_a_route_of_unknown_methods_reaches_every_route_answer() -> None:
     row = di_route("list_items", "/items", file=ITEMS_FILE, line=10)
     methods = lim("unresolved_route_methods", "backend/service_backend/other.py", 8)
@@ -315,7 +324,7 @@ def test_an_expression_too_deep_for_the_parser_leaves_the_place_unread(
     def too_deep(source: str) -> None:
         raise RecursionError("maximum recursion depth exceeded during compilation")
 
-    monkeypatch.setattr(limitation_sites.ast, "parse", too_deep)
+    monkeypatch.setattr(limitation_sites, "parse_python", too_deep)
     write(tmp_path / "app.py", "if FEATURE_X_ENABLED:\n    app.include_router(r)\n")
     assert limitation_sites.read_conditions(tmp_path, [("app.py", 2)]) == {}
 

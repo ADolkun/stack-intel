@@ -36,6 +36,7 @@ from stack_intel.code_paths import (
     SourceFile,
     is_test_path,
     is_under,
+    parse_python,
     read_file_bytes,
     split_source_lines,
 )
@@ -156,7 +157,7 @@ def route_paths(data: bytes) -> Counter[str]:
     if text is None:
         return found
     try:
-        tree = ast.parse(text)
+        tree = parse_python(text)
     except SyntaxError, ValueError, RecursionError:
         return found
     for node in ast.walk(tree):
@@ -191,7 +192,7 @@ def python_definitions(rel: str, data: bytes) -> list[Definition] | None:
     if text is None:
         return None
     try:
-        tree = ast.parse(text, filename=rel)
+        tree = parse_python(text, rel)
     except SyntaxError, ValueError, RecursionError:
         return None
     nodes = {

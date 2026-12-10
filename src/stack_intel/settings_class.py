@@ -28,6 +28,7 @@ from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from stack_intel.code_paths import parse_python
 from stack_intel.doc_regions import Unavailable
 from stack_intel.file_reads import read_regular_file
 from stack_intel.py_sources import bound_name
@@ -228,7 +229,7 @@ class SettingsClasses:
             return self._files[rel]
         try:
             text = read_regular_file(self.root / rel, self.root).decode("utf-8")
-            tree = ast.parse(text)
+            tree = parse_python(text)
         except UnicodeDecodeError as exc:
             raise _Stop("is not UTF-8") from exc
         except (OSError, SyntaxError, ValueError, RecursionError) as exc:

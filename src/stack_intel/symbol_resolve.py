@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import collections
 import contextvars
 import copy
 import fnmatch
@@ -52,17 +53,19 @@ from stack_intel.code_paths import (
     TS_SUFFIXES,
     FileStamp,
     SourceFile,
+    SourceTooLarge,
     cache_key,
     content_digest,
     is_racy,
     is_test_path,
     iter_source_files,
+    parse_python,
     read_bytes_with_digest,
     read_python_source,
     read_python_source_with_digest,
     split_source_lines,
 )
-from stack_intel.code_words import PARALLEL_WORKERS, PYTHON_WORDS, CodeWords, python_tree_facts
+from stack_intel.code_words import PARALLEL_WORKERS, PYTHON_WORDS, CodeWords, oversized, python_tree_facts
 from stack_intel.config import Config, NotConfigured
 from stack_intel.fact_store import NO_STORE, Fact, FactStore
 from stack_intel.problems import Problem, diagnostic, limitation, partition
@@ -310,14 +313,14 @@ def python_signatures(text: str, symbols: Iterable[PySymbol]) -> dict[tuple[int,
     Headers are built here, for the symbols an answer returns, not while indexing: ``ast.unparse``
     costs more than the rest of the index put together. A symbol whose node is not at its
     stored position, or does not define its name (the file changed since indexing), gets no
-    entry. Raises what ``ast.parse`` raises.
+    entry. Raises what ``code_paths.parse_python`` raises.
     """
     wanted: dict[tuple[int, int], set[str]] = {}
     for symbol in symbols:
         wanted.setdefault(symbol.node, set()).add(symbol.name)
     lines = split_source_lines(text)
     found: dict[tuple[int, int], str] = {}
-    for node in ast.walk(ast.parse(text)):
+    for node in ast.walk(parse_python(text)):
         key = (getattr(node, "lineno", 0), getattr(node, "col_offset", 0))
         if key in wanted and key not in found and all(_binds(node, name) for name in wanted[key]):
             found[key] = _python_signature(lines, node)
@@ -333,9 +336,9 @@ def _module_imports(tree: ast.Module) -> dict[str, _Import]:
     backend, and a base class is named at module or class level.
     """
     out: dict[str, _Import] = {}
-    stack: list[ast.stmt] = list(tree.body)
-    while stack:
-        node = stack.pop(0)
+    pending: collections.deque[ast.stmt] = collections.deque(tree.body)
+    while pending:
+        node = pending.popleft()
         if isinstance(node, ast.Import):
             for alias in node.names:
                 # `import a.b` binds `a`; `import a.b as m` binds `m` to a.b.
@@ -347,7 +350,7 @@ def _module_imports(tree: ast.Module) -> dict[str, _Import]:
                     out[alias.asname or alias.name] = _Import(node.level, node.module, alias.name)
         elif isinstance(node, CONTROL_FLOW):
             for inner in control_flow_bodies(node):
-                stack.extend(inner)
+                pending.extend(inner)
     return out
 
 
@@ -420,7 +423,10 @@ def _index_python_file(
         by_name = {name: list(symbols) for name, symbols in stored.symbols}
         return _Indexed(by_name, None, content_hash, dict(stored.imports), stored_words)
     try:
-        tree = ast.parse(text, filename=source.rel)
+        tree = parse_python(text, source.rel)
+    except SourceTooLarge:
+        # A generated module: what it may define is a limitation of the answer, not a failure.
+        return _Indexed({}, oversized(source.rel, STAGE), content_hash, {}, None)
     except PARSE_ERRORS as exc:
         problem = diagnostic("parse_failed", stage=STAGE, step="parse file", file=source.rel, exc=exc)
         return _Indexed({}, problem, content_hash, {}, None)

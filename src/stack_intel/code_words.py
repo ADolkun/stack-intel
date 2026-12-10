@@ -38,7 +38,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
 
 from stack_intel import c_source, native_symbols
-from stack_intel.code_paths import PARSE_ERRORS, bytes_digest
+from stack_intel.code_paths import MAX_PARSE_SIZE, PARSE_ERRORS, SourceTooLarge, bytes_digest, parse_python
 from stack_intel.doc_rules import STAGE
 from stack_intel.fact_store import NO_STORE, Fact, FactStore
 from stack_intel.problems import Problem, diagnostic, failure_message, limitation
@@ -93,16 +93,20 @@ LOCKFILE_NAMES = frozenset(
 BUILTIN_WORDS: frozenset[str] = frozenset(dir(builtins))
 
 _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_DOTTED_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
-_RUST_PATH_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+")
+# The group is a dotted text (a Rust path). A match starts only where a run of word characters
+# does, past its leading digits, and never gives a character back: tried at every position of a
+# run, as the plain pattern is, a long run without a dot (a base64 blob) costs its length squared.
+_DOTTED_RE = re.compile(r"(?<![A-Za-z0-9_])[0-9]*+([A-Za-z_][A-Za-z0-9_]*+(?:\.[A-Za-z_][A-Za-z0-9_]*+)+)")
+_RUST_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[0-9]*+([A-Za-z_][A-Za-z0-9_]*+(?:::[A-Za-z_][A-Za-z0-9_]*+)+)")
 # A bad or unknown coding cookie raises SyntaxError from detect_encoding,
 # LookupError for an unknown codec, UnicodeDecodeError for rejected bytes.
 _DECODE_ERRORS: tuple[type[Exception], ...] = (SyntaxError, LookupError, UnicodeDecodeError)
 # The limitations of a Python file whose words are read leniently: every identifier-shaped word of
 # its text, and none of its definitions (``LenientWords``).
 UNPARSABLE = "unparsable_code_file"
+OVERSIZED = "oversized_code_file"
 UNDECODABLE = "undecodable_code_file"
-LENIENT_KINDS = frozenset({UNPARSABLE, UNDECODABLE})
+LENIENT_KINDS = frozenset({UNPARSABLE, OVERSIZED, UNDECODABLE})
 # Node fields that hold identifiers: Name.id, Attribute.attr, arg.arg,
 # keyword.arg, alias.name/asname, ImportFrom.module, the name of a def, class,
 # except handler, match capture or type parameter, Global/Nonlocal.names, and
@@ -328,13 +332,27 @@ def python_words(rel: str, text: str, *, stage: str = STAGE) -> tuple[CodeWords,
     ``unparsable_code_file`` limitation: the docs check keeps a verdict that
     only such a file's words support from passing (``LenientWords``)."""
     try:
-        tree = ast.parse(text, filename=rel)
+        tree = parse_python(text, rel)
     except PARSE_ERRORS as exc:
         return plain_words(text), [_unparsable(rel, exc, stage)]
     return python_tree_facts(tree), []
 
 
+def oversized(rel: str, stage: str) -> Problem:
+    """The limitation of a Python file over ``code_paths.MAX_PARSE_SIZE``, which is not parsed."""
+    return limitation(
+        OVERSIZED,
+        stage=stage,
+        file=rel,
+        line=None,
+        message=f"is over the {MAX_PARSE_SIZE // (1024 * 1024)} MiB parse limit for Python, so it is not parsed; "
+        "its words are read as plain text and its definitions are not seen, so a name only it holds is not checked",
+    )
+
+
 def _unparsable(rel: str, exc: BaseException, stage: str) -> Problem:
+    if isinstance(exc, SourceTooLarge):
+        return oversized(rel, stage)
     lineno = getattr(exc, "lineno", None)
     return limitation(
         UNPARSABLE,
@@ -415,9 +433,9 @@ def _words_from_bytes(rel: str, data: bytes, stage: str) -> tuple[CodeWords, lis
         return (EMPTY if text is None else plain_words(text)), [problem]
     assert text is not None
     words, problems = python_words(rel, text, stage=stage)
-    if problems:
-        # A coding cookie may name a codec that is not ASCII-compatible (cp037), whose text spells no name.
-        words = union([words, plain_words(data.decode("utf-8", "replace"))])
+    # A coding cookie may name a codec that is not ASCII-compatible (cp037), whose text spells no name.
+    if problems and (as_utf8 := data.decode("utf-8", "replace")) != text:
+        words = union([words, plain_words(as_utf8)])
     return words, problems
 
 
@@ -431,7 +449,11 @@ def union(found: Iterable[CodeWords | PlainWords]) -> CodeWords:
     return CodeWords(frozenset(words), frozenset(dotted))
 
 
-_FAILED: Mapping[str, str] = {UNPARSABLE: "could not be parsed", UNDECODABLE: "could not be decoded"}
+_FAILED: Mapping[str, str] = {
+    UNPARSABLE: "could not be parsed",
+    OVERSIZED: f"is over the {MAX_PARSE_SIZE // (1024 * 1024)} MiB parse limit",
+    UNDECODABLE: "could not be decoded",
+}
 
 
 @dataclass(frozen=True)
@@ -450,7 +472,7 @@ class LenientFile:
 
     @property
     def read_as(self) -> str:
-        return "plain text" if self.kind == UNPARSABLE else "a lossy decode"
+        return "a lossy decode" if self.kind == UNDECODABLE else "plain text"
 
 
 @dataclass(frozen=True)
@@ -735,7 +757,7 @@ def package_bindings_from_bytes(rel: str, data: bytes, *, stage: str = STAGE) ->
         return frozenset(), [problem]
     assert text is not None
     try:
-        tree = ast.parse(text, filename=rel)
+        tree = parse_python(text, rel)
     except PARSE_ERRORS as exc:
         return frozenset(), [_unparsable(rel, exc, stage)]
     return top_level(tree).names, []

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from stack_intel import code_paths, py_sources
+from stack_intel import code_paths, problems, py_sources
 from stack_intel.backend_model import PyModule
 from stack_intel.py_sources import ModuleScope, PySources, module_name_for, resolve_relative, static_names
 
@@ -187,6 +187,20 @@ def test_any_other_per_file_error_is_analysis_failed(tmp_path: Path, monkeypatch
     assert _kinds(sources) == [("analysis_failed", "analyze module", "pkg/a.py")]
     assert "pkg/a.py: could not analyze module (RuntimeError: boom)" == sources.problems[0].message
     assert "pkg.b" in sources.modules
+
+
+def test_a_file_over_the_parse_limit_is_a_route_gap_and_a_syntax_error_a_diagnostic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    big = "X = 1\n" * 100
+    monkeypatch.setattr(code_paths, "MAX_PARSE_SIZE", len(big) - 1)
+    sources = load(tmp_path, {"pkg/__init__.py": "", "pkg/big_pb2.py": big, "pkg/broken.py": "def (:\n"})
+    assert [(p.kind, p.is_diagnostic, p.file) for p in sources.problems] == [
+        ("oversized_code_file", False, "pkg/big_pb2.py"),
+        ("parse_failed", True, "pkg/broken.py"),
+    ]
+    assert problems.may_hide_routes(sources.problems[0].as_dict())
+    assert "pkg.big_pb2" not in sources.modules
 
 
 def test_deep_nesting_is_a_parse_failure_not_a_crash(tmp_path: Path) -> None:

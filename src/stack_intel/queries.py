@@ -133,6 +133,9 @@ _ON_CHAIN: frozenset[str] = frozenset()
 # every answer, so a new or renamed kind cannot make an answer look complete.
 RELEVANT_KINDS: Mapping[str, frozenset[str]] = {
     "unresolved_include": _ALTERING,
+    # A Python file not parsed: the docs check's words, the symbol index's definitions, and the routes
+    # of a backend file, which may shadow a route the analysis found.
+    "oversized_code_file": frozenset({*_ALTERING, SYMBOL}),
     **dict.fromkeys(("unresolved_route_router", "router_include_cycle"), _HIDING),
     **dict.fromkeys(
         (
@@ -896,6 +899,7 @@ BACKEND_ROUTE_GAPS: Mapping[str, frozenset[str]] = {
             "read_failed",
             "decode_failed",
             "parse_failed",
+            "oversized_code_file",
             "analysis_failed",
             "unresolved_app",
             "routes_capture_stale",

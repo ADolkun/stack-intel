@@ -16,7 +16,7 @@ import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, hermetic_git, write
 from mcp_fixtures import LAYOUT, FakeAnalyzers, doc_lookup_report, make_repo, make_runtime, write_config
 
-from stack_intel import cli, doc_queries, ts_bridge, verify
+from stack_intel import cli, code_paths, doc_queries, ts_bridge, verify
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile
 from stack_intel.doc_refs import reference_message
@@ -646,6 +646,19 @@ def test_a_stale_doc_reference_does_not_fail_verify_but_a_lost_file_does(repo: P
     results = outcomes_of(repo)
     assert results["backend-content"].status == "fail"
     assert any("broken.py" in row for row in results["backend-content"].rows)
+
+
+def test_a_python_file_over_the_parse_limit_is_a_limitation_not_a_failure(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    big = "def generated():\n    pass\n" + "X = 1\n" * 2000
+    (repo / "backend" / "service_backend" / "big_pb2.py").write_text(big, encoding="utf-8")
+    (repo / "tools").mkdir()
+    (repo / "tools" / "big_table.py").write_text(big, encoding="utf-8")
+    git(repo, "add", "-A")
+    monkeypatch.setattr(code_paths, "MAX_PARSE_SIZE", len(big) - 1)
+    results = outcomes_of(repo)
+    assert {name: o.status for name, o in results.items() if o.status not in ("pass", "skipped")} == {}
 
 
 def test_a_missing_toolchain_is_a_could_not_run_with_the_fix(

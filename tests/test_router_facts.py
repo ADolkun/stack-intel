@@ -846,14 +846,15 @@ def test_a_module_that_does_not_parse_when_read_is_built_without_the_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root, expected = _cold(tmp_path)
-    real = ast.parse
+    real = router_facts.parse_python
 
-    def failing(text: str, *args: Any, **kwargs: Any) -> Any:
-        if not args and not kwargs and "APIRouter(prefix=PREFIX)" in text:
+    # Only the parse of a module loaded from its stored facts names no file.
+    def failing(text: str, filename: str = "<unknown>") -> ast.Module:
+        if filename == "<unknown>" and "APIRouter(prefix=PREFIX)" in text:
             raise RecursionError("too deep")
-        return real(text, *args, **kwargs)
+        return real(text, filename)
 
-    monkeypatch.setattr(router_facts.ast, "parse", failing)
+    monkeypatch.setattr(router_facts, "parse_python", failing)
     builder = BACKEND.builder(root, fact_store.shared(root))
     sources = builder.sources
     model = builder.build()

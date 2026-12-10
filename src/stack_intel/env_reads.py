@@ -43,6 +43,8 @@ import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
+from stack_intel.code_paths import decode_python, parse_python
+
 PYTHON_SUFFIXES = (".py", ".pyi", ".pyw")
 SCRIPT_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 EMBEDDED_SUFFIXES = (".vue", ".svelte", ".astro")
@@ -168,8 +170,8 @@ def _line_of(data: bytes, position: int) -> int:
 
 def _python(data: bytes) -> EnvReads:
     try:
-        tree = ast.parse(data)
-    except (SyntaxError, ValueError, RecursionError) as exc:
+        tree = parse_python(decode_python(data))
+    except (SyntaxError, ValueError, LookupError, RecursionError) as exc:
         return EnvReads(unseen=((1, f"could not be parsed as Python ({type(exc).__name__})"),))
     return _PythonReads(tree).read()
 

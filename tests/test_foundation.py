@@ -22,6 +22,7 @@ from stack_intel import (
     file_reads,
     problems,
     queries,
+    repo_files,
     result_types,
     route_paths,
     toolchain_pins,
@@ -323,6 +324,55 @@ def test_a_symlinked_parent_directory_cannot_lead_out_of_the_repository(tmp_path
 
 
 @posix_only
+def test_a_root_is_resolved_once_per_block_and_again_in_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(tmp_path / "a" / "x.txt", "a\n")
+    _write(tmp_path / "a" / "secret.txt", "secret\n")
+    _write(tmp_path / "b" / "x.txt", "b\n")
+    (tmp_path / "b" / "leak.txt").symlink_to("../a/secret.txt")
+    root = tmp_path / "root"
+    root.symlink_to("a")
+    real_realpath = os.path.realpath
+    resolved: list[str] = []
+
+    def counting(path: Any, *args: Any, **kwargs: Any) -> str:
+        if Path(path) == root:
+            resolved.append(os.fspath(path))
+        return real_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", counting)
+    with file_reads.one_root_resolution():
+        assert [file_reads.read_regular_file(root / "x.txt", root) for _ in range(3)] == [b"a\n"] * 3
+        with file_reads.one_root_resolution():
+            assert file_reads.read_regular_file(root / "secret.txt", root) == b"secret\n"
+    assert len(resolved) == 1
+    # The next block sees the root's new target, so a link into the old one leads outside it.
+    root.unlink()
+    root.symlink_to("b")
+    with file_reads.one_root_resolution():
+        assert file_reads.read_regular_file(root / "x.txt", root) == b"b\n"
+        with pytest.raises(file_reads.NotRegularFile, match="symlink points outside the repository"):
+            file_reads.read_regular_file(root / "leak.txt", root)
+    assert len(resolved) == 2
+    file_reads.read_regular_file(root / "x.txt", root)
+    file_reads.read_regular_file(root / "x.txt", root)
+    assert len(resolved) == 4
+
+
+def test_one_listing_resolves_each_root_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "repo"
+    _write(root / "x.txt")
+    calls: list[str] = []
+    real_realpath = os.path.realpath
+    monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: calls.append(os.fspath(p)) or real_realpath(p, *a, **k))
+    with repo_files.one_listing():
+        file_reads.read_regular_file(root / "x.txt", root)
+        file_reads.read_regular_file(root / "x.txt", root)
+    assert calls.count(os.fspath(root)) == 1
+
+
+@posix_only
 def test_the_open_itself_never_blocks_on_a_fifo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Past the checks before the open (a path swapped for a FIFO after its
     stat), O_NONBLOCK keeps the open from waiting for a writer."""
@@ -473,6 +523,7 @@ EXPECTED_LIMITATIONS = {
     "history_timeout",
     "history_unreadable",
     "unparsable_code_file",
+    "oversized_code_file",
     "undecodable_code_file",
     "frontend_definitions_unavailable",
     "frontend_pages_unavailable",
