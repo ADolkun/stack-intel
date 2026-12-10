@@ -1551,7 +1551,7 @@ class _Run:
                 *extra_problems,
                 *from_index,
                 *self._not_configured(scope),
-                *self._untracked(file for d in every if d.status == "not_checked" for file in d.untracked),
+                *self._untracked(file for d in every if d.status != "ignored" for file in d.untracked),
             ]
         )
         if not frontend_available:

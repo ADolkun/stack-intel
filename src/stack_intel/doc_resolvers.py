@@ -1988,13 +1988,20 @@ class RouteResolver:
                 self.static_mounts,
             )
         seen = self._with_untracked._route(doc, mention, line, context, bare=bare, external_host=external_host)
-        if seen.status in BROKEN_STATUSES:
+        if (seen.status, seen.detail, seen.target) == (draft.status, draft.detail, draft.target):
             return draft
         untracked = {row.file for row in (*ctx.untracked_routes, *ctx.untracked_unmounted)} | {
             page.file for page in ctx.untracked_pages
         }
         named = {file for where in seen.defined_in if (file := where.rpartition(":")[0]) in untracked} or untracked
-        return draft.set_untracked(named, "serve")
+        if seen.status not in BROKEN_STATUSES:
+            return draft.set_untracked(named, "serve")
+        # Still failing, but not as tracked code alone says: the detail is what the work tree gives.
+        draft.untracked = tuple(sorted(named))
+        read = f"once the untracked {', '.join(draft.untracked)} {'is' if len(draft.untracked) == 1 else 'are'} read"
+        if seen.status == "method_differs" and seen.detail is not None:
+            return draft.set(draft.status, f"served with {seen.detail.removeprefix('served: ')} {read}")
+        return draft.set(draft.status, f"{seen.detail or seen.status.replace('_', ' ')} {read}")
 
     def _route(
         self,
