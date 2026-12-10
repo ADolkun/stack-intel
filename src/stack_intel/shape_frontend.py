@@ -18,7 +18,8 @@ reaches as unreached. The rest go through the route analysis against the backend
 call. Counting calls in tracked files only, a client is written when one matches a route exactly (not only a
 catch-all or path parameters), at least 90% do, and each of the rest fetches a file under ``public_dir``,
 possibly matches, or has no route that the route tools keep unconfirmed because of a gap in the backend
-analysis. One whose calls match nothing is dropped; any other leaves every client out. So does an instance
+analysis. A global ``fetch`` or bare ``axios`` whose calls match nothing is dropped; any other leaves every
+client out. So does an instance
 whose calls match as well without its ``baseURL`` (a proxy that strips it).
 """
 
@@ -93,16 +94,18 @@ _LITERAL_PATH = re.compile(r"""(['"`])((?:/[^'"`$\\\n]*)?)\1""")
 _OTHER_CLIENTS = re.compile(
     r"""(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s*)['"]"""
     r"""(ky|ofetch|got|superagent|wretch|openapi-fetch|@hey-api/[\w./-]+|@angular/common/http|cross-fetch"""
-    r"""|node-fetch|isomorphic-fetch|graphql-request|swr)['"]""",
+    r"""|node-fetch|isomorphic-fetch|undici|graphql-request|swr)['"]""",
     re.MULTILINE,
 )
 # Requests no config expresses: other browser APIs, jQuery, ofetch's global, and a query function whose URL is
 # the query key (TanStack Query's default ``queryFn``).
 _OTHER_CALLS = re.compile(
-    r"\bnew\s+(XMLHttpRequest|EventSource)\b|\b(navigator\s*\.\s*sendBeacon)\s*\("
+    r"\bnew\s+(XMLHttpRequest|EventSource|WebSocket)\b|\b(navigator\s*\.\s*sendBeacon)\s*\("
     r"|(?<![\w$.])((?:\$|jQuery)\s*\.\s*(?:ajax|get|post|getJSON))\s*\(|(?<![\w$.])(\$fetch)\s*\("
     r"|\b(queryFn)\s*:\s*(?:async\s*)?\(?\s*\{\s*queryKey\b"
 )
+_PLAIN_JS = (".js", ".jsx", ".mjs", ".cjs")
+_TEMPLATES = (".html", ".htm", ".jinja", ".jinja2", ".j2", ".hbs", ".ejs", ".njk")
 _COMPONENT_SUFFIXES = (".svelte", ".vue", ".astro")
 _GENERATED_DIRS = frozenset({"generated", "openapi"})
 _REQUESTS = re.compile(r"\bfetch\s*\(|\baxios\b|\brequest\s*\(")
@@ -520,6 +523,24 @@ def _axios_clients(rel: str, text: str, accounted: set[tuple[str, int]]) -> Iter
             yield _Client(f"bare {name}", f"{rel}:{_line(text, bare.start())}", spec)
 
 
+def _outside_script(survey: Survey, rel: str) -> _Client | None:
+    """Script outside the frontend root, whose requests the route analysis never reads: a JavaScript file, or a
+    template with a ``<script>`` element."""
+    if _auxiliary(survey, _dir(rel)) is not None or _TOOL_FILE.search(rel):
+        return None
+    why = "outside the frontend root, so the route analysis does not read its requests"
+    if rel.endswith(_PLAIN_JS):
+        return _Client("JavaScript outside the frontend root", rel, None, why)
+    if rel.endswith(_TEMPLATES):
+        try:
+            text = read_regular_file(survey.root / rel, survey.root).decode("utf-8", errors="replace")
+        except OSError:
+            return None
+        if (pos := text.lower().find("<script")) >= 0:
+            return _Client("<script> in a template outside the frontend root", f"{rel}:{_line(text, pos)}", None, why)
+    return None
+
+
 def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
     """Every client the frontend's non-test source names, the first site of each."""
     root = "" if frontend.root == "." else frontend.root
@@ -532,7 +553,11 @@ def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
 
     for rel in sorted(survey.files.files):
         component = rel.endswith(_COMPONENT_SUFFIXES)
-        if not _under(rel, root) or code_paths.is_test_path(rel):
+        if code_paths.is_test_path(rel):
+            continue
+        if not _under(rel, root):
+            if (outside := _outside_script(survey, rel)) is not None:
+                add(outside)
             continue
         if component:
             what = f"{posixpath.splitext(rel)[1]} components"
@@ -723,6 +748,12 @@ def _clients_row(
             )
         if not tally.calls:
             notes.append(f"{client.what} dropped: the route analysis finds no call of it in tracked files")
+        elif not tally.exact and (spec.module is not None or spec.base_path):
+            return left_out(
+                f"{client.what}: none of its {_calls(tally.calls)} matches a route, and an instance with calls is "
+                "the repository's own API client; dropping it would show the routes it reaches as unreached",
+                *notes,
+            )
         elif not tally.exact:
             under = f" under base_path {spec.base_path}" if spec.base_path else ""
             notes.append(

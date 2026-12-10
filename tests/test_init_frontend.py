@@ -456,6 +456,35 @@ def test_a_call_that_fetches_a_public_file_keeps_the_client(with_toolchain: Path
     assert row.detail == "fetch: 2 calls, 1 match a route, 1 fetch a public file"
 
 
+def test_an_instance_whose_calls_all_fail_leaves_every_client_out(with_toolchain: Path) -> None:
+    health = "".join(f'export const health{n} = () => fetch("/health{n}");\n' for n in range(3))
+    calls = "".join(f'export const r{n} = () => api.get("/r{n}");\n' for n in range(10))
+    api = 'import axios from "axios";\n\nexport const api = axios.create({ baseURL: "/api" });\n\n' + calls
+    routes = "".join(f'\n\n@app.get("/api/v2/r{n}")\ndef r{n}():\n    return []\n' for n in range(10))
+    routes += "".join(f'\n\n@app.get("/health{n}")\ndef health{n}():\n    return {{}}\n' for n in range(3))
+    main = "from fastapi import FastAPI\n\napp = FastAPI()\n" + routes
+    files = {**backend_files(main), **frontend_files(**{"src/health.ts": health, "src/api.ts": api})}
+    reason, _ = left_out_clients(committed_repo(with_toolchain / "repo", files))
+    assert reason.startswith("api = axios.create(…): none of its 10 calls matches a route, and an instance")
+
+
+@pytest.mark.parametrize(
+    ("files", "what"),
+    [
+        ({"app/static/js/app.js": "fetch('/items');\n"}, "JavaScript outside the frontend root (app/static/js/app.js"),
+        (
+            {"app/templates/base.html": "<html>\n<script>fetch('/items')</script>\n"},
+            "<script> in a template outside the frontend root (app/templates/base.html:2",
+        ),
+    ],
+)
+def test_script_outside_the_frontend_root_writes_none(isolated: Path, files: dict[str, str], what: str) -> None:
+    repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH}), **files})
+    reason, notes = left_out_clients(repo)
+    assert reason.startswith("an HTTP client no config expresses is used")
+    assert any(note.startswith(f"candidate: {what}") for note in notes), notes
+
+
 def test_a_client_whose_calls_only_fetch_public_files_is_not_written(with_toolchain: Path) -> None:
     source = 'export const config = () => fetch("/config.json");\n'
     files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source}), "web/public/config.json": "{}\n"}
@@ -485,6 +514,8 @@ def test_a_base_url_that_only_starts_with_a_literal_writes_none(isolated: Path, 
     ("source", "what"),
     [
         ("const x = new XMLHttpRequest();\n", "XMLHttpRequest"),
+        ('const socket = new WebSocket("/ws");\n', "WebSocket"),
+        ('import { fetch } from "undici";\n', "undici"),
         ('const e = new EventSource("/items");\n', "EventSource"),
         ('navigator.sendBeacon("/items");\n', "navigator.sendBeacon"),
         ('$.ajax({ url: "/items" });\n', "$.ajax"),
