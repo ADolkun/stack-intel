@@ -1,0 +1,84 @@
+"""The pieces ``init`` wires besides the config: each one a set of files it creates or merges into.
+
+A piece is on only where the repository proves it applies (``applies`` gives the
+reason it does not). On a first run every applicable piece is planned, minus
+``--skip``; on a later run only those already ``present``, plus ``--add``, so a
+piece someone deleted stays deleted.
+
+A piece plans whole file texts against ``Setup.text``, which holds what the
+pieces before it planned, so two pieces may change one file. ``init`` turns
+the texts into ``doc_sync`` writes, which refuse a target outside the
+repository and a file that changed while it was written.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Protocol
+
+from stack_intel.config import Config
+from stack_intel.file_reads import read_regular_file
+from stack_intel.repo_files import RepoFiles
+
+
+@dataclass(frozen=True)
+class Change:
+    """The whole new text of ``rel``; ``what`` names the change in the summary (``routing block``)."""
+
+    rel: str
+    text: str
+    what: str = ""
+
+
+@dataclass
+class Setup:
+    """The repository as this run leaves it. ``config``: the config the run ends with (the existing one, or the
+    proposal; None when there is neither). ``first_run``: no config set up by ``init`` was there.
+    ``pending``: the texts planned so far, by path."""
+
+    root: Path
+    files: RepoFiles
+    config: Config | None
+    first_run: bool
+    pending: dict[str, Change] = field(default_factory=dict)
+
+    def text(self, rel: str) -> str | None:
+        """What ``rel`` holds once the planned changes are written: the planned text, else the file's own
+        (None when it does not exist or is not UTF-8)."""
+        if rel in self.pending:
+            return self.pending[rel].text
+        try:
+            return read_regular_file(self.root / rel, self.root).decode("utf-8-sig")
+        except OSError, UnicodeDecodeError:
+            return None
+
+
+class Piece(Protocol):
+    name: str
+
+    def applies(self, setup: Setup) -> str | None:
+        """None when the piece applies to this repository; otherwise the reason it does not, printed."""
+        ...
+
+    def present(self, setup: Setup) -> bool:
+        """Whether the repository already has this piece, in any form."""
+        ...
+
+    def plan(self, setup: Setup) -> Sequence[Change]:
+        """The changes that set the piece up or bring it up to date; none when it is current."""
+        ...
+
+    def finish(self, setup: Setup) -> Sequence[str]:
+        """Run after the writes (not on a dry run); the summary lines of what it did."""
+        ...
+
+
+PIECES: tuple[Piece, ...] = ()
+
+
+def set_up_by_init(config: Config) -> bool:
+    """Whether ``config`` records that ``init`` set this repository up, which makes a run a later one.
+    No config does until the launcher is recorded."""
+    return False
