@@ -384,7 +384,7 @@ _MD_SPACE = frozenset(
 )
 
 
-_DELIMITER_RUN = re.compile(r"\*+|~+")
+_DELIMITER_RUN = re.compile(r"\*+|~+|_+")
 
 
 def _md_punct(ch: str) -> bool:
@@ -407,11 +407,12 @@ def _maybe_cjk(ch: str) -> bool:
 
 
 def _emphasis_differs(text: str) -> bool:
-    """Whether a ``*`` or ``~`` run of ``text`` may open or close emphasis in one VitePress and not
-    in the check's parse. VitePress 2's markdown-it-cjk-friendly lets a run beside a CJK character
-    flank on both sides, which changes the reading where punctuation is on one side only, and skips
-    a variation selector before the run; VitePress 1's markdown-it reads a character beyond U+FFFF
-    as two UTF-16 halves, never as punctuation or a symbol."""
+    """Whether a ``*``, ``~`` or ``_`` run of ``text`` may open or close emphasis in one VitePress
+    and not in the check's parse. VitePress 2's markdown-it-cjk-friendly skips a variation selector
+    before any run, and lets a ``*`` or ``~`` run beside a CJK character flank on both sides, which
+    changes the reading where punctuation is on one side only (a ``_`` run flanks as markdown-it's
+    does); VitePress 1's markdown-it reads a character beyond U+FFFF as two UTF-16 halves, never as
+    punctuation or a symbol."""
     for run in _DELIMITER_RUN.finditer(text):
         start, pos = run.span()
         last = text[start - 1] if start else " "
@@ -422,6 +423,8 @@ def _emphasis_differs(text: str) -> bool:
             continue
         if any(ord(ch) > 0xFFFF and _md_punct(ch) for ch in (last, after)):
             return True
+        if run[0][0] == "_":
+            continue
         if (_maybe_cjk(last) or _maybe_cjk(after)) and _md_punct(last) != _md_punct(after):
             return True
     return False

@@ -377,6 +377,11 @@ def test_vitepress_slugs_a_heading_from_the_text_versions_1_and_2_read(heading: 
         ("日本語の**強調**です", "anchor_missing"),
         ("中文标题 **粗体** 后", "anchor_missing"),
         ("_中文。_测试", "anchor_missing"),
+        ("中文_斜体。_文", "anchor_missing"),
+        ("a\ufe0e*.x*", "not_checked"),
+        ("a\ufe0e_.x_", "not_checked"),
+        ("\U00020000*。x*", "not_checked"),
+        ("x_🎉_y", "not_checked"),
         ("Code {x} c", "anchor_missing"),
         ("Garay \U00010d50", "not_checked"),
         ("Done 🎉", "anchor_missing"),
@@ -733,3 +738,16 @@ def test_a_heading_id_either_vitepress_version_gives_is_ok(heading: str, fragmen
     page = f"# Notes\n\n## {heading}\n"
     [(_, status, _)] = _vitepress(tmp_path, f"[x](./notes#{fragment})", **{"docs__guide__notes.md": page})
     assert status == "ok"
+
+
+def test_an_underscore_run_beside_an_emoji_leaves_a_miss_unchecked(tmp_path: Path) -> None:
+    page = "# Notes\n\n## 🚀__init__.py\n"
+    [(_, status, _)] = _vitepress(tmp_path, "[x](./notes#🚀-init-py)", **{"docs__guide__notes.md": page})
+    assert status == "not_checked"
+
+
+@pytest.mark.scaling
+def test_a_long_heading_of_underscore_runs_parses_in_linear_time() -> None:
+    import scaling_check
+
+    scaling_check.assert_scales_linearly(lambda n: "## " + "a_🎉_" * n + "\n", parse_markdown, 5_000)
