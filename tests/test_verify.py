@@ -14,7 +14,17 @@ from typing import Any
 
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, git_init, hermetic_git, write
-from mcp_fixtures import LAYOUT, FakeAnalyzers, doc_lookup_report, make_repo, make_runtime, write_config
+from mcp_fixtures import (
+    LAYOUT,
+    NO_CLIENTS_LAYOUT,
+    FakeAnalyzers,
+    config_toml,
+    doc_lookup_report,
+    make_repo,
+    make_runtime,
+    write_config,
+)
+from no_clients_repo import no_clients_repo, no_clients_runtime
 
 from stack_intel import cli, code_paths, doc_queries, symbol_resolve, ts_bridge, verify
 from stack_intel.analysis_runtime import AnalysisRuntime
@@ -823,6 +833,31 @@ def test_the_route_checks_need_both_sides(tmp_path: Path) -> None:
     outcomes = {o.name: o for o in verify.verify(make_runtime(repo, FakeAnalyzers()), checks)}
     assert outcomes["routes-content"].detail == "the config has no [frontend] table"
     assert outcomes["docs-routes-are-live"].status == "pass"
+
+
+def test_the_route_checks_need_a_client(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo")
+    write_config(repo, config_toml(NO_CLIENTS_LAYOUT))
+    fakes = FakeAnalyzers()
+    outcomes = {o.name: o for o in verify.verify(make_runtime(repo, fakes), verify.CHECKS)}
+    route_checks = [c.name for c in verify.CHECKS if c.needs == verify.BOTH_SIDES]
+    assert {name: (outcomes[name].status, outcomes[name].detail) for name in route_checks} == {
+        name: ("skipped", "the config has no [[frontend.clients]] table") for name in route_checks
+    }
+    assert "scan_frontend" not in fakes.calls
+
+
+def test_a_real_checkout_without_a_client_skips_the_route_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = no_clients_runtime(no_clients_repo(tmp_path, monkeypatch))
+    checks = [c for c in verify.CHECKS if c.needs in (verify.BOTH_SIDES, verify.BACKEND)]
+    outcomes = {o.name: (o.status, o.detail) for o in verify.verify(runtime, checks)}
+    skipped = ("skipped", "the config has no [[frontend.clients]] table")
+    assert {name: outcome for name, outcome in outcomes.items() if outcome == skipped} == {
+        c.name: skipped for c in checks if c.needs == verify.BOTH_SIDES
+    }
+    assert {status for status, _ in outcomes.values()} == {"pass", "skipped"}
 
 
 def test_every_check_skipped_exits_2() -> None:

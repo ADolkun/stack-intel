@@ -27,6 +27,7 @@ dependencies = [
     "annotated-types>=0.7.0",
     "mcp>=2.3.0",
     "markdown-it-py>=4.3.0",
+    "packaging>=26.4",
     "PyYAML>=6.0.4",
     "ty==1.2.0",
 ]

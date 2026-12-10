@@ -762,8 +762,8 @@ def inputs_digest(
         raise InputsUnknown(f"{lost[0]} is listed by git but does not exist")
 
     python_version = interpreter_version(python)
-    parts = {"schema": str(SCHEMA), "app": backend.app, "package": backend.package, "python": python_version}
-    add("schema", str(SCHEMA), "app", backend.app, "package", backend.package)
+    parts = {"schema": str(SCHEMA), "app": backend.app, "package": backend.package or "", "python": python_version}
+    add("schema", str(SCHEMA), "app", backend.app, "package", backend.package or "")
     for name, value in capture.env:
         add("env", name, value)
         parts[f"env:{name}"] = _short_hash(value)

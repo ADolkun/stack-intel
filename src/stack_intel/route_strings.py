@@ -491,7 +491,7 @@ def _is_searched(rel: str) -> bool:
 def search_roots(config: Config) -> list[str]:
     roots = [config.frontend.root] if config.frontend else []
     if config.backend is not None:
-        roots.append(posixpath.join(config.backend.root, config.backend.package.replace(".", "/")))
+        roots.append(config.backend.source_dir)
     return roots
 
 

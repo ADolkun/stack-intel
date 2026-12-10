@@ -517,7 +517,9 @@ def capture_app_routes(
     tree, before = work_tree(app_routes.Recorded())
     lock_before = _lock_id(repo_root, lock)
     arguments = ["--import-root", str(repo_root / backend.root), "--repo-root", str(repo_root)]
-    arguments += ["--package", backend.package, "--app", backend.app, "--routes-only"]
+    if backend.package is not None:
+        arguments += ["--package", backend.package]
+    arguments += ["--app", backend.app, "--routes-only"]
     try:
         result = runner.run_oracle(python, arguments, dict(capture_config.env))
     except runner.OracleRunError as exc:

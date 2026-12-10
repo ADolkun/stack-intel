@@ -27,7 +27,8 @@ from stack_intel.agent_card import (
 from stack_intel.config import ConfigError, parse_config
 
 BACKEND = 'root = "backend"\npackage = "service_backend"\napp = "service_backend.main:app"\n'
-FRONTEND = 'root = "frontend"\ntsconfig = "frontend/tsconfig.json"\n'
+FRONTEND_TABLE = 'root = "frontend"\ntsconfig = "frontend/tsconfig.json"\n'
+FRONTEND = f'{FRONTEND_TABLE}\n[[frontend.clients]]\nkind = "global"\nname = "fetch"\n'
 DOCS = 'scope = ["docs/**/*.md"]\n'
 
 SHAPES = {
@@ -35,6 +36,7 @@ SHAPES = {
     "backend-only": f"[backend]\n{BACKEND}",
     "frontend-only": f"[frontend]\n{FRONTEND}",
     "backend-and-frontend": f"[backend]\n{BACKEND}\n[frontend]\n{FRONTEND}\n[docs]\n{DOCS}",
+    "no-clients": f"[backend]\n{BACKEND}\n[frontend]\n{FRONTEND_TABLE}\n[docs]\n{DOCS}",
 }
 ALL_TOOLS = (
     "route_match",
@@ -172,6 +174,23 @@ def test_a_backend_only_repository_names_python_and_no_route_match() -> None:
     )
     assert "TypeScript" not in block
     assert "plugins for Python;" in block
+
+
+def test_a_frontend_without_clients_gets_no_route_match_anywhere() -> None:
+    cfg = config("no-clients")
+    assert not {"route_match", "route_unmatched"} & set(agent_card.tool_names(cfg))
+    texts = [agent_card.render_routing(cfg), agent_card.render_instructions(cfg)]
+    texts += [agent_card.render_card(cfg, form) for form in ("session", "subagent")]
+    for text in texts:
+        assert "route_match" not in text and "route_unmatched" not in text and "`di_deps`" in text
+        assert "orphan" not in text
+    assert "orphan" in agent_card.render_instructions(FULL)
+    route_row = (
+        "- Which backend handler a frontend call hits, and orphaned routes: "
+        "stack-intel `route_match`, `route_unmatched`.\n"
+    )
+    assert route_row in ROUTING_FULL
+    assert agent_card.render_routing(cfg) == ROUTING_FULL.replace(route_row, "")
 
 
 def test_a_frontend_only_repository_names_typescript_and_no_di() -> None:

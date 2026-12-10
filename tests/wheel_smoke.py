@@ -12,9 +12,11 @@ import asyncio
 import importlib.metadata
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 from importlib import resources
 from pathlib import Path
 
@@ -149,6 +151,34 @@ def check_installed_package() -> None:
         check(path.relative_to(package.parent).as_posix() in packaged_cjs, f"{path} is not in the wheel's RECORD")
 
 
+def canonical(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def check_locked_set() -> None:
+    """Every installed distribution is one the locked extra pins, at a version uv.lock holds for it.
+
+    Compared in this direction, the check needs no marker evaluation."""
+    metadata = importlib.metadata.metadata("stack-intel")
+    check("locked" in (metadata.get_all("Provides-Extra") or []), "the wheel has no locked extra")
+    pinned = {
+        canonical(requirement.split("==", 1)[0].strip())
+        for requirement in metadata.get_all("Requires-Dist") or []
+        if "extra == 'locked'" in requirement
+    }
+    lock = tomllib.loads((CHECKOUT / "uv.lock").read_text(encoding="utf-8"))
+    versions: dict[str, set[str]] = {}
+    for package in lock["package"]:
+        versions.setdefault(canonical(package["name"]), set()).add(package.get("version", ""))
+    for dist in importlib.metadata.distributions():
+        name = canonical(dist.metadata["Name"])
+        if name == "stack-intel":
+            continue
+        check(name in pinned, f"{name} is installed but the locked extra does not pin it")
+        locked = sorted(versions.get(name, set()))
+        check(dist.version in locked, f"{name} {dist.version} is installed, uv.lock holds {locked}")
+
+
 def check_version(env: dict[str, str], cwd: Path) -> None:
     proc = run(env, cwd, "--version")
     check_ok(proc, "stack-intel --version")
@@ -206,6 +236,7 @@ async def check_mcp(env: dict[str, str], repo: Path) -> None:
 
 def main() -> None:
     check_installed_package()
+    check_locked_set()
     with tempfile.TemporaryDirectory(prefix="stack-intel-smoke-") as tmp:
         root = Path(tmp).resolve()
         (root / "config").mkdir()
