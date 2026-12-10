@@ -316,7 +316,7 @@ A route on a conditional mount carries its condition inline, and the limitations
 
 ## `doc_refs`
 
-Takes exactly one of `file`, `route`, `symbol` or `doc`, plus `limit` and `output_format`; none or two of them is an `invalid_argument`. `file` and `doc` are repository-relative paths (an absolute path inside the repository is converted, one outside it is refused, and `doc` must end in `.md`), `route` is `METHOD /path` or `/path`, and `symbol` is a name or a dotted name. The answer comes from the [docs check](docs-check.md)'s own extraction and resolution, so a mention's `status` is the one `doc-check` gives it.
+Takes exactly one of `file`, `route`, `symbol` or `doc`, plus `limit` and `output_format`; none or two of them is an `invalid_argument`. `file` and `doc` are repository-relative paths (an absolute path inside the repository is converted, one outside it is refused, and `doc` must end in `.md`), `route` is `METHOD /path` or `/path`, and `symbol` is a name, a dotted name, or a subagent, skill or command name as an agent file writes it (`code-review`, `frontend:test`, `/deploy`). The answer comes from the [docs check](docs-check.md)'s own extraction and resolution, so a mention's `status` is the one `doc-check` gives it.
 
 | Query | Returns |
 | --- | --- |

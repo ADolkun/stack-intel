@@ -691,6 +691,8 @@ def doc_refs(
             A name also matches the first or last part of a dotted mention,
             and the reply says `ambiguous` when its definitions span more than
             one owner or file; a dotted name matches only that owner's attribute.
+            A subagent, skill or command name ("code-review", "/deploy") finds
+            the file that defines it.
         doc: A Markdown doc ("docs/items.md").
         limit: Max rows per list; default 50, null for every row.
         output_format: "text" (default) or "json".
@@ -710,7 +712,7 @@ def doc_refs(
             reason = f"must be 'METHOD /path' or '/path', with METHOD one of {methods}"
             return respond(presenters.invalid_argument("route", route, (), reason), output_format)
         if symbol is not None and not doc_queries.is_doc_symbol(symbol):
-            reason = "must be a name or a dotted name, such as 'Item' or 'Item.status'"
+            reason = "must be a name, a dotted name or an agent name, such as 'Item', 'Item.status' or 'code-review'"
             return respond(presenters.invalid_argument("symbol", symbol, (), reason), output_format)
         paths: dict[str, str | None] = {"file": None, "doc": None}
         for name in ("file", "doc"):

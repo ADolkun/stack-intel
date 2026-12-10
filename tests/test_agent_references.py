@@ -610,6 +610,31 @@ def test_the_lookup_finds_the_definition_and_the_mention_of_each_resolved_name(t
         assert [(m["file"], m["text"]) for m in by_file.mentions.items] == [("AGENTS.md", ref.text)]
 
 
+def test_the_doc_refs_tool_takes_agent_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from stack_intel import tool_answers
+
+    files = {
+        ".claude/skills/code-review/SKILL.md": SKILL.replace("deploy", "code-review"),
+        ".claude/skills/ship.it/SKILL.md": SKILL.replace("deploy", "ship.it"),
+        ".claude/commands/frontend/test.md": "# Test\n",
+        ".claude/commands/deploy.md": "# Deploy\n",
+    }
+    text = "Run the `code-review` skill, the `ship.it` skill, the `frontend:test` command, then `/deploy`.\n"
+    root = repo(tmp_path, DOCS, {"AGENTS.md": text, **files})
+    monkeypatch.setattr(tool_answers, "runtime", make_runtime(root, FakeAnalyzers(), code_files=[]))
+
+    def answer(**query: str) -> tuple[list[str], list[str]]:
+        body = json.loads(tool_answers.doc_refs(**query, limit=None, output_format="json"))
+        assert "error" not in body, body
+        return [f"{d['file']}:{d['line']}" for d in body["definitions"] or []], [m["text"] for m in body["mentions"]]
+
+    assert answer(symbol="code-review") == ([".claude/skills/code-review/SKILL.md:1"], ["code-review"])
+    assert answer(symbol="ship.it") == ([".claude/skills/ship.it/SKILL.md:1"], ["ship.it"])
+    assert answer(symbol="frontend:test") == ([".claude/commands/frontend/test.md:1"], ["frontend:test"])
+    assert answer(symbol="/deploy") == ([".claude/commands/deploy.md:1"], ["/deploy"])
+    assert answer(file=".claude/skills/ship.it/SKILL.md")[1] == ["ship.it"]
+
+
 def test_a_slash_name_that_is_not_defined_is_no_reference(tmp_path: Path) -> None:
     assert reference_statuses(names_repo(tmp_path, "Run `/deploy`.\n"), "AGENTS.md") == {}
 

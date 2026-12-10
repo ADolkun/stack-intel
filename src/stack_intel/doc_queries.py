@@ -170,7 +170,9 @@ def doc_check(
 
 # ── Docs lookup ──────────────────────────────────────────────────────────
 
-# A symbol query: an identifier or a dotted name (`$` for JavaScript names).
+# A symbol query: an identifier or a dotted name (`$` for JavaScript names), or a
+# subagent, skill or command name as the check reads one in an agent file
+# (`code-review`, `frontend:test`, `/deploy`; `doc_rules.agent_name`).
 _DOC_SYMBOL_RE = re.compile(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*")
 # Route statuses whose `defined_in` is the code the mention names: the path
 # matched a live route (any method), an unmounted one, or a frontend page.
@@ -186,7 +188,9 @@ def parse_doc_route(text: str) -> tuple[str | None, str] | None:
 
 
 def is_doc_symbol(text: str) -> bool:
-    return _DOC_SYMBOL_RE.fullmatch(text) is not None
+    if _DOC_SYMBOL_RE.fullmatch(text) is not None:
+        return True
+    return text == text.strip() and bool(doc_rules.agent_name(text) or doc_rules.slash_command(text))
 
 
 def doc_lookup_needs_frontend(*, file: str | None, symbol: str | None, frontend_root: str) -> bool:
@@ -317,7 +321,8 @@ def _file_mention(ref: Any, path: str, nonlocal_defs: frozenset[tuple[str, str]]
             return False, None
         return any(is_under(_location_file(loc), path) for loc in ref.defined_in), None
     name = doc_rules.last_part(ref.target or "")
-    files = [_location_file(loc) for loc in ref.defined_in if (loc, name) in nonlocal_defs]
+    # An agent name is defined whole: `ship.it` is a skill, not `it` of `ship`.
+    files = [_location_file(loc) for loc in ref.defined_in if {(loc, name), (loc, ref.target)} & nonlocal_defs]
     if not any(is_under(f, path) for f in files):
         return False, None
     return True, any(not is_under(f, path) for f in files)
@@ -486,7 +491,8 @@ def doc_refs_lookup(
             not_analyzed = f"Routes not analyzed: no [backend] table in {config.path}."
     else:
         assert symbol is not None
-        value = symbol
+        # `/deploy` names what the check resolves the span `/deploy` to: the command or skill `deploy`.
+        value = symbol = doc_rules.slash_command(symbol) or symbol
         definitions = _symbol_definitions(report.symbols, symbol, report.package_bindings, report.agent_symbols)
         owners = _definition_owners(definitions)
         locations = frozenset(f"{d['file']}:{d['line']}" for d in definitions or ())
