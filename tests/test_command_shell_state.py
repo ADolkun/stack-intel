@@ -714,6 +714,25 @@ def test_a_doc_checks_its_failures_from_a_bounded_number_of_carried_directories(
     assert {status for _, status in statuses[-20:]} == {"not_checked"}
 
 
+def test_a_report_focused_on_one_line_spends_the_carry_budget_of_the_lines_before_it(tmp_path: Path) -> None:
+    """The budget runs out over the commands before the last one, which the whole report leaves
+    ``not_checked``; a report focused on the last line must give it the same verdict."""
+    from stack_intel.doc_refs import DocIndex
+
+    root = _many_moves(tmp_path, 100)
+    for rel, content in {"Makefile": "build:\n\ttrue\n", "package.json": '{"scripts": {"build": "true"}}'}.items():
+        (root / rel).write_text(content, encoding="utf-8")
+    repo = repo_files_on_disk(root)
+    config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []})
+    whole = build_report(repo, [], [], [], [], True, config)
+    last = whole.docs["README.md"].references[-1]
+    assert (last.text, last.status) == ("npm run gone99", "not_checked")
+    lines = {"README.md": (range(last.line, last.line + 1),)}
+    focused = DocIndex(root).report(repo, [], [], [], [], True, config, only=["README.md"], lines=lines)
+    (held,) = [ref for ref in focused.docs["README.md"].references if ref.kind == "command"]
+    assert held == last
+
+
 @pytest.mark.scaling
 def test_failures_after_many_fences_that_moved_cost_like_failures_after_fences_that_came_back(
     tmp_path: Path,

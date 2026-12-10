@@ -1840,6 +1840,10 @@ class _Run:
             spare = _Spare(_CARRY_CHECKS_PER_LINE * (facts.line_count + len(found)))
             for mention, line, context in found:
                 if not selected(line):
+                    # What a line's verdict may spend depends on the lines before it, so a focused report
+                    # spends what the whole one does.
+                    if mention.carried:
+                        self._spend(doc, mention, line, context, spare)
                     continue
                 draft = self._command(doc, mention, line, context, spare)
                 if draft is not None and draft.status == "missing":
@@ -1847,6 +1851,13 @@ class _Run:
                 if draft is not None:
                     out.append(draft)
         return out
+
+    def _spend(self, doc: str, mention: CommandMention, line: int, context: str, spare: _Spare) -> None:
+        """Spend of ``spare`` what ``_command`` spends on this mention, without resolving it from the
+        directories it was carried to."""
+        draft = self.commands.command(doc, mention, line, context)
+        if draft is not None and draft.status == "missing" and len(mention.carried) <= spare.left:
+            spare.left -= len(mention.carried)
 
     def _command(self, doc: str, mention: CommandMention, line: int, context: str, spare: _Spare) -> Draft | None:
         """A command's verdict; a failure stays one only when the command also fails from every
