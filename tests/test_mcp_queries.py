@@ -949,9 +949,12 @@ def test_doc_lookup_needs_the_frontend_for_symbols_and_frontend_files() -> None:
 @pytest.mark.parametrize(
     ("text", "valid"),
     [("Appointment", True), ("Appointment.status", True), ("$store", True), ("_x", True), ("a b", False)]
-    + [("a.", False), ("1x", False), ("x()", False)],
+    + [("x()", False), ("$-x", False), ("-x", False), ("/", False), ("/a b", False), (" x-y", False), ("x-y ", False)]
+    # A subagent, skill or command name as an agent file names it.
+    + [("code-review", True), ("frontend:test", True), ("ship.it", True), ("/deploy", True), ("/git:commit", True)]
+    + [("1x", True)],
 )
-def test_doc_symbol_queries_are_names_or_dotted_names(text: str, valid: bool) -> None:
+def test_doc_symbol_queries_are_names_dotted_names_or_agent_names(text: str, valid: bool) -> None:
     assert doc_queries.is_doc_symbol(text) is valid
 
 

@@ -170,7 +170,9 @@ def doc_check(
 
 # ── Docs lookup ──────────────────────────────────────────────────────────
 
-# A symbol query: an identifier or a dotted name (`$` for JavaScript names).
+# A symbol query: an identifier or a dotted name (`$` for JavaScript names), or a
+# subagent, skill or command name as the check reads one in an agent file
+# (`code-review`, `frontend:test`, `/deploy`; `doc_rules.agent_name`).
 _DOC_SYMBOL_RE = re.compile(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*")
 # Route statuses whose `defined_in` is the code the mention names: the path
 # matched a live route (any method), an unmounted one, or a frontend page.
@@ -186,7 +188,9 @@ def parse_doc_route(text: str) -> tuple[str | None, str] | None:
 
 
 def is_doc_symbol(text: str) -> bool:
-    return _DOC_SYMBOL_RE.fullmatch(text) is not None
+    if _DOC_SYMBOL_RE.fullmatch(text) is not None:
+        return True
+    return text == text.strip() and bool(doc_rules.agent_name(text) or doc_rules.slash_command(text))
 
 
 def doc_lookup_needs_frontend(*, file: str | None, symbol: str | None, frontend_root: str) -> bool:
@@ -317,7 +321,8 @@ def _file_mention(ref: Any, path: str, nonlocal_defs: frozenset[tuple[str, str]]
             return False, None
         return any(is_under(_location_file(loc), path) for loc in ref.defined_in), None
     name = doc_rules.last_part(ref.target or "")
-    files = [_location_file(loc) for loc in ref.defined_in if (loc, name) in nonlocal_defs]
+    # An agent name is defined whole: `ship.it` is a skill, not `it` of `ship`.
+    files = [_location_file(loc) for loc in ref.defined_in if {(loc, name), (loc, ref.target)} & nonlocal_defs]
     if not any(is_under(f, path) for f in files):
         return False, None
     return True, any(not is_under(f, path) for f in files)
@@ -358,12 +363,16 @@ def _definition_owners(definitions: Iterable[Mapping[str, Any]]) -> list[str]:
 
 
 def _symbol_definitions(
-    symbols: Iterable[Any], query: str, bindings: Mapping[str, frozenset[str]] = doc_rules.NO_BINDINGS
+    symbols: Iterable[Any],
+    query: str,
+    bindings: Mapping[str, frozenset[str]] = doc_rules.NO_BINDINGS,
+    agent_symbols: Iterable[Any] = (),
 ) -> list[dict]:
     """Symbol-table rows for ``query``; a dotted ``Owner.attr`` needs a row
     for ``attr`` whose container and module fit the qualifiers as the check
     resolves them (`doc_rules.qualifiers_match`, with the report's package
-    ``bindings``)."""
+    ``bindings``). A subagent, skill or command of ``agent_symbols`` is a
+    definition when its name is the whole query, as the check resolves it."""
     parts = query.split(".")
     if len(parts) == 1:
         rows = [s for s in symbols if s.name == query]
@@ -376,6 +385,7 @@ def _symbol_definitions(
                 s.container, s.file, parts[:-1], name=s.name, scope=s.scope, bindings=bindings
             )
         ]
+    rows.extend(s for s in agent_symbols if s.name == query)
     rows.sort(key=lambda s: (s.file, s.line, s.name))
     return [
         {
@@ -454,7 +464,9 @@ def doc_refs_lookup(
     config = report.config
     if file is not None:
         value = file
-        nonlocal_defs = frozenset((s.location, s.name) for s in report.symbols if s.scope != "local")
+        nonlocal_defs = frozenset(
+            (s.location, s.name) for s in (*report.symbols, *report.agent_symbols) if s.scope != "local"
+        )
         for ref in refs:
             hit, ambiguous = _file_mention(ref, file, nonlocal_defs)
             if hit:
@@ -479,8 +491,9 @@ def doc_refs_lookup(
             not_analyzed = f"Routes not analyzed: no [backend] table in {config.path}."
     else:
         assert symbol is not None
-        value = symbol
-        definitions = _symbol_definitions(report.symbols, symbol, report.package_bindings)
+        # `/deploy` names what the check resolves the span `/deploy` to: the command or skill `deploy`.
+        value = symbol = doc_rules.slash_command(symbol) or symbol
+        definitions = _symbol_definitions(report.symbols, symbol, report.package_bindings, report.agent_symbols)
         owners = _definition_owners(definitions)
         locations = frozenset(f"{d['file']}:{d['line']}" for d in definitions or ())
         rows = [

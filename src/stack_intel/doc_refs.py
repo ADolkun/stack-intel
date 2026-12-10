@@ -1548,6 +1548,7 @@ class _Run:
             file_references=self._generated_files(),
             region_bodies=self.region_bodies,
             lines=None if self.lines is None else {doc: tuple(self.lines.get(doc, ())) for doc in docs},
+            agent_symbols=self.agent_names().symbol_rows(),
         )
 
     def _sources(self, route_limitations: Sequence[Mapping[str, Any]]) -> doc_generate.Sources:
