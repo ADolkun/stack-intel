@@ -365,54 +365,100 @@ def extra():
     return 1
 """
 
+PLUGIN = {"plugins/extra.py": SIDE_ROUTE}
+
+
+def _main(before: str = "", after: str = "") -> dict[str, str]:
+    return {"main.py": before + MAIN + after}
+
 
 @pytest.mark.parametrize(
-    ("files", "importer"),
+    ("files", "where"),
     [
         # A test-named module inside a package the app imports.
         (
             {"routers/__init__.py": "from routers import ab_test\n", "routers/ab_test.py": SIDE_ROUTE},
-            "routers/__init__.py",
+            "routers/ab_test.py",
         ),
         # A test-named module beside the app.
-        ({"load_test.py": SIDE_ROUTE, "main.py": "import load_test\n" + MAIN}, "main.py"),
+        ({"load_test.py": SIDE_ROUTE, **_main("import load_test\n")}, "load_test.py"),
         # A directory without __init__.py.
-        ({"plugins/extra.py": SIDE_ROUTE, "main.py": "import plugins.extra\n" + MAIN}, "main.py"),
+        ({**PLUGIN, **_main("import plugins.extra\n")}, "plugins/extra.py"),
         # A module named like the standard library.
-        ({"profile.py": SIDE_ROUTE, "main.py": "import profile\n" + MAIN}, "main.py"),
+        ({"profile.py": SIDE_ROUTE, **_main("import profile\n")}, "profile.py"),
         # An import in a function the module calls at import.
         (
-            {
-                "plugins/extra.py": SIDE_ROUTE,
-                "main.py": MAIN + "\n\ndef register():\n    import plugins.extra\n\n\nregister()\n",
-            },
-            "main.py",
+            {**PLUGIN, **_main(after="\n\ndef register():\n    import plugins.extra\n\n\nregister()\n")},
+            "plugins/extra.py",
         ),
         # importlib with a literal name.
-        (
-            {
-                "plugins/extra.py": SIDE_ROUTE,
-                "main.py": "import importlib\n" + MAIN + "\nimportlib.import_module('plugins.extra')\n",
-            },
-            "main.py",
-        ),
+        ({**PLUGIN, **_main("import importlib\n", "\nimportlib.import_module('plugins.extra')\n")}, "plugins/extra.py"),
         # importlib with a name built at run time.
         (
             {
-                "plugins/extra.py": SIDE_ROUTE,
-                "main.py": "import importlib\n"
-                + MAIN
-                + "\nfor name in ['extra']:\n    importlib.import_module(f'plugins.{name}')\n",
+                **PLUGIN,
+                **_main(
+                    "import importlib\n", "\nfor name in ['extra']:\n    importlib.import_module(f'plugins.{name}')\n"
+                ),
             },
-            "main.py",
+            "plugins/extra.py",
+        ),
+        # importlib under another name.
+        (
+            {**PLUGIN, **_main("from importlib import import_module as im\n", "\nim('plugins.extra')\n")},
+            "plugins/extra.py",
+        ),
+        # importlib rebound to a variable.
+        (
+            {**PLUGIN, **_main("import importlib\n", "\nload = importlib.import_module\nload('plugins.extra')\n")},
+            "plugins/extra.py",
+        ),
+        # pkgutil.
+        (
+            {**PLUGIN, **_main("import pkgutil\n", "\npkgutil.resolve_name('plugins.extra:extra')\n")},
+            "plugins/extra.py",
+        ),
+        # exec of the file's text.
+        (
+            {
+                **PLUGIN,
+                **_main(
+                    "from pathlib import Path\n", "\nexec(compile(Path('plugins/extra.py').read_text(), 'x', 'exec'))\n"
+                ),
+            },
+            "plugins/extra.py",
+        ),
+        # A library that imports a dotted name from a string (pydantic's ImportString).
+        (
+            {
+                **PLUGIN,
+                **_main(
+                    "from pydantic import ImportString, TypeAdapter\n",
+                    "\nTypeAdapter(ImportString).validate_python('plugins.extra')\n",
+                ),
+            },
+            "plugins/extra.py",
         ),
     ],
-    ids=["test-in-package", "test-beside-app", "namespace", "stdlib", "in-function", "importlib", "importlib-computed"],
+    ids=[
+        "test-in-package",
+        "test-beside-app",
+        "namespace",
+        "stdlib",
+        "in-function",
+        "importlib",
+        "importlib-computed",
+        "importlib-alias",
+        "importlib-rebound",
+        "pkgutil",
+        "exec",
+        "import-string",
+    ],
 )
-def test_an_unread_module_the_app_imports_leaves_its_routes_unchecked(
-    repo: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str], importer: str
+def test_an_unread_module_that_registers_on_an_analyzed_router_leaves_routes_unchecked(
+    repo: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str], where: str
 ) -> None:
-    """The module adds ``GET /items/extra`` to a shared router by side effect: the app serves it."""
+    """The module adds ``GET /items/extra`` to the analyzed router: however the app imports it, it serves it."""
     write(repo, {**files, "docs/api.md": DOC + "\n`GET /items/extra` is served.\n"})
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "side effect")
@@ -420,26 +466,60 @@ def test_an_unread_module_the_app_imports_leaves_its_routes_unchecked(
     assert cli.main(["doc-check", "--repo-root", str(repo)]) == 0
     out, err = capsys.readouterr()
     assert "route not found" not in out + err
-    assert f"[unread_module_import] {importer}:" in err
+    assert f"[unread_router_change] {where}:" in err
 
 
-def test_unread_modules_nobody_imports_leave_route_checks_on(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    write(
-        repo,
+@pytest.mark.parametrize(
+    "files",
+    [
+        # Unread modules that register nothing, whether or not anything imports them.
         {
-            "plugins/extra.py": SIDE_ROUTE,
-            "load_test.py": SIDE_ROUTE,
-            "profile.py": SIDE_ROUTE,
-            "docs/api.md": DOC + "\n`GET /nope` is not served.\n",
+            "plugins/extra.py": "def helper():\n    return 1\n",
+            "load_test.py": "from fastapi.testclient import TestClient\n\nfrom main import app\n\nTestClient(app).get('/health')\n",
+            "profile.py": "def helper():\n    return 1\n",
+            **_main("import plugins.extra\nimport profile\n"),
         },
-    )
+        # A local directory named like a library the app imports from.
+        {"alembic/env.py": "from main import app\n\nconfig = app.state\n", **_main("from alembic import command\n")},
+        # Tests in a directory without __init__.py.
+        {
+            "tests/test_api.py": "from fastapi.testclient import TestClient\n\nfrom main import app\n\nclient = TestClient(app)\n\n\n"
+            "def test_health():\n    assert client.get('/health').status_code == 200\n"
+        },
+        # An import only type checkers run.
+        {
+            "plugins/extra.py": "class Thing:\n    pass\n",
+            **_main("from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from plugins.extra import Thing\n"),
+        },
+    ],
+    ids=["register-nothing", "library-named-directory", "tests-without-init", "type-checking"],
+)
+def test_unread_modules_that_register_nothing_leave_route_checks_on(
+    repo: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str]
+) -> None:
+    write(repo, {**files, "docs/api.md": DOC + "\n`GET /nope` is not served.\n"})
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "unread")
     capsys.readouterr()
     assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
     out, err = capsys.readouterr()
     assert "route not found: GET /nope" in out
-    assert "unread_module_import" not in out + err
+    assert "unread_router_change" not in out + err
+
+
+def test_a_directory_named_like_a_locked_package_is_not_told_to_add_init(tmp_path: Path) -> None:
+    lock = (
+        'version = 1\nrevision = 3\nrequires-python = ">=3.14"\n\n[[package]]\nname = "my-plugins"\nversion = "1.0"\n'
+    )
+    write(tmp_path, {**FILES, "my_plugins/extra.py": SIDE_ROUTE, "uv.lock": lock})
+    built = build_backend_model(tmp_path, None, "main:app", tmp_path, include_model=COPY, lock="uv.lock")
+    (message,) = [p.message for p in built.limitations if p.kind == "unread_router_change"]
+    assert "named like my_plugins, which the backend's lock installs" in message
+    assert "add an __init__.py" not in message
+    write(tmp_path, {"uv.lock": lock.replace("my-plugins", "other")})
+    rebuilt = build_backend_model(tmp_path, None, "main:app", tmp_path, include_model=COPY, lock="uv.lock")
+    (message,) = [p.message for p in rebuilt.limitations if p.kind == "unread_router_change"]
+    assert "if it is your code, add an __init__.py to it" in message
 
 
 def test_an_import_of_a_name_from_a_loaded_module_raises_nothing(tmp_path: Path) -> None:

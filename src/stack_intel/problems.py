@@ -74,9 +74,10 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "a module that nothing imports when the app is imported changes another module's router; the change is not counted"
     ),
     "unresolved_include": "an include_router child could not be resolved to a router",
-    "unread_module_import": (
-        "the app's imports run a module the analysis found but does not read (a test file, a top-level directory "
-        "without __init__.py, a module named like the standard library); routes it registers are not seen"
+    "unread_router_change": (
+        "a module the analysis found but does not read (a test file, a top-level directory without __init__.py, a "
+        "module named like the standard library) registers on a router or app of the analyzed code; the change is "
+        "not counted"
     ),
     "unresolved_include_prefix": "an include_router prefix= could not be evaluated",
     "unresolved_dependencies": "a dependencies= value or element could not be evaluated to Depends/Security calls",
@@ -224,7 +225,7 @@ BACKEND_ROUTE_GAP_KINDS: frozenset[str] = frozenset(
         "analysis_failed",
         "unresolved_app",
         "unresolved_include",
-        "unread_module_import",
+        "unread_router_change",
         "opaque_router_call",
         "asgi_mount",
         "unsupported_route_registration",

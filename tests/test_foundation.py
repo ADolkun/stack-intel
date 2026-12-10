@@ -510,7 +510,7 @@ EXPECTED_LIMITATIONS = {
     "url_variants_truncated",
     "unresolved_prop_value",
     "unimported_router_change",
-    "unread_module_import",
+    "unread_router_change",
     "unsupported_router_argument",
     "custom_router_class",
     "unresolved_redirect_slashes",

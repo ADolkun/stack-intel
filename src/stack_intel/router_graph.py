@@ -38,7 +38,16 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple
 
-from stack_intel import fact_store, library_capture, library_view, py_escapes, router_bases, router_facts
+from stack_intel import (
+    code_paths,
+    fact_store,
+    library_capture,
+    library_view,
+    py_escapes,
+    router_bases,
+    router_facts,
+    toolchain_pins,
+)
 from stack_intel import include_model as include_models
 from stack_intel.backend_model import (
     NO_INCLUDE_MODEL,
@@ -73,9 +82,17 @@ from stack_intel.backend_model import (
 )
 from stack_intel.code_paths import PARSE_ERRORS
 from stack_intel.dependency_resolver import DependencyResolver
+from stack_intel.file_reads import read_regular_file
 from stack_intel.library_view import LibraryRoute, LibraryView
 from stack_intel.problems import Problem, declared_python_version, diagnostic, limitation, partition
-from stack_intel.py_sources import AttributeRead, ImportRun, PySources, may_import_lazily
+from stack_intel.py_sources import (
+    NAMESPACE_REASON,
+    AttributeRead,
+    ImportRun,
+    PySources,
+    may_import_lazily,
+    resolve_relative,
+)
 from stack_intel.py_values import LocalFound, LocalLookup, ValueEvaluator, lambda_qualname, opaque_decorator
 from stack_intel.router_bases import ModuleAnalysis
 from stack_intel.router_facts import ModuleSummary
@@ -1123,25 +1140,43 @@ class _Builder:
         summary = self._summary(self.sources.modules[module])
         return summary.attribute_reads if summary is not None else self.sources.scope(module).attribute_reads()
 
-    def report_unread_imports(self) -> None:
-        """An import anywhere in an analyzed module (a function body, a branch, ``importlib``) of a module
-        the analysis found but does not read: it may run and register routes on a shared router. A dynamic
-        import whose target cannot be evaluated counts while a module that is not a test is unread."""
-        words = self.sources.unread_words()
-        if not words:
-            return
-        words |= _IMPORT_BY_NAME | _IMPORT_BY_PATH
-        for name, mod in self.sources.modules.items():
-            # A module that spells none of the names cannot import one, and is not parsed for it.
-            if not any(word in mod.text for word in words):
+    def report_unread_changes(self, locked: AbstractSet[str]) -> None:
+        """A module the analysis found but does not read (``PySources.unread_files``) is parsed apart, adds
+        nothing, and is reported when it registers on a router or app of the analyzed modules: whatever
+        imports it (``importlib``, ``exec``, a library that imports by string), the change is not counted."""
+        for name, (file, reason) in self.sources.unread_files.items():
+            text, problem = code_paths.read_python_source(file.path, file.rel, stage=STAGE)
+            if problem is not None or text is None or not _MAY_REGISTER.search(text):
                 continue
-            for line, target, reason in _unread_imports(self.sources, name, mod.tree):
-                self._limit(
-                    "unread_module_import",
-                    mod.rel,
-                    line,
-                    f"{name} imports {target}, {reason}; routes or dependencies it adds are not seen",
-                )
+            try:
+                tree = code_paths.parse_python(text, file.rel)
+            except (*code_paths.PARSE_ERRORS, code_paths.SourceTooLarge):
+                continue
+            for line, dotted in _registrations(tree, name, file.path.name == "__init__.py"):
+                owner = self._read_owner(dotted)
+                if owner is not None:
+                    self._limit(
+                        "unread_router_change",
+                        file.rel,
+                        line,
+                        f"{name} changes {owner}, but {name} is {_unread_reason_text(name, reason, locked)}; "
+                        "if anything imports it (importlib, exec, a library that imports by string), the change "
+                        "is not counted",
+                    )
+
+    def _read_owner(self, dotted: str) -> str | None:
+        """``module:name`` when ``dotted`` names a router, an app or anything unresolved that an analyzed
+        module binds."""
+        parts = dotted.split(".")
+        for depth in range(len(parts) - 1, 0, -1):
+            module = ".".join(parts[:depth])
+            if self.sources.module(module) is None:
+                continue
+            name = parts[depth]
+            if any(res[0] in ("node", "local", "unresolved") for res in self._name(module, name)):
+                return f"{module}:{name}"
+            return None
+        return None
 
     def _unknown_lazy_modules(self, module: str, run: ImportRun) -> None:
         mod = self.sources.module(module)
@@ -3632,44 +3667,86 @@ def _parameter_for(fn: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call, a
 # ── Entry points ─────────────────────────────────────────────────────────
 
 
-# Calls that import a module by name, and calls that load one from a file path, which is never evaluated.
-_IMPORT_BY_NAME = frozenset({"import_module", "__import__", "find_spec", "run_module"})
-_IMPORT_BY_PATH = frozenset(
-    {"spec_from_file_location", "spec_from_loader", "load_source", "run_path", "SourceFileLoader"}
+# How code registers on a router or app: decorators, and calls that add routes, includes or mounts.
+_REGISTERING_DECORATORS = frozenset(
+    {
+        "get",
+        "post",
+        "put",
+        "patch",
+        "delete",
+        "head",
+        "options",
+        "trace",
+        "api_route",
+        "websocket",
+        "route",
+        "websocket_route",
+    }
+)
+_REGISTERING_CALLS = frozenset(
+    {"add_api_route", "add_api_websocket_route", "include_router", "mount", "add_route", "add_websocket_route", "host"}
+)
+_MAY_REGISTER = re.compile(
+    r"@[\w.\s]*\.(?:" + "|".join(sorted(_REGISTERING_DECORATORS)) + r")\b"
+    r"|\.(?:" + "|".join(sorted(_REGISTERING_CALLS)) + r")\s*\("
 )
 
 
-def _unread_imports(sources: PySources, module: str, tree: ast.AST) -> Iterator[tuple[int, str, str]]:
-    """``(line, target, reason)`` of each import in ``tree`` that may run a module ``sources`` does not read."""
+def _unread_reason_text(name: str, reason: str, locked: AbstractSet[str]) -> str:
+    """``reason``, except that a directory named like a package the lock installs is that package's."""
+    top = name.split(".")[0]
+    if reason == NAMESPACE_REASON and toolchain_pins.normalized_name(top) in locked:
+        return (
+            f"a top-level directory without __init__.py named like {top}, which the backend's lock installs "
+            "and Python imports instead"
+        )
+    return reason
+
+
+def _locked_names(repo_root: Path, lock: str | None) -> frozenset[str]:
+    """The normalized names of the packages ``lock`` installs; none when it cannot be read."""
+    if lock is None:
+        return frozenset()
+    try:
+        return frozenset(toolchain_pins.lock_packages(read_regular_file(repo_root / lock, repo_root), lock))
+    except OSError, toolchain_pins.PinError:
+        return frozenset()
+
+
+def _registrations(tree: ast.Module, name: str, is_package: bool) -> Iterator[tuple[int, str]]:
+    """``(line, dotted receiver)`` of each registration in ``tree`` (the unread module ``name``) on a name
+    one of its imports binds: ``@x.get(...)``, ``x.include_router(...)``, ``mod.router.add_api_route(...)``."""
+    bound: dict[str, str] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            targets = [alias.name for alias in node.names]
+            for alias in node.names:
+                bound[alias.asname or alias.name.split(".")[0]] = (
+                    alias.name if alias.asname else alias.name.split(".")[0]
+                )
         elif isinstance(node, ast.ImportFrom):
-            source = sources.resolve_import(module, node.level or 0, node.module)
-            if source is None:
-                continue
-            targets = [source, *(f"{source}.{alias.name}" for alias in node.names if alias.name != "*")]
-        elif isinstance(node, ast.Call):
-            func = node.func
-            called = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
-            if called not in _IMPORT_BY_NAME and called not in _IMPORT_BY_PATH:
-                continue
-            arg = node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg == "name"), None)
-            named = arg.value if called in _IMPORT_BY_NAME and isinstance(arg, ast.Constant) else None
-            if isinstance(named, str) and not named.startswith("."):
-                targets = [named]
-            elif (unread := sources.unread_beyond_tests()) is not None:
-                yield node.lineno, f"a module it names at run time ({unread[0]} is one it could be)", unread[1]
-                continue
-            else:
-                continue
-        else:
-            continue
-        for target in targets:
-            reason = sources.unseen_reason(target) if sources.module(target) is None else None
-            if reason is not None:
-                yield node.lineno, target, reason
-                break
+            source = resolve_relative(name, is_package, node.level or 0, node.module)
+            for alias in node.names:
+                if source is not None and alias.name != "*":
+                    bound[alias.asname or alias.name] = f"{source}.{alias.name}"
+    receivers: list[tuple[int, ast.expr]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            for decorator in node.decorator_list:
+                call = decorator.func if isinstance(decorator, ast.Call) else decorator
+                if isinstance(call, ast.Attribute) and call.attr in _REGISTERING_DECORATORS:
+                    receivers.append((decorator.lineno, call.value))
+        elif (
+            isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _REGISTERING_CALLS
+        ):
+            receivers.append((node.lineno, node.func.value))
+    for line, receiver in receivers:
+        parts: list[str] = []
+        while isinstance(receiver, ast.Attribute):
+            parts.append(receiver.attr)
+            receiver = receiver.value
+        if isinstance(receiver, ast.Name) and receiver.id in bound:
+            yield line, ".".join([bound[receiver.id], *reversed(parts)])
 
 
 class BackendBuilder:
@@ -3814,6 +3891,7 @@ class BackendBuilder:
             include_model=model,
             library=view,
             lazy_modules=declared is None or declared >= _LAZY_IMPORTS_PYTHON,
+            locked=_locked_names(self.repo_root, self.lock) if sources.unread_files else frozenset(),
         )
 
 
@@ -3865,6 +3943,7 @@ def _build(
     include_model: IncludeModel,
     library: LibraryView | None = None,
     lazy_modules: bool = True,
+    locked: AbstractSet[str] = frozenset(),
 ) -> BackendModel:
     builder = _Builder(
         sources,
@@ -3881,8 +3960,8 @@ def _build(
     builder.load_facts()
     app_module, _, app_name = app.partition(":")
     builder.import_order(app_module)
-    builder.report_unread_imports()
     root_results = builder.discover(app_module, app_name.split(".")[0])
+    builder.report_unread_changes(locked)
     edges, escapes = builder.attach()
     builder.report_unmatched_captures()
     roots, rest = builder.nodes_of(root_results)
