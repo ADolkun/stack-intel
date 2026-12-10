@@ -1,0 +1,317 @@
+"""The ``agents`` piece of ``init``: the routing block's markers in ``AGENTS.md``, Claude Code's import of it,
+``[agents]`` in the config, and the block and cards ``doc-sync`` writes after."""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+from fixture_repo import hermetic_git
+from init_repos import scratch_repo, snapshot
+
+from stack_intel import agent_card, launcher, repo_init, repo_wiring, ts_bridge
+from stack_intel.config import CONFIG_REL, parse_config
+from stack_intel.launcher import Launcher
+
+BEGIN, END = "<!-- stack-intel:begin agents -->", "<!-- stack-intel:end agents -->"
+L = Launcher("1.0.0")
+README = {"README.md": "# Shop\n"}
+
+
+@dataclass
+class McpPiece:
+    """A stand-in for the ``mcp`` piece: launched, and present when ``.mcp.json`` exists."""
+
+    name: str = "mcp"
+    launched: bool = True
+
+    def applies(self, setup: repo_wiring.Setup) -> str | None:
+        return None
+
+    def present(self, setup: repo_wiring.Setup) -> bool:
+        return setup.text(".mcp.json") is not None
+
+    def plan(self, setup: repo_wiring.Setup) -> Sequence[repo_wiring.Change]:
+        return () if self.present(setup) else (repo_wiring.Change(".mcp.json", "{}\n"),)
+
+    def finish(self, setup: repo_wiring.Setup) -> Sequence[str]:
+        return ()
+
+
+class Release:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.version = "1.0.0"
+        self.proved: list[str] = []
+        monkeypatch.setattr(launcher, "running_version", lambda: self.version)
+        monkeypatch.setattr(launcher, "release_problem", lambda dist: None)
+        monkeypatch.setattr(launcher, "prove", lambda value: self.proved.append(value.text))
+
+
+@pytest.fixture
+def release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Release:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "cache"))
+    monkeypatch.setattr(repo_init, "_interactive", lambda: False)
+    return Release(monkeypatch)
+
+
+@pytest.fixture
+def with_mcp(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(repo_wiring, "PIECES", (repo_wiring.AgentsPiece(), McpPiece()))
+
+
+def init(repo: Path, *args: str) -> int:
+    return repo_init.main(["--repo-root", str(repo), "--yes", *args])
+
+
+def repo_with(tmp_path: Path, files: dict[str, str] | None = None) -> Path:
+    return scratch_repo(tmp_path / "repo", {**README, **(files or {})})
+
+
+def read(repo: Path, rel: str) -> str:
+    return (repo / rel).read_text(encoding="utf-8")
+
+
+def agents_table(repo: Path) -> tuple[str, str]:
+    agents = parse_config(read(repo, CONFIG_REL)).agents
+    assert agents is not None
+    return agents.launcher, agents.tools
+
+
+def holds_import(repo: Path) -> list[str]:
+    return [str(path.relative_to(repo)) for path in repo.rglob("*.md") if "@AGENTS.md" in path.read_text()]
+
+
+def set_up_twice(repo: Path, capsys: pytest.CaptureFixture[str], *args: str) -> str:
+    """``init``, then ``init`` again: the second run writes nothing. The first run's output."""
+    assert init(repo, *args) == 0
+    out = capsys.readouterr().out
+    after = snapshot(repo)
+    assert init(repo, *args) == 0
+    assert snapshot(repo) == after
+    second = capsys.readouterr()
+    assert "Nothing to write." in second.out
+    assert "stale" not in second.out + second.err
+    return out
+
+
+def test_without_agent_files_both_are_created_and_the_check_is_clean(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    out = set_up_twice(repo, capsys)
+    agents = read(repo, "AGENTS.md")
+    assert agents.startswith(f"# Agent instructions\n\n{BEGIN}\n") and agents.endswith(f"\n{END}\n")
+    assert L.text in agents
+    assert read(repo, "CLAUDE.md") == "@AGENTS.md\n"
+    assert agents_table(repo) == (L.text, "cli")
+    for rel in agent_card.CARD_FILES:
+        assert L.text in read(repo, rel)
+    assert "  created       AGENTS.md (routing block)\n" in out
+    assert "  created       CLAUDE.md (@AGENTS.md)\n" in out
+    assert "  created       .stack-intel/agent-card.md\n  created       .stack-intel/agent-card-subagent.json\n" in out
+    assert "  updated       AGENTS.md (routing block)\n" in out
+    assert "First check: 0 findings" in out and "stale" not in out
+    assert release.proved == [L.text, L.text]
+
+
+def test_markers_are_appended_to_an_agents_md_keeping_its_bytes(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    original = b"\xef\xbb\xbf# Rules\r\n\r\nBe brief.\r\nNo newline at end"
+    (repo / "AGENTS.md").write_bytes(original)
+    set_up_twice(repo, capsys)
+    data = (repo / "AGENTS.md").read_bytes()
+    assert data.startswith(original + b"\r\n\r\n" + BEGIN.encode() + b"\r\n")
+    assert data.endswith(END.encode() + b"\r\n")
+    assert b"\n" not in data.replace(b"\r\n", b""), "every line keeps CRLF"
+    assert L.text.encode() in data
+
+
+def test_a_region_already_in_agents_md_stays_where_it_is(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    head, tail = "# Rules\n\nBefore.\n\n", "\nAfter.\n"
+    repo = repo_with(tmp_path, {"AGENTS.md": f"{head}{BEGIN}\n{END}\n{tail}"})
+    set_up_twice(repo, capsys)
+    agents = read(repo, "AGENTS.md")
+    assert agents.startswith(f"{head}{BEGIN}\n") and agents.endswith(f"{END}\n{tail}")
+    assert agents.count(BEGIN) == 1 and L.text in agents
+    assert read(repo, "CLAUDE.md") == "@AGENTS.md\n"
+
+
+@pytest.mark.parametrize("claude", [None, "# Claude\n"], ids=["no-claude-md", "claude-md"])
+def test_a_region_in_copilot_instructions_gets_no_agents_md_and_no_import(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], claude: str | None
+) -> None:
+    files = {".github/copilot-instructions.md": f"# Copilot\n\n{BEGIN}\n{END}\n"}
+    repo = repo_with(tmp_path, {**files, **({"CLAUDE.md": claude} if claude is not None else {})})
+    out = set_up_twice(repo, capsys)
+    assert not (repo / "AGENTS.md").exists()
+    assert holds_import(repo) == []
+    assert (read(repo, "CLAUDE.md") if claude is not None else None) == claude
+    assert L.text in read(repo, ".github/copilot-instructions.md")
+    assert "The routing block is in .github/copilot-instructions.md, which Claude Code does not read." in out
+
+
+def test_a_claude_md_gets_the_import_and_agents_md_is_created(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {"CLAUDE.md": "# Claude\n\nRun the tests."})
+    out = set_up_twice(repo, capsys)
+    assert read(repo, "CLAUDE.md") == "# Claude\n\nRun the tests.\n\n@AGENTS.md\n"
+    assert BEGIN in read(repo, "AGENTS.md")
+    assert "  updated       CLAUDE.md (@AGENTS.md)\n" in out
+
+
+def test_a_claude_md_that_imports_agents_md_is_left_alone(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    claude = "# Claude\n\nSee @./AGENTS.md for the rest.\n"
+    repo = repo_with(tmp_path, {"CLAUDE.md": claude, "AGENTS.md": "# Agents\n"})
+    set_up_twice(repo, capsys)
+    assert read(repo, "CLAUDE.md") == claude
+    assert BEGIN in read(repo, "AGENTS.md")
+
+
+def test_a_dot_claude_claude_md_imports_from_its_directory(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {".claude/CLAUDE.md": "# Claude\n"})
+    set_up_twice(repo, capsys)
+    assert read(repo, ".claude/CLAUDE.md") == "# Claude\n\n@../AGENTS.md\n"
+    assert not (repo / "CLAUDE.md").exists()
+    assert BEGIN in read(repo, "AGENTS.md")
+
+
+def test_a_claude_local_md_is_untouched_and_claude_md_is_created(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {"CLAUDE.local.md": "# Mine\n"})
+    set_up_twice(repo, capsys)
+    assert read(repo, "CLAUDE.local.md") == "# Mine\n"
+    assert read(repo, "CLAUDE.md") == "@AGENTS.md\n"
+
+
+def test_a_claude_md_symlinked_to_agents_md_needs_no_import(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {"AGENTS.md": "# Agents\n"})
+    os.symlink("AGENTS.md", repo / "CLAUDE.md")
+    set_up_twice(repo, capsys)
+    assert os.readlink(repo / "CLAUDE.md") == "AGENTS.md"
+    assert "@AGENTS.md" not in read(repo, "AGENTS.md")
+    assert BEGIN in read(repo, "AGENTS.md")
+
+
+def test_an_unclosed_code_fence_refuses_the_run(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {"AGENTS.md": "# Agents\n\n```sh\nmake test\n"})
+    before = snapshot(repo)
+    assert init(repo) == 2
+    assert snapshot(repo) == before
+    assert "AGENTS.md: the routing block's markers added at its end would not be a region" in capsys.readouterr().err
+
+
+def test_skip_agents_writes_no_agent_file(release: Release, tmp_path: Path) -> None:
+    repo = repo_with(tmp_path)
+    assert init(repo, "--skip", "agents") == 0
+    assert not (repo / "AGENTS.md").exists() and not (repo / "CLAUDE.md").exists()
+    assert parse_config(read(repo, CONFIG_REL)).agents is None
+    assert not any((repo / rel).exists() for rel in agent_card.CARD_FILES)
+
+
+def test_tools_name_mcp_only_when_the_mcp_piece_is_set_up(
+    release: Release, with_mcp: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    served = repo_with(tmp_path / "served")
+    set_up_twice(served, capsys)
+    assert agents_table(served) == (L.text, "mcp")
+    skipped = repo_with(tmp_path / "skipped")
+    set_up_twice(skipped, capsys, "--skip", "mcp")
+    assert agents_table(skipped) == (L.text, "cli")
+    config = read(skipped, CONFIG_REL)
+    assert init(skipped, "--add", "mcp") == 0
+    assert agents_table(skipped) == (L.text, "mcp")
+    assert read(skipped, CONFIG_REL) == config.replace('tools = "cli"', 'tools = "mcp"')
+
+
+def test_an_existing_config_without_agents_gets_the_table_appended(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = '# mine\n[docs]\nscope = ["README.md"]  # the readme\n'
+    repo = repo_with(tmp_path, {CONFIG_REL: config})
+    set_up_twice(repo, capsys)
+    assert read(repo, CONFIG_REL) == f'{config}\n[agents]\nlauncher = "{L.text}"\ntools = "cli"\n'
+
+
+def test_an_agents_table_without_a_launcher_is_kept_and_the_line_given(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = '[docs]\nscope = ["README.md"]\n\n[agents]\nstrict = true\n'
+    repo = repo_with(tmp_path, {CONFIG_REL: config})
+    out = set_up_twice(repo, capsys)
+    assert read(repo, CONFIG_REL) == config
+    assert f'To run the release init proved, add: launcher = "{L.text}"' in out
+
+
+def test_a_foreign_launcher_is_kept(release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    own = "uv run --with-requirements .stack-intel/requirements.txt stack-intel"
+    config = f'[docs]\nscope = ["README.md"]\n\n[agents]\nlauncher = "{own}"\n'
+    repo = repo_with(tmp_path, {CONFIG_REL: config})
+    out = set_up_twice(repo, capsys)
+    assert read(repo, CONFIG_REL) == config
+    assert release.proved == []
+    assert own in read(repo, "AGENTS.md") and own in read(repo, agent_card.CARD_SESSION)
+    assert "This repository already says how stack-intel runs" in out
+
+
+def test_an_upgrade_moves_the_launcher_and_syncs_the_block_and_cards(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    set_up_twice(repo, capsys)
+    release.version = "1.1.0"
+    new = Launcher("1.1.0").text
+    out = set_up_twice(repo, capsys)
+    assert agents_table(repo) == (new, "cli")
+    assert "  updated       .stack-intel/config.toml ([agents] launcher)\n" in out
+    for rel in ("AGENTS.md", *agent_card.CARD_FILES):
+        text = read(repo, rel)
+        assert new in text and L.text not in text
+    card = json.loads(read(repo, agent_card.CARD_SUBAGENT))
+    assert new in card["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_repository_without_docs_gets_an_agents_only_config(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = scratch_repo(tmp_path / "repo", {"main.py": "print('hi')\n"})
+    set_up_twice(repo, capsys)
+    assert read(repo, CONFIG_REL) == f'[agents]\nlauncher = "{L.text}"\ntools = "cli"\n'
+    assert BEGIN in read(repo, "AGENTS.md")
+
+
+def test_without_a_launcher_the_table_has_none_and_says_so(
+    release: Release, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(launcher, "release_problem", lambda dist: "not a release")
+    repo = repo_with(tmp_path)
+    out = set_up_twice(repo, capsys)
+    assert agents_table(repo) == ("stack-intel", "cli")
+    assert "[agents] in .stack-intel/config.toml has no launcher" in out
+
+
+def test_a_dry_run_writes_no_agent_file(release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = repo_with(tmp_path)
+    before = snapshot(repo)
+    assert repo_init.main(["--repo-root", str(repo), "--dry-run"]) == 0
+    assert snapshot(repo) == before
+    out = capsys.readouterr().out
+    assert "  would create  AGENTS.md (routing block)\n  would create  CLAUDE.md (@AGENTS.md)\n" in out

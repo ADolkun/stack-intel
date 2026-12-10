@@ -83,6 +83,7 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "cache"))
     monkeypatch.setattr(repo_init, "_interactive", lambda: False)
     monkeypatch.setattr(launcher, "running_version", lambda: "1.0.0")
+    monkeypatch.setattr(repo_wiring, "PIECES", ())
     return tmp_path
 
 

@@ -94,6 +94,18 @@ def _imports(rel: str, text: str) -> list[_Import]:
     return found
 
 
+def claude_imports(rel: str, text: str) -> list[str]:
+    """The repository paths the imports in ``text`` (the file ``rel``) name, read as Claude Code reads them:
+    relative to the importing file."""
+    found = []
+    for item in _imports(rel, text):
+        path = import_path(item.token.removeprefix("@"))
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(rel), path)) if path is not None else ".."
+        if target != ".." and not target.startswith("../"):
+            found.append(target)
+    return found
+
+
 class Imports(NamedTuple):
     read: list[str]  # the files whose imports were read
     targets: list[str]  # the Markdown files they import, each a git-visible file
