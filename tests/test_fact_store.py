@@ -1073,7 +1073,8 @@ def test_an_error_while_trimming_turns_the_store_off_and_keeps_the_rows(
 
 
 TRIMMER = """
-import sys
+import sqlite3, sys, time
+from contextlib import closing
 from pathlib import Path
 from stack_intel.fact_store import CodeIdentity, FactStore
 
@@ -1083,6 +1084,22 @@ for i in range(60):
     for j in range(20):
         store.put("x", f"{name}-{i}-{j}", {"pad": "p" * 9_000, "j": j})
     store.flush()
+# Given a file that appears once the other writers are done: a trimmer that gave way to
+# them on every flush has trimmed nothing yet, and each flush trims at most TRIM_STEPS
+# steps, so it flushes on until the database is within the cap's tenth. The file's own
+# size lags behind it until the log is folded in.
+if len(sys.argv) > 4:
+    deadline = time.monotonic() + 120
+    while not Path(sys.argv[4]).exists():
+        assert time.monotonic() < deadline, "the writers never finished"
+        time.sleep(0.01)
+    for i in range(64):
+        with closing(sqlite3.connect(path)) as db:
+            pages, page_size = db.execute("PRAGMA page_count").fetchone()[0], db.execute("PRAGMA page_size").fetchone()[0]
+        if pages * page_size <= cap + cap // 10:
+            break
+        store.put("x", f"{name}-after-{i}", {"pad": "p" * 9_000})
+        store.flush()
 store.close()
 assert (store.resets, store.state) == (0, "unopened"), (store.resets, store.state, store.reason)
 """
@@ -1185,11 +1202,16 @@ def test_writers_and_a_trimming_process_share_the_file_without_long_locks(path: 
     to a hang guard, and the work before them to a fifth of the busy timeout
     in CPU time: the step limits decide that, while a loaded runner can
     deschedule any one step for longer, so its wall time has only the hang
-    guard."""
+    guard. Giving way can leave the trimmer no step at all while the writers
+    run, so the size is checked once they are done and its flushes, each a
+    bounded trim, have brought the file within a tenth of the cap."""
     written(path, {("x", f"row-{i}"): {"pad": "p" * 9_000, "i": i} for i in range(5_500)}, max_bytes=10**12)
     assert used_bytes(path) > 48 * 1024 * KB
+    cap = 20 * 1024 * KB
+    writers_done = path.with_name("writers-done")
+    script = MEASURED + textwrap.dedent(TRIMMER)
     trimmer = subprocess.Popen(
-        [sys.executable, "-c", MEASURED + textwrap.dedent(TRIMMER), str(path), "trim", str(20 * 1024 * KB)],
+        [sys.executable, "-c", script, str(path), "trim", str(cap), str(writers_done)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -1198,10 +1220,11 @@ def test_writers_and_a_trimming_process_share_the_file_without_long_locks(path: 
     for proc in writers:
         _, err = proc.communicate(timeout=120)
         assert proc.returncode == 0, err
+    writers_done.touch()
     out, err = trimmer.communicate(timeout=120)
     assert trimmer.returncode == 0, err
     assert sqlite3.connect(path).execute("PRAGMA quick_check").fetchone() == ("ok",)
-    assert path.stat().st_size < 35 * 1024 * KB
+    assert path.stat().st_size <= cap + cap // 10
     measured = json.loads(out)
     holds, work, work_cpu = measured["holds"], measured["work"], measured["work_cpu"]
     reference = statistics.median(measured["reference"])
