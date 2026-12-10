@@ -9,30 +9,38 @@ with part of its routes missing).
 
 A reading with no routes, or whose own modules import above its package, is not accepted either.
 
-The table is proven only when exactly one app is accepted, every non-test ``FastAPI(...)`` call in the
-repository built that app or an app it serves, nothing mounts the app into another application, and a file
-outside examples, docs, benchmarks, vendored code and submodules runs it by name (a ``uvicorn``,
-``gunicorn``, ``hypercorn``, ``granian`` or ``fastapi run`` command, ``uvicorn.run``, or the
-``[tool.fastapi] entrypoint`` of a ``pyproject.toml``). Anything else, a
-factory nothing binds at module level, a second service, a mock server, an app nothing runs, leaves
-``[backend]`` out with the accepted readings as candidates and every other call listed.
+The table is proven only when all of these hold, else it is left out with the accepted readings as
+candidates and the reason:
+
+- exactly one app is accepted, and every non-test ``FastAPI(...)`` call in the repository built it or an
+  app it serves (a factory nothing binds, a second service, a mock server leave it out);
+- nothing mounts it into another application;
+- it is not under examples, samples, demos, docs, benchmarks, vendored code, scripts, tools, tests or a
+  submodule;
+- a run reference (``app_runs``) names exactly its module and app from its import root, and none names
+  another app of the repository;
+- when the docs in scope name routes, one resolves under it and none is ``route not found``.
 """
 
 from __future__ import annotations
 
 import ast
+import functools
+import io
+import json
 import posixpath
 import re
 import sys
-import tomllib
+import tempfile
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from stack_intel import code_paths, router_bases
+from stack_intel import code_paths, config_text, router_bases
+from stack_intel.app_runs import NOT_RUN_DIRS, RunRef, run_refs
 from stack_intel.backend_model import BackendModel, PyModule
-from stack_intel.config import BackendConfig, Config
-from stack_intel.doc_rules import is_markdown
+from stack_intel.config import BackendConfig, Config, ConfigFile
 from stack_intel.file_reads import read_regular_file
 from stack_intel.problems import declared_python_version
 from stack_intel.py_sources import NAMESPACE_REASON, resolve_relative
@@ -54,16 +62,8 @@ _CALL = re.compile(rb"\bFastAPI\s*\(")
 _STDLIB_NAMES = frozenset(map(normalized_name, (*sys.stdlib_module_names, *sys.builtin_module_names)))
 _OWN_SOURCES = frozenset({"editable", "virtual"})
 _ABOVE_PACKAGE = "relative import above the package"
-# Where a command naming the app is an example, not how the repository runs it.
-_NOT_RUN_DIRS = frozenset({"examples", "example", "docs", "doc", "benchmarks", "benchmark", "vendor", "third_party"})
-_RUN_FILE_NAMES = frozenset({"procfile", "makefile", "justfile", "taskfile", "dockerfile", "containerfile"})
-_RUN_SUFFIXES = (".py", ".sh", ".bash", ".toml", ".yml", ".yaml", ".json", ".ini", ".cfg", ".conf", ".mk", ".env")
-_SERVER = re.compile(r"\b(?:uvicorn|gunicorn|hypercorn|granian|daphne)\b")
-_APP_SPEC = re.compile(r"(?<![\w./-])([A-Za-z_][\w.]*):([A-Za-z_]\w*)\b(?!\()")
-_FASTAPI_CLI = re.compile(r"\bfastapi\W+(?:run|dev)\b(?P<rest>.*)")
-_CLI_PATH = re.compile(r"(?<![\w./-])([\w./-]+\.py)\b")
-_CLI_APP = re.compile(r"--app[ =]+([A-Za-z_]\w*)")
-_UVICORN_RUN = re.compile(r"\buvicorn\.run\(\s*(?:app\s*=\s*)?(?:([A-Za-z_]\w*)\s*[,)]|[\"']([\w.]+):(\w+)[\"'])")
+# An app here is an example, a script or a tool, not the repository's backend.
+_AUXILIARY_DIRS = NOT_RUN_DIRS | {"scripts", "script", "tools", "tool"}
 
 
 @dataclass(frozen=True)
@@ -455,79 +455,94 @@ def _mounted_into(files: _Files, attribute: str) -> str | None:
     return None
 
 
-def _run_files(survey: Survey) -> Iterator[str]:
-    """The git-visible files that may say how the repository runs its app."""
-    submodules = tuple(f"{path}/" for path in survey.files.submodules)
-    for rel in sorted(survey.files.files):
-        parts = rel.split("/")
-        if any(part.lower() in _NOT_RUN_DIRS for part in parts[:-1]) or rel.startswith(submodules):
-            continue
-        if code_paths.is_test_path(rel) or is_markdown(rel):
-            continue
-        name = parts[-1].lower()
-        if name.split(".")[0] in _RUN_FILE_NAMES or name.endswith(_RUN_SUFFIXES) or "compose" in name:
-            yield rel
+def _at_or_above(directory: str, root: str) -> bool:
+    return not directory or root == directory or root.startswith(f"{directory}/")
 
 
-def _module_stem(rel: str) -> str:
-    return rel.removesuffix(".py").removesuffix("/__init__")
+def _root_dir(config: BackendConfig) -> str:
+    return "" if config.root == "." else config.root
 
 
-def _names_file(files: _Files, spec: str, file: str, where: str) -> bool:
-    """Whether ``spec``, a dotted module (``app.main``) or a path (``app/main.py``) written in ``where``,
-    is the module of ``file``: its path ends with ``spec``'s, and no other module under ``where``'s
-    directory does."""
-    tail = spec.removesuffix(".py").removeprefix("./") if spec.endswith(".py") else spec.replace(".", "/")
-    matches = [rel for rel in files.python if (stem := _module_stem(rel)) == tail or stem.endswith(f"/{tail}")]
-    if file not in matches:
+def _runs(ref: RunRef, reading: _Reading) -> bool:
+    """Whether ``ref`` names exactly this reading's module and app, resolved where it runs."""
+    root = _root_dir(reading.config)
+    module, _, attribute = reading.config.app.partition(":")
+    if ref.attribute != attribute:
         return False
-    if len(matches) == 1:
-        return True
-    base = _parent(where)
-    return bool(base) and file.startswith(f"{base}/") and sum(m.startswith(f"{base}/") for m in matches) == 1
+    if ref.path:
+        return ref.spec == reading.file and _at_or_above(_parent(ref.file), root)
+    if ref.spec != module:
+        return False
+    if ref.kind == "code":
+        return not root or ref.file.startswith(f"{root}/")
+    if ref.kind in ("project", "script"):
+        return root in (ref.anchor, posixpath.join(ref.anchor, "src") if ref.anchor else "src")
+    return ref.anchor == root and _at_or_above(_parent(ref.file), root)
 
 
-def _fastapi_entrypoint(text: str, files: _Files, file: str, attribute: str, where: str) -> bool:
-    """Whether a ``pyproject.toml``'s ``[tool.fastapi] entrypoint``, which ``fastapi run`` serves, names it."""
+def _target(ref: RunRef, files: _Files) -> str | None:
+    """The repository file ``ref`` runs, when it is one."""
+    if ref.path:
+        return ref.spec if ref.spec in files.all else None
+    if ref.kind == "code":
+        bases: Iterable[str] = _upward(ref.anchor)
+    elif ref.kind in ("project", "script"):
+        bases = (ref.anchor, posixpath.join(ref.anchor, "src") if ref.anchor else "src")
+    else:
+        bases = (ref.anchor,)
+    for base in bases:
+        path = posixpath.join(base, *ref.spec.split("."))
+        for rel in (f"{path}.py", f"{path}/__init__.py"):
+            if rel in files.all:
+                return rel
+    return None
+
+
+def _not_the_backend(survey: Survey, rel: str) -> str | None:
+    """Why an app in ``rel`` is not taken for the repository's backend: it is an example, a script, a tool,
+    a test or another repository's code."""
+    if code_paths.is_test_path(rel):
+        return "a test file"
+    if any(rel.startswith(f"{path}/") for path in survey.files.submodules):
+        return "in a submodule"
+    for part in rel.split("/")[:-1]:
+        if part.lower() in _AUXILIARY_DIRS:
+            return f"under {part}/"
+    return None
+
+
+def _doc_disagreement(survey: Survey, config: BackendConfig, prefixes: tuple[str, ...]) -> str | None:
+    """Why the docs in scope disagree with ``config``: a route they name that it does not serve, or none of
+    the routes they name resolving under it. None when they name no route or agree."""
+    from stack_intel import doc_check
+    from stack_intel.analysis_runtime import AnalysisRuntime
+    from stack_intel.repo_shape import Proven, empty_config
+
+    docs = next((r.finding.value for r in survey.rows if r.label == "docs" and isinstance(r.finding, Proven)), None)
+    if docs is None:
+        return None
+    out, err = io.StringIO(), io.StringIO()
+    with tempfile.TemporaryDirectory(prefix="stack-intel-init-") as scratch:
+        path = Path(scratch) / "config.toml"
+        docs = replace(docs, route_prefixes=prefixes)
+        path.write_text(config_text.render(replace(empty_config(path), backend=config, docs=docs)), encoding="utf-8")
+        doc_check.check(AnalysisRuntime(survey.root, ConfigFile.locate(survey.root, path), []), out, err, as_json=True)
     try:
-        tool = tomllib.loads(text).get("tool")
-    except tomllib.TOMLDecodeError:
-        return False
-    fastapi = tool.get("fastapi") if isinstance(tool, dict) else None
-    entry = fastapi.get("entrypoint") if isinstance(fastapi, dict) else None
-    if not isinstance(entry, str):
-        return False
-    spec, _, attr = entry.partition(":")
-    return attr == attribute and _names_file(files, spec, file, where)
-
-
-def _run_evidence(survey: Survey, files: _Files, file: str, attribute: str) -> str | None:
-    """``file:line`` of a command or ``uvicorn.run`` that runs ``attribute`` of the module in ``file``."""
-    for rel in _run_files(survey):
-        try:
-            text = read_regular_file(survey.root / rel, survey.root).decode("utf-8", "replace")
-        except OSError:
-            continue
-        if attribute not in text and "fastapi" not in text:
-            continue
-        if posixpath.basename(rel) == "pyproject.toml" and _fastapi_entrypoint(text, files, file, attribute, rel):
-            return f"{rel} [tool.fastapi] entrypoint"
-        for number, line in enumerate(text.splitlines(), 1):
-            found = False
-            if _SERVER.search(line):
-                found = any(
-                    attr == attribute and _names_file(files, spec, file, rel) for spec, attr in _APP_SPEC.findall(line)
-                )
-            if not found and (cli := _FASTAPI_CLI.search(line)):
-                named = _CLI_APP.search(cli["rest"])
-                if (named[1] if named else "app") == attribute:
-                    found = any(_names_file(files, path, file, rel) for path in _CLI_PATH.findall(cli["rest"]))
-            if not found and rel.endswith(".py") and (run := _UVICORN_RUN.search(line)):
-                found = (run[1] == attribute and rel == file) or (
-                    run[3] == attribute and _names_file(files, run[2], file, rel)
-                )
-            if found:
-                return f"{rel}:{number}"
+        report = json.loads(out.getvalue())
+    except ValueError:
+        return "the docs check did not run with it"
+    if not report.get("complete"):
+        return "the docs check is incomplete with it"
+    counts = report.get("reference_counts", {}).get("route", {})
+    if not counts:
+        return None
+    missing = sorted({f["text"] for f in report.get("findings", ()) if f.get("kind") == "route"})
+    paste = "; if this is the right app, paste the candidate"
+    if missing:
+        shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
+        return f"the docs name routes it does not serve: {shown}{paste}"
+    if not counts.get("ok"):
+        return f"no route the docs name resolves under it{paste}"
     return None
 
 
@@ -576,6 +591,42 @@ def _catch_all(model: BackendModel, prefix: str) -> str | None:
 # ── The rows ─────────────────────────────────────────────────────────────
 
 
+@functools.cache
+def _cached_refs(root: Path, files: frozenset[str], submodules: frozenset[str]) -> tuple[RunRef, ...]:
+    return tuple(run_refs(root, files, submodules))
+
+
+def _refs(survey: Survey) -> tuple[RunRef, ...]:
+    return _cached_refs(survey.root, survey.files.files, survey.files.submodules)
+
+
+def _unproven(survey: Survey, files: _Files, reading: _Reading, attribute: str) -> str | None:
+    """Why the one accepted reading is still not proven; None when every check holds."""
+    if (mounted := _mounted_into(files, attribute)) is not None:
+        return f"{mounted} mounts it into another application: {_CAPTURE_HINT}"
+    if (where := _not_the_backend(survey, reading.file)) is not None:
+        return f"{reading.file} is {where}, which init does not take for the repository's backend"
+    refs = _refs(survey)
+    if not any(_runs(ref, reading) for ref in refs):
+        return (
+            f"nothing runs {reading.config.app} from {reading.config.root} by name (a uvicorn, gunicorn or "
+            "fastapi run command in a Dockerfile, Procfile, compose file, Makefile, justfile or package.json, "
+            "uvicorn.run in its code, or a pyproject.toml entry)"
+        )
+    # Any other module of the repository a run reference names is another app, seen or not (a subclass of
+    # FastAPI, a library-built app, a Starlette app wrapping this one).
+    for ref in refs:
+        if ref.kind == "script":
+            continue  # a console script names a function to call, not an app another server runs
+        target = _target(ref, files)
+        if target is not None and (target, ref.attribute) != (reading.file, attribute) and not _runs(ref, reading):
+            return f"{ref.where} runs {ref.spec}:{ref.attribute}, another app"
+    model = reading.model
+    prefix = _applied_prefix(model) if model is not None else None
+    usable = prefix is not None and model is not None and _catch_all(model, prefix) is None
+    return _doc_disagreement(survey, reading.config, (prefix,) if usable and prefix else ())
+
+
 def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | None]:
     # repo_shape lists this detector, so its row types are imported when the detector runs.
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
@@ -600,9 +651,8 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     if others:
         where = "at" if not shown else f"outside {'these apps' if len(shown) > 1 else 'this app'}:"
         notes.append(f"FastAPI( {where} {_sites_text(others)}")
-    attribute = top[0].config.app.partition(":")[2] if len(top) == 1 else ""
-    mounted = _mounted_into(files, attribute) if attribute else None
-    evidence = _run_evidence(survey, files, top[0].file, attribute) if attribute and not mounted else None
+    single = top[0] if len(top) == 1 and not others and not unreadable and not blocked else None
+    attribute = single.config.app.partition(":")[2] if single is not None else ""
     if blocked:
         dirs = sorted({d for r in blocked for d in r.namespace_dirs})
         reason = "; ".join(f"add __init__.py to {d}, then run init again" for d in dirs)
@@ -614,21 +664,15 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
         reason = "a FastAPI( call that is not this app or an app it mounts"
     elif unreadable:
         reason = "a file that calls FastAPI( cannot be read as Python"
-    elif mounted is not None:
-        reason = f"{mounted} mounts it into another application: {_CAPTURE_HINT}"
-    elif evidence is None:
-        reason = (
-            f"nothing in the repository runs {top[0].config.app} by name (a uvicorn, gunicorn or fastapi run "
-            "command, or uvicorn.run, outside examples, docs, benchmarks and vendored code)"
-        )
     else:
-        reason = None
+        reason = _unproven(survey, files, top[0], attribute)
     if reason is not None:
         return Row(LABEL, LeftOut(reason, tuple(r.config for r in shown)), _place_backend, notes=tuple(notes)), None
     proven = top[0]
     config = proven.config
     routes = len(proven.model.routes) if proven.model is not None else 0
     layout = f"package {config.package}" if config.package else "no package"
+    evidence = ", ".join(sorted({ref.where for ref in _refs(survey) if _runs(ref, proven)}))
     detail = (
         f"{config.app} in {config.root} ({proven.file}, {layout}) · {routes} route{'' if routes == 1 else 's'}"
         f" · run by {evidence}"

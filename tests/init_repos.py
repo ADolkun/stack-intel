@@ -143,7 +143,13 @@ def namespace_package(root: Path) -> Path:
 
 
 def lone_main(root: Path) -> Path:
-    return scratch_repo(root, {"main.py": APP + '\n\n@app.get("/")\ndef home():\n    return {}\n' + RUN_HERE})
+    return scratch_repo(
+        root,
+        {
+            "main.py": APP + '\n\n@app.get("/")\ndef home():\n    return {}\n' + RUN_HERE,
+            "Procfile": "web: uvicorn main:app\n",
+        },
+    )
 
 
 def flat_backend(root: Path, *, init_file: bool = True) -> Path:
@@ -151,7 +157,7 @@ def flat_backend(root: Path, *, init_file: bool = True) -> Path:
     files = {
         "main.py": _main("from routers.items import router"),
         "routers/items.py": ITEMS,
-        "start.sh": "#!/bin/sh\nexec uvicorn main:app --host 0.0.0.0\n",
+        "Procfile": "web: uvicorn main:app --host 0.0.0.0\n",
     }
     if init_file:
         files["routers/__init__.py"] = ""
@@ -163,7 +169,7 @@ def factory_backend(root: Path, *, bound: bool = True, **extra: str) -> Path:
     files = {"app/__init__.py": "", "app/factory.py": FACTORY, **extra}
     if bound:
         files["app/main.py"] = "from app.factory import create_app\n\napp = create_app()\n"
-        files["pyproject.toml"] = '[tool.poe.tasks]\nserve = "uvicorn app.main:app"\n'
+        files["Procfile"] = "web: uvicorn app.main:app\n"
     return scratch_repo(root, files)
 
 
