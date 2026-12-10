@@ -7,17 +7,16 @@
 
 # stack-intel
 
-**Coding agents trust your docs and `AGENTS.md`. stack-intel fails CI when they go stale, and answers the code questions grep and LSP can't.**
+**Coding agents trust your docs and `AGENTS.md`. stack-intel checks them against your code on every edit and in CI, and answers the code questions grep and LSP can't.**
 
-[![PyPI](https://img.shields.io/pypi/v/stack-intel?style=flat-square)](https://pypi.org/project/stack-intel/)
-[![Python](https://img.shields.io/pypi/pyversions/stack-intel?style=flat-square)](https://pypi.org/project/stack-intel/)
+[![Version](https://img.shields.io/pypi/v/stack-intel?style=flat-square&label=version)](https://github.com/ADolkun/stack-intel/blob/main/CHANGELOG.md)
 [![CI](https://img.shields.io/github/actions/workflow/status/ADolkun/stack-intel/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/ADolkun/stack-intel/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](https://github.com/ADolkun/stack-intel/blob/main/LICENSE)
 [![Platforms: macOS and Linux](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-lightgrey?style=flat-square)](#requirements)
 [![MCP server](https://img.shields.io/badge/MCP-server-6d6af5?style=flat-square)](https://github.com/ADolkun/stack-intel/blob/main/docs/tools.md)
 [![Releases: Sigstore attested](https://img.shields.io/badge/releases-Sigstore%20attested-2ea44f?style=flat-square)](https://github.com/ADolkun/stack-intel/blob/main/.github/workflows/release.yml)
 
-[Install](#install) · [Quickstart](#quickstart) · [Docs](https://github.com/ADolkun/stack-intel/blob/main/docs/README.md) · [Changelog](https://github.com/ADolkun/stack-intel/blob/main/CHANGELOG.md)
+[Get started](#get-started) · [Built for your agents](#built-for-your-agents) · [Speed](#fast-enough-to-run-on-every-edit) · [Docs](https://github.com/ADolkun/stack-intel/blob/main/docs/README.md) · [Changelog](https://github.com/ADolkun/stack-intel/blob/main/CHANGELOG.md)
 
 </div>
 
@@ -25,13 +24,136 @@
 
 <sub>Real `doc-check` output on a small demo repository, trimmed to the summary and the findings. Every finding ends with its fix; a rename that git remembers is named in it. The command exits 1, so CI fails.</sub>
 
-## The problem
+## Get started
 
-Docs and agent instruction files (`AGENTS.md`, `CLAUDE.md`, Copilot instructions, skills) say what the code is and how to run it. When a file, route, function or script is renamed, they keep naming the old one, and an agent follows them as fact: it opens a path that is gone, runs a script that no longer exists, or trusts a rule about code that moved. Nothing fails until someone, or something, acts on the stale line.
+All you need is [uv](https://docs.astral.sh/uv/). From the root of a git repository:
 
-## What it catches and answers
+```sh
+uvx stack-intel@latest init --dry-run   # preview what it writes, and the first findings
+uvx stack-intel@latest init             # set it up
+```
 
-**Docs and agent files against the code.** `stack-intel doc-check` fails when a doc, `AGENTS.md`, `CLAUDE.md`, a Copilot instruction file or a skill names something the code no longer has: a link or anchor, a repository path, a backend route, a code symbol, a `package.json` script, make target or mise task. Every finding ends with its fix. `doc-impact` lists the references a change touches, `doc-sync` writes the generated parts of the docs and agent files, and recipes run the checks from a git hook, CI and Claude Code hooks.
+`init` reads your repository and sets up everything that applies:
+
+- **Config.** It finds your FastAPI app, your TypeScript frontend and how it calls the API, and your docs and agent files, and writes `.stack-intel/config.toml`. Anything it cannot prove, it leaves out and tells you.
+- **Your agents.** A routing block in `AGENTS.md` (and the `@AGENTS.md` import in `CLAUDE.md`), cards for subagents, the MCP server and the Claude Code hooks. [More below](#built-for-your-agents).
+- **Your team.** Git hooks through lefthook, and a GitHub Actions job.
+
+Then it runs the first `doc-check` and prints each finding with its fix. Fix them, commit, and run `lefthook install` once per clone. Claude Code asks you to approve the MCP server the first time.
+
+- **Agents and scripts:** add `--yes` to skip every question.
+- **Leave pieces out:** `--skip mcp,hooks,git-hooks,ci,agents`.
+- **Upgrade:** run `uvx stack-intel@latest init` again. Every line it writes runs the release that wrote it, so CI never changes under you.
+- **Edit by hand:** every key of `.stack-intel/config.toml` is in [Configuration](https://github.com/ADolkun/stack-intel/blob/main/docs/configuration.md).
+
+Rather have your agent do it? Give it this line:
+
+```text
+Run uvx stack-intel@latest init --yes in this repository, then fix what it reports.
+```
+
+Want a `stack-intel` command on your `PATH`? `uv tool install stack-intel`, or `mise use -g pypi:stack-intel`, works too.
+
+## Fast enough to run on every edit
+
+The checks run as an agent edits, as you commit and as you push, so they have to be quick. Warm, on an Apple M4 laptop, in milliseconds:
+
+| What | ms |
+| --- | --- |
+| A subagent gets the tool card (SubagentStart) | **< 10** |
+| Session start hook | **80** |
+| Hook after an agent edits a file (PostToolUse) | **60** non-doc file · **100** code file · **230** a doc |
+| Hook at the end of an agent's turn (Stop) | **80** nothing changed · **250** after a doc edit |
+| Git pre-commit (`doc-impact --staged`) | **110** nothing relevant staged · **380** a doc staged |
+| Git pre-push (`doc-check`) | **440** |
+| MCP answer, warm server | **20** guards of a route · **30** route a call hits · **30** where a name is defined · **60** docs report |
+| Full `doc-check`, warm | **580** this repository (17 docs) · **746** a 1,746-file FastAPI and React app (62 docs, 2,661 references) |
+
+The first run on a machine builds a cache and takes a few seconds. After that, a run re-reads only the files that changed.
+
+## Built for your agents
+
+An agent only uses a tool it knows about, and only trusts a doc that is true. So `init` puts stack-intel in front of your agents in four places, and `doc-check` keeps each of them current as the code changes.
+
+### A routing block in `AGENTS.md`
+
+A short block, read at the start of every session, that says which tool answers which question. This is the real one for a repository with a FastAPI backend, a TypeScript frontend and docs, with its two lines about LSP shortened to `…`:
+
+```markdown
+<!-- stack-intel:begin agents -->
+
+## Which tool answers what
+
+- Which backend handler a frontend call hits, and orphaned routes: stack-intel `route_match`, `route_unmatched`.
+- Which guards a route has, and which routes a dependency guards: stack-intel `di_deps`, `di_reverse`.
+- Whether docs and agent files still match the code: `stack-intel doc-check`.
+- What a change touches in docs and agent files: `stack-intel doc-impact`.
+- …
+- A known identifier or literal: `rg` with a path.
+
+<!-- stack-intel:end agents -->
+```
+
+It only lists what your repository can use: a docs-only repository gets no route lines. It points to LSP where LSP is better. Edit it by hand and `doc-check` reports it as stale.
+
+### Cards for subagents
+
+Claude Code's Explore and Plan subagents start without `CLAUDE.md` and `AGENTS.md`. A hook hands them a card of 500 characters or fewer:
+
+```text
+Use stack-intel:
+- Frontend call to handler, orphan routes: `route_match`, `route_unmatched`.
+- Route guards, routes a guard covers: `di_deps`, `di_reverse`.
+- Docs and agent files vs code: `stack-intel doc-check`.
+- Docs a change touches: `stack-intel doc-impact`.
+- Definitions, references, callers (Python or TypeScript): `symbol_resolve`, `symbol_refs`.
+- Else: LSP (other languages, installed packages); known names or strings: `rg`.
+```
+
+### An MCP server
+
+The questions grep and LSP can't answer, as tools. Results are compact, say when they are truncated, and caches refresh themselves when files change.
+
+| Tool | It answers |
+| --- | --- |
+| `route_match`, `route_unmatched` | Which backend handler a frontend call hits, and the other way round. Routes nobody calls, and calls that match no route. |
+| `di_deps`, `di_reverse` | Which FastAPI dependencies guard a route, and which routes a dependency reaches. |
+| `jsx_usage` | Where a React component is rendered. |
+| `symbol_resolve`, `symbol_refs` | Which definition a same-name Python or TypeScript symbol means, where a name is used and who calls it. |
+| `doc_refs` | Which docs mention a file, route or symbol, and whether each mention still holds. |
+| `status`, `refresh` | Whether the analysis is complete and fresh, and a reset for troubleshooting. |
+
+Every tool is in [Tools](https://github.com/ADolkun/stack-intel/blob/main/docs/tools.md).
+
+### Claude Code hooks
+
+The agent's edits are checked on the same turn, so a stale doc is fixed before the work is committed:
+
+| Hook | When | What the agent sees |
+| --- | --- | --- |
+| SubagentStart | An Explore or Plan subagent starts | The card above. |
+| PostToolUse | After a `Write` or `Edit` | The doc references that edit broke, each with its fix. At most 5, each reported once. |
+| Stop | At the end of a turn | If the session broke a reference, the turn goes back with the findings, never twice for the same ones. |
+| SessionStart | A session begins | Nothing. It notes where the session started. |
+
+They are built to stay out of the way:
+
+- **Silent when clean.** Nothing printed means nothing broke.
+- **Only the session's own changes count.** Breakage that was already in your work tree is never blamed on the agent.
+- **They never fail a session.** A hook that errors or runs out of time exits quietly and prints nothing. Each has a limit of 8 seconds or less, and the typical run is [far under it](#fast-enough-to-run-on-every-edit).
+- **Easy to remove.** Delete a hook's entry from `.claude/settings.json`.
+
+### GitHub Copilot
+
+Copilot gets the routing block (it reads `AGENTS.md`), the MCP server (Copilot CLI reads `.mcp.json`), and the same git hooks and CI job. `doc-check` also checks `.github/copilot-instructions.md`, `.github/instructions/` and `.github/agents/` against the code. The edit-time hooks are for Claude Code only.
+
+The details of each piece are in [Agents](https://github.com/ADolkun/stack-intel/blob/main/docs/agents.md).
+
+## What it checks
+
+Docs and agent instruction files (`AGENTS.md`, `CLAUDE.md`, Copilot instructions, skills) say what the code is and how to run it. When a file, route, function or script is renamed, they keep naming the old one, and an agent follows them as fact: it opens a path that is gone, runs a script that no longer exists, or trusts a rule about code that moved.
+
+**Docs and agent files against the code.** `stack-intel doc-check` fails when a doc, `AGENTS.md`, `CLAUDE.md`, a Copilot instruction file or a skill names something the code no longer has: a link or anchor, a repository path, a backend route, a code symbol, a `package.json` script, make target or mise task. Every finding ends with its fix. `doc-impact` lists the references a change touches, and `doc-sync` writes the generated parts of the docs and agent files.
 
 **Code questions for agents.** It answers what general code search cannot:
 
@@ -87,102 +209,6 @@ It does not replace these tools. It checks what they do not.
 | Which backend handler does a frontend call hit? | No | Text matches | No | Yes |
 | Where is a symbol used, and which of two same-name definitions is it? | No | Text matches | Yes, exact references | Yes, for Python and TypeScript |
 | Which docs describe a file, route or symbol? | No | Text matches | No | Yes |
-
-## Install
-
-The package is `stack-intel` on PyPI. To try it, or to use it across repositories:
-
-```sh
-uvx stack-intel@latest --help            # one run, nothing installed
-uv tool install stack-intel              # the stack-intel command, on PATH
-mise use -g pypi:stack-intel             # the stack-intel command, managed by mise
-```
-
-A repository that uses it pins one version in `.stack-intel/requirements.txt`, and every caller (you, an MCP client, CI, a git hook) runs it through the same launcher, so all of them run the same release. The quickstart sets this up. Pinning in `mise.toml` instead, pinning a commit that is not released, the MCP server's environment and the other details are in [Install](https://github.com/ADolkun/stack-intel/blob/main/docs/install.md).
-
-## Quickstart
-
-From the root of a git repository. Pin the latest release, and make `stack-intel` in this shell run the pinned one (a repository that will use the Claude Code hooks pins in a uv project instead; see [Getting started](https://github.com/ADolkun/stack-intel/blob/main/docs/getting-started.md#1-pin-the-version)):
-
-```sh
-mkdir -p .stack-intel && v=$(uvx stack-intel@latest --version) &&
-  echo "stack-intel==${v#stack-intel }" > .stack-intel/requirements.txt
-alias stack-intel='uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel'
-```
-
-Write `.stack-intel/config.toml` for your repository's shape. A FastAPI backend in `backend/` and a TypeScript frontend in `frontend/` that calls it through an axios instance:
-
-```toml
-[backend]
-root = "backend"                       # import root: the directory holding the package
-package = "app"
-app = "app.main:app"
-lock = "backend/uv.lock"
-
-[frontend]
-root = "frontend"
-tsconfig = "frontend/tsconfig.app.json"
-
-[[frontend.clients]]
-kind = "instance"                      # api.get(url), api.post(url, …), …
-module = "frontend/src/lib/api.ts"
-export = "api"
-base_path = "/api"
-
-[docs]
-scope = ["README.md", "docs/**/*.md"]
-route_prefixes = ["/api"]
-```
-
-Leave out `[frontend]` for a backend-only service, and keep only `[docs]` for a docs-only repository. Every key, the other API client kinds and the other shapes are in [Configuration](https://github.com/ADolkun/stack-intel/blob/main/docs/configuration.md).
-
-Check the config, then the docs:
-
-```sh
-stack-intel config-check
-stack-intel doc-check
-```
-
-`doc-check` prints one `path:line: message. Fix: …` line per finding; what each command prints and its exit codes are in [Commands](https://github.com/ADolkun/stack-intel/blob/main/docs/commands.md). The first run with `[frontend]` installs the TypeScript the analysis needs, once per machine.
-
-[Getting started](https://github.com/ADolkun/stack-intel/blob/main/docs/getting-started.md) continues from here: fixing findings, the generated agents block, the pre-commit hook, CI, the Claude Code hooks and upgrades.
-
-## Using it with coding agents
-
-Everything beyond `doc-check` is opt-in:
-
-- **MCP server.** Gives an agent the code questions above as tools: `di_deps`, `di_reverse`, `route_match`, `route_unmatched`, `jsx_usage`, `symbol_resolve`, `symbol_refs`, `doc_refs`, `status` and `refresh`. See [Tools](https://github.com/ADolkun/stack-intel/blob/main/docs/tools.md).
-- **A routing block in `AGENTS.md`.** `doc-sync` writes a short block that tells an agent which tool answers which question, and `doc-check` fails when it goes stale.
-- **Claude Code hooks.** Report a doc reference an edit broke on the same turn. See [Agents](https://github.com/ADolkun/stack-intel/blob/main/docs/agents.md).
-
-To have your agent set it up, give it this line:
-
-```text
-Set up stack-intel in this repository following https://github.com/ADolkun/stack-intel/blob/main/docs/getting-started.md
-```
-
-<details>
-<summary>The MCP client entry for <code>.mcp.json</code></summary>
-
-```json
-{
-  "mcpServers": {
-    "stack-intel": {
-      "command": "git",
-      "args": [
-        "-c",
-        "alias.stack-intel-mcp=!exec uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel mcp",
-        "stack-intel-mcp"
-      ]
-    }
-  }
-}
-```
-
-The git alias starts the server from the top level of the work tree, wherever the client was started. Claude Code starts it once you approve it; see the [MCP client entry](https://github.com/ADolkun/stack-intel/blob/main/docs/install.md#install-and-launch).
-
-</details>
-
 ## Supported repositories
 
 | Shape | Config tables | What it gets |
@@ -197,9 +223,9 @@ The backend analysis reads the app from source. An app that a factory or an inst
 ## Requirements
 
 - **macOS or Linux.** Windows is not supported.
-- **Python 3.14 or 3.15** and [uv](https://docs.astral.sh/uv/). The backend analysis needs an interpreter at least as new as the backend's: launch with `--python 3.15` for a backend on 3.15.
+- **[uv](https://docs.astral.sh/uv/).** It runs stack-intel and fetches the Python it needs.
 - **git** on `PATH`: only files git sees (tracked, or untracked and not ignored) count, so a local run gives CI's verdict.
-- **Node.js 18 or newer, or Bun 1.4.5 or newer**, and **TypeScript 7.1 or newer** for the frontend analysis only. TypeScript is installed on first use, with npm or bun, into a cache shared by every checkout. A config without `[frontend]` never needs either.
+- **Node.js 18 or newer, or Bun 1.4.5 or newer**, and **TypeScript 7.1 or newer**, for the frontend analysis only. TypeScript is installed on first use into a cache shared by every checkout. A repository without a frontend never needs either.
 
 The details, and what keeps working without a JavaScript runtime or TypeScript: [Requirements](https://github.com/ADolkun/stack-intel/blob/main/docs/install.md#requirements).
 
@@ -210,7 +236,7 @@ The full reference lives in [`docs/`](https://github.com/ADolkun/stack-intel/blo
 | Page | Covers |
 | --- | --- |
 | [Getting started](https://github.com/ADolkun/stack-intel/blob/main/docs/getting-started.md) | Adopting stack-intel in a repository, step by step, for each shape |
-| [Install](https://github.com/ADolkun/stack-intel/blob/main/docs/install.md) | Requirements, pinning, the launcher, the MCP client entry, the TypeScript install, environment variables, mise, worktrees |
+| [Install](https://github.com/ADolkun/stack-intel/blob/main/docs/install.md) | Requirements, the launcher, the MCP client entry, the TypeScript install, environment variables, mise, worktrees |
 | [Commands](https://github.com/ADolkun/stack-intel/blob/main/docs/commands.md) | Every command, its options and exit codes |
 | [Configuration](https://github.com/ADolkun/stack-intel/blob/main/docs/configuration.md) | `.stack-intel/config.toml` table by table, and partial configs |
 | [Tools](https://github.com/ADolkun/stack-intel/blob/main/docs/tools.md) | The MCP tools and the response contract: error codes, diagnostic and limitation kinds |

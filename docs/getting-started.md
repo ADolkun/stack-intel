@@ -30,13 +30,13 @@ Pin one release so that every caller (you, an MCP client, CI, a git hook, an age
   ```
 
   Commit `tools/stack-intel/pyproject.toml` and `uv.lock`; uv keeps the `.venv` out of git. The project's name must differ from `stack-intel`, which uv refuses as a dependency of itself.
-- **`.stack-intel/requirements.txt`**, without Claude Code hooks: the pin and the alias of the [README's quickstart](../README.md#quickstart).
+- **`.stack-intel/requirements.txt`**, without Claude Code hooks: the pin and launcher of [Install and launch](install.md#install-and-launch).
 
 Use `--python 3.15` when the backend needs Python 3.15. The commands below assume the alias. Pinning in `mise.toml` and pinning an unreleased commit are in [Install and launch](install.md#install-and-launch).
 
 ## 2. Write the config
 
-`.stack-intel/config.toml` names the parts of the repository stack-intel reads. Start from the example for your shape in the [README's quickstart](../README.md#quickstart) or in [Partial configs](configuration.md#partial-configs), then adjust:
+`.stack-intel/config.toml` names the parts of the repository stack-intel reads. Start from the full example in [Configuration](configuration.md) or the example for your shape in [Partial configs](configuration.md#partial-configs), then adjust:
 
 - **Backend.** `root` is the directory that holds the package (`.` when the package is at the repository root), `package` the package and `app` the FastAPI instance as `module:attribute`. Add `lock` (the backend's `uv.lock`): it decides how FastAPI includes routers, and the capture in step 8 needs it. When the backend declares its Python version in a `.python-version`, name it in `python_version_file`. See [`[backend]`](configuration.md#backend).
 - **Frontend.** `root` and `tsconfig` are required. Without at least one `[[frontend.clients]]` entry no API call is found: describe how the frontend calls the API (an axios instance, a `fetch` wrapper, a generated client), and set `base_path` to the prefix the client adds to every URL. Name the lockfile in `lockfile` (`frontend/package-lock.json`, or `frontend/bun.lock` with Bun). See [`[frontend]`](configuration.md#frontend) and [`[[frontend.clients]]`](configuration.md#frontendclients).
