@@ -15,8 +15,11 @@ from typing import Any
 import pytest
 from fact_cache_repo import BACKEND_LAYOUT, FILES, Checkout, Counts, git, make_checkout
 from fixture_repo import hermetic_git
+from test_agent_card import SHAPES
 
-from stack_intel import code_paths
+from stack_intel import agent_card, code_paths
+from stack_intel.config import parse_config
+from stack_intel.launcher import Launcher
 
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
 
@@ -227,3 +230,30 @@ def test_a_walk_enters_only_directories_that_hold_a_visible_source(
     entered.clear()
     everything = code_paths.iter_source_files(root / "backend", code_paths.PY_SUFFIXES, root, problems)
     assert len(everything) == 3 and len(entered) > 100
+
+
+# ── The routing block, the cards and the MCP instructions with init's launcher ──
+
+# Real release spellings, each with `-p 3.15`, the longest form init writes.
+INIT_LAUNCHERS = {
+    version: Launcher(version, python).text
+    for version in ("0.3.0", "0.3.0rc6", "0.10.0rc10", "0.3.0.post1", "10.10.10rc10")
+    for python in (None, "3.15")
+}
+
+
+@pytest.mark.parametrize("tools", ["mcp", "cli"])
+@pytest.mark.parametrize("launcher", INIT_LAUNCHERS.values(), ids=INIT_LAUNCHERS.values())
+@pytest.mark.parametrize("shape", ["docs-only", "backend-only", "frontend-only", "backend-and-frontend", "no-clients"])
+def test_every_generated_text_fits_its_budget_with_inits_launcher(shape: str, launcher: str, tools: str) -> None:
+    config = parse_config(f'{SHAPES[shape]}\n[agents]\nlauncher = "{launcher}"\ntools = "{tools}"\n')
+    block = agent_card.render_routing(config)
+    assert (
+        len(block) <= agent_card.ROUTING_MAX_CHARS and agent_card.content_lines(block) <= agent_card.ROUTING_MAX_LINES
+    )
+    for form, limit in agent_card.CARD_MAX_CHARS.items():
+        assert len(agent_card.card_text(config, form)) <= limit, form
+    instructions = agent_card.render_instructions(config)
+    assert len(instructions) <= agent_card.INSTRUCTIONS_MAX_CHARS
+    head = instructions[: agent_card.INSTRUCTIONS_MAP_CHARS]
+    assert [name for name in agent_card.tool_names(config) if f"`{name}`" not in head] == []
