@@ -329,7 +329,7 @@ def test_the_answer_is_kept_and_only_new_commits_are_read_again(
 ) -> None:
     cache = tmp_path / "cache"
     _put(repo, "a.py", "def early():\n    pass\n\n\ndef later():\n    pass\n")
-    base = _commit(repo)
+    _commit(repo)
     _put(repo, "a.py", "def later():\n    pass\n")
     early = _commit(repo, "drop early")
     runs: list[list[str]] = []
@@ -343,7 +343,7 @@ def test_the_answer_is_kept_and_only_new_commits_are_read_again(
     monkeypatch.setattr(git_history.subprocess, "Popen", spy)
     first = _removed(repo, "early", "later", cache_dir=cache)
     assert set(first) == {"early"} and first["early"].sha == early
-    assert len(runs) == 1 and f"{base}..HEAD" not in runs[0]
+    assert len(runs) == 1 and not any(".." in arg for arg in runs[0])
 
     _put(repo, "a.py", "")
     later = _commit(repo, "drop later")
@@ -351,7 +351,7 @@ def test_the_answer_is_kept_and_only_new_commits_are_read_again(
     second = _removed(repo, "early", "later", cache_dir=cache)
     assert {name: change.sha for name, change in second.items()} == {"early": early, "later": later}
     assert len(runs) == 1
-    assert any(arg.endswith("..HEAD") for arg in runs[0])
+    assert any(arg.startswith(f"{_git(repo, 'rev-parse', early)}..") for arg in runs[0])
 
     runs.clear()
     assert _removed(repo, "early", "later", cache_dir=cache) == second
@@ -410,7 +410,8 @@ def test_a_name_added_and_removed_after_its_negative_answer_was_kept_is_found(
         "searched": (sha, ("kept",)),
         "unsearched": (sha, ("kept",)),
     }
-    assert [("-G" in run, f"{kept_at}..HEAD" in run) for run in runs] == [(False, True), (True, True), (True, False)]
+    head = _git(repo, "rev-parse", "HEAD")
+    assert [("-G" in run, f"{kept_at}..{head}" in run) for run in runs] == [(False, True), (True, True), (True, False)]
     assert _removed(repo, "searched", "unsearched", "still_never") == found
 
 
@@ -434,6 +435,86 @@ def test_the_kept_names_serve_a_head_that_does_not_descend_from_where_they_were_
     _put(repo, "a.py", "")
     last = _commit(repo, "drop other")
     assert _removed(repo, "other", cache_dir=cache)["other"].sha == last
+
+
+def test_a_removal_on_a_side_branch_a_merge_took_nothing_from_stays_in_the_kept_names(
+    repo: Path, tmp_path: Path
+) -> None:
+    """``side`` removes ``gone`` in X; ``main`` merges it with ``-s ours`` (K), where the names are kept,
+    then merges a later ``side`` commit with ``-X theirs``, which drops ``gone``. Git's simplified walk
+    from K skips X, and ``K..HEAD`` holds no commit that removed ``gone``."""
+    cache = tmp_path / "cache"
+    _put(repo, "a.py", "def gone():\n    pass\n\n\ndef keep():\n    pass\n")
+    _commit(repo)
+    main = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    _git(repo, "switch", "-q", "-c", "side")
+    _put(repo, "a.py", "def keep():\n    pass\n")
+    removal = _commit(repo, "X: drop gone")
+    _git(repo, "switch", "-q", main)
+    _put(repo, "b.py", "def other():\n    pass\n")
+    _commit(repo, "elsewhere")
+    _git(repo, "merge", "-q", "-s", "ours", "--no-edit", "side")
+    assert _removed(repo, "unrelated", cache_dir=cache) == {}
+    _git(repo, "switch", "-q", "side")
+    _put(repo, "a.py", "def kept():\n    return 1\n")
+    _commit(repo, "Y")
+    _git(repo, "switch", "-q", main)
+    _git(repo, "merge", "-q", "-X", "theirs", "--no-edit", "side")
+    assert "gone" not in (repo / "a.py").read_text()
+    alone = _removed(repo, "gone")
+    assert alone["gone"].sha == removal
+    assert _removed(repo, "gone", cache_dir=cache) == alone
+
+
+def test_a_history_that_removed_more_names_than_the_list_keeps_greps_for_each_name(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(git_history, "MAX_DEFINED_NAMES", 2)
+    cache = tmp_path / "cache"
+    _put(repo, "a.py", "def one():\n    pass\n\n\ndef two():\n    pass\n\n\ndef three():\n    pass\n")
+    _commit(repo)
+    _put(repo, "a.py", "")
+    sha = _commit(repo, "drop all")
+    runs = _passes(monkeypatch)
+    assert _removed(repo, "one", cache_dir=cache)["one"].sha == sha
+    (kept,) = cache.glob("defined-*.json")
+    assert '"too_many"' in kept.read_text()
+    alone = _removed(repo, "two")
+    runs.clear()
+    assert _removed(repo, "two", "never_there", cache_dir=cache) == alone
+    assert len(runs) == 1 and "-G" in runs[0]
+    _put(repo, "a.py", "# next\n")
+    _commit(repo, "next")
+    runs.clear()
+    assert _removed(repo, "three", cache_dir=cache)["three"].sha == sha
+    assert len(runs) == 1 and "-G" in runs[0]
+
+
+def test_a_pass_cut_short_answers_only_from_the_commits_it_read_in_gits_walk(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass of every change lists a side branch's commits that git's walk skips, in another order.
+    Cut short after one of them, it answers nothing it cannot place before the first commit it missed."""
+    _put(repo, "a.py", "def early():\n    pass\n")
+    _commit(repo)
+    _put(repo, "a.py", "")
+    newest = _commit(repo, "drop early")
+    real = subprocess.Popen
+    printed = tmp_path / "printed.patch"
+
+    def reorders(argv, *args, **kwargs):
+        if _history_pass(argv) and "--full-history" in argv:
+            full = _git(repo, "rev-parse", newest)
+            printed.write_text(
+                f"\x01aaaaaaa\t2026-01-02\t{'a' * 40}\ndiff --git a/a.py b/a.py\n@@ -1 +0,0 @@\n-def early():\n"
+                f"\x01{newest}\t2026-01-01\t{full}\n",
+                encoding="utf-8",
+            )
+            argv = [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed)]
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(git_history.subprocess, "Popen", reorders)
+    assert _removed(repo, "early", cache_dir=tmp_path / "cache", budget=git_history.Budget(0.5)) == {}
 
 
 def test_a_cache_from_another_history_is_searched_again(repo: Path, tmp_path: Path) -> None:
@@ -745,6 +826,15 @@ def _stall(monkeypatch: pytest.MonkeyPatch, runs: list[list[str]]) -> None:
     monkeypatch.setattr(git_history.subprocess, "Popen", stalled)
 
 
+def _seed_defined(
+    repo: Path, cache: Path, *names: str, groups: tuple[tuple[str, ...], ...] = (("*.py", "*.js"),)
+) -> None:
+    """Keep ``names`` as the removed names at HEAD, so a pass over the whole history greps for them."""
+    head = _git(repo, "rev-parse", "HEAD")
+    for pathspecs in groups:
+        git_history._save_defined(git_history._cache_path(cache, repo, pathspecs, "defined"), head, names)
+
+
 def test_a_cut_short_pass_keeps_what_it_found_and_is_not_paid_for_again_at_the_same_head(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -753,6 +843,7 @@ def test_a_cut_short_pass_keeps_what_it_found_and_is_not_paid_for_again_at_the_s
     runs: list[list[str]] = []
     _stall(monkeypatch, runs)
     cache = tmp_path / "cache"
+    _seed_defined(repo, cache, "early", "other")
     first = _removed(repo, "early", "other", cache_dir=cache, budget=git_history.Budget(0.5))
     assert {name: change.sha for name, change in first.items()} == {"early": "abc1234"}
     assert len(runs) == 1
@@ -763,6 +854,7 @@ def test_a_cut_short_pass_keeps_what_it_found_and_is_not_paid_for_again_at_the_s
 
     _put(repo, "a.py", "def early():\n    pass\n# more\n")
     _commit(repo, "next head")
+    _seed_defined(repo, cache, "early", "other")
     _removed(repo, "other", cache_dir=cache, budget=git_history.Budget(0.5))
     assert len(runs) == 2
 
@@ -829,6 +921,7 @@ def test_a_capped_search_stops_at_its_cap_and_is_tried_once_per_head(
     _stall(monkeypatch, runs)
     cache = tmp_path / "cache"
     groups = [["*.py"], ["*.js"]]
+    _seed_defined(repo, cache, "early", "other", groups=(("*.py",), ("*.js",)))
     reader = git_history.HistoryReader(repo, cache_dir=cache, budget=git_history.Budget(30.0))
     started = time.monotonic()
     reader.find_removed(["early", "other"], groups, seconds=0.5)
@@ -840,6 +933,7 @@ def test_a_capped_search_stops_at_its_cap_and_is_tried_once_per_head(
     assert (again.removed("early") is not None, len(runs)) == (True, 1)
     _put(repo, "a.py", "def early():\n    pass\n# more\n")
     _commit(repo, "next head")
+    _seed_defined(repo, cache, "early", "other", groups=(("*.py",), ("*.js",)))
     git_history.HistoryReader(repo, cache_dir=cache).find_removed(["other"], groups, seconds=0.5)
     assert len(runs) == 2
 
