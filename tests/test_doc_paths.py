@@ -811,7 +811,7 @@ def test_a_history_scan_that_times_out_reads_as_cut_off_and_says_so(
 ) -> None:
     root = checkout(tmp_path, monkeypatch, {**NEVER_HAD, "docs/a.md": "It loads `.config/tool/config.toml`.\n"})
     monkeypatch.setattr(
-        git_history, "removed_paths", lambda repo_root: git_history.RemovedPaths(None, "history_timeout")
+        git_history, "removed_paths", lambda repo_root, **_: git_history.RemovedPaths(None, "history_timeout")
     )
     report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
     assert [ref.status for ref in report.docs["docs/a.md"].references if ref.kind == "path"] == ["missing"]

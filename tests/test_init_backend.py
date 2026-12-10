@@ -41,7 +41,7 @@ from init_repos import (
     two_services,
 )
 
-from stack_intel import cli, config_text, repo_init, repo_shape, shape_backend, ts_bridge
+from stack_intel import cli, config_text, repo_init, repo_shape, repo_wiring, shape_backend, ts_bridge
 from stack_intel.config import CONFIG_REL, BackendConfig, DocsConfig
 from stack_intel.repo_files import list_repo_files
 from stack_intel.repo_shape import Absent, LeftOut, Proven, Row, empty_config
@@ -52,6 +52,8 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     hermetic_git(monkeypatch, tmp_path / "home")
     monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "cache"))
     monkeypatch.setattr(repo_init, "_interactive", lambda: False)
+    # The wiring pieces write their own files (AGENTS.md, agent cards); tests/test_init_agents.py covers them.
+    monkeypatch.setattr(repo_wiring, "PIECES", ())
     return tmp_path
 
 

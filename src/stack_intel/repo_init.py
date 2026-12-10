@@ -314,8 +314,10 @@ def _plan(state: _Run, skip: set[str], add: set[str]) -> repo_wiring.Setup:
             state.skipped.append((piece.name, setup.no_launcher))
         else:
             state.planned.append(piece)
-            for change in piece.plan(setup):
-                setup.pending[change.rel] = change
+    setup.pieces = frozenset(piece.name for piece in state.planned)
+    for piece in state.planned:
+        for change in piece.plan(setup):
+            setup.pending[change.rel] = change
     if existing is None and list(setup.pending) == [launcher.RECORD_REL]:
         # Nothing was detected and no piece wrote: a record alone would set nothing up.
         setup.pending.clear()
