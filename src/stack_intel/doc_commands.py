@@ -35,7 +35,9 @@ from itertools import takewhile
 from typing import Literal, get_args
 
 from stack_intel.cargo_manifest import is_cargo_file
+from stack_intel.code_paths import bytes_digest
 from stack_intel.doc_rules import is_placeholder_path
+from stack_intel.fact_store import NO_STORE, Fact, FactStore
 from stack_intel.go_modules import is_go_file
 from stack_intel.just_recipes import is_just_file
 from stack_intel.make_targets import MAKEFILE_NAMES
@@ -864,6 +866,43 @@ def _command_writes(words: Sequence[str]) -> frozenset[Runner]:
     return frozenset()
 
 
+@dataclass(frozen=True)
+class ProgramText:
+    """What ``LocalPrograms`` reads of one program's text, a function of the text alone: the runners
+    its commands and the definition files it names may write (``runners``), and the words that may
+    name another script to follow (``scripts``), in order."""
+
+    runners: frozenset[Runner]
+    scripts: tuple[str, ...]
+
+
+# Kept under the digest of the text's UTF-8 bytes; the store's key holds the package's code digest
+# and the Python version, the only other inputs.
+PROGRAM_TEXT = Fact("doc_commands.program_text", ProgramText)
+
+
+def program_text(text: str, store: FactStore = NO_STORE) -> ProgramText:
+    if store is NO_STORE:
+        return _program_text(text)
+    digest = bytes_digest(text.encode("utf-8", "surrogatepass"))
+    stored = PROGRAM_TEXT.load(store, digest)
+    if stored is not None:
+        return stored
+    found = _program_text(text)
+    PROGRAM_TEXT.save(store, digest, found)
+    return found
+
+
+def _program_text(text: str) -> ProgramText:
+    runners = set(_script_writes(text))
+    scripts: list[str] = []
+    for word in dict.fromkeys(_PROGRAM_WORD_RE.findall(text)):
+        runners.update(_definition_runners(word))
+        if posixpath.splitext(word)[1] in _SCRIPT_SUFFIXES and ("/" in word or "." in word):
+            scripts.append(word)
+    return ProgramText(frozenset(runners), tuple(scripts))
+
+
 class LocalPrograms:
     """Which runners' definition files a tracked program of the repository may write: those whose
     file its text names (``Makefile``, ``package.json``), every runner's when its commands write
@@ -871,11 +910,14 @@ class LocalPrograms:
     it or in the tracked shell scripts it names, followed ``_PROGRAM_DEPTH`` deep. An untracked
     program (a built binary, a generated script) is no writer: what it writes is untracked too,
     where a name is already unproven. ``read`` gives a tracked file's text, None when it is not
-    text."""
+    text; ``store`` keeps what each text gives (``program_text``) between processes."""
 
-    def __init__(self, tracked: Collection[str], read: Callable[[str], str | None]) -> None:
+    def __init__(
+        self, tracked: Collection[str], read: Callable[[str], str | None], store: FactStore = NO_STORE
+    ) -> None:
         self._tracked = frozenset(tracked)
         self._read = read
+        self._store = store
         self._by_name: dict[str, list[str]] | None = None
         self._found: dict[str, frozenset[Runner]] = {}
 
@@ -918,12 +960,12 @@ class LocalPrograms:
             text = self._read(path)
             if text is None:
                 continue
-            out |= _script_writes(text)
-            for word in dict.fromkeys(_PROGRAM_WORD_RE.findall(text)):
-                out.update(_definition_runners(word))
-                if depth + 1 >= _PROGRAM_DEPTH or posixpath.splitext(word)[1] not in _SCRIPT_SUFFIXES:
-                    continue
-                for script in self._places(word, posixpath.dirname(path)) if "/" in word or "." in word else ():
+            read = program_text(text, self._store)
+            out |= read.runners
+            if depth + 1 >= _PROGRAM_DEPTH:
+                continue
+            for word in read.scripts:
+                for script in self._places(word, posixpath.dirname(path)):
                     if script not in seen:
                         seen.add(script)
                         queue.append((script, depth + 1))

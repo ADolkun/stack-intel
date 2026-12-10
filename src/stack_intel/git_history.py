@@ -22,6 +22,7 @@ import json
 import os
 import posixpath
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -233,16 +234,38 @@ class RemovedPaths(NamedTuple):
 
 
 def removed_paths(
-    repo_root: Path, *, max_commits: int | None = None, timeout: float = REMOVED_PATHS_TIMEOUT_S
+    repo_root: Path,
+    *,
+    max_commits: int | None = None,
+    timeout: float = REMOVED_PATHS_TIMEOUT_S,
+    cache_dir: Path | None = None,
 ) -> RemovedPaths:
     """The file paths history deleted, from one ``git log`` over trees only: a rename deletes its old
     path, and a merge is read against its first parent, so a file only a side branch added and its
     merge dropped is not seen. Unknown where ``path_history_readable`` says the history may be cut
     off, where HEAD has more than ``max_commits`` (default ``MAX_HISTORY_COMMITS``) commits, where git
-    failed, and where it did not answer within ``timeout`` seconds."""
+    failed, and where it did not answer within ``timeout`` seconds.
+
+    An answer git gave (the paths, or ``history_too_long``) is kept in ``cache_dir`` under
+    ``_deleted_key`` and given again while that key holds."""
     if not path_history_readable(repo_root):
         return RemovedPaths(None)
     limit = MAX_HISTORY_COMMITS if max_commits is None else max_commits
+    key = None if cache_dir is None else _deleted_key(repo_root, limit, timeout)
+    if cache_dir is None or key is None:
+        return _scan_removed_paths(repo_root, limit, timeout)
+    cache_file = _cache_path(cache_dir, repo_root, (), "deleted")
+    kept = _load_deleted(cache_file, key)
+    if kept is not None:
+        return kept
+    found = _scan_removed_paths(repo_root, limit, timeout)
+    if found.paths is not None or found.unknown == "history_too_long":
+        kept_paths = "too_long" if found.paths is None else sorted(found.paths)
+        _save_json(cache_file, {"version": _DELETED_VERSION, "key": key, "paths": kept_paths})
+    return found
+
+
+def _scan_removed_paths(repo_root: Path, limit: int, timeout: float) -> RemovedPaths:
     code, out = git_bytes(repo_root, "rev-list", "--count", f"--max-count={limit + 1}", "HEAD", timeout=timeout)
     if code != 0 or not out.strip().isdigit():
         return RemovedPaths(None, _failure(code))
@@ -256,6 +279,11 @@ def removed_paths(
         "--no-renames",
         "--diff-filter=D",
         "--diff-merges=first-parent",
+        # The user's settings would hide an ignored submodule's deletion, print signatures or
+        # colour the names; with these the listing depends on the commits alone (``_deleted_key``).
+        "--ignore-submodules=none",
+        "--no-show-signature",
+        "--no-color",
         "-z",
         "HEAD",
         timeout=timeout,
@@ -264,6 +292,87 @@ def removed_paths(
         return RemovedPaths(None, _failure(code))
     names = (item.strip(b"\n").decode("utf-8", "replace") for item in out.split(b"\0"))
     return RemovedPaths(frozenset(name for name in names if name))
+
+
+_DELETED_VERSION = 1
+# What decides which commits ``git log HEAD`` walks besides HEAD itself.
+_HISTORY_ENV = ("GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_GRAFT_FILE")
+
+
+def _deleted_key(repo_root: Path, limit: int, timeout: float) -> str | None:
+    """What ``_scan_removed_paths`` gives depends on: the commits HEAD reaches, which the HEAD commit
+    names but replace refs and a grafts file rewrite, so the key holds HEAD, every replace ref with
+    its target and, when there is one, the ``core.useReplaceRefs`` that turns them off, the grafts
+    file's bytes and the environment that moves them; the commit limit; and
+    the git binary (path and stamp); and the code of this package, which chose the listing's
+    options. Those options leave no other setting of the user's in play. None when git cannot say
+    (an unborn HEAD) or the running code has no digest (``FactStore.running_code``)."""
+    env = git_environment(_OVERRIDES)
+    replace_base = env.get("GIT_REPLACE_REF_BASE") or "refs/replace/"
+    glob = f"--glob={replace_base.rstrip('/')}/*"
+    # One call: the common git directory, HEAD's commit, each replace ref's target, then its name.
+    code, out = git(
+        repo_root, "rev-parse", "--git-common-dir", "HEAD^{commit}", glob, "--symbolic-full-name", glob, timeout=timeout
+    )
+    if code != 0:
+        return None
+    common = out.partition("\n")[0]
+    settings = ""
+    if len(out.splitlines()) > 2:
+        # Whether git applies the replace refs it has: config of any scope, `-c` or GIT_CONFIG_*.
+        code, settings = git(repo_root, "config", "--type=bool", "--get", "core.useReplaceRefs", timeout=timeout)
+        if code not in (0, 1):
+            return None
+    # A relative GIT_GRAFT_FILE is read from where git runs, which ``-C`` makes the repository root.
+    graft_file = repo_root / (env.get("GIT_GRAFT_FILE") or Path(common) / "info" / "grafts")
+    try:
+        grafts = hashlib.sha256(graft_file.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        grafts = "absent"
+    except OSError:
+        return None
+    binary = shutil.which("git", path=env.get("PATH"))
+    if binary is None:
+        return None
+    try:
+        stat = Path(binary).resolve().stat()
+    except OSError:
+        return None
+    code_digest = _analysis_code()
+    if code_digest is None:
+        return None
+    parts = [
+        code_digest,
+        str(repo_root.resolve()),
+        out,
+        settings,
+        grafts,
+        *(f"{name}={env.get(name)}" for name in _HISTORY_ENV),
+        str(limit),
+        f"{Path(binary).resolve()} {stat.st_mtime_ns} {stat.st_size} {stat.st_ino}",
+    ]
+    return hashlib.sha256("\0".join(parts).encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def _analysis_code() -> str | None:
+    from stack_intel import fact_store
+
+    return fact_store.shared().running_code()
+
+
+def _load_deleted(path: Path, key: str) -> RemovedPaths | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data["version"] != _DELETED_VERSION or data["key"] != key:
+            return None
+        paths = data["paths"]
+        if paths == "too_long":
+            return RemovedPaths(None, "history_too_long")
+        if not isinstance(paths, list) or not all(isinstance(name, str) and name for name in paths):
+            return None
+        return RemovedPaths(frozenset(paths))
+    except OSError, ValueError, KeyError, TypeError:
+        return None
 
 
 def _failure(code: int | None) -> HistoryUnknown:

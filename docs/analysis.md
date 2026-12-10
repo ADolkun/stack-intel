@@ -342,7 +342,7 @@ A row is the result of one reader on one file's bytes. Its key is:
 - the reader's name, with everything else its result depends on: the Markdown parser's version for doc facts; for TypeScript facts the runtime's kind and version, the TypeScript version, the stamps of the compiler file and of the runtime binary (so a patched or reinstalled one of the same version starts from nothing), a digest of the helper scripts, the snippet and signature lengths, the configured tags, and the part of the file's name the helper reads: its extension, or everything from `.d.` on for a declaration file (`a.d.ts` is read as declarations, where a function without a body is a definition, so `mod.ts` and `mod.d.ts` never share a row). Python and other files have separate word readers, so the same bytes under `.py` and under `.ts` are two rows;
 - a digest of every module of the installed stack-intel package and of its version, so any release or local edit starts from nothing;
 - the full Python version, because the parser differs between versions;
-- the SHA-256 of the file's bytes.
+- the SHA-256 of the file's bytes; for the command reader's row, of the text it reads (the bytes as UTF-8, every line ending made `\n`), on which alone its result depends.
 
 No path is in the key or in the value: the same bytes at two paths, in two worktrees or after a `git mv` are one row, and the reader attaches its own path.
 
@@ -355,6 +355,7 @@ No path is in the key or in the value: the same bytes at two paths, in two workt
 | What the backend build's import walk and prefilter read of each backend module | `ast` |
 | The router facts of each backend module the build replays | the backend build |
 | The routes the docs check reads from the backend model | the backend build, or `capture --if-stale` |
+| What each tracked shell script a doc runs may write, and the scripts it names | the docs check's command reader |
 
 The two backend module rows are per file, but their reader's name also holds the module's dotted name and whether it is a package's `__init__.py`, because the same bytes mean another thing under another name. They depend on nothing else: whatever depends on another module, the config, the lock, the library capture or the Python version file is worked out again by every build, and the import walk's row keeps the imports for both readings of `__lazy_modules__`, so a changed `.python-version` picks the other. A module whose import row is stored is parsed only when the build first needs its tree, and once per process for every load of the same bytes (the work tree's and the base's in `doc-impact` and the Stop hook). An AST node in the router facts is stored as its path from the module's root and found again in the module's own tree; each value is checked against its declared type when it is read, and a row that does not fit is computed again. So after a backend edit a new process parses and analyzes the edited module, and reads the others.
 
