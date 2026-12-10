@@ -108,7 +108,7 @@ def strip_jsonc(text: str) -> str:
     return "".join(out)
 
 
-def _string_end(text: str, start: int) -> int:
+def string_end(text: str, start: int) -> int:
     """The offset just past the JSON string opening at ``start``."""
     i = start + 1
     while text[i] != '"':
@@ -131,7 +131,7 @@ def _key_lines(text: str) -> dict[tuple[str, ...], int]:
     while i < len(text):
         char = text[i]
         if char == '"':
-            end = _string_end(text, i)
+            end = string_end(text, i)
             if expecting and expecting[-1]:
                 key = json.loads(text[i:end])
                 latest[-1] = key
@@ -377,13 +377,13 @@ def _mcp_servers(rel: str, data: object) -> dict[str, object]:
     return found if isinstance(found, dict) else {}
 
 
-def _hook_commands(node: object) -> list[str]:
+def hook_commands(node: object) -> list[str]:
     """Every command string under a ``hooks`` value."""
     if isinstance(node, dict):
         found = [value for key, value in node.items() if key in _HOOK_COMMAND_KEYS and isinstance(value, str)]
-        return found + [command for value in node.values() for command in _hook_commands(value)]
+        return found + [command for value in node.values() for command in hook_commands(value)]
     if isinstance(node, list):
-        return [command for item in node for command in _hook_commands(item)]
+        return [command for item in node for command in hook_commands(item)]
     return []
 
 
@@ -539,7 +539,7 @@ def project_paths(rel: str, text: str) -> list[ProjectPath]:
                     add(arg, line, argument=True)
     elif "hooks" in data:
         line = source.line("hooks")
-        for command in _hook_commands(data["hooks"]):
+        for command in hook_commands(data["hooks"]):
             add(command, line, argument=False)
     return out
 

@@ -85,6 +85,8 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(launcher, "running_version", lambda: "1.0.0")
     monkeypatch.setattr(launcher, "release_problem", lambda dist: None)
     monkeypatch.setattr(launcher, "prove", lambda value: None)
+    # The core's behaviour, with the one piece that is not launched; the others have tests of their own.
+    monkeypatch.setattr(repo_wiring, "PIECES", (repo_wiring.AgentsPiece(),))
     return tmp_path
 
 

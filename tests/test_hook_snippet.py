@@ -1,5 +1,6 @@
 """The Claude Code hook lines in docs/agents.md, run exactly as documented: without stack-intel
-they print nothing and exit 0, and with it they run the hook they name."""
+they print nothing and exit 0, and with it they run the hook they name. The snippet is the one
+``init`` writes."""
 
 from __future__ import annotations
 
@@ -12,13 +13,15 @@ from typing import Any
 import pytest
 from markdown_it import MarkdownIt
 
-from stack_intel import hooks
+from stack_intel import hooks, wiring_json
+from stack_intel.launcher import Launcher
 
 ROOT = Path(__file__).resolve().parent.parent
 AGENTS_DOC = ROOT / "docs" / "agents.md"
 SECTION = "Claude Code hooks"
 SYSTEM_PATH = "/usr/bin:/bin"
 EVENTS = {"SessionStart": "session-start", "PostToolUse": "post-edit", "Stop": "stop", "PreToolUse": "route-context"}
+DOC_LAUNCHER = Launcher("0.3.0")
 
 
 def _fences() -> list[tuple[str, str]]:
@@ -67,9 +70,9 @@ def _run(line: str, project: Path, path: str, cwd: Path) -> subprocess.Completed
     )
 
 
-def _fake(directory: Path, body: str) -> Path:
+def _fake(directory: Path, body: str, name: str = "stack-intel") -> Path:
     directory.mkdir(parents=True, exist_ok=True)
-    binary = directory / "stack-intel"
+    binary = directory / name
     binary.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
     binary.chmod(0o755)
     return binary
@@ -85,11 +88,15 @@ def test_the_default_snippet_has_the_four_hooks_with_their_matchers_and_timeouts
             assert handler["timeout"] > hooks.GIVE_UP_S[EVENTS[event]], event
 
 
+def test_the_default_snippet_is_what_init_writes() -> None:
+    assert _settings()[0] == wiring_json.settings(DOC_LAUNCHER)
+
+
 def test_the_route_context_entry_runs_only_for_rg() -> None:
     entries = [(matcher, handler) for event, matcher, handler in _handlers() if event == "PreToolUse"]
     assert [matcher for matcher, _ in entries] == ["Grep", "Bash"]
     assert entries[1][1]["if"] == "Bash(rg *)"
-    assert all("--experimental" in handler["command"] for _, handler in entries)
+    assert all(handler["command"] == DOC_LAUNCHER.hook("hook route-context --experimental") for _, handler in entries)
 
 
 @pytest.mark.parametrize("state", ["no venv", "no project directory", "a binary that exits 3"])
@@ -105,9 +112,22 @@ def test_every_line_is_silent_and_exits_zero_without_a_working_stack_intel(
     elif state == "a binary that exits 3":
         _fake(project / ".venv" / "bin", "exit 3")
         _fake(tmp_path / "tools", "exit 3")
+        _fake(tmp_path / "tools", "exit 3", "uvx")
         path = f"{tmp_path / 'tools'}:{SYSTEM_PATH}"
     proc = _run(line, project, path, tmp_path)
     assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
+
+
+@pytest.mark.parametrize("line", [line for line in _lines() if "uvx" in line])
+def test_every_uvx_line_runs_the_hook_it_names_from_uvs_cache(line: str, tmp_path: Path) -> None:
+    calls = tmp_path / "calls"
+    tools = _fake(tmp_path / "tools", f'printf "%s\\n" "$*" >> "{calls}"', "uvx").parent
+    proc = _run(line, tmp_path, f"{tools}:{SYSTEM_PATH}", tmp_path)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
+    argv = calls.read_text(encoding="utf-8").split()
+    assert argv[:2] == ["--offline", "stack-intel[locked]@0.3.0"]
+    assert argv[2] == "hook" and argv[3] in hooks.GIVE_UP_S
+    assert argv[4:] == (["--experimental"] if argv[3] == "route-context" else [])
 
 
 @pytest.mark.parametrize("line", [line for line in _lines() if "stack-intel hook" in line or '"$b" hook' in line])

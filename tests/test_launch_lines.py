@@ -1,0 +1,233 @@
+"""The lines ``init`` writes for Claude Code and the MCP server, run through ``sh`` with real uv against a built
+wheel: cold, warm, after uv has seen newer dependencies, and when the locked set cannot be installed.
+
+Runs when ``STACK_INTEL_TEST_WHEEL_DIR`` names the directory holding one wheel that ``scripts/build_locked.py``
+built (CI's wheel job sets it). uv finds the wheel there through ``UV_FIND_LINKS`` and its dependencies on PyPI,
+so the tests need the network; each uv cache is new, so nothing on the machine decides the outcome.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import select
+import shutil
+import subprocess
+import time
+import zipfile
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+from fixture_repo import git_init, write
+
+from stack_intel import wiring_json
+from stack_intel.launcher import Launcher
+
+WHEEL_DIR_ENV = "STACK_INTEL_TEST_WHEEL_DIR"
+# Absolute, since the lines run in a scratch repository.
+WHEEL_DIR = str(Path(os.environ[WHEEL_DIR_ENV]).resolve()) if os.environ.get(WHEEL_DIR_ENV) else ""
+DOC = "docs/guide.md"
+GUIDE = "# Guide\n\nBack to the [README](../README.md).\n"
+CONFIG = '[docs]\nscope = ["README.md", "docs/**/*.md"]\n'
+WARM_S = 300.0
+
+pytestmark = pytest.mark.skipif(not WHEEL_DIR, reason=f"{WHEEL_DIR_ENV} does not name a wheel directory")
+
+
+def _wheel() -> Path:
+    wheels = sorted(Path(WHEEL_DIR).glob("stack_intel-*.whl"))
+    assert len(wheels) == 1, f"expected one stack-intel wheel in {WHEEL_DIR}, found {wheels}"
+    return wheels[0]
+
+
+def _pin(wheel: Path, package: str) -> str:
+    """The version the wheel's ``locked`` extra pins ``package`` to."""
+    with zipfile.ZipFile(wheel) as archive:
+        name = next(n for n in archive.namelist() if n.endswith(".dist-info/METADATA"))
+        metadata = archive.read(name).decode()
+    match = re.search(rf"^Requires-Dist: {re.escape(package)}==(\S+) ;.*extra == 'locked'", metadata, re.MULTILINE)
+    assert match is not None, f"the wheel's locked extra does not pin {package}"
+    return match[1]
+
+
+@dataclass
+class Uv:
+    """A repository and a uv cache of its own, and the lines ``init`` writes for the wheel's release."""
+
+    repo: Path
+    env: dict[str, str]
+    at: Launcher
+
+    def sh(self, line: str, payload: object = None, **extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["/bin/sh", "-c", line],
+            input=json.dumps(payload) if payload is not None else "",
+            capture_output=True,
+            text=True,
+            cwd=self.repo,
+            env={**self.env, **extra},
+            timeout=WARM_S,
+            check=False,
+        )
+
+    def hook(self, event: str, session: str, file: str | None = None) -> subprocess.CompletedProcess[str]:
+        line = next(hook for hook in wiring_json.HOOKS if hook.event == event).command(self.at)
+        payload: dict[str, object] = {"session_id": session, "cwd": str(self.repo), "hook_event_name": event}
+        if file is not None:
+            payload |= {"tool_name": "Edit", "tool_input": {"file_path": str(self.repo / file)}}
+        if event == "Stop":
+            payload["stop_hook_active"] = False
+        return self.sh(line, payload)
+
+    def cached(self) -> bool:
+        return self.sh(f"{self.at.offline} --version").returncode == 0
+
+
+def _uv(root: Path) -> Uv:
+    uvx = shutil.which("uvx")
+    assert uvx is not None, "uvx is not on PATH"
+    repo = git_init(root / "repo")
+    write(repo / "README.md", "# Shop\n\nSee [the guide](docs/guide.md).\n")
+    write(repo / DOC, GUIDE)
+    write(repo / ".stack-intel" / "config.toml", CONFIG)
+    for argv in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "first"]):
+        subprocess.run(["git", *argv], cwd=repo, check=True, capture_output=True)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("UV_")}
+    env |= {
+        "UV_CACHE_DIR": str(root / "uv-cache"),
+        "UV_FIND_LINKS": WHEEL_DIR,
+        "UV_NO_CONFIG": "1",
+        "STACK_INTEL_CACHE_DIR": str(root / "cache"),
+        "CLAUDE_PROJECT_DIR": str(repo),
+        "PATH": f"{Path(uvx).parent}:/usr/bin:/bin",
+    }
+    version = _wheel().name.split("-")[1]
+    return Uv(repo, env, Launcher(version))
+
+
+@dataclass
+class Warmed:
+    uv: Uv
+    session_start_s: float
+    session_start: subprocess.CompletedProcess[str]
+
+
+@pytest.fixture(scope="module")
+def warmed(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Warmed]:
+    """A cold cache warmed by the SessionStart line alone: it returns at once and fetches in the background."""
+    uv = _uv(tmp_path_factory.mktemp("warm"))
+    start = time.monotonic()
+    out = uv.hook("SessionStart", "warm-1")
+    took = time.monotonic() - start
+    deadline = time.monotonic() + WARM_S
+    while not uv.cached():
+        assert time.monotonic() < deadline, "the SessionStart line did not fill uv's cache"
+        time.sleep(1)
+    yield Warmed(uv, took, out)
+
+
+def test_a_cold_post_tool_use_line_exits_0_and_prints_nothing(tmp_path: Path) -> None:
+    uv = _uv(tmp_path)
+    out = uv.hook("PostToolUse", "cold", DOC)
+    assert (out.returncode, out.stdout) == (0, "")
+    assert not uv.cached(), "a hook must not download"
+
+
+def test_the_session_start_line_returns_and_leaves_the_cache_warm(warmed: Warmed) -> None:
+    assert (warmed.session_start.returncode, warmed.session_start.stdout) == (0, "")
+    assert warmed.session_start_s < 30
+    assert warmed.uv.cached()
+
+
+def _break_the_guide(uv: Uv, session: str) -> None:
+    assert uv.hook("SessionStart", session).returncode == 0
+    (uv.repo / DOC).write_text("# Guide\n\nSee [the missing page](missing.md).\n", encoding="utf-8")
+
+
+def test_the_warm_lines_run_the_hooks(warmed: Warmed) -> None:
+    uv = warmed.uv
+    _break_the_guide(uv, "warm-2")
+    edit = uv.hook("PostToolUse", "warm-2", DOC)
+    assert edit.returncode == 0
+    context = json.loads(edit.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert "missing.md" in context
+    stop = uv.hook("Stop", "warm-2")
+    assert stop.returncode == 0 and json.loads(stop.stdout)["decision"] == "block"
+    (uv.repo / DOC).write_text(GUIDE, encoding="utf-8")
+
+
+def test_the_offline_line_still_runs_after_uv_sees_newer_dependencies(warmed: Warmed) -> None:
+    """A metadata-only resolve elsewhere in the same cache moves what uv knows of uvicorn; the locked line
+    keeps its own set and still starts offline."""
+    uv = warmed.uv
+    compiled = uv.sh("echo uvicorn | uv pip compile - --quiet --python-version 3.14")
+    assert compiled.returncode == 0, compiled.stderr
+    newest = re.search(r"^uvicorn==(\S+)", compiled.stdout, re.MULTILINE)
+    assert newest is not None
+    assert uv.cached()
+    _break_the_guide(uv, "warm-3")
+    edit = uv.hook("PostToolUse", "warm-3", DOC)
+    assert "missing.md" in json.loads(edit.stdout)["hookSpecificOutput"]["additionalContext"]
+    (uv.repo / DOC).write_text(GUIDE, encoding="utf-8")
+
+
+INITIALIZE = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}},
+}
+
+
+def _initialize(uv: Uv, **extra: str) -> dict[str, object]:
+    """Start the MCP line as a client would and return its answer to ``initialize``."""
+    args = wiring_json.mcp_entry(uv.at)["args"]
+    assert isinstance(args, list)
+    server = subprocess.Popen(
+        ["sh", *args],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        cwd=uv.repo,
+        env={**uv.env, **extra},
+        text=True,
+    )
+    try:
+        assert server.stdin is not None and server.stdout is not None
+        server.stdin.write(json.dumps(INITIALIZE) + "\n")
+        server.stdin.flush()
+        ready, _, _ = select.select([server.stdout], [], [], WARM_S)
+        assert ready, "the MCP line did not answer initialize"
+        return json.loads(server.stdout.readline())
+    finally:
+        server.kill()
+        server.wait()
+
+
+def test_the_mcp_line_answers_initialize(warmed: Warmed) -> None:
+    answer = _initialize(warmed.uv)
+    result = answer["result"]
+    assert isinstance(result, dict) and result["serverInfo"]["name"] == "stack-intel"
+
+
+def test_when_the_locked_set_cannot_be_installed_hooks_are_silent_and_the_mcp_line_serves_unlocked(
+    warmed: Warmed, tmp_path: Path
+) -> None:
+    """A user-level constraint that refuses one pin: the locked launcher cannot resolve, the same release with
+    current dependencies can. (A ``UV_EXCLUDE_NEWER`` date cannot show this: the release pins ``ty`` exactly in
+    both forms, and no date refuses a locked pin while it admits that one.)"""
+    uv = warmed.uv
+    idna = _pin(_wheel(), "idna")
+    constraint = write(tmp_path / "constraints.txt", f"idna!={idna}\n")
+    refuse = {"UV_CONSTRAINT": str(constraint)}
+    assert uv.sh(f"{uv.at.text} --version", **refuse).returncode != 0
+    for event in ("SessionStart", "PostToolUse", "Stop"):
+        line = next(hook for hook in wiring_json.HOOKS if hook.event == event).command(uv.at)
+        out = uv.sh(line, {"session_id": "constrained", "cwd": str(uv.repo)}, **refuse)
+        assert (out.returncode, out.stdout) == (0, ""), event
+    answer = _initialize(uv, **refuse)
+    result = answer["result"]
+    assert isinstance(result, dict) and result["serverInfo"]["name"] == "stack-intel"
