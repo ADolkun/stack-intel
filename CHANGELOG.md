@@ -6,6 +6,10 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+### Added
+
+- `[backend] package` is optional. Without it the backend is every top-level module and regular package under `root`, so `main.py` beside `routers/`, run as `uvicorn main:app`, is analyzed with `root = "."` and `app = "main:app"`. A top-level directory without `__init__.py` is not analyzed, since Python imports it only when no installed package has its name: a router included from it is an `unresolved_include` limitation that says to add `__init__.py`, never a route. A test file, and a module named like the standard library (whose limitation says to rename it), are not the backend either. Such a module adds no route, but one that may change the app's routes (a test file registering on an analyzed router or app; any other one registering on, or changing the route list of, anything but its own `FastAPI()` or `APIRouter()`) is an `unread_router_change` limitation, whatever imports it, so the route references are `not_checked`, never `route not found`. A config that sets `package` behaves exactly as before, and no check can fail where it passed ([configuration](docs/configuration.md#a-flat-backend)). The fix a command prints when `[backend]` is missing now reads `add [backend] with root and app`.
+
 ### Changed
 
 - A config with `[frontend]` and no `[[frontend.clients]]` entry no longer reports every backend route as unused. No frontend call can be found without a client, so route matching now treats the frontend as not analyzed, as it does without Node.js or TypeScript; for such a config:
@@ -19,6 +23,10 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
   Configs with a client answer as before ([configuration](docs/configuration.md#frontendclients)).
 - `dump routes` no longer lists every route as backend-only when the frontend could not be analyzed for any reason (no toolchain, no frontend root, a crashed helper): the text report lists them as `Backend routes (N)` with the cause and no matched, backend-only or frontend-only list, `--json` sets `backend_only`, `backend_only_string_referenced`, `frontend_only` and the summary counts that need the frontend to `null`, as the tools do, and `--unmatched --json` refuses like `--unmatched` ([commands](docs/commands.md)).
+
+### Fixed
+
+- `dump di` with a dotted `[backend] package` (`app.core`) no longer exits with `backend package directory not found`: it looks for `app/core`, as the analysis does.
 
 ## 0.3.0rc5 - 2026-12-09
 

@@ -2349,7 +2349,7 @@ def test_report_names_the_summary_figures_findings_can_move() -> None:
         (
             DOCS_ONLY_CONFIG,
             "the [backend] and [frontend] tables, and .stack-intel/config.toml has neither. "
-            "Fix: add [backend] with root, package and app; add [frontend] with root and tsconfig.",
+            "Fix: add [backend] with root and app; add [frontend] with root and tsconfig.",
         ),
     ],
 )

@@ -449,6 +449,29 @@ def test_cli_prints_json_and_exits_zero(monkeypatch, tmp_path, capsys) -> None:
     assert seen == [(tmp_path.resolve(), "service_backend")]
 
 
+def test_cli_finds_a_dotted_package_by_its_directory(tmp_path: Path) -> None:
+    """``package = "service_backend.api"`` is ``backend/service_backend/api``, not a directory named with a dot."""
+    config = MINIMAL_CONFIG.replace('package = "service_backend"', 'package = "service_backend.api"').replace(
+        "service_backend.main:app", "service_backend.api.main:app"
+    )
+    make_repo(git_init(tmp_path), config)
+    write(tmp_path / "backend" / "service_backend" / "__init__.py", "")
+    write(tmp_path / "backend" / "service_backend" / "api" / "__init__.py", "")
+    write(
+        tmp_path / "backend" / "service_backend" / "api" / "main.py",
+        "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get('/items')\ndef items(): ...\n",
+    )
+    proc = subprocess.run(
+        [sys.executable, "-m", "stack_intel.cli", "dump", "di", "--json", "--repo-root", str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert [route["path"] for route in json.loads(proc.stdout)["routes"]] == ["/items"]
+
+
 def test_cli_reports_diagnostics_by_their_own_message_on_stderr(monkeypatch, tmp_path, capsys) -> None:
     """A read failure is reported as the read failure, never as "could not parse"."""
     read = problems.diagnostic(
@@ -590,5 +613,5 @@ def test_cli_without_a_backend_table_says_so_and_exits_1(tmp_path, capsys) -> No
     assert _dump_di("--repo-root", tmp_path) == 1
     assert capsys.readouterr().err == (
         "stack-intel: dump di needs the [backend] table, and .stack-intel/config.toml has none. "
-        "Fix: add [backend] with root, package and app.\n"
+        "Fix: add [backend] with root and app.\n"
     )

@@ -439,7 +439,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
     if (refusal := problems.runtime_refusal(repo_root, backend.python_version_file)) is not None:
         print(refusal, file=sys.stderr)
         return 1
-    package_dir = repo_root / backend.root / backend.package
+    package_dir = repo_root / backend.source_dir
     if not package_dir.is_dir():
         print(printable(f"Error: {package_dir}: backend package directory not found"), file=sys.stderr)
         return 1
