@@ -13,6 +13,7 @@ import ast
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
+from stack_intel.code_paths import parse_python
 from stack_intel.file_reads import read_regular_text
 from stack_intel.terminal import printable
 
@@ -33,7 +34,7 @@ def read_conditions(repo_root: Path, positions: Iterable[tuple[str, int]]) -> di
     for file, lines in wanted.items():
         try:
             source = read_regular_text(repo_root / file, repo_root, encoding="utf-8-sig")
-            tree = ast.parse(source)
+            tree = parse_python(source)
             parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
         except OSError, UnicodeDecodeError, SyntaxError, ValueError, RecursionError, MemoryError:
             continue

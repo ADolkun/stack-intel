@@ -52,6 +52,7 @@ from stack_intel.code_words import (
     IMPORT_ROOTS,
     LENIENT_KINDS,
     NO_MODULES,
+    OVERSIZED,
     PARALLEL_WORKERS,
     CodeWords,
     LenientFile,
@@ -1225,8 +1226,11 @@ class _Run:
         return self._words
 
     def _lenient_file(self, rel: str, kind: str, words: CodeWords | PlainWords) -> LenientFile:
-        """``rel`` with the names its text defines; every word of it when it can no longer be read."""
+        """``rel`` with the names its text defines; every word of it when it can no longer be read, or is
+        too large to parse, whose tokens would take as much memory as its tree."""
         held = CodeWords(frozenset(words.words), frozenset(words.dotted))
+        if kind == OVERSIZED:
+            return LenientFile(rel, kind, held, held.words)
         try:
             text = read_file_bytes(self.repo.repo_root / rel).decode("utf-8", "replace")
         except OSError:

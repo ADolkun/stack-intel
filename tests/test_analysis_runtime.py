@@ -1074,6 +1074,38 @@ def test_scaling_check_keeps_two_warm_samples_beside_a_calibration_sample(repeat
     assert len(seen) == calls, "from 3 repeats the calibration is one of them; below, all of them are fresh calls"
 
 
+def test_scaling_check_calibrates_past_a_descheduled_first_call() -> None:
+    """A first call that loses the CPU for longer than a sample lasts, here by sleeping, still leaves
+    samples long enough on the CPU to measure, and is not counted as one."""
+    import scaling_check
+
+    calls: list[None] = []
+
+    def run(_: None) -> None:
+        calls.append(None)
+        if len(calls) == 1:
+            time.sleep(0.025)
+
+    side = scaling_check._Side(run, None)
+    assert not side.calibration_is_a_sample
+    assert side.loops > 1
+    side.sample()
+    side.sample()
+    assert side.loops * side.best > scaling_check._MIN_MEASUREMENT_SECONDS / 4
+    side.check_ran_on_this_thread()
+
+
+def test_scaling_check_judges_the_cpu_share_on_samples_long_enough_to_measure() -> None:
+    import scaling_check
+
+    side = scaling_check._Side(lambda _: _spin(scaling_check._MIN_MEASUREMENT_SECONDS), None)
+    side._record(0.0005, 0.0, 1)
+    side.check_ran_on_this_thread()
+    side._record(scaling_check._MIN_MEASUREMENT_SECONDS * 2, 0.0, 1)
+    with pytest.raises(AssertionError, match="ran in another thread or process, or waited"):
+        side.check_ran_on_this_thread()
+
+
 def test_scaling_check_times_cpu_not_wall_clock() -> None:
     import scaling_check
 

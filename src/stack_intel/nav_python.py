@@ -36,10 +36,12 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 from typing import Any, NamedTuple
 from urllib.parse import unquote, urlsplit
 
 from stack_intel import nav
+from stack_intel.code_paths import parse_python
 from stack_intel.file_reads import read_regular_text
 from stack_intel.lsp_session import (
     POSITION_ENCODINGS,
@@ -633,7 +635,7 @@ def _group_lines(source: str, leaf: str, line: int) -> set[int]:
     of one block decide; any other function of the name among them means there is no group.
     ``overload`` is the one the module imports from ``typing`` or ``typing_extensions``."""
     try:
-        tree = ast.parse(source)
+        tree = parse_python(source)
     except SyntaxError, ValueError:
         return {line}
     overloads = _overload_names(tree)
@@ -681,12 +683,17 @@ def _target(candidate: nav.Candidate, leaf: str, scans: Mapping[str, _FileScan])
     )
 
 
+# Why a file holds no definition the index can see, when the index did not say (`navigate`'s ``unparsed``).
+NOT_PARSED = "could not be parsed"
+_NONE_UNPARSED: Mapping[str, str] = MappingProxyType({})
+
+
 def navigate(
     root: Path,
     name: str,
     candidates: Sequence[nav.Candidate],
     visible: Collection[str],
-    unparsed: Collection[str] = (),
+    unparsed: Mapping[str, str] = _NONE_UNPARSED,
     *,
     view: nav.View = "references",
     at: str | None = None,
@@ -695,7 +702,8 @@ def navigate(
     until: float | None = None,
 ) -> nav.NavAnswer:
     """``candidates``: the index's definitions of the name's last part. ``visible``: the files git
-    lists. ``unparsed``: the Python files among them that the index could not parse. ``deadline_s``
+    lists. ``unparsed``: the Python files among them that the index could not parse, each with why
+    (``is over the 5 MiB parse limit``, ``could not be parsed``). ``deadline_s``
     covers the scan, the wait for one of ``MAX_ENGINES`` engines, and the engine; ``until``
     (``time.monotonic``) is where a deadline that began before this call ends."""
     root = root.resolve()
@@ -710,6 +718,21 @@ def navigate(
 
     def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:
         return nav.NavAnswer(name=name, view=view, status=status, **fields)
+
+    def not_found(detail: str = "", on: tuple[str, int] | None = None) -> nav.NavAnswer:
+        """``not_found``, not checked where a file that does not parse spells the name (on the line
+        ``on`` names): the index sees none of its definitions."""
+        unparsed_spelling = sorted(
+            rel
+            for rel, found in scans.items()
+            if found.unchecked == "syntax_error"
+            and any(on is None or (rel, position[0]) == on for position in found.identifiers)
+        )
+        notes = tuple(
+            f"{rel} {unparsed.get(rel, NOT_PARSED)}, so whether it defines `{leaf}` is not known"
+            for rel in unparsed_spelling
+        )
+        return answer("not_found", detail=detail, unchecked=notes)
 
     def failed(
         problem: EngineProblem,
@@ -759,14 +782,20 @@ def navigate(
                 for p in (in_file.identifiers if in_file is not None and in_file.unchecked is None else ())
                 if p[0] == line
             ]
+            if (
+                in_file is not None
+                and in_file.unchecked == "syntax_error"
+                and any(p[0] == line for p in in_file.identifiers)
+            ):
+                return not_found(f"`{leaf}` on {rel}:{line} is not checked", (rel, line))
             if not on_line:
-                return answer("not_found", detail=f"`{leaf}` is not written on {rel}:{line}")
+                return not_found(f"`{leaf}` is not written on {rel}:{line}", (rel, line))
             use = (rel, on_line[0])
     else:
         hinted = [c for c in candidates if not file_hint or file_hint_matches(c.file, file_hint)]
         options = nav.narrow(hinted, owner)
         if not options:
-            return answer("not_found")
+            return not_found()
         if len(options) > 1:
             first = min(options, key=lambda c: (c.file, c.line))
             members = _group(scans, leaf, first.file, first.line)
@@ -1099,7 +1128,7 @@ def enclosing_definitions(root: Path, sites: Iterable[nav.Site]) -> dict[tuple[s
     for rel, found in by_file.items():
         try:
             text = read_regular_text(root / rel, root, encoding="utf-8-sig")
-            tree = ast.parse(text)
+            tree = parse_python(text)
         except OSError, UnicodeDecodeError, SyntaxError, ValueError, RecursionError, MemoryError:
             continue
         lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
