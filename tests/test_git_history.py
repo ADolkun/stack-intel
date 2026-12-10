@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -740,6 +742,112 @@ def test_kept_deleted_paths_miss_under_other_code_or_a_replaced_history(
     _git(repo, "replace", "HEAD", "HEAD~1")
     assert git_history.removed_paths(repo, cache_dir=cache) == (frozenset(), None)
     assert len(scanned) == 2
+
+
+def _replaced(repo: Path) -> None:
+    """HEAD's deletion read away: git sees HEAD as the commit before it, which deletes nothing."""
+    _deleted_repo(repo)
+    _git(repo, "replace", "HEAD", "HEAD~1")
+
+
+def _cached_then_uncached(repo: Path, cache: Path) -> tuple[git_history.RemovedPaths, git_history.RemovedPaths]:
+    return git_history.removed_paths(repo, cache_dir=cache), git_history.removed_paths(repo)
+
+
+def _first_then(repo: Path, tmp_path: Path, change: Callable[[], object]) -> git_history.RemovedPaths:
+    """Keep the answer, make ``change``, and check the cached answer is what git now gives."""
+    cache = tmp_path / "cache"
+    before = git_history.removed_paths(repo, cache_dir=cache)
+    change()
+    cached, uncached = _cached_then_uncached(repo, cache)
+    assert uncached != before
+    assert cached == uncached
+    return cached
+
+
+def test_kept_deleted_paths_follow_the_grafts_file(repo: Path, tmp_path: Path) -> None:
+    _deleted_repo(repo)
+    head = _git(repo, "rev-parse", "HEAD")
+    grafts = repo / ".git" / "info" / "grafts"
+    assert _first_then(repo, tmp_path, lambda: grafts.write_text(f"{head}\n", encoding="utf-8")).paths == set()
+
+
+def test_kept_deleted_paths_follow_a_relative_graft_file_setting(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _deleted_repo(repo)
+    head = _git(repo, "rev-parse", "HEAD")
+    (repo / ".git" / "other-grafts").write_text(f"{head}\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert _first_then(repo, tmp_path, lambda: monkeypatch.setenv("GIT_GRAFT_FILE", ".git/other-grafts")).paths == set()
+
+
+def test_kept_deleted_paths_follow_git_no_replace_objects(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _replaced(repo)
+    assert _first_then(repo, tmp_path, lambda: monkeypatch.setenv("GIT_NO_REPLACE_OBJECTS", "1")).paths == {"a.py"}
+
+
+def test_kept_deleted_paths_follow_the_replace_ref_base(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _replaced(repo)
+    assert _first_then(repo, tmp_path, lambda: monkeypatch.setenv("GIT_REPLACE_REF_BASE", "refs/other/")).paths == {
+        "a.py"
+    }
+
+
+@pytest.mark.parametrize("where", ["repository", "environment"])
+def test_kept_deleted_paths_follow_core_use_replace_refs(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    _replaced(repo)
+
+    def turn_off() -> None:
+        if where == "repository":
+            _git(repo, "config", "core.useReplaceRefs", "false")
+        else:
+            monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+            monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.useReplaceRefs")
+            monkeypatch.setenv("GIT_CONFIG_VALUE_0", "false")
+
+    assert _first_then(repo, tmp_path, turn_off).paths == {"a.py"}
+
+
+def test_kept_deleted_paths_follow_the_git_binary(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _replaced(repo)
+    real = shutil.which("git")
+    assert real is not None
+    wrapper = tmp_path / "bin" / "git"
+    wrapper.parent.mkdir()
+    wrapper.write_text(f'#!/bin/sh\nGIT_NO_REPLACE_OBJECTS=1 exec "{real}" "$@"\n', encoding="utf-8")
+    wrapper.chmod(0o755)
+    path = f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}"
+    assert _first_then(repo, tmp_path, lambda: monkeypatch.setenv("PATH", path)).paths == {"a.py"}
+
+
+def test_kept_deleted_paths_belong_to_their_repository(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _deleted_repo(repo)
+    cache = tmp_path / "cache"
+    git_history.removed_paths(repo, cache_dir=cache)
+    copy = tmp_path / "copy"
+    shutil.copytree(repo, copy)
+    git_history._cache_path(cache, repo, (), "deleted").replace(git_history._cache_path(cache, copy, (), "deleted"))
+    scanned = _count_path_scans(monkeypatch)
+    assert git_history.removed_paths(copy, cache_dir=cache) == ({"a.py"}, None)
+    assert len(scanned) == 1
+
+
+def test_kept_deleted_paths_are_not_used_by_code_the_digest_does_not_describe(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _deleted_repo(repo)
+    monkeypatch.setattr(git_history, "_analysis_code", lambda: None)
+    assert git_history.removed_paths(repo, cache_dir=tmp_path / "cache") == ({"a.py"}, None)
+    assert not (tmp_path / "cache").exists()
 
 
 def test_a_damaged_or_unwritable_deleted_paths_cache_is_a_miss(

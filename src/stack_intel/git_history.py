@@ -302,10 +302,11 @@ _HISTORY_ENV = ("GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_GRAFT_FIL
 def _deleted_key(repo_root: Path, limit: int, timeout: float) -> str | None:
     """What ``_scan_removed_paths`` gives depends on: the commits HEAD reaches, which the HEAD commit
     names but replace refs and a grafts file rewrite, so the key holds HEAD, every replace ref with
-    its target, the grafts file's bytes and the environment that moves them; the commit limit; and
+    its target and, when there is one, the ``core.useReplaceRefs`` that turns them off, the grafts
+    file's bytes and the environment that moves them; the commit limit; and
     the git binary (path and stamp); and the code of this package, which chose the listing's
-    options. Those options leave no setting of the user's in play. None when git cannot say (an
-    unborn HEAD)."""
+    options. Those options leave no other setting of the user's in play. None when git cannot say
+    (an unborn HEAD) or the running code has no digest (``FactStore.running_code``)."""
     env = git_environment(_OVERRIDES)
     replace_base = env.get("GIT_REPLACE_REF_BASE") or "refs/replace/"
     glob = f"--glob={replace_base.rstrip('/')}/*"
@@ -316,7 +317,14 @@ def _deleted_key(repo_root: Path, limit: int, timeout: float) -> str | None:
     if code != 0:
         return None
     common = out.partition("\n")[0]
-    graft_file = Path(env.get("GIT_GRAFT_FILE") or repo_root / common / "info" / "grafts")
+    settings = ""
+    if len(out.splitlines()) > 2:
+        # Whether git applies the replace refs it has: config of any scope, `-c` or GIT_CONFIG_*.
+        code, settings = git(repo_root, "config", "--type=bool", "--get", "core.useReplaceRefs", timeout=timeout)
+        if code not in (0, 1):
+            return None
+    # A relative GIT_GRAFT_FILE is read from where git runs, which ``-C`` makes the repository root.
+    graft_file = repo_root / (env.get("GIT_GRAFT_FILE") or Path(common) / "info" / "grafts")
     try:
         grafts = hashlib.sha256(graft_file.read_bytes()).hexdigest()
     except FileNotFoundError:
@@ -330,10 +338,14 @@ def _deleted_key(repo_root: Path, limit: int, timeout: float) -> str | None:
         stat = Path(binary).resolve().stat()
     except OSError:
         return None
+    code_digest = _analysis_code()
+    if code_digest is None:
+        return None
     parts = [
-        _analysis_code(),
+        code_digest,
         str(repo_root.resolve()),
         out,
+        settings,
         grafts,
         *(f"{name}={env.get(name)}" for name in _HISTORY_ENV),
         str(limit),
@@ -342,10 +354,10 @@ def _deleted_key(repo_root: Path, limit: int, timeout: float) -> str | None:
     return hashlib.sha256("\0".join(parts).encode("utf-8", "surrogateescape")).hexdigest()
 
 
-def _analysis_code() -> str:
+def _analysis_code() -> str | None:
     from stack_intel import fact_store
 
-    return fact_store.shared().code
+    return fact_store.shared().running_code()
 
 
 def _load_deleted(path: Path, key: str) -> RemovedPaths | None:
