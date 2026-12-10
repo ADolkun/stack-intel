@@ -1,5 +1,5 @@
 name: Wheel smoke
-description: Install a built stack-intel wheel alone into a clean Python 3.14 venv and run tests/wheel_smoke.py with it. Needs uv on PATH and the repository checked out.
+description: Install a built stack-intel wheel with its locked extra alone into a clean Python 3.14 venv and run tests/wheel_smoke.py with it, after checking that the locked set has a wheel on every supported platform. Needs uv on PATH and the repository checked out.
 
 inputs:
   wheel:
@@ -14,13 +14,32 @@ runs:
         node-version: 26
         package-manager-cache: false
 
-    - name: Install the wheel into a clean venv
+    # A pin without a wheel for a supported platform fails here, not in a user's hook. Intel macOS is
+    # not supported: cryptography ships no wheel for it.
+    - name: Check that the locked set installs on every supported platform
+      if: runner.os == 'Linux'
       shell: bash
       env:
         WHEEL: ${{ inputs.wheel }}
       run: |
+        set -- $WHEEL
+        uv venv --python 3.14 "$RUNNER_TEMP/platforms"
+        for python in 3.14 3.15; do
+          for platform in x86_64-manylinux_2_28 aarch64-manylinux_2_28 aarch64-apple-darwin; do
+            echo "Python $python on $platform"
+            uv pip install --dry-run --only-binary :all: --python "$RUNNER_TEMP/platforms/bin/python" \
+              --python-version "$python" --python-platform "$platform" "$1[locked]"
+          done
+        done
+
+    - name: Install the wheel with its locked extra into a clean venv
+      shell: bash
+      env:
+        WHEEL: ${{ inputs.wheel }}
+      run: |
+        set -- $WHEEL
         uv venv --python 3.14 "$RUNNER_TEMP/smoke"
-        uv pip install --python "$RUNNER_TEMP/smoke/bin/python" $WHEEL
+        uv pip install --python "$RUNNER_TEMP/smoke/bin/python" "$1[locked]"
 
     - name: Smoke-test the installed wheel
       shell: bash
