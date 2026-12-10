@@ -274,3 +274,33 @@ def test_a_json_reference_is_read_from_a_decoded_string_of_its_line(
     ]
     ref = reference(kind=kind, context=context, text=text, line=line)
     assert verify.reference_on_its_line(ref, lines) is on_it
+
+
+@pytest.mark.parametrize(
+    ("line", "kind", "context", "text"),
+    [
+        (2, "link", "html", "https://example.com/p?a=1&amp;amp;b=2"),
+        (2, "link", "html", "https://example.com/p"),
+        (3, "link", "html", "https://example.com/logo.png"),
+        (4, "link", "prose", "https://example.com/doc"),
+        (4, "command", "fence", "make lin"),
+        (5, "path", "project", "allow"),
+    ],
+)
+def test_a_reference_is_a_whole_token_of_its_line_not_part_of_one(
+    line: int, kind: str, context: str, text: str
+) -> None:
+    lines = [
+        "# Title",
+        '<a href="https://example.com/p?a=1&amp;amp;b=2"><img',
+        '  src="https://example.com/logo.png" /></a>',
+        "See https://example.com/docs and run make lint:fix.",
+        '"allow": ["Bash(make test)"]',
+    ]
+    ref = reference(kind=kind, context=context, text=text, line=line)
+    assert not verify.reference_on_its_line(ref, lines)
+
+
+def test_a_token_may_end_at_a_markdown_escape() -> None:
+    lines = ["| `GET /export?format=json\\|csv` | Export. |"]
+    assert verify.reference_on_its_line(reference(kind="route", context="table", text="GET /export?format=json"), lines)

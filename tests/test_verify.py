@@ -115,6 +115,7 @@ def test_find_definition_skips_a_module_too_deep_to_parse(tmp_path: Path) -> Non
 
 def test_the_python_index_check_skips_a_module_too_deep_to_parse(tmp_path: Path) -> None:
     subject = subject_for(tmp_path, docs=True)
+    git_init(subject.repo_root)
     write(subject.repo_root / "backend" / "service_backend" / "gen.py", TOO_DEEP_TO_PARSE)
     assert verify.run_check(verify.Check("python-index", verify.check_python_index), subject).status != "error"
 
@@ -171,7 +172,30 @@ def test_the_index_check_is_skipped_without_a_module_level_python_definition(
     outcome = python_index_outcome(tmp_path, monkeypatch, {"docs/a.md": b"# A\n", **files})
     assert (outcome.status, outcome.detail) == (
         "skipped",
-        "no tracked Python file has a module-level function or class",
+        "git lists no Python file with a module-level function or class",
+    )
+
+
+def test_the_index_check_fails_when_its_scan_and_the_index_both_miss_every_python_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(code_paths, "iter_source_files", lambda *args, **kwargs: [])
+    monkeypatch.setattr(symbol_resolve, "iter_source_files", lambda *args, **kwargs: [])
+    outcome = python_index_outcome(tmp_path, monkeypatch, {"pkg/api.py": b"def a(): pass\nclass B: pass\n"})
+    assert (outcome.status, outcome.rows) == (
+        "fail",
+        ("git lists Python files with module-level definitions, the check's scan found none",),
+    )
+
+
+def test_the_index_check_fails_when_only_its_scan_misses_every_python_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(code_paths, "iter_source_files", lambda *args, **kwargs: [])
+    outcome = python_index_outcome(tmp_path, monkeypatch, {"pkg/api.py": b"def a(): pass\nclass B: pass\n"})
+    assert (outcome.status, outcome.rows) == (
+        "fail",
+        ("pkg/api.py: in the index, but the check's scan did not read it",),
     )
 
 

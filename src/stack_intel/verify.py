@@ -300,16 +300,30 @@ def _between_backticks(text: str, line: str) -> bool:
     return any(text in part for part in line.split("`")[1:-1])
 
 
+# A reference's text is a whole token of its line: what a doc writes next to it
+# is white space, a quote, a bracket or punctuation, never more of a word, URL or path.
+_TOKEN_BEFORE = r"(?<![^\s\"'`<>()\[\]{},;=|])"
+_TOKEN_AFTER = r"(?![^\s\"'`<>()\[\]{},;:.!?|\\])"
+
+
+def _token_pattern(text: str) -> re.Pattern[str]:
+    return re.compile(_TOKEN_BEFORE + re.escape(text) + _TOKEN_AFTER)
+
+
+def _holds_token(text: str, line: str) -> bool:
+    return _token_pattern(text).search(line) is not None
+
+
 def _starts_on_line(text: str, lines: Sequence[str], line: int) -> bool:
     """``text`` starts on 1-based ``line``, where any whitespace in it may be a
     line break (a code span or link may wrap), after a backslash in a shell
     command. A shell command may continue over any number of lines."""
-    if text in lines[line - 1]:
+    if _holds_token(text, lines[line - 1]):
         return True
     words = text.split()
     if len(words) < 2:
         return False
-    pattern = re.compile(r"(?:\s*\\)?\s+".join(re.escape(word) for word in words))
+    pattern = re.compile(_TOKEN_BEFORE + r"(?:\s*\\)?\s+".join(re.escape(word) for word in words) + _TOKEN_AFTER)
     end = line
     while end < len(lines) and continues(lines[end - 1]):
         end += 1
@@ -415,13 +429,15 @@ _QUOTED_VARIABLE = re.compile(r'"(\$\{?\w+(?::?-[^}"]*)?\}?)"/')
 
 
 def _in_json_string(text: str, line: str) -> bool:
-    """``text`` is in a JSON string of ``line`` as decoded, escapes and all."""
-    for literal in _JSON_STRING.findall(line):
+    """``text`` is a token of a JSON string value of ``line`` as decoded, escapes and all."""
+    for literal in _JSON_STRING.finditer(line):
+        if line[literal.end() :].lstrip().startswith(":"):
+            continue
         try:
-            value = json.loads(literal)
+            value = json.loads(literal.group())
         except ValueError:
             continue
-        if text in value or text in _QUOTED_VARIABLE.sub(r"\1/", value):
+        if _holds_token(text, value) or _holds_token(text, _QUOTED_VARIABLE.sub(r"\1/", value)):
             return True
     return False
 
@@ -452,14 +468,14 @@ def reference_on_its_line(ref: Any, lines: Sequence[str]) -> bool:
         return _in_json_string(ref.text, line)
     if ref.kind == "symbol" or (ref.kind == "path" and ref.context != "fence"):
         return _between_backticks(ref.text, line)
+    if ref.kind == "link" and ref.context == "html":
+        return _html_attribute_opens_on_line(ref.text, lines, ref.line)
     if _starts_on_line(ref.text, lines, ref.line):
         return True
     if ref.kind != "link":
         return False
-    if ref.context == "html":
-        return _html_attribute_opens_on_line(ref.text, lines, ref.line)
     return (
-        quote(ref.text, safe="/#?&=:.-_~%") in line
+        _holds_token(quote(ref.text, safe="/#?&=:.-_~%"), line)
         or _link_opens_on_line(ref.text, lines, ref.line)
         or (ref.text.startswith(_MAILTO) and f"<{ref.text.removeprefix(_MAILTO)}>" in line)
     )
@@ -821,6 +837,26 @@ def python_definitions(path: Path, root: Path) -> list[tuple[str, int]] | None:
     ]
 
 
+def git_python_files(root: Path) -> list[str]:
+    """The ``.py`` and ``.pyi`` files git lists, tracked or untracked and not ignored: a listing
+    of its own, so a walk that misses every file cannot skip the check."""
+    found = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.py", "*.pyi"],
+        cwd=root,
+        env=code_paths.git_environment(),
+        capture_output=True,
+        check=False,
+        creationflags=code_paths.GIT_CREATIONFLAGS,
+    )
+    if found.returncode != 0:
+        raise CannotRun(f"git ls-files failed: {found.stderr.decode(errors='replace').strip()}")
+    return [rel for rel in found.stdout.decode(errors="surrogateescape").split("\0") if rel]
+
+
+def unscanned_files(indexed_files: AbstractSet[str], scanned: AbstractSet[str]) -> list[str]:
+    return [f"{rel}: in the index, but the check's scan did not read it" for rel in sorted(indexed_files - scanned)]
+
+
 def lost_python_content(diagnostics: Iterable[Mapping[str, Any]], rejected: AbstractSet[str]) -> list[str]:
     """Lost content of the symbol index, but for files Python itself rejects: the index can do no
     better there, so those are limitations, not discrepancies."""
@@ -832,18 +868,27 @@ def check_python_index(s: Subject) -> Verdict | Skip:
     indexed = {(rel, symbol.name, symbol.line) for rel, symbol in s.runtime.symbol_index().python_symbols(found)}
     expected: set[tuple[str, str, int]] = set()
     rejected: set[str] = set()
+    scanned: set[str] = set()
     walk: list[problems.Problem] = []
     for source in code_paths.iter_source_files(
         s.repo_root, code_paths.PY_SUFFIXES, s.repo_root, walk, visible=s.visible
     ):
+        scanned.add(source.rel)
         definitions = python_definitions(source.path, s.repo_root)
         if definitions is None:
             rejected.add(source.rel)
             continue
         expected.update((source.rel, name, line) for name, line in definitions)
-    rows = lost_python_content((p.as_dict() for p in found), rejected) + unindexed_definitions(indexed, expected)
+    rows = (
+        lost_python_content((p.as_dict() for p in found), rejected)
+        + unindexed_definitions(indexed, expected)
+        + unscanned_files({rel for rel, _, _ in indexed}, scanned)
+    )
     if not expected and not rows:
-        return Skip("no tracked Python file has a module-level function or class")
+        if any(python_definitions(s.repo_root / rel, s.repo_root) for rel in git_python_files(s.repo_root)):
+            rows = ["git lists Python files with module-level definitions, the check's scan found none"]
+        else:
+            return Skip("git lists no Python file with a module-level function or class")
     detail = f"{len(expected)} module-level definitions"
     if rejected:
         detail += f"; files Python rejects, counted as limitations: {len(rejected)}"
