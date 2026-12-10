@@ -113,7 +113,7 @@ def test_markdown_outside_the_scope_and_a_computed_site_are_noted(
 ) -> None:
     assert init(vitepress_outside_docs(isolated / "repo"), "--yes") == 0
     out = capsys.readouterr().out
-    assert "docs   Readme.md, website/**/*.md · 3 files" in out
+    assert "docs      Readme.md, website/**/*.md · 3 files" in out
     assert "other/.vitepress/config.ts: VitePress site whose source directory is not a literal path" in out
     assert "Markdown also under other/: add what is documentation to scope" in out
     assert "  created       .stack-intel/config.toml" in out
@@ -125,7 +125,7 @@ def test_a_repository_without_markdown_gets_no_config(isolated: Path, capsys: py
     assert init(repo, "--yes") == 0
     assert snapshot(repo) == before
     out = capsys.readouterr().out
-    assert "Not found\n  docs   no README.md, docs/ or docs site; the agent files are checked regardless" in out
+    assert "Not found\n  docs      no README.md, docs/ or docs site; the agent files are checked regardless" in out
     assert "Nothing to write." in out
 
 
