@@ -1090,7 +1090,9 @@ assert (store.resets, store.state) == (0, "unopened"), (store.resets, store.stat
 # Run before TRIMMER in the trimming process: times each trim transaction from
 # the moment BEGIN IMMEDIATE has the lock, so waiting for it is not counted, to
 # the start of COMMIT (``work``: the statements the code runs, kept in SQLite's
-# page cache) and to its end (``holds``: with the commit's writes to the log).
+# page cache, in wall time and in this thread's CPU time, which a descheduled
+# step does not stretch) and to its end (``holds``: with the commit's writes to
+# the log).
 # The auto-checkpoint is left to the other writers: it runs inside COMMIT but
 # after the lock is released, so it would be counted as a hold it is not. A
 # 1 MiB insert into a file beside the store, timed the same way before and
@@ -1100,19 +1102,21 @@ MEASURED = """
 import atexit, json, sqlite3, sys, time
 from pathlib import Path
 
-holds, work, reference = [], [], []
+holds, work, work_cpu, reference = [], [], [], []
 
 class Measured(sqlite3.Connection):
     began = None
+    began_cpu = None
     kind = None
 
     def execute(self, sql, *args):
         if sql == "COMMIT" and self.began is not None and self.kind == "trim":
             work.append(time.perf_counter() - self.began)
+            work_cpu.append(time.thread_time() - self.began_cpu)
         result = super().execute(sql, *args)
         now = time.perf_counter()
         if sql == "BEGIN IMMEDIATE":
-            self.began, self.kind = now, None
+            self.began, self.began_cpu, self.kind = now, time.thread_time(), None
         elif sql.startswith(("DELETE FROM facts WHERE rowid", "PRAGMA incremental_vacuum")):
             self.kind = "trim"
         elif sql == "COMMIT" and self.began is not None:
@@ -1150,21 +1154,27 @@ def calibrate():
 
 def report():
     calibrate()
-    print(json.dumps({"holds": holds, "work": work, "reference": reference}))
+    print(json.dumps({"holds": holds, "work": work, "work_cpu": work_cpu, "reference": reference}))
 
 calibrate()
 sqlite3.connect = measured
 atexit.register(report)
 """
 
+# "Well under the busy timeout": the step limits keep a step's work to about a millisecond of CPU time,
+# while steps without them take a quarter to a third of it here, on this test's 30 MB of excess.
+WORK_CPU_S = fact_store.BUSY_TIMEOUT_S / 5
+# Far past any step on a loaded runner, which has stalled one for 5 s, and well inside the 120 s each process has.
+HANG_S = 30
+
 
 @pytest.mark.scaling
 def test_writers_and_a_trimming_process_share_the_file_without_long_locks(path: Path) -> None:
     """At a cap of 20 MB with 30 MB beyond it, rows the size of the real
     store's average and two other writers, the work of every trim step under
-    the write lock takes less than ``BUSY_TIMEOUT_S``, and with its commit a
-    step holds the lock, in the median, within three times what a 1 MiB write
-    takes on this machine.
+    the write lock takes at most a fifth of ``BUSY_TIMEOUT_S`` in CPU time, and
+    with its commit a step holds the lock, in the median, within three times
+    what a 1 MiB write takes on this machine.
 
     The time is measured by the trimming process, inside its transactions. A
     probe that watches the lock from outside also counts the other writers'
@@ -1172,7 +1182,10 @@ def test_writers_and_a_trimming_process_share_the_file_without_long_locks(path: 
     can stall any commit for longer than ``BUSY_TIMEOUT_S``; another process
     then gets a miss, or keeps its rows for its next batch, which is how the
     store is meant to give way. So the commits are held only to the median and
-    to a hang guard, and the work before them to the busy timeout."""
+    to a hang guard, and the work before them to a fifth of the busy timeout
+    in CPU time: the step limits decide that, while a loaded runner can
+    deschedule any one step for longer, so its wall time has only the hang
+    guard."""
     written(path, {("x", f"row-{i}"): {"pad": "p" * 9_000, "i": i} for i in range(5_500)}, max_bytes=10**12)
     assert used_bytes(path) > 48 * 1024 * KB
     trimmer = subprocess.Popen(
@@ -1190,16 +1203,19 @@ def test_writers_and_a_trimming_process_share_the_file_without_long_locks(path: 
     assert sqlite3.connect(path).execute("PRAGMA quick_check").fetchone() == ("ok",)
     assert path.stat().st_size < 35 * 1024 * KB
     measured = json.loads(out)
-    holds, work, reference = measured["holds"], measured["work"], statistics.median(measured["reference"])
+    holds, work, work_cpu = measured["holds"], measured["work"], measured["work_cpu"]
+    reference = statistics.median(measured["reference"])
     print(
-        f"trim steps: {len(holds)}, work at most {max(work) * 1000:.1f} ms,"
+        f"trim steps: {len(holds)}, work at most {max(work_cpu) * 1000:.1f} ms of CPU"
+        f" and {max(work) * 1000:.1f} ms of wall time,"
         f" held median {statistics.median(holds) * 1000:.1f} ms, longest {max(holds) * 1000:.1f} ms;"
     )
     print(f"a 1 MiB write: median {reference * 1000:.1f} ms")
-    assert len(holds) == len(work) >= 10
-    assert max(work) < fact_store.BUSY_TIMEOUT_S, work
+    assert len(holds) == len(work) == len(work_cpu) >= 10
+    assert max(work_cpu) < WORK_CPU_S, work_cpu
+    assert max(work) < HANG_S, "a trim step's work hung"
     assert statistics.median(holds) <= 3 * reference + 0.002, (holds, measured["reference"])
-    assert max(holds) < 5, "a trim step hung"
+    assert max(holds) < HANG_S, "a trim step hung"
 
 
 # ── Earlier store files ──────────────────────────────────────────────────
