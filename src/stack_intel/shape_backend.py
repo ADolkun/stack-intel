@@ -1,0 +1,817 @@
+"""``[backend]`` detection: the FastAPI app ``init`` can prove, and the ``route_prefixes`` of ``[docs]`` it gives.
+
+From file facts it proposes readings of the config: every module-level name holding an app (a ``FastAPI(...)``
+call, or a call of the function that builds one), each with the import roots its repository's imports
+support. The analyzer that will read the config confirms each: a reading is accepted when the backend build
+resolves its app to a ``FastAPI`` with no ``unresolved_app``, and, without ``package``, when no include of a
+router from a top-level directory without ``__init__.py`` is unresolved (that app would be written as proven
+with part of its routes missing).
+
+A reading with no routes, or whose own modules import above its package, is not accepted either.
+
+The table is proven only when all of these hold, else it is left out with the accepted readings as
+candidates and the reason:
+
+- exactly one app is accepted, and every non-test ``FastAPI(...)`` call in the repository built it or an
+  app it serves (a factory nothing binds, a second service, a mock server leave it out);
+- nothing mounts it into another application;
+- it is not under examples, samples, demos, docs, benchmarks, vendored code, scripts, tools, tests or a
+  submodule;
+- every non-test route, include and mount registration is on something it serves, or on an ``APIRouter``
+  an include the analysis could not resolve may serve;
+- a run reference (``app_runs``) names exactly its module and app from its import root, and every other
+  server command, ``uvicorn.run`` or unparsable run source is shown to run it too;
+- when the docs in scope name routes, one resolves under it and none is ``route not found``.
+"""
+
+from __future__ import annotations
+
+import ast
+import io
+import json
+import posixpath
+import re
+import sys
+import tempfile
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from stack_intel import code_paths, config_text, router_bases
+from stack_intel.app_runs import NOT_RUN_DIRS, RunRef, run_refs
+from stack_intel.backend_model import BackendModel, IncludeCall, ModuleRouterFacts, MountCall, PyModule, RouteReg
+from stack_intel.config import BackendConfig, Config, ConfigFile
+from stack_intel.file_reads import read_regular_file
+from stack_intel.problems import declared_python_version
+from stack_intel.py_sources import NAMESPACE_REASON, resolve_relative
+from stack_intel.router_graph import build_backend_model
+from stack_intel.toolchain_pins import PinError, lock_packages, locked_versions, normalized_name
+
+if TYPE_CHECKING:
+    from stack_intel.repo_shape import Row, Survey
+
+LABEL = "backend"
+PREFIXES_LABEL = "route prefixes"
+_CTOR_WORDS = (b"FastAPI", b"APIRouter")
+_REGISTERS = re.compile(
+    rb"@\s*[\w.]+\.(?:get|post|put|patch|delete|head|options|trace|api_route|websocket|route)\s*\("
+    rb"|\.(?:add_api_route|add_api_websocket_route|include_router|mount|add_route|add_websocket_route)\s*\("
+)
+_CAPTURE_HINT = (
+    'a factory or an app a library builds needs the captured route table: source = "capture" with a '
+    "[backend.capture] table (docs/configuration.md), which init does not write"
+)
+_NAMESPACE_INCLUDE = re.compile(r"([\w.]+): " + re.escape(NAMESPACE_REASON))
+_CALL = re.compile(rb"\bFastAPI\s*\(")
+_STDLIB_NAMES = frozenset(map(normalized_name, (*sys.stdlib_module_names, *sys.builtin_module_names)))
+_OWN_SOURCES = frozenset({"editable", "virtual"})
+_ABOVE_PACKAGE = "relative import above the package"
+# An app here is an example, a script or a tool, not the repository's backend.
+_AUXILIARY_DIRS = NOT_RUN_DIRS | {"scripts", "script", "tools", "tool"}
+
+
+@dataclass(frozen=True)
+class _Facts:
+    """What one Python file says: its tree, and the absolute modules its imports name."""
+
+    tree: ast.Module
+    text: str
+    imports: frozenset[str]
+    relative: tuple[ast.ImportFrom, ...]
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    """A module-level name that may hold the app: ``attribute`` in the file ``rel``."""
+
+    rel: str
+    attribute: str
+
+
+@dataclass(frozen=True)
+class _Reading:
+    config: BackendConfig
+    model: BackendModel | None
+    file: str
+    why_not: str | None = None  # why the build does not prove it
+    namespace_dirs: tuple[str, ...] = ()  # S2: directories without __init__.py whose routers it includes
+    lock_note: str | None = None  # why ``lock`` is left out
+
+    @property
+    def accepted(self) -> bool:
+        return self.model is not None and self.why_not is None and not self.namespace_dirs
+
+
+class _Files:
+    """The git-visible Python files of the survey, each parsed at most once."""
+
+    def __init__(self, survey: Survey) -> None:
+        self.root = survey.root
+        self.all = survey.files.files
+        self.python = sorted(rel for rel in self.all if rel.endswith(".py") and not code_paths.is_test_path(rel))
+        self._facts: dict[str, _Facts | None] = {}
+
+    def facts(self, rel: str) -> _Facts | None:
+        if rel not in self._facts:
+            self._facts[rel] = self._read(rel)
+        return self._facts[rel]
+
+    def _read(self, rel: str) -> _Facts | None:
+        text, problem = code_paths.read_python_source(self.root / rel, rel)
+        if text is None or problem is not None:
+            return None
+        try:
+            tree = code_paths.parse_python(text, rel)
+        except code_paths.PARSE_ERRORS:
+            return None
+        imports: set[str] = set()
+        relative: list[ast.ImportFrom] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imports.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                if node.level:
+                    relative.append(node)
+                elif node.module:
+                    imports.add(node.module)
+                    imports.update(f"{node.module}.{alias.name}" for alias in node.names if alias.name != "*")
+        return _Facts(tree, text, frozenset(imports), tuple(relative))
+
+    def module(self, rel: str) -> PyModule | None:
+        facts = self.facts(rel)
+        if facts is None:
+            return None
+        path = self.root / rel
+        try:
+            stamp = code_paths.FileStamp.from_stat(path.stat())
+        except OSError:
+            return None
+        name = rel.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+        return PyModule(name, path, rel, stamp, facts.tree, facts.text, rel.endswith("/__init__.py"))
+
+    def has_module(self, base: str, dotted: str) -> bool:
+        path = posixpath.join(base, *dotted.split("."))
+        return f"{path}.py" in self.all or f"{path}/__init__.py" in self.all
+
+
+# ── Sites and candidates ─────────────────────────────────────────────────
+
+
+def _enclosing_functions(tree: ast.Module, line: int) -> set[str]:
+    return {
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        and node.lineno <= line <= (node.end_lineno or node.lineno)
+    }
+
+
+@dataclass(frozen=True)
+class _Registration:
+    """A route, include or mount registered at ``rel``:``line`` on a receiver: the ``APIRouter(``/``FastAPI(``
+    call that built it (``ctor``, with its kind), the module attribute it was imported as (``imported``), or
+    the function whose parameter it is (``param``), or none of these when the analysis cannot tell what it is
+    (a library-built app)."""
+
+    rel: str
+    line: int
+    ctor: tuple[str, int, str] | None
+    imported: str | None
+    param: str | None
+
+
+@dataclass(frozen=True)
+class _Sites:
+    """``apps``: every non-test ``FastAPI(...)`` call (file, line); ``registrations``: every non-test route,
+    include and mount registration; ``candidates``: the module-level names bound to an app; ``factories``:
+    the names of the functions that build one; ``unreadable``: the files that call ``FastAPI(`` but cannot be
+    read as Python."""
+
+    apps: list[tuple[str, int]]
+    registrations: list[_Registration]
+    candidates: list[_Candidate]
+    factories: set[str]
+    unreadable: list[str]
+
+
+def _registrations(rel: str, facts: ModuleRouterFacts) -> Iterator[_Registration]:
+    kinds = {id(ctor.node): (rel, ctor.node.lineno, ctor.kind) for ctor in facts.ctors}
+    for event in facts.events:
+        if isinstance(event, RouteReg):
+            receiver, path = event.base, event.path
+        elif isinstance(event, IncludeCall):
+            receiver, path = event.parent, None
+        elif isinstance(event, MountCall):
+            receiver, path = event.parent, event.path
+        else:
+            continue
+        if isinstance(path, ast.Constant) and isinstance(path.value, str) and path.value[:1] not in ("", "/"):
+            continue  # not an HTTP path: a session's mount("https://", ...), a cache's get("key")
+        ctor = kinds.get(id(receiver[1])) if receiver[0] in ("router", "router_rebound") else None
+        imported = f"{receiver[1]}:{receiver[2]}" if receiver[0] == "import" else None
+        param = receiver[1].rpartition(".")[2] if receiver[0] == "param" else None
+        yield _Registration(rel, event.call.lineno, ctor, imported, param)
+
+
+def _sites(files: _Files) -> _Sites:
+    found = _Sites([], [], [], set(), [])
+    for rel in files.python:
+        try:
+            text = read_regular_file(files.root / rel, files.root)
+        except OSError:
+            continue
+        if not any(word in text for word in _CTOR_WORDS) and not _REGISTERS.search(text):
+            continue
+        mod = files.module(rel)
+        if mod is None:
+            if _CALL.search(text):
+                found.unreadable.append(rel)
+            continue
+        facts = router_bases.analyze(mod).facts
+        found.registrations.extend(_registrations(rel, facts))
+        for ctor in facts.ctors:
+            if ctor.kind != "FastAPI":
+                continue
+            found.apps.append((rel, ctor.node.lineno))
+            verdict = facts.module_end.get(ctor.binding) if ctor.binding else None
+            if verdict is not None and verdict[0] in ("router", "router_rebound") and verdict[1] is ctor.node:
+                found.candidates.append(_Candidate(rel, ctor.binding or ""))
+            else:
+                found.factories.update(_enclosing_functions(mod.tree, ctor.node.lineno))
+    return found
+
+
+def _stray(registrations: Sequence[_Registration], model: BackendModel) -> list[tuple[str, int]]:
+    """The registrations ``model``'s app does not serve. One on an ``APIRouter`` (or an imported name) is let
+    pass when an include the analysis could not resolve may be what serves it: the analysis then reports its
+    routes unmounted, and docs that name them are not checked."""
+    served = {node.id for node in model.routers if node.served}
+    ctors = _covered(model)
+    sites = {(route.registered_file, route.registered_line) for route in model.routes}
+    sites |= {(edge.file, edge.line) for edge in model.edges if edge.parent in served}
+    problems = (*model.diagnostics, *model.limitations)
+    # The analysis followed a served router or app there and reported what it could not model: an
+    # include it could not resolve, a mount of another application.
+    on_served = [p for p in problems if p.message.split("(", 1)[0].rpartition(".")[0] in served]
+    sites |= {(p.file, p.line) for p in on_served}
+    # A served router passed to a function that changes its routes: that function's registrations on its
+    # parameter are the served router's.
+    changers = {
+        name
+        for p in problems
+        if p.kind == "opaque_router_change" and p.message.split(" ", 1)[0] in served
+        for name in re.findall(r"\(in (\w+)\)", p.message)
+    }
+    gap = any(p.kind == "unresolved_include" for p in problems)
+    stray = []
+    for reg in registrations:
+        if (reg.rel, reg.line) in sites or (reg.ctor is not None and reg.ctor[:2] in ctors):
+            continue
+        if reg.param is not None and reg.param in changers:
+            continue
+        if reg.imported is not None and reg.imported in served:
+            continue
+        if gap and ((reg.ctor is not None and reg.ctor[2] == "APIRouter") or reg.imported is not None):
+            continue
+        stray.append((reg.rel, reg.line))
+    return sorted(set(stray))
+
+
+def _factory_callers(files: _Files, factories: set[str]) -> Iterator[_Candidate]:
+    """Module-level names bound to a call of one of ``factories`` (``app = create_app()``)."""
+    if not factories:
+        return
+    pattern = re.compile(r"\b(?:" + "|".join(sorted(map(re.escape, factories))) + r")\s*\(")
+    for rel in files.python:
+        facts = files.facts(rel)
+        if facts is None or not pattern.search(facts.text):
+            continue
+        for stmt in facts.tree.body:
+            target, value = None, None
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+                target, value = stmt.targets[0], stmt.value
+            elif isinstance(stmt, ast.AnnAssign):
+                target, value = stmt.target, stmt.value
+            if not isinstance(target, ast.Name) or not isinstance(value, ast.Call):
+                continue
+            func = value.func
+            name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+            if name in factories:
+                yield _Candidate(rel, target.id)
+
+
+# ── Import roots ─────────────────────────────────────────────────────────
+
+
+def _parent(directory: str) -> str:
+    return posixpath.dirname(directory)
+
+
+def _upward(directory: str) -> Iterator[str]:
+    """``directory`` and each directory above it, the repository root ("") last."""
+    while True:
+        yield directory
+        if not directory:
+            return
+        directory = _parent(directory)
+
+
+def _module_name(rel: str, root: str) -> str:
+    under = rel[len(root) + 1 :] if root else rel
+    return under.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+
+
+def _installed(files: _Files, directory: str) -> frozenset[str]:
+    """The top-level names an import may get from elsewhere than the repository: the standard library and
+    the packages the nearest ``uv.lock`` installs from an index (its own projects are the repository's)."""
+    names = set(_STDLIB_NAMES)
+    for rel in _nearest(files, directory, "uv.lock"):
+        try:
+            packages = lock_packages(read_regular_file(files.root / rel, files.root), rel)
+        except OSError, PinError:
+            continue
+        names.update(
+            name
+            for name, entries in packages.items()
+            if not any(isinstance(e.get("source"), dict) and e["source"].keys() & _OWN_SOURCES for e in entries)
+        )
+        break
+    return frozenset(names)
+
+
+def _layouts(files: _Files, rel: str) -> tuple[list[tuple[str, str | None]], str | None]:
+    """The ``(root, package)`` readings for an app in ``rel``, or none and why (section 5, step 2). An import
+    of a name the standard library or the lock also provides says nothing about the import root."""
+    directory = _parent(rel)
+    top = directory.split("/")[0] if directory else ""
+    installed = _installed(files, directory)
+    names: set[str] = set()
+    for other in files.python:
+        if not top or other.startswith(f"{top}/"):
+            facts = files.facts(other)
+            if facts is not None:
+                names |= facts.imports
+    names = {name for name in names if normalized_name(name.split(".")[0]) not in installed}
+    supported = [root for root in _upward(directory) if any(files.has_module(root, name) for name in names)]
+    layouts: list[tuple[str, str | None]] = [
+        (root, None) if root == directory else (root, rel[len(root) + 1 if root else 0 :].split("/")[0])
+        for root in supported
+    ]
+    siblings = [other for other in files.python if _parent(other) == directory]
+    relative = any((facts := files.facts(other)) is not None and facts.relative for other in siblings)
+    if f"{directory}/__init__.py" not in files.all and not relative:
+        return layouts or [(directory, None)], None
+    if not directory:
+        return layouts, None if layouts else f"{rel} uses a relative import at the repository root"
+    package_dir = directory
+    while _parent(package_dir) and f"{_parent(package_dir)}/__init__.py" in files.all:
+        package_dir = _parent(package_dir)
+    root = _parent(package_dir)
+    for other in files.python:
+        if not other.startswith(f"{package_dir}/"):
+            continue
+        facts = files.facts(other)
+        module = _module_name(other, root)
+        is_package = other.endswith("/__init__.py")
+        for node in facts.relative if facts is not None else ():
+            if resolve_relative(module, is_package, node.level, node.module) is None:
+                return layouts, f"{other}:{node.lineno}: a relative import climbs above the package {package_dir}/"
+    package = (root, posixpath.basename(package_dir))
+    return [*layouts, package] if package not in layouts else layouts, None
+
+
+def _nearest(files: _Files, root: str, name: str) -> Iterator[str]:
+    for directory in _upward(root):
+        rel = posixpath.join(directory, name) if directory else name
+        if rel in files.all:
+            yield rel
+
+
+def _lock(files: _Files, root: str) -> tuple[str | None, str | None]:
+    """The nearest ``uv.lock`` at or above ``root`` when it locks one ``fastapi``; else None, and why."""
+    rel = next(_nearest(files, root, "uv.lock"), None)
+    if rel is None:
+        return None, f"no uv.lock at or above {root or '.'}; the include model is unknown without lock"
+    try:
+        locked_versions(files.root / rel, ("fastapi",), files.root)
+    except PinError:
+        return None, f"{rel} does not lock one fastapi version; lock left out, so the include model is unknown"
+    return rel, None
+
+
+def _python_version_file(files: _Files, root: str) -> tuple[str, tuple[int, int]] | None:
+    for rel in _nearest(files, root, ".python-version"):
+        version = declared_python_version(files.root / rel, files.root)
+        if version is not None:
+            return rel, version
+    return None
+
+
+# ── Proof ────────────────────────────────────────────────────────────────
+
+
+def _namespace_dirs(model: BackendModel, root: str) -> tuple[str, ...]:
+    found = set()
+    for problem in (*model.diagnostics, *model.limitations):
+        if problem.kind == "unresolved_include":
+            for dotted in _NAMESPACE_INCLUDE.findall(problem.message):
+                top = dotted.split(".")[0]
+                found.add(f"{posixpath.join(root, top) if root else top}/")
+    return tuple(sorted(found))
+
+
+def _prove(files: _Files, config: BackendConfig, root: str, file: str) -> _Reading:
+    try:
+        model = build_backend_model(
+            files.root / root,
+            config.package,
+            config.app,
+            files.root,
+            lock=config.lock,
+            python_version_file=config.python_version_file,
+            visible=files.all,
+        )
+    except Exception as exc:  # noqa: BLE001 - one reading's failure must not stop the detection
+        return _Reading(config, None, file, f"the backend build failed ({type(exc).__name__}: {exc})")
+    unresolved = next((p for p in model.diagnostics if p.kind == "unresolved_app"), None)
+    if unresolved is not None:
+        return _Reading(config, model, file, unresolved.message)
+    app = next((node for node in model.routers if node.id == model.app_id), None)
+    if app is None or app.kind != "FastAPI":
+        return _Reading(config, model, file, f"{config.app} is not a FastAPI app")
+    if any(p.kind == "unresolved_include" and _ABOVE_PACKAGE in p.message for p in model.limitations):
+        return _Reading(config, model, file, f"its modules import above the package ({_ABOVE_PACKAGE})")
+    namespace = _namespace_dirs(model, root) if config.package is None else ()
+    if not model.routes and not namespace:
+        return _Reading(config, model, file, "the analysis finds no route in it")
+    return _Reading(config, model, file, namespace_dirs=namespace)
+
+
+def _covered(model: BackendModel) -> set[tuple[str, int]]:
+    """The ``FastAPI(...)``/``APIRouter(...)`` calls that built the app or a router or app it serves."""
+    return {node.built_at for node in model.routers if node.served and node.built_at is not None}
+
+
+def _app_site(reading: _Reading) -> tuple[str, int] | None:
+    model = reading.model
+    node = next((n for n in model.routers if n.id == model.app_id), None) if model is not None else None
+    return node.built_at if node is not None else None
+
+
+# ── The rows ─────────────────────────────────────────────────────────────
+
+
+def _place_backend(config: Config, backend: BackendConfig) -> Config:
+    return replace(config, backend=backend)
+
+
+def _place_prefixes(config: Config, prefixes: tuple[str, ...]) -> Config:
+    if config.docs is None:
+        return config
+    return replace(config, docs=replace(config.docs, route_prefixes=prefixes))
+
+
+def _sites_text(sites: Iterable[tuple[str, int]]) -> str:
+    return ", ".join(f"{rel}:{line}" for rel, line in sorted(sites))
+
+
+def _readings(files: _Files, candidates: Sequence[_Candidate]) -> tuple[list[_Reading], list[str], str | None]:
+    """Each candidate's readings, built; notes on candidates with none; the ``uvx -p`` advice when a
+    backend's ``.python-version`` names a Python newer than this one."""
+    readings: dict[BackendConfig, _Reading] = {}
+    notes: list[str] = []
+    for candidate in candidates:
+        layouts, why = _layouts(files, candidate.rel)
+        if why is not None:
+            notes.append(why)
+        for root, package in layouts:
+            version = _python_version_file(files, root)
+            if version is not None and version[1] > sys.version_info[:2]:
+                wanted = ".".join(map(str, version[1]))
+                running = ".".join(map(str, sys.version_info[:2]))
+                advice = f"{version[0]} names Python {wanted}, newer than this one ({running}); "
+                return [], notes, f"{advice}run: uvx -p {wanted} stack-intel@latest init"
+            lock, lock_note = _lock(files, root)
+            config = BackendConfig(
+                root=root or ".",
+                package=package,
+                app=f"{_module_name(candidate.rel, root)}:{candidate.attribute}",
+                lock=lock,
+                python_version_file=version[0] if version is not None else None,
+            )
+            if config not in readings:
+                readings[config] = replace(_prove(files, config, root, candidate.rel), lock_note=lock_note)
+    return sorted(readings.values(), key=lambda r: (r.config.root, r.config.app)), notes, None
+
+
+def _outermost(accepted: Sequence[_Reading]) -> list[_Reading]:
+    """The accepted readings no other accepted app mounts."""
+    covered = [(_app_site(r), _covered(r.model)) for r in accepted if r.model is not None]
+    return [
+        reading
+        for reading in accepted
+        if not any(site != _app_site(reading) and _app_site(reading) in cover for site, cover in covered)
+    ]
+
+
+# ── What runs the app ────────────────────────────────────────────────────
+
+
+def _mounted_into(files: _Files, attribute: str) -> str | None:
+    """``file:line`` of a ``.mount(path, X)`` or ``Mount(path, app=X)`` call whose app is named ``attribute``:
+    the app is served inside another application, which the analysis of this one does not see."""
+    for rel in files.python:
+        facts = files.facts(rel)
+        if facts is None or "ount(" not in facts.text:
+            continue
+        for node in ast.walk(facts.tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
+            if name not in ("mount", "Mount"):
+                continue
+            arg = router_bases.call_argument(node, 1, "app")
+            named = arg.id if isinstance(arg, ast.Name) else arg.attr if isinstance(arg, ast.Attribute) else None
+            if named == attribute:
+                return f"{rel}:{node.lineno}"
+    return None
+
+
+def _at_or_above(directory: str, root: str) -> bool:
+    return not directory or root == directory or root.startswith(f"{directory}/")
+
+
+def _root_dir(config: BackendConfig) -> str:
+    return "" if config.root == "." else config.root
+
+
+def _runs(ref: RunRef, reading: _Reading, refs: Sequence[RunRef]) -> bool:
+    """Whether ``ref`` names exactly this reading's module and app, resolved where it runs."""
+    root = _root_dir(reading.config)
+    module, _, attribute = reading.config.app.partition(":")
+    if not ref.evidence or ref.attribute != attribute or ref.anchor is None:
+        return False
+    if ref.kind == "fastapi-default":
+        return any(
+            other.kind == "project" and other.anchor == ref.anchor and _runs(other, reading, refs) for other in refs
+        )
+    if ref.path:
+        return ref.spec == reading.file and _at_or_above(_parent(ref.file), root)
+    if ref.spec != module:
+        return False
+    if ref.kind == "code":
+        return not root or ref.file.startswith(f"{root}/")
+    if ref.kind in ("project", "script"):
+        return root in (ref.anchor, posixpath.join(ref.anchor, "src") if ref.anchor else "src")
+    return ref.kind == "command" and ref.anchor == root and _at_or_above(_parent(ref.file), root)
+
+
+def _only_file(files: _Files, ref: RunRef) -> str | None:
+    """The one repository file ``ref``'s spec can name from any directory, if there is exactly one."""
+    if ref.path:
+        found = [rel for rel in files.all if rel == ref.spec or rel.endswith(f"/{ref.spec}")]
+    else:
+        path = ref.spec.replace(".", "/")
+        ends = (f"{path}.py", f"{path}/__init__.py")
+        found = [rel for rel in files.all if rel in ends or rel.endswith(tuple(f"/{end}" for end in ends))]
+    return found[0] if len(found) == 1 else None
+
+
+def _contradicts(ref: RunRef, reading: _Reading, refs: Sequence[RunRef], files: _Files) -> bool:
+    """Whether ``ref`` may run something other than this reading. Only a reference that runs it, a console
+    script (a function to call, not an app to serve), ``uvicorn.run(app)`` in the app's own file, and a
+    reference whose directory cannot be told but whose spec names its app and can name no other module of the
+    repository do not."""
+    module, _, attribute = reading.config.app.partition(":")
+    if ref.kind == "script" or _runs(ref, reading, refs):
+        return False
+    if ref.kind == "object":
+        return (ref.file, ref.attribute) != (reading.file, attribute)
+    if ref.kind == "code" and ref.attribute == attribute and ref.anchor is not None:
+        # Run as a script, its own directory is first on sys.path: uvicorn.run("app:app") in app.py.
+        here = posixpath.join(ref.anchor, *ref.spec.split("."))
+        if reading.file in (f"{here}.py", f"{here}/__init__.py"):
+            return False
+    # uvicorn.run("module:attribute") imports from sys.path, wherever it runs from, as does a command from an
+    # unknown directory.
+    if (ref.anchor is None or ref.kind == "code") and ref.spec and ref.attribute == attribute:
+        return _only_file(files, ref) != reading.file
+    return True
+
+
+def _not_the_backend(survey: Survey, rel: str) -> str | None:
+    """Why an app in ``rel`` is not taken for the repository's backend: it is an example, a script, a tool,
+    a test or another repository's code."""
+    if code_paths.is_test_path(rel):
+        return "a test file"
+    if any(rel.startswith(f"{path}/") for path in survey.files.submodules):
+        return "in a submodule"
+    for part in rel.split("/")[:-1]:
+        if part.lower() in _AUXILIARY_DIRS:
+            return f"under {part}/"
+    return None
+
+
+def _doc_disagreement(survey: Survey, config: BackendConfig, prefixes: tuple[str, ...]) -> str | None:
+    """Why the docs in scope disagree with ``config``: a route they name that it does not serve, or none of
+    the routes they name resolving under it. None when they name no route or agree."""
+    from stack_intel import doc_check
+    from stack_intel.analysis_runtime import AnalysisRuntime
+    from stack_intel.repo_shape import Proven, empty_config
+
+    docs = next((r.finding.value for r in survey.rows if r.label == "docs" and isinstance(r.finding, Proven)), None)
+    if docs is None:
+        return None
+    out, err = io.StringIO(), io.StringIO()
+    with tempfile.TemporaryDirectory(prefix="stack-intel-init-") as scratch:
+        path = Path(scratch) / "config.toml"
+        docs = replace(docs, route_prefixes=prefixes)
+        path.write_text(config_text.render(replace(empty_config(path), backend=config, docs=docs)), encoding="utf-8")
+        doc_check.check(AnalysisRuntime(survey.root, ConfigFile.locate(survey.root, path), []), out, err, as_json=True)
+    try:
+        report = json.loads(out.getvalue())
+    except ValueError:
+        return "the docs check did not run with it"
+    if not report.get("complete"):
+        return "the docs check is incomplete with it"
+    counts = report.get("reference_counts", {}).get("route", {})
+    if not counts:
+        return None
+    missing = sorted({f["text"] for f in report.get("findings", ()) if f.get("kind") == "route"})
+    paste = "; if this is the right app, paste the candidate"
+    if missing:
+        shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
+        return f"the docs name routes it does not serve: {shown}{paste}"
+    if not counts.get("ok") and not counts.get("suffix"):
+        return f"no route the docs name resolves under it{paste}"
+    return None
+
+
+# ── Route prefixes ───────────────────────────────────────────────────────
+
+
+def _applied_prefix(model: BackendModel) -> str | None:
+    """The longest whole-segment prefix that the includes and router prefixes on the way to every live route
+    give it, when the analysis knows each; None when a route is reached through a mount or the app itself."""
+    nodes = {node.id: node for node in model.routers}
+    edges: dict[tuple[str, str], list[str | object]] = {}
+    for edge in model.edges:
+        edges.setdefault((edge.parent, edge.child), []).append(edge.prefix)
+    applied: list[str] = []
+    for route in model.routes:
+        prefix = ""
+        for parent, child in zip(route.chain, route.chain[1:], strict=False):
+            found = edges.get((parent, child), [])
+            node = nodes.get(child)
+            if len(found) != 1 or not isinstance(found[0], str) or node is None or not isinstance(node.prefix, str):
+                return None
+            prefix += found[0] + node.prefix
+        if not prefix or not route.path.startswith(prefix):
+            return None
+        applied.append(prefix)
+    if not applied:
+        return None
+    split = [prefix.split("/")[1:] for prefix in applied]
+    shared: list[str] = []
+    for parts in zip(*split, strict=False):
+        if len(set(parts)) != 1 or not parts[0]:
+            break
+        shared.append(parts[0])
+    return "/" + "/".join(shared) if shared else None
+
+
+def _catch_all(model: BackendModel, prefix: str) -> str | None:
+    """A route that, with ``prefix`` taken off, starts with a path parameter and so would match any path."""
+    for route in model.routes:
+        rest = route.path[len(prefix) :].lstrip("/")
+        if rest.startswith("{"):
+            return route.path
+    return None
+
+
+# ── The rows ─────────────────────────────────────────────────────────────
+
+
+def _unproven(
+    survey: Survey, files: _Files, reading: _Reading, attribute: str, refs: Sequence[RunRef], stray: bool
+) -> str | None:
+    """Why the one accepted reading is still not proven; None when every check holds."""
+    if (mounted := _mounted_into(files, attribute)) is not None:
+        return f"{mounted} mounts it into another application: {_CAPTURE_HINT}"
+    if (where := _not_the_backend(survey, reading.file)) is not None:
+        return f"{reading.file} is {where}, which init does not take for the repository's backend"
+    if stray:
+        return "a route, include or mount registered on something this app does not serve"
+    if not any(_runs(ref, reading, refs) for ref in refs):
+        return (
+            f"nothing runs {reading.config.app} from {reading.config.root} by name (a uvicorn, gunicorn or "
+            "fastapi run command in a Dockerfile, Procfile, compose file, Makefile, justfile or package.json, "
+            "uvicorn.run in its code, or a pyproject.toml entry)"
+        )
+    # A server command or uvicorn.run that does not demonstrably run this app may run another one, seen or
+    # not (a subclass of FastAPI, a library-built app, a Starlette app wrapping this one).
+    for ref in refs:
+        if _contradicts(ref, reading, refs, files):
+            if ref.kind == "unreadable":
+                return f"{ref.where} names a server but cannot be parsed, so what it runs is not shown to be this app"
+            runs = ref.spec or "an app"
+            if ref.kind == "object":
+                runs = f"{ref.attribute} of {ref.file}"
+            elif ref.spec and not ref.path:
+                runs = f"{ref.spec}:{ref.attribute}"
+            place = "" if ref.anchor is not None or not ref.spec else " from a directory init cannot tell"
+            return f"{ref.where} runs {runs}{place}, which is not shown to be this app"
+    model = reading.model
+    prefix = _applied_prefix(model) if model is not None else None
+    usable = prefix is not None and model is not None and _catch_all(model, prefix) is None
+    return _doc_disagreement(survey, reading.config, (prefix,) if usable and prefix else ())
+
+
+def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | None]:
+    # repo_shape lists this detector, so its row types are imported when the detector runs.
+    from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
+
+    files = _Files(survey)
+    found = _sites(files)
+    sites, unreadable = found.apps, found.unreadable
+    if not sites and not unreadable:
+        return Row(LABEL, Absent(), _place_backend), None
+    candidates = list(dict.fromkeys([*found.candidates, *_factory_callers(files, found.factories)]))
+    readings, notes, newer = _readings(files, candidates)
+    if newer is not None:
+        return Row(LABEL, LeftOut(newer), _place_backend, notes=tuple(notes)), None
+    for rel in unreadable:
+        notes.append(f"{rel} calls FastAPI( but cannot be read as Python")
+    for reading in readings:
+        if reading.why_not is not None:
+            notes.append(f"{reading.config.app} under {reading.config.root}: {reading.why_not}")
+    top = _outermost([r for r in readings if r.accepted])
+    blocked = [r for r in readings if r.namespace_dirs and r.why_not is None]
+    shown = [*top, *blocked]
+    covered = set().union(*(_covered(r.model) for r in shown if r.model is not None))
+    others = set(sites) - covered
+    outside = "at" if not shown else f"outside {'these apps' if len(shown) > 1 else 'this app'}:"
+    if others:
+        notes.append(f"FastAPI( {outside} {_sites_text(others)}")
+    single = top[0] if len(top) == 1 and not others and not unreadable and not blocked else None
+    stray = _stray(found.registrations, single.model) if single is not None and single.model is not None else []
+    if stray:
+        shown_stray = _sites_text(stray[:10]) + (f" and {len(stray) - 10} more" if len(stray) > 10 else "")
+        notes.append(f"routes registered outside this app: {shown_stray}")
+    attribute = single.config.app.partition(":")[2] if single is not None else ""
+    refs: list[RunRef] = []
+    if blocked:
+        dirs = sorted({d for r in blocked for d in r.namespace_dirs})
+        reason = "; ".join(f"add __init__.py to {d}, then run init again" for d in dirs)
+    elif not top:
+        reason = f"no app the analysis resolves: {_CAPTURE_HINT}"
+    elif len(top) > 1:
+        reason = f"{len(top)} apps or import roots fit; pick one"
+    elif others:
+        reason = "a FastAPI( call that is not this app or an app it mounts"
+    elif unreadable:
+        reason = "a file that calls FastAPI( cannot be read as Python"
+    else:
+        refs = run_refs(survey.root, survey.files.files, survey.files.submodules)
+        reason = _unproven(survey, files, top[0], attribute, refs, bool(stray))
+    if reason is not None:
+        return Row(LABEL, LeftOut(reason, tuple(r.config for r in shown)), _place_backend, notes=tuple(notes)), None
+    proven = top[0]
+    config = proven.config
+    routes = len(proven.model.routes) if proven.model is not None else 0
+    layout = f"package {config.package}" if config.package else "no package"
+    evidence = ", ".join(sorted({ref.where for ref in refs if _runs(ref, proven, refs)}))
+    detail = (
+        f"{config.app} in {config.root} ({proven.file}, {layout}) · {routes} route{'' if routes == 1 else 's'}"
+        f" · run by {evidence}"
+    )
+    proven_notes = (proven.lock_note,) if proven.lock_note is not None else ()
+    return Row(LABEL, Proven(config), _place_backend, detail, proven_notes), proven
+
+
+def detect_backend(survey: Survey) -> Iterable[Row[Any]]:
+    """``[backend]``, and with it proven and ``[docs]`` proven, the ``route_prefixes`` the analysis applies to
+    every route."""
+    from stack_intel.repo_shape import LeftOut, Proven, Row
+
+    row, proven = _backend_finding(survey)
+    yield row
+    docs = next((r for r in survey.rows if r.label == "docs" and isinstance(r.finding, Proven)), None)
+    if proven is None or proven.model is None or docs is None:
+        return
+    prefix = _applied_prefix(proven.model)
+    if prefix is None:
+        return
+    if (route := _catch_all(proven.model, prefix)) is not None:
+        reason = (
+            f'route_prefixes = ["{prefix}"] would let {route} match any path a doc names; '
+            "add it to [docs] by hand if that is right"
+        )
+        yield Row(PREFIXES_LABEL, LeftOut(reason), _place_prefixes)
+        return
+    yield Row(PREFIXES_LABEL, Proven((prefix,)), _place_prefixes, f"{prefix} (every route is included under it)")
+
+
+__all__ = ["LABEL", "PREFIXES_LABEL", "detect_backend"]

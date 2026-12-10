@@ -184,12 +184,12 @@ def _resolve(repo_root: Path | None) -> tuple[Path, Config | None]:
 
 def _print_rows(state: _Run) -> None:
     """Detected, left out (with each candidate as TOML to paste) and not found."""
-    width = max((len(row.label) for row in state.rows), default=0) + 3
     sections: list[tuple[str, list[Row[Any]]]] = [
         ("Detected", [row for row in state.rows if isinstance(row.finding, Proven)]),
         ("Left out (not proven)", [row for row in state.rows if isinstance(row.finding, LeftOut)]),
         ("Not found", [row for row in state.rows if not isinstance(row.finding, Proven | LeftOut) and row.notes]),
     ]
+    width = max((len(row.label) for _, rows in sections for row in rows), default=0) + 3
     for heading, rows in sections:
         if not rows:
             continue

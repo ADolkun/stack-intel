@@ -368,6 +368,7 @@ class _Node:
     module: str = ""
     file: str = ""
     line: int = 0
+    ctor_file: str = ""
     prefix: str | Unknown = ""
     dependencies: tuple[Located, ...] | Unknown = ()
     redirect_slashes: bool = True
@@ -1943,6 +1944,8 @@ class _Builder:
         """Set where a router is built; the label of its id (the name it is bound
         to, else its line)."""
         ctor = node.ctor
+        ctor_mod = self.sources.module(module)
+        node.ctor_file = ctor_mod.rel if ctor_mod else module
         if node.site is not None:
             site = node.site.site
             mod = self.sources.module(site.module)
@@ -4120,6 +4123,8 @@ def _build(
     root = roots[0] if len(roots) == 1 and not rest else None
     emitter = _Emitter(builder, edges)
     routes = _app_routes(builder, emitter, root, rest, app)
+    # Taken before the unmounted routers are emitted, which marks their own children included.
+    served = {node.key for node in builder.nodes.values() if node.included}
     emitter.report_mount_shadows()
     emitter.recording = False
     unmounted = _unmounted_routes(builder, emitter, edges, root, app)
@@ -4129,7 +4134,7 @@ def _build(
     router_nodes = tuple(
         sorted(
             (
-                *(_router_node(n) for n in builder.nodes.values()),
+                *(_router_node(n, n.key in served) for n in builder.nodes.values()),
                 *(_library_router_node(n) for n in builder._library_nodes.values()),
             ),
             key=lambda n: (n.file, n.line, n.id),
@@ -4268,7 +4273,7 @@ def _with_order(route: LiveRoute, order: int) -> LiveRoute:
     return replace(route, order=order)
 
 
-def _router_node(node: _Node) -> RouterNode:
+def _router_node(node: _Node, served: bool) -> RouterNode:
     return RouterNode(
         id=node.id,
         module=node.module,
@@ -4279,6 +4284,8 @@ def _router_node(node: _Node) -> RouterNode:
         dependencies=node.dependencies,
         redirect_slashes=node.redirect_slashes,
         events=tuple(event for _, event, _, _ in node.events),
+        built_at=(node.ctor_file, node.ctor.node.lineno),
+        served=served,
     )
 
 
