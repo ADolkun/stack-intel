@@ -771,9 +771,10 @@ def test_exact_frontend_page_beats_a_word_in_a_backend_parameter(tmp_path: Path)
     ]
 
 
-def test_pages_and_routes_of_untracked_files_do_not_count(tmp_path: Path) -> None:
+def test_pages_and_routes_of_untracked_files_leave_what_they_could_serve_not_checked(tmp_path: Path) -> None:
     # CI's checkout has neither file, so locally the page may not make the
-    # mention a frontend route nor the route make it live.
+    # mention a frontend route nor the route make it live; the work tree does
+    # serve both, so neither fails either.
     page = "frontend/app/articles/compare/page.tsx"
     scratch_route = {
         "method": "GET",
@@ -793,10 +794,119 @@ def test_pages_and_routes_of_untracked_files_do_not_count(tmp_path: Path) -> Non
         routes=[*ROUTES, scratch_route],
         untracked=[page, "backend/scratch.py"],
     )
-    found = {r.text: r.status for r in refs(report, kind="route")}
-    assert found["/articles/compare"] == "weak_param"
-    assert found["GET /scratch/{thing_id}"] == "missing"
+    found = {r.text: (r.status, r.detail) for r in refs(report, kind="route")}
+    assert found["/articles/compare"] == (
+        "not_checked",
+        f"{page} may serve it but is not tracked by git; run git add on it to check it",
+    )
+    assert found["GET /scratch/{thing_id}"] == (
+        "not_checked",
+        "backend/scratch.py may serve it but is not tracked by git; run git add on it to check it",
+    )
     assert all(row.file != "backend/scratch.py" for row in report.routes)
+    assert [p.file for p in report.problems if p.kind == "untracked_code_file"] == ["backend/scratch.py", page]
+
+
+def test_a_route_failure_untracked_files_cannot_change_stands(tmp_path: Path) -> None:
+    scratch_route = {
+        "method": "GET",
+        "path": "/scratch",
+        "kind": "http",
+        "handler": "scratch",
+        "file": "backend/scratch.py",
+        "line": 1,
+    }
+    report = build(
+        tmp_path,
+        {"docs/a.md": "`GET /nowhere/at/all`\n", "backend/scratch.py": "x = 1\n"},
+        routes=[*ROUTES, scratch_route],
+        untracked=["backend/scratch.py"],
+    )
+    assert [(r.text, r.status) for r in refs(report, kind="route")] == [("GET /nowhere/at/all", "missing")]
+    assert not any(p.kind == "untracked_code_file" for p in report.problems)
+
+
+def test_a_route_failure_untracked_files_change_but_do_not_pass_stands(tmp_path: Path) -> None:
+    # Tracked code alone says `missing`; the work tree says `method_differs`, which fails too.
+    scratch_route = {
+        "method": "GET",
+        "path": "/scratch",
+        "kind": "http",
+        "handler": "scratch",
+        "file": "backend/scratch.py",
+        "line": 1,
+    }
+    report = build(
+        tmp_path,
+        {"docs/a.md": "`DELETE /scratch`\n", "backend/scratch.py": "x = 1\n"},
+        routes=[*ROUTES, scratch_route],
+        untracked=["backend/scratch.py"],
+    )
+    route = one(report, "route")
+    assert (route.text, route.status) == ("DELETE /scratch", "missing")
+    assert route.detail == "served with GET once the untracked backend/scratch.py is read"
+
+
+def _scratch_route(method: str, path: str) -> dict[str, Any]:
+    return {"method": method, "path": path, "kind": "http", "handler": "s", "file": "backend/scratch.py", "line": 1}
+
+
+def test_a_method_differs_that_untracked_routes_widen_stands(tmp_path: Path) -> None:
+    tracked = {**_scratch_route("GET", "/x"), "file": "backend/app.py"}
+    report = build(
+        tmp_path,
+        {"docs/a.md": "`DELETE /x`\n", "backend/scratch.py": "x = 1\n"},
+        routes=[*ROUTES, tracked, _scratch_route("PUT", "/x")],
+        untracked=["backend/scratch.py"],
+    )
+    route = one(report, "route")
+    assert (route.status, route.detail, route.fix) == (
+        "method_differs",
+        "served with GET, PUT once the untracked backend/scratch.py is read",
+        "run git add backend/scratch.py, then fix what still fails",
+    )
+    assert [p.file for p in report.problems if p.kind == "untracked_code_file"] == ["backend/scratch.py"]
+
+
+def test_a_route_only_an_untracked_file_serves_with_another_method_names_it(tmp_path: Path) -> None:
+    report = build(
+        tmp_path,
+        {"docs/a.md": "`PATCH /c/approve`\n", "backend/scratch.py": "x = 1\n"},
+        routes=[*ROUTES, _scratch_route("POST", "/c/approve")],
+        untracked=["backend/scratch.py"],
+    )
+    route = one(report, "route")
+    assert (route.status, route.detail, route.fix) == (
+        "missing",
+        "served with POST once the untracked backend/scratch.py is read",
+        "run git add backend/scratch.py, then fix what still fails",
+    )
+    assert "add the route" not in (route.fix or "")
+
+
+def test_an_ambiguous_tail_an_untracked_route_widens_stands(tmp_path: Path) -> None:
+    report = build(
+        tmp_path,
+        {"docs/a.md": "`POST .../approve`\n", "backend/scratch.py": "x = 1\n"},
+        routes=[*ROUTES, *APPROVALS, _scratch_route("POST", "/c/approve")],
+        untracked=["backend/scratch.py"],
+    )
+    route = one(report, "route")
+    assert (route.status, route.defined_in) == ("ambiguous", ("backend/app.py:91", "backend/app.py:92"))
+
+
+def test_an_ignored_reference_names_no_untracked_file(tmp_path: Path) -> None:
+    entry = {"file": "docs/a.md", "kind": "route", "text": "GET /scratch", "reason": "added later"}
+    report = build(
+        tmp_path,
+        {"docs/a.md": "`GET /scratch`\n", "backend/scratch.py": "x = 1\n", CONFIG_REL: config_text(ignore=[entry])},
+        routes=[*ROUTES, _scratch_route("GET", "/scratch")],
+        untracked=["backend/scratch.py"],
+        cfg=doc_config(ignore=[entry]),
+    )
+    assert one(report, "route").status == "not_checked"
+    assert ref_findings(report) == []
+    assert not any(p.kind == "untracked_code_file" for p in report.problems)
 
 
 @pytest.mark.parametrize(
@@ -1050,9 +1160,9 @@ def test_symbols(tmp_path: Path, span: str, status: str, checked: bool) -> None:
     assert (symbol.status, symbol.checked) == (status, checked)
 
 
-def test_names_only_in_untracked_files_are_missing(tmp_path: Path) -> None:
+def test_names_only_in_untracked_files_are_not_checked(tmp_path: Path) -> None:
     # The file is really there and git-visible, just not tracked: neither its
-    # symbol-index row nor its words may make a name resolve locally.
+    # symbol-index row nor its words may make a name resolve locally, nor fail.
     scratch = "class UntrackedThing:\n    pass\n\n\ndef _scratch_only():\n    pass\n"
     report = build(
         tmp_path,
@@ -1060,10 +1170,39 @@ def test_names_only_in_untracked_files_are_missing(tmp_path: Path) -> None:
         untracked=["backend/scratch.py"],
     )
     assert (tmp_path / "repo/backend/scratch.py").is_file()
-    assert [(r.text, r.status) for r in refs(report, kind="symbol")] == [
-        ("UntrackedThing", "missing"),
-        ("_scratch_only()", "missing"),
+    held = "backend/scratch.py may define or use it but is not tracked by git; run git add on it to check it"
+    assert [(r.text, r.status, r.detail) for r in refs(report, kind="symbol")] == [
+        ("UntrackedThing", "not_checked", held),
+        ("_scratch_only()", "not_checked", held),
     ]
+    assert [p.file for p in report.problems if p.kind == "untracked_code_file"] == ["backend/scratch.py"]
+
+
+def test_an_untracked_word_does_not_vouch_for_a_member_of_a_tracked_class(tmp_path: Path) -> None:
+    # The class's members are all seen; a word of an unrelated scratch file is no member of it.
+    report = build(
+        tmp_path,
+        {
+            "docs/a.md": "`AppointmentService.archive` and `AppointmentService.get`\n",
+            "tools/scratch.py": 'archive = {}.get("x")\n',
+        },
+        untracked=["tools/scratch.py"],
+    )
+    assert [(r.text, r.status) for r in refs(report, kind="symbol")] == [
+        ("AppointmentService.archive", "missing"),
+        ("AppointmentService.get", "missing"),
+    ]
+    assert not any(p.kind == "untracked_code_file" for p in report.problems)
+
+
+def test_a_name_no_untracked_file_holds_still_fails(tmp_path: Path) -> None:
+    report = build(
+        tmp_path,
+        {"docs/a.md": "`NowhereThing`\n", "backend/scratch.py": "class UntrackedThing:\n    pass\n"},
+        untracked=["backend/scratch.py"],
+    )
+    assert [(r.text, r.status) for r in refs(report, kind="symbol")] == [("NowhereThing", "missing")]
+    assert not any(p.kind == "untracked_code_file" for p in report.problems)
 
 
 def test_the_config_file_is_not_code(tmp_path: Path) -> None:
