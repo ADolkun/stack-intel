@@ -143,7 +143,9 @@ class FixBuilder:
         broken = [draft for draft in drafts if draft.status in BROKEN_STATUSES]
         symbols = [draft for draft in broken if (draft.kind, draft.status) == ("symbol", "missing")]
         for draft in broken:
-            if draft not in symbols:
+            if draft.untracked:
+                draft.fix = f"run git add {' '.join(draft.untracked)}, then fix what still fails"
+            elif draft not in symbols:
                 draft.fix = self.rows.get((draft.kind, draft.status), self._generic)(draft)
         if symbols:
             self.history.find_removed({self._symbol_name(draft) for draft in symbols}, CODE_PATHSPEC_GROUPS)

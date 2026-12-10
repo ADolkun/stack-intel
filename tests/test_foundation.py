@@ -526,6 +526,7 @@ EXPECTED_LIMITATIONS = {
     "unparsable_code_file",
     "oversized_code_file",
     "undecodable_code_file",
+    "untracked_code_file",
     "frontend_definitions_unavailable",
     "frontend_pages_unavailable",
     "frontend_provisioning",

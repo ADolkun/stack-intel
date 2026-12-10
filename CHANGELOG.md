@@ -31,6 +31,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 ### Fixed
 
 - `doc-check` reads `.mcp.json` and `.github/mcp.json` as JSONC, as Copilot CLI does: a comment or a trailing comma there is no longer reported as invalid JSON the client cannot read, and the servers in such a file are checked.
+- `doc-check`, `doc-impact` and the `doc_refs` tool no longer report `route not found` or `symbol not found` for a route, page or name that passes once the git-visible untracked files are read, as in a new project whose backend is not yet added, where `dump di` lists the routes. Such a reference is now `not_checked`, and an `untracked_code_file` limitation names each such file and says to `git add` it. No check can fail where it passed before; one that failed only on those references now passes.
 - `dump di` with a dotted `[backend] package` (`app.core`) no longer exits with `backend package directory not found`: it looks for `app/core`, as the analysis does.
 
 ## 0.3.0rc5 - 2026-12-09
