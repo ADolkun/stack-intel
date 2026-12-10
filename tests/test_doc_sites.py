@@ -4,6 +4,7 @@ VitePress or Starlight does, and `not_checked` where the site's reading cannot b
 from __future__ import annotations
 
 import textwrap
+import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -334,6 +335,8 @@ def test_vitepress_anchors_number_repeats_and_take_heading_attributes() -> None:
         ("Img ![alt text](x.png) end", {"img-end", "img-alt-text-end"}),
         ("a~~b~~c", {"abc"}),
         ("See <b>bold</b> `code`", {"see-bold-code"}),
+        ("日本語の**強調**です", {unicodedata.normalize("NFKD", "日本語の強調です")}),
+        ("**한국어**입니다", {unicodedata.normalize("NFKD", "한국어입니다")}),
         ("Open [x](u){target=_blank} in a tab", {"open-x-in-a-tab", "open-x-target-blank-in-a-tab"}),
         ("A `c`{.x} b *e*{.k} z", {"a-c-b-e-z", "a-c-x-b-e-k-z"}),
         ("**s**{a=1}tail", {"stail", "s-a-1-tail"}),
@@ -367,6 +370,13 @@ def test_vitepress_slugs_a_heading_from_the_text_versions_1_and_2_read(heading: 
         ("`x`{} and {y}\n\n## `x`{.a} and {y}", "not_checked"),
         ('Code `x`{x="a}b"} q', "not_checked"),
         ("Code `x` c {#cid}", "anchor_missing"),
+        ("测试**中文。**测试", "not_checked"),
+        ("中~~删除。~~文", "not_checked"),
+        ("ＡＢ**Ｃ．**Ｄ", "not_checked"),
+        ("a**🎉**b", "not_checked"),
+        ("日本語の**強調**です", "anchor_missing"),
+        ("中文标题 **粗体** 后", "anchor_missing"),
+        ("_中文。_测试", "anchor_missing"),
         ("Code {x} c", "anchor_missing"),
         ("Garay \U00010d50", "not_checked"),
         ("Done 🎉", "anchor_missing"),

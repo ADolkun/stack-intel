@@ -378,6 +378,55 @@ def _restored(token: Token) -> str:
     return "&amp;" if token.info == "escape" and token.content == "&" else token.content
 
 
+# markdown-it's white space, where a delimiter run's flanking needs no other test.
+_MD_SPACE = frozenset(
+    "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
+)
+
+
+_DELIMITER_RUN = re.compile(r"\*+|~+")
+
+
+def _md_punct(ch: str) -> bool:
+    return unicodedata.category(ch)[0] in "PS"
+
+
+def _maybe_cjk(ch: str) -> bool:
+    """Whether markdown-it-cjk-friendly may count ``ch`` as CJK: a fullwidth, halfwidth or wide
+    character from U+1100 on (an emoji too, which it leaves out), Hangul, an ideographic variation
+    selector, or a character this Python does not know."""
+    code = ord(ch)
+    if code < 0x1100:
+        return False
+    return (
+        unicodedata.east_asian_width(ch) in "FHW"
+        or 0xE0100 <= code <= 0xE01EF
+        or unicodedata.category(ch) == "Cn"
+        or "HANGUL" in unicodedata.name(ch, "")
+    )
+
+
+def _emphasis_differs(text: str) -> bool:
+    """Whether a ``*`` or ``~`` run of ``text`` may open or close emphasis in one VitePress and not
+    in the check's parse. VitePress 2's markdown-it-cjk-friendly lets a run beside a CJK character
+    flank on both sides, which changes the reading where punctuation is on one side only, and skips
+    a variation selector before the run; VitePress 1's markdown-it reads a character beyond U+FFFF
+    as two UTF-16 halves, never as punctuation or a symbol."""
+    for run in _DELIMITER_RUN.finditer(text):
+        start, pos = run.span()
+        last = text[start - 1] if start else " "
+        after = text[pos] if pos < len(text) else " "
+        if "\ufe00" <= last <= "\ufe0e":
+            return True
+        if last in _MD_SPACE or after in _MD_SPACE:
+            continue
+        if any(ord(ch) > 0xFFFF and _md_punct(ch) for ch in (last, after)):
+            return True
+        if (_maybe_cjk(last) or _maybe_cjk(after)) and _md_punct(last) != _md_punct(after):
+            return True
+    return False
+
+
 def _recoded_url(word: str) -> bool:
     """Whether ``word`` may be a URL or email markdown-it's linkify links with text it decodes
     (``%41``, an ``xn--`` host), which the check does not link."""
@@ -985,6 +1034,10 @@ class _Collector:
             self.vitepress_doubt = "a heading may hold a footnote, which VitePress 2 leaves out of its id"
         elif any(_recoded_url(word) for text in texts for word in text.split()):
             self.vitepress_doubt = "a heading holds a URL whose text VitePress decodes when it links it"
+        elif _emphasis_differs(block.content):
+            self.vitepress_doubt = (
+                "a heading has emphasis beside CJK text or an emoji, which VitePress reads differently"
+            )
         elif blocks and titles[:2] != titles[2:] or _quoted_attrs(block.content):
             self.vitepress_doubt = "a heading holds attribute blocks VitePress 1 and 2 may cut differently"
         elif any(_unsettled_slug(title) for title in titles):
