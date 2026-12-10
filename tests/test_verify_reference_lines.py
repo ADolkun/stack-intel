@@ -174,3 +174,103 @@ def test_a_region_is_on_its_begin_marker_and_a_marker_problem_on_a_marker_the_fi
     ]
     ref = reference(kind="region", text=text, line=line, detail=detail)
     assert verify.reference_on_its_line(ref, lines) is on_it
+
+
+ENCODED = """\
+# Badges
+
+<p align="center">
+  <a href="https://example.com/p?a=1&amp;b=2&#0045;3"><img
+    alt="Follow"
+    src="https://img.shields.io/badge/Follow%20 on%20@us-blue" /></a>
+</p>
+
+Write to <team@example.com>.
+"""
+
+SETTINGS = """\
+{
+  "hooks": {
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "\\"$CLAUDE_PROJECT_DIR\\"/.claude/hooks/start.sh"}]}
+    ]
+  }
+}
+"""
+
+
+def test_references_written_encoded_are_on_the_line_they_are_read_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    write(root / CONFIG_FILE, DOCS_ONLY_CONFIG)
+    write(root / "docs" / "badges.md", ENCODED)
+    write(root / ".claude" / "settings.json", SETTINGS)
+    write(root / ".claude" / "hooks" / "start.sh", "#!/bin/sh\n")
+    runtime = AnalysisRuntime(root, ConfigFile.locate(root), [])
+    docs = runtime.get_doc_report().report.docs
+    assert [(ref.line, ref.kind, ref.text) for ref in docs["docs/badges.md"].references] == [
+        (4, "link", "https://example.com/p?a=1&b=2-3"),
+        (4, "link", "https://img.shields.io/badge/Follow  on @us-blue"),
+        (9, "link", "mailto:team@example.com"),
+    ]
+    assert [(ref.line, ref.text) for ref in docs[".claude/settings.json"].references] == [
+        (4, "$CLAUDE_PROJECT_DIR/.claude/hooks/start.sh")
+    ]
+    [check] = [c for c in verify.CHECKS if c.name == "docs-reference-lines"]
+    [outcome] = verify.verify(runtime, [check])
+    assert (outcome.status, outcome.rows) == ("pass", ())
+
+
+@pytest.mark.parametrize(
+    ("line", "text", "on_it"),
+    [
+        (1, "https://example.com/p?a=1&b=2-3", True),
+        (1, "https://img.shields.io/badge/Follow  on @us-blue", True),
+        (3, "https://img.shields.io/badge/Follow  on @us-blue", False),
+        (4, "https://example.com/p?a=1&b=2-3", False),
+        (4, "https://example.com/next", True),
+        (1, "https://example.com/next", False),
+    ],
+)
+def test_an_html_link_is_on_the_line_its_tag_opens_with_its_attribute_decoded(
+    line: int, text: str, on_it: bool
+) -> None:
+    lines = [
+        '<a href="https://example.com/p?a=1&amp;b=2&#0045;3"><img',
+        '  alt="Follow"',
+        '  src="https://img.shields.io/badge/Follow%20 on%20%40us-blue" /></a>',
+        '<a href="https://example.com/next">next</a>',
+    ]
+    ref = reference(kind="link", context="html", text=text, line=line)
+    assert verify.reference_on_its_line(ref, lines) is on_it
+
+
+def test_an_email_autolink_is_on_the_line_that_holds_it() -> None:
+    lines = ["Write to <team@example.com>.", "or to team@example.com"]
+    ref = reference(kind="link", context="prose", text="mailto:team@example.com")
+    assert verify.reference_on_its_line(ref, lines)
+    assert not verify.reference_on_its_line(reference(**{**vars(ref), "line": 2}), lines)
+
+
+@pytest.mark.parametrize(
+    ("line", "kind", "context", "text", "on_it"),
+    [
+        (1, "path", "project", "$CLAUDE_PROJECT_DIR/.claude/hooks/start.sh", True),
+        (2, "path", "project", "$CLAUDE_PROJECT_DIR/.claude/hooks/end.sh", True),
+        (3, "path", "project", "$CLAUDE_PROJECT_DIR/.claude/hooks/start.sh", False),
+        (3, "command", "allow", 'git commit -m "wip"', True),
+        (1, "command", "allow", 'git commit -m "wip"', False),
+    ],
+)
+def test_a_json_reference_is_read_from_a_decoded_string_of_its_line(
+    line: int, kind: str, context: str, text: str, on_it: bool
+) -> None:
+    lines = [
+        '"command": "\\"$CLAUDE_PROJECT_DIR\\"/.claude/hooks/start.sh"',
+        '"command": "$CLAUDE_PROJECT_DIR/.claude/hooks/end.sh --quiet"',
+        '"allow": ["Bash(git commit -m \\"wip\\")"]',
+    ]
+    ref = reference(kind=kind, context=context, text=text, line=line)
+    assert verify.reference_on_its_line(ref, lines) is on_it
