@@ -33,6 +33,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, NamedTuple
 
 from stack_intel import agent_json, doc_generate, doc_regions, doc_universe, git_history
@@ -115,6 +116,7 @@ from stack_intel.doc_rules import (
     DEFAULT_RULES,
     STAGE,
     DocRefsConfig,
+    FrontendPage,
     MentionForms,
     NoPages,
     PageProvider,
@@ -167,7 +169,14 @@ from stack_intel.package_manifest import (
     pyproject_scripts_from_bytes,
     workspaces_from_bytes,
 )
-from stack_intel.problems import ROUTES_CAPTURE_STALE, Problem, diagnostic, limitation, may_hide_routes
+from stack_intel.problems import (
+    ROUTES_CAPTURE_STALE,
+    UNTRACKED_CODE_FILE,
+    Problem,
+    diagnostic,
+    limitation,
+    may_hide_routes,
+)
 from stack_intel.repo_files import RepoFiles
 from stack_intel.task_tasks import TaskFile, task_file_from_bytes
 
@@ -667,7 +676,10 @@ class DocIndex:
         keeps it as one anyway, for ``doc-impact``, whose change may have removed that recipe."""
         with self._lock:
             self.last_read = {}
-            page_set = (pages or NoPages()).pages(repo.tracked)
+            provider = pages or NoPages()
+            page_set = provider.pages(repo.tracked)
+            # The pages git-visible untracked files add, read only when there are such files.
+            untracked_pages = provider.pages(repo.files).pages if repo.files != repo.tracked else ()
             run = _Run(
                 self,
                 repo,
@@ -682,6 +694,7 @@ class DocIndex:
                 lines,
                 loaded,
                 prose_commands,
+                untracked_pages,
             )
             self._report_words.clear()
             try:
@@ -1071,6 +1084,7 @@ class _Run:
         lines: Mapping[str, Sequence[range]] | None = None,
         loaded: Loaded = EVERYTHING,
         prose_commands: bool = False,
+        untracked_pages: Sequence[FrontendPage] = (),
     ) -> None:
         self.index = index
         self.lines = lines
@@ -1100,7 +1114,9 @@ class _Run:
             if self.natives_read
             else NO_NATIVE
         )
-        self.ctx = ResolutionContext.build(repo, config, routes, unmounted, symbols, bindings, page_set, native)
+        self.ctx = ResolutionContext.build(
+            repo, config, routes, unmounted, symbols, bindings, page_set, native, untracked_pages
+        )
         self.scope = sorted(rel for rel in repo.files if config.in_scope(rel))
         in_scope = set(self.scope)
         # The docs this report resolves: all of `scope`, or the ones a scoped report names.
@@ -1120,6 +1136,7 @@ class _Run:
             only is None or any((reads := self._reads(doc)) is not None and reads.symbol_spans() for doc in symbol_docs)
         )
         self._words: CodeWords | None = None
+        self._untracked_words: Mapping[str, CodeWords | PlainWords] | None = None
         self._lenient = LenientWords(EMPTY)
         self._remotes: frozenset[str] | None = None
         self._removed: PathHistory | None = None
@@ -1139,7 +1156,15 @@ class _Run:
         self._agent_names: AgentNames = NO_NAMES
         self._agent_names_read = False
         self.symbols = SymbolResolver(
-            self.ctx, self.words, self.modules, self.agent_names, self.lenient, self.facts, self.remotes, self.site_of
+            self.ctx,
+            self.words,
+            self.modules,
+            self.agent_names,
+            self.lenient,
+            self.facts,
+            self.remotes,
+            self.site_of,
+            self.untracked_words,
         )
         self.claims = FileClaimResolver(self.ctx, self.claimed_text, self.facts, self.remotes)
         self.local_programs = LocalPrograms(repo.tracked, self.claimed_text, index.store)
@@ -1325,6 +1350,18 @@ class _Run:
                 self._lenient = LenientWords.of(union(strict), lenient)
             self._modules = module_bindings(tops, self._import_roots(), [file.rel for file in lenient])
         return self._words
+
+    def untracked_words(self) -> Mapping[str, CodeWords | PlainWords]:
+        """The identifier words of each git-visible untracked code file, read on first use; their
+        problems are dropped, as the report drops every problem of an untracked file."""
+        if self._untracked_words is None:
+            found: dict[str, CodeWords | PlainWords] = {}
+            for rel in sorted(self.repo.files - self.repo.tracked):
+                if is_code_file(rel) and not self.config.is_config_file(rel):
+                    self.words_read.add(rel)
+                    found[rel] = self.index.code_words(rel, [])
+            self._untracked_words = MappingProxyType(found)
+        return self._untracked_words
 
     def _lenient_file(self, rel: str, kind: str, words: CodeWords | PlainWords) -> LenientFile:
         """``rel`` with the names its text defines; every word of it when it can no longer be read, or is
@@ -1520,6 +1557,7 @@ class _Run:
                 *extra_problems,
                 *from_index,
                 *self._not_configured(scope),
+                *self._untracked(file for d in every if d.status != "ignored" for file in d.untracked),
             ]
         )
         if not frontend_available:
@@ -1725,6 +1763,23 @@ class _Run:
                 )
             )
         return tuple(found)
+
+    @staticmethod
+    def _untracked(files: Iterable[str]) -> list[Problem]:
+        return [
+            limitation(
+                UNTRACKED_CODE_FILE,
+                stage=STAGE,
+                file=rel,
+                line=None,
+                message=(
+                    "git does not track it, so the docs check reads no routes or definitions from it, and a "
+                    f"reference only it could satisfy is not checked. Fix: run git add {rel}"
+                ),
+                fix=f"run git add {rel}",
+            )
+            for rel in sorted(set(files))
+        ]
 
     def _not_configured(self, scope: Sequence[str]) -> list[Problem]:
         """One limitation per side the config lacks, when some doc in ``scope``
@@ -2120,6 +2175,8 @@ class _Run:
                     used = True
                 elif draft.status == "not_checked":
                     used = True
+                    # An ignored reference names no untracked file to add (`_untracked`).
+                    draft.untracked = ()
             # Nor is it known of a doc a focused report resolved in part.
             if not used and self.lines is None:
                 findings.append(
