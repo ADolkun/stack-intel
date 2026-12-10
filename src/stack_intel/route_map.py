@@ -589,6 +589,8 @@ def print_report(result: RoutesResult, *, unmatched_only: bool = False, out: Any
         w()
         w("Summary")
         w(f"  Backend routes:  {result['summary']['backend_routes']}")
+        if result["summary"]["library_routes"]:
+            w(f"  Library routes:  {result['summary']['library_routes']}")
         w(f"  Frontend:        not analyzed: {queries.frontend_problem_text(unavailable)}")
         return
     if not unmatched_only:
@@ -644,7 +646,11 @@ def print_report(result: RoutesResult, *, unmatched_only: bool = False, out: Any
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true", help="print routes JSON v3")
-    parser.add_argument("--unmatched", action="store_true", help="text output: only unmatched routes and calls")
+    parser.add_argument(
+        "--unmatched",
+        action="store_true",
+        help="only unmatched routes and calls; refused when the frontend was not analyzed",
+    )
 
 
 def _fix_suffix(d: DiagnosticDict) -> str:

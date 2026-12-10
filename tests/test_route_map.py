@@ -1364,6 +1364,19 @@ def test_the_report_names_where_the_library_defines_a_matched_handler_and_counts
     assert "Library routes" not in plain.getvalue()
 
 
+def test_the_report_without_a_frontend_still_counts_library_routes() -> None:
+    unavailable = route_map.FrontendUnavailable(NO_CLIENTS, None, CLIENTS_FIX, code=ts_bridge.NO_CLIENTS)
+    m = model(live("GET", "/a", 0), library_route("GET", "/users/me", 1))
+    out = io.StringIO()
+    route_map.print_report(route_map.build_routes(m, unavailable), out=out)
+    text = out.getvalue()
+    assert "  Backend routes:  1\n  Library routes:  1\n  Frontend:        not analyzed: " in text
+    assert "Backend only" not in text
+    plain = io.StringIO()
+    route_map.print_report(route_map.build_routes(model(live("GET", "/a", 0)), unavailable), out=plain)
+    assert "Library routes" not in plain.getvalue()
+
+
 def test_dedupe_keeps_same_line_calls_in_different_files_and_columns() -> None:
     m = model(live("GET", "/squads/{squad_id}", 0))
     parts = [{"text": "/squads/"}, {"hole": "param", "expr": "id"}]
