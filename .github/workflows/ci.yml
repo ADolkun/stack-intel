@@ -110,7 +110,8 @@ jobs:
             node: none
             variant: ", Bun 1.4.5 without Node"
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # The macOS job's tests take 16–19 minutes on hosted runners; Ubuntu's take 5–8.
+    timeout-minutes: 35
     env:
       STACK_INTEL_REQUIRE_TOOLCHAIN: "1"
       UV_PYTHON: ${{ matrix.python }}

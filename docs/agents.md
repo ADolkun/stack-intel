@@ -130,7 +130,7 @@ Each hook is silent when nothing broke, and capped when something did. `stack-in
         "hooks": [
           {
             "type": "command",
-            "command": "command -v uvx >/dev/null 2>&1 || exit 0; uvx --offline 'stack-intel[locked]@0.3.0' hook session-start || (uvx 'stack-intel[locked]@0.3.0' --version </dev/null >/dev/null 2>&1 &); exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 || exit 0; uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook session-start || (uvx -p 3.14 'stack-intel[locked]@0.3.0' --version </dev/null >/dev/null 2>&1 &); exit 0",
             "timeout": 5
           }
         ]
@@ -154,7 +154,7 @@ Each hook is silent when nothing broke, and capped when something did. `stack-in
         "hooks": [
           {
             "type": "command",
-            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline 'stack-intel[locked]@0.3.0' hook post-edit; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook post-edit; exit 0",
             "timeout": 10
           }
         ]
@@ -165,7 +165,7 @@ Each hook is silent when nothing broke, and capped when something did. `stack-in
         "hooks": [
           {
             "type": "command",
-            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline 'stack-intel[locked]@0.3.0' hook stop; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook stop; exit 0",
             "timeout": 10
           }
         ]
@@ -175,7 +175,7 @@ Each hook is silent when nothing broke, and capped when something did. `stack-in
 }
 ```
 
-**The launcher.** Each line runs `uvx --offline 'stack-intel[locked]@0.3.0'`: the release `init` recorded, with the dependency set that release was built and tested with ([the locked extra](install.md#the-locked-extra)), so the hooks run what the MCP server, the git hooks and CI run, from any directory and in any worktree. `--offline` makes a hook run only from uv's cache: nothing downloads inside a hook, and each line ends with `exit 0`, so a hook that cannot start prints nothing on standard output and blocks nothing:
+**The launcher.** Each line runs `uvx --offline -p 3.14 'stack-intel[locked]@0.3.0'`: the release `init` recorded, with the dependency set that release was built and tested with ([the locked extra](install.md#the-locked-extra)), so the hooks run what the MCP server, the git hooks and CI run, from any directory and in any worktree. `--offline` makes a hook run only from uv's cache: nothing downloads inside a hook, and each line ends with `exit 0`, so a hook that cannot start prints nothing on standard output and blocks nothing:
 
 | When | What the hooks do |
 | --- | --- |
@@ -249,7 +249,7 @@ A PostToolUse checks the change to the file just edited, and a Stop the session'
         "hooks": [
           {
             "type": "command",
-            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline 'stack-intel[locked]@0.3.0' hook route-context --experimental; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook route-context --experimental; exit 0",
             "timeout": 5
           }
         ]
@@ -260,7 +260,7 @@ A PostToolUse checks the change to the file just edited, and a Stop the session'
           {
             "type": "command",
             "if": "Bash(rg *)",
-            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline 'stack-intel[locked]@0.3.0' hook route-context --experimental; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook route-context --experimental; exit 0",
             "timeout": 5
           }
         ]
@@ -282,12 +282,12 @@ pre-commit:
   commands:
     stack-intel-doc-impact:
       run: |
-        uvx --offline 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || uvx 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || { echo 'stack-intel: could not start (no uv, offline before the first download, or its locked dependencies cannot be installed: run uvx stack-intel@latest init); skipped'; exit 0; }; uvx --offline 'stack-intel[locked]@0.3.0' doc-impact --staged --fail-on-broken
+        uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || uvx -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || { echo 'stack-intel: could not start (no uv, offline before the first download, or its locked dependencies cannot be installed: run uvx stack-intel@latest init); skipped'; exit 0; }; uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' doc-impact --staged --fail-on-broken
 pre-push:
   commands:
     stack-intel-doc-check:
       run: |
-        uvx --offline 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || uvx 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || { echo 'stack-intel: could not start (no uv, offline before the first download, or its locked dependencies cannot be installed: run uvx stack-intel@latest init); skipped'; exit 0; }; out=$(uvx --offline 'stack-intel[locked]@0.3.0' doc-check 2>&1) || { printf '%s\n' "$out"; exit 1; }
+        uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || uvx -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || { echo 'stack-intel: could not start (no uv, offline before the first download, or its locked dependencies cannot be installed: run uvx stack-intel@latest init); skipped'; exit 0; }; out=$(uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' doc-check 2>&1) || { printf '%s\n' "$out"; exit 1; }
 ```
 
 and adds that file to the `extends` of the repository's lefthook config. A repository without one gets a `lefthook.yml`:
@@ -361,10 +361,10 @@ jobs:
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
       - name: Docs check
         run: |
-          if uvx 'stack-intel[locked]@0.3.0' --version >/dev/null; then
-            uvx 'stack-intel[locked]@0.3.0' doc-check
+          if uvx -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null; then
+            uvx -p 3.14 'stack-intel[locked]@0.3.0' doc-check
           else
-            echo "::warning::could not start the locked launcher uvx 'stack-intel[locked]@0.3.0'; running uvx stack-intel@0.3.0 with current dependencies. If its locked dependencies cannot be installed, run uvx stack-intel@latest init to move to a fixed release."; uvx stack-intel@0.3.0 doc-check
+            echo "::warning::could not start the locked launcher uvx -p 3.14 'stack-intel[locked]@0.3.0'; running uvx -p 3.14 stack-intel@0.3.0 with current dependencies. If its locked dependencies cannot be installed, run uvx stack-intel@latest init to move to a fixed release."; uvx -p 3.14 stack-intel@0.3.0 doc-check
           fi
       - name: Doc impact
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
@@ -372,7 +372,7 @@ jobs:
         timeout-minutes: 2
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: uvx 'stack-intel[locked]@0.3.0' doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
+        run: uvx -p 3.14 'stack-intel[locked]@0.3.0' doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
 ```
 
 - **`push`** runs on the branch `origin/HEAD` named when `init` wrote the file (`main` here). Without `origin/HEAD` the workflow runs on pull requests only.
@@ -386,4 +386,4 @@ jobs:
 
 ## Sizes
 
-The budgets above are tested in characters for every config shape (docs only, backend only, frontend only, both), for the launchers `stack-intel` and `uv run stack-intel`, and for each state of the provider table: navigation as it is today, references, callers and rename impact moved to stack-intel for Python, and moved for both languages. In every state the subagent card stays within 500 characters and every tool name stays within the first 512 characters of the instructions. With `tools = "cli"` the block and the cards are tested in every state with those launchers, and with the launcher `uv run --project tools/stack-intel --frozen stack-intel` in every shape and in three states of the table (no reference question at stack-intel; today's; references, callers and rename impact moved for both languages): the block stays within 1,031 characters and 11 lines, the session card within 600 and the subagent card within 494. With them moved for Python alone, a full config's CLI block leaves room for a launcher of 19 characters. The subagent card is the tightest: it lists only what stack-intel answers and sends everything else to LSP and `rg` in one line. They are also tested in today's state, in every shape and both `tools` forms, with the launchers `stack-intel init` writes, `uvx 'stack-intel[locked]@<version>'` with and without `-p 3.15`, for the versions `0.3.0`, `0.3.0rc6`, `0.10.0rc10`, `0.3.0.post1` and `10.10.10rc10` (46 characters with `-p`): the block stays within 1,022 characters, the session card within 591, the subagent card within 478 and the instructions within 938. A launcher much longer than these grows the texts; `doc-sync` writes them anyway and warns on standard error when one goes over its budget.
+The budgets above are tested in characters for every config shape (docs only, backend only, frontend only, both), for the launchers `stack-intel` and `uv run stack-intel`, and for each state of the provider table: navigation as it is today, references, callers and rename impact moved to stack-intel for Python, and moved for both languages. In every state the subagent card stays within 500 characters and every tool name stays within the first 512 characters of the instructions. With `tools = "cli"` the block and the cards are tested in every state with those launchers, and with the launcher `uv run --project tools/stack-intel --frozen stack-intel` in every shape and in three states of the table (no reference question at stack-intel; today's; references, callers and rename impact moved for both languages): the block stays within 1,031 characters and 11 lines, the session card within 600 and the subagent card within 494. With them moved for Python alone, a full config's CLI block leaves room for a launcher of 19 characters. The subagent card is the tightest: it lists only what stack-intel answers and sends everything else to LSP and `rg` in one line. They are also tested in today's state, in every shape and both `tools` forms, with the launchers `stack-intel init` writes, `uvx -p 3.14 'stack-intel[locked]@<version>'` and the same with `-p 3.15`, for the versions `0.3.0`, `0.3.0rc6`, `0.10.0rc10`, `0.3.0.post1` and `10.10.10rc10` (46 characters with `-p`): the block stays within 1,022 characters, the session card within 591, the subagent card within 478 and the instructions within 938. A launcher much longer than these grows the texts; `doc-sync` writes them anyway and warns on standard error when one goes over its budget.

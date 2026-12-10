@@ -33,7 +33,8 @@ YANKED = (
 
 
 def test_the_launcher_forms() -> None:
-    assert L.text == "uvx 'stack-intel[locked]@1.0.0'"
+    assert L.text == "uvx -p 3.14 'stack-intel[locked]@1.0.0'"
+    assert L.unlocked == "uvx -p 3.14 stack-intel@1.0.0"
     assert P.text == "uvx -p 3.15 'stack-intel[locked]@1.0.0'"
     assert P.offline == "uvx --offline -p 3.15 'stack-intel[locked]@1.0.0'"
     assert P.unlocked == "uvx -p 3.15 stack-intel@1.0.0"
@@ -77,7 +78,7 @@ def every_line(value: Launcher) -> str:
         (P, Launcher("1.1.0", "3.16")),
         (P, Launcher("1.1.0")),
     ],
-    ids=["version", "python-appears", "python-changes", "python-goes"],
+    ids=["version", "python-rises", "python-changes", "python-back-to-base"],
 )
 def test_every_line_moves_with_its_python(old: Launcher, new: Launcher) -> None:
     assert launcher.move(every_line(old), new) == every_line(new)
@@ -138,6 +139,35 @@ def sh(line: str, bin_dir: Path, tmp_path: Path, **env: str) -> subprocess.Compl
     return subprocess.run(["/bin/sh", "-c", line], capture_output=True, text=True, env=full, check=False)
 
 
+def test_every_line_starts_when_path_holds_only_an_older_python(tmp_path: Path) -> None:
+    """Without ``-p``, uvx resolves the tool with the first ``python3`` on PATH, and one older than the
+    release's requires-python leaves it unsatisfiable; ``-p`` makes uv fetch a managed one instead."""
+    bin_dir = tmp_path / "bin"
+    for name, body in (
+        ("python3", "#!/bin/sh\necho Python 3.12.1\n"),
+        (
+            "uvx",
+            '#!/bin/sh\ncase " $* " in *" -p 3.14 "*) echo "ran $*"; exit 0;; esac\n'
+            'echo "error: stack-intel==1.0.0 requires Python >=3.14 and $(python3 --version) is installed" >&2\n'
+            "exit 1\n",
+        ),
+    ):
+        write(bin_dir / name, body).chmod(0o755)
+    lines = {
+        "hook": L.hook("hook post-edit"),
+        "session": L.session_start("hook session-start"),
+        "mcp": L.mcp()[1],
+        "git": L.git_hook("doc-check"),
+        "ci": L.ci("doc-check"),
+    }
+    for name, line in lines.items():
+        out = sh(line, bin_dir, tmp_path)
+        assert out.stdout.startswith("ran ") and "-p 3.14" in out.stdout, (name, out)
+        assert "requires Python" not in out.stderr, name
+    old = sh(Launcher("1.0.0", None).ci("doc-check"), bin_dir, tmp_path)
+    assert old.returncode != 0 and "requires Python >=3.14" in old.stderr
+
+
 def test_without_uv_a_hook_is_silent(tmp_path: Path) -> None:
     empty = tmp_path / "empty"
     empty.mkdir()
@@ -154,9 +184,9 @@ def test_a_hook_is_silent_when_the_locked_set_cannot_be_installed(fake_uvx: Path
 def test_the_mcp_server_falls_back_to_the_unlocked_release(fake_uvx: Path, tmp_path: Path) -> None:
     flag, script = L.mcp()
     assert flag == "-c"
-    assert sh(script, fake_uvx, tmp_path, LOCKED_FAILS="1").stdout == "ran stack-intel@1.0.0 mcp\n"
+    assert sh(script, fake_uvx, tmp_path, LOCKED_FAILS="1").stdout == "ran -p 3.14 stack-intel@1.0.0 mcp\n"
     works = sh(script, fake_uvx, tmp_path)
-    assert works.stdout == "ran --offline stack-intel[locked]@1.0.0 mcp\n"
+    assert works.stdout == "ran --offline -p 3.14 stack-intel[locked]@1.0.0 mcp\n"
 
 
 def test_a_git_hook_passes_with_a_note_when_the_launcher_cannot_start(fake_uvx: Path, tmp_path: Path) -> None:
@@ -173,11 +203,11 @@ def test_ci_warns_and_runs_the_unlocked_release(fake_uvx: Path, tmp_path: Path) 
     assert out.returncode == 1
     assert "No solution found when resolving tool dependencies:" in out.stderr, "uv's error shows in the log"
     assert out.stdout.startswith(
-        "::warning::could not start the locked launcher uvx 'stack-intel[locked]@1.0.0'; running "
-        "uvx stack-intel@1.0.0 with current dependencies."
+        "::warning::could not start the locked launcher uvx -p 3.14 'stack-intel[locked]@1.0.0'; running "
+        "uvx -p 3.14 stack-intel@1.0.0 with current dependencies."
     )
-    assert out.stdout.endswith("ran stack-intel@1.0.0 doc-check\n")
-    assert sh(L.ci("doc-check"), fake_uvx, tmp_path).stdout == "ran stack-intel[locked]@1.0.0 doc-check\n"
+    assert out.stdout.endswith("ran -p 3.14 stack-intel@1.0.0 doc-check\n")
+    assert sh(L.ci("doc-check"), fake_uvx, tmp_path).stdout == "ran -p 3.14 stack-intel[locked]@1.0.0 doc-check\n"
 
 
 # ── The proof and the release ────────────────────────────────────────────
@@ -244,8 +274,27 @@ def test_a_checkout_cannot(tmp_path: Path) -> None:
     assert problem is not None and "installed from a checkout or a URL" in problem
 
 
+def test_every_launcher_asks_for_a_python_even_without_a_backend(tmp_path: Path) -> None:
+    assert launcher.python_for(tmp_path, None) == "3.14"
+    assert Launcher("1.0.0").argv == ["uvx", "-p", "3.14", "stack-intel[locked]@1.0.0"]
+
+
+OLD = Launcher("0.9.0", None)
+
+
+def test_a_launcher_an_earlier_release_wrote_without_p_is_inits_and_moves_to_one_with_p() -> None:
+    assert OLD.text == "uvx 'stack-intel[locked]@0.9.0'"
+    assert launcher.parse(OLD.text) == OLD
+    for line in (OLD.text, OLD.hook("hook stop"), OLD.mcp()[1], OLD.ci("doc-check"), OLD.git_hook("doc-check")):
+        assert launcher.move(line, L) == line.replace(OLD.offline, L.offline).replace(OLD.text, L.text).replace(
+            OLD.unlocked, L.unlocked
+        )
+        assert "-p 3.14" in launcher.move(line, L)
+    assert launcher.move(OLD.mcp()[1], L) == L.mcp()[1]
+
+
 @pytest.mark.parametrize(
-    ("declared", "python"), [(None, None), ("3.13\n", None), ("3.14.2\n", None), ("3.15\n", "3.15")]
+    ("declared", "python"), [(None, "3.14"), ("3.13\n", "3.14"), ("3.14.2\n", "3.14"), ("3.15\n", "3.15")]
 )
 def test_a_backend_on_a_newer_python_gets_p(tmp_path: Path, declared: str | None, python: str | None) -> None:
     config = parse_config(
@@ -489,7 +538,7 @@ def test_a_release_records_itself_and_wires_the_proved_launcher(
     assert recorded(repo) == "1.0.0"
     assert "[init]" not in (repo / CONFIG_REL).read_text(), "older releases read the config"
     assert json.loads((repo / ".mcp.json").read_text()) == L.mcp()
-    assert (tmp_path / "uvx.log").read_text() == "stack-intel[locked]@1.0.0 --version\n", "proved once"
+    assert (tmp_path / "uvx.log").read_text() == "-p 3.14 stack-intel[locked]@1.0.0 --version\n", "proved once"
     after = snapshot(repo)
     assert init(repo, "--yes") == 0
     assert snapshot(repo) == after
@@ -569,7 +618,7 @@ def test_a_launcher_that_does_not_start_skips_only_the_launched_pieces(
     assert init(repo, "--yes") == 0
     out = capsys.readouterr().out
     assert (
-        "  mcp: uvx 'stack-intel[locked]@1.0.0' does not start: No solution found when resolving tool "
+        "  mcp: uvx -p 3.14 'stack-intel[locked]@1.0.0' does not start: No solution found when resolving tool "
         "dependencies: Because attrs==21.1.0 was yanked"
     ) in out
     assert (repo / "AGENTS.md").exists() and not (repo / ".mcp.json").exists()

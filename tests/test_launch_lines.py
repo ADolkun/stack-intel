@@ -124,7 +124,13 @@ def warmed(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Warmed]:
     took = time.monotonic() - start
     deadline = time.monotonic() + WARM_S
     while not uv.cached():
-        assert time.monotonic() < deadline, "the SessionStart line did not fill uv's cache"
+        if time.monotonic() >= deadline:
+            fore = uv.sh(f"{uv.at.text} --version")
+            offline = uv.sh(f"{uv.at.offline} --version")
+            pytest.fail(
+                "the SessionStart line did not fill uv's cache; in the foreground the download gives "
+                f"{fore.returncode}: {fore.stderr[-2000:]}\nand the offline line {offline.returncode}: {offline.stderr[-2000:]}"
+            )
         time.sleep(1)
     yield Warmed(uv, took, out)
 

@@ -11,7 +11,7 @@ from typing import Any
 import yaml
 from markdown_it import MarkdownIt
 
-from stack_intel import cli, wiring_git
+from stack_intel import cli, launcher, wiring_git
 from stack_intel.launcher import Launcher
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -48,9 +48,11 @@ def _fences(heading: str, count: int) -> list[str]:
 
 def _shown_launcher(text: str) -> Launcher:
     """The launcher a recipe shows: the release it was rendered for."""
-    versions = set(re.findall(r"'stack-intel\[locked\]@([^']+)'", text))
-    assert len(versions) == 1, f"one release in the recipe, found {sorted(versions)}"
-    return Launcher(versions.pop())
+    shown = set(re.findall(r"uvx(?: --offline)? -p (\d+\.\d+) 'stack-intel\[locked\]@([^']+)'", text))
+    assert len(shown) == 1, f"one Python and release in the recipe, found {sorted(shown)}"
+    (python, version), *_ = shown
+    assert python == launcher.BASE
+    return Launcher(version, python)
 
 
 def _commands(hooks: dict[str, Any]) -> dict[str, str]:

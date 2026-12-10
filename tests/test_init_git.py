@@ -330,9 +330,9 @@ def test_a_finding_fails_the_hook(uvx: Path, tmp_path: Path) -> None:
     lines = hook_lines()
     commit = run_line(lines["pre-commit"], uvx, tmp_path, CHECK_EXIT="1")
     assert commit.returncode == 1
-    assert commit.stdout == "ran --offline stack-intel[locked]@1.0.0 doc-impact --staged --fail-on-broken\n"
+    assert commit.stdout == "ran --offline -p 3.14 stack-intel[locked]@1.0.0 doc-impact --staged --fail-on-broken\n"
     push = run_line(lines["pre-push"], uvx, tmp_path, CHECK_EXIT="3")
-    assert (push.returncode, push.stdout) == (1, "ran --offline stack-intel[locked]@1.0.0 doc-check\nsummary\n")
+    assert (push.returncode, push.stdout) == (1, "ran --offline -p 3.14 stack-intel[locked]@1.0.0 doc-check\nsummary\n")
 
 
 def test_a_clean_push_is_silent(uvx: Path, tmp_path: Path) -> None:
@@ -416,8 +416,8 @@ def test_the_check_step_warns_then_gives_the_unlocked_checks_exit_code(uvx: Path
     out = run_line(step["run"], uvx, tmp_path, LOCKED_FAILS="1", CHECK_EXIT="1")
     assert out.returncode == 1
     lines = out.stdout.splitlines()
-    assert lines[0].startswith("::warning::could not start the locked launcher uvx 'stack-intel[locked]@1.0.0'")
-    assert lines[1:] == ["ran stack-intel@1.0.0 doc-check"]
+    assert lines[0].startswith("::warning::could not start the locked launcher uvx -p 3.14 'stack-intel[locked]@1.0.0'")
+    assert lines[1:] == ["ran -p 3.14 stack-intel@1.0.0 doc-check"]
     assert run_line(step["run"], uvx, tmp_path, LOCKED_FAILS="1").returncode == 0
 
 
@@ -516,3 +516,27 @@ def test_a_reformatted_workflow_still_upgrades_with_every_piece(
     assert "git-hooks:" not in out and "  ci:" not in out
     assert read(repo, WORKFLOW) == reformatted.replace("1.0.0", "1.1.0")
     assert read(repo, OURS) == wiring_git.hooks_text(NEW)
+
+
+@pytest.mark.parametrize("rel", [WORKFLOW, OURS])
+def test_a_file_an_older_template_wrote_without_p_is_inits_and_gains_it(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], rel: str
+) -> None:
+    old = Launcher("1.0.0", None)
+    repo = repo_with(tmp_path)
+    github_remote(repo)
+    origin_head(repo, "main")
+    assert init(repo) == 0
+    write(repo / WORKFLOW, wiring_git.workflow_text(old, "main"))
+    write(repo / OURS, wiring_git.hooks_text(old))
+    assert f"-p {launcher.BASE}" not in read(repo, rel)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "set up by an older release")
+    machine.version = "1.1.0"
+    capsys.readouterr()
+    assert init(repo) == 0
+    out = capsys.readouterr().out
+    assert "already says how stack-intel runs" not in out and "was edited" not in out
+    assert read(repo, WORKFLOW) == wiring_git.workflow_text(NEW, "main")
+    assert read(repo, OURS) == wiring_git.hooks_text(NEW)
+    assert f"-p {launcher.BASE} " in read(repo, rel)

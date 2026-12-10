@@ -526,15 +526,15 @@ def test_a_working_uvx_runs_the_hook_from_the_cache(
     lines: dict[str, str], fake_uvx: Path, tmp_path: Path, event: str, args: str
 ) -> None:
     out = sh(lines[event], tmp_path, fake_uvx)
-    assert (out.returncode, out.stdout) == (0, f"ran --offline stack-intel[locked]@1.0.0 {args}\n")
-    assert calls(tmp_path) == [f"--offline stack-intel[locked]@1.0.0 {args}"]
+    assert (out.returncode, out.stdout) == (0, f"ran --offline -p 3.14 stack-intel[locked]@1.0.0 {args}\n")
+    assert calls(tmp_path) == [f"--offline -p 3.14 stack-intel[locked]@1.0.0 {args}"]
 
 
 def test_session_start_runs_the_hook_or_fetches_the_release_in_the_background(
     lines: dict[str, str], fake_uvx: Path, tmp_path: Path
 ) -> None:
     out = sh(lines["SessionStart"], tmp_path, fake_uvx)
-    assert (out.returncode, out.stdout) == (0, "ran --offline stack-intel[locked]@1.0.0 hook session-start\n")
+    assert (out.returncode, out.stdout) == (0, "ran --offline -p 3.14 stack-intel[locked]@1.0.0 hook session-start\n")
     (tmp_path / "uvx.log").unlink()
     fetch = write(
         tmp_path / "fetch" / "uvx", f'#!/bin/sh\ncase "$*" in *--offline*) exit 2;; esac\n{'echo "$*" >> "$UVX_LOG"'}\n'
@@ -546,7 +546,7 @@ def test_session_start_runs_the_hook_or_fetches_the_release_in_the_background(
         if calls(tmp_path):
             break
         subprocess.run(["sleep", "0.05"], check=True)
-    assert calls(tmp_path) == ["stack-intel[locked]@1.0.0 --version"]
+    assert calls(tmp_path) == ["-p 3.14 stack-intel[locked]@1.0.0 --version"]
 
 
 def test_the_subagent_hook_prints_the_card(lines: dict[str, str], tmp_path: Path) -> None:
@@ -562,7 +562,7 @@ def test_when_the_locked_set_cannot_be_installed_hooks_are_silent_and_the_server
         out = sh(lines[event], tmp_path, fake_uvx, LOCKED_FAILS="1")
         assert (out.returncode, out.stdout) == (0, ""), event
     out = sh(lines["mcp"], tmp_path, fake_uvx, LOCKED_FAILS="1")
-    assert out.stdout == "ran stack-intel@1.0.0 mcp\n"
+    assert out.stdout == "ran -p 3.14 stack-intel@1.0.0 mcp\n"
     assert out.stderr.endswith(
         "stack-intel: the locked release cannot start; serving the unlocked one. Run uvx stack-intel@latest init.\n"
     )
@@ -572,10 +572,10 @@ def test_the_server_runs_the_locked_release_from_the_cache(
     lines: dict[str, str], fake_uvx: Path, tmp_path: Path
 ) -> None:
     out = sh(lines["mcp"], tmp_path, fake_uvx)
-    assert (out.stdout, out.stderr) == ("ran --offline stack-intel[locked]@1.0.0 mcp\n", "")
+    assert (out.stdout, out.stderr) == ("ran --offline -p 3.14 stack-intel[locked]@1.0.0 mcp\n", "")
     assert calls(tmp_path) == [
-        "--offline stack-intel[locked]@1.0.0 --version",
-        "--offline stack-intel[locked]@1.0.0 mcp",
+        "--offline -p 3.14 stack-intel[locked]@1.0.0 --version",
+        "--offline -p 3.14 stack-intel[locked]@1.0.0 mcp",
     ]
 
 

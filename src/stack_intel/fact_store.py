@@ -225,6 +225,13 @@ class FactStore:
             self._identity = CodeIdentity.of_package()
         return self._identity.digest
 
+    def running_code(self) -> str | None:
+        """``code`` while it describes every module this process loaded, else None."""
+        with self._lock:
+            if self._identity is None:
+                self._identity = CodeIdentity.of_package()
+            return self._identity.digest if self._identity.describes(self._imported) else None
+
     def _today(self) -> int:
         return int(self._clock() // _DAY_S)
 
