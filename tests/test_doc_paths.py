@@ -256,6 +256,24 @@ def test_a_one_segment_path_the_code_names_still_fails(tmp_path: Path, monkeypat
     assert path_status(tmp_path, monkeypatch, "Put it under `./lib/`.\n", files) == {"./lib/": "missing"}
 
 
+@pytest.mark.parametrize(
+    ("markdown", "text"),
+    [
+        # A sentence cue, the code naming it, and a block titled with it.
+        ("Create the rules in your repository at `rules/*.md`.\n", "rules/*.md"),
+        ("The rules live in `rules/*.md`.\n", "rules/*.md"),
+        ("```md [rules/*.md]\nx\n```\n\nThe rules live in `rules/*.md`.\n", "rules/*.md"),
+        ("Create them in your repository at `rules/{new,gone}.md`.\n", "rules/{new,gone}.md"),
+    ],
+)
+def test_a_glob_or_brace_path_whose_files_history_deleted_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str, text: str
+) -> None:
+    files = {"rules/keep.txt": "", "src/rules.rs": 'const RULES: &str = "rules/*.md";\n'}
+    assert path_status(tmp_path, monkeypatch, markdown, files, removed=["rules/gone.md"])[text] == "missing"
+    assert path_status(tmp_path / "never", monkeypatch, markdown, files)[text] == "not_checked"
+
+
 # ── The doc's own example file ───────────────────────────────────────────
 
 TITLED_FILES = {"tasks/other.py": ""}
