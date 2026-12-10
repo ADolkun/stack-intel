@@ -77,6 +77,9 @@ def test_a_config_is_rendered_with_only_what_was_decided() -> None:
     )
 
 
+REAL_PIECES = repo_wiring.PIECES
+
+
 @pytest.fixture
 def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     hermetic_git(monkeypatch, tmp_path / "home")
@@ -238,6 +241,22 @@ def test_an_unknown_piece_is_refused(isolated: Path, capsys: pytest.CaptureFixtu
     repo = readme_only(isolated / "repo")
     assert init(repo, "--yes", "--skip", "ci") == 2
     assert capsys.readouterr().err == "stack-intel init: unknown piece 'ci' (pieces: agents)\n"
+
+
+def test_a_dry_run_with_every_real_piece_plans_them_and_writes_nothing(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The one run here with the real pieces, not the fixture's agents piece alone."""
+    monkeypatch.setattr(repo_wiring, "PIECES", REAL_PIECES)
+    repo = readme_only(isolated / "repo")
+    before = snapshot(repo)
+    assert init(repo, "--dry-run", "--yes") == 0
+    out = capsys.readouterr().out
+    assert snapshot(repo) == before
+    assert "  would create  .mcp.json (stack-intel server)\n" in out
+    assert "  would create  .claude/settings.json (4 hooks)\n" in out
+    assert init(repo, "--yes", "--skip", "ci") == 2
+    assert "(pieces: agents, mcp, hooks)" in capsys.readouterr().err
 
 
 # ── Ambiguities: a detector that leaves a table out with candidates ─────

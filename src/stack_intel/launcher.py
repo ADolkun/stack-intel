@@ -388,14 +388,17 @@ def evidence(root: Path, files: RepoFiles, config: Config | None) -> list[Eviden
     if config is not None and (agents := config.agents) is not None:
         if agents.launcher != DEFAULT_LAUNCHER and parse(agents.launcher) is None:
             found.setdefault(config.display, f"[agents] launcher = {agents.launcher!r}")
+    # The files init writes its own entries into, tracked or not: init asks for them to be committed, so a
+    # foreign entry there would end up beside init's. One git ignores is one person's and says nothing.
+    for rel in wiring_json.ENTRY_FILES:
+        if rel in visible and (text := _text(root, rel)) is not None:
+            if (entry := wiring_json.foreign_entry(rel, text)) is not None:
+                found.setdefault(rel, entry)
     # Tracked only: one person's untracked scratch file must not switch the launch-wired pieces off for everyone.
     for rel in sorted(files.tracked):
         if rel in found or rel.lower().endswith(_PROSE_SUFFIXES) or is_test_path(rel):
             continue
         if (text := _text(root, rel)) is not None and PACKAGE in text:
-            if (entry := wiring_json.foreign_entry(rel, text)) is not None:
-                found[rel] = entry
-                continue
             rest = without_launchers(text)
             if match := _RELEASE_NAMED.search(rest):
                 number = rest.count("\n", 0, match.start()) + 1

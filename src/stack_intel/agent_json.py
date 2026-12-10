@@ -2,8 +2,10 @@
 
 - ``.mcp.json`` (Claude Code, Copilot CLI): an object with an ``mcpServers`` object.
 - ``.github/mcp.json`` (Copilot CLI): ``mcpServers``, or a bare map of servers.
-- The three MCP files are read as JSONC, as Copilot CLI and VS Code read them: comments and trailing
-  commas are not findings.
+- ``.github/mcp.json`` and ``.vscode/mcp.json`` are read as JSONC, as Copilot CLI and VS Code read them:
+  comments and trailing commas are not findings. ``.mcp.json`` must be plain JSON: Claude Code rejects a
+  comment or a trailing comma there ("MCP config is not a valid JSON") and finds no server, though Copilot
+  CLI accepts them. Detecting a server (``project_paths``, ``init``) reads all three leniently.
 - ``.vscode/mcp.json`` (VS Code, JSONC): a ``servers`` object, every
   ``${input:ID}`` declared in ``inputs``; a server without ``type`` is
   local with a ``command``, remote otherwise.
@@ -239,7 +241,7 @@ def _check_servers(
 
 
 def check_claude_mcp(text: str, findings: list[Finding]) -> None:
-    loaded = _load(CLAUDE_MCP, text, findings, jsonc=True, reader="Claude Code", blank_ok=True)
+    loaded = _load(CLAUDE_MCP, text, findings, jsonc=False, reader="Claude Code", blank_ok=True)
     if loaded is None:
         return
     data, source = loaded

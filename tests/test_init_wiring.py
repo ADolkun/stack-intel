@@ -233,14 +233,18 @@ def test_the_documented_git_alias_entry_and_its_pin_keep_every_launched_piece_of
     assert "  hooks: the repository runs stack-intel its own way (see Notes)" in out
 
 
-def test_a_foreign_server_named_stack_intel_is_kept_and_reported(
+def test_an_ignored_foreign_server_is_one_persons_and_kept_beside_inits_lines(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Git ignores the file, so no teammate gets it: it is no evidence, and init writes its hooks; the server
+    is kept and no second one is added beside it."""
     mcp = '{"mcpServers": {"stack-intel": {"command": "stack-intel", "args": ["mcp"]}}}\n'
-    repo = repo_with(tmp_path, {".mcp.json": mcp})
+    repo = committed_repo(tmp_path / "repo", {**README, ".gitignore": ".mcp.json\n"})
+    write(repo / ".mcp.json", mcp)
     out = set_up_twice(repo, capsys)
     assert read(repo, ".mcp.json") == mcp
     assert "  .mcp.json: the 'stack-intel' server runs stack-intel its own way, so init kept it as it is." in out
+    assert data(repo, SETTINGS) == wiring_json.settings(L)
     assert wiring_json.APPROVE not in out
 
 
@@ -252,10 +256,12 @@ def test_a_foreign_server_named_stack_intel_is_kept_and_reported(
     ],
     ids=["json", "jsonc"],
 )
-def test_a_tracked_server_that_runs_stack_intel_its_own_way_keeps_every_launched_piece_off(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], mcp: str
+@pytest.mark.parametrize("tracked", [True, False], ids=["tracked", "untracked"])
+def test_a_server_git_sees_that_runs_stack_intel_its_own_way_keeps_every_launched_piece_off(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], mcp: str, tracked: bool
 ) -> None:
-    repo = committed_repo(tmp_path / "repo", {**README, ".mcp.json": mcp})
+    make = committed_repo if tracked else scratch_repo
+    repo = make(tmp_path / "repo", {**README, ".mcp.json": mcp})
     out = set_up_twice(repo, capsys)
     assert read(repo, ".mcp.json") == mcp
     assert not (repo / SETTINGS).exists()
@@ -280,20 +286,21 @@ def test_tracked_venv_hooks_keep_every_launched_piece_off(
     assert f"  {SETTINGS}: a hook runs stack-intel without init's launcher: " in out
 
 
-def test_untracked_venv_hooks_are_kept_and_no_other_copy_is_added(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("tracked", [True, False], ids=["tracked", "untracked"])
+def test_venv_hooks_git_sees_keep_every_launched_piece_off(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], tracked: bool
 ) -> None:
-    """Untracked, they are one person's and say nothing about the repository: init adds the missing events."""
+    """init asks for .claude/settings.json to be committed, so an untracked one counts as a tracked one would."""
     hooks = {
         "PostToolUse": [{"matcher": "Write|Edit", "hooks": [{"type": "command", "command": VENV.format("post-edit")}]}]
     }
-    repo = repo_with(tmp_path, {SETTINGS: json.dumps({"hooks": hooks}, indent=2) + "\n"})
+    settings = json.dumps({"hooks": hooks}, indent=2) + "\n"
+    make = committed_repo if tracked else scratch_repo
+    repo = make(tmp_path / "repo", {**README, SETTINGS: settings})
     out = set_up_twice(repo, capsys)
-    written = data(repo, SETTINGS)
-    assert isinstance(written, dict)
-    assert written["hooks"]["PostToolUse"] == hooks["PostToolUse"]
-    assert set(written["hooks"]) == {"SessionStart", "PostToolUse", "SubagentStart", "Stop"}
-    assert f"{SETTINGS}: a PostToolUse hook runs stack-intel its own way, so init kept it as it is." in out
+    assert read(repo, SETTINGS) == settings
+    assert not (repo / ".mcp.json").exists()
+    assert f"  {SETTINGS}: a hook runs stack-intel without init's launcher: " in out
 
 
 def test_pinned_hook_lines_keep_every_launched_piece_off(

@@ -354,6 +354,18 @@ def test_an_untracked_file_is_not_evidence(tmp_path: Path, monkeypatch: pytest.M
     assert found == [".stack-intel/requirements.txt"], "a named pin file counts while git sees it"
 
 
+def test_a_foreign_entry_counts_when_git_sees_it_and_not_when_it_ignores_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    repo = committed_repo(tmp_path / "repo", {"README.md": "# Shop\n", ".gitignore": ".vscode/\n"})
+    server = '{"servers": {"s": {"command": "stack-intel", "args": ["mcp"]}}}\n'
+    write(repo / ".mcp.json", '{"mcpServers": {"s": {"command": "stack-intel", "args": ["mcp"]}}}\n')
+    write(repo / ".vscode" / "mcp.json", server)
+    found = [item.rel for item in launcher.evidence(repo, list_repo_files(repo), None)]
+    assert found == [".mcp.json"]
+
+
 def test_a_file_is_evidence_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     files = {"pyproject.toml": "[project]\nname = 'a'\ndependencies = ['stack-intel==0.3.0']\n"}
     assert evidence_in(tmp_path, files, monkeypatch) == ["pyproject.toml"]

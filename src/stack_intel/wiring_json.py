@@ -226,6 +226,10 @@ def _runs_stack_intel(name: str, server: object) -> bool:
     return name == SERVER or any(_COMMAND.search(text) for text in _strings(server))
 
 
+# The files the two pieces write entries into.
+ENTRY_FILES = (*(file.rel for file in MCP_FILES), SETTINGS)
+
+
 def foreign_entry(rel: str, text: str) -> str | None:
     """What in ``rel`` runs stack-intel without ``init``'s launcher, an MCP server or a Claude Code hook;
     None when nothing does. Such an entry says the repository runs stack-intel its own way."""
