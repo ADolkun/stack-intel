@@ -124,8 +124,10 @@ from stack_intel.doc_rules import (
     bare_route_mention,
     code_literals,
     fence_title,
+    has_glob,
     is_markdown,
     is_shell_fence,
+    matches_any,
     method_route_mentions,
     normalize_repo_path,
     slash_command,
@@ -880,6 +882,18 @@ def _unrooted(path: str) -> str:
     return path[2:] if path.startswith("./") else path.removeprefix("/")
 
 
+_TEST_SEGMENTS = frozenset({"test", "tests", "__tests__", "fixtures", "testdata", "spec"})
+_TEST_NAME_RE = re.compile(r"test_.*\.py|.*_test\..*|.*\.(?:test|spec)\..*")
+# Characters that end the token a path is spelled in: white space, quotes, brackets and separators.
+_TOKEN_END = frozenset(" \t\r\n\"'`<>()[]{},;")
+
+
+def is_test_file(rel: str) -> bool:
+    """A test or fixture file, by its path: it may name any path, a typo of this repository's included."""
+    *dirs, name = rel.split("/")
+    return any(part in _TEST_SEGMENTS for part in dirs) or _TEST_NAME_RE.fullmatch(name) is not None
+
+
 def first_spellings(files: Iterable[tuple[str, str]], paths: Sequence[str]) -> dict[str, str]:
     """For each of ``paths``, the first of ``files`` (``(rel, text)``) that spells it (``spells_path``)."""
     named: dict[str, str] = {}
@@ -894,14 +908,31 @@ def first_spellings(files: Iterable[tuple[str, str]], paths: Sequence[str]) -> d
 
 def spells_path(text: str, path: str) -> bool:
     """Whether ``text`` holds ``path`` with no letter, digit, ``_``, ``.`` or ``-`` right before or after it:
-    ``"$HOME/.config/tool"`` and ``./.config/tool/x.toml`` spell ``.config/tool``, ``.config/tool.bak`` does not."""
+    ``"$HOME/.config/tool"`` and ``./.config/tool/x.toml`` spell ``.config/tool``, ``.config/tool.bak`` does not.
+    One inside a URL or a ref (a token holding ``://`` or ``@``) names another repository's file."""
     start = text.find(path)
+    # The end of the last URL or ref token read: a match before it is inside it, so no token is read twice.
+    foreign_end = -1
     while start >= 0:
         end = start + len(path)
-        if not (start and _path_char(text[start - 1])) and not (end < len(text) and _path_char(text[end])):
-            return True
+        whole = not (start and _path_char(text[start - 1])) and not (end < len(text) and _path_char(text[end]))
+        if whole and start >= foreign_end:
+            head, tail = _token_around(text, start, end)
+            if "://" not in text[head:tail] and "@" not in text[head:tail]:
+                return True
+            foreign_end = tail
         start = text.find(path, start + 1)
     return False
+
+
+def _token_around(text: str, start: int, end: int) -> tuple[int, int]:
+    head = start
+    while head > 0 and text[head - 1] not in _TOKEN_END:
+        head -= 1
+    tail = end
+    while tail < len(text) and text[tail] not in _TOKEN_END:
+        tail += 1
+    return head, tail
 
 
 def _path_char(char: str) -> bool:
@@ -1959,7 +1990,7 @@ class _Run:
                 continue
             if written in self._block_titles(draft.doc):
                 draft.set("not_checked", _TITLED_EXAMPLE, checked=False)
-            elif "/" in written:
+            elif "/" in written and not self._docs_path(draft, written):
                 spelled.append((draft, written))
         if not spelled:
             return
@@ -1967,6 +1998,13 @@ class _Run:
         for draft, written in spelled:
             if (rel := named.get(written)) is not None:
                 draft.set("not_checked", _CODE_NAMES.format(rel), checked=False)
+
+    def _docs_path(self, draft: Draft, written: str) -> bool:
+        """A literal path the docs scope covers: code that points at a doc never written is stale too. A
+        glob names no one doc."""
+        return any(
+            path and not has_glob(path) and matches_any(path, self.config.scope) for path in (written, draft.target)
+        )
 
     def _block_titles(self, doc: str) -> frozenset[str]:
         facts = self.facts(doc)
@@ -1983,6 +2021,7 @@ class _Run:
             (rel, text)
             for rel in sorted(holding)
             if rel in self.repo.tracked and is_code_file(rel) and not self.config.is_config_file(rel)
+            if not is_test_file(rel)
             if (text := self.claimed_text(rel)) is not None
         )
         return first_spellings(code, paths)

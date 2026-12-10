@@ -274,6 +274,78 @@ def test_a_glob_or_brace_path_whose_files_history_deleted_still_fails(
     assert path_status(tmp_path / "never", monkeypatch, markdown, files)[text] == "not_checked"
 
 
+def test_an_existing_brace_alternative_does_not_claim_the_missing_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = "Create them in your project at `.config/{tool,other}.toml`.\n"
+    found = path_status(tmp_path, monkeypatch, markdown, {".config/tool.toml": "x = 1\n"})
+    assert found == {".config/{tool,other}.toml": "not_checked"}
+
+
+@pytest.mark.parametrize("glob", ["tests/**/*.test.ts", "**/*.test.ts", "*/old.test.ts"])
+def test_an_unanchored_glob_does_not_read_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, glob: str) -> None:
+    markdown = f"The runner collects `{glob}` in your project.\n"
+    files = {"tests/keep.py": "", "src/app.ts": ""}
+    found = path_status(tmp_path, monkeypatch, markdown, files, removed=["tests/old.test.ts"])
+    assert found[glob] in ("not_checked", "skipped")
+    assert path_status(
+        tmp_path / "anchored",
+        monkeypatch,
+        "The runner collects `tests/*.test.ts` in your project.\n",
+        files,
+        removed=["tests/old.test.ts"],
+    ) == {"tests/*.test.ts": "missing"}
+
+
+@pytest.mark.parametrize(
+    ("files", "markdown", "text"),
+    [
+        # The docs scope covers it: code pointing at a doc never written is stale too.
+        ({"src/cli.rs": 'println!("See docs/install.md");\n'}, "Read `docs/install.md`.\n", "docs/install.md"),
+        # A URL into another repository, or a reusable workflow's ref.
+        (
+            {"src/lib/x.rs": "", "src/main.rs": "// https://github.com/other/proj/blob/main/src/lib/parser.rs\n"},
+            "The parser is `src/lib/parser.rs`.\n",
+            "src/lib/parser.rs",
+        ),
+        (
+            {".github/workflows/release.yml": "jobs:\n  ci:\n    uses: acme/shared/.github/workflows/ci.yml@v1\n"},
+            "CI runs `.github/workflows/ci.yml`.\n",
+            ".github/workflows/ci.yml",
+        ),
+        # A test or fixture file may spell a typo.
+        (
+            {"config/app.yaml": "", "tests/fixtures/sample.json": '{"path": "config/settings.yaml"}\n'},
+            "Settings live in `config/settings.yaml`.\n",
+            "config/settings.yaml",
+        ),
+        *(
+            (
+                {"config/app.yaml": "", rel: 'X = "config/settings.yaml"\n'},
+                "See `config/settings.yaml`.\n",
+                "config/settings.yaml",
+            )
+            for rel in ("src/test_cfg.py", "src/cfg_test.go", "web/cfg.test.ts", "web/cfg.spec.js", "spec/cfg.json")
+        ),
+    ],
+)
+def test_a_spelling_that_is_no_place_the_program_reads_keeps_the_path_failing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: Mapping[str, str], markdown: str, text: str
+) -> None:
+    assert path_status(tmp_path, monkeypatch, markdown, files) == {text: "missing"}
+
+
+def test_a_path_history_had_in_another_letter_case_is_not_named_by_the_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {"src/main.rs": "// see src/utils.py\n"}
+    found = path_status(tmp_path, monkeypatch, "Helpers are in `src/utils.py`.\n", files, removed=["src/Utils.py"])
+    assert found == {"src/utils.py": "missing"}
+    assert path_status(tmp_path / "never", monkeypatch, "Helpers are in `src/utils.py`.\n", files) == {
+        "src/utils.py": "not_checked"
+    }
+
+
 # ── The doc's own example file ───────────────────────────────────────────
 
 TITLED_FILES = {"tasks/other.py": ""}
@@ -653,6 +725,12 @@ def test_the_code_spelling_costs_the_paths_times_the_code_read() -> None:
     scaling_check.assert_scales_linearly(_code_and_paths, lambda made: doc_refs.first_spellings(*made), 400)
     scaling_check.assert_scales_linearly(
         lambda n: [("src/f.rs", 'x"a/b.c" ' * n)], lambda files: doc_refs.first_spellings(files, ["a/b"]), 20_000
+    )
+    # Every match inside one long URL token.
+    scaling_check.assert_scales_linearly(
+        lambda n: [("src/f.rs", "https://x" + "/a/b" * n)],
+        lambda files: doc_refs.first_spellings(files, ["a/b"]),
+        20_000,
     )
 
 

@@ -209,6 +209,13 @@ class PathHistory:
             for end in range(1, len(parts) + 1):
                 by_name.setdefault(parts[end - 1], set()).add("/".join(parts[:end]))
         self._by_name = by_name
+        self._folded: PathHistory | None = None
+
+    def folded(self) -> PathHistory:
+        """The same history with every path in lower case, built on first use."""
+        if self._folded is None:
+            self._folded = PathHistory(path.lower() for path in self._paths)
+        return self._folded
 
     def had(self, path: str) -> bool:
         """Whether history deleted the file ``path``, or a file under the directory ``path``."""
@@ -240,6 +247,12 @@ class PathHistory:
                 if matcher.matches(path):
                     return True
         return False
+
+
+def _anchored(pattern: str) -> bool:
+    """A glob whose matches all sit under its literal first directory: no ``**``, and no wildcard in the
+    first segment."""
+    return "**" not in pattern and not _is_pattern(pattern.split("/", 1)[0])
 
 
 def _class_reading(path: str) -> bool:
@@ -1018,32 +1031,47 @@ class PathResolver:
         written = posixpath.normpath(parsed.path) if parsed is not None else None
         return {path for path in (draft.target, written) if path and not _is_pattern(path)}
 
-    def _spelled(self, draft: Draft, token: str) -> set[str]:
-        """Where the path was looked for, and the path as written, each brace alternative apart."""
+    def _belongs_here(self, draft: Draft, token: str, *, any_case: bool = False) -> bool:
+        """The path is, or once was, a file or directory of this repository, so a sentence about another
+        repository does not explain it away. A brace path or a glob counts only through history, for an
+        alternative the tree lacks: one that exists says nothing of the missing one. An unanchored glob
+        (``**`` or a wildcard in its first segment) may match a deleted file anywhere, so it never counts.
+        ``any_case``: history counts in any letter case (``src/Utils.py`` for ``src/utils.py``)."""
+        history = self.history()
+        if history is not None and any_case:
+            history = history.folded()
+
+        def had(path: str) -> bool:
+            return history is not None and history.had(path.lower() if any_case else path)
+
         parsed = split_path_token(token, self.ctx.extensions, self.ctx.file_names)
         written = posixpath.normpath(parsed.path) if parsed is not None else None
-        return {
-            alternative for path in (draft.target, written) if path for alternative in expand_braces(path) or [path]
-        }
-
-    def _belongs_here(self, draft: Draft, token: str) -> bool:
-        """The path is, or once was, a file or directory of this repository, so
-        a sentence about another repository does not explain it away. A glob is
-        when some file of the repository or of its history matches it."""
-        history = self.history()
-        for path in self._spelled(draft, token):
-            if _is_pattern(path):
-                if (history is not None and history.matched(path)) or self._first_match(path) is not None:
+        for path in {path for path in (draft.target, written) if path}:
+            alternatives = expand_braces(path) or [path]
+            if alternatives == [path] and not _is_pattern(path):
+                if self.ctx.repo.exists(path) or had(path):
                     return True
-            elif self.ctx.repo.exists(path) or (history is not None and history.had(path)):
-                return True
+                continue
+            if history is None:
+                continue
+            for alternative in alternatives:
+                if not _is_pattern(alternative):
+                    if not self.ctx.repo.exists(alternative) and had(alternative):
+                        return True
+                elif (
+                    _anchored(alternative)
+                    and self._first_match(alternative) is None
+                    and history.matched(alternative.lower() if any_case else alternative)
+                ):
+                    return True
         return False
 
     def never_here(self, draft: Draft) -> str | None:
         """The path as written, without a leading ``./``, a trailing ``/`` or a line, ref or node-id
-        suffix, when it is not and never was a file or directory of this repository (``_belongs_here``)."""
+        suffix, when it is not and never was a file or directory of this repository, history read in
+        any letter case (``_belongs_here``)."""
         parsed = split_path_token(draft.text, self.ctx.extensions, self.ctx.file_names)
-        if parsed is None or self._belongs_here(draft, draft.text):
+        if parsed is None or self._belongs_here(draft, draft.text, any_case=True):
             return None
         return parsed.path.rstrip("/") or None
 
