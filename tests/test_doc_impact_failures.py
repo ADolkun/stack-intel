@@ -59,6 +59,27 @@ def test_the_command_says_the_analysis_failed_when_the_edited_doc_reads_it_on_an
     assert "doc-impact: analysis_unavailable: " in err and f"{part} failed" in err
 
 
+def test_the_command_resolves_only_the_edited_lines_and_reads_what_the_whole_doc_reads(
+    corpus: Checkout, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With the test above, which fails on what the doc's other lines read, this shows the focus
+    leaves the command's output as it is."""
+    from stack_intel import analysis_runtime
+
+    asked: list[tuple[Any, bool]] = []
+    real = analysis_runtime.AnalysisRuntime.get_doc_report
+
+    def spy(self: analysis_runtime.AnalysisRuntime, *args: Any, **kwargs: Any) -> Any:
+        asked.append((kwargs.get("lines"), kwargs.get("whole_reads", False)))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(analysis_runtime.AnalysisRuntime, "get_doc_report", spy)
+    corpus.write(FORMS, FORMS_MD.replace("Paths: ", f"{BROKEN_PATH} Paths: "))
+    code, out, _ = _staged_impact(corpus, capsys)
+    assert code == 1 and "backend/never_there.py" in out
+    assert asked == [({FORMS: (range(27, 28),)}, True)]
+
+
 def _focused_impact(corpus: Checkout) -> Any:
     config = load_config(corpus.root, None)
     head = doc_impact.RuntimeHead(corpus.root, None)

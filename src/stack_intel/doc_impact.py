@@ -153,11 +153,14 @@ class Head(Protocol):
 
 
 class RuntimeHead:
-    """The head report from ``AnalysisRuntime``, imported and built when the first question needs it."""
+    """The head report from ``AnalysisRuntime``, imported and built when the first question needs it.
+    ``whole_reads``: a report focused on lines still reads the routes and symbols its docs' whole report
+    reads, so an analysis that fails or a stale captured table gives the limitations it gives unfocused."""
 
-    def __init__(self, repo_root: Path, config_arg: Path | None) -> None:
+    def __init__(self, repo_root: Path, config_arg: Path | None, *, whole_reads: bool = False) -> None:
         self._repo_root = repo_root
         self._config_arg = config_arg
+        self._whole_reads = whole_reads
         self._runtime: Any = None
 
     @property
@@ -173,7 +176,9 @@ class RuntimeHead:
         self, docs: Sequence[str], *, lines: Mapping[str, Sequence[range]] | None = None, symbols: bool = False
     ) -> DocReportResult:
         # No hints: an impact is a failing reference, or a passing one touched by what the change itself did.
-        return self.runtime.get_doc_report(docs, symbols=symbols, hints=False, lines=lines, prose_commands=True)
+        return self.runtime.get_doc_report(
+            docs, symbols=symbols, hints=False, lines=lines, whole_reads=self._whole_reads, prose_commands=True
+        )
 
     def facts_cache(self) -> FactsCache:
         return self.runtime.facts_cache()
@@ -242,8 +247,9 @@ def run(args: argparse.Namespace, context: Context) -> int:
     if args.base.startswith("-"):
         print(f"{PROG}: --base {args.base!r} is not a revision", file=sys.stderr)
         return EXIT_USAGE
-    head = RuntimeHead(context.repo_root, args.config)
-    report = analyze(context.repo_root, context.config, "staged" if args.staged else "base", args.base, head)
+    head = RuntimeHead(context.repo_root, args.config, whole_reads=True)
+    kind = "staged" if args.staged else "base"
+    report = analyze(context.repo_root, context.config, kind, args.base, head, focus=True)
     if args.staged and args.fail_on_broken and report.broken and unstaged_changes(context.repo_root, context.config):
         report = ImpactReport(
             report.scope,
@@ -336,10 +342,10 @@ def analyze(
     ``broken`` impacts, and does not check the docs that only name a definition
     whose declaration changed, which can be ``changed`` and never ``broken``.
     ``base_commit`` is compared with as it is, in place of where ``rev`` forked
-    from ``HEAD`` (a session's start, which no branch contains). ``focus`` is
-    for a caller that reads the impacts and not the limitations: a change of
-    docs alone then resolves only the references it can touch (``_Analysis._focus``),
-    so a limitation of a reference it leaves out is not listed."""
+    from ``HEAD`` (a session's start, which no branch contains). With ``focus``
+    a change of docs alone resolves only the references it can touch (``_Analysis._focus``):
+    the impacts stay the same, and so do the limitations with a ``RuntimeHead`` that has
+    ``whole_reads``; without it a limitation of a reference left out is not listed."""
     if base_commit is not None:
         scope, missing, listed = Scope("base", base_commit), None, None
     elif changes is None and (kind == "staged" or rev == "HEAD"):

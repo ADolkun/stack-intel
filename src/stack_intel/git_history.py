@@ -330,7 +330,7 @@ _MODIFIERS = (
 )
 _KEYWORDS = r"(?:def|class|function|interface|type|enum|const|let|var|fn|struct|trait|func)"
 _HEADER = "\x01"
-_CACHE_VERSION = 2
+_CACHE_VERSION = 4
 _WORD_RE = re.compile(rb"[A-Za-z0-9_]+")
 
 
@@ -372,26 +372,35 @@ def _scan(
     repo_root: Path,
     names: Collection[str],
     since: str | None,
+    head: str,
     pathspecs: Collection[str],
     budget: Budget | None,
-) -> tuple[dict[str, Change], bool]:
-    """The latest removal of each name in ``since..HEAD`` (all history without
-    ``since``), and whether the whole range was read.
+    every: set[str] | None = None,
+) -> tuple[dict[str, tuple[Change, bool]], bool]:
+    """The latest removal of each name in ``since..head`` (all history without
+    ``since``), with whether git's default walk holds its commit, and whether the whole range was read.
 
     One pattern holds every name, so git prints a file when any of them is on one of its changed lines.
     A name's answer must not depend on the others searched with it: the definitions its commit added
     are read only from the files that hold the name itself on a changed line, which are the files git
-    prints when the name is searched alone."""
-    alternatives = "|".join(re.escape(name) for name in names)
-    pattern = f"(^|[^A-Za-z0-9_])({alternatives})([^A-Za-z0-9_]|$)"
-    argv = [
-        "git",
-        "-C",
-        str(repo_root),
-        "log",
-        "-E",
-        "-G",
-        pattern,
+    prints when the name is searched alone.
+
+    Every commit of the range is read (``--full-history``), but the answer is the latest removal on git's
+    default walk of the pathspecs (``rev-list``, in its order), which leaves out a side branch a merge took
+    nothing from. Only a name that walk finds no removal of takes the latest from the other commits: a later
+    merge can still make that removal the one HEAD shows. A pass cut short answers only from the walk's
+    commits before the first one it did not read, and nothing from the others.
+
+    With ``every``, git prints every changed file, which gives each name the same answer (a file that
+    holds none of the names adds nothing to one), and the name of each definition a removed line held
+    is added to ``every`` while it has at most ``MAX_DEFINED_NAMES``: no name outside it had a definition
+    removed in the range."""
+    revision = head if since is None else f"{since}..{head}"
+    argv = ["git", "-C", str(repo_root), "log", "--full-history"]
+    if every is None:
+        alternatives = "|".join(re.escape(name) for name in names)
+        argv += ["-E", "-G", f"(^|[^A-Za-z0-9_])({alternatives})([^A-Za-z0-9_]|$)"]
+    argv += [
         "-p",
         "-U0",
         # ``-G`` always diffs with this algorithm, whatever ``diff.algorithm`` says: with another one the
@@ -400,11 +409,11 @@ def _scan(
         "--no-color",
         "--no-ext-diff",
         "--no-textconv",
-        f"--format={_HEADER}%h%x09%cs",
+        f"--format={_HEADER}%h%x09%cs%x09%H",
+        revision,
+        "--",
+        *pathspecs,
     ]
-    if since is not None:
-        argv.append(f"{since}..HEAD")
-    argv += ["--", *pathspecs]
     if budget is not None and budget.expired:
         return {}, False
     try:
@@ -418,22 +427,33 @@ def _scan(
     except GIT_ERRORS:
         return {}, False
     assert proc.stdout is not None
-    wanted = _definition_patterns("|".join(re.escape(name) for name in names))
+    wanted = _definition_patterns("|".join(re.escape(name) for name in names)) if names else None
     anything = _definition_patterns(r"[A-Za-z_$][A-Za-z0-9_$]*")
     mentioned = _mentions(names)
-    found: dict[str, Change] = {}
-    commit: tuple[str, str] | None = None
+    commit: tuple[str, str, str] | None = None
     removed: set[str] = set()
     files: list[tuple[set[str], list[str]]] = []
     in_header = False
+    finished: list[tuple[str, dict[str, Change]]] = []
 
     def finish() -> None:
         if commit is None:
             return
+        changes: dict[str, Change] = {}
         for name in sorted(removed):
             added = [new for held, defined in files if name in held for new in defined]
             if name not in added:
-                found.setdefault(name, Change(commit[0], commit[1], tuple(dict.fromkeys(added))))
+                changes[name] = Change(commit[0], commit[1], tuple(dict.fromkeys(added)))
+        finished.append((commit[2], changes))
+
+    def listing(*history: str) -> list[str] | None:
+        code, listed = git(repo_root, "rev-list", "--no-merges", *history, revision, "--", *pathspecs, budget=budget)
+        return listed.split() if code == 0 else None
+
+    # Which commits git's default walk holds, and the order of every commit, read while git prints the changes.
+    listings = ThreadPoolExecutor(max_workers=2) if names else None
+    walk_job = None if listings is None else listings.submit(listing)
+    order_job = None if listings is None else listings.submit(listing, "--full-history")
 
     # git can run for minutes before its first line, so the budget is a deadline on the process.
     remaining = None if budget is None else budget.remaining()
@@ -445,8 +465,9 @@ def _scan(
             line = raw.decode("utf-8", "replace").rstrip("\n")
             if line.startswith(_HEADER):
                 finish()
-                sha, _, date = line[1:].partition("\t")
-                commit, removed, files, in_header = (sha, date), set(), [], False
+                sha, _, rest = line[1:].partition("\t")
+                date, _, full = rest.partition("\t")
+                commit, removed, files, in_header = (sha, date, full), set(), [], False
             elif line.startswith("diff --git"):
                 in_header = True
                 files.append((set(), []))
@@ -461,8 +482,11 @@ def _scan(
                 if len(held) < len(names):
                     held.update(mentioned(raw[1:].rstrip(b"\n")))
                 if line.startswith("-"):
-                    removed.update(_defined_names(wanted, line[1:]))
-                else:
+                    if wanted is not None:
+                        removed.update(_defined_names(wanted, line[1:]))
+                    if every is not None and len(every) <= MAX_DEFINED_NAMES:
+                        every.update(_defined_names(anything, line[1:]))
+                elif names:
                     defined.extend(_defined_names(anything, line[1:]))
     finally:
         if watchdog is not None:
@@ -474,14 +498,44 @@ def _scan(
         returncode = proc.wait()
     # The last commit is whole only when git ended by itself. One the budget's kill cut short may
     # define the name again in a file git had not printed yet, so it is no removal.
-    if returncode == 0:
+    complete = returncode == 0
+    if complete:
         finish()
-    return found, returncode == 0
+    if listings is None or walk_job is None or order_job is None:
+        return {}, complete
+    walk, every_commit = walk_job.result(), order_job.result()
+    listings.shutdown()
+    if walk is None or every_commit is None:
+        return {}, False
+    place = {sha: index for index, sha in enumerate(walk)}
+    order = {sha: position for position, sha in enumerate(every_commit)}
+    walked: dict[str, tuple[int, Change]] = {}
+    beside: dict[str, Change] = {}
+    for sha, changes in finished:
+        index = place.get(sha)
+        for name, change in changes.items():
+            if index is None:
+                beside.setdefault(name, change)
+            elif name not in walked or index < walked[name][0]:
+                walked[name] = (index, change)
+    # git prints the commits in the order ``order`` lists them, skipping those ``-G`` leaves out, so a pass
+    # cut short has read every commit up to the last one it finished.
+    passed = max((order.get(sha, -1) for sha, _ in finished), default=-1)
+    unread = (
+        len(walk)
+        if complete
+        else next((index for index, sha in enumerate(walk) if order.get(sha, len(order)) > passed), len(walk))
+    )
+    found = {name: (change, True) for name, (index, change) in walked.items() if index < unread}
+    if complete:
+        for name, change in beside.items():
+            found.setdefault(name, (change, False))
+    return found, complete
 
 
-def _cache_path(cache_dir: Path, repo_root: Path, pathspecs: Collection[str]) -> Path:
+def _cache_path(cache_dir: Path, repo_root: Path, pathspecs: Collection[str], kind: str = "removed") -> Path:
     key = hashlib.sha256("\0".join([str(repo_root.resolve()), *sorted(pathspecs)]).encode()).hexdigest()[:24]
-    return cache_dir / f"removed-{key}.json"
+    return cache_dir / f"{kind}-{key}.json"
 
 
 class _Cached(NamedTuple):
@@ -489,12 +543,14 @@ class _Cached(NamedTuple):
     and whether the search was cut short: then nothing is known beyond
     ``change``. ``capped``: a capped search (``HistoryReader.find_removed``
     with ``seconds``) cut it short, which a search with the whole budget does
-    not take as its answer."""
+    not take as its answer. ``walked``: git's default walk holds the removal's
+    commit (``_scan``)."""
 
     sha: str
     change: Change | None
     partial: bool = False
     capped: bool = False
+    walked: bool = True
 
 
 def _load_cache(path: Path | None) -> dict[str, _Cached]:
@@ -508,7 +564,9 @@ def _load_cache(path: Path | None) -> dict[str, _Cached]:
         for name, entry in data["names"].items():
             change = entry["change"]
             found = None if change is None else Change(change["sha"], change["date"], tuple(change["added"]))
-            out[name] = _Cached(entry["sha"], found, bool(entry["partial"]), bool(entry.get("capped", False)))
+            out[name] = _Cached(
+                entry["sha"], found, bool(entry["partial"]), bool(entry.get("capped", False)), bool(entry["walked"])
+            )
         return out
     except OSError, ValueError, KeyError, TypeError, AttributeError:
         return {}
@@ -527,10 +585,39 @@ def _save_cache(path: Path | None, entries: Mapping[str, _Cached]) -> None:
                 else {"sha": entry.change.sha, "date": entry.change.date, "added": entry.change.added},
                 "partial": entry.partial,
                 "capped": entry.capped,
+                "walked": entry.walked,
             }
             for name, entry in sorted(entries.items())
         },
     }
+    _save_json(path, data)
+
+
+_DEFINED_VERSION = 2
+# A history of committed bundles removes a local in nearly every line: 2.3 million names, a 29 MB list.
+# 100,000 names load in about 10 ms (12 MB); the histories measured removed 3,000 at most.
+MAX_DEFINED_NAMES = 100_000
+_TOO_MANY: Literal["too_many"] = "too_many"
+
+
+def _load_defined(path: Path) -> tuple[str, frozenset[str]] | Literal["too_many"] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data["version"] != _DEFINED_VERSION:
+            return None
+        names = data["names"]
+        if names == _TOO_MANY:
+            return _TOO_MANY
+        if not isinstance(data["sha"], str) or not isinstance(names, list):
+            return None
+        if not all(isinstance(name, str) for name in names):
+            return None
+        return data["sha"], frozenset(names)
+    except OSError, ValueError, KeyError, TypeError:
+        return None
+
+
+def _save_json(path: Path, data: object) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
@@ -538,6 +625,34 @@ def _save_cache(path: Path | None, entries: Mapping[str, _Cached]) -> None:
         temporary.replace(path)
     except OSError:
         return
+
+
+def _save_defined(path: Path, head: str, names: Collection[str]) -> None:
+    """Keep ``names`` as the list at ``head``; past ``MAX_DEFINED_NAMES``, that this history keeps none."""
+    kept = _TOO_MANY if len(names) > MAX_DEFINED_NAMES else sorted(names)
+    _save_json(path, {"version": _DEFINED_VERSION, "sha": head, "names": kept})
+
+
+def _defined_at(
+    repo_root: Path, head: str, pathspecs: Collection[str], path: Path, budget: Budget | None
+) -> frozenset[str] | Literal["too_many"] | None:
+    """Every name a definition of which a commit reachable from ``head`` removed, or more: the names kept at
+    an earlier commit with those of the commits since (``kept..head``, which holds every commit ``head``
+    reaches and the kept commit does not, whether or not ``head`` descends from it). None when nothing is
+    kept or git could not read the commits since; ``"too_many"`` when the history has more than the list
+    keeps."""
+    kept = _load_defined(path)
+    if not isinstance(kept, tuple):
+        return kept
+    sha, names = kept
+    if sha == head:
+        return names
+    since: set[str] = set()
+    _, complete = _scan(repo_root, (), sha, head, pathspecs, budget, every=since)
+    if not complete:
+        return None
+    _save_defined(path, head, names | since)
+    return _TOO_MANY if len(names | since) > MAX_DEFINED_NAMES else names | since
 
 
 def removed_definitions(
@@ -554,7 +669,7 @@ def removed_definitions(
     start of a line) without defining it again in the same commit. A name no
     commit removed is absent; so is every name the budget or git cut short.
 
-    All names go through one ``git log -G`` pass, because a scan of the whole
+    All names go through one ``git log`` pass, because a scan of the whole
     history costs seconds. ``-E`` with an explicit boundary class is the form
     git's regex finds identifiers with (``\\b`` matches nothing there).
 
@@ -565,7 +680,11 @@ def removed_definitions(
     and is kept; the commit git was cut short in is not read. A name not found
     by then is marked as cut short at this ``HEAD``, so the next run at the same
     ``HEAD`` does not pay for the same pass again;
-    a mark a ``capped`` search left is redone by one that is not."""
+    a mark a ``capped`` search left is redone by one that is not.
+
+    A name no answer is kept for needs a pass over the whole history. The first such pass reads every
+    change, and keeps the names of all the definitions history removed (``_defined_at``), extended by
+    the commits since at a later ``HEAD``: a name outside them is answered without git."""
     wanted = sorted({name for name in names if _NAME_RE.fullmatch(name)})
     code, head_out = git(repo_root, "rev-parse", "HEAD", budget=budget)
     head = head_out.strip()
@@ -591,19 +710,49 @@ def removed_definitions(
                 continue
         searched_from.setdefault(None, []).append(name)
     updated = dict(cached)
+    roots = searched_from.pop(None, [])
+    every: set[str] | None = None
+    defined_file = None if cache_dir is None else _cache_path(cache_dir, repo_root, pathspecs, "defined")
+    if roots and defined_file is not None:
+        defined = _defined_at(repo_root, head, pathspecs, defined_file, budget)
+        if defined is None:
+            every = set()
+        elif isinstance(defined, frozenset):
+            for name in roots:
+                if name not in defined:
+                    answers[name] = None
+                    updated[name] = _Cached(head, None)
+            roots = [name for name in roots if name in defined]
+    if roots:
+        searched_from[None] = roots
     for since, group in searched_from.items():
-        found, complete = _scan(repo_root, group, since, pathspecs, budget)
+        found, complete = _scan(repo_root, group, since, head, pathspecs, budget, every if since is None else None)
+        if since is None and complete and every is not None and defined_file is not None:
+            _save_defined(defined_file, head, every)
         for name in group:
-            change = found.get(name) or (cached[name].change if since is not None else None)
+            kept = cached[name] if since is not None else None
+            change, walked = _latest(found.get(name), kept)
             if complete or name in found:
                 answers[name] = change
-                updated[name] = _Cached(head, change)
+                updated[name] = _Cached(head, change, walked=walked)
             elif budget is not None and budget.expired:
                 answers[name] = change
-                updated[name] = _Cached(head, change, partial=True, capped=capped)
+                updated[name] = _Cached(head, change, partial=True, capped=capped, walked=walked)
     if updated != cached:
         _save_cache(cache_file, updated)
     return {name: change for name, change in answers.items() if change is not None}
+
+
+def _latest(new: tuple[Change, bool] | None, kept: _Cached | None) -> tuple[Change | None, bool]:
+    """A name's answer from the commits since ``kept`` and the one kept: a removal git's default walk holds
+    wins over one it skips, and of two of the same kind the newer one."""
+    if new is not None and new[1]:
+        return new
+    if kept is not None and kept.change is not None and kept.walked:
+        return kept.change, True
+    if new is not None:
+        return new
+    return (None, True) if kept is None else (kept.change, kept.walked)
 
 
 def _mark_capped(repo_root: Path, names: Iterable[str], pathspecs: Collection[str], *, cache_dir: Path | None) -> None:
