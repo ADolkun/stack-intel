@@ -3030,11 +3030,11 @@ def test_a_python_file_over_the_parse_limit_is_read_as_plain_text(
     report = _broken_report(tmp_path, doc, {"gen/big_pb2.py": big})
     assert report.complete
     assert [(p.kind, p.file) for p in report.limitations] == [("oversized_code_file", "gen/big_pb2.py")]
-    too_large = "gen/big_pb2.py is too large to parse, so whether it defines"
+    too_large = "gen/big_pb2.py is over the 5 MiB parse limit, so whether it defines"
     assert _statuses(report) == {
         "FIELD_ONE": (
             "not_checked",
-            "used only in gen/big_pb2.py, which is too large to parse, so its words are read from plain text",
+            "used only in gen/big_pb2.py, which is over the 5 MiB parse limit, so its words are read from plain text",
         ),
         "Box.InnerThing": ("not_checked", f"{too_large} InnerThing is not known"),
         "Box.OtherThing": ("not_checked", f"{too_large} Box is not known"),

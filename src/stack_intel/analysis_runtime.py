@@ -1960,7 +1960,15 @@ class AnalysisRuntime:
         finally:
             self._lock.release()
 
-        unparsed = {p.file for p in problems if p.kind in _NOT_PARSED and p.file is not None}
+        unparsed = {
+            p.file: (
+                f"is over the {code_paths.MAX_PARSE_SIZE // (1024 * 1024)} MiB parse limit"
+                if p.kind == "oversized_code_file"
+                else nav_python.NOT_PARSED
+            )
+            for p in problems
+            if p.kind in _NOT_PARSED and p.file is not None
+        }
 
         def answer_python() -> nav.NavAnswer:
             return nav_python.navigate(

@@ -36,6 +36,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 from typing import Any, NamedTuple
 from urllib.parse import unquote, urlsplit
 
@@ -682,12 +683,17 @@ def _target(candidate: nav.Candidate, leaf: str, scans: Mapping[str, _FileScan])
     )
 
 
+# Why a file holds no definition the index can see, when the index did not say (`navigate`'s ``unparsed``).
+NOT_PARSED = "could not be parsed"
+_NONE_UNPARSED: Mapping[str, str] = MappingProxyType({})
+
+
 def navigate(
     root: Path,
     name: str,
     candidates: Sequence[nav.Candidate],
     visible: Collection[str],
-    unparsed: Collection[str] = (),
+    unparsed: Mapping[str, str] = _NONE_UNPARSED,
     *,
     view: nav.View = "references",
     at: str | None = None,
@@ -696,7 +702,8 @@ def navigate(
     until: float | None = None,
 ) -> nav.NavAnswer:
     """``candidates``: the index's definitions of the name's last part. ``visible``: the files git
-    lists. ``unparsed``: the Python files among them that the index could not parse. ``deadline_s``
+    lists. ``unparsed``: the Python files among them that the index could not parse, each with why
+    (``is over the 5 MiB parse limit``, ``could not be parsed``). ``deadline_s``
     covers the scan, the wait for one of ``MAX_ENGINES`` engines, and the engine; ``until``
     (``time.monotonic``) is where a deadline that began before this call ends."""
     root = root.resolve()
@@ -722,7 +729,8 @@ def navigate(
             and any(on is None or (rel, position[0]) == on for position in found.identifiers)
         )
         notes = tuple(
-            f"{rel} could not be parsed, so whether it defines `{leaf}` is not known" for rel in unparsed_spelling
+            f"{rel} {unparsed.get(rel, NOT_PARSED)}, so whether it defines `{leaf}` is not known"
+            for rel in unparsed_spelling
         )
         return answer("not_found", detail=detail, unchecked=notes)
 
@@ -774,6 +782,12 @@ def navigate(
                 for p in (in_file.identifiers if in_file is not None and in_file.unchecked is None else ())
                 if p[0] == line
             ]
+            if (
+                in_file is not None
+                and in_file.unchecked == "syntax_error"
+                and any(p[0] == line for p in in_file.identifiers)
+            ):
+                return not_found(f"`{leaf}` on {rel}:{line} is not checked", (rel, line))
             if not on_line:
                 return not_found(f"`{leaf}` is not written on {rel}:{line}", (rel, line))
             use = (rel, on_line[0])

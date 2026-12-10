@@ -451,7 +451,7 @@ def union(found: Iterable[CodeWords | PlainWords]) -> CodeWords:
 
 _FAILED: Mapping[str, str] = {
     UNPARSABLE: "could not be parsed",
-    OVERSIZED: "is too large to parse",
+    OVERSIZED: f"is over the {MAX_PARSE_SIZE // (1024 * 1024)} MiB parse limit",
     UNDECODABLE: "could not be decoded",
 }
 
