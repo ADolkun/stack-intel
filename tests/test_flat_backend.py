@@ -22,7 +22,7 @@ from stack_intel import analysis_runtime, cli, include_model, runner, runtime_ch
 from stack_intel import server as mcp_server
 from stack_intel.backend_model import Unknown
 from stack_intel.config import ConfigError, ConfigFile, load_config
-from stack_intel.py_sources import SHADOWED_REASON, PySources, flat_tops
+from stack_intel.py_sources import NAMESPACE_REASON, TEST_REASON, PySources, flat_tops, stdlib_reason
 from stack_intel.router_graph import build_backend_model
 
 CONFIG = """\
@@ -118,17 +118,10 @@ def test_only_the_configured_app_serves_routes(tmp_path: Path) -> None:
     built = model(tmp_path, FILES)
     served = {path for _, path, _, _ in routes(built)}
     assert "/test-only" not in served and "/mock" not in served
-    assert [r.path for r in built.unmounted_routes] == ["/test-only"]
-    # scripts/ has no __init__.py: nothing in it is loaded.
-    assert "scripts.mock_server" not in built.sources.modules
-    assert sorted(built.sources.modules) == [
-        "dependencies",
-        "main",
-        "routers",
-        "routers.items",
-        "tests",
-        "tests.test_main",
-    ]
+    # Test files are not read; scripts/ has no __init__.py, so nothing in it is loaded.
+    assert built.unmounted_routes == ()
+    assert sorted(built.sources.modules) == ["dependencies", "main", "routers", "routers.items"]
+    assert built.limitations == ()
 
 
 def test_routers_without_init_end_unresolved_and_give_no_route(tmp_path: Path) -> None:
@@ -137,7 +130,7 @@ def test_routers_without_init_end_unresolved_and_give_no_route(tmp_path: Path) -
     assert routes(built) == [("GET", "/health", "main:health", "main.py")]
     ((kind, message),) = unresolved(built)
     assert kind == "unresolved_include"
-    assert f"routers.items is in {SHADOWED_REASON}" in message or f"routers.items ({SHADOWED_REASON})" in message
+    assert f"routers.items: {NAMESPACE_REASON}" in message
     assert "routers.items" not in built.sources.modules
 
 
@@ -154,11 +147,12 @@ def test_a_namespace_directory_named_like_an_installed_package_never_gives_a_rou
     )
     assert routes(built) == []
     assert [kind for kind, _ in unresolved(built)] == ["unresolved_include"]
-    assert built.sources.in_package(f"{name}.items") and built.sources.shadowed(f"{name}.items")
+    assert built.sources.in_package(f"{name}.items")
+    assert built.sources.unseen_reason(f"{name}.items") == NAMESPACE_REASON
 
 
 def test_a_module_named_like_the_standard_library_is_not_the_backend(tmp_path: Path) -> None:
-    """The interpreter has usually imported ``queue`` before the app, so ``from queue import router`` is not this file."""
+    """Whether ``from queue import router`` gets this file depends on whether ``queue`` was imported first."""
     built = model(
         tmp_path,
         {
@@ -167,8 +161,10 @@ def test_a_module_named_like_the_standard_library_is_not_the_backend(tmp_path: P
         },
     )
     assert routes(built) == []
-    assert [kind for kind, _ in unresolved(built)] == ["unresolved_include"]
-    assert "queue" not in built.sources.modules and not built.sources.in_package("queue")
+    ((kind, message),) = unresolved(built)
+    assert kind == "unresolved_include"
+    assert "queue.py shadows the standard library module queue; rename it" in message
+    assert "queue" not in built.sources.modules and built.sources.in_package("queue")
 
 
 def test_a_relative_import_from_a_top_level_module_climbs_above_the_package(tmp_path: Path) -> None:
@@ -194,6 +190,7 @@ def test_a_package_wins_over_a_module_of_the_same_name(tmp_path: Path) -> None:
         },
     )
     assert routes(built) == [("GET", "/{item_id}", "routers:read_item", "routers/__init__.py")]
+    assert [file.rel for file in built.sources.files] == ["main.py", "routers/__init__.py"]
 
 
 # ── PySources ─────────────────────────────────────────────────────────────
@@ -210,14 +207,27 @@ def test_flat_tops_sorts_the_top_level_names() -> None:
             ("my-scripts", "x.py"),
             ("both.py",),
             ("both", "__init__.py"),
+            ("email", "__init__.py"),
+            ("conftest.py",),
+            ("test_main.py",),
+            ("tests", "__init__.py"),
+            ("routers", "items_test.py"),
         ]
     )
     assert tops.modules == {"main", "both"}
     assert tops.packages == {"routers", "both"}
-    assert tops.namespaces == {"api"}
+    assert tops.unseen == {
+        "api": NAMESPACE_REASON,
+        "conftest": TEST_REASON,
+        "email": stdlib_reason("email/", "email"),
+        "json": stdlib_reason("json.py", "json"),
+        "test_main": TEST_REASON,
+        "tests": TEST_REASON,
+    }
     assert tops.loads(("main.py",)) and tops.loads(("routers", "items.py"))
     assert not tops.loads(("both.py",)) and tops.loads(("both", "__init__.py"))
     assert not tops.loads(("api", "v1", "users.py")) and not tops.loads(("json.py",))
+    assert not tops.loads(("routers", "items_test.py")) and not tops.loads(("conftest.py",))
 
 
 def test_in_package_with_a_package_is_unchanged(tmp_path: Path) -> None:
@@ -225,7 +235,7 @@ def test_in_package_with_a_package_is_unchanged(tmp_path: Path) -> None:
     sources = PySources(tmp_path, "pkg", tmp_path).load()
     assert sources.in_package("pkg") and sources.in_package("pkg.anything")
     assert not sources.in_package("other") and not sources.in_package("pkgx")
-    assert not sources.shadowed("pkg.main") and not sources.shadowed("other")
+    assert sources.unseen_reason("pkg.main") is None and sources.unseen_reason("other") is None
     assert sorted(sources.modules) == ["pkg", "pkg.main"]
 
 
@@ -235,7 +245,7 @@ def test_in_package_without_a_package_names_what_the_import_root_holds(tmp_path:
     assert sorted(sources.modules) == ["main", "routers"]
     assert sources.in_package("main") and sources.in_package("routers.missing") and sources.in_package("api.v1")
     assert not sources.in_package("fastapi") and not sources.in_package("docs")
-    assert sources.shadowed("api.v1.users") and not sources.shadowed("routers")
+    assert sources.unseen_reason("api.v1.users") == NAMESPACE_REASON and sources.unseen_reason("routers") is None
 
 
 # ── The config ────────────────────────────────────────────────────────────
@@ -287,10 +297,54 @@ def test_dump_di_lists_the_include_dependency(repo: Path, capsys: pytest.Capture
     assert "dependencies:get_token" in json.dumps(by_path["/items/{item_id}"])
 
 
+TEST_CLIENT = """\
+from fastapi.testclient import TestClient
+
+from main import app
+
+client = TestClient(app)
+
+
+def test_health():
+    assert client.get("/health").status_code == 200
+"""
+
+CONFTEST = """\
+import pytest
+from fastapi.testclient import TestClient
+
+from main import app
+
+
+@pytest.fixture
+def client():
+    return TestClient(app)
+"""
+
+
+def test_a_test_client_beside_the_app_leaves_route_checks_on(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The tutorial shape: ``TestClient(app)`` in ``test_main.py`` and in a ``conftest.py`` fixture."""
+    write(
+        repo,
+        {
+            "test_main.py": TEST_CLIENT,
+            "conftest.py": CONFTEST,
+            "docs/api.md": DOC + "\n`GET /nope` and `POST /health` are not served.\n",
+        },
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "tests")
+    capsys.readouterr()
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+    out = capsys.readouterr().out
+    assert "GET /nope" in out and "POST /health" in out
+    assert "unimported_router_change" not in out and "opaque_router_call" not in out
+
+
 def test_summary_counts_the_flat_backend(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     cli.main(["summary", "--repo-root", str(repo)])
     out = capsys.readouterr().out
-    assert "| Backend files scanned | 6 |" in out
+    assert "| Backend files scanned | 4 |" in out
 
 
 def test_doc_impact_reports_a_renamed_handler(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:

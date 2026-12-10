@@ -375,7 +375,7 @@ Rows use `file` and `line` (frontend rows add `def_line`); route matches nest `b
 | `runtime_incompatible` | `running`, `required` | backend analysis on an interpreter older than the backend's |
 | `analysis_failed` | `analyzer`, `step`, `missing` | an analyzer raised; the message names the step and the repository root |
 | `frontend_unavailable` | `missing`, `fix`, `problem` | the tool needs the frontend and it could not be analyzed; `problem` names the cause (below) |
-| `not_configured` | `tables`, `config`, `fix` | the tool needs config tables the config lacks: `tables` lists them in the order the tool names them (`["backend"]`, `["backend", "frontend"]`), `config` is the config file, `fix` says what to add. It describes the config, not the machine, so it is not worth retrying. Text: `di_deps needs the [backend] table, and .stack-intel/config.toml has none. Fix: add [backend] with root, package and app.` |
+| `not_configured` | `tables`, `config`, `fix` | the tool needs config tables the config lacks: `tables` lists them in the order the tool names them (`["backend"]`, `["backend", "frontend"]`), `config` is the config file, `fix` says what to add. It describes the config, not the machine, so it is not worth retrying. Text: `di_deps needs the [backend] table, and .stack-intel/config.toml has none. Fix: add [backend] with root and app.` |
 | `not_analysed` | | `di_deps` and `di_reverse` for an app with `[backend] source = "capture"`: its routes come from the [captured route table](configuration.md#captured-route-table), and its dependencies are not analysed |
 | `internal_error` | `tool` | an unexpected exception in the tool itself; the message names the file, line and function that raised, and the server log has the traceback |
 

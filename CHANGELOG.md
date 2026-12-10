@@ -8,7 +8,11 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Added
 
-- `[backend] package` is optional. Without it the backend is every top-level module and regular package under `root`, so `main.py` beside `routers/`, run as `uvicorn main:app`, is analyzed with `root = "."` and `app = "main:app"`. A top-level directory without `__init__.py` is not analyzed, since Python imports it only when no installed package has its name: a router included from it is an `unresolved_include` limitation that says to add `__init__.py`, never a route. A config that sets `package` behaves exactly as before, and no check can fail where it passed ([configuration](docs/configuration.md#a-flat-backend)).
+- `[backend] package` is optional. Without it the backend is every top-level module and regular package under `root`, so `main.py` beside `routers/`, run as `uvicorn main:app`, is analyzed with `root = "."` and `app = "main:app"`. A top-level directory without `__init__.py` is not analyzed, since Python imports it only when no installed package has its name: a router included from it is an `unresolved_include` limitation that says to add `__init__.py`, never a route. A test file, and a module named like the standard library (whose limitation says to rename it), are not the backend either. A config that sets `package` behaves exactly as before, and no check can fail where it passed ([configuration](docs/configuration.md#a-flat-backend)). The fix a command prints when `[backend]` is missing now reads `add [backend] with root and app`.
+
+### Fixed
+
+- `dump di` with a dotted `[backend] package` (`app.core`) no longer exits with `backend package directory not found`: it looks for `app/core`, as the analysis does.
 
 ## 0.3.0rc5 - 2026-12-09
 

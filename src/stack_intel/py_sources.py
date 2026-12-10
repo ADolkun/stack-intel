@@ -291,14 +291,19 @@ def resolve_relative(module: str, is_package: bool, level: int, target: str | No
     return ".".join(base)
 
 
-# Python looks a top-level name up in sys.modules first, where the interpreter and the server have
-# already put much of the standard library, and a frozen or built-in module wins over any file.
+# The analysing interpreter's list, which may differ from the app's by a module added or removed
+# in another Python version.
 _STDLIB_NAMES = frozenset(sys.stdlib_module_names) | frozenset(sys.builtin_module_names)
 
-SHADOWED_REASON = (
+NAMESPACE_REASON = (
     "a top-level directory without __init__.py, which Python imports only when no installed package "
     "has that name; add an __init__.py to it"
 )
+TEST_REASON = "a test file, which the analysis does not read"
+
+
+def stdlib_reason(spelled: str, name: str) -> str:
+    return f"{spelled} shadows the standard library module {name}; rename it"
 
 
 @dataclass(frozen=True)
@@ -307,25 +312,34 @@ class FlatTops:
 
     ``modules`` (``x.py``) and ``packages`` (``x/__init__.py``; a package wins over a module of the same
     name) are what ``import x`` loads from the import root, which a server puts first on ``sys.path``.
-    ``namespaces`` are directories holding Python files but no ``__init__.py``: Python makes one a
-    namespace package only when no entry of ``sys.path`` has a regular module or package of that name,
-    which depends on the environment, so nothing under one is analyzed. A standard library name is
-    none of them: the interpreter has usually imported it already.
+    ``unseen`` maps each other top-level name to why nothing under it is analyzed:
+
+    - a directory holding Python files but no ``__init__.py``: Python makes it a namespace package only
+      when no entry of ``sys.path`` has a regular module or package of that name, which depends on the
+      environment;
+    - a module or package named like the standard library: which one an import gets depends on whether
+      the interpreter or the server imported the standard one first;
+    - a name only test files have (``test_main.py``, ``conftest.py``, ``tests/``): no app imports them,
+      and a test's ``TestClient(app)`` would read as a call that may change the app.
+
+    A test file under a package is not loaded either (``code_paths.is_test_path``).
     """
 
     modules: frozenset[str]
     packages: frozenset[str]
-    namespaces: frozenset[str]
+    unseen: Mapping[str, str]
 
     def loads(self, parts: tuple[str, ...]) -> bool:
         """Whether the file at ``parts`` under the import root is a module of the backend."""
+        if code_paths.is_test_path("/".join(parts)):
+            return False
         if len(parts) == 1:
             stem = parts[0].removesuffix(".py")
             return stem in self.modules and stem not in self.packages
         return parts[0] in self.packages
 
     def holds(self, top: str) -> bool:
-        return top in self.modules or top in self.packages or top in self.namespaces
+        return top in self.modules or top in self.packages or top in self.unseen
 
 
 def flat_tops(paths: Iterable[tuple[str, ...]]) -> FlatTops:
@@ -333,21 +347,29 @@ def flat_tops(paths: Iterable[tuple[str, ...]]) -> FlatTops:
     modules: set[str] = set()
     packages: set[str] = set()
     directories: set[str] = set()
+    run: set[str] = set()
     for parts in paths:
+        top = parts[0].removesuffix(".py") if len(parts) == 1 else parts[0]
+        if not top.isidentifier():
+            continue
+        if not code_paths.is_test_path("/".join(parts)):
+            run.add(top)
         if len(parts) == 1:
-            modules.add(parts[0].removesuffix(".py"))
+            modules.add(top)
         elif parts[1:] == ("__init__.py",):
-            packages.add(parts[0])
+            packages.add(top)
         else:
-            directories.add(parts[0])
-
-    def first_party(names: set[str]) -> frozenset[str]:
-        return frozenset(name for name in names if name.isidentifier() and name not in _STDLIB_NAMES)
-
+            directories.add(top)
+    unseen: dict[str, str] = {}
+    for top in sorted(modules | packages | directories):
+        if top in _STDLIB_NAMES:
+            unseen[top] = stdlib_reason(f"{top}/" if top in packages or top not in modules else f"{top}.py", top)
+        elif top not in modules and top not in packages:
+            unseen[top] = NAMESPACE_REASON
+        elif top not in run:
+            unseen[top] = TEST_REASON
     return FlatTops(
-        modules=first_party(modules),
-        packages=first_party(packages),
-        namespaces=first_party(directories - modules - packages),
+        modules=frozenset(modules - unseen.keys()), packages=frozenset(packages - unseen.keys()), unseen=unseen
     )
 
 
@@ -1675,9 +1697,9 @@ class PySources:
             return self._tops is not None and self._tops.holds(dotted.partition(".")[0])
         return dotted == self.package or dotted.startswith(self.package + ".")
 
-    def shadowed(self, dotted: str) -> bool:
-        """True when ``dotted`` is in a top-level directory without ``__init__.py`` (``FlatTops.namespaces``)."""
-        return self._tops is not None and dotted.partition(".")[0] in self._tops.namespaces
+    def unseen_reason(self, dotted: str) -> str | None:
+        """Why nothing under ``dotted``'s top-level name is analyzed (``FlatTops.unseen``), if that is so."""
+        return self._tops.unseen.get(dotted.partition(".")[0]) if self._tops is not None else None
 
     def resolve_import(self, module: str, level: int, target: str | None) -> str | None:
         """Absolute module that ``from <level dots><target> import ...`` in ``module`` reads."""

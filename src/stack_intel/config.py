@@ -202,7 +202,7 @@ class AgentsConfig:
 LOCK_FIX = "set lock in [backend] to the uv.lock the capture interpreter is synced from"
 
 _TABLE_FIXES: Mapping[str, str] = {
-    "backend": "add [backend] with root, package and app",
+    "backend": "add [backend] with root and app",
     "frontend": "add [frontend] with root and tsconfig",
     "docs": "add [docs] with scope",
     "backend.capture": "add [backend.capture] with python",

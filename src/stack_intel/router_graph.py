@@ -75,7 +75,7 @@ from stack_intel.code_paths import PARSE_ERRORS
 from stack_intel.dependency_resolver import DependencyResolver
 from stack_intel.library_view import LibraryRoute, LibraryView
 from stack_intel.problems import Problem, declared_python_version, diagnostic, limitation, partition
-from stack_intel.py_sources import SHADOWED_REASON, AttributeRead, ImportRun, PySources, may_import_lazily
+from stack_intel.py_sources import AttributeRead, ImportRun, PySources, may_import_lazily
 from stack_intel.py_values import LocalFound, LocalLookup, ValueEvaluator, lambda_qualname, opaque_decorator
 from stack_intel.router_bases import ModuleAnalysis
 from stack_intel.router_facts import ModuleSummary
@@ -1475,8 +1475,8 @@ class _Builder:
             return self._targets(self.ev.resolve_name(module, name, None))
         if self.sources.has_module(f"{module}.{name}"):
             return [("module", f"{module}.{name}")]
-        if self.sources.shadowed(module):
-            return [("unresolved", f"{module}.{name} is in {SHADOWED_REASON}")]
+        if (unseen := self.sources.unseen_reason(module)) is not None:
+            return [("unresolved", f"{module}.{name}: {unseen}")]
         if self.sources.in_package(module):
             return [("unresolved", f"{module}.{name} is not defined")]
         return [("external", f"{module}.{name}")]

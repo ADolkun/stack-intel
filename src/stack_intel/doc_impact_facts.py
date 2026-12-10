@@ -780,6 +780,9 @@ def base_routes(
     listed = git_history.tree_files(repo_root, base, [package_dir])
     if not listed:
         return None
+    if backend.package is None:
+        # The whole import root: the analysis reads only its Python files, and the root may be the repository's.
+        listed = [path for path in listed if path.endswith(PY_SUFFIXES)]
     capture = backend.capture.file if backend.capture is not None else None
     extras = [posixpath.normpath(path) for path in (backend.lock, backend.python_version_file, capture) if path]
     contents = git_history.blob_contents(repo_root, base, [*listed, *extras])

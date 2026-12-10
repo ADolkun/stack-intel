@@ -774,12 +774,12 @@ def test_require_names_every_missing_table_in_order() -> None:
     assert str(exc) == "cfg.toml has no [backend] or [frontend] table"
     assert exc.describe("route_match") == (
         "route_match needs the [backend] and [frontend] tables, and cfg.toml has neither. "
-        "Fix: add [backend] with root, package and app; add [frontend] with root and tsconfig."
+        "Fix: add [backend] with root and app; add [frontend] with root and tsconfig."
     )
     assert exc.fields() == {
         "tables": ["backend", "frontend"],
         "config": "cfg.toml",
-        "fix": "add [backend] with root, package and app; add [frontend] with root and tsconfig",
+        "fix": "add [backend] with root and app; add [frontend] with root and tsconfig",
     }
 
 
