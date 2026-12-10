@@ -380,8 +380,34 @@ def extra():
         ({"plugins/extra.py": SIDE_ROUTE, "main.py": "import plugins.extra\n" + MAIN}, "main.py"),
         # A module named like the standard library.
         ({"profile.py": SIDE_ROUTE, "main.py": "import profile\n" + MAIN}, "main.py"),
+        # An import in a function the module calls at import.
+        (
+            {
+                "plugins/extra.py": SIDE_ROUTE,
+                "main.py": MAIN + "\n\ndef register():\n    import plugins.extra\n\n\nregister()\n",
+            },
+            "main.py",
+        ),
+        # importlib with a literal name.
+        (
+            {
+                "plugins/extra.py": SIDE_ROUTE,
+                "main.py": "import importlib\n" + MAIN + "\nimportlib.import_module('plugins.extra')\n",
+            },
+            "main.py",
+        ),
+        # importlib with a name built at run time.
+        (
+            {
+                "plugins/extra.py": SIDE_ROUTE,
+                "main.py": "import importlib\n"
+                + MAIN
+                + "\nfor name in ['extra']:\n    importlib.import_module(f'plugins.{name}')\n",
+            },
+            "main.py",
+        ),
     ],
-    ids=["test-in-package", "test-beside-app", "namespace", "stdlib"],
+    ids=["test-in-package", "test-beside-app", "namespace", "stdlib", "in-function", "importlib", "importlib-computed"],
 )
 def test_an_unread_module_the_app_imports_leaves_its_routes_unchecked(
     repo: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str], importer: str
@@ -395,6 +421,25 @@ def test_an_unread_module_the_app_imports_leaves_its_routes_unchecked(
     out, err = capsys.readouterr()
     assert "route not found" not in out + err
     assert f"[unread_module_import] {importer}:" in err
+
+
+def test_unread_modules_nobody_imports_leave_route_checks_on(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    write(
+        repo,
+        {
+            "plugins/extra.py": SIDE_ROUTE,
+            "load_test.py": SIDE_ROUTE,
+            "profile.py": SIDE_ROUTE,
+            "docs/api.md": DOC + "\n`GET /nope` is not served.\n",
+        },
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "unread")
+    capsys.readouterr()
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+    out, err = capsys.readouterr()
+    assert "route not found: GET /nope" in out
+    assert "unread_module_import" not in out + err
 
 
 def test_an_import_of_a_name_from_a_loaded_module_raises_nothing(tmp_path: Path) -> None:

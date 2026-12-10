@@ -299,7 +299,7 @@ NAMESPACE_REASON = (
     "a top-level directory without __init__.py, which Python imports only when no installed package "
     "has that name; add an __init__.py to it"
 )
-TEST_REASON = "a test file, which the analysis does not read"
+TEST_REASON = "a test file, which the analysis does not read; rename it if the app imports it"
 
 
 def stdlib_reason(spelled: str, name: str) -> str:
@@ -1714,6 +1714,15 @@ class PySources:
         if self.package is None:
             return self._tops is not None and self._tops.holds(dotted.partition(".")[0])
         return dotted == self.package or dotted.startswith(self.package + ".")
+
+    def unread_words(self) -> set[str]:
+        """Every name part an import of a module found but not read must spell (``FlatTops``)."""
+        words = {part for name in self._unread for part in (name.split(".")[0], name.rsplit(".", 1)[-1])}
+        return words | set(self._tops.unseen) if self._tops is not None else words
+
+    def unread_beyond_tests(self) -> tuple[str, str] | None:
+        """The first module found but not read that is not a test file, with why, if there is one."""
+        return next(((name, why) for name, why in sorted(self._unread.items()) if why != TEST_REASON), None)
 
     def unseen_reason(self, dotted: str) -> str | None:
         """Why the module ``dotted`` (or the one it is in) is found but not read (``FlatTops``), if it is."""

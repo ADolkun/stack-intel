@@ -146,7 +146,7 @@ Python finds a top-level module or regular package in `root` before anything ins
 
 A top-level name that the walk does not reach at all is read as an installed library, as any name outside the backend is: a symlinked module or package, one in a directory the walk skips (`dist`, `venv`, `node_modules`, `__pycache__` and every dot directory) and one git ignores.
 
-An import the app runs of any of these, even one whose names the app never uses (`import plugins.extra`, a test-named module a package imports), is an `unread_module_import` limitation with the same reason: the module may register routes on a shared router, so a route reference is `not_checked` rather than a finding.
+An import of any of these in an analyzed module, wherever it stands (a function body, a branch, a `try` block) and even when the app uses none of its names (`import plugins.extra`, a test-named module a package imports), is an `unread_module_import` limitation with the same reason, and so is `importlib.import_module` or `__import__` naming one. A dynamic import whose target the analysis cannot evaluate (`import_module(f"plugins.{name}")`, a load from a file path) counts as one while any unread module is not a test file. The module may register routes on a shared router, so a route reference is `not_checked` rather than a finding.
 
 A relative import in a top-level module (`from . import items` in `main.py`) climbs above any package, as it does in Python, and is unresolved.
 

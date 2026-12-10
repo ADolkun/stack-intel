@@ -32,7 +32,7 @@ from __future__ import annotations
 import ast
 import re
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -626,7 +626,6 @@ class _Builder:
         self._imported: set[str] = set()
         # Module -> (importing module, import) of the import that may not run.
         self._conditional_imports: dict[str, tuple[str, ImportRun]] = {}
-        self._unread_reported: set[tuple[str | None, int | None, str]] = set()
         # Every import the walk met, in order: (importing module, module, import, the top-level statements
         # being run when it ran, outermost first).
         self._import_edges: list[_ImportEdge] = []
@@ -934,7 +933,6 @@ class _Builder:
         what they and the modules they import first change is deferred
         (``_lazy_imports``)."""
         started: set[str] = set()
-        self._unread_reported = set()
         self._order = {}
         self._conditional_imports = {}
         self._import_edges = []
@@ -971,8 +969,6 @@ class _Builder:
                     continue
                 target, run = item
                 mod = self.sources.module(target)
-                if mod is None and (unread := self.sources.unseen_reason(target)) is not None:
-                    self._unread_import(top.module, target, run, unread)
                 if mod is not None:
                     chain = tuple((frame.module, frame.index) for frame in stack[1:])
                     self._import_edges.append(_ImportEdge(top.module, target, run, chain))
@@ -1127,19 +1123,25 @@ class _Builder:
         summary = self._summary(self.sources.modules[module])
         return summary.attribute_reads if summary is not None else self.sources.scope(module).attribute_reads()
 
-    def _unread_import(self, importer: str | None, target: str, run: ImportRun | None, reason: str) -> None:
-        """An import that runs a module the analysis found but does not read, whose routes it may register."""
-        mod = self.sources.module(importer) if importer is not None else None
-        key = (importer, run.line if run is not None else None, reason)
-        if key in self._unread_reported:
+    def report_unread_imports(self) -> None:
+        """An import anywhere in an analyzed module (a function body, a branch, ``importlib``) of a module
+        the analysis found but does not read: it may run and register routes on a shared router. A dynamic
+        import whose target cannot be evaluated counts while a module that is not a test is unread."""
+        words = self.sources.unread_words()
+        if not words:
             return
-        self._unread_reported.add(key)
-        self._limit(
-            "unread_module_import",
-            mod.rel if mod is not None else target,
-            run.line if run is not None else None,
-            f"{importer or 'the app'} imports {target}, {reason}; routes or dependencies it adds are not seen",
-        )
+        words |= _IMPORT_BY_NAME | _IMPORT_BY_PATH
+        for name, mod in self.sources.modules.items():
+            # A module that spells none of the names cannot import one, and is not parsed for it.
+            if not any(word in mod.text for word in words):
+                continue
+            for line, target, reason in _unread_imports(self.sources, name, mod.tree):
+                self._limit(
+                    "unread_module_import",
+                    mod.rel,
+                    line,
+                    f"{name} imports {target}, {reason}; routes or dependencies it adds are not seen",
+                )
 
     def _unknown_lazy_modules(self, module: str, run: ImportRun) -> None:
         mod = self.sources.module(module)
@@ -3630,6 +3632,46 @@ def _parameter_for(fn: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call, a
 # ── Entry points ─────────────────────────────────────────────────────────
 
 
+# Calls that import a module by name, and calls that load one from a file path, which is never evaluated.
+_IMPORT_BY_NAME = frozenset({"import_module", "__import__", "find_spec", "run_module"})
+_IMPORT_BY_PATH = frozenset(
+    {"spec_from_file_location", "spec_from_loader", "load_source", "run_path", "SourceFileLoader"}
+)
+
+
+def _unread_imports(sources: PySources, module: str, tree: ast.AST) -> Iterator[tuple[int, str, str]]:
+    """``(line, target, reason)`` of each import in ``tree`` that may run a module ``sources`` does not read."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            targets = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            source = sources.resolve_import(module, node.level or 0, node.module)
+            if source is None:
+                continue
+            targets = [source, *(f"{source}.{alias.name}" for alias in node.names if alias.name != "*")]
+        elif isinstance(node, ast.Call):
+            func = node.func
+            called = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+            if called not in _IMPORT_BY_NAME and called not in _IMPORT_BY_PATH:
+                continue
+            arg = node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg == "name"), None)
+            named = arg.value if called in _IMPORT_BY_NAME and isinstance(arg, ast.Constant) else None
+            if isinstance(named, str) and not named.startswith("."):
+                targets = [named]
+            elif (unread := sources.unread_beyond_tests()) is not None:
+                yield node.lineno, f"a module it names at run time ({unread[0]} is one it could be)", unread[1]
+                continue
+            else:
+                continue
+        else:
+            continue
+        for target in targets:
+            reason = sources.unseen_reason(target) if sources.module(target) is None else None
+            if reason is not None:
+                yield node.lineno, target, reason
+                break
+
+
 class BackendBuilder:
     """Builds ``BackendModel`` and keeps per-module router facts between builds,
     so after a one-file edit only that file is re-parsed and re-analyzed.
@@ -3839,6 +3881,7 @@ def _build(
     builder.load_facts()
     app_module, _, app_name = app.partition(":")
     builder.import_order(app_module)
+    builder.report_unread_imports()
     root_results = builder.discover(app_module, app_name.split(".")[0])
     edges, escapes = builder.attach()
     builder.report_unmatched_captures()
