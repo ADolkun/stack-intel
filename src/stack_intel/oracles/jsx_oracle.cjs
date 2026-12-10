@@ -52,6 +52,15 @@ function exitWithParent(killCompiler) {
   setInterval(check, 500).unref();
 }
 
+// How often the compiler is sent a `ping`, which it answers beside whatever else it is doing.
+//
+// Workaround for golang/go#81759 (docs/analysis.md, "A compiler that stops"): the compiler in
+// TypeScript 7.1.1-rc can stop every thread of its process for up to 60 s while one of them waits in
+// its read of stdin, until a message arrives there. While the oracle waits for an answer, a ping is
+// the only message that does. Not needed once the pinned TypeScript ships a compiler built with a Go
+// that has the fix.
+const PING_EVERY_MS = 100;
+
 // The TypeScript 7 API, as far as this oracle needs it, loaded from the package
 // in `dir`. Written here, not shared with ts/tsapi.cjs, so the two cannot
 // agree by sharing a mistake.
@@ -75,10 +84,21 @@ async function loadTypeScript(dir) {
   exitWithParent(() => {
     if (api.client.process) api.client.process.kill("SIGKILL");
   });
+  await api.client.connect();
+  const ping = () => {
+    try {
+      api.client.connection.sendRequest("ping").catch(() => {});
+    } catch {
+      // disposed: the compiler has exited or is closing
+    }
+  };
+  const pings = setInterval(ping, PING_EVERY_MS);
+  // Unreferenced: the timer never keeps the script alive.
+  pings.unref();
   // The client fails no request when the compiler process dies, so the run
   // would wait forever (Bun) or end without a result (Node): end it here.
-  await api.client.connect();
   api.client.process.once("exit", (code, signal) => {
+    clearInterval(pings);
     if (closing) return;
     process.stderr.write(`jsx_oracle: the compiler process exited (${signal || `code ${code}`})\n`);
     process.exit(1);
@@ -121,6 +141,7 @@ async function loadTypeScript(dir) {
     },
     close: () => {
       closing = true;
+      clearInterval(pings);
       return api.close();
     },
   };
