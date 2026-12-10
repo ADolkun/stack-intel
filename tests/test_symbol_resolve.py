@@ -1570,8 +1570,8 @@ def test_resolve_does_not_parse_a_python_file_over_the_parse_limit(python_repo: 
     result = python_repo.resolve("target", side="backend")
     assert [c.file for c in result.candidates] == ["backend/ok.py"]
     [big_problem] = [p for p in result.problems if p.file == "backend/big.py"]
-    assert (big_problem.kind, big_problem.step) == ("parse_failed", "parse file")
-    assert "could not parse file (SourceTooLarge: the source is over the " in big_problem.message
+    assert (big_problem.kind, big_problem.is_diagnostic) == ("oversized_code_file", False)
+    assert big_problem.message.startswith("is over the 5 MiB parse limit for Python, so it is not parsed;")
 
 
 @pytest.mark.scaling

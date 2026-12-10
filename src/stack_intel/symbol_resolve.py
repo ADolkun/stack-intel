@@ -53,6 +53,7 @@ from stack_intel.code_paths import (
     TS_SUFFIXES,
     FileStamp,
     SourceFile,
+    SourceTooLarge,
     cache_key,
     content_digest,
     is_racy,
@@ -64,7 +65,7 @@ from stack_intel.code_paths import (
     read_python_source_with_digest,
     split_source_lines,
 )
-from stack_intel.code_words import PARALLEL_WORKERS, PYTHON_WORDS, CodeWords, python_tree_facts
+from stack_intel.code_words import PARALLEL_WORKERS, PYTHON_WORDS, CodeWords, oversized, python_tree_facts
 from stack_intel.config import Config, NotConfigured
 from stack_intel.fact_store import NO_STORE, Fact, FactStore
 from stack_intel.problems import Problem, diagnostic, limitation, partition
@@ -423,6 +424,9 @@ def _index_python_file(
         return _Indexed(by_name, None, content_hash, dict(stored.imports), stored_words)
     try:
         tree = parse_python(text, source.rel)
+    except SourceTooLarge:
+        # A generated module: what it may define is a limitation of the answer, not a failure.
+        return _Indexed({}, oversized(source.rel, STAGE), content_hash, {}, None)
     except PARSE_ERRORS as exc:
         problem = diagnostic("parse_failed", stage=STAGE, step="parse file", file=source.rel, exc=exc)
         return _Indexed({}, problem, content_hash, {}, None)

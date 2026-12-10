@@ -2888,6 +2888,23 @@ def test_a_python_file_over_the_parse_limit_is_read_as_plain_text(
     }
 
 
+def test_a_backend_file_over_the_parse_limit_leaves_a_route_it_could_serve_not_checked(tmp_path: Path) -> None:
+    gap = problems.limitation(
+        "oversized_code_file", stage="load backend sources", file="backend/big_pb2.py", line=None, message="too big"
+    ).as_dict()
+    repo = make_repo(tmp_path / "repo", {**BASE_FILES, "docs/a.md": "`GET /nowhere`\n"})
+    without = DocIndex(repo.repo_root).report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
+    assert [(r.text, r.status) for r in refs(without, kind="route")] == [("GET /nowhere", "missing")]
+    report = DocIndex(repo.repo_root).report(repo, ROUTES, [], [gap], SYMBOLS, True, doc_config())
+    assert report.complete
+    [ref] = refs(report, kind="route")
+    assert (ref.status, ref.detail) == (
+        "not_checked",
+        "a route the analysis cannot see may serve it (oversized_code_file); "
+        '`[backend] source = "capture"` in .stack-intel/config.toml reads the routes from the running app',
+    )
+
+
 def test_a_name_an_unparsable_file_may_define_is_not_missing(tmp_path: Path) -> None:
     doc = "`Box.InnerThing`, `pkg.ExportedThing` and `TotallyGone`\n"
     unbroken = _broken_report(tmp_path / "unbroken", doc, {"backend/pkg/__init__.py": ""})

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 
+from stack_intel import code_paths
 from stack_intel.env_reads import EnvReads, env_reads
 
 
@@ -839,3 +840,12 @@ JS_NOT_STARTERS = [
 @pytest.mark.parametrize("source", JS_NOT_STARTERS)
 def test_the_environment_given_to_any_other_callee_blocks_the_table_in_javascript(source: str) -> None:
     assert unseen("a.ts", source)
+
+
+def test_the_parse_limit_counts_python_characters_not_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    source = "import os\nos.getenv('API_KEY')\n# " + "é" * 50 + "\n"
+    monkeypatch.setattr(code_paths, "MAX_PARSE_SIZE", len(source))
+    assert len(source.encode()) > len(source)
+    assert env_reads("app.py", source.encode()).names == {"API_KEY"}
+    monkeypatch.setattr(code_paths, "MAX_PARSE_SIZE", len(source) - 1)
+    assert env_reads("app.py", source.encode()).unseen == ((1, "could not be parsed as Python (SourceTooLarge)"),)

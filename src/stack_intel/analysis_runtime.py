@@ -81,6 +81,8 @@ REQUIREMENTS_REL = ".stack-intel/requirements.txt"
 LOCK_NAME = "uv.lock"
 
 ANALYZERS = ("di_map", "route_map")
+# The symbol index's problems for a Python file it did not parse: `symbol_refs` reads such a file's words.
+_NOT_PARSED = frozenset({"parse_failed", "oversized_code_file"})
 # The config tables each analyzer reads; without them it is `not_configured`.
 ANALYZER_TABLES: Mapping[str, tuple[str, ...]] = {"di_map": ("backend",), "route_map": ("backend", "frontend")}
 
@@ -1958,7 +1960,7 @@ class AnalysisRuntime:
         finally:
             self._lock.release()
 
-        unparsed = {p.file for p in problems if p.kind == "parse_failed" and p.file is not None}
+        unparsed = {p.file for p in problems if p.kind in _NOT_PARSED and p.file is not None}
 
         def answer_python() -> nav.NavAnswer:
             return nav_python.navigate(
@@ -2042,7 +2044,7 @@ class AnalysisRuntime:
             answer = unchecked(answer, f"{unbuilt.detail}. Fix: {unbuilt.fix}")
         # A file that does not parse is in the answer as not checked when it spells the name, and
         # says nothing about it otherwise.
-        kept = tuple(p for p in problems if p.kind != "parse_failed")
+        kept = tuple(p for p in problems if p.kind not in _NOT_PARSED)
         return dataclasses.replace(answer, problems=kept)
 
     def consumers(self, definitions: Sequence[Any]) -> list[nav.NavAnswer] | FrontendProblem:

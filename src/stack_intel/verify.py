@@ -136,8 +136,10 @@ def find_definition(backend_dir: Path, module: str, qualname: str, repo_root: Pa
     if not path.is_file():
         return None
     try:
-        body: list[ast.stmt] = code_paths.parse_python(read_regular_file(path, repo_root)).body
-    except (OSError, *code_paths.PARSE_ERRORS):
+        body: list[ast.stmt] = code_paths.parse_python(
+            code_paths.decode_python(read_regular_file(path, repo_root))
+        ).body
+    except (OSError, LookupError, *code_paths.PARSE_ERRORS):
         return None
     found: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None = None
     for part in qualname.split("."):

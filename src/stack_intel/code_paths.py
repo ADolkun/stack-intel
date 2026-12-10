@@ -86,9 +86,9 @@ class SourceTooLarge(ValueError):
         super().__init__(f"the source is over the {MAX_PARSE_SIZE // (1024 * 1024)} MiB parse limit")
 
 
-def parse_python(source: str | bytes, filename: str = "<unknown>") -> ast.Module:
+def parse_python(source: str, filename: str = "<unknown>") -> ast.Module:
     """``ast.parse`` of a repository's Python source, refusing source over ``MAX_PARSE_SIZE``
-    (counted in characters for text, so in bytes for ASCII) with ``SourceTooLarge``."""
+    characters (bytes, for ASCII) with ``SourceTooLarge``. Bytes go through ``decode_python`` first."""
     if len(source) > MAX_PARSE_SIZE:
         raise SourceTooLarge
     return ast.parse(source, filename=filename)
@@ -348,10 +348,17 @@ def _read_python(
         return None, None, diagnostic("read_failed", stage=stage, step="read file", file=name, exc=exc)
     hashed = bytes_digest(data) if digest else None
     try:
-        encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
-        return data.decode(encoding), hashed, None
+        return decode_python(data), hashed, None
     except _DECODE_ERRORS as exc:
         return None, hashed, diagnostic("decode_failed", stage=stage, step="decode file", file=name, exc=exc)
+
+
+def decode_python(data: bytes) -> str:
+    """Python bytes decoded as the interpreter does (PEP 263, BOM), so ``parse_python`` measures them in
+    characters as it does text. Raises ``SyntaxError`` (a bad coding cookie), ``LookupError`` (an
+    unknown codec) or ``UnicodeDecodeError``."""
+    encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+    return data.decode(encoding)
 
 
 def read_file_bytes(path: Path) -> bytes:

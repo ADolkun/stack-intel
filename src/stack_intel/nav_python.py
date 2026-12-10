@@ -712,6 +712,20 @@ def navigate(
     def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:
         return nav.NavAnswer(name=name, view=view, status=status, **fields)
 
+    def not_found(detail: str = "", on: tuple[str, int] | None = None) -> nav.NavAnswer:
+        """``not_found``, not checked where a file that does not parse spells the name (on the line
+        ``on`` names): the index sees none of its definitions."""
+        unparsed_spelling = sorted(
+            rel
+            for rel, found in scans.items()
+            if found.unchecked == "syntax_error"
+            and any(on is None or (rel, position[0]) == on for position in found.identifiers)
+        )
+        notes = tuple(
+            f"{rel} could not be parsed, so whether it defines `{leaf}` is not known" for rel in unparsed_spelling
+        )
+        return answer("not_found", detail=detail, unchecked=notes)
+
     def failed(
         problem: EngineProblem,
         target: nav.Target | None = None,
@@ -761,13 +775,13 @@ def navigate(
                 if p[0] == line
             ]
             if not on_line:
-                return answer("not_found", detail=f"`{leaf}` is not written on {rel}:{line}")
+                return not_found(f"`{leaf}` is not written on {rel}:{line}", (rel, line))
             use = (rel, on_line[0])
     else:
         hinted = [c for c in candidates if not file_hint or file_hint_matches(c.file, file_hint)]
         options = nav.narrow(hinted, owner)
         if not options:
-            return answer("not_found")
+            return not_found()
         if len(options) > 1:
             first = min(options, key=lambda c: (c.file, c.line))
             members = _group(scans, leaf, first.file, first.line)

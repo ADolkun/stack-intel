@@ -36,7 +36,7 @@ from stack_intel import code_paths, py_escapes
 from stack_intel.ast_nodes import ExprCtx, FunctionNode, body_nodes, evaluated_children, literal_strings, start_position
 from stack_intel.backend_model import Binding, BindingKind, PyModule
 from stack_intel.code_paths import FileStamp, SourceFile
-from stack_intel.problems import Problem, diagnostic
+from stack_intel.problems import Problem, diagnostic, limitation
 
 STAGE = "load backend sources"
 
@@ -1569,6 +1569,21 @@ class PySources:
                     text=text,
                     is_package=is_package,
                 )
+        except code_paths.SourceTooLarge:
+            # Generated, not hand-written, at this size: a gap that keeps a route mention it could serve
+            # from failing, not a failure of the analysis.
+            problems.append(
+                limitation(
+                    "oversized_code_file",
+                    stage=STAGE,
+                    file=file.rel,
+                    line=None,
+                    message=f"is over the {code_paths.MAX_PARSE_SIZE // (1024 * 1024)} MiB parse limit for Python, "
+                    "so it is not parsed; a route it defines is not seen, so a route only it could serve is not "
+                    "checked",
+                )
+            )
+            return None
         except code_paths.PARSE_ERRORS as exc:
             problems.append(diagnostic("parse_failed", stage=STAGE, step="parse file", file=file.rel, exc=exc))
             return None

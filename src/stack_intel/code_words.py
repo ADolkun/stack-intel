@@ -338,16 +338,21 @@ def python_words(rel: str, text: str, *, stage: str = STAGE) -> tuple[CodeWords,
     return python_tree_facts(tree), []
 
 
+def oversized(rel: str, stage: str) -> Problem:
+    """The limitation of a Python file over ``code_paths.MAX_PARSE_SIZE``, which is not parsed."""
+    return limitation(
+        OVERSIZED,
+        stage=stage,
+        file=rel,
+        line=None,
+        message=f"is over the {MAX_PARSE_SIZE // (1024 * 1024)} MiB parse limit for Python, so it is not parsed; "
+        "its words are read as plain text and its definitions are not seen, so a name only it holds is not checked",
+    )
+
+
 def _unparsable(rel: str, exc: BaseException, stage: str) -> Problem:
     if isinstance(exc, SourceTooLarge):
-        return limitation(
-            OVERSIZED,
-            stage=stage,
-            file=rel,
-            line=None,
-            message=f"is over the {MAX_PARSE_SIZE // (1024 * 1024)} MiB parse limit for Python, so it is not parsed; "
-            "its words are read as plain text and its definitions are not seen, so a name only it holds is not checked",
-        )
+        return oversized(rel, stage)
     lineno = getattr(exc, "lineno", None)
     return limitation(
         UNPARSABLE,

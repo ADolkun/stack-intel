@@ -29,7 +29,7 @@ from fixture_repo import hermetic_git
 from mcp.types import CallToolResult
 from nav_fixture import fake_engine
 
-from stack_intel import cli, lsp_session, nav, nav_python, presenters, queries, tool_answers
+from stack_intel import cli, code_paths, lsp_session, nav, nav_python, presenters, queries, tool_answers
 from stack_intel import server as mcp_server
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile
@@ -596,6 +596,20 @@ def test_an_unknown_name_is_not_found(ask: Callable[..., nav.NavAnswer]) -> None
     assert text_of(answer) == "No definition of 'no_such_name' found."
 
 
+def test_a_name_only_a_file_that_does_not_parse_spells_is_not_found_but_not_checked(
+    ask: Callable[..., nav.NavAnswer],
+) -> None:
+    note = "shop/broken.py could not be parsed, so whether it defines `unfinished` is not known"
+    answer = ask("unfinished")
+    assert (answer.status, answer.unchecked) == ("not_found", (note,))
+    assert not queries.NavResult(answer, None).analysis["complete"]
+    assert text_of(answer) == f"No definition of 'unfinished' found.\nnot checked: {note}"
+    on_line = ask("unfinished", at="shop/broken.py:3")
+    assert (on_line.status, on_line.unchecked) == ("not_found", (note,))
+    assert ask("unfinished", at="shop/broken.py:1").unchecked == ()
+    assert ask("no_such_name").unchecked == ()
+
+
 # ── Limits and budgets ───────────────────────────────────────────────────
 
 
@@ -1131,6 +1145,24 @@ def test_the_tool_answers_in_text_and_json_and_refuses_a_malformed_at(served: Pa
     assert len(everything["sites"]) == 9 and everything["omitted_files"] == 0
     refused = json.loads(mcp_server.symbol_refs("total_price", at="shop/pricing.py", output_format="json"))
     assert (refused["error"], refused["argument"]) == ("invalid_argument", "at")
+
+
+def test_a_name_only_a_file_over_the_parse_limit_defines_is_not_found_but_not_checked(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    big = "def big_handler():\n    pass\n" + "X = 1\n" * 3000
+    (repo / "gen").mkdir()
+    (repo / "gen" / "big_pb2.py").write_text(big, encoding="utf-8")
+    monkeypatch.setattr(code_paths, "MAX_PARSE_SIZE", len(big) - 1)
+    note = "gen/big_pb2.py could not be parsed, so whether it defines `big_handler` is not known"
+    assert cli.main(["refs", "--repo-root", str(repo), "big_handler", "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert (payload["status"], payload["complete"]) == ("not_found", False)
+    assert note in json.dumps(payload)
+    monkeypatch.setattr(tool_answers, "runtime", AnalysisRuntime(repo, ConfigFile.locate(repo), []))
+    text = mcp_server.symbol_refs("big_handler")
+    assert text.startswith("⚠ INCOMPLETE")
+    assert text.endswith(f"No definition of 'big_handler' found.\nnot checked: {note}")
 
 
 def test_the_command_exits_0_for_an_answer_1_without_one_and_2_for_a_usage_error(
