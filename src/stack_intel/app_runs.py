@@ -61,7 +61,7 @@ _NAMES_A_SERVER = re.compile(rf"\b(?:{_SERVER_WORD}|fastapi)\b")
 # ``.venv/bin/gunicorn -c conf.py``, ``python -m uvicorn "$APP"``, ``hypercorn src/app.py``; ``fastapi run|dev``.
 _SHELL_SERVER = re.compile(
     rf"(?<![\w.\-]){_SERVER_WORD}"
-    r"(?=\s+(?:-|\$|[\"'{]|[A-Za-z_][\w.]*:[A-Za-z_]|[\w./-]+\.py\b|[\w.-]*/)|\s*\\\s*$)"
+    r"(?=\s+(?:-|\$|[\"'{]|[A-Za-z_][\w.]*:[A-Za-z_]|[\w./-]+\.py\b|[\w.-]*/))"
     r"|(?<![\w.\-])fastapi\s+(?:run|dev)\b"
 )
 _NOT_RUN_BEFORE = re.compile(
@@ -645,6 +645,17 @@ def _under_command_key(units: _Units, index: int, indent: str) -> bool:
     return False
 
 
+def _continued(units: _Units, index: int) -> _Units:
+    """``units`` from ``index`` on, with the unit there joined to the lines its trailing backslashes continue
+    onto."""
+    text, numbers, at = units[index].text, list(units[index].lines), index
+    while text.rstrip().endswith("\\") and at + 1 < len(units):
+        at += 1
+        text = f"{text.rstrip()[:-1]} {units[at].text.strip()}"
+        numbers.extend(units[at].lines)
+    return [_Unit(text, tuple(numbers), units[index].command), *units[at + 1 :]]
+
+
 def _alone(unit: _Unit) -> bool:
     """A command key's value that is a server named alone, or after ``python -m``."""
     words = unit.text.split()
@@ -795,6 +806,10 @@ def _mentions(text: str, rel: str) -> Iterator[RunRef]:
             args, more = _args_beside(units, index + 1)
             yield from _mention_refs(f"{line.split(':', 1)[1]} {args}", rel, (*unit.lines, *more))
             continue
+        # A command continued with a backslash is one command: the install check and the server match read
+        # all of it (`pip install \` then `uvicorn \` installs, `gunicorn \` then `svc.main:app` runs).
+        joined = _continued(units, index)
+        line, rest = joined[0].text, joined
         for pattern in (_ARGV_SERVER, _SHELL_SERVER):
             match = next(
                 (
@@ -806,7 +821,7 @@ def _mentions(text: str, rel: str) -> Iterator[RunRef]:
             )
             if match is None:
                 continue
-            region, numbers = _region(units, index, match.start())
+            region, numbers = _region(rest, 0, match.start())
             skip_until = index + 1 + sum(1 for later in units[index + 1 :] if set(later.lines) & set(numbers))
             if yaml_file and not _SPEC_TOKEN.search(region):
                 args, more = _args_beside(units, index + 1)

@@ -896,21 +896,60 @@ def test_words_in_a_description_are_not_a_command(isolated: Path, name: str, tex
     assert proven(repo) == config(".", "main:app")
 
 
-def test_a_registration_whose_path_is_not_an_http_path_is_not_a_route(isolated: Path) -> None:
-    repo = lone_main(isolated / "repo")
+SLACK_IDS = 'class ActionIds:\n    tags = "tags-multi-select"\n'
+ENUM_IDS = 'from enum import StrEnum\n\n\nclass ActionIds(StrEnum):\n    tags = "tags-multi-select"\n'
+UPDATE_FIELDS = "def update(obj, data):\n    for key, value in data.items():\n        setattr(obj, key, value)\n"
+FORM_TAGS = "class Form:\n    def __init__(self):\n        self.tags = []\n"
+
+
+def slack_handlers(repo: Path, ids: str, extra: dict[str, str]) -> None:
     scratch_repo(
         repo,
         {
             "slack/__init__.py": "",
-            "slack/ids.py": 'class ActionIds:\n    tags = "tags-multi-select"\n',
+            "slack/ids.py": ids,
             "slack/bolt.py": "from slack_bolt import App\n\napp = App()\n",
             "slack/handlers.py": (
                 "from slack.bolt import app\nfrom slack.ids import ActionIds\n\n\n"
                 "@app.options(ActionIds.tags)\ndef tags():\n    return []\n"
             ),
+            **extra,
         },
     )
+
+
+@pytest.mark.parametrize(
+    ("ids", "extra"),
+    [
+        (SLACK_IDS, {}),
+        (SLACK_IDS, {"svc/models.py": UPDATE_FIELDS}),
+        (ENUM_IDS, {"svc/forms.py": FORM_TAGS}),
+        (ENUM_IDS, {"svc/forms.py": "from slack.ids import ActionIds\n\nsetattr(ActionIds, 'tags', '/x')\n"}),
+    ],
+    ids=["class-constant", "setattr-on-an-instance", "enum-member-name-written-elsewhere", "enum-member"],
+)
+def test_a_registration_whose_path_is_not_an_http_path_is_not_a_route(
+    isolated: Path, ids: str, extra: dict[str, str]
+) -> None:
+    repo = lone_main(isolated / "repo")
+    slack_handlers(repo, ids, extra)
     assert proven(repo) == config(".", "main:app")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"svc/forms.py": FORM_TAGS},
+        {"svc/admin.py": "from slack.ids import ActionIds\n\n\ndef rename(key):\n    setattr(ActionIds, key, '/x')\n"},
+        {"svc/admin.py": "import slack.ids as ids\n\n\ndef rename(key):\n    setattr(ids.ActionIds, key, '/x')\n"},
+    ],
+    ids=["attribute-written-elsewhere", "setattr-on-the-class", "setattr-through-a-module"],
+)
+def test_a_class_constant_something_may_rebind_counts_as_a_route(isolated: Path, extra: dict[str, str]) -> None:
+    repo = lone_main(isolated / "repo")
+    slack_handlers(repo, SLACK_IDS, extra)
+    finding, _ = left_out(repo)
+    assert finding.reason == STRAY
 
 
 def test_a_registration_whose_path_constant_is_an_http_path_is_a_route(isolated: Path) -> None:
@@ -935,13 +974,30 @@ SHADOWED_PATHS = {
     "parameter": (
         'path = "x"\n\n\ndef register(path):\n    app.add_api_route(path, orders)\n\n\nregister("/orders")\n'
     ),
+    "comprehension-target": 'p = "x"\n[app.add_api_route(p, orders) for p in ("/orders",)]\n',
+    "nested-comprehension": 'p = "x"\n{q: [app.add_api_route(p, orders) for p in q] for q in (("/orders",),)}\n',
+    "star-import-after": 'p = "x"\nfrom svc.paths import *\napp.add_api_route(p, orders)\n',
+    "star-import-before": 'from svc.paths import *\np = "x"\napp.add_api_route(p, orders)\n',
+    "setattr-on-the-module": (
+        'import sys\n\np = "x"\nsetattr(sys.modules[__name__], "p", "/orders")\napp.add_api_route(p, orders)\n'
+    ),
+    "setattr-of-any-name-on-the-module": (
+        'import sys\n\np = "x"\nfor key in ("p",):\n    setattr(sys.modules[__name__], key, "/orders")\n'
+        "app.add_api_route(p, orders)\n"
+    ),
+    "globals": 'p = "x"\nglobals()["p"] = "/orders"\napp.add_api_route(p, orders)\n',
+    "class-attribute-setattr": (
+        'class Paths:\n    ORDERS = "x"\n\n\nfor key in ("ORDERS",):\n    setattr(Paths, key, "/orders")\n'
+        "app.add_api_route(Paths.ORDERS, orders)\n"
+    ),
 }
 
 
 @pytest.mark.parametrize("tail", SHADOWED_PATHS.values(), ids=SHADOWED_PATHS.keys())
 def test_a_path_name_with_more_than_one_value_counts_as_a_route(isolated: Path, tail: str) -> None:
     real = "from lib import make_app\n\napp = make_app()\n\n\ndef orders():\n    return []\n\n\n" + tail
-    repo = scratch_repo(isolated / "repo", {**FAKE_UPSTREAM, "src/svc/main.py": real})
+    paths = {"src/svc/paths.py": 'p = "/orders"\n'}
+    repo = scratch_repo(isolated / "repo", {**FAKE_UPSTREAM, **paths, "src/svc/main.py": real})
     finding, _ = left_out(repo)
     assert finding.reason == STRAY
 
@@ -978,6 +1034,25 @@ LONE_PACKAGES = {
         )
     },
 }
+
+
+CONTINUED_INSTALLS = {
+    "dockerfile": {"Dockerfile": "FROM python:3.12\nRUN pip install \\\n    uvicorn \\\n    gunicorn\n"},
+    "ci-run-block": {
+        ".github/workflows/ci.yml": (
+            "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          pip install \\\n"
+            "            uvicorn \\\n            gunicorn\n          pytest\n"
+        )
+    },
+    "shell-script": {"scripts/setup.sh": "#!/bin/sh\nset -e\npip install \\\n  uvicorn \\\n  gunicorn\n"},
+}
+
+
+@pytest.mark.parametrize("files", CONTINUED_INSTALLS.values(), ids=CONTINUED_INSTALLS.keys())
+def test_a_server_on_a_continued_install_line_is_a_package(isolated: Path, files: dict[str, str]) -> None:
+    repo = lone_main(isolated / "repo")
+    scratch_repo(repo, files)
+    assert proven(repo) == config(".", "main:app")
 
 
 @pytest.mark.parametrize("files", LONE_PACKAGES.values(), ids=LONE_PACKAGES.keys())

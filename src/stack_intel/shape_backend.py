@@ -27,6 +27,7 @@ candidates and the reason:
 from __future__ import annotations
 
 import ast
+import functools
 import io
 import json
 import posixpath
@@ -146,6 +147,44 @@ class _Files:
                     imports.update(f"{node.module}.{alias.name}" for alias in node.names if alias.name != "*")
         return _Facts(tree, text, frozenset(imports), tuple(relative))
 
+    @functools.cache  # noqa: B019 - one survey's files, dropped with it
+    def attribute_writes(self) -> tuple[frozenset[str], frozenset[tuple[str, str]]]:
+        """Across the repository: every attribute name assigned or deleted through an object
+        (``X.attr = ...``), and every ``setattr``/``delattr`` as (target, name). The target is its plain
+        name, or ``*`` when it may be a module: not a plain name, or a name an import binds in its file.
+        The name is the literal, or ``*`` when it is not one."""
+        written: set[str] = set()
+        writes: set[tuple[str, str]] = set()
+        for rel in self.python:
+            facts = self.facts(rel)
+            if facts is None:
+                continue
+            imported = {
+                (alias.asname or alias.name).partition(".")[0]
+                for node in ast.walk(facts.tree)
+                if isinstance(node, (ast.Import, ast.ImportFrom))
+                for alias in node.names
+            }
+            for node in ast.walk(facts.tree):
+                if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                    written.add(node.attr)
+                elif (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id in ("setattr", "delattr")
+                    and len(node.args) >= 2
+                ):
+                    target, name = node.args[0], node.args[1]
+                    plain = isinstance(target, ast.Name) and target.id not in imported
+                    value = name.value if isinstance(name, ast.Constant) else None
+                    writes.add(
+                        (
+                            target.id if plain and isinstance(target, ast.Name) else "*",
+                            value if isinstance(value, str) else "*",
+                        )
+                    )
+        return frozenset(written), frozenset(writes)
+
     def module(self, rel: str) -> PyModule | None:
         facts = self.facts(rel)
         if facts is None:
@@ -257,6 +296,28 @@ def _local_to(tree: ast.Module, line: int, name: str) -> bool:
         body = fn.body if isinstance(fn.body, list) else [fn.body]
         if name in names or any(_binds(node, name) for node in _scope_nodes(body)):
             return True
+    # A comprehension's targets are its own locals: `[add(p) for p in paths]` shadows a module-level `p`.
+    for comp in ast.walk(tree):
+        if not isinstance(comp, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            continue
+        if comp.lineno <= line <= (comp.end_lineno or comp.lineno) and any(
+            _binds(node, name) for generator in comp.generators for node in ast.walk(generator.target)
+        ):
+            return True
+    return False
+
+
+_DYNAMIC_SCOPE_CALLS = frozenset({"globals", "vars", "locals", "exec", "eval"})
+
+
+def _dynamic_module(tree: ast.Module) -> bool:
+    """Whether a module may bind names the analysis cannot list: a star import, or a call that writes a
+    namespace (``globals()``, ``exec``). A ``setattr`` is `_Files.attribute_writes`'s."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names):
+            return True
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _DYNAMIC_SCOPE_CALLS:
+            return True
     return False
 
 
@@ -264,7 +325,10 @@ def _module_constant(files: _Files, rel: str, name: str, follow: bool = True) ->
     """The statement that binds ``name`` in ``rel``'s module scope, when it is the only binding there (and,
     for a ``from ... import``, the only binding of the imported name in its module)."""
     facts = files.facts(rel)
-    if facts is None:
+    written, writes = files.attribute_writes()
+    # Written from outside (`paths.ORDERS = ...`, or a setattr on what may be a module), it has no one value.
+    rewritten = name in written or any(n == name or (n == "*" and t == "*") for t, n in writes)
+    if facts is None or _dynamic_module(facts.tree) or rewritten:
         return None
     node = _only_binding(_scope_nodes(facts.tree.body), name)
     # A module-level ``for``, ``with`` or walrus target binds through a Name inside its statement.
@@ -281,6 +345,46 @@ def _module_constant(files: _Files, rel: str, name: str, follow: bool = True) ->
         source = _imported_from(files, rel, node)
         return _module_constant(files, source, alias.name, follow=False) if source is not None else None
     return None
+
+
+_ENUM_BASES = frozenset({"Enum", "StrEnum", "IntEnum", "Flag", "IntFlag", "ReprEnum"})
+
+
+def _class_def(files: _Files, rel: str, name: str) -> tuple[str, ast.ClassDef] | None:
+    """The class ``name`` is in ``rel``'s module scope, defined there or imported from a module of the
+    repository, when it is bound once."""
+    facts = files.facts(rel)
+    node = _only_binding(_scope_nodes(facts.tree.body), name) if facts is not None else None
+    if isinstance(node, ast.ClassDef):
+        return rel, node
+    if isinstance(node, ast.ImportFrom) and (source := _imported_from(files, rel, node)) is not None:
+        alias = next(a for a in node.names if (a.asname or a.name) == name)
+        return _class_def(files, source, alias.name) if source != rel else None
+    return None
+
+
+def _is_enum(files: _Files, rel: str, cls: ast.ClassDef, depth: int = 0) -> bool:
+    """Whether ``cls`` derives from one of the standard library's enum classes, whose members nothing
+    rebinds."""
+    facts = files.facts(rel)
+    enum_names = {
+        alias.asname or alias.name
+        for node in (facts.tree.body if facts is not None else ())
+        if isinstance(node, ast.ImportFrom) and node.module == "enum" and not node.level
+        for alias in node.names
+        if alias.name in _ENUM_BASES
+    }
+    for base in cls.bases:
+        if isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name) and base.value.id == "enum":
+            if base.attr in _ENUM_BASES:
+                return True
+        elif isinstance(base, ast.Name):
+            if base.id in enum_names:
+                return True
+            found = _class_def(files, rel, base.id) if depth < 5 else None
+            if found is not None and _is_enum(files, *found, depth + 1):
+                return True
+    return False
 
 
 def _string_value(files: _Files, rel: str, expr: ast.expr, line: int | None = None) -> str | None:
@@ -304,10 +408,10 @@ def _string_value(files: _Files, rel: str, expr: ast.expr, line: int | None = No
         if found is None or not isinstance(found[1], ast.ClassDef):
             return None
         cls_rel, cls = found[0], found[1]
-        cls_facts = files.facts(cls_rel)
-        changed = cls_facts is not None and any(
-            isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del)) and n.attr == expr.attr
-            for n in ast.walk(cls_facts.tree)
+        written, writes = files.attribute_writes()
+        # An enum's members cannot be reassigned; any other class attribute may be written from anywhere.
+        changed = not _is_enum(files, cls_rel, cls) and (
+            expr.attr in written or any(n == expr.attr or (n == "*" and t in (cls.name, "*")) for t, n in writes)
         )
         statement = _only_binding(_scope_nodes(cls.body), expr.attr)
         if changed or not isinstance(statement, ast.Name):
@@ -443,8 +547,9 @@ def _stray(files: _Files, registrations: Sequence[_Registration], model: Backend
     """The registrations ``model``'s app does not serve. One on an ``APIRouter`` is let pass when an include
     of a served router that the analysis could not resolve can be shown to include it (its own module names
     it, or a class binds it to the attribute the include reads): the analysis reports that router's routes
-    unmounted, and the docs check makes a mention of them ``not_checked`` with or without the include's
-    prefix, never a finding."""
+    unmounted, and the docs check makes a mention of them with the include's prefix ``not_checked``; one
+    without it is ``not_checked`` too unless a live route holds its root, where it stays ``route not
+    mounted``, the docs check's own verdict on any unmounted router."""
     served = {node.id for node in model.routers if node.served}
     # A served router or app by the name it is bound to and the file that binds it.
     served_files = {(node.id.rpartition(":")[2], node.file) for node in model.routers if node.served}

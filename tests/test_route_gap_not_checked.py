@@ -391,29 +391,23 @@ def test_an_unmounted_mention_whose_root_a_served_route_holds_stays_failing_unde
 
 PLUGIN_APP = (
     "from fastapi import FastAPI\n\nfrom plugins import loaded, shop\n\napp = FastAPI()\n\n\n"
-    '@app.get("/ping")\ndef ping():\n    return {{}}\n\n\n{include}\n'
+    '@app.get("/ping")\ndef ping():\n    return {{}}\n\n\n{live}{include}\n'
 )
+UNRESOLVED = 'for plugin in loaded():\n    app.include_router(plugin.router, prefix="/plugins")'
+RESOLVED = 'app.include_router(shop.router, prefix="/plugins")'
+EXPORT = '@app.get("/orders/export")\ndef export():\n    return []\n\n\n'
 
 
-@pytest.mark.parametrize(
-    ("include", "expected"),
-    [
-        ('for plugin in loaded():\n    app.include_router(plugin.router, prefix="/plugins")', "not_checked"),
-        ('app.include_router(shop.router, prefix="/plugins")', "suffix"),
-    ],
-    ids=["unresolved", "resolved"],
-)
-def test_a_prefix_less_mention_of_a_router_an_include_mounts_under_a_prefix_never_fails(
-    tmp_path: Path, include: str, expected: str
-) -> None:
+def plugin_report(tmp_path: Path, include: str, mention: str, live: str = "") -> dict[str, Any]:
     files = {
-        "main.py": PLUGIN_APP.format(include=include),
+        "main.py": PLUGIN_APP.format(include=include, live=live),
         "plugins/__init__.py": "def loaded():\n    return []\n",
         "plugins/shop.py": (
             'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/orders")\n'
-            "def orders():\n    return []\n"
+            'def orders():\n    return []\n\n\n@router.get("/orders/{order_id}")\ndef order(order_id: int):\n'
+            "    return {}\n"
         ),
-        "README.md": "# Shop\n\n`GET /ping` and `GET /orders`.\n",
+        "README.md": f"# Shop\n\n`GET /ping` and `{mention}`.\n",
         ".stack-intel/config.toml": '[backend]\nroot = "."\napp = "main:app"\n\n[docs]\nscope = ["README.md"]\n',
     }
     repo = tmp_path / "repo"
@@ -424,9 +418,38 @@ def test_a_prefix_less_mention_of_a_router_an_include_mounts_under_a_prefix_neve
         subprocess.run(argv, cwd=repo, check=True, capture_output=True)
     out = io.StringIO()
     doc_check.check(AnalysisRuntime(repo, ConfigFile.locate(repo, None), []), out, io.StringIO(), as_json=True)
-    report = json.loads(out.getvalue())
+    return json.loads(out.getvalue())
+
+
+@pytest.mark.parametrize(
+    ("include", "expected"), [(UNRESOLVED, "not_checked"), (RESOLVED, "suffix")], ids=["unresolved", "resolved"]
+)
+def test_a_prefix_less_mention_of_a_router_an_include_mounts_under_a_prefix_never_fails(
+    tmp_path: Path, include: str, expected: str
+) -> None:
+    report = plugin_report(tmp_path, include, "GET /orders")
     assert report["findings"] == []
     assert report["reference_counts"]["route"] == {"ok": 1, expected: 1}
+
+
+@pytest.mark.parametrize("mention", ["/orders", "GET /orders/*"], ids=["bare", "wildcard"])
+@pytest.mark.parametrize("include", [UNRESOLVED, RESOLVED], ids=["unresolved", "resolved"])
+def test_a_mention_that_starts_a_live_route_is_its_start_when_a_hidden_include_may_move_the_router(
+    tmp_path: Path, include: str, mention: str
+) -> None:
+    report = plugin_report(tmp_path, include, mention, live=EXPORT)
+    assert report["findings"] == []
+    assert report["reference_counts"]["route"] == {"ok": 1, "prefix": 1}
+
+
+def test_a_mention_with_a_method_whose_root_a_live_route_holds_stays_not_mounted(tmp_path: Path) -> None:
+    report = plugin_report(tmp_path, UNRESOLVED, "GET /orders", live=EXPORT)
+    assert [(f["text"], f["status"]) for f in report["findings"]] == [("GET /orders", "unmounted")]
+
+
+def test_a_bare_mention_of_a_router_nothing_may_mount_stays_not_mounted(tmp_path: Path) -> None:
+    report = plugin_report(tmp_path, "", "/orders", live=EXPORT)
+    assert [(f["text"], f["status"]) for f in report["findings"]] == [("/orders", "unmounted")]
 
 
 def test_a_router_that_is_not_mounted_stays_failing_under_a_static_files_mount(tmp_path: Path) -> None:

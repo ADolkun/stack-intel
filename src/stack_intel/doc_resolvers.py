@@ -2234,6 +2234,10 @@ class RouteResolver:
         if found is not None:
             return found
         variants = [*written, *added]
+        starts = _RouteStage(
+            method is None or wild, self.live_routes, prefix, "prefix", lambda rows: "the start of a live route"
+        )
+        hidden = bool(self.gaps or self.mounts)
         found = _route_stages(
             draft,
             variants,
@@ -2245,10 +2249,11 @@ class RouteResolver:
                     "weak_param",
                     lambda rows: f"only {' or '.join(sorted({r.path for r in rows}))} fits, by a word in a parameter",
                 ),
+                # A hidden include may mount the unmounted router elsewhere, after which a mention that starts a
+                # live route is that start: the live routes decide first then.
+                *((starts,) if hidden else ()),
                 _RouteStage(True, ctx.unmounted, fits, "unmounted", _unmounted),
-                _RouteStage(
-                    method is None or wild, self.live_routes, prefix, "prefix", lambda rows: "the start of a live route"
-                ),
+                starts,
             ),
         )
         if found is not None:
