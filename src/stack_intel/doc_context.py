@@ -9,6 +9,7 @@ a verdict into ``not_checked``: it never fails a reference.
 from __future__ import annotations
 
 import ipaddress
+import posixpath
 import re
 from collections.abc import Callable, Collection, Iterable
 from typing import NamedTuple
@@ -159,6 +160,14 @@ _GENERATOR_FOLLOWERS = frozenset({"by", "from", "using", "with"})
 _LIST_SEPARATORS = (",", "and", "or")
 _WORD_EDGES = "\"',;:()[]"
 _CODE_SPAN_RE = re.compile(r"`[^`]*`")
+# The specifier of a JavaScript module import: `import './x'`, `import a from "./x"`, `export * from './x'`,
+# `require('./x')`, `import('./x')`. A shell `export NAME='./x'` has no `from`, so it imports nothing.
+# Each branch has one unbounded run before its quote, so a long span reads in linear time.
+_IMPORT_SPECIFIER_RE = re.compile(
+    r"""^\s*import(?:\s+|\b[^'"]*?\bfrom\s*)(['"])([^'"]+)\1"""
+    r"""|^\s*export\b[^'"]*?\bfrom\s*(['"])([^'"]+)\3"""
+    r"""|\b(?:require|import)\s*\(\s*(['"])([^'"]+)\5"""
+)
 
 
 def _words(text: str) -> list[str]:
@@ -240,6 +249,21 @@ def span_doubt(text: str, lead: str, trail: str, sentence: str) -> str | None:
     if _READER_PROJECT_RE.search(_CODE_SPAN_RE.sub(" ", sentence)):
         return "the sentence places it in the reader's own project"
     return None
+
+
+def relatively_imported(path: str, sentence: str) -> bool:
+    """A JavaScript import in a code span of the sentence, or in the span itself, names ``path`` by a relative
+    specifier (``./x`` or ``../x``), as written or without its extension: ``import `./Component.jsx` with
+    `import './Component'```. A relative specifier is read from the importing module's directory, not from
+    the doc's, so the check cannot place it."""
+    if not path.startswith(("./", "../")):
+        return False
+    stem = posixpath.splitext(path)[0]
+    for match in _CODE_SPAN_RE.finditer(sentence):
+        found = _IMPORT_SPECIFIER_RE.search(match.group(0)[1:-1])
+        if found is not None and (found.group(2) or found.group(4) or found.group(6)) in (path, stem):
+            return True
+    return False
 
 
 def removal_cue(sentence: str, text: str) -> bool:

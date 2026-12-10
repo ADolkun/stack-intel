@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+### Changed
+
+- The docs check no longer fails four more kinds of reference; each moves a would-be `missing` to `not_checked`, no `ok` changes and no check can newly fail ([docs check](docs/docs-check.md)):
+  - a name whose span links, on a VitePress or Starlight page, to a page the site serves that declares it in a code block, now also when that page is `.mdx`, out of scope or one of several translations (`BadgeConfig` linked to `/de/reference/configuration/`);
+  - a name whose span links to a section that uses it only in code blocks labelled, by a one-word first-line comment, with a repository the page links to (`// zx` beside `[zx](https://github.com/google/zx)`), in a repository with a remote whose own names (remotes, checkout directory, package names, Go module path) the label is not;
+  - a `./x` or `../x` path that a JavaScript import in its sentence (`import`, `export … from`, `require`, `import()`) names, since a relative specifier is read from the importing module (`./Component.jsx` with `import './Component'`);
+  - a path protoc would write beside a tracked `.proto` of the same name (`api/hello.pb.go` for `api/hello.proto`), in a repository that commits no protoc output in that language and whose history never had the path (where git history is complete; in a shallow clone such a deleted stub is `not_checked`).
+
 ## 0.3.0rc4 - 2026-12-09
 
 Most false findings of the docs check are gone. On 44 public repositories the docs check reported 7,674 findings before this release, 7,531 of them false; this release removes 7,463 of those and keeps all 139 true ones. The pages of a VitePress or Starlight site are read as the site renders them. A path or name a doc places outside the repository no longer fails: another tool's version file, an example, placeholder or removed path, a path in the reader's own project, a JavaScript, Web or Node.js global, a name the doc's own example declares. A name only C or C++ code uses now passes, and a command after a shell step the check cannot follow is `not_checked`. Three changes can fail a check that passed on 0.3.0rc3: a tracked code file that cannot be parsed or decoded is now a limitation instead of making the report incomplete, so a repository with one exits 0 or 1 instead of 2, and a check that let exit 2 through now sees its findings; the captured route table moves to schema 8, so `capture --check` fails until `stack-intel capture` runs and the table is committed; and an `[[docs.ignore]]` entry for a reference this release turns `ok` or `unresolved`, or stops reading, is now an `unused ignore entry` finding, to delete (one turned `not_checked` still uses its entry). Five commands answer as the MCP tools of the same names, and `[agents] tools = "cli"` makes the agent texts name them, for an agent without the MCP server.

@@ -1027,7 +1027,7 @@ class _Run:
         self._agent_names: AgentNames = NO_NAMES
         self._agent_names_read = False
         self.symbols = SymbolResolver(
-            self.ctx, self.words, self.modules, self.agent_names, self.lenient, self.facts, self.remotes
+            self.ctx, self.words, self.modules, self.agent_names, self.lenient, self.facts, self.remotes, self.site_of
         )
         self.claims = FileClaimResolver(self.ctx, self.claimed_text, self.facts, self.remotes)
         self.local_programs = LocalPrograms(repo.tracked, self.claimed_text)
