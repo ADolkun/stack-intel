@@ -486,6 +486,33 @@ def _plugin(text: str) -> dict[str, str]:
             ),
             "plugins/extra.py",
         ),
+        (
+            _plugin(
+                "import importlib\n\nm = importlib.import_module('routers.items')\n\n\n@m.router.get('/extra')\ndef extra():\n    return 1\n"
+            ),
+            "plugins/extra.py",
+        ),
+        (
+            _plugin(
+                "from typing import cast\n\nfrom fastapi import APIRouter\n\nimport routers.items as shared\n\n"
+                "router = cast(APIRouter, shared.router)\n\n\n@router.get('/extra')\ndef extra():\n    return 1\n"
+            ),
+            "plugins/extra.py",
+        ),
+        (
+            _plugin(
+                "import sys\n\nm = sys.modules.get('routers.items')\nm.router.add_api_route('/extra', lambda: 1)\n"
+            ),
+            "plugins/extra.py",
+        ),
+        # A test-named module the app imports is not a test file: the binding rule would miss the alias.
+        (
+            {
+                "routers/__init__.py": "from routers import ab_test\n",
+                "routers/ab_test.py": "import routers.items as shared\n\nr = shared.router\n\n\n@r.get('/extra')\ndef extra():\n    return 1\n",
+            },
+            "routers/ab_test.py",
+        ),
     ],
     ids=[
         "test-in-package",
@@ -507,6 +534,10 @@ def _plugin(text: str) -> dict[str, str]:
         "parameter",
         "sys-modules",
         "routes-append",
+        "importlib-module",
+        "cast",
+        "sys-modules-get",
+        "imported-test-module",
     ],
 )
 def test_an_unread_module_that_registers_on_an_analyzed_router_leaves_routes_unchecked(
@@ -576,6 +607,13 @@ def test_an_unread_module_that_cannot_be_read_is_a_route_gap(tmp_path: Path) -> 
     finally:
         (tmp_path / "plugins/extra.py").chmod(0o644)
     assert [(p.kind, p.file) for p in built.diagnostics] == [("read_failed", "plugins/extra.py")]
+
+
+def test_an_unread_module_that_may_register_and_does_not_parse_is_a_route_gap(tmp_path: Path) -> None:
+    """It may parse on the backend's newer Python; a test file nothing imports cannot change the app."""
+    broken = SIDE_ROUTE + "\ndef later(:\n    pass\n"
+    built = model(tmp_path, {**FILES, "plugins/extra.py": broken, "test_broken.py": broken})
+    assert [(p.kind, p.file) for p in built.diagnostics] == [("parse_failed", "plugins/extra.py")]
 
 
 def test_a_directory_named_like_a_locked_package_is_not_told_to_add_init(tmp_path: Path) -> None:

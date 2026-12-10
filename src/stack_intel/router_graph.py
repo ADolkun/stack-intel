@@ -1146,7 +1146,9 @@ class _Builder:
         nothing. Whatever imports it (``importlib``, ``exec``, a library that imports by string), what it
         registers is not counted, so it is reported: in a test file, a registration on a router or app it
         imports from the analyzed modules; elsewhere, any registration or change of a route list whose
-        receiver is not provably the module's own (``_own_names``)."""
+        receiver is not provably the module's own (``_own_names``). A test-named module an analyzed module
+        imports is not a test file."""
+        imported_tests = self._imported_tests()
         for name, (file, reason) in self.sources.unread_files.items():
             text, problem = code_paths.read_python_source(file.path, file.rel, stage=STAGE)
             if problem is not None or text is None:
@@ -1164,14 +1166,19 @@ class _Builder:
                 continue
             if not _MAY_REGISTER.search(text):
                 continue
+            test = reason == TEST_REASON and name not in imported_tests
             try:
                 tree = code_paths.parse_python(text, file.rel)
-            except code_paths.PARSE_ERRORS:
-                # Python cannot import it either.
+            except code_paths.PARSE_ERRORS as exc:
+                # It may be valid on the backend's newer Python; a test file nothing imports cannot matter.
+                if not test:
+                    self.problems.append(
+                        diagnostic("parse_failed", stage=STAGE, step="parse file", file=file.rel, exc=exc)
+                    )
                 continue
             why = _unread_reason_text(name, reason, locked)
             is_package = file.path.name == "__init__.py"
-            if reason == TEST_REASON:
+            if test:
                 for line, dotted in _registrations(tree, name, is_package):
                     owner = self._read_owner(dotted)
                     if owner is not None:
@@ -1182,6 +1189,24 @@ class _Builder:
                 if _base_name(receiver) not in own:
                     text_of = ast.unparse(receiver)[:60]
                     self._unread_change(file.rel, line, f"{name} registers on {text_of}", name, why)
+
+    def _imported_tests(self) -> set[str]:
+        """The test-named unread modules an import statement of an analyzed module names, wherever it stands."""
+        tests = {name for name, (_, reason) in self.sources.unread_files.items() if reason == TEST_REASON}
+        words = {name.rsplit(".", 1)[-1] for name in tests}
+        found: set[str] = set()
+        for module, mod in self.sources.modules.items() if tests else ():
+            if not any(word in mod.text for word in words):
+                continue
+            for node in ast.walk(mod.tree):
+                if isinstance(node, ast.Import):
+                    found.update(alias.name for alias in node.names)
+                elif isinstance(node, ast.ImportFrom):
+                    source = self.sources.resolve_import(module, node.level or 0, node.module)
+                    if source is not None:
+                        found.add(source)
+                        found.update(f"{source}.{alias.name}" for alias in node.names)
+        return found & tests
 
     def _unread_change(self, rel: str, line: int, what: str, name: str, why: str) -> None:
         self._limit(
@@ -3807,12 +3832,25 @@ def _own_names(tree: ast.Module, outside: Callable[[str], bool], name: str, is_p
             other.add(node.rest)
     constructors = set(imported) - other - set(stored)
 
+    inside = {n for n, sources in imported.items() if any(source is None or not outside(source) for source in sources)}
+
     def from_outside(call: ast.expr) -> bool:
-        base = _base_name(call.func) if isinstance(call, ast.Call) else None
+        """A class from outside the backend (``FastAPI()``, ``requests.Session()``), given nothing of the backend."""
+        if not isinstance(call, ast.Call):
+            return False
+        func = call.func
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            base, last = func.value.id, func.attr
+        elif isinstance(func, ast.Name):
+            base, last = func.id, func.id
+        else:
+            return False
+        arguments = [*call.args, *(kw.value for kw in call.keywords)]
         return (
-            base is not None
+            last[:1].isupper()
             and base in constructors
             and all(source is not None and outside(source) for source in imported[base])
+            and not any(isinstance(n, ast.Name) and n.id in inside for arg in arguments for n in ast.walk(arg))
         )
 
     own: dict[str, int] = {}
