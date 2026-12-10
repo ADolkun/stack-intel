@@ -26,7 +26,7 @@ from typing import Any
 from stack_intel import py_escapes
 from stack_intel.ast_nodes import start_position
 from stack_intel.backend_model import Def, External, Located, ModuleRef, Target, Unknown, Value
-from stack_intel.py_sources import PySources
+from stack_intel.py_sources import SHADOWED_REASON, PySources
 
 # What a local name holds: (value, lookup to evaluate it in), with a third
 # element True when the function may change that container in place.
@@ -222,7 +222,7 @@ class ValueEvaluator:
         if self.sources.has_module(dotted):
             return ModuleRef(dotted)
         if self.sources.in_package(dotted):
-            return Unknown("missing module", dotted)
+            return Unknown(SHADOWED_REASON if self.sources.shadowed(dotted) else "missing module", dotted)
         return External(dotted)
 
     def _import_member(self, source: str, name: str, *, star: bool = False) -> list[Target]:
@@ -236,6 +236,8 @@ class ValueEvaluator:
                 return []
         if not star and self.sources.has_module(f"{source}.{name}"):
             return [ModuleRef(f"{source}.{name}")]
+        if self.sources.shadowed(source):
+            return [Unknown(SHADOWED_REASON, f"{source}.{name}")]
         if self.sources.has_module(source) or self.sources.in_package(source):
             return [Unknown("missing name", f"{source}.{name}")]
         return [External(f"{source}.{name}")]

@@ -776,7 +776,7 @@ def base_routes(
     the fact store of ``repo_root``. None when the base cannot be read or analyzed."""
     from stack_intel import fact_store, router_graph
 
-    package_dir = posixpath.normpath(posixpath.join(backend.root, *backend.package.split(".")))
+    package_dir = posixpath.normpath(backend.source_dir)
     listed = git_history.tree_files(repo_root, base, [package_dir])
     if not listed:
         return None

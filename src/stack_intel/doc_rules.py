@@ -197,9 +197,8 @@ class DocRefsConfig:
             candidates.append(PathRoot(_directory_prefix(backend.root), "backend-rel"))
         if frontend is not None:
             candidates.append(PathRoot(_directory_prefix(frontend.root), "frontend-rel"))
-        if backend is not None:
-            package = posixpath.join(backend.root, backend.package.replace(".", "/"))
-            candidates.append(PathRoot(_directory_prefix(package), "pkg-rel"))
+        if backend is not None and backend.package is not None:
+            candidates.append(PathRoot(_directory_prefix(backend.source_dir), "pkg-rel"))
         roots = tuple(root for index, root in enumerate(candidates) if root.prefix and root not in candidates[:index])
         text = ""
         if docs is not None:

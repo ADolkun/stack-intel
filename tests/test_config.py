@@ -200,8 +200,8 @@ def test_a_bad_capture_table_is_named(table: str, expected: str) -> None:
 
 
 def test_missing_required_keys_are_named() -> None:
-    assert error_of(MINIMAL_CONFIG.replace('package = "service_backend"\n', "")) == (
-        "cfg.toml: missing required key 'package' in [backend]"
+    assert error_of(MINIMAL_CONFIG.replace('app = "service_backend.main:app"\n', "")) == (
+        "cfg.toml: missing required key 'app' in [backend]"
     )
     assert error_of(MINIMAL_CONFIG + "\n[[frontend.clients]]\nname = 'fetch'\n") == (
         "cfg.toml: missing required key 'kind' in [[frontend.clients]] #1"

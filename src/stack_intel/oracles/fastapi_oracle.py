@@ -3,11 +3,11 @@
 
 Run modes:
 
-    fastapi_oracle.py --import-root DIR --app module:attr [--repo-root R] [--package P]
+    fastapi_oracle.py --import-root DIR --app module:attr [--repo-root R] [--package P | --flat]
                       [--env-file F] [--set K=V ...] --out OUT.json
     fastapi_oracle.py --import-root DIR --app module:attr --repo-root R
                       --capture REQUEST.json [--env-file F] [--set K=V ...] --out OUT.json
-    fastapi_oracle.py --import-root DIR --app module:attr --package P --routes-only
+    fastapi_oracle.py --import-root DIR --app module:attr [--package P] --routes-only
                       [--repo-root R] [--env-file F] [--set K=V ...] --out OUT.json
     fastapi_oracle.py --cases DIR [--repo-root R] --out OUT.json
     fastapi_oracle.py --compare RUNTIME.json DI.json
@@ -27,9 +27,10 @@ sub-applications, skipping FastAPI's own docs routes; from FastAPI 0.137, where
 - ``method``, ``path``, ``kind`` (``http``/``websocket``), ``handler``,
   ``handler_id`` (``module:qualname``), ``file`` (repo-relative POSIX when
   ``--repo-root`` is given) and ``line`` (the ``def`` line, not a decorator);
-- ``library`` (with ``--package``, the backend package's name): where installed
-  code defines the handler (``dist``, ``file`` relative to the distribution,
-  ``line``), null for a handler of the package;
+- ``library`` (with ``--package``, the backend package's name, or ``--flat``, a
+  backend of every module in ``DIR`` itself): where installed code defines the
+  handler (``dist``, ``file`` relative to the distribution, ``line``), null for a
+  handler of the backend;
 - ``route_deps``: the route-level dependencies (the first
   ``len(route.dependencies)`` of ``route.dependant.dependencies``) in FastAPI's
   order, each with ``via``: ``app``, ``router`` or ``route decorator``;
@@ -566,12 +567,14 @@ def _normalized(dist: str) -> str:
 
 
 class _Installed:
-    """Which installed distribution defines a callable, and the versions of those named."""
+    """Which installed distribution defines a callable, and the versions of those named. The backend is
+    ``package``, or with None every module the import loaded from ``import_root`` itself."""
 
-    def __init__(self, package: str) -> None:
+    def __init__(self, package: str | None, import_root: Path) -> None:
         import importlib.metadata
 
         self.package = package
+        self.import_root = import_root.resolve()
         self.metadata = importlib.metadata
         self.owners = importlib.metadata.packages_distributions()
         roots = {Path(entry).resolve() for entry in sys.path if entry and Path(entry).is_dir()}
@@ -585,7 +588,15 @@ class _Installed:
         return self.records[name]
 
     def in_package(self, callable_id: str) -> bool:
-        return callable_id.split(":", 1)[0].split(".")[0] == self.package
+        module = callable_id.split(":", 1)[0]
+        if self.package is not None:
+            return module.split(".")[0] == self.package
+        file = getattr(sys.modules.get(module), "__file__", None)
+        return file is not None and self._root(Path(file).resolve()) == self.import_root
+
+    def _root(self, path: Path) -> Path | None:
+        """The deepest ``sys.path`` directory ``path`` is under (an environment inside the import root's)."""
+        return next((root for root in self.roots if path.is_relative_to(root)), None)
 
     def location(self, call, *, folded: bool = False) -> dict:
         """``folded``: a closure is located at the function that made it, as its id names that function."""
@@ -593,15 +604,13 @@ class _Installed:
         if file is None or line is None:
             raise _NotCapturable(f"{callable_id(call)} has no source file")
         path = Path(file).resolve()
-        for root in self.roots:
-            if path.is_relative_to(root):
-                rel = path.relative_to(root)
-                break
-        else:
+        root = self._root(path)
+        if root is None:
             raise _NotCapturable(f"{file} is not on the import path")
+        rel = path.relative_to(root)
         top = rel.parts[0].removesuffix(".py")
         owners = self.owners.get(top)
-        if top == self.package:
+        if (top == self.package) if self.package is not None else (root == self.import_root):
             raise _NotCapturable(f"{callable_id(call)} is defined in the backend package, not in installed code")
         if not owners:
             raise _NotCapturable(f"{rel.as_posix()} ({callable_id(call)}) is not in an installed distribution")
@@ -1225,6 +1234,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--cases", type=Path)
     parser.add_argument("--repo-root", type=Path)
     parser.add_argument("--package")
+    parser.add_argument("--flat", action="store_true")
     parser.add_argument("--env-file", type=Path)
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     parser.add_argument("--out", type=Path)
@@ -1232,14 +1242,16 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--routes-only", action="store_true")
     parser.add_argument("--compare", nargs=2, type=Path, metavar=("RUNTIME", "DI"))
     args = parser.parse_args(argv)
+    if args.flat and args.package is not None:
+        parser.error("--flat and --package are mutually exclusive")
     if args.compare is None and args.out is None:
         parser.error("--out is required unless --compare is given")
     if args.compare is None and args.cases is None and (args.import_root is None or args.app is None):
         parser.error("give --cases DIR, or --import-root DIR with --app module:attr")
     if args.capture is not None and (args.cases is not None or args.repo_root is None):
         parser.error("--capture needs --import-root, --app and --repo-root, and no --cases")
-    if args.routes_only and (args.capture is not None or args.cases is not None or args.package is None):
-        parser.error("--routes-only needs --import-root, --app and --package, and no --capture or --cases")
+    if args.routes_only and (args.capture is not None or args.cases is not None):
+        parser.error("--routes-only needs --import-root and --app, and no --capture or --cases")
     return args
 
 
@@ -1272,7 +1284,7 @@ def main(argv: list[str] | None = None) -> int:
         sites.install()
         sys.path.insert(0, str(args.import_root.resolve()))
         load_app(args.app)
-        result = capture_library(request, sites, _Installed(request["package"]))
+        result = capture_library(request, sites, _Installed(request["package"], args.import_root))
     elif args.cases is not None:
         root = args.cases.resolve()
         sys.path.insert(0, str(root))
@@ -1282,14 +1294,19 @@ def main(argv: list[str] | None = None) -> int:
         sys.path.insert(0, str(args.import_root.resolve()))
         app = load_app(args.app)
         read = reads.stop()
-        installed = _Installed(args.package)
+        installed = _Installed(args.package, args.import_root)
         result = {"app": args.app, **walk_app(app, repo_root, installed, dependencies=False)}
         result["versions"] = installed.versions
         result["reads"] = read
     else:
         sys.path.insert(0, str(args.import_root.resolve()))
         app = load_app(args.app)
-        result = {"app": args.app, **walk_app(app, repo_root, _Installed(args.package) if args.package else None)}
+        result = {
+            "app": args.app,
+            **walk_app(
+                app, repo_root, _Installed(args.package, args.import_root) if args.package or args.flat else None
+            ),
+        }
     import fastapi
 
     # The include model the analysis must use to compare with this run.

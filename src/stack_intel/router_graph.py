@@ -75,7 +75,7 @@ from stack_intel.code_paths import PARSE_ERRORS
 from stack_intel.dependency_resolver import DependencyResolver
 from stack_intel.library_view import LibraryRoute, LibraryView
 from stack_intel.problems import Problem, declared_python_version, diagnostic, limitation, partition
-from stack_intel.py_sources import AttributeRead, ImportRun, PySources, may_import_lazily
+from stack_intel.py_sources import SHADOWED_REASON, AttributeRead, ImportRun, PySources, may_import_lazily
 from stack_intel.py_values import LocalFound, LocalLookup, ValueEvaluator, lambda_qualname, opaque_decorator
 from stack_intel.router_bases import ModuleAnalysis
 from stack_intel.router_facts import ModuleSummary
@@ -1475,6 +1475,8 @@ class _Builder:
             return self._targets(self.ev.resolve_name(module, name, None))
         if self.sources.has_module(f"{module}.{name}"):
             return [("module", f"{module}.{name}")]
+        if self.sources.shadowed(module):
+            return [("unresolved", f"{module}.{name} is in {SHADOWED_REASON}")]
         if self.sources.in_package(module):
             return [("unresolved", f"{module}.{name} is not defined")]
         return [("external", f"{module}.{name}")]
@@ -3622,7 +3624,7 @@ class BackendBuilder:
     def __init__(
         self,
         import_root: Path,
-        package: str,
+        package: str | None,
         app: str,
         repo_root: Path,
         *,
@@ -3757,7 +3759,7 @@ class BackendBuilder:
 
 def build_backend_model(
     import_root: Path,
-    package: str,
+    package: str | None,
     app: str,
     repo_root: Path,
     *,
@@ -3771,7 +3773,8 @@ def build_backend_model(
     store: fact_store.FactStore | None = None,
 ) -> BackendModel:
     """The router graph and live routes of ``app`` (``"pkg.main:app"``) in
-    ``<import_root>/<package>``; file paths are relative to ``repo_root``.
+    ``<import_root>/<package>``, or with no package in ``import_root`` (``PySources``); file paths are
+    relative to ``repo_root``.
     ``include_model`` defaults to the one ``<repo_root>/<lock>`` gives;
     ``library`` is the library capture file to apply, or a ``LibraryView``; ``visible``
     limits the files read (``PySources.load``); ``store`` keeps per-module facts

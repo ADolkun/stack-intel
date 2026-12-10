@@ -1,0 +1,354 @@
+"""A ``[backend]`` without ``package``: ``main.py`` beside ``routers/``, run as ``uvicorn main:app``.
+
+Every top-level module and regular package under the root is the backend. A top-level directory
+without ``__init__.py`` is imported only when no installed package has its name, which the analysis
+cannot see, so what it holds ends in an ``unresolved`` limitation and never in a route.
+"""
+
+from __future__ import annotations
+
+import ast
+import dataclasses
+import json
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+from fixture_repo import git_init, hermetic_git
+
+from stack_intel import analysis_runtime, cli, include_model, runner, runtime_check, tool_answers
+from stack_intel import server as mcp_server
+from stack_intel.backend_model import Unknown
+from stack_intel.config import ConfigError, ConfigFile, load_config
+from stack_intel.py_sources import SHADOWED_REASON, PySources, flat_tops
+from stack_intel.router_graph import build_backend_model
+
+CONFIG = """\
+[backend]
+root = "."
+app = "main:app"
+
+[docs]
+scope = ["docs/**/*.md"]
+"""
+
+MAIN = """\
+from fastapi import Depends, FastAPI
+
+from dependencies import get_token
+from routers import items
+
+app = FastAPI()
+app.include_router(items.router, prefix="/items", dependencies=[Depends(get_token)])
+
+
+@app.get("/health")
+def health():
+    return {}
+"""
+
+ITEMS = """\
+from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.get("/{item_id}")
+def read_item(item_id: str):
+    return item_id
+"""
+
+FILES = {
+    "main.py": MAIN,
+    "dependencies.py": "def get_token():\n    return 'token'\n",
+    "routers/__init__.py": "",
+    "routers/items.py": ITEMS,
+    # A test app and a script app beside the configured one: neither is the app uvicorn serves.
+    "tests/__init__.py": "",
+    "tests/test_main.py": "from fastapi import FastAPI\n\nother = FastAPI()\n\n\n@other.get('/test-only')\ndef t():\n    return 1\n",
+    "scripts/mock_server.py": "from fastapi import FastAPI\n\nmock = FastAPI()\n\n\n@mock.get('/mock')\ndef m():\n    return 1\n",
+}
+
+COPY = include_model.for_version("0.135.2", source=None)
+
+
+def write(root: Path, files: dict[str, str]) -> Path:
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text), encoding="utf-8")
+    return root
+
+
+def model(root: Path, files: dict[str, str]):
+    write(root, files)
+    return build_backend_model(root, None, "main:app", root, include_model=COPY)
+
+
+def routes(built) -> list[tuple[str, str, str, str]]:
+    return [(r.method, r.path, r.handler_id, r.file) for r in built.routes]
+
+
+def unresolved(built) -> list[tuple[str, str]]:
+    return [(p.kind, p.message) for p in built.limitations if p.kind.startswith("unresolved")]
+
+
+# ── The model ─────────────────────────────────────────────────────────────
+
+
+def test_the_app_beside_its_routers_is_analyzed_with_include_prefixes_and_dependencies(tmp_path: Path) -> None:
+    built = model(tmp_path, FILES)
+    assert routes(built) == [
+        ("GET", "/items/{item_id}", "routers.items:read_item", "routers/items.py"),
+        ("GET", "/health", "main:health", "main.py"),
+    ]
+    guards = [
+        ast.unparse(loc.node)
+        for layer in built.routes[0].layers
+        if not isinstance(layer.dependencies, Unknown)
+        for loc in layer.dependencies
+    ]
+    assert guards == ["Depends(get_token)"]
+    assert unresolved(built) == []
+
+
+def test_only_the_configured_app_serves_routes(tmp_path: Path) -> None:
+    built = model(tmp_path, FILES)
+    served = {path for _, path, _, _ in routes(built)}
+    assert "/test-only" not in served and "/mock" not in served
+    assert [r.path for r in built.unmounted_routes] == ["/test-only"]
+    # scripts/ has no __init__.py: nothing in it is loaded.
+    assert "scripts.mock_server" not in built.sources.modules
+    assert sorted(built.sources.modules) == [
+        "dependencies",
+        "main",
+        "routers",
+        "routers.items",
+        "tests",
+        "tests.test_main",
+    ]
+
+
+def test_routers_without_init_end_unresolved_and_give_no_route(tmp_path: Path) -> None:
+    files = {rel: text for rel, text in FILES.items() if rel != "routers/__init__.py"}
+    built = model(tmp_path, files)
+    assert routes(built) == [("GET", "/health", "main:health", "main.py")]
+    ((kind, message),) = unresolved(built)
+    assert kind == "unresolved_include"
+    assert f"routers.items is in {SHADOWED_REASON}" in message or f"routers.items ({SHADOWED_REASON})" in message
+    assert "routers.items" not in built.sources.modules
+
+
+@pytest.mark.parametrize("name", ["fastapi_users", "httpx", "routers"])
+def test_a_namespace_directory_named_like_an_installed_package_never_gives_a_route(tmp_path: Path, name: str) -> None:
+    """``import <name>.items`` loads an installed ``<name>`` when there is one, whatever the directory holds."""
+    built = model(
+        tmp_path,
+        {
+            "main.py": f"from fastapi import FastAPI\nfrom {name} import items\n\napp = FastAPI()\n"
+            "app.include_router(items.router)\n",
+            f"{name}/items.py": ITEMS,
+        },
+    )
+    assert routes(built) == []
+    assert [kind for kind, _ in unresolved(built)] == ["unresolved_include"]
+    assert built.sources.in_package(f"{name}.items") and built.sources.shadowed(f"{name}.items")
+
+
+def test_a_module_named_like_the_standard_library_is_not_the_backend(tmp_path: Path) -> None:
+    """The interpreter has usually imported ``queue`` before the app, so ``from queue import router`` is not this file."""
+    built = model(
+        tmp_path,
+        {
+            "main.py": "from fastapi import FastAPI\nfrom queue import router\n\napp = FastAPI()\napp.include_router(router)\n",
+            "queue.py": ITEMS,
+        },
+    )
+    assert routes(built) == []
+    assert [kind for kind, _ in unresolved(built)] == ["unresolved_include"]
+    assert "queue" not in built.sources.modules and not built.sources.in_package("queue")
+
+
+def test_a_relative_import_from_a_top_level_module_climbs_above_the_package(tmp_path: Path) -> None:
+    built = model(
+        tmp_path,
+        {
+            "main.py": "from fastapi import FastAPI\nfrom . import items\n\napp = FastAPI()\napp.include_router(items.router)\n",
+            "items.py": ITEMS,
+        },
+    )
+    assert routes(built) == []
+    assert [kind for kind, _ in unresolved(built)] == ["unresolved_include"]
+
+
+def test_a_package_wins_over_a_module_of_the_same_name(tmp_path: Path) -> None:
+    built = model(
+        tmp_path,
+        {
+            "main.py": "from fastapi import FastAPI\nfrom routers import router\n\napp = FastAPI()\n"
+            "app.include_router(router)\n",
+            "routers.py": "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get('/module')\ndef m():\n    return 1\n",
+            "routers/__init__.py": ITEMS,
+        },
+    )
+    assert routes(built) == [("GET", "/{item_id}", "routers:read_item", "routers/__init__.py")]
+
+
+# ── PySources ─────────────────────────────────────────────────────────────
+
+
+def test_flat_tops_sorts_the_top_level_names() -> None:
+    tops = flat_tops(
+        [
+            ("main.py",),
+            ("routers", "__init__.py"),
+            ("routers", "items.py"),
+            ("api", "v1", "users.py"),
+            ("json.py",),
+            ("my-scripts", "x.py"),
+            ("both.py",),
+            ("both", "__init__.py"),
+        ]
+    )
+    assert tops.modules == {"main", "both"}
+    assert tops.packages == {"routers", "both"}
+    assert tops.namespaces == {"api"}
+    assert tops.loads(("main.py",)) and tops.loads(("routers", "items.py"))
+    assert not tops.loads(("both.py",)) and tops.loads(("both", "__init__.py"))
+    assert not tops.loads(("api", "v1", "users.py")) and not tops.loads(("json.py",))
+
+
+def test_in_package_with_a_package_is_unchanged(tmp_path: Path) -> None:
+    write(tmp_path, {"pkg/__init__.py": "", "pkg/main.py": "", "other.py": ""})
+    sources = PySources(tmp_path, "pkg", tmp_path).load()
+    assert sources.in_package("pkg") and sources.in_package("pkg.anything")
+    assert not sources.in_package("other") and not sources.in_package("pkgx")
+    assert not sources.shadowed("pkg.main") and not sources.shadowed("other")
+    assert sorted(sources.modules) == ["pkg", "pkg.main"]
+
+
+def test_in_package_without_a_package_names_what_the_import_root_holds(tmp_path: Path) -> None:
+    write(tmp_path, {"main.py": "", "routers/__init__.py": "", "api/v1/users.py": "", "docs/conf.txt": ""})
+    sources = PySources(tmp_path, None, tmp_path).load()
+    assert sorted(sources.modules) == ["main", "routers"]
+    assert sources.in_package("main") and sources.in_package("routers.missing") and sources.in_package("api.v1")
+    assert not sources.in_package("fastapi") and not sources.in_package("docs")
+    assert sources.shadowed("api.v1.users") and not sources.shadowed("routers")
+
+
+# ── The config ────────────────────────────────────────────────────────────
+
+
+def test_package_is_optional_and_source_dir_follows_it(tmp_path: Path) -> None:
+    write(tmp_path, {".stack-intel/config.toml": CONFIG})
+    backend = load_config(tmp_path).require_backend()
+    assert (backend.package, backend.source_dir) == (None, ".")
+    packaged = dataclasses.replace(backend, root="backend", package="app.core")
+    assert packaged.source_dir == "backend/app/core"
+
+
+def test_an_empty_package_is_still_refused(tmp_path: Path) -> None:
+    write(tmp_path, {".stack-intel/config.toml": CONFIG.replace('app = "main:app"', 'package = ""\napp = "main:app"')})
+    with pytest.raises(ConfigError, match="package"):
+        load_config(tmp_path)
+
+
+# ── The commands ──────────────────────────────────────────────────────────
+
+DOC = "# API\n\n`GET /items/{item_id}` is served by `read_item` in `routers/items.py`.\n"
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    write(root, {".stack-intel/config.toml": CONFIG, "docs/api.md": DOC, **FILES})
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    return root
+
+
+def test_config_check_accepts_a_flat_backend(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["config-check", "--repo-root", str(repo)]) == 0
+    assert "Error" not in capsys.readouterr().err
+
+
+def test_dump_di_lists_the_include_dependency(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["dump", "di", "--repo-root", str(repo), "--json"]) == 0
+    di = json.loads(capsys.readouterr().out)
+    by_path = {route["path"]: route for route in di["routes"]}
+    assert set(by_path) == {"/items/{item_id}", "/health"}
+    assert "dependencies:get_token" in json.dumps(by_path["/items/{item_id}"])
+
+
+def test_summary_counts_the_flat_backend(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    cli.main(["summary", "--repo-root", str(repo)])
+    out = capsys.readouterr().out
+    assert "| Backend files scanned | 6 |" in out
+
+
+def test_doc_impact_reports_a_renamed_handler(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (repo / "routers/items.py").write_text(ITEMS.replace("read_item", "get_item"), encoding="utf-8")
+    capsys.readouterr()
+    cli.main(["doc-impact", "--repo-root", str(repo)])
+    out = capsys.readouterr().out
+    assert out.splitlines() == [
+        "docs/api.md:3: changed: GET /items/{item_id} (signature changed in routers/items.py:7)",
+        "docs/api.md:3: changed: `read_item` (read_item was removed from routers/items.py)",
+    ]
+
+
+def test_di_deps_and_route_match_answer_for_a_flat_backend(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+) -> None:
+    config = CONFIG.replace(
+        "[docs]",
+        '[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n\n'
+        '[[frontend.clients]]\nkind = "global"\nname = "fetch"\nurl_arg = 0\n\n[docs]',
+    )
+    write(
+        repo,
+        {
+            ".stack-intel/config.toml": config,
+            "web/tsconfig.json": "{}\n",
+            "web/items.ts": "export const item = (id: string) => fetch(`/items/${id}`);\n",
+        },
+    )
+    toolchain = dataclasses.replace(typescript_toolchain, repo_root=repo)
+    runtime = analysis_runtime.AnalysisRuntime(
+        repo, ConfigFile.locate(repo), [], clock=lambda: 10**19, find_toolchain=lambda _root: toolchain
+    )
+    monkeypatch.setattr(tool_answers, "runtime", runtime)
+    deps = json.loads(mcp_server.di_deps(handler="read_item", output_format="json"))
+    assert "dependencies:get_token" in json.dumps(deps)
+    matched = json.loads(mcp_server.route_match(path="/items/{item_id}", output_format="json"))
+    assert [(m["backend"]["file"], m["backend"]["handler"], m["frontend"]["file"]) for m in matched["matches"]] == [
+        ("routers/items.py", "read_item", "web/items.ts")
+    ]
+
+
+# ── The running app ───────────────────────────────────────────────────────
+
+
+def test_the_oracle_is_started_with_flat_for_a_backend_without_package(tmp_path: Path) -> None:
+    write(tmp_path, {".stack-intel/config.toml": CONFIG})
+    backend = load_config(tmp_path).require_backend()
+    arguments = runtime_check.oracle_arguments(tmp_path, backend, [], None)
+    assert "--flat" in arguments and "--package" not in arguments
+    packaged = runtime_check.oracle_arguments(tmp_path, dataclasses.replace(backend, package="app"), [], None)
+    assert "--flat" not in packaged and packaged[packaged.index("--package") + 1] == "app"
+
+
+@pytest.mark.parametrize("mode", [["--flat"], ["--routes-only"]])
+def test_the_oracle_counts_every_module_of_the_import_root_as_the_backend(tmp_path: Path, mode: list[str]) -> None:
+    pytest.importorskip("fastapi")
+    root = write(tmp_path / "repo", {rel: text for rel, text in FILES.items() if not rel.startswith("tests/")})
+    arguments = ["--import-root", str(root), "--repo-root", str(root), "--app", "main:app", *mode]
+    result = runner.run_oracle(Path(sys.executable), arguments, {})
+    assert [(r["path"], r["library"]) for r in result["routes"]] == [("/items/{item_id}", None), ("/health", None)]

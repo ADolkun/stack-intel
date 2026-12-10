@@ -1,7 +1,8 @@
 """Backend Python sources: walk, read, decode and parse one package, name its
 modules, resolve imports, and record which module-level bindings reach a use.
 
-``PySources`` loads ``<import_root>/<package>/**/*.py``. Each step has its own
+``PySources`` loads ``<import_root>/<package>/**/*.py``, or with no package every
+top-level module and regular package under ``import_root`` (``flat_tops``). Each step has its own
 diagnostic (``list directory``, ``stat file``, ``read file``, ``decode file``,
 ``parse file``), and any other per-file exception becomes ``analysis_failed``
 at step ``analyze module``, so one bad file never hides the others and never
@@ -25,8 +26,9 @@ import ast
 import bisect
 import functools
 import re
+import sys
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -287,6 +289,66 @@ def resolve_relative(module: str, is_package: bool, level: int, target: str | No
     if target:
         base = [*base, target]
     return ".".join(base)
+
+
+# Python looks a top-level name up in sys.modules first, where the interpreter and the server have
+# already put much of the standard library, and a frozen or built-in module wins over any file.
+_STDLIB_NAMES = frozenset(sys.stdlib_module_names) | frozenset(sys.builtin_module_names)
+
+SHADOWED_REASON = (
+    "a top-level directory without __init__.py, which Python imports only when no installed package "
+    "has that name; add an __init__.py to it"
+)
+
+
+@dataclass(frozen=True)
+class FlatTops:
+    """The top-level names of a backend with no package, from the Python files under its import root.
+
+    ``modules`` (``x.py``) and ``packages`` (``x/__init__.py``; a package wins over a module of the same
+    name) are what ``import x`` loads from the import root, which a server puts first on ``sys.path``.
+    ``namespaces`` are directories holding Python files but no ``__init__.py``: Python makes one a
+    namespace package only when no entry of ``sys.path`` has a regular module or package of that name,
+    which depends on the environment, so nothing under one is analyzed. A standard library name is
+    none of them: the interpreter has usually imported it already.
+    """
+
+    modules: frozenset[str]
+    packages: frozenset[str]
+    namespaces: frozenset[str]
+
+    def loads(self, parts: tuple[str, ...]) -> bool:
+        """Whether the file at ``parts`` under the import root is a module of the backend."""
+        if len(parts) == 1:
+            stem = parts[0].removesuffix(".py")
+            return stem in self.modules and stem not in self.packages
+        return parts[0] in self.packages
+
+    def holds(self, top: str) -> bool:
+        return top in self.modules or top in self.packages or top in self.namespaces
+
+
+def flat_tops(paths: Iterable[tuple[str, ...]]) -> FlatTops:
+    """``FlatTops`` of the Python files at ``paths``, each the parts of its path under the import root."""
+    modules: set[str] = set()
+    packages: set[str] = set()
+    directories: set[str] = set()
+    for parts in paths:
+        if len(parts) == 1:
+            modules.add(parts[0].removesuffix(".py"))
+        elif parts[1:] == ("__init__.py",):
+            packages.add(parts[0])
+        else:
+            directories.add(parts[0])
+
+    def first_party(names: set[str]) -> frozenset[str]:
+        return frozenset(name for name in names if name.isidentifier() and name not in _STDLIB_NAMES)
+
+    return FlatTops(
+        modules=first_party(modules),
+        packages=first_party(packages),
+        namespaces=first_party(directories - modules - packages),
+    )
 
 
 @functools.lru_cache(maxsize=1024)
@@ -1444,7 +1506,8 @@ class _CacheEntry:
 
 
 class PySources:
-    """Every module of one backend package, loaded with per-step diagnostics.
+    """Every module of one backend package, or with ``package`` None of every top-level module and
+    regular package under ``import_root`` (``FlatTops``), loaded with per-step diagnostics.
 
     ``load()`` may run again after files change: modules whose stamp (and, for
     racy stamps, content) is unchanged are reused, so a one-file edit re-parses
@@ -1454,7 +1517,7 @@ class PySources:
     def __init__(
         self,
         import_root: Path,
-        package: str,
+        package: str | None,
         repo_root: Path,
         *,
         clock: Callable[[], int] = time.time_ns,
@@ -1473,6 +1536,7 @@ class PySources:
         self._changed_elsewhere: dict[tuple[str, str], bool] = {}
         self._escaped_elsewhere: dict[tuple[str, str], bool] = {}
         self._shared: SharedModules | None = None
+        self._tops: FlatTops | None = None
 
     @property
     def files_scanned(self) -> int:
@@ -1485,10 +1549,14 @@ class PySources:
         this load reads become modules."""
         problems: list[Problem] = []
         self._shared = shared
-        root = self.import_root.joinpath(*self.package.split("."))
+        root = self.import_root.joinpath(*self.package.split(".")) if self.package is not None else self.import_root
         files = code_paths.iter_source_files(
             root, code_paths.PY_SUFFIXES, self.repo_root, problems, stage=STAGE, visible=visible
         )
+        if self.package is None:
+            under = {file: file.path.relative_to(self.import_root).parts for file in files}
+            self._tops = tops = flat_tops(under.values())
+            files = [file for file in files if tops.loads(under[file])]
         modules: dict[str, PyModule] = {}
         cache: dict[str, _CacheEntry] = {}
         changed: set[str] = set()
@@ -1601,8 +1669,15 @@ class PySources:
         return name in self._known
 
     def in_package(self, dotted: str) -> bool:
-        """True when ``dotted`` names the analyzed package or something inside it."""
+        """True when ``dotted`` names the analyzed package or something inside it; with no package,
+        when its first part is a top-level name under the import root (``FlatTops``)."""
+        if self.package is None:
+            return self._tops is not None and self._tops.holds(dotted.partition(".")[0])
         return dotted == self.package or dotted.startswith(self.package + ".")
+
+    def shadowed(self, dotted: str) -> bool:
+        """True when ``dotted`` is in a top-level directory without ``__init__.py`` (``FlatTops.namespaces``)."""
+        return self._tops is not None and dotted.partition(".")[0] in self._tops.namespaces
 
     def resolve_import(self, module: str, level: int, target: str | None) -> str | None:
         """Absolute module that ``from <level dots><target> import ...`` in ``module`` reads."""

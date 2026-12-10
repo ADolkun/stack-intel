@@ -124,11 +124,26 @@ Optional ([Partial configs](#partial-configs)); without it there is no DI, route
 | Key | Required | Meaning |
 | --- | --- | --- |
 | `root` | yes | The import root: the directory holding the package. `.` when the package sits at the repository root. |
-| `package` | yes | The Python package to analyze, without importing it. |
+| `package` | no | The Python package to analyze, without importing it. Without it, the backend is every top-level module (`main.py`) and regular package (a directory with `__init__.py`) under `root`, the layout run as `uvicorn main:app` from `root` ([flat backend](#a-flat-backend)). |
 | `app` | yes | The FastAPI app as `module:attribute`, or `module:factory()` for an app factory. A factory validates but is not analysed yet: it is reported as `unresolved_app`, and `runtime-check` can still import it. The analysis does follow a factory the code calls at import, so bind its app at module level (`app = create_app()`) and point `app` at that name, or use `source = "capture"` with `lock`. With `source = "capture"` the app is imported instead of read. |
 | `source` | no | Where the routes come from: `static` (default) reads them from the source, `capture` from the route table `stack-intel capture` records by importing the app (see [Captured route table](#captured-route-table)). Needs `[backend.capture]`. |
 | `lock` | no | A `uv.lock` (or any file in that format) whose locked `fastapi` version picks the [include model](analysis.md#how-the-backend-analysis-works). Without it the model is `unknown`. `stack-intel capture` needs it, to check the installed versions against it, so a config with `[backend.capture]` or `source = "capture"` sets it. |
 | `python_version_file` | no | A `.python-version` file. `config-check` fails when it is missing. Backend analysis is refused (`runtime_incompatible`) on an interpreter older than the version it names. Its first line that is not a comment counts, in any form uv or pyenv writes (`3.15`, `3.15.2`, `3.15t`, `3.15+freethreaded`, `cpython@3.15`, `cpython-3.15`, `python3.15`, with or without a UTF-8 BOM); only the major and minor version matter. A missing or unparseable file leaves the floor at the tool's own 3.14, and one that exists but cannot be read (a symlink to a FIFO, a device or a file outside the repository, say) does too, with the reason in `status` (`runtime.python_version_file`). |
+
+### A flat backend
+
+```toml
+[backend]
+root = "."                             # main.py, dependencies.py and routers/__init__.py sit here
+app = "main:app"
+```
+
+Python finds a top-level module or regular package in `root` before anything installed, since the server puts `root` first on `sys.path`. Two kinds of name are not the backend:
+
+- A directory without `__init__.py`: Python makes it a namespace package only when no installed package has its name, which the analysis cannot see. Nothing in it is analyzed, and an include of a router from it is an `unresolved_include` limitation whose message says to add `__init__.py` to the directory. It never gives a route.
+- A module or package named like one of the standard library (`queue.py`): the interpreter has usually imported that module before the app, so an import of it is read as the standard library's.
+
+A relative import in a top-level module (`from . import items` in `main.py`) climbs above any package, as it does in Python, and is unresolved.
 
 ## `[backend.capture]`
 
