@@ -3,6 +3,9 @@ analysis cannot see (an unresolved include, an opaque mount) could serve its pat
 
 from __future__ import annotations
 
+import io
+import json
+import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -12,7 +15,9 @@ from doc_config import doc_config
 from test_doc_refs import BASE_FILES, PAGES, ROUTES, SYMBOLS, UNMOUNTED, make_repo
 from test_doc_resolvers import _context, _route
 
-from stack_intel import app_routes
+from stack_intel import app_routes, doc_check
+from stack_intel.analysis_runtime import AnalysisRuntime
+from stack_intel.config import ConfigFile
 from stack_intel.doc_generate import Sources, generate
 from stack_intel.doc_refs import DocIndex, Reference
 from stack_intel.doc_regions import Region, Unavailable
@@ -368,8 +373,98 @@ def test_a_router_that_is_not_mounted_is_not_checked_under_a_covering_gap(tmp_pa
     assert verdict(tmp_path, "GET /legacy/thing").status == "unmounted"
     not_checked(verdict(tmp_path / "under", "GET /legacy/thing", gap(prefix="/legacy")), "unresolved_include")
     not_checked(verdict(tmp_path / "all", "GET /legacy/thing", gap("opaque_router_call")))
-    assert verdict(tmp_path / "elsewhere", "GET /legacy/thing", gap(prefix="/billing")).status == "unmounted"
-    assert verdict(tmp_path / "kept", "GET /legacy/thing", gap("mount_shadows_route")).status == "unmounted"
+    # Mounted by the include under /billing, the router's route is /billing/legacy/thing, which the mention
+    # names the end of.
+    elsewhere = verdict(tmp_path / "elsewhere", "GET /legacy/thing", gap(prefix="/billing"))
+    not_checked(elsewhere, "unresolved_include")
+    kept = verdict(tmp_path / "kept", "GET /legacy/thing", gap("mount_shadows_route"))
+    assert kept.status == "unmounted"
+
+
+def test_an_unmounted_mention_whose_root_a_served_route_holds_stays_failing_under_a_gap_elsewhere(
+    tmp_path: Path,
+) -> None:
+    routes = [*ROUTES, *LEGACY_ROOT]
+    found = verdict(tmp_path, "GET /legacy/thing", gap(prefix="/billing"), routes=routes)
+    assert found.status == "unmounted"
+
+
+PLUGIN_APP = (
+    "from fastapi import FastAPI\n\nfrom plugins import loaded, shop\n\napp = FastAPI()\n\n\n"
+    '@app.get("/ping")\ndef ping():\n    return {{}}\n\n\n{live}{include}\n'
+)
+UNRESOLVED = 'for plugin in loaded():\n    app.include_router(plugin.router, prefix="/plugins")'
+RESOLVED = 'app.include_router(shop.router, prefix="/plugins")'
+EXPORT = '@app.get("/orders/export")\ndef export():\n    return []\n\n\n'
+
+
+def plugin_report(tmp_path: Path, include: str, mention: str, live: str = "") -> dict[str, Any]:
+    files = {
+        "main.py": PLUGIN_APP.format(include=include, live=live),
+        "plugins/__init__.py": "def loaded():\n    return []\n",
+        "plugins/shop.py": (
+            'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/orders")\n'
+            'def orders():\n    return []\n\n\n@router.get("/orders/{order_id}")\ndef order(order_id: int):\n'
+            "    return {}\n"
+        ),
+        "README.md": f"# Shop\n\n`GET /ping` and `{mention}`.\n",
+        ".stack-intel/config.toml": '[backend]\nroot = "."\napp = "main:app"\n\n[docs]\nscope = ["README.md"]\n',
+    }
+    repo = tmp_path / "repo"
+    for rel, text in files.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text, encoding="utf-8")
+    for argv in (
+        ["git", "init", "-q"],
+        ["git", "add", "-A"],
+        [
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+    ):
+        subprocess.run(argv, cwd=repo, check=True, capture_output=True)
+    out = io.StringIO()
+    doc_check.check(AnalysisRuntime(repo, ConfigFile.locate(repo, None), []), out, io.StringIO(), as_json=True)
+    return json.loads(out.getvalue())
+
+
+@pytest.mark.parametrize(
+    ("include", "expected"), [(UNRESOLVED, "not_checked"), (RESOLVED, "suffix")], ids=["unresolved", "resolved"]
+)
+def test_a_prefix_less_mention_of_a_router_an_include_mounts_under_a_prefix_never_fails(
+    tmp_path: Path, include: str, expected: str
+) -> None:
+    report = plugin_report(tmp_path, include, "GET /orders")
+    assert report["findings"] == []
+    assert report["reference_counts"]["route"] == {"ok": 1, expected: 1}
+
+
+@pytest.mark.parametrize("mention", ["/orders", "GET /orders/*"], ids=["bare", "wildcard"])
+@pytest.mark.parametrize("include", [UNRESOLVED, RESOLVED], ids=["unresolved", "resolved"])
+def test_a_mention_that_starts_a_live_route_is_its_start_when_a_hidden_include_may_move_the_router(
+    tmp_path: Path, include: str, mention: str
+) -> None:
+    report = plugin_report(tmp_path, include, mention, live=EXPORT)
+    assert report["findings"] == []
+    assert report["reference_counts"]["route"] == {"ok": 1, "prefix": 1}
+
+
+def test_a_mention_with_a_method_whose_root_a_live_route_holds_stays_not_mounted(tmp_path: Path) -> None:
+    report = plugin_report(tmp_path, UNRESOLVED, "GET /orders", live=EXPORT)
+    assert [(f["text"], f["status"]) for f in report["findings"]] == [("GET /orders", "unmounted")]
+
+
+def test_a_bare_mention_of_a_router_nothing_may_mount_stays_not_mounted(tmp_path: Path) -> None:
+    report = plugin_report(tmp_path, "", "/orders", live=EXPORT)
+    assert [(f["text"], f["status"]) for f in report["findings"]] == [("/orders", "unmounted")]
 
 
 def test_a_router_that_is_not_mounted_stays_failing_under_a_static_files_mount(tmp_path: Path) -> None:
