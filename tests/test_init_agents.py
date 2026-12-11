@@ -56,6 +56,7 @@ def release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Release:
     hermetic_git(monkeypatch, tmp_path / "home")
     monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "cache"))
     monkeypatch.setattr(repo_init, "_interactive", lambda: False)
+    monkeypatch.setattr(repo_wiring, "PIECES", (repo_wiring.AgentsPiece(),))
     return Release(monkeypatch)
 
 
@@ -380,10 +381,10 @@ def test_an_import_in_either_claude_file_links_agents_md(
     ("holder", "files"),
     [
         (".claude/rules/stack-intel.md", {}),
-        ("backend/AGENTS.md", {}),
+        (".claude/rules/tools/stack-intel.md", {}),
         ("docs/agents.md", {"CLAUDE.md": "# Claude\n\n@docs/agents.md\n"}),
     ],
-    ids=["rule", "nested-agents-md", "imported"],
+    ids=["rule", "nested-rule", "imported"],
 )
 def test_a_block_claude_code_already_loads_gets_no_new_copy(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], holder: str, files: dict[str, str]
@@ -394,3 +395,21 @@ def test_a_block_claude_code_already_loads_gets_no_new_copy(
     assert block_in(repo, holder)
     assert not (repo / "AGENTS.md").exists() or holder == "AGENTS.md"
     assert {rel: read(repo, rel) for rel in files} == before
+
+
+@pytest.mark.parametrize(
+    ("holder", "head"),
+    [
+        ("backend/AGENTS.md", ""),
+        ("backend/CLAUDE.md", ""),
+        (".claude/rules/stack-intel.md", '---\npaths: ["backend/**"]\n---\n'),
+    ],
+    ids=["nested-agents-md", "nested-claude-md", "rule-with-paths"],
+)
+def test_a_block_only_a_subtree_loads_does_not_serve_a_session_at_the_root(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], holder: str, head: str
+) -> None:
+    repo = repo_with(tmp_path, {holder: f"{head}# Stack\n\n{BEGIN}\n{END}\n"})
+    set_up_twice(repo, capsys)
+    assert block_in(repo, "AGENTS.md")
+    assert block_in(repo, holder)

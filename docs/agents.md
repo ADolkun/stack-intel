@@ -120,7 +120,7 @@ Claude Code hooks put the docs check where the agent acts, on the same turn:
 - **Stop** sends the turn back once when what the session changed broke a doc reference: edits, Bash commands (`sed`, `git mv`) and the agent's own commits alike.
 - **SessionStart** records where the session started, so the work the session found in the tree is not the agent's to fix. It prints nothing.
 
-Each hook is silent when nothing broke, and capped when something did. Hooks are opt-in: add them to `.claude/settings.json` (shared with the repository) or `.claude/settings.local.json` (yours only):
+Each hook is silent when nothing broke, and capped when something did. `stack-intel init` writes them into `.claude/settings.json`, shared with the repository: it adds each one unless a hook of that event already runs stack-intel there or in `.claude/settings.local.json` (yours only), and never changes a hook it did not write. By hand, put this in either file, with your release in place of `0.3.0`:
 
 ```json
 {
@@ -130,7 +130,7 @@ Each hook is silent when nothing broke, and capped when something did. Hooks are
         "hooks": [
           {
             "type": "command",
-            "command": "b=\"$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel\"; [ -x \"$b\" ] || b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook session-start; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 || exit 0; uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook session-start || (uvx -p 3.14 'stack-intel[locked]@0.3.0' --version </dev/null >/dev/null 2>&1 &); exit 0",
             "timeout": 5
           }
         ]
@@ -154,7 +154,7 @@ Each hook is silent when nothing broke, and capped when something did. Hooks are
         "hooks": [
           {
             "type": "command",
-            "command": "b=\"$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel\"; [ -x \"$b\" ] || b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook post-edit; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook post-edit; exit 0",
             "timeout": 10
           }
         ]
@@ -165,7 +165,7 @@ Each hook is silent when nothing broke, and capped when something did. Hooks are
         "hooks": [
           {
             "type": "command",
-            "command": "b=\"$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel\"; [ -x \"$b\" ] || b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook stop; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook stop; exit 0",
             "timeout": 10
           }
         ]
@@ -175,12 +175,25 @@ Each hook is silent when nothing broke, and capped when something did. Hooks are
 }
 ```
 
-**The launcher.** Each line runs a stack-intel that is already on disk, behind a guard, and ends with `exit 0`: when stack-intel is missing, the hook prints nothing and blocks nothing. It runs the virtual environment of the repository's own pin, so the hooks run the version its CI and git hooks run:
+**The launcher.** Each line runs `uvx --offline -p 3.14 'stack-intel[locked]@0.3.0'`: the release `init` recorded, with the dependency set that release was built and tested with ([the locked extra](install.md#the-locked-extra)), so the hooks run what the MCP server, the git hooks and CI run, from any directory and in any worktree. `--offline` makes a hook run only from uv's cache: nothing downloads inside a hook, and each line ends with `exit 0`, so a hook that cannot start prints nothing on standard output and blocks nothing:
 
-- **A uv project for the pin** (recommended): `tools/stack-intel/` holds a `pyproject.toml` with `stack-intel` as its dependency and its `uv.lock` ([A uv project instead of the requirements file](install.md#install-and-launch)), and every other caller (lefthook, CI, the MCP server) launches with `uv run --project tools/stack-intel --frozen stack-intel`. Each line runs `tools/stack-intel/.venv/bin/stack-intel`. A fresh worktree has no `.venv` yet, so its hooks are silent until the next `uv run --project tools/stack-intel --frozen` call creates it; that call also syncs the environment after a bump of the pin. `uv sync --project tools/stack-intel --frozen` does it at once.
-- **The repository's root uv project**, with stack-intel as a dev dependency (`uv add --dev stack-intel`): each line falls back to `.venv/bin/stack-intel`.
+| When | What the hooks do |
+| --- | --- |
+| uv is not installed | nothing (`command -v uvx` fails), in about 5 ms |
+| the release is not in uv's cache yet (a new machine, a cleaned cache, a moved release) | the offline start fails at once, with uv's message on standard error, which `claude --debug` shows; SessionStart then fetches the release in the background, so the hooks after it run |
+| its locked dependencies cannot be installed (a pinned version was yanked, or your own `UV_CONSTRAINT` or `UV_EXCLUDE_NEWER` contradicts a pin) | nothing; see [When the locked set cannot be installed](install.md#when-the-locked-set-cannot-be-installed) |
 
-A repository that pins in `.stack-intel/requirements.txt` has neither file, so its hooks never run. Moving the pin to `tools/stack-intel/` fixes that. The fallback is a global tool install of the pinned version, `uv tool install "$(cat .stack-intel/requirements.txt)"`, with these lines in place of the snippet's. A tool install is shared by every repository on the machine and the last install wins, so another repository's install can make these hooks, and an agent's `stack-intel doc-check`, run a version other than the one this repository's CI and git hooks run; install it again after each bump of the pin.
+`init` proves the launcher starts before it writes a line that uses it, which also fills the cache, so the hooks work from the first edit. Running `init` again with a newer release moves the version in every line, and in the MCP entry, the git hooks and CI, in one commit.
+
+**A repository that runs stack-intel its own way** (a pin in `.stack-intel/requirements.txt`, a uv project in `tools/stack-intel/`, a mise entry or a dependency on it) gets no hooks from `init`, which says why. Its lines run the virtual environment of that pin, behind a guard, so the hooks run the version its CI and git hooks run. With a uv project for the pin, `tools/stack-intel/` holds a `pyproject.toml` with `stack-intel` as its dependency and its `uv.lock` ([A uv project instead of the requirements file](install.md#install-and-launch)), and every other caller launches with `uv run --project tools/stack-intel --frozen stack-intel`; with the repository's root uv project (`uv add --dev stack-intel`), the lines fall back to `.venv/bin/stack-intel`. A fresh worktree has no `.venv` yet, so its hooks are silent until the next `uv run --project tools/stack-intel --frozen` call creates it. Use these commands in place of the snippet's:
+
+```sh
+b="$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel"; [ -x "$b" ] || b="$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel"; [ -x "$b" ] && "$b" hook session-start; exit 0
+b="$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel"; [ -x "$b" ] || b="$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel"; [ -x "$b" ] && "$b" hook post-edit; exit 0
+b="$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel"; [ -x "$b" ] || b="$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel"; [ -x "$b" ] && "$b" hook stop; exit 0
+```
+
+A repository that pins in `.stack-intel/requirements.txt` has neither environment, so those lines never run; its fallback is a global tool install of the pinned version, `uv tool install "$(cat .stack-intel/requirements.txt)"`, with these lines. A tool install is shared by every repository on the machine and the last install wins, so install it again after each bump of the pin.
 
 ```sh
 command -v stack-intel >/dev/null 2>&1 && stack-intel hook session-start; exit 0
@@ -188,9 +201,9 @@ command -v stack-intel >/dev/null 2>&1 && stack-intel hook post-edit; exit 0
 command -v stack-intel >/dev/null 2>&1 && stack-intel hook stop; exit 0
 ```
 
-The `uv run --with-requirements` launcher from [Install](install.md#install-and-launch) is not used for hooks. It starts uv on every edit and every turn end, and the first run after the pin changes installs stack-intel, which can take longer than the hook's `timeout`. It also has no file a guard can test, so a hook cannot tell a missing tool from a failing one. For the same reasons the lines run the `.venv` binary, not `uv run --project … --frozen`.
+The `uv run --with-requirements` launcher from [Install](install.md#install-and-launch) is not used for hooks: the first run after the pin changes installs stack-intel, which can take longer than the hook's `timeout`, and it has no file a guard can test, so a hook cannot tell a missing tool from a failing one.
 
-**The repository analysed** is the git work tree of the directory Claude Code reports to the hook (`cwd`), which follows Claude into a worktree. `$CLAUDE_PROJECT_DIR` stays where the session started, so it only locates the launcher and the card. A repository without `.stack-intel/config.toml` gets nothing.
+**The repository analysed** is the git work tree of the directory Claude Code reports to the hook (`cwd`), which follows Claude into a worktree. `$CLAUDE_PROJECT_DIR` stays where the session started, so it only locates the card. A repository without `.stack-intel/config.toml` gets nothing.
 
 What each hook says, and when:
 
@@ -203,19 +216,19 @@ What each hook says, and when:
 
 `broken` and `changed` are the classes of [`doc-impact`](docs-check.md#docs-impact): a reference is `broken` only when it resolved when the session started and fails now, or when the session wrote it and it fails. Only what the session itself did counts. SessionStart keeps a copy of the docs, code and definition files you had already changed (up to 200 files and 4 MB), and every check compares the work tree with the tree as it was then, within the same limit: in a file you had changed, only the session's own edits count. A finding in any other file you had changed, or in a file past that limit, or caused by one, is never reported. The session's commits count while git's `HEAD` reflog records every commit since its start as made in that work tree (a commit, an amend, a cherry-pick or a revert); after a branch switch, a merge, fast-forward or pull, a rebase or a reset, or in a work tree with no reflog, the hooks start again from there and say nothing for that turn. So does the first hook in a work tree the session has no start for, such as a second repository or a worktree. A Stop with nothing changed since the last one ends after reading git, and so does one with the same changes as a Stop that ran out of time analyzing them.
 
-Budgets, with the time measured warm on this repository and on a large FastAPI and React repository (62 docs, about 1,700 tracked files), on an Apple M-series laptop, through the venv launcher:
+Budgets, with the time measured warm on this repository and on a large FastAPI and React repository (62 docs, about 1,750 tracked files), on an Apple M-series laptop, through the snippet's lines with uv 0.13.13 (the median of five runs). `uvx` costs about 15 ms over running the virtual environment's binary; one reached through a version manager's shim (mise) costs that shim's start on top.
 
 | Hook | Budget (warm) | This repository | Large repository |
 | --- | --- | --- | --- |
-| SessionStart | 150 ms | 0.08 s | 0.09 s |
+| SessionStart | 150 ms | 0.10 s | 0.11 s |
 | SubagentStart | 20 ms | under 0.01 s | under 0.01 s |
-| PostToolUse, a file that is neither a doc nor code | 100 ms | 0.06 s | 0.06 s |
-| PostToolUse, a code file, no name removed | 150 ms | 0.10 s | 0.11 s |
-| PostToolUse, a code file, a documented name removed | 800 ms | 0.38 s | 0.54 s |
-| PostToolUse, a doc | 600 ms | 0.25 s | 0.23 s |
-| Stop, nothing changed since the last Stop | 150 ms | 0.08 s | 0.08 s |
-| Stop, after a doc edit | 1.5 s | 0.25 s | 0.25 s |
-| Stop, after a route decorator changed | 4.5 s | n/a | 1.8 s |
+| PostToolUse, a file that is neither a doc nor code | 100 ms | 0.09 s | 0.09 s |
+| PostToolUse, a code file, no name removed | 150 ms | 0.13 s | 0.15 s |
+| PostToolUse, a code file, a documented name removed | 800 ms | 0.67 s | 0.58 s |
+| PostToolUse, a doc | 600 ms | 0.33 s | 0.44 s |
+| Stop, nothing changed since the last Stop | 150 ms | 0.10 s | 0.11 s |
+| Stop, after a doc edit | 1.5 s | 0.33 s | 0.44 s |
+| Stop, after a route decorator changed | 4.5 s | n/a | 1.87 s |
 
 The first time a doc edit writes a backticked name the code lacks in a clone, the PostToolUse hook costs about 2.6 s on the large repository, because it reads the git history once for the commit that removed a definition of that name, to put it in the finding's fix. That pass keeps the name of every definition the history removed in the cache directory, so a later new name that is none of them costs what a name already seen costs (about 0.6 s there), and after a commit only the commits since are read; both are inside the hook's 5 s limit.
 
@@ -223,9 +236,9 @@ A PostToolUse checks the change to the file just edited, and a Stop the session'
 
 **Errors never reach the session.** A hook that fails exits 0 and prints nothing; set `STACK_INTEL_HOOK_DEBUG=1` in Claude Code's environment to print the error to standard error, which `claude --debug` shows. The hooks never write the repository: they read git through a copy of its index, so a `git add` or `git commit` running at the same time never finds the index locked; they run git with `core.fsmonitor`, automatic gc and automatic maintenance off, so they leave no process behind (the settings are appended to `GIT_CONFIG_PARAMETERS`, which a `git -c` from the caller's environment fills, so they win over it and over repository and user config); and they keep the session's state, the copy of your changed files included, under `~/.cache/stack-intel/hooks/` (or `$STACK_INTEL_CACHE_DIR`; a cache directory inside the repository is not used, and the default `~/.cache/stack-intel` serves instead; when that is inside the repository too, because `~` is itself a git repository, the hooks do nothing). A session's folder is deleted 7 days after its last write.
 
-**Turning one off.** Delete its entry from the settings file. `"disableAllHooks": true` in a settings file turns off every hook, and the `/hooks` menu in Claude Code lists the ones in effect.
+**Turning one off.** Delete its entry from the settings file; `init` run again does not add it back. `"disableAllHooks": true` in a settings file turns off every hook, and the `/hooks` menu in Claude Code lists the ones in effect.
 
-**Experimental: route context.** `stack-intel hook route-context --experimental`, as a PreToolUse hook on `Grep` and on `rg` through Bash, adds the handler and the frontend call sites of a route path the search names (at most 600 characters); it adds nothing without `[backend]` and a `[[frontend.clients]]` entry. It builds the route model in the hook, which takes about 1.5 s on the large repository, inside the hook's own 2 s limit, so it prints there unless the machine is busy; it is not in the snippet above:
+**Experimental: route context.** `stack-intel hook route-context --experimental`, as a PreToolUse hook on `Grep` and on `rg` through Bash, adds the handler and the frontend call sites of a route path the search names (at most 600 characters); it adds nothing without `[backend]` and a `[[frontend.clients]]` entry. It builds the route model in the hook, which takes about 1.5 s on the large repository, inside the hook's own 2 s limit, so it prints there unless the machine is busy; it is not in the snippet above, and `init` does not write it:
 
 ```json
 {
@@ -236,7 +249,7 @@ A PostToolUse checks the change to the file just edited, and a Stop the session'
         "hooks": [
           {
             "type": "command",
-            "command": "b=\"$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel\"; [ -x \"$b\" ] || b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook route-context --experimental; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook route-context --experimental; exit 0",
             "timeout": 5
           }
         ]
@@ -247,7 +260,7 @@ A PostToolUse checks the change to the file just edited, and a Stop the session'
           {
             "type": "command",
             "if": "Bash(rg *)",
-            "command": "b=\"$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel\"; [ -x \"$b\" ] || b=\"$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel\"; [ -x \"$b\" ] && \"$b\" hook route-context --experimental; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook route-context --experimental; exit 0",
             "timeout": 5
           }
         ]
@@ -261,27 +274,41 @@ The fields used here are those of the [Claude Code hooks reference](https://code
 
 ## Git hooks (lefthook)
 
-A hook stops the break before it is committed, which an agent's reminder cannot. [lefthook](https://lefthook.dev) runs two commands:
+A hook stops the break before it is committed, which an agent's reminder cannot. [lefthook](https://lefthook.dev) runs two commands, which `stack-intel init` writes into `.stack-intel/lefthook.yml` (shown for release 0.3.0; `init` writes the release that ran it):
 
 ```yaml
-output: [failure, execution_out]
+# Written by stack-intel init, which rewrites it: run uvx stack-intel@latest init to update it.
 pre-commit:
   commands:
     stack-intel-doc-impact:
-      run: uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel doc-impact --staged --fail-on-broken
+      run: |
+        uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || uvx -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || { echo 'stack-intel: could not start (no uv, offline before the first download, or its locked dependencies cannot be installed: run uvx stack-intel@latest init); skipped'; exit 0; }; uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' doc-impact --staged --fail-on-broken
 pre-push:
   commands:
     stack-intel-doc-check:
-      run: out=$(uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel doc-check 2>&1) || { printf '%s\n' "$out"; exit 1; }
+      run: |
+        uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || uvx -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || { echo 'stack-intel: could not start (no uv, offline before the first download, or its locked dependencies cannot be installed: run uvx stack-intel@latest init); skipped'; exit 0; }; out=$(uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' doc-check 2>&1) || { printf '%s\n' "$out"; exit 1; }
 ```
 
-Put it in `lefthook.yml` (merge the two hooks into one you already have). The launcher is the one [Install](install.md#install-and-launch) gives for hooks and CI, which runs the version your repository pins; any launcher from that page works in its place, and so does the one `[agents] launcher` names.
+and adds that file to the `extends` of the repository's lefthook config. A repository without one gets a `lefthook.yml`:
 
+```yaml
+extends:
+  - .stack-intel/lefthook.yml
+output: [failure, execution_out]
+```
+
+- **Never a second config.** lefthook reads one config file, the first of `lefthook`, `.lefthook` and `.config/lefthook` with the extension `.yml`, `.yaml`, `.json`, `.jsonc` or `.toml` (extension first), so a new `lefthook.yml` would hide an existing `lefthook.toml`. To a YAML config without a top-level `extends`, `init` appends the two `extends` lines and nothing else; a config that already extends the file, or that runs `stack-intel doc-impact` itself, is kept as it is; for any other (TOML, JSON, or YAML with an `extends` of its own) it prints the entry to add. `output` is set only in a `lefthook.yml` that `init` creates.
+- **Another hook manager.** With `.pre-commit-config.yaml`, `.husky/`, or `core.hooksPath` in the repository's own git config (`git config --local`), and no lefthook config, `init` writes no hook and prints the two commands to add there.
+- **`.stack-intel/lefthook.yml` is `init`'s**: each run writes it again, so a newer release moves its launcher.
+- **A uv failure is never a finding.** When the release cannot start (no uv, offline before its first download, or its locked dependencies cannot be installed), each command prints `stack-intel: could not start (…); skipped` and passes; CI is the gate. Otherwise the commands run from uv's cache (`--offline`) and exit with the check's own code.
 - **Pre-commit** runs [`doc-impact --staged`](docs-check.md#docs-impact). It lists the docs and agent-file references the staged change touches, and fails only on `broken` ones: a reference that resolved before the change and fails now as `doc-check` reports it, with the line `Fix:` that repairs it. A removed name the check cannot prove missing, such as a bare lowercase name ([Symbol tiers](docs-check.md#symbol-tiers)), is listed as `changed` and does not fail. A change that touches no doc ends after reading git (about 0.11 s).
 - **Pre-push** runs the full [`doc-check`](docs-check.md), which also catches what a commit did not touch.
 - **Silent when clean.** `output: [failure, execution_out]` prints a command's output, and nothing else, so a run that finds nothing prints nothing. `doc-impact` prints only what it found, so a commit that passes with impacts (a `changed` line, or `broken` lines it did not fail on) shows them, at most 20 lines. `doc-check` prints a summary even when clean, so the pre-push command holds its output back and prints it only when the check fails.
 - **Unrelated work in progress cannot block a commit.** When the work tree holds a change the index lacks (unstaged or untracked) to a doc or agent file, a Python file, a frontend script, a command definition file (`package.json`, a makefile, a mise file), or a deleted or renamed path, `--staged --fail-on-broken` lists the impacts but does not fail, and says `unstaged_changes_present` on standard error: the work tree is not what the commit will hold, so the docs `doc-impact` reads are not the commit's. A commit is blocked only on breakage the staged change proves. The pre-push `doc-check` still checks what is committed.
 - **Partly staged files** are fine: lefthook hides the unstaged hunks of a partly staged file while the pre-commit commands run and restores them afterwards, so `doc-impact` reads the staged content. Untracked files stay visible.
+
+Without `init`, put the same two commands in your lefthook config with a launcher from [Install](install.md#install-and-launch), or the one `[agents] launcher` names.
 
 Budgets, with the time measured on this repository (14 docs) and on a large FastAPI and React repository (62 docs, about 1,700 tracked files), on an Apple M-series laptop, through `uv run stack-intel` from an environment that was already synced (the `uv run` start is included, about 0.04 s):
 
@@ -293,24 +320,27 @@ Budgets, with the time measured on this repository (14 docs) and on a large Fast
 
 These are warm times: what each file's parse produced is kept between runs in [the fact store](analysis.md#the-fact-store), so a run parses only the files that changed. The first run on a machine fills the store (3.5 s here, about 8 s on the large repository), and so does the first run after a stack-intel or Python upgrade. A commit that edits backend Python and touches a doc naming a route rebuilds the backend model once, which took about 1.5 s on the large repository; the next run is warm again.
 
-**Install** once per clone:
+**Turning the hooks on.** `init` runs `lefthook install` in the clone it sets up when all of these hold, and otherwise prints the command as a next step with the reason: `lefthook` is on `PATH`; no `core.hooksPath` is set in any git config (lefthook refuses to install then); the hooks directory holds only git's `*.sample` files and hooks lefthook wrote (lefthook renames any other hook to `<name>.old`, which would switch it off); and the clone has one work tree. Every teammate runs, once per clone:
 
 ```sh
 uv tool install lefthook    # or: brew install lefthook, npm install --save-dev lefthook
 lefthook install            # writes .git/hooks/pre-commit and pre-push
 ```
 
-Install lefthook with `uv tool install`, not `uvx`: the hook needs a command that stays on disk. Three things to know:
+Install lefthook with `uv tool install`, not `uvx`: the hook needs a command that stays on disk, and `init` never runs `uvx lefthook install` for the same reason. Three things to know:
 
 - **A hook that cannot find lefthook lets the commit through.** The script `lefthook install` writes looks for `lefthook` on `PATH`, then at the path of the binary that installed it, then in the package managers it knows (`node_modules`, `go tool`, `bundle`, `yarn`, `pnpm`, `uv run`, `mise`, `devbox`, and others). When no lefthook is found (the tool was uninstalled, or an upgrade moved its environment), it prints `Can't find lefthook in PATH` and exits 0, so the hooks silently stop. Reinstall lefthook and run `lefthook install` again.
-- **Worktrees share the hooks.** `lefthook install` writes into the repository's common git directory, so every worktree of the clone runs the hooks. A worktree whose files have no `lefthook.yml` prints a "No config files" note and commits normally.
+- **Worktrees share the hooks.** `lefthook install` writes into the repository's common git directory, so every worktree of the clone runs the hooks. A worktree whose files have no lefthook config prints a "No config files" note and commits normally.
 - **`LEFTHOOK=0 git commit`** skips the hooks for one commit, and `lefthook run pre-commit --no-auto-install` runs the hook by hand. Without `--no-auto-install`, `lefthook run` also writes the git hooks and `.git/info/lefthook.checksum`, which in a worktree turns them on for every worktree.
 
 ## CI
 
-CI is the layer nobody can skip. Check out the full history, gate on `doc-check`, and write the change's impacts to the job summary:
+CI is the layer nobody can skip. In a GitHub repository (one with `.github/workflows/` or a github.com remote), `stack-intel init` writes `.github/workflows/stack-intel.yml`: it checks out the full history, gates on `doc-check` and writes the change's impacts to the job summary.
 
 ```yaml
+# Written by stack-intel init: run uvx stack-intel@latest init to update it.
+name: stack-intel
+
 on:
   push:
     branches: [main]
@@ -322,28 +352,38 @@ permissions:
 jobs:
   docs:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@<full commit sha> # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@<full commit sha> # v10
-      - run: uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel doc-check
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+      - name: Docs check
+        run: |
+          if uvx -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null; then
+            uvx -p 3.14 'stack-intel[locked]@0.3.0' doc-check
+          else
+            echo "::warning::could not start the locked launcher uvx -p 3.14 'stack-intel[locked]@0.3.0'; running uvx -p 3.14 stack-intel@0.3.0 with current dependencies. If its locked dependencies cannot be installed, run uvx stack-intel@latest init to move to a fixed release."; uvx -p 3.14 stack-intel@0.3.0 doc-check
+          fi
       - name: Doc impact
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         continue-on-error: true
         timeout-minutes: 2
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
+        run: uvx -p 3.14 'stack-intel[locked]@0.3.0' doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
 ```
 
+- **`push`** runs on the branch `origin/HEAD` named when `init` wrote the file (`main` here). Without `origin/HEAD` the workflow runs on pull requests only.
+- **The recorded release, with a fallback.** The gate runs the release that set the repository up, never `latest`, so a new release reaches CI in a commit of its own. When its locked dependencies cannot be installed (a pinned package was yanked), the step writes a `::warning::` annotation and runs the same release with current dependencies; the job then fails only on findings, or when that cannot start either. `uvx stack-intel@latest init` moves the repository to a fixed release.
 - **`fetch-depth: 0`** gives the history that a removed-name proof, a rename fix and the base of `doc-impact` read. A shallow clone still works: every verdict that needs history keeps the status it has without it, and `doc-impact` reports `history_unavailable` and lists nothing. So does a partial clone (`--filter=blob:none`) for a base that is not `HEAD`: stack-intel runs git with `GIT_NO_LAZY_FETCH=1` (git 2.45 or newer), so it never downloads a missing file from the remote, and a base from which a file has changed since, whose old version is not local, is reported as `history_unavailable`.
 - **`doc-check` is the gate.** It fails the job on a finding, and each finding names its fix.
 - **The impact table is advisory.** Without `--fail-on-broken` the step exits 0, `continue-on-error` keeps a failure of the step itself from blocking the pull request, and `timeout-minutes` stops a hang from failing the job through its own timeout. `!cancelled()` makes the step run after a failed check too, which is when a pull request most needs the list of what it broke; a bare `if:` carries an implicit `success() &&` and would skip it. It prints nothing when the change touches no doc, so most summaries stay empty. A pull request that renames a documented function shows the docs and agent-file lines that name it, `broken` first.
 - **The base name goes through `env`**, not into the command line: a branch name is attacker-controlled text, and `${{ }}` in a `run:` line would be pasted into the shell.
-- **Pin each action to a full commit SHA** with the version in a comment, as this repository's own [workflow](https://github.com/ADolkun/stack-intel/blob/main/.github/workflows/ci.yml) does.
+- **Each action is pinned to a full commit SHA**, with the version in a comment: the ones this repository's own [workflow](https://github.com/ADolkun/stack-intel/blob/main/.github/workflows/ci.yml) uses.
+- **A later `init`** replaces a workflow that equals one an earlier release wrote (compared with the branch the file names, whatever `origin/HEAD` names now) with the current template, which is how a recipe fix or newer action refs arrive. An edited workflow keeps its shape: only the release in its launchers moves, and the summary says so. With another workflow that already runs `stack-intel doc-check`, `init` adds none. Outside GitHub, `init` prints the command to run in your CI.
 
 ## Sizes
 
-The budgets above are tested in characters for every config shape (docs only, backend only, frontend only, both), for the launchers `stack-intel` and `uv run stack-intel`, and for each state of the provider table: navigation as it is today, references, callers and rename impact moved to stack-intel for Python, and moved for both languages. In every state the subagent card stays within 500 characters and every tool name stays within the first 512 characters of the instructions. With `tools = "cli"` the block and the cards are tested in every state with those launchers, and with the launcher `uv run --project tools/stack-intel --frozen stack-intel` in every shape and in three states of the table (no reference question at stack-intel; today's; references, callers and rename impact moved for both languages): the block stays within 1,031 characters and 11 lines, the session card within 600 and the subagent card within 494. With them moved for Python alone, a full config's CLI block leaves room for a launcher of 19 characters. The subagent card is the tightest: it lists only what stack-intel answers and sends everything else to LSP and `rg` in one line. They are also tested in today's state, in every shape and both `tools` forms, with the launchers `stack-intel init` writes, `uvx 'stack-intel[locked]@<version>'` with and without `-p 3.15`, for the versions `0.3.0`, `0.3.0rc6`, `0.10.0rc10`, `0.3.0.post1` and `10.10.10rc10` (46 characters with `-p`): the block stays within 1,022 characters, the session card within 591, the subagent card within 478 and the instructions within 938. A launcher much longer than these grows the texts; `doc-sync` writes them anyway and warns on standard error when one goes over its budget.
+The budgets above are tested in characters for every config shape (docs only, backend only, frontend only, both), for the launchers `stack-intel` and `uv run stack-intel`, and for each state of the provider table: navigation as it is today, references, callers and rename impact moved to stack-intel for Python, and moved for both languages. In every state the subagent card stays within 500 characters and every tool name stays within the first 512 characters of the instructions. With `tools = "cli"` the block and the cards are tested in every state with those launchers, and with the launcher `uv run --project tools/stack-intel --frozen stack-intel` in every shape and in three states of the table (no reference question at stack-intel; today's; references, callers and rename impact moved for both languages): the block stays within 1,031 characters and 11 lines, the session card within 600 and the subagent card within 494. With them moved for Python alone, a full config's CLI block leaves room for a launcher of 19 characters. The subagent card is the tightest: it lists only what stack-intel answers and sends everything else to LSP and `rg` in one line. They are also tested in today's state, in every shape and both `tools` forms, with the launchers `stack-intel init` writes, `uvx -p 3.14 'stack-intel[locked]@<version>'` and the same with `-p 3.15`, for the versions `0.3.0`, `0.3.0rc6`, `0.10.0rc10`, `0.3.0.post1` and `10.10.10rc10` (46 characters with `-p`): the block stays within 1,022 characters, the session card within 591, the subagent card within 478 and the instructions within 938. A launcher much longer than these grows the texts; `doc-sync` writes them anyway and warns on standard error when one goes over its budget.

@@ -19,6 +19,7 @@ note, CI and the MCP server run the same release unlocked.
 from __future__ import annotations
 
 import importlib.metadata
+import json
 import re
 import shutil
 import subprocess
@@ -30,7 +31,7 @@ from pathlib import Path
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.version import InvalidVersion, Version
 
-from stack_intel import problems
+from stack_intel import agent_json, problems
 from stack_intel.code_paths import is_test_path
 from stack_intel.config import DEFAULT_LAUNCHER, Config
 from stack_intel.file_reads import read_regular_file
@@ -39,13 +40,20 @@ from stack_intel.toolchain_pins import normalized_name
 
 PACKAGE = "stack-intel"
 EXTRA = "locked"
-# The Python a launcher without `-p` runs: the oldest one the release supports. A backend that
-# declares a newer one gets `-p N.M`, so the analyzer can parse its syntax.
+# The Python every launcher asks for with `-p`: the oldest one the release supports, or a newer one the
+# backend declares, so the analyzer can parse its syntax. Without `-p`, uvx takes the first interpreter it
+# finds, and one older than the release's requires-python makes the tool unresolvable; with it, uv downloads
+# a managed Python when none is found (https://docs.astral.sh/uv/concepts/python-versions/).
 BASE_PYTHON = (3, 14)
+BASE = f"{BASE_PYTHON[0]}.{BASE_PYTHON[1]}"
 UPGRADE = f"uvx {PACKAGE}@latest init"
+_FALLBACK = f"'stack-intel: the locked release cannot start; serving the unlocked one. Run {UPGRADE}.'"
 # The record of the release that set the repository up. A file of its own, not a table of the config: a
 # repository that pins an older release would otherwise give that release's parser a key it refuses.
 RECORD_REL = ".stack-intel/init.toml"
+# The first line of every file ``init`` wholly generates: every launcher in such a file is ``init``'s, on
+# whatever line someone's editor or formatter left it.
+HEADER = "# Written by stack-intel init"
 
 # Every launcher `init` writes: `uvx`, an optional `--offline`, an optional `-p N.M`, then the locked or the
 # unlocked spelling of a release. A version starts with a digit, so `stack-intel@latest` in a message is not
@@ -70,10 +78,11 @@ _REQUIREMENTS_FILE = re.compile(r"(?:^|/)requirements[^/]*\.txt$")
 
 @dataclass(frozen=True)
 class Launcher:
-    """``uvx [-p python] 'stack-intel[locked]@version'`` and the lines built from it."""
+    """``uvx -p python 'stack-intel[locked]@version'`` and the lines built from it. ``python`` is None only
+    for a launcher an earlier release wrote without ``-p``, which ``parse`` reads and ``move`` gives one."""
 
     version: str
-    python: str | None = None
+    python: str | None = BASE
 
     def spelled(self, *, offline: bool = False, locked: bool = True) -> str:
         options = [*(["--offline"] if offline else []), *(["-p", self.python] if self.python else [])]
@@ -118,27 +127,35 @@ class Launcher:
 
     def mcp(self, args: str = "mcp") -> list[str]:
         """The MCP server's ``sh`` arguments: the locked release from the cache after one download, else the
-        unlocked one, since a server that does not start takes the tools from everyone. ``exec`` makes the
+        unlocked one with a warning on standard error, since a server that does not start takes the tools
+        from everyone. ``exec`` makes the
         server the process the client holds."""
-        return ["-c", f"{self.warm} && exec {self.offline} {args}; exec {self.unlocked} {args}"]
+        return ["-c", f"{self.warm} && exec {self.offline} {args}; echo {_FALLBACK} >&2; exec {self.unlocked} {args}"]
 
-    def git_hook(self, args: str) -> str:
+    def git_hook(self, args: str, *, quiet: bool = False) -> str:
         """A lefthook command: passes with a note when the launcher cannot start, so a uv failure is never
-        read as a finding; CI is the gate."""
+        read as a finding; CI is the gate. ``quiet``: the check's output is printed only when it fails, for
+        a command that prints a summary even when clean (``doc-check``)."""
+        check = f"{self.offline} {args}"
+        if quiet:
+            check = f"out=$({check} 2>&1) || {{ printf '%s\\n' \"$out\"; exit 1; }}"
         return (
             f"{self.warm} || {{ echo 'stack-intel: could not start (no uv, offline before the first download, "
-            f"or its locked dependencies cannot be installed: run {UPGRADE}); skipped'; exit 0; }}; "
-            f"{self.offline} {args}"
+            f"or its locked dependencies cannot be installed: run {UPGRADE}); skipped'; exit 0; }}; {check}"
         )
 
     def ci(self, args: str) -> str:
-        """The CI step: the locked release, else the unlocked one with a warning annotation. Only a check
-        that cannot start either, or its findings, fail the job."""
+        """The CI step, as lines of a script: the locked release, else the unlocked one with a warning
+        annotation. Only a check that cannot start either, or its findings, fail the job. The unlocked launcher
+        shares its line with the warning, which names the locked one, so the line reads as ``init``'s."""
         return (
-            f"if {self.text} --version >/dev/null; then {self.text} {args}; else "
-            f'echo "::warning::could not start the locked launcher {self.text}; running {self.unlocked} with '
+            f"if {self.text} --version >/dev/null; then\n"
+            f"  {self.text} {args}\n"
+            "else\n"
+            f'  echo "::warning::could not start the locked launcher {self.text}; running {self.unlocked} with '
             f"current dependencies. If its locked dependencies cannot be installed, run {UPGRADE} to move to a "
-            f'fixed release."; {self.unlocked} {args}; fi'
+            f'fixed release."; {self.unlocked} {args}\n'
+            "fi"
         )
 
 
@@ -164,14 +181,46 @@ def without_launchers(text: str) -> str:
 
 
 def _on_inits_lines(text: str, replacement: Callable[[re.Match[str]], str]) -> str:
-    """``text`` with each launcher replaced, on the lines that hold a locked one. Every line ``init``
-    generates (each caller's line, with its fallback) must therefore stay on one physical line: an unlocked
-    launcher wrapped onto a line of its own would read as someone else's pin, and would not move."""
-    lines = text.splitlines(keepends=True)
-    for index, line in enumerate(lines):
-        if any(match["locked"] for match in _PATTERN.finditer(line)):
-            lines[index] = _PATTERN.sub(replacement, line)
-    return "".join(lines)
+    """``text`` with each launcher replaced, in the units that hold a locked one: each string of a JSON (or
+    JSONC) file, each line of any other file; in a file that starts with ``HEADER``, everywhere. Elsewhere
+    every line ``init`` generates (each caller's line, with its fallback) must stay in one unit: an unlocked
+    launcher wrapped onto a line of its own would read as someone else's pin, and would not move. In a JSON
+    file a unit is one value, so a pin of the user's on the same physical line as ``init``'s entry (a one-line
+    file) stays theirs."""
+    if text.removeprefix("\ufeff").startswith(HEADER):
+        return _PATTERN.sub(replacement, text)
+    out: list[str] = []
+    done = 0
+    for start, end in _units(text):
+        unit = text[start:end]
+        if any(match["locked"] for match in _PATTERN.finditer(unit)):
+            out.append(text[done:start] + _PATTERN.sub(replacement, unit))
+            done = end
+    return "".join(out) + text[done:]
+
+
+def _units(text: str) -> list[tuple[int, int]]:
+    """The spans the launchers of ``text`` are judged in: its string literals when it is JSON or JSONC, else
+    its lines."""
+    if text.lstrip("\ufeff \t\r\n")[:1] in ("{", "["):
+        stripped = agent_json.strip_jsonc(text)
+        try:
+            json.loads(stripped.removeprefix("\ufeff"))
+        except ValueError, RecursionError:
+            pass
+        else:
+            spans: list[tuple[int, int]] = []
+            i = 0
+            while (i := stripped.find('"', i)) >= 0:
+                end = agent_json.string_end(stripped, i)
+                spans.append((i, end))
+                i = end
+            return spans
+    spans, start = [], 0
+    for line in text.splitlines(keepends=True):
+        spans.append((start, start + len(line)))
+        start += len(line)
+    return spans
 
 
 def newer(recorded: str, running: str) -> bool:
@@ -184,7 +233,7 @@ class RecordError(ValueError):
 
 
 def record_text(version: str) -> str:
-    return f'# Written by stack-intel init: the release that set this repository up.\nversion = "{version}"\n'
+    return f'{HEADER}: the release that set this repository up.\nversion = "{version}"\n'
 
 
 def read_record(root: Path) -> str | None:
@@ -230,14 +279,15 @@ def release_problem(dist: importlib.metadata.Distribution) -> str | None:
     return None
 
 
-def python_for(root: Path, config: Config | None) -> str | None:
-    """``N.M`` for ``-p`` when the backend's ``.python-version`` names a Python newer than ``BASE_PYTHON``."""
+def python_for(root: Path, config: Config | None) -> str:
+    """``N.M`` for ``-p``: the backend's ``.python-version`` when it names a Python newer than ``BASE_PYTHON``,
+    else ``BASE_PYTHON``."""
     backend = config.backend if config is not None else None
     if backend is None or backend.python_version_file is None:
-        return None
+        return BASE
     declared = problems.declared_python_version(root / backend.python_version_file, root)
     if declared is None or declared <= BASE_PYTHON:
-        return None
+        return BASE
     return f"{declared[0]}.{declared[1]}"
 
 
@@ -328,8 +378,12 @@ def _list(value: object) -> list[object]:
 def evidence(root: Path, files: RepoFiles, config: Config | None) -> list[Evidence]:
     """Each git-visible sign that the repository already runs stack-intel its own way, one per file: a pin
     file, a uv project for it, a mise entry, a dependency on it, an ``[agents] launcher`` not in ``init``'s
-    form, or a tracked text file outside the docs and tests that names a release outside ``init``'s own lines
-    (a Makefile variable, a script, an MCP entry, a hook, a workflow)."""
+    form, an MCP server or Claude Code hook that runs stack-intel without ``init``'s launcher, or a tracked
+    text file outside the docs and tests that names a release outside ``init``'s own lines (a Makefile
+    variable, a script, an MCP entry, a hook, a workflow)."""
+    # Imported here: wiring_json builds its lines from this module's Launcher.
+    from stack_intel import wiring_json
+
     found: dict[str, str] = {}
     visible = files.files
     if ".stack-intel/requirements.txt" in visible:
@@ -352,6 +406,12 @@ def evidence(root: Path, files: RepoFiles, config: Config | None) -> list[Eviden
     if config is not None and (agents := config.agents) is not None:
         if agents.launcher != DEFAULT_LAUNCHER and parse(agents.launcher) is None:
             found.setdefault(config.display, f"[agents] launcher = {agents.launcher!r}")
+    # The files init writes its own entries into, tracked or not: init asks for them to be committed, so a
+    # foreign entry there would end up beside init's. One git ignores is one person's and says nothing.
+    for rel in wiring_json.ENTRY_FILES:
+        if rel in visible and (text := _text(root, rel)) is not None:
+            if (entry := wiring_json.foreign_entry(rel, text)) is not None:
+                found.setdefault(rel, entry)
     # Tracked only: one person's untracked scratch file must not switch the launch-wired pieces off for everyone.
     for rel in sorted(files.tracked):
         if rel in found or rel.lower().endswith(_PROSE_SUFFIXES) or is_test_path(rel):

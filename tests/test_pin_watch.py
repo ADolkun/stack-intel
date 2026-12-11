@@ -189,7 +189,7 @@ def test_an_environment_with_no_project_adds_nothing_to_watch(tmp_path: Path) ->
     assert runtime.code_state().stale is False
 
 
-LOCKED = "uvx 'stack-intel[locked]@1.0.0'"
+LOCKED = "uvx -p 3.14 'stack-intel[locked]@1.0.0'"
 
 
 def launcher_repo(tmp_path: Path, launcher: str | None = LOCKED) -> tuple[Path, analysis_runtime.AnalysisRuntime]:
