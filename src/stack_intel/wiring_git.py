@@ -392,7 +392,7 @@ class CiPiece:
     def applies(self, setup: Setup) -> str | None:
         if (setup.root / WORKFLOWS_DIR).is_dir() or _exists(setup, WORKFLOW_REL):
             return None
-        if any(slug.startswith("github.com/") for slug in git_history.remote_slugs(setup.root)):
+        if any(slug.split("/", 1)[0] == "github.com" for slug in git_history.remote_slugs(setup.root)):
             return None
         return (
             f"not a GitHub repository (no {WORKFLOWS_DIR}/ and no github.com remote); in another CI, run:\n"
