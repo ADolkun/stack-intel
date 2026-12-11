@@ -2,6 +2,10 @@
 
 - ``.mcp.json`` (Claude Code, Copilot CLI): an object with an ``mcpServers`` object.
 - ``.github/mcp.json`` (Copilot CLI): ``mcpServers``, or a bare map of servers.
+- ``.github/mcp.json`` and ``.vscode/mcp.json`` are read as JSONC, as Copilot CLI and VS Code read them:
+  comments and trailing commas are not findings. ``.mcp.json`` must be plain JSON: Claude Code rejects a
+  comment or a trailing comma there ("MCP config is not a valid JSON") and finds no server, though Copilot
+  CLI accepts them. Detecting a server (``project_paths``, ``init``) reads all three leniently.
 - ``.vscode/mcp.json`` (VS Code, JSONC): a ``servers`` object, every
   ``${input:ID}`` declared in ``inputs``; a server without ``type`` is
   local with a ``command``, remote otherwise.
@@ -108,7 +112,7 @@ def strip_jsonc(text: str) -> str:
     return "".join(out)
 
 
-def _string_end(text: str, start: int) -> int:
+def string_end(text: str, start: int) -> int:
     """The offset just past the JSON string opening at ``start``."""
     i = start + 1
     while text[i] != '"':
@@ -131,7 +135,7 @@ def _key_lines(text: str) -> dict[tuple[str, ...], int]:
     while i < len(text):
         char = text[i]
         if char == '"':
-            end = _string_end(text, i)
+            end = string_end(text, i)
             if expecting and expecting[-1]:
                 key = json.loads(text[i:end])
                 latest[-1] = key
@@ -253,7 +257,7 @@ def check_claude_mcp(text: str, findings: list[Finding]) -> None:
 
 
 def check_copilot_mcp(text: str, findings: list[Finding]) -> None:
-    loaded = _load(COPILOT_MCP, text, findings, jsonc=False, reader="Copilot CLI", blank_ok=True)
+    loaded = _load(COPILOT_MCP, text, findings, jsonc=True, reader="Copilot CLI", blank_ok=True)
     if loaded is None:
         return
     data, source = loaded
@@ -362,7 +366,7 @@ def reference_files(visible: Collection[str]) -> list[str]:
 
 
 def _parsed(rel: str, text: str) -> tuple[object, _Source] | None:
-    return _load(rel, text, [], jsonc=rel == VSCODE_MCP, reader="", blank_ok=True)
+    return _load(rel, text, [], jsonc=rel in (CLAUDE_MCP, COPILOT_MCP, VSCODE_MCP), reader="", blank_ok=True)
 
 
 def _mcp_servers(rel: str, data: object) -> dict[str, object]:
@@ -377,13 +381,13 @@ def _mcp_servers(rel: str, data: object) -> dict[str, object]:
     return found if isinstance(found, dict) else {}
 
 
-def _hook_commands(node: object) -> list[str]:
+def hook_commands(node: object) -> list[str]:
     """Every command string under a ``hooks`` value."""
     if isinstance(node, dict):
         found = [value for key, value in node.items() if key in _HOOK_COMMAND_KEYS and isinstance(value, str)]
-        return found + [command for value in node.values() for command in _hook_commands(value)]
+        return found + [command for value in node.values() for command in hook_commands(value)]
     if isinstance(node, list):
-        return [command for item in node for command in _hook_commands(item)]
+        return [command for item in node for command in hook_commands(item)]
     return []
 
 
@@ -539,7 +543,7 @@ def project_paths(rel: str, text: str) -> list[ProjectPath]:
                     add(arg, line, argument=True)
     elif "hooks" in data:
         line = source.line("hooks")
-        for command in _hook_commands(data["hooks"]):
+        for command in hook_commands(data["hooks"]):
             add(command, line, argument=False)
     return out
 

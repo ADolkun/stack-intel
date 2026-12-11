@@ -16,10 +16,13 @@ from stack_intel.agent_card import INSTRUCTIONS_MAP_CHARS, INSTRUCTIONS_MAX_CHAR
 from stack_intel.config import CONFIG_REL, parse_config
 
 DOCS_ONLY = parse_config('[docs]\nscope = ["docs/**/*.md"]\n', CONFIG_REL)
-BACKEND_AND_FRONTEND = parse_config(
+BACKEND_AND_FRONTEND_TEXT = (
     '[backend]\nroot = "backend"\npackage = "service_backend"\napp = "service_backend.main:app"\n'
-    '[frontend]\nroot = "frontend"\ntsconfig = "frontend/tsconfig.json"\n',
-    CONFIG_REL,
+    '[frontend]\nroot = "frontend"\ntsconfig = "frontend/tsconfig.json"\n'
+)
+BACKEND_AND_FRONTEND = parse_config(BACKEND_AND_FRONTEND_TEXT, CONFIG_REL)
+WITH_CLIENT = parse_config(
+    BACKEND_AND_FRONTEND_TEXT + '[[frontend.clients]]\nkind = "global"\nname = "fetch"\n', CONFIG_REL
 )
 
 
@@ -82,6 +85,20 @@ def test_the_command_serves_the_instructions_of_its_config(
         agent_card.render_instructions(DOCS_ONLY),
         agent_card.render_instructions(BACKEND_AND_FRONTEND),
     ]
+
+
+def test_the_route_tools_are_served_only_with_a_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restore_instructions: None
+) -> None:
+    served: list[str] = []
+    monkeypatch.setattr(mcp_server, "configure", lambda root, config_file: None)
+    monkeypatch.setattr(mcp_server.mcp, "run", lambda transport: served.append(mcp_server.mcp.instructions or ""))
+    args = argparse.Namespace(config=None)
+    for config in (BACKEND_AND_FRONTEND, WITH_CLIENT):
+        assert mcp_server.run(args, cli.Context(tmp_path, config)) == 0
+    without, with_client = served
+    assert "route_match" not in without and "route_unmatched" not in without and "`di_deps`" in without
+    assert "- Frontend call to handler, orphan routes: `route_match`, `route_unmatched`." in with_client
 
 
 def test_each_tool_description_opens_with_the_question_it_answers() -> None:

@@ -1,7 +1,8 @@
 """Backend Python sources: walk, read, decode and parse one package, name its
 modules, resolve imports, and record which module-level bindings reach a use.
 
-``PySources`` loads ``<import_root>/<package>/**/*.py``. Each step has its own
+``PySources`` loads ``<import_root>/<package>/**/*.py``, or with no package every
+top-level module and regular package under ``import_root`` (``flat_tops``). Each step has its own
 diagnostic (``list directory``, ``stat file``, ``read file``, ``decode file``,
 ``parse file``), and any other per-file exception becomes ``analysis_failed``
 at step ``analyze module``, so one bad file never hides the others and never
@@ -25,8 +26,9 @@ import ast
 import bisect
 import functools
 import re
+import sys
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -287,6 +289,99 @@ def resolve_relative(module: str, is_package: bool, level: int, target: str | No
     if target:
         base = [*base, target]
     return ".".join(base)
+
+
+# The analysing interpreter's list, which may differ from the app's by a module added or removed
+# in another Python version.
+_STDLIB_NAMES = frozenset(sys.stdlib_module_names) | frozenset(sys.builtin_module_names)
+
+NAMESPACE_REASON = (
+    "a top-level directory without __init__.py, which Python imports only when no installed package "
+    "has that name; if it is your code, add an __init__.py to it"
+)
+TEST_REASON = "a test file, which the analysis does not read; rename it if the app imports it"
+
+
+def stdlib_reason(spelled: str, name: str) -> str:
+    return f"{spelled} shadows the standard library module {name}; rename it"
+
+
+@dataclass(frozen=True)
+class FlatTops:
+    """The top-level names of a backend with no package, from the Python files under its import root.
+
+    ``modules`` (``x.py``) and ``packages`` (``x/__init__.py``; a package wins over a module of the same
+    name) are what ``import x`` loads from the import root, which a server puts first on ``sys.path``.
+    ``unseen`` maps each other top-level name to why nothing under it is analyzed:
+
+    - a directory holding Python files but no ``__init__.py``: Python makes it a namespace package only
+      when no entry of ``sys.path`` has a regular module or package of that name, which depends on the
+      environment (one named like the standard library is the standard library's: Python always takes
+      a regular package over a namespace portion, so it is none of these);
+    - a module or package named like the standard library: which one an import gets depends on whether
+      the interpreter or the server imported the standard one first;
+    - a name only test files have (``test_main.py``, ``conftest.py``, ``tests/``): no app imports them,
+      and a test's ``TestClient(app)`` would read as a call that may change the app.
+
+    A test file under a package is not loaded either (``code_paths.is_test_path``).
+    """
+
+    modules: frozenset[str]
+    packages: frozenset[str]
+    unseen: Mapping[str, str]
+
+    def loads(self, parts: tuple[str, ...]) -> bool:
+        """Whether the file at ``parts`` under the import root is a module of the backend."""
+        if code_paths.is_test_path("/".join(parts)):
+            return False
+        if len(parts) == 1:
+            stem = parts[0].removesuffix(".py")
+            return stem in self.modules and stem not in self.packages
+        return parts[0] in self.packages
+
+    def holds(self, top: str) -> bool:
+        return top in self.modules or top in self.packages or top in self.unseen
+
+    def unread_reason(self, parts: tuple[str, ...]) -> str | None:
+        """Why the file at ``parts`` is not loaded, when an import of it would run code the app has."""
+        top = parts[0].removesuffix(".py") if len(parts) == 1 else parts[0]
+        if top in self.unseen:
+            return self.unseen[top]
+        return TEST_REASON if code_paths.is_test_path("/".join(parts)) else None
+
+
+def flat_tops(paths: Iterable[tuple[str, ...]]) -> FlatTops:
+    """``FlatTops`` of the Python files at ``paths``, each the parts of its path under the import root."""
+    modules: set[str] = set()
+    packages: set[str] = set()
+    directories: set[str] = set()
+    run: set[str] = set()
+    for parts in paths:
+        top = parts[0].removesuffix(".py") if len(parts) == 1 else parts[0]
+        if not top.isidentifier():
+            continue
+        if not code_paths.is_test_path("/".join(parts)):
+            run.add(top)
+        if len(parts) == 1:
+            modules.add(top)
+        elif parts[1:] == ("__init__.py",):
+            packages.add(top)
+        else:
+            directories.add(top)
+    unseen: dict[str, str] = {}
+    for top in sorted(modules | packages | directories):
+        if top in _STDLIB_NAMES:
+            if top in modules or top in packages:
+                unseen[top] = stdlib_reason(f"{top}/" if top in packages else f"{top}.py", top)
+        elif top not in modules and top not in packages:
+            unseen[top] = NAMESPACE_REASON
+        elif top not in run:
+            unseen[top] = TEST_REASON
+    return FlatTops(
+        modules=frozenset(modules - _STDLIB_NAMES - unseen.keys()),
+        packages=frozenset(packages - _STDLIB_NAMES - unseen.keys()),
+        unseen=unseen,
+    )
 
 
 @functools.lru_cache(maxsize=1024)
@@ -1444,7 +1539,8 @@ class _CacheEntry:
 
 
 class PySources:
-    """Every module of one backend package, loaded with per-step diagnostics.
+    """Every module of one backend package, or with ``package`` None of every top-level module and
+    regular package under ``import_root`` (``FlatTops``), loaded with per-step diagnostics.
 
     ``load()`` may run again after files change: modules whose stamp (and, for
     racy stamps, content) is unchanged are reused, so a one-file edit re-parses
@@ -1454,7 +1550,7 @@ class PySources:
     def __init__(
         self,
         import_root: Path,
-        package: str,
+        package: str | None,
         repo_root: Path,
         *,
         clock: Callable[[], int] = time.time_ns,
@@ -1473,6 +1569,9 @@ class PySources:
         self._changed_elsewhere: dict[tuple[str, str], bool] = {}
         self._escaped_elsewhere: dict[tuple[str, str], bool] = {}
         self._shared: SharedModules | None = None
+        self._tops: FlatTops | None = None
+        self._unread: dict[str, str] = {}
+        self.unread_files: dict[str, tuple[SourceFile, str]] = {}
 
     @property
     def files_scanned(self) -> int:
@@ -1485,10 +1584,22 @@ class PySources:
         this load reads become modules."""
         problems: list[Problem] = []
         self._shared = shared
-        root = self.import_root.joinpath(*self.package.split("."))
+        root = self.import_root.joinpath(*self.package.split(".")) if self.package is not None else self.import_root
         files = code_paths.iter_source_files(
             root, code_paths.PY_SUFFIXES, self.repo_root, problems, stage=STAGE, visible=visible
         )
+        if self.package is None:
+            under = {file: file.path.relative_to(self.import_root).parts for file in files}
+            self._tops = tops = flat_tops(under.values())
+            self._unread = {}
+            self.unread_files = {}
+            for file, parts in under.items():
+                reason = None if tops.loads(parts) else tops.unread_reason(parts)
+                name = module_name_for(file.path, self.import_root) if reason is not None else None
+                if name is not None and reason is not None:
+                    self._unread[name] = reason
+                    self.unread_files[name] = (file, reason)
+            files = [file for file in files if tops.loads(under[file])]
         modules: dict[str, PyModule] = {}
         cache: dict[str, _CacheEntry] = {}
         changed: set[str] = set()
@@ -1601,8 +1712,22 @@ class PySources:
         return name in self._known
 
     def in_package(self, dotted: str) -> bool:
-        """True when ``dotted`` names the analyzed package or something inside it."""
+        """True when ``dotted`` names the analyzed package or something inside it; with no package,
+        when its first part is a top-level name under the import root (``FlatTops``)."""
+        if self.package is None:
+            return self._tops is not None and self._tops.holds(dotted.partition(".")[0])
         return dotted == self.package or dotted.startswith(self.package + ".")
+
+    def unseen_reason(self, dotted: str) -> str | None:
+        """Why the module ``dotted`` (or the one it is in) is found but not read (``FlatTops``), if it is."""
+        if self._tops is None:
+            return None
+        parts = dotted.split(".")
+        for depth in range(len(parts), 1, -1):
+            found = self._unread.get(".".join(parts[:depth]))
+            if found is not None:
+                return found
+        return self._tops.unseen.get(parts[0])
 
     def resolve_import(self, module: str, level: int, target: str | None) -> str | None:
         """Absolute module that ``from <level dots><target> import ...`` in ``module`` reads."""

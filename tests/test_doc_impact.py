@@ -305,6 +305,21 @@ def test_a_staged_fail_is_a_listing_while_unrelated_work_in_progress_exists(repo
     assert [n["kind"] for n in document["limitations"]] == ["unstaged_changes_present"]
 
 
+def test_a_staged_mention_only_an_untracked_file_defines_is_a_note(repo: Path, run: Run) -> None:
+    """Not broken, since the work tree defines it, and not silent: the note says to add the file."""
+    _put(repo, "backend/svc/export.py", "def render_csv():\n    return ''\n")
+    _put(repo, "docs/api.md", DOC + "- `render_csv()` exports a printer list.\n")
+    _git(repo, "add", "docs/api.md")
+    code, out, err = run("--staged", "--fail-on-broken", "--json")
+    assert code == 0, err
+    document = json.loads(out)
+    assert document["impacts"] == []
+    assert [(n["kind"], n["file"]) for n in document["limitations"]] == [
+        ("untracked_code_file", "backend/svc/export.py")
+    ]
+    assert "git add backend/svc/export.py" in document["limitations"][0]["message"]
+
+
 def test_an_untracked_file_under_the_code_root_also_stops_a_staged_fail(repo: Path, run: Run) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
     _git(repo, "add", "backend/svc/models.py")

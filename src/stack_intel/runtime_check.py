@@ -294,8 +294,7 @@ def oracle_arguments(
         str(repo_root / backend.root),
         "--repo-root",
         str(repo_root),
-        "--package",
-        backend.package,
+        *(["--package", backend.package] if backend.package is not None else ["--flat"]),
         "--app",
         backend.app,
     ]

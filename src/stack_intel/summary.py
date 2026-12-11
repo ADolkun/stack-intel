@@ -224,7 +224,7 @@ SECTIONS: tuple[tuple[str, str, Callable[[AnalysisRuntime], Rows], bool], ...] =
 # The config tables each section's analyzer reads; a section without them is skipped.
 SECTION_TABLES: Mapping[str, tuple[str, ...]] = {
     "di_map": ("backend",),
-    "route_map": ("backend", "frontend"),
+    "route_map": ("backend", "frontend", "frontend.clients"),
     "ts_facts": ("frontend",),
     "symbol_resolve": (),
     "doc_refs": ("docs",),

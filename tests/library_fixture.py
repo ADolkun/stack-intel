@@ -161,6 +161,10 @@ env = {{ PYTHONPATH = {site}, SYNTHETIC = "1" }}
 [frontend]
 root = "frontend"
 tsconfig = "frontend/tsconfig.json"
+
+[[frontend.clients]]
+kind = "global"
+name = "fetch"
 """
 
 

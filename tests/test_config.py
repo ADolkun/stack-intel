@@ -200,8 +200,8 @@ def test_a_bad_capture_table_is_named(table: str, expected: str) -> None:
 
 
 def test_missing_required_keys_are_named() -> None:
-    assert error_of(MINIMAL_CONFIG.replace('package = "service_backend"\n', "")) == (
-        "cfg.toml: missing required key 'package' in [backend]"
+    assert error_of(MINIMAL_CONFIG.replace('app = "service_backend.main:app"\n', "")) == (
+        "cfg.toml: missing required key 'app' in [backend]"
     )
     assert error_of(MINIMAL_CONFIG + "\n[[frontend.clients]]\nname = 'fetch'\n") == (
         "cfg.toml: missing required key 'kind' in [[frontend.clients]] #1"
@@ -768,18 +768,22 @@ def test_require_names_every_missing_table_in_order() -> None:
     assert cfg.missing("backend", "docs", "frontend", "backend.capture") == ("backend", "frontend")
     assert cfg.missing("backend.capture") == ("backend",)
     assert parse(BACKEND_ONLY_CONFIG).missing("backend.capture") == ("backend.capture",)
+    assert cfg.missing("frontend.clients") == ("frontend",)
+    assert parse(MINIMAL_CONFIG).missing("backend", "frontend", "frontend.clients") == ("frontend.clients",)
+    assert parse(FULL_CONFIG).missing("frontend.clients") == ()
+    assert config.table_names(("frontend", "frontend.clients"), "or") == "[frontend] or [[frontend.clients]]"
     with pytest.raises(config.NotConfigured) as caught:
         cfg.require("backend", "frontend")
     exc = caught.value
     assert str(exc) == "cfg.toml has no [backend] or [frontend] table"
     assert exc.describe("route_match") == (
         "route_match needs the [backend] and [frontend] tables, and cfg.toml has neither. "
-        "Fix: add [backend] with root, package and app; add [frontend] with root and tsconfig."
+        "Fix: add [backend] with root and app; add [frontend] with root and tsconfig."
     )
     assert exc.fields() == {
         "tables": ["backend", "frontend"],
         "config": "cfg.toml",
-        "fix": "add [backend] with root, package and app; add [frontend] with root and tsconfig",
+        "fix": "add [backend] with root and app; add [frontend] with root and tsconfig",
     }
 
 
