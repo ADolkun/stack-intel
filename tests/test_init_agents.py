@@ -118,10 +118,29 @@ def test_without_instruction_files_only_agents_md_is_created_and_the_check_is_cl
     for rel in agent_card.CARD_FILES:
         assert L.text in read(repo, rel)
     assert "  created       AGENTS.md (routing block)\n" in out
-    assert "  created       .stack-intel/agent-card.md\n  created       .stack-intel/agent-card-subagent.json\n" in out
+    assert (
+        "  created       .stack-intel/agent-card.md (agent card)\n"
+        "  created       .stack-intel/agent-card-subagent.json (agent card)\n"
+    ) in out
     assert "  updated       AGENTS.md (routing block)\n" in out
     assert "First check: 0 findings" in out and "stale" not in out
     assert release.proved == [L.text, L.text]
+
+
+def test_the_plan_names_the_cards_and_a_dry_run_writes_neither(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    before = snapshot(repo)
+    assert init(repo, "--dry-run") == 0
+    out = capsys.readouterr().out
+    for rel in agent_card.CARD_FILES:
+        assert f"  would create  {rel} (agent card)\n" in out
+    assert snapshot(repo) == before
+    assert repo_init.main(["--repo-root", str(repo)]) == 2
+    plan = capsys.readouterr().out
+    for rel in agent_card.CARD_FILES:
+        assert f"  create        {rel} (agent card)\n" in plan
 
 
 def test_markers_are_appended_to_an_agents_md_keeping_its_bytes(

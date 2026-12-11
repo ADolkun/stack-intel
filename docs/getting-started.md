@@ -28,7 +28,7 @@ What it writes, each a piece `--skip` leaves out (`--skip mcp,ci`):
 
 | Piece | Files | What |
 | --- | --- | --- |
-| (always) | `.stack-intel/config.toml`, `.stack-intel/init.toml` | The config it detected, with the left-out candidates as comments at the end, and the release that set the repository up. An existing config is kept as it is. |
+| (always) | `.stack-intel/config.toml`, `.stack-intel/init.toml` | The config it detected, with the left-out candidates as comments at the end, and the release that set the repository up. An existing config is kept as it is but for `[agents]`: `init` adds that table when there is none, and moves the `launcher` of one it wrote on an upgrade. |
 | `agents` | `AGENTS.md`, `CLAUDE.md`, `.stack-intel/agent-card.md`, `.stack-intel/agent-card-subagent.json` | The [routing block](agents.md#the-routing-block), in the instruction files the repository has (`AGENTS.md`, and `CLAUDE.md` or `.claude/CLAUDE.md` unless it imports `AGENTS.md`), and the [agent cards](agents.md#the-agent-cards). It creates `AGENTS.md` only when there is none of them, and never creates `CLAUDE.md` or adds an `@AGENTS.md` import: Claude Code reads `AGENTS.md` itself when there is no `CLAUDE.md`. |
 | `mcp` | `.mcp.json`, and `.github/mcp.json` and `.vscode/mcp.json` when they exist | The [MCP server](install.md#mcp-client-entry). |
 | `hooks` | `.claude/settings.json` | The four [Claude Code hooks](agents.md#claude-code-hooks). |

@@ -12,7 +12,7 @@
 [![Version](https://img.shields.io/pypi/v/stack-intel?style=flat-square&label=version)](https://github.com/ADolkun/stack-intel/blob/main/CHANGELOG.md)
 [![CI](https://img.shields.io/github/actions/workflow/status/ADolkun/stack-intel/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/ADolkun/stack-intel/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](https://github.com/ADolkun/stack-intel/blob/main/LICENSE)
-[![Platforms: macOS and Linux](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-lightgrey?style=flat-square)](#requirements)
+[![Platforms: Linux and Apple-silicon macOS](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%28Apple%20silicon%29-lightgrey?style=flat-square)](#requirements)
 [![MCP server](https://img.shields.io/badge/MCP-server-6d6af5?style=flat-square)](https://github.com/ADolkun/stack-intel/blob/main/docs/tools.md)
 [![Releases: Sigstore attested](https://img.shields.io/badge/releases-Sigstore%20attested-2ea44f?style=flat-square)](https://github.com/ADolkun/stack-intel/blob/main/.github/workflows/release.yml)
 
@@ -26,7 +26,7 @@
 
 ## Get started
 
-All you need is [uv](https://docs.astral.sh/uv/). From the root of a git repository:
+You need [uv](https://docs.astral.sh/uv/) and git, and Node.js 18+ or Bun for a TypeScript frontend ([requirements](#requirements)). From the root of a git repository:
 
 ```sh
 uvx stack-intel@latest init --dry-run   # preview what it writes, and the first findings
@@ -39,7 +39,7 @@ uvx stack-intel@latest init             # set it up
 - **Your agents.** A routing block in the instruction files you already have (`AGENTS.md`, `CLAUDE.md`), or in a new `AGENTS.md` when there is none; cards for subagents; the MCP server; and the Claude Code hooks. [More below](#built-for-your-agents).
 - **Your team.** Git hooks through lefthook, and a GitHub Actions job.
 
-Then it runs the first `doc-check` and prints each finding with its fix. Fix them and commit. Each teammate runs `lefthook install` once per clone, and Claude Code asks each of you to approve the MCP server the first time.
+Then it runs the first `doc-check` and prints the first 10 findings, each with its fix, and, when there are more, the command that lists them all. Fix them and commit. Each teammate runs `lefthook install` once per clone, and Claude Code asks each of you to approve the MCP server the first time.
 
 - **Agents and scripts:** `uvx stack-intel@latest init --yes` asks nothing. What it could not decide alone, it leaves out and prints as a table to paste.
 - **Leave pieces out:** `--skip agents,mcp,hooks,git-hooks,ci`, any of them.
@@ -75,7 +75,7 @@ An agent only uses a tool it knows about, and only trusts a doc that is true. So
 
 ### A routing block in your instruction files
 
-A short block, read at the start of every session, that says which tool answers which question. `init` puts it into the instruction files the repository already has, `AGENTS.md` and `CLAUDE.md`; when it has neither, it creates `AGENTS.md`, which Claude Code reads when there is no `CLAUDE.md`. This is the real one for a repository with a FastAPI backend, a TypeScript frontend and docs, with its two lines about LSP shortened to `…`:
+A short block, read at the start of every session, that says which tool answers which question. `init` puts it into the instruction files the repository already has, `AGENTS.md` and `CLAUDE.md`; when it has neither, it creates `AGENTS.md`, which Claude Code reads when there is no `CLAUDE.md`. This is the real one for a repository with a FastAPI backend, a TypeScript frontend and docs, with its `symbol_resolve` line and its LSP-plugin line shortened to `…`:
 
 ```markdown
 <!-- stack-intel:begin agents -->
@@ -220,7 +220,7 @@ The backend analysis reads the app from source. An app that a factory or an inst
 
 ## Requirements
 
-- **macOS or Linux.** Windows is not supported.
+- **Linux (x86_64, arm64) or Apple-silicon macOS.** Intel macOS and Windows are not supported.
 - **[uv](https://docs.astral.sh/uv/).** It runs stack-intel and fetches the Python it needs.
 - **git** on `PATH`: only files git sees (tracked, or untracked and not ignored) count, so a local run gives CI's verdict.
 - **Node.js 18 or newer, or Bun 1.4.5 or newer**, and **TypeScript 7.1 or newer**, for the frontend analysis only. TypeScript is installed on first use into a cache shared by every checkout. A repository without a frontend never needs either.
