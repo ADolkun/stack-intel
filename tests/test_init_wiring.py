@@ -1,0 +1,583 @@
+"""The ``mcp`` and ``hooks`` pieces of ``init``: the MCP server entry, Claude Code's hooks, what they keep, how
+they move on an upgrade, and each written line through ``sh`` with a fake ``uvx``."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+from fixture_repo import hermetic_git, write
+from init_repos import committed_repo, scratch_repo, snapshot
+from markdown_it import MarkdownIt
+
+from stack_intel import launcher, repo_init, ts_bridge, wiring_json
+from stack_intel.config import CONFIG_REL, parse_config
+from stack_intel.launcher import Launcher
+
+L = Launcher("1.0.0")
+NEW = Launcher("1.1.0")
+README = {"README.md": "# Shop\n"}
+SETTINGS = ".claude/settings.json"
+LOCAL = ".claude/settings.local.json"
+OTHER_SERVER = '{\n  "mcpServers": {\n    "db": {"command": "db-mcp", "args": ["--port", "5432"]}\n  }\n}\n'
+GIT_ALIAS = {
+    "command": "git",
+    "args": [
+        "-c",
+        "alias.stack-intel-mcp=!exec uv run --no-project --python 3.14 --with-requirements "
+        ".stack-intel/requirements.txt stack-intel mcp",
+        "stack-intel-mcp",
+    ],
+}
+VENV = (
+    'b="$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel"; [ -x "$b" ] || '
+    'b="$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel"; [ -x "$b" ] && "$b" hook {}; exit 0'
+)
+
+
+class Release:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.version = "1.0.0"
+        monkeypatch.setattr(launcher, "running_version", lambda: self.version)
+        monkeypatch.setattr(launcher, "release_problem", lambda dist: None)
+        monkeypatch.setattr(launcher, "prove", lambda value: None)
+
+
+@pytest.fixture
+def release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Release:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "cache"))
+    monkeypatch.setattr(repo_init, "_interactive", lambda: False)
+    return Release(monkeypatch)
+
+
+def init(repo: Path, *args: str) -> int:
+    return repo_init.main(["--repo-root", str(repo), "--yes", *args])
+
+
+def repo_with(tmp_path: Path, files: dict[str, str] | None = None) -> Path:
+    return scratch_repo(tmp_path / "repo", {**README, **(files or {})})
+
+
+def read(repo: Path, rel: str) -> str:
+    return (repo / rel).read_text(encoding="utf-8")
+
+
+def data(repo: Path, rel: str) -> object:
+    return json.loads(read(repo, rel))
+
+
+def set_up_twice(repo: Path, capsys: pytest.CaptureFixture[str], *args: str) -> str:
+    """``init``, then ``init`` again: the second run writes nothing. The first run's output."""
+    assert init(repo, *args) == 0
+    out = capsys.readouterr().out
+    after = snapshot(repo)
+    assert init(repo, *args) == 0
+    assert snapshot(repo) == after
+    second = capsys.readouterr().out
+    assert "Nothing to write." in second
+    assert wiring_json.APPROVE not in second
+    return out
+
+
+def servers(at: Launcher) -> dict[str, object]:
+    return {"mcpServers": {"stack-intel": wiring_json.mcp_entry(at)}}
+
+
+# ── First run ────────────────────────────────────────────────────────────
+
+
+def test_without_the_files_both_are_created_and_the_server_is_to_be_approved(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    out = set_up_twice(repo, capsys)
+    assert data(repo, ".mcp.json") == servers(L)
+    assert read(repo, ".mcp.json").startswith('{\n  "mcpServers": {\n    "stack-intel": {\n      "command": "sh",')
+    assert data(repo, SETTINGS) == wiring_json.settings(L)
+    assert not (repo / ".github").exists() and not (repo / ".vscode").exists()
+    agents = parse_config(read(repo, CONFIG_REL)).agents
+    assert agents is not None and agents.tools == "mcp"
+    assert "  created       .mcp.json (stack-intel server)\n" in out
+    assert "  created       .claude/settings.json (4 hooks)\n" in out
+    assert "Claude Code: approve the stack-intel MCP server when it asks" in out
+    assert "First check: 0 findings" in out
+
+
+@pytest.mark.parametrize("blank", ["", "\n  \n"])
+def test_a_blank_mcp_file_gets_the_server(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], blank: str
+) -> None:
+    repo = repo_with(tmp_path, {".mcp.json": blank, SETTINGS: blank})
+    set_up_twice(repo, capsys)
+    assert data(repo, ".mcp.json") == servers(L)
+    assert data(repo, SETTINGS) == wiring_json.settings(L)
+
+
+def test_other_servers_and_hooks_are_kept_byte_for_byte(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings = (
+        '{\n    "permissions": {"allow": ["Bash(make lint)"]},\n    "hooks": {\n        "Stop": [\n'
+        '            {"hooks": [{"type": "command", "command": "./notify.sh"}]}\n        ]\n    }\n}\n'
+    )
+    repo = repo_with(tmp_path, {".mcp.json": OTHER_SERVER, SETTINGS: settings})
+    set_up_twice(repo, capsys)
+    mcp = read(repo, ".mcp.json")
+    assert mcp.startswith(OTHER_SERVER[: OTHER_SERVER.index('"5432"]}') + len('"5432"]}')] + ",\n    ")
+    assert data(repo, ".mcp.json") == {
+        "mcpServers": {**json.loads(OTHER_SERVER)["mcpServers"], "stack-intel": wiring_json.mcp_entry(L)}
+    }
+    new = read(repo, SETTINGS)
+    assert new.startswith(settings[: settings.index("./notify.sh") + len('./notify.sh"}]}')] + ",\n            {\n")
+    hooks = json.loads(new)["hooks"]
+    assert hooks["Stop"][0] == {"hooks": [{"type": "command", "command": "./notify.sh"}]}
+    assert hooks["Stop"][1] == wiring_json.HOOKS[3].group(L)
+    assert list(hooks) == ["Stop", "SessionStart", "SubagentStart", "PostToolUse"]
+
+
+def test_the_copilot_and_vscode_files_get_the_server_only_when_they_exist(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {".github/mcp.json": "{}\n", ".vscode/mcp.json": '{\n\t"servers": {}\n}\n'}
+    repo = repo_with(tmp_path, files)
+    set_up_twice(repo, capsys)
+    assert data(repo, ".github/mcp.json") == servers(L)
+    assert read(repo, ".vscode/mcp.json").startswith('{\n\t"servers": {\n\t\t"stack-intel": {\n\t\t\t"type": "stdio",')
+    assert data(repo, ".vscode/mcp.json") == {"servers": {"stack-intel": wiring_json.vscode_entry(L)}}
+
+
+def test_a_copilot_file_with_a_bare_map_of_servers_gets_one_more(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {".github/mcp.json": '{"db": {"command": "db-mcp"}}\n'})
+    set_up_twice(repo, capsys)
+    assert data(repo, ".github/mcp.json") == {"db": {"command": "db-mcp"}, "stack-intel": wiring_json.mcp_entry(L)}
+
+
+def test_a_file_with_comments_is_left_alone_and_the_entry_given(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    vscode = '{\n  // ours\n  "servers": {},\n}\n'
+    repo = repo_with(tmp_path, {".vscode/mcp.json": vscode})
+    out = set_up_twice(repo, capsys)
+    assert read(repo, ".vscode/mcp.json") == vscode
+    assert ".vscode/mcp.json was not changed: it is not plain JSON (" in out
+    assert 'add "stack-intel": {\n' in out and "to servers by hand" in out
+    assert data(repo, ".mcp.json") == servers(L)
+
+
+def test_an_mcp_json_with_comments_is_left_alone_and_the_entry_given(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mcp = '{\n  // ours\n  "mcpServers": {},\n}\n'
+    repo = repo_with(tmp_path, {".mcp.json": mcp})
+    out = set_up_twice(repo, capsys)
+    assert read(repo, ".mcp.json") == mcp
+    assert ".mcp.json was not changed: it is not plain JSON (" in out and "to mcpServers by hand" in out
+    assert wiring_json.APPROVE not in out
+
+
+@pytest.mark.parametrize("target", ["outside", "nowhere"])
+def test_an_mcp_json_symlink_that_escapes_skips_the_piece_and_the_rest_is_written(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], target: str
+) -> None:
+    repo = repo_with(tmp_path)
+    outside = write(tmp_path / "elsewhere.json", "{}\n")
+    (repo / ".mcp.json").symlink_to(outside if target == "outside" else tmp_path / "missing.json")
+    assert init(repo) == 0
+    out = capsys.readouterr().out
+    assert "  mcp: .mcp.json is a symlink that leads outside the repository or nowhere" in out
+    assert outside.read_text() == "{}\n"
+    assert data(repo, SETTINGS) == wiring_json.settings(L)
+    agents = parse_config(read(repo, CONFIG_REL)).agents
+    assert agents is not None and agents.tools == "cli"
+
+
+def test_a_dry_run_plans_the_launched_pieces_and_writes_nothing(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    before = snapshot(repo)
+    assert init(repo, "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert snapshot(repo) == before
+    assert "  would create  .mcp.json (stack-intel server)\n" in out
+    assert "  would create  .claude/settings.json (4 hooks)\n" in out
+    assert wiring_json.APPROVE not in out
+
+
+def test_an_unknown_piece_names_every_piece(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    assert init(repo, "--skip", "bogus") == 2
+    assert "unknown piece 'bogus' (pieces: agents, mcp, hooks)" in capsys.readouterr().err
+
+
+# ── What is kept (D11) ───────────────────────────────────────────────────
+
+
+def test_the_documented_git_alias_entry_and_its_pin_keep_every_launched_piece_off(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mcp = json.dumps({"mcpServers": {"stack-intel": GIT_ALIAS}}, indent=2) + "\n"
+    files = {**README, ".mcp.json": mcp, ".stack-intel/requirements.txt": "stack-intel==0.3.0\n"}
+    repo = committed_repo(tmp_path / "repo", files)
+    out = set_up_twice(repo, capsys)
+    assert read(repo, ".mcp.json") == mcp
+    assert not (repo / SETTINGS).exists()
+    assert "  mcp: the repository runs stack-intel its own way (see Notes)" in out
+    assert "  hooks: the repository runs stack-intel its own way (see Notes)" in out
+
+
+def test_an_ignored_foreign_server_is_one_persons_and_kept_beside_inits_lines(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Git ignores the file, so no teammate gets it: it is no evidence, and init writes its hooks; the server
+    is kept and no second one is added beside it."""
+    mcp = '{"mcpServers": {"stack-intel": {"command": "stack-intel", "args": ["mcp"]}}}\n'
+    repo = committed_repo(tmp_path / "repo", {**README, ".gitignore": ".mcp.json\n"})
+    write(repo / ".mcp.json", mcp)
+    out = set_up_twice(repo, capsys)
+    assert read(repo, ".mcp.json") == mcp
+    assert "  .mcp.json: the 'stack-intel' server runs stack-intel its own way, so init kept it as it is." in out
+    assert data(repo, SETTINGS) == wiring_json.settings(L)
+    assert wiring_json.APPROVE not in out
+
+
+@pytest.mark.parametrize(
+    "mcp",
+    [
+        '{"mcpServers": {"docs": {"command": "stack-intel", "args": ["mcp"]}}}\n',
+        '{\n  // ours\n  "mcpServers": {"docs": {"command": "stack-intel", "args": ["mcp"]},},\n}\n',
+    ],
+    ids=["json", "jsonc"],
+)
+@pytest.mark.parametrize("tracked", [True, False], ids=["tracked", "untracked"])
+def test_a_server_git_sees_that_runs_stack_intel_its_own_way_keeps_every_launched_piece_off(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], mcp: str, tracked: bool
+) -> None:
+    make = committed_repo if tracked else scratch_repo
+    repo = make(tmp_path / "repo", {**README, ".mcp.json": mcp})
+    out = set_up_twice(repo, capsys)
+    assert read(repo, ".mcp.json") == mcp
+    assert not (repo / SETTINGS).exists()
+    agents = parse_config(read(repo, CONFIG_REL)).agents
+    assert agents is not None and L.text not in agents.launcher
+    assert "  .mcp.json: the MCP server 'docs' runs stack-intel without init's launcher" in out
+    assert "  hooks: the repository runs stack-intel its own way (see Notes)" in out
+
+
+def test_tracked_venv_hooks_keep_every_launched_piece_off(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hooks = {
+        "SessionStart": [{"hooks": [{"type": "command", "command": VENV.format("session-start")}]}],
+        "PostToolUse": [{"matcher": "Write|Edit", "hooks": [{"type": "command", "command": VENV.format("post-edit")}]}],
+    }
+    settings = json.dumps({"hooks": hooks}, indent=2) + "\n"
+    repo = committed_repo(tmp_path / "repo", {**README, SETTINGS: settings})
+    out = set_up_twice(repo, capsys)
+    assert read(repo, SETTINGS) == settings
+    assert not (repo / ".mcp.json").exists()
+    assert f"  {SETTINGS}: a hook runs stack-intel without init's launcher: " in out
+
+
+@pytest.mark.parametrize("tracked", [True, False], ids=["tracked", "untracked"])
+def test_venv_hooks_git_sees_keep_every_launched_piece_off(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], tracked: bool
+) -> None:
+    """init asks for .claude/settings.json to be committed, so an untracked one counts as a tracked one would."""
+    hooks = {
+        "PostToolUse": [{"matcher": "Write|Edit", "hooks": [{"type": "command", "command": VENV.format("post-edit")}]}]
+    }
+    settings = json.dumps({"hooks": hooks}, indent=2) + "\n"
+    make = committed_repo if tracked else scratch_repo
+    repo = make(tmp_path / "repo", {**README, SETTINGS: settings})
+    out = set_up_twice(repo, capsys)
+    assert read(repo, SETTINGS) == settings
+    assert not (repo / ".mcp.json").exists()
+    assert f"  {SETTINGS}: a hook runs stack-intel without init's launcher: " in out
+
+
+def test_pinned_hook_lines_keep_every_launched_piece_off(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pinned = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "uvx stack-intel@0.3.0 hook stop"}]}]}}
+    settings = json.dumps(pinned, indent=2) + "\n"
+    repo = committed_repo(tmp_path / "repo", {**README, SETTINGS: settings})
+    out = set_up_twice(repo, capsys)
+    assert read(repo, SETTINGS) == settings
+    assert not (repo / ".mcp.json").exists()
+    assert f"  {SETTINGS}: a hook runs stack-intel without init's launcher: uvx stack-intel@0.3.0 hook stop" in out
+
+
+def test_a_hook_in_settings_local_counts_as_there(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    local = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": L.hook("hook stop")}]}]}}
+    repo = repo_with(tmp_path, {LOCAL: json.dumps(local)})
+    out = set_up_twice(repo, capsys)
+    written = data(repo, SETTINGS)
+    assert isinstance(written, dict) and set(written["hooks"]) == {"SessionStart", "SubagentStart", "PostToolUse"}
+    assert f"Stop: the hook is in {LOCAL}, which is yours only, so init did not add it to {SETTINGS}" in out
+
+
+def test_skip_mcp_leaves_the_mcp_files_and_tools_alone(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    set_up_twice(repo, capsys, "--skip", "mcp")
+    assert not (repo / ".mcp.json").exists() and (repo / SETTINGS).exists()
+    agents = parse_config(read(repo, CONFIG_REL)).agents
+    assert agents is not None and agents.tools == "cli"
+
+
+# ── Later runs ───────────────────────────────────────────────────────────
+
+
+def test_a_later_run_moves_inits_entries_and_adds_nothing_deleted(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    set_up_twice(repo, capsys)
+    settings = data(repo, SETTINGS)
+    assert isinstance(settings, dict)
+    del settings["hooks"]["Stop"]
+    write(repo / SETTINGS, json.dumps(settings, indent=2) + "\n")
+    release.version = "1.1.0"
+    out = set_up_twice(repo, capsys)
+    assert data(repo, ".mcp.json") == servers(NEW)
+    expected = wiring_json.settings(NEW)
+    assert isinstance(expected["hooks"], dict)
+    del expected["hooks"]["Stop"]
+    assert data(repo, SETTINGS) == expected
+    assert "  updated       .mcp.json (launcher moved)\n" in out
+    assert "  updated       .claude/settings.json (launcher moved)\n" in out
+    assert wiring_json.APPROVE not in out
+
+
+def test_a_later_run_without_the_pieces_lists_them_and_adds_them_only_when_asked(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    set_up_twice(repo, capsys)
+    (repo / ".mcp.json").unlink()
+    (repo / SETTINGS).unlink()
+    out = set_up_twice(repo, capsys)
+    assert "Not set up\n  mcp: stack-intel init --add mcp\n  hooks: stack-intel init --add hooks\n" in out
+    assert not (repo / ".mcp.json").exists() and not (repo / SETTINGS).exists()
+    out = set_up_twice(repo, capsys, "--add", "mcp,hooks")
+    assert data(repo, ".mcp.json") == servers(L) and data(repo, SETTINGS) == wiring_json.settings(L)
+    assert wiring_json.APPROVE in out
+
+
+def test_a_hand_edited_entry_has_its_launcher_moved_and_keeps_its_shape(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    set_up_twice(repo, capsys)
+    edited = {"command": "sh", "args": ["-c", f"cd sub && exec {L.offline} mcp --verbose"], "env": {"A": "1"}}
+    text = json.dumps({"mcpServers": {"stack-intel": edited}}, indent=4) + "\n"
+    write(repo / ".mcp.json", text)
+    release.version = "1.1.0"
+    out = set_up_twice(repo, capsys)
+    assert read(repo, ".mcp.json") == text.replace(L.offline, NEW.offline)
+    assert "  .mcp.json: server 'stack-intel' was edited, so init moved its launcher and kept the rest as it is." in out
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [
+        lambda value: json.dumps(value),
+        lambda value: json.dumps(value, indent="\t"),
+        lambda value: json.dumps(value, indent=3, sort_keys=True),
+    ],
+    ids=["one-line", "tabs", "keys-reordered"],
+)
+def test_an_entry_equal_to_an_earlier_template_but_reformatted_is_replaced(
+    release: Release,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    layout: object,
+) -> None:
+    def old_mcp(at: Launcher) -> dict[str, object]:
+        return {"args": ["-c", f"exec {at.offline} mcp"], "command": "sh"}
+
+    def old_stop(at: Launcher) -> dict[str, object]:
+        return {"hooks": [{"type": "command", "command": at.hook("hook stop"), "timeout": 30}]}
+
+    monkeypatch.setitem(wiring_json.TEMPLATES, "mcp", (wiring_json.mcp_entry, old_mcp))
+    monkeypatch.setitem(wiring_json.TEMPLATES, "Stop", (wiring_json.TEMPLATES["Stop"][0], old_stop))
+    assert callable(layout)
+    old = Launcher("0.9.0", "3.15")
+    settings = wiring_json.settings(old)
+    assert isinstance(settings["hooks"], dict)
+    settings["hooks"]["Stop"] = [old_stop(old)]
+    repo = repo_with(
+        tmp_path,
+        {
+            ".mcp.json": layout({"mcpServers": {"stack-intel": old_mcp(old)}}) + "\n",
+            SETTINGS: layout(settings) + "\n",
+            launcher.RECORD_REL: launcher.record_text("0.9.0"),
+        },
+    )
+    out = set_up_twice(repo, capsys)
+    assert data(repo, ".mcp.json") == servers(L)
+    assert data(repo, SETTINGS) == wiring_json.settings(L)
+    assert "server 'stack-intel' updated" in out and "the Stop hook updated" in out
+    assert "was edited" not in out
+
+
+def test_an_entry_equal_to_the_current_template_but_reformatted_is_left_alone(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = json.dumps(servers(L)) + "\n"
+    repo = repo_with(tmp_path, {".mcp.json": text})
+    set_up_twice(repo, capsys)
+    assert read(repo, ".mcp.json") == text
+
+
+def test_the_documented_mcp_entry_is_what_init_writes() -> None:
+    install = (Path(__file__).resolve().parent.parent / "docs" / "install.md").read_text(encoding="utf-8")
+    tokens = MarkdownIt("commonmark").parse(install)
+    entries = [json.loads(t.content) for t in tokens if t.type == "fence" and '"command": "sh"' in t.content]
+    assert entries == [servers(Launcher("0.3.0"))]
+
+
+# ── Each written line through sh with a fake uvx ─────────────────────────
+
+YANKED = "  × No solution found when resolving tool dependencies:\n  ╰─▶ attrs==21.1.0 was yanked\n"
+
+
+@pytest.fixture
+def fake_uvx(tmp_path: Path) -> Path:
+    """A ``uvx`` that logs its arguments; ``FAILS`` makes every call fail, ``LOCKED_FAILS`` the locked ones, as
+    uv does for a yanked pin. A hook run prints ``ran``."""
+    bin_dir = tmp_path / "bin"
+    script = write(
+        bin_dir / "uvx",
+        '#!/bin/sh\necho "$*" >> "$UVX_LOG"\n'
+        'if [ -n "$FAILS" ]; then echo "error: offline" >&2; exit 2; fi\n'
+        'case "$*" in *"[locked]"*) if [ -n "$LOCKED_FAILS" ]; then printf %s "$YANKED" >&2; exit 1; fi;; esac\n'
+        'case "$*" in *--version*) echo "stack-intel 1.0.0";; *) echo "ran $*";; esac\n',
+    )
+    script.chmod(0o755)
+    return bin_dir
+
+
+@pytest.fixture
+def lines(release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> dict[str, str]:
+    """Each caller's ``sh`` script, read from the files ``init`` wrote."""
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    capsys.readouterr()
+    settings = data(repo, SETTINGS)
+    mcp = data(repo, ".mcp.json")
+    assert isinstance(settings, dict) and isinstance(mcp, dict)
+    found = {event: groups[0]["hooks"][0]["command"] for event, groups in settings["hooks"].items()}
+    server = mcp["mcpServers"]["stack-intel"]
+    assert server["command"] == "sh" and server["args"][0] == "-c"
+    return {**found, "mcp": server["args"][1]}
+
+
+def sh(line: str, tmp_path: Path, bin_dir: Path | None, **env: str) -> subprocess.CompletedProcess[str]:
+    path = f"{bin_dir}:/usr/bin:/bin" if bin_dir is not None else "/usr/bin:/bin"
+    full = {"PATH": path, "UVX_LOG": str(tmp_path / "uvx.log"), "YANKED": YANKED, "CLAUDE_PROJECT_DIR": "/nowhere"}
+    return subprocess.run(
+        ["/bin/sh", "-c", line],
+        capture_output=True,
+        text=True,
+        env={**full, **env},
+        stdin=subprocess.DEVNULL,
+        timeout=30,
+        check=False,
+    )
+
+
+def calls(tmp_path: Path) -> list[str]:
+    log = tmp_path / "uvx.log"
+    return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+HOOK_EVENTS = ("SessionStart", "SubagentStart", "PostToolUse", "Stop")
+
+
+@pytest.mark.parametrize("event", HOOK_EVENTS)
+def test_without_uv_every_hook_is_silent(lines: dict[str, str], tmp_path: Path, event: str) -> None:
+    out = sh(lines[event], tmp_path, None)
+    assert (out.returncode, out.stdout, out.stderr) == (0, "", "")
+
+
+@pytest.mark.parametrize("event", HOOK_EVENTS)
+def test_a_failing_uvx_leaves_every_hook_quiet_on_stdout(
+    lines: dict[str, str], fake_uvx: Path, tmp_path: Path, event: str
+) -> None:
+    out = sh(lines[event], tmp_path, fake_uvx, FAILS="1")
+    assert (out.returncode, out.stdout) == (0, "")
+
+
+@pytest.mark.parametrize(("event", "args"), [("PostToolUse", "hook post-edit"), ("Stop", "hook stop")])
+def test_a_working_uvx_runs_the_hook_from_the_cache(
+    lines: dict[str, str], fake_uvx: Path, tmp_path: Path, event: str, args: str
+) -> None:
+    out = sh(lines[event], tmp_path, fake_uvx)
+    assert (out.returncode, out.stdout) == (0, f"ran --offline -p 3.14 stack-intel[locked]@1.0.0 {args}\n")
+    assert calls(tmp_path) == [f"--offline -p 3.14 stack-intel[locked]@1.0.0 {args}"]
+
+
+def test_session_start_runs_the_hook_or_fetches_the_release_in_the_background(
+    lines: dict[str, str], fake_uvx: Path, tmp_path: Path
+) -> None:
+    out = sh(lines["SessionStart"], tmp_path, fake_uvx)
+    assert (out.returncode, out.stdout) == (0, "ran --offline -p 3.14 stack-intel[locked]@1.0.0 hook session-start\n")
+    (tmp_path / "uvx.log").unlink()
+    fetch = write(
+        tmp_path / "fetch" / "uvx", f'#!/bin/sh\ncase "$*" in *--offline*) exit 2;; esac\n{'echo "$*" >> "$UVX_LOG"'}\n'
+    )
+    fetch.chmod(0o755)
+    out = sh(lines["SessionStart"], tmp_path, fetch.parent)
+    assert (out.returncode, out.stdout) == (0, "")
+    for _ in range(100):
+        if calls(tmp_path):
+            break
+        subprocess.run(["sleep", "0.05"], check=True)
+    assert calls(tmp_path) == ["-p 3.14 stack-intel[locked]@1.0.0 --version"]
+
+
+def test_the_subagent_hook_prints_the_card(lines: dict[str, str], tmp_path: Path) -> None:
+    card = write(tmp_path / "project" / ".stack-intel" / "agent-card-subagent.json", '{"card": 1}\n')
+    out = sh(lines["SubagentStart"], tmp_path, None, CLAUDE_PROJECT_DIR=str(card.parent.parent))
+    assert (out.returncode, out.stdout) == (0, '{"card": 1}\n')
+
+
+def test_when_the_locked_set_cannot_be_installed_hooks_are_silent_and_the_server_runs_unlocked(
+    lines: dict[str, str], fake_uvx: Path, tmp_path: Path
+) -> None:
+    for event in HOOK_EVENTS:
+        out = sh(lines[event], tmp_path, fake_uvx, LOCKED_FAILS="1")
+        assert (out.returncode, out.stdout) == (0, ""), event
+    out = sh(lines["mcp"], tmp_path, fake_uvx, LOCKED_FAILS="1")
+    assert out.stdout == "ran -p 3.14 stack-intel@1.0.0 mcp\n"
+    assert out.stderr.endswith(
+        "stack-intel: the locked release cannot start; serving the unlocked one. Run uvx stack-intel@latest init.\n"
+    )
+
+
+def test_the_server_runs_the_locked_release_from_the_cache(
+    lines: dict[str, str], fake_uvx: Path, tmp_path: Path
+) -> None:
+    out = sh(lines["mcp"], tmp_path, fake_uvx)
+    assert (out.stdout, out.stderr) == ("ran --offline -p 3.14 stack-intel[locked]@1.0.0 mcp\n", "")
+    assert calls(tmp_path) == [
+        "--offline -p 3.14 stack-intel[locked]@1.0.0 --version",
+        "--offline -p 3.14 stack-intel[locked]@1.0.0 mcp",
+    ]
+
+
+def test_without_uv_the_server_does_not_start(lines: dict[str, str], tmp_path: Path) -> None:
+    assert sh(lines["mcp"], tmp_path, None).returncode != 0
