@@ -149,31 +149,18 @@ def _decorator_routes(node: ast.AST) -> tuple[tuple[str | None, str], ...]:
     return tuple(out)
 
 
-def route_paths(data: bytes) -> Counter[str]:
-    """The URL paths a Python source declares as routes (a route decorator's path, ``add_api_route``'s)
-    and as router prefixes (``APIRouter(prefix=...)``, ``include_router(..., prefix=...)``)."""
-    found: Counter[str] = Counter()
-    text = _decode_python(data)
-    if text is None:
-        return found
-    try:
-        tree = parse_python(text)
-    except SyntaxError, ValueError, RecursionError:
-        return found
-    for node in ast.walk(tree):
-        found.update(path for _, path in _decorator_routes(node))
-        if isinstance(node, ast.Call):
-            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-            path = (
-                _string_argument(node, "prefix")
-                if name in _PREFIX_CALLS
-                else _string_argument(node)
-                if name == "add_api_route"
-                else None
-            )
-            if path is not None and path.startswith("/"):
-                found[path] += 1
-    return found
+def _call_route(call: ast.Call) -> str | None:
+    """The URL path a call declares: ``add_api_route``'s, or a router prefix (``APIRouter(prefix=...)``,
+    ``include_router(..., prefix=...)``)."""
+    name = call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", "")
+    path = (
+        _string_argument(call, "prefix")
+        if name in _PREFIX_CALLS
+        else _string_argument(call)
+        if name == "add_api_route"
+        else None
+    )
+    return path if path is not None and path.startswith("/") else None
 
 
 def _decode_python(data: bytes) -> str | None:
@@ -184,22 +171,36 @@ def _decode_python(data: bytes) -> str | None:
         return None
 
 
-def python_definitions(rel: str, data: bytes) -> list[Definition] | None:
-    """Every module- and class-level definition of a Python file, None when it does not parse."""
+@dataclass(frozen=True)
+class PythonFile:
+    """What a Python source holds for a delta: its module- and class-level definitions (None when it
+    does not parse) and the URL paths it declares as routes and router prefixes."""
+
+    definitions: list[Definition] | None
+    routes: Counter[str]
+
+
+def python_file(rel: str, data: bytes) -> PythonFile:
+    """One parse and one walk of the source serve both its definitions and its route paths."""
     from stack_intel.py_index import index_python_module
 
     text = _decode_python(data)
     if text is None:
-        return None
+        return PythonFile(None, Counter())
     try:
         tree = parse_python(text, rel)
     except SyntaxError, ValueError, RecursionError:
-        return None
-    nodes = {
-        (node.lineno, node.col_offset): node
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-    }
+        return PythonFile(None, Counter())
+    nodes: dict[tuple[int, int], ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef] = {}
+    routes: Counter[str] = Counter()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            path = _call_route(node)
+            if path is not None:
+                routes[path] += 1
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            nodes[(node.lineno, node.col_offset)] = node
+            routes.update(path for _, path in _decorator_routes(node))
     lines = split_source_lines(text)
     out = []
     for symbol in index_python_module(tree, text):
@@ -214,7 +215,7 @@ def python_definitions(rel: str, data: bytes) -> list[Definition] | None:
         header = range(start, end + 1)
         paths = tuple(dict.fromkeys(path_literals("\n".join(lines[start - 1 : end]))))
         decorators = "\n".join(lines[start - 1 : node.lineno - 1]) if node is not None else ""
-        routes = _decorator_routes(node) if node is not None else ()
+        found = _decorator_routes(node) if node is not None else ()
         out.append(
             Definition(
                 symbol.name,
@@ -226,10 +227,10 @@ def python_definitions(rel: str, data: bytes) -> list[Definition] | None:
                 symbol.scope,
                 paths,
                 decorators=decorators,
-                routes=routes,
+                routes=found,
             )
         )
-    return out
+    return PythonFile(out, routes)
 
 
 def typescript_definitions(
@@ -351,24 +352,40 @@ def code_delta(
     is called only when a TypeScript file changed."""
     delta = CodeDelta()
     blobs = BaseBlobs(repo_root, base)
+    python = _PythonFiles()
     source = [c for c in changes if _language(c, config) is not None]
     for contents in _read_contents(repo_root, blobs, source, delta.limitations):
         if _language(contents.change, config) == "python":
-            _compare_python(delta, contents)
+            _compare_python(delta, python, contents)
     typescript = [c for c in source if _language(c, config) == "typescript"]
     if typescript:
         _compare_typescript(delta, repo_root, blobs, typescript, facts_cache)
     _settle_removed(delta, source)
-    delta.fragments = _removed_fragments(repo_root, blobs, [c for c in source if not is_test_path(c.path)])
+    delta.fragments = _removed_fragments(repo_root, blobs, python, [c for c in source if not is_test_path(c.path)])
     delta.commands = removed_commands(repo_root, blobs, changes, delta.limitations)
     delta.commands += touched_commands(repo_root, blobs, changes)
     return delta
 
 
-def _compare_python(delta: CodeDelta, contents: _Contents) -> None:
+class _PythonFiles:
+    """Each changed Python file's base and work-tree contents read once, for both its definitions and its
+    route paths: a large module costs one parse a side."""
+
+    def __init__(self) -> None:
+        self._read: dict[tuple[str, bytes], PythonFile] = {}
+
+    def of(self, rel: str, data: bytes) -> PythonFile:
+        key = (rel, data)
+        if key not in self._read:
+            self._read[key] = python_file(rel, data)
+        return self._read[key]
+
+
+def _compare_python(delta: CodeDelta, python: _PythonFiles, contents: _Contents) -> None:
     change = contents.change
-    old = python_definitions(change.old_path or change.path, contents.before) if contents.before is not None else []
-    new = python_definitions(change.path, contents.after) if contents.after is not None else []
+    base_rel = change.old_path or change.path
+    old = python.of(base_rel, contents.before).definitions if contents.before is not None else []
+    new = python.of(change.path, contents.after).definitions if contents.after is not None else []
     if old is None or new is None:
         message = f"{change.path} does not parse, so its definitions were not compared"
         delta.limitations.append(limit("definitions_not_read", message, change.path))
@@ -425,7 +442,9 @@ def _settle_removed(delta: CodeDelta, changes: Iterable[FileChange]) -> None:
         delta.removed.extend(d for d in old if d.key not in here and d.key not in now_anywhere)
 
 
-def _removed_fragments(repo_root: Path, blobs: BaseBlobs, changes: Iterable[FileChange]) -> dict[str, str]:
+def _removed_fragments(
+    repo_root: Path, blobs: BaseBlobs, python: _PythonFiles, changes: Iterable[FileChange]
+) -> dict[str, str]:
     before: Counter[str] = Counter()
     after: Counter[str] = Counter()
     first: dict[str, str] = {}
@@ -434,13 +453,13 @@ def _removed_fragments(repo_root: Path, blobs: BaseBlobs, changes: Iterable[File
             continue
         old = blobs.of(change)
         if old is not None:
-            found = route_paths(old)
+            found = python.of(change.old_path or change.path, old).routes
             before += found
             for fragment in found:
                 first.setdefault(fragment, change.path)
         if change.status != "D":
             try:
-                after += route_paths(read_file_bytes(repo_root / change.path))
+                after += python.of(change.path, read_file_bytes(repo_root / change.path)).routes
             except OSError:
                 continue
     return {fragment: first[fragment] for fragment in (before - after)}
