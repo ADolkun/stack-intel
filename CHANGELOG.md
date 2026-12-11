@@ -4,7 +4,16 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
-## Unreleased
+## 0.3.0rc6 - 2026-12-10
+
+`stack-intel init` sets a repository up in one command: it detects the backend, the frontend and its API clients, and the docs; writes the config, the routing block and agent cards, the MCP entry, the Claude Code hooks, lefthook's git hooks and a GitHub workflow; and runs the first `doc-check`. Every line it writes runs the release that wrote it with its locked dependencies, through the new `locked` extra. A warm `doc-check` is back near its 0.3.0rc4 time, and the edit hooks parse a changed Python file once a side. A check or command can now fail where it passed before in these ways:
+
+- a committed subagent card (`.stack-intel/agent-card-subagent.json`) is `stale` after the upgrade, in both `[agents] tools` forms, until `doc-sync` rewrites it;
+- with `[frontend]` and no `[[frontend.clients]]` entry, `route-unmatched` and `dump routes` (with or without `--json`) exit 2 and `dump routes --unmatched` refuses, where they listed every route as unused, and a committed routing block that still has the route line is `stale` until `doc-sync` rewrites it;
+- `dump routes --unmatched --json` refuses when the frontend could not be analyzed, as `--unmatched` did;
+- where git's settings hide a deleted submodule from `git log`, a doc naming a path under it goes from `unresolved` to `missing`.
+
+No file moves: the history cache is a new `history` directory in the cache directory, and `init` adds `.stack-intel/init.toml` to the repositories it sets up. A `.github/mcp.json` with a comment or a trailing comma is no longer reported as invalid JSON, so an `[[docs.ignore]]` entry written for that finding is now an `unused ignore entry` finding, to delete; the references this release turns `not_checked` (an unmounted router's prefix-less route under an include gap, a reference that passes once untracked files are read) still use theirs.
 
 ### Added
 

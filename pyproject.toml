@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "stack-intel"
-version = "0.3.0rc5"
+version = "0.3.0rc6"
 description = "Fails CI when docs and agent files (AGENTS.md, CLAUDE.md, skills) drift from the code, and answers FastAPI and TypeScript code questions for coding agents over MCP."
 readme = "README.md"
 requires-python = ">=3.14"
