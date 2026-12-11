@@ -249,3 +249,58 @@ def subclass_app_with_mock(root: Path) -> Path:
             "Procfile": "web: uvicorn app.main:app\n",
         },
     )
+
+
+def plugin_events_backend(root: Path, *, bound: bool = True) -> Path:
+    """Dispatch's shape: a served router handed to a function that includes each plugin's ``events`` router,
+    which the analysis cannot resolve; a plugin class binds its router to ``events`` when ``bound``."""
+    plugin = "from shop.slack import router as slack_router\n\n\nclass Slack:\n    events = slack_router\n"
+    return scratch_repo(
+        root,
+        {
+            "shop/__init__.py": "",
+            "shop/main.py": (
+                "from fastapi import APIRouter, FastAPI\n\nfrom shop.install import install_events\n\n"
+                'api = APIRouter()\n\n\n@api.get("/ping")\ndef ping():\n    return {}\n\n\n'
+                "install_events(api)\napp = FastAPI()\napp.include_router(api)\n"
+            ),
+            "shop/install.py": (
+                "from shop.plugins import all_plugins\n\n\ndef install_events(api):\n"
+                "    for plugin in all_plugins():\n        api.include_router(plugin.events)\n"
+            ),
+            "shop/plugins.py": (plugin if bound else "") + "\n\ndef all_plugins():\n    return []\n",
+            "shop/slack.py": ITEMS,
+            "Procfile": "web: uvicorn shop.main:app\n",
+        },
+    )
+
+
+def controller_backend(root: Path) -> Path:
+    """Mealie's shape: routers handed to a class-based-view decorator that includes a router into the one it
+    is given, and a function that mounts a static app on the app it is given."""
+    return scratch_repo(
+        root,
+        {
+            "shop/__init__.py": "",
+            "shop/controller.py": (
+                "from fastapi import APIRouter\n\n\ndef controller(router):\n    def wrap(cls):\n"
+                "        _register(router, cls)\n        return cls\n\n    return wrap\n\n\n"
+                "def _register(router, cls):\n    view = APIRouter()\n    router.include_router(view)\n"
+                "    router.routes.append(view)\n"
+            ),
+            "shop/items.py": (
+                "from fastapi import APIRouter\n\nfrom shop.controller import controller\n\n"
+                'router = APIRouter()\n\n\n@router.get("/items")\ndef items():\n    return []\n\n\n'
+                "@controller(router)\nclass Items:\n    pass\n"
+            ),
+            "shop/spa.py": (
+                "from starlette.staticfiles import StaticFiles\n\n\ndef mount_spa(app):\n"
+                '    app.mount("/", StaticFiles(directory="dist"), name="spa")\n'
+            ),
+            "shop/main.py": (
+                "from fastapi import FastAPI\n\nfrom shop.items import router\nfrom shop.spa import mount_spa\n\n"
+                "app = FastAPI()\napp.include_router(router)\nmount_spa(app)\n"
+            ),
+            "Procfile": "web: uvicorn shop.main:app\n",
+        },
+    )

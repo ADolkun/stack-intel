@@ -17,6 +17,9 @@ from typing import Literal
 from stack_intel.file_reads import read_regular_file
 
 CONFIG_REL = ".stack-intel/config.toml"
+# How a repository gets its config, and how it moves to a newer release.
+INIT_COMMAND = "uvx stack-intel@latest init"
+NO_CONFIG = f"there is none in this repository; run {INIT_COMMAND} to set it up (--dry-run shows what it would write)"
 _OLD_CONFIG_REL = ".code-intel/config.toml"
 _RENAME_HINT = (
     f"found {_OLD_CONFIG_REL}: code-intel was renamed stack-intel in 0.3.0; rename the directory to "
@@ -699,8 +702,8 @@ class ConfigFile:
             return read_regular_file(self.path)
         except OSError as exc:
             reason = f"cannot read the config ({type(exc).__name__}: {exc})"
-            if isinstance(exc, FileNotFoundError) and self.old_path is not None and self.old_path.is_file():
-                reason = f"{reason}; {_RENAME_HINT}"
+            if isinstance(exc, FileNotFoundError) and self.old_path is not None:
+                reason = f"{reason}; {_RENAME_HINT}" if self.old_path.is_file() else NO_CONFIG
             raise ConfigError(self.display, reason) from exc
 
     def parse(self, data: bytes) -> Config:

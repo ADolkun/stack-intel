@@ -30,7 +30,7 @@ import tomllib
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 import yaml
 
@@ -68,9 +68,26 @@ _NOT_RUN_BEFORE = re.compile(
     r"(?:\b(?:import|from)\s+$)|\b(?:pip3?|uv|poetry|pipx|conda|mamba|pdm|hatch|rye|apk|apt(?:-get)?|brew|npm|yarn|"
     r"pnpm)\b.*\b(?:install|add|remove|uninstall|show|freeze|lock)\b"
 )
-# An argv list: the server's name quoted, then an option or an app spec (a dependency list names packages).
+# An argv list: the server's name quoted, then an option, an app spec, a variable or an f-string (a dependency
+# list names packages); or the server alone in a list, its arguments in an ``args:`` list beside it.
 _ARGV_SERVER = re.compile(
-    rf"[\"']{_SERVER_WORD}[\"']\s*,\s*[\"'](?:-|[A-Za-z_][\w.]*:[A-Za-z_])|[\"']fastapi[\"']\s*,\s*[\"'](?:run|dev)[\"']"
+    rf"[\"']{_SERVER_WORD}[\"']\s*,\s*(?:[\"'](?:-|\$|\{{|[A-Za-z_][\w.]*:[A-Za-z_])|f[\"']|[A-Za-z_][\w.]*\s*[,\])])"
+    rf"|[\"']fastapi[\"']\s*,\s*[\"'](?:run|dev)[\"']"
+)
+# A server alone, or last after ``python -m``, as the whole value of a command key; its arguments are in an
+# ``args`` beside it. A server named alone anywhere else is a package (a dependency list, a pattern).
+_COMMAND_KEYS = frozenset({"command", "entrypoint", "cmd", "script"})
+_COMMAND_KEY = r"^\s*(?:-\s+)?[\"']?(?:command|entrypoint|cmd|script)[\"']?\s*:\s*"
+_ALONE_IN_LIST = re.compile(_COMMAND_KEY + rf"\[[^\]]*?[\"'](?:[^\"']*/)?{_SERVER_WORD}[\"']\s*\]", re.IGNORECASE)
+_ALONE_SCALAR = re.compile(_COMMAND_KEY + rf"[\"']?(?:[\w./-]*/)?{_SERVER_WORD}[\"']?\s*$", re.IGNORECASE)
+_KEY_LINE = re.compile(r"^\s*(?:-\s+)?[\"']?([\w.-]+)[\"']?\s*:\s*$")
+_SEGMENT = re.compile(r"&&|\|\||;|\|")
+_FOLDED = re.compile(r"^(\s*)(?:-\s+)?(?:[\w.\-\"']+:\s*)?>[+-]?\d*\s*$")
+_ARGS_KEY = re.compile(r"^(\s*)(?:-\s+)?args:")
+# Values of these keys are prose about the project, not commands it runs.
+_PROSE_KEYS = frozenset(
+    {"description", "summary", "title", "help", "about", "keywords", "readme", "message", "comment", "label"}
+    | {"detail", "details", "text", "doc", "docs", "documentation", "name", "displayname", "author", "authors"}
 )
 _YAML_ITEM = re.compile(r"^(\s*)-\s+[\"']?([^\s\"']+)[\"']?\s*$")
 _SPEC_TOKEN = re.compile(r"(?<![\w.:/@$-])([A-Za-z_][\w.]*):([A-Za-z_]\w*)(?![\w.:/@(-])")
@@ -585,29 +602,94 @@ def _runs_app(func: ast.expr, serves: set[str]) -> bool:
 # ── The line scan ────────────────────────────────────────────────────────
 
 
-def _region(lines: list[str], index: int, start: int) -> tuple[str, tuple[int, ...]]:
-    """The text a match at ``lines[index][start:]`` runs: through the closing bracket of an argv list, or the
+class _Unit(NamedTuple):
+    """A line, or what is read as one: a folded YAML scalar, a JSON or TOML string. ``command``: the value of
+    a command key, where a server named alone runs."""
+
+    text: str
+    lines: tuple[int, ...]
+    command: bool = False
+
+
+type _Units = list[_Unit]
+
+
+def _region(units: _Units, index: int, start: int) -> tuple[str, tuple[int, ...]]:
+    """The text a match at ``units[index][start:]`` runs: through the closing bracket of an argv list, or the
     line with its backslash continuations."""
-    text, numbers = lines[index][start:], [index + 1]
-    closing = "]" if "[" in lines[index][:start] else ")" if "(" in lines[index][:start] else None
-    while index + 1 < len(lines) and (
+    line = units[index][0]
+    text, numbers = line[start:], list(units[index][1])
+    closing = "]" if "[" in line[:start] else ")" if "(" in line[:start] else None
+    while index + 1 < len(units) and (
         text.rstrip().endswith("\\") or (closing is not None and closing not in text and len(numbers) < 20)
     ):
         index += 1
-        text += "\n" + lines[index]
-        numbers.append(index + 1)
+        text += "\n" + units[index][0]
+        numbers.extend(units[index][1])
     if closing is not None and closing in text:
         text = text[: text.index(closing)]
     return text, tuple(numbers)
 
 
-def _yaml_items(lines: list[str], index: int, indent: str) -> tuple[str, tuple[int, ...]]:
-    words, numbers = [], []
-    while index < len(lines) and (item := _YAML_ITEM.match(lines[index])) and item[1] == indent:
+def _under_command_key(units: _Units, index: int, indent: str) -> bool:
+    """Whether the YAML list item at ``units[index]`` is in the list of a command key."""
+    for at in range(index - 1, -1, -1):
+        line = units[at].text
+        item = _YAML_ITEM.match(line)
+        if not line.strip() or (item is not None and item[1] == indent):
+            continue
+        key = _KEY_LINE.match(line)
+        # A container's ``args`` list is its command when the image has no entrypoint.
+        keys = (*_COMMAND_KEYS, "args")
+        return key is not None and key[1].lower() in keys and len(line) - len(line.lstrip()) <= len(indent)
+    return False
+
+
+def _continued(units: _Units, index: int) -> _Units:
+    """``units`` from ``index`` on, with the unit there joined to the lines its trailing backslashes continue
+    onto."""
+    text, numbers, at = units[index].text, list(units[index].lines), index
+    while text.rstrip().endswith("\\") and at + 1 < len(units):
+        at += 1
+        text = f"{text.rstrip()[:-1]} {units[at].text.strip()}"
+        numbers.extend(units[at].lines)
+    return [_Unit(text, tuple(numbers), units[index].command), *units[at + 1 :]]
+
+
+def _alone(unit: _Unit) -> bool:
+    """A command key's value that is a server named alone, or after ``python -m``."""
+    words = unit.text.split()
+    if words[:1] and words[0].lower().startswith("python") and words[1:2] == ["-m"]:
+        words = words[2:]
+    return bool(words) and posixpath.basename(words[0]) in _SERVERS
+
+
+def _yaml_items(units: _Units, index: int, indent: str) -> tuple[str, tuple[int, ...], int]:
+    words, numbers, count = [], [], 0
+    while index < len(units) and (item := _YAML_ITEM.match(units[index][0])) and item[1] == indent:
         words.append(item[2])
-        numbers.append(index + 1)
+        numbers.extend(units[index][1])
         index += 1
-    return " ".join(words), tuple(numbers)
+        count += 1
+    return " ".join(words), tuple(numbers), count
+
+
+def _args_beside(units: _Units, index: int) -> tuple[str, tuple[int, ...]]:
+    """A YAML ``args:`` list within the few lines after ``units[index]``: a container's arguments."""
+    for at in range(index, min(index + 8, len(units))):
+        key = _ARGS_KEY.match(units[at][0])
+        if key is None:
+            continue
+        indent = len(key[1])
+        text, numbers = [units[at][0].split("args:", 1)[1]], list(units[at][1])
+        for line, lines, _ in units[at + 1 :]:
+            stripped = line.lstrip()
+            if stripped and len(line) - len(stripped) <= indent and not stripped.startswith("-"):
+                break
+            text.append(stripped.removeprefix("-").strip())
+            numbers.extend(lines)
+        return " ".join(text), tuple(numbers)
+    return "", ()
 
 
 def _mention_refs(region: str, rel: str, lines: tuple[int, ...]) -> Iterator[RunRef]:
@@ -628,27 +710,124 @@ def _mention_refs(region: str, rel: str, lines: tuple[int, ...]) -> Iterator[Run
         yield RunRef(where, rel, None, "", "", kind="mention", lines=lines, evidence=False)
 
 
-def _mentions(text: str, rel: str) -> Iterator[RunRef]:
-    """Every server command a line of ``text`` holds, read with no knowledge of the file's format."""
+def _yaml_units(text: str) -> _Units:
+    """The lines of a YAML file, each folded block scalar (``key: >``) joined into one."""
     lines = text.splitlines()
+    units: _Units = []
+    index = 0
+    while index < len(lines):
+        folded = _FOLDED.match(lines[index])
+        units.append(_Unit(lines[index], (index + 1,)))
+        index += 1
+        if folded is None:
+            continue
+        words, numbers = [], []
+        while index < len(lines) and (
+            not lines[index].strip() or len(lines[index]) - len(lines[index].lstrip()) > len(folded[1])
+        ):
+            words.append(lines[index].strip())
+            numbers.append(index + 1)
+            index += 1
+        if numbers:
+            units.append(_Unit(" ".join(word for word in words if word), tuple(numbers)))
+    return units
+
+
+def _value_units(data: object, text: str, key: str = "") -> Iterator[_Unit]:
+    """The strings of parsed JSON or TOML not held by a prose key, each with the lines that hold it. A
+    command key's value is read with the ``args`` beside it (a PM2 app)."""
+    if key.lower() in _PROSE_KEYS:
+        return
+    if isinstance(data, dict):
+        command = next((name for name in data if str(name).lower() in _COMMAND_KEYS), None)
+        value = data.get(command) if command is not None else None
+        if isinstance(value, str):
+            args = data.get("args")
+            words = [value, *([args] if isinstance(args, str) else args if isinstance(args, list) else [])]
+            yield _Unit(" ".join(map(str, words)), _lines_holding(text, value), command=True)
+        for name, item in data.items():
+            if not (isinstance(value, str) and name in (command, "args")):
+                yield from _value_units(item, text, str(name))
+    elif isinstance(data, list) and data and all(isinstance(item, str) for item in data):
+        yield _Unit(json.dumps(data), _lines_holding(text, data[0]), command=key.lower() in _COMMAND_KEYS)
+    elif isinstance(data, list):
+        for item in data:
+            yield from _value_units(item, text, key)
+    elif isinstance(data, str):
+        yield _Unit(data, _lines_holding(text, data), command=key.lower() in _COMMAND_KEYS)
+
+
+def _lines_holding(text: str, value: str) -> tuple[int, ...]:
+    first = value.splitlines()[0] if value.strip() else value
+    found = tuple(number for number, line in enumerate(text.splitlines(), 1) if first and first in line)
+    return found or (1,)
+
+
+def _units(text: str, rel: str) -> _Units:
+    name = rel.lower()
+    try:
+        if name.endswith(".json"):
+            return list(_value_units(json.loads(text), text))
+        if name.endswith(".toml"):
+            return list(_value_units(tomllib.loads(text), text))
+    except ValueError:
+        pass  # a file that does not parse is scanned line by line
+    if name.endswith((".yaml", ".yml")):
+        return _yaml_units(text)
+    return [_Unit(line, (number,)) for number, line in enumerate(text.splitlines(), 1)]
+
+
+def _mentions(text: str, rel: str) -> Iterator[RunRef]:
+    """Every server command a line of ``text`` holds, read with no knowledge of the file's format beyond
+    folded YAML scalars, a container's ``args:``, command keys, and the prose keys of JSON and TOML."""
+    units = _units(text, rel)
+    yaml_file = rel.lower().endswith((".yaml", ".yml"))
     skip_until = 0
-    for index, line in enumerate(lines):
+    for index, unit in enumerate(units):
+        line = unit.text
         if index < skip_until or line.strip().lower().startswith(_COMMENT):
             continue
         item = _YAML_ITEM.match(line)
-        if item and posixpath.basename(item[2]) in (*_SERVERS, "fastapi"):
-            region, numbers = _yaml_items(lines, index, item[1])
-            if posixpath.basename(item[2]) != "fastapi" or re.match(r"\S*fastapi (?:run|dev)\b", region):
-                skip_until = index + len(numbers)
+        if item and posixpath.basename(item[2]) in (*_SERVERS, "fastapi", "python", "python3"):
+            region, numbers, count = _yaml_items(units, index, item[1])
+            command = _under_command_key(units, index, item[1])
+            fastapi = re.match(r"\S*fastapi (?:run|dev)\b", region)
+            if command and (_alone(_Unit(region, numbers)) or fastapi):
+                skip_until = index + count
+                if not _SPEC_TOKEN.search(region):
+                    args, more = _args_beside(units, index + count)
+                    region, numbers = f"{region} {args}", (*numbers, *more)
                 yield from _mention_refs(region, rel, numbers)
+                continue
+        if unit.command and _alone(unit):
+            yield from _mention_refs(line, rel, unit.lines)
             continue
+        if yaml_file and (_ALONE_SCALAR.match(line) or _ALONE_IN_LIST.match(line)):
+            args, more = _args_beside(units, index + 1)
+            yield from _mention_refs(f"{line.split(':', 1)[1]} {args}", rel, (*unit.lines, *more))
+            continue
+        # A command continued with a backslash is one command: the install check and the server match read
+        # all of it (`pip install \` then `uvicorn \` installs, `gunicorn \` then `svc.main:app` runs).
+        joined = _continued(units, index)
+        line, rest = joined[0].text, joined
         for pattern in (_ARGV_SERVER, _SHELL_SERVER):
-            match = next((m for m in pattern.finditer(line) if not _NOT_RUN_BEFORE.search(line[: m.start()])), None)
-            if match is not None:
-                region, numbers = _region(lines, index, match.start())
-                skip_until = index + len(numbers)
-                yield from _mention_refs(region, rel, numbers)
-                break
+            match = next(
+                (
+                    m
+                    for m in pattern.finditer(line)
+                    if not _NOT_RUN_BEFORE.search(_SEGMENT.split(line[: m.start()])[-1])
+                ),
+                None,
+            )
+            if match is None:
+                continue
+            region, numbers = _region(rest, 0, match.start())
+            skip_until = index + 1 + sum(1 for later in units[index + 1 :] if set(later.lines) & set(numbers))
+            if yaml_file and not _SPEC_TOKEN.search(region):
+                args, more = _args_beside(units, index + 1)
+                region, numbers = f"{region} {args}", (*numbers, *more)
+            yield from _mention_refs(region, rel, numbers)
+            break
 
 
 def _reader(name: str) -> Reader | None:
