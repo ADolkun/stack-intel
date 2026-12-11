@@ -27,7 +27,8 @@ from stack_intel.agent_card import (
 from stack_intel.config import ConfigError, parse_config
 
 BACKEND = 'root = "backend"\npackage = "service_backend"\napp = "service_backend.main:app"\n'
-FRONTEND = 'root = "frontend"\ntsconfig = "frontend/tsconfig.json"\n'
+FRONTEND_TABLE = 'root = "frontend"\ntsconfig = "frontend/tsconfig.json"\n'
+FRONTEND = f'{FRONTEND_TABLE}\n[[frontend.clients]]\nkind = "global"\nname = "fetch"\n'
 DOCS = 'scope = ["docs/**/*.md"]\n'
 
 SHAPES = {
@@ -35,6 +36,7 @@ SHAPES = {
     "backend-only": f"[backend]\n{BACKEND}",
     "frontend-only": f"[frontend]\n{FRONTEND}",
     "backend-and-frontend": f"[backend]\n{BACKEND}\n[frontend]\n{FRONTEND}\n[docs]\n{DOCS}",
+    "no-clients": f"[backend]\n{BACKEND}\n[frontend]\n{FRONTEND_TABLE}\n[docs]\n{DOCS}",
 }
 ALL_TOOLS = (
     "route_match",
@@ -174,6 +176,23 @@ def test_a_backend_only_repository_names_python_and_no_route_match() -> None:
     assert "plugins for Python;" in block
 
 
+def test_a_frontend_without_clients_gets_no_route_match_anywhere() -> None:
+    cfg = config("no-clients")
+    assert not {"route_match", "route_unmatched"} & set(agent_card.tool_names(cfg))
+    texts = [agent_card.render_routing(cfg), agent_card.render_instructions(cfg)]
+    texts += [agent_card.render_card(cfg, form) for form in ("session", "subagent")]
+    for text in texts:
+        assert "route_match" not in text and "route_unmatched" not in text and "`di_deps`" in text
+        assert "orphan" not in text
+    assert "orphan" in agent_card.render_instructions(FULL)
+    route_row = (
+        "- Which backend handler a frontend call hits, and orphaned routes: "
+        "stack-intel `route_match`, `route_unmatched`.\n"
+    )
+    assert route_row in ROUTING_FULL
+    assert agent_card.render_routing(cfg) == ROUTING_FULL.replace(route_row, "")
+
+
 def test_a_frontend_only_repository_names_typescript_and_no_di() -> None:
     block = agent_card.render_routing(config("frontend-only"))
     assert "di_deps" not in block and "route_match" not in block
@@ -250,19 +269,23 @@ def test_the_subagent_card_is_the_json_a_hook_prints() -> None:
             "additionalContext": agent_card.card_text(FULL, "subagent"),
         }
     }
-    assert agent_card.card_text(FULL, "subagent").startswith("Use stack-intel:\n- ")
+    assert agent_card.card_text(FULL, "subagent").startswith(
+        "Use stack-intel MCP tools; commands: `stack-intel <command>`:\n- "
+    )
 
 
 def test_the_subagent_card_sends_everything_else_to_lsp_and_rg() -> None:
     lines = agent_card.card_text(FULL, "subagent").splitlines()
-    assert lines[-1] == "- Else: LSP (other languages, installed packages); known names or strings: `rg`."
+    assert lines[-1] == "- Else: LSP (other languages, packages); names or strings: `rg`."
     assert not any("LSP" in line for line in lines[:-1])
 
 
 def test_the_cards_name_the_same_tools_as_the_block() -> None:
-    for tool in ("route_match", "di_reverse", "symbol_resolve", "stack-intel doc-check", "stack-intel doc-impact"):
-        assert tool in agent_card.card_text(FULL, "subagent")
+    for tool in ("route_match", "di_reverse", "symbol_resolve", "doc-check", "doc-impact"):
+        assert f"`{tool}`" in agent_card.card_text(FULL, "subagent")
         assert tool in agent_card.render_routing(FULL)
+    for command in ("stack-intel doc-check", "stack-intel doc-impact"):
+        assert f"`{command}`" in agent_card.render_routing(FULL)
 
 
 # ── The MCP instructions ─────────────────────────────────────────────────
@@ -404,12 +427,14 @@ def test_the_launcher_is_the_command_prefix_every_text_shows() -> None:
     for text in (
         agent_card.render_routing(cfg),
         agent_card.card_text(cfg, "session"),
-        agent_card.card_text(cfg, "subagent"),
         agent_card.render_instructions(cfg),
     ):
         assert "`uv run stack-intel doc-check`" in text
         assert "`uv run stack-intel doc-impact`" in text
         assert "`stack-intel doc-check`" not in text
+    subagent = agent_card.card_text(cfg, "subagent")
+    assert subagent.startswith("Use stack-intel MCP tools; commands: `uv run stack-intel <command>`:\n")
+    assert "`doc-check`" in subagent and "`doc-impact`" in subagent
     assert "`route_match`" in agent_card.render_routing(cfg)
 
 
@@ -459,7 +484,8 @@ def test_doc_refs_is_named_only_where_a_docs_table_exists() -> None:
 
 # ── Commands instead of MCP tools ────────────────────────────────────────
 
-# sha256 of each text as 0.3.0rc3 rendered it: shape|launcher|flip state|text.
+# sha256 of each text as 0.3.0rc3 rendered it, except the subagent card, which states the launcher once
+# since init's launchers: shape|launcher|flip state|text.
 MCP_SNAPSHOT: Mapping[str, str] = json.loads((Path(__file__).parent / "agent_texts_mcp.json").read_text())
 
 

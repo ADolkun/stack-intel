@@ -222,7 +222,7 @@ class ValueEvaluator:
         if self.sources.has_module(dotted):
             return ModuleRef(dotted)
         if self.sources.in_package(dotted):
-            return Unknown("missing module", dotted)
+            return Unknown(self.sources.unseen_reason(dotted) or "missing module", dotted)
         return External(dotted)
 
     def _import_member(self, source: str, name: str, *, star: bool = False) -> list[Target]:
@@ -236,6 +236,8 @@ class ValueEvaluator:
                 return []
         if not star and self.sources.has_module(f"{source}.{name}"):
             return [ModuleRef(f"{source}.{name}")]
+        if (unseen := self.sources.unseen_reason(f"{source}.{name}")) is not None:
+            return [Unknown(unseen, f"{source}.{name}")]
         if self.sources.has_module(source) or self.sources.in_package(source):
             return [Unknown("missing name", f"{source}.{name}")]
         return [External(f"{source}.{name}")]

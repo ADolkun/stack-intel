@@ -74,6 +74,11 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "a module that nothing imports when the app is imported changes another module's router; the change is not counted"
     ),
     "unresolved_include": "an include_router child could not be resolved to a router",
+    "unread_router_change": (
+        "a module the analysis found but does not read (a test file, a top-level directory without __init__.py, a "
+        "module named like the standard library) registers on a router or app of the analyzed code; the change is "
+        "not counted"
+    ),
     "unresolved_include_prefix": "an include_router prefix= could not be evaluated",
     "unresolved_dependencies": "a dependencies= value or element could not be evaluated to Depends/Security calls",
     "unresolved_route_path": "a route path could not be evaluated",
@@ -150,6 +155,10 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "the docs check could not decode a code file, so it sees none of its definitions and reads its words from a "
         "lossy decode; a name only that file holds is not checked"
     ),
+    "untracked_code_file": (
+        "git does not track a code file, so the docs check reads no routes, pages or definitions from it, "
+        "as CI's checkout would not; a reference that only it could satisfy is not checked; run git add on it"
+    ),
     "frontend_definitions_unavailable": (
         "the JavaScript runtime (Node.js or Bun) or TypeScript is unavailable, so the docs check has no frontend "
         "definition locations; "
@@ -188,6 +197,9 @@ LIMITATION_KINDS: Mapping[str, str] = {
     ),
 }
 
+# A code file git does not track, which a reference only it could satisfy names (`doc_refs`).
+UNTRACKED_CODE_FILE = "untracked_code_file"
+
 # With `[backend] source = "capture"`: no route is known, so every route reference is not checked (`app_routes`).
 ROUTES_CAPTURE_STALE = "routes_capture_stale"
 # The same, reported by the full docs check when the commit holds no table (`doc_check`).
@@ -220,6 +232,7 @@ BACKEND_ROUTE_GAP_KINDS: frozenset[str] = frozenset(
         "analysis_failed",
         "unresolved_app",
         "unresolved_include",
+        "unread_router_change",
         "opaque_router_call",
         "asgi_mount",
         "unsupported_route_registration",
@@ -303,7 +316,7 @@ class Problem:
     missing: str | None = None
     fix: str | None = None
     # frontend_unavailable only: the cause code (a toolchain probe code,
-    # ``helper_failed`` or ``frontend_not_found``).
+    # ``helper_failed``, ``frontend_not_found`` or ``no_clients``).
     problem: str | None = None
     # unresolved_include: the full path prefix its routes would have; asgi_mount: the path it is mounted at.
     # None when any part of it is not known.

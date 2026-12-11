@@ -139,6 +139,7 @@ RELEVANT_KINDS: Mapping[str, frozenset[str]] = {
     **dict.fromkeys(("unresolved_route_router", "router_include_cycle"), _HIDING),
     **dict.fromkeys(
         (
+            "unread_router_change",
             "opaque_router_call",
             "asgi_mount",
             "unsupported_route_registration",
@@ -183,6 +184,7 @@ RELEVANT_KINDS: Mapping[str, frozenset[str]] = {
             "history_unreadable",
             "unparsable_code_file",
             "undecodable_code_file",
+            "untracked_code_file",
         ),
         frozenset({DOCS}),
     ),
@@ -904,6 +906,7 @@ BACKEND_ROUTE_GAPS: Mapping[str, frozenset[str]] = {
             "unresolved_app",
             "routes_capture_stale",
             "unresolved_include",
+            "unread_router_change",
             "opaque_router_call",
             "asgi_mount",
             "unsupported_route_registration",

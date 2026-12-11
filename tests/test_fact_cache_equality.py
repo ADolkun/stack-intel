@@ -172,7 +172,8 @@ def changes(checkout: Checkout) -> dict:
         (root / EXTRA_FILE).unlink()
 
     def add_untracked_router() -> None:
-        # A route of a file git does not track is not a route of the checkout CI sees.
+        # A route of a file git does not track is not a route of the checkout CI sees, nor is its
+        # mention a finding: the work tree serves it.
         checkout.write("backend/service_backend/api/more.py", MORE_ROUTER)
         checkout.write("backend/service_backend/main.py", MAIN_WITH_MORE)
         checkout.write("docs/b.md", (root / "docs/b.md").read_text(encoding="utf-8") + "\nAlso `GET /more/ping`.\n")
@@ -206,7 +207,7 @@ def changes(checkout: Checkout) -> dict:
         "edit-router": (edit_router, ("docs/a.md", "route")),
         # `main.py` still includes the deleted router, so the include is a gap and the mention is not_checked.
         "delete-router": (delete_router, None),
-        "add-untracked-router": (add_untracked_router, ("docs/b.md", "route")),
+        "add-untracked-router": (add_untracked_router, None),
         "move-router": (move_router, ("docs/a.md", "path")),
         "move-router-and-import": (move_router_and_its_import, ("docs/a.md", "path")),
         "rename-route": (rename_route, ("docs/a.md", "route")),
@@ -267,12 +268,17 @@ def test_tracking_an_untracked_router_adds_its_routes(checkout: Checkout) -> Non
     with checkout.process() as server:
         untracked = checkout.check()
         assert run_check(server).out == untracked.out
-        assert ("docs/b.md", "route") in findings(untracked)
+        assert findings(untracked) == BASE_FINDINGS
+        limitations = json.loads(untracked.out)["analysis_limitations"]
+        assert [lim["file"] for lim in limitations if lim["kind"] == "untracked_code_file"] == [
+            "backend/service_backend/api/more.py"
+        ]
         git(checkout.root, "add", "-A")
         tracked: list = []
         counts = checkout.counted(lambda: tracked.append(checkout.check()))
         assert counts.di_builds == 0
         assert findings(tracked[0]) == BASE_FINDINGS
+        assert tracked[0].out != untracked.out
         assert tracked[0].out == checkout.uncached().out
         assert run_check(server).out == tracked[0].out
 

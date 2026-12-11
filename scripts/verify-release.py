@@ -1,8 +1,9 @@
 """Check what a package index serves for a stack-intel release.
 
 For each file of the release: the checksum the index lists, and the attestation that it was built
-by this repository's release workflow in the environment of that index. Then the wheel runs with its
-dependencies from PyPI and must report the version.
+by this repository's release workflow in the environment of that index. The wheel must carry the
+`locked` extra. Then the wheel runs with its dependencies from PyPI, and the release runs as
+`stack-intel[locked]==<version>`, and both must report the version.
 
 Exit status 1 when a check fails.
 """
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+import zipfile
 from pathlib import Path
 
 REPOSITORY = "ADolkun/stack-intel"
@@ -90,16 +92,28 @@ def main() -> int:
                 wheel = path
 
         if wheel:
-            run = subprocess.run(
-                ["uvx", "--isolated", "--no-cache", "--from", str(wheel), "stack-intel", "--version"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            reported = run.stdout.strip()
-            print(f"  the wheel with PyPI dependencies reports: {reported or run.stderr.strip()[-300:]}")
-            if reported != f"stack-intel {args.version}":
-                problems.append(f"the wheel reported {reported!r}")
+            with zipfile.ZipFile(wheel) as archive:
+                (name,) = [n for n in archive.namelist() if n.endswith(".dist-info/METADATA")]
+                metadata = archive.read(name).decode()
+            if "Provides-Extra: locked" not in metadata.splitlines():
+                problems.append(f"{wheel.name} has no locked extra")
+            # PyPI is the index uv uses; a TestPyPI wheel is read from its download, since TestPyPI
+            # does not hold the dependencies.
+            locked = ["--find-links", tmp] if args.index == "testpypi" else []
+            for what, launch in (
+                ("the wheel with PyPI dependencies", ["--from", str(wheel)]),
+                ("the locked release", [*locked, "--from", f"stack-intel[locked]=={args.version}"]),
+            ):
+                run = subprocess.run(
+                    ["uvx", "--isolated", "--no-cache", *launch, "stack-intel", "--version"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                reported = run.stdout.strip()
+                print(f"  {what} reports: {reported or run.stderr.strip()[-300:]}")
+                if reported != f"stack-intel {args.version}":
+                    problems.append(f"{what} reported {reported!r}")
 
     for problem in problems:
         print(f"FAIL {problem}", file=sys.stderr)

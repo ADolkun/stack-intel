@@ -267,6 +267,10 @@ class RouterNode:
     dependencies: tuple[Located, ...] | Unknown
     redirect_slashes: bool  # FastAPI only; True for APIRouter
     events: tuple[Event, ...]
+    # The file and line of the APIRouter(...)/FastAPI(...) call; for a router a factory builds, ``file`` and
+    # ``line`` are the factory's call site. None for a router installed code builds.
+    built_at: tuple[str, int] | None = None
+    served: bool = False  # the app, or reached from it through the includes and mounts the analysis follows
 
 
 @dataclass(frozen=True)

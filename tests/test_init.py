@@ -22,7 +22,7 @@ from fixture_repo import (
 from init_repos import no_markdown, readme_only, scratch_repo, snapshot, vitepress_outside_docs, with_docs
 from test_config import CAPTURE_CONFIG
 
-from stack_intel import config_text, doc_sync, repo_init, repo_shape, repo_wiring, ts_bridge
+from stack_intel import config_text, doc_sync, launcher, repo_init, repo_shape, repo_wiring, ts_bridge
 from stack_intel.config import CONFIG_REL, DocsConfig, parse_config
 
 CONFIG_SHAPES = {
@@ -53,7 +53,7 @@ CONFIG_SHAPES = {
     + '[[docs.ignore]]\nfile = "a.md"\nkind = "command"\ntext = "make deploy"\nreason = "r"\n',
     "docs-tuning-only": '[docs]\n[[docs.rules]]\npaths = ["a.md"]\nchecks = ["links"]\nreason = "r"\n',
     "agents-every-key": '[agents]\nskill_dirs = ["skills/", "./more/skills"]\nstrict = true\n'
-    + 'launcher = "uvx \'stack-intel[locked]@0.3.0\'"\ntools = "cli"\n'
+    + 'launcher = "uvx -p 3.14 \'stack-intel[locked]@0.3.0\'"\ntools = "cli"\n'
     + '[agents.instruction_map]\nfile = "AGENTS.md"\nheading = "Map"\n',
     "strings-to-escape": '[docs]\nscope = ["a.md"]\n[[docs.ignore]]\nfile = "a.md"\nkind = "route"\n'
     + 'text = "say \\"hi\\" \\\\ there\\ttab\\u007f\\u0001 é ✓"\nreason = "line one\\nline two"\n',
@@ -77,11 +77,19 @@ def test_a_config_is_rendered_with_only_what_was_decided() -> None:
     )
 
 
+REAL_PIECES = repo_wiring.PIECES
+
+
 @pytest.fixture
 def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     hermetic_git(monkeypatch, tmp_path / "home")
     monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "cache"))
     monkeypatch.setattr(repo_init, "_interactive", lambda: False)
+    monkeypatch.setattr(launcher, "running_version", lambda: "1.0.0")
+    monkeypatch.setattr(launcher, "release_problem", lambda dist: None)
+    monkeypatch.setattr(launcher, "prove", lambda value: None)
+    # The core's behaviour, with the one piece that is not launched; the others have tests of their own.
+    monkeypatch.setattr(repo_wiring, "PIECES", (repo_wiring.AgentsPiece(),))
     return tmp_path
 
 
@@ -91,6 +99,10 @@ def init(repo: Path, *args: str) -> int:
 
 def config_of(repo: Path) -> str:
     return (repo / CONFIG_REL).read_text(encoding="utf-8")
+
+
+# What the agents piece adds to every config init creates.
+AGENTS_TABLE = '\n[agents]\nlauncher = "uvx -p 3.14 \'stack-intel[locked]@1.0.0\'"\ntools = "cli"\n'
 
 
 @pytest.mark.parametrize(
@@ -105,7 +117,8 @@ def config_of(repo: Path) -> str:
 def test_the_docs_scope_is_the_markdown_git_sees(isolated: Path, build, config: str) -> None:
     repo = build(isolated / "repo")
     assert init(repo, "--yes") == 0
-    assert config_of(repo) == config
+    assert config_of(repo) == config + AGENTS_TABLE
+    assert (repo / launcher.RECORD_REL).read_text() == launcher.record_text("1.0.0")
 
 
 def test_markdown_outside_the_scope_and_a_computed_site_are_noted(
@@ -119,14 +132,23 @@ def test_markdown_outside_the_scope_and_a_computed_site_are_noted(
     assert "  created       .stack-intel/config.toml" in out
 
 
-def test_a_repository_without_markdown_gets_no_config(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_repository_without_markdown_gets_only_the_agents_piece(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     repo = no_markdown(isolated / "repo")
-    before = snapshot(repo)
     assert init(repo, "--yes") == 0
-    assert snapshot(repo) == before
+    assert config_of(repo) == AGENTS_TABLE.lstrip("\n")
+    assert (repo / "AGENTS.md").is_file() and not (repo / "CLAUDE.md").exists()
     out = capsys.readouterr().out
     assert "Not found\n  docs   no README.md, docs/ or docs site; the agent files are checked regardless" in out
-    assert "Nothing to write." in out
+
+
+def test_without_markdown_or_pieces_nothing_is_written(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = no_markdown(isolated / "repo")
+    before = snapshot(repo)
+    assert init(repo, "--yes", "--skip", "agents") == 0
+    assert snapshot(repo) == before
+    assert "Nothing to write." in capsys.readouterr().out
 
 
 def test_a_second_run_writes_nothing(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -138,7 +160,7 @@ def test_a_second_run_writes_nothing(isolated: Path, capsys: pytest.CaptureFixtu
     assert snapshot(repo) == after_first
     out = capsys.readouterr().out
     assert "Kept .stack-intel/config.toml" in out and "Nothing to write." in out
-    assert "First check: 0 findings in 2 docs" in out
+    assert "First check: 0 findings in 3 docs" in out
 
 
 def test_an_existing_config_is_kept_and_what_it_lacks_is_noted(
@@ -146,8 +168,8 @@ def test_an_existing_config_is_kept_and_what_it_lacks_is_noted(
 ) -> None:
     repo = scratch_repo(isolated / "repo", {"README.md": "# Shop\n", CONFIG_REL: "[agents]\nstrict = true\n"})
     before = snapshot(repo)
-    assert init(repo, "--yes") == 0
-    assert snapshot(repo) == before
+    assert init(repo, "--yes", "--skip", "agents") == 0
+    assert snapshot(repo) == {**before, launcher.RECORD_REL: launcher.record_text("1.0.0").encode()}
     out = capsys.readouterr().out
     assert 'it has no [docs]; this was detected:\n    [docs]\n    scope = ["README.md"]\n' in out
 
@@ -218,7 +240,25 @@ def test_outside_a_git_work_tree_init_stops(isolated: Path, capsys: pytest.Captu
 def test_an_unknown_piece_is_refused(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo = readme_only(isolated / "repo")
     assert init(repo, "--yes", "--skip", "ci") == 2
-    assert capsys.readouterr().err == "stack-intel init: unknown piece 'ci' (pieces: none)\n"
+    assert capsys.readouterr().err == "stack-intel init: unknown piece 'ci' (pieces: agents)\n"
+
+
+def test_a_dry_run_with_every_real_piece_plans_them_and_writes_nothing(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The one run here with the real pieces, not the fixture's agents piece alone."""
+    monkeypatch.setattr(repo_wiring, "PIECES", REAL_PIECES)
+    repo = readme_only(isolated / "repo")
+    before = snapshot(repo)
+    assert init(repo, "--dry-run", "--yes") == 0
+    out = capsys.readouterr().out
+    assert snapshot(repo) == before
+    assert "  would create  .mcp.json (stack-intel server)\n" in out
+    assert "  would create  .claude/settings.json (4 hooks)\n" in out
+    assert "  would create  .stack-intel/lefthook.yml\n  would create  lefthook.yml\n" in out
+    assert "  ci: not a GitHub repository" in out
+    assert init(repo, "--yes", "--skip", "bogus") == 2
+    assert "(pieces: agents, mcp, hooks, git-hooks, ci)" in capsys.readouterr().err
 
 
 # ── Ambiguities: a detector that leaves a table out with candidates ─────
@@ -245,7 +285,8 @@ def test_with_yes_an_ambiguity_is_left_out_and_written_as_a_comment(ambiguous: P
     assert init(ambiguous, "--yes") == 0
     text = config_of(ambiguous)
     assert text == (
-        '[docs]\nscope = ["README.md", "docs/**/*.md"]\n\n'
+        '[docs]\nscope = ["README.md", "docs/**/*.md"]\n'
+        f"{AGENTS_TABLE}\n"
         "# Left out, not proven. Uncomment a table when it is right.\n"
         "# docs: two readings\n"
         '# [docs]\n# scope = ["README.md"]\n'
@@ -259,7 +300,7 @@ def test_on_a_terminal_each_ambiguity_is_a_numbered_question(
     monkeypatch.setattr(repo_init, "_interactive", lambda: True)
     monkeypatch.setattr("sys.stdin", io.StringIO("9\n2\n\n"))
     assert init(ambiguous) == 0
-    assert config_of(ambiguous) == '[docs]\nscope = ["notes/**/*.md"]\n'
+    assert config_of(ambiguous) == '[docs]\nscope = ["notes/**/*.md"]\n' + AGENTS_TABLE
     out = capsys.readouterr().out
     assert 'docs: two readings. Which one?\n  1.  [docs]\n      scope = ["README.md"]\n' in out
     assert "  0.  none\n" in out and "Answer a number from 0 to 2." in out
@@ -289,7 +330,7 @@ def test_candidates_are_printed_when_nothing_is_proven(
     monkeypatch.setattr(repo_shape, "DETECTORS", (_two_scopes,))
     repo = scratch_repo(isolated / "repo", {"README.md": "# Shop\n"})
     before = snapshot(repo)
-    assert init(repo, "--yes") == 0
+    assert init(repo, "--yes", "--skip", "agents") == 0
     assert snapshot(repo) == before
     out = capsys.readouterr().out
     assert 'candidate 2:\n           [docs]\n           scope = ["notes/**/*.md"]\n' in out
@@ -301,11 +342,11 @@ def test_a_reason_over_several_lines_stays_a_comment(isolated: Path, monkeypatch
     repo = scratch_repo(isolated / "repo", {"README.md": "# Shop\n"})
     assert init(repo, "--yes") == 0
     text = config_of(repo)
-    head, _, comments = text.partition("\n\n")
-    assert head == '[docs]\nscope = ["README.md"]'
-    assert all(line.startswith("#") for line in comments.splitlines())
+    head, _, comments = text.partition("\n\n# Left out")
+    assert head == '[docs]\nscope = ["README.md"]\n' + AGENTS_TABLE.rstrip("\n")
+    assert all(line.startswith("#") for line in comments.splitlines()[1:])
     assert '# [backend]\n# root = "."\n' in comments
-    assert parse_config(text).tables == ("docs",)
+    assert parse_config(text).tables == ("docs", "agents")
 
 
 def test_a_config_that_would_not_read_back_is_not_written(
@@ -370,6 +411,7 @@ def test_a_dry_run_over_an_existing_config_checks_it(isolated: Path, capsys: pyt
 @dataclass
 class FakePiece:
     name: str = "fake"
+    launched: bool = False
     refuse: str | None = None
     finished: list[str] = field(default_factory=list)
 

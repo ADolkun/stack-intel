@@ -916,7 +916,7 @@ def _changed_message(changed: Sequence[Impact], since: str) -> str:
 
 
 def route_context(payload: dict[str, Any], root: Path, config: Config) -> dict[str, Any] | None:
-    if config.backend is None or config.frontend is None:
+    if config.missing("backend", "frontend.clients"):
         return None
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):

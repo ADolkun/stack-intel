@@ -92,13 +92,17 @@ def _raise_unexpected(*_args: object, **_kwargs: object) -> NoReturn:
 # ── Server wiring ────────────────────────────────────────────────────────
 
 
-def test_configure_watches_the_package_and_the_pin_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_configure_watches_the_package_and_the_pin_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = make_repo(tmp_path / "repo")
     monkeypatch.setattr(tool_answers, "runtime", None)
     rt = mcp_server.configure(repo, ConfigFile.locate(repo), prefix=tmp_path / "env")
     assert tool_answers.runtime is rt
     assert rt.code_watch.modules == tuple(analysis_runtime.watched_files())
-    assert rt.code_watch.pins == (repo / ".stack-intel" / "requirements.txt",)
+    assert rt.code_watch.pins == (
+        repo / ".stack-intel" / "requirements.txt",
+        (repo / ".stack-intel" / "config.toml").resolve(),
+        repo / ".stack-intel" / "init.toml",
+    )
     assert rt.config().require_backend().package == "service_backend"
 
 
@@ -2213,7 +2217,7 @@ def test_a_pin_bump_after_start_puts_the_restart_banner_on_every_reply(
 ) -> None:
     repo = make_repo(tmp_path / "repo")
     pin = write(repo / ".stack-intel" / "requirements.txt", "stack-intel @ git+https://example.invalid/x@aaa\n")
-    _server(tmp_path, monkeypatch, pin_files=[pin])
+    _server(tmp_path, monkeypatch, pin_files={pin: analysis_runtime.file_fingerprint})
     assert not mcp_server.di_deps().startswith("⚠")
     write(pin, "stack-intel @ git+https://example.invalid/x@bbb\n", 3000)
     assert mcp_server.di_deps().startswith(presenters.STALE_CODE_WARNING)
@@ -2237,7 +2241,7 @@ def test_a_config_edit_changes_the_next_reply_without_a_restart(server: SimpleNa
 # ── Partial configs ──────────────────────────────────────────────────────
 
 FIXES = {
-    "backend": "add [backend] with root, package and app",
+    "backend": "add [backend] with root and app",
     "frontend": "add [frontend] with root and tsconfig",
     "docs": "add [docs] with scope",
 }
