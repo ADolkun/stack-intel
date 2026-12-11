@@ -255,8 +255,10 @@ def test_a_dry_run_with_every_real_piece_plans_them_and_writes_nothing(
     assert snapshot(repo) == before
     assert "  would create  .mcp.json (stack-intel server)\n" in out
     assert "  would create  .claude/settings.json (4 hooks)\n" in out
-    assert init(repo, "--yes", "--skip", "ci") == 2
-    assert "(pieces: agents, mcp, hooks)" in capsys.readouterr().err
+    assert "  would create  .stack-intel/lefthook.yml\n  would create  lefthook.yml\n" in out
+    assert "  ci: not a GitHub repository" in out
+    assert init(repo, "--yes", "--skip", "bogus") == 2
+    assert "(pieces: agents, mcp, hooks, git-hooks, ci)" in capsys.readouterr().err
 
 
 # ── Ambiguities: a detector that leaves a table out with candidates ─────

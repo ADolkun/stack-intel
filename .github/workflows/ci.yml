@@ -159,6 +159,9 @@ jobs:
           command -v uv
           command -v bun
 
+      # The init tests of the git hooks run the real lefthook, from PATH as init does.
+      - run: uv tool install lefthook
+
       - run: uv sync --locked --no-default-groups --group dev --group "$FASTAPI_GROUP"
 
       - run: uv run --no-sync stack-intel setup

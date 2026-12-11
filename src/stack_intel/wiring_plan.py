@@ -81,3 +81,16 @@ class Piece(Protocol):
     def finish(self, setup: Setup) -> Sequence[str]:
         """Run after the writes (not on a dry run); the summary lines of what it did."""
         ...
+
+
+def appended(text: str | None, lines: Sequence[str]) -> str:
+    """``text`` with ``lines`` added after a blank line, each ended as the text's own lines are; the
+    byte-order mark and every byte before the addition are kept."""
+    bom = "\ufeff" if text is not None and text.startswith("\ufeff") else ""
+    body = (text or "").removeprefix("\ufeff")
+    end = "\r\n" if body.partition("\n")[0].endswith("\r") and "\n" in body else "\n"
+    if body and not body.endswith("\n"):
+        body += end
+    if body.strip() and not body.endswith(end + end):
+        body += end
+    return bom + body + "".join(line + end for line in lines)
