@@ -13,12 +13,6 @@ reason = "The page describes the docs check on an analyzed repository: its paths
 
 [[docs.ignore]]
 file = "README.md"
-kind = "path"
-text = ".stack-intel/requirements.txt"
-reason = "Names the version pin an analyzed repository keeps; this repository does not launch stack-intel through a pin."
-
-[[docs.ignore]]
-file = "README.md"
 kind = "symbol"
 text = "_GNU_SOURCE"
 reason = "A macro of another project, named in the table of stale references the check found there."
@@ -112,12 +106,6 @@ file = "docs/tools.md"
 kind = "path"
 text = "docs/items.md:5"
 reason = "Sample doc_refs output from an example repository."
-
-[[docs.ignore]]
-file = "docs/getting-started.md"
-kind = "path"
-text = ".stack-intel/requirements.txt"
-reason = "Names the version pin an analyzed repository keeps; this repository does not launch stack-intel through a pin."
 
 [[docs.ignore]]
 file = "docs/getting-started.md"

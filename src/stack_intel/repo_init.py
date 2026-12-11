@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from stack_intel import config_text, doc_sync, launcher, repo_shape, repo_wiring
+from stack_intel import cli, config_text, doc_sync, launcher, repo_shape, repo_wiring
 from stack_intel.cli import Context, UsageError, resolve_repo_root, version_text
 from stack_intel.config import CONFIG_REL, DEFAULT_LAUNCHER, Config, ConfigError, ConfigFile, parse_config
 from stack_intel.config_paths import missing_paths
@@ -69,6 +69,11 @@ class _Interrupted(Exception):
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.description = (
+        "Set this repository up for stack-intel: detect the config, wire the agents, the git hooks and CI, "
+        "and run the first check. Run it again to move to a newer release."
+    )
+    pieces = ", ".join(piece.name for piece in repo_wiring.PIECES)
     parser.add_argument("--yes", action="store_true", help="ask nothing; leave every ambiguity out and print it")
     parser.add_argument(
         "--dry-run",
@@ -77,15 +82,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "the first check installs TypeScript into ~/.cache/stack-intel, as any first doc-check does; proving "
         "the launcher puts the release into uv's cache)",
     )
-    parser.add_argument("--skip", default="", metavar="PIECE[,...]", help="pieces to leave out")
+    parser.add_argument("--skip", default="", metavar="PIECE[,...]", help=f"pieces to leave out ({pieces})")
     parser.add_argument("--add", default="", metavar="PIECE[,...]", help="pieces to add on a later run")
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog=PROG, description="Set this repository up for stack-intel.")
-    parser.add_argument("--repo-root", type=Path, help="repository to set up (default: the current git work tree)")
-    add_arguments(parser)
-    return run(parser.parse_args(argv), None)
+def main(argv: Sequence[str]) -> int:
+    return cli.main(["init", *argv])
 
 
 def _interactive() -> bool:

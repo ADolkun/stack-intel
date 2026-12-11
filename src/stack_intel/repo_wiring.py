@@ -299,6 +299,17 @@ def _agents_config(setup: Setup) -> list[Change]:
     return [Change(CONFIG_REL, new, f"[agents] {', '.join(changed)}")]
 
 
+def _cards(setup: Setup, config_changes: Sequence[Change]) -> list[Change]:
+    """The two cards, from the config the run leaves, so the plan names them; ``finish`` writes the same text
+    through ``doc-sync``. None when that config does not parse: ``finish`` then says why."""
+    text = config_changes[-1].text if config_changes else setup.text(CONFIG_REL)
+    try:
+        config = parse_config(text.removeprefix("\ufeff")) if text is not None else setup.config
+    except ConfigError:
+        return []
+    return [Change(rel, card, "agent card") for rel, card in agent_card.generated(config).files]
+
+
 @dataclass
 class AgentsPiece:
     """The routing block in the instruction files Claude Code and Copilot read, ``[agents]`` and the two cards."""
@@ -313,7 +324,8 @@ class AgentsPiece:
         return bool(_region_files(setup)) or any(os.path.lexists(setup.root / rel) for rel in agent_card.CARD_FILES)
 
     def plan(self, setup: Setup) -> Sequence[Change]:
-        return [*_agents_config(setup), *_agents_marked(setup)]
+        config = _agents_config(setup)
+        return [*config, *_agents_marked(setup), *_cards(setup, config)]
 
     def finish(self, setup: Setup) -> Sequence[str]:
         """``doc-sync``: the block and the cards, from the config the run left."""
