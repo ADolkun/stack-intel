@@ -214,7 +214,7 @@ def test_an_unknown_piece_names_every_piece(
 ) -> None:
     repo = repo_with(tmp_path)
     assert init(repo, "--skip", "bogus") == 2
-    assert "unknown piece 'bogus' (pieces: agents, mcp, hooks)" in capsys.readouterr().err
+    assert "unknown piece 'bogus' (pieces: agents, mcp, hooks, git-hooks, ci)" in capsys.readouterr().err
 
 
 # ── What is kept (D11) ───────────────────────────────────────────────────

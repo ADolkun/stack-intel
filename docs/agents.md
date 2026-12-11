@@ -274,27 +274,41 @@ The fields used here are those of the [Claude Code hooks reference](https://code
 
 ## Git hooks (lefthook)
 
-A hook stops the break before it is committed, which an agent's reminder cannot. [lefthook](https://lefthook.dev) runs two commands:
+A hook stops the break before it is committed, which an agent's reminder cannot. [lefthook](https://lefthook.dev) runs two commands, which `stack-intel init` writes into `.stack-intel/lefthook.yml` (shown for release 0.3.0; `init` writes the release that ran it):
 
 ```yaml
-output: [failure, execution_out]
+# Written by stack-intel init, which rewrites it: run uvx stack-intel@latest init to update it.
 pre-commit:
   commands:
     stack-intel-doc-impact:
-      run: uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel doc-impact --staged --fail-on-broken
+      run: |
+        uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || uvx -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || { echo 'stack-intel: could not start (no uv, offline before the first download, or its locked dependencies cannot be installed: run uvx stack-intel@latest init); skipped'; exit 0; }; uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' doc-impact --staged --fail-on-broken
 pre-push:
   commands:
     stack-intel-doc-check:
-      run: out=$(uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel doc-check 2>&1) || { printf '%s\n' "$out"; exit 1; }
+      run: |
+        uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || uvx -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || { echo 'stack-intel: could not start (no uv, offline before the first download, or its locked dependencies cannot be installed: run uvx stack-intel@latest init); skipped'; exit 0; }; out=$(uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' doc-check 2>&1) || { printf '%s\n' "$out"; exit 1; }
 ```
 
-Put it in `lefthook.yml` (merge the two hooks into one you already have). The launcher is the one [Install](install.md#install-and-launch) gives for hooks and CI, which runs the version your repository pins; any launcher from that page works in its place, and so does the one `[agents] launcher` names.
+and adds that file to the `extends` of the repository's lefthook config. A repository without one gets a `lefthook.yml`:
 
+```yaml
+extends:
+  - .stack-intel/lefthook.yml
+output: [failure, execution_out]
+```
+
+- **Never a second config.** lefthook reads one config file, the first of `lefthook`, `.lefthook` and `.config/lefthook` with the extension `.yml`, `.yaml`, `.json`, `.jsonc` or `.toml` (extension first), so a new `lefthook.yml` would hide an existing `lefthook.toml`. To a YAML config without a top-level `extends`, `init` appends the two `extends` lines and nothing else; a config that already extends the file, or that runs `stack-intel doc-impact` itself, is kept as it is; for any other (TOML, JSON, or YAML with an `extends` of its own) it prints the entry to add. `output` is set only in a `lefthook.yml` that `init` creates.
+- **Another hook manager.** With `.pre-commit-config.yaml`, `.husky/`, or `core.hooksPath` in the repository's own git config (`git config --local`), and no lefthook config, `init` writes no hook and prints the two commands to add there.
+- **`.stack-intel/lefthook.yml` is `init`'s**: each run writes it again, so a newer release moves its launcher.
+- **A uv failure is never a finding.** When the release cannot start (no uv, offline before its first download, or its locked dependencies cannot be installed), each command prints `stack-intel: could not start (…); skipped` and passes; CI is the gate. Otherwise the commands run from uv's cache (`--offline`) and exit with the check's own code.
 - **Pre-commit** runs [`doc-impact --staged`](docs-check.md#docs-impact). It lists the docs and agent-file references the staged change touches, and fails only on `broken` ones: a reference that resolved before the change and fails now as `doc-check` reports it, with the line `Fix:` that repairs it. A removed name the check cannot prove missing, such as a bare lowercase name ([Symbol tiers](docs-check.md#symbol-tiers)), is listed as `changed` and does not fail. A change that touches no doc ends after reading git (about 0.11 s).
 - **Pre-push** runs the full [`doc-check`](docs-check.md), which also catches what a commit did not touch.
 - **Silent when clean.** `output: [failure, execution_out]` prints a command's output, and nothing else, so a run that finds nothing prints nothing. `doc-impact` prints only what it found, so a commit that passes with impacts (a `changed` line, or `broken` lines it did not fail on) shows them, at most 20 lines. `doc-check` prints a summary even when clean, so the pre-push command holds its output back and prints it only when the check fails.
 - **Unrelated work in progress cannot block a commit.** When the work tree holds a change the index lacks (unstaged or untracked) to a doc or agent file, a Python file, a frontend script, a command definition file (`package.json`, a makefile, a mise file), or a deleted or renamed path, `--staged --fail-on-broken` lists the impacts but does not fail, and says `unstaged_changes_present` on standard error: the work tree is not what the commit will hold, so the docs `doc-impact` reads are not the commit's. A commit is blocked only on breakage the staged change proves. The pre-push `doc-check` still checks what is committed.
 - **Partly staged files** are fine: lefthook hides the unstaged hunks of a partly staged file while the pre-commit commands run and restores them afterwards, so `doc-impact` reads the staged content. Untracked files stay visible.
+
+Without `init`, put the same two commands in your lefthook config with a launcher from [Install](install.md#install-and-launch), or the one `[agents] launcher` names.
 
 Budgets, with the time measured on this repository (14 docs) and on a large FastAPI and React repository (62 docs, about 1,700 tracked files), on an Apple M-series laptop, through `uv run stack-intel` from an environment that was already synced (the `uv run` start is included, about 0.04 s):
 
@@ -306,24 +320,27 @@ Budgets, with the time measured on this repository (14 docs) and on a large Fast
 
 These are warm times: what each file's parse produced is kept between runs in [the fact store](analysis.md#the-fact-store), so a run parses only the files that changed. The first run on a machine fills the store (3.5 s here, about 8 s on the large repository), and so does the first run after a stack-intel or Python upgrade. A commit that edits backend Python and touches a doc naming a route rebuilds the backend model once, which took about 1.5 s on the large repository; the next run is warm again.
 
-**Install** once per clone:
+**Turning the hooks on.** `init` runs `lefthook install` in the clone it sets up when all of these hold, and otherwise prints the command as a next step with the reason: `lefthook` is on `PATH`; no `core.hooksPath` is set in any git config (lefthook refuses to install then); the hooks directory holds only git's `*.sample` files and hooks lefthook wrote (lefthook renames any other hook to `<name>.old`, which would switch it off); and the clone has one work tree. Every teammate runs, once per clone:
 
 ```sh
 uv tool install lefthook    # or: brew install lefthook, npm install --save-dev lefthook
 lefthook install            # writes .git/hooks/pre-commit and pre-push
 ```
 
-Install lefthook with `uv tool install`, not `uvx`: the hook needs a command that stays on disk. Three things to know:
+Install lefthook with `uv tool install`, not `uvx`: the hook needs a command that stays on disk, and `init` never runs `uvx lefthook install` for the same reason. Three things to know:
 
 - **A hook that cannot find lefthook lets the commit through.** The script `lefthook install` writes looks for `lefthook` on `PATH`, then at the path of the binary that installed it, then in the package managers it knows (`node_modules`, `go tool`, `bundle`, `yarn`, `pnpm`, `uv run`, `mise`, `devbox`, and others). When no lefthook is found (the tool was uninstalled, or an upgrade moved its environment), it prints `Can't find lefthook in PATH` and exits 0, so the hooks silently stop. Reinstall lefthook and run `lefthook install` again.
-- **Worktrees share the hooks.** `lefthook install` writes into the repository's common git directory, so every worktree of the clone runs the hooks. A worktree whose files have no `lefthook.yml` prints a "No config files" note and commits normally.
+- **Worktrees share the hooks.** `lefthook install` writes into the repository's common git directory, so every worktree of the clone runs the hooks. A worktree whose files have no lefthook config prints a "No config files" note and commits normally.
 - **`LEFTHOOK=0 git commit`** skips the hooks for one commit, and `lefthook run pre-commit --no-auto-install` runs the hook by hand. Without `--no-auto-install`, `lefthook run` also writes the git hooks and `.git/info/lefthook.checksum`, which in a worktree turns them on for every worktree.
 
 ## CI
 
-CI is the layer nobody can skip. Check out the full history, gate on `doc-check`, and write the change's impacts to the job summary:
+CI is the layer nobody can skip. In a GitHub repository (one with `.github/workflows/` or a github.com remote), `stack-intel init` writes `.github/workflows/stack-intel.yml`: it checks out the full history, gates on `doc-check` and writes the change's impacts to the job summary.
 
 ```yaml
+# Written by stack-intel init: run uvx stack-intel@latest init to update it.
+name: stack-intel
+
 on:
   push:
     branches: [main]
@@ -335,27 +352,37 @@ permissions:
 jobs:
   docs:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@<full commit sha> # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@<full commit sha> # v10
-      - run: uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel doc-check
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+      - name: Docs check
+        run: |
+          if uvx -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null; then
+            uvx -p 3.14 'stack-intel[locked]@0.3.0' doc-check
+          else
+            echo "::warning::could not start the locked launcher uvx -p 3.14 'stack-intel[locked]@0.3.0'; running uvx -p 3.14 stack-intel@0.3.0 with current dependencies. If its locked dependencies cannot be installed, run uvx stack-intel@latest init to move to a fixed release."; uvx -p 3.14 stack-intel@0.3.0 doc-check
+          fi
       - name: Doc impact
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         continue-on-error: true
         timeout-minutes: 2
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
+        run: uvx -p 3.14 'stack-intel[locked]@0.3.0' doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
 ```
 
+- **`push`** runs on the branch `origin/HEAD` named when `init` wrote the file (`main` here). Without `origin/HEAD` the workflow runs on pull requests only.
+- **The recorded release, with a fallback.** The gate runs the release that set the repository up, never `latest`, so a new release reaches CI in a commit of its own. When its locked dependencies cannot be installed (a pinned package was yanked), the step writes a `::warning::` annotation and runs the same release with current dependencies; the job then fails only on findings, or when that cannot start either. `uvx stack-intel@latest init` moves the repository to a fixed release.
 - **`fetch-depth: 0`** gives the history that a removed-name proof, a rename fix and the base of `doc-impact` read. A shallow clone still works: every verdict that needs history keeps the status it has without it, and `doc-impact` reports `history_unavailable` and lists nothing. So does a partial clone (`--filter=blob:none`) for a base that is not `HEAD`: stack-intel runs git with `GIT_NO_LAZY_FETCH=1` (git 2.45 or newer), so it never downloads a missing file from the remote, and a base from which a file has changed since, whose old version is not local, is reported as `history_unavailable`.
 - **`doc-check` is the gate.** It fails the job on a finding, and each finding names its fix.
 - **The impact table is advisory.** Without `--fail-on-broken` the step exits 0, `continue-on-error` keeps a failure of the step itself from blocking the pull request, and `timeout-minutes` stops a hang from failing the job through its own timeout. `!cancelled()` makes the step run after a failed check too, which is when a pull request most needs the list of what it broke; a bare `if:` carries an implicit `success() &&` and would skip it. It prints nothing when the change touches no doc, so most summaries stay empty. A pull request that renames a documented function shows the docs and agent-file lines that name it, `broken` first.
 - **The base name goes through `env`**, not into the command line: a branch name is attacker-controlled text, and `${{ }}` in a `run:` line would be pasted into the shell.
-- **Pin each action to a full commit SHA** with the version in a comment, as this repository's own [workflow](https://github.com/ADolkun/stack-intel/blob/main/.github/workflows/ci.yml) does.
+- **Each action is pinned to a full commit SHA**, with the version in a comment: the ones this repository's own [workflow](https://github.com/ADolkun/stack-intel/blob/main/.github/workflows/ci.yml) uses.
+- **A later `init`** replaces a workflow that equals one an earlier release wrote (compared with the branch the file names, whatever `origin/HEAD` names now) with the current template, which is how a recipe fix or newer action refs arrive. An edited workflow keeps its shape: only the release in its launchers moves, and the summary says so. With another workflow that already runs `stack-intel doc-check`, `init` adds none. Outside GitHub, `init` prints the command to run in your CI.
 
 ## Sizes
 

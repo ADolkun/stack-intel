@@ -30,6 +30,7 @@ from stack_intel import (
     launcher,
     markdown_facts,
     repo_shape,
+    wiring_git,
     wiring_json,
 )
 from stack_intel.config import (
@@ -42,7 +43,7 @@ from stack_intel.config import (
     parse_config,
 )
 from stack_intel.doc_regions import MARKER_PREFIX
-from stack_intel.wiring_plan import Change, Piece, Setup, Stop
+from stack_intel.wiring_plan import Change, Piece, Setup, Stop, appended
 
 AGENTS_REL = "AGENTS.md"
 # The committed files Claude Code loads at the root; ``CLAUDE.local.md`` is one person's and never touched.
@@ -53,19 +54,6 @@ _MARKERS = tuple(f"<!-- {MARKER_PREFIX}{verb} {agent_card.ROUTING_KIND} -->" for
 _AGENTS_HEADER = re.compile(r"[ \t]*\[[ \t]*agents[ \t]*\][ \t]*(?:#.*)?")
 _TABLE_HEADER = re.compile(r"[ \t]*\[")
 _KEY_LINE = re.compile(r"[ \t]*([\w-]+)[ \t]*=")
-
-
-def _appended(text: str | None, lines: Sequence[str]) -> str:
-    """``text`` with ``lines`` added after a blank line, each ended as the text's own lines are; the
-    byte-order mark and every byte before the addition are kept."""
-    bom = "\ufeff" if text is not None and text.startswith("\ufeff") else ""
-    body = (text or "").removeprefix("\ufeff")
-    end = "\r\n" if body.partition("\n")[0].endswith("\r") and "\n" in body else "\n"
-    if body and not body.endswith("\n"):
-        body += end
-    if body.strip() and not body.endswith(end + end):
-        body += end
-    return bom + body + "".join(line + end for line in lines)
 
 
 def _has_region(rel: str, text: str) -> bool:
@@ -196,7 +184,7 @@ def _agents_marked(setup: Setup) -> list[Change]:
         if text is not None and _has_region(rel, text):
             _check_regions(rel, text)
             continue
-        new = _appended(text, _MARKERS) if text is not None else _NEW_AGENTS + "".join(f"{m}\n" for m in _MARKERS)
+        new = appended(text, _MARKERS) if text is not None else _NEW_AGENTS + "".join(f"{m}\n" for m in _MARKERS)
         _check_regions(rel, new)
         if not _has_region(rel, new):
             raise Stop(
@@ -255,7 +243,7 @@ def _before_comments(text: str, table: str) -> str:
     while cut and (not lines[cut - 1].strip() or lines[cut - 1].lstrip().startswith("#")):
         cut -= 1
     head, tail = "".join(lines[:cut]), "".join(lines[cut:])
-    return _appended(head, table.splitlines()) + ("\n" + tail.lstrip("\n") if tail.strip() else "")
+    return appended(head, table.splitlines()) + ("\n" + tail.lstrip("\n") if tail.strip() else "")
 
 
 def _agents_config(setup: Setup) -> list[Change]:
@@ -282,7 +270,7 @@ def _agents_config(setup: Setup) -> list[Change]:
             return [Change(CONFIG_REL, table)]
         if not os.path.lexists(setup.root / CONFIG_REL):
             return [Change(CONFIG_REL, _before_comments(text, table))]
-        return [Change(CONFIG_REL, _appended(text, table.splitlines()), "[agents]")]
+        return [Change(CONFIG_REL, appended(text, table.splitlines()), "[agents]")]
     if setup.launcher is None:
         return []
     if launcher.parse(agents.launcher) is None:
@@ -350,7 +338,13 @@ def _written(line: str, new: set[str]) -> str:
     return f"{'created' if rel in new else 'updated':<14}{rel}{f' ({what})' if what else ''}"
 
 
-PIECES: tuple[Piece, ...] = (AgentsPiece(), wiring_json.McpPiece(), wiring_json.HooksPiece())
+PIECES: tuple[Piece, ...] = (
+    AgentsPiece(),
+    wiring_json.McpPiece(),
+    wiring_json.HooksPiece(),
+    wiring_git.GitHooksPiece(),
+    wiring_git.CiPiece(),
+)
 
 
 def recorded_version(root: Path) -> str | None:
