@@ -64,7 +64,7 @@ The checks run as an agent edits, as you commit and as you push, so they have to
 | Hook at the end of an agent's turn (Stop) | **101** nothing changed · **334** after a doc edit |
 | Git pre-commit (`doc-impact --staged`) | **145** nothing relevant staged · **432** a doc staged |
 | Git pre-push (`doc-check`) | **692** |
-| MCP answer, warm server | **20** to **60**, by tool |
+| MCP answer, warm server | **20**–**60**, by tool |
 | Full `doc-check` | **597** this repository (17 docs) · about **750** a 1,746-file FastAPI and React app (62 docs) |
 
 The first run on a machine downloads the release and builds a cache, which takes a few seconds. After that, a run re-reads only the files that changed.
@@ -130,8 +130,8 @@ The agent's edits are checked on the same turn, so a stale doc is fixed before t
 | Hook | When | What the agent sees | ms |
 | --- | --- | --- | --- |
 | SubagentStart | An Explore or Plan subagent starts | The card above. | **5** |
-| PostToolUse | After a `Write` or `Edit` | The doc references that edit broke, each with its fix. At most 5, each reported once. | **86** to **334** |
-| Stop | At the end of a turn | If the session broke a reference, the turn goes back with the findings, never twice for the same ones. | **101** to **334** |
+| PostToolUse | After a `Write` or `Edit` | The doc references that edit broke, each with its fix. At most 5, each reported once. | **86**–**334** |
+| Stop | At the end of a turn | If the session broke a reference, the turn goes back with the findings, never twice for the same ones. | **101**–**334** |
 | SessionStart | A session begins | Nothing. It notes where the session started. | **101** |
 
 They are built to stay out of the way:
