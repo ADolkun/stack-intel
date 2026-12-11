@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 import os
@@ -1121,6 +1122,51 @@ def test_a_post_edit_of_a_code_file_loads_neither_the_symbol_index_nor_the_backe
         )
         if module in loaded
     ] == []
+
+
+LARGE_BLOCK = '''
+
+class Ledger{i}:
+    """Entries of ledger {i}."""
+
+    def __init__(self, entries: list[int]) -> None:
+        self.entries = entries
+
+    def total(self) -> int:
+        return sum(entry for entry in self.entries if entry > {i})
+
+
+def balance_{i}(ledger: Ledger{i}) -> int:
+    return ledger.total() - {i}
+'''
+
+
+def test_removing_a_documented_name_from_a_large_module_parses_it_once_per_reader(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The edit's base and work-tree text are each parsed once for the code delta, whatever it reads
+    from them, and the work-tree text once more for the symbol index."""
+    module = "from __future__ import annotations\n" + "".join(LARGE_BLOCK.format(i=i) for i in range(360))
+    assert module.count("\n") >= 5000
+    _put(repo, "backend/svc/ledgers.py", module)
+    _put(repo, "docs/ledgers.md", "# Ledgers\n\n`balance_7()` gives a balance.\n")
+    _commit(repo)
+    start(repo)
+    _put(repo, "backend/svc/ledgers.py", module.replace("def balance_7(", "def balance_seven("))
+    edited = (repo / "backend/svc/ledgers.py").read_text(encoding="utf-8")
+    sides = {module: "base", edited: "work tree"}
+    parsed: list[str] = []
+    real = ast.parse
+
+    def counting(source: Any, *args: Any, **kwargs: Any) -> Any:
+        if source in sides:
+            parsed.append(sides[source])
+        return real(source, *args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", counting)
+    out = edit(repo, "backend/svc/ledgers.py")
+    assert "docs/ledgers.md:3" in _context(out)
+    assert sorted(parsed) == ["base", "work tree", "work tree"]
 
 
 def test_a_doc_edit_is_checked_without_what_only_its_unchanged_lines_read(
