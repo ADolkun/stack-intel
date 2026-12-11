@@ -33,7 +33,7 @@ from packaging.version import InvalidVersion, Version
 
 from stack_intel import agent_json, problems
 from stack_intel.code_paths import is_test_path
-from stack_intel.config import DEFAULT_LAUNCHER, Config
+from stack_intel.config import DEFAULT_LAUNCHER, INIT_COMMAND, Config
 from stack_intel.file_reads import read_regular_file
 from stack_intel.repo_files import RepoFiles
 from stack_intel.toolchain_pins import normalized_name
@@ -46,7 +46,7 @@ EXTRA = "locked"
 # a managed Python when none is found (https://docs.astral.sh/uv/concepts/python-versions/).
 BASE_PYTHON = (3, 14)
 BASE = f"{BASE_PYTHON[0]}.{BASE_PYTHON[1]}"
-UPGRADE = f"uvx {PACKAGE}@latest init"
+UPGRADE = INIT_COMMAND
 _FALLBACK = f"'stack-intel: the locked release cannot start; serving the unlocked one. Run {UPGRADE}.'"
 # The record of the release that set the repository up. A file of its own, not a table of the config: a
 # repository that pins an older release would otherwise give that release's parser a key it refuses.

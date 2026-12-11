@@ -294,9 +294,16 @@ def test_load_config_reads_the_default_file_and_an_explicit_one(tmp_path: Path) 
     assert explicit.path == other.resolve() and explicit.docs is None
 
 
+NO_CONFIG = (
+    ".stack-intel/config.toml: there is none in this repository; run uvx stack-intel@latest init to set it up "
+    "(--dry-run shows what it would write)"
+)
+
+
 def test_load_config_names_the_file_it_cannot_read(tmp_path: Path) -> None:
-    with pytest.raises(config.ConfigError, match=r"^\.stack-intel/config\.toml: cannot read the config"):
+    with pytest.raises(config.ConfigError) as caught:
         config.load_config(tmp_path)
+    assert str(caught.value) == NO_CONFIG
     missing = tmp_path / "nope.toml"
     with pytest.raises(config.ConfigError, match=f"^{missing}: cannot read the config"):
         config.load_config(tmp_path, missing)
@@ -577,7 +584,36 @@ def test_a_command_with_a_bad_config_exits_2(
     monkeypatch.setitem(cli.COMMANDS, "fake", ("fake_top", "a fake command"))
     assert cli.main(["fake", "--repo-root", str(tmp_path)]) == 2
     assert calls == []
-    assert "cannot read the config" in capsys.readouterr().err
+    assert capsys.readouterr().err == f"stack-intel: {NO_CONFIG}\n"
+    (tmp_path / ".stack-intel").mkdir()
+    (tmp_path / ".stack-intel" / "config.toml").write_text("[docs\n", encoding="utf-8")
+    assert cli.main(["fake", "--repo-root", str(tmp_path)]) == 2
+    assert "invalid TOML" in capsys.readouterr().err
+
+
+def test_without_a_config_each_command_names_init_and_keeps_its_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    repo = git_init(tmp_path / "repo")
+    for argv, code in ((["config-check"], 1), (["doc-check"], 2), (["doc-sync"], 2), (["summary"], 2)):
+        assert cli.main([*argv, "--repo-root", str(repo)]) == code, argv
+        assert capsys.readouterr().err == f"stack-intel: {NO_CONFIG}\n", argv
+    assert cli.main(["doc-impact", "--repo-root", str(repo)]) == 0
+    assert capsys.readouterr().err == (
+        "stack-intel: doc-impact: .stack-intel/config.toml does not exist, so there is nothing to check; "
+        "run uvx stack-intel@latest init to set it up\n"
+    )
+
+
+def test_without_a_config_the_mcp_tools_name_init(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime
+
+    hermetic_git(monkeypatch, tmp_path / "home")
+    repo = git_init(tmp_path / "repo")
+    with pytest.raises(AnalysisFailed) as caught:
+        AnalysisRuntime(repo, config.ConfigFile.locate(repo), []).config("doc_refs")
+    assert NO_CONFIG in caught.value.message and caught.value.missing == config.CONFIG_REL
 
 
 @pytest.mark.parametrize(

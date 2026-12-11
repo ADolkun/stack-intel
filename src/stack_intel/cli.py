@@ -6,8 +6,8 @@ below that provides two functions:
 - ``add_arguments(parser)``: its options. The common ``--repo-root`` and
   ``--config`` are already on the parser.
 - ``run(args, context) -> int``: the exit code. ``context`` is a ``Context``.
-  A module with ``NEEDS_CONFIG = False`` (``setup``, and ``hooks``, which
-  finds its repository in the hook's input) is run without a repository or
+  A module with ``NEEDS_CONFIG = False`` (``init``, which writes the config;
+  ``setup``; and ``hooks``, which finds its repository in the hook's input) is run without a repository or
   config file, and ``context`` is ``None``. A module with
   ``CONFIG_OPTIONAL = True`` (``doc-impact``, which a hook runs in every
   repository) exits 0 with a note when the default config file does not exist;
@@ -35,11 +35,12 @@ from pathlib import Path
 from typing import Any, NoReturn, overload
 
 from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, GIT_TIMEOUT_S, git_environment
-from stack_intel.config import CONFIG_REL, Config, ConfigError, ConfigFile, load_config
+from stack_intel.config import CONFIG_REL, INIT_COMMAND, Config, ConfigError, ConfigFile, load_config
 from stack_intel.terminal import EscapingStream, printable
 
 # Subcommand -> (module in this package, one-line help).
 COMMANDS: dict[str, tuple[str, str]] = {
+    "init": ("repo_init", "set this repository up: the config, agent wiring, git hooks and CI"),
     "mcp": ("server", "serve the tools over stdio"),
     "doc-check": ("doc_check", "check the docs against the code"),
     "doc-impact": ("doc_impact", "list the docs and agent files a change touches"),
@@ -149,8 +150,10 @@ class _CommandParser(argparse.ArgumentParser):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    common = _CommandParser(add_help=False)
-    common.add_argument("--repo-root", type=Path, help="repository to analyze (default: the current git work tree)")
+    # `init` writes the config at its default place, so it takes no --config.
+    repo_only = _CommandParser(add_help=False)
+    repo_only.add_argument("--repo-root", type=Path, help="repository to analyze (default: the current git work tree)")
+    common = _CommandParser(add_help=False, parents=[repo_only])
     common.add_argument("--config", type=Path, help="config file (default: <repo-root>/.stack-intel/config.toml)")
     parser = argparse.ArgumentParser(prog="stack-intel", description="The stack-intel command line.")
     parser.add_argument("--version", action=_VersionAction)
@@ -163,7 +166,8 @@ def build_parser() -> argparse.ArgumentParser:
             groups[group] = commands.add_parser(group, help=f"{group} commands").add_subparsers(
                 dest="subcommand", required=True, metavar="subcommand"
             )
-        sub = (groups[group] if group else commands).add_parser(leaf, parents=[common], help=help_text, module=module)
+        parents = [repo_only if name == "init" else common]
+        sub = (groups[group] if group else commands).add_parser(leaf, parents=parents, help=help_text, module=module)
         sub.set_defaults(handler=module)
     return parser
 
@@ -254,7 +258,8 @@ def _run(args: argparse.Namespace) -> int:
         repo_root = resolve_repo_root(args.repo_root)
         if getattr(handler, "CONFIG_OPTIONAL", False) and _no_default_config(repo_root, args.config):
             print(
-                f"stack-intel: {args.command}: {CONFIG_REL} does not exist, so there is nothing to check",
+                f"stack-intel: {args.command}: {CONFIG_REL} does not exist, so there is nothing to check; "
+                f"run {INIT_COMMAND} to set it up",
                 file=sys.stderr,
             )
             return 0
