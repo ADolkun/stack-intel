@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from stack_intel import config_text, doc_sync, launcher, repo_shape, repo_wiring
+from stack_intel import cli, config_text, doc_sync, launcher, repo_shape, repo_wiring
 from stack_intel.cli import Context, UsageError, resolve_repo_root, version_text
 from stack_intel.config import CONFIG_REL, DEFAULT_LAUNCHER, Config, ConfigError, ConfigFile, parse_config
 from stack_intel.config_paths import missing_paths
@@ -87,9 +87,6 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def main(argv: Sequence[str]) -> int:
-    """``stack-intel init`` with ``argv``."""
-    from stack_intel import cli
-
     return cli.main(["init", *argv])
 
 

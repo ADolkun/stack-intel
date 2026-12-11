@@ -4,11 +4,12 @@
 below that provides two functions:
 
 - ``add_arguments(parser)``: its options. The common ``--repo-root`` and
-  ``--config`` are already on the parser.
+  ``--config`` are already on the parser (``init``, which writes the config,
+  gets ``--repo-root`` only).
 - ``run(args, context) -> int``: the exit code. ``context`` is a ``Context``.
-  A module with ``NEEDS_CONFIG = False`` (``init``, which writes the config;
-  ``setup``; and ``hooks``, which finds its repository in the hook's input) is run without a repository or
-  config file, and ``context`` is ``None``. A module with
+  A module with ``NEEDS_CONFIG = False`` (``init``, ``setup``, and ``hooks``,
+  which finds its repository in the hook's input) is run without a repository
+  or config file, and ``context`` is ``None``. A module with
   ``CONFIG_OPTIONAL = True`` (``doc-impact``, which a hook runs in every
   repository) exits 0 with a note when the default config file does not exist;
   a ``--config`` that does not exist is still an error.
@@ -150,7 +151,6 @@ class _CommandParser(argparse.ArgumentParser):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    # `init` writes the config at its default place, so it takes no --config.
     repo_only = _CommandParser(add_help=False)
     repo_only.add_argument("--repo-root", type=Path, help="repository to analyze (default: the current git work tree)")
     common = _CommandParser(add_help=False, parents=[repo_only])
