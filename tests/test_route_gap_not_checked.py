@@ -414,7 +414,22 @@ def plugin_report(tmp_path: Path, include: str, mention: str, live: str = "") ->
     for rel, text in files.items():
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         (repo / rel).write_text(text, encoding="utf-8")
-    for argv in (["git", "init", "-q"], ["git", "add", "-A"], ["git", "commit", "-qm", "fixture"]):
+    for argv in (
+        ["git", "init", "-q"],
+        ["git", "add", "-A"],
+        [
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+    ):
         subprocess.run(argv, cwd=repo, check=True, capture_output=True)
     out = io.StringIO()
     doc_check.check(AnalysisRuntime(repo, ConfigFile.locate(repo, None), []), out, io.StringIO(), as_json=True)
