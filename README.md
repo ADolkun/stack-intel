@@ -189,7 +189,7 @@ A docs checker that cries wolf gets switched off, so the design rule is zero fal
 - **Tests and CI.** 11,301 tests. Every pull request runs on macOS and Linux, Python 3.14 and 3.15, Node.js 26 and 24, and Bun 1.4.5 with no Node.js installed, under two FastAPI router models, with a workflow audit (zizmor), CodeQL, and `doc-check` on this repository's own docs. A weekly job runs the suite against TypeScript beta, rc and next builds.
 - **Attested releases.** Releases are built and published by [`release.yml`](https://github.com/ADolkun/stack-intel/blob/main/.github/workflows/release.yml) through trusted publishing, with Sigstore attestations on every file, and a GitHub ruleset makes release tags immutable.
 
-The current release is a release candidate, 0.3.0rc5. 0.3.0 waits for TypeScript 7.1 stable.
+The current release is a release candidate, 0.3.0rc6. 0.3.0 waits for TypeScript 7.1 stable.
 
 ## How it compares
 
