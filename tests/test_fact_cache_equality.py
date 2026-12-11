@@ -84,7 +84,7 @@ def stored_extractors() -> set[str]:
 
 
 def test_the_counter_sees_the_python_indexer_a_code_delta_runs(checkout: Checkout) -> None:
-    counts = checkout.counted(lambda: doc_impact_facts.python_definitions("a.py", b"x = 1\n"))
+    counts = checkout.counted(lambda: doc_impact_facts.python_file("a.py", b"x = 1\n"))
     assert counts.python_indexes == 1
 
 

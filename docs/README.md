@@ -1,10 +1,10 @@
 # stack-intel documentation
 
-The reference for stack-intel. The [project README](../README.md) has the overview and a quickstart.
+The reference for stack-intel. The [project README](../README.md) has the overview and the one command that sets a repository up.
 
-- [Getting started](getting-started.md): adopting stack-intel in a repository, step by step, for each repository shape.
-- [Install](install.md): requirements, installing and pinning the package, the launcher, the MCP client entry, the automatic TypeScript install, environment variables, mise and worktrees.
-- [Commands](commands.md): every command, its options and exit codes, and running the TypeScript helper by hand.
+- [Getting started](getting-started.md): setting a repository up with `init`, fixing the first findings, what `init` leaves to you, teammates and upgrades.
+- [Install](install.md): requirements, how the lines `init` writes run the tool, the MCP client entry, the automatic TypeScript install, environment variables, worktrees, and the other ways to run it (a requirements file, a uv project, mise).
+- [Commands](commands.md): every command, `init` included, its options and exit codes, and running the TypeScript helper by hand.
 - [Configuration](configuration.md): `.stack-intel/config.toml`, table by table, and partial configs.
 - [Tools](tools.md): the MCP tools, their arguments and output, and the response contract with every error code, diagnostic kind and limitation kind.
 - [Docs check](docs-check.md): what `doc-check` checks, how to fix a finding, the generated regions, and the agent instruction files.

@@ -1,68 +1,59 @@
 # Getting started
 
-One path to adopt stack-intel in a repository, from the first check to the checks that run on every change. Each step links to the reference for its details. Run every command from the repository root, in a git repository.
+Setting stack-intel up in a repository is one command, `init`. This page says what it does, the few things it leaves to you, and what teammates and upgrades need. Run every command from the repository root, in a git repository, and check the [requirements](install.md#requirements) first: uv and git, and Node.js or Bun for a TypeScript frontend.
 
-Which steps a repository needs depends on its shape:
+1. [Run `init`](#1-run-init)
+2. [Fix the first findings](#2-fix-the-first-findings)
+3. [What `init` leaves to you](#3-what-init-leaves-to-you)
+4. [For teammates](#4-for-teammates)
+5. [Upgrade](#5-upgrade)
+6. [When the routes are built at run time](#6-when-the-routes-are-built-at-run-time)
 
-| Step | FastAPI + TypeScript (Node.js or Bun) | FastAPI service, no frontend | Docs and agent files only |
-| --- | --- | --- | --- |
-| [1. Pin the version](#1-pin-the-version) | yes | yes | yes |
-| [2. Write the config](#2-write-the-config) | `[backend]`, `[frontend]`, `[docs]` | `[backend]`, `[docs]` | `[docs]` |
-| [3. Fix the first findings](#3-fix-the-first-findings) | yes | yes | yes |
-| [4. Generate the agents block](#4-generate-the-agents-block) | yes | yes | yes |
-| [5. Check every commit and pull request](#5-check-every-commit-and-pull-request) | yes | yes | yes |
-| [6. Give agents the tools](#6-give-agents-the-tools) | yes | yes | yes; of the MCP tools, the docs and symbol tools answer |
-| [7. Upgrade](#7-upgrade) | yes | yes | yes |
-| [8. When the routes are built at run time](#8-when-the-routes-are-built-at-run-time) | only for such an app | only for such an app | no |
-
-Check the [requirements](install.md#requirements) first.
-
-## 1. Pin the version
-
-Pin one release so that every caller (you, an MCP client, CI, a git hook, an agent) runs the same one, in one of two places:
-
-- **A uv project, `tools/stack-intel/`**, for a repository that will use the Claude Code hooks of step 6. Its virtual environment is a binary on disk the hooks can run, and it belongs to this repository alone, so it never runs another repository's version:
-
-  ```sh
-  uv init --bare --no-workspace --name stack-intel-pin --python 3.14 tools/stack-intel &&
-    uv add --project tools/stack-intel stack-intel
-  alias stack-intel='uv run --project tools/stack-intel --frozen stack-intel'
-  ```
-
-  Commit `tools/stack-intel/pyproject.toml` and `uv.lock`; uv keeps the `.venv` out of git. The project's name must differ from `stack-intel`, which uv refuses as a dependency of itself.
-- **`.stack-intel/requirements.txt`**, without Claude Code hooks: the pin and the alias of the [README's quickstart](../README.md#quickstart).
-
-Use `--python 3.15` when the backend needs Python 3.15. The commands below assume the alias. Pinning in `mise.toml` and pinning an unreleased commit are in [Install and launch](install.md#install-and-launch).
-
-## 2. Write the config
-
-`.stack-intel/config.toml` names the parts of the repository stack-intel reads. Start from the example for your shape in the [README's quickstart](../README.md#quickstart) or in [Partial configs](configuration.md#partial-configs), then adjust:
-
-- **Backend.** `root` is the directory that holds the package (`.` when the package is at the repository root), `package` the package, and `app` the FastAPI instance as `module:attribute`. Leave out `package` when `main.py` sits in `root` beside its routers and the app runs as `uvicorn main:app` ([a flat backend](configuration.md#a-flat-backend)). Add `lock` (the backend's `uv.lock`): it decides how FastAPI includes routers, and the capture in step 8 needs it. When the backend declares its Python version in a `.python-version`, name it in `python_version_file`. See [`[backend]`](configuration.md#backend).
-- **Frontend.** `root` and `tsconfig` are required. Without at least one `[[frontend.clients]]` entry no API call is found: describe how the frontend calls the API (an axios instance, a `fetch` wrapper, a generated client), and set `base_path` to the prefix the client adds to every URL. Name the lockfile in `lockfile` (`frontend/package-lock.json`, or `frontend/bun.lock` with Bun). See [`[frontend]`](configuration.md#frontend) and [`[[frontend.clients]]`](configuration.md#frontendclients).
-- **Docs.** `scope` lists the Markdown files to check. Set `route_prefixes` when docs write routes without the prefix the app mounts them under (`GET /items` for `/api/items`). Add [`[docs.reachability]`](configuration.md#docs) to have every doc linked from an index. The [agent instruction files](docs-check.md#agent-instruction-files) Claude Code and GitHub Copilot load (`AGENTS.md`, `CLAUDE.md`, and those under `.claude/` and `.github/`) are checked without being in `scope`.
-
-Then check it:
+## 1. Run `init`
 
 ```sh
-stack-intel config-check
+uvx stack-intel@latest init --dry-run   # what it would write, and the first findings
+uvx stack-intel@latest init             # set it up
 ```
 
-What it prints, and its exit codes: [`config-check`](commands.md).
+`init` reads the repository and prints what it found:
 
-## 3. Fix the first findings
+- **Detected.** The tables it proved: the FastAPI app (`[backend]`), the TypeScript frontend (`[frontend]`) and how it calls the API (`[[frontend.clients]]`), the docs (`[docs]`). The analyzers themselves are the proof: a backend is written only when its routes resolve and nothing seen contradicts it, such as a second app or a doc naming a route it does not serve.
+- **Left out (not proven).** Each table it could not prove, with the reason and each candidate as TOML to paste. On a terminal it asks a numbered question for each choice, "none" included.
+- **Skipped.** Each piece of wiring that does not apply here, with the reason and the commands to add yourself.
 
-```sh
-stack-intel doc-check
-```
+Then it lists every file it will create or update and asks `Proceed? [Y/n]`. With `--yes` it asks nothing and leaves every choice out; an agent or a script runs that. Without a terminal and without `--yes` it writes nothing and exits 2. The options and exit codes are in [Commands](commands.md).
 
-The summary line goes to standard error and each finding is a `path:line: message. Fix: …` line, for example:
+What it writes, each a piece `--skip` leaves out (`--skip mcp,ci`):
+
+| Piece | Files | What |
+| --- | --- | --- |
+| (always) | `.stack-intel/config.toml`, `.stack-intel/init.toml` | The config it detected, with the left-out candidates as comments at the end, and the release that set the repository up. An existing config is kept as it is but for `[agents]`: `init` adds that table when there is none, and moves the `launcher` of one it wrote on an upgrade. |
+| `agents` | `AGENTS.md`, `CLAUDE.md`, `.stack-intel/agent-card.md`, `.stack-intel/agent-card-subagent.json` | The [routing block](agents.md#the-routing-block), in the instruction files the repository has (`AGENTS.md`, and `CLAUDE.md` or `.claude/CLAUDE.md` unless it imports `AGENTS.md`), and the [agent cards](agents.md#the-agent-cards). It creates `AGENTS.md` only when there is none of them, and never creates `CLAUDE.md` or adds an `@AGENTS.md` import: Claude Code reads `AGENTS.md` itself when there is no `CLAUDE.md`. |
+| `mcp` | `.mcp.json`, and `.github/mcp.json` and `.vscode/mcp.json` when they exist | The [MCP server](install.md#mcp-client-entry). |
+| `hooks` | `.claude/settings.json` | The four [Claude Code hooks](agents.md#claude-code-hooks). |
+| `git-hooks` | `.stack-intel/lefthook.yml`, `lefthook.yml` | The [git hooks](agents.md#git-hooks-lefthook): `doc-impact` before a commit, `doc-check` before a push. It then runs `lefthook install` when `lefthook` is on `PATH` and no other hook would be switched off. Skipped beside pre-commit, husky or a `core.hooksPath`. |
+| `ci` | `.github/workflows/stack-intel.yml` | The [CI job](agents.md#ci), for a repository with `.github/workflows/` or a github.com remote. |
+
+A file it adds to keeps the rest of its bytes. A JSON file with comments or trailing commas, or a lefthook config it cannot extend, is left as it is, and the entry to add is printed. Every line it writes runs `uvx -p 3.14 'stack-intel[locked]@<version>'`, the release that ran `init` with the dependencies it was tested with ([how `init` runs it](install.md#how-init-runs-it)); before writing one, `init` runs it once, which also downloads it. A repository that already runs stack-intel its own way keeps it: `init` writes the config and the block with that launcher, adds no MCP entry, hook or workflow beside it, and names what it found ([Running it another way](install.md#running-it-another-way)).
+
+Review the changes with `git status` and commit them.
+
+## 2. Fix the first findings
+
+`init` ends with the first `doc-check` and prints its findings, each a `path:line: message. Fix: …` line, for example:
 
 ```
 docs/api.md:6: route not found: GET /api/orders (not in the analyzed backend routes). Fix: remove the mention, or add the route
 ```
 
-Fix each finding in the doc, or, when the doc is right and the check cannot know it (a route another service serves, an example path), add a [`[[docs.ignore]]`](configuration.md#docs) entry with its `reason`. A doc whose content should only have working links (a changelog, imported material) gets a [`[[docs.rules]]`](configuration.md#docs) entry. Run `doc-check` again until it exits 0. With `[frontend]`, the first run installs TypeScript into a per-user cache, once per machine.
+Fix each finding in the doc, or, when the doc is right and the check cannot know it (a route another service serves, an example path), add a [`[[docs.ignore]]`](configuration.md#docs) entry with its `reason`. Never silence a finding that is true. A doc whose content should only have working links (a changelog, imported material) gets a [`[[docs.rules]]`](configuration.md#docs) entry. Run the check again with the launcher `init` wrote into `[agents] launcher` until it exits 0:
+
+```sh
+uvx -p 3.14 'stack-intel[locked]@<version>' doc-check
+```
+
+With `[frontend]`, the first run installs TypeScript into a per-user cache, once per machine.
 
 Two things decide how much a mention proves:
 
@@ -71,67 +62,51 @@ Two things decide how much a mention proves:
 
 Informational limitations (`ⓘ`), such as `[not_configured]` for a table the config leaves out, do not fail the check; a `⚠ INCOMPLETE` banner does, and says what the check could not see. The exit codes are in [Commands](commands.md), and what each finding means in [Docs check](docs-check.md).
 
-## 4. Generate the agents block
+## 3. What `init` leaves to you
 
-`doc-sync` writes a short block into `AGENTS.md` that tells an agent which tool answers which question, and two cards for hooks. Put the markers in `AGENTS.md` where the block belongs, then run it:
+`init` writes only what it proved. What it left out is in its output with the reason; add it to `.stack-intel/config.toml` by hand, or fix the cause and run `init` again. A later run keeps the config's tables as they are, so it prints a table it can now prove, to paste.
 
-```markdown
-<!-- stack-intel:begin agents -->
-<!-- stack-intel:end agents -->
-```
+- **A frontend client it could not prove.** The route tools need at least one [`[[frontend.clients]]`](configuration.md#frontendclients) entry: without one, no API call is found. `init` writes a client only when its calls match the backend's routes and every other HTTP client the frontend uses is one a config can describe. A `fetch` wrapper, a generated API client or calls that match too few routes leave every client out; describe how the frontend calls the API yourself, with `base_path` for the prefix the client adds to every URL.
+- **Several apps or TypeScript projects.** A repository with two FastAPI apps or two frontends gets a question on a terminal and, with `--yes`, the candidates as tables to paste. A backend whose docs name routes it does not serve is left out the same way, since it may be the wrong app. See [`[backend]`](configuration.md#backend) and [`[frontend]`](configuration.md#frontend).
+- **A directory without `__init__.py`.** When `main.py` sits beside `routers/` and a router is included from a directory without `__init__.py`, the backend is left out with `add __init__.py to <dir>`: Python imports such a directory only when no installed package has its name, which the analysis cannot see. Add the file and run `init` again; see [A flat backend](configuration.md#a-flat-backend).
+- **React Router pages.** `init` does not detect page modules. Set [`[frontend.pages]`](configuration.md#frontendpages) so that a doc's bare page paths are checked.
+- **Docs and route prefixes.** `[docs] scope` covers `README.md` and the Markdown under `docs/` (or the site's source directory). Set `route_prefixes` when docs write routes without the prefix the app mounts them under, and add [`[docs.reachability]`](configuration.md#docs) to have every doc linked from an index.
 
-```sh
-stack-intel doc-sync
-```
+Check a config you edited with `config-check`, which prints each missing path with its fix ([`config-check`](commands.md)).
 
-It fills the block and writes `.stack-intel/agent-card.md` and `.stack-intel/agent-card-subagent.json`; commit them with the config. Claude Code reads `AGENTS.md` only when there is no `CLAUDE.md`, so a `CLAUDE.md` should import it with a line `@AGENTS.md`. `doc-check` fails with `stale` when the block or a card differs from what `doc-sync` would write.
+## 4. For teammates
 
-The block names the command as `stack-intel doc-check`, which an agent's shell does not have: set [`[agents] launcher`](configuration.md#agents) to the command your agents should run, before `doc-sync`. With the uv project of step 1, that is the binary the Claude Code hooks run:
+Nothing is installed but uv: every line `init` wrote downloads the release it names the first time it runs. Each teammate, once per clone:
 
-```toml
-[agents]
-launcher = "tools/stack-intel/.venv/bin/stack-intel"
-```
+- runs `lefthook install` (after `uv tool install lefthook`), since git hooks are per clone and nothing committed can turn them on. `init` did it in your clone when it could, and said so;
+- approves the stack-intel MCP server when Claude Code asks, at the first session in the repository (until then `claude mcp list` shows it pending).
 
-The path is relative to the repository root, and the binary exists once that environment is synced: a fresh clone or worktree has it after its first launcher call, or at once with `uv sync --project tools/stack-intel --frozen`.
+A personal `CLAUDE.local.md` stops Claude Code from reading `AGENTS.md` for that person, so when the routing block is only in `AGENTS.md`, its owner adds a line `@AGENTS.md` to it; `init` notes such a file when it sees one.
 
-A longer launcher, such as the `uv run` launcher of the requirements file, makes the cards longer, and `doc-sync` can warn that a card is over its budget. What the block, the cards and the server instructions say: [Agents](agents.md).
+## 5. Upgrade
 
-## 5. Check every commit and pull request
-
-The recipes, and the MCP entry of step 6, launch the requirements-file pin. With the uv project of step 1, put `uv run --project tools/stack-intel --frozen stack-intel` in place of `uv run --no-project --python 3.14 --with-requirements .stack-intel/requirements.txt stack-intel` in each.
-
-- **Before each commit and push**: the [lefthook recipe](agents.md#git-hooks-lefthook) runs `doc-impact --staged --fail-on-broken` before a commit, which blocks a commit that breaks a reference, and `doc-check` before a push. Install lefthook once (`uv tool install lefthook`), put the recipe in `lefthook.yml` and run `lefthook install` once per clone.
-- **On every pull request**: the [CI recipe](agents.md#ci) gates on `doc-check` and writes the docs a change touches to the job summary. It needs only uv, and GitHub's Ubuntu runners have the Node.js a frontend needs.
-
-## 6. Give agents the tools
-
-- **MCP server.** Add the [MCP client entry](install.md#install-and-launch) to the repository's `.mcp.json`, and approve it in Claude Code as that section says. A client started from a GUI may not see the Node.js or Bun of your shell; set `STACK_INTEL_NODE` in the entry's `env` then. `status` shows what the server found.
-- **Claude Code hooks.** The [hooks](agents.md#claude-code-hooks) report a doc reference an edit broke on the same turn. Add the snippet to `.claude/settings.json`. Its lines run `tools/stack-intel/.venv/bin/stack-intel`, the uv project's environment from step 1; [the launcher](agents.md#claude-code-hooks) says how to sync it at once, and what to do with a requirements-file pin.
-
-## 7. Upgrade
-
-Move the pin: `uv lock --project tools/stack-intel --upgrade-package stack-intel` for the uv project, or change the version in `.stack-intel/requirements.txt`. Then:
+Run `init` again:
 
 ```sh
-stack-intel doc-sync
-stack-intel doc-check
+uvx stack-intel@latest init
 ```
 
-A new version can change the generated text, so commit what `doc-sync` writes. Restart the MCP server in your client ([the restart rule](analysis.md#freshness-and-the-restart-rule)). The next `stack-intel` command syncs the uv project's environment, which the hooks run. The [changelog](../CHANGELOG.md) lists what changed.
+It moves the recorded release in every file it manages (the config's launcher, the MCP entries, the hooks, the lefthook commands and the workflow), whatever shape you gave each entry. It replaces an entry or workflow that an earlier release wrote and nobody edited with the current one, and keeps an edited one, moving only its launcher. It regenerates the routing block and the cards, and runs `doc-check`. It adds no piece that is absent, so one you deleted stays deleted; `--add <piece>` adds one. Commit the change in one commit, so the new release reaches CI, the hooks and your teammates together, and restart the MCP server in your client ([the restart rule](analysis.md#freshness-and-the-restart-rule)).
 
-## 8. When the routes are built at run time
+A repository only moves up: when it records a newer release than the one running, `init` writes nothing and names the command for that release. The [changelog](../CHANGELOG.md) lists what changed.
+
+## 6. When the routes are built at run time
 
 The backend analysis reads routes from source. Two kinds of code it cannot read, and each has a capture: stack-intel imports the app once, under an interpreter with the backend's dependencies, and records what it found in `.stack-intel/library-capture.json`, which is committed and applied without running anything.
 
-- **The app itself is built at run time**: `app` names a factory (`app.main:create_app()`), or an installed library assembles the app. `doc-check` then reports `unresolved_app` and finds no route. When the module also binds the app (`app = create_app()`), point `app` at that instance instead. Otherwise set `source = "capture"`; see [Captured route table](configuration.md#captured-route-table).
+- **The app itself is built at run time**: `app` names a factory (`app.main:create_app()`), or an installed library assembles the app. `init` does not write such a backend, and a config that names it gets `unresolved_app` from `doc-check` and no route. When the module also binds the app (`app = create_app()`), point `app` at that instance instead. Otherwise set `source = "capture"`; see [Captured route table](configuration.md#captured-route-table).
 - **A library adds routers or dependencies** (`include_router(fastapi_users.get_users_router(...))`, `Depends(current_user)`): the app is read, but those routes and guards are missing, reported as `unresolved_include` or `unresolved_dependency`. See [Library routers and dependencies](analysis.md#library-routers-and-dependencies).
 
-Both need `[backend] lock` and a `[backend.capture]` table whose `python` is the backend's virtual environment. Install the locked dependencies, capture, and track the file:
+Both need `[backend] lock` and a `[backend.capture]` table whose `python` is the backend's virtual environment. Install the locked dependencies, capture with the launcher from `[agents] launcher`, and track the file:
 
 ```sh
 (cd backend && uv sync --locked)   # in the backend's project directory
-stack-intel capture
+uvx -p 3.14 'stack-intel[locked]@<version>' capture
 git add .stack-intel/library-capture.json
 ```
 

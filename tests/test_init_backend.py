@@ -21,6 +21,7 @@ from init_repos import (
     RUN_HERE,
     SERVED_APP,
     apps_in_tests,
+    controller_backend,
     factory_backend,
     flat_backend,
     lone_main,
@@ -28,6 +29,7 @@ from init_repos import (
     namespace_package,
     package_backend,
     package_with_worker,
+    plugin_events_backend,
     readme_only,
     relative_package,
     router_named_app,
@@ -717,15 +719,41 @@ def test_a_route_on_an_app_the_analysis_cannot_see_leaves_the_other_app_out(isol
     assert "routes registered outside this app: src/svc/main.py:6" in notes
 
 
-def test_a_router_an_unresolved_include_may_serve_does_not_leave_it_out(isolated: Path) -> None:
-    app = (
-        "from fastapi import FastAPI\n\nfrom plugins import loaded\n\napp = FastAPI()\n\n\n"
-        '@app.get("/ping")\ndef ping():\n    return {}\n\n\n'
-        "for plugin in loaded():\n    app.include_router(plugin.router)\n"
+def test_a_router_an_unresolved_include_reaches_by_a_class_attribute_passes(isolated: Path) -> None:
+    repo = plugin_events_backend(isolated / "repo")
+    assert proven(repo) == config(".", "shop.main:app", package="shop")
+
+
+def test_a_router_no_unresolved_include_can_be_shown_to_reach_leaves_it_out(isolated: Path) -> None:
+    repo = plugin_events_backend(isolated / "repo", bound=False)
+    finding, notes = left_out(repo)
+    assert finding.reason == STRAY
+    assert "routes registered outside this app: shop/slack.py:6, shop/slack.py:11" in notes
+
+
+def test_registrations_through_a_class_based_view_and_a_mount_function_are_served(isolated: Path) -> None:
+    repo = controller_backend(isolated / "repo")
+    assert proven(repo) == config(".", "shop.main:app", package="shop")
+
+
+def test_a_function_of_the_same_name_in_another_file_is_not_the_one_handed_the_router(isolated: Path) -> None:
+    fake = SERVED_APP + "\nfrom changer import register\n\nregister(app)\n"
+    repo = scratch_repo(
+        isolated / "repo",
+        {
+            **FAKE_UPSTREAM,
+            "fake_upstream/main.py": fake,
+            "fake_upstream/changer.py": "def register(app):\n    app.routes.clear()\n",
+            "src/svc/main.py": "from lib import make_app\n\nfrom svc.plugins import register\n\napp = make_app()\nregister(app)\n",
+            "src/svc/plugins.py": (
+                "def orders():\n    return []\n\n\ndef register(app):\n"
+                '    app.add_api_route("/orders", orders, methods=["GET"])\n'
+            ),
+        },
     )
-    files = {"main.py": app, "plugins/__init__.py": "def loaded():\n    return []\n", "plugins/slack.py": ITEMS}
-    repo = scratch_repo(isolated / "repo", {**files, "Procfile": "web: uvicorn main:app\n"})
-    assert proven(repo) == config(".", "main:app")
+    finding, notes = left_out(repo)
+    assert finding.reason == STRAY
+    assert "routes registered outside this app: src/svc/plugins.py:6" in notes
 
 
 def test_a_command_from_an_unknown_directory_naming_two_modules_is_not_this_app(isolated: Path) -> None:
@@ -772,6 +800,34 @@ SCANNED_COMMANDS = {
         {"tests/test_live.py": 'import uvicorn\n\nuvicorn.run("svc.main:app")\n'},
         "tests/test_live.py:3",
     ),
+    "render-after-install": (
+        {
+            "render.yaml": "services:\n  - type: web\n    startCommand: pip install -r requirements.txt && uvicorn svc.main:app\n"
+        },
+        "render.yaml:3",
+    ),
+    "fly-after-install": (
+        {
+            "fly.toml": '[processes]\napp = "poetry install && poetry run gunicorn -k uvicorn.workers.UvicornWorker svc.main:app"\n'
+        },
+        "fly.toml:2",
+    ),
+    "k8s-command-args": (
+        {
+            "deploy/api.yaml": 'spec:\n  containers:\n    - name: api\n      command: ["uvicorn"]\n      args: ["svc.main:app", "--port", "80"]\n'
+        },
+        "deploy/api.yaml:4",
+    ),
+    "k8s-command-args-block": (
+        {
+            "deploy/api.yaml": "spec:\n  containers:\n    - name: api\n      command:\n        - uvicorn\n      args:\n        - svc.main:app\n"
+        },
+        "deploy/api.yaml:5",
+    ),
+    "folded-yaml": (
+        {"render.yaml": "services:\n  - type: web\n    startCommand: >\n      uvicorn\n      svc.main:app\n"},
+        "render.yaml:4",
+    ),
 }
 
 
@@ -801,3 +857,249 @@ def test_a_dockerfile_copying_into_its_workdir_runs_the_app(isolated: Path, copy
         {"app/__init__.py": "", "app/main.py": SERVED_APP, "requirements.txt": "fastapi\n", "Dockerfile": dockerfile},
     )
     assert proven(repo) == config(".", "app.main:app", package="app")
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"serve.py": 'import subprocess\n\nAPP = "svc.main:app"\nsubprocess.run(["uvicorn", APP])\n'},
+        {"deploy/api.yaml": 'args: ["uvicorn", "$(APP_MODULE)"]\n'},
+    ],
+    ids=["python-variable", "yaml-variable"],
+)
+def test_an_argv_whose_app_is_a_variable_leaves_another_app_out(isolated: Path, files: dict[str, str]) -> None:
+    repo = scratch_repo(isolated / "repo", {**FAKE_UPSTREAM, **files})
+    finding, _ = left_out(repo)
+    assert finding.reason.endswith(f"runs an app{NOT_THIS_APP}"), finding.reason
+
+
+def test_a_test_serving_an_object_it_builds_is_not_another_app(isolated: Path) -> None:
+    repo = lone_main(isolated / "repo")
+    conftest = (
+        "import uvicorn\nfrom starlette.applications import Starlette\n\n\n"
+        "def live_server():\n    stub = Starlette()\n    uvicorn.run(stub, port=9000)\n"
+    )
+    scratch_repo(repo, {"tests/conftest.py": conftest})
+    assert proven(repo) == config(".", "main:app")
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("package.json", '{"name": "shop", "description": "Serve it with uvicorn --reload during development"}\n'),
+        ("pyproject.toml", '[project]\nname = "shop"\ndescription = "Run gunicorn -k uvicorn workers in production"\n'),
+        ("app.json", '{"summary": "uvicorn svc.main:app is the old entry point"}\n'),
+    ],
+    ids=["package-json", "pyproject", "json-summary"],
+)
+def test_words_in_a_description_are_not_a_command(isolated: Path, name: str, text: str) -> None:
+    repo = lone_main(isolated / "repo")
+    scratch_repo(repo, {name: text})
+    assert proven(repo) == config(".", "main:app")
+
+
+SLACK_IDS = 'class ActionIds:\n    tags = "tags-multi-select"\n'
+ENUM_IDS = 'from enum import StrEnum\n\n\nclass ActionIds(StrEnum):\n    tags = "tags-multi-select"\n'
+UPDATE_FIELDS = "def update(obj, data):\n    for key, value in data.items():\n        setattr(obj, key, value)\n"
+FORM_TAGS = "class Form:\n    def __init__(self):\n        self.tags = []\n"
+
+
+def slack_handlers(repo: Path, ids: str, extra: dict[str, str]) -> None:
+    scratch_repo(
+        repo,
+        {
+            "slack/__init__.py": "",
+            "slack/ids.py": ids,
+            "slack/bolt.py": "from slack_bolt import App\n\napp = App()\n",
+            "slack/handlers.py": (
+                "from slack.bolt import app\nfrom slack.ids import ActionIds\n\n\n"
+                "@app.options(ActionIds.tags)\ndef tags():\n    return []\n"
+            ),
+            **extra,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("ids", "extra"),
+    [
+        (SLACK_IDS, {}),
+        (SLACK_IDS, {"svc/models.py": UPDATE_FIELDS}),
+        (ENUM_IDS, {"svc/forms.py": FORM_TAGS}),
+        (ENUM_IDS, {"svc/forms.py": "from slack.ids import ActionIds\n\nsetattr(ActionIds, 'tags', '/x')\n"}),
+    ],
+    ids=["class-constant", "setattr-on-an-instance", "enum-member-name-written-elsewhere", "enum-member"],
+)
+def test_a_registration_whose_path_is_not_an_http_path_is_not_a_route(
+    isolated: Path, ids: str, extra: dict[str, str]
+) -> None:
+    repo = lone_main(isolated / "repo")
+    slack_handlers(repo, ids, extra)
+    assert proven(repo) == config(".", "main:app")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"svc/forms.py": FORM_TAGS},
+        {"svc/admin.py": "from slack.ids import ActionIds\n\n\ndef rename(key):\n    setattr(ActionIds, key, '/x')\n"},
+        {"svc/admin.py": "import slack.ids as ids\n\n\ndef rename(key):\n    setattr(ids.ActionIds, key, '/x')\n"},
+    ],
+    ids=["attribute-written-elsewhere", "setattr-on-the-class", "setattr-through-a-module"],
+)
+def test_a_class_constant_something_may_rebind_counts_as_a_route(isolated: Path, extra: dict[str, str]) -> None:
+    repo = lone_main(isolated / "repo")
+    slack_handlers(repo, SLACK_IDS, extra)
+    finding, _ = left_out(repo)
+    assert finding.reason == STRAY
+
+
+def test_a_registration_whose_path_constant_is_an_http_path_is_a_route(isolated: Path) -> None:
+    repo = scratch_repo(
+        isolated / "repo",
+        {
+            **FAKE_UPSTREAM,
+            "src/svc/paths.py": 'ORDERS = "/orders"\n',
+            "src/svc/main.py": (
+                "from lib import make_app\n\nfrom svc.paths import ORDERS\n\napp = make_app()\n\n\n"
+                "@app.get(ORDERS)\ndef orders():\n    return []\n"
+            ),
+        },
+    )
+    finding, _ = left_out(repo)
+    assert finding.reason == STRAY
+
+
+SHADOWED_PATHS = {
+    "loop-target": 'name = "orders-service"\nfor name in ("/orders",):\n    app.add_api_route(name, orders)\n',
+    "rebound": 'ORDERS = "orders"\nORDERS = "/" + ORDERS\napp.add_api_route(ORDERS, orders)\n',
+    "parameter": (
+        'path = "x"\n\n\ndef register(path):\n    app.add_api_route(path, orders)\n\n\nregister("/orders")\n'
+    ),
+    "comprehension-target": 'p = "x"\n[app.add_api_route(p, orders) for p in ("/orders",)]\n',
+    "nested-comprehension": 'p = "x"\n{q: [app.add_api_route(p, orders) for p in q] for q in (("/orders",),)}\n',
+    "star-import-after": 'p = "x"\nfrom svc.paths import *\napp.add_api_route(p, orders)\n',
+    "star-import-before": 'from svc.paths import *\np = "x"\napp.add_api_route(p, orders)\n',
+    "setattr-on-the-module": (
+        'import sys\n\np = "x"\nsetattr(sys.modules[__name__], "p", "/orders")\napp.add_api_route(p, orders)\n'
+    ),
+    "setattr-of-any-name-on-the-module": (
+        'import sys\n\np = "x"\nfor key in ("p",):\n    setattr(sys.modules[__name__], key, "/orders")\n'
+        "app.add_api_route(p, orders)\n"
+    ),
+    "globals": 'p = "x"\nglobals()["p"] = "/orders"\napp.add_api_route(p, orders)\n',
+    "class-attribute-setattr": (
+        'class Paths:\n    ORDERS = "x"\n\n\nfor key in ("ORDERS",):\n    setattr(Paths, key, "/orders")\n'
+        "app.add_api_route(Paths.ORDERS, orders)\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("tail", SHADOWED_PATHS.values(), ids=SHADOWED_PATHS.keys())
+def test_a_path_name_with_more_than_one_value_counts_as_a_route(isolated: Path, tail: str) -> None:
+    real = "from lib import make_app\n\napp = make_app()\n\n\ndef orders():\n    return []\n\n\n" + tail
+    paths = {"src/svc/paths.py": 'p = "/orders"\n'}
+    repo = scratch_repo(isolated / "repo", {**FAKE_UPSTREAM, **paths, "src/svc/main.py": real})
+    finding, _ = left_out(repo)
+    assert finding.reason == STRAY
+
+
+def test_a_registration_on_an_import_of_another_module_of_the_same_name_is_not_served(isolated: Path) -> None:
+    repo = scratch_repo(
+        isolated / "repo",
+        {
+            **FAKE_UPSTREAM,
+            "backend/main.py": "from lib import make_app\n\napp = make_app()\n",
+            "backend/routes.py": 'from main import app\n\n\n@app.get("/orders")\ndef orders():\n    return []\n',
+        },
+    )
+    finding, notes = left_out(repo)
+    assert finding.reason == STRAY
+    assert "routes registered outside this app: backend/routes.py:4" in notes
+
+
+LONE_PACKAGES = {
+    "conda": {"environment.yml": "name: shop\ndependencies:\n  - python=3.12\n  - uvicorn\n  - gunicorn\n"},
+    "dependabot": {
+        ".github/dependabot.yml": (
+            "version: 2\nupdates:\n  - package-ecosystem: pip\n    groups:\n      web:\n        patterns:\n"
+            "          - uvicorn\n          - fastapi\n"
+        )
+    },
+    "ansible": {
+        "deploy/site.yml": "- hosts: web\n  tasks:\n    - pip:\n        name:\n          - uvicorn\n          - gunicorn\n"
+    },
+    "pre-commit": {
+        ".pre-commit-config.yaml": (
+            'repos:\n  - repo: local\n    hooks:\n      - id: mypy\n        additional_dependencies: ["uvicorn"]\n'
+            "        args: [--strict]\n"
+        )
+    },
+}
+
+
+CONTINUED_INSTALLS = {
+    "dockerfile": {"Dockerfile": "FROM python:3.12\nRUN pip install \\\n    uvicorn \\\n    gunicorn\n"},
+    "ci-run-block": {
+        ".github/workflows/ci.yml": (
+            "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          pip install \\\n"
+            "            uvicorn \\\n            gunicorn\n          pytest\n"
+        )
+    },
+    "shell-script": {"scripts/setup.sh": "#!/bin/sh\nset -e\npip install \\\n  uvicorn \\\n  gunicorn\n"},
+}
+
+
+@pytest.mark.parametrize("files", CONTINUED_INSTALLS.values(), ids=CONTINUED_INSTALLS.keys())
+def test_a_server_on_a_continued_install_line_is_a_package(isolated: Path, files: dict[str, str]) -> None:
+    repo = lone_main(isolated / "repo")
+    scratch_repo(repo, files)
+    assert proven(repo) == config(".", "main:app")
+
+
+@pytest.mark.parametrize("files", LONE_PACKAGES.values(), ids=LONE_PACKAGES.keys())
+def test_a_server_named_alone_outside_a_command_is_a_package(isolated: Path, files: dict[str, str]) -> None:
+    repo = lone_main(isolated / "repo")
+    scratch_repo(repo, files)
+    assert proven(repo) == config(".", "main:app")
+
+
+SPLIT_COMMANDS = {
+    "systemd-continuation": (
+        {
+            "deploy/api.service": "[Service]\nExecStart=/usr/bin/gunicorn \\\n    -k uvicorn.workers.UvicornWorker svc.main:app\n"
+        },
+        "deploy/api.service:2",
+    ),
+    "yaml-literal-continuation": (
+        {
+            ".github/workflows/e2e.yml": "jobs:\n  e2e:\n    steps:\n      - run: |\n          gunicorn \\\n            svc.main:app &\n"
+        },
+        ".github/workflows/e2e.yml:5",
+    ),
+    "python-m-with-args": (
+        {
+            "deploy/api.yaml": 'containers:\n  - name: api\n    command: ["python", "-m", "uvicorn"]\n    args: ["svc.main:app"]\n'
+        },
+        "deploy/api.yaml:3",
+    ),
+    "scalar-command-with-args": (
+        {"deploy/api.yaml": 'containers:\n  - name: api\n    command: uvicorn\n    args: ["svc.main:app"]\n'},
+        "deploy/api.yaml:3",
+    ),
+    "pm2": (
+        {
+            "ecosystem.config.json": '{"apps": [{"name": "api", "script": "uvicorn", "args": "svc.main:app --port 80"}]}\n'
+        },
+        "ecosystem.config.json:1",
+    ),
+}
+
+
+@pytest.mark.parametrize(("files", "where"), SPLIT_COMMANDS.values(), ids=SPLIT_COMMANDS.keys())
+def test_a_server_command_split_across_lines_or_keys_leaves_another_app_out(
+    isolated: Path, files: dict[str, str], where: str
+) -> None:
+    repo = scratch_repo(isolated / "repo", {**FAKE_UPSTREAM, **files})
+    finding, _ = left_out(repo)
+    assert finding.reason.startswith(f"{where} runs svc.main:app"), finding.reason

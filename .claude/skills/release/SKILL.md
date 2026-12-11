@@ -20,6 +20,7 @@ It builds with `uv run scripts/build_locked.py`, which adds the `locked` extra (
      - every file the tool moved or renamed, such as a cache or a store;
      - when the release turns a failing reference `ok` or `unresolved`, or stops reading it as one, that an `[[docs.ignore]]` entry written for it is now an `unused ignore entry` finding, to delete. One turned `not_checked` still uses its entry.
    - Find them in the entries and in `git diff v<previous>..origin/main --stat -- src/`. A summary that misses one is the usual no-go.
+   - **The templates `init` writes.** A directory under `tests/templates/` added since `v<previous>` holds the entries and workflow this release ships, and `init` replaces them with a later release's only if it knows them, so it must carry this release's version: `git mv` one named for another version to `tests/templates/<version>`. Done when `git diff --stat v<previous> -- tests/templates` names no other new version and `uv run pytest tests/test_templates.py` passes.
    - The pull request's body names the merged fix for each failed run step 1 listed.
    - Done when `uv run stack-intel doc-check` passes.
 3. **Run the repositories that pin stack-intel on the release head, before it merges.** What they find ships in this release, not the next.

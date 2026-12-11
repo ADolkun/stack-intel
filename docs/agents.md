@@ -17,7 +17,7 @@ A row is rendered only when the config can serve it: a docs-only repository gets
 
 ## The routing block
 
-Put two marker lines in `AGENTS.md` where the block belongs, then run `stack-intel doc-sync`:
+`init` puts the block at the end of the instruction files the repository has: `AGENTS.md`, and `CLAUDE.md` (or `.claude/CLAUDE.md`) unless it already loads `AGENTS.md` through an import or a symlink. It creates `AGENTS.md` only when there is neither, and `doc-sync` keeps the copies equal. A block already in one of them stays where it is. By hand, put two marker lines in `AGENTS.md` where the block belongs, then run `stack-intel doc-sync`:
 
 ```markdown
 <!-- stack-intel:begin agents -->
@@ -44,7 +44,7 @@ For a repository with `[backend]`, `[frontend]` and `[docs]` the block is:
 
 The block has a blank line around its heading and its list, the shape Prettier and markdownlint leave alone. `doc-check` ignores blank lines and trailing whitespace when it compares a region, so a formatter that spaces the block out or trims it never makes it `stale`.
 
-Claude Code reads `AGENTS.md` by itself only when there is no `CLAUDE.md`. With one, import it, so the block reaches every session:
+Claude Code reads `AGENTS.md` by itself only when there is no `CLAUDE.md`. With one, put the block in it too, as `init` does, or import `AGENTS.md` from it, so the block reaches every session:
 
 ```markdown
 @AGENTS.md
@@ -185,7 +185,7 @@ Each hook is silent when nothing broke, and capped when something did. `stack-in
 
 `init` proves the launcher starts before it writes a line that uses it, which also fills the cache, so the hooks work from the first edit. Running `init` again with a newer release moves the version in every line, and in the MCP entry, the git hooks and CI, in one commit.
 
-**A repository that runs stack-intel its own way** (a pin in `.stack-intel/requirements.txt`, a uv project in `tools/stack-intel/`, a mise entry or a dependency on it) gets no hooks from `init`, which says why. Its lines run the virtual environment of that pin, behind a guard, so the hooks run the version its CI and git hooks run. With a uv project for the pin, `tools/stack-intel/` holds a `pyproject.toml` with `stack-intel` as its dependency and its `uv.lock` ([A uv project instead of the requirements file](install.md#install-and-launch)), and every other caller launches with `uv run --project tools/stack-intel --frozen stack-intel`; with the repository's root uv project (`uv add --dev stack-intel`), the lines fall back to `.venv/bin/stack-intel`. A fresh worktree has no `.venv` yet, so its hooks are silent until the next `uv run --project tools/stack-intel --frozen` call creates it. Use these commands in place of the snippet's:
+**A repository that runs stack-intel its own way** (a pin in `.stack-intel/requirements.txt`, a uv project in `tools/stack-intel/`, a mise entry or a dependency on it) gets no hooks from `init`, which says why. Its lines run the virtual environment of that pin, behind a guard, so the hooks run the version its CI and git hooks run. With a uv project for the pin, `tools/stack-intel/` holds a `pyproject.toml` with `stack-intel` as its dependency and its `uv.lock` ([A uv project](install.md#a-uv-project)), and every other caller launches with `uv run --project tools/stack-intel --frozen stack-intel`; with the repository's root uv project (`uv add --dev stack-intel`), the lines fall back to `.venv/bin/stack-intel`. A fresh worktree has no `.venv` yet, so its hooks are silent until the next `uv run --project tools/stack-intel --frozen` call creates it. Use these commands in place of the snippet's:
 
 ```sh
 b="$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel"; [ -x "$b" ] || b="$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel"; [ -x "$b" ] && "$b" hook session-start; exit 0
@@ -201,7 +201,7 @@ command -v stack-intel >/dev/null 2>&1 && stack-intel hook post-edit; exit 0
 command -v stack-intel >/dev/null 2>&1 && stack-intel hook stop; exit 0
 ```
 
-The `uv run --with-requirements` launcher from [Install](install.md#install-and-launch) is not used for hooks: the first run after the pin changes installs stack-intel, which can take longer than the hook's `timeout`, and it has no file a guard can test, so a hook cannot tell a missing tool from a failing one.
+The `uv run --with-requirements` launcher of [a requirements file](install.md#a-requirements-file) is not used for hooks: the first run after the pin changes installs stack-intel, which can take longer than the hook's `timeout`, and it has no file a guard can test, so a hook cannot tell a missing tool from a failing one.
 
 **The repository analysed** is the git work tree of the directory Claude Code reports to the hook (`cwd`), which follows Claude into a worktree. `$CLAUDE_PROJECT_DIR` stays where the session started, so it only locates the card. A repository without `.stack-intel/config.toml` gets nothing.
 
@@ -308,7 +308,7 @@ output: [failure, execution_out]
 - **Unrelated work in progress cannot block a commit.** When the work tree holds a change the index lacks (unstaged or untracked) to a doc or agent file, a Python file, a frontend script, a command definition file (`package.json`, a makefile, a mise file), or a deleted or renamed path, `--staged --fail-on-broken` lists the impacts but does not fail, and says `unstaged_changes_present` on standard error: the work tree is not what the commit will hold, so the docs `doc-impact` reads are not the commit's. A commit is blocked only on breakage the staged change proves. The pre-push `doc-check` still checks what is committed.
 - **Partly staged files** are fine: lefthook hides the unstaged hunks of a partly staged file while the pre-commit commands run and restores them afterwards, so `doc-impact` reads the staged content. Untracked files stay visible.
 
-Without `init`, put the same two commands in your lefthook config with a launcher from [Install](install.md#install-and-launch), or the one `[agents] launcher` names.
+Without `init`, put the same two commands in your lefthook config with a launcher from [Running it another way](install.md#running-it-another-way), or the one `[agents] launcher` names.
 
 Budgets, with the time measured on this repository (14 docs) and on a large FastAPI and React repository (62 docs, about 1,700 tracked files), on an Apple M-series laptop, through `uv run stack-intel` from an environment that was already synced (the `uv run` start is included, about 0.04 s):
 
