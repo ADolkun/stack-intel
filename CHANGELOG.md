@@ -8,7 +8,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Added
 
-- A test oracle for Python Protocols: the cases in `oracles/protocol_cases.py` pair a class with a Protocol, each named for the verdict it pins, and `oracles/protocol_oracle.py` runs the locked ty once over all of them and reads which classes it accepts and the member it blames for each rejection. It covers methods (async, generators, bindings, renamed, positional-only and keyword-only parameters, defaults, variance, `Self`, overloads), properties, attributes, class variables, inherited and generic Protocols and unresolved bases. The weekly ty canary runs it too ([tests and oracles](docs/verification.md#tests-and-oracles)). Nothing a user runs changes, and no check can fail where it passed.
+- A test oracle for Python Protocols: the cases in `oracles/protocol_cases.py` pair a class with a Protocol, each named for the verdict it pins, and `oracles/protocol_oracle.py` runs the locked ty once over all of them and reads which classes it accepts and, for each rejection, the member it blames and whether that member is incompatible or missing. It covers methods (async, generators, bindings, renamed, positional-only and keyword-only parameters, defaults, variance, `Self`, overloads), properties, attributes, class variables, inherited and generic Protocols and unresolved bases. The weekly ty canary runs it too ([tests and oracles](docs/verification.md#tests-and-oracles)). Nothing a user runs changes, and no check can fail where it passed.
 
 ### Changed
 

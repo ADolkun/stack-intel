@@ -11,11 +11,13 @@ A case id ends in the verdict the Protocol matcher owes it, after ``__``:
   accepted by ty and still unlisted.
 
 For the last two the case gives ty's verdict (``accepts``); for the others it follows from the
-verdict. A rejected case names the member ty reports (``member``): ty names one failing member,
-not necessarily the first in declaration order. Every case is the package ``case_<id>``;
-``files`` maps paths inside it to their text, and ``implementer`` and ``protocol`` are
-``module:qualname`` within the package. ``diagnostics`` lists the codes ty reports in the case's
-own files, so a typo in a case, which ty would read as Unknown and accept, fails the oracle.
+verdict. A rejected case names the member ty reports (``member``) and how it fails
+(``failure``): ty names one failing member, the first in name order, not declaration order. With
+one failing member a ``mismatch`` fails as ``incompatible`` and a ``partial`` as ``missing``; any
+other rejected case gives its ``failure``. Every case is the package ``case_<id>``; ``files`` maps
+paths inside it to their text, and ``implementer`` and ``protocol`` are ``module:qualname`` within
+the package. ``diagnostics`` lists the codes ty reports in the case's own files, once per
+diagnostic, so a typo in a case, which ty would read as Unknown and accept, fails the oracle.
 
 The cells measured with ty 1.2.0 when the matching rules were written are all here, so a ty that
 decides one of them differently fails the oracle test before the pin moves.
@@ -29,6 +31,8 @@ from typing import Literal, NamedTuple, get_args
 Verdict = Literal["explicit", "extending", "structural", "mismatch", "partial", "undecided", "unlisted"]
 ACCEPTED: frozenset[Verdict] = frozenset({"explicit", "extending", "structural"})
 REJECTED: frozenset[Verdict] = frozenset({"mismatch", "partial"})
+Failure = Literal["incompatible", "missing"]
+_ONE_FAILURE: dict[Verdict, Failure] = {"mismatch": "incompatible", "partial": "missing"}
 
 
 class ProtocolCase(NamedTuple):
@@ -38,7 +42,8 @@ class ProtocolCase(NamedTuple):
     type_params: int = 0
     accepts: bool | None = None
     member: str | None = None
-    diagnostics: frozenset[str] = frozenset()
+    failure: Failure | None = None
+    diagnostics: tuple[str, ...] = ()
 
 
 _VERDICTS: tuple[Verdict, ...] = get_args(Verdict)
@@ -56,6 +61,12 @@ def ty_accepts(case_id: str, case: ProtocolCase) -> bool:
     if case.accepts is not None:
         return case.accepts
     return verdict(case_id) in ACCEPTED
+
+
+def ty_failure(case_id: str, case: ProtocolCase) -> Failure | None:
+    if case.failure is not None or ty_accepts(case_id, case):
+        return case.failure
+    return _ONE_FAILURE.get(verdict(case_id))
 
 
 _PRELUDE = """\
@@ -84,7 +95,8 @@ def _against(
     type_params: int = 0,
     accepts: bool | None = None,
     member: str | None = None,
-    diagnostics: frozenset[str] = frozenset(),
+    failure: Failure | None = None,
+    diagnostics: tuple[str, ...] = (),
 ) -> ProtocolCase:
     """A case of one module ``m``: the prelude, ``protocol``'s text and ``impl``."""
     text = f"{_PRELUDE}\n{protocol.text}\n{textwrap.dedent(impl)}"
@@ -95,6 +107,7 @@ def _against(
         type_params=type_params,
         accepts=accepts,
         member=member,
+        failure=failure,
         diagnostics=diagnostics,
     )
 
@@ -227,6 +240,15 @@ _NARROW_PARAM = _protocol(
     """,
 )
 
+_TWO_MEMBERS = _protocol(
+    "P",
+    """
+    class P(Protocol):
+        def zed(self) -> int: ...
+        def alpha(self) -> int: ...
+    """,
+)
+
 _CLONE = _protocol(
     "P",
     """
@@ -316,6 +338,15 @@ PROTOCOL_CASES: dict[str, ProtocolCase] = {
         class C:
             def run(self, context: object, request: Req) -> Resp:
                 return Resp()
+        """,
+        member="run",
+    ),
+    "extra_required_param__mismatch": _against(
+        _RUNNER,
+        """
+        class C:
+            def run(self, request: Req, flag: bool) -> AsyncIterator[Ev]:
+                raise NotImplementedError
         """,
         member="run",
     ),
@@ -467,6 +498,7 @@ PROTOCOL_CASES: dict[str, ProtocolCase] = {
         """,
         accepts=False,
         member="run",
+        failure="incompatible",
     ),
     "function_assigned_in_class__structural": _against(
         _INT_METHOD,
@@ -552,6 +584,7 @@ PROTOCOL_CASES: dict[str, ProtocolCase] = {
         """,
         accepts=False,
         member="fetch",
+        failure="missing",
     ),
     "unannotated_coroutine_for_async_iterator__mismatch": _against(
         _ITEMS,
@@ -813,6 +846,35 @@ PROTOCOL_CASES: dict[str, ProtocolCase] = {
                 return 1
         """,
     ),
+    "staticmethod_for_staticmethod__structural": _against(
+        _STATIC_METHOD,
+        """
+        class C:
+            @staticmethod
+            def make() -> int:
+                return 1
+        """,
+    ),
+    "classmethod_for_classmethod__structural": _against(
+        _CLASS_METHOD,
+        """
+        class C:
+            @classmethod
+            def make(cls) -> int:
+                return 1
+        """,
+    ),
+    # Two failing members: ty names the first by name, here the missing one declared last.
+    "incompatible_and_missing__mismatch": _against(
+        _TWO_MEMBERS,
+        """
+        class C:
+            def zed(self) -> str:
+                return ""
+        """,
+        member="alpha",
+        failure="missing",
+    ),
     # Defaults, variance, Self, overloads.
     "missing_default__mismatch": _against(
         _DEFAULTED,
@@ -875,6 +937,7 @@ PROTOCOL_CASES: dict[str, ProtocolCase] = {
         """,
         accepts=False,
         member="g",
+        failure="incompatible",
     ),
     # Lineage.
     "unresolved_base__unlisted": _against(
@@ -886,7 +949,7 @@ PROTOCOL_CASES: dict[str, ProtocolCase] = {
             pass
         """,
         accepts=True,
-        diagnostics=frozenset({"import-not-found"}),
+        diagnostics=("import-not-found",),
     ),
     "explicit_incompatible_override__explicit": _against(
         _INT_METHOD,
@@ -895,7 +958,7 @@ PROTOCOL_CASES: dict[str, ProtocolCase] = {
             def run(self, x: str) -> str:
                 return x
         """,
-        diagnostics=frozenset({"incompatible-method-override"}),
+        diagnostics=("incompatible-method-override",),
     ),
     "explicit_via_protocol__explicit": _against(
         _INT_METHOD,
@@ -904,11 +967,12 @@ PROTOCOL_CASES: dict[str, ProtocolCase] = {
             def stop(self) -> None: ...
 
         class C(Q):
-            def run(self, x: int) -> int:
+            def run(self, x: str) -> str:
                 return x
             def stop(self) -> None:
                 return None
         """,
+        diagnostics=("incompatible-method-override",),
     ),
     "extending_protocol__extending": _against(
         _INT_METHOD,
@@ -966,7 +1030,7 @@ PROTOCOL_CASES: dict[str, ProtocolCase] = {
             def run(self) -> int:
                 return 1
         """,
-        diagnostics=frozenset({"ambiguous-protocol-member"}),
+        diagnostics=("ambiguous-protocol-member",),
     ),
 }
 
