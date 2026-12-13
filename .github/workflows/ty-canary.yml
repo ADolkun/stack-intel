@@ -1,8 +1,8 @@
 name: ty canary
 
-# The newest ty against the navigation tests. stack-intel pins one exact ty; a green run on a newer
-# one is the cue to move the pin, and a red run shows what changed before a user meets it. Nothing
-# requires this job.
+# The newest ty against the navigation tests and the Protocol oracle. stack-intel pins one exact
+# ty; a green run on a newer one is the cue to move the pin, and a red run shows what changed before
+# a user meets it. Nothing requires this job.
 on:
   schedule:
     - cron: "43 6 * * 1"
@@ -42,4 +42,4 @@ jobs:
       - name: Test against it
         env:
           STACK_INTEL_TY_CANARY: "1"
-        run: uv run --no-sync pytest tests/test_nav_python.py tests/test_lsp_session.py
+        run: uv run --no-sync pytest tests/test_nav_python.py tests/test_lsp_session.py tests/test_protocol_oracle.py

@@ -10,7 +10,7 @@ import posixpath
 import re
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
@@ -200,6 +200,9 @@ class AgentsConfig:
     instruction_map: InstructionMap | None = None
     launcher: str = DEFAULT_LAUNCHER  # the command prefix the generated cards and snippets show
     tools: AgentTools = "mcp"  # what the routing block and the cards name: MCP tools or CLI commands
+    # Which of `launcher` and `tools` the table sets, so a record of the generated text holds what the
+    # repository wrote, not a default a later release may change.
+    given: frozenset[str] = field(default=frozenset(), compare=False)
 
 
 LOCK_FIX = "set lock in [backend] to the uv.lock the capture interpreter is synced from"
@@ -409,6 +412,9 @@ class _Table:
 
     def _child(self, key: str) -> str:
         return f"{self.name}.{key}" if self.name else key
+
+    def has(self, key: str) -> bool:
+        return key in self._data
 
     def take(self, key: str) -> tuple[bool, object]:
         """Whether ``key`` is present, and its raw value (None when absent)."""
@@ -634,6 +640,7 @@ def _parse_agents(table: _Table) -> AgentsConfig:
             f"'launcher' in {table.where} must be one printable line with no backtick and no surrounding "
             "space: the generated text shows it inside a code span"
         )
+    tools_given = table.has("tools")
     tools: AgentTools = table.opt_choice("tools", AGENT_TOOLS, "mcp")
     map_table = table.table("instruction_map")
     instruction_map = None
@@ -641,7 +648,8 @@ def _parse_agents(table: _Table) -> AgentsConfig:
         instruction_map = InstructionMap(file=map_table.relpath("file"), heading=map_table.text("heading"))
         map_table.done()
     table.done()
-    return AgentsConfig(skill_dirs, strict, instruction_map, launcher, tools)
+    given_keys = frozenset(key for key, present in (("launcher", given is not None), ("tools", tools_given)) if present)
+    return AgentsConfig(skill_dirs, strict, instruction_map, launcher, tools, given_keys)
 
 
 def _parse_symbols(table: _Table | None) -> SymbolsConfig:
