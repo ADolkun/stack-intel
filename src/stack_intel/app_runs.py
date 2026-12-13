@@ -221,6 +221,7 @@ class _Shell:
             if (
                 isinstance(item, list)
                 and items[index + 1 : index + 3] == ["(", ")"]
+                and not item[-1].endswith("=")
                 and (len(item) == 1 or (len(item) == 2 and item[0] == "function"))
             ):
                 self.defining, skip = item[-1], 2
@@ -428,18 +429,34 @@ def segment_refs(words: Sequence[str], anchor: str | None, where: str, file: str
             yield RunRef(where, file, None if path is None else "", path or "", attribute, path=True)
 
 
-# The runners whose ``run`` keeps the caller's directory and import path, and the options of theirs that
-# change either: uv's --directory, --project and --env-file; poetry's -C/--directory and -P/--project; pdm's
-# -p/--project, --working-dir and --env-file.
-_RUNNERS = {
-    "uv": frozenset({"--directory", "--project", "--env-file"}),
-    "poetry": frozenset({"-C", "--directory", "-P", "--project"}),
-    "pdm": frozenset({"-p", "--project", "--working-dir", "--env-file"}),
-    "pipenv": frozenset(),
+def _options(flags: str, valued: str) -> dict[str, int]:
+    return {**dict.fromkeys(flags.split(), 0), **dict.fromkeys(valued.split(), 1)}
+
+
+# The options of each runner's ``run`` that keep the caller's directory, import path and environment, with
+# the number of values each takes (from ``uv run --help`` of uv 0.13, the poetry 2 and pdm 2 CLI references).
+# Any other option (uv's --directory, --project, --env-file; poetry's -C and -P; pdm's -p, -g, --env,
+# --env-file, --working-dir) may move one of them, and so does an option before ``run``. pipenv's are not
+# listed, so ``pipenv run`` keeps the directory only without options.
+_RUNNERS: dict[str, dict[str, int]] = {
+    "uv": _options(
+        "--frozen --locked --no-sync --isolated --active --exact --no-dev --only-dev --all-extras --all-groups "
+        "--no-default-groups --no-editable --no-env-file -m --module --no-project --all-packages --offline "
+        "-n --no-cache --refresh --reinstall --upgrade -U --compile-bytecode --no-sources --no-index --no-build "
+        "--no-binary --no-build-isolation --managed-python --no-managed-python --no-python-downloads "
+        "-q --quiet -qq -v --verbose -vv --no-progress --no-config",
+        "--extra --no-extra --group --no-group --only-group -w --with --with-editable --with-requirements "
+        "--package -p --python --index --default-index -i --index-url --extra-index-url -f --find-links "
+        "--index-strategy --keyring-provider --resolution --prerelease --exclude-newer --cache-dir --color "
+        "--python-platform -P --upgrade-package --reinstall-package --refresh-package --link-mode",
+    ),
+    "poetry": _options(
+        "-q --quiet -v -vv -vvv --verbose --ansi --no-ansi -n --no-interaction --no-plugins --no-cache", ""
+    ),
+    "pdm": _options("-q --quiet -v -vv --verbose -s --site-packages", "-k --skip --venv"),
+    "pipenv": {},
 }
 _PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?")
-# Words that start a command; never read as the value of a runner's option.
-_COMMAND_NAMES = frozenset({"env", "nohup", "exec", "time", "sudo", "docker", "podman", "hatch", *_RUNNERS})
 
 
 def _keeps_directory(prefix: Sequence[str]) -> bool:
@@ -465,22 +482,12 @@ def _keeps_directory(prefix: Sequence[str]) -> bool:
             return words[at + 1 :] == ["-m"]
         elif name in _RUNNERS and words[at + 1 : at + 2] == ["run"]:
             at += 2
-            value = False
-            while at < len(words):
-                word = words[at]
-                if word.startswith("-"):
-                    if word.partition("=")[0] in _RUNNERS[name]:
-                        return False
-                    value = "=" not in word
-                elif (
-                    value
-                    and posixpath.basename(word) not in _COMMAND_NAMES
-                    and not _PYTHON.fullmatch(posixpath.basename(word))
-                ):
-                    value = False
-                else:
-                    break
-                at += 1
+            while at < len(words) and words[at].startswith("-"):
+                option, equals, _ = words[at].partition("=")
+                values = _RUNNERS[name].get(option)
+                if values is None or (equals and not values):
+                    return False
+                at += 1 + (values if not equals else 0)
         else:
             return False
     return True

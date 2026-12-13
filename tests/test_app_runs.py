@@ -136,6 +136,18 @@ def test_a_subshell_opened_on_one_script_line_closes_on_a_later_one(tmp_path: Pa
         (f"sudo uvicorn {APP}", None),
         (f"uv run --frozen env -C backend uvicorn {APP}", None),
         (f"python -u -m uvicorn {APP}", None),
+        (f"uv run --frozen uvicorn {APP}", "api"),
+        (f"uv run --with=httpx -p 3.14 --no-sync uvicorn {APP}", "api"),
+        (f"uv run -m uvicorn {APP}", "api"),
+        (f"pdm run --venv in-project uvicorn {APP}", "api"),
+        (f"poetry run -q uvicorn {APP}", "api"),
+        (f"uv run --frozen ./bin/in-backend uvicorn {APP}", None),
+        (f"uv run --no-sync chroot-wrap uvicorn {APP}", None),
+        (f"poetry run -q systemd-run --working-directory=/srv uvicorn {APP}", None),
+        (f"uv run --frozen=yes uvicorn {APP}", None),
+        (f"uv run --config-file uv.toml uvicorn {APP}", None),
+        (f"pdm run --env PYTHONPATH=src uvicorn {APP}", None),
+        (f"pipenv run -v uvicorn {APP}", None),
     ],
 )
 def test_a_wrapper_keeps_the_directory_only_when_it_is_known_to(command: str, anchor: str | None) -> None:
@@ -159,6 +171,11 @@ def test_a_command_in_a_function_body_has_no_directory(tmp_path: Path, script: s
 def test_a_cd_in_a_function_body_is_not_a_top_level_cd_but_its_call_is_unknown(tmp_path: Path) -> None:
     script = f'cd "$(dirname "$0")"\nfunction go {{\ncd backend\n}}\nuvicorn {APP}\ngo\nuvicorn {APP}\n'
     assert [ref.anchor for ref in refs_of(tmp_path, {"run.sh": script})] == ["", None]
+
+
+def test_an_empty_array_assignment_is_not_a_function_definition(tmp_path: Path) -> None:
+    script = f'cd "$(dirname "$0")"\nARGS=()\ncd backend\nuvicorn {APP}\n'
+    assert [ref.anchor for ref in refs_of(tmp_path, {"run.sh": script})] == ["backend"]
 
 
 def test_a_script_directory_variable_keeps_the_path_after_it(tmp_path: Path) -> None:
