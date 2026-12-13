@@ -129,5 +129,23 @@ def test_a_push_on_several_branches_is_not_read_as_a_template() -> None:
     assert not wiring_git._earlier(several, NOW)
 
 
+@pytest.mark.parametrize(
+    ("shown", "earlier"),
+    [
+        ("main", True),
+        ('"main"', False),
+        ('"yes"', True),
+        ("fé", True),
+        ('"fé"', False),
+        ('"f\\u00e9 x"', True),
+        ('"fé x"', False),
+    ],
+    ids=["bare", "quoted-plain", "yaml-bool", "bare-unicode", "quoted-unicode", "escaped", "raw-unicode"],
+)
+def test_a_push_branch_reads_as_written_only_in_the_form_releases_wrote(shown: str, earlier: bool) -> None:
+    text = wiring_git.workflow_text(NOW, "main").replace("branches: [main]", f"branches: [{shown}]")
+    assert wiring_git._earlier(text, NOW) is earlier
+
+
 if __name__ == "__main__":
     print(write_template_snapshot(template_snapshots.DIRECTORY, sys.argv[1]))

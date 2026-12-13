@@ -54,7 +54,7 @@ _PLAIN_BRANCH = re.compile(r"[\w./-]+")
 _FILTER_CHARS = frozenset("*?+[]!")
 # The `push.branches` block releases have written: one branch, bare or as a JSON string. A release that writes
 # it another way adds its form here.
-_WRITTEN_PUSH = re.compile(r'on:\n  push:\n    branches: \[(?:[\w./-]+|"(?:[^"\\\n]|\\.)*")\]\n')
+_WRITTEN_PUSH = re.compile(r'on:\n  push:\n    branches: \[(?P<shown>[\w./-]+|"(?:[^"\\\n]|\\.)*")\]\n')
 
 
 def _git(root: Path, *args: str) -> str | None:
@@ -340,9 +340,17 @@ def _without_push(text: str) -> str:
     """A workflow without the one-branch ``push.branches`` block releases wrote, so workflows that differ only
     in that branch compare equal. Matched by the stored form, not by ``_branches``, so a release that writes the
     block another way still knows the earlier ones."""
-    if _file_branch(text) is None:
+    branch = _file_branch(text)
+    match = _WRITTEN_PUSH.search(text)
+    if branch is None or match is None or match["shown"] != _shown_as_written(branch):
         return text
-    return _WRITTEN_PUSH.sub("on:\n", text, count=1)
+    return text[: match.start()] + "on:\n" + text[match.end() :]
+
+
+def _shown_as_written(branch: str) -> str:
+    """How releases wrote ``branch`` in the block: bare when plain, else as a JSON string."""
+    plain = _PLAIN_BRANCH.fullmatch(branch) is not None and yaml.safe_load(branch) == branch
+    return branch if plain else json.dumps(branch)
 
 
 def _earlier(text: str, at: Launcher) -> bool:
