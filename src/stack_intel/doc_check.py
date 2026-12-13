@@ -83,6 +83,7 @@ def _summary(result: doc_queries.DocCheck) -> str:
     covered = result.agent_files
     state = "" if result.complete else "; INCOMPLETE"
     defaults = f"; {result.default_rule_docs} docs under default rules" if result.default_rule_docs else ""
+    defaults += f"; {_count(len(result.notes), 'note')}" if result.notes else ""
     if not result.docs_configured:
         files = _count(covered.files, "agent file")
         return f"{PROG}: {len(result.findings)} {noun} in {files} ({references}){defaults}{state}; docs not configured"
@@ -203,7 +204,7 @@ def check(
         findings, notes = doc_presenters.doc_check_lines(result)
         for line in findings:
             print(line, file=out)
-        for line in notes:
+        for line in [*(printable(note) for note in result.notes), *notes]:
             print(line, file=err)
     print(_summary(result), file=err)
     if not result.complete:

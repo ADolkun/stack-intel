@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+### Changed
+
+- Generated text that another stack-intel release wrote is a note, not a finding. `doc-sync` now also writes `.stack-intel/generated.toml`, which records what the routing region and each agent card were generated from: the config values the texts show and the text itself. When the routing region or a card differs from what the running release generates, but the record proves that some release generated exactly that text for exactly this config, `doc-check` reports it as `other_release` with one note on standard error (`generated text from another stack-intel release; the repository has not changed since`), and `doc-impact`, the hooks and `doc-sync --check` pass on it. A text that differs because the config changed or someone edited it is `stale` as before. Current text the record does not hold, as in every repository synced before this release, gets one note (`run stack-intel doc-sync once`) until `doc-sync` runs. `doc-sync --check` no longer fails when only the record differs. No check can fail where it passed before; `doc-sync` writes one more file, which belongs in the commit with the texts ([across releases](docs/docs-check.md#generated-regions)).
+
 ## 0.3.0rc6 - 2026-12-10
 
 `stack-intel init` sets a repository up in one command: it detects the backend, the frontend and its API clients, and the docs; writes the config, the routing block and agent cards, the MCP entry, the Claude Code hooks, lefthook's git hooks and a GitHub workflow; and runs the first `doc-check`. Every line it writes runs the release that wrote it with its locked dependencies, through the new `locked` extra. A warm `doc-check` is back near its 0.3.0rc4 time, and the edit hooks parse a changed Python file once a side. A check or command can now fail where it passed before in these ways:

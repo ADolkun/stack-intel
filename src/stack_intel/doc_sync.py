@@ -2,9 +2,12 @@
 
 This is the one command that writes docs. It rewrites the text between the
 markers of each generated region (``doc_regions``) and writes the two agent
-card files (``agent_card``), and nothing else: a byte outside a marked region
-or outside a card file is never touched, and a region that is already current
-is not rewritten, so a second run changes nothing.
+card files (``agent_card``) and, with them, the record of what the routing
+region and the cards were generated from (``generated_record``), and nothing
+else: a byte outside a marked region or outside a card file is never touched,
+and a region that is already current is not rewritten, so a second run changes
+nothing. Without DOCs the record holds the texts of this run; with DOCs only
+their entries change.
 
 A DOC is a repository-relative path: a Markdown file whose regions to sync, or
 a card file. Without DOCs it syncs the card files and the regions of every doc
@@ -27,9 +30,13 @@ on standard error (``<doc>:<line>: <kind> region not generated: <reason>``); so 
 one whose analysis raised (a bad ``backend.root``), and every other region and
 both cards are still written.
 
+``--check`` reports a text that another release generated for the same config,
+and a record that alone differs, as a note on standard error: neither is a change
+in the repository.
+
 Exit codes: 0 when everything is current or was written, whether or not a region
 was not generated (that can depend on the machine); 1 with ``--check`` when
-something would change; 2 when a target was refused, an analysis a region needs
+something other than such a note would change; 2 when a target was refused, an analysis a region needs
 raised, or the command could not run; 3 with ``--strict`` when a region is not
 generated and nothing else failed, for a CI that has the full toolchain.
 """
@@ -45,12 +52,12 @@ import re
 import stat
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 
-from stack_intel import agent_card, agent_files, doc_generate, markdown_facts
+from stack_intel import agent_card, agent_files, doc_generate, generated_record, markdown_facts
 from stack_intel.config import AgentsConfig, Config
 from stack_intel.doc_regions import (
     DEFAULT_STALE_FIX,
@@ -58,6 +65,7 @@ from stack_intel.doc_regions import (
     Generated,
     Region,
     Unavailable,
+    file_text,
     same_file,
     same_lines,
 )
@@ -325,10 +333,14 @@ def _generated_bodies(root: Path, config_path: Path | None, docs: Sequence[str])
 
 @dataclass(frozen=True)
 class Planned:
+    """``notes``: what ``--check`` reports as a note rather than a change, by the ``(path, line)`` of the
+    change: text another release generated (``generated_record``), and a record that alone differs."""
+
     plans: list[Plan]
     refused: list[Refused]
     has_agents_region: bool
     unavailable: list[NotGenerated]
+    notes: dict[tuple[str, int], str]
 
 
 def _plans(
@@ -344,6 +356,7 @@ def _plans(
     cards = dict(generated.files)
     plans: dict[Path, Plan] = {}
     refused: list[Refused] = []
+    named = bool(docs)
     if not docs:
         files = list_repo_files(root)
         card_docs = _checked_cards(root, generated, files) if check else list(cards)
@@ -376,7 +389,66 @@ def _plans(
             continue
         if plan is not None and plan.target not in plans:
             plans[plan.target] = plan
-    return Planned(list(plans.values()), refused, has_agents_region, unavailable)
+    record = generated_record.read(root)
+    notes = _other_release(generated, record, read.values(), plans.values())
+    unwritable = {exc.rel for exc in refused}
+    synced = _entries(generated, read.values(), [rel for rel in docs if rel in cards and rel not in unwritable])
+    entries = {**record, **synced} if named else synced
+    if entries != record:
+        try:
+            plan = plan_card(root, generated_record.RECORD_REL, generated_record.render(entries), generated.fix)
+        except Refused as exc:
+            refused.append(exc)
+        else:
+            if plan is not None:
+                plan = replace(plan, changes=((1, "record"),))
+                if not plans and not refused:
+                    texts = [
+                        generated_record.text_name(key) for key in sorted(entries) if entries[key] != record.get(key)
+                    ]
+                    notes[(plan.rel, 1)] = generated_record.unrecorded_note(texts, generated.fix)
+                plans[plan.target] = plan
+    return Planned(list(plans.values()), refused, has_agents_region, unavailable, notes)
+
+
+def _entries(generated: Generated, docs: Iterable[Doc], cards: Iterable[str]) -> dict[str, str]:
+    """The record entries of the texts this run brings up to date: each region kind ``generated`` holds that a doc
+    has, and ``cards``."""
+    found: dict[str, str] = {}
+    for doc in docs:
+        for region in doc.regions:
+            body = generated.body(region.kind)
+            if body is not None and region.kind not in doc_generate.KINDS:
+                found[region.kind] = generated_record.region_entry(generated.inputs, body)
+    for rel in cards:
+        text = generated.file(rel)
+        if text is not None:
+            found[rel] = generated_record.digest(generated.inputs, text)
+    return found
+
+
+def _other_release(
+    generated: Generated, record: Mapping[str, str], docs: Iterable[Doc], plans: Iterable[Plan]
+) -> dict[tuple[str, int], str]:
+    """The notes of the texts that differ from what this release generates but that the record proves another
+    release generated for the same inputs."""
+    notes: dict[tuple[str, int], str] = {}
+    for doc in docs:
+        for region in doc.regions:
+            body = generated.body(region.kind)
+            if body is None or region.kind in doc_generate.KINDS or same_lines(body, region.body):
+                continue
+            if record.get(region.kind) == generated_record.region_entry(generated.inputs, region.body):
+                notes[(doc.rel, region.begin)] = generated_record.other_release_note(
+                    doc.rel, region.begin, generated.fix
+                )
+    for plan in plans:
+        if generated.file(plan.rel) is None or plan.before is None:
+            continue
+        text = file_text(plan.before)
+        if text is not None and record.get(plan.rel) == generated_record.digest(generated.inputs, text):
+            notes[(plan.rel, 1)] = generated_record.other_release_note(plan.rel, 1, generated.fix)
+    return notes
 
 
 def _normalize_docs(root: Path, docs: list[str]) -> list[str]:
@@ -431,10 +503,15 @@ def sync(
         print(printable(f"{PROG}: {getattr(exc, 'message', None) or exc}"), file=err)
         return EXIT_REFUSED
     plans, refused = planned.plans, planned.refused
+    stale = False
     for plan in plans:
         if check:
             for line, what in plan.changes:
-                print(f"{plan.rel}:{line}: stale generated {what}. Fix: {plan.fix}", file=out)
+                if note := planned.notes.get((plan.rel, line)):
+                    print(note, file=err)
+                elif plan.rel != generated_record.RECORD_REL:
+                    stale = True
+                    print(f"{plan.rel}:{line}: stale generated {what}. Fix: {plan.fix}", file=out)
             continue
         try:
             write(plan)
@@ -459,7 +536,7 @@ def sync(
             )
     if refused or any(gap.failed for gap in planned.unavailable):
         return EXIT_REFUSED
-    if check and plans:
+    if stale:
         return EXIT_STALE
     return EXIT_UNAVAILABLE if strict and planned.unavailable else EXIT_OK
 

@@ -425,10 +425,27 @@ def render_instructions(config: Config | None, provides: Mapping[str, Mapping[st
     return "\n".join([*lines, *caveats])
 
 
+def inputs(config: Config | None) -> str:
+    """What of ``config`` the routing block and the cards depend on, scheme v1 of ``generated_record``. Every
+    value shows in the texts, so a config change that moves one also changes them. A renderer that starts
+    reading anything else needs a new scheme."""
+    tables = _tables(config)
+    routes = next(row for row in CAPABILITIES if row.key == "routes.match")
+    shown = {
+        "backend": "backend" in tables,
+        "frontend": "frontend" in tables,
+        "routes": all(table in tables for table in routes.requires),
+        "launcher": launcher_of(config),
+        "tools": tools_of(config),
+    }
+    return json.dumps(shown, ensure_ascii=False)
+
+
 def generated(config: Config | None) -> Generated:
     """The ``agents`` region body and the two card files for ``config``."""
     return Generated(
         regions=((ROUTING_KIND, routing_body(config)),),
         files=((CARD_SESSION, render_card(config, "session")), (CARD_SUBAGENT, render_card(config, "subagent"))),
         fix=f"run {launcher_of(config)} doc-sync",
+        inputs=inputs(config),
     )

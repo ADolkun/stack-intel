@@ -640,3 +640,56 @@ def test_every_command_a_cli_text_names_exists_and_its_shown_arguments_parse() -
             continue
         args = cli.build_parser().parse_args([*argv, "--repo-root", "."])
         assert args.command == argv[0], command
+
+
+# ── The inputs the record holds ──────────────────────────────────────────
+
+
+def _recorded_texts(cfg) -> tuple[str, ...]:
+    generated = agent_card.generated(cfg)
+    return (*(body for _, body in generated.regions), *(text for _, text in generated.files))
+
+
+def test_two_configs_render_the_same_texts_exactly_when_their_v1_inputs_are_equal() -> None:
+    # A [docs] table changes only the MCP instructions, which are never stored: its two shapes share inputs.
+    shapes = [*SHAPES.values(), f"{SHAPES['backend-only']}\n[docs]\n{DOCS}"]
+    configs = [
+        parse_config(f'{shape}\n[agents]\nlauncher = "{launcher}"\ntools = "{tools}"\n')
+        for shape in shapes
+        for launcher in LAUNCHERS
+        for tools in ("mcp", "cli")
+    ]
+    for first in configs:
+        for second in configs:
+            same_inputs = agent_card.inputs(first) == agent_card.inputs(second)
+            assert same_inputs == (_recorded_texts(first) == _recorded_texts(second))
+    assert len({agent_card.inputs(cfg) for cfg in configs}) < len(configs)
+
+
+@pytest.mark.parametrize(
+    ("shape", "agents", "expected"),
+    [
+        (
+            "docs-only",
+            "",
+            '{"backend": false, "frontend": false, "routes": false, "launcher": "stack-intel", "tools": "mcp"}',
+        ),
+        (
+            "backend-only",
+            '\n[agents]\ntools = "cli"\n',
+            '{"backend": true, "frontend": false, "routes": false, "launcher": "stack-intel", "tools": "cli"}',
+        ),
+        (
+            "no-clients",
+            '\n[agents]\nlauncher = "uv run stack-intel"\n',
+            '{"backend": true, "frontend": true, "routes": false, "launcher": "uv run stack-intel", "tools": "mcp"}',
+        ),
+        (
+            "backend-and-frontend",
+            "",
+            '{"backend": true, "frontend": true, "routes": true, "launcher": "stack-intel", "tools": "mcp"}',
+        ),
+    ],
+)
+def test_the_v1_inputs_of_four_configs(shape: str, agents: str, expected: str) -> None:
+    assert agent_card.inputs(config(shape, agents)) == expected
