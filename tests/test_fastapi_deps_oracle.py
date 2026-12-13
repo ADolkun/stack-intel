@@ -164,19 +164,23 @@ def _runtime_sub_deps(results, case_id: str) -> dict[str, set[tuple[str, ...]]]:
 
 @pytest.mark.parametrize("case_id", sorted(set(DEPENDENCY_CASES) - set(INEXACT_DEPENDENCIES)))
 def test_registry_sub_deps_match_the_fastapi_runtime(fastapi_oracle_results, case_id: str) -> None:
-    """Each registry entry lists the sub-dependencies FastAPI built for that id;
-    an id FastAPI built with different ones is reported, naming the id."""
+    """Each registry entry lists the sub-dependencies FastAPI built for that id (an
+    entry with a ``runtime_id``, for the id FastAPI reports); an id FastAPI built
+    with different ones is reported, naming the id."""
     di = _di(fastapi_oracle_results, case_id)
     registry = di["dependency_functions"]
+    runtime_ids = {dep_id: entry.get("runtime_id", dep_id) for dep_id, entry in registry.items()}
     shared = [lim["message"] for lim in di["analysis_limitations"] if lim["kind"] == "shared_dependency_id"]
     for dep_id, forms in _runtime_sub_deps(fastapi_oracle_results, case_id).items():
-        assert dep_id in registry, f"{case_id}: {dep_id} has no registry entry"
-        listed = tuple(registry[dep_id]["sub_deps"])
-        if len(forms) == 1:
-            assert {listed} == forms, f"{case_id}: {dep_id}"
-        else:
-            assert listed in forms, f"{case_id}: {dep_id}"
-            assert any(f"dependency {dep_id}:" in message for message in shared), f"{case_id}: {dep_id}"
+        entries = [entry for analyzed, entry in registry.items() if runtime_ids[analyzed] == dep_id]
+        assert entries, f"{case_id}: {dep_id} has no registry entry"
+        for entry in entries:
+            listed = tuple(dict.fromkeys(runtime_ids.get(sub, sub) for sub in entry["sub_deps"]))
+            if len(forms) == 1:
+                assert {listed} == forms, f"{case_id}: {dep_id}"
+            else:
+                assert listed in forms, f"{case_id}: {dep_id}"
+                assert any(f"dependency {entry['id']}:" in message for message in shared), f"{case_id}: {dep_id}"
 
 
 def test_class_and_instance_are_distinct_targets(fastapi_oracle_results) -> None:
@@ -212,7 +216,7 @@ def test_class_and_instance_are_distinct_reverse_groups(fastapi_oracle_results) 
 
 
 def test_an_external_object_is_one_dependency_in_every_importing_module(fastapi_oracle_results) -> None:
-    """d29: at runtime one object; the analyzer names it by its binding, once."""
+    """d29: at runtime one object; the analyzer names it by its binding, once, with the id FastAPI reports."""
     routes = _routes(fastapi_oracle_results, "d29")
     runtime_ids = {routes[("GET", path)]["param_deps"][0]["id"] for path in ("/a", "/b", "/c")}
     assert len(runtime_ids) == 1
@@ -222,9 +226,34 @@ def test_an_external_object_is_one_dependency_in_every_importing_module(fastapi_
     assert [i for i in registry if i.startswith("unresolved:")] == []
     entry = registry["case_d29.auth:key_header"]
     assert (entry["kind"], entry["name"], entry["bound_to"]) == ("external", "key_header", "APIKeyHeader(name='x-key')")
+    assert entry["runtime_id"] == runtime_ids.pop() == "fastapi.security.api_key:APIKeyHeader()"
     assert di["reverse_index"]["case_d29.auth:key_header"] == ["GET /a", "GET /b", "GET /c"]
-    assert {lim["kind"] for lim in di["analysis_limitations"]} == {"unresolved_dependency"}
+    assert di["analysis_limitations"] == []
     assert "= APIKeyHeader(name='x-key')" in di_map.format_text(di)
+
+
+def test_fastapi_security_instances_are_leaves_under_their_own_names(fastapi_oracle_results) -> None:
+    """d30: a direct instance is the library target FastAPI names; a bound one keeps its binding."""
+    di = _di(fastapi_oracle_results, "d30")
+    registry = di["dependency_functions"]
+    bearer = registry["fastapi.security.http:HTTPBearer()"]
+    assert (bearer["kind"], bearer["name"], bearer["sub_deps"]) == ("library", "HTTPBearer", [])
+    bound = registry["case_d30.auth:bound_HTTPBearer"]
+    assert (bound["kind"], bound["runtime_id"], bound["sub_deps"]) == (
+        "external",
+        "fastapi.security.http:HTTPBearer()",
+        [],
+    )
+    assert registry["case_d30.auth:current_user"]["sub_deps"] == ["case_d30.auth:bound_HTTPBearer"]
+    assert [i for i in registry if i.startswith("unresolved:")] == []
+    usage = queries.di_reverse(di, "bound_HTTPBearer", limit=None)
+    assert isinstance(usage, queries.DependencyUsage)
+    (group,) = usage.groups
+    assert {r["path"] for r in group.routes} == {
+        "/bound-depends/HTTPBearer",
+        "/bound-security/HTTPBearer",
+        "/chained",
+    }
 
 
 def test_an_external_object_is_one_reverse_group(fastapi_oracle_results) -> None:
