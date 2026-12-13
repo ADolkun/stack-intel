@@ -2105,7 +2105,7 @@ def test_doc_refs_answers_each_query_kind(docs: SimpleNamespace) -> None:
 
 
 class _StaticPages:
-    def pages(self, tracked: frozenset[str]) -> PageSet:
+    def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()) -> PageSet:
         return PageSet((FrontendPage(("items", "new"), "/items/new", "frontend/src/App.tsx", 12),))
 
 

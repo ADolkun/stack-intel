@@ -396,7 +396,7 @@ def test_agent_findings_are_in_the_json_findings_and_counts(tmp_path: Path) -> N
 
 def test_a_page_provider_limitation_is_a_note_and_the_run_still_passes(repo: Path) -> None:
     class Unavailable:
-        def pages(self, tracked: frozenset[str]):
+        def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()):
             from stack_intel.doc_rules import PageSet
 
             note = limitation("frontend_pages_unavailable", stage=STAGE, file=None, line=None, message="no node")
