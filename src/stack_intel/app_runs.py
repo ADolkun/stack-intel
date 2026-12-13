@@ -151,57 +151,157 @@ def _tokens(command: str) -> list[str]:
     ]
 
 
+@dataclass
+class _List:
+    """The and-or list being read (commands joined by ``&&`` and ``||``) and the pipeline in it."""
+
+    start: str | None  # the directory it started in
+    pipe_start: str | None
+    ran: bool = False  # a command that may fail ran in it
+    unsure: bool = False  # a cd in it holds only for the commands chained after it by &&
+    piped: bool = False
+
+
 class _Shell:
-    """The directory a sequence of shell commands is in, as far as it can be told. A ``cd`` in a subshell
-    ends with it; one that may not run (after ``||``) or may fail into another branch (before ``||``, unless
-    that branch exits) leaves the directory unknown."""
+    """The directory a sequence of shell commands is in, as far as it can be told.
+
+    A ``cd`` holds for the commands after it when it surely ran: first in its list, or after another ``cd``.
+    After a command that may fail (``a && cd x``) it holds only for the commands chained after it by ``&&``.
+    One in a subshell (``( )``, a list run in the background with ``&``, a stage of a pipeline) ends with it.
+    The directory is unknown after a ``cd`` that may not run (after ``||``), that may fail into an ``||``
+    branch that does not exit, inside an ``if``, ``case``, loop or ``{ }`` body or behind a keyword
+    (``! cd x``), and after ``pushd``, ``popd``, ``builtin cd``, a bare ``cd`` or one with options. Heredoc
+    bodies are skipped. Not modelled: functions, ``eval``, ``source`` and aliases (a ``cd`` they make is not
+    seen), and a ``case`` pattern written over several lines."""
 
     def __init__(self, anchor: str | None, file: str) -> None:
         self.anchor = anchor
         self.file = file
         self.script_dirs: set[str] = set()
-        self.subshells: list[str | None] = []
+        self.subshells: list[tuple[str | None, _List]] = []
+        self.list = _List(anchor, anchor)
+        self.bodies = 0  # the if, loop, case and { } bodies open
+        self.cases = 0
+        self.heredoc: str | None = None
 
     def refs(self, command: str, where: str) -> Iterator[RunRef]:
+        if self.heredoc is not None:
+            if command.strip() == self.heredoc:
+                self.heredoc = None
+            return
         command = _SCRIPT_DIR.sub(_HERE, command)
         command = _CD_HERE.sub(_HERE, command)
+        tokens = _tokens(command)
+        heredoc = next((i for i, token in enumerate(tokens[:-1]) if token in ("<<", "<<-")), None)
+        if heredoc is not None:
+            self.heredoc = tokens[heredoc + 1].lstrip("-")
+            tokens = tokens[:heredoc] + tokens[heredoc + 2 :]
         items: list[list[str] | str] = []
-        for token in _tokens(command):
-            if token in _SEPARATORS:
+        for token in tokens:
+            if token in _SEPARATORS or token == ";;":
                 items.append(token)
             elif items and isinstance(items[-1], list):
                 items[-1].append(token)
             else:
                 items.append([token])
         for index, item in enumerate(items):
-            if item == "(":
-                self.subshells.append(self.anchor)
+            before = _operator(items, index - 1)
+            if isinstance(item, list):
+                after = _operator(items, index + 1)
+                yield from self._command(item, where, before, after, items[index + 2 :])
+            elif self.cases:
+                if item in (";", ";;", "&"):
+                    self._end_list(background=item == "&")
+            elif item == "(":
+                self._begin(before)
+                self.subshells.append((self.anchor, self.list))
+                self.list = _List(self.anchor, self.anchor)
             elif item == ")":
                 if self.subshells:
-                    self.anchor = self.subshells.pop()
-            elif isinstance(item, list):
-                before = items[index - 1] if index else None
-                after = items[index + 1 : index + 2]
-                conditional = before == "||" or (after == ["||"] and not _exits(items[index + 2 :]))
-                yield from self._segment(item, where, conditional=conditional)
+                    self.anchor, self.list = self.subshells.pop()
+                    self.list.ran = True
+            elif item == "|":
+                self.list.piped = True
+                self.anchor = self.list.pipe_start
+            elif item in ("&&", "||"):
+                self._end_pipeline()
+            else:
+                self._end_list(background=item == "&")
+        self._end_list(background=False)
 
-    def _segment(self, words: list[str], where: str, *, conditional: bool) -> Iterator[RunRef]:
+    def _begin(self, before: str | None) -> None:
+        if before != "|":
+            self.list.pipe_start = self.anchor
+
+    def _end_pipeline(self) -> None:
+        if self.list.piped:
+            self.anchor = self.list.pipe_start
+            self.list.piped = False
+
+    def _end_list(self, *, background: bool) -> None:
+        self._end_pipeline()
+        if background:
+            self.anchor = self.list.start
+        elif self.list.unsure:
+            self.anchor = None
+        self.list = _List(self.anchor, self.anchor)
+
+    def _command(
+        self, words: list[str], where: str, before: str | None, after: str | None, rest: Sequence[list[str] | str]
+    ) -> Iterator[RunRef]:
+        self._begin(before)
+        keyword = False
+        while words and words[0] in _KEYWORDS:
+            word, words = words[0], words[1:]
+            keyword = keyword or word in ("!", "time")
+            if word in ("if", "while", "until", "{", "for", "select", "case"):
+                self.bodies += 1
+            elif word in ("fi", "done", "}", "esac"):
+                self.bodies = max(self.bodies - 1, 0)
+            if word == "case":
+                self.cases += 1
+            elif word == "esac":
+                self.cases = max(self.cases - 1, 0)
+            if word in ("for", "select", "case"):
+                return  # the words up to ``do`` or ``in`` name a variable and values, not a command
+        if not words:
+            return
         if len(words) == 1 and (assigned := _ASSIGNMENT.fullmatch(words[0])):
             if assigned[2] == _HERE:
                 self.script_dirs.add(assigned[1])
             return
-        if words[0] == "cd":
-            target = words[1] if len(words) > 1 else ""
-            for name in self.script_dirs:
-                target = re.sub(rf"^\$(?:{name}\b|\{{{name}\}})", _HERE, target)
-            if conditional:
-                self.anchor = None
-            elif target == _HERE or target.startswith(f"{_HERE}/"):
-                self.anchor = _join(posixpath.dirname(self.file), target.replace(_HERE, ".", 1))
-            else:
-                self.anchor = _join(self.anchor, target.removesuffix("/") or ".")
+        if words[0] in ("pushd", "popd") or (words[0] in ("builtin", "command") and words[1:2] == ["cd"]):
+            self.anchor = None
             return
-        yield from segment_refs(words, self.anchor, where, self.file)
+        if words[0] != "cd":
+            yield from segment_refs(words, self.anchor, where, self.file)
+            self.list.ran = True
+            return
+        plain = len(words) == 2 and not words[1].startswith("-")
+        if not plain or keyword or self.bodies or before == "||" or (after == "||" and not _exits(rest)):
+            self.anchor = None
+            return
+        target = words[1]
+        for name in self.script_dirs:
+            target = re.sub(rf"^\$(?:{name}\b|\{{{name}\}})", _HERE, target)
+        if target == _HERE or target.startswith(f"{_HERE}/"):
+            moved = _join(posixpath.dirname(self.file), target.replace(_HERE, ".", 1))
+        else:
+            moved = _join(self.anchor, target.removesuffix("/") or ".")
+        if before == "&&" and self.list.ran:
+            self.list.unsure = True
+        self.anchor = moved
+
+
+_KEYWORDS = frozenset(
+    {"if", "then", "elif", "else", "fi", "while", "until", "for", "select", "do", "done", "case", "esac"}
+    | {"{", "}", "!", "time"}
+)
+
+
+def _operator(items: Sequence[list[str] | str], index: int) -> str | None:
+    item = items[index] if 0 <= index < len(items) else None
+    return item if isinstance(item, str) else None
 
 
 def _exits(items: Sequence[list[str] | str]) -> bool:
@@ -589,23 +689,55 @@ def _pyproject(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
         elif kind == "project" and value is not None:
             yield RunRef(f"{rel} {where}", rel, None, "", "", kind=kind)
     if isinstance(tool, dict):
-        for where, command, moved, value in (*_poe_tasks(tool), *_pdm_scripts(tool), *_hatch_scripts(tool)):
+        tasks = (*_poe_tasks(tool, repo, rel), *_pdm_scripts(tool), *_hatch_scripts(tool, repo, rel))
+        for task in tasks:
             # The line scan locates a list by its first string; a parsed task covers the lines it would.
-            held = [value[0]] if isinstance(value, list) else []
-            held.append(command if isinstance(command, str) else command[0])
+            held = [task.value[0]] if isinstance(task.value, list) else []
+            held.append(task.command if isinstance(task.command, str) else task.command[0])
             lines = tuple(sorted({line for string in held for line in _lines_holding(text, string)}))
-            task_anchor = None if moved else anchor
-            if isinstance(command, str):
-                refs = command_refs(command, task_anchor, f"{rel} {where}", rel)
+            where = f"{rel} {task.where}"
+            task_anchor = anchor if task.anchored else None
+            line = task.command if isinstance(task.command, str) else ""
+            if task.run == "shell":
+                refs = command_refs(line, task_anchor, where, rel)
+            elif task.run == "hatch":
+                # It runs from the directory hatch was called in; only a cd to {root} (the project's) anchors it.
+                refs = command_refs(line.replace("{root}", _HERE), None, where, rel)
+                if not task.anchored:
+                    refs = (replace(ref, anchor=None) for ref in refs)
+            elif (words := _argv_of(task.command)) is not None:
+                refs = segment_refs(words, task_anchor, where, rel)
             else:
-                refs = segment_refs(command, task_anchor, f"{rel} {where}", rel)
+                refs = iter(())
             yield from _at(refs, lines)
 
 
-# A task's name, its command (a line, or argv words), whether the task may run it from another directory or
-# with another import path than its ``pyproject.toml``'s, and the value it was read from.
-type _Task = tuple[str, str | list[str], bool, object]
+class _Task(NamedTuple):
+    """A task's name, its command (a line, or argv words) and how it runs it: ``argv`` without a shell,
+    ``shell`` by a POSIX shell from the ``pyproject.toml`` directory, ``hatch`` by a shell from wherever hatch
+    was called. ``anchored``: nothing the task or a task calling it sets moves its directory or import path."""
+
+    where: str
+    command: str | list[str]
+    run: Literal["argv", "shell", "hatch"]
+    anchored: bool
+    value: object
+
+
 _POSIX_SHELLS = frozenset({"posix", "sh", "bash", "zsh"})
+_POE_OPTIONS = ("cwd", "env", "envfile")
+_PDM_OPTIONS = ("env", "env_file", "working_dir")
+# Shell syntax a runner without a shell passes on as an argument, or refuses.
+_SHELL_SYNTAX = re.compile(r"[;&|<>()`]")
+
+
+def _argv_of(command: str | list[str]) -> list[str] | None:
+    """The words a runner without a shell runs; None when they hold shell syntax it would not interpret."""
+    try:
+        words = shlex.split(command) if isinstance(command, str) else command
+    except ValueError:
+        return None
+    return None if not words or any(_SHELL_SYNTAX.search(word) for word in words) else words
 
 
 def _table(parent: object, key: str) -> dict[str, object]:
@@ -617,27 +749,92 @@ def _argv(value: object) -> list[str] | None:
     return value if isinstance(value, list) and value and all(isinstance(word, str) for word in value) else None
 
 
-def _poe_tasks(tool: dict[str, object]) -> Iterator[_Task]:
+def _strings(value: object) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+def _inherited(tasks: dict[str, object], options: Sequence[str]) -> set[str]:
+    """The tasks that set one of ``options``, and every task one of those calls by name, directly or through
+    another: each runs with the options of the task that called it."""
+    moved = {name for name, task in tasks.items() if isinstance(task, dict) and any(key in task for key in options)}
+    pending = list(moved)
+    while pending:
+        for string in _strings(tasks.get(pending.pop())):
+            called = string.split(maxsplit=1)[0] if string.strip() else ""
+            if called in tasks and called not in moved:
+                moved.add(called)
+                pending.append(called)
+    return moved
+
+
+def _poe_tasks(tool: dict[str, object], repo: _Repo, rel: str) -> Iterator[_Task]:
     """``[tool.poe.tasks]``: a string (a ``cmd`` task, unless ``default_task_type`` says otherwise), a ``cmd``
     and a ``shell`` task whose interpreter is a POSIX shell. Script, expression, reference and orchestration
     tasks run no command line."""
     poe = _table(tool, "poe")
-    moved_all = any(key in poe for key in ("env", "envfile"))
+    tasks = _table(poe, "tasks")
+    moved_all = any(key in poe for key in ("env", "envfile")) or _poe_included(repo, rel)
+    moved = _inherited(tasks, _POE_OPTIONS)
     default = poe.get("default_task_type", "cmd")
     interpreter = poe.get("shell_interpreter", "posix")
-    for name, task in _table(poe, "tasks").items():
+    for name, task in tasks.items():
         where = f"[tool.poe.tasks] {name}"
-        if isinstance(task, str) and default in ("cmd", "shell"):
-            if default == "cmd" or _posix(interpreter):
-                yield where, task, moved_all, task
+        anchored = not moved_all and name not in moved
+        if isinstance(task, str) and default == "cmd":
+            yield _Task(where, task, "argv", anchored, task)
+        elif isinstance(task, str) and default == "shell" and _posix(interpreter):
+            yield _Task(where, task, "shell", anchored, task)
+        elif isinstance(task, dict) and isinstance(task.get("cmd"), str):
+            yield _Task(where, task["cmd"], "argv", anchored, task["cmd"])
+        elif (
+            isinstance(task, dict)
+            and isinstance(task.get("shell"), str)
+            and _posix(task.get("interpreter", interpreter))
+        ):
+            yield _Task(where, task["shell"], "shell", anchored, task["shell"])
+
+
+def _poe_included(repo: _Repo, rel: str) -> bool:
+    """Whether another poe config includes this one without a ``cwd`` naming its directory: its tasks then
+    run from the including project's directory, or one init cannot tell."""
+    here = posixpath.dirname(rel)
+    for other in sorted(repo.files):
+        if other == rel or posixpath.basename(other) not in ("pyproject.toml", "poe_tasks.toml"):
             continue
-        if not isinstance(task, dict):
+        text = repo.read(other)
+        try:
+            config = tomllib.loads(text) if text is not None and "include" in text else {}
+        except tomllib.TOMLDecodeError:
             continue
-        moved = moved_all or any(key in task for key in ("cwd", "env", "envfile"))
-        if isinstance(task.get("cmd"), str):
-            yield where, task["cmd"], moved, task["cmd"]
-        elif isinstance(task.get("shell"), str) and _posix(task.get("interpreter", interpreter)):
-            yield where, task["shell"], moved, task["shell"]
+        poe = _table(_table(config, "tool"), "poe") if posixpath.basename(other) == "pyproject.toml" else config
+        include = poe.get("include")
+        base = posixpath.dirname(other)
+        for entry in include if isinstance(include, list) else [include] if include is not None else []:
+            path = entry if isinstance(entry, str) else entry.get("path") if isinstance(entry, dict) else None
+            cwd = entry.get("cwd") if isinstance(entry, dict) else None
+            target = _poe_path(path, base)
+            if target is not None and target != rel:
+                continue
+            if not (isinstance(cwd, str) and _poe_path(cwd, base) == here):
+                return True
+    return False
+
+
+def _poe_path(path: object, base: str) -> str | None:
+    """A poe include path or ``cwd`` as a repository path; None when it cannot be told."""
+    if not isinstance(path, str):
+        return None
+    for name, value in (("POE_ROOT", base), ("POE_CONF_DIR", base), ("POE_GIT_DIR", ""), ("POE_GIT_ROOT", "")):
+        if path.startswith(f"${{{name}}}"):
+            return _join(value, path[len(name) + 3 :].lstrip("/") or ".")
+    return _join(base, path)
 
 
 def _posix(interpreter: object) -> bool:
@@ -646,40 +843,62 @@ def _posix(interpreter: object) -> bool:
 
 
 def _pdm_scripts(tool: dict[str, object]) -> Iterator[_Task]:
-    """``[tool.pdm.scripts]``: a string or a ``cmd`` (a string or argv), and a ``shell`` script. ``call`` and
-    ``composite`` scripts run no command line of their own; ``_`` holds options every script shares."""
+    """``[tool.pdm.scripts]``: a string or a ``cmd`` (a string or argv) run without a shell, and a ``shell``
+    script, each from the project root. ``call`` and ``composite`` scripts run no command line of their own,
+    and a composite passes its options to the scripts it calls; ``_`` holds options every script shares."""
     scripts = _table(_table(tool, "pdm"), "scripts")
-    options = ("env", "env_file", "working_dir")
-    moved_all = any(key in _table(scripts, "_") for key in options)
+    moved_all = any(key in _table(scripts, "_") for key in _PDM_OPTIONS)
+    moved = _inherited(scripts, _PDM_OPTIONS)
     for name, script in scripts.items():
         where = f"[tool.pdm.scripts] {name}"
+        anchored = not moved_all and name not in moved
         if isinstance(script, str):
-            yield where, script, moved_all, script
+            yield _Task(where, script, "argv", anchored, script)
             continue
         if name == "_" or not isinstance(script, dict):
             continue
-        moved = moved_all or any(key in script for key in options)
         command = script.get("cmd")
         argv = _argv(command)
         if isinstance(command, str):
-            yield where, command, moved, command
+            yield _Task(where, command, "argv", anchored, command)
         elif argv is not None:
-            yield where, argv, moved, argv
+            yield _Task(where, argv, "argv", anchored, argv)
         elif isinstance(script.get("shell"), str):
-            yield where, script["shell"], moved, script["shell"]
+            yield _Task(where, script["shell"], "shell", anchored, script["shell"])
 
 
-def _hatch_scripts(tool: dict[str, object]) -> Iterator[_Task]:
+def _hatch_scripts(tool: dict[str, object], repo: _Repo, rel: str) -> Iterator[_Task]:
     """``[tool.hatch.envs.<env>.scripts]`` and ``extra-scripts``: a string or a list of them, each run by a
-    shell from the project root; a leading ``-`` only ignores its exit code."""
-    for env, settings in _table(_table(tool, "hatch"), "envs").items():
-        moved = isinstance(settings, dict) and "env-vars" in settings
+    shell from the directory hatch is called in (a leading ``-`` only ignores its exit code). A script is
+    anchored only when no environment that inherits it, through ``template`` (``default`` unless set or
+    ``detached``), has ``env-vars`` or ``overrides`` along its chain, and no ``hatch.toml`` beside it can add
+    them."""
+    envs = _table(_table(tool, "hatch"), "envs")
+    hatch_toml = _join(posixpath.dirname(rel), "hatch.toml") in repo.files
+
+    def chain(env: str) -> list[str]:
+        found = [env]
+        while True:
+            settings = _table(envs, found[-1])
+            template = found[-1] if settings.get("detached") else settings.get("template", "default")
+            if not isinstance(template, str) or template in found or (template == "default" and found[-1] == "default"):
+                return found
+            found.append(template)
+
+    chains = {env: chain(env) for env in {*envs, "default"}}
+    sets_env = {
+        env
+        for env, names in chains.items()
+        if any(key in _table(envs, name) for name in names for key in ("env-vars", "overrides"))
+    }
+    for env, settings in envs.items():
+        anchored = not hatch_toml and not any(env in chains[other] for other in sets_env)
         for key in ("scripts", "extra-scripts"):
             for name, script in _table(settings, key).items():
                 commands = [script] if isinstance(script, str) else _argv(script) or []
                 for command in commands:
                     where = f"[tool.hatch.envs.{env}.{key}] {name}"
-                    yield where, command.removeprefix("-").lstrip(), moved, script
+                    yield _Task(where, command.removeprefix("-").lstrip(), "hatch", anchored, script)
 
 
 def _python(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:

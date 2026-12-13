@@ -34,6 +34,21 @@ def anchors(command: str, anchor: str | None = "") -> list[str | None]:
         (f"make && cd api || echo no api; uvicorn {APP}", None),
         (f"cd api || cd web; uvicorn {APP}", None),
         (f"cd api && uvicorn {APP} || echo failed", "api"),
+        (f'test -n "$CI" && cd backend; uvicorn {APP}', None),
+        (f'test -n "$CI" && cd backend && uvicorn {APP}', "backend"),
+        (f"cd web && cd api; uvicorn {APP}", "web/api"),
+        (f"cd frontend && npm run dev & uvicorn {APP}", ""),
+        (f"cd frontend && npm run dev & cd api && uvicorn {APP}", "api"),
+        (f"cd api | cat; uvicorn {APP}", ""),
+        (f"cat log | cd api; uvicorn {APP}", ""),
+        (f"if true; then cd api; fi; uvicorn {APP}", None),
+        (f"{{ cd api; }}; uvicorn {APP}", None),
+        (f"! cd api; uvicorn {APP}", None),
+        (f"pushd api; uvicorn {APP}", None),
+        (f"builtin cd api; uvicorn {APP}", None),
+        (f"cd; uvicorn {APP}", None),
+        (f"cd -P api; uvicorn {APP}", None),
+        (f"if true; then uvicorn {APP}; fi", ""),
     ],
     ids=[
         "cd-and",
@@ -51,6 +66,21 @@ def anchors(command: str, anchor: str | None = "") -> list[str | None]:
         "before-or",
         "either-of-two",
         "or-after-the-server",
+        "after-a-test-then-semicolon",
+        "after-a-test-chained",
+        "cd-after-cd",
+        "background-list",
+        "after-a-background-list",
+        "pipeline-stage",
+        "last-pipeline-stage",
+        "if-body",
+        "brace-group",
+        "behind-a-keyword",
+        "pushd",
+        "builtin-cd",
+        "bare-cd",
+        "cd-option",
+        "server-in-if-body",
     ],
 )
 def test_a_cd_anchors_what_runs_after_it_only_where_it_surely_ran(command: str, anchor: str | None) -> None:
@@ -60,6 +90,16 @@ def test_a_cd_anchors_what_runs_after_it_only_where_it_surely_ran(command: str, 
 def test_a_subshell_opened_on_one_script_line_closes_on_a_later_one(tmp_path: Path) -> None:
     script = f'cd "$(dirname "$0")"\n(\ncd web\nmake\n)\nuvicorn {APP}\n'
     assert [ref.anchor for ref in refs_of(tmp_path, {"run.sh": script})] == [""]
+
+
+def test_a_case_arm_does_not_close_a_subshell(tmp_path: Path) -> None:
+    script = f'cd "$(dirname "$0")"\n(\ncase "$1" in\n  dev) make ;;\nesac\ncd web\n)\nuvicorn {APP}\n'
+    assert [ref.anchor for ref in refs_of(tmp_path, {"run.sh": script})] == [""]
+
+
+def test_a_heredoc_body_is_not_run(tmp_path: Path) -> None:
+    script = f'cd "$(dirname "$0")"\ncat > run2.sh <<EOF && uvicorn {APP}\ncd web\nuvicorn other.main:app\nEOF\n'
+    assert [(ref.anchor, ref.spec) for ref in refs_of(tmp_path, {"run.sh": script})] == [("", "svc.main")]
 
 
 def refs_of(root: Path, files: dict[str, str]) -> list[RunRef]:
@@ -82,10 +122,6 @@ TASKS = {
     "pdm-cmd": f'[tool.pdm.scripts]\ndev = {{ cmd = "{UVICORN}" }}\n',
     "pdm-cmd-argv": f'[tool.pdm.scripts.dev]\ncmd = [\n  "uvicorn",\n  "{APP}",\n  "--reload",\n]\n',
     "pdm-shell": f'[tool.pdm.scripts]\ndev = {{ shell = "{UVICORN} 2>&1 | tee log" }}\n',
-    "hatch-string": f'[tool.hatch.envs.default.scripts]\ndev = "{UVICORN}"\n',
-    "hatch-list": f'[tool.hatch.envs.dev.scripts]\nserve = [\n  "make assets",\n  "{UVICORN}",\n]\n',
-    "hatch-ignored-exit": f'[tool.hatch.envs.dev.scripts]\nserve = ["- {UVICORN}"]\n',
-    "hatch-extra-scripts": f'[tool.hatch.envs.dev.extra-scripts]\nserve = "{UVICORN}"\n',
 }
 
 
@@ -108,8 +144,16 @@ MOVED = {
     "pdm-env": f'[tool.pdm.scripts.dev]\ncmd = "{UVICORN}"\nenv = {{ PYTHONPATH = "src" }}\n',
     "pdm-env-file": f'[tool.pdm.scripts.dev]\nshell = "{UVICORN}"\nenv_file = ".env"\n',
     "pdm-shared": f'[tool.pdm.scripts]\n_.env_file = ".env"\ndev = "{UVICORN}"\n',
-    "hatch-env-vars": (
-        f'[tool.hatch.envs.dev.env-vars]\nPYTHONPATH = "src"\n\n[tool.hatch.envs.dev.scripts]\nserve = "{UVICORN}"\n'
+    "poe-ref-with-cwd": f'[tool.poe.tasks]\ndev = "{UVICORN}"\napi = {{ ref = "dev", cwd = "backend" }}\n',
+    "poe-sequence-with-env": (
+        f'[tool.poe.tasks]\ndev = "{UVICORN}"\nall = {{ sequence = ["dev"], env = {{ PYTHONPATH = "src" }} }}\n'
+    ),
+    "poe-through-a-ref": (
+        f'[tool.poe.tasks]\ndev = "{UVICORN}"\n_serve = {{ ref = "dev --reload" }}\n'
+        'api = { ref = "_serve", cwd = "backend" }\n'
+    ),
+    "pdm-composite-with-working-dir": (
+        f'[tool.pdm.scripts]\ndev = "{UVICORN}"\nall = {{ composite = ["dev --reload"], working_dir = "src" }}\n'
     ),
 }
 
@@ -122,6 +166,73 @@ def test_a_task_that_sets_its_directory_or_environment_runs_from_where_init_cann
     assert (ref.anchor, ref.spec) == (None, "svc.main")
 
 
+def test_a_task_another_poe_config_includes_runs_from_where_init_cannot_tell(tmp_path: Path) -> None:
+    files = {
+        "pyproject.toml": '[tool.poe]\ninclude = "backend/pyproject.toml"\n',
+        "backend/pyproject.toml": f'[tool.poe.tasks]\ndev = "{UVICORN}"\n',
+    }
+    assert [ref.anchor for ref in refs_of(tmp_path, files)] == [None]
+
+
+def test_a_poe_include_whose_cwd_is_the_tasks_own_directory_keeps_it(tmp_path: Path) -> None:
+    files = {
+        "pyproject.toml": '[tool.poe]\ninclude = [{ path = "backend/pyproject.toml", cwd = "backend" }]\n',
+        "backend/pyproject.toml": f'[tool.poe.tasks]\ndev = "{UVICORN}"\n',
+    }
+    assert [ref.anchor for ref in refs_of(tmp_path, files)] == ["backend"]
+
+
+HATCH = {
+    "string": (f'[tool.hatch.envs.default.scripts]\ndev = "{UVICORN}"\n', None),
+    "list": (f'[tool.hatch.envs.dev.scripts]\nserve = [\n  "make assets",\n  "{UVICORN}",\n]\n', None),
+    "cd-root": (f'[tool.hatch.envs.default.scripts]\ndev = "cd {{root}} && {UVICORN}"\n', "backend"),
+    "cd-under-root": (f"[tool.hatch.envs.dev.scripts]\nserve = [\"cd '{{root}}/api' && {UVICORN}\"]\n", "backend/api"),
+    "ignored-exit": (f'[tool.hatch.envs.dev.extra-scripts]\nserve = ["- cd {{root}} && {UVICORN}"]\n', "backend"),
+    "cd-absolute": (f'[tool.hatch.envs.default.scripts]\ndev = "cd /srv && {UVICORN}"\n', None),
+    "env-vars": (
+        f'[tool.hatch.envs.dev.env-vars]\nPYTHONPATH = "src"\n\n[tool.hatch.envs.dev.scripts]\n'
+        f'serve = "cd {{root}} && {UVICORN}"\n',
+        None,
+    ),
+    "env-vars-of-the-template": (
+        f'[tool.hatch.envs.default.env-vars]\nPYTHONPATH = "src"\n\n[tool.hatch.envs.dev.scripts]\n'
+        f'serve = "cd {{root}} && {UVICORN}"\n',
+        None,
+    ),
+    "env-vars-of-an-env-inheriting-it": (
+        f'[tool.hatch.envs.default.scripts]\nserve = "cd {{root}} && {UVICORN}"\n\n'
+        '[tool.hatch.envs.prod]\nenv-vars = { PYTHONPATH = "src" }\n',
+        None,
+    ),
+    "overrides": (
+        f'[tool.hatch.envs.dev]\noverrides = {{ env.CI.env-vars = "PYTHONPATH=src" }}\n\n'
+        f'[tool.hatch.envs.dev.scripts]\nserve = "cd {{root}} && {UVICORN}"\n',
+        None,
+    ),
+    "detached-from-the-default-env-vars": (
+        f'[tool.hatch.envs.default.env-vars]\nPYTHONPATH = "src"\n\n[tool.hatch.envs.dev]\ndetached = true\n\n'
+        f'[tool.hatch.envs.dev.scripts]\nserve = "cd {{root}} && {UVICORN}"\n',
+        "backend",
+    ),
+}
+
+
+@pytest.mark.parametrize(("pyproject", "anchor"), HATCH.values(), ids=HATCH.keys())
+def test_a_hatch_script_runs_from_where_hatch_is_called_unless_it_moves_to_the_root(
+    tmp_path: Path, pyproject: str, anchor: str | None
+) -> None:
+    (ref,) = refs_of(tmp_path, {"backend/pyproject.toml": pyproject})
+    assert (ref.anchor, ref.spec) == (anchor, "svc.main")
+
+
+def test_a_hatch_toml_beside_the_pyproject_may_set_the_environment(tmp_path: Path) -> None:
+    files = {
+        "backend/pyproject.toml": f'[tool.hatch.envs.default.scripts]\ndev = "cd {{root}} && {UVICORN}"\n',
+        "backend/hatch.toml": "[envs.default]\n",
+    }
+    assert [ref.anchor for ref in refs_of(tmp_path, files)] == [None]
+
+
 SKIPPED = {
     "poe-script": '[tool.poe.tasks]\ndev.script = "svc.main:serve"\n',
     "poe-sequence": f'[tool.poe.tasks]\ndev = ["build", "serve"]\nserve.sequence = [{{ cmd = "{UVICORN}" }}]\n',
@@ -130,6 +241,10 @@ SKIPPED = {
     "poe-default-script": f'[tool.poe]\ndefault_task_type = "script"\n\n[tool.poe.tasks]\ndev = "{APP}"\n',
     "pdm-call": '[tool.pdm.scripts]\ndev = { call = "svc.main:serve" }\n',
     "pdm-composite": f'[tool.pdm.scripts]\ndev = {{ composite = ["{UVICORN}"] }}\n',
+    "poe-cmd-with-and": f'[tool.poe.tasks]\ndev = "make assets && {UVICORN}"\n',
+    "poe-cmd-with-semicolon": f'[tool.poe.tasks.dev]\ncmd = "cd src; {UVICORN}"\n',
+    "pdm-string-with-cd": f'[tool.pdm.scripts]\ndev = "cd src && {UVICORN}"\n',
+    "pdm-cmd-with-pipe": f'[tool.pdm.scripts]\ndev = {{ cmd = "{UVICORN} | tee log" }}\n',
 }
 
 
