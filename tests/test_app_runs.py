@@ -49,6 +49,11 @@ def anchors(command: str, anchor: str | None = "") -> list[str | None]:
         (f"cd; uvicorn {APP}", None),
         (f"cd -P api; uvicorn {APP}", None),
         (f"if true; then uvicorn {APP}; fi", ""),
+        (f'eval "cd backend"; uvicorn {APP}', None),
+        (f"source env.sh; uvicorn {APP}", None),
+        (f". ./env.sh; uvicorn {APP}", None),
+        (f"source .venv/bin/activate; uvicorn {APP}", ""),
+        (f"cd api && . .venv/bin/activate && uvicorn {APP}", "api"),
     ],
     ids=[
         "cd-and",
@@ -81,6 +86,11 @@ def anchors(command: str, anchor: str | None = "") -> list[str | None]:
         "bare-cd",
         "cd-option",
         "server-in-if-body",
+        "eval",
+        "source",
+        "dot",
+        "source-activate",
+        "dot-activate",
     ],
 )
 def test_a_cd_anchors_what_runs_after_it_only_where_it_surely_ran(command: str, anchor: str | None) -> None:
@@ -90,6 +100,75 @@ def test_a_cd_anchors_what_runs_after_it_only_where_it_surely_ran(command: str, 
 def test_a_subshell_opened_on_one_script_line_closes_on_a_later_one(tmp_path: Path) -> None:
     script = f'cd "$(dirname "$0")"\n(\ncd web\nmake\n)\nuvicorn {APP}\n'
     assert [ref.anchor for ref in refs_of(tmp_path, {"run.sh": script})] == [""]
+
+
+@pytest.mark.parametrize(
+    ("command", "anchor"),
+    [
+        (f"uv run uvicorn {APP}", "api"),
+        (f"uv run --frozen --with httpx uvicorn {APP}", "api"),
+        (f"uv run --frozen python -m uvicorn {APP}", "api"),
+        (f"poetry run gunicorn -k uvicorn.workers.UvicornWorker {APP}", "api"),
+        (f"pdm run uvicorn {APP}", "api"),
+        (f"pipenv run uvicorn {APP}", "api"),
+        (f"env PORT=8000 uvicorn {APP}", "api"),
+        (f"nohup uvicorn {APP}", "api"),
+        (f"exec uvicorn {APP}", "api"),
+        (f"time uvicorn {APP}", "api"),
+        (f"python3 -m uvicorn {APP}", "api"),
+        (f".venv/bin/python -m uvicorn {APP}", "api"),
+        ("exec uv run python -m fastapi run --app app src/main.py", "api/src/main.py"),
+        (f"gunicorn --chdir src {APP}", "api/src"),
+        (f"env -C backend uvicorn {APP}", None),
+        (f"env --chdir=backend uvicorn {APP}", None),
+        (f"env PYTHONPATH=src uvicorn {APP}", None),
+        (f"uv run --directory backend uvicorn {APP}", None),
+        (f"uv run --project=backend uvicorn {APP}", None),
+        (f"uv run --env-file .env uvicorn {APP}", None),
+        (f"uv --directory backend run uvicorn {APP}", None),
+        (f"docker run shop uvicorn {APP}", None),
+        (f"docker compose run api uvicorn {APP}", None),
+        (f"docker compose exec api uvicorn {APP}", None),
+        (f"poetry -C backend run uvicorn {APP}", None),
+        (f"poetry run -P backend uvicorn {APP}", None),
+        (f"pdm run -p backend uvicorn {APP}", None),
+        (f"hatch --project backend run uvicorn {APP}", None),
+        (f"sudo uvicorn {APP}", None),
+        (f"uv run --frozen env -C backend uvicorn {APP}", None),
+        (f"python -u -m uvicorn {APP}", None),
+    ],
+)
+def test_a_wrapper_keeps_the_directory_only_when_it_is_known_to(command: str, anchor: str | None) -> None:
+    (ref,) = command_refs(command, "api", "Makefile:2", "Makefile")
+    assert (ref.spec if ref.path else ref.anchor) == anchor
+
+
+FUNCTIONS = {
+    "defined-then-called-after-cd": f"serve() {{ uvicorn {APP}; }}\ncd backend\nserve\n",
+    "function-keyword-body-on-lines": f"function serve {{\ncd backend\nuvicorn {APP}\n}}\n",
+    "body-on-lines": f"serve() {{\n  uvicorn {APP}\n}}\n",
+}
+
+
+@pytest.mark.parametrize("script", FUNCTIONS.values(), ids=FUNCTIONS.keys())
+def test_a_command_in_a_function_body_has_no_directory(tmp_path: Path, script: str) -> None:
+    script = f'cd "$(dirname "$0")"\n{script}'
+    assert [ref.anchor for ref in refs_of(tmp_path, {"run.sh": script})] == [None]
+
+
+def test_a_cd_in_a_function_body_is_not_a_top_level_cd_but_its_call_is_unknown(tmp_path: Path) -> None:
+    script = f'cd "$(dirname "$0")"\nfunction go {{\ncd backend\n}}\nuvicorn {APP}\ngo\nuvicorn {APP}\n'
+    assert [ref.anchor for ref in refs_of(tmp_path, {"run.sh": script})] == ["", None]
+
+
+def test_a_script_directory_variable_keeps_the_path_after_it(tmp_path: Path) -> None:
+    script = f'ROOT="$(cd "$(dirname "$0")/.." && pwd)"\ncd "$ROOT/backend"\nuvicorn {APP}\n'
+    assert [ref.anchor for ref in refs_of(tmp_path, {"scripts/run.sh": script})] == ["backend"]
+
+
+def test_a_script_directory_quoted_before_the_path_after_it(tmp_path: Path) -> None:
+    script = f'ROOT="$(cd "$(dirname "$0")"/.. && pwd)"\ncd "$ROOT"\nuvicorn {APP}\n'
+    assert [ref.anchor for ref in refs_of(tmp_path, {"scripts/run.sh": script})] == [""]
 
 
 def test_a_case_arm_does_not_close_a_subshell(tmp_path: Path) -> None:
@@ -151,6 +230,9 @@ MOVED = {
     "poe-through-a-ref": (
         f'[tool.poe.tasks]\ndev = "{UVICORN}"\n_serve = {{ ref = "dev --reload" }}\n'
         'api = { ref = "_serve", cwd = "backend" }\n'
+    ),
+    "pdm-pre-hook-of-a-script-with-env": (
+        f'[tool.pdm.scripts]\npre_start = "{UVICORN}"\nstart = {{ cmd = "echo up", env = {{ PYTHONPATH = "src" }} }}\n'
     ),
     "pdm-composite-with-working-dir": (
         f'[tool.pdm.scripts]\ndev = "{UVICORN}"\nall = {{ composite = ["dev --reload"], working_dir = "src" }}\n'

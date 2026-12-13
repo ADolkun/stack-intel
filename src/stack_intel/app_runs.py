@@ -105,7 +105,10 @@ _COMPOSE = re.compile(r"(?:docker-)?compose(?:[.-][\w.-]+)?\.ya?ml")
 # directory of the script itself, written as _HERE before the line is split into words.
 _HERE = "@script-dir@"
 _SCRIPT_DIR = re.compile(r'\$\(\s*dirname\s+(?:--\s+)?"?\$(?:0|\{?BASH_SOURCE(?:\[0\])?\}?)"?\s*\)')
-_CD_HERE = re.compile(r'\$\(\s*cd\s+(?:--\s+)?"?' + re.escape(_HERE) + r'"?[^)]*&&\s*pwd(?:\s+-P)?\s*\)')
+# ``$(cd "<script dir>/.." && pwd)``: the script's directory and the path after it, quoted either way.
+_CD_HERE = re.compile(
+    r'\$\(\s*cd\s+(?:--\s+)?"?(' + re.escape(_HERE) + r')"?((?:/[^"\s)&;|]*)?)"?\s*&&\s*pwd(?:\s+-P)?\s*\)'
+)
 
 type Reader = Callable[[str, "_Repo", str], Iterator["RunRef"]]
 
@@ -171,13 +174,18 @@ class _Shell:
     The directory is unknown after a ``cd`` that may not run (after ``||``), that may fail into an ``||``
     branch that does not exit, inside an ``if``, ``case``, loop or ``{ }`` body or behind a keyword
     (``! cd x``), and after ``pushd``, ``popd``, ``builtin cd``, a bare ``cd`` or one with options. Heredoc
-    bodies are skipped. Not modelled: functions, ``eval``, ``source`` and aliases (a ``cd`` they make is not
-    seen), and a ``case`` pattern written over several lines."""
+    bodies are skipped. A command in a function body runs where the function is called, so it has no
+    directory, and a call of a function that may change directory leaves it unknown, as do ``eval`` and a
+    ``source`` or ``.`` of anything but a virtualenv's ``bin/activate``. Not modelled: aliases, and a ``case``
+    pattern written over several lines."""
 
     def __init__(self, anchor: str | None, file: str) -> None:
         self.anchor = anchor
         self.file = file
-        self.script_dirs: set[str] = set()
+        self.script_dirs: dict[str, str] = {}
+        self.functions: dict[str, bool] = {}  # each function defined, and whether it may change directory
+        self.function: tuple[str, int] | None = None  # the function whose body is open, and its body depth
+        self.defining: str | None = None  # a function whose header was read and whose body comes next
         self.subshells: list[tuple[str | None, _List]] = []
         self.list = _List(anchor, anchor)
         self.bodies = 0  # the if, loop, case and { } bodies open
@@ -190,7 +198,7 @@ class _Shell:
                 self.heredoc = None
             return
         command = _SCRIPT_DIR.sub(_HERE, command)
-        command = _CD_HERE.sub(_HERE, command)
+        command = _CD_HERE.sub(r"\1\2", command)
         tokens = _tokens(command)
         heredoc = next((i for i, token in enumerate(tokens[:-1]) if token in ("<<", "<<-")), None)
         if heredoc is not None:
@@ -204,8 +212,21 @@ class _Shell:
                 items[-1].append(token)
             else:
                 items.append([token])
+        skip = 0
         for index, item in enumerate(items):
+            if skip:
+                skip -= 1
+                continue
             before = _operator(items, index - 1)
+            if (
+                isinstance(item, list)
+                and items[index + 1 : index + 3] == ["(", ")"]
+                and (len(item) == 1 or (len(item) == 2 and item[0] == "function"))
+            ):
+                self.defining, skip = item[-1], 2
+                continue
+            if self.defining is not None and item == "(":
+                self._unknown_body()
             if isinstance(item, list):
                 after = _operator(items, index + 1)
                 yield from self._command(item, where, before, after, items[index + 2 :])
@@ -229,6 +250,11 @@ class _Shell:
                 self._end_list(background=item == "&")
         self._end_list(background=False)
 
+    def _unknown_body(self) -> None:
+        """A function body that is not a ``{ }`` group: what it runs cannot be placed."""
+        self.anchor = None
+        self.defining = None
+
     def _begin(self, before: str | None) -> None:
         if before != "|":
             self.list.pipe_start = self.anchor
@@ -250,14 +276,24 @@ class _Shell:
         self, words: list[str], where: str, before: str | None, after: str | None, rest: Sequence[list[str] | str]
     ) -> Iterator[RunRef]:
         self._begin(before)
+        if self.defining is not None and words[:1] != ["{"]:
+            self._unknown_body()
         keyword = False
         while words and words[0] in _KEYWORDS:
             word, words = words[0], words[1:]
             keyword = keyword or word in ("!", "time")
+            if word == "function" and words:
+                self.defining, words = words[0], words[1:]
+                continue
             if word in ("if", "while", "until", "{", "for", "select", "case"):
                 self.bodies += 1
+                if word == "{" and self.defining is not None:
+                    self.functions[self.defining] = False
+                    self.function, self.defining = (self.defining, self.bodies), None
             elif word in ("fi", "done", "}", "esac"):
                 self.bodies = max(self.bodies - 1, 0)
+                if self.function is not None and self.bodies < self.function[1]:
+                    self.function = None
             if word == "case":
                 self.cases += 1
             elif word == "esac":
@@ -267,10 +303,17 @@ class _Shell:
         if not words:
             return
         if len(words) == 1 and (assigned := _ASSIGNMENT.fullmatch(words[0])):
-            if assigned[2] == _HERE:
-                self.script_dirs.add(assigned[1])
+            if assigned[2] == _HERE or assigned[2].startswith(f"{_HERE}/"):
+                self.script_dirs[assigned[1]] = assigned[2]
             return
-        if words[0] in ("pushd", "popd") or (words[0] in ("builtin", "command") and words[1:2] == ["cd"]):
+        moves = _moves(words) or self.functions.get(words[0], False)
+        if self.function is not None:
+            if moves:
+                self.functions[self.function[0]] = True
+            else:
+                yield from (replace(ref, anchor=None) for ref in segment_refs(words, None, where, self.file))
+            return
+        if moves and words[0] != "cd":
             self.anchor = None
             return
         if words[0] != "cd":
@@ -282,8 +325,9 @@ class _Shell:
             self.anchor = None
             return
         target = words[1]
-        for name in self.script_dirs:
-            target = re.sub(rf"^\$(?:{name}\b|\{{{name}\}})", _HERE, target)
+        for name, value in self.script_dirs.items():
+            if found := re.match(rf"\$(?:{name}\b|\{{{name}\}})", target):
+                target = value + target[found.end() :]
         if target == _HERE or target.startswith(f"{_HERE}/"):
             moved = _join(posixpath.dirname(self.file), target.replace(_HERE, ".", 1))
         else:
@@ -293,8 +337,19 @@ class _Shell:
         self.anchor = moved
 
 
+def _moves(words: Sequence[str]) -> bool:
+    """Whether a simple command may change the shell's directory: ``cd``, ``pushd``, ``popd``, ``builtin cd``,
+    ``eval``, or a ``source`` or ``.`` of anything but a virtualenv's ``bin/activate``."""
+    head = words[0] if words else ""
+    if head in ("cd", "pushd", "popd", "eval") or (head in ("builtin", "command") and words[1:2] == ["cd"]):
+        return True
+    activate = len(words) > 1 and posixpath.basename(words[1]) == "activate" and words[1].endswith("bin/activate")
+    return head in ("source", ".") and not activate
+
+
 _KEYWORDS = frozenset(
     {"if", "then", "elif", "else", "fi", "while", "until", "for", "select", "do", "done", "case", "esac"}
+    | {"function"}
     | {"{", "}", "!", "time"}
 )
 
@@ -335,6 +390,8 @@ def segment_refs(words: Sequence[str], anchor: str | None, where: str, file: str
     at = next((index for index, name in enumerate(names) if name in _SERVERS or name == "fastapi"), None)
     if at is not None and _NOT_RUN_BEFORE.search(" ".join(words[:at])):
         return  # installs the server, does not run it
+    if at is not None and not _keeps_directory(words[:at]):
+        anchor = None
     if names and names[0] in _SHELLS and "-c" in words[1:]:
         at = words.index("-c")
         if at + 1 < len(words):
@@ -369,6 +426,64 @@ def segment_refs(words: Sequence[str], anchor: str | None, where: str, file: str
         for word in paths:
             path = _join(anchor, word) if word.endswith(".py") else None
             yield RunRef(where, file, None if path is None else "", path or "", attribute, path=True)
+
+
+# The runners whose ``run`` keeps the caller's directory and import path, and the options of theirs that
+# change either: uv's --directory, --project and --env-file; poetry's -C/--directory and -P/--project; pdm's
+# -p/--project, --working-dir and --env-file.
+_RUNNERS = {
+    "uv": frozenset({"--directory", "--project", "--env-file"}),
+    "poetry": frozenset({"-C", "--directory", "-P", "--project"}),
+    "pdm": frozenset({"-p", "--project", "--working-dir", "--env-file"}),
+    "pipenv": frozenset(),
+}
+_PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?")
+# Words that start a command; never read as the value of a runner's option.
+_COMMAND_NAMES = frozenset({"env", "nohup", "exec", "time", "sudo", "docker", "podman", "hatch", *_RUNNERS})
+
+
+def _keeps_directory(prefix: Sequence[str]) -> bool:
+    """Whether the words before a server word only wrap it in commands known to keep the directory and import
+    path it runs from: ``uv run``, ``poetry run``, ``pdm run`` and ``pipenv run`` without an option that moves
+    either, ``env`` with only assignments (no ``PYTHONPATH``) and ``-i``, ``nohup``, ``exec``, ``time`` and
+    ``python -m``. Any other wrapper (``docker run``, ``env -C``, a runner's option before ``run``) is not."""
+    words = list(prefix)
+    at = 0
+    while at < len(words):
+        name = posixpath.basename(words[at])
+        if name in ("nohup", "exec"):
+            at += 1
+        elif name == "time":
+            at += 2 if words[at + 1 : at + 2] == ["-p"] else 1
+        elif name == "env":
+            at += 1
+            while at < len(words) and (words[at] in ("-i", "--ignore-environment") or _ASSIGNMENT.fullmatch(words[at])):
+                if words[at].startswith("PYTHONPATH="):
+                    return False
+                at += 1
+        elif _PYTHON.fullmatch(name):
+            return words[at + 1 :] == ["-m"]
+        elif name in _RUNNERS and words[at + 1 : at + 2] == ["run"]:
+            at += 2
+            value = False
+            while at < len(words):
+                word = words[at]
+                if word.startswith("-"):
+                    if word.partition("=")[0] in _RUNNERS[name]:
+                        return False
+                    value = "=" not in word
+                elif (
+                    value
+                    and posixpath.basename(word) not in _COMMAND_NAMES
+                    and not _PYTHON.fullmatch(posixpath.basename(word))
+                ):
+                    value = False
+                else:
+                    break
+                at += 1
+        else:
+            return False
+    return True
 
 
 # ── Readers, one per file kind ───────────────────────────────────────────
@@ -760,17 +875,21 @@ def _strings(value: object) -> Iterator[str]:
             yield from _strings(item)
 
 
-def _inherited(tasks: dict[str, object], options: Sequence[str]) -> set[str]:
+def _inherited(tasks: dict[str, object], options: Sequence[str], *, hooks: bool = False) -> set[str]:
     """The tasks that set one of ``options``, and every task one of those calls by name, directly or through
-    another: each runs with the options of the task that called it."""
+    another: each runs with the options of the task that called it. With ``hooks``, a task's ``pre_`` and
+    ``post_`` tasks run with its options too (pdm)."""
     moved = {name for name, task in tasks.items() if isinstance(task, dict) and any(key in task for key in options)}
     pending = list(moved)
     while pending:
-        for string in _strings(tasks.get(pending.pop())):
-            called = string.split(maxsplit=1)[0] if string.strip() else ""
-            if called in tasks and called not in moved:
-                moved.add(called)
-                pending.append(called)
+        caller = pending.pop()
+        called = [string.split(maxsplit=1)[0] for string in _strings(tasks.get(caller)) if string.strip()]
+        if hooks:
+            called += [f"pre_{caller}", f"post_{caller}"]
+        for name in called:
+            if name in tasks and name not in moved:
+                moved.add(name)
+                pending.append(name)
     return moved
 
 
@@ -848,7 +967,7 @@ def _pdm_scripts(tool: dict[str, object]) -> Iterator[_Task]:
     and a composite passes its options to the scripts it calls; ``_`` holds options every script shares."""
     scripts = _table(_table(tool, "pdm"), "scripts")
     moved_all = any(key in _table(scripts, "_") for key in _PDM_OPTIONS)
-    moved = _inherited(scripts, _PDM_OPTIONS)
+    moved = _inherited(scripts, _PDM_OPTIONS, hooks=True)
     for name, script in scripts.items():
         where = f"[tool.pdm.scripts] {name}"
         anchored = not moved_all and name not in moved
