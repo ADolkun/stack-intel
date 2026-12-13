@@ -1756,7 +1756,12 @@ class PySources:
         if cached is not None:
             return cached
         names = self.scope(module).mutations().aliases.get(name, (name,)) if module in self.modules else (name,)
-        found = any(self._changed_by_other(module, alias) for alias in names)
+        found = any(
+            changes_target(self.scope(other), f"{module}.{alias}")
+            for alias in names
+            for other in self._spelling(alias)
+            if other != module
+        )
         self._changed_elsewhere[key] = found
         return found
 
@@ -1767,87 +1772,89 @@ class PySources:
         key = (module, name)
         cached = self._escaped_elsewhere.get(key)
         if cached is None:
-            targets = {f"{m}.{n}" for m, n in self._import_aliases(module, name)}
-            cached = any(self._uses_any(other, targets) for other in self.modules)
+            targets = {f"{m}.{n}" for m, n in import_aliases(module, name, self.scope, lambda _name: self.modules)}
+            cached = any(uses_any(self.scope(other), targets) for other in self.modules)
             self._escaped_elsewhere[key] = cached
         return cached
 
-    def _import_aliases(self, module: str, name: str) -> set[tuple[str, str]]:
-        """``module.name`` and every ``(module, name)`` that imports it, directly or
-        through other imports."""
-        found = {(module, name)}
-        while True:
-            more = {
-                (other, local)
-                for other in self.modules
-                for local, bindings in self.scope(other).bindings.items()
-                for b in bindings
-                if b.kind == "from_import"
-                and (b.imported_from, b.imported_name) in found
-                and (other, local) not in found
-            }
-            if not more:
-                return found
-            found |= more
-
-    def _uses_any(self, module: str, targets: set[str]) -> bool:
-        """Whether ``module`` has a use (``py_escapes``) of a dotted name in
-        ``targets``, of something under one, or of a module above one."""
-        scope = self.scope(module)
-        for root, attrs in scope.escapes().refs:
-            for base in self._import_bases(scope, root):
-                dotted = ".".join((base, *attrs))
-                if any(dotted == t or dotted.startswith(t + ".") or t.startswith(dotted + ".") for t in targets):
-                    return True
-        return False
-
-    @staticmethod
-    def _bound_import_bases(scope: ModuleScope, root: str) -> list[str]:
-        """The dotted names the module's own imports of ``root`` stand for."""
-        out: list[str] = []
-        for binding in scope.bindings.get(root, ()):
-            if binding.kind == "from_import" and binding.imported_from:
-                out.append(f"{binding.imported_from}.{binding.imported_name}")
-            elif binding.kind == "import" and binding.imported_from:
-                out.append(binding.imported_from)
-        return out
-
-    @classmethod
-    def _import_bases(cls, scope: ModuleScope, root: str) -> list[str]:
-        """The dotted names an imported module-level name may stand for."""
-        out = cls._bound_import_bases(scope, root)
-        # A name the module does not bind may come from any of its star imports.
-        if root not in scope.bindings:
-            out.extend(f"{star.imported_from}.{root}" for star in scope.star_imports if star.imported_from)
-        return out
-
-    def _changed_by_other(self, module: str, name: str) -> bool:
-        """Whether another module changes ``module.name`` in place through an
-        import of it (the text check skips modules that never mention it)."""
-        target = f"{module}.{name}"
-        return any(
-            self._changes_target(other, target)
-            for other, mod in self.modules.items()
-            if other != module and name in mod.text
-        )
-
-    def _changes_target(self, other: str, target: str) -> bool:
-        scope = self.scope(other)
-        for root, attrs in scope.mutation_receivers():
-            for base in self._bound_import_bases(scope, root):
-                dotted = ".".join((base, *attrs))
-                if dotted == target or dotted.startswith(target + "."):
-                    return True
-        return False
+    def _spelling(self, name: str) -> Iterator[str]:
+        """The modules whose text holds ``name``: only they can change it through an import of it."""
+        return (other for other, mod in self.modules.items() if name in mod.text)
 
     def text(self, module: str, node: ast.AST, limit: int = 200) -> str:
-        mod = self.modules.get(module)
-        if mod is None:
-            try:
-                return ast.unparse(node)[:limit]
-            except _UNPARSE_ERRORS:
-                return f"<{type(node).__name__}>"
-        return source_text(mod, node, limit)
+        return module_text(self.modules.get(module), node, limit)
+
+
+def module_text(mod: PyModule | None, node: ast.AST, limit: int = 200) -> str:
+    """``source_text`` of ``node`` in ``mod``; without a module, the node unparsed."""
+    if mod is None:
+        try:
+            return ast.unparse(node)[:limit]
+        except _UNPARSE_ERRORS:
+            return f"<{type(node).__name__}>"
+    return source_text(mod, node, limit)
+
+
+def import_aliases(
+    module: str, name: str, scope: Callable[[str], ModuleScope], importers: Callable[[str], Iterable[str]]
+) -> set[tuple[str, str]]:
+    """``module.name`` and every ``(module, name)`` that imports it, directly or
+    through other imports. ``importers(local)`` names the modules that may import
+    a name spelled ``local``; ``scope`` gives a module's scope."""
+    found = {(module, name)}
+    todo = [(module, name)]
+    while todo:
+        source, imported = todo.pop()
+        for other in importers(imported):
+            for local, bindings in scope(other).bindings.items():
+                if (other, local) not in found and any(
+                    b.kind == "from_import" and b.imported_from == source and b.imported_name == imported
+                    for b in bindings
+                ):
+                    found.add((other, local))
+                    todo.append((other, local))
+    return found
+
+
+def uses_any(scope: ModuleScope, targets: AbstractSet[str]) -> bool:
+    """Whether the module has a use (``py_escapes``) of a dotted name in
+    ``targets``, of something under one, or of a module above one."""
+    for root, attrs in scope.escapes().refs:
+        for base in import_bases(scope, root):
+            dotted = ".".join((base, *attrs))
+            if any(dotted == t or dotted.startswith(t + ".") or t.startswith(dotted + ".") for t in targets):
+                return True
+    return False
+
+
+def changes_target(scope: ModuleScope, target: str) -> bool:
+    """Whether the module changes the dotted ``target`` in place through an import of it."""
+    for root, attrs in scope.mutation_receivers():
+        for base in bound_import_bases(scope, root):
+            dotted = ".".join((base, *attrs))
+            if dotted == target or dotted.startswith(target + "."):
+                return True
+    return False
+
+
+def bound_import_bases(scope: ModuleScope, root: str) -> list[str]:
+    """The dotted names the module's own imports of ``root`` stand for."""
+    out: list[str] = []
+    for binding in scope.bindings.get(root, ()):
+        if binding.kind == "from_import" and binding.imported_from:
+            out.append(f"{binding.imported_from}.{binding.imported_name}")
+        elif binding.kind == "import" and binding.imported_from:
+            out.append(binding.imported_from)
+    return out
+
+
+def import_bases(scope: ModuleScope, root: str) -> list[str]:
+    """The dotted names an imported module-level name may stand for."""
+    out = bound_import_bases(scope, root)
+    # A name the module does not bind may come from any of its star imports.
+    if root not in scope.bindings:
+        out.extend(f"{star.imported_from}.{root}" for star in scope.star_imports if star.imported_from)
+    return out
 
 
 def _module_and_parents(module: str) -> list[str]:
