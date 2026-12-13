@@ -112,6 +112,21 @@ _RUNNER = _protocol(
     """,
 )
 
+_RUN_REQUEST = _protocol(
+    "Runner",
+    """
+    class RunRequest: ...
+    class Event: ...
+    class Context: ...
+    class Req: ...
+    class Resp: ...
+    class Words: ...
+
+    class Runner(Protocol):
+        def run(self, request: RunRequest) -> AsyncIterator[Event]: ...
+    """,
+)
+
 _INT_METHOD = _protocol(
     "P",
     """
@@ -421,6 +436,27 @@ PROTOCOL_CASES: dict[str, ProtocolCase] = {
                     yield Ev()
         """,
         implementer="Outer.C",
+    ),
+    # Two classes a match by member names alone listed as implementers.
+    "same_name_two_params_plain_return__mismatch": _against(
+        _RUN_REQUEST,
+        """
+        class SomeTool:
+            def run(self, context: Context, request: Req) -> Resp:
+                return Resp()
+        """,
+        implementer="SomeTool",
+        member="run",
+    ),
+    "same_name_other_param__mismatch": _against(
+        _RUN_REQUEST,
+        """
+        class AstWalker:
+            def run(self, tree: ast.AST) -> Words:
+                return Words()
+        """,
+        implementer="AstWalker",
+        member="run",
     ),
     # A method Protocol met by something other than a def.
     "callable_attribute__undecided": _against(
