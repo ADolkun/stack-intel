@@ -906,6 +906,30 @@ def test_an_instance_of_a_fastapi_security_class_is_a_leaf_without_a_limitation(
     assert a.problems() == []
 
 
+def test_a_factory_returning_a_security_instance_is_the_library_leaf(analyze) -> None:
+    a = analyze(
+        {
+            "pkg/a.py": """
+            from fastapi import Depends
+            from fastapi.security import OAuth2PasswordBearer
+
+            def make(url):
+                return OAuth2PasswordBearer(tokenUrl=url)
+
+            def handler(x=Depends(make("t"))): ...
+            """
+        }
+    )
+    (use,) = a.params("pkg.a", "handler")
+    assert (use.target.id, use.target.kind, use.display) == (
+        "fastapi.security.oauth2:OAuth2PasswordBearer()",
+        "library",
+        "make(t)",
+    )
+    assert a.resolver.sub_deps(use.target) == []
+    assert a.problems() == []
+
+
 def test_a_security_instance_imported_from_another_module_keeps_its_binding(analyze) -> None:
     a = analyze(
         {

@@ -1323,7 +1323,8 @@ DEPENDENCY_CASES["d29"] = _case(
 
 # d30_security_leaves: an instance of each FastAPI security class, imported from
 # fastapi.security or its defining module, used directly and through a
-# module-level name, with Depends and Security, and under a dependency of the package.
+# module-level name, with Depends and Security, under a dependency of the package,
+# and returned by a factory.
 _SECURITY = {
     "fastapi.security.api_key": ("APIKeyCookie(name='k')", "APIKeyHeader(name='k')", "APIKeyQuery(name='k')"),
     "fastapi.security.http": ("HTTPBasic()", "HTTPBearer(auto_error=False)", "HTTPDigest()"),
@@ -1346,6 +1347,8 @@ DEPENDENCY_CASES["d30"] = _case(
                 *(f"bound_{name} = {module}.{call}" for module, call, name in _SECURITY_CALLS),
                 "def current_user(token=Security(bound_HTTPBearer)):",
                 "    return token",
+                "def make_bearer(name):",
+                "    return fastapi.security.http.HTTPBearer(scheme_name=name)",
             ]
         ),
         "api/routes/a.py": "\n".join(
@@ -1372,6 +1375,8 @@ DEPENDENCY_CASES["d30"] = _case(
                 ),
                 "@router.get('/chained')",
                 "def chained(user=Depends(auth.current_user)): ...",
+                "@router.get('/factory')",
+                "def factory(token=Security(auth.make_bearer('b'))): ...",
             ]
         ),
         "main.py": _MAIN_A,

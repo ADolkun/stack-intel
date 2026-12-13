@@ -82,8 +82,8 @@ DEPENDENCY_MARKERS = frozenset({"Depends", "Security"})
 PARAM_MARKERS = frozenset({"Query", "Path", "Body", "Header", "Cookie", "Form", "File"})
 ANNOTATED = frozenset({"typing.Annotated", "typing_extensions.Annotated"})
 # FastAPI's security classes whose ``__call__`` takes only the connection FastAPI
-# injects (``request: Request`` through 0.136, ``HTTPConnection`` since), so an
-# instance has no sub-dependencies. Each is reached through ``fastapi.security``
+# injects (``request: Request`` in 0.136.3, ``request: HTTPConnection`` in 0.165.0),
+# so an instance has no sub-dependencies. Each is reached through ``fastapi.security``
 # or its defining module, and FastAPI identifies an instance as ``module:Class()``.
 _SECURITY_CLASSES = {
     "fastapi.security.api_key": ("APIKeyCookie", "APIKeyHeader", "APIKeyQuery"),
@@ -1130,6 +1130,10 @@ class DependencyResolver:
         values = self._returned_values(factory.node)
         for value in values:
             resolved = self._classify(factory.module, value, value, alias=None, depth=depth + 1)
+            leaf = self._security_leaf(factory.module, value, value) if isinstance(resolved, str) else None
+            if leaf is not None:
+                target = self._library_target(CapturedNode(leaf, None, None, ()))
+                resolved = self._register(target, ()), target.name, None
             if isinstance(resolved, str):
                 self._limit(
                     "unresolved_dependency",
@@ -1169,8 +1173,13 @@ class DependencyResolver:
         distinct = {t.id for t in ids}
         if len(distinct) == 1 and own.id not in distinct:
             first = ids[0]
-            dep = DepTarget(
-                first.id, first.module, first.qualname, first.name, "factory_result", first.file, first.line
+            # An installed callable keeps its kind, which says where it is defined.
+            dep = (
+                first
+                if first.kind == "library"
+                else DepTarget(
+                    first.id, first.module, first.qualname, first.name, "factory_result", first.file, first.line
+                )
             )
         elif len(distinct) > 1:
             self._limit(
