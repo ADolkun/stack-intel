@@ -37,6 +37,7 @@ from stack_intel.result_types import (
     MatchRow,
     RoutesResult,
 )
+from stack_intel.symbol_resolve import SymbolLayout
 from stack_intel.ts_bridge import FRONTEND_TS_FIX, Toolchain, ToolchainProblem, ToolchainUnavailable
 
 __all__ = ["LATE_NS", "Clock", "write"]
@@ -490,7 +491,7 @@ class FakeAnalyzers:
         self.jsx_problems: list = []
         self.symbols: FakeSymbolResult | ToolchainProblem = FakeSymbolResult([])
         self.symbol_calls: list[dict] = []
-        self.symbol_configs: list[Config] = []
+        self.symbol_layouts: list[SymbolLayout] = []
         self.jsx_calls: list[dict] = []
         self.scan_files: list = []
         self.scan_frontends: list[FrontendConfig] = []
@@ -556,9 +557,9 @@ class FakeAnalyzers:
         kwargs["problems"].extend(self.jsx_problems)
         return list(self.usages)
 
-    def make_symbol_index(self, repo_root: Path, facts: Any, config: Config, clock: Callable[[], int]) -> Any:
+    def make_symbol_index(self, repo_root: Path, facts: Any, layout: SymbolLayout, clock: Callable[[], int]) -> Any:
         self._count("make_symbol_index")
-        self.symbol_configs.append(config)
+        self.symbol_layouts.append(layout)
         fake = self
 
         class Index:

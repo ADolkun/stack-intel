@@ -38,7 +38,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from stack_intel import (
     code_paths,
@@ -72,6 +72,9 @@ from stack_intel.file_reads import RefusedFile, read_regular_file
 from stack_intel.go_modules import GoProject
 from stack_intel.repo_files import ProbeLog, RepoFiles, RepoFilesError, one_listing
 from stack_intel.ts_bridge import Toolchain, ToolchainProblem, ToolchainUnavailable
+
+if TYPE_CHECKING:
+    from stack_intel.symbol_resolve import SymbolLayout
 
 PACKAGE_DIR = loaded_code.PACKAGE_DIR
 
@@ -314,10 +317,9 @@ def _real_find_jsx_usage(component: str, root: Path, **kwargs: Any) -> list:
         raise InvalidRoot(str(root), str(exc)) from exc
 
 
-def _real_symbol_index(repo_root: Path, facts: Any, config: Config, clock: Callable[[], int]) -> Any:
+def _real_symbol_index(repo_root: Path, facts: Any, layout: SymbolLayout, clock: Callable[[], int]) -> Any:
     from stack_intel import symbol_resolve
 
-    layout = symbol_resolve.SymbolLayout.from_config(config)
     return symbol_resolve.SymbolIndex(repo_root, facts, layout, clock=clock, store=fact_store.shared(repo_root))
 
 
@@ -354,7 +356,7 @@ class Analyzers:
     - ``make_facts_cache(repo_root, toolchain_fn, clock) -> FactsCache``
     - ``find_jsx_usage(component, root, *, facts, repo_root, frontend_root,
       include_self_close, include_tests, problems, visible) -> list[JsxUsage]``
-    - ``make_symbol_index(repo_root, facts, config, clock) -> SymbolIndex``
+    - ``make_symbol_index(repo_root, facts, layout, clock) -> SymbolIndex``
     - ``list_repo_files(repo_root) -> RepoFiles``; raises ``RepoFilesError``
     - ``make_doc_index(repo_root, clock) -> DocIndex``
     - ``make_pages(repo_root, config, toolchain_fn, clock) -> PageProvider``: the frontend's pages for the docs
@@ -368,7 +370,7 @@ class Analyzers:
     build_routes: Callable[[Any, Any], dict] = _real_build_routes
     make_facts_cache: Callable[[Path, Callable[[], Toolchain], Callable[[], int]], Any] = _real_facts_cache
     find_jsx_usage: Callable[..., list] = _real_find_jsx_usage
-    make_symbol_index: Callable[[Path, Any, Config, Callable[[], int]], Any] = _real_symbol_index
+    make_symbol_index: Callable[[Path, Any, SymbolLayout, Callable[[], int]], Any] = _real_symbol_index
     list_repo_files: Callable[[Path], RepoFiles] = _real_list_repo_files
     make_doc_index: Callable[[Path, Callable[[], int]], Any] = _real_doc_index
     make_pages: Callable[[Path, Config, Callable[[], Toolchain], Callable[[], int]], doc_rules.PageProvider] = (
@@ -1269,8 +1271,7 @@ class AnalysisRuntime:
         self._toolchain_identity: tuple[tuple[str | None, str | None], FileStamp | None, str | None] | None = None
         self._facts: Any = None
         self._symbols: Any = None
-        # The config the symbol index was made for: its layout comes from it.
-        self._symbols_config: Config | None = None
+        self._symbols_layout: SymbolLayout | None = None
 
         self._model: Any = None
         self._model_key: _Fingerprint | None = None
@@ -1447,11 +1448,14 @@ class AnalysisRuntime:
         return self._facts
 
     def _symbol_index(self, config: Config) -> Any:
-        """The symbol index for ``config``'s layout; a config edit replaces it
-        (the facts cache, which does not depend on the config, is kept)."""
-        if self._symbols is None or self._symbols_config != config:
-            self._symbols = self.analyzers.make_symbol_index(self.repo_root, self._facts_cache(), config, self._clock)
-            self._symbols_config = config
+        """The symbol index for ``config``'s layout; an edit that moves the layout replaces it, and any other
+        config edit keeps it (the facts cache, which does not depend on the config, is kept either way)."""
+        from stack_intel.symbol_resolve import SymbolLayout
+
+        layout = SymbolLayout.from_config(config)
+        if self._symbols is None or self._symbols_layout != layout:
+            self._symbols = self.analyzers.make_symbol_index(self.repo_root, self._facts_cache(), layout, self._clock)
+            self._symbols_layout = layout
         return self._symbols
 
     def facts_cache(self) -> Any:
@@ -2528,7 +2532,7 @@ class AnalysisRuntime:
                 self.analyzers.build_backend_model.clear()
             if self._facts is not None:
                 self._facts.clear()
-            self._symbols = self._symbols_config = None
+            self._symbols = self._symbols_layout = None
             if self._doc_index is not None:
                 self._doc_index.clear()
             self._doc_index = None
