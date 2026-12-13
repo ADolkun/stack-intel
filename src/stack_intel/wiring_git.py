@@ -52,6 +52,9 @@ _RUNS = re.compile(r"(?<![\w./-])stack-intel\S*\s+(doc-impact|doc-check)\b")
 _PLAIN_BRANCH = re.compile(r"[\w./-]+")
 # Characters GitHub's branch filters read as a pattern (`*`, `?`, `+`, `[ ]`, a leading `!`).
 _FILTER_CHARS = frozenset("*?+[]!")
+# The `push.branches` block releases have written: one branch, bare or as a JSON string. A release that writes
+# it another way adds its form here.
+_WRITTEN_PUSH = re.compile(r'on:\n  push:\n    branches: \[(?:[\w./-]+|"(?:[^"\\\n]|\\.)*")\]\n')
 
 
 def _git(root: Path, *args: str) -> str | None:
@@ -334,10 +337,12 @@ def workflow_text(value: Launcher, branch: str | None) -> str:
 
 
 def _without_push(text: str) -> str:
-    """A workflow without the ``push.branches`` block ``workflow_text`` writes for the branch it holds, so
-    workflows that differ only in that branch compare equal."""
-    branch = _file_branch(text)
-    return text.replace(f"on:\n{_branches(branch)}", "on:\n", 1) if branch is not None else text
+    """A workflow without the one-branch ``push.branches`` block releases wrote, so workflows that differ only
+    in that branch compare equal. Matched by the stored form, not by ``_branches``, so a release that writes the
+    block another way still knows the earlier ones."""
+    if _file_branch(text) is None:
+        return text
+    return _WRITTEN_PUSH.sub("on:\n", text, count=1)
 
 
 def _earlier(text: str, at: Launcher) -> bool:

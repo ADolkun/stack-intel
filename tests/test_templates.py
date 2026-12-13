@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from init_repos import earlier_release, write_template_snapshot
+from packaging.version import Version
 
 from stack_intel import launcher, template_snapshots, wiring_git, wiring_json
 from stack_intel.launcher import Launcher
@@ -48,28 +49,67 @@ def test_the_newest_snapshot_is_what_init_writes_now(tmp_path: Path) -> None:
         ), fix
 
 
+def test_every_snapshot_directory_is_a_release_with_both_files() -> None:
+    for path in template_snapshots.DIRECTORY.iterdir():
+        assert path.is_dir(), f"{path.name}: not a release directory"
+        Version(path.name)
+        for name in (template_snapshots.ENTRIES, template_snapshots.WORKFLOW):
+            assert (path / name).is_file(), f"{path.name}/{name} is missing"
+
+
+@pytest.mark.parametrize("version", versions())
+def test_every_entry_a_release_wrote_is_known(version: str) -> None:
+    for kind, value in snapshot_entries(version).items():
+        assert kind in wiring_json.TEMPLATES, f"{version}: init no longer knows the {kind} entry"
+        assert wiring_json.template_state(kind, value) is not None, f"{version}: its {kind} entry reads as edited"
+
+
+def workflow_variants(version: str) -> dict[str, str]:
+    """The workflow ``version`` wrote, on ``main``, on another branch and with no ``push``."""
+    text = snapshot_workflow(version)
+    block = f"  push:\n    branches: [{template_snapshots.WORKFLOW_BRANCH}]\n"
+    assert block in text
+    return {
+        "main": text,
+        "trunk": text.replace(block, "  push:\n    branches: [trunk]\n"),
+        "quoted": text.replace(block, '  push:\n    branches: ["yes"]\n'),
+        "no push": text.replace(block, ""),
+    }
+
+
+@pytest.mark.parametrize("version", versions())
+def test_every_workflow_a_release_wrote_is_known(version: str) -> None:
+    for name, text in workflow_variants(version).items():
+        assert wiring_git._earlier(launcher.move(text, NOW), NOW), f"{version}, {name}: reads as edited"
+
+
+def test_earlier_workflows_stay_known_when_the_push_block_is_written_another_way(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        wiring_git, "_branches", lambda branch: "" if branch is None else f"  push:\n    branches:\n      - {branch}\n"
+    )
+    for name, text in workflow_variants(RC6).items():
+        assert wiring_git._earlier(launcher.move(text, NOW), NOW), f"{name}: reads as edited"
+
+
+@pytest.mark.parametrize("branch", ["main", "trunk", None])
+def test_rc6s_workflow_is_the_current_form(branch: str | None) -> None:
+    text = workflow_variants(RC6)["no push" if branch is None else branch]
+    assert launcher.move(text, NOW) == wiring_git.workflow_text(NOW, branch)
+
+
 @pytest.mark.parametrize("kind", wiring_json.TEMPLATES)
 def test_rc6s_entries_read_as_the_current_form(kind: str) -> None:
     assert wiring_json.template_state(kind, snapshot_entries(RC6)[kind]) == "current"
 
 
-@pytest.mark.parametrize("branch", ["main", "trunk", None])
-def test_rc6s_workflow_reads_as_the_current_form(branch: str | None) -> None:
-    text = snapshot_workflow(RC6)
-    if branch != template_snapshots.WORKFLOW_BRANCH:
-        text = text.replace(
-            "  push:\n    branches: [main]\n", "" if branch is None else f"  push:\n    branches: [{branch}]\n"
-        )
-    moved = launcher.move(text, NOW)
-    assert moved == wiring_git.workflow_text(NOW, branch)
-    assert wiring_git._earlier(moved, NOW)
-
-
 def test_an_entry_a_release_wrote_before_reads_as_earlier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    old = Launcher("0.2.0")
-    stop = {"hooks": [{"type": "command", "command": old.hook("hook stop"), "timeout": 30}]}
-    earlier_release(monkeypatch, tmp_path, "0.2.0", {"Stop": stop})
-    assert wiring_json.template_state("Stop", stop) == "earlier"
+    def old_stop(at: Launcher) -> dict[str, object]:
+        return {"hooks": [{"type": "command", "command": at.hook("hook stop"), "timeout": 30}]}
+
+    earlier_release(monkeypatch, tmp_path, "0.2.0", {"Stop": old_stop(Launcher("0.2.0"))})
+    assert wiring_json.template_state("Stop", old_stop(Launcher("0.2.5", "3.15"))) == "earlier"
     assert wiring_json.template_state("Stop", wiring_json.TEMPLATES["Stop"](NOW)) == "current"
 
 

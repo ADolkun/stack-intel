@@ -8,7 +8,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Changed
 
-- The entries and workflow `init` wrote in each earlier release ship in the package as data, under `stack_intel/templates/<version>/`, and a later `init` compares a file's entry or workflow with them, launchers aside and, for the workflow, without its `push` branch. A template that changes now adds a snapshot, not code. What `init` replaces, keeps or reports is unchanged, and no check can fail where it passed before.
+- The entries and workflow `init` wrote in each earlier release ship in the package as data, under `stack_intel/templates/<version>/`, and a later `init` compares a file's entry or workflow with them, launchers aside and, for the workflow, without its `push.branches` block. A template that changes now adds a snapshot, not code. What `init` replaces, keeps or reports is unchanged, and no check can fail where it passed before.
 
 ## 0.3.0rc6 - 2026-12-10
 
