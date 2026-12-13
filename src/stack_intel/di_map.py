@@ -36,9 +36,9 @@ from stack_intel.result_types import (
     DiRoute,
     DiRouter,
     library_row,
-    library_text,
     mount_site_rows,
     route_where,
+    target_where,
 )
 from stack_intel.terminal import printable, printable_lines
 
@@ -338,13 +338,7 @@ def format_text(result: DiResult) -> str:
     lines += ["", f"Dependency targets ({len(funcs)})"]
     lines.append("─" * 72)
     for target_id, entry in funcs.items():
-        where = (
-            f"{entry['file']}:{entry['line']}"
-            if entry["file"]
-            else library_text(entry["library"])
-            if "library" in entry
-            else "?"
-        )
+        where = target_where(entry) or "?"
         subs = ", ".join(label(s) for s in entry["sub_deps"]) or "(leaf)"
         aliases = f"  [aliases: {', '.join(entry['aliases'])}]" if entry["aliases"] else ""
         bound = f"  = {entry['bound_to']}" if "bound_to" in entry else ""

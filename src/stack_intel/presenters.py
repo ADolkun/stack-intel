@@ -22,7 +22,7 @@ from stack_intel import problems, queries, route_strings, ts_bridge
 from stack_intel.code_paths import is_test_path
 from stack_intel.config import NotConfigured, table_names
 from stack_intel.nav import ROLES
-from stack_intel.result_types import ERROR_FIELDS, SCHEMA_VERSION, ErrorCode, library_text, route_where
+from stack_intel.result_types import ERROR_FIELDS, SCHEMA_VERSION, ErrorCode, route_where, target_where
 from stack_intel.terminal import printable
 
 STALE_CODE_WARNING = (
@@ -389,12 +389,7 @@ def format_line_range(start: int, end: int | None) -> str:
 
 
 def _target_where(info: Mapping[str, Any]) -> str:
-    """Where a dependency target is defined: its file and line, or the installed code that defines it."""
-    if info.get("file"):
-        return f"[{info['file']}:{info['line']}]"
-    if info.get("library"):
-        return f"[{library_text(info['library'])}]"
-    return "[unresolved]"
+    return f"[{target_where(info) or 'unresolved'}]"
 
 
 def _with_alias(display: str, alias: str | None) -> str:
