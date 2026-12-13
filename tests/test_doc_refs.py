@@ -53,7 +53,7 @@ from stack_intel.doc_rules import (
 from stack_intel.problems import limitation
 from stack_intel.repo_files import list_repo_files
 
-PAGES = NextAppPages("frontend/app", "frontend/public")
+PAGES = NextAppPages("frontend", "frontend/public")
 
 
 # ── Fixture repository ───────────────────────────────────────────────────
@@ -2942,7 +2942,7 @@ def test_next_app_pages_are_found_under_the_configured_directory() -> None:
             "frontend/app/other/page.tsx",
         }
     )
-    found = NextAppPages("web/app", "web/public").pages(tracked)
+    found = NextAppPages("web", "web/public").pages(tracked)
     assert found.available
     assert [(p.display, p.segments, p.file) for p in found.pages] == [
         ("/settings", ("settings",), "web/app/(group)/settings/page.tsx"),
@@ -2951,16 +2951,32 @@ def test_next_app_pages_are_found_under_the_configured_directory() -> None:
     ]
 
 
+def test_next_app_pages_come_from_src_app_when_there_is_no_app_directory() -> None:
+    tracked = frozenset({"web/src/app/(app)/dashboard/page.tsx", "web/src/app/page.tsx", "web/src/lib/api.ts"})
+    found = NextAppPages("web").pages(tracked)
+    assert [(p.display, p.file) for p in found.pages] == [
+        ("/dashboard", "web/src/app/(app)/dashboard/page.tsx"),
+        ("/", "web/src/app/page.tsx"),
+    ]
+
+
+def test_an_app_directory_hides_src_app_as_it_does_in_next() -> None:
+    tracked = frozenset({"web/app/layout.tsx", "web/src/app/dashboard/page.tsx"})
+    assert NextAppPages("web").pages(tracked).pages == ()
+    tracked = frozenset({"web/app/items/page.tsx", "web/src/app/dashboard/page.tsx"})
+    assert [p.file for p in NextAppPages("web").pages(tracked).pages] == ["web/app/items/page.tsx"]
+
+
 def test_a_provider_without_a_public_dir_serves_no_public_files() -> None:
     tracked = frozenset({"public/logo.svg", "app/page.tsx"})
-    assert [p.file for p in NextAppPages("app").pages(tracked).pages] == ["app/page.tsx"]
+    assert [p.file for p in NextAppPages(".").pages(tracked).pages] == ["app/page.tsx"]
     assert NoPages().pages(tracked).pages == ()
     assert [p.display for p in NoPages("public").pages(tracked).pages] == ["/logo.svg"]
 
 
 def test_a_directory_is_matched_whole_and_however_it_is_spelled() -> None:
     tracked = frozenset({"app/x/page.tsx", "application/y/page.tsx", "public/a.txt", "public-old/b.txt"})
-    found = NextAppPages("./app", "public/").pages(tracked)
+    found = NextAppPages("./", "public/").pages(tracked)
     assert [p.file for p in found.pages] == ["app/x/page.tsx", "public/a.txt"]
 
 

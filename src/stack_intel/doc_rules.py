@@ -599,16 +599,33 @@ class NoPages:
         return PageSet(tuple(public_pages(tracked, self.public_dir)))
 
 
+def next_app_dir(root: str, files: Iterable[str]) -> str | None:
+    """The directory Next.js reads app-router pages from: ``<root>/app``, or ``<root>/src/app``
+    when there is no ``app`` (``findDir`` in Next.js's ``find-pages-dir.ts``). A directory
+    exists here when a file is under it, as git keeps no empty one. None when neither does."""
+    app, src_app = (posixpath.normpath(posixpath.join(root, *parts)) for parts in (("app",), ("src", "app")))
+    app_prefix, src_prefix = _directory_prefix(app), _directory_prefix(src_app)
+    found_src = False
+    for rel in files:
+        if rel.startswith(app_prefix):
+            return app
+        found_src = found_src or rel.startswith(src_prefix)
+    return src_app if found_src else None
+
+
 @dataclass(frozen=True)
 class NextAppPages:
-    """Next.js app-router pages from repository paths alone: ``<app_dir>/**/(page|route).*``
-    and the public files."""
+    """Next.js app-router pages from repository paths alone: ``<app>/**/(page|route).*`` under
+    the directory ``next_app_dir`` picks below the frontend ``root``, and the public files."""
 
-    app_dir: str
+    root: str
     public_dir: str | None = None
 
     def pages(self, tracked: frozenset[str]) -> PageSet:
-        prefix = _directory_prefix(self.app_dir)
+        app_dir = next_app_dir(self.root, tracked)
+        if app_dir is None:
+            return PageSet(tuple(public_pages(tracked, self.public_dir)))
+        prefix = _directory_prefix(app_dir)
         found: list[FrontendPage] = []
         for rel in sorted(tracked):
             if rel.startswith(prefix) and posixpath.basename(rel) in _PAGE_FILE_NAMES:

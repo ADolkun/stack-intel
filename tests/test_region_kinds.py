@@ -588,6 +588,27 @@ def test_the_frontend_pages_of_a_next_app_are_a_table_that_doc_sync_writes_and_t
     assert check(root)[:2] == (0, "")
 
 
+def test_the_pages_under_src_app_are_listed_and_app_wins_when_both_exist(tmp_path: Path) -> None:
+    config = CONFIG + FRONTEND.format(pages='kind = "next-app"')
+    page = "export default function P() { return null }\n"
+    files: dict[str, str | bytes] = {
+        CONFIG_REL: config,
+        "docs/api.md": PAGES_DOC + "\nOpen `/dashboard`.\n",
+        "frontend/src/app/(app)/dashboard/page.tsx": page,
+    }
+    root = make_repo(tmp_path, files)
+    assert sync(root, "docs/api.md")[0] == 0
+    assert "| `/dashboard` | `frontend/src/app/(app)/dashboard/page.tsx` |" in region_text_of(
+        root, "routes side=frontend"
+    )
+    assert check(root)[:2] == (0, "")
+
+    both = make_repo(tmp_path / "both", {**files, "frontend/app/items/page.tsx": page})
+    assert sync(both, "docs/api.md")[0] == 0
+    text = region_text_of(both, "routes side=frontend")
+    assert "frontend/app/items/page.tsx" in text and "src/app" not in text
+
+
 def test_a_react_router_module_that_is_not_tracked_means_the_pages_are_not_generated(tmp_path: Path) -> None:
     config = CONFIG + FRONTEND.format(pages='kind = "react-router"\nmodules = ["frontend/src/App.tsx"]')
     root = make_repo(tmp_path, {CONFIG_REL: config, "docs/api.md": PAGES_DOC})

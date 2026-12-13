@@ -207,6 +207,28 @@ def test_next_app_pages_and_public_files(isolated: Path) -> None:
     assert frontend(repo) == FrontendConfig(".", "tsconfig.json", None, (), PagesConfig("next-app", (), "public"))
 
 
+NEXT_PACKAGE = '{"dependencies": {"next": "16", "react": "19"}}\n'
+PAGE = "export default function P() { return null; }\n"
+
+
+def test_next_app_pages_under_src_app(isolated: Path) -> None:
+    files = {"package.json": NEXT_PACKAGE, "tsconfig.json": TSCONFIG, "src/app/(app)/dashboard/page.tsx": PAGE}
+    row = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL]
+    assert isinstance(row.finding, Proven)
+    assert row.finding.value.pages == PagesConfig("next-app")
+    assert not any("src/app" in note for note in row.notes)
+
+
+def test_an_app_directory_without_pages_hides_src_app_as_it_does_in_next(isolated: Path) -> None:
+    files = {
+        "package.json": NEXT_PACKAGE,
+        "tsconfig.json": TSCONFIG,
+        "app/globals.css": "body {}\n",
+        "src/app/page.tsx": PAGE,
+    }
+    assert frontend(scratch_repo(isolated / "repo", files)).pages == PagesConfig()
+
+
 def test_public_files_without_next_and_the_react_router_note(isolated: Path) -> None:
     repo = scratch_repo(
         isolated / "repo",

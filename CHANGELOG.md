@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+### Changed
+
+- `[frontend.pages] kind = "next-app"` reads `src/app/` under `frontend.root` when there is no `app/` there, as Next.js does; with both, it reads `app/` alone, as before. `init` detects such a frontend as `next-app`, where it noted that `src/app/` pages are not read. This can fail a check that passed before: in a repository whose pages are under `src/app/`, a committed `routes side=frontend` region is `stale` until `doc-sync` rewrites it, and an `[[docs.ignore]]` entry written for a page reference that is now found is an `unused ignore entry` finding, to delete ([configuration](docs/configuration.md#frontendpages)).
+- A `[[frontend.clients]]` `module` written from `frontend.root` (`lib/api.ts` for `frontend/lib/api.ts`) is still a `frontend_client_module_missing` diagnostic, and its message now names the repository-relative path to write: `did you mean frontend/lib/api.ts? (`module` is repository-relative)`. No check changes its result.
+
 ## 0.3.0rc6 - 2026-12-10
 
 `stack-intel init` sets a repository up in one command: it detects the backend, the frontend and its API clients, and the docs; writes the config, the routing block and agent cards, the MCP entry, the Claude Code hooks, lefthook's git hooks and a GitHub workflow; and runs the first `doc-check`. Every line it writes runs the release that wrote it with its locked dependencies, through the new `locked` extra. A warm `doc-check` is back near its 0.3.0rc4 time, and the edit hooks parse a changed Python file once a side. A check or command can now fail where it passed before in these ways:

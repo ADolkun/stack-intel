@@ -1794,6 +1794,20 @@ def test_a_missing_instance_module_or_export_is_a_diagnostic(scan_tree) -> None:
     )
 
 
+def test_a_module_given_relative_to_the_frontend_names_the_repository_relative_path(scan_tree) -> None:
+    relative = parse_config(
+        MINIMAL_CONFIG + INSTANCE_CONFIG.replace('"frontend/lib/http.ts"', '"lib/http.ts"')
+    ).require_frontend()
+    base = {"tsconfig.json": TSCONFIG, "app/a.ts": "export const a = 1;\n"}
+    [missing] = scan_tree({**base, "lib/http.ts": HTTP_TS}, relative).kinds("frontend_client_module_missing")
+    assert missing.message == (
+        "lib/http.ts: API client module not found, so calls to its clients were not found; "
+        "did you mean frontend/lib/http.ts? (`module` is repository-relative)"
+    )
+    [missing] = scan_tree(base, relative).kinds("frontend_client_module_missing")
+    assert missing.message == "lib/http.ts: API client module not found, so calls to its clients were not found"
+
+
 def test_routes_request_carries_the_configured_clients_tsconfig_and_builder_modules(tmp_path: Path) -> None:
     request = route_map.routes_request(tmp_path, INSTANCES, [])
     assert request["repo_root"] == str(tmp_path)
