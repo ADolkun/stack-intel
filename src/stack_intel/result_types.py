@@ -133,6 +133,19 @@ def library_text(library: LibraryRow) -> str:
     return f"{library['dist']} {library['version']} {library['file']}:{library['line']}"
 
 
+def target_where(entry: Mapping[str, Any]) -> str | None:
+    """Where a dependency target is defined: its file and line, the definition a library capture
+    recorded, or for an installed callable the analysis knows without a capture (an instance of a
+    FastAPI security class), the module that defines it. None when the target is unresolved."""
+    if entry.get("file"):
+        return f"{entry['file']}:{entry['line']}"
+    if entry.get("library"):
+        return library_text(entry["library"])
+    if entry.get("kind") == "library":
+        return f"installed {entry['module']}"
+    return None
+
+
 def route_where(row: Mapping[str, Any]) -> str:
     """``file:line`` of a route row, and for a route installed code defines, where it does:
     ``backend/app/main.py:170 · fastapi-users 15.0.5 fastapi_users/router/users.py:46``."""

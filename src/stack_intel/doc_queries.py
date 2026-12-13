@@ -67,6 +67,7 @@ class DocCheck:
     docs_configured: bool = True
     rule_docs: list[dict[str, Any]] = field(default_factory=list)
     agent_files: AgentFiles = AgentFiles()
+    notes: list[str] = field(default_factory=list)
 
     @property
     def default_rule_docs(self) -> int:
@@ -166,6 +167,7 @@ def doc_check(
             for entry in report.docs.values()
             if entry.rule_reason is not None
         ],
+        notes=list(report.notes),
     )
 
 

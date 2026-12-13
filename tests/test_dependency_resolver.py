@@ -15,14 +15,17 @@ from pathlib import Path
 
 import pytest
 
+from stack_intel import library_capture
 from stack_intel.backend_model import (
     Def,
     DepLayer,
     DepUse,
     External,
+    Library,
     LiveRoute,
     Located,
     ModuleRef,
+    NameResolver,
     PyModule,
     Target,
     Unknown,
@@ -30,6 +33,7 @@ from stack_intel.backend_model import (
 )
 from stack_intel.code_paths import FileStamp
 from stack_intel.dependency_resolver import BOTH_DECLARED_MESSAGE, DependencyResolver, ModuleSource
+from stack_intel.library_capture import LibraryCapture
 
 PACKAGE = "pkg"
 
@@ -194,6 +198,7 @@ class FakeResolver:
 class Analysis:
     resolver: DependencyResolver
     sources: ModuleSource
+    names: NameResolver
 
     def module(self, name: str) -> PyModule:
         mod = self.sources.module(name)
@@ -228,7 +233,8 @@ def analyze(request: pytest.FixtureRequest, tmp_path: Path) -> Callable[[Mapping
         all_files = {"pkg/__init__.py": "", "pkg/deps.py": DEPS, **files}
         if request.param == "double":
             sources = FakeSources(all_files)
-            return Analysis(DependencyResolver(FakeResolver(sources), sources), sources)
+            names = FakeResolver(sources)
+            return Analysis(DependencyResolver(names, sources), sources, names)
         from stack_intel import py_sources, py_values
 
         for rel, source in all_files.items():
@@ -237,7 +243,8 @@ def analyze(request: pytest.FixtureRequest, tmp_path: Path) -> Callable[[Mapping
             path.write_text(textwrap.dedent(source).lstrip("\n"), encoding="utf-8")
         real = py_sources.PySources(tmp_path / "backend", PACKAGE, tmp_path).load()
         assert not [p for p in real.problems if p.is_diagnostic], real.problems
-        return Analysis(DependencyResolver(py_values.ValueEvaluator(real), real), real)
+        evaluator = py_values.ValueEvaluator(real)
+        return Analysis(DependencyResolver(evaluator, real), real, evaluator)
 
     return build
 
@@ -813,10 +820,10 @@ def test_unresolvable_targets_get_an_unresolved_id_and_a_limitation(analyze) -> 
         {
             "pkg/a.py": """
             from fastapi import Depends
-            from fastapi.security import HTTPBearer
+            from authlib import Guard
 
             def missing(x=Depends(nowhere)): ...
-            def external(x=Depends(HTTPBearer())): ...
+            def external(x=Depends(Guard())): ...
             def from_param(dep, x=Depends(int)): ...
             """
         }
@@ -828,7 +835,7 @@ def test_unresolvable_targets_get_an_unresolved_id_and_a_limitation(analyze) -> 
         "nowhere",
     )
     (external,) = a.params("pkg.a", "external")
-    assert external.target.id == "unresolved:pkg.a:HTTPBearer()"
+    assert external.target.id == "unresolved:pkg.a:Guard()"
     (builtin,) = a.params("pkg.a", "from_param")
     assert builtin.target.kind == "unresolved"
     found = a.problems()
@@ -838,7 +845,206 @@ def test_unresolvable_targets_get_an_unresolved_id_and_a_limitation(analyze) -> 
         ("unresolved_dependency", 6),
     ]
     assert "Depends(nowhere)" in found[0][3]
-    assert "fastapi.security.HTTPBearer" in found[1][3]
+    assert "authlib.Guard" in found[1][3]
+
+
+SECURITY_CLASSES = {
+    "APIKeyCookie": "fastapi.security.api_key",
+    "APIKeyHeader": "fastapi.security.api_key",
+    "APIKeyQuery": "fastapi.security.api_key",
+    "HTTPBasic": "fastapi.security.http",
+    "HTTPBearer": "fastapi.security.http",
+    "HTTPDigest": "fastapi.security.http",
+    "OAuth2": "fastapi.security.oauth2",
+    "OAuth2AuthorizationCodeBearer": "fastapi.security.oauth2",
+    "OAuth2PasswordBearer": "fastapi.security.oauth2",
+    "OpenIdConnect": "fastapi.security.open_id_connect_url",
+}
+
+
+@pytest.mark.parametrize("via_module", [False, True], ids=["fastapi.security", "defining module"])
+@pytest.mark.parametrize("name", sorted(SECURITY_CLASSES))
+def test_an_instance_of_a_fastapi_security_class_is_a_leaf_without_a_limitation(
+    analyze, name: str, via_module: bool
+) -> None:
+    module = SECURITY_CLASSES[name]
+    source = module if via_module else "fastapi.security"
+    a = analyze(
+        {
+            "pkg/a.py": f"""
+            from fastapi import Depends, Security
+            from {source} import {name}
+            import {module} as security
+
+            scheme = {name}(auto_error=False)
+
+            def direct_depends(x=Depends({name}())): ...
+            def direct_security(x=Security(security.{name}(auto_error=False), scopes=["read"])): ...
+            def bound_depends(x=Depends(scheme)): ...
+            def bound_security(x=Security(scheme)): ...
+            """
+        }
+    )
+    runtime_id = f"{module}:{name}()"
+    for handler, marker in (("direct_depends", "Depends"), ("direct_security", "Security")):
+        (use,) = a.params("pkg.a", handler)
+        target = use.target
+        assert (target.id, target.kind, target.name, use.marker) == (runtime_id, "library", name, marker), handler
+        assert a.resolver.sub_deps(target) == []
+    for handler, marker in (("bound_depends", "Depends"), ("bound_security", "Security")):
+        (use,) = a.params("pkg.a", handler)
+        target = use.target
+        assert (target.id, target.kind, target.name, target.runtime_id, use.marker) == (
+            "pkg.a:scheme",
+            "external",
+            "scheme",
+            runtime_id,
+            marker,
+        ), handler
+        assert target.bound_to == f"{name}(auto_error=False)"
+        assert a.resolver.sub_deps(target) == []
+    assert a.problems() == []
+
+
+def test_a_factory_returning_a_security_instance_is_the_library_leaf(analyze) -> None:
+    a = analyze(
+        {
+            "pkg/a.py": """
+            from fastapi import Depends
+            from fastapi.security import OAuth2PasswordBearer
+
+            def make(url):
+                return OAuth2PasswordBearer(tokenUrl=url)
+
+            def handler(x=Depends(make("t"))): ...
+            """
+        }
+    )
+    (use,) = a.params("pkg.a", "handler")
+    assert (use.target.id, use.target.kind, use.display) == (
+        "fastapi.security.oauth2:OAuth2PasswordBearer()",
+        "library",
+        "make(t)",
+    )
+    assert a.resolver.sub_deps(use.target) == []
+    assert a.problems() == []
+
+
+def test_a_security_instance_imported_from_another_module_keeps_its_binding(analyze) -> None:
+    a = analyze(
+        {
+            "pkg/auth.py": """
+            from fastapi import Security
+            from fastapi.security import HTTPBearer
+
+            bearer = HTTPBearer(auto_error=False)
+
+            def current_user(token=Security(bearer)):
+                return token
+            """,
+            "pkg/a.py": """
+            from fastapi import Depends
+            from pkg.auth import bearer as scheme, current_user
+
+            def direct(x=Depends(scheme)): ...
+            def chained(user=Depends(current_user)): ...
+            """,
+        }
+    )
+    (direct,) = a.params("pkg.a", "direct")
+    assert (direct.target.id, direct.target.runtime_id) == ("pkg.auth:bearer", "fastapi.security.http:HTTPBearer()")
+    (chained,) = a.params("pkg.a", "chained")
+    assert [t.id for t in a.resolver.closure([chained])] == ["pkg.auth:current_user", "pkg.auth:bearer"]
+    assert a.problems() == []
+
+
+def test_a_local_class_named_like_a_security_class_is_read_from_source(analyze) -> None:
+    a = analyze(
+        {
+            "pkg/a.py": """
+            from fastapi import Depends
+            from pkg.deps import get_db
+
+            class HTTPBearer:
+                def __call__(self, db=Depends(get_db)): ...
+
+            scheme = HTTPBearer()
+
+            def direct(x=Depends(HTTPBearer())): ...
+            def bound(x=Depends(scheme)): ...
+            """
+        }
+    )
+    for handler in ("direct", "bound"):
+        (use,) = a.params("pkg.a", handler)
+        assert (use.target.id, use.target.kind, use.target.runtime_id) == ("pkg.a:HTTPBearer()", "instance", "")
+        assert ids(a.resolver.sub_deps(use.target)) == ["pkg.deps:get_db"]
+    assert a.problems() == []
+
+
+def test_a_subclass_of_a_security_class_is_read_like_any_class(analyze) -> None:
+    """A subclass may define a ``__call__`` with dependencies of its own; one that
+    does not inherits a ``__call__`` from outside the package, which is not read."""
+    a = analyze(
+        {
+            "pkg/a.py": """
+            from fastapi import Depends
+            from fastapi.security import HTTPBearer
+            from pkg.deps import get_db
+
+            class Inherits(HTTPBearer):
+                pass
+
+            class Overrides(HTTPBearer):
+                def __call__(self, db=Depends(get_db)): ...
+
+            def inherits(x=Depends(Inherits())): ...
+            def overrides(x=Depends(Overrides())): ...
+            """
+        }
+    )
+    (inherits,) = a.params("pkg.a", "inherits")
+    assert (inherits.target.id, inherits.target.kind) == ("unresolved:pkg.a:Inherits()", "unresolved")
+    (overrides,) = a.params("pkg.a", "overrides")
+    assert (overrides.target.id, overrides.target.kind) == ("pkg.a:Overrides()", "instance")
+    assert ids(a.resolver.sub_deps(overrides.target)) == ["pkg.deps:get_db"]
+    ((kind, _file, line, message),) = a.problems()
+    assert (kind, line) == ("unresolved_dependency", 11)
+    assert "Inherits" in message
+
+
+def test_a_captured_security_binding_takes_the_capture(analyze) -> None:
+    """The capture applies before the known leaf, so its entry is used and stays matched."""
+    from stack_intel.library_view import LibraryView
+
+    runtime_id = "fastapi.security.http:HTTPBearer()"
+    capture: LibraryCapture = {
+        "format": library_capture.FORMAT,
+        "app": "pkg.main:app",
+        "distributions": {"fastapi": "0.165.0"},
+        "includes": [],
+        "dependencies": [{"binding": "pkg.a:scheme", "bound_to": "HTTPBearer()", "id": runtime_id, "sub": []}],
+        "callables": {runtime_id: {"dist": "fastapi", "file": "fastapi/security/http.py", "line": 305}},
+    }
+    a = analyze(
+        {
+            "pkg/a.py": """
+            from fastapi import Depends
+            from fastapi.security import HTTPBearer
+
+            scheme = HTTPBearer()
+
+            def bound(x=Depends(scheme)): ...
+            """
+        }
+    )
+    resolver = DependencyResolver(a.names, a.sources, library=LibraryView("cap.json", capture, ()))
+    (use,) = resolver.endpoint_deps(Located("pkg.a", a.function("pkg.a", "bound")))
+    assert (use.target.id, use.target.runtime_id) == ("pkg.a:scheme", runtime_id)
+    assert use.target.library == Library("fastapi", "0.165.0", "fastapi/security/http.py", 305)
+    assert resolver.applied_entries == 1
+    resolver.stale_entries()
+    assert resolver.problems == ()
 
 
 # ── Route layers, order and closures ─────────────────────────────────────

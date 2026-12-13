@@ -474,7 +474,8 @@ class DepTarget:
     # For an unresolved target that names a callable of installed code
     # (``fastapi.security.OAuth2PasswordRequestForm``), its dotted name.
     external: str = ""
-    # For an external binding the capture fills: the id FastAPI reports for what it is bound to.
+    # For an external binding the capture fills, or one bound to an instance of a FastAPI
+    # security class: the id FastAPI reports for what it is bound to.
     runtime_id: str = ""
     # The definition of an installed callable (a ``library`` target, or an external binding the capture fills).
     library: Library | None = None
