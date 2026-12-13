@@ -7,6 +7,7 @@ from __future__ import annotations
 import dataclasses
 import io
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -586,6 +587,78 @@ def test_the_frontend_pages_of_a_next_app_are_a_table_that_doc_sync_writes_and_t
     text = (root / "docs/api.md").read_text()
     assert "| `/items` | `frontend/app/items/page.tsx` |" in text and "| Path | File |" in text
     assert check(root)[:2] == (0, "")
+
+
+def test_the_pages_under_src_app_are_listed_and_app_wins_when_both_exist(tmp_path: Path) -> None:
+    config = CONFIG + FRONTEND.format(pages='kind = "next-app"')
+    page = "export default function P() { return null }\n"
+    files: dict[str, str | bytes] = {
+        CONFIG_REL: config,
+        "docs/api.md": PAGES_DOC + "\nOpen `/dashboard`.\n",
+        "frontend/src/app/(app)/dashboard/page.tsx": page,
+    }
+    root = make_repo(tmp_path, files)
+    assert sync(root, "docs/api.md")[0] == 0
+    assert "| `/dashboard` | `frontend/src/app/(app)/dashboard/page.tsx` |" in region_text_of(
+        root, "routes side=frontend"
+    )
+    assert check(root)[:2] == (0, "")
+
+    both = make_repo(tmp_path / "both", {**files, "frontend/app/items/page.tsx": page})
+    assert sync(both, "docs/api.md")[0] == 0
+    text = region_text_of(both, "routes side=frontend")
+    assert "frontend/app/items/page.tsx" in text and "src/app" not in text
+
+
+def test_a_page_root_under_src_app_gates_a_bare_path_into_the_check(tmp_path: Path) -> None:
+    config = CONFIG + FRONTEND.format(pages='kind = "next-app"')
+    files: dict[str, str | bytes] = {
+        CONFIG_REL: config,
+        "docs/api.md": "Open `/dashboard/profile`.\n",
+        "frontend/src/app/dashboard/page.tsx": "export default function P() { return null }\n",
+    }
+    code, out, _ = check(make_repo(tmp_path, files))
+    assert code == 1 and "route not found: /dashboard/profile" in out
+
+
+def git(root: Path, *args: str) -> None:
+    subprocess.run(["git", "-c", "protocol.file.allow=always", *args], cwd=root, check=True, capture_output=True)
+
+
+@pytest.mark.parametrize("initialized", [True, False])
+def test_an_app_submodule_leaves_the_pages_unread_whether_or_not_it_is_checked_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain, initialized: bool
+) -> None:
+    monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(typescript_toolchain.typescript_dir))
+    pages = tmp_path / "pages"
+    (pages / "dashboard").mkdir(parents=True)
+    (pages / "dashboard/page.tsx").write_text("export default function P() { return null }\n")
+    git(pages, "init", "-q")
+    git(pages, "add", "-A")
+    git(pages, "commit", "-qm", "pages")
+    files: dict[str, str | bytes] = {
+        CONFIG_REL: CONFIG + FRONTEND.format(pages='kind = "next-app"'),
+        "docs/api.md": PAGES_DOC,
+        "frontend/tsconfig.json": "{}\n",
+        "frontend/src/app/items/page.tsx": "export default function P() { return null }\n",
+    }
+    root = make_repo(tmp_path, files)
+    git(root, "submodule", "add", "-q", str(pages), "frontend/app")
+    if not initialized:
+        git(root, "submodule", "deinit", "-q", "-f", "frontend/app")
+    git(root, "commit", "-qm", "all")
+
+    code, _, err = sync(root, "docs/api.md")
+    assert code == 0
+    assert "the Next.js app directory frontend/app is a symlink or a submodule, so its pages are not read" in err
+    assert "prefix=" not in err
+    # A clock past the racy window of the files just written, so the report may be kept.
+    runtime = AnalysisRuntime(root, ConfigFile.locate(root), [], clock=lambda: time.time_ns() + 10**10)
+    report = runtime.get_doc_report()
+    assert [(p.kind, p.file) for p in report.report.problems if p.kind == "next_app_unread"] == [
+        ("next_app_unread", "frontend/app")
+    ]
+    assert runtime.get_doc_report() is report, "a layout that lasts keeps the report warm"
 
 
 def test_a_react_router_module_that_is_not_tracked_means_the_pages_are_not_generated(tmp_path: Path) -> None:

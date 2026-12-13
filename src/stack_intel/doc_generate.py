@@ -39,7 +39,7 @@ from stack_intel import env_reads, mise_tasks
 from stack_intel.definition_files import Target, Unreadable
 from stack_intel.doc_regions import Region, Unavailable, options
 from stack_intel.doc_report import RouteRow
-from stack_intel.doc_rules import FrontendPage
+from stack_intel.doc_rules import NEXT_APP_UNREAD, FrontendPage
 from stack_intel.file_reads import read_regular_file
 from stack_intel.just_recipes import is_justfile_name, just_file_from_bytes, ordered_recipes_of
 from stack_intel.make_targets import MAKEFILE_NAMES, read_make_targets
@@ -198,6 +198,12 @@ def _pages(prefix: str | None, sources: Sources) -> str | Unavailable:
     if sources.pages_kind == "none":
         return Unavailable(
             "[frontend.pages] kind is `none`, so the pages are not read; set it to next-app or react-router"
+        )
+    unread = [problem.file for problem in sources.page_problems if problem.kind == NEXT_APP_UNREAD]
+    if unread:
+        return Unavailable(
+            f"the Next.js app directory {unread[0]} is a symlink or a submodule, so its pages are not read; "
+            "list them by hand outside the region"
         )
     gaps = sorted(_problem_text(problem) for problem in sources.page_problems) + sorted(sources.page_skipped)
     if gaps:

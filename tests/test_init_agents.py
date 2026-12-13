@@ -121,8 +121,10 @@ def test_without_instruction_files_only_agents_md_is_created_and_the_check_is_cl
     assert (
         "  created       .stack-intel/agent-card.md (agent card)\n"
         "  created       .stack-intel/agent-card-subagent.json (agent card)\n"
+        "  created       .stack-intel/generated.toml (record of the generated text)\n"
     ) in out
     assert "  updated       AGENTS.md (routing block)\n" in out
+    assert "updated       .stack-intel/generated.toml" not in out
     assert "First check: 0 findings" in out and "stale" not in out
     assert release.proved == [L.text, L.text]
 
@@ -136,6 +138,7 @@ def test_the_plan_names_the_cards_and_a_dry_run_writes_neither(
     out = capsys.readouterr().out
     for rel in agent_card.CARD_FILES:
         assert f"  would create  {rel} (agent card)\n" in out
+    assert "  would create  .stack-intel/generated.toml (record of the generated text)\n" in out
     assert snapshot(repo) == before
     assert repo_init.main(["--repo-root", str(repo)]) == 2
     plan = capsys.readouterr().out

@@ -68,7 +68,7 @@ def _context(
 ) -> ResolutionContext:
     repo = _repo(tmp_path, ["backend/app.py", *files], untracked=untracked)
     if page_set is None:
-        page_set = NextAppPages("frontend/app").pages(repo.tracked)
+        page_set = NextAppPages("frontend").pages(repo.tracked)
     return ResolutionContext.build(
         repo, config, route_rows(routes), route_rows(unmounted), symbol_rows(symbols), package_bindings or {}, page_set
     )
