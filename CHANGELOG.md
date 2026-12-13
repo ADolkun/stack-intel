@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+No verdict changes, so no check fails where it passed before; only the text of some fixes can change, and only to hold a hint that was missing. The history cache gains a `renames-*.json` file in its `history` directory, and close names are kept in a new `hints` directory beside it.
+
+### Changed
+
+- A `doc-check` with many stale paths no longer spends its 10 s git budget looking up each path's rename on its own. One `git log` pass over the history answers every path at once, and is kept per HEAD in the history cache and extended by the new commits only. A pass that runs out of budget answers from the commits it read and resumes in the next run. Every rename hint is now given, where a path the budget no longer reached got none: on a 10,000-commit repository with 291 stale paths a run takes 1.0 s cold and 0.56 s warm, where it took 10.5 s each time and lost 60 of 135 rename hints. On a deletion made on a side branch, the commit a fix names can differ from the one `git log -- <path>` shows, since the pass does not simplify the history to each path.
+- The `did you mean` names of a missing symbol are kept per name in the user cache until the symbol index or the code's vocabulary changes, and each name compares only the names of a near length: a warm run with 300 missing symbols on that repository takes 0.45 s, where it took 2.3 s.
+
 ## 0.3.0rc6 - 2026-12-10
 
 `stack-intel init` sets a repository up in one command: it detects the backend, the frontend and its API clients, and the docs; writes the config, the routing block and agent cards, the MCP entry, the Claude Code hooks, lefthook's git hooks and a GitHub workflow; and runs the first `doc-check`. Every line it writes runs the release that wrote it with its locked dependencies, through the new `locked` extra. A warm `doc-check` is back near its 0.3.0rc4 time, and the edit hooks parse a changed Python file once a side. A check or command can now fail where it passed before in these ways:

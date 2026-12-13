@@ -1190,6 +1190,7 @@ def test_a_rename_is_found_when_the_repository_root_is_a_subdirectory(repo: Path
     sha = _commit(repo, "move")
     found = git_history.renamed_path(repo / "sub", "docs/install.md")
     assert found == git_history.Rename("docs/install.md", "docs/setup.md", sha, 100)
+    assert git_history.renames(repo / "sub").get("docs/install.md") == found
 
 
 def test_concurrent_cache_writers_use_different_temporary_files(
@@ -1230,3 +1231,152 @@ def test_one_ancestry_check_serves_every_name_cached_at_the_same_commit(
     _removed(repo, "a", "b", cache_dir=cache)
     assert [c for c in calls if c[0] == "merge-base"] != []
     assert len([c for c in calls if c[0] == "merge-base"]) == 1
+
+
+def _rename_history(repo: Path) -> list[str]:
+    """A rename, a deletion, a rename then a deletion, and a deletion inside a merge; the paths to ask,
+    one of them never present."""
+    _put(repo, "a.md", GUIDE)
+    _put(repo, "old.md", "old\n" * 5)
+    _put(repo, "c.md", GUIDE.replace("line", "row"))
+    _put(repo, "e.md", "merged away\n" * 5)
+    _commit(repo, "start")
+    _git(repo, "mv", "a.md", "b.md")
+    _commit(repo, "a to b")
+    _git(repo, "rm", "-q", "old.md")
+    _commit(repo, "drop old")
+    _git(repo, "mv", "c.md", "d.md")
+    _commit(repo, "c to d")
+    _git(repo, "rm", "-q", "d.md")
+    _commit(repo, "drop d")
+    _git(repo, "checkout", "-q", "-b", "side")
+    _put(repo, "side.md", "side\n")
+    _commit(repo, "side")
+    _git(repo, "checkout", "-q", "-")
+    _git(repo, "merge", "-q", "--no-commit", "--no-ff", "side")
+    _git(repo, "rm", "-q", "e.md")
+    _git(repo, "commit", "-q", "-m", "merge, dropping e")
+    return ["a.md", "b.md", "old.md", "c.md", "d.md", "e.md", "never.md"]
+
+
+def _log_passes(
+    monkeypatch: pytest.MonkeyPatch, stall: Callable[[list[str]], list[str]] | None = None
+) -> list[list[str]]:
+    """Record each ``git log`` pass of the rename map; ``stall`` may replace the command it runs."""
+    runs: list[list[str]] = []
+    real = subprocess.Popen
+
+    def spy(argv, *args, **kwargs):
+        if "--diff-filter=DR" in argv:
+            runs.append(argv)
+            if stall is not None:
+                argv = stall(argv)
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(git_history.subprocess, "Popen", spy)
+    return runs
+
+
+def test_the_rename_map_gives_what_the_log_of_each_path_gives(repo: Path) -> None:
+    paths = _rename_history(repo)
+    found = git_history.renames(repo)
+    assert found.complete
+    assert {path: found.get(path) for path in paths} == {path: git_history.renamed_path(repo, path) for path in paths}
+    assert found.get("a.md") == git_history.Rename(
+        "a.md", "b.md", _git(repo, "log", "-1", "--format=%h", "HEAD~4"), 100
+    )
+    assert found.get("e.md") is None
+
+
+def test_the_rename_map_is_read_once_per_head_and_then_only_for_the_new_commits(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rename_history(repo)
+    cache = tmp_path / "cache"
+    runs = _log_passes(monkeypatch)
+    first = git_history.renames(repo, cache_dir=cache)
+    assert git_history.renames(repo, cache_dir=cache) == first
+    assert len(runs) == 1
+    before = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "mv", "b.md", "f.md")
+    sha = _commit(repo, "b to f")
+    later = git_history.renames(repo, cache_dir=cache)
+    assert runs[-1][-2] == f"{before}..{_git(repo, 'rev-parse', 'HEAD')}"
+    assert later.complete
+    assert later.get("b.md") == git_history.Rename("b.md", "f.md", sha, 100)
+    assert later.get("a.md") == first.get("a.md")
+
+    _git(repo, "commit", "-q", "--amend", "-m", "rewritten")
+    rewritten = git_history.renames(repo, cache_dir=cache)
+    assert runs[-1][-2] == _git(repo, "rev-parse", "HEAD")
+    assert rewritten.get("a.md") == first.get("a.md")
+    assert rewritten.get("b.md") is not None
+    assert len(runs) == 3
+
+
+def test_a_rename_map_cut_short_answers_from_the_newest_commits_and_resumes_where_it_stopped(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _rename_history(repo)
+    real_popen = subprocess.Popen
+    listing = ["log", "--no-merges", "-M", "--diff-filter=DR", "--name-status", "-z", "--format=\x01%H %h", "HEAD"]
+    whole = subprocess.run(["git", "-C", str(repo), *listing], capture_output=True, check=True).stdout
+    first, _, rest = whole[1:].partition(b"\x01")
+    printed_by_then = tmp_path / "cut.log"
+    printed_by_then.write_bytes(b"\x01" + first + b"\x01" + rest[:20])
+
+    def stalled(argv: list[str]) -> list[str]:
+        return [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed_by_then)]
+
+    runs = _log_passes(monkeypatch, stalled)
+    cache = tmp_path / "cache"
+    asked: list[str] = []
+    real_renamed_path = git_history.renamed_path
+
+    def per_path(root: Path, path: str, **kwargs) -> git_history.Rename | None:
+        asked.append(path)
+        return real_renamed_path(root, path, **kwargs)
+
+    monkeypatch.setattr(git_history, "renamed_path", per_path)
+    reader = git_history.HistoryReader(repo, cache_dir=cache, budget=git_history.Budget(0.5))
+    assert reader.renamed_path("d.md") is None
+    assert asked == []
+    assert reader.renamed_path("a.md") is None
+    assert asked == ["a.md"]
+    kept = git_history._load_renames(git_history._cache_path(cache, repo, (), "renames"))
+    assert kept is not None and kept.base is None and kept.last == first.partition(b" ")[0].decode()
+
+    monkeypatch.setattr(git_history.subprocess, "Popen", real_popen)
+    runs = _log_passes(monkeypatch)
+    resumed = git_history.renames(repo, cache_dir=cache)
+    assert resumed.complete
+    skip = _git(repo, "rev-list", "--no-merges", "HEAD").split().index(kept.last) + 1
+    assert f"--skip={skip}" in runs[0]
+    assert {path: resumed.get(path) for path in paths} == {path: real_renamed_path(repo, path) for path in paths}
+
+
+def test_the_git_calls_of_the_rename_hints_do_not_grow_with_the_stale_paths(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rename_history(repo)
+    calls: list[list[str]] = []
+    real_run, real_popen = subprocess.run, subprocess.Popen
+
+    def spy_run(argv, *args, **kwargs):
+        calls.append(argv)
+        return real_run(argv, *args, **kwargs)
+
+    def spy_popen(argv, *args, **kwargs):
+        calls.append(argv)
+        return real_popen(argv, *args, **kwargs)
+
+    monkeypatch.setattr(git_history.subprocess, "run", spy_run)
+    monkeypatch.setattr(git_history.subprocess, "Popen", spy_popen)
+    counts = []
+    for stale in (10, 300):
+        calls.clear()
+        reader = git_history.HistoryReader(repo, cache_dir=tmp_path / f"cache-{stale}")
+        for n in range(stale):
+            reader.renamed_path(f"docs/gone-{n}.md")
+        counts.append(len(calls))
+    assert counts[0] == counts[1]
