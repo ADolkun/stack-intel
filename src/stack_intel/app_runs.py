@@ -456,6 +456,9 @@ _RUNNERS: dict[str, dict[str, int]] = {
     "pdm": _options("-q --quiet -v -vv --verbose -s --site-packages", "-k --skip --venv"),
     "pipenv": {},
 }
+# The runners whose docs say a ``--`` ends their options before the command (uv's ``uv run --python 3.12 --
+# python``); poetry documents it only for ``config`` and pdm not at all, so for them it is an unknown option.
+_ENDS_OPTIONS = frozenset({"uv"})
 _PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?")
 
 
@@ -483,6 +486,9 @@ def _keeps_directory(prefix: Sequence[str]) -> bool:
         elif name in _RUNNERS and words[at + 1 : at + 2] == ["run"]:
             at += 2
             while at < len(words) and words[at].startswith("-"):
+                if words[at] == "--" and name in _ENDS_OPTIONS:
+                    at += 1
+                    break
                 option, equals, _ = words[at].partition("=")
                 values = _RUNNERS[name].get(option)
                 if values is None or (equals and not values):

@@ -148,6 +148,10 @@ def test_a_subshell_opened_on_one_script_line_closes_on_a_later_one(tmp_path: Pa
         (f"uv run --config-file uv.toml uvicorn {APP}", None),
         (f"pdm run --env PYTHONPATH=src uvicorn {APP}", None),
         (f"pipenv run -v uvicorn {APP}", None),
+        (f"uv run -- uvicorn {APP}", "api"),
+        (f"uv run --frozen -- python -m uvicorn {APP}", "api"),
+        (f"uv run -- ./bin/wrap uvicorn {APP}", None),
+        (f"poetry run -- uvicorn {APP}", None),
     ],
 )
 def test_a_wrapper_keeps_the_directory_only_when_it_is_known_to(command: str, anchor: str | None) -> None:
