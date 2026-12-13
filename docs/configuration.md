@@ -281,13 +281,15 @@ Optional. The agent instruction files at their conventional locations are checke
 
 ## `[[registries]]`
 
+Nothing reads these entries yet: `config-check` checks only their syntax, and resolution and the `registry_lookup` tool arrive in a later release. Until then an entry has no effect, and `config-check` does not yet check that a target names a class.
+
 A registry is a set of named entries the code builds by convention rather than through a framework: each call to a constructor that passes a key (`PluginSpec(name="search", …)`), or each class that implements a Protocol and holds a key value (`format = "csv"`). Each `[[registries]]` entry names one; Python files anywhere in the repository are its scope, with or without `[backend]`.
 
 | Key | Meaning |
 | --- | --- |
-| `name` | Required. The registry's name: letters, digits, `-`, `_` and `.`, unique among the entries. |
+| `name` | Required. The registry's name: letters, digits, `-`, `_` and `.`, unique among the entries regardless of letter case. |
 | `constructor` | The class whose calls are the entries; the key is an argument of the call, by keyword or by position. |
 | `protocol` | The Protocol whose implementers are the entries; the key is a member of each class. |
-| `key` | Required. The argument or member that holds an entry's key; a Python identifier that is not a keyword. |
+| `key` | Required. The argument or member that holds an entry's key; a Python identifier that is not a keyword, in NFKC form (as Python reads identifiers). |
 
-Exactly one of `constructor` and `protocol` is set. Either is a class name (`PluginSpec`), a dotted name, or `module:Qualname` (`pkg.plugins:PluginSpec`) for a name that two classes share. `config-check` reports a missing `name` or `key`, both or neither of `constructor` and `protocol`, a duplicate `name`, a `key` that is not an identifier, a target of any other form and an unknown key, each naming the key and the entry (`[[registries]] #2`). An edit to the entries alone keeps the symbol index that `symbol_resolve` and the docs check read.
+Exactly one of `constructor` and `protocol` is set. Either is a class name, the class's qualname matched anywhere in the repository (`PluginSpec`, or `Outer.Inner` for a nested class), or `module:Qualname` (`pkg.plugins:PluginSpec`), which names the module too, for a name that two classes share. A dotted name without `:` is a qualname, never a module path: to name the module, write `module:Qualname`. No segment may be a Python keyword. `config-check` reports a missing `name` or `key`, both or neither of `constructor` and `protocol`, a `name` already used (in any letter case), a `key` that is not an identifier or not in NFKC form, a target of any other form and an unknown key, each naming the key and the entry (`[[registries]] #2`). An edit to the entries alone keeps the symbol index that `symbol_resolve` and the docs check read.

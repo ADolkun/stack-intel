@@ -12,6 +12,7 @@ from stack_intel import cli, config_text
 from stack_intel.config import ConfigError, NotConfigured, RegistryConfig, parse_config, table_names
 
 PLUGIN = '[[registries]]\nname = "plugin"\nconstructor = "PluginSpec"\nkey = "name"\n'
+TARGET = "a class name (PluginSpec, Outer.Inner) or module:Qualname (pkg.plugins:PluginSpec)"
 EXPORTER = '[[registries]]\nname = "exporter"\nprotocol = "pkg.export:Exporter"\nkey = "format"\n'
 
 
@@ -49,10 +50,13 @@ def test_a_config_without_registries_is_not_configured_for_them() -> None:
     assert table_names(("backend", "registries"), "or") == "[backend] or [[registries]]"
 
 
-@pytest.mark.parametrize(
-    "target", ["PluginSpec", "pkg.plugins.PluginSpec", "pkg.plugins:PluginSpec", "pkg:Outer.Inner", "Spéc"]
-)
-def test_a_target_is_a_dotted_name_or_module_and_qualname(target: str) -> None:
+def test_an_inline_table_entry_is_an_entry() -> None:
+    config = parse_config('registries = [{ name = "p", constructor = "C", key = "k" }]\n', "cfg.toml")
+    assert config.registries == (RegistryConfig("p", "constructor", "C", "k"),)
+
+
+@pytest.mark.parametrize("target", ["PluginSpec", "Outer.Inner", "pkg.plugins:PluginSpec", "pkg:Outer.Inner", "Spéc"])
+def test_a_target_is_a_qualname_or_module_and_qualname(target: str) -> None:
     text = f'[[registries]]\nname = "p"\nconstructor = "{target}"\nkey = "name"\n'
     assert parse_config(text, "cfg.toml").registries[0].target == target
 
@@ -107,15 +111,15 @@ def test_a_registry_survives_rendering_and_parsing() -> None:
         ),
         (
             '[[registries]]\nname = "p"\nprotocol = "pkg:mod:Exporter"\nkey = "k"\n',
-            "'protocol' in [[registries]] #1 must be a class name or module:Qualname, not 'pkg:mod:Exporter'",
+            f"'protocol' in [[registries]] #1 must be {TARGET}, not 'pkg:mod:Exporter'",
         ),
         (
             '[[registries]]\nname = "p"\nconstructor = "pkg/plugins.Spec"\nkey = "k"\n',
-            "'constructor' in [[registries]] #1 must be a class name or module:Qualname, not 'pkg/plugins.Spec'",
+            f"'constructor' in [[registries]] #1 must be {TARGET}, not 'pkg/plugins.Spec'",
         ),
         (
             '[[registries]]\nname = "p"\nconstructor = "PluginSpec()"\nkey = "k"\n',
-            "'constructor' in [[registries]] #1 must be a class name or module:Qualname, not 'PluginSpec()'",
+            f"'constructor' in [[registries]] #1 must be {TARGET}, not 'PluginSpec()'",
         ),
         (
             '[[registries]]\nname = "p"\nconstructor = ""\nkey = "k"\n',
@@ -128,6 +132,35 @@ def test_a_registry_survives_rendering_and_parsing() -> None:
         (
             '[registries]\nname = "p"\n',
             "'registries' in the config must be an array of tables",
+        ),
+        (
+            PLUGIN + PLUGIN.replace('"plugin"', '"Plugin"'),
+            "'name' in [[registries]] #2: 'Plugin' differs only in case from 'plugin', the name of [[registries]] #1",
+        ),
+        (
+            '[[registries]]\nname = "p"\nconstructor = "pkg.class:Spec"\nkey = "k"\n',
+            f"'constructor' in [[registries]] #1 must be {TARGET}, not 'pkg.class:Spec'",
+        ),
+        (
+            '[[registries]]\nname = "p"\nprotocol = "Outer.None"\nkey = "k"\n',
+            f"'protocol' in [[registries]] #1 must be {TARGET}, not 'Outer.None'",
+        ),
+        (
+            '[[registries]]\nname = "p"\nconstructor = "C"\nkey = "\ufb01le"\n',
+            "'key' in [[registries]] #1 must be NFKC-normal, as Python reads identifiers: write 'file', not '\ufb01le'",
+        ),
+        (
+            "registries = []\n",
+            "the config configures nothing: add at least one of [backend], [frontend], [docs], [agents] "
+            "or [[registries]]",
+        ),
+        (
+            'registries = [{ name = "p", constructor = "C", key = "k", extra = 1 }]\n',
+            "unknown key 'extra' in [[registries]] #1 (it takes name, constructor, protocol, key)",
+        ),
+        (
+            '[[registries]]\nname = 5\nconstructor = "C"\nkey = "k"\n',
+            "'name' in [[registries]] #1 must be a non-empty string",
         ),
     ],
     ids=[
@@ -145,6 +178,13 @@ def test_a_registry_survives_rendering_and_parsing() -> None:
         "empty-target",
         "unknown-key",
         "not-an-array",
+        "name-differs-in-case",
+        "keyword-in-module",
+        "keyword-in-qualname",
+        "key-not-nfkc",
+        "empty-array-alone",
+        "inline-table-unknown-key",
+        "name-not-a-string",
     ],
 )
 def test_each_mistake_names_its_key_and_entry(text: str, message: str) -> None:

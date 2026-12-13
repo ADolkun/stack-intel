@@ -10,6 +10,7 @@ import keyword
 import posixpath
 import re
 import tomllib
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -36,8 +37,6 @@ RouteSource = Literal["static", "capture"]
 ROUTE_SOURCES: tuple[RouteSource, ...] = ("static", "capture")
 
 _APP_RE = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_]\w*(?:\(\))?")
-_DOTTED = r"[^\W\d]\w*(?:\.[^\W\d]\w*)*"
-_REGISTRY_TARGET_RE = re.compile(rf"{_DOTTED}(?::{_DOTTED})?")
 _REGISTRY_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 
 
@@ -216,8 +215,9 @@ REGISTRY_KINDS: tuple[RegistryKind, ...] = ("constructor", "protocol")
 @dataclass(frozen=True)
 class RegistryConfig:
     """One ``[[registries]]`` entry: the values of ``key`` passed to the class ``target`` (``constructor``), or
-    held by the classes implementing the Protocol ``target`` (``protocol``). ``target`` is a class name, a
-    dotted name, or ``module:Qualname``."""
+    held by the classes implementing the Protocol ``target`` (``protocol``). ``target`` is a class qualname
+    matched anywhere in the repository (``PluginSpec``, ``Outer.Inner``), or ``module:Qualname``; a dotted name
+    without ``:`` is never a module path."""
 
     name: str
     kind: RegistryKind
@@ -680,26 +680,44 @@ def _parse_agents(table: _Table) -> AgentsConfig:
 _REGISTRY_KEYS = ("name", "constructor", "protocol", "key")
 
 
-def _parse_registry(table: _Table, seen: dict[str, str]) -> RegistryConfig:
+def _is_identifier(word: str) -> bool:
+    return word.isidentifier() and not keyword.iskeyword(word)
+
+
+def _is_registry_target(target: str) -> bool:
+    parts = target.split(":")
+    return len(parts) <= 2 and all(_is_identifier(word) for part in parts for word in part.split("."))
+
+
+def _parse_registry(table: _Table, seen: dict[str, tuple[str, str]]) -> RegistryConfig:
     if extra := table.unknown_keys(_REGISTRY_KEYS):
         raise table.fail(f"unknown key {extra[0]!r} in {table.where} (it takes {', '.join(_REGISTRY_KEYS)})")
     name = table.text("name")
     if not _REGISTRY_NAME_RE.fullmatch(name):
         raise table.fail(f"'name' in {table.where} must be letters, digits, '-', '_' and '.', not {name!r}")
-    if name in seen:
-        raise table.fail(f"'name' in {table.where}: {name!r} is already the name of {seen[name]}")
-    seen[name] = table.where
+    if (earlier := seen.get(name.casefold())) is not None:
+        earlier_name, where = earlier
+        same = "is already" if earlier_name == name else f"differs only in case from {earlier_name!r},"
+        raise table.fail(f"'name' in {table.where}: {name!r} {same} the name of {where}")
+    seen[name.casefold()] = (name, table.where)
     given = [kind for kind in REGISTRY_KINDS if table.has(kind)]
     if len(given) != 1:
         state = "both" if given else "neither"
         raise table.fail(f"{table.where} sets {state} of 'constructor' and 'protocol'; set exactly one")
     kind = given[0]
     target = table.text(kind)
-    if not _REGISTRY_TARGET_RE.fullmatch(target):
-        raise table.fail(f"{kind!r} in {table.where} must be a class name or module:Qualname, not {target!r}")
+    if not _is_registry_target(target):
+        raise table.fail(
+            f"{kind!r} in {table.where} must be a class name (PluginSpec, Outer.Inner) or module:Qualname "
+            f"(pkg.plugins:PluginSpec), not {target!r}"
+        )
     key = table.text("key")
-    if not key.isidentifier() or keyword.iskeyword(key):
+    if not _is_identifier(key):
         raise table.fail(f"'key' in {table.where} must be a Python identifier, not {key!r}")
+    if (normal := unicodedata.normalize("NFKC", key)) != key:
+        raise table.fail(
+            f"'key' in {table.where} must be NFKC-normal, as Python reads identifiers: write {normal!r}, not {key!r}"
+        )
     table.done()
     return RegistryConfig(name, kind, target, key)
 
@@ -713,7 +731,7 @@ def _parse_symbols(table: _Table | None) -> SymbolsConfig:
 
 
 def _parse_registries(top: _Table) -> tuple[RegistryConfig, ...]:
-    seen: dict[str, str] = {}
+    seen: dict[str, tuple[str, str]] = {}
     return tuple(_parse_registry(entry, seen) for entry in top.tables("registries"))
 
 
