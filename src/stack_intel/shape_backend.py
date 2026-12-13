@@ -21,7 +21,10 @@ candidates and the reason:
   an include the analysis could not resolve may serve;
 - a run reference (``app_runs``) names exactly its module and app from its import root, and every other
   server command, ``uvicorn.run`` or unparsable run source is shown to run it too;
-- no route the docs in scope name is a finding under it (``route not found``, ``route method differs``).
+- no route the docs in scope name fails under it (``route not found``, ``route method differs``, ``route not
+  specific``, ``route not mounted``). Docs whose route mentions all pass without failing (``prefix``,
+  ``framework``, ``frontend``, ``skipped``, ``not_checked``) count as docs that name no route, which no
+  route can contradict.
 """
 
 from __future__ import annotations
