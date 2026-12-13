@@ -90,11 +90,16 @@ def test_every_member_kind_and_binding() -> None:
         "__new__": "staticmethod",
         "__init_subclass__": "classmethod",
     }
-    assert found["read_only"].property == Property("str", settable=False, cached=False)
-    assert found["settable"].property == Property("int", settable=True, cached=False)
+    assert found["read_only"].property == Property(
+        "str", settable=False, cached=False, decorators=(Decorator("property", "builtins.property"),)
+    )
+    assert found["settable"].property == Property(
+        "int", settable=True, cached=False, decorators=(Decorator("property", "builtins.property"),)
+    )
     assert (found["settable"].line, found["settable"].kind) == (17, "property"), "the getter's def line"
-    assert found["cached"].property == Property("bytes", settable=False, cached=True)
-    assert found["old"].property == Property(None, settable=True, cached=False)
+    cached = (Decorator("functools.cached_property", "functools.cached_property"),)
+    assert found["cached"].property == Property("bytes", settable=False, cached=True, decorators=cached)
+    assert found["old"].property == Property(None, settable=True, cached=False, decorators=())
     assert attribute(source, "plain") == Attribute("int", False, False, (), False)
     assert attribute(source, "counter") == Attribute("int", True, False, (Inferred("literal", "int"),), False)
     assert attribute(source, "LIMIT") == Attribute(None, False, True, (Inferred("literal", "int"),), False)
@@ -211,7 +216,9 @@ def test_decorators_resolve_through_the_modules_imports() -> None:
     shape = shapes(source)["C"]
     assert shape.decorators == (Decorator("a.ABC.register", "abc.ABC.register"),)
     assert function(source, "m").decorators == (Decorator("a.abstractmethod", "abc.abstractmethod"),)
-    assert shape.members["c"].property == Property("int", settable=False, cached=True)
+    assert shape.members["c"].property == Property(
+        "int", settable=False, cached=True, decorators=(Decorator("cp", "functools.cached_property"),)
+    )
     assert [(d.text, d.resolved) for d in function(source, "s").decorators] == [
         ("wraps(print)", "functools.wraps"),
         ("traced(level=1)", ".deco.traced"),
@@ -324,19 +331,125 @@ def test_type_parameters(source: str, params: tuple[str, ...]) -> None:
     assert shapes(source)["C"].type_params == params
 
 
+def test_typed_dicts_and_enums_are_flagged_from_their_bases() -> None:
+    source = (
+        "import enum as e\n"
+        "import typing_extensions as te\n"
+        "from enum import IntEnum, StrEnum, Flag\n"
+        "from typing import TypedDict\n"
+        "class Row(TypedDict):\n"
+        "    name: str\n"
+        "class Wider(Row, total=False):\n"
+        "    extra: int\n"
+        "class Ext(te.TypedDict): ...\n"
+        "class Color(e.Enum):\n"
+        "    RED = 1\n"
+        "class Level(IntEnum): ...\n"
+        "class Name(StrEnum): ...\n"
+        "class Bits(Flag): ...\n"
+        "class Shade(Color): ...\n"
+        "class Plain: ...\n"
+    )
+    found = {name: (s.typeddict, s.enum) for name, s in shapes(source).items()}
+    assert found == {
+        "Row": (True, False),
+        "Wider": (True, False),
+        "Ext": (True, False),
+        "Color": (False, True),
+        "Level": (False, True),
+        "Name": (False, True),
+        "Bits": (False, True),
+        "Shade": (False, True),
+        "Plain": (False, False),
+    }
+
+
+def test_star_imports_resolve_the_names_this_module_reads() -> None:
+    source = (
+        "from typing import *\n"
+        "from dataclasses import *\n"
+        "from mylib import *\n"
+        "@dataclass(frozen=True)\n"
+        "class C:\n"
+        "    limit: ClassVar[int] = 1\n"
+        "    @overload\n"
+        "    def m(self, x: int) -> int: ...\n"
+        "    def m(self, x): ...\n"
+        "    @helper\n"
+        "    def h(self): ...\n"
+    )
+    shape = shapes(source)["C"]
+    assert (shape.dataclass, shape.frozen) == (True, True)
+    assert attribute(source, "limit").classvar is True
+    assert function(source, "m").overloads == 1
+    assert function(source, "h").decorators == (Decorator("helper", None),)
+
+
+def test_a_setter_through_the_base_class_is_a_property() -> None:
+    source = (
+        "class C(Base):\n"
+        "    @Base.value.setter\n"
+        "    def value(self, v: int) -> None: ...\n"
+        "    @pkg.Base.other.getter\n"
+        "    def other(self) -> int: ...\n"
+    )
+    found = members(source)
+    assert found["value"].property == Property(
+        None, settable=True, cached=False, decorators=(Decorator("Base.value.setter", None),)
+    )
+    assert found["other"].kind == "property"
+
+
+def test_the_last_def_decides_between_property_and_method() -> None:
+    source = (
+        "from typing import overload\n"
+        "class C:\n"
+        "    @property\n"
+        "    def y(self) -> int: ...\n"
+        "    def y(self, z): ...\n"
+        "    def p(self): ...\n"
+        "    @property\n"
+        "    def p(self) -> str: ...\n"
+        "    @p.setter\n"
+        "    def p(self, v): ...\n"
+        "    @overload\n"
+        "    def q(self) -> int: ...\n"
+        "    @property\n"
+        "    def q(self) -> int: ...\n"
+        "    @overload\n"
+        "    def q(self, a: int) -> int: ...\n"
+        "    def q(self, a=0): ...\n"
+    )
+    found = members(source)
+    assert (found["y"].kind, found["y"].line) == ("method", 5)
+    assert found["p"].property is not None and (found["p"].property.returns, found["p"].property.settable) == (
+        "str",
+        True,
+    )
+    q = function(source, "q")
+    assert (q.overloads, [p.name for p in q.params]) == (1, ["self", "a"])
+
+
+def test_a_property_stacked_on_another_decorator_keeps_it() -> None:
+    source = "class C:\n    @classmethod\n    @property\n    def kind(cls) -> str: ...\n"
+    found = members(source)["kind"].property
+    assert found is not None and [d.resolved for d in found.decorators] == ["builtins.classmethod", "builtins.property"]
+
+
 @pytest.mark.parametrize(
-    ("source", "protocol"),
+    ("annotation", "expected"),
     [
-        ("from typing import Protocol\nclass C(Protocol): ...\n", True),
-        ("import typing as t\nclass C(t.Protocol[int]): ...\n", True),
-        ("from typing_extensions import Protocol as P\nclass C(P): ...\n", True),
-        ("import asyncio\nclass C(asyncio.Protocol): ...\n", False),
-        ("from asyncio import Protocol\nclass C(Protocol): ...\n", False),
-        ("class C(Protocol): ...\n", False),
+        ('"ClassVar[int]"', ("int", True, False)),
+        ("'t.Final[str]'", ("str", False, True)),
+        ('"Final"', (None, False, True)),
+        ('"Optional[int]"', ("'Optional[int]'", False, False)),
+        ('"not valid ["', ("'not valid ['", False, False)),
     ],
 )
-def test_a_protocol_is_recognised_by_its_resolved_base(source: str, protocol: bool) -> None:
-    assert shapes(source)["C"].protocol is protocol
+def test_string_annotations_are_read_for_their_qualifier(annotation: str, expected: tuple) -> None:
+    source = f"import typing as t\nfrom typing import ClassVar, Final\nclass C:\n    a: {annotation} = 1\n"
+    found = attribute(source, "a")
+    assert (found.annotation, found.classvar, found.final) == expected
 
 
 def test_nested_and_function_local_classes_get_shapes() -> None:
@@ -456,7 +569,7 @@ def no_toolchain() -> ts_bridge.Toolchain:
 
 
 def class_records(index: symbol_resolve.SymbolIndex, problems: list[Problem]) -> list[ClassRec]:
-    return [rec for source, entry in index._python_files(problems) for rec in index._class_records(source, entry)]
+    return index._class_table(index._python_files(problems)).records
 
 
 def test_shapes_hold_exactly_the_names_class_records_hold(tmp_path: Path) -> None:
@@ -480,6 +593,55 @@ def test_an_asyncio_protocol_subclass_is_no_protocol(tmp_path: Path) -> None:
     assert protocols == {"Base": False, "Base.Inner": False, "Echo": False, "Listener": True, "Local": False}
     echo = [c for c in index.resolve("data_received", side="backend").candidates if c.container == "Echo"]
     assert [(c.protocol_method, [m.name for m in c.protocols]) for c in echo] == [(False, [])]
+
+
+PROTOCOL_PATHS = {
+    "backend/pkg/__init__.py": "",
+    "backend/pkg/compat.py": "from typing_extensions import Protocol\n",
+    "backend/pkg/hop.py": "from .compat import Protocol as Proto\n",
+    "backend/pkg/starred.py": "from typing import *\n",
+    "backend/pkg/aio.py": "from asyncio import *\n",
+    "backend/pkg/own.py": "class Protocol: ...\n",
+    "backend/pkg/classes.py": (
+        "from typing import *\n"
+        "import asyncio\n"
+        "import typing as t\n"
+        "from . import compat\n"
+        "from .compat import Protocol as Reexported\n"
+        "from .hop import Proto\n"
+        "from .starred import Protocol as ViaStar\n"
+        "from .aio import Protocol as AioViaStar\n"
+        "from .own import Protocol as Own\n"
+        "\n"
+        "class Direct(t.Protocol): ...\n"
+        "class Starred(Protocol): ...\n"
+        "class OneHop(Reexported): ...\n"
+        "class ModuleHop(compat.Protocol): ...\n"
+        "class TwoHops(Proto): ...\n"
+        "class StarHop(ViaStar): ...\n"
+        "class Echo(asyncio.Protocol): ...\n"
+        "class AioStar(AioViaStar): ...\n"
+        "class InRepo(Own): ...\n"
+        "class Sub(Direct): ...\n"
+    ),
+}
+
+
+def test_a_protocol_is_recognised_through_imports_and_re_exports(tmp_path: Path) -> None:
+    index = index_of(tmp_path, PROTOCOL_PATHS)
+    protocols = {rec.qualname: rec.protocol for rec in class_records(index, []) if rec.file.endswith("classes.py")}
+    assert protocols == {
+        "Direct": True,
+        "Starred": True,
+        "OneHop": True,
+        "ModuleHop": True,
+        "TwoHops": True,
+        "StarHop": True,
+        "Echo": False,
+        "AioStar": False,
+        "InRepo": False,
+        "Sub": False,
+    }
 
 
 def test_a_protocols_self_attributes_are_not_members_it_asks_for(tmp_path: Path) -> None:
@@ -523,6 +685,27 @@ def test_a_file_changed_while_read_gives_no_shapes(tmp_path: Path) -> None:
     (moved,) = class_records(index, problems := [])
     shape = index.class_shape(moved, problems)
     assert (shape is not None and shape.line, problems) == (3, [])
+
+
+def test_bytes_other_than_the_indexed_ones_give_no_shapes(tmp_path: Path) -> None:
+    store = store_at(tmp_path / "facts.sqlite")
+    index = index_of(tmp_path / "repo", {"backend/pkg/mod.py": "class A:\n    def m(self): return 1\n"}, store)
+    problems: list[Problem] = []
+    (rec,) = class_records(index, problems)
+    (tmp_path / "repo/backend/pkg/mod.py").write_text("class A:\n    def m(self): yield 1\n", encoding="utf-8")
+    assert index.class_shape(rec, problems) is None
+    assert [p.step for p in problems] == ["read member shapes"]
+
+
+def test_a_module_renamed_after_the_walk_still_gets_shapes(tmp_path: Path) -> None:
+    index = index_of(tmp_path, {"tools/pkg/mod.py": "class A:\n    def m(self): ...\n"})
+    problems: list[Problem] = []
+    (rec,) = class_records(index, problems)
+    (tmp_path / "tools/pkg/__init__.py").write_text("", encoding="utf-8")
+    renamed = {entry.module for _, entry in index._python_files(problems)}
+    assert (rec.module, renamed) == ("mod", {"pkg", "pkg.mod"}), "the walk reset the file's class records"
+    shape = index.class_shape(rec, problems)
+    assert (shape is not None and shape.qualname, problems) == ("A", [])
 
 
 def test_a_renamed_member_is_a_change_too(tmp_path: Path) -> None:

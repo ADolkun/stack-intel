@@ -14,8 +14,12 @@ no signature, annotation or return type is compared. Pure functions over
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field, replace
+
+TYPING_MODULES = frozenset({"typing", "typing_extensions"})
+# How many re-exports a base name is followed through to ``typing.Protocol``.
+_REEXPORT_HOPS = 4
 
 
 @dataclass(frozen=True)
@@ -48,9 +52,10 @@ class ClassRec:
 
     ``members`` are the names its body defines (methods, annotated or assigned
     class attributes, nested classes) plus attributes its methods assign on ``self``.
-    ``protocol`` is a base resolving to ``typing.Protocol`` or ``typing_extensions.Protocol``.
     ``local`` marks a class defined inside a function: its name cannot be reached from
-    other code, so it is never found as a base.
+    other code, so it is never found as a base. ``protocol`` is set by ``ClassTable``, the
+    one place that decides it: a base that leads to ``typing.Protocol`` or
+    ``typing_extensions.Protocol``, also through in-repo re-exports.
     """
 
     name: str
@@ -60,8 +65,8 @@ class ClassRec:
     line: int
     end_line: int
     bases: tuple[BaseRef, ...]
-    protocol: bool
     local: bool = False
+    protocol: bool = False
     members: dict[str, MemberRec] = field(default_factory=dict)
 
     @property
@@ -85,11 +90,27 @@ class ProtocolMatch:
 _OBJECT_MEMBERS = frozenset(dir(object))
 
 
-class ClassTable:
-    """Every class of the index, for base lookup and Protocol lookup by method name."""
+@dataclass(frozen=True)
+class ModuleNames:
+    """What one module's imports bind, to follow a name to where it is defined: ``from m import a as b``
+    is ``b -> "m:a"`` (``m`` absolute), and ``stars`` are the modules it star-imports, the last first."""
 
-    def __init__(self, records: Iterable[ClassRec]) -> None:
-        self.records = list(records)
+    imported: dict[str, str]
+    stars: tuple[str, ...]
+
+
+class ClassTable:
+    """Every class of the index, for base lookup and Protocol lookup by method name.
+
+    ``modules`` holds each in-repo module's imports, by module name, so a base imported
+    through a re-export (``from .compat import Protocol``) is followed to what it names.
+    """
+
+    def __init__(self, records: Iterable[ClassRec], modules: Mapping[str, ModuleNames] | None = None) -> None:
+        self._modules = modules or {}
+        found = list(records)
+        self._class_ids = {rec.id for rec in found if not rec.local}
+        self.records = [replace(rec, protocol=self._names_protocol(rec)) for rec in found]
         self._by_name: dict[str, list[ClassRec]] = {}
         self._by_id: dict[str, ClassRec] = {}
         self._by_file: dict[str, list[ClassRec]] = {}
@@ -104,6 +125,29 @@ class ClassTable:
                 for name, member in rec.members.items():
                     if member.kind == "method":
                         self.protocols_by_method.setdefault(name, []).append(rec)
+
+    def _names_protocol(self, rec: ClassRec) -> bool:
+        for ref in rec.bases:
+            if ref.id is not None:
+                module, _, name = ref.id.partition(":")
+                if self._leads_to_protocol(module, name, _REEXPORT_HOPS):
+                    return True
+            elif "." not in ref.name and (names := self._modules.get(rec.module)) is not None:
+                if any(self._leads_to_protocol(star, ref.name, _REEXPORT_HOPS) for star in names.stars):
+                    return True
+        return False
+
+    def _leads_to_protocol(self, module: str, name: str, hops: int) -> bool:
+        if module in TYPING_MODULES:
+            return name == "Protocol"
+        names = self._modules.get(module)
+        if hops == 0 or names is None or f"{module}:{name}" in self._class_ids:
+            return False
+        target = names.imported.get(name)
+        if target is not None:
+            source, _, attr = target.partition(":")
+            return self._leads_to_protocol(source, attr, hops - 1)
+        return any(self._leads_to_protocol(star, name, hops - 1) for star in names.stars)
 
     def owner_of(self, file: str, line: int) -> ClassRec | None:
         """The innermost class whose body holds ``line``. A container name cannot tell

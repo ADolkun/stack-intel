@@ -22,9 +22,11 @@ from typing import Literal
 
 from stack_intel.py_index import (
     CONTROL_FLOW,
+    Import,
     _instance_attributes,
     control_flow_bodies,
     loop_receivers,
+    module_imports,
     target_names,
 )
 
@@ -38,7 +40,10 @@ InferredSource = Literal["literal", "parameter", "call", "name", "other"]
 
 _PROTOCOL = frozenset({"typing.Protocol", "typing_extensions.Protocol"})
 _GENERIC = frozenset({"typing.Generic", "typing_extensions.Generic"})
-_NAMED_TUPLE = frozenset({"typing.NamedTuple", "typing_extensions.NamedTuple"})
+_TYPED_DICT = frozenset({"typing.TypedDict", "typing_extensions.TypedDict"})
+_ENUM = frozenset(f"enum.{name}" for name in ("Enum", "IntEnum", "StrEnum", "Flag", "IntFlag", "ReprEnum")) | frozenset(
+    {"typing_extensions.IntEnum"}
+)
 _NAMED_TUPLE_FACTORIES = frozenset({"collections.namedtuple", "typing.NamedTuple", "typing_extensions.NamedTuple"})
 _DATACLASS = frozenset({"dataclasses.dataclass"})
 _CLASSVAR = frozenset({"typing.ClassVar", "typing_extensions.ClassVar"})
@@ -54,6 +59,23 @@ _TYPE_VAR_FACTORIES = frozenset(
         for module in ("typing", "typing_extensions")
         for name in ("TypeVar", "ParamSpec", "TypeVarTuple")
     }
+)
+# The library names this module reads, for a name bound only by a star import.
+_KNOWN = (
+    _PROTOCOL
+    | _GENERIC
+    | _NAMED_TUPLE_FACTORIES
+    | _TYPED_DICT
+    | _ENUM
+    | _DATACLASS
+    | _CLASSVAR
+    | _FINAL
+    | _OVERLOAD
+    | _STATICMETHOD
+    | _CLASSMETHOD
+    | _PROPERTY
+    | _CACHED_PROPERTY
+    | _TYPE_VAR_FACTORIES
 )
 # Methods Python binds to the class without a decorator.
 _IMPLICIT_CLASSMETHODS = frozenset({"__init_subclass__", "__class_getitem__"})
@@ -114,11 +136,13 @@ class Function:
 
 @dataclass(frozen=True)
 class Property:
-    """``returns`` is the getter's annotation; ``settable`` means a ``.setter`` (or ``property(fget, fset)``)."""
+    """``returns`` is the getter's annotation; ``settable`` means a ``.setter`` (or ``property(fget, fset)``).
+    ``decorators`` are the getter's, ``@property`` included, so one stacked on another (``@classmethod``) shows."""
 
     returns: str | None
     settable: bool
     cached: bool
+    decorators: tuple[Decorator, ...]
 
 
 @dataclass(frozen=True)
@@ -154,18 +178,24 @@ class Member:
 @dataclass(frozen=True)
 class ClassShape:
     """``type_params`` are the names of PEP 695 ``class C[T]``, ``Generic[T]`` or ``Protocol[T]``, else the
-    type variables its bases are subscripted with, in order. ``protocol`` is a base resolving to
-    ``typing.Protocol`` (not ``asyncio.Protocol``)."""
+    type variables its bases are subscripted with, in order.
+
+    The flags come from this file alone: a base or decorator its imports resolve to the library's
+    (``enum.Enum`` and its kin, ``typing.TypedDict``, ``typing.NamedTuple``, ``dataclasses.dataclass``),
+    or a base that is such a class of the same file. Whether a class is a Protocol is not here: a
+    re-export in another file can make it one, so ``ClassTable`` decides it.
+    """
 
     qualname: str
     line: int
     end_line: int
     decorators: tuple[Decorator, ...]
     bases: tuple[str, ...]
-    protocol: bool
     dataclass: bool
     frozen: bool
     namedtuple: bool
+    typeddict: bool
+    enum: bool
     type_params: tuple[str, ...]
     members: dict[str, Member]
 
@@ -225,20 +255,12 @@ def _text(node: ast.expr | None) -> str | None:
     return None if node is None else ast.unparse(node)
 
 
-def _imports(tree: ast.Module) -> dict[str, str]:
-    """Each name a module-level import binds (also under ``if``/``try``; the last one wins) -> its dotted target."""
-    out: dict[str, str] = {}
-    for node in _scope_statements(tree.body):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                out[alias.asname or alias.name.split(".")[0]] = alias.name if alias.asname else alias.name.split(".")[0]
-        elif isinstance(node, ast.ImportFrom):
-            prefix = "." * node.level + (node.module or "")
-            for alias in node.names:
-                if alias.name != "*":
-                    joiner = "" if prefix.endswith(".") or not prefix else "."
-                    out[alias.asname or alias.name] = f"{prefix}{joiner}{alias.name}"
-    return out
+def _import_target(imported: Import) -> str:
+    """The dotted name an import binds: ``from .deco import traced`` -> ``.deco.traced``."""
+    prefix = "." * imported.level + (imported.module or "")
+    if imported.attr is None:
+        return prefix
+    return f"{prefix}{'' if not prefix or prefix.endswith('.') else '.'}{imported.attr}"
 
 
 def _bound_names(body: list[ast.stmt]) -> set[str]:
@@ -258,8 +280,15 @@ def _bound_names(body: list[ast.stmt]) -> set[str]:
 
 class _Module:
     def __init__(self, tree: ast.Module, text: str) -> None:
-        self.imports = _imports(tree)
+        imports = module_imports(tree)
+        self.imports = {name: _import_target(found) for name, found in imports.items() if found.attr != "*"}
+        self.stars = [
+            "." * found.level + (found.module or "") for found in reversed(imports.values()) if found.attr == "*"
+        ]
         self.bound = _bound_names(tree.body)
+        self.enums: set[str] = set()
+        self.typeddicts: set[str] = set()
+        self.namedtuples: set[str] = set()
         self.loops = loop_receivers(text)
         self.type_vars = {
             name.id
@@ -278,9 +307,26 @@ class _Module:
         target = self.imports.get(head)
         if target is not None:
             return f"{target}.{rest}" if rest else target
-        if head not in self.bound and hasattr(builtins, head):
+        if head in self.bound:
+            return None
+        # A star import is only read for the names this module knows, the last one first.
+        starred = next((f"{star}.{dotted}" for star in self.stars if f"{star}.{dotted}" in _KNOWN), None)
+        if starred is not None:
+            return starred
+        if hasattr(builtins, head):
             return f"builtins.{dotted}"
         return None
+
+    def inherits(
+        self, node: ast.ClassDef, resolved_bases: list[str | None], library: frozenset[str], same_file: set[str]
+    ) -> bool:
+        """A base resolving to one of ``library``, or naming a class of this file in ``same_file``; then the class joins it."""
+        found = any(base in library for base in resolved_bases) or any(
+            _dotted(_callee(base)) in same_file for base in node.bases
+        )
+        if found:
+            same_file.add(node.name)
+        return found
 
     def decorators(self, nodes: list[ast.expr]) -> tuple[Decorator, ...]:
         return tuple(Decorator(ast.unparse(node), self.resolve(node)) for node in nodes)
@@ -305,13 +351,11 @@ class _Module:
             end_line=node.end_lineno or node.lineno,
             decorators=decorators,
             bases=tuple(ast.unparse(base) for base in node.bases),
-            protocol=any(base in _PROTOCOL for base in resolved_bases),
             dataclass=bool(dataclass_decorators),
             frozen=frozen,
-            namedtuple=any(
-                base in _NAMED_TUPLE or (isinstance(raw, ast.Call) and base in _NAMED_TUPLE_FACTORIES)
-                for base, raw in zip(resolved_bases, node.bases, strict=True)
-            ),
+            namedtuple=self.inherits(node, resolved_bases, _NAMED_TUPLE_FACTORIES, self.namedtuples),
+            typeddict=self.inherits(node, resolved_bases, _TYPED_DICT, self.typeddicts),
+            enum=self.inherits(node, resolved_bases, _ENUM, self.enums),
             type_params=self.type_params(node, resolved_bases),
             members=_ClassMembers(self, node).members(),
         )
@@ -464,19 +508,41 @@ class _ClassMembers:
             if self.module.resolve(last.value.func) in _PROPERTY:
                 call = last.value
                 settable = len(call.args) >= 2 or any(kw.arg == "fset" for kw in call.keywords)
-                return Member("property", last.lineno, property=Property(None, settable, False))
+                return Member("property", last.lineno, property=Property(None, settable, False, ()))
         return Member("attribute", last.lineno, attribute=self.attribute(name, statements, instance=False))
 
     def function_member(self, name: str, defs: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> Member:
+        """The last ``def`` decides: a property getter or accessor (with the run of them it ends) is a property,
+        anything else a method, with the ``@overload``s since the last property ``def``."""
         resolved = {id(d): [self.module.resolve(raw) for raw in d.decorator_list] for d in defs}
-        getter = next((d for d in defs if set(resolved[id(d)]) & (_PROPERTY | _CACHED_PROPERTY)), None)
-        accessors = [d for d in defs if any(_accessor_of(raw, name) for raw in d.decorator_list)]
-        if getter is not None or accessors:
-            settable = any(_accessor_of(raw, name) == "setter" for d in accessors for raw in d.decorator_list)
-            cached = getter is not None and bool(set(resolved[id(getter)]) & _CACHED_PROPERTY)
-            returns = _text(getter.returns) if getter is not None else None
-            line = (getter or accessors[0]).lineno
-            return Member("property", line, property=Property(returns, settable, cached))
+
+        def getter(d: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+            return bool(set(resolved[id(d)]) & (_PROPERTY | _CACHED_PROPERTY))
+
+        def accessor(d: ast.FunctionDef | ast.AsyncFunctionDef, kind: str | None = None) -> bool:
+            return any(
+                (found := _accessor_of(raw, name)) is not None and kind in (None, found) for raw in d.decorator_list
+            )
+
+        start = len(defs)
+        while start > 0 and (getter(defs[start - 1]) or accessor(defs[start - 1])):
+            start -= 1
+        chain = defs[start:]
+        if chain:
+            get = next((d for d in reversed(chain) if getter(d)), None)
+            first = get or chain[0]
+            return Member(
+                "property",
+                first.lineno,
+                property=Property(
+                    returns=_text(get.returns) if get is not None else None,
+                    settable=any(accessor(d, "setter") for d in chain),
+                    cached=get is not None and bool(set(resolved[id(get)]) & _CACHED_PROPERTY),
+                    decorators=self.module.decorators(first.decorator_list),
+                ),
+            )
+        last_property = max((i for i, d in enumerate(defs) if getter(d) or accessor(d)), default=-1)
+        defs = defs[last_property + 1 :]
         overloads = [d for d in defs if set(resolved[id(d)]) & _OVERLOAD]
         implementation = next((d for d in reversed(defs) if d not in overloads), defs[-1])
         decorators = set(resolved[id(implementation)])
@@ -520,10 +586,11 @@ class _ClassMembers:
         classvar = final = False
         inner: ast.expr | None = annotation
         if annotation is not None:
-            qualifier = self.module.resolve(annotation)
+            parsed = _unquoted(annotation)
+            qualifier = self.module.resolve(parsed)
             classvar, final = qualifier in _CLASSVAR, qualifier in _FINAL
             if classvar or final:
-                inner = annotation.slice if isinstance(annotation, ast.Subscript) else None
+                inner = parsed.slice if isinstance(parsed, ast.Subscript) else None
         return Attribute(_text(inner), classvar, final, tuple(inferred), instance)
 
     def read_instance_stores(self, names: set[str]) -> None:
@@ -573,6 +640,16 @@ class _ClassMembers:
                     self.inferred.setdefault(name, []).append(Inferred("other", None))
 
 
+def _unquoted(annotation: ast.expr) -> ast.expr:
+    """A string annotation (``"ClassVar[int]"``) as the expression it holds; any other as it is."""
+    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+        try:
+            return ast.parse(annotation.value.strip(), mode="eval").body
+        except SyntaxError:
+            return annotation
+    return annotation
+
+
 def _receiver_attribute(node: ast.expr, receiver: str) -> str | None:
     if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == receiver:
         return node.attr
@@ -580,12 +657,10 @@ def _receiver_attribute(node: ast.expr, receiver: str) -> str | None:
 
 
 def _accessor_of(decorator: ast.expr, name: str) -> str | None:
-    """``@name.setter`` -> ``setter`` (also ``getter``, ``deleter``)."""
-    if (
-        isinstance(decorator, ast.Attribute)
-        and decorator.attr in ("setter", "getter", "deleter")
-        and isinstance(decorator.value, ast.Name)
-        and decorator.value.id == name
-    ):
+    """``@name.setter`` or ``@Base.name.setter`` -> ``setter`` (also ``getter``, ``deleter``)."""
+    if not isinstance(decorator, ast.Attribute) or decorator.attr not in ("setter", "getter", "deleter"):
+        return None
+    owner = _dotted(decorator.value)
+    if owner is not None and (owner == name or owner.endswith(f".{name}")):
         return decorator.attr
     return None
