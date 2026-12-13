@@ -1277,8 +1277,9 @@ DEPENDENCY_CASES["d28"] = _case(
 
 # d29_external_binding: a module-level object built by a library, imported under
 # two names and used as an attribute of its module in three route modules. At
-# runtime it is one object; the analyzer cannot see into the library, so it
-# identifies it by the binding, once, and reports the target as unresolved.
+# runtime it is one object; the analyzer identifies it by the binding, once. It
+# is an instance of a FastAPI security class, so its runtime id is known and it
+# has no sub-dependencies.
 DEPENDENCY_CASES["d29"] = _case(
     "d29",
     {
@@ -1318,7 +1319,63 @@ DEPENDENCY_CASES["d29"] = _case(
             app.include_router(c_router)
             """,
     },
-    allow=frozenset({"unresolved_dependency"}),
+)
+
+# d30_security_leaves: an instance of each FastAPI security class, imported from
+# fastapi.security or its defining module, used directly and through a
+# module-level name, with Depends and Security, and under a dependency of the package.
+_SECURITY = {
+    "fastapi.security.api_key": ("APIKeyCookie(name='k')", "APIKeyHeader(name='k')", "APIKeyQuery(name='k')"),
+    "fastapi.security.http": ("HTTPBasic()", "HTTPBearer(auto_error=False)", "HTTPDigest()"),
+    "fastapi.security.oauth2": (
+        "OAuth2()",
+        "OAuth2AuthorizationCodeBearer(authorizationUrl='a', tokenUrl='t')",
+        "OAuth2PasswordBearer(tokenUrl='t')",
+    ),
+    "fastapi.security.open_id_connect_url": ("OpenIdConnect(openIdConnectUrl='u')",),
+}
+_SECURITY_CALLS = [(module, call, call.partition("(")[0]) for module, calls in _SECURITY.items() for call in calls]
+DEPENDENCY_CASES["d30"] = _case(
+    "d30",
+    {
+        "auth.py": "\n".join(
+            [
+                "from fastapi import Security",
+                "import fastapi.security",
+                *(f"import {module}" for module in _SECURITY),
+                *(f"bound_{name} = {module}.{call}" for module, call, name in _SECURITY_CALLS),
+                "def current_user(token=Security(bound_HTTPBearer)):",
+                "    return token",
+            ]
+        ),
+        "api/routes/a.py": "\n".join(
+            [
+                "from fastapi import APIRouter, Depends, Security",
+                "from fastapi.security import "
+                + ", ".join(name for module, _call, name in _SECURITY_CALLS if module != "fastapi.security.http"),
+                "from fastapi.security.http import HTTPBasic, HTTPBearer, HTTPDigest",
+                "from APP_PKG import auth",
+                "router = APIRouter()",
+                *(
+                    line
+                    for _module, call, name in _SECURITY_CALLS
+                    for line in (
+                        f"@router.get('/direct-depends/{name}')",
+                        f"def direct_depends_{name}(x=Depends({call})): ...",
+                        f"@router.get('/direct-security/{name}')",
+                        f"def direct_security_{name}(x=Security({call}, scopes=['read'])): ...",
+                        f"@router.get('/bound-depends/{name}')",
+                        f"def bound_depends_{name}(x=Depends(auth.bound_{name})): ...",
+                        f"@router.get('/bound-security/{name}', dependencies=[Security(auth.bound_{name})])",
+                        f"def bound_security_{name}(): ...",
+                    )
+                ),
+                "@router.get('/chained')",
+                "def chained(user=Depends(auth.current_user)): ...",
+            ]
+        ),
+        "main.py": _MAIN_A,
+    },
 )
 
 # Cases where FastAPI reads a signature the analysis cannot see (a decorator
@@ -1329,5 +1386,4 @@ INEXACT_DEPENDENCIES: dict[str, frozenset[str]] = {
     "d05": frozenset({"opaque_decorator"}),
     "d08": frozenset({"opaque_decorator"}),
     "d28": frozenset({"shared_dependency_id"}),
-    "d29": frozenset({"unresolved_dependency"}),
 }

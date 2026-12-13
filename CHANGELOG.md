@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+### Fixed
+
+- An instance of one of FastAPI's security classes (`HTTPBasic`, `HTTPBearer`, `HTTPDigest`, `OAuth2`, `OAuth2PasswordBearer`, `OAuth2AuthorizationCodeBearer`, `OpenIdConnect`, `APIKeyHeader`, `APIKeyQuery`, `APIKeyCookie`, from `fastapi.security` or its defining module) is a dependency with no sub-dependencies, where it was an `unresolved_dependency` limitation that only a library capture could clear. Used directly (`Security(HTTPBearer())`) it is a `library` target with the id FastAPI reports (`fastapi.security.http:HTTPBearer()`); held in a module-level name (`bearer = HTTPBearer(auto_error=False)`) it stays that `external` binding, under its own name in `di-deps` and `di-reverse`, with FastAPI's id as its `runtime_id`. A subclass in the package is read as before. `di-deps`, `di-reverse` and `runtime-check` lose the limitation on such routes, and `runtime-check` now matches them. `capture` no longer asks for these bindings, so `capture --check` fails, where it passed, on a committed capture that holds an entry for one, until `capture` writes the file again; the analysis still applies such an entry. No docs check verdict changes.
+
 ## 0.3.0rc6 - 2026-12-10
 
 `stack-intel init` sets a repository up in one command: it detects the backend, the frontend and its API clients, and the docs; writes the config, the routing block and agent cards, the MCP entry, the Claude Code hooks, lefthook's git hooks and a GitHub workflow; and runs the first `doc-check`. Every line it writes runs the release that wrote it with its locked dependencies, through the new `locked` extra. A warm `doc-check` is back near its 0.3.0rc4 time, and the edit hooks parse a changed Python file once a side. A check or command can now fail where it passed before in these ways:

@@ -27,6 +27,9 @@ A dependency the analysis cannot read (a module-level name bound to a call of
 installed code, an installed callable named in the package) is filled from the
 library capture when it has an entry: the target gets the captured sub-dependencies,
 where a callable of the backend package is resolved by its id from source.
+An instance of one of FastAPI's own security classes (``HTTPBearer()``,
+``OAuth2PasswordBearer(...)``, ...) needs no capture: it is a leaf, identified as
+FastAPI identifies it, or by its binding when a module-level name holds it.
 
 Deliberately not modelled: security scopes, ``use_cache``, ``scope`` and
 ``app.dependency_overrides`` (a runtime test hook). A class whose constructor
@@ -78,6 +81,22 @@ DEPENDENCY_MARKERS = frozenset({"Depends", "Security"})
 # annotations, which compete with Depends for the last position in Annotated.
 PARAM_MARKERS = frozenset({"Query", "Path", "Body", "Header", "Cookie", "Form", "File"})
 ANNOTATED = frozenset({"typing.Annotated", "typing_extensions.Annotated"})
+# FastAPI's security classes whose ``__call__`` takes only the connection FastAPI
+# injects (``request: Request`` through 0.136, ``HTTPConnection`` since), so an
+# instance has no sub-dependencies. Each is reached through ``fastapi.security``
+# or its defining module, and FastAPI identifies an instance as ``module:Class()``.
+_SECURITY_CLASSES = {
+    "fastapi.security.api_key": ("APIKeyCookie", "APIKeyHeader", "APIKeyQuery"),
+    "fastapi.security.http": ("HTTPBasic", "HTTPBearer", "HTTPDigest"),
+    "fastapi.security.oauth2": ("OAuth2", "OAuth2AuthorizationCodeBearer", "OAuth2PasswordBearer"),
+    "fastapi.security.open_id_connect_url": ("OpenIdConnect",),
+}
+SECURITY_LEAVES = {
+    f"{package}.{name}": f"{module}:{name}()"
+    for module, names in _SECURITY_CLASSES.items()
+    for name in names
+    for package in ("fastapi.security", module)
+}
 DATACLASS_DECORATORS = frozenset({"dataclasses.dataclass", "pydantic.dataclasses.dataclass"})
 # Pydantic's accepts only init=False and still generates its own __init__.
 STDLIB_DATACLASS = frozenset({"dataclasses.dataclass"})
@@ -530,19 +549,25 @@ class DependencyResolver:
         line: int,
     ) -> tuple[DepTarget, str | None]:
         """The target of a dependency the analysis cannot read, and the end of the
-        limitation that reports it (None when the library capture fills it). ``read``
+        limitation that reports it (None when the library capture fills it or it is
+        an instance of a FastAPI security class, a known leaf). ``read``
         is the expression that names the callable, with the module and scope it is
         written in."""
         view = self._library
         expr_module, expr, ctx = read
+        leaf = self._security_leaf(expr_module, expr, ctx)
         binding = self._external_binding(expr_module, expr, ctx)
         if binding is not None:
             filled = self._filled_binding(binding)
             if filled is not None:
                 return filled, None
+            if leaf is not None:
+                return replace(binding, runtime_id=leaf), None
             if view is None or view.binding(binding.id) is not None:
                 return binding, ""
             return binding, view.absent(view.attempted_binding(binding.id, binding.bound_to))
+        if leaf is not None:
+            return self._library_target(CapturedNode(leaf, None, None, ())), None
         dotted = self._external_name(expr_module, expr, ctx)
         filled = self._filled_external(dotted) if dotted else None
         if filled is not None:
@@ -561,6 +586,23 @@ class DependencyResolver:
         if view is not None and dotted and view.external(dotted) is None:
             absent = view.absent(view.attempted_external(dotted))
         return target, absent
+
+    def _security_leaf(self, module: str, expr: ast.expr | None, ctx: ast.AST, depth: int = 0) -> str | None:
+        """The id FastAPI reports for ``expr`` when it is, directly or through the
+        names it is bound to, a call of one of ``SECURITY_LEAVES``."""
+        if depth > MAX_DEPTH:
+            return None
+        if isinstance(expr, ast.Call):
+            targets = _distinct(self._targets(module, expr.func, ctx, depth=depth))
+            if len(targets) == 1 and isinstance(targets[0], External):
+                return SECURITY_LEAVES.get(targets[0].dotted)
+            return None
+        if isinstance(expr, (ast.Name, ast.Attribute)):
+            targets = _distinct(self._targets(module, expr, ctx, depth=depth))
+            if len(targets) == 1 and isinstance(targets[0], Value) and isinstance(targets[0].loc.node, ast.expr):
+                node = targets[0].loc.node
+                return self._security_leaf(targets[0].loc.module, node, node, depth + 1)
+        return None
 
     def _external_name(self, module: str, expr: ast.expr | None, ctx: ast.AST) -> str | None:
         """The dotted name ``expr`` has when it is one name outside the package."""
