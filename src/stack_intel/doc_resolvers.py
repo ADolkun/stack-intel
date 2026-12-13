@@ -776,6 +776,26 @@ def through_directory_link(repo: RepoFiles, target: str, directory: bool) -> tup
     return None
 
 
+def _unpiped(text: str) -> str:
+    """``text`` with each ``|`` a shell reads as a pipe or ``||`` (unquoted, unescaped) made a space."""
+    out: list[str] = []
+    quote = ""
+    escaped = False
+    for ch in text:
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "|":
+            ch = " "
+        out.append(ch)
+    return "".join(out)
+
+
 def _repo_path(path: str) -> str | None:
     """``normalize_repo_path``, except the repository root is ``""`` rather than an escape."""
     return "" if posixpath.normpath(path) == "." else normalize_repo_path(path)
@@ -1033,7 +1053,10 @@ class PathResolver:
             else:
                 doubt = span_doubt(span.text, span.lead, span.trail, span.sentence)
         out: list[Draft] = []
+        shell = form == "command" or (form == "fence" and command)
         for part, cwd in self._parts(text, form):
+            if shell:
+                part = _unpiped(part)
             head = self._command_word(part) if command else None
             names = name_words(part) if form != "span" else frozenset()
             spaced, part = self._spaced(doc, part, form, line, context, cwd)
@@ -1345,7 +1368,7 @@ class PathResolver:
             return draft.set("skipped", "its first directory is not in the repository", checked=False)
         if cwd is None and cls != "shell-rel" and (skill := self.ctx.config.skill_dir(doc)) is not None:
             bases = list(dict.fromkeys([skill, *bases]))
-        # `*.py|pyi` may mean `*.py` or `*.pyi`, or alternatives of any other extent.
+        # Outside a command, `*.py|pyi` may mean `*.py` or `*.pyi`, or alternatives of any other extent.
         if "|" in path:
             return draft.set("not_checked", "a | may join alternatives, which the check does not read", checked=False)
         expansions = expand_braces(path)

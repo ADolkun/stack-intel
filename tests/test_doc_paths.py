@@ -928,3 +928,22 @@ def test_a_path_without_a_bar_keeps_its_verdict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str, status: dict[str, str]
 ) -> None:
     assert path_status(tmp_path, monkeypatch, markdown, {"backend/app.py": ""}) == status
+
+
+@pytest.mark.parametrize(
+    ("markdown", "status"),
+    [
+        ("```sh\ncat backend/app/gone.py|grep x\n```\n", {"backend/app/gone.py": "missing"}),
+        ("Run `cat backend/app/gone.py|grep x`.\n", {"backend/app/gone.py": "missing"}),
+        ("```sh\n./scripts/gone.sh|tee out.log\n```\n", {"./scripts/gone.sh": "missing"}),
+        ("```sh\nbackend/gone.sh||true\n```\n", {"backend/gone.sh": "missing"}),
+        ("```sh\ncat backend/app/a.py|grep x\n```\n", {"backend/app/a.py": "ok"}),
+        # Quoted, the bar is part of the word, as the shell reads it.
+        ("```sh\nls 'backend/app/*.py|pyi'\n```\n", {"backend/app/*.py|pyi": "not_checked"}),
+    ],
+)
+def test_a_bar_in_a_command_is_a_pipe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str, status: dict[str, str]
+) -> None:
+    files = {"backend/app/a.py": "", "scripts/build.sh": ""}
+    assert path_status(tmp_path, monkeypatch, markdown, files) == status

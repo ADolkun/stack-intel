@@ -6,15 +6,15 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
-One check can now fail where it passed before: an `[[docs.ignore]]` entry written for a path with a `|`, which is no longer a finding, is an `unused ignore entry` finding, to delete.
+A check can now fail where it passed before in two ways: an `[[docs.ignore]]` entry written for a path with a `|` outside a shell command, which is no longer a finding, is an `unused ignore entry` finding, to delete; and in a shell command a stale path joined to the word before it by a pipe (`echo x|backend/gone.sh`), which was not read as a path, is a `stale path` finding.
 
 ### Added
 
-- A `[[docs.rules]]` entry may turn every check off with `checks = []`, for verbatim archives, generated docs and vendored material; its `reason` is required as for any rule. The docs it matches have no references checked and are never an `orphaned doc`. Links from other docs into them still resolve the file and its anchors, their own links still make other docs reachable, a generated region in them is still compared, and an ignore entry for one of them is an `unused ignore entry` ([configuration](docs/configuration.md#docs)). Existing configs behave as before.
+- A `[[docs.rules]]` entry may turn every check off with `checks = []`, for verbatim archives, generated docs and vendored material; its `reason` is required as for any rule. The docs it matches have no references checked, no agent-file check (an `@import`, frontmatter) reports them, and they are never an `orphaned doc`. Links from other docs into them still resolve the file and its anchors, their own links still make other docs reachable, a generated region in them is still compared, and an ignore entry for one of them is an `unused ignore entry` ([configuration](docs/configuration.md#docs)). Existing configs behave as before.
 
 ### Fixed
 
-- A path that joins alternatives with `|` (`backend/**/*.py|pyi`, also `\|` in a table cell) is `not_checked` where it was `stale path ... (the pattern matches no file)`: which alternatives it means cannot be told ([docs check](docs/docs-check.md)).
+- A path that joins alternatives with `|` (`backend/**/*.py|pyi`, also `\|` in a table cell) is `not_checked` where it was a `stale path` finding (`the pattern matches no file` for a glob, `not found under the repository` or `does not exist` for a plain path): which alternatives it means cannot be told. In a shell command a `|` or `||` outside quotes is a pipe or an "or", so the word before it is checked as a path: `cat backend/app/a.py|grep x` is `ok` where it was a finding when `backend/app/a.py` exists ([docs check](docs/docs-check.md)).
 
 ## 0.3.0rc6 - 2026-12-10
 

@@ -217,6 +217,18 @@ def test_a_rule_with_no_checks_turns_off_even_the_links_of_an_agent_file(
     assert code == 1, err
 
 
+@pytest.mark.parametrize(("checks", "found"), [("[]", []), ('["links"]', ["vendor/x/CLAUDE.md:1"])])
+def test_a_rule_with_no_checks_turns_off_the_import_check_of_an_agent_file(
+    tmp_path: Path, checks: str, found: list[str]
+) -> None:
+    rule = f'\n[[docs.rules]]\npaths = ["vendor/**"]\nchecks = {checks}\nreason = "vendored"\n'
+    files = {"src/app.py": "x = 1\n", "vendor/x/CLAUDE.md": "@gone.md\n"}
+    code, out, err = run(repo(tmp_path, "[docs]" + rule, files))
+    assert [line.split(": ", 1)[0] for line in out] == found
+    assert "imports a file that does not exist" in "".join(out) or not found
+    assert code == (1 if found else 0), err
+
+
 # ── Skill-relative paths ─────────────────────────────────────────────────
 
 GUIDE = ".claude/skills/x/references/guide.md"
