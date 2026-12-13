@@ -181,6 +181,9 @@ class Case:
     class_members: tuple[str, ...] = ()
     class_body: tuple[str, ...] = ()
     ty_says: str | None = None
+    # Diagnostics ty reports off the probe line, besides the prelude's missing imports; any
+    # other means ty did not read the case as written.
+    ty_flags: tuple[str, ...] = ()
 
     @property
     def id(self) -> str:
@@ -288,6 +291,7 @@ CASES = [
         "undecided",
         class_members=("list",),
         class_body=("def list(self) -> None: ...",),
+        ty_flags=("invalid-type-form",),
         ty_says="yes",
     ),
     Case("class body, dotted", "Item.X", "int", "undecided", class_members=("Item",)),
@@ -494,6 +498,8 @@ def test_ty_agrees_with_every_decided_case(tmp_path: Path) -> None:
     reported = _ty_rejections(tmp_path, files)
     disagreements = []
     for name, (case, line) in probes.items():
+        elsewhere = {code for at, codes in reported.get(name, {}).items() if at != line for code in codes}
+        assert elsewhere <= {"import-not-found", *case.ty_flags}, (case.id, elsewhere)
         codes = reported.get(name, {}).get(line, [])
         assert set(codes) <= {"invalid-assignment"}, (case.id, codes)
         says = "no" if codes else "yes"
@@ -501,8 +507,6 @@ def test_ty_agrees_with_every_decided_case(tmp_path: Path) -> None:
         if says != expected:
             disagreements.append(case.id)
     assert not disagreements
-    decided = [case for case in CASES if case.expect != "undecided"]
-    assert all(case.ty_checked for case in decided)
 
 
 def test_a_name_from_two_star_imports_is_not_one_type(tmp_path: Path) -> None:
