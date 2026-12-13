@@ -697,6 +697,15 @@ def test_bytes_other_than_the_indexed_ones_give_no_shapes(tmp_path: Path) -> Non
     assert [p.step for p in problems] == ["read member shapes"]
 
 
+def test_an_edit_that_keeps_classes_and_names_gives_no_shapes_without_a_store(tmp_path: Path) -> None:
+    index = index_of(tmp_path, {"backend/pkg/mod.py": "class A:\n    def m(self, x): ...\n"})
+    problems: list[Problem] = []
+    (rec,) = class_records(index, problems)
+    (tmp_path / "backend/pkg/mod.py").write_text("class A:\n    def m(self, x: int): ...\n", encoding="utf-8")
+    assert index.class_shape(rec, problems) is None
+    assert [p.step for p in problems] == ["read member shapes"]
+
+
 def test_a_module_renamed_after_the_walk_still_gets_shapes(tmp_path: Path) -> None:
     index = index_of(tmp_path, {"tools/pkg/mod.py": "class A:\n    def m(self): ...\n"})
     problems: list[Problem] = []

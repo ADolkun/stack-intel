@@ -421,6 +421,13 @@ def _index_python_file(
     return _Indexed(by_name, None, content_hash, imports, found_words)
 
 
+def _stamp_of(path: Path) -> FileStamp | None:
+    try:
+        return FileStamp.from_stat(path.stat())
+    except OSError:
+        return None
+
+
 def _changed_while_read(rel: str) -> Problem:
     return diagnostic(
         "analysis_failed",
@@ -759,8 +766,8 @@ class SymbolIndex:
         per cached entry, from the fact store when its bytes are there.
 
         None, with a problem, when the file cannot be read or parsed, or changed since it was indexed: its
-        bytes are not the ones indexed (when the index took their digest), or its classes no longer start,
-        end or hold the member names its ``ClassRec`` rows say.
+        stamp moved, its bytes are not the ones indexed (when the index took their digest), or its classes
+        no longer start, end or hold the member names its ``ClassRec`` rows say.
         """
         with self._lock:
             path = self.repo_root / rec.file
@@ -772,6 +779,11 @@ class SymbolIndex:
             if entry.shapes is None:
                 shapes = self._read_shapes(path, rec.file, entry.digest, problems)
                 if shapes is None:
+                    return None
+                # Taken after the read: an edit before or during it moves the stamp, which the
+                # index trusts as it does, also where no digest was taken.
+                if _stamp_of(path) != entry.stamp:
+                    problems.append(_changed_while_read(rec.file))
                     return None
                 classes = self._class_records(source, entry)
                 held = sorted((s.qualname, s.line, s.end_line, sorted(s.members)) for s in shapes.classes)
