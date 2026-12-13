@@ -6,7 +6,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
-A check can now fail where it passed before in two ways: an `[[docs.ignore]]` entry written for a path with a `|` outside a shell command, which is no longer a finding, is an `unused ignore entry` finding, to delete; and in a shell command a stale path joined to the word before it by a pipe (`echo x|backend/gone.sh`), which was not read as a path, is a `stale path` finding.
+A check can now fail where it passed before in two ways: an `[[docs.ignore]]` entry written for a path with a `|` outside a shell command, which is no longer a finding, is an `unused ignore entry` finding, to delete; and in such a command a stale path joined to the word before it by a pipe (`echo x|backend/gone.sh`), which was not read as a path, is a `stale path` finding.
 
 ### Added
 
@@ -14,7 +14,7 @@ A check can now fail where it passed before in two ways: an `[[docs.ignore]]` en
 
 ### Fixed
 
-- A path that joins alternatives with `|` (`backend/**/*.py|pyi`, also `\|` in a table cell) is `not_checked` where it was a `stale path` finding (`the pattern matches no file` for a glob, `not found under the repository` or `does not exist` for a plain path): which alternatives it means cannot be told. In a shell command a `|` or `||` outside quotes is a pipe or an "or", so the word before it is checked as a path: `cat backend/app/a.py|grep x` is `ok` where it was a finding when `backend/app/a.py` exists ([docs check](docs/docs-check.md)).
+- A path that joins alternatives with `|` (`backend/**/*.py|pyi`, also `\|` in a table cell) is `not_checked` where it was a `stale path` finding (`the pattern matches no file` for a glob, `not found under the repository` or `does not exist` for a plain path): which alternatives it means cannot be told. On a command line of a shell fence, and in a code span that runs a script, target, task or recipe, a `|` or `||` outside quotes is a pipe or an "or", so the words around it are checked as paths: `cat backend/app/a.py|grep x` in a fence is `ok` where it was a finding when `backend/app/a.py` exists ([docs check](docs/docs-check.md)).
 
 ## 0.3.0rc6 - 2026-12-10
 

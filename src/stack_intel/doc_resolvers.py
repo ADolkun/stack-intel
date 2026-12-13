@@ -62,6 +62,7 @@ from stack_intel.doc_commands import (
     CommandMention,
     cargo_mentions,
     command_directories,
+    command_mentions,
     name_words,
 )
 from stack_intel.doc_context import other_repository, relatively_imported, removal_cue, span_doubt
@@ -1053,7 +1054,10 @@ class PathResolver:
             else:
                 doubt = span_doubt(span.text, span.lead, span.trail, span.sentence)
         out: list[Draft] = []
-        shell = form == "command" or (form == "fence" and command)
+        # A `|` is a pipe only where the text is surely a command: elsewhere `*.py|pyi` may join alternatives.
+        shell = (form == "fence" and command) or (
+            form == "command" and any(m.prose_span is None for m in command_mentions(text, span=True))
+        )
         for part, cwd in self._parts(text, form):
             if shell:
                 part = _unpiped(part)
@@ -1368,7 +1372,7 @@ class PathResolver:
             return draft.set("skipped", "its first directory is not in the repository", checked=False)
         if cwd is None and cls != "shell-rel" and (skill := self.ctx.config.skill_dir(doc)) is not None:
             bases = list(dict.fromkeys([skill, *bases]))
-        # Outside a command, `*.py|pyi` may mean `*.py` or `*.pyi`, or alternatives of any other extent.
+        # `*.py|pyi` may mean `*.py` or `*.pyi`, or alternatives of any other extent.
         if "|" in path:
             return draft.set("not_checked", "a | may join alternatives, which the check does not read", checked=False)
         expansions = expand_braces(path)

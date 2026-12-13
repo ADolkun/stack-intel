@@ -931,10 +931,25 @@ def test_a_path_without_a_bar_keeps_its_verdict(
 
 
 @pytest.mark.parametrize(
+    "markdown",
+    [
+        "Ruff `checks backend/**/*.py|pyi files`.\n",
+        "Run `cat backend/app/*.py|pyi` on them.\n",
+        "```yaml\nfiles: backend/**/*.py|pyi\n```\n",
+    ],
+)
+def test_a_bar_outside_a_known_command_is_not_a_pipe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str
+) -> None:
+    found = path_status(tmp_path, monkeypatch, markdown, {"backend/app/a.pyi": ""})
+    assert set(found.values()) <= {"not_checked"}
+
+
+@pytest.mark.parametrize(
     ("markdown", "status"),
     [
         ("```sh\ncat backend/app/gone.py|grep x\n```\n", {"backend/app/gone.py": "missing"}),
-        ("Run `cat backend/app/gone.py|grep x`.\n", {"backend/app/gone.py": "missing"}),
+        ("Run `npm run lint|grep backend/app/gone.py`.\n", {"backend/app/gone.py": "missing"}),
         ("```sh\n./scripts/gone.sh|tee out.log\n```\n", {"./scripts/gone.sh": "missing"}),
         ("```sh\nbackend/gone.sh||true\n```\n", {"backend/gone.sh": "missing"}),
         ("```sh\ncat backend/app/a.py|grep x\n```\n", {"backend/app/a.py": "ok"}),
