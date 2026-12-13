@@ -895,3 +895,36 @@ def test_a_block_titled_with_a_file_reads_the_deleted_paths_history(
     report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
     commands = [(ref.text, ref.status) for ref in report.docs["docs/a.md"].references if ref.kind == "command"]
     assert commands == [("npm run setp", status)]
+
+
+# ── Alternatives joined with | ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("markdown", "text"),
+    [
+        ("Ruff checks `backend/**/*.py|pyi` files.\n", "backend/**/*.py|pyi"),
+        ("Edit `backend/app.py|pyi`.\n", "backend/app.py|pyi"),
+        ("| Files | Tool |\n|---|---|\n| `backend/**/*.py\\|pyi` | ruff |\n", "backend/**/*.py|pyi"),
+        # Outside a table the backslash stays in the span, which still reads as the table's escape.
+        ("Ruff checks `backend/**/*.py\\|pyi` files.\n", "backend/**/*.py\\|pyi"),
+    ],
+)
+def test_a_path_with_alternatives_joined_by_a_bar_is_not_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str, text: str
+) -> None:
+    assert path_status(tmp_path, monkeypatch, markdown, {"backend/app.py": ""}) == {text: "not_checked"}
+
+
+@pytest.mark.parametrize(
+    ("markdown", "status"),
+    [
+        ("Ruff checks `backend/**/*.pyi` files.\n", {"backend/**/*.pyi": "missing"}),
+        ("Edit `backend/{app,gone}.py`.\n", {"backend/{app,gone}.py": "missing"}),
+        ("Ruff checks `backend/**/*.{py,pyi}` files.\n", {"backend/**/*.{py,pyi}": "ok"}),
+    ],
+)
+def test_a_path_without_a_bar_keeps_its_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str, status: dict[str, str]
+) -> None:
+    assert path_status(tmp_path, monkeypatch, markdown, {"backend/app.py": ""}) == status

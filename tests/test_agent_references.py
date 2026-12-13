@@ -204,11 +204,17 @@ def test_a_docs_table_with_other_keys_still_needs_a_scope(tmp_path: Path, table:
     assert message in err
 
 
-def test_a_rule_with_no_checks_is_still_invalid(tmp_path: Path) -> None:
-    rule = '\n[[docs.rules]]\npaths = ["vendor/**"]\nchecks = []\nreason = "vendored"\n'
-    code, _, err = run(repo(tmp_path, "[docs]" + rule, TUNED_FILES))
-    assert code == 2
-    assert "'checks' in [[docs.rules]] #1 must be a non-empty list" in err
+@pytest.mark.parametrize(
+    ("checks", "found"), [("[]", ["AGENTS.md:1"]), ('["links"]', ["AGENTS.md:1", "vendor/lib/AGENTS.md:1"])]
+)
+def test_a_rule_with_no_checks_turns_off_even_the_links_of_an_agent_file(
+    tmp_path: Path, checks: str, found: list[str]
+) -> None:
+    rule = f'\n[[docs.rules]]\npaths = ["vendor/**"]\nchecks = {checks}\nreason = "vendored"\n'
+    files = {**TUNED_FILES, "vendor/lib/AGENTS.md": STALE.rstrip() + " See [x](gone.md).\n"}
+    code, out, err = run(repo(tmp_path, "[docs]" + rule, files))
+    assert [line.split(": ", 1)[0] for line in out] == found
+    assert code == 1, err
 
 
 # ── Skill-relative paths ─────────────────────────────────────────────────

@@ -254,11 +254,13 @@ class DocRefsConfig:
         return rule.checks if rule is not None else DOC_CHECKS
 
     def in_orphan_scope(self, rel: str) -> bool:
+        """Whether an unreachable ``rel`` is an orphan: not for a doc whose rule turns every check off."""
         reachability = self.reachability
         return (
             reachability is not None
             and matches_any(rel, reachability.include)
             and not matches_any(rel, reachability.exclude)
+            and bool(self.checks_for(rel))
         )
 
     def is_config_file(self, rel: str) -> bool:

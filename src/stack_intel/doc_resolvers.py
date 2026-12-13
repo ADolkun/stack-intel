@@ -1345,6 +1345,9 @@ class PathResolver:
             return draft.set("skipped", "its first directory is not in the repository", checked=False)
         if cwd is None and cls != "shell-rel" and (skill := self.ctx.config.skill_dir(doc)) is not None:
             bases = list(dict.fromkeys([skill, *bases]))
+        # `*.py|pyi` may mean `*.py` or `*.pyi`, or alternatives of any other extent.
+        if "|" in path:
+            return draft.set("not_checked", "a | may join alternatives, which the check does not read", checked=False)
         expansions = expand_braces(path)
         if expansions is None:
             return draft.set("skipped", "a brace pattern with too many alternatives", checked=False)

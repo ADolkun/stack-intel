@@ -263,6 +263,19 @@ def test_missing_required_keys_are_named() -> None:
             "invalid value for 'checks' in [[docs.rules]] #1: 'spelling' is not one of links, paths, routes, symbols, commands",
         ),
         (
+            MINIMAL_CONFIG + '\n[docs]\nscope = ["a.md"]\n[[docs.rules]]\npaths = ["a.md"]\nreason = "r"\n',
+            "missing required key 'checks' in [[docs.rules]] #1",
+        ),
+        (
+            MINIMAL_CONFIG + '\n[docs]\nscope = ["a.md"]\n[[docs.rules]]\npaths = ["a.md"]\nchecks = []\n',
+            "missing required key 'reason' in [[docs.rules]] #1",
+        ),
+        (
+            MINIMAL_CONFIG
+            + '\n[docs]\nscope = ["a.md"]\n[[docs.rules]]\npaths = ["a.md"]\nchecks = []\nreason = " "\n',
+            "'reason' in [[docs.rules]] #1 must be a non-empty string",
+        ),
+        (
             MINIMAL_CONFIG
             + '\n[docs]\nscope = ["a.md"]\n[[docs.ignore]]\nfile = "a.md"\nkind = "word"\ntext = "t"\nreason = "r"\n',
             "invalid value for 'kind' in [[docs.ignore]] #1: 'word' is not one of link, path, route, symbol",
@@ -643,6 +656,13 @@ def test_the_commands_check_and_kind_are_accepted() -> None:
     docs = config.parse_config(text, "cfg.toml", Path("/repo/cfg.toml")).docs
     assert docs is not None
     assert (docs.rules[0].checks, docs.ignore[0].kind) == (("commands",), "command")
+
+
+def test_a_rule_may_turn_every_check_off() -> None:
+    text = MINIMAL_CONFIG + '\n[docs]\nscope = ["a.md"]\n[[docs.rules]]\npaths = ["a.md"]\nchecks = []\nreason = "r"\n'
+    docs = config.parse_config(text, "cfg.toml", Path("/repo/cfg.toml")).docs
+    assert docs is not None
+    assert docs.rules[0].checks == ()
 
 
 # ── [agents] ─────────────────────────────────────────────────────────────

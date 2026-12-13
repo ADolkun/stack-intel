@@ -3093,6 +3093,61 @@ def test_orphans_and_reachability(tmp_path: Path) -> None:
     ]
 
 
+ARCHIVE_DOCS = {
+    "docs/README.md": "[a](a.md)\n",
+    "docs/a.md": "[kept](archive/old.md#kept) [gone](archive/old.md#gone) [lost](archive/lost.md)\n",
+    "docs/archive/old.md": "# Kept\n\n[x](missing.md) `backend/gone.py` `GET /gone` [next](../next.md)\n",
+    "docs/archive/lone.md": "# Lone\n",
+    "docs/archive/region.md": "<!-- stack-intel:begin agents -->\n",
+    "docs/next.md": "# Next\n",
+}
+ARCHIVE_IGNORE = {"file": "docs/archive/old.md", "kind": "path", "text": "backend/gone.py", "reason": "r"}
+
+
+def test_a_rule_without_checks_turns_every_check_off_for_its_docs(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    cfg = disk_config(
+        root,
+        rules=[{"paths": ["docs/archive/**"], "checks": [], "reason": "verbatim archive"}],
+        ignore=[ARCHIVE_IGNORE],
+    )
+    report = build(tmp_path, ARCHIVE_DOCS, cfg=cfg)
+    old = report.docs["docs/archive/old.md"]
+    assert (old.checks, old.rule_reason, old.references) == ((), "verbatim archive", ())
+    # Links into an unchecked doc still resolve its file and its anchors.
+    assert sorted((r.text, r.status) for r in refs(report, kind="link")) == [
+        ("archive/lost.md", "missing"),
+        ("archive/old.md#gone", "anchor_missing"),
+        ("archive/old.md#kept", "ok"),
+    ]
+    # Generated-region markers are an opt-in of their own and stay checked.
+    assert [r.kind for r in report.docs["docs/archive/region.md"].references] == ["region"]
+    assert "docs/archive/lone.md" not in report.orphans
+    # Its links still lead a reader on.
+    assert "docs/next.md" in report.reachable
+    assert sorted((f.file, f.kind, f.status, f.text) for f in ref_findings(report)) == [
+        (CONFIG_REL, "ignore", "unused", "backend/gone.py"),
+        ("docs/a.md", "link", "anchor_missing", "archive/old.md#gone"),
+        ("docs/a.md", "link", "missing", "archive/lost.md"),
+        ("docs/archive/region.md", "region", "invalid_region", "marker"),
+    ]
+
+
+def test_a_doc_no_rule_turns_off_keeps_its_checks_and_orphan_check(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    cfg = disk_config(
+        root,
+        rules=[{"paths": ["docs/archive/**"], "checks": ["links"], "reason": "links only"}],
+        ignore=[ARCHIVE_IGNORE],
+    )
+    report = build(tmp_path, ARCHIVE_DOCS, cfg=cfg)
+    assert sorted((r.text, r.status) for r in report.docs["docs/archive/old.md"].references) == [
+        ("../next.md", "ok"),
+        ("missing.md", "missing"),
+    ]
+    assert "docs/archive/lone.md" in report.orphans
+
+
 def test_missing_reachability_root_orphans_every_doc(tmp_path: Path) -> None:
     cfg = doc_config(reachability={"root": "docs/GONE.md", "include": ["docs/**/*.md"], "exclude": []})
     report = build(tmp_path, {"docs/README.md": "[b](b.md)\n"}, cfg=cfg)

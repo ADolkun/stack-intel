@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+One check can now fail where it passed before: an `[[docs.ignore]]` entry written for a path with a `|`, which is no longer a finding, is an `unused ignore entry` finding, to delete.
+
+### Added
+
+- A `[[docs.rules]]` entry may turn every check off with `checks = []`, for verbatim archives, generated docs and vendored material; its `reason` is required as for any rule. The docs it matches have no references checked and are never an `orphaned doc`. Links from other docs into them still resolve the file and its anchors, their own links still make other docs reachable, a generated region in them is still compared, and an ignore entry for one of them is an `unused ignore entry` ([configuration](docs/configuration.md#docs)). Existing configs behave as before.
+
+### Fixed
+
+- A path that joins alternatives with `|` (`backend/**/*.py|pyi`, also `\|` in a table cell) is `not_checked` where it was `stale path ... (the pattern matches no file)`: which alternatives it means cannot be told ([docs check](docs/docs-check.md)).
+
 ## 0.3.0rc6 - 2026-12-10
 
 `stack-intel init` sets a repository up in one command: it detects the backend, the frontend and its API clients, and the docs; writes the config, the routing block and agent cards, the MCP entry, the Claude Code hooks, lefthook's git hooks and a GitHub workflow; and runs the first `doc-check`. Every line it writes runs the release that wrote it with its locked dependencies, through the new `locked` extra. A warm `doc-check` is back near its 0.3.0rc4 time, and the edit hooks parse a changed Python file once a side. A check or command can now fail where it passed before in these ways:
