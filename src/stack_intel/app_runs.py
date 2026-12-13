@@ -4,13 +4,15 @@ A reference is a server command (``uvicorn``, ``gunicorn``, ``hypercorn``, ``gra
 ``fastapi run|dev`` command, a ``uvicorn.run(...)``, ``uvicorn.Config(...)`` or hypercorn ``serve(...)`` call,
 or a ``pyproject.toml`` entry. Commands are parsed where they run: Dockerfile ``RUN`` instructions and the
 ``ENTRYPOINT`` and ``CMD`` of each stage taken together, Procfile process lines, compose ``command`` and
-``entrypoint``, Makefile and justfile recipe lines, shell scripts, and ``package.json`` scripts.
+``entrypoint``, Makefile and justfile recipe lines, shell scripts, ``package.json`` scripts, and the poe, pdm
+and hatch tasks of a ``pyproject.toml`` that run a command line.
 
 Each parsed reference keeps the repository directory its spec is resolved from: the file's own, moved by a
 ``cd`` (``cd "$(dirname "$0")"`` included), a ``--app-dir`` or ``--chdir`` option, or the directory a
 Dockerfile ``WORKDIR`` holds by its ``COPY`` instructions (a compose service's through its build). When that
-directory cannot be told (a ``cd`` to a variable, ``PYTHONPATH``, a compose ``working_dir``, a ``WORKDIR`` no
-``COPY`` places, a shell script that does not move to its own directory) or the command names no app
+directory cannot be told (a ``cd`` to a variable or one that may not run, ``PYTHONPATH``, a compose
+``working_dir``, a task's own directory or environment, a ``WORKDIR`` no ``COPY`` places, a shell script that
+does not move to its own directory) or the command names no app
 (``gunicorn -c conf.py``), the reference is still kept, with ``anchor`` None or an empty ``spec``.
 
 Every other tracked text file that is not prose is scanned for a server command line by line (``mention``):
@@ -53,6 +55,8 @@ _SERVERS = frozenset({"uvicorn", "gunicorn", "hypercorn", "granian", "daphne"})
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ash"})
 _DIR_OPTIONS = frozenset({"--app-dir", "--chdir"})
 _SEPARATORS = frozenset({"&&", "||", ";", "|", "&", "(", ")"})
+_PUNCTUATION = re.compile(r"[();<>|&]+")
+_OPERATOR = re.compile(r"&&|\|\||;;|&>>?|[<>]+&?|[();|&]")
 _SPEC = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_]\w*")
 _ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)=(.*)", re.DOTALL)
 _SERVER_WORD = r"(?:uvicorn|gunicorn|hypercorn|granian|daphne)"
@@ -101,7 +105,10 @@ _COMPOSE = re.compile(r"(?:docker-)?compose(?:[.-][\w.-]+)?\.ya?ml")
 # directory of the script itself, written as _HERE before the line is split into words.
 _HERE = "@script-dir@"
 _SCRIPT_DIR = re.compile(r'\$\(\s*dirname\s+(?:--\s+)?"?\$(?:0|\{?BASH_SOURCE(?:\[0\])?\}?)"?\s*\)')
-_CD_HERE = re.compile(r'\$\(\s*cd\s+(?:--\s+)?"?' + re.escape(_HERE) + r'"?[^)]*&&\s*pwd(?:\s+-P)?\s*\)')
+# ``$(cd "<script dir>/.." && pwd)``: the script's directory and the path after it, quoted either way.
+_CD_HERE = re.compile(
+    r'\$\(\s*cd\s+(?:--\s+)?"?(' + re.escape(_HERE) + r')"?((?:/[^"\s)&;|]*)?)"?\s*&&\s*pwd(?:\s+-P)?\s*\)'
+)
 
 type Reader = Callable[[str, "_Repo", str], Iterator["RunRef"]]
 
@@ -138,46 +145,234 @@ def _tokens(command: str) -> list[str]:
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     try:
-        return list(lexer)
+        tokens = list(lexer)
     except ValueError:
         return command.split()
+    # shlex joins a run of punctuation into one token (`);`, `)&&`); a separator is each operator in it.
+    return [
+        part for token in tokens for part in (_OPERATOR.findall(token) if _PUNCTUATION.fullmatch(token) else [token])
+    ]
+
+
+@dataclass
+class _List:
+    """The and-or list being read (commands joined by ``&&`` and ``||``) and the pipeline in it."""
+
+    start: str | None  # the directory it started in
+    pipe_start: str | None
+    ran: bool = False  # a command that may fail ran in it
+    unsure: bool = False  # a cd in it holds only for the commands chained after it by &&
+    piped: bool = False
 
 
 class _Shell:
-    """The directory a sequence of shell commands is in, as far as it can be told."""
+    """The directory a sequence of shell commands is in, as far as it can be told.
+
+    A ``cd`` holds for the commands after it when it surely ran: first in its list, or after another ``cd``.
+    After a command that may fail (``a && cd x``) it holds only for the commands chained after it by ``&&``.
+    One in a subshell (``( )``, a list run in the background with ``&``, a stage of a pipeline) ends with it.
+    The directory is unknown after a ``cd`` that may not run (after ``||``), that may fail into an ``||``
+    branch that does not exit, inside an ``if``, ``case``, loop or ``{ }`` body or behind a keyword
+    (``! cd x``), and after ``pushd``, ``popd``, ``builtin cd``, a bare ``cd`` or one with options. Heredoc
+    bodies are skipped. A command in a function body runs where the function is called, so it has no
+    directory, and a call of a function that may change directory leaves it unknown, as do ``eval`` and a
+    ``source`` or ``.`` of anything but a virtualenv's ``bin/activate``. Not modelled: aliases, and a ``case``
+    pattern written over several lines."""
 
     def __init__(self, anchor: str | None, file: str) -> None:
         self.anchor = anchor
         self.file = file
-        self.script_dirs: set[str] = set()
+        self.script_dirs: dict[str, str] = {}
+        self.functions: dict[str, bool] = {}  # each function defined, and whether it may change directory
+        self.function: tuple[str, int] | None = None  # the function whose body is open, and its body depth
+        self.defining: str | None = None  # a function whose header was read and whose body comes next
+        self.subshells: list[tuple[str | None, _List]] = []
+        self.list = _List(anchor, anchor)
+        self.bodies = 0  # the if, loop, case and { } bodies open
+        self.cases = 0
+        self.heredoc: str | None = None
 
     def refs(self, command: str, where: str) -> Iterator[RunRef]:
+        if self.heredoc is not None:
+            if command.strip() == self.heredoc:
+                self.heredoc = None
+            return
         command = _SCRIPT_DIR.sub(_HERE, command)
-        command = _CD_HERE.sub(_HERE, command)
-        segment: list[str] = []
-        for token in [*_tokens(command), ";"]:
-            if token not in _SEPARATORS:
-                segment.append(token)
-                continue
-            if segment:
-                yield from self._segment(segment, where)
-            segment = []
-
-    def _segment(self, words: list[str], where: str) -> Iterator[RunRef]:
-        if len(words) == 1 and (assigned := _ASSIGNMENT.fullmatch(words[0])):
-            if assigned[2] == _HERE:
-                self.script_dirs.add(assigned[1])
-            return
-        if words[0] == "cd":
-            target = words[1] if len(words) > 1 else ""
-            for name in self.script_dirs:
-                target = re.sub(rf"^\$(?:{name}\b|\{{{name}\}})", _HERE, target)
-            if target == _HERE or target.startswith(f"{_HERE}/"):
-                self.anchor = _join(posixpath.dirname(self.file), target.replace(_HERE, ".", 1))
+        command = _CD_HERE.sub(r"\1\2", command)
+        tokens = _tokens(command)
+        heredoc = next((i for i, token in enumerate(tokens[:-1]) if token in ("<<", "<<-")), None)
+        if heredoc is not None:
+            self.heredoc = tokens[heredoc + 1].lstrip("-")
+            tokens = tokens[:heredoc] + tokens[heredoc + 2 :]
+        items: list[list[str] | str] = []
+        for token in tokens:
+            if token in _SEPARATORS or token == ";;":
+                items.append(token)
+            elif items and isinstance(items[-1], list):
+                items[-1].append(token)
             else:
-                self.anchor = _join(self.anchor, target.removesuffix("/") or ".")
+                items.append([token])
+        skip = 0
+        for index, item in enumerate(items):
+            if skip:
+                skip -= 1
+                continue
+            before = _operator(items, index - 1)
+            if (
+                isinstance(item, list)
+                and items[index + 1 : index + 3] == ["(", ")"]
+                and not item[-1].endswith("=")
+                and (len(item) == 1 or (len(item) == 2 and item[0] == "function"))
+            ):
+                self.defining, skip = item[-1], 2
+                continue
+            if self.defining is not None and item == "(":
+                self._unknown_body()
+            if isinstance(item, list):
+                after = _operator(items, index + 1)
+                yield from self._command(item, where, before, after, items[index + 2 :])
+            elif self.cases:
+                if item in (";", ";;", "&"):
+                    self._end_list(background=item == "&")
+            elif item == "(":
+                self._begin(before)
+                self.subshells.append((self.anchor, self.list))
+                self.list = _List(self.anchor, self.anchor)
+            elif item == ")":
+                if self.subshells:
+                    self.anchor, self.list = self.subshells.pop()
+                    self.list.ran = True
+            elif item == "|":
+                self.list.piped = True
+                self.anchor = self.list.pipe_start
+            elif item in ("&&", "||"):
+                self._end_pipeline()
+            else:
+                self._end_list(background=item == "&")
+        self._end_list(background=False)
+
+    def _unknown_body(self) -> None:
+        """A function body that is not a ``{ }`` group: what it runs cannot be placed."""
+        self.anchor = None
+        self.defining = None
+
+    def _begin(self, before: str | None) -> None:
+        if before != "|":
+            self.list.pipe_start = self.anchor
+
+    def _end_pipeline(self) -> None:
+        if self.list.piped:
+            self.anchor = self.list.pipe_start
+            self.list.piped = False
+
+    def _end_list(self, *, background: bool) -> None:
+        self._end_pipeline()
+        if background:
+            self.anchor = self.list.start
+        elif self.list.unsure:
+            self.anchor = None
+        self.list = _List(self.anchor, self.anchor)
+
+    def _command(
+        self, words: list[str], where: str, before: str | None, after: str | None, rest: Sequence[list[str] | str]
+    ) -> Iterator[RunRef]:
+        self._begin(before)
+        if self.defining is not None and words[:1] != ["{"]:
+            self._unknown_body()
+        keyword = False
+        while words and words[0] in _KEYWORDS:
+            word, words = words[0], words[1:]
+            keyword = keyword or word in ("!", "time")
+            if word == "function" and words:
+                self.defining, words = words[0], words[1:]
+                continue
+            if word in ("if", "while", "until", "{", "for", "select", "case"):
+                self.bodies += 1
+                if word == "{" and self.defining is not None:
+                    self.functions[self.defining] = False
+                    self.function, self.defining = (self.defining, self.bodies), None
+            elif word in ("fi", "done", "}", "esac"):
+                self.bodies = max(self.bodies - 1, 0)
+                if self.function is not None and self.bodies < self.function[1]:
+                    self.function = None
+            if word == "case":
+                self.cases += 1
+            elif word == "esac":
+                self.cases = max(self.cases - 1, 0)
+            if word in ("for", "select", "case"):
+                return  # the words up to ``do`` or ``in`` name a variable and values, not a command
+        if not words:
             return
-        yield from segment_refs(words, self.anchor, where, self.file)
+        if len(words) == 1 and (assigned := _ASSIGNMENT.fullmatch(words[0])):
+            if assigned[2] == _HERE or assigned[2].startswith(f"{_HERE}/"):
+                self.script_dirs[assigned[1]] = assigned[2]
+            return
+        moves = _moves(words) or self.functions.get(words[0], False)
+        if self.function is not None:
+            if moves:
+                self.functions[self.function[0]] = True
+            else:
+                yield from (replace(ref, anchor=None) for ref in segment_refs(words, None, where, self.file))
+            return
+        if moves and words[0] != "cd":
+            self.anchor = None
+            return
+        if words[0] != "cd":
+            yield from segment_refs(words, self.anchor, where, self.file)
+            self.list.ran = True
+            return
+        plain = len(words) == 2 and not words[1].startswith("-")
+        if not plain or keyword or self.bodies or before == "||" or (after == "||" and not _exits(rest)):
+            self.anchor = None
+            return
+        target = words[1]
+        for name, value in self.script_dirs.items():
+            if found := re.match(rf"\$(?:{name}\b|\{{{name}\}})", target):
+                target = value + target[found.end() :]
+        if target == _HERE or target.startswith(f"{_HERE}/"):
+            moved = _join(posixpath.dirname(self.file), target.replace(_HERE, ".", 1))
+        else:
+            moved = _join(self.anchor, target.removesuffix("/") or ".")
+        if before == "&&" and self.list.ran:
+            self.list.unsure = True
+        self.anchor = moved
+
+
+def _moves(words: Sequence[str]) -> bool:
+    """Whether a simple command may change the shell's directory: ``cd``, ``pushd``, ``popd``, ``builtin cd``,
+    ``eval``, or a ``source`` or ``.`` of anything but a virtualenv's ``bin/activate``."""
+    head = words[0] if words else ""
+    if head in ("cd", "pushd", "popd", "eval") or (head in ("builtin", "command") and words[1:2] == ["cd"]):
+        return True
+    activate = len(words) > 1 and posixpath.basename(words[1]) == "activate" and words[1].endswith("bin/activate")
+    return head in ("source", ".") and not activate
+
+
+_KEYWORDS = frozenset(
+    {"if", "then", "elif", "else", "fi", "while", "until", "for", "select", "do", "done", "case", "esac"}
+    | {"function"}
+    | {"{", "}", "!", "time"}
+)
+
+
+def _operator(items: Sequence[list[str] | str], index: int) -> str | None:
+    item = items[index] if 0 <= index < len(items) else None
+    return item if isinstance(item, str) else None
+
+
+def _exits(items: Sequence[list[str] | str]) -> bool:
+    """Whether the command that starts ``items`` ends the script: ``exit`` or ``return``, alone or in a
+    ``{ ...; }`` group."""
+    first = items[0] if items and isinstance(items[0], list) else []
+    if first[:1] != ["{"]:
+        return first[:1] in (["exit"], ["return"])
+    group: list[list[str]] = [first[1:]]
+    for item in items[1:]:
+        if group[-1][-1:] == ["}"]:
+            break
+        if isinstance(item, list):
+            group.append(item)
+    return group[-1][-1:] == ["}"] and any(words[:1] in (["exit"], ["return"]) for words in group)
 
 
 def command_refs(command: str, anchor: str | None, where: str, file: str) -> Iterator[RunRef]:
@@ -196,6 +391,8 @@ def segment_refs(words: Sequence[str], anchor: str | None, where: str, file: str
     at = next((index for index, name in enumerate(names) if name in _SERVERS or name == "fastapi"), None)
     if at is not None and _NOT_RUN_BEFORE.search(" ".join(words[:at])):
         return  # installs the server, does not run it
+    if at is not None and not _keeps_directory(words[:at]):
+        anchor = None
     if names and names[0] in _SHELLS and "-c" in words[1:]:
         at = words.index("-c")
         if at + 1 < len(words):
@@ -230,6 +427,76 @@ def segment_refs(words: Sequence[str], anchor: str | None, where: str, file: str
         for word in paths:
             path = _join(anchor, word) if word.endswith(".py") else None
             yield RunRef(where, file, None if path is None else "", path or "", attribute, path=True)
+
+
+def _options(flags: str, valued: str) -> dict[str, int]:
+    return {**dict.fromkeys(flags.split(), 0), **dict.fromkeys(valued.split(), 1)}
+
+
+# The options of each runner's ``run`` that keep the caller's directory, import path and environment, with
+# the number of values each takes (from ``uv run --help`` of uv 0.13, the poetry 2 and pdm 2 CLI references).
+# Any other option (uv's --directory, --project, --env-file; poetry's -C and -P; pdm's -p, -g, --env,
+# --env-file, --working-dir) may move one of them, and so does an option before ``run``. pipenv's are not
+# listed, so ``pipenv run`` keeps the directory only without options.
+_RUNNERS: dict[str, dict[str, int]] = {
+    "uv": _options(
+        "--frozen --locked --no-sync --isolated --active --exact --no-dev --only-dev --all-extras --all-groups "
+        "--no-default-groups --no-editable --no-env-file -m --module --no-project --all-packages --offline "
+        "-n --no-cache --refresh --reinstall --upgrade -U --compile-bytecode --no-sources --no-index --no-build "
+        "--no-binary --no-build-isolation --managed-python --no-managed-python --no-python-downloads "
+        "-q --quiet -qq -v --verbose -vv --no-progress --no-config",
+        "--extra --no-extra --group --no-group --only-group -w --with --with-editable --with-requirements "
+        "--package -p --python --index --default-index -i --index-url --extra-index-url -f --find-links "
+        "--index-strategy --keyring-provider --resolution --prerelease --exclude-newer --cache-dir --color "
+        "--python-platform -P --upgrade-package --reinstall-package --refresh-package --link-mode",
+    ),
+    "poetry": _options(
+        "-q --quiet -v -vv -vvv --verbose --ansi --no-ansi -n --no-interaction --no-plugins --no-cache", ""
+    ),
+    "pdm": _options("-q --quiet -v -vv --verbose -s --site-packages", "-k --skip --venv"),
+    "pipenv": {},
+}
+# The runners whose docs say a ``--`` ends their options before the command (uv's ``uv run --python 3.12 --
+# python``); poetry documents it only for ``config`` and pdm not at all, so for them it is an unknown option.
+_ENDS_OPTIONS = frozenset({"uv"})
+_PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?")
+
+
+def _keeps_directory(prefix: Sequence[str]) -> bool:
+    """Whether the words before a server word only wrap it in commands known to keep the directory and import
+    path it runs from: ``uv run``, ``poetry run``, ``pdm run`` and ``pipenv run`` without an option that moves
+    either, ``env`` with only assignments (no ``PYTHONPATH``) and ``-i``, ``nohup``, ``exec``, ``time`` and
+    ``python -m``. Any other wrapper (``docker run``, ``env -C``, a runner's option before ``run``) is not."""
+    words = list(prefix)
+    at = 0
+    while at < len(words):
+        name = posixpath.basename(words[at])
+        if name in ("nohup", "exec"):
+            at += 1
+        elif name == "time":
+            at += 2 if words[at + 1 : at + 2] == ["-p"] else 1
+        elif name == "env":
+            at += 1
+            while at < len(words) and (words[at] in ("-i", "--ignore-environment") or _ASSIGNMENT.fullmatch(words[at])):
+                if words[at].startswith("PYTHONPATH="):
+                    return False
+                at += 1
+        elif _PYTHON.fullmatch(name):
+            return words[at + 1 :] == ["-m"]
+        elif name in _RUNNERS and words[at + 1 : at + 2] == ["run"]:
+            at += 2
+            while at < len(words) and words[at].startswith("-"):
+                if words[at] == "--" and name in _ENDS_OPTIONS:
+                    at += 1
+                    break
+                option, equals, _ = words[at].partition("=")
+                values = _RUNNERS[name].get(option)
+                if values is None or (equals and not values):
+                    return False
+                at += 1 + (values if not equals else 0)
+        else:
+            return False
+    return True
 
 
 # ── Readers, one per file kind ───────────────────────────────────────────
@@ -549,6 +816,221 @@ def _pyproject(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
             yield RunRef(f"{rel} {where}", rel, anchor, module, attribute, kind=kind)
         elif kind == "project" and value is not None:
             yield RunRef(f"{rel} {where}", rel, None, "", "", kind=kind)
+    if isinstance(tool, dict):
+        tasks = (*_poe_tasks(tool, repo, rel), *_pdm_scripts(tool), *_hatch_scripts(tool, repo, rel))
+        for task in tasks:
+            # The line scan locates a list by its first string; a parsed task covers the lines it would.
+            held = [task.value[0]] if isinstance(task.value, list) else []
+            held.append(task.command if isinstance(task.command, str) else task.command[0])
+            lines = tuple(sorted({line for string in held for line in _lines_holding(text, string)}))
+            where = f"{rel} {task.where}"
+            task_anchor = anchor if task.anchored else None
+            line = task.command if isinstance(task.command, str) else ""
+            if task.run == "shell":
+                refs = command_refs(line, task_anchor, where, rel)
+            elif task.run == "hatch":
+                # It runs from the directory hatch was called in; only a cd to {root} (the project's) anchors it.
+                refs = command_refs(line.replace("{root}", _HERE), None, where, rel)
+                if not task.anchored:
+                    refs = (replace(ref, anchor=None) for ref in refs)
+            elif (words := _argv_of(task.command)) is not None:
+                refs = segment_refs(words, task_anchor, where, rel)
+            else:
+                refs = iter(())
+            yield from _at(refs, lines)
+
+
+class _Task(NamedTuple):
+    """A task's name, its command (a line, or argv words) and how it runs it: ``argv`` without a shell,
+    ``shell`` by a POSIX shell from the ``pyproject.toml`` directory, ``hatch`` by a shell from wherever hatch
+    was called. ``anchored``: nothing the task or a task calling it sets moves its directory or import path."""
+
+    where: str
+    command: str | list[str]
+    run: Literal["argv", "shell", "hatch"]
+    anchored: bool
+    value: object
+
+
+_POSIX_SHELLS = frozenset({"posix", "sh", "bash", "zsh"})
+_POE_OPTIONS = ("cwd", "env", "envfile")
+_PDM_OPTIONS = ("env", "env_file", "working_dir")
+# Shell syntax a runner without a shell passes on as an argument, or refuses.
+_SHELL_SYNTAX = re.compile(r"[;&|<>()`]")
+
+
+def _argv_of(command: str | list[str]) -> list[str] | None:
+    """The words a runner without a shell runs; None when they hold shell syntax it would not interpret."""
+    try:
+        words = shlex.split(command) if isinstance(command, str) else command
+    except ValueError:
+        return None
+    return None if not words or any(_SHELL_SYNTAX.search(word) for word in words) else words
+
+
+def _table(parent: object, key: str) -> dict[str, object]:
+    value = parent.get(key) if isinstance(parent, dict) else None
+    return value if isinstance(value, dict) else {}
+
+
+def _argv(value: object) -> list[str] | None:
+    return value if isinstance(value, list) and value and all(isinstance(word, str) for word in value) else None
+
+
+def _strings(value: object) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+def _inherited(tasks: dict[str, object], options: Sequence[str], *, hooks: bool = False) -> set[str]:
+    """The tasks that set one of ``options``, and every task one of those calls by name, directly or through
+    another: each runs with the options of the task that called it. With ``hooks``, a task's ``pre_`` and
+    ``post_`` tasks run with its options too (pdm)."""
+    moved = {name for name, task in tasks.items() if isinstance(task, dict) and any(key in task for key in options)}
+    pending = list(moved)
+    while pending:
+        caller = pending.pop()
+        called = [string.split(maxsplit=1)[0] for string in _strings(tasks.get(caller)) if string.strip()]
+        if hooks:
+            called += [f"pre_{caller}", f"post_{caller}"]
+        for name in called:
+            if name in tasks and name not in moved:
+                moved.add(name)
+                pending.append(name)
+    return moved
+
+
+def _poe_tasks(tool: dict[str, object], repo: _Repo, rel: str) -> Iterator[_Task]:
+    """``[tool.poe.tasks]``: a string (a ``cmd`` task, unless ``default_task_type`` says otherwise), a ``cmd``
+    and a ``shell`` task whose interpreter is a POSIX shell. Script, expression, reference and orchestration
+    tasks run no command line."""
+    poe = _table(tool, "poe")
+    tasks = _table(poe, "tasks")
+    moved_all = any(key in poe for key in ("env", "envfile")) or _poe_included(repo, rel)
+    moved = _inherited(tasks, _POE_OPTIONS)
+    default = poe.get("default_task_type", "cmd")
+    interpreter = poe.get("shell_interpreter", "posix")
+    for name, task in tasks.items():
+        where = f"[tool.poe.tasks] {name}"
+        anchored = not moved_all and name not in moved
+        if isinstance(task, str) and default == "cmd":
+            yield _Task(where, task, "argv", anchored, task)
+        elif isinstance(task, str) and default == "shell" and _posix(interpreter):
+            yield _Task(where, task, "shell", anchored, task)
+        elif isinstance(task, dict) and isinstance(task.get("cmd"), str):
+            yield _Task(where, task["cmd"], "argv", anchored, task["cmd"])
+        elif (
+            isinstance(task, dict)
+            and isinstance(task.get("shell"), str)
+            and _posix(task.get("interpreter", interpreter))
+        ):
+            yield _Task(where, task["shell"], "shell", anchored, task["shell"])
+
+
+def _poe_included(repo: _Repo, rel: str) -> bool:
+    """Whether another poe config includes this one without a ``cwd`` naming its directory: its tasks then
+    run from the including project's directory, or one init cannot tell."""
+    here = posixpath.dirname(rel)
+    for other in sorted(repo.files):
+        if other == rel or posixpath.basename(other) not in ("pyproject.toml", "poe_tasks.toml"):
+            continue
+        text = repo.read(other)
+        try:
+            config = tomllib.loads(text) if text is not None and "include" in text else {}
+        except tomllib.TOMLDecodeError:
+            continue
+        poe = _table(_table(config, "tool"), "poe") if posixpath.basename(other) == "pyproject.toml" else config
+        include = poe.get("include")
+        base = posixpath.dirname(other)
+        for entry in include if isinstance(include, list) else [include] if include is not None else []:
+            path = entry if isinstance(entry, str) else entry.get("path") if isinstance(entry, dict) else None
+            cwd = entry.get("cwd") if isinstance(entry, dict) else None
+            target = _poe_path(path, base)
+            if target is not None and target != rel:
+                continue
+            if not (isinstance(cwd, str) and _poe_path(cwd, base) == here):
+                return True
+    return False
+
+
+def _poe_path(path: object, base: str) -> str | None:
+    """A poe include path or ``cwd`` as a repository path; None when it cannot be told."""
+    if not isinstance(path, str):
+        return None
+    for name, value in (("POE_ROOT", base), ("POE_CONF_DIR", base), ("POE_GIT_DIR", ""), ("POE_GIT_ROOT", "")):
+        if path.startswith(f"${{{name}}}"):
+            return _join(value, path[len(name) + 3 :].lstrip("/") or ".")
+    return _join(base, path)
+
+
+def _posix(interpreter: object) -> bool:
+    first = interpreter[0] if isinstance(interpreter, list) and interpreter else interpreter
+    return first in _POSIX_SHELLS
+
+
+def _pdm_scripts(tool: dict[str, object]) -> Iterator[_Task]:
+    """``[tool.pdm.scripts]``: a string or a ``cmd`` (a string or argv) run without a shell, and a ``shell``
+    script, each from the project root. ``call`` and ``composite`` scripts run no command line of their own,
+    and a composite passes its options to the scripts it calls; ``_`` holds options every script shares."""
+    scripts = _table(_table(tool, "pdm"), "scripts")
+    moved_all = any(key in _table(scripts, "_") for key in _PDM_OPTIONS)
+    moved = _inherited(scripts, _PDM_OPTIONS, hooks=True)
+    for name, script in scripts.items():
+        where = f"[tool.pdm.scripts] {name}"
+        anchored = not moved_all and name not in moved
+        if isinstance(script, str):
+            yield _Task(where, script, "argv", anchored, script)
+            continue
+        if name == "_" or not isinstance(script, dict):
+            continue
+        command = script.get("cmd")
+        argv = _argv(command)
+        if isinstance(command, str):
+            yield _Task(where, command, "argv", anchored, command)
+        elif argv is not None:
+            yield _Task(where, argv, "argv", anchored, argv)
+        elif isinstance(script.get("shell"), str):
+            yield _Task(where, script["shell"], "shell", anchored, script["shell"])
+
+
+def _hatch_scripts(tool: dict[str, object], repo: _Repo, rel: str) -> Iterator[_Task]:
+    """``[tool.hatch.envs.<env>.scripts]`` and ``extra-scripts``: a string or a list of them, each run by a
+    shell from the directory hatch is called in (a leading ``-`` only ignores its exit code). A script is
+    anchored only when no environment that inherits it, through ``template`` (``default`` unless set or
+    ``detached``), has ``env-vars`` or ``overrides`` along its chain, and no ``hatch.toml`` beside it can add
+    them."""
+    envs = _table(_table(tool, "hatch"), "envs")
+    hatch_toml = _join(posixpath.dirname(rel), "hatch.toml") in repo.files
+
+    def chain(env: str) -> list[str]:
+        found = [env]
+        while True:
+            settings = _table(envs, found[-1])
+            template = found[-1] if settings.get("detached") else settings.get("template", "default")
+            if not isinstance(template, str) or template in found or (template == "default" and found[-1] == "default"):
+                return found
+            found.append(template)
+
+    chains = {env: chain(env) for env in {*envs, "default"}}
+    sets_env = {
+        env
+        for env, names in chains.items()
+        if any(key in _table(envs, name) for name in names for key in ("env-vars", "overrides"))
+    }
+    for env, settings in envs.items():
+        anchored = not hatch_toml and not any(env in chains[other] for other in sets_env)
+        for key in ("scripts", "extra-scripts"):
+            for name, script in _table(settings, key).items():
+                commands = [script] if isinstance(script, str) else _argv(script) or []
+                for command in commands:
+                    where = f"[tool.hatch.envs.{env}.{key}] {name}"
+                    yield _Task(where, command.removeprefix("-").lstrip(), "hatch", anchored, script)
 
 
 def _python(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
