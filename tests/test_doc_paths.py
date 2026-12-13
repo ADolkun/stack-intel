@@ -955,3 +955,30 @@ def test_a_bar_in_a_path_token_is_not_checked_in_any_context(
 def test_a_pipe_with_spaces_keeps_the_path_before_it_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     markdown = "```sh\ncat backend/app/gone.py | grep x\n```\n"
     assert path_status(tmp_path, monkeypatch, markdown, {"backend/app/a.py": ""}) == {"backend/app/gone.py": "missing"}
+
+
+# ── Files a command writes ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("line", "status"),
+    [
+        ("npm run lint | tee backend/app/out.log", {"backend/app/out.log": "skipped"}),
+        ("npm run lint | tee -a backend/app/out.log", {"backend/app/out.log": "skipped"}),
+        ("npm run lint > backend/app/out.log", {"backend/app/out.log": "skipped"}),
+        ("cat backend/app/gone.py | tee x", {"backend/app/gone.py": "missing"}),
+        (
+            "cat backend/app/gone.py > backend/app/out.log",
+            {"backend/app/gone.py": "missing", "backend/app/out.log": "skipped"},
+        ),
+        (
+            "cat backend/app/a.py | tee backend/app/out.log",
+            {"backend/app/a.py": "ok", "backend/app/out.log": "skipped"},
+        ),
+    ],
+)
+def test_a_file_the_command_writes_is_not_claimed_to_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str, status: dict[str, str]
+) -> None:
+    files = {"backend/app/a.py": "", "package.json": '{"scripts": {"lint": "true"}}\n'}
+    assert path_status(tmp_path, monkeypatch, f"```sh\n{line}\n```\n", files) == status

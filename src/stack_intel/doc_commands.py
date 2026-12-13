@@ -587,6 +587,34 @@ class Creations:
                 self.add_path(posixpath.basename(operand.partition("?")[0].rstrip("/")))
 
 
+def written_files(line: str) -> frozenset[str]:
+    """The files a command line writes by name, as the shell passes them on: the targets of its
+    output redirects and the operands of ``tee``. Such a file need not exist before the line runs."""
+    written: set[str] = set()
+    words: list[str] = []
+    redirected = False
+    for item in [*_scan(line), ";"]:
+        if isinstance(item, str):
+            index = _head_index(words)
+            if index is not None and words[index] == "tee":
+                written.update(word for word in words[index + 1 :] if not word.startswith("-"))
+            words, redirected = [], False
+            continue
+        word = item[0]
+        if redirected:
+            written.add(_unquote(word))
+            redirected = False
+            continue
+        redirect = _OUTPUT_REDIRECT_RE.match(word)
+        if redirect is None:
+            words.append(_unquote(word))
+        elif not (target := word[redirect.end() :]):
+            redirected = True
+        elif not target.startswith("&"):
+            written.add(_unquote(target))
+    return frozenset(path.removeprefix("./") for path in written)
+
+
 def _definition_runners(path: str) -> tuple[Runner, ...]:
     """The runners whose scripts, targets or tasks the file at ``path`` may define."""
     path = path.rstrip("/")

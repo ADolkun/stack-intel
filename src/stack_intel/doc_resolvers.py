@@ -63,6 +63,7 @@ from stack_intel.doc_commands import (
     cargo_mentions,
     command_directories,
     name_words,
+    written_files,
 )
 from stack_intel.doc_context import other_repository, relatively_imported, removal_cue, span_doubt
 from stack_intel.doc_history import history_context, is_adr
@@ -1033,6 +1034,7 @@ class PathResolver:
             else:
                 doubt = span_doubt(span.text, span.lead, span.trail, span.sentence)
         out: list[Draft] = []
+        written = written_files(text) if form == "command" or (form == "fence" and command) else frozenset()
         for part, cwd in self._parts(text, form):
             head = self._command_word(part) if command else None
             names = name_words(part) if form != "span" else frozenset()
@@ -1044,7 +1046,9 @@ class PathResolver:
                 draft = self.path(doc, token, form, line, context, cwd, command_word=token == head)
                 if draft is None:
                     continue
-                if draft.status in BROKEN_STATUSES:
+                if draft.status in BROKEN_STATUSES and token.removeprefix("./") in written:
+                    draft.set("skipped", "the command writes it", checked=False)
+                elif draft.status in BROKEN_STATUSES:
                     imported = doubt is None and span is not None and relatively_imported(token, span.sentence)
                     self._doubt(draft, token, _IMPORTED if imported else doubt, span)
                 out.append(draft)

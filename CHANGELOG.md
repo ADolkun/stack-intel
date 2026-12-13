@@ -6,7 +6,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
-One check can now fail where it passed before: an `[[docs.ignore]]` entry written for a path with a `|`, which is no longer a finding, is an `unused ignore entry` finding, to delete.
+One check can now fail where it passed before: an `[[docs.ignore]]` entry written for a path with a `|`, or for a file a command writes by redirect or `tee`, neither of which is a finding any more, is an `unused ignore entry` finding, to delete.
 
 ### Added
 
@@ -14,6 +14,7 @@ One check can now fail where it passed before: an `[[docs.ignore]]` entry writte
 
 ### Fixed
 
+- A file a command writes on its own line, a redirect target (`npm run lint > out/lint.log`) or a `tee` operand (`npm run lint | tee out/lint.log`), is `skipped` where it was a `stale path` finding when the file did not exist: the command makes it ([docs check](docs/docs-check.md)).
 - A path that joins alternatives with `|` (`backend/**/*.py|pyi`, also `\|` in a table cell) is `not_checked` where it was a `stale path` finding (`the pattern matches no file` for a glob, `not found under the repository` or `does not exist` for a plain path): which alternatives it means cannot be told. This holds in a command too, where a `|` may be a pipe, a `case` pattern's or a comment's; a pipe written with spaces leaves the path its own word, checked as before ([docs check](docs/docs-check.md)).
 
 ## 0.3.0rc6 - 2026-12-10
