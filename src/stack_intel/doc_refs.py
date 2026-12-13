@@ -1684,7 +1684,8 @@ class _Run:
             status = doc_regions.state(region, self.config.generated)
             if status is not None:
                 entry = generated_record.region_entry(self.config.generated.inputs, region.body)
-                status, detail, fix = self._recorded(doc, region.begin, region.kind, entry, status)
+                key = generated_record.region_key(doc, region.kind)
+                status, detail, fix = self._recorded(doc, region.begin, key, entry, status)
                 out.append(
                     Draft(
                         doc,
@@ -1780,8 +1781,7 @@ class _Run:
         """``(status, detail, fix)`` of a generated text whose digest as it stands is ``entry``: a ``stale`` one
         whose record entry is that digest is ``other_release``, and an ``ok`` one without it gets a note."""
         if self._record is None:
-            listed = generated_record.RECORD_REL in self.repo.files
-            self._record = generated_record.read(self.repo.repo_root) if listed else {}
+            self._record = generated_record.read(self.repo.repo_root, self.repo.files)
         recorded = entry is not None and self._record.get(key) == entry
         fix = self.config.generated.fix
         if status == "ok":

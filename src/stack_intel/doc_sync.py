@@ -341,6 +341,7 @@ class Planned:
     has_agents_region: bool
     unavailable: list[NotGenerated]
     notes: dict[tuple[str, int], str]
+    ignored: str | None = None
 
 
 def _plans(
@@ -357,8 +358,8 @@ def _plans(
     plans: dict[Path, Plan] = {}
     refused: list[Refused] = []
     named = bool(docs)
+    files = list_repo_files(root)
     if not docs:
-        files = list_repo_files(root)
         card_docs = _checked_cards(root, generated, files) if check else list(cards)
         docs = [*card_docs, *(rel for rel in _candidates(root, files, config) if _holds_markers(root, rel))]
     has_agents_region = False
@@ -389,11 +390,15 @@ def _plans(
             continue
         if plan is not None and plan.target not in plans:
             plans[plan.target] = plan
-    record = generated_record.read(root)
+    record = generated_record.read(root, files.files)
     notes = _other_release(generated, record, read.values(), plans.values())
     unwritable = {exc.rel for exc in refused}
     synced = _entries(generated, read.values(), [rel for rel in docs if rel in cards and rel not in unwritable])
     entries = {**record, **synced} if named else synced
+    if entries and generated_record.RECORD_REL not in files.files and files.ignored([generated_record.RECORD_REL]):
+        ignored = generated_record.ignored_note(generated.fix)
+    else:
+        ignored = None
     if entries != record:
         try:
             plan = plan_card(root, generated_record.RECORD_REL, generated_record.render(entries), generated.fix)
@@ -402,13 +407,13 @@ def _plans(
         else:
             if plan is not None:
                 plan = replace(plan, changes=((1, "record"),))
-                if not plans and not refused:
+                if not plans and not refused and ignored is None:
                     texts = [
                         generated_record.text_name(key) for key in sorted(entries) if entries[key] != record.get(key)
                     ]
                     notes[(plan.rel, 1)] = generated_record.unrecorded_note(texts, generated.fix)
                 plans[plan.target] = plan
-    return Planned(list(plans.values()), refused, has_agents_region, unavailable, notes)
+    return Planned(list(plans.values()), refused, has_agents_region, unavailable, notes, ignored)
 
 
 def _entries(generated: Generated, docs: Iterable[Doc], cards: Iterable[str]) -> dict[str, str]:
@@ -419,7 +424,9 @@ def _entries(generated: Generated, docs: Iterable[Doc], cards: Iterable[str]) ->
         for region in doc.regions:
             body = generated.body(region.kind)
             if body is not None and region.kind not in doc_generate.KINDS:
-                found[region.kind] = generated_record.region_entry(generated.inputs, body)
+                found[generated_record.region_key(doc.rel, region.kind)] = generated_record.region_entry(
+                    generated.inputs, body
+                )
     for rel in cards:
         text = generated.file(rel)
         if text is not None:
@@ -438,7 +445,8 @@ def _other_release(
             body = generated.body(region.kind)
             if body is None or region.kind in doc_generate.KINDS or same_lines(body, region.body):
                 continue
-            if record.get(region.kind) == generated_record.region_entry(generated.inputs, region.body):
+            key = generated_record.region_key(doc.rel, region.kind)
+            if record.get(key) == generated_record.region_entry(generated.inputs, region.body):
                 notes[(doc.rel, region.begin)] = generated_record.other_release_note(
                     doc.rel, region.begin, generated.fix
                 )
@@ -523,6 +531,8 @@ def sync(
         print(f"{exc.rel}:{exc.line}: {exc.reason}. Fix: {exc.fix}", file=err)
     for gap in planned.unavailable:
         print(printable(f"{gap.rel}:{gap.line}: {gap.kind} region not generated: {gap.reason}"), file=err)
+    if planned.ignored is not None:
+        print(planned.ignored, file=err)
     for warning in _budget_warnings(config):
         print(f"{PROG}: {warning}", file=err)
     if plans and not docs and not check and not planned.has_agents_region and not refused:

@@ -116,7 +116,11 @@ def test_check_passes_once_everything_is_written(tmp_path: Path) -> None:
 
 def test_check_does_not_report_card_files_that_were_never_generated(tmp_path: Path) -> None:
     root = make_repo(tmp_path, {"AGENTS.md": f"# Agents\n\n{block()}"})
-    assert run(root, check=True) == (0, "", generated_record.unrecorded_note(["the agents region"], FIX) + "\n")
+    assert run(root, check=True) == (
+        0,
+        "",
+        generated_record.unrecorded_note(["the agents region of AGENTS.md"], FIX) + "\n",
+    )
     assert not any((root / rel).exists() for rel in agent_card.CARD_FILES)
 
 

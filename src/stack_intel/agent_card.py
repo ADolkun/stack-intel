@@ -427,16 +427,19 @@ def render_instructions(config: Config | None, provides: Mapping[str, Mapping[st
 
 def inputs(config: Config | None) -> str:
     """What of ``config`` the routing block and the cards depend on, scheme v1 of ``generated_record``. Every
-    value shows in the texts, so a config change that moves one also changes them. A renderer that starts
-    reading anything else needs a new scheme."""
+    value shows in the texts, so a config change that moves one also changes them. ``launcher`` and ``tools``
+    are what the config sets, None when it sets nothing, so a release that changes a default words the text
+    differently for the same inputs. A renderer that starts reading anything else needs a new scheme."""
     tables = _tables(config)
     routes = next(row for row in CAPABILITIES if row.key == "routes.match")
+    launcher, tools = launcher_of(config), tools_of(config)
+    given = config.agents.given if config is not None and config.agents is not None else frozenset()
     shown = {
         "backend": "backend" in tables,
         "frontend": "frontend" in tables,
         "routes": all(table in tables for table in routes.requires),
-        "launcher": launcher_of(config),
-        "tools": tools_of(config),
+        "launcher": launcher if "launcher" in given or launcher != DEFAULT_LAUNCHER else None,
+        "tools": tools if "tools" in given or tools != "mcp" else None,
     }
     return json.dumps(shown, ensure_ascii=False)
 

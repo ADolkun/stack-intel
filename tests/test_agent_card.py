@@ -9,6 +9,7 @@ import re
 import shlex
 from collections.abc import Mapping
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -24,7 +25,7 @@ from stack_intel.agent_card import (
     Form,
     Provider,
 )
-from stack_intel.config import ConfigError, parse_config
+from stack_intel.config import Config, ConfigError, parse_config
 
 BACKEND = 'root = "backend"\npackage = "service_backend"\napp = "service_backend.main:app"\n'
 FRONTEND_TABLE = 'root = "frontend"\ntsconfig = "frontend/tsconfig.json"\n'
@@ -672,24 +673,63 @@ def test_two_configs_render_the_same_texts_exactly_when_their_v1_inputs_are_equa
         (
             "docs-only",
             "",
-            '{"backend": false, "frontend": false, "routes": false, "launcher": "stack-intel", "tools": "mcp"}',
+            '{"backend": false, "frontend": false, "routes": false, "launcher": null, "tools": null}',
         ),
         (
             "backend-only",
             '\n[agents]\ntools = "cli"\n',
-            '{"backend": true, "frontend": false, "routes": false, "launcher": "stack-intel", "tools": "cli"}',
+            '{"backend": true, "frontend": false, "routes": false, "launcher": null, "tools": "cli"}',
         ),
         (
             "no-clients",
             '\n[agents]\nlauncher = "uv run stack-intel"\n',
-            '{"backend": true, "frontend": true, "routes": false, "launcher": "uv run stack-intel", "tools": "mcp"}',
+            '{"backend": true, "frontend": true, "routes": false, "launcher": "uv run stack-intel", "tools": null}',
         ),
         (
             "backend-and-frontend",
-            "",
+            '\n[agents]\nlauncher = "stack-intel"\ntools = "mcp"\n',
             '{"backend": true, "frontend": true, "routes": true, "launcher": "stack-intel", "tools": "mcp"}',
         ),
     ],
 )
 def test_the_v1_inputs_of_four_configs(shape: str, agents: str, expected: str) -> None:
     assert agent_card.inputs(config(shape, agents)) == expected
+
+
+class _Reads:
+    """A config stand-in that logs every attribute a renderer reads (``agents.launcher``), and the arguments
+    of ``missing``."""
+
+    def __init__(self, target: object, log: set[str], prefix: str = "") -> None:
+        self._target, self._log, self._prefix = target, log, prefix
+
+    def __getattr__(self, name: str) -> object:
+        value = getattr(self._target, name)
+        self._log.add(self._prefix + name)
+        if name == "missing":
+            return lambda *tables: self._log.update(f"missing({t})" for t in tables) or value(*tables)
+        if name == "agents" and value is not None:
+            return _Reads(value, self._log, "agents.")
+        return value
+
+
+@pytest.mark.parametrize("tools", ["mcp", "cli"])
+@pytest.mark.parametrize("shape", SHAPES)
+def test_the_routing_block_and_the_cards_read_only_what_the_v1_inputs_cover(shape: str, tools: str) -> None:
+    cfg = config(shape, f'\n[agents]\nlauncher = "uv run stack-intel"\ntools = "{tools}"\n')
+    rendered: set[str] = set()
+    stand_in = cast(Config, _Reads(cfg, rendered))
+    agent_card.routing_body(stand_in)
+    for form in ("session", "subagent"):
+        agent_card.render_card(stand_in, form)
+    covered: set[str] = set()
+    agent_card.inputs(cast(Config, _Reads(cfg, covered)))
+    assert rendered <= covered, f"the texts read {sorted(rendered - covered)}, which the v1 inputs do not cover"
+    assert covered - {"agents.given"} == {
+        "tables",
+        "missing",
+        "missing(frontend.clients)",
+        "agents",
+        "agents.launcher",
+        "agents.tools",
+    }

@@ -27,6 +27,7 @@ from stack_intel import (
     agent_imports,
     config_text,
     doc_sync,
+    generated_record,
     launcher,
     markdown_facts,
     repo_shape,
@@ -299,15 +300,31 @@ def _agents_config(setup: Setup) -> list[Change]:
     return [Change(CONFIG_REL, new, f"[agents] {', '.join(changed)}")]
 
 
-def _cards(setup: Setup, config_changes: Sequence[Change]) -> list[Change]:
-    """The two cards, from the config the run leaves, so the plan names them; ``finish`` writes the same text
-    through ``doc-sync``. None when that config does not parse: ``finish`` then says why."""
+def _cards(setup: Setup, config_changes: Sequence[Change], marked: Sequence[Change]) -> list[Change]:
+    """The two cards and the record of what they and the routing regions (in the files that hold one and in
+    ``marked``) are generated from, from the config the run leaves, so the plan names them; ``finish`` writes the
+    same text through ``doc-sync``. None when that config does not parse: ``finish`` then says why."""
     text = config_changes[-1].text if config_changes else setup.text(CONFIG_REL)
     try:
         config = parse_config(text.removeprefix("\ufeff")) if text is not None else setup.config
     except ConfigError:
         return []
-    return [Change(rel, card, "agent card") for rel, card in agent_card.generated(config).files]
+    generated = agent_card.generated(config)
+    body = generated.body(agent_card.ROUTING_KIND) or ""
+    regions = dict.fromkeys([*_region_files(setup), *(change.rel for change in marked)])
+    entries = {
+        **{
+            generated_record.region_key(rel, agent_card.ROUTING_KIND): generated_record.region_entry(
+                generated.inputs, body
+            )
+            for rel in regions
+        },
+        **{rel: generated_record.digest(generated.inputs, card) for rel, card in generated.files},
+    }
+    return [
+        *(Change(rel, card, "agent card") for rel, card in generated.files),
+        Change(generated_record.RECORD_REL, generated_record.render(entries), "record of the generated text"),
+    ]
 
 
 @dataclass
@@ -325,7 +342,8 @@ class AgentsPiece:
 
     def plan(self, setup: Setup) -> Sequence[Change]:
         config = _agents_config(setup)
-        return [*config, *_agents_marked(setup), *_cards(setup, config)]
+        marked = _agents_marked(setup)
+        return [*config, *marked, *_cards(setup, config, marked)]
 
     def finish(self, setup: Setup) -> Sequence[str]:
         """``doc-sync``: the block and the cards, from the config the run left."""
@@ -334,7 +352,8 @@ class AgentsPiece:
             config = file.parse(file.read_bytes())
         except ConfigError as exc:
             return [f"routing block and cards not written: {exc}"]
-        new = {rel for rel in agent_card.CARD_FILES if not os.path.lexists(setup.root / rel)}
+        written = (*agent_card.CARD_FILES, generated_record.RECORD_REL)
+        new = {rel for rel in written if not os.path.lexists(setup.root / rel)}
         out, err = io.StringIO(), io.StringIO()
         doc_sync.sync(setup.root, config, [], check=False, out=out, err=err)
         return [*(_written(line, new) for line in out.getvalue().splitlines()), *err.getvalue().splitlines()]
@@ -345,7 +364,7 @@ def _written(line: str, new: set[str]) -> str:
     rel, found, what = line.partition(": updated ")
     if not found:
         return line
-    names = {"file": "", f"{agent_card.ROUTING_KIND} region": "routing block"}
+    names = {"file": "", "record": "record of the generated text", f"{agent_card.ROUTING_KIND} region": "routing block"}
     what = ", ".join(name for name in dict.fromkeys(names.get(item, item) for item in what.split(", ")) if name)
     return f"{'created' if rel in new else 'updated':<14}{rel}{f' ({what})' if what else ''}"
 

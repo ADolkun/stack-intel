@@ -1,7 +1,8 @@
 """``.stack-intel/generated.toml``: what each generated text was generated from.
 
-``doc-sync`` writes it with the texts: one entry per text, ``agents`` for the
-routing region wherever it is and one per card path. An entry is ``v1:`` and 16
+``doc-sync`` writes it with the texts: one entry per text, ``<path>#<kind>`` for
+a region (``AGENTS.md#agents``) and the path for a card, so syncing one file
+never changes what another file's entry proves. An entry is ``v1:`` and 16
 hex characters of a sha256 over the scheme, the generator's inputs
 (``agent_card.inputs``) and the text as the check compares it
 (``doc_regions.region_text``, ``doc_regions.file_text``).
@@ -13,7 +14,10 @@ only the generator differs. Anything else (a changed config, an edited text, no
 entry, an entry of a scheme this release does not know) is stale.
 
 A generator that starts reading another config key needs a new scheme, and the
-reader keeps the old one.
+reader keeps the old one. The record is trusted as written: a hand edit to it
+shows in the diff like any other. It is read only when git sees it, by
+``doc-check`` and ``doc-sync`` alike, since a record CI's checkout lacks
+proves nothing there.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
 from stack_intel.doc_regions import KINDS, region_text
@@ -44,9 +48,15 @@ def region_entry(inputs: str, body: str) -> str:
     return digest(inputs, region_text(body))
 
 
-def read(root: Path) -> dict[str, str]:
-    """The entries of the record at ``root``; none when it is missing or cannot be read, so every text that
-    differs from this release's is stale."""
+def region_key(path: str, kind: str) -> str:
+    return f"{path}#{kind}"
+
+
+def read(root: Path, visible: Collection[str]) -> dict[str, str]:
+    """The entries of the record at ``root``; none when git does not see it (``visible``: ``RepoFiles.files``),
+    or it is missing or cannot be read, so every text that differs from this release's is stale."""
+    if RECORD_REL not in visible:
+        return {}
     try:
         data = read_regular_file(root / RECORD_REL, root)
         parsed = tomllib.loads(data.decode("utf-8-sig"))
@@ -60,8 +70,9 @@ def render(entries: Mapping[str, str]) -> str:
 
 
 def text_name(key: str) -> str:
-    """An entry's text as a note names it: a region kind, or a file's path."""
-    return f"the {key} region" if key in KINDS else key
+    """An entry's text as a note names it: a region of a file, or a file's path."""
+    path, _, kind = key.rpartition("#")
+    return f"the {kind} region of {path}" if path and kind in KINDS else key
 
 
 def other_release_note(path: str, line: int, fix: str) -> str:
@@ -73,4 +84,11 @@ def unrecorded_note(texts: Sequence[str], fix: str) -> str:
     return (
         f"{RECORD_REL}: no entry for the current generated text of {', '.join(texts)}. "
         f"Fix: {fix} once, so a later release's wording is not read as a change"
+    )
+
+
+def ignored_note(fix: str) -> str:
+    return (
+        f"{RECORD_REL}: git ignores it, so neither doc-check nor doc-sync reads it and generated text from another "
+        f"release fails as stale. Fix: remove it from the ignore rules, {fix} and commit it"
     )
