@@ -961,6 +961,20 @@ def path_tokens(text: str, form: PathForm) -> list[str]:
     return out
 
 
+def shell_words(text: str) -> list[tuple[int, str]]:
+    """The words of ``text`` split at unescaped whitespace, as ``path_tokens`` splits a command or a fence line, each with
+    where it starts."""
+    words: list[tuple[int, str]] = []
+    start = 0
+    for gap in _UNESCAPED_SPACE_RE.finditer(text):
+        if gap.start() > start:
+            words.append((start, text[start : gap.start()]))
+        start = gap.end()
+    if start < len(text):
+        words.append((start, text[start:]))
+    return words
+
+
 @dataclass(frozen=True)
 class PathToken:
     """``text``: the token as written (suffix kept). ``path``: suffix and a

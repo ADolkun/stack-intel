@@ -971,6 +971,8 @@ def test_a_pipe_with_spaces_keeps_the_path_before_it_checked(tmp_path: Path, mon
             "cat backend/app/gone.py > backend/app/out.log",
             {"backend/app/gone.py": "missing", "backend/app/out.log": "skipped"},
         ),
+        ("npm run lint >| backend/app/out.log", {"backend/app/out.log": "skipped"}),
+        ("npm run lint >backend/app/out.log | tee backend/app/b.log", {"backend/app/b.log": "skipped"}),
         (
             "cat backend/app/a.py | tee backend/app/out.log",
             {"backend/app/a.py": "ok", "backend/app/out.log": "skipped"},
@@ -982,3 +984,30 @@ def test_a_file_the_command_writes_is_not_claimed_to_exist(
 ) -> None:
     files = {"backend/app/a.py": "", "package.json": '{"scripts": {"lint": "true"}}\n'}
     assert path_status(tmp_path, monkeypatch, f"```sh\n{line}\n```\n", files) == status
+
+
+@pytest.mark.parametrize(
+    ("markdown", "status"),
+    [
+        (
+            "Rename `backend/app/old.py > backend/app/new.py`.\n",
+            {"backend/app/old.py": "missing", "backend/app/new.py": "missing"},
+        ),
+        ("Run `npm run lint | tee backend/app/out.log`.\n", {"backend/app/out.log": "skipped"}),
+    ],
+)
+def test_a_span_writes_a_file_only_when_it_runs_a_known_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str, status: dict[str, str]
+) -> None:
+    files = {"backend/app/a.py": "", "package.json": '{"scripts": {"lint": "true"}}\n'}
+    assert path_status(tmp_path, monkeypatch, markdown, files) == status
+
+
+def test_a_path_read_and_written_on_one_line_is_checked_where_it_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = "```sh\ncat backend/app/gone.py | tee backend/app/gone.py\n```\n"
+    root = checkout(tmp_path, monkeypatch, {"backend/app/a.py": "", "docs/a.md": markdown})
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    found = [(ref.text, ref.status) for ref in report.docs["docs/a.md"].references if ref.kind == "path"]
+    assert sorted(found) == [("backend/app/gone.py", "missing"), ("backend/app/gone.py", "skipped")]

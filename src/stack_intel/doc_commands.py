@@ -221,6 +221,8 @@ def _separator_at(line: str, index: int) -> str | None:
     pair = line[index : index + 2]
     if pair in ("&&", "||", "|&"):
         return pair
+    if char == "|" and line[index - 1 : index] == ">":
+        return None
     if char in ";|()`":
         return char
     if char == "&" and line[index - 1 : index] not in ("<", ">") and line[index + 1 : index + 2] != ">":
@@ -306,7 +308,7 @@ class _LineState:
     climb: bool = False
 
 
-_OUTPUT_REDIRECT_RE = re.compile(r"\d*(?:&>>?|>>?)")
+_OUTPUT_REDIRECT_RE = re.compile(r"\d*(?:&>>?|>\||>>?)")
 # Downloaders: the short and the long option that name the file written.
 _DOWNLOADERS = {"curl": ("o", "--output"), "wget": ("O", "--output-document")}
 _WRITERS = frozenset({"touch", "tee", "mkdir"})
@@ -587,32 +589,29 @@ class Creations:
                 self.add_path(posixpath.basename(operand.partition("?")[0].rstrip("/")))
 
 
-def written_files(line: str) -> frozenset[str]:
-    """The files a command line writes by name, as the shell passes them on: the targets of its
-    output redirects and the operands of ``tee``. Such a file need not exist before the line runs."""
-    written: set[str] = set()
-    words: list[str] = []
+def written_words(line: str) -> frozenset[int]:
+    """Where in ``line`` each word a command writes to by name starts: the target of an output
+    redirect written as its own word, and each operand of ``tee``. Such a file need not exist
+    before the line runs."""
+    written: set[int] = set()
+    words: list[tuple[str, int]] = []
     redirected = False
     for item in [*_scan(line), ";"]:
         if isinstance(item, str):
-            index = _head_index(words)
-            if index is not None and words[index] == "tee":
-                written.update(word for word in words[index + 1 :] if not word.startswith("-"))
+            index = _head_index([word for word, _ in words])
+            if index is not None and words[index][0] == "tee":
+                written.update(start for word, start in words[index + 1 :] if not word.startswith("-"))
             words, redirected = [], False
             continue
-        word = item[0]
+        word, start, _ = item
         if redirected:
-            written.add(_unquote(word))
+            written.add(start)
             redirected = False
-            continue
-        redirect = _OUTPUT_REDIRECT_RE.match(word)
-        if redirect is None:
-            words.append(_unquote(word))
-        elif not (target := word[redirect.end() :]):
+        elif (redirect := _OUTPUT_REDIRECT_RE.match(word)) is None:
+            words.append((_unquote(word), start))
+        elif redirect.end() == len(word):
             redirected = True
-        elif not target.startswith("&"):
-            written.add(_unquote(target))
-    return frozenset(path.removeprefix("./") for path in written)
+    return frozenset(written)
 
 
 def _definition_runners(path: str) -> tuple[Runner, ...]:
