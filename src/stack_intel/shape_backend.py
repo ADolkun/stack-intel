@@ -21,7 +21,10 @@ candidates and the reason:
   an include the analysis could not resolve may serve;
 - a run reference (``app_runs``) names exactly its module and app from its import root, and every other
   server command, ``uvicorn.run`` or unparsable run source is shown to run it too;
-- when the docs in scope name routes, one resolves under it and none is ``route not found``.
+- no route the docs in scope name fails under it (``route not found``, ``route method differs``, ``route not
+  specific``, ``route not mounted``). Docs whose route mentions all pass without failing (``prefix``,
+  ``framework``, ``frontend``, ``skipped``, ``not_checked``) count as docs that name no route, which no
+  route can contradict.
 """
 
 from __future__ import annotations
@@ -924,8 +927,8 @@ def _not_the_backend(survey: Survey, rel: str) -> str | None:
 
 
 def _doc_disagreement(survey: Survey, config: BackendConfig, prefixes: tuple[str, ...]) -> str | None:
-    """Why the docs in scope disagree with ``config``: a route they name that it does not serve, or none of
-    the routes they name resolving under it. None when they name no route or agree."""
+    """Why the docs in scope disagree with ``config``: a route they name that it does not serve. None when
+    they name no route or none fails; a mention that only names the start of its routes (``/api/*``) agrees."""
     from stack_intel import doc_check
     from stack_intel.analysis_runtime import AnalysisRuntime
     from stack_intel.repo_shape import Proven, empty_config
@@ -945,16 +948,11 @@ def _doc_disagreement(survey: Survey, config: BackendConfig, prefixes: tuple[str
         return "the docs check did not run with it"
     if not report.get("complete"):
         return "the docs check is incomplete with it"
-    counts = report.get("reference_counts", {}).get("route", {})
-    if not counts:
-        return None
     missing = sorted({f["text"] for f in report.get("findings", ()) if f.get("kind") == "route"})
     paste = "; if this is the right app, paste the candidate"
     if missing:
         shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
         return f"the docs name routes it does not serve: {shown}{paste}"
-    if not counts.get("ok") and not counts.get("suffix"):
-        return f"no route the docs name resolves under it{paste}"
     return None
 
 
@@ -1017,7 +1015,7 @@ def _unproven(
         return (
             f"nothing runs {reading.config.app} from {reading.config.root} by name (a uvicorn, gunicorn or "
             "fastapi run command in a Dockerfile, Procfile, compose file, Makefile, justfile or package.json, "
-            "uvicorn.run in its code, or a pyproject.toml entry)"
+            "uvicorn.run in its code, or a pyproject.toml entry or poe, pdm or hatch task)"
         )
     # A server command or uvicorn.run that does not demonstrably run this app may run another one, seen or
     # not (a subclass of FastAPI, a library-built app, a Starlette app wrapping this one).
