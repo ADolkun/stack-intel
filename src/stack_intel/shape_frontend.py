@@ -40,6 +40,7 @@ from stack_intel.agent_json import strip_jsonc
 from stack_intel.app_runs import NOT_RUN_DIRS
 from stack_intel.backend_model import BackendModel
 from stack_intel.config import BackendConfig, ClientSpec, Config, FrontendConfig, PagesConfig
+from stack_intel.doc_rules import next_app_dir
 from stack_intel.file_reads import read_regular_file
 from stack_intel.package_manifest import Workspaces, package_manager_field, workspaces_from_bytes
 from stack_intel.result_types import MatchRow
@@ -307,11 +308,17 @@ def _pages(survey: Survey, directory: str) -> tuple[PagesConfig, list[str]]:
     notes: list[str] = []
     next_app = False
     if "next" in _dependencies(survey, directory, ("dependencies",)):
-        app = _join(directory, "app")
-        if any(_under(rel, app) and _PAGE_FILE.search(rel) for rel in survey.files.files):
-            next_app = True
-        elif any(_under(rel, _join(directory, "src/app")) and _PAGE_FILE.search(rel) for rel in survey.files.files):
-            notes.append("Next.js pages under src/app/ are not read: kind next-app reads app/ under the root")
+        files, submodules = survey.files.files, survey.files.submodules
+        app = next_app_dir(directory, (*files, *submodules))
+        unread = app is not None and (app in files or app in submodules)
+        next_app = app is not None and not unread and any(_under(rel, app) and _PAGE_FILE.search(rel) for rel in files)
+        src_app = _join(directory, "src/app")
+        if unread:
+            notes.append(f"Next.js pages under {app}/ are not read: it is a symlink or a submodule")
+        elif (
+            app is not None and app != src_app and any(_under(rel, src_app) and _PAGE_FILE.search(rel) for rel in files)
+        ):
+            notes.append(f"Next.js pages under {src_app}/ are not read: {app}/ exists, so Next.js reads it alone")
     if deps & {"react-router", "react-router-dom"}:
         notes.append(
             'React Router pages are not detected: add [frontend.pages] kind = "react-router" with its modules '

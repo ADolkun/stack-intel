@@ -177,6 +177,10 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "that only a page "
         "could satisfy is not checked"
     ),
+    "next_app_unread": (
+        "the Next.js app directory is a symlink or a submodule, so its pages are not read and a path that only a "
+        "page could satisfy is not checked"
+    ),
     "not_configured": (
         "the config has no [backend] or no [frontend] table, so that side is not analyzed; "
         "the message names what is missing from the answer"

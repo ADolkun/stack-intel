@@ -677,9 +677,9 @@ class DocIndex:
         with self._lock:
             self.last_read = {}
             provider = pages or NoPages()
-            page_set = provider.pages(repo.tracked)
+            page_set = provider.pages(repo.tracked, repo.submodules)
             # The pages git-visible untracked files add, read only when there are such files.
-            untracked_pages = provider.pages(repo.files).pages if repo.files != repo.tracked else ()
+            untracked_pages = provider.pages(repo.files, repo.submodules).pages if repo.files != repo.tracked else ()
             run = _Run(
                 self,
                 repo,
