@@ -1,12 +1,12 @@
 """Type terms: parsing annotations and the three-valued ``assignable`` and ``equivalent``.
 
 Every case below names the rule it pins. The decided ones (yes or no) are also run
-through the pinned ty, which must agree; an undecided case asserts nothing about ty.
+through the pinned ty, which must agree; an undecided case asserts nothing about ty
+unless it records what ty says (``ty_says``), to pin a case where a guess would be wrong.
 """
 
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 import typing
@@ -49,6 +49,21 @@ import types
 import typing as t
 from enum import Enum
 from typing import *
+import ext
+from missing_base import Base
+from starmod import *
+T = TypeVar("T")
+Alias = list[int]
+UserId = NewType("UserId", int)
+def helper() -> None: ...
+def _unknown(y) -> None: ...
+class TD(TypedDict):
+    a: int
+class Ext(Base): ...
+class Other: ...
+class Item: ...
+class Meta(type): ...
+class WithMeta(metaclass=Meta): ...
 class A: ...
 class B(A): ...
 class C(B): ...
@@ -66,9 +81,8 @@ class Color(Enum):
     RED = 1
 """
 
-# Classes the World knows but the prelude does not define: a case using one is not run through ty.
-_WORLD_ONLY = ("Ext", "Other")
-_CLASSES = ("A", "B", "C", "Ev", "Iter", "Named", "HasName", "G", "H", "Color", *_WORLD_ONLY)
+_CLASSES = ("A", "B", "C", "Ev", "Iter", "Named", "HasName", "G", "H", "Color", "Ext", "Other", "Item", "Meta")
+_CLASSES += ("WithMeta",)
 _OTHER_KINDS: dict[str, typing.Literal["alias", "typeddict", "newtype", "typevar", "other"]] = {
     "Alias": "alias",
     "TD": "typeddict",
@@ -132,6 +146,9 @@ WORLD = FakeWorld(
         "m:Color": Lineage(("m:Color",), complete=False),
         "m:Ext": Lineage(("m:Ext",), complete=False),
         "m:Other": _known("Other"),
+        "m:Item": _known("Item"),
+        "m:Meta": Lineage(("m:Meta",), complete=False),
+        "m:WithMeta": Lineage(("m:WithMeta",), complete=False),
     },
     protocols=frozenset({"m:Named"}),
     members={"m:Iter": frozenset({"__iter__"}), "m:HasName": frozenset({"name"}), "m:Named": frozenset({"name"})},
@@ -144,29 +161,75 @@ WORLD = FakeWorld(
 
 @dataclass(frozen=True)
 class Case:
+    """A pair compared as ``assignable(sub, sup)``.
+
+    A case with a context is a method of a class ``_K`` against the same method of a Protocol
+    ``_P``: at ``position="return"`` ``sub`` is ``_K``'s return and ``sup`` the Protocol's, at
+    ``"param"`` ``sub`` is the Protocol's parameter and ``sup`` ``_K``'s. ``protocol_params``
+    belong to ``_P``; ``class_params`` (with their defaults), ``class_members`` and
+    ``class_body`` to ``_K``. With ``self_id`` the class is the prelude's ``B``.
+    """
+
     rule: str
     sub: str | None
     sup: str | None
     expect: str  # yes, gradual (a yes that rests on Unknown or Any), no, undecided
     self_id: str | None = None
-    class_params: tuple[str, ...] = ()
+    position: typing.Literal["return", "param"] = "return"
+    protocol_params: tuple[str, ...] = ()
+    class_params: tuple[tuple[str, str | None], ...] = ()
+    class_members: tuple[str, ...] = ()
+    class_body: tuple[str, ...] = ()
+    ty_says: str | None = None
 
     @property
     def id(self) -> str:
         return f"{self.rule}: {self.sub} <: {self.sup} -> {self.expect}"
 
     @property
-    def ty_checkable(self) -> bool:
-        texts = f"{self.sub} {self.sup}"
-        return (
-            self.expect != "undecided"
-            and self.sub is not None
-            and self.sup is not None
-            and self.self_id is None
-            and not self.class_params
-            and "ext." not in texts
-            and not any(re.search(rf"\b{name}\b", texts) for name in (*_WORLD_ONLY, *_OTHER_KINDS, "Star"))
-        )
+    def in_class(self) -> bool:
+        return bool(self.self_id or self.protocol_params or self.class_params or self.class_members)
+
+    @property
+    def ty_checked(self) -> bool:
+        return self.expect != "undecided" or self.ty_says is not None
+
+    def terms(self) -> tuple[Term, Term]:
+        def protocol_side(text: str | None) -> Term:
+            return parse(text, resolve, protocol_params=self.protocol_params)
+
+        def class_side(text: str | None) -> Term:
+            return parse(text, resolve, class_params=dict(self.class_params), class_members=self.class_members)
+
+        if self.position == "return":
+            return class_side(self.sub), protocol_side(self.sup)
+        return protocol_side(self.sub), class_side(self.sup)
+
+    def module(self) -> tuple[str, int]:
+        """A module for ty, and the line ty reports a rejection on."""
+        lines: list[str] = [*PRELUDE.splitlines()]
+        if not self.in_class:
+            lines.append(f"def _probe(x: {self.sub}) -> None:" if self.sub else "def _probe(x) -> None:")
+            lines.append(f"    y: {self.sup} = x" if self.sup else "    _unknown(x)")
+            return "\n".join(lines) + "\n", len(lines)
+        if self.position == "return":
+            protocol_sig, class_sig = f"(self) -> {self.sup}", f"(self) -> {self.sub}"
+        else:
+            protocol_sig, class_sig = f"(self, x: {self.sub}) -> None", f"(self, x: {self.sup}) -> None"
+        params = f"[{', '.join(self.protocol_params)}]" if self.protocol_params else ""
+        own = ", ".join(name if default is None else f"{name} = {default}" for name, default in self.class_params)
+        method = [f"    def m{class_sig}:", "        raise NotImplementedError"]
+        if self.self_id is not None:
+            lines[lines.index("class B(A): ...")] = "\n".join(["class B(A):", *method])
+            checked = "B"
+        else:
+            lines += [f"class _K{f'[{own}]' if own else ''}:", *(f"    {line}" for line in self.class_body), *method]
+            checked = "_K"
+        lines += [f"class _P{params}(Protocol):", f"    def m{protocol_sig}: ..."]
+        any_args = f"[{', '.join('Any' for _ in self.protocol_params)}]" if self.protocol_params else ""
+        lines += [f"def _probe(c: {checked}) -> None:", f"    p: _P{any_args} = c"]
+        text = "\n".join(lines) + "\n"
+        return text, text.count("\n")
 
 
 CASES = [
@@ -179,9 +242,19 @@ CASES = [
     Case("1 any inside", "list[Any]", "int", "no"),
     Case("1 unknown vs unresolved", "Star", None, "gradual"),
     # 2. Type parameters and the terms compared only for identity.
-    Case("2 class type parameter", "T", "int", "gradual", class_params=("T",)),
-    Case("2 class type parameter", "str", "T", "gradual", class_params=("T",)),
-    Case("2 class type parameter does not rescue the outside", "list[T]", "str", "no", class_params=("T",)),
+    Case("2 protocol type parameter", "U", "int", "gradual", position="param", protocol_params=("U",)),
+    Case("2 protocol type parameter", "str", "U", "gradual", protocol_params=("U",)),
+    Case(
+        "2 protocol type parameter does not rescue the outside",
+        "list[U]",
+        "str",
+        "no",
+        position="param",
+        protocol_params=("U",),
+    ),
+    Case("2 class type parameter takes its default", "U", "str", "no", class_params=(("U", "int"),)),
+    Case("2 class type parameter takes its default", "U", "int", "yes", class_params=(("U", "int"),)),
+    Case("2 class type parameter without a default", "U", "str", "undecided", class_params=(("U", None),)),
     Case("2 method typevar", "T", "T", "yes"),
     Case("2 method typevar", "T", "int", "undecided"),
     Case("2 callable", "Callable[[int], int]", "Callable[[int], int]", "yes"),
@@ -196,6 +269,28 @@ CASES = [
     Case("2 special form", "LiteralString", "str", "undecided"),
     Case("2 never", "Never", "int", "undecided"),
     Case("2 not a class", "helper", "int", "undecided"),
+    Case("2 enum member", "Literal[Color.RED]", "Literal[Color.RED]", "yes"),
+    Case("2 enum member", "Literal[Star.RED]", "Literal[Star.RED]", "undecided"),
+    # Names the class body binds shadow the module's in a method's annotations.
+    Case(
+        "class body",
+        "Item",
+        "Item",
+        "undecided",
+        class_members=("Item",),
+        class_body=("class Item: ...",),
+        ty_says="no",
+    ),
+    Case(
+        "class body",
+        "list[int]",
+        "str",
+        "undecided",
+        class_members=("list",),
+        class_body=("def list(self) -> None: ...",),
+        ty_says="yes",
+    ),
+    Case("class body, dotted", "Item.X", "int", "undecided", class_members=("Item",)),
     # 3. Identical after normalization.
     Case("3 optional is a union", "Optional[int]", "int | None", "yes"),
     Case("3 union order", "int | str", "Union[str, int]", "yes"),
@@ -293,6 +388,14 @@ CASES = [
     Case("8 builtin against outside", "int", "ext.Thing", "undecided"),
     Case("8 builtin not in the table", "bytearray", "bytes", "undecided"),
     Case("8 type", "type[B]", "type[A]", "yes"),
+    Case("8 bare type is type[object]", "type", "type[A]", "no"),
+    Case("8 bare type is type[object]", "t.Type", "type[A]", "no"),
+    Case("8 bare type is type[object]", "list[type]", "list[type[A]]", "no"),
+    Case("8 bare type is type[object]", "type", "type[B] | None", "no"),
+    Case("8 bare type is type[object]", "type[A]", "type", "yes"),
+    Case("8 bare tuple", "tuple", "tuple[int, ...]", "gradual"),
+    Case("8 type against a metaclass", "type[WithMeta]", "Meta", "undecided", ty_says="yes"),
+    Case("8 type against a repo class", "type[A]", "A", "undecided"),
     Case("8 type", "type[A]", "type[B]", "no"),
     # 8. Arguments.
     Case("8 covariant", "Sequence[int]", "Sequence[float]", "yes"),
@@ -331,12 +434,10 @@ CASES = [
     # Names the resolver cannot place.
     Case("unresolved", "Star", "int", "undecided"),
     Case("unresolved", "int", "Star", "undecided"),
+    Case("unresolved is never identical", "Star", "Star", "undecided"),
+    Case("unresolved is never identical", "list[Star]", "list[Star]", "undecided"),
     Case("bare final", "Final", "int", "undecided"),
 ]
-
-
-def _term(text: str | None, case: Case) -> Term:
-    return parse(text, resolve, class_params=case.class_params)
 
 
 def _answer(verdict: Verdict) -> str:
@@ -347,7 +448,7 @@ def _answer(verdict: Verdict) -> str:
 
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c.id)
 def test_assignable(case: Case) -> None:
-    verdict = assignable(_term(case.sub, case), _term(case.sup, case), WORLD, case.self_id)
+    verdict = assignable(*case.terms(), WORLD, case.self_id)
     assert _answer(verdict) == case.expect, verdict
     if verdict.answer is Answer.UNDECIDED:
         assert verdict.reason
@@ -357,20 +458,17 @@ def test_cases_are_distinct() -> None:
     assert len({c.id for c in CASES}) == len(CASES)
 
 
-def test_ty_agrees_with_every_decided_case(tmp_path: Path) -> None:
-    lines = PRELUDE.splitlines()
-    at_line: dict[int, Case] = {}
-    for i, case in enumerate(c for c in CASES if c.ty_checkable):
-        lines += [f"def _probe_{i}(x: {case.sub}) -> None:", f"    y: {case.sup} = x"]
-        at_line[len(lines)] = case
-    (tmp_path / "probe.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    (tmp_path / "ty.toml").write_text("", encoding="utf-8")
+def _ty_rejections(root: Path, files: dict[str, str]) -> dict[str, dict[int, list[str]]]:
+    """The diagnostic codes ty reports, by file and line, over ``files`` written under ``root``."""
+    for name, text in files.items():
+        (root / name).write_text(text, encoding="utf-8")
+    (root / "ty.toml").write_text("", encoding="utf-8")
     environment = {k: v for k, v in nav_python.engine_environment().items() if not k.startswith("TY_")}
-    environment["XDG_CONFIG_HOME"] = str(tmp_path / "config")
+    environment["XDG_CONFIG_HOME"] = str(root / "config")
     done = subprocess.run(
         [ty.find_ty_bin(), "check", "--output-format", "concise", "--python-version", "3.14"]
-        + ["--config-file", str(tmp_path / "ty.toml"), "probe.py"],
-        cwd=tmp_path,
+        + ["--config-file", str(root / "ty.toml"), *files],
+        cwd=root,
         env=environment,
         capture_output=True,
         text=True,
@@ -378,16 +476,48 @@ def test_ty_agrees_with_every_decided_case(tmp_path: Path) -> None:
         check=False,
     )
     assert done.returncode in (0, 1), done.stderr
-    rejected: set[int] = set()
+    found: dict[str, dict[int, list[str]]] = {}
     for line in done.stdout.splitlines():
-        if (found := re.match(r"probe\.py:(\d+):\d+: \w+\[([\w-]+)\]", line)) is None:
-            continue
-        number = int(found.group(1))
-        assert number in at_line and found.group(2) == "invalid-assignment", line
-        rejected.add(number)
-    disagreements = [case.id for number, case in at_line.items() if (number in rejected) != (case.expect == "no")]
+        if (match := re.match(r"([\w.]+):(\d+):\d+: \w+\[([\w-]+)\]", line)) is not None:
+            found.setdefault(match.group(1), {}).setdefault(int(match.group(2)), []).append(match.group(3))
+    return found
+
+
+def test_ty_agrees_with_every_decided_case(tmp_path: Path) -> None:
+    checked = [case for case in CASES if case.ty_checked]
+    files = {"starmod.py": "class Star: ...\n"}
+    probes: dict[str, tuple[Case, int]] = {}
+    for i, case in enumerate(checked):
+        text, line = case.module()
+        files[f"case_{i}.py"] = text
+        probes[f"case_{i}.py"] = (case, line)
+    reported = _ty_rejections(tmp_path, files)
+    disagreements = []
+    for name, (case, line) in probes.items():
+        codes = reported.get(name, {}).get(line, [])
+        assert set(codes) <= {"invalid-assignment"}, (case.id, codes)
+        says = "no" if codes else "yes"
+        expected = case.ty_says or ("no" if case.expect == "no" else "yes")
+        if says != expected:
+            disagreements.append(case.id)
     assert not disagreements
-    assert len(at_line) > 80, os.linesep.join(c.id for c in at_line.values())
+    decided = [case for case in CASES if case.expect != "undecided"]
+    assert all(case.ty_checked for case in decided)
+
+
+def test_a_name_from_two_star_imports_is_not_one_type(tmp_path: Path) -> None:
+    files = {
+        "m1.py": "class Foo: ...\n",
+        "m2.py": "class Foo: ...\n",
+        "proto.py": "from typing import Protocol\nfrom m1 import *\nclass P(Protocol):\n    def m(self) -> Foo: ...\n",
+        "impl.py": "from m2 import *\nclass K:\n    def m(self) -> Foo:\n        raise NotImplementedError\n",
+        "probe.py": "from impl import K\nfrom proto import P\n_probe: P = K()\n",
+    }
+    assert _ty_rejections(tmp_path, files).get("probe.py", {}).get(3) == ["invalid-assignment"]
+    star = parse("Foo", lambda name: NotFound("bound only through import *"))
+    other = parse("Foo", lambda name: NotFound("bound only through import *"))
+    assert assignable(star, other, WORLD).answer is Answer.UNDECIDED
+    assert equivalent(star, other, WORLD).answer is Answer.UNDECIDED
 
 
 def test_no_carries_the_pair_that_decided_it() -> None:
@@ -449,9 +579,14 @@ def test_parse(annotation: str | None, term: Term) -> None:
 
 
 def test_parse_scopes_type_parameters() -> None:
-    assert parse("U", resolve, class_params=["U"]) == TypeParam("U", "class")
+    assert parse("U", resolve, protocol_params=["U"]) == TypeParam("U", "protocol")
     assert parse("U", resolve, method_params=["U"]) == TypeParam("U", "method")
-    assert parse("T", resolve, class_params=["T"]) == TypeParam("T", "class")
+    assert parse("T", resolve, protocol_params=["T"]) == TypeParam("T", "protocol")
+    assert parse("list[U]", resolve, class_params={"U": "int"}) == Nominal(
+        "list", "builtin", (Nominal("int", "builtin"),)
+    )
+    assert parse("U", resolve, protocol_params=["U"], method_params=["U"]) == TypeParam("U", "method")
+    assert isinstance(parse("U", resolve, protocol_params=["U"], class_members=["U"]), Unresolved)
 
 
 def test_parse_keeps_why_a_name_is_unresolved() -> None:

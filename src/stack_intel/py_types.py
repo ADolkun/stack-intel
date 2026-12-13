@@ -3,7 +3,7 @@
 Every comparison answers yes, no or undecided. Undecided is the answer whenever the
 rules cannot prove either: a name that does not resolve, a generic this module does
 not model, a class whose bases leave the repository. A yes that rests on a missing
-annotation, ``Any`` or a class's type parameter is marked ``gradual``.
+annotation, ``Any`` or a Protocol's type parameter is marked ``gradual``.
 
 Pure: names resolve through a ``Resolver`` the caller writes from a file's imports, and
 what a comparison needs to know about in-repo classes comes from a ``World``.
@@ -69,11 +69,11 @@ class Union:
 
 @dataclass(frozen=True)
 class TypeParam:
-    """A type variable. One of a class's own type parameters (``scope="class"``) compares
-    as ``Any``, since an implementer is one assignable to ``P[Any, ...]``."""
+    """A type variable. One of the Protocol's own type parameters (``scope="protocol"``)
+    compares as ``Any``, since an implementer is one assignable to ``P[Any, ...]``."""
 
     name: str
-    scope: Literal["class", "method"]
+    scope: Literal["protocol", "method"]
 
 
 @dataclass(frozen=True)
@@ -88,7 +88,8 @@ class Opaque:
 
 @dataclass(frozen=True)
 class Unresolved:
-    """A name or expression the resolver could not place, with why."""
+    """A name or expression the resolver could not place, with why. Two of them are never
+    the same type, even when spelled alike: the same name can mean two things in two files."""
 
     text: str
     reason: str = field(compare=False)
@@ -134,7 +135,10 @@ class NotFound:
 
 
 Resolution = InRepo | External | NotFound
-# Takes a name as the annotation spells it (``Req``, ``t.Optional``).
+# Takes a name as the annotation spells it (``Req``, ``t.Optional``) and resolves it in the
+# module's scope: its definitions and imports, with ``NotFound`` for a name bound only through
+# ``import *``. Names of the enclosing class's body never reach it: ``parse`` takes them as
+# ``class_members``, since a method's annotations look in the class body first.
 Resolver = Callable[[str], Resolution]
 
 
@@ -290,17 +294,31 @@ def union(*terms: Term) -> Term:
 def parse(
     annotation: str | None,
     resolve: Resolver,
-    class_params: Iterable[str] = (),
+    *,
+    protocol_params: Iterable[str] = (),
+    class_params: Mapping[str, str | None] | None = None,
     method_params: Iterable[str] = (),
+    class_members: Iterable[str] = (),
 ) -> Term:
     """The term an annotation's source text denotes; ``Unknown`` for no annotation.
 
-    ``class_params`` are the names of the enclosing class's type parameters as the file
-    spells them; ``method_params`` the PEP 695 parameters of the function itself.
+    Names as the file spells them: ``protocol_params`` are the type parameters of the
+    Protocol the annotation belongs to, each compared as ``Any``. ``class_params`` are those
+    of a class checked against a Protocol, each with the source text of its default or None:
+    the class is checked as written bare, so a parameter takes its default, and one without
+    a default is unresolved. ``method_params`` are the PEP 695 parameters of the function
+    itself. ``class_members`` are the names the enclosing class's own body binds; an
+    annotation naming one is unresolved, since this module does not read class bodies.
     """
     if annotation is None:
         return UNKNOWN
-    return _Parser(resolve, frozenset(class_params), frozenset(method_params)).text(annotation)
+    return _Parser(
+        resolve,
+        frozenset(protocol_params),
+        dict(class_params or {}),
+        frozenset(method_params),
+        frozenset(class_members),
+    ).text(annotation)
 
 
 def _dotted(node: ast.expr) -> str | None:
@@ -312,10 +330,19 @@ def _dotted(node: ast.expr) -> str | None:
 
 
 class _Parser:
-    def __init__(self, resolve: Resolver, class_params: frozenset[str], method_params: frozenset[str]) -> None:
+    def __init__(
+        self,
+        resolve: Resolver,
+        protocol_params: frozenset[str],
+        class_params: dict[str, str | None],
+        method_params: frozenset[str],
+        class_members: frozenset[str],
+    ) -> None:
         self.resolve = resolve
+        self.protocol_params = protocol_params
         self.class_params = class_params
         self.method_params = method_params
+        self.class_members = class_members
 
     def text(self, source: str) -> Term:
         try:
@@ -341,10 +368,17 @@ class _Parser:
         return Unresolved(ast.unparse(node), "not a type the matcher reads")
 
     def named(self, name: str, elements: list[ast.expr] | None, node: ast.expr) -> Term:
-        if name in self.class_params:
-            return TypeParam(name, "class")
         if name in self.method_params:
             return TypeParam(name, "method")
+        if (head := name.split(".", 1)[0]) in self.class_members:
+            return Unresolved(name, f"the class body defines {head}")
+        if name in self.class_params:
+            default = self.class_params[name]
+            if default is None:
+                return Unresolved(name, f"type parameter {name} has no default, so a bare class leaves it open")
+            return _Parser(self.resolve, frozenset(), {}, frozenset(), frozenset()).text(default)
+        if name in self.protocol_params:
+            return TypeParam(name, "protocol")
         match self.resolve(name):
             case NotFound(reason):
                 return Unresolved(name, reason)
@@ -422,6 +456,8 @@ class _Parser:
             value = -node.operand.value
         elif isinstance(node, ast.Subscript) and isinstance(term := self.term(node), (LiteralValue, Union)):
             return term
+        elif isinstance(node, ast.Attribute) and (owner := _dotted(node.value)) is not None:
+            return self.enum_member(owner, node.attr, node.value)
         else:
             return Opaque("literal", ast.unparse(node))
         match value:
@@ -436,6 +472,14 @@ class _Parser:
             case bytes():
                 return LiteralValue("bytes", value)
         return Opaque("literal", ast.unparse(node))
+
+    def enum_member(self, owner: str, member: str, node: ast.expr) -> Term:
+        match self.named(owner, None, node):
+            case Nominal(name, "repo" | "external"):
+                return Opaque("literal", f"{name}.{member}")
+            case Unresolved(_, reason):
+                return Unresolved(f"{owner}.{member}", reason)
+        return Unresolved(f"{owner}.{member}", f"{owner} is not an enum class")
 
 
 def render(term: Term) -> str:
@@ -483,7 +527,7 @@ class Answer(Enum):
 
 @dataclass(frozen=True)
 class Verdict:
-    """``gradual`` marks a yes that rests on a missing annotation, ``Any`` or a class's type
+    """``gradual`` marks a yes that rests on a missing annotation, ``Any`` or a Protocol's type
     parameter. ``sub`` and ``sup`` are the innermost pair of terms that decided a no or
     left the answer undecided, and ``reason`` says why it is undecided."""
 
@@ -577,6 +621,23 @@ def _bind_self(term: Term, self_id: str | None) -> Term:
     return term
 
 
+def _identical(a: Term, b: Term) -> bool:
+    return a == b and not _unresolved_in(a)
+
+
+def _unresolved_in(term: Term) -> bool:
+    match term:
+        case Unresolved():
+            return True
+        case Nominal(_, _, args) | Opaque(_, _, args) if args is not None:
+            return any(_unresolved_in(a) for a in args)
+        case FixedTuple(items):
+            return any(_unresolved_in(i) for i in items)
+        case Union(members):
+            return any(_unresolved_in(m) for m in members)
+    return False
+
+
 def _ordered(members: frozenset[Term]) -> list[Term]:
     return sorted(members, key=render)
 
@@ -592,12 +653,12 @@ def _builtin(term: Term) -> Builtin | None:
 
 
 def _filled(name: str, args: tuple[Term, ...] | None) -> tuple[Term, ...] | None:
-    """A builtin's type arguments, Unknown when not subscripted and defaults filled in;
-    None when their count is wrong."""
+    """A builtin's type arguments with defaults filled in; None when their count is wrong."""
     row = BUILTINS[name]
     arity = len(row.variance)
     if args is None:
-        return (UNKNOWN,) * arity
+        # A bare ``type`` is ``type[object]``; every other bare generic takes Unknown arguments.
+        return (Nominal("object", "builtin"),) if name == "type" else (UNKNOWN,) * arity
     missing = arity - len(args)
     if missing == 0:
         return args
@@ -625,7 +686,7 @@ class _Rules:
         self.world = world
 
     def equivalent(self, a: Term, b: Term) -> Verdict:
-        if a == b:
+        if _identical(a, b):
             return YES
         forward = self.assignable(a, b)
         if forward.answer is Answer.NO:
@@ -638,9 +699,9 @@ class _Rules:
     def assignable(self, sub: Term, sup: Term) -> Verdict:
         if isinstance(sub, (Unknown, AnyTerm)) or isinstance(sup, (Unknown, AnyTerm)):
             return GRADUAL
-        if any(isinstance(t, TypeParam) and t.scope == "class" for t in (sub, sup)):
+        if any(isinstance(t, TypeParam) and t.scope == "protocol" for t in (sub, sup)):
             return GRADUAL
-        if sub == sup:
+        if _identical(sub, sup):
             return YES
         if isinstance(sup, Nominal) and sup.name == "object" and sup.origin == "builtin":
             return YES
@@ -737,6 +798,8 @@ class _Rules:
         if sup.origin == "repo":
             if self.world.is_protocol(sup.name):
                 return _undecided(sub, sup, f"{render(sub)} is not checked against the protocol {render(sup)}")
+            if sub.name == "type":
+                return _undecided(sub, sup, f"a class may be an instance of {render(sup)} as its metaclass")
             return _no(sub, sup)
         sub_args = _filled(sub.name, sub.args)
         sup_args = _filled(sup.name, sup.args)
@@ -762,8 +825,8 @@ class _Rules:
                     yield self.assignable(b, a)
                 elif variance == "i":
                     yield self.equivalent(a, b)
-                elif a == b or isinstance(a, (Unknown, AnyTerm)) or isinstance(b, (Unknown, AnyTerm)):
-                    yield YES if a == b else GRADUAL
+                elif _identical(a, b) or isinstance(a, (Unknown, AnyTerm)) or isinstance(b, (Unknown, AnyTerm)):
+                    yield YES if _identical(a, b) else GRADUAL
                 else:
                     yield _undecided(sub, sup, f"the arguments of {name} are compared only when identical")
 
