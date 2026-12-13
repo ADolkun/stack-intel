@@ -110,7 +110,7 @@ _PROMPTS = frozenset({"$", "%"})
 # Words that run the command after them (with their own options).
 _WRAPPERS = frozenset({"sudo", "time", "exec", "command", "nohup", "env", "nice"})
 _ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-_REDIRECT_RE = re.compile(r"\d*(?:&>>?|>>?&?|>\||<<<|<<-?|<>|<&?)")
+_REDIRECT_RE = re.compile(r"\d*(?:>\||&>>?|>>?&?|<<<|<<-?|<>|<&?)")
 _PLACEHOLDER_WORD_RE = re.compile(r"<[^<>\s]+>")
 _HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 # `$` and `%` only: a `#` line in a doc is far more often a comment than a root prompt.
