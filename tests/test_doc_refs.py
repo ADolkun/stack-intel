@@ -2967,6 +2967,14 @@ def test_an_app_directory_hides_src_app_as_it_does_in_next() -> None:
     assert [p.file for p in NextAppPages("web").pages(tracked).pages] == ["web/app/items/page.tsx"]
 
 
+def test_an_app_entry_that_is_a_symlink_or_submodule_leaves_the_pages_unread() -> None:
+    tracked = frozenset({"web/app", "web/src/app/dashboard/page.tsx", "web/public/logo.svg"})
+    found = NextAppPages("web", "web/public").pages(tracked)
+    assert not found.available
+    assert [p.file for p in found.pages] == ["web/public/logo.svg"]
+    assert [(p.kind, p.file) for p in found.problems] == [("frontend_pages_unavailable", "web/app")]
+
+
 def test_a_provider_without_a_public_dir_serves_no_public_files() -> None:
     tracked = frozenset({"public/logo.svg", "app/page.tsx"})
     assert [p.file for p in NextAppPages(".").pages(tracked).pages] == ["app/page.tsx"]

@@ -173,9 +173,8 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "lock, config or interpreter, so no route is known; run stack-intel capture"
     ),
     "frontend_pages_unavailable": (
-        "the frontend pages could not be read (the JavaScript runtime or TypeScript is unavailable), so a path "
-        "that only a page "
-        "could satisfy is not checked"
+        "the frontend pages could not be read (the JavaScript runtime or TypeScript is unavailable, or the Next.js "
+        "app directory is a symlink or a submodule), so a path that only a page could satisfy is not checked"
     ),
     "not_configured": (
         "the config has no [backend] or no [frontend] table, so that side is not analyzed; "

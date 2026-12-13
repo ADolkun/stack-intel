@@ -308,8 +308,16 @@ def _pages(survey: Survey, directory: str) -> tuple[PagesConfig, list[str]]:
     notes: list[str] = []
     next_app = False
     if "next" in _dependencies(survey, directory, ("dependencies",)):
-        app = next_app_dir(directory, survey.files.files)
-        next_app = app is not None and any(_under(rel, app) and _PAGE_FILE.search(rel) for rel in survey.files.files)
+        files = survey.files.files
+        app = next_app_dir(directory, files)
+        next_app = app is not None and any(_under(rel, app) and _PAGE_FILE.search(rel) for rel in files)
+        src_app = _join(directory, "src/app")
+        if app is not None and app in files:
+            notes.append(f"Next.js pages under {app}/ are not read: it is a symlink or a submodule")
+        elif (
+            app is not None and app != src_app and any(_under(rel, src_app) and _PAGE_FILE.search(rel) for rel in files)
+        ):
+            notes.append(f"Next.js pages under {src_app}/ are not read: {app}/ exists, so Next.js reads it alone")
     if deps & {"react-router", "react-router-dom"}:
         notes.append(
             'React Router pages are not detected: add [frontend.pages] kind = "react-router" with its modules '

@@ -226,7 +226,21 @@ def test_an_app_directory_without_pages_hides_src_app_as_it_does_in_next(isolate
         "app/globals.css": "body {}\n",
         "src/app/page.tsx": PAGE,
     }
-    assert frontend(scratch_repo(isolated / "repo", files)).pages == PagesConfig()
+    row = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL]
+    assert isinstance(row.finding, Proven)
+    assert row.finding.value.pages == PagesConfig()
+    assert "Next.js pages under src/app/ are not read: app/ exists, so Next.js reads it alone" in row.notes
+
+
+def test_an_untracked_file_under_app_hides_tracked_src_app_pages_with_a_note(isolated: Path) -> None:
+    files = {"web/package.json": NEXT_PACKAGE, "web/tsconfig.json": TSCONFIG, "web/src/app/page.tsx": PAGE}
+    repo = committed_repo(isolated / "repo", files)
+    (repo / "web/app").mkdir()
+    (repo / "web/app/notes.md").write_text("draft\n")
+    row = detect(repo)[shape_frontend.LABEL]
+    assert isinstance(row.finding, Proven)
+    assert row.finding.value.pages == PagesConfig()
+    assert "Next.js pages under web/src/app/ are not read: web/app/ exists, so Next.js reads it alone" in row.notes
 
 
 def test_public_files_without_next_and_the_react_router_note(isolated: Path) -> None:

@@ -15,6 +15,7 @@ from stack_intel.code_paths import FileStamp, SourceFile
 from stack_intel.config import Config
 from stack_intel.doc_rules import (
     CATCH_OPT,
+    PAGES_UNAVAILABLE,
     PARAM,
     STAGE,
     FrontendPage,
@@ -31,8 +32,6 @@ from stack_intel.ts_bridge import HelperError, Toolchain, ToolchainUnavailable
 from stack_intel.ts_facts import FactsCache, JsxElement, facts_problems
 
 ROUTE_TAG = "Route"
-# The limitation of a report whose react-router pages could not be read.
-PAGES_UNAVAILABLE = "frontend_pages_unavailable"
 
 
 def _join(base: str, path: str) -> str:

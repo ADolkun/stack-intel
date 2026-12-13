@@ -33,7 +33,7 @@ from stack_intel.config import (
 )
 from stack_intel.doc_regions import Generated
 from stack_intel.file_reads import read_regular_text
-from stack_intel.problems import Problem
+from stack_intel.problems import Problem, limitation
 from stack_intel.route_paths import PARAM_RE
 
 # The stage every docs-check problem carries, whichever module finds it.
@@ -599,15 +599,20 @@ class NoPages:
         return PageSet(tuple(public_pages(tracked, self.public_dir)))
 
 
+# The limitation of a report whose frontend pages could not be read.
+PAGES_UNAVAILABLE = "frontend_pages_unavailable"
+
+
 def next_app_dir(root: str, files: Iterable[str]) -> str | None:
     """The directory Next.js reads app-router pages from: ``<root>/app``, or ``<root>/src/app``
     when there is no ``app`` (``findDir`` in Next.js's ``find-pages-dir.ts``). A directory
-    exists here when a file is under it, as git keeps no empty one. None when neither does."""
+    exists here when a file is under it, as git keeps no empty one, or when ``app`` is itself
+    an entry (a symlink or a submodule, which Next.js follows). None when neither exists."""
     app, src_app = (posixpath.normpath(posixpath.join(root, *parts)) for parts in (("app",), ("src", "app")))
     app_prefix, src_prefix = _directory_prefix(app), _directory_prefix(src_app)
     found_src = False
     for rel in files:
-        if rel.startswith(app_prefix):
+        if rel == app or rel.startswith(app_prefix):
             return app
         found_src = found_src or rel.startswith(src_prefix)
     return src_app if found_src else None
@@ -623,8 +628,13 @@ class NextAppPages:
 
     def pages(self, tracked: frozenset[str]) -> PageSet:
         app_dir = next_app_dir(self.root, tracked)
+        public = tuple(public_pages(tracked, self.public_dir))
         if app_dir is None:
-            return PageSet(tuple(public_pages(tracked, self.public_dir)))
+            return PageSet(public)
+        if app_dir in tracked:
+            message = f"{app_dir} is a symlink or a submodule, so the Next.js pages behind it were not read"
+            problem = limitation(PAGES_UNAVAILABLE, stage=STAGE, file=app_dir, line=None, message=message)
+            return PageSet(public, available=False, problems=(problem,))
         prefix = _directory_prefix(app_dir)
         found: list[FrontendPage] = []
         for rel in sorted(tracked):
@@ -634,7 +644,7 @@ class NextAppPages:
                 if segments is not None:
                     display = "/" + "/".join(seg for seg in dirs if not (seg.startswith("(") or seg.startswith("@")))
                     found.append(FrontendPage(segments, display, rel))
-        return PageSet((*found, *public_pages(tracked, self.public_dir)))
+        return PageSet((*found, *public))
 
 
 def route_root(segments: Sequence[str], prefixes: Iterable[str] = ()) -> str | None:
