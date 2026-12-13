@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+### Changed
+
+- The entries and workflow `init` wrote in each earlier release ship in the package as data, under `stack_intel/templates/<version>/`, and a later `init` compares a file's entry or workflow with them, launchers aside and, for the workflow, without its `push` branch. A template that changes now adds a snapshot, not code. What `init` replaces, keeps or reports is unchanged, and no check can fail where it passed before.
+
 ## 0.3.0rc6 - 2026-12-10
 
 `stack-intel init` sets a repository up in one command: it detects the backend, the frontend and its API clients, and the docs; writes the config, the routing block and agent cards, the MCP entry, the Claude Code hooks, lefthook's git hooks and a GitHub workflow; and runs the first `doc-check`. Every line it writes runs the release that wrote it with its locked dependencies, through the new `locked` extra. A warm `doc-check` is back near its 0.3.0rc4 time, and the edit hooks parse a changed Python file once a side. A check or command can now fail where it passed before in these ways:

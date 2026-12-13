@@ -7,8 +7,8 @@ install`` when that is safe (``_install_blocker``); otherwise the command is a
 next step with the reason.
 
 ``ci`` writes ``.github/workflows/stack-intel.yml``. On a later run a workflow
-that equals a template an earlier release wrote is replaced with the current
-one; an edited one keeps its shape and only its launchers move.
+that equals one an earlier release wrote (``template_snapshots``) is replaced
+with the current one; an edited one keeps its shape and only its launchers move.
 """
 
 from __future__ import annotations
@@ -20,13 +20,13 @@ import re
 import shutil
 import subprocess
 import tomllib
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
-from stack_intel import agent_json, git_history, launcher
+from stack_intel import agent_json, git_history, launcher, template_snapshots
 from stack_intel.launcher import Launcher
 from stack_intel.wiring_plan import Change, Setup, appended
 
@@ -333,9 +333,17 @@ def workflow_text(value: Launcher, branch: str | None) -> str:
     )
 
 
-# Every workflow a release generated, the current one first. When a release changes the template or its action
-# refs, keep the earlier form here (with its refs), so a workflow it wrote still reads as unedited and is replaced.
-WORKFLOWS: tuple[Callable[[Launcher, str | None], str], ...] = (workflow_text,)
+def _without_push(text: str) -> str:
+    """A workflow without the ``push.branches`` block ``workflow_text`` writes for the branch it holds, so
+    workflows that differ only in that branch compare equal."""
+    branch = _file_branch(text)
+    return text.replace(f"on:\n{_branches(branch)}", "on:\n", 1) if branch is not None else text
+
+
+def _earlier(text: str, at: Launcher) -> bool:
+    """Whether ``text``, its launchers moved to ``at``, is a workflow an earlier release wrote."""
+    seen = _without_push(text)
+    return any(seen == _without_push(launcher.move(form, at)) for form in template_snapshots.workflows())
 
 
 def default_branch(root: Path) -> str | None:
@@ -409,12 +417,12 @@ class CiPiece:
             if (other := _other_workflow(setup)) is not None:
                 setup.notes.append(f"{other} already runs stack-intel doc-check, so init adds no workflow.")
                 return []
-            return [Change(WORKFLOW_REL, WORKFLOWS[0](setup.launcher, _push_branch(setup)))]
+            return [Change(WORKFLOW_REL, workflow_text(setup.launcher, _push_branch(setup)))]
         # Compared with the branch the file holds: origin/HEAD may name another on this machine.
         branch = _file_branch(text)
         moved = launcher.move(text, setup.launcher)
-        if any(moved == form(setup.launcher, branch) for form in WORKFLOWS):
-            return [Change(WORKFLOW_REL, WORKFLOWS[0](setup.launcher, branch), "the current template")]
+        if moved == workflow_text(setup.launcher, branch) or _earlier(moved, setup.launcher):
+            return [Change(WORKFLOW_REL, workflow_text(setup.launcher, branch), "the current template")]
         if moved == text:
             return []
         setup.notes.append(

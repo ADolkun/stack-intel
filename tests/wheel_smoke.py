@@ -143,6 +143,11 @@ def check_installed_package() -> None:
     for rel in ("ts/helper.cjs", "ts/package.json", "ts/package-lock.json", "ts/bunfig-empty.toml", "ts/tsconfig.json"):
         check(files.joinpath(rel).is_file(), f"{rel} missing from the installed package")
     check(any(package.glob("ts/*.cjs")) and any(package.glob("oracles/*.cjs")), "no ts/*.cjs or oracles/*.cjs")
+    snapshots = [path.parent.name for path in package.glob("templates/*/entries.json")]
+    check("0.3.0rc6" in snapshots, f"the templates of earlier releases are missing: {snapshots}")
+    for version in snapshots:
+        for name in ("entries.json", "workflow.yml"):
+            check(files.joinpath(f"templates/{version}/{name}").is_file(), f"templates/{version}/{name} missing")
     leaked = [str(p) for p in package.rglob("node_modules")]
     check(not leaked, f"node_modules packaged: {leaked}")
     record = importlib.metadata.distribution("stack-intel").files or []

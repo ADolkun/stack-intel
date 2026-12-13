@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from fixture_repo import hermetic_git, write
-from init_repos import committed_repo, scratch_repo, snapshot
+from init_repos import committed_repo, earlier_release, scratch_repo, snapshot
 from markdown_it import MarkdownIt
 
 from stack_intel import launcher, repo_init, ts_bridge, wiring_json
@@ -411,10 +411,9 @@ def test_an_entry_equal_to_an_earlier_template_but_reformatted_is_replaced(
     def old_stop(at: Launcher) -> dict[str, object]:
         return {"hooks": [{"type": "command", "command": at.hook("hook stop"), "timeout": 30}]}
 
-    monkeypatch.setitem(wiring_json.TEMPLATES, "mcp", (wiring_json.mcp_entry, old_mcp))
-    monkeypatch.setitem(wiring_json.TEMPLATES, "Stop", (wiring_json.TEMPLATES["Stop"][0], old_stop))
     assert callable(layout)
     old = Launcher("0.9.0", "3.15")
+    earlier_release(monkeypatch, tmp_path / "templates", "0.9.0", {"mcp": old_mcp(old), "Stop": old_stop(old)})
     settings = wiring_json.settings(old)
     assert isinstance(settings["hooks"], dict)
     settings["hooks"]["Stop"] = [old_stop(old)]

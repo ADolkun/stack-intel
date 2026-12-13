@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
+import pytest
 from fixture_repo import git_init, write
+
+from stack_intel import template_snapshots, wiring_git, wiring_json
+from stack_intel.launcher import Launcher
 
 README = "# Shop\n\nSee [the guide](docs/guide.md).\n"
 GUIDE = "# Guide\n\nBack to the [README](../README.md).\n"
@@ -66,6 +72,30 @@ def snapshot(root: Path) -> dict[str, bytes | None]:
         for name in files:
             found[(base / name).relative_to(root).as_posix()] = (base / name).read_bytes()
     return found
+
+
+def write_template_snapshot(directory: Path, version: str, entries: Mapping[str, object] | None = None) -> Path:
+    """The snapshot of release ``version`` under ``directory``: ``entries`` over the current ones, and the
+    current workflow, all with that release's launcher."""
+    at = Launcher(version)
+    current = {kind: template(at) for kind, template in wiring_json.TEMPLATES.items()}
+    snapshot_dir = directory / version
+    write(snapshot_dir / template_snapshots.ENTRIES, json.dumps({**current, **(entries or {})}, indent=2) + "\n")
+    write(
+        snapshot_dir / template_snapshots.WORKFLOW,
+        wiring_git.workflow_text(at, template_snapshots.WORKFLOW_BRANCH),
+    )
+    return snapshot_dir
+
+
+def earlier_release(
+    monkeypatch: pytest.MonkeyPatch, directory: Path, version: str, entries: Mapping[str, object] | None = None
+) -> Path:
+    """Make ``init`` know one more earlier release, beside the shipped ones: its snapshot, as
+    ``write_template_snapshot`` writes it."""
+    shutil.copytree(template_snapshots.DIRECTORY, directory, dirs_exist_ok=True)
+    monkeypatch.setattr(template_snapshots, "DIRECTORY", directory)
+    return write_template_snapshot(directory, version, entries)
 
 
 # ── FastAPI backends ─────────────────────────────────────────────────────

@@ -23,7 +23,7 @@ import re
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 
-from stack_intel import agent_json, json_splice, launcher
+from stack_intel import agent_json, json_splice, launcher, template_snapshots
 from stack_intel.agent_card import CARD_SUBAGENT
 from stack_intel.launcher import Launcher
 from stack_intel.wiring_plan import Change, Setup
@@ -89,12 +89,12 @@ HOOKS = (
     Hook("Stop", None, "hook stop", 10),
 )
 
-# Each kind of entry ``init`` writes, the current template first, then the forms earlier releases wrote: an
-# entry equal to one of those is replaced by the current one. A template that changes keeps its old form here.
-TEMPLATES: dict[str, tuple[Callable[[Launcher], object], ...]] = {
-    "mcp": (mcp_entry,),
-    "mcp-vscode": (vscode_entry,),
-    **{hook.event: (hook.group,) for hook in HOOKS},
+# The current template of each kind of entry ``init`` writes. The forms earlier releases wrote are data
+# (``template_snapshots``).
+TEMPLATES: dict[str, Callable[[Launcher], object]] = {
+    "mcp": mcp_entry,
+    "mcp-vscode": vscode_entry,
+    **{hook.event: hook.group for hook in HOOKS},
 }
 
 
@@ -132,9 +132,10 @@ def template_state(kind: str, value: object) -> str | None:
     """``"current"`` when ``value`` is the current template of ``kind``, ``"earlier"`` when it is a form an
     earlier release wrote, None when it is neither (someone edited it)."""
     seen = _normalised(value)
-    for index, template in enumerate(TEMPLATES[kind]):
-        if seen == template(_REFERENCE):
-            return "current" if index == 0 else "earlier"
+    if seen == TEMPLATES[kind](_REFERENCE):
+        return "current"
+    if any(seen == _normalised(form) for form in template_snapshots.entries(kind)):
+        return "earlier"
     return None
 
 
@@ -166,7 +167,7 @@ def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kin
     state = template_state(kind, value)
     if state == "earlier":
         try:
-            edit.text = json_splice.replace(edit.text, path, TEMPLATES[kind][0](at))
+            edit.text = json_splice.replace(edit.text, path, TEMPLATES[kind](at))
             edit.what.append(f"{label} updated")
         except json_splice.Refused as exc:
             setup.notes.append(f"{edit.rel}: {label} not updated: {exc}")
@@ -260,7 +261,7 @@ def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, adding: bool) -> list[
     for name in foreign:
         setup.notes.append(f"{file.rel}: the {name!r} server runs stack-intel its own way, so init kept it as it is.")
     if not own and not foreign and adding:
-        entry = TEMPLATES[file.kind][0](at)
+        entry = TEMPLATES[file.kind](at)
         try:
             edit.text = json_splice.add(edit.text, path, SERVER, entry)
             edit.what.append(_ADDED)
