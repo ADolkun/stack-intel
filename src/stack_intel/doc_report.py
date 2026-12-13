@@ -191,6 +191,9 @@ class DocReport:
     # The subagents, skills and commands the repository defines (`agent_names.AgentNames.symbol_rows`):
     # the definitions of the names an agent file's mentions resolve to outside the symbol index.
     agent_symbols: tuple[SymbolRow, ...] = ()
+    # `path:line: message` lines that are no finding: generated text from another release, or text the
+    # record of generated text does not hold (`generated_record`).
+    notes: tuple[str, ...] = ()
 
     @property
     def diagnostics(self) -> list[Problem]:
@@ -256,6 +259,7 @@ _MESSAGE_HEADS: Mapping[tuple[str, str], str] = {
     ("file_claim", "wrong_file"): "name not in the file the doc names",
     ("command", "missing"): "command not found",
     ("region", "stale"): "stale generated text",
+    ("region", "other_release"): "generated text from another release",
     ("region", "invalid_region"): "invalid generated region",
 }
 

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import agent_card, cli, doc_sync
+from stack_intel import agent_card, cli, doc_sync, generated_record
 from stack_intel.config import CONFIG_REL, Config, parse_config
 
 CONFIG_TEXT = '[docs]\nscope = ["docs/**/*.md"]\n'
@@ -20,6 +20,8 @@ BEGIN = "<!-- stack-intel:begin agents -->"
 END = "<!-- stack-intel:end agents -->"
 STALE = f"{BEGIN}\nold text\n{END}\n"
 FIX = "run stack-intel doc-sync"
+RECORD = generated_record.RECORD_REL
+UPDATED_RECORD = f"{RECORD}: updated record"
 
 
 @pytest.fixture(autouse=True)
@@ -75,10 +77,11 @@ def test_a_stale_region_and_the_card_files_are_written_and_nothing_else(tmp_path
         f"{agent_card.CARD_SESSION}: updated file",
         f"{agent_card.CARD_SUBAGENT}: updated file",
         "AGENTS.md: updated agents region",
+        UPDATED_RECORD,
     ]
     assert (root / "AGENTS.md").read_text() == f"# Agents\n\nBefore.\n\n{block()}\nAfter.\n"
     after = snapshot(root)
-    assert set(after) - set(before) == set(agent_card.CARD_FILES)
+    assert set(after) - set(before) == {*agent_card.CARD_FILES, RECORD}
     assert {rel for rel in before if after[rel] != before[rel]} == {"AGENTS.md"}
     assert (root / agent_card.CARD_SESSION).read_text() == agent_card.render_card(config_of(root), "session")
 
@@ -113,7 +116,11 @@ def test_check_passes_once_everything_is_written(tmp_path: Path) -> None:
 
 def test_check_does_not_report_card_files_that_were_never_generated(tmp_path: Path) -> None:
     root = make_repo(tmp_path, {"AGENTS.md": f"# Agents\n\n{block()}"})
-    assert run(root, check=True) == (0, "", "")
+    assert run(root, check=True) == (
+        0,
+        "",
+        generated_record.unrecorded_note(["the agents region of AGENTS.md"], FIX) + "\n",
+    )
     assert not any((root / rel).exists() for rel in agent_card.CARD_FILES)
 
 
@@ -148,7 +155,7 @@ def test_without_check_both_missing_cards_are_created(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     code, out, _ = run(root)
     assert code == 0
-    assert out.splitlines() == [f"{rel}: updated file" for rel in agent_card.CARD_FILES]
+    assert out.splitlines() == [*(f"{rel}: updated file" for rel in agent_card.CARD_FILES), UPDATED_RECORD]
     assert all((root / rel).is_file() for rel in agent_card.CARD_FILES)
     assert run(root, check=True) == (0, "", "")
 
@@ -157,7 +164,7 @@ def test_only_the_regions_that_differ_change_when_a_doc_holds_two(tmp_path: Path
     text = f"# A\n\n{block()}\nBetween.\n\n{STALE}\nEnd.\n"
     root = make_repo(tmp_path, {"AGENTS.md": text})
     code, out, _ = run(root, "AGENTS.md")
-    assert code == 0 and out == "AGENTS.md: updated agents region\n"
+    assert code == 0 and out == f"AGENTS.md: updated agents region\n{UPDATED_RECORD}\n"
     assert (root / "AGENTS.md").read_text() == f"# A\n\n{block()}\nBetween.\n\n{block()}\nEnd.\n"
 
 
@@ -191,7 +198,7 @@ def test_naming_a_doc_syncs_only_that_doc(tmp_path: Path) -> None:
 
 def test_a_card_file_can_be_named(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
-    assert run(root, agent_card.CARD_SESSION)[1] == f"{agent_card.CARD_SESSION}: updated file\n"
+    assert run(root, agent_card.CARD_SESSION)[1] == f"{agent_card.CARD_SESSION}: updated file\n{UPDATED_RECORD}\n"
     assert not (root / agent_card.CARD_SUBAGENT).exists()
 
 
@@ -201,10 +208,19 @@ def test_a_card_file_is_rewritten_whole(tmp_path: Path) -> None:
     assert (root / agent_card.CARD_SESSION).read_text() == agent_card.render_card(config_of(root), "session")
 
 
+def recorded_card(tmp_path: Path, line_end: str) -> Path:
+    """A repository whose session card holds what is generated, with ``line_end`` line ends, and is recorded."""
+    root = make_repo(tmp_path)
+    config = config_of(root)
+    text = agent_card.render_card(config, "session")
+    (root / agent_card.CARD_SESSION).write_bytes(text.replace("\n", line_end).encode())
+    entry = generated_record.digest(agent_card.inputs(config), text)
+    (root / RECORD).write_text(generated_record.render({agent_card.CARD_SESSION: entry}))
+    return root
+
+
 def test_a_card_file_with_crlf_line_ends_that_otherwise_matches_is_current(tmp_path: Path) -> None:
-    text = agent_card.render_card(config_of(make_repo(tmp_path)), "session").replace("\n", "\r\n")
-    (tmp_path / "repo" / agent_card.CARD_SESSION).write_bytes(text.encode())
-    assert run(tmp_path / "repo", agent_card.CARD_SESSION, check=True) == (0, "", "")
+    assert run(recorded_card(tmp_path, "\r\n"), agent_card.CARD_SESSION, check=True) == (0, "", "")
 
 
 def test_without_an_agents_region_it_says_how_to_add_one(tmp_path: Path) -> None:
@@ -407,7 +423,8 @@ def test_a_region_a_formatter_spaced_out_is_current_and_is_not_rewritten(tmp_pat
     squeezed = "\n".join(line for line in block().split("\n") if line.strip()) + "\n"
     for name, text in {"AGENTS.md": spaced, "docs/a.md": squeezed}.items():
         root = make_repo(tmp_path / name.replace("/", "-"), {name: f"# T\n\n{text}"})
-        run(root, *agent_card.CARD_FILES)
+        assert run(root)[1].splitlines() == [*(f"{rel}: updated file" for rel in agent_card.CARD_FILES), UPDATED_RECORD]
+        assert (root / name).read_text() == f"# T\n\n{text}"
         before = snapshot(root)
         assert run(root, check=True) == (0, "", "")
         assert run(root) == (0, "", "")
@@ -424,9 +441,7 @@ def test_the_stale_fix_names_the_launcher(tmp_path: Path) -> None:
 
 
 def test_a_card_file_with_bare_cr_line_ends_that_otherwise_matches_is_current(tmp_path: Path) -> None:
-    text = agent_card.render_card(config_of(make_repo(tmp_path)), "session").replace("\n", "\r")
-    (tmp_path / "repo" / agent_card.CARD_SESSION).write_bytes(text.encode())
-    assert run(tmp_path / "repo", agent_card.CARD_SESSION, check=True) == (0, "", "")
+    assert run(recorded_card(tmp_path, "\r"), agent_card.CARD_SESSION, check=True) == (0, "", "")
 
 
 # ── The command ──────────────────────────────────────────────────────────
