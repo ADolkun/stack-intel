@@ -20,8 +20,11 @@ from dataclasses import dataclass, field
 
 @dataclass(frozen=True)
 class MemberRec:
+    """``instance`` marks an attribute only methods assign on ``self``, which the class body never binds."""
+
     line: int
     kind: str
+    instance: bool = False
 
 
 @dataclass(frozen=True)
@@ -44,9 +47,10 @@ class ClassRec:
     """One class as the symbol index sees it.
 
     ``members`` are the names its body defines (methods, annotated or assigned
-    class attributes, nested classes) plus attributes assigned on ``self`` in
-    ``__init__`` and ``__post_init__``. ``local`` marks a class defined inside a
-    function: its name cannot be reached from other code, so it is never found as a base.
+    class attributes, nested classes) plus attributes its methods assign on ``self``.
+    ``protocol`` is a base resolving to ``typing.Protocol`` or ``typing_extensions.Protocol``.
+    ``local`` marks a class defined inside a function: its name cannot be reached from
+    other code, so it is never found as a base.
     """
 
     name: str
@@ -135,7 +139,13 @@ class ClassTable:
         return out
 
     def member_names(self, rec: ClassRec) -> set[str]:
-        return {name for cls in self.lineage(rec) for name in cls.members}
+        """What ``rec``'s lineage defines; a Protocol's attributes assigned on ``self`` are no members of it."""
+        return {
+            name
+            for cls in self.lineage(rec)
+            for name, member in cls.members.items()
+            if not (cls.protocol and member.instance)
+        }
 
     def matching_protocols(self, rec: ClassRec, method: str) -> list[ProtocolMatch]:
         """Protocols that declare ``method`` and that ``rec`` names as a base or defines every member of.

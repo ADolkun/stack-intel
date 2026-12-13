@@ -72,6 +72,7 @@ from stack_intel.problems import Problem, diagnostic, limitation, partition
 from stack_intel.protocol_match import BaseRef, ClassRec, ClassTable, MemberRec, ProtocolMatch
 from stack_intel.provision import find_toolchain
 from stack_intel.py_index import CONTROL_FLOW, PySymbol, control_flow_bodies, index_python_module, target_names
+from stack_intel.py_members import ClassShape, FileShapes, file_shapes
 from stack_intel.py_sources import module_name_for, resolve_relative
 from stack_intel.repo_files import RepoFilesError, list_repo_files, one_listing
 from stack_intel.result_types import SCHEMA_VERSION
@@ -221,6 +222,8 @@ class _PyEntry:
     words_attempted: bool = False
     # Headers built for answers so far, by ``PySymbol.node``; they go with the entry.
     signatures: dict[tuple[int, int], str] = field(default_factory=dict)
+    # Member shapes by class line, built on the first ``class_shape`` of the file.
+    shapes: dict[int, ClassShape] | None = None
 
 
 @dataclass
@@ -389,6 +392,8 @@ class _PyFacts:
 
 
 PY_FACTS = Fact("symbol_resolve.index_python_file", _PyFacts)
+CLASS_SHAPES = Fact("py_members.class_shapes", FileShapes)
+_PROTOCOL_IDS = frozenset({"typing:Protocol", "typing_extensions:Protocol"})
 
 
 class _Indexed(NamedTuple):
@@ -441,6 +446,16 @@ def _index_python_file(
         if found_words is not None:
             PYTHON_WORDS.save(store, content_hash, found_words)
     return _Indexed(by_name, None, content_hash, imports, found_words)
+
+
+def _changed_while_read(rel: str) -> Problem:
+    return diagnostic(
+        "analysis_failed",
+        stage=STAGE,
+        step="read member shapes",
+        file=rel,
+        message=f"{rel} changed while it was read: its classes were not compared; run the query again",
+    )
 
 
 # ── Ranking ──────────────────────────────────────────────────────────────
@@ -705,7 +720,9 @@ class SymbolIndex:
                 )
                 qualnames[id(symbol)] = qualname
                 own = dict(members.get(id(symbol), {}))
-                own.update((attr, MemberRec(symbol.line, "variable")) for attr in symbol.instance_attrs)
+                for attr in symbol.instance_attrs:
+                    own.setdefault(attr, MemberRec(symbol.line, "variable", instance=True))
+                bases = tuple(_resolve_base(path, module, is_package, entry) for path in symbol.bases)
                 records.append(
                     ClassRec(
                         symbol.name,
@@ -714,8 +731,8 @@ class SymbolIndex:
                         module,
                         symbol.line,
                         symbol.end_line or symbol.line,
-                        tuple(_resolve_base(path, module, is_package, entry) for path in symbol.bases),
-                        symbol.kind == "interface",
+                        bases,
+                        any(base.id in _PROTOCOL_IDS for base in bases),
                         symbol.scope == "local",
                         own,
                     )
@@ -737,6 +754,51 @@ class SymbolIndex:
                 continue
             candidate.protocol_method = owner.protocol
             candidate.protocols = table.matching_protocols(owner, candidate.name)
+
+    def class_shape(self, rec: ClassRec, problems: list[Problem]) -> ClassShape | None:
+        """The member shapes of ``rec``, a class of this index's last walk. Its file's shapes are read once
+        per cached entry, from the fact store when its bytes are there.
+
+        None, with a problem, when the file cannot be read or parsed, or changed since it was indexed
+        (its classes no longer start, end or hold the member names its ``ClassRec`` rows say).
+        """
+        with self._lock:
+            path = self.repo_root / rec.file
+            entry = self._py.get(cache_key(path))
+            if entry is None or entry.classes is None:
+                problems.append(_changed_while_read(rec.file))
+                return None
+            if entry.shapes is None:
+                shapes = self._read_shapes(path, rec.file, problems)
+                if shapes is None:
+                    return None
+                held = sorted((s.qualname, s.line, s.end_line, sorted(s.members)) for s in shapes.classes)
+                if held != sorted((c.qualname, c.line, c.end_line, sorted(c.members)) for c in entry.classes):
+                    problems.append(_changed_while_read(rec.file))
+                    return None
+                entry.shapes = {shape.line: shape for shape in shapes.classes}
+            return entry.shapes.get(rec.line)
+
+    def _read_shapes(self, path: Path, rel: str, problems: list[Problem]) -> FileShapes | None:
+        text, digest, problem = read_python_source_with_digest(path, rel, stage=STAGE)
+        if text is None or digest is None:
+            if problem is not None:
+                problems.append(problem)
+            return None
+        stored = CLASS_SHAPES.load(self._store, digest)
+        if stored is not None:
+            return stored
+        try:
+            tree = parse_python(text, rel)
+        except SourceTooLarge:
+            problems.append(oversized(rel, STAGE))
+            return None
+        except PARSE_ERRORS as exc:
+            problems.append(diagnostic("parse_failed", stage=STAGE, step="parse file", file=rel, exc=exc))
+            return None
+        shapes = file_shapes(tree, text)
+        CLASS_SHAPES.save(self._store, digest, shapes)
+        return shapes
 
     def _signatures(
         self, source: SourceFile, entry: _PyEntry, symbols: list[PySymbol], problems: list[Problem]
