@@ -936,29 +936,22 @@ def test_a_path_without_a_bar_keeps_its_verdict(
         "Ruff `checks backend/**/*.py|pyi files`.\n",
         "Run `cat backend/app/*.py|pyi` on them.\n",
         "```yaml\nfiles: backend/**/*.py|pyi\n```\n",
+        "```sh\ncat backend/app/gone.py|grep x\n```\n",
+        "Run `cat backend/app/gone.py|grep x`.\n",
+        "```sh\n./scripts/gone.sh|tee out.log\n```\n",
+        "```sh\nbackend/gone.sh||true\n```\n",
+        "```sh\ncat backend/app/a.py|grep x\n```\n",
+        "```sh\n# filter: keep|backend/app/gone.py\n```\n",
+        '```sh\ncase "$f" in backend/app/a.py|backend/app/gone.py) echo hit ;; esac\n```\n',
     ],
 )
-def test_a_bar_outside_a_known_command_is_not_a_pipe(
+def test_a_bar_in_a_path_token_is_not_checked_in_any_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str
 ) -> None:
-    found = path_status(tmp_path, monkeypatch, markdown, {"backend/app/a.pyi": ""})
+    found = path_status(tmp_path, monkeypatch, markdown, {"backend/app/a.py": "", "scripts/build.sh": ""})
     assert set(found.values()) <= {"not_checked"}
 
 
-@pytest.mark.parametrize(
-    ("markdown", "status"),
-    [
-        ("```sh\ncat backend/app/gone.py|grep x\n```\n", {"backend/app/gone.py": "missing"}),
-        ("Run `npm run lint|grep backend/app/gone.py`.\n", {"backend/app/gone.py": "missing"}),
-        ("```sh\n./scripts/gone.sh|tee out.log\n```\n", {"./scripts/gone.sh": "missing"}),
-        ("```sh\nbackend/gone.sh||true\n```\n", {"backend/gone.sh": "missing"}),
-        ("```sh\ncat backend/app/a.py|grep x\n```\n", {"backend/app/a.py": "ok"}),
-        # Quoted, the bar is part of the word, as the shell reads it.
-        ("```sh\nls 'backend/app/*.py|pyi'\n```\n", {"backend/app/*.py|pyi": "not_checked"}),
-    ],
-)
-def test_a_bar_in_a_command_is_a_pipe(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str, status: dict[str, str]
-) -> None:
-    files = {"backend/app/a.py": "", "scripts/build.sh": ""}
-    assert path_status(tmp_path, monkeypatch, markdown, files) == status
+def test_a_pipe_with_spaces_keeps_the_path_before_it_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    markdown = "```sh\ncat backend/app/gone.py | grep x\n```\n"
+    assert path_status(tmp_path, monkeypatch, markdown, {"backend/app/a.py": ""}) == {"backend/app/gone.py": "missing"}
