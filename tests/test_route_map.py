@@ -1804,8 +1804,12 @@ def test_a_module_given_relative_to_the_frontend_names_the_repository_relative_p
         "lib/http.ts: API client module not found, so calls to its clients were not found; "
         "did you mean frontend/lib/http.ts? (`module` is repository-relative)"
     )
+    plain = "lib/http.ts: API client module not found, so calls to its clients were not found"
     [missing] = scan_tree(base, relative).kinds("frontend_client_module_missing")
-    assert missing.message == "lib/http.ts: API client module not found, so calls to its clients were not found"
+    assert missing.message == plain
+    ignored = {**base, "lib/http.ts": HTTP_TS, ".gitignore": "lib/http.ts\n"}
+    [missing] = scan_tree(ignored, relative).kinds("frontend_client_module_missing")
+    assert missing.message == plain
 
 
 def test_routes_request_carries_the_configured_clients_tsconfig_and_builder_modules(tmp_path: Path) -> None:
