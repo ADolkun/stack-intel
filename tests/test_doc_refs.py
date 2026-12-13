@@ -2972,7 +2972,10 @@ def test_an_app_entry_that_is_a_symlink_or_submodule_leaves_the_pages_unread() -
     found = NextAppPages("web", "web/public").pages(tracked)
     assert not found.available
     assert [p.file for p in found.pages] == ["web/public/logo.svg"]
-    assert [(p.kind, p.file) for p in found.problems] == [("frontend_pages_unavailable", "web/app")]
+    assert [(p.kind, p.file) for p in found.problems] == [("next_app_unread", "web/app")]
+    tracked = frozenset({"web/src/app/dashboard/page.tsx"})
+    found = NextAppPages("web").pages(tracked, frozenset({"web/app"}))
+    assert not found.available and [p.kind for p in found.problems] == ["next_app_unread"]
 
 
 def test_a_provider_without_a_public_dir_serves_no_public_files() -> None:
@@ -2989,7 +2992,7 @@ def test_a_directory_is_matched_whole_and_however_it_is_spelled() -> None:
 
 
 class UnavailablePages:
-    def pages(self, tracked: frozenset[str]) -> PageSet:
+    def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()) -> PageSet:
         problem = limitation(
             "frontend_pages_unavailable", stage=STAGE, file="frontend", line=None, message="the pages cannot be read"
         )

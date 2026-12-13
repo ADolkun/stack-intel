@@ -567,10 +567,11 @@ class PageProvider(Protocol):
     """How a frontend's pages are found; ``[frontend.pages] kind`` picks one.
 
     ``tracked`` is the set of git-tracked files, so a provider that needs no
-    parser (``NextAppPages``, ``NoPages``) works from paths alone.
+    parser (``NextAppPages``, ``NoPages``) works from paths alone; ``submodules``
+    are the repository's gitlink paths (``RepoFiles.submodules``).
     """
 
-    def pages(self, tracked: frozenset[str]) -> PageSet: ...
+    def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()) -> PageSet: ...
 
 
 _PAGE_FILE_NAMES = frozenset(f"{stem}.{ext}" for stem in ("page", "route") for ext in ("tsx", "ts", "jsx", "js"))
@@ -595,12 +596,12 @@ class NoPages:
 
     public_dir: str | None = None
 
-    def pages(self, tracked: frozenset[str]) -> PageSet:
+    def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()) -> PageSet:
         return PageSet(tuple(public_pages(tracked, self.public_dir)))
 
 
-# The limitation of a report whose frontend pages could not be read.
-PAGES_UNAVAILABLE = "frontend_pages_unavailable"
+# The limitation of Next.js pages behind an app directory git keeps as one entry; it lasts as long as that layout.
+NEXT_APP_UNREAD = "next_app_unread"
 
 
 def next_app_dir(root: str, files: Iterable[str]) -> str | None:
@@ -626,14 +627,15 @@ class NextAppPages:
     root: str
     public_dir: str | None = None
 
-    def pages(self, tracked: frozenset[str]) -> PageSet:
-        app_dir = next_app_dir(self.root, tracked)
+    def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()) -> PageSet:
+        app_dir = next_app_dir(self.root, (*tracked, *submodules))
         public = tuple(public_pages(tracked, self.public_dir))
         if app_dir is None:
             return PageSet(public)
-        if app_dir in tracked:
+        # A submodule counts whether or not it is checked out, as CI's checkout may not have it.
+        if app_dir in tracked or app_dir in submodules:
             message = f"{app_dir} is a symlink or a submodule, so the Next.js pages behind it were not read"
-            problem = limitation(PAGES_UNAVAILABLE, stage=STAGE, file=app_dir, line=None, message=message)
+            problem = limitation(NEXT_APP_UNREAD, stage=STAGE, file=app_dir, line=None, message=message)
             return PageSet(public, available=False, problems=(problem,))
         prefix = _directory_prefix(app_dir)
         found: list[FrontendPage] = []

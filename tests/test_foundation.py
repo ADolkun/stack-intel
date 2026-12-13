@@ -529,6 +529,7 @@ EXPECTED_LIMITATIONS = {
     "untracked_code_file",
     "frontend_definitions_unavailable",
     "frontend_pages_unavailable",
+    "next_app_unread",
     "frontend_provisioning",
     "not_configured",
     "string_search_unread",

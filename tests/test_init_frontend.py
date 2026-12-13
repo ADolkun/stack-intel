@@ -243,6 +243,21 @@ def test_an_untracked_file_under_app_hides_tracked_src_app_pages_with_a_note(iso
     assert "Next.js pages under web/src/app/ are not read: web/app/ exists, so Next.js reads it alone" in row.notes
 
 
+@pytest.mark.parametrize("initialized", [True, False])
+def test_an_app_submodule_leaves_next_pages_unread_with_a_note(isolated: Path, initialized: bool) -> None:
+    pages = committed_repo(isolated / "pages", {"dashboard/page.tsx": PAGE})
+    files = {"web/package.json": NEXT_PACKAGE, "web/tsconfig.json": TSCONFIG, "web/src/app/page.tsx": PAGE}
+    repo = committed_repo(isolated / "repo", files)
+    git = ["git", "-c", "protocol.file.allow=always"]
+    subprocess.run([*git, "submodule", "add", "-q", str(pages), "web/app"], cwd=repo, check=True, capture_output=True)
+    if not initialized:
+        subprocess.run([*git, "submodule", "deinit", "-q", "-f", "web/app"], cwd=repo, check=True, capture_output=True)
+    row = detect(repo)[shape_frontend.LABEL]
+    assert isinstance(row.finding, Proven)
+    assert row.finding.value.pages == PagesConfig()
+    assert "Next.js pages under web/app/ are not read: it is a symlink or a submodule" in row.notes
+
+
 def test_public_files_without_next_and_the_react_router_note(isolated: Path) -> None:
     repo = scratch_repo(
         isolated / "repo",

@@ -308,11 +308,12 @@ def _pages(survey: Survey, directory: str) -> tuple[PagesConfig, list[str]]:
     notes: list[str] = []
     next_app = False
     if "next" in _dependencies(survey, directory, ("dependencies",)):
-        files = survey.files.files
-        app = next_app_dir(directory, files)
-        next_app = app is not None and any(_under(rel, app) and _PAGE_FILE.search(rel) for rel in files)
+        files, submodules = survey.files.files, survey.files.submodules
+        app = next_app_dir(directory, (*files, *submodules))
+        unread = app is not None and (app in files or app in submodules)
+        next_app = app is not None and not unread and any(_under(rel, app) and _PAGE_FILE.search(rel) for rel in files)
         src_app = _join(directory, "src/app")
-        if app is not None and app in files:
+        if unread:
             notes.append(f"Next.js pages under {app}/ are not read: it is a symlink or a submodule")
         elif (
             app is not None and app != src_app and any(_under(rel, src_app) and _PAGE_FILE.search(rel) for rel in files)
