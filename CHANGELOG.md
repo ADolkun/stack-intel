@@ -6,6 +6,10 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+### Added
+
+- A test oracle for Python Protocols: the cases in `oracles/protocol_cases.py` pair a class with a Protocol, each named for the verdict it pins, and `oracles/protocol_oracle.py` runs the locked ty once over all of them and reads which classes it accepts and the member it blames for each rejection. It covers methods (async, generators, bindings, renamed, positional-only and keyword-only parameters, defaults, variance, `Self`, overloads), properties, attributes, class variables, inherited and generic Protocols and unresolved bases. The weekly ty canary runs it too ([tests and oracles](docs/verification.md#tests-and-oracles)). Nothing a user runs changes, and no check can fail where it passed.
+
 ### Changed
 
 - Generated text that another stack-intel release wrote is a note, not a finding. `doc-sync` now also writes `.stack-intel/generated.toml`, which records what the routing region and each agent card were generated from: the config values the texts show and the text itself. When the routing region or a card differs from what the running release generates, but the record proves that some release generated exactly that text for exactly this config, `doc-check` reports it as `other_release` with one note on standard error (`generated text from another stack-intel release; the repository has not changed since`), and `doc-impact`, the hooks and `doc-sync --check` pass on it. A text that differs because the config changed or someone edited it is `stale` as before. Current text the record does not hold, as in every repository synced before this release, gets one note (`run stack-intel doc-sync once`) until `doc-sync` runs. `doc-sync --check` no longer fails when only the record differs. No check can fail where it passed before; `doc-sync` writes one more file, which belongs in the commit with the texts ([across releases](docs/docs-check.md#generated-regions)).
