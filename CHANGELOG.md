@@ -4,6 +4,20 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+### Added
+
+- `init` reads the tasks a `pyproject.toml` declares for poe (`[tool.poe.tasks]`: a string, `cmd` or POSIX `shell` task), pdm (`[tool.pdm.scripts]`: a string, `cmd` as a string or a list, or `shell`) and hatch (`[tool.hatch.envs.<env>.scripts]` and `extra-scripts`: a string or a list of strings) as run evidence, like a Makefile recipe: a task running `uvicorn svc_api.main:app` from `backend/pyproject.toml` proves the app in `backend`. A task that sets its own directory or environment (`cwd`, `env`, `envfile`, `working_dir`, `env_file`, `env-vars`, or the shared or global form of these) runs from a directory `init` cannot tell. Script, call, expression, reference and orchestration tasks run no command line and are not read. A task above a `src` layout (`backend/pyproject.toml` running `svc_api.main:app` from `backend/src`) is still no evidence, since the command imports the app only from the project's installed copy.
+
+### Changed
+
+- `init` no longer leaves a backend out with `no route the docs name resolves under it` when the docs name only the start of its routes (``The browser calls `/api/*` ``) or other mentions that are neither a match nor a finding: such docs count as docs that name no route. A route the docs name that the app does not serve still leaves it out. No check can fail where it passed before.
+
+### Fixed
+
+- `init` no longer takes a `cd` that may not have run for the directory of a later server command: a `cd` inside a subshell (`(cd web && make) ; uvicorn main:app`) ends with it, and one after `||` (`false || cd api ; uvicorn …`) or before an `||` branch that does not exit (`make && cd api || echo no api`) leaves the directory unknown. `cd api || exit 1` still moves to `api`. Operators written together (`);`, `)&&`) are now read as separators. A backend proven only by such a command can now be left out where `init` proved it before; the docs check's own reading of shell lines is unchanged.
+
 ## 0.3.0rc6 - 2026-12-10
 
 `stack-intel init` sets a repository up in one command: it detects the backend, the frontend and its API clients, and the docs; writes the config, the routing block and agent cards, the MCP entry, the Claude Code hooks, lefthook's git hooks and a GitHub workflow; and runs the first `doc-check`. Every line it writes runs the release that wrote it with its locked dependencies, through the new `locked` extra. A warm `doc-check` is back near its 0.3.0rc4 time, and the edit hooks parse a changed Python file once a side. A check or command can now fail where it passed before in these ways:

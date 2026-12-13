@@ -4,13 +4,15 @@ A reference is a server command (``uvicorn``, ``gunicorn``, ``hypercorn``, ``gra
 ``fastapi run|dev`` command, a ``uvicorn.run(...)``, ``uvicorn.Config(...)`` or hypercorn ``serve(...)`` call,
 or a ``pyproject.toml`` entry. Commands are parsed where they run: Dockerfile ``RUN`` instructions and the
 ``ENTRYPOINT`` and ``CMD`` of each stage taken together, Procfile process lines, compose ``command`` and
-``entrypoint``, Makefile and justfile recipe lines, shell scripts, and ``package.json`` scripts.
+``entrypoint``, Makefile and justfile recipe lines, shell scripts, ``package.json`` scripts, and the poe, pdm
+and hatch tasks of a ``pyproject.toml`` that run a command line.
 
 Each parsed reference keeps the repository directory its spec is resolved from: the file's own, moved by a
 ``cd`` (``cd "$(dirname "$0")"`` included), a ``--app-dir`` or ``--chdir`` option, or the directory a
 Dockerfile ``WORKDIR`` holds by its ``COPY`` instructions (a compose service's through its build). When that
-directory cannot be told (a ``cd`` to a variable, ``PYTHONPATH``, a compose ``working_dir``, a ``WORKDIR`` no
-``COPY`` places, a shell script that does not move to its own directory) or the command names no app
+directory cannot be told (a ``cd`` to a variable or one that may not run, ``PYTHONPATH``, a compose
+``working_dir``, a task's own directory or environment, a ``WORKDIR`` no ``COPY`` places, a shell script that
+does not move to its own directory) or the command names no app
 (``gunicorn -c conf.py``), the reference is still kept, with ``anchor`` None or an empty ``spec``.
 
 Every other tracked text file that is not prose is scanned for a server command line by line (``mention``):
@@ -53,6 +55,8 @@ _SERVERS = frozenset({"uvicorn", "gunicorn", "hypercorn", "granian", "daphne"})
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ash"})
 _DIR_OPTIONS = frozenset({"--app-dir", "--chdir"})
 _SEPARATORS = frozenset({"&&", "||", ";", "|", "&", "(", ")"})
+_PUNCTUATION = re.compile(r"[();<>|&]+")
+_OPERATOR = re.compile(r"&&|\|\||;;|&>>?|[<>]+&?|[();|&]")
 _SPEC = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_]\w*")
 _ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)=(.*)", re.DOTALL)
 _SERVER_WORD = r"(?:uvicorn|gunicorn|hypercorn|granian|daphne)"
@@ -138,32 +142,50 @@ def _tokens(command: str) -> list[str]:
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     try:
-        return list(lexer)
+        tokens = list(lexer)
     except ValueError:
         return command.split()
+    # shlex joins a run of punctuation into one token (`);`, `)&&`); a separator is each operator in it.
+    return [
+        part for token in tokens for part in (_OPERATOR.findall(token) if _PUNCTUATION.fullmatch(token) else [token])
+    ]
 
 
 class _Shell:
-    """The directory a sequence of shell commands is in, as far as it can be told."""
+    """The directory a sequence of shell commands is in, as far as it can be told. A ``cd`` in a subshell
+    ends with it; one that may not run (after ``||``) or may fail into another branch (before ``||``, unless
+    that branch exits) leaves the directory unknown."""
 
     def __init__(self, anchor: str | None, file: str) -> None:
         self.anchor = anchor
         self.file = file
         self.script_dirs: set[str] = set()
+        self.subshells: list[str | None] = []
 
     def refs(self, command: str, where: str) -> Iterator[RunRef]:
         command = _SCRIPT_DIR.sub(_HERE, command)
         command = _CD_HERE.sub(_HERE, command)
-        segment: list[str] = []
-        for token in [*_tokens(command), ";"]:
-            if token not in _SEPARATORS:
-                segment.append(token)
-                continue
-            if segment:
-                yield from self._segment(segment, where)
-            segment = []
+        items: list[list[str] | str] = []
+        for token in _tokens(command):
+            if token in _SEPARATORS:
+                items.append(token)
+            elif items and isinstance(items[-1], list):
+                items[-1].append(token)
+            else:
+                items.append([token])
+        for index, item in enumerate(items):
+            if item == "(":
+                self.subshells.append(self.anchor)
+            elif item == ")":
+                if self.subshells:
+                    self.anchor = self.subshells.pop()
+            elif isinstance(item, list):
+                before = items[index - 1] if index else None
+                after = items[index + 1 : index + 2]
+                conditional = before == "||" or (after == ["||"] and not _exits(items[index + 2 :]))
+                yield from self._segment(item, where, conditional=conditional)
 
-    def _segment(self, words: list[str], where: str) -> Iterator[RunRef]:
+    def _segment(self, words: list[str], where: str, *, conditional: bool) -> Iterator[RunRef]:
         if len(words) == 1 and (assigned := _ASSIGNMENT.fullmatch(words[0])):
             if assigned[2] == _HERE:
                 self.script_dirs.add(assigned[1])
@@ -172,12 +194,29 @@ class _Shell:
             target = words[1] if len(words) > 1 else ""
             for name in self.script_dirs:
                 target = re.sub(rf"^\$(?:{name}\b|\{{{name}\}})", _HERE, target)
-            if target == _HERE or target.startswith(f"{_HERE}/"):
+            if conditional:
+                self.anchor = None
+            elif target == _HERE or target.startswith(f"{_HERE}/"):
                 self.anchor = _join(posixpath.dirname(self.file), target.replace(_HERE, ".", 1))
             else:
                 self.anchor = _join(self.anchor, target.removesuffix("/") or ".")
             return
         yield from segment_refs(words, self.anchor, where, self.file)
+
+
+def _exits(items: Sequence[list[str] | str]) -> bool:
+    """Whether the command that starts ``items`` ends the script: ``exit`` or ``return``, alone or in a
+    ``{ ...; }`` group."""
+    first = items[0] if items and isinstance(items[0], list) else []
+    if first[:1] != ["{"]:
+        return first[:1] in (["exit"], ["return"])
+    group: list[list[str]] = [first[1:]]
+    for item in items[1:]:
+        if group[-1][-1:] == ["}"]:
+            break
+        if isinstance(item, list):
+            group.append(item)
+    return group[-1][-1:] == ["}"] and any(words[:1] in (["exit"], ["return"]) for words in group)
 
 
 def command_refs(command: str, anchor: str | None, where: str, file: str) -> Iterator[RunRef]:
@@ -549,6 +588,98 @@ def _pyproject(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
             yield RunRef(f"{rel} {where}", rel, anchor, module, attribute, kind=kind)
         elif kind == "project" and value is not None:
             yield RunRef(f"{rel} {where}", rel, None, "", "", kind=kind)
+    if isinstance(tool, dict):
+        for where, command, moved, value in (*_poe_tasks(tool), *_pdm_scripts(tool), *_hatch_scripts(tool)):
+            # The line scan locates a list by its first string; a parsed task covers the lines it would.
+            held = [value[0]] if isinstance(value, list) else []
+            held.append(command if isinstance(command, str) else command[0])
+            lines = tuple(sorted({line for string in held for line in _lines_holding(text, string)}))
+            task_anchor = None if moved else anchor
+            if isinstance(command, str):
+                refs = command_refs(command, task_anchor, f"{rel} {where}", rel)
+            else:
+                refs = segment_refs(command, task_anchor, f"{rel} {where}", rel)
+            yield from _at(refs, lines)
+
+
+# A task's name, its command (a line, or argv words), whether the task may run it from another directory or
+# with another import path than its ``pyproject.toml``'s, and the value it was read from.
+type _Task = tuple[str, str | list[str], bool, object]
+_POSIX_SHELLS = frozenset({"posix", "sh", "bash", "zsh"})
+
+
+def _table(parent: object, key: str) -> dict[str, object]:
+    value = parent.get(key) if isinstance(parent, dict) else None
+    return value if isinstance(value, dict) else {}
+
+
+def _argv(value: object) -> list[str] | None:
+    return value if isinstance(value, list) and value and all(isinstance(word, str) for word in value) else None
+
+
+def _poe_tasks(tool: dict[str, object]) -> Iterator[_Task]:
+    """``[tool.poe.tasks]``: a string (a ``cmd`` task, unless ``default_task_type`` says otherwise), a ``cmd``
+    and a ``shell`` task whose interpreter is a POSIX shell. Script, expression, reference and orchestration
+    tasks run no command line."""
+    poe = _table(tool, "poe")
+    moved_all = any(key in poe for key in ("env", "envfile"))
+    default = poe.get("default_task_type", "cmd")
+    interpreter = poe.get("shell_interpreter", "posix")
+    for name, task in _table(poe, "tasks").items():
+        where = f"[tool.poe.tasks] {name}"
+        if isinstance(task, str) and default in ("cmd", "shell"):
+            if default == "cmd" or _posix(interpreter):
+                yield where, task, moved_all, task
+            continue
+        if not isinstance(task, dict):
+            continue
+        moved = moved_all or any(key in task for key in ("cwd", "env", "envfile"))
+        if isinstance(task.get("cmd"), str):
+            yield where, task["cmd"], moved, task["cmd"]
+        elif isinstance(task.get("shell"), str) and _posix(task.get("interpreter", interpreter)):
+            yield where, task["shell"], moved, task["shell"]
+
+
+def _posix(interpreter: object) -> bool:
+    first = interpreter[0] if isinstance(interpreter, list) and interpreter else interpreter
+    return first in _POSIX_SHELLS
+
+
+def _pdm_scripts(tool: dict[str, object]) -> Iterator[_Task]:
+    """``[tool.pdm.scripts]``: a string or a ``cmd`` (a string or argv), and a ``shell`` script. ``call`` and
+    ``composite`` scripts run no command line of their own; ``_`` holds options every script shares."""
+    scripts = _table(_table(tool, "pdm"), "scripts")
+    options = ("env", "env_file", "working_dir")
+    moved_all = any(key in _table(scripts, "_") for key in options)
+    for name, script in scripts.items():
+        where = f"[tool.pdm.scripts] {name}"
+        if isinstance(script, str):
+            yield where, script, moved_all, script
+            continue
+        if name == "_" or not isinstance(script, dict):
+            continue
+        moved = moved_all or any(key in script for key in options)
+        command = script.get("cmd")
+        argv = _argv(command)
+        if isinstance(command, str):
+            yield where, command, moved, command
+        elif argv is not None:
+            yield where, argv, moved, argv
+        elif isinstance(script.get("shell"), str):
+            yield where, script["shell"], moved, script["shell"]
+
+
+def _hatch_scripts(tool: dict[str, object]) -> Iterator[_Task]:
+    """``[tool.hatch.envs.<env>.scripts]`` and ``extra-scripts``: a string or a list of them, each run by a
+    shell from the project root; a leading ``-`` only ignores its exit code."""
+    for env, settings in _table(_table(tool, "hatch"), "envs").items():
+        moved = isinstance(settings, dict) and "env-vars" in settings
+        for key in ("scripts", "extra-scripts"):
+            for name, script in _table(settings, key).items():
+                commands = [script] if isinstance(script, str) else _argv(script) or []
+                for command in commands:
+                    where = f"[tool.hatch.envs.{env}.{key}] {name}"
+                    yield where, command.removeprefix("-").lstrip(), moved, script
 
 
 def _python(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
