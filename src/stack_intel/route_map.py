@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import posixpath
 import sys
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -230,7 +231,8 @@ def scan_frontend(
         return FrontendUnavailable.from_problem(exc.problem, walk_problems)
     except ts_bridge.HelperError as exc:
         return FrontendUnavailable.from_problem(exc.problem(), walk_problems)
-    return _scan_from_response(response, repo_root, len(files), walk_problems)
+    scanned = frozenset(f.rel for f in files)
+    return _scan_from_response(response, repo_root, frontend.root, scanned, walk_problems)
 
 
 def _rel(path: str, repo_root: Path) -> str:
@@ -241,14 +243,25 @@ def _relative_message(message: str, abs_path: str, rel: str) -> str:
     return message.replace(abs_path, rel) if abs_path else message
 
 
-def _scan_from_response(response: dict, repo_root: Path, files_scanned: int, problems: list[Problem]) -> FrontendScan:
+def _missing_module_message(rel: str, frontend_root: str, scanned: frozenset[str]) -> str:
+    message = f"{rel}: API client module not found, so calls to its clients were not found"
+    beside = posixpath.normpath(posixpath.join(frontend_root, rel))
+    # Only a scanned file would load, so a gitignored one there is no fix.
+    if beside != posixpath.normpath(rel) and beside in scanned:
+        message += f"; did you mean {beside}? (`module` is repository-relative)"
+    return message
+
+
+def _scan_from_response(
+    response: dict, repo_root: Path, frontend_root: str, scanned: frozenset[str], problems: list[Problem]
+) -> FrontendScan:
     problems = list(problems)
     for module in response.get("missing_client_modules", []):
         rel, _, export = module.partition("#")
         message = (
             f"{rel}: client {export} is not declared in the module, so its calls were not found"
             if export
-            else f"{rel}: API client module not found, so calls to its clients were not found"
+            else _missing_module_message(rel, frontend_root, scanned)
         )
         problems.append(
             diagnostic("frontend_client_module_missing", stage=STAGE, step="resolve client", file=rel, message=message)
@@ -292,7 +305,7 @@ def _scan_from_response(response: dict, repo_root: Path, files_scanned: int, pro
     return FrontendScan(
         calls=calls,
         problems=problems,
-        files_scanned=files_scanned,
+        files_scanned=len(scanned),
         typescript_version=response.get("typescript_version"),
         timings_ms=dict(response.get("timings_ms") or {}),
         config_reads=ConfigReads.from_response(response.get("config_reads")),

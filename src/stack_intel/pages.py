@@ -7,7 +7,6 @@ modules from the TypeScript helper's facts and joins nested paths.
 
 from __future__ import annotations
 
-import posixpath
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -116,7 +115,7 @@ class ReactRouterPages:
     public_dir: str | None
     facts: FactsCache
 
-    def pages(self, tracked: frozenset[str]) -> PageSet:
+    def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()) -> PageSet:
         public = public_pages(tracked, self.public_dir)
         problems: list[Problem] = []
         sources: list[SourceFile] = []
@@ -191,5 +190,5 @@ def page_provider(
         cache = FactsCache(repo_root, toolchain, clock=clock, attribute_tags=(ROUTE_TAG,), store=store)
         return ReactRouterPages(repo_root, pages.modules, pages.public_dir, cache)
     if pages.kind == "next-app":
-        return NextAppPages(posixpath.join(config.frontend.root, "app"), pages.public_dir)
+        return NextAppPages(config.frontend.root, pages.public_dir)
     return NoPages(pages.public_dir)

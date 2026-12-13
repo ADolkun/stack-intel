@@ -178,6 +178,7 @@ RELEVANT_KINDS: Mapping[str, frozenset[str]] = {
         (
             "frontend_definitions_unavailable",
             "frontend_pages_unavailable",
+            "next_app_unread",
             "submodule_missing",
             "history_too_long",
             "history_timeout",
