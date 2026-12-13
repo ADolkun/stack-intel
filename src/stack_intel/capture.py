@@ -151,7 +151,10 @@ def _gaps(model: BackendModel, di: DiResult) -> Gaps:
     bindings: set[BindingGap] = set()
     externals: set[str] = set()
     for entry in di["dependency_functions"].values():
-        if entry["kind"] == "external" and "runtime_id" not in entry:
+        # A binding the capture filled carries the definition it recorded. One bound to a FastAPI
+        # security instance has a runtime_id without it and is still asked for, so a capture file
+        # keeps the entries it had before the analysis knew those instances.
+        if entry["kind"] == "external" and "library" not in entry:
             bindings.add(BindingGap(entry["id"], entry.get("bound_to", "")))
         elif "external" in entry:
             externals.add(entry["external"])

@@ -177,6 +177,10 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "that only a page "
         "could satisfy is not checked"
     ),
+    "next_app_unread": (
+        "the Next.js app directory is a symlink or a submodule, so its pages are not read and a path that only a "
+        "page could satisfy is not checked"
+    ),
     "not_configured": (
         "the config has no [backend] or no [frontend] table, so that side is not analyzed; "
         "the message names what is missing from the answer"
@@ -483,6 +487,7 @@ _STEP_PHRASES: Mapping[str, tuple[str, str]] = {
     "extract facts": ("file could not be analyzed", "files could not be analyzed"),
     "index symbols": ("file could not be analyzed", "files could not be analyzed"),
     "read signatures": ("file changed while it was read", "files changed while they were read"),
+    "read member shapes": ("file changed while it was read", "files changed while they were read"),
     "extract calls": ("file could not be analyzed", "files could not be analyzed"),
     "read tsconfig": ("tsconfig could not be read", "tsconfigs could not be read"),
     "run typescript helper (facts mode)": (

@@ -24,10 +24,10 @@ from mcp_fixtures import write
 from oracle_group import outlived
 from test_runtime_check import LEFTOVERS, assert_left_nothing
 
-from stack_intel import capture, cli, library_capture, runner, tool_answers, ts_bridge, verify
+from stack_intel import capture, cli, di_map, library_capture, runner, tool_answers, ts_bridge, verify
 from stack_intel import server as mcp_server
 from stack_intel.analysis_runtime import AnalysisRuntime
-from stack_intel.config import ConfigFile
+from stack_intel.config import ConfigFile, load_config
 
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
 
@@ -189,6 +189,52 @@ def test_a_second_capture_writes_the_same_bytes_and_check_passes(repo: Path) -> 
     assert code == 0
     assert out == f"capture: {CAPTURE_FILE} is up to date (3 includes (5 routes), 3 dependencies)\n"
     assert (repo / CAPTURE_FILE).read_bytes() == first
+
+
+def bind_security_scheme(repo: Path) -> None:
+    """``bearer`` holds an instance of a FastAPI security class, a leaf the analysis knows without a capture."""
+    edit_main(
+        repo,
+        "import extlib\n",
+        "import extlib\nfrom fastapi import Security\nfrom fastapi.security import HTTPBearer\n",
+    )
+    edit_main(
+        repo,
+        'app.include_router(extlib.make_status_router(), prefix="/status")',
+        'bearer = HTTPBearer(auto_error=False)\n\n\n@app.get("/token")\ndef token(credentials=Security(bearer)):\n'
+        '    return credentials\n\n\napp.include_router(extlib.make_status_router(), prefix="/status")',
+    )
+
+
+def test_a_security_scheme_binding_is_captured_as_before_and_agrees_with_the_known_leaf(
+    repo: Path, oracle_calls: list[Sequence[str]]
+) -> None:
+    """The entry is the one releases that did not know the leaf wrote, so a file they made stays
+    current for ``--check`` and ``--if-stale``; applied, it gives the id the analysis knows."""
+    bind_security_scheme(repo)
+    assert run_capture(repo)[0] == 0
+    before = (repo / CAPTURE_FILE).read_bytes()
+    assert {
+        "binding": "pkg.main:bearer",
+        "bound_to": "HTTPBearer(auto_error=False)",
+        "id": "fastapi.security.http:HTTPBearer()",
+        "sub": [],
+    } in captured(repo)["dependencies"]
+    assert run_capture(repo, "--check")[0] == 0
+    oracle_calls.clear()
+    code, out, err = run_capture(repo, "--if-stale", python=None)
+    assert (code, out, err) == (0, f"capture: {CAPTURE_FILE} is up to date (static check)\n", "")
+    assert oracle_calls == []
+    assert (repo / CAPTURE_FILE).read_bytes() == before
+
+    di = di_map.compute(repo, load_config(repo).require_backend())
+    entry = di["dependency_functions"]["pkg.main:bearer"]
+    assert (entry["runtime_id"], entry["sub_deps"], entry["library"]["dist"]) == (
+        "fastapi.security.http:HTTPBearer()",
+        [],
+        "fastapi",
+    )
+    assert [lim for lim in di["analysis_limitations"] if "bearer" in lim["message"]] == []
 
 
 def test_check_writes_nothing_and_exits_1_when_there_is_no_file(repo: Path) -> None:

@@ -1103,3 +1103,65 @@ def test_a_server_command_split_across_lines_or_keys_leaves_another_app_out(
     repo = scratch_repo(isolated / "repo", {**FAKE_UPSTREAM, **files})
     finding, _ = left_out(repo)
     assert finding.reason.startswith(f"{where} runs svc.main:app"), finding.reason
+
+
+def task_runner_repo(root: Path, package_dir: str) -> Path:
+    """A backend whose only run reference is a poe task in its ``pyproject.toml``, which a root ``package.json``
+    script calls."""
+    return scratch_repo(
+        root,
+        {
+            f"{package_dir}/svc_api/__init__.py": "",
+            f"{package_dir}/svc_api/main.py": SERVED_APP,
+            "backend/pyproject.toml": (
+                '[project]\nname = "svc-api"\nversion = "0.1.0"\n\n[tool.poe.tasks]\n'
+                'dev = "uvicorn svc_api.main:app --reload --host 127.0.0.1 --port 8000"\n'
+            ),
+            "package.json": '{"scripts": {"api": "cd backend && uv run poe dev"}}\n',
+        },
+    )
+
+
+def test_a_poe_task_proves_the_backend_it_runs_end_to_end(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = task_runner_repo(isolated / "repo", "backend")
+    commit(repo)
+    before = snapshot(repo)
+    capsys.readouterr()
+    assert repo_init.main(["--repo-root", str(repo), "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "svc_api.main:app in backend (backend/svc_api/main.py, package svc_api)" in out
+    assert "run by backend/pyproject.toml [tool.poe.tasks] dev" in out
+    assert "Left out" not in out
+    assert proven(repo) == config("backend", "svc_api.main:app", "svc_api")
+    assert snapshot(repo) == before
+
+
+def test_a_task_run_above_a_src_layout_does_not_prove_it(isolated: Path) -> None:
+    # The command imports svc_api from backend/ only through the project's installed copy, which init does not
+    # take as evidence for a command, unlike [tool.fastapi] or [project.scripts].
+    repo = task_runner_repo(isolated / "repo", "backend/src")
+    finding, _ = left_out(repo)
+    assert finding.reason.startswith("nothing runs svc_api.main:app from backend/src by name"), finding.reason
+    assert finding.candidates == (config("backend/src", "svc_api.main:app", "svc_api"),)
+
+
+@pytest.mark.parametrize(
+    ("readme", "reason"),
+    [
+        ("The browser calls `/api/*`.", None),
+        ("The browser calls `/api/*`, as in `GET /api/items`.", None),
+        ("The browser calls `/api/*`, as in `GET /api/orders`.", "the docs name routes it does not serve: "),
+    ],
+    ids=["prefix-only", "prefix-and-ok", "prefix-and-failing"],
+)
+def test_docs_that_name_only_the_start_of_its_routes_do_not_leave_it_out(
+    isolated: Path, readme: str, reason: str | None
+) -> None:
+    repo = flat_backend(isolated / "repo")
+    scratch_repo(repo, {"README.md": f"# Shop\n\n{readme}\n"})
+    commit(repo)
+    if reason is None:
+        assert proven(repo) == config(".", "main:app")
+    else:
+        finding, _ = left_out(repo)
+        assert finding.reason.startswith(f"{reason}GET /api/orders"), finding.reason

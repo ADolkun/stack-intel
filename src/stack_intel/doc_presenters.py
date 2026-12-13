@@ -57,6 +57,7 @@ def doc_check(result: doc_queries.DocCheck) -> Body:
             for f in result.findings
         ],
         "finding_count": len(result.findings),
+        "notes": result.notes,
         "doc_count": result.doc_count,
         "reference_counts": result.reference_counts,
         "rule_docs": result.rule_docs,

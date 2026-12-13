@@ -110,6 +110,52 @@ class PySymbol:
     instance_attrs: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class Import:
+    """``level`` leading dots, ``module`` and, for ``from module import attr``, ``attr`` (``*`` for a star import)."""
+
+    level: int
+    module: str | None
+    attr: str | None
+
+
+def star_key(level: int, module: str | None) -> str:
+    """The key ``module_imports`` gives ``from module import *``: no Python name starts with ``*``."""
+    return f"*{'.' * level}{module or ''}"
+
+
+def module_imports(tree: ast.Module) -> dict[str, Import]:
+    """Every name a module-level import binds, also under ``if``/``try``, in source order: the last binding
+    wins and holds the last place. A star import is there under ``star_key``.
+
+    Function bodies are not walked: it would cost a pass over every node of the
+    backend, and a base class or a decorator is named at module or class level.
+    """
+    found: list[ast.Import | ast.ImportFrom] = []
+    pending: list[ast.stmt] = list(tree.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            found.append(node)
+        elif isinstance(node, CONTROL_FLOW):
+            for inner in control_flow_bodies(node):
+                pending.extend(inner)
+    out: dict[str, Import] = {}
+    for node in sorted(found, key=lambda node: (node.lineno, node.col_offset)):
+        for alias in node.names:
+            if isinstance(node, ast.Import):
+                # `import a.b` binds `a`; `import a.b as m` binds `m` to a.b.
+                module = alias.name if alias.asname else alias.name.split(".")[0]
+                key, value = alias.asname or module, Import(0, module, None)
+            elif alias.name == "*":
+                key, value = star_key(node.level, node.module), Import(node.level, node.module, "*")
+            else:
+                key, value = alias.asname or alias.name, Import(node.level, node.module, alias.name)
+            out.pop(key, None)
+            out[key] = value
+    return out
+
+
 def _base_name(node: ast.expr) -> str:
     """`Final`, `typing.Final`, `t.Protocol[T]` -> the last name part."""
     if isinstance(node, ast.Subscript):
