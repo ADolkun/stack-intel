@@ -6,6 +6,10 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+### Added
+
+- A module that reads Python annotations as type terms and decides whether one is assignable to another, or the same type, as ty decides it: yes, no, or undecided whenever the annotations cannot prove either (`Any`, a missing annotation, a name that does not resolve, a generic it does not model, a class with a base outside the repository). It is the groundwork for matching classes against Protocols by their types; no command or tool uses it yet, so no check can fail where it passed.
+
 ### Changed
 
 - Generated text that another stack-intel release wrote is a note, not a finding. `doc-sync` now also writes `.stack-intel/generated.toml`, which records what the routing region and each agent card were generated from: the config values the texts show and the text itself. When the routing region or a card differs from what the running release generates, but the record proves that some release generated exactly that text for exactly this config, `doc-check` reports it as `other_release` with one note on standard error (`generated text from another stack-intel release; the repository has not changed since`), and `doc-impact`, the hooks and `doc-sync --check` pass on it. A text that differs because the config changed or someone edited it is `stale` as before. Current text the record does not hold, as in every repository synced before this release, gets one note (`run stack-intel doc-sync once`) until `doc-sync` runs. `doc-sync --check` no longer fails when only the record differs. No check can fail where it passed before; `doc-sync` writes one more file, which belongs in the commit with the texts ([across releases](docs/docs-check.md#generated-regions)).
