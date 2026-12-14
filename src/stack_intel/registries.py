@@ -234,7 +234,7 @@ class _Code:
     bases: set[int]
     aliases: dict[str, set[str]]
     type_checks: set[int] = field(default_factory=set)
-    types: set[int] = field(default_factory=set)
+    types: dict[int, tuple[ast.expr | None, ...]] = field(default_factory=dict)
     top: set[int] = field(default_factory=set)
 
 
@@ -276,13 +276,16 @@ def _code(module: str, rel: str, tree: ast.Module) -> _Code:
             code.callees.add(id(node.func))
             if _last_name(node.func) in ("isinstance", "issubclass") and len(node.args) == 2:
                 code.type_checks.update(id(n) for n in ast.walk(node.args[1]))
-            _mark_types(code.types, *_type_arguments(node))
-        elif isinstance(node, ast.Subscript):
-            _mark_types(code.types, node.slice)
-        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-            _mark_types(code.types, node.left, node.right)
+            _mark_types(code.types, (), *_type_arguments(node))
+        elif isinstance(node, ast.Subscript) or (isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr)):
+            read = isinstance(parent, ast.Attribute) and parent.value is node
+            gates = (*code.types.get(id(node), ()), None if read else node)
+            if isinstance(node, ast.Subscript):
+                _mark_types(code.types, gates, node.slice)
+            else:
+                _mark_types(code.types, gates, node.left, node.right)
         elif isinstance(node, ast.AnnAssign) and node.value is not None and _last_name(node.annotation) == "TypeAlias":
-            _mark_types(code.types, node.value)
+            _mark_types(code.types, (), node.value)
         elif isinstance(node, (ast.Name, ast.Attribute)) and (name := _last_name(node)) is not None:
             target = code.loads if isinstance(node.ctx, ast.Load) else code.stores
             if target is code.loads or isinstance(node, ast.Attribute):
@@ -326,6 +329,28 @@ def _code(module: str, rel: str, tree: ast.Module) -> _Code:
     return code
 
 
+_GENERIC_MODULES = frozenset({"typing", "typing_extensions", "collections.abc"})
+_GENERIC_CLASSES = frozenset(
+    {
+        "builtins.dict",
+        "builtins.list",
+        "builtins.set",
+        "builtins.frozenset",
+        "builtins.tuple",
+        "builtins.type",
+        "collections.defaultdict",
+        "collections.OrderedDict",
+        "collections.Counter",
+        "collections.deque",
+        "collections.ChainMap",
+    }
+)
+
+
+def _is_generic(dotted: str) -> bool:
+    return dotted in _GENERIC_CLASSES or dotted.rpartition(".")[0] in _GENERIC_MODULES
+
+
 def _type_arguments(call: ast.Call) -> list[ast.expr]:
     """The arguments a call reads as types: ``cast``'s first, ``TypeVar``'s constraints and ``bound=``,
     ``NewType``'s second."""
@@ -339,17 +364,20 @@ def _type_arguments(call: ast.Call) -> list[ast.expr]:
     return []
 
 
-def _mark_types(types: set[int], *nodes: ast.expr) -> None:
-    """Mark the class names of type expressions, through tuples, lists (``Callable[[str], X]``) and ``|``."""
+def _mark_types(
+    types: dict[int, tuple[ast.expr | None, ...]], gates: tuple[ast.expr | None, ...], *nodes: ast.expr
+) -> None:
+    """Mark the names in what may be a type expression, through tuples and lists (``Callable[[str], X]``),
+    with the subscripts and ``|`` unions holding them: each is a type expression only if what it subscripts
+    or joins is a type, checked when a name is read. ``None`` among them: an attribute of the expression
+    is read (``Union[X, int].__args__``), so it is handed on."""
     todo = list(nodes)
     while todo:
         node = todo.pop()
-        if isinstance(node, (ast.Name, ast.Attribute)):
-            types.add(id(node))
+        if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript, ast.BinOp)):
+            types[id(node)] = gates
         elif isinstance(node, (ast.Tuple, ast.List)):
             todo.extend(node.elts)
-        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-            todo.extend((node.left, node.right))
 
 
 def _last_name(node: ast.AST) -> str | None:
@@ -757,10 +785,35 @@ class Registries:
             code, use = hit.code, hit.use
             if code is None or use is None or _reads_only(use, code):
                 continue
+            gates = code.types.get(id(use.node))
+            if gates is not None and all(g is not None and self._is_type(code, g, use.ctx) for g in gates):
+                continue
             if self._names_class(code, use.node, use, keys):
                 place = self._place(code.module, use.stmt)
                 name = self._text(code.module, use.node, 60)
                 yield _at_class(registry, place, f"{name} is handed on there, so its calls are not all known")
+
+    def _is_type(self, code: _Code, node: ast.expr, ctx: _Ctx) -> bool:
+        """Whether ``node`` is a type: a class, a generic of ``typing``, ``collections.abc`` or the builtins,
+        ``None``, a string, a subscript of a type or a ``|`` of types."""
+        if isinstance(node, ast.Constant):
+            return node.value is None or isinstance(node.value, str)
+        if isinstance(node, ast.Subscript):
+            return self._is_type(code, node.value, ctx)
+        if isinstance(node, ast.BinOp):
+            return (
+                isinstance(node.op, ast.BitOr)
+                and self._is_type(code, node.left, ctx)
+                and self._is_type(code, node.right, ctx)
+            )
+        if not isinstance(node, (ast.Name, ast.Attribute)):
+            return False
+        targets = self._targets(
+            Located(code.module, node, self._at(code.module, node, ctx)), self._lookup(code.module, ctx, None)
+        )
+        return bool(targets) and all(
+            self._class_of(t) is not None or (isinstance(t, External) and _is_generic(t.dotted)) for t in targets
+        )
 
     def _built_inside(self, registry: RegistryConfig, targets: list[ClassRec]) -> Iterator[Unresolved]:
         """A binding for each call in a target's lineage that builds an instance without naming the class
@@ -1733,8 +1786,6 @@ def _reads_only(use: _Use, code: _Code) -> bool:
     comparison, a type expression, an ``except`` or ``case`` pattern."""
     node, parent = use.node, use.parent
     if id(node) in code.callees or id(node) in code.bases or id(node) in code.type_checks or _is_alias(use):
-        return True
-    if id(node) in code.types:
         return True
     if isinstance(parent, ast.Attribute) and parent.value is node:
         return parent.attr not in _HANDING_ATTRIBUTES

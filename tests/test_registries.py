@@ -924,3 +924,32 @@ def test_a_target_whose_subclasses_or_raw_methods_are_read_is_handed_on(tmp_path
 
 
 HANDED = "PluginSpec is handed on there, so its calls are not all known"
+
+
+def test_a_subscript_or_union_of_something_other_than_types_hands_the_target_on(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/lookup.py": """\
+            from typing import Union
+
+            from pkg.spec import PluginSpec
+
+
+            class Factories(dict):
+                def __getitem__(self, cls):
+                    return cls(name="built")
+
+
+            factories = Factories()
+            pipeline = object()
+            A = factories[PluginSpec]
+            B = Union[PluginSpec, int].__args__[0](name="ua")
+            C = dict[str, list[PluginSpec]].__args__
+            D = (PluginSpec | None).__args__
+            E = pipeline | PluginSpec
+            F = factories.get(str)[PluginSpec]
+            """,
+        },
+    )
+    assert _summary(found) == ([], [(13, HANDED), (14, HANDED), (15, HANDED), (16, HANDED), (17, HANDED), (18, HANDED)])
