@@ -2197,12 +2197,30 @@ def _refresh_not_configured(result: Any) -> Body:
 
 # ── Registry keys ────────────────────────────────────────────────────────
 
-# While the reply has a budget, a line of an entry or a row is cut at this many characters.
+# While the reply has a budget, a line of an entry or a row is cut to this many characters.
 _REGISTRY_LINE_CHARS = 300
 
+# A part of a row, and whether it may be cut to keep the row within its length.
+_Part = tuple[str, bool]
 
-def _line_cap(line: str, budget: int | None) -> str:
-    return line if budget is None else _short_text(line, _REGISTRY_LINE_CHARS)
+
+def _fit_parts(indent: str, parts: Sequence[_Part], budget: int | None) -> str:
+    """``parts`` joined by two spaces, the empty ones left out. Under a budget, a line past
+    `_REGISTRY_LINE_CHARS` cuts its cuttable parts, the last first, so the locations, the key and the reason
+    stay whole; only when those alone are too long is the line itself cut."""
+    shown = [(printable(text), cut) for text, cut in parts if text]
+    line = indent + "  ".join(text for text, _ in shown)
+    if budget is None or len(line) <= _REGISTRY_LINE_CHARS:
+        return line
+    over = len(line) - _REGISTRY_LINE_CHARS
+    for i in range(len(shown) - 1, -1, -1):
+        text, cut = shown[i]
+        if over <= 0 or not cut:
+            continue
+        keep = max(len(text) - over, 1)
+        over -= len(text) - keep
+        shown[i] = (_short_text(text, keep), cut)
+    return _short_text(indent + "  ".join(text for text, _ in shown), _REGISTRY_LINE_CHARS)
 
 
 def _place(file: str, line: int) -> str:
@@ -2237,7 +2255,7 @@ def _registry_row(found: Any) -> str:
     registry = found.checked.registry
     head = f"{registry.name} ({registry.kind} {printable(registry.target)}, key {registry.key})"
     if found.checked.error is not None:
-        return f"{head}: not resolved: {printable(found.checked.error)}"
+        return f"{head}: not searched: {printable(found.checked.error)}"
     count = len(found.entries)
     tests = sum(1 for e in found.entries if e.is_test)
     counts = f"{count} {'entry' if count == 1 else 'entries'}, {tests} in tests, {len(found.unresolved)} unresolved"
@@ -2283,45 +2301,54 @@ def _unresolved_payload(u: Any) -> dict[str, Any]:
 
 
 def _entry_block(e: Any, *, named: bool, budget: int | None) -> str:
-    """An entry as up to three lines: the key and its provider, where the value is written, and its wiring::
+    """An entry as up to three lines: the key with the provider's place and the provider, where the value is
+    written with the constant it comes from, and the wiring::
 
-    exporter "csv": CsvExporter  pkg/export/csv.py:14
-      format = CSV  pkg/export/csv.py:15  (CSV = "csv"  pkg/export/names.py:3)
-      wired at pkg/export/__init__.py:22, pkg/app.py:40
+        exporter "csv"  pkg/export/csv.py:14  CsvExporter
+          pkg/export/csv.py:15  (constant CSV  pkg/export/names.py:3)  format = CSV
+          wired at pkg/export/__init__.py:22, pkg/app.py:40
     """
-    label = f'"{printable(e.key)}"' if e.key is not None else f'pattern "{printable(e.pattern.text)}"'
+    label = f'"{e.key}"' if e.key is not None else f'pattern "{e.pattern.text}"'
     provider = e.provider.name if e.provider.kind == "class" else f"{e.provider.name}(…)"
     if e.provider.bound:
         provider = f"{e.provider.bound} = {provider}"
     via = ", ".join(f"{v.name}() {v.file}:{v.line}" for v in e.via)
-    head = f"{e.registry} {label}" if named else label
-    first = "  ".join(
-        [f"{head}: {provider}", f"{e.provider.file}:{e.provider.line}"]
-        + ([f"via {via}"] if via else [])
-        + (["[test]"] if e.is_test else [])
-    )
-    lines = [f"  {first}"]
+    head: list[_Part] = [
+        (f"{e.registry} {label}" if named else label, False),
+        (f"{e.provider.file}:{e.provider.line}", False),
+        ("[test]" if e.is_test else "", False),
+        (provider, True),
+        (f"via {via}" if via else "", False),
+    ]
+    lines = [_fit_parts("  ", head, budget)]
     at_provider = (e.value.file, e.value.line) == (e.provider.file, e.provider.line)
     if e.constant is not None or not at_provider:
-        value = f"    {printable(e.value.text)}  {e.value.file}:{e.value.line}"
-        if (c := e.constant) is not None:
-            held = f' = "{printable(e.key)}"' if e.key is not None else ""
-            value += f"  ({c.name}{held}  {c.file}:{c.line})"
-        lines.append(value)
+        c = e.constant
+        value: list[_Part] = [
+            (f"{e.value.file}:{e.value.line}", False),
+            (f"(constant {c.name}  {c.file}:{c.line})" if c is not None else "", False),
+            (e.value.text, True),
+        ]
+        lines.append(_fit_parts("    ", value, budget))
     if e.wiring_count:
         more = e.wiring_count - len(e.wiring)
         tail = f", and {more} more" if more > 0 else ""
-        lines.append(f"    wired at {', '.join(f'{w.file}:{w.line}' for w in e.wiring)}{tail}")
-    return "\n".join(_line_cap(line, budget) for line in lines)
+        wired = f"wired at {', '.join(f'{w.file}:{w.line}' for w in e.wiring)}{tail}"
+        lines.append(_fit_parts("    ", [(wired, False)], budget))
+    return "\n".join(lines)
 
 
 def _unresolved_row(u: Any, *, named: bool, budget: int | None) -> str:
-    parts = ([u.registry] if named else []) + [_place(u.file, u.line), printable(u.text), printable(u.reason)]
-    if u.key is not None:
-        parts.append(f'key "{printable(u.key)}"')
-    if u.is_test:
-        parts.append("[test]")
-    return _line_cap("  " + "  ".join(parts), budget)
+    """``  plugin  pkg/a.py:12  key "k"  [test]  <reason>  <source text>``; the source text is cut first."""
+    parts: list[_Part] = [
+        (u.registry if named else "", False),
+        (_place(u.file, u.line), False),
+        (f'key "{u.key}"' if u.key is not None else "", False),
+        ("[test]" if u.is_test else "", False),
+        (u.reason, False),
+        (u.text, True),
+    ]
+    return _fit_parts("  ", parts, budget)
 
 
 _CutList = tuple[str, list[str], queries.Page[Any], str]
@@ -2365,30 +2392,37 @@ def _cut_lists(sections: Sequence[_CutList], budget: int | None, used: int) -> l
     return lines
 
 
+def _suggestion_text(s: queries.KeySuggestion) -> str:
+    return f"{printable(s.key)} (undecided)" if s.undecided else printable(s.key)
+
+
 def registry_lookup(result: queries.RegistryAnswer, *, budget: int | None = None) -> Body:
     entries, unresolved = result.entries, result.unresolved
     named = len(result.registries) > 1
+    not_searched = result.not_searched
     lines: list[str] = []
     if result.status == "summary":
-        rows = [_line_cap(f"  {_registry_row(found)}", budget) for found in result.registries]
+        rows = [_fit_parts("  ", [(_registry_row(found), True)], budget) for found in result.registries]
         closing = "Pass registry=<name> for its entries, or key=<key> for the entries holding it."
         lines = [f"Registries ({len(rows)}):", *fit_rows(rows, budget, len(closing) + 20)]
         if len(lines) - 1 < len(rows):
             lines.append(omitted_note(len(lines) - 1, len(rows), "registries", "  "))
         lines.append(closing)
     else:
-        failed = [found for found in result.registries if found.checked.error is not None]
         if result.status == "listing":
-            lines.append(_line_cap(_registry_row(result.registries[0]), budget))
-        elif failed:
-            names = ", ".join(f"{f.checked.registry.name} ({printable(f.checked.error or '')})" for f in failed)
-            lines.append(_line_cap(f"Not resolved, so not searched: {names}", budget))
+            lines.append(_fit_parts("", [(_registry_row(result.registries[0]), True)], budget))
+        elif not_searched:
+            names = ", ".join(f"{f.checked.registry.name} ({f.checked.error})" for f in not_searched)
+            lines.append(_fit_parts("", [(f"Not searched: {names}", True)], budget))
         query = printable(result.query or "")
         where = f" in {result.registry}" if result.registry else ""
         if result.status == "not_found":
             lines.append(f'No entry holds the key "{query}"{where}.')
             if result.suggestions:
-                lines.append(_line_cap(f"Did you mean {', '.join(printable(s) for s in result.suggestions)}?", budget))
+                close = ", ".join(_suggestion_text(s) for s in result.suggestions)
+                lines.append(_fit_parts("", [(f"Did you mean {close}?", True)], budget))
+        elif result.status == "pattern_only":
+            lines.append(f'No entry holds the key "{query}"{where} exactly; these patterns can spell it.')
         sections: list[_CutList] = []
         if result.status != "not_found":
             blocks = [_entry_block(m.entry, named=named, budget=budget) for m in entries.items]
@@ -2406,11 +2440,12 @@ def registry_lookup(result: queries.RegistryAnswer, *, budget: int | None = None
         "query": result.query,
         "registry": result.registry,
         "registries": [_registry_payload(found) for found in result.registries],
+        "not_searched": [{"name": f.checked.registry.name, "error": f.checked.error} for f in not_searched],
         "entries": [_entry_payload(m) for m in entries.items],
         "entry_count": None if result.status == "summary" else entries.total,
         "unresolved": [_unresolved_payload(u) for u in unresolved.items],
         "unresolved_count": None if result.status == "summary" else unresolved.total,
-        "suggestions": list(result.suggestions),
+        "suggestions": [{"key": s.key, "undecided": s.undecided} for s in result.suggestions],
         "omitted": result.omitted,
     }
-    return Body("\n".join(lines), payload, relevance=result.relevance)
+    return Body("\n".join(lines), payload, relevance=result.relevance, says_what_it_lacks=bool(not_searched))

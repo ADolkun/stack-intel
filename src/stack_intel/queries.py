@@ -1967,10 +1967,18 @@ class RegistryMatch:
 
 
 @dataclass(frozen=True)
+class KeySuggestion:
+    """A close key; ``undecided`` when only a class that may not implement the Protocol holds it."""
+
+    key: str
+    undecided: bool
+
+
+@dataclass(frozen=True)
 class RegistryAnswer:
     """A `registry_lookup` answer. ``status`` is ``summary`` (no key, no registry: ``registries`` only),
-    ``listing`` (a registry and no key: its entries and unresolved bindings), ``found`` or ``not_found`` (a
-    key: the entries holding it, and the unresolved bindings that may hold it). ``registries`` are the
+    ``listing`` (a registry and no key: its entries and unresolved bindings), ``found`` (an entry's key is the
+    key asked), ``pattern_only`` (only patterns can spell it) or ``not_found``. ``registries`` are the
     `registries.Resolved` in scope, each with every binding; ``entries`` and ``unresolved`` are paged by the
     same ``limit``, test files last."""
 
@@ -1980,14 +1988,20 @@ class RegistryAnswer:
     registries: list[Any]
     entries: Page[RegistryMatch]
     unresolved: Page[Any]
-    suggestions: list[str] = field(default_factory=list)
+    suggestions: list[KeySuggestion] = field(default_factory=list)
     problems: list[dict] = field(default_factory=list)
+
+    @property
+    def not_searched(self) -> list[Any]:
+        """The registries in scope whose entry names nothing usable, so nothing of theirs is listed."""
+        return [found for found in self.registries if found.checked.error is not None]
 
     @property
     def analysis(self) -> dict[str, Any]:
         diagnostics = [p for p in self.problems if p.get("category")]
         limitations = [p for p in self.problems if not p.get("category")]
-        return {"complete": not diagnostics, "diagnostics": diagnostics, "analysis_limitations": limitations}
+        complete = not diagnostics and not self.not_searched
+        return {"complete": complete, "diagnostics": diagnostics, "analysis_limitations": limitations}
 
     @property
     def omitted(self) -> int:
@@ -2020,13 +2034,18 @@ def registry_lookup(key: str | None, registry: str | None, found: Any, *, limit:
         unresolved.extend(u for u in resolved.unresolved if key is None or u.key in (None, key))
     matches.sort(key=lambda m: m.entry.is_test)
     unresolved.sort(key=lambda u: u.is_test)
+    suggestions: list[KeySuggestion] = []
     if key is None:
-        status, suggestions = "listing", []
+        status = "listing"
+    elif any(m.match == "exact" for m in matches):
+        status = "found"
     elif matches:
-        status, suggestions = "found", []
+        status = "pattern_only"
     else:
-        keys = (e.key for r in scope for e in r.entries if e.key is not None)
-        status, suggestions = "not_found", close_names(key, keys)
+        status = "not_found"
+        proven = {e.key for r in scope for e in r.entries if e.key is not None}
+        undecided = {u.key for r in scope for u in r.unresolved if u.key is not None} - proven
+        suggestions = [KeySuggestion(k, k in undecided) for k in close_names(key, proven | undecided)]
     return RegistryAnswer(
         status, key, registry, scope, page(matches, limit), page(unresolved, limit), suggestions, found_problems
     )

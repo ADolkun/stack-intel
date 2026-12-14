@@ -13,8 +13,8 @@ from typing import Any
 import pytest
 from fixture_repo import git_init
 
-from stack_intel import analysis_runtime, cli, tool_answers
-from stack_intel.config import ConfigFile
+from stack_intel import analysis_runtime, cli, presenters, queries, registries, tool_answers
+from stack_intel.config import ConfigFile, RegistryConfig
 
 pytestmark = pytest.mark.usefixtures("module_git")
 
@@ -103,6 +103,7 @@ KEYS = {
     "query",
     "registry",
     "registries",
+    "not_searched",
     "entries",
     "entry_count",
     "unresolved",
@@ -118,7 +119,7 @@ ENVELOPE_KEYS = {
     "analyzer_code_stale",
     "analyzer_code_unconfirmed",
 }
-UNRESOLVED_D = '  plugin  pkg/plugins.py:14  PluginSpec(name=os.environ["N"])  os.environ["N"]: not a string'
+UNRESOLVED_D = '  plugin  pkg/plugins.py:14  os.environ["N"]: not a string  PluginSpec(name=os.environ["N"])'
 
 
 def write_repo(root: Path, files: dict[str, str]) -> Path:
@@ -178,13 +179,13 @@ def test_a_registry_alone_lists_its_entries_then_its_unresolved_bindings_tests_l
     assert tool_answers.registry_lookup(registry="plugin").splitlines() == [
         "plugin (constructor PluginSpec, key name): 4 entries, 1 in tests, 1 unresolved",
         "Entries (4):",
-        '  "search": A = PluginSpec(…)  pkg/plugins.py:11',
-        '    name=SEARCH  pkg/plugins.py:11  (SEARCH = "search"  pkg/names.py:1)',
+        '  "search"  pkg/plugins.py:11  A = PluginSpec(…)',
+        "    pkg/plugins.py:11  (constant SEARCH  pkg/names.py:1)  name=SEARCH",
         "    wired at pkg/plugins.py:15",
-        '  "export": B = plugin(…)  pkg/plugins.py:12  via plugin() pkg/plugins.py:8',
+        '  "export"  pkg/plugins.py:12  B = plugin(…)  via plugin() pkg/plugins.py:8',
         "    wired at pkg/plugins.py:15",
-        '  pattern "x-{os.getpid()}": C = PluginSpec(…)  pkg/plugins.py:13',
-        '  "fake": FAKE = PluginSpec(…)  tests/test_plugins.py:3  [test]',
+        '  pattern "x-{os.getpid()}"  pkg/plugins.py:13  C = PluginSpec(…)',
+        '  "fake"  tests/test_plugins.py:3  [test]  FAKE = PluginSpec(…)',
         "Unresolved (1):",
         UNRESOLVED_D.replace("  plugin", "", 1),
     ]
@@ -203,8 +204,8 @@ def test_a_registry_alone_lists_its_entries_then_its_unresolved_bindings_tests_l
 def test_a_key_answers_its_provider_value_constant_and_wiring(repo: Path) -> None:
     assert tool_answers.registry_lookup(key="search").splitlines() == [
         "Entries (1):",
-        '  plugin "search": A = PluginSpec(…)  pkg/plugins.py:11',
-        '    name=SEARCH  pkg/plugins.py:11  (SEARCH = "search"  pkg/names.py:1)',
+        '  plugin "search"  pkg/plugins.py:11  A = PluginSpec(…)',
+        "    pkg/plugins.py:11  (constant SEARCH  pkg/names.py:1)  name=SEARCH",
         "    wired at pkg/plugins.py:15",
         'Unresolved (1), "search" may be among them:',
         UNRESOLVED_D,
@@ -229,11 +230,17 @@ def test_a_key_answers_its_provider_value_constant_and_wiring(repo: Path) -> Non
     ]
 
 
-def test_a_key_a_pattern_can_spell_matches_as_a_pattern(repo: Path) -> None:
+def test_a_key_only_a_pattern_can_spell_is_pattern_only(repo: Path) -> None:
     payload = j(tool_answers.registry_lookup(key="x-12", output_format="json"))
+    assert payload["status"] == "pattern_only"
     assert [(e["pattern"], e["match"]) for e in payload["entries"]] == [("x-{os.getpid()}", "pattern")]
-    assert '  plugin pattern "x-{os.getpid()}": C = PluginSpec(…)  pkg/plugins.py:13' in (
-        tool_answers.registry_lookup(key="x-12")
+    assert tool_answers.registry_lookup(key="x-12").splitlines()[:3] == [
+        'No entry holds the key "x-12" exactly; these patterns can spell it.',
+        "Entries (1):",
+        '  plugin pattern "x-{os.getpid()}"  pkg/plugins.py:13  C = PluginSpec(…)',
+    ]
+    assert j(tool_answers.registry_lookup(key="x-", output_format="json"))["status"] == "pattern_only", (
+        "a hole may be empty"
     )
 
 
@@ -255,7 +262,14 @@ def test_an_unknown_key_gets_close_keys_and_may_be_among_the_unresolved(repo: Pa
     ]
     payload = j(tool_answers.registry_lookup(key="serch", output_format="json"))
     assert set(payload) == KEYS | ENVELOPE_KEYS
-    assert (payload["status"], payload["suggestions"], payload["entries"]) == ("not_found", ["search"], [])
+    assert (payload["status"], payload["suggestions"], payload["entries"]) == (
+        "not_found",
+        [{"key": "search", "undecided": False}],
+        [],
+    )
+    assert "Did you mean odd (undecided)?" in tool_answers.registry_lookup(key="odds", registry="exporter")
+    odds = j(tool_answers.registry_lookup(key="odds", output_format="json"))
+    assert odds["suggestions"] == [{"key": "odd", "undecided": True}]
     assert tool_answers.registry_lookup(key="nothing-like-it", registry="exporter").splitlines() == [
         'No entry holds the key "nothing-like-it" in exporter.'
     ]
@@ -268,15 +282,22 @@ def test_a_registry_naming_no_class_says_so_and_the_others_still_answer(
     root = write_repo(tmp_path / "repo", {**REPO, ".stack-intel/config.toml": CONFIG + broken})
     serve(root, monkeypatch)
     expected = (
-        'lost (constructor Missing, key name): not resolved: constructor "Missing" names no class of the repository'
+        'lost (constructor Missing, key name): not searched: constructor "Missing" names no class of the repository'
     )
     assert f"  {expected}" in tool_answers.registry_lookup().splitlines()
     assert tool_answers.registry_lookup(registry="lost").splitlines()[0] == expected
     text = tool_answers.registry_lookup(key="search")
     assert text.splitlines()[:2] == [
-        'Not resolved, so not searched: lost (constructor "Missing" names no class of the repository)',
+        'Not searched: lost (constructor "Missing" names no class of the repository)',
         "Entries (1):",
     ]
+    assert "incomplete" not in text.lower(), "the first line says what is missing"
+    missing = j(tool_answers.registry_lookup(key="nope", output_format="json"))
+    assert (missing["status"], missing["complete"]) == ("not_found", False)
+    assert missing["not_searched"] == [
+        {"name": "lost", "error": 'constructor "Missing" names no class of the repository'}
+    ]
+    assert j(tool_answers.registry_lookup(key="nope", registry="plugin", output_format="json"))["complete"] is True
     payload = j(tool_answers.registry_lookup(output_format="json"))
     assert payload["registries"][2]["target"] is None
     assert payload["registries"][2]["error"] == 'constructor "Missing" names no class of the repository'
@@ -366,3 +387,33 @@ def test_the_command_prints_the_reply_and_exits_0_or_2_for_an_error_body(
     assert capsys.readouterr().out.startswith('No entry holds the key "nope".')
     assert cli.main(["registry-lookup", "--registry", "nope", "--repo-root", str(repo)]) == 2
     assert "Invalid registry" in capsys.readouterr().out
+
+
+def test_a_long_row_keeps_its_places_key_and_reason_and_cuts_the_source_text() -> None:
+    registry = RegistryConfig("plugin", "constructor", "PluginSpec", "name")
+    long = "x" * 400
+    entry = registries.Entry(
+        "plugin",
+        "search",
+        None,
+        False,
+        registries.Provider("call", f"PluginSpec{long}", "pkg/a.py", 3, f"BOUND{long}"),
+        (),
+        registries.Place("pkg/a.py", 4, f"name={long}"),
+        registries.Constant("SEARCH", "pkg/names.py", 1),
+        (),
+        0,
+    )
+    rows = (
+        registries.Unresolved("plugin", "pkg/b.py", 9, f"PluginSpec({long})", "a reason", True, "odd"),
+        registries.Unresolved("plugin", "pkg/unread.py", 0, "", "PluginSpec may be called there", False),
+    )
+    resolved = registries.Resolved(registries.Checked(registry, 1, None), (entry,), rows)
+    answer = queries.registry_lookup(None, "plugin", registries.Answer((resolved,), ()), limit=50)
+    lines = presenters.registry_lookup(answer, budget=4_000).text.splitlines()
+    assert all(len(line) <= 300 for line in lines)
+    head, value, unread, cut = lines[2], lines[3], lines[5], lines[6]
+    assert head.startswith('  "search"  pkg/a.py:3  BOUNDxxx') and head.endswith("…")
+    assert value.startswith("    pkg/a.py:4  (constant SEARCH  pkg/names.py:1)  name=xxx") and value.endswith("…")
+    assert cut.startswith('  pkg/b.py:9  key "odd"  [test]  a reason  PluginSpec(xxx') and cut.endswith("…")
+    assert unread == "  pkg/unread.py  PluginSpec may be called there"
