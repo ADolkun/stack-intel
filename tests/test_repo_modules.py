@@ -312,6 +312,22 @@ def test_an_oversized_file_may_change_a_name_its_text_spells(
             'import sys\n\nfor n in NAMES:\n    m = sys.modules[n]\n    m.PREFIX = "/b"\n',
             "looked up by name by another module (tools/patch.py:4)",
         ),
+        (
+            'import sys\n\nfor n in NAMES:\n    sys.modules.get(n).PREFIX = "/b"\n',
+            "looked up by name by another module (tools/patch.py:4)",
+        ),
+        (
+            'from sys import modules\n\nfor n in NAMES:\n    modules[n].PREFIX = "/b"\n',
+            "looked up by name by another module (tools/patch.py:4)",
+        ),
+        (
+            'from importlib import import_module as imp\n\nfor n in NAMES:\n    imp(n).PREFIX = "/b"\n',
+            "looked up by name by another module (tools/patch.py:4)",
+        ),
+        (
+            'import sys\n\nfor m in sys.modules.values():\n    m.PREFIX = "/b"\n',
+            "looked up by name by another module (tools/patch.py:3)",
+        ),
         ("import importlib\n\nvalue = importlib.import_module(NAME).PREFIX\n", None),
         ('import importlib\n\nimportlib.import_module("web.consts").PREFIX = "/b"\n', None),
         (
@@ -323,6 +339,10 @@ def test_an_oversized_file_may_change_a_name_its_text_spells(
     ids=[
         "attribute_set",
         "handed_on",
+        "sys_modules_get",
+        "modules_imported_from_sys",
+        "import_module_imported_under_another_name",
+        "sys_modules_values",
         "attribute_read",
         "other_module_by_literal_name",
         "module_by_literal_name",

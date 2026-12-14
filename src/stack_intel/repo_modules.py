@@ -24,7 +24,7 @@ git's racy window by the digest of the bytes parsed.
 - another file hands the module object or a package above it on, namespace
   directories included (``f(m)``, ``vars(m)``, ``import acme; f(acme)``:
   ``handed on by another module (path:line)``);
-- another file looks a module up by name (``importlib.import_module(n)``,
+- another file looks a module up by name (``importlib.import_module(n)``, any method or loop over ``sys.modules``,
   ``__import__(n)``, ``sys.modules[n]``), under a computed name or one that
   names the module or a package above it, and changes an attribute named
   ``NAME`` or an alias of it in place, or hands the module on while spelling
@@ -55,7 +55,7 @@ from __future__ import annotations
 
 import ast
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -66,6 +66,7 @@ from stack_intel.code_paths import FileStamp, SourceFile
 from stack_intel.code_words import OVERSIZED, CodeWords, oversized, plain_words
 from stack_intel.file_reads import read_regular_file
 from stack_intel.problems import Problem, diagnostic
+from stack_intel.py_index import Import, module_imports
 from stack_intel.py_sources import (
     MUTATING_METHODS,
     ModuleScope,
@@ -522,21 +523,35 @@ def _spells(file: _File, words: AbstractSet[str]) -> bool:
     return file.words is not None and not file.words.words.isdisjoint(words)
 
 
-def _is_lookup(node: ast.AST) -> bool:
-    if isinstance(node, ast.Call):
-        func = node.func
-        return (isinstance(func, ast.Name) and func.id in _MODULE_LOOKUPS) or (
-            isinstance(func, ast.Attribute) and func.attr in _MODULE_LOOKUPS
-        )
+def _dotted(node: ast.expr, imports: Mapping[str, Import]) -> str | None:
+    """What a name or attribute chain stands for through the module's imports (``imp`` after
+    ``from importlib import import_module as imp`` is ``importlib.import_module``); an unbound name
+    stands for itself."""
+    attrs: list[str] = []
+    while isinstance(node, ast.Attribute):
+        attrs.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    found = imports.get(node.id)
+    if found is None or found.level:
+        base = node.id
+    elif found.attr is None:
+        base = found.module or node.id
+    else:
+        base = f"{found.module}.{found.attr}"
+    return ".".join((base, *reversed(attrs)))
+
+
+def _is_lookup(node: ast.Call | ast.Subscript, imports: Mapping[str, Import]) -> bool:
+    """``import_module(n)``, ``__import__(n)``, ``sys.modules[n]`` or any method call on ``sys.modules``
+    (``.get(n)``, ``.setdefault(n)``, ``.values()``), under any name the module's imports give them."""
     if isinstance(node, ast.Subscript):
-        value = node.value
-        return (
-            isinstance(value, ast.Attribute)
-            and value.attr == "modules"
-            and isinstance(value.value, ast.Name)
-            and value.value.id == "sys"
-        )
-    return False
+        return _dotted(node.value, imports) == "sys.modules"
+    dotted = _dotted(node.func, imports)
+    if dotted is None:
+        return False
+    return dotted.rpartition(".")[2] in _MODULE_LOOKUPS or dotted.rpartition(".")[0] == "sys.modules"
 
 
 def _module_lookups(tree: ast.Module) -> Iterator[tuple[str | None, str | None, bool, int]]:
@@ -544,10 +559,13 @@ def _module_lookups(tree: ast.Module) -> Iterator[tuple[str | None, str | None, 
     attribute: ``name`` when it is a literal; ``attr`` the first attribute taken of it, None when the
     module itself is handed on; ``changes`` whether that attribute is set, deleted or changed in place."""
     parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    imports = module_imports(tree)
     for node in ast.walk(tree):
-        if not isinstance(node, (ast.Call, ast.Subscript)) or not _is_lookup(node):
+        if not isinstance(node, (ast.Call, ast.Subscript)) or not _is_lookup(node, imports):
             continue
-        if py_escapes.reads_only(node, parents):
+        loop = parents.get(id(node))
+        iterated = isinstance(loop, (ast.For, ast.AsyncFor, ast.comprehension)) and loop.iter is node
+        if not iterated and py_escapes.reads_only(node, parents):
             continue
         key = node.slice if isinstance(node, ast.Subscript) else (node.args[0] if node.args else None)
         named = key.value if isinstance(key, ast.Constant) and isinstance(key.value, str) else None
