@@ -1106,3 +1106,122 @@ def test_an_instance_of_a_protocol_provider_set_after_construction_is_unresolved
         ["json"],
         [(8, "format is set on an instance after construction at pkg/proto.py:17")],
     )
+
+
+def test_writes_through_loops_parameters_and_filled_containers_reach_the_instance(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/hops.py": """\
+            from pkg.spec import PluginSpec
+
+            A = PluginSpec(name="looped")
+            LOOP = [A]
+            for s in LOOP:
+                s.name = "after"
+
+            B = PluginSpec(name="appended")
+            ITEMS = []
+            ITEMS.append(B)
+            ITEMS[0].name = "after"
+
+            C = PluginSpec(name="mapped")
+            BY_NAME = {}
+            BY_NAME["c"] = C
+            BY_NAME["c"].name = "after"
+
+            K = PluginSpec(name="configured")
+
+
+            def configure(s):
+                s.name = "after"
+
+
+            configure(K)
+            KEPT = PluginSpec(name="kept")
+            """,
+        },
+    )
+    keys, unresolved = _summary(found)
+    assert keys == ["kept"]
+    assert unresolved == [
+        (3, "name is set after construction at pkg/hops.py:6"),
+        (8, "name is set after construction at pkg/hops.py:11"),
+        (13, "name is set after construction at pkg/hops.py:16"),
+        (18, "name is set after construction at pkg/hops.py:22"),
+    ]
+
+
+def test_a_write_on_an_object_that_is_not_followed_is_one_unresolved_row(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/far.py": """\
+            from pkg.spec import PluginSpec
+
+            A = PluginSpec(name="alpha")
+
+
+            class Holder:
+                def rename(self, spec):
+                    spec.name = "after"
+
+                def reset(self):
+                    self.current.name = "after"
+
+
+            def make():
+                return PluginSpec(name="made")
+
+
+            M = make()
+            M.name = "after"
+            """,
+        },
+    )
+    keys, unresolved = _summary(found)
+    assert keys == ["alpha", "made"], "existing bindings are not flagged wholesale"
+    assert unresolved == [
+        (
+            8,
+            "name is set on an object that is not followed (spec is a parameter of Holder.rename(), whose callers "
+            "are not followed), which may be any entry",
+        ),
+        (
+            11,
+            "name is set on an object that is not followed (self is a parameter of Holder.reset(), whose callers "
+            "are not followed), which may be any entry",
+        ),
+        (19, "name is set on an object that is not followed (make() returns it), which may be any entry"),
+    ]
+    assert all(u.key is None for u in found.unresolved)
+
+
+def test_writes_of_the_key_on_unrelated_classes_add_no_rows(tmp_path: Path) -> None:
+    unrelated = "".join(
+        f"""
+        class User{i}:
+            def __init__(self, name):
+                self.name = name
+
+            def rename(self, name):
+                self.name = name
+
+
+        def rename{i}(user: User{i}):
+            user.name = "x"
+
+
+        def touch{i}(obj):
+            obj.name = "y"
+        """
+        for i in range(20)
+    )
+    found = _found(
+        tmp_path,
+        {
+            "pkg/users.py": unrelated + "".join(f"\ntouch{i}(load())\n" for i in range(20)),
+            "pkg/made.py": f"from pkg.spec import PluginSpec\n\nA = PluginSpec(name='alpha')\n\n{textwrap.dedent(unrelated)}",
+        },
+    )
+    assert _summary(found) == (["alpha"], [])

@@ -26,6 +26,7 @@ import ast
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Literal
 
 from stack_intel import router_bases
@@ -42,6 +43,8 @@ if TYPE_CHECKING:
     from stack_intel.symbol_resolve import SymbolIndex
 
 MAX_HELPERS = 3
+# Stands for "any registry" where a helper's calls are read for another purpose than a binding.
+_ANY_REGISTRY = RegistryConfig("", "constructor", "", "")
 MAX_WIRING = 3
 # Class decorators that leave the class, its attributes and its constructor as written.
 _PLAIN_DECORATORS = frozenset(
@@ -63,6 +66,17 @@ _SETTERS = frozenset({"setattr", "delattr"})
 _RAW_SETTERS = frozenset({"__setattr__", "__delattr__"})
 # The methods of a dict that change it, as called on ``vars(x)`` or ``x.__dict__``.
 _DICT_WRITES = frozenset({"update", "setdefault", "pop", "popitem", "clear", "__setitem__", "__delitem__"})
+_CONTAINERS = frozenset(
+    {
+        "builtins.list",
+        "builtins.dict",
+        "builtins.set",
+        "builtins.tuple",
+        "collections.defaultdict",
+        "collections.OrderedDict",
+    }
+)
+_CONTAINER_WRITES = frozenset({"append", "extend", "insert", "add", "setdefault", "update"})
 
 
 # ── Answer ───────────────────────────────────────────────────────────────
@@ -525,6 +539,19 @@ class _Store:
     reaches: frozenset[int]
     callees: frozenset[str]
     names: frozenset[tuple[str, str | None, str]]
+    # Why some object the write may reach is not followed, with the call whose result it is, if one is.
+    opaque: tuple[tuple[str, int | None], ...] = ()
+    # The write is ``self.<key> = …`` in a method, which a class's own lineage rules decide.
+    on_self: bool = False
+    # What the annotation of the parameter the write goes through names, when it names something.
+    annotation: tuple[object, ...] = ()
+
+
+@dataclass
+class _Reached:
+    reaches: set[int] = field(default_factory=set)
+    callees: set[str] = field(default_factory=set)
+    opaque: list[tuple[str, int | None]] = field(default_factory=list)
 
 
 @dataclass
@@ -555,6 +582,8 @@ class Registries:
         self._words: dict[frozenset[str], frozenset[str]] = {}
         self._recursive: dict[tuple[str, str], list[tuple[str, _Site]] | None] = {}
         self._stores: dict[str, list[_Store]] = {}
+        self._callers: dict[tuple[str, str], tuple[list[_Site], bool]] = {}
+        self._outermost: set[int] = set()
 
     # ── Targets ──────────────────────────────────────────────────────────
 
@@ -608,6 +637,7 @@ class Registries:
         else:
             targets = self.table.with_subclasses([checked.target])
             found = self._instantiations(checked.registry, targets, checked.registry.key, None)
+        found.unresolved.extend(self._unfollowed_writes(checked.registry, checked.target, found))
         entries = sorted(found.entries, key=lambda e: (e.is_test, e.provider.file, e.provider.line, e.value.line))
         unresolved = sorted(found.unresolved, key=lambda u: (u.is_test, u.file, u.line, u.reason))
         return Resolved(checked, tuple(_unique(entries)), tuple(_unique(unresolved)))
@@ -1145,6 +1175,7 @@ class Registries:
         if isinstance(found, Unknown):
             out.unresolved.append(self._unresolved(registry, outermost, _reason(found)))
             return out
+        self._outermost.add(id(outermost.node))
         if (changed := self._changed_after(outermost, rec, registry.key)) is not None:
             out.unresolved.append(self._unresolved(registry, outermost, changed))
             return out
@@ -1593,38 +1624,241 @@ class Registries:
         return found
 
     def _store(self, code: _Code, use: _Use, obj: ast.expr, *, raw: bool) -> _Store:
-        """The write ``use`` on ``obj``, with what ``obj`` and each object it is read from may hold."""
-        reaches: set[int] = set()
-        callees: set[str] = set()
+        """The write ``use`` on ``obj``, with what ``obj`` may be."""
+        reached = _Reached()
+        self._reach(code.module, use.ctx, obj, reached, 0, whole=True)
+        root = obj
+        while isinstance(root, (ast.Attribute, ast.Subscript, ast.Starred)):
+            root = root.value
         names: set[tuple[str, str | None, str]] = set()
-        node: ast.expr = obj
-        while True:
-            if isinstance(node, (ast.Name, ast.Attribute)):
-                at = self._at(code.module, node, use.ctx)
-                for target in self._targets(Located(code.module, node, at), self._lookup(code.module, use.ctx, None)):
-                    if isinstance(target, Value):
-                        self._calls_in(target.loc, reaches, callees, hop=True)
-            if isinstance(node, ast.Name):
-                names.add((code.module, use.ctx.owner, node.id))
-                break
-            if isinstance(node, (ast.Attribute, ast.Subscript, ast.Starred)):
-                node = node.value
-                continue
-            if isinstance(node, ast.Call):
-                self._calls_in(Located(code.module, node), reaches, callees, hop=False)
-            break
-        return _Store(self._place(code.module, use.stmt), raw, frozenset(reaches), frozenset(callees), frozenset(names))
+        on_self, annotation = False, ()
+        if isinstance(root, ast.Name):
+            names.add((code.module, use.ctx.owner, root.id))
+            fn = code.functions.get(use.ctx.owner) if use.ctx.owner is not None else None
+            if fn is not None:
+                owner = (use.ctx.owner or "").rpartition(".")[0]
+                on_self = obj is root and bool(owner) and owner not in code.functions and _self_name(fn) == root.id
+                annotation = self._annotation(code.module, fn, root.id)
+        return _Store(
+            self._place(code.module, use.stmt),
+            raw,
+            frozenset(reached.reaches),
+            frozenset(reached.callees),
+            frozenset(names),
+            tuple(reached.opaque),
+            on_self,
+            annotation,
+        )
 
-    def _calls_in(self, loc: Located, reaches: set[int], callees: set[str], *, hop: bool) -> None:
-        """The calls in the expression ``loc``, and with ``hop`` those of the values its names hold."""
-        for node in ast.walk(loc.node):
-            if isinstance(node, ast.Call):
-                reaches.add(id(node))
-                callees.add(_last_name(node.func) or "")
-            elif hop and isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
-                for target in self.ev.resolve_expr(Located(loc.module, node, loc.at)):
-                    if isinstance(target, Value) and target.loc.node is not loc.node:
-                        self._calls_in(target.loc, reaches, callees, hop=False)
+    def _annotation(self, module: str, fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> tuple[object, ...]:
+        args = fn.args
+        arg = next((a for a in (*args.posonlyargs, *args.args, *args.kwonlyargs) if a.arg == name), None)
+        if arg is None or arg.annotation is None or isinstance(arg.annotation, ast.Constant):
+            return ()
+        found = self.ev.resolve_expr(Located(module, arg.annotation))
+        return () if any(isinstance(t, Unknown) for t in found) else tuple(found)
+
+    def _reach(self, module: str, ctx: _Ctx, node: ast.expr, out: _Reached, depth: int, *, whole: bool) -> None:
+        """What the expression ``node`` may be: the calls whose results it may hold (through names,
+        attributes, items, loops, parameters and the containers it is read from), and, when ``whole``, why
+        some of it is not followed."""
+        if depth > MAX_HELPERS:
+            if whole:
+                out.opaque.append((f"{self._text(module, node, 60)} is followed too far", None))
+            return
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            at = self._at(module, node, ctx)
+            targets = self._targets(Located(module, node, at), self._lookup(module, ctx, None))
+            unknown = next((t for t in targets if isinstance(t, Unknown)), None)
+            if targets and unknown is None:
+                for target in targets:
+                    if isinstance(target, Value):
+                        self._reach_value(target.loc, out, depth, whole=whole)
+                return
+            if isinstance(node, ast.Attribute):
+                self._reach(module, ctx, node.value, out, depth, whole=whole)
+            else:
+                self._reach_name(module, ctx, node, unknown, out, depth, whole=whole)
+            return
+        if isinstance(node, (ast.Subscript, ast.Starred)):
+            self._reach(module, ctx, node.value, out, depth, whole=whole)
+            return
+        self._reach_value(Located(module, node, self._at(module, node, ctx)), out, depth, whole=whole)
+
+    def _reach_value(self, loc: Located, out: _Reached, depth: int, *, whole: bool) -> None:
+        """The calls a value may hold: the call itself (a class's instance, or a function's result, which is
+        not followed), the items of a container and every value written into it later, and the arguments
+        of a class call, any of which its instance may hold."""
+        node = loc.node
+        if isinstance(node, ast.Call):
+            out.reaches.add(id(node))
+            out.callees.add(_last_name(node.func) or "")
+            callee = self.ev.resolve_expr(Located(loc.module, node.func, loc.at))
+            container = any(isinstance(t, External) and t.dotted in _CONTAINERS for t in callee)
+            if not container and not any(self._class_of(t) is not None for t in callee) and whole:
+                out.opaque.append((f"{self._text(loc.module, node, 60)} returns it", id(node)))
+            for arg in (*node.args, *(k.value for k in node.keywords)):
+                self._reach_value(Located(loc.module, arg, loc.at), out, depth + 1, whole=container and whole)
+            if container:
+                self._reach_writes(loc, out, depth, whole=whole)
+            return
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            for target in self.ev.resolve_expr(loc):
+                if isinstance(target, Value) and target.loc.node is not node:
+                    self._reach_value(target.loc, out, depth + 1, whole=whole)
+                elif isinstance(target, Unknown) and whole:
+                    out.opaque.append((f"{self._text(loc.module, node, 60)}: {target.reason}", None))
+            return
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            for item in node.elts:
+                self._reach_value(Located(loc.module, item, loc.at), out, depth, whole=whole)
+            self._reach_writes(loc, out, depth, whole=whole)
+        elif isinstance(node, ast.Dict):
+            for item in node.values:
+                self._reach_value(Located(loc.module, item, loc.at), out, depth, whole=whole)
+            self._reach_writes(loc, out, depth, whole=whole)
+        elif isinstance(node, ast.Starred):
+            self._reach_value(Located(loc.module, node.value, loc.at), out, depth, whole=whole)
+        elif not isinstance(node, ast.Constant) and whole:
+            out.opaque.append((f"{self._text(loc.module, node, 60)} is not followed", None))
+
+    def _reach_writes(self, loc: Located, out: _Reached, depth: int, *, whole: bool) -> None:
+        """The values written into the container ``loc`` after it is built, through any name that holds it:
+        ``append``, ``extend``, ``insert``, ``add``, ``setdefault``, ``update`` and ``x[k] = v``."""
+        code = self._module_code(loc.module)
+        if code is None:
+            return
+        held = {
+            target.id
+            for stmt in ast.walk(code.tree)
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is loc.node
+            for target in (stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target])
+            if isinstance(target, ast.Name)
+        }
+        if not held:
+            return
+        for hit in self._uses(frozenset(held), "loads"):
+            if hit.code is None or hit.use is None:
+                continue
+            use, parent = hit.use, hit.use.parent
+            at = self._at(hit.code.module, use.node, use.ctx)
+            targets = self._targets(
+                Located(hit.code.module, use.node, at), self._lookup(hit.code.module, use.ctx, None)
+            )
+            if not any(isinstance(t, Value) and t.loc.node is loc.node for t in targets):
+                continue
+            written: list[ast.expr] = []
+            if isinstance(parent, ast.Subscript) and parent.value is use.node and isinstance(parent.ctx, ast.Store):
+                stmt = use.stmt
+                if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
+                    written.append(stmt.value)
+            elif isinstance(parent, ast.Attribute) and parent.value is use.node and parent.attr in _CONTAINER_WRITES:
+                for call in ast.walk(use.stmt):
+                    if isinstance(call, ast.Call) and call.func is parent:
+                        args = call.args[1:] if parent.attr in ("insert", "setdefault") else call.args
+                        written.extend(args)
+                        written.extend(k.value for k in call.keywords)
+            for value in written:
+                spread = parent.attr in ("extend", "update") if isinstance(parent, ast.Attribute) else False
+                if spread:
+                    self._reach_value(Located(hit.code.module, value, at), out, depth + 1, whole=whole)
+                else:
+                    self._reach(hit.code.module, use.ctx, value, out, depth + 1, whole=whole)
+
+    def _reach_name(
+        self, module: str, ctx: _Ctx, node: ast.Name, unknown: Unknown | None, out: _Reached, depth: int, *, whole: bool
+    ) -> None:
+        """A name the evaluator cannot read: a loop variable is what the loop's iterable holds, and a parameter
+        of a module-level function what each of its calls passes; anything else is not followed."""
+        code = self._module_code(module)
+        fn = code.functions.get(ctx.owner) if code is not None and ctx.owner is not None else None
+        scope: ast.AST | None = fn if ctx.owner is not None else (code.tree if code is not None else None)
+        loops = [
+            loop
+            for loop in (ast.walk(scope) if scope is not None else ())
+            if isinstance(loop, (ast.For, ast.AsyncFor))
+            and any(isinstance(n, ast.Name) and n.id == node.id for n in ast.walk(loop.target))
+        ]
+        for loop in loops:
+            self._reach(module, ctx, loop.iter, out, depth + 1, whole=whole)
+        if loops:
+            return
+        args = fn.args if fn is not None else None
+        positional = [a.arg for a in (*args.posonlyargs, *args.args)] if args is not None else []
+        keyword = [a.arg for a in args.kwonlyargs] if args is not None else []
+        if fn is None or ctx.owner is None or node.id not in (*positional, *keyword):
+            if whole:
+                reason = unknown.reason if unknown is not None else "not resolved"
+                out.opaque.append((f"{node.id}: {reason}", None))
+            return
+        label = f"{short_qualname(ctx.owner)}()"
+        if "." in ctx.owner:
+            if whole:
+                out.opaque.append((f"{node.id} is a parameter of {label}, whose callers are not followed", None))
+            return
+        sites, all_followed = self._callers_of(module, ctx.owner)
+        if not all_followed and whole:
+            out.opaque.append((f"{node.id} is a parameter of {label}, whose calls are not all known", None))
+        for site in sites:
+            call = site.node
+            assert isinstance(call, ast.Call)
+            passed: ast.expr | None = next((k.value for k in call.keywords if k.arg == node.id), None)
+            if passed is None and node.id in positional and positional.index(node.id) < len(call.args):
+                passed = call.args[positional.index(node.id)]
+            spread = any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords)
+            if spread and whole:
+                out.opaque.append((f"{self._text(site.module, call, 60)} spreads its arguments", None))
+            if passed is not None:
+                self._reach(site.module, site.ctx, passed, out, depth + 1, whole=whole)
+
+    def _callers_of(self, module: str, qualname: str) -> tuple[list[_Site], bool]:
+        """The calls of the module-level function ``qualname``, and whether they are all its calls."""
+        key = (module, qualname)
+        if key not in self._callers:
+            sites, escapes = self._helper_calls(_ANY_REGISTRY, module, qualname)
+            self._callers[key] = (sites, not escapes)
+        return self._callers[key]
+
+    def _unfollowed_writes(self, registry: RegistryConfig, target: ClassRec, found: _Found) -> list[Unresolved]:
+        """A binding for each write of the key on an object that is not followed, so any instance may be
+        the one it changes; writes on ``self``, through a parameter annotated with an unrelated class, or in a
+        file that spells neither a target, a module-level name a binding is assigned to, nor a binding's
+        module are left out."""
+        if registry.kind == "protocol":
+            lists = self.matcher.implementers(target)
+            seeds = [target, *(v.cls for v in lists.implementers), *(v.cls for v in lists.undecided)]
+        else:
+            seeds = [target]
+        targets = self.table.with_subclasses(seeds)
+        related = {rec.key for rec in targets} | {c.key for rec in targets for c in self.table.lineage(rec)}
+        words = set(self._spelled(frozenset(rec.name for rec in targets)))
+        for entry in found.entries:
+            if entry.provider.bound:
+                words.add(entry.provider.bound)
+            path = PurePosixPath(entry.provider.file)
+            words.add(path.parent.name if path.stem == "__init__" else path.stem)
+        files = {speller.rel for spellers in self.modules.spellers(frozenset(words)).values() for speller in spellers}
+        out: list[Unresolved] = []
+        for store in self._instance_stores(registry.key):
+            reasons = [reason for reason, call in store.opaque if call is None or call not in self._outermost]
+            if not reasons or store.on_self or store.place.file not in files:
+                continue
+            if store.annotation and all(
+                (rec := self._class_of(t)) is None or rec.key not in related for t in store.annotation
+            ):
+                continue
+            reason = f"{registry.key} is set on an object that is not followed ({reasons[0]}), which may be any entry"
+            out.append(
+                Unresolved(
+                    registry.name,
+                    store.place.file,
+                    store.place.line,
+                    store.place.text,
+                    reason,
+                    is_test_path(store.place.file),
+                )
+            )
+        return out
 
     # ── Protocol registries ──────────────────────────────────────────────
 
