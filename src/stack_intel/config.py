@@ -159,7 +159,7 @@ class Reachability:
 
 @dataclass(frozen=True)
 class DocRule:
-    """Docs matching any of ``paths`` get only ``checks``; the first matching rule wins."""
+    """Docs matching any of ``paths`` get only ``checks``, none when it is empty; the first matching rule wins."""
 
     paths: tuple[str, ...]
     checks: tuple[str, ...]
@@ -375,11 +375,14 @@ class _Table:
             raise self._bad(key, "a repository-relative path with forward slashes and no '..'")
         return value
 
-    def strings(self, key: str, *, required: bool = False, relative: bool = False) -> tuple[str, ...]:
+    def strings(
+        self, key: str, *, required: bool = False, relative: bool = False, empty: bool = False
+    ) -> tuple[str, ...]:
+        """``required``: the key must be present, and, unless ``empty``, its list non-empty."""
         value = self._required(key) if required else self._data.pop(key, [])
         if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
             raise self._bad(key, "a list of non-empty strings")
-        if required and not value:
+        if required and not empty and not value:
             raise self._bad(key, "a non-empty list")
         if relative:
             for item in value:
@@ -580,7 +583,7 @@ def _parse_reachability(table: _Table) -> Reachability:
 
 def _parse_rule(table: _Table) -> DocRule:
     paths = table.strings("paths", required=True, relative=True)
-    checks = table.strings("checks", required=True)
+    checks = table.strings("checks", required=True, empty=True)
     if "scripts" in checks:
         raise table.fail(f"'scripts' in {table.where} was renamed to 'commands' in 0.3")
     if bad := [check for check in checks if check not in DOC_CHECKS]:

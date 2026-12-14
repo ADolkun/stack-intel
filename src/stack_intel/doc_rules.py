@@ -253,12 +253,18 @@ class DocRefsConfig:
         rule = self.rule_for(rel)
         return rule.checks if rule is not None else DOC_CHECKS
 
+    def checks_off(self, rel: str) -> bool:
+        """Whether a rule turns every check off for ``rel``: its references, the agent-file checks
+        and the orphan check."""
+        return not self.checks_for(rel)
+
     def in_orphan_scope(self, rel: str) -> bool:
         reachability = self.reachability
         return (
             reachability is not None
             and matches_any(rel, reachability.include)
             and not matches_any(rel, reachability.exclude)
+            and not self.checks_off(rel)
         )
 
     def is_config_file(self, rel: str) -> bool:
@@ -982,6 +988,20 @@ def path_tokens(text: str, form: PathForm) -> list[str]:
             if trimmed:
                 out.append(trimmed)
     return out
+
+
+def shell_words(text: str) -> list[tuple[int, str]]:
+    """The words of ``text`` split at unescaped whitespace, as ``path_tokens`` splits a command or a fence line, each with
+    where it starts."""
+    words: list[tuple[int, str]] = []
+    start = 0
+    for gap in _UNESCAPED_SPACE_RE.finditer(text):
+        if gap.start() > start:
+            words.append((start, text[start : gap.start()]))
+        start = gap.end()
+    if start < len(text):
+        words.append((start, text[start:]))
+    return words
 
 
 @dataclass(frozen=True)
