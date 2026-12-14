@@ -40,10 +40,11 @@ from stack_intel import code_paths, provision, queries, route_map, ts_bridge
 from stack_intel.agent_json import strip_jsonc
 from stack_intel.app_runs import NOT_RUN_DIRS
 from stack_intel.backend_model import BackendModel
-from stack_intel.config import BackendConfig, ClientSpec, Config, FrontendConfig, PagesConfig
+from stack_intel.config import CONFIG_REL, BackendConfig, ClientSpec, Config, FrontendConfig, PagesConfig
 from stack_intel.doc_rules import next_app_dir
 from stack_intel.file_reads import read_regular_file
 from stack_intel.package_manifest import Workspaces, package_manager_field, workspaces_from_bytes
+from stack_intel.repo_files import RepoFilesError
 from stack_intel.result_types import MatchRow
 
 if TYPE_CHECKING:
@@ -699,6 +700,19 @@ def _scan(
     return scan
 
 
+def _no_app(model: BackendModel, backend: BackendConfig) -> str | None:
+    """Why the model shows no FastAPI app with routes to match calls against, as ``shape_backend`` proves a
+    backend it detects; a hand-written ``[backend]`` has had no such proof."""
+    if (unresolved := next((p for p in model.diagnostics if p.kind == "unresolved_app"), None)) is not None:
+        return unresolved.message
+    app = next((node for node in model.routers if node.id == model.app_id), None)
+    if app is None or app.kind != "FastAPI":
+        return f"{backend.app} is not a FastAPI app"
+    if not model.routes:
+        return "the analysis finds no route in it"
+    return None
+
+
 def _clients_row(
     survey: Survey, frontend: FrontendConfig, backend: BackendConfig, toolchain: ts_bridge.Toolchain
 ) -> Row[tuple[ClientSpec, ...]]:
@@ -726,11 +740,17 @@ def _clients_row(
         return left_out(f"no JavaScript runtime and TypeScript to confirm the calls: {problem.message}")
     if backend.source == "capture":
         return left_out("the backend's routes come from a capture, which init does not run")
+    display = survey.existing.display if survey.existing is not None else CONFIG_REL
     try:
         model = route_map.build_backend_model(survey.root, backend)
-    except Exception as exc:  # noqa: BLE001 - a hand-written [backend] that does not build must not stop the detection
-        return left_out(f"the backend build failed ({type(exc).__name__}: {exc})")
+    except (RepoFilesError, OSError) as exc:
+        return left_out(
+            f'[backend] app = "{backend.app}" in {display} did not build ({type(exc).__name__}: {exc}); '
+            "run stack-intel dump routes for the full error"
+        )
     assert isinstance(model, BackendModel)
+    if (why_not := _no_app(model, backend)) is not None:
+        return left_out(f'[backend] app = "{backend.app}" in {display}: {why_not}')
     scan = _scan(survey, frontend, specs, toolchain)
     if isinstance(scan, str):
         return left_out(scan)

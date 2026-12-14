@@ -778,7 +778,54 @@ def test_an_existing_frontend_with_clients_gets_none(isolated: Path) -> None:
     assert shape_frontend.CLIENTS_LABEL not in detect(repo, existing=existing_config(frontend=hand))
 
 
-def test_an_existing_capture_backend_gives_the_reason(with_toolchain: Path) -> None:
+def test_a_dry_run_over_a_hand_written_backend_prints_the_client_and_writes_nothing(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {**BACKEND_FILES, **SECOND_APP, **frontend_files(**{"src/api.ts": FETCH})}
+    repo = committed_repo(with_toolchain / "repo", {**files, CONFIG_REL: HAND_BACKEND + HAND_FRONTEND})
+    before = snapshot(repo)
+    assert repo_init.main(["--repo-root", str(repo), "--dry-run"]) == 0
+    assert snapshot(repo) == before
+    assert PASTE in capsys.readouterr().out
+
+
+def _unbuildable(_root: Path, _backend: BackendConfig) -> object:
+    raise OSError("disk gone")
+
+
+def test_an_existing_backend_that_does_not_build_leaves_the_clients_out(
+    with_toolchain: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {**BACKEND_FILES, **SECOND_APP, **frontend_files(**{"src/api.ts": FETCH})}
+    repo = committed_repo(with_toolchain / "repo", {**files, CONFIG_REL: HAND_BACKEND + HAND_FRONTEND})
+    monkeypatch.setattr(shape_frontend.route_map, "build_backend_model", _unbuildable)
+    reason = (
+        '[backend] app = "app.main:app" in .stack-intel/config.toml did not build (OSError: disk gone); '
+        "run stack-intel dump routes for the full error"
+    )
+    row = detect(repo, existing=load_config(repo))[shape_frontend.CLIENTS_LABEL]
+    assert row.finding == LeftOut(reason)
+    before = snapshot(repo)[CONFIG_REL]
+    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+    assert snapshot(repo)[CONFIG_REL] == before
+    assert reason in capsys.readouterr().out
+
+
+def test_an_existing_backend_whose_app_is_not_found_leaves_the_clients_out(with_toolchain: Path) -> None:
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH})})
+    typo = BackendConfig(".", "app", "app.main:ap", None, None)
+    finding = detect(repo, existing=existing_config(typo))[shape_frontend.CLIENTS_LABEL].finding
+    assert isinstance(finding, LeftOut)
+    assert finding.reason.startswith('[backend] app = "app.main:ap" in .stack-intel/config.toml: ')
+    assert "no client's calls match" not in finding.reason, finding.reason
+
+
+@pytest.mark.parametrize("unbuildable", [False, True], ids=["builds", "build-raises"])
+def test_an_existing_capture_backend_gives_the_reason(
+    with_toolchain: Path, monkeypatch: pytest.MonkeyPatch, unbuildable: bool
+) -> None:
+    if unbuildable:
+        monkeypatch.setattr(shape_frontend.route_map, "build_backend_model", _unbuildable)
     repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH})})
     capture = BackendConfig(".", "app", "app.main:app", None, None, CaptureConfig("python3"), "capture")
     row = detect(repo, existing=existing_config(capture))[shape_frontend.CLIENTS_LABEL]
