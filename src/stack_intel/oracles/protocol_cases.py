@@ -408,6 +408,141 @@ _SELF_ATTR = _protocol(
 )
 
 
+def _with_dunder(line: str) -> _Protocol:
+    """A Protocol of ``run``, ``go`` and one more member, so a class defining the first two is listed."""
+    return _protocol(
+        "P",
+        f"""
+        class P(Protocol):
+            def run(self) -> int: ...
+            def go(self) -> int: ...
+            {line}
+        """,
+    )
+
+
+_RUN_GO = """
+class C:
+    def run(self) -> int:
+        return 1
+    def go(self) -> int:
+        return 1
+"""
+
+_OBJECT_ONLY = _protocol(
+    "P",
+    """
+    class P(Protocol):
+        def __str__(self) -> str: ...
+    """,
+)
+
+_CALLABLE_RUN = _protocol(
+    "P",
+    """
+    class P(Protocol):
+        run: Callable[[int], int]
+    """,
+)
+
+_CLASSVAR_CALLABLE_RUN = _protocol(
+    "P",
+    """
+    class P(Protocol):
+        run: ClassVar[Callable[[int], int]]
+    """,
+)
+
+_FINAL_NAME = _protocol(
+    "P",
+    """
+    class P(Protocol):
+        name: Final[str]
+    """,
+)
+
+_BOUND_PARAM = _protocol(
+    "P",
+    """
+    class Base: ...
+    class Sub(Base): ...
+    T_co = TypeVar("T_co", bound=Base, covariant=True)
+
+    class P(Protocol[T_co]):
+        def get(self) -> T_co: ...
+    """,
+)
+
+_CONSTRAINED_PARAM = _protocol(
+    "P",
+    """
+    T_co = TypeVar("T_co", int, str, covariant=True)
+
+    class P(Protocol[T_co]):
+        def get(self) -> T_co: ...
+    """,
+)
+
+_PEP695_BOUND_PARAM = _protocol(
+    "P",
+    """
+    class P[T: int](Protocol):
+        def get(self) -> T: ...
+    """,
+)
+
+_DEFAULTED_PARAM = _protocol(
+    "P",
+    """
+    T_co = TypeVar("T_co", default=int, covariant=True)
+
+    class P(Protocol[T_co]):
+        def get(self) -> T_co: ...
+    """,
+)
+
+_GENERIC_METHOD = _protocol(
+    "P",
+    """
+    class P(Protocol):
+        def get[S](self, x: S) -> S: ...
+    """,
+)
+
+_KEYWORD_ONLY_X = _protocol(
+    "P",
+    """
+    class P(Protocol):
+        def run(self, *, x: int) -> None: ...
+    """,
+)
+
+_VARIADIC = _protocol(
+    "P",
+    """
+    class P(Protocol):
+        def run(self, *args: int, **kwargs: int) -> None: ...
+    """,
+)
+
+_PARAMSPEC_METHOD = _protocol(
+    "P",
+    """
+    class P(Protocol):
+        def run[**Q](self, *args: Q.args, **kwargs: Q.kwargs) -> None: ...
+    """,
+)
+
+_TWO_INT_METHODS = _protocol(
+    "P",
+    """
+    class P(Protocol):
+        def run(self, x: int) -> int: ...
+        def go(self) -> int: ...
+    """,
+)
+
+
 PROTOCOL_CASES: dict[str, ProtocolCase] = {
     # Runner.run: a sync def returning an async iterator.
     "async_generator_run__structural": _against(
@@ -1518,6 +1653,432 @@ PROTOCOL_CASES: dict[str, ProtocolCase] = {
         """,
         member="merge",
     ),
+    # Dunders: every one but the few ty leaves out is a member; one ``object`` defines is compared only
+    # where it is not ``object``'s, and ty accepts some that differ from the Protocol's.
+    "dunder_object_lacks__partial": _against(
+        _with_dunder("def __lt__(self, other: Any) -> bool: ..."), _RUN_GO, member="__lt__"
+    ),
+    "dunder_defined__structural": _against(
+        _with_dunder("def __lt__(self, other: Any) -> bool: ..."),
+        """
+        class C:
+            def run(self) -> int:
+                return 1
+            def go(self) -> int:
+                return 1
+            def __lt__(self, other: Any) -> bool:
+                return True
+        """,
+    ),
+    "dunder_returning_other_type__mismatch": _against(
+        _with_dunder("def __lt__(self, other: Any) -> bool: ..."),
+        """
+        class C:
+            def run(self) -> int:
+                return 1
+            def go(self) -> int:
+                return 1
+            def __lt__(self, other: Any) -> str:
+                return ""
+        """,
+        member="__lt__",
+    ),
+    "str_returning_int__mismatch": _against(
+        _with_dunder("def __str__(self) -> str: ..."),
+        """
+        class C:
+            def run(self) -> int:
+                return 1
+            def go(self) -> int:
+                return 1
+            def __str__(self) -> int:
+                return 1
+        """,
+        member="__str__",
+        diagnostics=("incompatible-method-override",),
+    ),
+    "str_returning_int_for_object_members__undecided": _against(
+        _OBJECT_ONLY,
+        """
+        class C:
+            def __str__(self) -> int:
+                return 1
+        """,
+        accepts=True,
+        diagnostics=("incompatible-method-override",),
+    ),
+    "format_from_object__undecided": _against(
+        _with_dunder("def __format__(self, spec: str, /) -> str: ..."), _RUN_GO, accepts=True
+    ),
+    "format_taking_other_type__mismatch": _against(
+        _with_dunder("def __format__(self, spec: str, /) -> str: ..."),
+        """
+        class C:
+            def run(self) -> int:
+                return 1
+            def go(self) -> int:
+                return 1
+            def __format__(self, spec: int, /) -> str:
+                return ""
+        """,
+        member="__format__",
+        diagnostics=("incompatible-method-override",),
+    ),
+    "eq_taking_own_type__mismatch": _against(
+        _with_dunder("def __eq__(self, other: object, /) -> bool: ..."),
+        """
+        class C:
+            def run(self) -> int:
+                return 1
+            def go(self) -> int:
+                return 1
+            def __eq__(self, other: "C", /) -> bool:
+                return True
+        """,
+        member="__eq__",
+        diagnostics=("incompatible-method-override",),
+    ),
+    "repr_set_to_none__undecided": _against(
+        _with_dunder("def __repr__(self) -> str: ..."),
+        """
+        class C:
+            def run(self) -> int:
+                return 1
+            def go(self) -> int:
+                return 1
+            __repr__ = None
+        """,
+        accepts=False,
+        member="__repr__",
+        failure="incompatible",
+    ),
+    "hash_set_to_none__undecided": _against(
+        _with_dunder("def __hash__(self) -> int: ..."),
+        """
+        class C:
+            def run(self) -> int:
+                return 1
+            def go(self) -> int:
+                return 1
+            __hash__ = None
+        """,
+        accepts=False,
+        member="__hash__",
+        failure="incompatible",
+    ),
+    "hash_of_plain_dataclass__undecided": _against(
+        _with_dunder("def __hash__(self) -> int: ..."),
+        """
+        @dataclass
+        class C:
+            def run(self) -> int:
+                return 1
+            def go(self) -> int:
+                return 1
+            x: int = 0
+        """,
+        accepts=False,
+        member="__hash__",
+        failure="incompatible",
+    ),
+    "hash_of_frozen_dataclass__undecided": _against(
+        _with_dunder("def __hash__(self) -> int: ..."),
+        """
+        @dataclass(frozen=True)
+        class C:
+            def run(self) -> int:
+                return 1
+            def go(self) -> int:
+                return 1
+            x: int = 0
+        """,
+        accepts=True,
+    ),
+    "hash_after_eq__undecided": _against(
+        _with_dunder("def __hash__(self) -> int: ..."),
+        """
+        class C:
+            def run(self) -> int:
+                return 1
+            def go(self) -> int:
+                return 1
+            def __eq__(self, other: object) -> bool:
+                return True
+        """,
+        accepts=False,
+        member="__hash__",
+        failure="incompatible",
+    ),
+    "hash_over_inherited_one_by_dataclass__undecided": _against(
+        _with_dunder("def __hash__(self) -> int: ..."),
+        """
+        class B:
+            def __hash__(self) -> int:
+                return 1
+
+        @dataclass
+        class C(B):
+            def run(self) -> int:
+                return 1
+            def go(self) -> int:
+                return 1
+        """,
+        accepts=False,
+        member="__hash__",
+        failure="incompatible",
+    ),
+    "lt_of_ordered_dataclass__undecided": _against(
+        _with_dunder("def __lt__(self, other: Any) -> bool: ..."),
+        """
+        @dataclass(order=True)
+        class C:
+            def run(self) -> int:
+                return 1
+            def go(self) -> int:
+                return 1
+            x: int = 0
+        """,
+        accepts=True,
+    ),
+    # A Callable attribute is settable: a read-only member of the class is not compared with it.
+    "callable_for_classvar__undecided": _against(
+        _CALLABLE_RUN,
+        """
+        class C:
+            run: ClassVar[Callable[[int], int]]
+        """,
+        accepts=False,
+        member="run",
+        failure="incompatible",
+    ),
+    "callable_for_final__undecided": _against(
+        _CALLABLE_RUN,
+        """
+        class C:
+            run: Final[Callable[[int], int]] = lambda x: x
+        """,
+        accepts=False,
+        member="run",
+        failure="incompatible",
+    ),
+    "callable_for_property__undecided": _against(
+        _CALLABLE_RUN,
+        """
+        class C:
+            @property
+            def run(self) -> Callable[[int], int]:
+                return lambda x: x
+        """,
+        accepts=False,
+        member="run",
+        failure="incompatible",
+    ),
+    "callable_for_namedtuple_field__undecided": _against(
+        _CALLABLE_RUN,
+        """
+        class C(NamedTuple):
+            run: Callable[[int], int]
+        """,
+        accepts=False,
+        member="run",
+        failure="incompatible",
+    ),
+    "callable_for_frozen_dataclass_field__undecided": _against(
+        _CALLABLE_RUN,
+        """
+        @dataclass(frozen=True)
+        class C:
+            run: Callable[[int], int]
+        """,
+        accepts=False,
+        member="run",
+        failure="incompatible",
+    ),
+    "callable_for_callable__structural": _against(
+        _CALLABLE_RUN,
+        """
+        class C:
+            run: Callable[[int], int]
+        """,
+    ),
+    "classvar_callable_for_attribute__mismatch": _against(
+        _CLASSVAR_CALLABLE_RUN,
+        """
+        class C:
+            run: Callable[[int], int]
+        """,
+        member="run",
+    ),
+    "final_member_for_attribute__structural": _against(
+        _FINAL_NAME,
+        """
+        class C:
+            name: str = ""
+        """,
+    ),
+    "final_member_for_classvar__undecided": _against(
+        _FINAL_NAME,
+        """
+        class C:
+            name: ClassVar[str] = ""
+        """,
+        accepts=True,
+    ),
+    # A type parameter with a bound, constraints or a default is no ``Any`` in ``P[Any]``.
+    "bound_type_param__undecided": _against(
+        _BOUND_PARAM,
+        """
+        class C:
+            def get(self) -> object:
+                return 1
+        """,
+        type_params=1,
+        accepts=False,
+        member="get",
+        failure="incompatible",
+    ),
+    "bound_type_param_met_by_subclass__undecided": _against(
+        _BOUND_PARAM,
+        """
+        class C:
+            def get(self) -> Sub:
+                return Sub()
+        """,
+        type_params=1,
+        accepts=True,
+    ),
+    "constrained_type_param__undecided": _against(
+        _CONSTRAINED_PARAM,
+        """
+        class C:
+            def get(self) -> bytes:
+                return b""
+        """,
+        type_params=1,
+        accepts=False,
+        member="get",
+        failure="incompatible",
+    ),
+    "pep695_bound_type_param__undecided": _against(
+        _PEP695_BOUND_PARAM,
+        """
+        class C:
+            def get(self) -> str:
+                return ""
+        """,
+        type_params=1,
+        accepts=False,
+        member="get",
+        failure="incompatible",
+    ),
+    "defaulted_type_param__undecided": _against(
+        _DEFAULTED_PARAM,
+        """
+        class C:
+            def get(self) -> str:
+                return ""
+        """,
+        type_params=1,
+        accepts=True,
+    ),
+    "generic_method_for_int__undecided": _against(
+        _GENERIC_METHOD,
+        """
+        class C:
+            def get(self, x: int) -> int:
+                return x
+        """,
+        accepts=True,
+    ),
+    "keyword_only_met_by_positional_only__mismatch": _against(
+        _KEYWORD_ONLY_X,
+        """
+        class C:
+            def run(self, x: int, /) -> None: ...
+        """,
+        member="run",
+    ),
+    "keyword_only_beside_positional_only__mismatch": _against(
+        _KEYWORD_ONLY_X,
+        """
+        class C:
+            def run(self, x: int = 0, /, *, y: int = 0) -> None: ...
+        """,
+        member="run",
+    ),
+    # ``*args`` and ``**kwargs`` of a ParamSpec, a TypeVarTuple or an ``Unpack`` are not compared.
+    "paramspec_args__undecided": _against(
+        _VARIADIC,
+        """
+        class C:
+            def run[**Q](self, *args: Q.args, **kwargs: Q.kwargs) -> None: ...
+        """,
+        accepts=False,
+        member="run",
+        failure="incompatible",
+    ),
+    "unpacked_kwargs__undecided": _against(
+        _VARIADIC,
+        """
+        from typing import TypedDict, Unpack
+
+        class KW(TypedDict):
+            a: int
+
+        class C:
+            def run(self, *args: int, **kwargs: Unpack[KW]) -> None: ...
+        """,
+        accepts=False,
+        member="run",
+        failure="incompatible",
+    ),
+    "typevartuple_args__undecided": _against(
+        _VARIADIC,
+        """
+        from typing import TypeVarTuple
+
+        Ts = TypeVarTuple("Ts")
+
+        class C:
+            def run(self, *args: *Ts, **kwargs: int) -> None: ...
+        """,
+        accepts=True,
+    ),
+    "protocol_paramspec_args__undecided": _against(
+        _PARAMSPEC_METHOD,
+        """
+        class C:
+            def run(self) -> None: ...
+        """,
+        accepts=False,
+        member="run",
+        failure="incompatible",
+    ),
+    # A base that inherits ``Any`` makes ty accept the class whatever its members.
+    "any_base__undecided": _against(
+        _TWO_INT_METHODS,
+        """
+        class C(Any):
+            def run(self, x: str) -> int:
+                return 1
+            def go(self) -> int:
+                return 1
+        """,
+        accepts=True,
+    ),
+    "mock_base__undecided": _against(
+        _TWO_INT_METHODS,
+        """
+        from unittest.mock import MagicMock
+
+        class C(MagicMock):
+            def run(self, x: str) -> int:
+                return 1
+            def go(self) -> int:
+                return 1
+        """,
+        accepts=True,
+    ),
 }
 
 UNDECIDED: dict[str, str] = {
@@ -1535,4 +2096,35 @@ UNDECIDED: dict[str, str] = {
     "property_setter_for_attribute__undecided": "a property setter's parameter type is not read",
     "recursive_protocol__undecided": "whether the class implements the Protocol depends on itself; ty accepts it",
     "frozen_by_metaclass_transform__undecided": "a metaclass or class keyword can make a field read-only",
+    "str_returning_int_for_object_members__undecided": (
+        "object defines every member of the Protocol: ty accepts any class, whatever its members"
+    ),
+    "format_from_object__undecided": "a member only object defines, whose typeshed signature is not compared",
+    "repr_set_to_none__undecided": "a dunder assigned None, which is not read as a method",
+    "hash_set_to_none__undecided": "a dunder assigned None, which is not read as a method",
+    "hash_of_plain_dataclass__undecided": "@dataclass sets __hash__ to None or generates it",
+    "hash_of_frozen_dataclass__undecided": "@dataclass sets __hash__ to None or generates it",
+    "hash_after_eq__undecided": "__eq__ without __hash__ sets __hash__ to None",
+    "hash_over_inherited_one_by_dataclass__undecided": "@dataclass sets __hash__ to None or generates it",
+    "lt_of_ordered_dataclass__undecided": "@dataclass(order=True) generates the comparisons",
+    "callable_for_classvar__undecided": "a read-only member against a settable Callable attribute is not compared",
+    "callable_for_final__undecided": "a read-only member against a settable Callable attribute is not compared",
+    "callable_for_property__undecided": "a read-only member against a settable Callable attribute is not compared",
+    "callable_for_namedtuple_field__undecided": "a read-only member against a settable Callable attribute is not compared",
+    "callable_for_frozen_dataclass_field__undecided": (
+        "a read-only member against a settable Callable attribute is not compared"
+    ),
+    "final_member_for_classvar__undecided": "a ClassVar against a Final member of the Protocol is not compared",
+    "bound_type_param__undecided": "a type parameter with a bound is compared only when identical",
+    "bound_type_param_met_by_subclass__undecided": "a type parameter with a bound is compared only when identical",
+    "constrained_type_param__undecided": "a constrained type parameter is compared only when identical",
+    "pep695_bound_type_param__undecided": "a PEP 695 type parameter is not read",
+    "defaulted_type_param__undecided": "a type parameter with a default is compared only when identical",
+    "generic_method_for_int__undecided": "a method's own type parameter is not solved",
+    "paramspec_args__undecided": "*args of a ParamSpec is not compared",
+    "unpacked_kwargs__undecided": "**kwargs of an Unpack is not compared",
+    "typevartuple_args__undecided": "*args of a TypeVarTuple is not compared",
+    "protocol_paramspec_args__undecided": "the Protocol's *args of a ParamSpec is not compared",
+    "any_base__undecided": "a base that inherits Any: ty accepts the class whatever its members",
+    "mock_base__undecided": "a base that inherits Any: ty accepts the class whatever its members",
 }

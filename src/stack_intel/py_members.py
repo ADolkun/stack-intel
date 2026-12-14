@@ -60,6 +60,8 @@ _TYPE_VAR_FACTORIES = frozenset(
         for name in ("TypeVar", "ParamSpec", "TypeVarTuple")
     }
 )
+_PLAIN_TYPE_VAR = frozenset({"typing.TypeVar", "typing_extensions.TypeVar"})
+_VARIANCE_KEYWORDS = frozenset({"covariant", "contravariant", "infer_variance"})
 # The library names this module reads, for a name bound only by a star import.
 _KNOWN = (
     _PROTOCOL
@@ -179,7 +181,9 @@ class Member:
 class ClassShape:
     """``type_params`` are the names of PEP 695 ``class C[T]``, ``Generic[T]`` or ``Protocol[T]``, else the
     type variables its bases are subscripted with, in order. ``keywords`` are the names of the class
-    statement's keywords (``metaclass``, or one ``__init_subclass__`` takes), as written.
+    statement's keywords (``metaclass``, or one ``__init_subclass__`` takes), as written. ``plain_params``
+    are the type parameters that are plain type variables of this module: no bound, constraints or default
+    (``TypeVar("T")``, ``class C[T]``); only those read as ``Any`` when the class is taken as ``C[Any, ...]``.
 
     The flags come from this file alone: a base or decorator its imports resolve to the library's
     (``enum.Enum`` and its kin, ``typing.TypedDict``, ``typing.NamedTuple``, ``dataclasses.dataclass``),
@@ -200,6 +204,7 @@ class ClassShape:
     type_params: tuple[str, ...]
     members: dict[str, Member]
     keywords: tuple[str, ...] = ()
+    plain_params: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -299,6 +304,16 @@ class _Module:
         self.typeddicts: set[str] = set()
         self.namedtuples: set[str] = set()
         self.loops = loop_receivers(text)
+        self.plain_type_vars = {
+            name.id
+            for node in _scope_statements(tree.body)
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+            if self.resolve(node.value.func) in _PLAIN_TYPE_VAR
+            and len(node.value.args) == 1
+            and all(kw.arg in _VARIANCE_KEYWORDS for kw in node.value.keywords)
+            for target in node.targets
+            for name in target_names(target)
+        }
         self.type_vars = {
             name.id
             for node in _scope_statements(tree.body)
@@ -366,6 +381,7 @@ class _Module:
             for raw in dataclass_decorators
         )
         resolved_bases = [self.resolve(base) for base in node.bases]
+        type_params = self.type_params(node, resolved_bases)
         return ClassShape(
             qualname=qualname,
             line=node.lineno,
@@ -377,10 +393,20 @@ class _Module:
             namedtuple=self.inherits(node, resolved_bases, _NAMED_TUPLE_FACTORIES, self.namedtuples),
             typeddict=self.inherits(node, resolved_bases, _TYPED_DICT, self.typeddicts),
             enum=self.inherits(node, resolved_bases, _ENUM, self.enums),
-            type_params=self.type_params(node, resolved_bases),
+            type_params=type_params,
             members=_ClassMembers(self, node).members(),
             keywords=tuple(keyword.arg or "**" for keyword in node.keywords),
+            plain_params=self.plain_params(node, type_params),
         )
+
+    def plain_params(self, node: ast.ClassDef, type_params: tuple[str, ...]) -> tuple[str, ...]:
+        if node.type_params:
+            return tuple(
+                param.name
+                for param in node.type_params
+                if isinstance(param, ast.TypeVar) and param.bound is None and param.default_value is None
+            )
+        return tuple(name for name in type_params if name in self.plain_type_vars)
 
     def type_params(self, node: ast.ClassDef, resolved_bases: list[str | None]) -> tuple[str, ...]:
         if node.type_params:

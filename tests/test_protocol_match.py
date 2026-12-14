@@ -5,6 +5,7 @@ pinned by the oracle (``tests/test_protocol_oracle.py``)."""
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -407,3 +408,62 @@ def test_a_protocol_query_scales_linearly_with_the_classes(tmp_path: Path) -> No
         return Matcher(matcher.table, matcher.shapes, []).implementers(protocol)
 
     scaling_check.assert_scales_linearly(lambda n: _scaled(tmp_path, n), run, 400)
+
+
+def _chained(tmp_path: Path, n: int) -> tuple[Matcher, ClassRec]:
+    """A chain of ``n`` subclasses, each redefining ``run`` and inheriting ``stop`` and ``name``."""
+    body = [PROTOCOLS, "\n\nclass Chain0:\n    def run(self, request: int) -> int:\n        return request\n"]
+    body.append("\n    def stop(self) -> None:\n        return None\n\n    def name(self) -> str:\n        return ''\n")
+    for i in range(1, n):
+        body.append(f"\n\nclass Chain{i}(Chain{i - 1}):\n    def run(self, request: int) -> int:\n        return {i}\n")
+    index = index_of(tmp_path / f"chain{n}", {"pkg/__init__.py": "", "pkg/protocols.py": "".join(body)})
+    matcher, table, problems = matcher_of(index)
+    protocol = cls(table, "pkg.protocols:Runner")
+    assert len(matcher.implementers(protocol).implementers) == n
+    assert problems == []
+    return Matcher(table, index, []), protocol
+
+
+@pytest.mark.scaling
+def test_a_protocol_query_scales_linearly_along_a_chain_of_subclasses(tmp_path: Path) -> None:
+    def run(made: tuple[Matcher, ClassRec]) -> Implementers:
+        matcher, protocol = made
+        return Matcher(matcher.table, matcher.shapes, []).implementers(protocol)
+
+    for n in (200, 400, 800):
+        scaling_check.assert_scales_linearly(lambda size: _chained(tmp_path, size), run, n)
+
+
+def test_a_chain_deeper_than_the_recursion_limit_is_read(tmp_path: Path) -> None:
+    matcher, protocol = _chained(tmp_path, 1500)
+    deepest = cls(matcher.table, "pkg.protocols:Chain1499")
+    assert matcher.verdict(deepest, protocol).match == "structural"
+
+
+def test_one_class_table_answers_queries_from_several_threads(tmp_path: Path) -> None:
+    files = dict(REPO)
+    files["pkg/chain.py"] = "".join(
+        ["from .impls import Proven\n"]
+        + [f"\n\nclass Link{i}({'Proven' if i == 0 else f'Link{i - 1}'}):\n    pass\n" for i in range(300)]
+    )
+    alone, alone_table, _ = matcher_of(index_of(tmp_path / "alone", files))
+    wanted = names(alone.implementers(cls(alone_table, "pkg.protocols:Runner")).implementers)
+    assert "Link299" in wanted
+    index = index_of(tmp_path / "shared", files)
+    problems: list[Problem] = []
+    table = index.class_table(problems)
+    protocol = cls(table, "pkg.protocols:Runner")
+    start = threading.Barrier(8)
+    found: list[list[str]] = []
+
+    def query() -> None:
+        start.wait()
+        found.append(names(Matcher(table, index, []).implementers(protocol).implementers))
+
+    workers = [threading.Thread(target=query) for _ in range(8)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    assert found == [wanted] * 8
+    assert problems == []

@@ -23,7 +23,8 @@ import ast
 import builtins
 import math
 import sys
-from collections.abc import Iterable, Mapping
+import threading
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Literal, Protocol
 
@@ -118,10 +119,43 @@ class ProtocolMatch:
     line: int
 
 
-# What every class gets from ``object``: a Protocol declaring one of these (``__init__``,
-# ``__eq__``) asks nothing of the class. Any other dunder (``__enter__``, ``__iter__``) is
-# required, as ``runtime_checkable`` requires it. The rest are not members to ty either.
-_NOT_MEMBERS = frozenset(dir(object)) | {"__slots__", "__match_args__", "__class_getitem__", "__annotations__"}
+# Names in a Protocol body that are no members of it to ty; every other dunder is one.
+_NOT_MEMBERS = frozenset(
+    {
+        "__init__",
+        "__new__",
+        "__slots__",
+        "__class_getitem__",
+        "__init_subclass__",
+        "__match_args__",
+        "__annotations__",
+    }
+)
+# What typeshed's ``object`` defines: a class may meet a Protocol's member of these names through
+# ``object``, whose signatures are not compared. Another dunder no class of the lineage defines is missing.
+_OBJECT_MEMBERS = frozenset(
+    {
+        "__doc__",
+        "__dict__",
+        "__module__",
+        "__class__",
+        "__setattr__",
+        "__delattr__",
+        "__eq__",
+        "__ne__",
+        "__str__",
+        "__repr__",
+        "__hash__",
+        "__format__",
+        "__getattribute__",
+        "__sizeof__",
+        "__reduce__",
+        "__reduce_ex__",
+        "__getstate__",
+        "__dir__",
+        "__subclasshook__",
+    }
+)
 # Bases every class may have without leaving the repository: they define no member a Protocol asks for.
 _ROOTS = frozenset(
     {
@@ -155,29 +189,72 @@ class Outside:
     """A base the repository does not define, as its import names it. ``stdlib`` is one of the standard
     library or a builtin, which ty always resolves; a ``library`` one ty resolves only where the library
     is installed; an ``unresolved`` one it does not resolve (an in-repo module without that name, a name
-    no import binds). ty accepts a class with a base it cannot resolve whatever its members."""
+    no import binds); a ``dynamic`` one inherits ``Any`` (``typing.Any``, ``unittest.mock.Mock``). ty
+    accepts a class with an unresolved or dynamic base whatever its members."""
 
     name: str
-    kind: Literal["stdlib", "library", "unresolved"]
+    kind: Literal["stdlib", "library", "unresolved", "dynamic"]
 
 
-@dataclass(frozen=True)
+# Bases ty accepts as anything: ``Any`` itself, and the typeshed classes that inherit it.
+_DYNAMIC = frozenset(
+    {
+        "typing.Any",
+        "typing_extensions.Any",
+        *(
+            f"unittest.mock.{name}"
+            for name in (
+                "NonCallableMock",
+                "Mock",
+                "MagicMock",
+                "NonCallableMagicMock",
+                "AsyncMock",
+                "PropertyMock",
+                "ThreadingMock",
+                "MagicMixin",
+                "AsyncMockMixin",
+                "AsyncMagicMixin",
+            )
+        ),
+    }
+)
+# Standard-library modules newer than the oldest Python the project may target: ty does not resolve them
+# at an older ``python-version``. The project's version is not read, so a class added to an existing
+# module in a newer Python can still be taken as resolved.
+_NEW_STDLIB = frozenset({"tomllib", "annotationlib", "compression", "_interpreters"})
+
+
+@dataclass(frozen=True, eq=False)
 class Ancestry:
     """A class and its bases in method resolution order (C3), with each base outside the repository
-    in its place. ``consistent`` is False when the bases have no such order or inherit from each other.
-    ``guessed`` names a base of the lineage found only by its unique short name (``ClassTable.bases``)."""
+    in its place. A class with one in-repo base shares that base's ancestry (``parent``); any other
+    holds the rest of its order (``rest``). ``consistent`` is False when the bases have no such order
+    or inherit from each other. ``guessed`` names a base of the lineage found only by its unique short
+    name (``ClassTable.bases``); ``outside`` lists every base outside the repository, in order."""
 
-    order: tuple[ClassRec | Outside, ...]
+    rec: ClassRec
+    parent: Ancestry | None
+    rest: tuple[ClassRec | Outside, ...]
     consistent: bool
-    guessed: str | None = None
+    guessed: str | None
+    outside: tuple[Outside, ...]
+
+    def nodes(self) -> Iterator[ClassRec | Outside]:
+        current = self
+        while True:
+            yield current.rec
+            if current.parent is None:
+                yield from current.rest
+                return
+            current = current.parent
+
+    @property
+    def order(self) -> tuple[ClassRec | Outside, ...]:
+        return tuple(self.nodes())
 
     @property
     def classes(self) -> list[ClassRec]:
-        return [node for node in self.order if isinstance(node, ClassRec)]
-
-    @property
-    def outside(self) -> list[Outside]:
-        return [node for node in self.order if isinstance(node, Outside)]
+        return [node for node in self.nodes() if isinstance(node, ClassRec)]
 
     @property
     def unresolved(self) -> str | None:
@@ -193,6 +270,9 @@ class Ancestry:
             return "its bases have no consistent order"
         if (unresolved := self.unresolved) is not None:
             return f"base {unresolved} did not resolve, and ty accepts a class with an unknown base"
+        dynamic = next((node.name for node in self.outside if node.kind == "dynamic"), None)
+        if dynamic is not None:
+            return f"base {dynamic} inherits Any, and ty accepts such a class as anything"
         library = next((node.name for node in self.outside if node.kind == "library"), None)
         if library is not None:
             return f"base {library} is outside the repository, and where ty cannot resolve it, it accepts the class"
@@ -259,7 +339,7 @@ class ClassTable:
         self._bases: dict[tuple[str, int], list[ClassRec | Outside]] = {}
         self._guesses: dict[tuple[str, int], str] = {}
         self._ancestry: dict[tuple[str, int], Ancestry] = {}
-        self._building: set[tuple[str, int]] = set()
+        self._lock = threading.RLock()
         self._subclasses: dict[tuple[str, int], list[ClassRec]] = {}
         for rec in self.records:
             for base in self.bases(rec):
@@ -400,7 +480,10 @@ class ClassTable:
             case _Away(full):
                 if full in _ROOTS:
                     return None
-                stdlib = full.startswith("builtins.") or full.split(".")[0] in sys.stdlib_module_names
+                if full in _DYNAMIC:
+                    return Outside(full, "dynamic")
+                top = full.split(".")[0]
+                stdlib = full.startswith("builtins.") or (top in sys.stdlib_module_names and top not in _NEW_STDLIB)
                 return Outside(full, "stdlib" if stdlib else "library")
         return Outside(ref.name, "unresolved")
 
@@ -425,38 +508,58 @@ class ClassTable:
         return held
 
     def ancestry(self, rec: ClassRec) -> Ancestry:
-        held = self._ancestry.get(rec.key)
-        if held is not None:
-            return held
-        if rec.key in self._building:
-            return Ancestry((rec,), False)
-        self._building.add(rec.key)
-        try:
-            bases = self.bases(rec)
-            sequences: list[list[ClassRec | Outside]] = []
-            consistent = True
-            guessed = self._guesses.get(rec.key)
-            for base in bases:
-                if isinstance(base, ClassRec):
-                    inherited = self.ancestry(base)
-                    consistent = consistent and inherited.consistent
-                    guessed = guessed or inherited.guessed
-                    sequences.append(list(inherited.order))
-                else:
-                    sequences.append([base])
-            sequences.append(list(bases))
-            merged = _c3(sequences)
-            if merged is None:
-                consistent = False
-                merged = _first_seen(node for sequence in sequences for node in sequence)
-            if any(isinstance(node, ClassRec) and node.key == rec.key for node in merged):
-                consistent = False
-                merged = [node for node in merged if not (isinstance(node, ClassRec) and node.key == rec.key)]
-            held = Ancestry((rec, *merged), consistent, guessed)
-        finally:
-            self._building.discard(rec.key)
-        self._ancestry[rec.key] = held
-        return held
+        """``rec``'s method resolution order, built bases first without recursion, so a long chain of
+        subclasses costs one step per class; safe to call from several threads."""
+        with self._lock:
+            held = self._ancestry.get(rec.key)
+            if held is not None:
+                return held
+            on_path: set[tuple[str, int]] = set()
+            pending: list[tuple[ClassRec, bool]] = [(rec, False)]
+            while pending:
+                node, expanded = pending.pop()
+                if node.key in self._ancestry:
+                    continue
+                if expanded:
+                    on_path.discard(node.key)
+                    self._ancestry[node.key] = self._built(node)
+                    continue
+                on_path.add(node.key)
+                pending.append((node, True))
+                for base in reversed(self.bases(node)):
+                    if isinstance(base, ClassRec) and base.key not in self._ancestry and base.key not in on_path:
+                        pending.append((base, False))
+            return self._ancestry[rec.key]
+
+    def _built(self, rec: ClassRec) -> Ancestry:
+        """``rec``'s ancestry from its bases' ones; a base without one is in a cycle with ``rec``."""
+        bases = self.bases(rec)
+        guessed = self._guesses.get(rec.key)
+        consistent = True
+        inherited: list[Ancestry | Outside] = []
+        for base in bases:
+            if isinstance(base, Outside):
+                inherited.append(base)
+                continue
+            found = self._ancestry.get(base.key)
+            if found is None or base.key == rec.key:
+                found = Ancestry(base, None, (), False, None, ())
+            consistent = consistent and found.consistent
+            guessed = guessed or found.guessed
+            inherited.append(found)
+        if len(inherited) == 1 and isinstance(only := inherited[0], Ancestry):
+            return Ancestry(rec, only, (), consistent, guessed, only.outside)
+        sequences = [list(part.nodes()) if isinstance(part, Ancestry) else [part] for part in inherited]
+        sequences.append(list(bases))
+        merged = _c3(sequences)
+        if merged is None:
+            consistent = False
+            merged = _first_seen(node for sequence in sequences for node in sequence)
+        if any(isinstance(node, ClassRec) and node.key == rec.key for node in merged):
+            consistent = False
+            merged = [node for node in merged if not (isinstance(node, ClassRec) and node.key == rec.key)]
+        outside = tuple(node for node in merged if isinstance(node, Outside))
+        return Ancestry(rec, None, tuple(merged), consistent, guessed, outside)
 
     def lineage(self, rec: ClassRec) -> list[ClassRec]:
         """``rec`` and the in-repo classes it inherits from, in method resolution order."""
@@ -464,15 +567,21 @@ class ClassTable:
 
     def subclasses(self, rec: ClassRec) -> list[ClassRec]:
         """Every class that inherits from ``rec``, directly or not."""
+        return [found for found in self.with_subclasses([rec]) if found.key != rec.key]
+
+    def with_subclasses(self, seeds: Iterable[ClassRec]) -> list[ClassRec]:
+        """``seeds`` and every class inheriting from one of them, each once: one step per class."""
         out: list[ClassRec] = []
-        seen = {rec.key}
-        pending = [rec]
+        seen: set[tuple[str, int]] = set()
+        pending = list(seeds)
+        pending.reverse()
         while pending:
-            for sub in self._subclasses.get(pending.pop().key, ()):
-                if sub.key not in seen:
-                    seen.add(sub.key)
-                    out.append(sub)
-                    pending.append(sub)
+            current = pending.pop()
+            if current.key in seen:
+                continue
+            seen.add(current.key)
+            out.append(current)
+            pending.extend(sub for sub in self._subclasses.get(current.key, ()) if sub.key not in seen)
         return out
 
     def member_names(self, rec: ClassRec) -> set[str]:
@@ -644,6 +753,14 @@ _POSITIONAL = ("positional_only", "positional_or_keyword")
 _FILE_CHANGED = "file changed while read; run the query again"
 
 
+class _Absent:
+    pass
+
+
+_ABSENT = _Absent()
+_Lookup = tuple[ClassRec, ClassShape, Member] | Outside | str | None
+
+
 def _unknown_decorator(decorators: Iterable[Decorator], allowed: frozenset[str]) -> Decorator | None:
     return next((d for d in decorators if d.resolved not in allowed), None)
 
@@ -740,6 +857,8 @@ class Matcher:
         self._verdicts: dict[tuple[tuple[str, int], tuple[str, int]], ProtocolVerdict] = {}
         self._resolvers: dict[str, py_types.Resolver] = {}
         self._checking: set[tuple[tuple[str, int], tuple[str, int]]] = set()
+        self._found: dict[tuple[tuple[str, int], str], _Lookup] = {}
+        self._below: dict[tuple[str, int], frozenset[tuple[str, int]]] = {}
         self.world = _World(self)
 
     def shape(self, rec: ClassRec) -> ClassShape | None:
@@ -787,7 +906,9 @@ class Matcher:
                 unreadable = _FILE_CHANGED
                 continue
             any_params = any_params and _bases_pass_params(shape)
-            params[owner.key] = shape.type_params if owner.key == protocol.key or any_params else ()
+            # Only a plain type variable reads as ``Any`` in ``P[Any, ...]``; ty checks one with a bound,
+            # constraints or a default against those, so it stays a type variable, compared when identical.
+            params[owner.key] = shape.plain_params if owner.key == protocol.key or any_params else ()
             for name, member in shape.members.items():
                 if name in _NOT_MEMBERS or name in members:
                     continue
@@ -835,12 +956,19 @@ class Matcher:
         self._verdicts[pair] = held
         return held
 
+    def _inherits(self, cls: ClassRec, protocol: ClassRec) -> bool:
+        below = self._below.get(protocol.key)
+        if below is None:
+            below = self._below[protocol.key] = frozenset(
+                rec.key for rec in self.table.with_subclasses([protocol]) if rec.key != protocol.key
+            )
+        return cls.key in below
+
     def _decide(self, cls: ClassRec, protocol: ClassRec) -> ProtocolVerdict:
-        lineage = self.table.lineage(cls)
-        if any(node.key == protocol.key for node in lineage[1:]):
+        if self._inherits(cls, protocol):
             if cls.protocol:
                 return ProtocolVerdict(cls, protocol, "extending")
-            return ProtocolVerdict(cls, protocol, "explicit", via=self._via(lineage, protocol))
+            return ProtocolVerdict(cls, protocol, "explicit", via=self._via(self.table.lineage(cls), protocol))
         spec = self.spec(protocol)
         ancestry = self.table.ancestry(cls)
         checks = tuple(self._check(cls, ancestry, spec, member) for member in spec.members)
@@ -884,34 +1012,65 @@ class Matcher:
             None,
         )
 
-    def _lookup(
-        self, cls: ClassRec, ancestry: Ancestry, name: str
-    ) -> tuple[ClassRec, ClassShape, Member] | Outside | str | None:
+    def _lookup(self, cls: ClassRec, ancestry: Ancestry, name: str) -> _Lookup:
         """Where ``name`` is defined for ``cls``: the nearest class of its ancestry and the member's shape;
         an ``Outside`` base that comes first and may define it; a reason when a shape cannot be read;
-        None when nothing defines it."""
-        for node in ancestry.order:
+        None when nothing defines it. A class with one in-repo base shares that base's answer, so a
+        chain of subclasses is walked once."""
+        walked: list[tuple[tuple[str, int], str]] = []
+        current = ancestry
+        while True:
+            key = (current.rec.key, name)
+            if key in self._found:
+                found = self._found[key]
+                break
+            walked.append(key)
+            own = self._own(current.rec, name)
+            if not isinstance(own, _Absent):
+                found = own
+                break
+            if current.parent is None:
+                found = self._first(current.rest, name)
+                break
+            current = current.parent
+        for key in walked:
+            self._found[key] = found
+        return found
+
+    def _first(self, nodes: Iterable[ClassRec | Outside], name: str) -> _Lookup:
+        for node in nodes:
             if isinstance(node, Outside):
                 if node.kind == "unresolved":
                     continue
                 return node
-            held = node.members.get(name)
-            if held is None or (node.protocol and held.instance):
-                continue
-            shape = self.shape(node)
-            if shape is None:
-                return _FILE_CHANGED
-            member = shape.members.get(name)
-            if member is None:
-                return _FILE_CHANGED
-            return node, shape, member
+            found = self._own(node, name)
+            if not isinstance(found, _Absent):
+                return found
         return None
+
+    def _own(self, node: ClassRec, name: str) -> _Lookup | _Absent:
+        held = node.members.get(name)
+        if held is None or (node.protocol and held.instance):
+            return _ABSENT
+        shape = self.shape(node)
+        if shape is None:
+            return _FILE_CHANGED
+        member = shape.members.get(name)
+        if member is None:
+            return _FILE_CHANGED
+        return node, shape, member
 
     def _check(self, cls: ClassRec, ancestry: Ancestry, spec: ProtocolSpec, wanted: ProtocolMember) -> MemberCheck:
         name = wanted.name
         found = self._lookup(cls, ancestry, name)
         if isinstance(found, str):
             return MemberCheck(name, cls.line, "undecided", found, cls.file, cls.name)
+        if _is_dunder(name) and (cause := self._generated(ancestry, name, found)) is not None:
+            return MemberCheck(name, wanted.member.line, "undecided", f"may be generated by {cause}")
+        if found is None and name in _OBJECT_MEMBERS and ancestry.consistent and ancestry.unresolved is None:
+            return MemberCheck(
+                name, wanted.member.line, "undecided", "defined only by object, whose signature is not compared"
+            )
         if isinstance(found, Outside) or found is None:
             getattr_owner = self._lookup(cls, ancestry, "__getattr__")
             if isinstance(getattr_owner, tuple):
@@ -944,7 +1103,38 @@ class Matcher:
             parts = self._method(wanted.member.function, protocol_side, owner, shape, member, class_side, self_id)
         else:
             parts = self._value(wanted, protocol_side, ancestry, owner, shape, member, class_side, self_id)
-        return _check_from(name, member.line, parts, where)
+        check = _check_from(name, member.line, parts, where)
+        if check.outcome == "mismatch" and all(m.name in _OBJECT_MEMBERS for m in spec.members):
+            # ty 1.2.0 accepts any class against a Protocol of only such members, a ``__str__`` returning int too.
+            return replace(
+                check,
+                outcome="undecided",
+                reason=f"{check.reason}: object defines every member of the protocol, and ty may accept any class",
+            )
+        return check
+
+    def _generated(
+        self, ancestry: Ancestry, name: str, found: tuple[ClassRec, ClassShape, Member] | Outside | None
+    ) -> str | None:
+        """What may replace dunder ``name`` before the class that defines it: a dataclass (``__eq__``,
+        ``__hash__ = None``, ``__lt__``), another class decorator or class keyword, or ``__eq__``
+        defined without ``__hash__``, which sets ``__hash__`` to None."""
+        owner = found[0] if isinstance(found, tuple) else None
+        for cls in ancestry.classes:
+            if owner is not None and cls.key == owner.key:
+                return None
+            shape = self.shape(cls)
+            if shape is None:
+                return f"{cls.name}, whose file {_FILE_CHANGED}"
+            if shape.dataclass:
+                return f"@dataclass on {cls.name}"
+            if (odd := _unknown_decorator(shape.decorators, _PLAIN_CLASS_DECORATORS)) is not None:
+                return f"@{odd.text} on {cls.name}"
+            if shape.keywords:
+                return f"{', '.join(f'{k}=' for k in shape.keywords)} on {cls.name}"
+            if name == "__hash__" and "__eq__" in cls.members:
+                return f"{cls.name}.__eq__ without __hash__, which sets __hash__ to None"
+        return None
 
     def _method(
         self,
@@ -1079,15 +1269,22 @@ class Matcher:
         if requirement == "read":
             verdict = py_types.assignable(given, expected, self.world, self_id)
             return [_Part(_inexact(verdict, exact), f"{shown}, protocol's property is {render(expected)}")]
-        if requirement == "final":
-            if py_types.equivalent(given, expected, self.world, self_id).answer is Answer.YES and given == expected:
+        if requirement in ("final", "callable"):
+            attribute = member.attribute
+            plain = attribute is not None and not attribute.classvar
+            if requirement == "final":
+                text = f"{shown}, protocol's Final member is {render(expected)}: compared only when identical"
+            else:
+                text = f"{shown}, protocol's Callable attribute is {render(expected)}: compared only when identical"
+                plain = plain and not readonly
+            if plain and given == expected:
+                if requirement == "callable" and (cause := self._settability(ancestry)) is not None:
+                    return [_Part(_undecided(), f"settability depends on {cause}")]
                 return [_Part(py_types.YES, "")]
-            return [
-                _Part(
-                    _undecided(),
-                    f"{shown}, protocol's is Final[{render(expected)}]: a Final member is compared only when identical",
-                )
-            ]
+            if not plain:
+                kind = readonly or ("property" if member.kind == "property" else "ClassVar")
+                text = f"{kind}, protocol's {'Final member' if requirement == 'final' else 'Callable attribute'} is not compared with one"
+            return [_Part(_undecided(), text)]
         if readonly:
             return [_Part(_NO, f"{readonly}, protocol's attribute is settable")]
         verdict = py_types.equivalent(given, expected, self.world, self_id)
@@ -1103,7 +1300,8 @@ class Matcher:
 
     def _requirement(self, wanted: Member, side: _Side) -> tuple[str, Term, str]:
         """What a non-method member of the Protocol asks for: ``read`` (a read-only property),
-        ``settable``, ``settable-property``, ``classvar``, ``final``, or ``undecided`` with why."""
+        ``settable``, ``settable-property``, ``classvar``, ``final``, ``callable`` (a settable attribute
+        whose type is a Callable), or ``undecided`` with why."""
         if wanted.kind == "property":
             prop: Property | None = wanted.property
             assert prop is not None
@@ -1119,9 +1317,11 @@ class Matcher:
         expected = side.term(attribute.annotation)
         if attribute.final:
             return "final", expected, ""
+        if attribute.classvar:
+            return "classvar", expected, ""
         if isinstance(expected, Opaque) and expected.kind == "callable":
-            return "final", expected, ""
-        return ("classvar" if attribute.classvar else "settable"), expected, ""
+            return "callable", expected, ""
+        return "settable", expected, ""
 
     def _given(
         self,
@@ -1212,10 +1412,7 @@ class Matcher:
         if not names:
             seeds = list(self.table.records)
         seeds.append(protocol)
-        candidates: dict[tuple[str, int], ClassRec] = {}
-        for seed in seeds:
-            for rec in (seed, *self.table.subclasses(seed)):
-                candidates.setdefault(rec.key, rec)
+        candidates = {rec.key: rec for rec in self.table.with_subclasses(seeds)}
         candidates.pop(protocol.key, None)
         out = Implementers(protocol, spec, [], [], [], [])
         for rec in candidates.values():
@@ -1312,8 +1509,22 @@ def _parameters(
             f"protocol passes {len(wanted_positional)} ({_names(wanted_positional)})",
         )
 
+    for group, side in ((wanted, "protocol's "), (params, "")):
+        for param in group:
+            if param.kind in ("var_positional", "var_keyword") and _variadic_form(param.annotation):
+                star = "*" if param.kind == "var_positional" else "**"
+                return [
+                    _Part(
+                        _undecided(),
+                        f"{side}{star}{param.name}: {param.annotation} (ParamSpec, TypeVarTuple or Unpack)",
+                    )
+                ]
     by_keyword_only = {p.name for p in wanted if p.kind == "keyword_only"}
-    required = [p for p in positional if not p.has_default and p.name not in by_keyword_only]
+    required = [
+        p
+        for p in positional
+        if not p.has_default and not (p.kind == "positional_or_keyword" and p.name in by_keyword_only)
+    ]
     if len(required) > len(wanted_positional) and wanted_star is None:
         return [arity()]
     pairs: list[tuple[Param, Param]] = []
@@ -1348,7 +1559,14 @@ def _parameters(
         else:
             return [arity()]
     for expected in (p for p in wanted if p.kind == "keyword_only"):
-        given = next((p for p in positional if p.name == expected.name and p.name not in used), None)
+        given = next(
+            (
+                p
+                for p in positional
+                if p.kind == "positional_or_keyword" and p.name == expected.name and p.name not in used
+            ),
+            None,
+        )
         given = given or keyword_only.get(expected.name)
         if given is not None:
             used.add(given.name)
@@ -1388,6 +1606,30 @@ def _parameters(
         pairs.append((wanted_double_star, double_star))
     parts.extend(_type_part(expected, given, protocol_side, class_side, world, self_id) for expected, given in pairs)
     return parts
+
+
+def _variadic_form(annotation: str | None) -> bool:
+    """``P.args``, ``P.kwargs``, ``*Ts`` or ``Unpack[...]``: a ``*args`` or ``**kwargs`` the rules do not compare."""
+    if annotation is None:
+        return False
+    try:
+        node = ast.parse(annotation.strip(), mode="eval").body
+    except SyntaxError:
+        return True
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return _variadic_form(node.value)
+    if isinstance(node, ast.Starred):
+        return True
+    if isinstance(node, ast.Attribute) and node.attr in ("args", "kwargs"):
+        return True
+    if isinstance(node, ast.Subscript):
+        head = node.value
+        return (head.attr if isinstance(head, ast.Attribute) else getattr(head, "id", "")) == "Unpack"
+    return False
+
+
+def _is_dunder(name: str) -> bool:
+    return len(name) > 4 and name.startswith("__") and name.endswith("__")
 
 
 def _type_part(
