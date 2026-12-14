@@ -587,8 +587,8 @@ def test_symbol_resolve_json_carries_the_protocol_fields(server: SimpleNamespace
     assert payload["schema_version"] == 3
     text = mcp_server.symbol_resolve("fetch", side="backend")
     assert (
-        "calls typed as a Protocol it implements resolve to: Gateway.fetch (backend/service_backend/gateway.py:7);"
-        " may implement (undecided): Sink.fetch (backend/service_backend/sink.py:4)"
+        "calls typed as a Protocol it implements resolve to: Gateway.fetch (backend/service_backend/gateway.py:7)"
+        " (names only); may implement (undecided): Sink.fetch (backend/service_backend/sink.py:4)"
     ) in text
 
 

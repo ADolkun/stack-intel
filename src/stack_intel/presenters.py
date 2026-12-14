@@ -1406,7 +1406,10 @@ def _protocol_method(match: Any, method: str) -> str:
 
 def _protocols_line(protocols: list[Any], method: str) -> str:
     def where(matches: list[Any]) -> str:
-        return ", ".join(f"{_protocol_method(m, method)} ({m.file}:{m.line})" for m in matches)
+        return ", ".join(
+            f"{_protocol_method(m, method)} ({m.file}:{m.line})" + (" (names only)" if m.confidence == "low" else "")
+            for m in matches
+        )
 
     implements = [m for m in protocols if m.match != "undecided"]
     undecided = [m for m in protocols if m.match == "undecided"]

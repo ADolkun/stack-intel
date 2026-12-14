@@ -31,6 +31,10 @@ FILES = {
         "\n"
         "class Runner(Protocol):\n"
         "    def run(self, request: RunRequest) -> AsyncIterator[Event]: ...\n"
+        "\n"
+        "\n"
+        "class Sink(Protocol):\n"
+        "    def run(self, request: RunRequest) -> None: ...\n"
     ),
     "pkg/impls.py": (
         "import ast\n"
@@ -38,7 +42,7 @@ FILES = {
         "\n"
         "from external_lib import traced\n"
         "\n"
-        "from .runner import Event, RunRequest\n"
+        "from .runner import Event, Runner, RunRequest\n"
         "\n"
         "\n"
         "class Response: ...\n"
@@ -65,6 +69,16 @@ FILES = {
         "class Traced:\n"
         "    @traced\n"
         "    def run(self, request: RunRequest) -> AsyncIterator[Event]: ...\n"
+        "\n"
+        "\n"
+        "class Named(Runner):\n"
+        "    @traced\n"
+        "    def run(self, request: RunRequest) -> AsyncIterator[Event]: ...\n"
+        "\n"
+        "\n"
+        "class Loose:\n"
+        "    def run(self, request):\n"
+        "        return []\n"
     ),
 }
 
@@ -100,11 +114,20 @@ def test_a_run_whose_parameter_has_another_name_implements_no_protocol(runs) -> 
 
 
 def test_an_async_generator_run_implements_the_protocol(runs) -> None:
+    """Sink's `run` returns None; an async generator returns an iterator, so ty rejects it there."""
     assert listed(runs["Streams"]) == [("Runner", "structural", "high")]
 
 
 def test_a_run_behind_an_unread_decorator_is_listed_as_undecided(runs) -> None:
-    assert listed(runs["Traced"]) == [("Runner", "undecided", None)]
+    assert listed(runs["Traced"]) == [("Runner", "undecided", None), ("Sink", "undecided", None)]
+
+
+def test_a_class_naming_the_protocol_is_explicit_whatever_its_members(runs) -> None:
+    assert listed(runs["Named"]) == [("Runner", "explicit", None), ("Sink", "undecided", None)]
+
+
+def test_an_unannotated_run_implements_with_low_confidence(runs) -> None:
+    assert listed(runs["Loose"]) == [("Runner", "structural", "low"), ("Sink", "structural", "low")]
 
 
 def test_the_protocol_method_itself_lists_nothing(runs) -> None:
@@ -120,8 +143,25 @@ def render(runs: dict[str | None, SymbolCandidate], *owners: str) -> str:
 def test_the_text_names_implemented_and_undecided_protocols_apart(runs) -> None:
     text = render(runs, "Streams", "Traced", "TakesContext")
     assert "calls typed as a Protocol it implements resolve to: Runner.run (pkg/runner.py:12)" in text
-    assert "calls typed as a Protocol it may implement (undecided) resolve to: Runner.run (pkg/runner.py:12)" in text
+    assert (
+        "calls typed as a Protocol it may implement (undecided) resolve to: "
+        "Runner.run (pkg/runner.py:12), Sink.run (pkg/runner.py:16)"
+    ) in text
     assert text.count("calls typed as a Protocol") == 2, "TakesContext lists none"
+
+
+def test_the_text_lists_proven_protocols_before_undecided_ones(runs) -> None:
+    assert (
+        "calls typed as a Protocol it implements resolve to: Runner.run (pkg/runner.py:12);"
+        " may implement (undecided): Sink.run (pkg/runner.py:16)"
+    ) in render(runs, "Named")
+
+
+def test_the_text_marks_a_low_confidence_match_as_names_only(runs) -> None:
+    assert (
+        "calls typed as a Protocol it implements resolve to: "
+        "Runner.run (pkg/runner.py:12) (names only), Sink.run (pkg/runner.py:16) (names only)"
+    ) in render(runs, "Loose")
 
 
 def test_the_json_carries_match_and_confidence(runs) -> None:
@@ -130,5 +170,5 @@ def test_the_json_carries_match_and_confidence(runs) -> None:
     rows = presenters.symbol_resolution(resolution).payload["candidates"]
     assert [[(p["match"], p["confidence"]) for p in row["protocols"]] for row in rows] == [
         [("structural", "high")],
-        [("undecided", None)],
+        [("undecided", None), ("undecided", None)],
     ]
