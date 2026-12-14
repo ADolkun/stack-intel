@@ -111,12 +111,15 @@ class ClassRec:
 
 @dataclass(frozen=True)
 class ProtocolMatch:
-    """A Protocol a class matches; ``line`` is the Protocol's same-name method."""
+    """A Protocol a class implements, or may implement (``undecided``); ``line`` is the Protocol's
+    same-name method. ``confidence`` is set for ``structural`` only."""
 
     name: str
     id: str
     file: str
     line: int
+    match: Literal["explicit", "structural", "undecided"]
+    confidence: Confidence | None = None
 
 
 # Names in a Protocol body that are no members of it to ty; every other dunder is one.
