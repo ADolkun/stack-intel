@@ -281,7 +281,11 @@ def _code(module: str, rel: str, tree: ast.Module) -> _Code:
             read = isinstance(parent, ast.Attribute) and parent.value is node
             gates = (*code.types.get(id(node), ()), None if read else node)
             if isinstance(node, ast.Subscript):
-                _mark_types(code.types, gates, node.slice)
+                # Annotated's metadata is no type: a framework may read it at runtime.
+                held = node.slice
+                if _last_name(node.value) == "Annotated" and isinstance(held, ast.Tuple) and held.elts:
+                    held = held.elts[0]
+                _mark_types(code.types, gates, held)
             else:
                 _mark_types(code.types, gates, node.left, node.right)
         elif isinstance(node, ast.AnnAssign) and node.value is not None and _last_name(node.annotation) == "TypeAlias":

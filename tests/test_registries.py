@@ -953,3 +953,20 @@ def test_a_subscript_or_union_of_something_other_than_types_hands_the_target_on(
         },
     )
     assert _summary(found) == ([], [(13, HANDED), (14, HANDED), (15, HANDED), (16, HANDED), (17, HANDED), (18, HANDED)])
+
+
+def test_annotated_metadata_hands_the_target_on(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/meta.py": """\
+            from typing import Annotated
+
+            from pkg.spec import PluginSpec
+
+            Typed = Annotated[PluginSpec, "doc"]
+            Meta = Annotated[str, PluginSpec]
+            """,
+        },
+    )
+    assert _summary(found) == ([], [(6, HANDED)])
