@@ -49,6 +49,7 @@ from stack_intel.file_reads import read_regular_file
 from stack_intel.package_manifest import Workspaces, package_manager_field, workspaces_from_bytes
 from stack_intel.repo_files import RepoFilesError
 from stack_intel.result_types import MatchRow
+from stack_intel.shape_backend import app_problem
 
 if TYPE_CHECKING:
     from stack_intel.repo_shape import Row, Survey
@@ -733,19 +734,6 @@ def _place(spec: ClientSpec, wrapper: route_map.Wrapper | None) -> str:
     return f" ({', '.join(parts)})"
 
 
-def _no_app(model: BackendModel, backend: BackendConfig) -> str | None:
-    """Why the model shows no FastAPI app with routes to match calls against, as ``shape_backend`` proves a
-    backend it detects; a hand-written ``[backend]`` has had no such proof."""
-    if (unresolved := next((p for p in model.diagnostics if p.kind == "unresolved_app"), None)) is not None:
-        return unresolved.message
-    app = next((node for node in model.routers if node.id == model.app_id), None)
-    if app is None or app.kind != "FastAPI":
-        return f"{backend.app} is not a FastAPI app"
-    if not model.routes:
-        return "the analysis finds no route in it"
-    return None
-
-
 def _clients_row(
     survey: Survey, frontend: FrontendConfig, backend: BackendConfig, toolchain: ts_bridge.Toolchain
 ) -> Row[tuple[ClientSpec, ...]]:
@@ -782,8 +770,9 @@ def _clients_row(
             "run stack-intel dump routes for the full error"
         )
     assert isinstance(model, BackendModel)
-    if (why_not := _no_app(model, backend)) is not None:
-        return left_out(f'[backend] app = "{backend.app}" in {display}: {why_not}')
+    # shape_backend proves a backend it detects this way; a hand-written [backend] has had no such proof.
+    if (problem := app_problem(model, backend.app)) is not None:
+        return left_out(f'[backend] app = "{backend.app}" in {display}: {problem.message}')
     scan = _scan(survey, frontend, specs, toolchain, propose_wrappers=True)
     if isinstance(scan, str):
         return left_out(scan)

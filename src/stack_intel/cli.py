@@ -33,11 +33,14 @@ import traceback
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NoReturn, overload
+from typing import TYPE_CHECKING, Any, NoReturn, overload
 
 from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, GIT_TIMEOUT_S, git_environment
 from stack_intel.config import CONFIG_REL, INIT_COMMAND, Config, ConfigError, ConfigFile, load_config
 from stack_intel.terminal import EscapingStream, printable
+
+if TYPE_CHECKING:
+    from stack_intel.registries import Checked
 
 # Subcommand -> (module in this package, one-line help).
 COMMANDS: dict[str, tuple[str, str]] = {
@@ -188,11 +191,46 @@ def _config_check(context: Context) -> int:
         message = f'{context.config.display}: {key} = "{path}" {problem}'
         fix = "fix the path in the config" + (" or add it" if problem == "does not exist in this checkout" else "")
         print(printable(f"stack-intel: {message}; {fix}"), file=sys.stderr)
-    if missing or unset:
-        return 1
-    print(f"ok: {context.config.path}")
-    print(f"tables: {', '.join(context.config.tables)}")
-    return 0
+    try:
+        registries = _check_registries(context)
+    except RepoFilesError as exc:
+        print(printable(f"stack-intel: {exc}"), file=sys.stderr)
+        return 2
+    failed = [checked for checked in registries if checked.error is not None]
+    for checked in failed:
+        print(printable(f"stack-intel: {_registry_line(context, checked, checked.error)}"), file=sys.stderr)
+    if not (missing or unset or failed):
+        print(f"ok: {context.config.path}")
+        print(f"tables: {', '.join(context.config.tables)}")
+    for checked in registries:
+        if checked.note is not None:
+            print(printable(_registry_line(context, checked, checked.note)))
+    return 1 if missing or unset or failed else 0
+
+
+def _check_registries(context: Context) -> list[Checked]:
+    """What each ``[[registries]]`` entry names in the repository's Python classes (``registries.check``)."""
+    if not context.config.registries:
+        return []
+    from stack_intel import fact_store, registries
+    from stack_intel.repo_files import one_listing
+    from stack_intel.repo_modules import RepoModules
+    from stack_intel.symbol_resolve import SymbolIndex, SymbolLayout
+    from stack_intel.ts_facts import FactsCache
+
+    def no_toolchain() -> NoReturn:
+        raise AssertionError("the registries read Python only")
+
+    repo_root = context.repo_root
+    store = fact_store.shared(repo_root)
+    facts = FactsCache(repo_root, no_toolchain, store=store)
+    index = SymbolIndex(repo_root, facts, SymbolLayout.from_config(context.config), store=store)
+    with one_listing():
+        return registries.check(index, RepoModules(index).load(), context.config.registries)
+
+
+def _registry_line(context: Context, checked: Checked, text: str | None) -> str:
+    return f'{context.config.display}: [[registries]] #{checked.number} "{checked.registry.name}": {text}'
 
 
 def main(argv: Sequence[str] | None = None) -> int:

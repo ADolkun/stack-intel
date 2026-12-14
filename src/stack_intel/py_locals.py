@@ -7,7 +7,8 @@ own scope binds, and the ones bound once at the top of its body.
 name assigned once at the top of the body is that value, any other local name
 is ``Unknown``, and a name the function does not bind is looked up in the
 enclosing function, else is a module name. Without a call, a parameter is
-``Unknown``.
+``UnknownParameter``, which names its function so a caller can follow the
+function's call sites.
 """
 
 from __future__ import annotations
@@ -23,6 +24,14 @@ from stack_intel.py_values import LocalFound, LocalLookup, ValueEvaluator
 
 type FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 type Passed = tuple[Located, LocalLookup | None]
+
+
+@dataclass(frozen=True)
+class UnknownParameter(Unknown):
+    """A parameter of function ``qualname`` of ``module`` whose argument is not known where the code runs."""
+
+    module: str = ""
+    qualname: str = ""
 
 
 def short_qualname(qualname: str) -> str:
@@ -85,6 +94,7 @@ class FnInfo:
     def_at: int | None  # top-level index of a module-level def
     _once: dict[str, ast.expr] | None = None
     _escaped: frozenset[str] | None = None
+    _rebound: frozenset[str] | None = None
 
     @classmethod
     def of(
@@ -131,6 +141,23 @@ class FnInfo:
                 if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and not py_escapes.reads_only(n, parents)
             )
         return self._escaped
+
+    @property
+    def rebound_params(self) -> frozenset[str]:
+        """Parameters the body stores to (an assignment, ``del``, a loop or ``with`` target, an import, a
+        walrus) or a nested function rebinds through ``nonlocal``: their argument is not what they hold."""
+        if self._rebound is None:
+            params = self.params
+            found = router_bases.scope_names(self.node.body)[0] & params
+            found.update(
+                name
+                for node in ast.walk(self.node)
+                if isinstance(node, ast.Nonlocal) and node is not self.node
+                for name in node.names
+                if name in params
+            )
+            self._rebound = frozenset(found)
+        return self._rebound
 
     @property
     def assigned_once(self) -> dict[str, ast.expr]:
@@ -209,7 +236,9 @@ class FunctionLocals[R: Running]:
                 return None
             label = f"{short_qualname(qualname)}()"
             if name in info.params:
-                return _flag_escaped(info, name, self._parameter_value(module, info, name, frame, label))
+                if name in info.rebound_params:
+                    return Unknown(f"parameter of {label}, assigned in its body", name)
+                return _flag_escaped(info, name, self._parameter_value(module, qualname, info, name, frame))
             if name in info.assigned_once:
                 # A statement at the top of the body runs once, before any use that runs.
                 found = Located(module, info.assigned_once[name], None), self.lookup(module, qualname, frame)
@@ -225,7 +254,9 @@ class FunctionLocals[R: Running]:
         self._lookups[key] = local
         return local
 
-    def _parameter_value(self, module: str, info: FnInfo, name: str, frame: R | None, label: str) -> Passed | Unknown:
+    def _parameter_value(
+        self, module: str, qualname: str, info: FnInfo, name: str, frame: R | None
+    ) -> Passed | Unknown:
         """A parameter: the argument ``frame``'s call passes, else its default."""
         if frame is not None:
             passed = self.argument(frame, info, name)
@@ -234,7 +265,8 @@ class FunctionLocals[R: Running]:
             if name in info.defaults:
                 outer = self.lookup(module, info.parent, None) if info.parent else None
                 return Located(module, info.defaults[name], info.def_at), outer
-        return Unknown(f"parameter of {label}, whose argument is not known here", name)
+        label = f"{short_qualname(qualname)}()"
+        return UnknownParameter(f"parameter of {label}, whose argument is not known here", name, module, qualname)
 
     def argument(self, frame: R, info: FnInfo, name: str) -> Passed | Unknown | None:
         """What ``frame``'s call passes for parameter ``name``; None when it passes
