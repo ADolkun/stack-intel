@@ -10,6 +10,9 @@ a value changed in place (``X.append(...)``, ``X[k] = v``, ``X.attr = v``, also
 from another module or inside a function), an instance attribute a method or an
 outside base class may set, or a name local to the function the code runs in.
 
+The evaluator reads modules through ``ValueSources``: ``py_sources.PySources``
+for one backend package, ``repo_modules.RepoModules`` for the whole repository.
+
 Code inside a function body passes a ``LocalLookup``: it maps a name local to
 that function to the expression it holds (with the lookup to evaluate that
 expression in), or to ``Unknown``; None means the name is a module name.
@@ -21,12 +24,12 @@ import ast
 import builtins
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, Protocol
 
 from stack_intel import py_escapes
 from stack_intel.ast_nodes import start_position
-from stack_intel.backend_model import Def, External, Located, ModuleRef, Target, Unknown, Value
-from stack_intel.py_sources import PySources
+from stack_intel.backend_model import Def, External, Located, ModuleRef, PyModule, Target, Unknown, Value
+from stack_intel.py_sources import ModuleScope
 
 # What a local name holds: (value, lookup to evaluate it in), with a third
 # element True when the function may change that container in place.
@@ -53,6 +56,40 @@ def lambda_qualname(node: ast.Lambda) -> str:
     return f"<lambda>@L{node.lineno}"
 
 
+class ValueSources(Protocol):
+    """The modules a ``ValueEvaluator`` reads names and values from."""
+
+    def has_module(self, name: str) -> bool:
+        """True for a module that is there, or a package that holds one."""
+        ...
+
+    def module(self, name: str) -> PyModule | None:
+        """The parsed module, None when there is none or it cannot be read."""
+        ...
+
+    def in_package(self, dotted: str) -> bool:
+        """Whether ``dotted`` is in the analyzed code, so a missing name there is unknown, not external."""
+        ...
+
+    def unseen_reason(self, dotted: str) -> str | None:
+        """Why the module ``dotted`` (or one it is in) is found but not read, if it is."""
+        ...
+
+    def scope(self, name: str) -> ModuleScope:
+        """The scope of a module ``module(name)`` gives."""
+        ...
+
+    def changed_elsewhere(self, module: str, name: str) -> str | None:
+        """Why another module may change ``module.name`` in place or rebind it; None when none does."""
+        ...
+
+    def escaped_elsewhere(self, module: str, name: str) -> bool:
+        """Whether another module uses ``module.name`` anywhere but where its value is only read."""
+        ...
+
+    def text(self, module: str, node: ast.AST, limit: int = 200) -> str: ...
+
+
 class _Limit(Exception):
     """Raised inside one evaluation when the cycle or depth guard trips."""
 
@@ -73,7 +110,7 @@ class ValueEvaluator:
     a cycle or a deeper chain gives ``Unknown("cycle" | "depth", text)``.
     """
 
-    def __init__(self, sources: PySources, *, max_depth: int = 32) -> None:
+    def __init__(self, sources: ValueSources, *, max_depth: int = 32) -> None:
         self.sources = sources
         self.max_depth = max_depth
         self._active: set[tuple] = set()
@@ -157,8 +194,8 @@ class ValueEvaluator:
         time ``at`` runs, if it may."""
         if any(b.kind not in _IMPORT_KINDS for b in reaching) and self.sources.scope(module).mutated(name, at, node):
             return Unknown("changed in place", name)
-        if self.sources.changed_elsewhere(module, name):
-            return Unknown("changed in place by another module", f"{module}.{name}")
+        if (reason := self.sources.changed_elsewhere(module, name)) is not None:
+            return Unknown(reason, f"{module}.{name}")
         if self._containers and self._containers[-1] and self._container_escaped(module, name, reaching, at, node):
             return Unknown(ESCAPED_REASON, name)
         return None
@@ -213,7 +250,11 @@ class ValueEvaluator:
                 )
                 return [Unknown(f"star import from {where}", f"{source}.*")]
             exports = self.sources.scope(source).exports()
-            if exports is not None and name not in exports and not self.sources.changed_elsewhere(source, "__all__"):
+            if (
+                exports is not None
+                and name not in exports
+                and self.sources.changed_elsewhere(source, "__all__") is None
+            ):
                 return []
             return self._import_member(source, name, star=True)
         return [Unknown(f"binding kind {kind}", name)]
