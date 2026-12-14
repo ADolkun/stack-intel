@@ -369,6 +369,16 @@ PY_FACTS = Fact("symbol_resolve.index_python_file", _PyFacts)
 CLASS_SHAPES = Fact("py_members.class_shapes", FileShapes)
 
 
+class ModuleWords(NamedTuple):
+    """A Python file, the module name Python imports it by (None when its path is no module name), its
+    code words (None when it cannot be read or parsed) and why it could not be."""
+
+    source: SourceFile
+    module: str | None
+    words: CodeWords | None
+    problem: Problem | None
+
+
 class _Indexed(NamedTuple):
     by_name: dict[str, list[PySymbol]]
     problem: Problem | None
@@ -959,6 +969,15 @@ class SymbolIndex:
         """Every indexed Python symbol as ``(rel, symbol)``."""
         with self._lock:
             return self._symbols(self._python_files(problems))
+
+    def python_words(self, problems: list[Problem]) -> list[ModuleWords]:
+        """Every indexed Python file with its module name and code words, files inside git's racy window
+        included (``python_universe`` leaves those out)."""
+        with self._lock:
+            return [
+                ModuleWords(source, None if entry.module == source.rel else entry.module, entry.words, entry.problem)
+                for source, entry in self._python_files(problems, words=True)
+            ]
 
     @staticmethod
     def _symbols(entries: list[tuple[SourceFile, _PyEntry]]) -> list[tuple[str, PySymbol]]:
