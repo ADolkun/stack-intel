@@ -704,6 +704,24 @@ def _python_version_file(files: _Files, root: str) -> tuple[str, tuple[int, int]
 # ── Proof ────────────────────────────────────────────────────────────────
 
 
+@dataclass(frozen=True)
+class AppProblem:
+    message: str
+    no_routes: bool  # the app is a FastAPI app; only its routes are missing
+
+
+def app_problem(model: BackendModel, app: str) -> AppProblem | None:
+    """Why ``model`` shows no FastAPI app ``app`` with routes, or None when it does."""
+    if (unresolved := next((p for p in model.diagnostics if p.kind == "unresolved_app"), None)) is not None:
+        return AppProblem(unresolved.message, no_routes=False)
+    node = next((n for n in model.routers if n.id == model.app_id), None)
+    if node is None or node.kind != "FastAPI":
+        return AppProblem(f"{app} is not a FastAPI app", no_routes=False)
+    if not model.routes:
+        return AppProblem("the analysis finds no route in it", no_routes=True)
+    return None
+
+
 def _namespace_dirs(model: BackendModel, root: str) -> tuple[str, ...]:
     found = set()
     for problem in (*model.diagnostics, *model.limitations):
@@ -727,17 +745,14 @@ def _prove(files: _Files, config: BackendConfig, root: str, file: str) -> _Readi
         )
     except Exception as exc:  # noqa: BLE001 - one reading's failure must not stop the detection
         return _Reading(config, None, file, f"the backend build failed ({type(exc).__name__}: {exc})")
-    unresolved = next((p for p in model.diagnostics if p.kind == "unresolved_app"), None)
-    if unresolved is not None:
-        return _Reading(config, model, file, unresolved.message)
-    app = next((node for node in model.routers if node.id == model.app_id), None)
-    if app is None or app.kind != "FastAPI":
-        return _Reading(config, model, file, f"{config.app} is not a FastAPI app")
+    problem = app_problem(model, config.app)
+    if problem is not None and not problem.no_routes:
+        return _Reading(config, model, file, problem.message)
     if any(p.kind == "unresolved_include" and _ABOVE_PACKAGE in p.message for p in model.limitations):
         return _Reading(config, model, file, f"its modules import above the package ({_ABOVE_PACKAGE})")
     namespace = _namespace_dirs(model, root) if config.package is None else ()
-    if not model.routes and not namespace:
-        return _Reading(config, model, file, "the analysis finds no route in it")
+    if problem is not None and not namespace:
+        return _Reading(config, model, file, problem.message)
     return _Reading(config, model, file, namespace_dirs=namespace)
 
 
