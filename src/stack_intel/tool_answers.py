@@ -89,6 +89,7 @@ DEFAULT_LIMITS: Mapping[str, DefaultLimit] = {
     "jsx_usage": DefaultLimit(DEFAULT_LIMIT),
     "symbol_resolve": DefaultLimit(20),
     "symbol_refs": DefaultLimit(nav.DEFAULT_FILES),
+    "registry_lookup": DefaultLimit(DEFAULT_LIMIT),
     "doc_refs": DefaultLimit(DEFAULT_LIMIT),
 }
 # Characters a reply's text may take. It applies while `limit` is the tool's default; an explicit
@@ -100,6 +101,7 @@ TEXT_BUDGETS: Mapping[str, int] = {
     "di_reverse": 6_000,
     "jsx_usage": 3_000,
     "symbol_resolve": 2_000,
+    "registry_lookup": 4_000,
     "doc_refs": 5_000,
     "status": 3_000,
 }
@@ -668,6 +670,46 @@ def symbol_refs(
         return respond(presenters.navigation(result, budget=budget), output_format, result.analysis)
 
     return answer("symbol_refs", output_format, body)
+
+
+def registry_lookup(
+    key: str | None = None,
+    registry: str | None = None,
+    limit: Limit = DEFAULT_LIMITS["registry_lookup"],
+    output_format: OutputFormat = "text",
+) -> str:
+    """Which class or call provides a registry key? For each [[registries]]
+    entry of the config: the provider, where the key's value is written and
+    the constant it comes from, and where the provider is wired in. Bindings
+    whose key is not proven are listed with their reasons, never dropped. With
+    no key, each registry's entry and unresolved counts; with a registry and no
+    key, its entries.
+
+    Args:
+        key: The key, exact ("search"); an entry whose key is an f-string with
+            unknown parts holds every key those parts can spell.
+        registry: The name of one [[registries]] entry; default all.
+        limit: Max rows per list; default 50, null for every row.
+        output_format: "text" (default) or "json".
+    """
+
+    def body() -> str:
+        if invalid := _first_error(_check_name("key", key), _check_name("registry", registry), _check_limit(limit)):
+            return respond(invalid, output_format)
+        if refusal := backend_refusal():
+            return respond(refusal, output_format)
+        rt = current_runtime()
+        names = tuple(entry.name for entry in rt.config("registry_lookup").registries)
+        if names and (invalid := _check_choice("registry", registry, names, optional=True)):
+            return respond(invalid, output_format)
+        result = queries.registry_lookup(key, registry, rt.registry_lookup(), limit=limit)
+        return respond(
+            presenters.registry_lookup(result, budget=_budget("registry_lookup", limit)),
+            output_format,
+            result.analysis,
+        )
+
+    return answer("registry_lookup", output_format, body)
 
 
 def doc_refs(

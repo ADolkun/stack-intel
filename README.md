@@ -118,6 +118,7 @@ The questions grep and LSP can't answer, as tools, in **20** to **60** ms on a w
 | `di_deps`, `di_reverse` | Which FastAPI dependencies guard a route, and which routes a dependency reaches. |
 | `jsx_usage` | Where a React component is rendered. |
 | `symbol_resolve`, `symbol_refs` | Which definition a same-name Python or TypeScript symbol means, where a name is used and who calls it. |
+| `registry_lookup` | Which class or call provides a registry key, where its value is written and where it is wired in. |
 | `doc_refs` | Which docs mention a file, route or symbol, and whether each mention still holds. |
 | `status`, `refresh` | Whether the analysis is complete and fresh, and a reset for troubleshooting. |
 

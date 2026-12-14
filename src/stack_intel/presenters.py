@@ -342,6 +342,8 @@ def omitted_note(
 
 
 def _singular(noun: str) -> str:
+    if noun.endswith("ies"):
+        return f"{noun[:-3]}y"
     return noun.removesuffix("es") if noun.endswith("ches") else noun.removesuffix("s")
 
 
@@ -2191,3 +2193,224 @@ def _refresh_not_configured(result: Any) -> Body:
         "not_configured": exc.fields(),
     }
     return Body(text, payload)
+
+
+# ── Registry keys ────────────────────────────────────────────────────────
+
+# While the reply has a budget, a line of an entry or a row is cut at this many characters.
+_REGISTRY_LINE_CHARS = 300
+
+
+def _line_cap(line: str, budget: int | None) -> str:
+    return line if budget is None else _short_text(line, _REGISTRY_LINE_CHARS)
+
+
+def _place(file: str, line: int) -> str:
+    """``file:line``, or the file alone for a binding that stands for the whole file (line 0)."""
+    return f"{file}:{line}" if line else file
+
+
+def _registry_target(found: Any) -> dict[str, Any] | None:
+    rec = found.checked.target
+    if rec is None:
+        return None
+    return {"name": rec.name, "id": rec.id, "file": rec.file, "line": rec.line}
+
+
+def _registry_payload(found: Any) -> dict[str, Any]:
+    registry = found.checked.registry
+    return {
+        "name": registry.name,
+        "kind": registry.kind,
+        "target": _registry_target(found),
+        "key": registry.key,
+        "entry_count": len(found.entries),
+        "test_entry_count": sum(1 for e in found.entries if e.is_test),
+        "unresolved_count": len(found.unresolved),
+        "error": found.checked.error,
+        "note": found.checked.note,
+    }
+
+
+def _registry_row(found: Any) -> str:
+    """``plugin (constructor PluginSpec, key name): 42 entries, 5 in tests, 3 unresolved``."""
+    registry = found.checked.registry
+    head = f"{registry.name} ({registry.kind} {printable(registry.target)}, key {registry.key})"
+    if found.checked.error is not None:
+        return f"{head}: not resolved: {printable(found.checked.error)}"
+    count = len(found.entries)
+    tests = sum(1 for e in found.entries if e.is_test)
+    counts = f"{count} {'entry' if count == 1 else 'entries'}, {tests} in tests, {len(found.unresolved)} unresolved"
+    note = f"; {printable(found.checked.note)}" if found.checked.note else ""
+    return f"{head}: {counts}{note}"
+
+
+def _entry_payload(m: queries.RegistryMatch) -> dict[str, Any]:
+    e = m.entry
+    return {
+        "registry": e.registry,
+        "key": e.key,
+        "pattern": e.pattern.text if e.pattern is not None else None,
+        "match": m.match,
+        "is_test": e.is_test,
+        "provider": {
+            "kind": e.provider.kind,
+            "name": e.provider.name,
+            "bound": e.provider.bound,
+            "file": e.provider.file,
+            "line": e.provider.line,
+        },
+        "via": [{"name": v.name, "file": v.file, "line": v.line} for v in e.via],
+        "value": {"file": e.value.file, "line": e.value.line, "text": e.value.text},
+        "constant": (
+            {"name": e.constant.name, "file": e.constant.file, "line": e.constant.line} if e.constant else None
+        ),
+        "wiring": [{"file": w.file, "line": w.line, "text": w.text} for w in e.wiring],
+        "wiring_count": e.wiring_count,
+    }
+
+
+def _unresolved_payload(u: Any) -> dict[str, Any]:
+    return {
+        "registry": u.registry,
+        "file": u.file,
+        "line": u.line,
+        "text": u.text,
+        "reason": u.reason,
+        "key": u.key,
+        "is_test": u.is_test,
+    }
+
+
+def _entry_block(e: Any, *, named: bool, budget: int | None) -> str:
+    """An entry as up to three lines: the key and its provider, where the value is written, and its wiring::
+
+    exporter "csv": CsvExporter  pkg/export/csv.py:14
+      format = CSV  pkg/export/csv.py:15  (CSV = "csv"  pkg/export/names.py:3)
+      wired at pkg/export/__init__.py:22, pkg/app.py:40
+    """
+    label = f'"{printable(e.key)}"' if e.key is not None else f'pattern "{printable(e.pattern.text)}"'
+    provider = e.provider.name if e.provider.kind == "class" else f"{e.provider.name}(…)"
+    if e.provider.bound:
+        provider = f"{e.provider.bound} = {provider}"
+    via = ", ".join(f"{v.name}() {v.file}:{v.line}" for v in e.via)
+    head = f"{e.registry} {label}" if named else label
+    first = "  ".join(
+        [f"{head}: {provider}", f"{e.provider.file}:{e.provider.line}"]
+        + ([f"via {via}"] if via else [])
+        + (["[test]"] if e.is_test else [])
+    )
+    lines = [f"  {first}"]
+    at_provider = (e.value.file, e.value.line) == (e.provider.file, e.provider.line)
+    if e.constant is not None or not at_provider:
+        value = f"    {printable(e.value.text)}  {e.value.file}:{e.value.line}"
+        if (c := e.constant) is not None:
+            held = f' = "{printable(e.key)}"' if e.key is not None else ""
+            value += f"  ({c.name}{held}  {c.file}:{c.line})"
+        lines.append(value)
+    if e.wiring_count:
+        more = e.wiring_count - len(e.wiring)
+        tail = f", and {more} more" if more > 0 else ""
+        lines.append(f"    wired at {', '.join(f'{w.file}:{w.line}' for w in e.wiring)}{tail}")
+    return "\n".join(_line_cap(line, budget) for line in lines)
+
+
+def _unresolved_row(u: Any, *, named: bool, budget: int | None) -> str:
+    parts = ([u.registry] if named else []) + [_place(u.file, u.line), printable(u.text), printable(u.reason)]
+    if u.key is not None:
+        parts.append(f'key "{printable(u.key)}"')
+    if u.is_test:
+        parts.append("[test]")
+    return _line_cap("  " + "  ".join(parts), budget)
+
+
+_CutList = tuple[str, list[str], queries.Page[Any], str]
+
+
+def _cut_list_reserve(section: _CutList) -> int:
+    """What a list needs at least: its heading, its first row and the note for the rest."""
+    head, rows, page, noun = section
+    if not page.total:
+        return len(head.partition(" (")[0]) + len(": none.") + 1
+    first = len(rows[0]) + 1 if rows else 0
+    return len(head) + 2 + first + len(omitted_note(0, page.total, noun, "  ")) + 1
+
+
+def _cut_lists(sections: Sequence[_CutList], budget: int | None, used: int) -> list[str]:
+    """Each list under its heading, with the note for the rows it leaves out. Under a budget, a list takes rows
+    only while the room left still holds what every later list needs at least, so a list with no room shows only
+    its heading and note."""
+    lines: list[str] = []
+    for index, (head, rows, page, noun) in enumerate(sections):
+        if not page.total:
+            lines.append(f"{head.partition(' (')[0]}: none.")
+            used += len(lines[-1]) + 1
+            continue
+        shown = rows
+        if budget is not None:
+            note = len(omitted_note(0, page.total, noun, "  ")) + 1
+            later = sum(_cut_list_reserve(other) for other in sections[index + 1 :])
+            room = budget - _REPLY_RESERVE - used - later - len(head) - 2 - note
+            shown = []
+            for row in rows:
+                room -= len(row) + 1
+                if room < 0:
+                    break
+                shown.append(row)
+        section = [f"{head}:", *shown]
+        if len(shown) < page.total:
+            section.append(omitted_note(len(shown), page.total, noun, "  "))
+        lines.extend(section)
+        used += sum(len(line) + 1 for line in section)
+    return lines
+
+
+def registry_lookup(result: queries.RegistryAnswer, *, budget: int | None = None) -> Body:
+    entries, unresolved = result.entries, result.unresolved
+    named = len(result.registries) > 1
+    lines: list[str] = []
+    if result.status == "summary":
+        rows = [_line_cap(f"  {_registry_row(found)}", budget) for found in result.registries]
+        closing = "Pass registry=<name> for its entries, or key=<key> for the entries holding it."
+        lines = [f"Registries ({len(rows)}):", *fit_rows(rows, budget, len(closing) + 20)]
+        if len(lines) - 1 < len(rows):
+            lines.append(omitted_note(len(lines) - 1, len(rows), "registries", "  "))
+        lines.append(closing)
+    else:
+        failed = [found for found in result.registries if found.checked.error is not None]
+        if result.status == "listing":
+            lines.append(_line_cap(_registry_row(result.registries[0]), budget))
+        elif failed:
+            names = ", ".join(f"{f.checked.registry.name} ({printable(f.checked.error or '')})" for f in failed)
+            lines.append(_line_cap(f"Not resolved, so not searched: {names}", budget))
+        query = printable(result.query or "")
+        where = f" in {result.registry}" if result.registry else ""
+        if result.status == "not_found":
+            lines.append(f'No entry holds the key "{query}"{where}.')
+            if result.suggestions:
+                lines.append(_line_cap(f"Did you mean {', '.join(printable(s) for s in result.suggestions)}?", budget))
+        sections: list[_CutList] = []
+        if result.status != "not_found":
+            blocks = [_entry_block(m.entry, named=named, budget=budget) for m in entries.items]
+            sections.append((f"Entries ({entries.total})", blocks, entries, "entries"))
+        if result.status == "listing" or unresolved.total:
+            head = f"Unresolved ({unresolved.total})"
+            if result.query is not None:
+                head = f'{head}, "{query}" may be among them'
+            rows = [_unresolved_row(u, named=named, budget=budget) for u in unresolved.items]
+            sections.append((head, rows, unresolved, "unresolved bindings"))
+        used = sum(len(line) + 1 for line in lines)
+        lines.extend(_cut_lists(sections, budget, used))
+    payload = {
+        "status": result.status,
+        "query": result.query,
+        "registry": result.registry,
+        "registries": [_registry_payload(found) for found in result.registries],
+        "entries": [_entry_payload(m) for m in entries.items],
+        "entry_count": None if result.status == "summary" else entries.total,
+        "unresolved": [_unresolved_payload(u) for u in unresolved.items],
+        "unresolved_count": None if result.status == "summary" else unresolved.total,
+        "suggestions": list(result.suggestions),
+        "omitted": result.omitted,
+    }
+    return Body("\n".join(lines), payload, relevance=result.relevance)

@@ -59,6 +59,7 @@ COMMANDS: dict[str, tuple[str, str]] = {
     "di-deps": ("tool_commands", "the guards and dependencies of a FastAPI route"),
     "di-reverse": ("tool_commands", "the routes a FastAPI dependency guards"),
     "symbol-resolve": ("tool_commands", "where a Python or TypeScript name is defined"),
+    "registry-lookup": ("tool_commands", "which class or call provides a registry key"),
     "refs": ("nav", "where a Python or TypeScript name is used, who calls it, and what a rename touches"),
     "verify": ("verify", "check the analyzers against each other on this repository"),
     "summary": ("summary", "counts and coverage of this repository's analysis"),

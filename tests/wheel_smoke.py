@@ -39,6 +39,7 @@ TOOLS = {
     "jsx_usage",
     "symbol_resolve",
     "symbol_refs",
+    "registry_lookup",
     "doc_refs",
     "refresh",
 }
