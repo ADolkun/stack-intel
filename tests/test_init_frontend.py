@@ -12,10 +12,19 @@ import bun_shape
 import pytest
 from bun_shape import write_bun_shape
 from fixture_repo import hermetic_git
-from init_repos import committed_repo, package_backend, scratch_repo
+from init_repos import committed_repo, package_backend, scratch_repo, snapshot
 
 from stack_intel import cli, repo_init, repo_shape, shape_frontend, ts_bridge
-from stack_intel.config import CONFIG_REL, BackendConfig, ClientSpec, FrontendConfig, PagesConfig, load_config
+from stack_intel.config import (
+    CONFIG_REL,
+    BackendConfig,
+    CaptureConfig,
+    ClientSpec,
+    Config,
+    FrontendConfig,
+    PagesConfig,
+    load_config,
+)
 from stack_intel.repo_files import list_repo_files, one_listing
 from stack_intel.repo_shape import Absent, LeftOut, Proven, Row, Survey
 
@@ -61,11 +70,12 @@ def frontend_files(root: str = "web", tsconfig: str = TSCONFIG, **sources: str) 
     return files
 
 
-def detect(repo: Path, backend: Row | None = None) -> dict[str, Row]:
-    """The frontend detector's rows, after ``backend`` when given."""
+def detect(repo: Path, backend: Row | None = None, existing: Config | None = None) -> dict[str, Row]:
+    """The frontend detector's rows, after ``backend`` when given, beside the ``existing`` config."""
     files = list_repo_files(repo)
     with one_listing():
-        found = shape_frontend.detect_frontend(Survey(repo, files, (backend,) if backend is not None else ()))
+        rows = (backend,) if backend is not None else ()
+        found = shape_frontend.detect_frontend(Survey(repo, files, rows, existing))
         return {row.label: row for row in found}
 
 
@@ -698,3 +708,91 @@ def test_init_writes_the_frontend_and_its_client_beside_a_proven_backend(
     cli.main(["dump", "routes", "--json", "--repo-root", str(repo)])
     routes = json.loads(capsys.readouterr().out)
     assert routes["summary"]["matched_calls"] == 1
+
+
+# ── An existing config ───────────────────────────────────────────────────
+
+HAND_BACKEND = '[backend]\nroot = "."\npackage = "app"\napp = "app.main:app"\n'
+HAND_FRONTEND = '\n[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n'
+# A second app leaves the [backend] detection out, so only the hand-written table names the app.
+SECOND_APP = {"other/__init__.py": "", "other/main.py": "from fastapi import FastAPI\n\napp = FastAPI()\n"}
+PASTE = (
+    "  it has no [[frontend.clients]]; init does not change an existing config, so paste this:\n"
+    '    [[frontend.clients]]\n    kind = "global"\n    name = "fetch"\n    same_origin_only = true\n'
+)
+
+
+def existing_config(backend: BackendConfig | None = BACKEND, frontend: FrontendConfig | None = None) -> Config:
+    return Config(Path(CONFIG_REL), backend, frontend, repo_shape.empty_config(Path(CONFIG_REL)).symbols, None, None)
+
+
+def test_a_hand_written_backend_and_frontend_get_the_client_to_paste(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {**BACKEND_FILES, **SECOND_APP, **frontend_files(**{"src/api.ts": FETCH})}
+    repo = committed_repo(with_toolchain / "repo", {**files, CONFIG_REL: HAND_BACKEND + HAND_FRONTEND})
+    labels = {row.label: row for row in repo_shape.detect(repo, list_repo_files(repo))}
+    assert isinstance(labels["backend"].finding, LeftOut)
+    before = snapshot(repo)[CONFIG_REL]
+    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+    assert snapshot(repo)[CONFIG_REL] == before
+    out = capsys.readouterr().out
+    assert "Kept .stack-intel/config.toml\n" in out
+    assert PASTE in out
+    assert "it has no [frontend]" not in out
+
+
+def test_a_hand_written_backend_alone_gets_the_frontend_and_the_client_to_paste(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {**BACKEND_FILES, **SECOND_APP, **frontend_files(**{"src/api.ts": FETCH})}
+    repo = committed_repo(with_toolchain / "repo", {**files, CONFIG_REL: HAND_BACKEND})
+    before = snapshot(repo)[CONFIG_REL]
+    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+    assert snapshot(repo)[CONFIG_REL] == before
+    out = capsys.readouterr().out
+    frontend = '  it has no [frontend]; this was detected:\n    [frontend]\n    root = "web"\n    tsconfig = "web/tsconfig.json"\n'
+    assert frontend + PASTE in out
+
+
+def test_an_existing_backend_proves_the_client_where_detection_leaves_it_out(with_toolchain: Path) -> None:
+    files = {**BACKEND_FILES, **SECOND_APP, **frontend_files(**{"src/api.ts": FETCH})}
+    repo = committed_repo(with_toolchain / "repo", files)
+    left_out = Row("backend", LeftOut("2 apps", (BACKEND,)), lambda c, _v: c)
+    row = detect(repo, left_out, existing_config())[shape_frontend.CLIENTS_LABEL]
+    assert row.finding == Proven((FETCH_CLIENT,))
+
+
+def test_an_existing_frontend_proves_the_client_where_detection_leaves_it_out(with_toolchain: Path) -> None:
+    files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH}), **frontend_files("admin")}
+    repo = committed_repo(with_toolchain / "repo", files)
+    hand = FrontendConfig("web", "web/tsconfig.json", None, (), PagesConfig())
+    rows = detect(repo, existing=existing_config(frontend=hand))
+    assert isinstance(rows[shape_frontend.LABEL].finding, LeftOut)
+    assert rows[shape_frontend.CLIENTS_LABEL].finding == Proven((FETCH_CLIENT,))
+
+
+def test_an_existing_frontend_with_clients_gets_none(isolated: Path) -> None:
+    repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH})})
+    hand = FrontendConfig("web", "web/tsconfig.json", None, (FETCH_CLIENT,), PagesConfig())
+    assert shape_frontend.CLIENTS_LABEL not in detect(repo, existing=existing_config(frontend=hand))
+
+
+def test_an_existing_capture_backend_gives_the_reason(with_toolchain: Path) -> None:
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH})})
+    capture = BackendConfig(".", "app", "app.main:app", None, None, CaptureConfig("python3"), "capture")
+    row = detect(repo, existing=existing_config(capture))[shape_frontend.CLIENTS_LABEL]
+    assert row.finding == LeftOut("the backend's routes come from a capture, which init does not run")
+
+
+def test_an_existing_backend_that_matches_no_call_drops_the_client(with_toolchain: Path) -> None:
+    main = BACKEND_FILES["app/main.py"].replace('"/items"', '"/other"')
+    files = {**BACKEND_FILES, "app/main.py": main, **frontend_files(**{"src/api.ts": FETCH})}
+    row = detect(committed_repo(with_toolchain / "repo", files), existing=existing_config())[
+        shape_frontend.CLIENTS_LABEL
+    ]
+    assert row.finding == LeftOut("no client's calls match a backend route")
+    assert row.notes == (
+        "candidate: fetch (web/src/api.ts:2)",
+        "fetch dropped: none of its 1 call matches a route; a dev proxy or gateway may rewrite the path",
+    )
