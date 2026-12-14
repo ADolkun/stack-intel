@@ -354,3 +354,82 @@ SKIPPED = {
 @pytest.mark.parametrize("pyproject", SKIPPED.values(), ids=SKIPPED.keys())
 def test_a_task_that_runs_no_command_line_is_no_evidence(tmp_path: Path, pyproject: str) -> None:
     assert refs_of(tmp_path, {"backend/pyproject.toml": pyproject}) == []
+
+
+PROJECT = '[build-system]\nrequires = ["uv_build"]\nbuild-backend = "uv_build"\n\n[project]\nname = "svc"\nversion = "0.1.0"\n'
+SRC_PROJECT = {"backend/pyproject.toml": PROJECT, "backend/src/svc/__init__.py": "", "backend/src/svc/main.py": ""}
+
+
+@pytest.mark.parametrize(
+    ("command", "installed", "anchor", "why"),
+    [
+        (f"cd backend && uv run uvicorn {APP}", "backend/src", "backend", None),
+        (f"cd backend && uv run --frozen --extra api python -m uvicorn {APP}", "backend/src", "backend", None),
+        (f"cd backend && pdm run uvicorn {APP}", "backend/src", "backend", None),
+        (f"cd backend && hatch run uvicorn {APP}", "backend/src", None, None),
+        (f"cd backend && uv run uvicorn --app-dir src {APP}", None, "backend/src", "--app-dir sets its import path"),
+        (f"cd backend && uv run gunicorn --pythonpath lib {APP}", None, "backend", "--pythonpath sets its import"),
+        (f"cd backend && PYTHONPATH=lib uv run uvicorn {APP}", None, None, "it sets PYTHONPATH"),
+        (f"cd backend && uv run --no-project uvicorn {APP}", None, "backend", "uv run --no-project may run another"),
+        (f"cd backend && uv run /usr/bin/uvicorn {APP}", None, "backend", None),
+        (f"cd backend && poetry run uvicorn {APP}", None, "backend", None),
+        (f"cd backend && uvicorn {APP}", None, "backend", None),
+        (f"uv run uvicorn {APP}", None, "", "has no pyproject.toml"),
+    ],
+    ids=[
+        "uv-run",
+        "uv-run-allowed-options",
+        "pdm-run",
+        "hatch-run",
+        "app-dir",
+        "gunicorn-pythonpath",
+        "pythonpath",
+        "uv-run-no-project",
+        "server-by-path",
+        "poetry-run",
+        "no-runner",
+        "not-a-project",
+    ],
+)
+def test_a_runner_from_a_project_directory_gives_its_installed_root(
+    tmp_path: Path, command: str, installed: str | None, anchor: str | None, why: str | None
+) -> None:
+    (ref,) = refs_of(tmp_path, {**SRC_PROJECT, "Makefile": f"api:\n\t{command}\n"})
+    assert (ref.installed, ref.anchor) == (installed, anchor)
+    assert (ref.not_installed is None) == (why is None) and (why is None or why in (ref.not_installed or ""))
+
+
+@pytest.mark.parametrize(
+    ("run", "installed"),
+    [
+        ("RUN uv sync --locked --no-editable", "backend/src"),
+        ("ENV UV_NO_EDITABLE=1\nRUN uv sync --locked", "backend/src"),
+        ("RUN uv sync --locked --no-editable && rm -rf /root/.cache", "backend/src"),
+        ("RUN cd /app && uv sync --locked --no-editable", None),
+        ("RUN uv sync --locked --no-editable --no-install-package svc", None),
+        ("ENV UV_NO_INSTALL_PROJECT=1\nRUN uv sync --locked --no-editable", None),
+        ("ARG UV_PROJECT_ENVIRONMENT\nRUN uv sync --locked --no-editable", None),
+        ("RUN uv sync --locked --no-editable\nRUN uv sync --locked", None),
+        ("RUN uv sync --locked --no-editable\nRUN poetry install", None),
+    ],
+    ids=[
+        "uv-sync",
+        "no-editable-by-env",
+        "and-cleanup",
+        "cd",
+        "unknown-option",
+        "unknown-uv-setting",
+        "build-argument",
+        "editable-last",
+        "poetry-install",
+    ],
+)
+def test_a_venv_image_reads_what_its_builder_installs(tmp_path: Path, run: str, installed: str | None) -> None:
+    dockerfile = (
+        f"FROM python AS builder\nWORKDIR /app\nCOPY backend/ .\n{run}\n\n"
+        "FROM python\nWORKDIR /app\nCOPY --from=0 /app/.venv /app/.venv\nENV PATH=/app/.venv/bin:$PATH\n"
+        f'CMD ["uvicorn", "{APP}"]\n'
+    )
+    (ref,) = refs_of(tmp_path, {**SRC_PROJECT, "Dockerfile": dockerfile})
+    assert (ref.anchor, ref.installed) == (None, installed)
+    assert (ref.not_installed is None) == (installed is not None)
