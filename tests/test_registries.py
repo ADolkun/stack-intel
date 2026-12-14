@@ -1157,6 +1157,8 @@ def test_a_write_on_an_object_that_is_not_followed_is_one_unresolved_row(tmp_pat
         tmp_path,
         {
             "pkg/far.py": """\
+            from functools import cache
+
             from pkg.spec import PluginSpec
 
             A = PluginSpec(name="alpha")
@@ -1176,24 +1178,35 @@ def test_a_write_on_an_object_that_is_not_followed_is_one_unresolved_row(tmp_pat
 
             M = make()
             M.name = "after"
+
+
+            @cache
+            def cached():
+                return PluginSpec(name="cached")
+
+
+            N = cached()
+            N.name = "after"
             """,
         },
     )
     keys, unresolved = _summary(found)
-    assert keys == ["alpha", "made"], "existing bindings are not flagged wholesale"
+    assert keys == ["alpha", "cached"], "existing bindings are not flagged wholesale"
     assert unresolved == [
         (
-            8,
+            10,
             "name is set on an object that is not followed (spec is a parameter of Holder.rename(), whose callers "
             "are not followed), which may be any entry",
         ),
         (
-            11,
+            13,
             "name is set on an object that is not followed (self is a parameter of Holder.reset(), whose callers "
             "are not followed), which may be any entry",
         ),
-        (19, "name is set on an object that is not followed (make() returns it), which may be any entry"),
+        (17, "name is set after construction at pkg/far.py:21"),
+        (30, "name is set on an object that is not followed (cached() returns it), which may be any entry"),
     ]
+    assert all(u.key is None for u in found.unresolved)
     assert all(u.key is None for u in found.unresolved)
 
 
@@ -1225,3 +1238,31 @@ def test_writes_of_the_key_on_unrelated_classes_add_no_rows(tmp_path: Path) -> N
         },
     )
     assert _summary(found) == (["alpha"], [])
+
+
+def test_a_write_through_a_parameter_is_relevant_where_its_function_is_handed_on(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/plugins.py": 'from pkg.spec import PluginSpec\n\nKEEP = PluginSpec(name="kept")\n',
+            "pkg/hooks.py": 'def retitle(obj):\n    obj.name = "retitled"\n',
+            "pkg/run.py": """\
+            from pkg import plugins
+            from pkg.hooks import retitle
+
+            HOOKS = [retitle]
+            for h in HOOKS:
+                h(plugins.KEEP)
+            """,
+        },
+    )
+    assert _summary(found) == (
+        ["kept"],
+        [
+            (
+                2,
+                "name is set on an object that is not followed (obj is a parameter of retitle(), whose calls are "
+                "not all known), which may be any entry",
+            )
+        ],
+    )

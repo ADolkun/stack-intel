@@ -545,6 +545,8 @@ class _Store:
     on_self: bool = False
     # What the annotation of the parameter the write goes through names, when it names something.
     annotation: tuple[object, ...] = ()
+    # The files that call, or hand on, the functions whose parameters the write goes through.
+    files: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -552,6 +554,7 @@ class _Reached:
     reaches: set[int] = field(default_factory=set)
     callees: set[str] = field(default_factory=set)
     opaque: list[tuple[str, int | None]] = field(default_factory=list)
+    files: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -582,7 +585,7 @@ class Registries:
         self._words: dict[frozenset[str], frozenset[str]] = {}
         self._recursive: dict[tuple[str, str], list[tuple[str, _Site]] | None] = {}
         self._stores: dict[str, list[_Store]] = {}
-        self._callers: dict[tuple[str, str], tuple[list[_Site], bool]] = {}
+        self._callers: dict[tuple[str, str], tuple[list[_Site], bool, frozenset[str]]] = {}
         self._outermost: set[int] = set()
 
     # ── Targets ──────────────────────────────────────────────────────────
@@ -1648,6 +1651,7 @@ class Registries:
             tuple(reached.opaque),
             on_self,
             annotation,
+            frozenset(reached.files),
         )
 
     def _annotation(self, module: str, fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> tuple[object, ...]:
@@ -1695,7 +1699,11 @@ class Registries:
             out.callees.add(_last_name(node.func) or "")
             callee = self.ev.resolve_expr(Located(loc.module, node.func, loc.at))
             container = any(isinstance(t, External) and t.dotted in _CONTAINERS for t in callee)
-            if not container and not any(self._class_of(t) is not None for t in callee) and whole:
+            built = any(self._class_of(t) is not None for t in callee)
+            returns = None if container or built or len(callee) != 1 else self._returns(callee[0])
+            for module, fn_ctx, value in returns or ():
+                self._reach(module, fn_ctx, value, out, depth + 1, whole=whole)
+            if not container and not built and returns is None and whole:
                 out.opaque.append((f"{self._text(loc.module, node, 60)} returns it", id(node)))
             for arg in (*node.args, *(k.value for k in node.keywords)):
                 self._reach_value(Located(loc.module, arg, loc.at), out, depth + 1, whole=container and whole)
@@ -1796,7 +1804,8 @@ class Registries:
             if whole:
                 out.opaque.append((f"{node.id} is a parameter of {label}, whose callers are not followed", None))
             return
-        sites, all_followed = self._callers_of(module, ctx.owner)
+        sites, all_followed, files = self._callers_of(module, ctx.owner)
+        out.files.update(files)
         if not all_followed and whole:
             out.opaque.append((f"{node.id} is a parameter of {label}, whose calls are not all known", None))
         for site in sites:
@@ -1811,12 +1820,34 @@ class Registries:
             if passed is not None:
                 self._reach(site.module, site.ctx, passed, out, depth + 1, whole=whole)
 
-    def _callers_of(self, module: str, qualname: str) -> tuple[list[_Site], bool]:
-        """The calls of the module-level function ``qualname``, and whether they are all its calls."""
+    def _returns(self, target: object) -> list[tuple[str, _Ctx, ast.expr]] | None:
+        """The ``return <expr>`` values of a plain module-level function (not async, a generator or
+        decorated), each with the module and the function it runs in; None when they cannot be read."""
+        if not isinstance(target, Def) or not isinstance(target.node, ast.FunctionDef) or "." in target.qualname:
+            return None
+        fn = target.node
+        if fn.decorator_list:
+            return None
+        values: list[tuple[str, _Ctx, ast.expr]] = []
+        todo: list[ast.AST] = list(fn.body)
+        while todo:
+            node = todo.pop()
+            if isinstance(node, (ast.Yield, ast.YieldFrom)):
+                return None
+            if isinstance(node, ast.Return) and node.value is not None:
+                values.append((target.module, _Ctx(target.qualname), node.value))
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                todo.extend(ast.iter_child_nodes(node))
+        return values
+
+    def _callers_of(self, module: str, qualname: str) -> tuple[list[_Site], bool, frozenset[str]]:
+        """The calls of the module-level function ``qualname``, whether they are all its calls, and the files
+        that call it or hand it on."""
         key = (module, qualname)
         if key not in self._callers:
             sites, escapes = self._helper_calls(_ANY_REGISTRY, module, qualname)
-            self._callers[key] = (sites, not escapes)
+            files = {self._place(site.module, site.node).file for site in sites} | {u.file for u in escapes}
+            self._callers[key] = (sites, not escapes, frozenset(files))
         return self._callers[key]
 
     def _unfollowed_writes(self, registry: RegistryConfig, target: ClassRec, found: _Found) -> list[Unresolved]:
@@ -1841,7 +1872,7 @@ class Registries:
         out: list[Unresolved] = []
         for store in self._instance_stores(registry.key):
             reasons = [reason for reason, call in store.opaque if call is None or call not in self._outermost]
-            if not reasons or store.on_self or store.place.file not in files:
+            if not reasons or store.on_self or not ({store.place.file, *store.files} & files):
                 continue
             if store.annotation and all(
                 (rec := self._class_of(t)) is None or rec.key not in related for t in store.annotation
