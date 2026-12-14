@@ -94,6 +94,7 @@ class FnInfo:
     def_at: int | None  # top-level index of a module-level def
     _once: dict[str, ast.expr] | None = None
     _escaped: frozenset[str] | None = None
+    _rebound: frozenset[str] | None = None
 
     @classmethod
     def of(
@@ -140,6 +141,23 @@ class FnInfo:
                 if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and not py_escapes.reads_only(n, parents)
             )
         return self._escaped
+
+    @property
+    def rebound_params(self) -> frozenset[str]:
+        """Parameters the body stores to (an assignment, ``del``, a loop or ``with`` target, an import, a
+        walrus) or a nested function rebinds through ``nonlocal``: their argument is not what they hold."""
+        if self._rebound is None:
+            params = self.params
+            found = router_bases.scope_names(self.node.body)[0] & params
+            found.update(
+                name
+                for node in ast.walk(self.node)
+                if isinstance(node, ast.Nonlocal) and node is not self.node
+                for name in node.names
+                if name in params
+            )
+            self._rebound = frozenset(found)
+        return self._rebound
 
     @property
     def assigned_once(self) -> dict[str, ast.expr]:
@@ -218,6 +236,8 @@ class FunctionLocals[R: Running]:
                 return None
             label = f"{short_qualname(qualname)}()"
             if name in info.params:
+                if name in info.rebound_params:
+                    return Unknown(f"parameter of {label}, assigned in its body", name)
                 return _flag_escaped(info, name, self._parameter_value(module, qualname, info, name, frame))
             if name in info.assigned_once:
                 # A statement at the top of the body runs once, before any use that runs.
