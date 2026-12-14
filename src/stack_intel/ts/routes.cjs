@@ -1507,7 +1507,7 @@ class RoutesAnalyzer {
     // callee evaluator.
     this.fallbackGlobals = new Set();
     for (const name of this.globalClients.keys()) {
-      const escaped = name.replace(/[$]/g, "\\$&");
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const fallback = new RegExp(`(?:\\?\\?|\\|\\||(?<![=!<>])=)\\s*${escaped}(?![\\w$])|\\.${escaped}\\s*(?:\\?\\?|\\|\\|)|[{,:]\\s*${escaped}\\s*[,}]`);
       if (this.sources.some((src) => !src.isTest && fallback.test(src.sf.getText()))) this.fallbackGlobals.add(name);
     }
