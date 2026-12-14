@@ -1387,6 +1387,23 @@ PROTOCOL_CASES: dict[str, ProtocolCase] = {
         member="name",
         failure="incompatible",
     ),
+    "frozen_by_metaclass_transform__undecided": _against(
+        _NAMED_ATTR,
+        """
+        from typing import dataclass_transform
+
+        @dataclass_transform(frozen_default=True)
+        class ModelMeta(type): ...
+
+        class Model(metaclass=ModelMeta): ...
+
+        class C(Model):
+            name: str
+        """,
+        accepts=False,
+        member="name",
+        failure="incompatible",
+    ),
     "inferred_bool_for_int_attribute__mismatch": _against(
         _TWO_ATTRS,
         """
@@ -1516,5 +1533,6 @@ UNDECIDED: dict[str, str] = {
     "class_and_self_values_differ__undecided": "the class body and a method assign the attribute different types",
     "value_declared_by_base__undecided": "an attribute assigned without a declaration that a base declares",
     "property_setter_for_attribute__undecided": "a property setter's parameter type is not read",
-    "recursive_protocol__undecided": "whether the class implements the Protocol depends on itself",
+    "recursive_protocol__undecided": "whether the class implements the Protocol depends on itself; ty accepts it",
+    "frozen_by_metaclass_transform__undecided": "a metaclass or class keyword can make a field read-only",
 }

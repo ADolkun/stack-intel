@@ -1197,6 +1197,9 @@ class Matcher:
             odd = _unknown_decorator(shape.decorators, _PLAIN_CLASS_DECORATORS | _DATACLASS)
             if odd is not None:
                 return f"@{odd.text} on {cls.name}"
+            if shape.keywords:
+                # A metaclass or ``__init_subclass__`` can make fields read-only (``dataclass_transform``).
+                return f"{', '.join(f'{k}=' for k in shape.keywords)} on {cls.name}"
         return None
 
     def implementers(self, protocol: ClassRec) -> Implementers:

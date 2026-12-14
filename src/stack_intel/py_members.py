@@ -178,7 +178,8 @@ class Member:
 @dataclass(frozen=True)
 class ClassShape:
     """``type_params`` are the names of PEP 695 ``class C[T]``, ``Generic[T]`` or ``Protocol[T]``, else the
-    type variables its bases are subscripted with, in order.
+    type variables its bases are subscripted with, in order. ``keywords`` are the names of the class
+    statement's keywords (``metaclass``, or one ``__init_subclass__`` takes), as written.
 
     The flags come from this file alone: a base or decorator its imports resolve to the library's
     (``enum.Enum`` and its kin, ``typing.TypedDict``, ``typing.NamedTuple``, ``dataclasses.dataclass``),
@@ -198,6 +199,7 @@ class ClassShape:
     enum: bool
     type_params: tuple[str, ...]
     members: dict[str, Member]
+    keywords: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -377,6 +379,7 @@ class _Module:
             enum=self.inherits(node, resolved_bases, _ENUM, self.enums),
             type_params=self.type_params(node, resolved_bases),
             members=_ClassMembers(self, node).members(),
+            keywords=tuple(keyword.arg or "**" for keyword in node.keywords),
         )
 
     def type_params(self, node: ast.ClassDef, resolved_bases: list[str | None]) -> tuple[str, ...]:
