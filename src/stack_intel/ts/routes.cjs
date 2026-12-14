@@ -1502,12 +1502,13 @@ class RoutesAnalyzer {
     const baseNames = new Set(this.clientNames);
     this.baseClientFns = new Set([...baseDecls.keys()].map((d) => this.functionOfDecl(d)).filter(Boolean));
     // A global client written as the fallback of `??` or `||`, a property of its name defaulted by one, or a
-    // value assigned or defaulted to a name (`let impl = fetch`, `{ fetch: f = fetch }`) may be called under
-    // another name; without any of these, no call needs the callee evaluator.
+    // value assigned or defaulted to a name (`let impl = fetch`, `{ fetch: f = fetch }`) or given to a property
+    // (`{ fetch: f } = { fetch }`) may be called under another name; without any of these, no call needs the
+    // callee evaluator.
     this.fallbackGlobals = new Set();
     for (const name of this.globalClients.keys()) {
       const escaped = name.replace(/[$]/g, "\\$&");
-      const fallback = new RegExp(`(?:\\?\\?|\\|\\||(?<![=!<>])=)\\s*${escaped}(?![\\w$])|\\.${escaped}\\s*(?:\\?\\?|\\|\\|)`);
+      const fallback = new RegExp(`(?:\\?\\?|\\|\\||(?<![=!<>])=)\\s*${escaped}(?![\\w$])|\\.${escaped}\\s*(?:\\?\\?|\\|\\|)|[{,:]\\s*${escaped}\\s*[,}]`);
       if (this.sources.some((src) => !src.isTest && fallback.test(src.sf.getText()))) this.fallbackGlobals.add(name);
     }
     let known = new Map();

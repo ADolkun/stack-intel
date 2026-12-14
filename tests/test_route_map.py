@@ -2938,3 +2938,18 @@ def test_an_inline_injected_fetch_is_proven(propose_tree) -> None:
     scan = propose_tree({"lib/api.ts": api})
     assert scan.refused_wrappers == ()
     assert _wrappers(scan)["apiFetch"].via == ("fetch",)
+
+
+@pytest.mark.parametrize("value", ["{ fetch }", "{ fetch: fetch }", "{ retries: 2, fetch }"])
+def test_a_fetch_given_as_a_default_property_value_reaches_the_evaluator(propose_tree, value: str) -> None:
+    api = (
+        "type Deps = { fetch?: typeof fetch; retries?: number };\n"
+        f"export function apiFetch(url: string, init?: RequestInit, {{ fetch: f }}: Deps = {value}) {{\n"
+        "  return f!(url, init);\n}\n"
+        'export const getMe = () => apiFetch("/me");\n'
+    )
+    scan = propose_tree({"lib/api.ts": api})
+    assert scan.wrappers == ()
+    assert [(r.name, r.line, r.why) for r in scan.refused_wrappers] == [
+        ("apiFetch", 3, "calls `f`, which may be fetch, in a way init cannot prove")
+    ]

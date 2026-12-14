@@ -90,8 +90,8 @@ _TOOL_FILE = re.compile(r"\.config\.[mc]?[jt]sx?$|\.d\.[mc]?ts$")
 
 _FETCH = re.compile(r"(?<![\w$.])fetch\s*\(")
 # The global fetch as the fallback of an injected one (`deps?.fetch ?? fetch`) or a value given to a name
-# (`let impl = fetch`): a fetch the frontend may call under another name.
-_FETCH_FALLBACK = re.compile(r"(?:\?\?|\|\||(?<![=!<>])=)\s*fetch(?![\w$])")
+# (`let impl = fetch`) or a property (`{ fetch }`): a fetch the frontend may call under another name.
+_FETCH_FALLBACK = re.compile(r"(?:\?\?|\|\||(?<![=!<>])=)\s*fetch(?![\w$])|[{,:]\s*fetch\s*[,}]")
 _MEMBER_FETCH = re.compile(r"\b(?:window|globalThis|self)\s*\.\s*fetch\s*\(")
 _AXIOS_DEFAULT = re.compile(
     r"""\bimport\s+([A-Za-z_$][\w$]*)\s*(?:,\s*\{[^}]*\}\s*)?from\s*['"]axios['"]"""

@@ -725,6 +725,12 @@ def test_a_fetch_held_in_a_let_leaves_every_client_out(with_toolchain: Path) -> 
     )
 
 
+def test_an_unrelated_object_with_a_fetch_property_changes_nothing(with_toolchain: Path) -> None:
+    source = FETCH + "const myFetch = (u: string) => u;\nexport const options = { fetch: myFetch, prefetch: true };\n"
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
+    assert clients(repo).finding == Proven((FETCH_CLIENT,))
+
+
 def test_a_chain_writes_its_outermost_wrapper(with_toolchain: Path) -> None:
     repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": CHAIN})})
     row = clients(repo)
