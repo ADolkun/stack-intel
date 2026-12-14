@@ -97,11 +97,14 @@ def _against(
     member: str | None = None,
     failure: Failure | None = None,
     diagnostics: tuple[str, ...] = (),
+    modules: dict[str, str] | None = None,
 ) -> ProtocolCase:
-    """A case of one module ``m``: the prelude, ``protocol``'s text and ``impl``."""
+    """A case of one module ``m``: the prelude, ``protocol``'s text and ``impl``; ``modules`` are more
+    files of the package, by path."""
     text = f"{_PRELUDE}\n{protocol.text}\n{textwrap.dedent(impl)}"
+    more = {path: textwrap.dedent(source) for path, source in (modules or {}).items()}
     return ProtocolCase(
-        {"__init__.py": "", "m.py": text},
+        {"__init__.py": "", "m.py": text, **more},
         implementer=f"m:{implementer}",
         protocol=f"m:{protocol.name}",
         type_params=type_params,
@@ -240,11 +243,12 @@ _NARROW_PARAM = _protocol(
     """,
 )
 
-_TWO_MEMBERS = _protocol(
+_THREE_MEMBERS = _protocol(
     "P",
     """
     class P(Protocol):
         def zed(self) -> int: ...
+        def beta(self) -> int: ...
         def alpha(self) -> int: ...
     """,
 )
@@ -299,6 +303,97 @@ _WITH_INIT = _protocol(
     class P(Protocol):
         def __init__(self, x: int) -> None: ...
         def run(self) -> int: ...
+    """,
+)
+
+_KEYWORD_ONLY = _protocol(
+    "P",
+    """
+    class P(Protocol):
+        def f(self, *, x: int) -> int: ...
+    """,
+)
+
+_OPEN_TAIL = _protocol(
+    "P",
+    """
+    class P(Protocol):
+        def f(self, x: int, *args: Any, **kwargs: Any) -> int: ...
+    """,
+)
+
+_STAR_ARGS = _protocol(
+    "P",
+    """
+    class P(Protocol):
+        def f(self, *args: int) -> int: ...
+    """,
+)
+
+_OPTIONAL_ATTR = _protocol(
+    "P",
+    """
+    class P(Protocol):
+        name: str | None
+    """,
+)
+
+_TWO_ATTRS = _protocol(
+    "P",
+    """
+    class P(Protocol):
+        name: str
+        size: int
+    """,
+)
+
+_THREE_METHODS = _protocol(
+    "P",
+    """
+    class P(Protocol):
+        def a(self) -> int: ...
+        def b(self) -> int: ...
+        def c(self) -> int: ...
+    """,
+)
+
+_MAKES_PROTOCOL = _protocol(
+    "P",
+    """
+    class Q(Protocol):
+        def ping(self) -> int: ...
+
+    class P(Protocol):
+        def make(self) -> Q: ...
+    """,
+)
+
+_TAKES_PROTOCOL = _protocol(
+    "P",
+    """
+    class Q(Protocol):
+        def ping(self) -> int: ...
+
+    class P(Protocol):
+        def use(self, q: Q) -> None: ...
+    """,
+)
+
+_RECURSIVE = _protocol(
+    "P",
+    """
+    class P(Protocol):
+        def child(self) -> "P": ...
+    """,
+)
+
+_MERGE = _protocol(
+    "P",
+    """
+    class Base: ...
+
+    class P(Protocol):
+        def merge(self, other: Self) -> Self: ...
     """,
 )
 
@@ -864,13 +959,16 @@ PROTOCOL_CASES: dict[str, ProtocolCase] = {
                 return 1
         """,
     ),
-    # Two failing members: ty names the first by name, here the missing one declared last.
+    # Two failing members: ty names the first by name, here the missing one declared last. ``beta``
+    # holds the class over the listing threshold.
     "incompatible_and_missing__mismatch": _against(
-        _TWO_MEMBERS,
+        _THREE_MEMBERS,
         """
         class C:
             def zed(self) -> str:
                 return ""
+            def beta(self) -> int:
+                return 1
         """,
         member="alpha",
         failure="missing",
@@ -1032,6 +1130,377 @@ PROTOCOL_CASES: dict[str, ProtocolCase] = {
         """,
         diagnostics=("ambiguous-protocol-member",),
     ),
+    # Call shapes.
+    "keyword_only_met_by_positional_or_keyword__structural": _against(
+        _KEYWORD_ONLY,
+        """
+        class C:
+            def f(self, x: int) -> int:
+                return x
+        """,
+    ),
+    "open_tail_extra_params__structural": _against(
+        _OPEN_TAIL,
+        """
+        class C:
+            def f(self, x: int, y: str) -> int:
+                return x
+        """,
+    ),
+    "open_tail_renamed_param__mismatch": _against(
+        _OPEN_TAIL,
+        """
+        class C:
+            def f(self, z: int) -> int:
+                return z
+        """,
+        member="f",
+    ),
+    "extra_keyword_only_required__mismatch": _against(
+        _INT_METHOD,
+        """
+        class C:
+            def run(self, x: int, *, y: int) -> int:
+                return x
+        """,
+        member="run",
+    ),
+    "star_args_wrong_type__mismatch": _against(
+        _INT_METHOD,
+        """
+        class C:
+            def run(self, *args: str, **kwargs: int) -> int:
+                return 1
+        """,
+        member="run",
+    ),
+    "star_args_without_kwargs__mismatch": _against(
+        _INT_METHOD,
+        """
+        class C:
+            def run(self, *args: int) -> int:
+                return 1
+        """,
+        member="run",
+    ),
+    "star_args_may_fill_a_default__undecided": _against(
+        _STAR_ARGS,
+        """
+        class C:
+            def f(self, a: int = 0, *args: int) -> int:
+                return a
+        """,
+        accepts=False,
+        member="f",
+        failure="incompatible",
+    ),
+    "wider_param_object__structural": _against(
+        _INT_METHOD,
+        """
+        class C:
+            def run(self, x: object) -> bool:
+                return True
+        """,
+    ),
+    "optional_return__mismatch": _against(
+        _INT_METHOD,
+        """
+        class C:
+            def run(self, x: int) -> int | None:
+                return x
+        """,
+        member="run",
+    ),
+    # Lineage: method resolution order, bases outside the repository.
+    "diamond_method_resolution_order__structural": _against(
+        _INT_METHOD,
+        """
+        class X:
+            def run(self, x: int) -> str:
+                return ""
+
+        class Y:
+            def run(self, x: int) -> int:
+                return x
+
+        class A(X): ...
+        class B(Y, X): ...
+        class C(A, B): ...
+        """,
+        diagnostics=("incompatible-method-override",) * 2,
+    ),
+    "own_member_before_stdlib_base__mismatch": _against(
+        _INT_METHOD,
+        """
+        class X:
+            def run(self, x: str) -> int:
+                return 1
+
+        class C(X, Exception): ...
+        """,
+        member="run",
+    ),
+    "member_after_unresolved_base__undecided": _against(
+        _INT_METHOD,
+        """
+        from not_installed_anywhere import Base
+
+        class C(Base):
+            def run(self, x: str) -> int:
+                return 1
+        """,
+        accepts=True,
+        diagnostics=("import-not-found",),
+    ),
+    "member_from_imported_base__mismatch": _against(
+        _THREE_METHODS,
+        """
+        from .other import Base
+
+        class C(Base):
+            def a(self) -> int:
+                return 1
+            def b(self) -> int:
+                return 1
+        """,
+        member="c",
+        modules={"other.py": "class Base:\n    def c(self) -> str:\n        return ''\n"},
+    ),
+    "member_from_star_imported_base__structural": _against(
+        _THREE_METHODS,
+        """
+        from .other import *
+
+        class C(Base):
+            def a(self) -> int:
+                return 1
+            def b(self) -> int:
+                return 1
+        """,
+        modules={"other.py": "class Base:\n    def c(self) -> int:\n        return 1\n"},
+    ),
+    "base_missing_from_its_module__undecided": _against(
+        _THREE_METHODS,
+        """
+        from .other import Missing
+
+        class C(Missing):
+            def a(self) -> int:
+                return 1
+            def b(self) -> str:
+                return ""
+        """,
+        accepts=True,
+        modules={"other.py": "x = 1\n"},
+        diagnostics=("missing-module-member",),
+    ),
+    "getattr_with_members__undecided": _against(
+        _THREE_METHODS,
+        """
+        class C:
+            def a(self) -> int:
+                return 1
+            def b(self) -> int:
+                return 1
+            def __getattr__(self, name: str) -> Any:
+                return 1
+        """,
+        accepts=False,
+        member="c",
+        failure="missing",
+    ),
+    # Attributes.
+    "self_attr_union_for_property__mismatch": _against(
+        _NAMED_PROP,
+        """
+        class C:
+            def __init__(self, name: str) -> None:
+                self.name = name
+            def reset(self) -> None:
+                self.name = None
+        """,
+        member="name",
+    ),
+    "self_attr_union_for_optional_attribute__structural": _against(
+        _OPTIONAL_ATTR,
+        """
+        class C:
+            def __init__(self, name: str) -> None:
+                self.name = name
+            def reset(self) -> None:
+                self.name = None
+        """,
+    ),
+    "class_and_self_values_differ__undecided": _against(
+        _OPTIONAL_ATTR,
+        """
+        class C:
+            name = None
+            def __init__(self, name: str) -> None:
+                self.name = name
+        """,
+        accepts=True,
+    ),
+    "self_attr_of_in_repo_class__mismatch": _against(
+        _NAMED_PROP,
+        """
+        class Base: ...
+
+        class C:
+            def __init__(self) -> None:
+                self.name = Base()
+        """,
+        member="name",
+    ),
+    "value_declared_by_base__undecided": _against(
+        _NAMED_ATTR,
+        """
+        class B:
+            name: str | None = None
+
+        class C(B):
+            def __init__(self) -> None:
+                self.name = "x"
+        """,
+        accepts=False,
+        member="name",
+        failure="incompatible",
+    ),
+    "class_attr_literal_for_attribute__structural": _against(
+        _NAMED_ATTR,
+        """
+        class C:
+            name = "github"
+        """,
+    ),
+    "property_setter_for_attribute__undecided": _against(
+        _NAMED_ATTR,
+        """
+        class C:
+            @property
+            def name(self) -> str:
+                return ""
+            @name.setter
+            def name(self, value: int) -> None: ...
+        """,
+        accepts=False,
+        member="name",
+        failure="incompatible",
+    ),
+    "inferred_bool_for_int_attribute__mismatch": _against(
+        _TWO_ATTRS,
+        """
+        class C:
+            name = "x"
+            size = True
+        """,
+        member="size",
+    ),
+    "unannotated_param_attribute__structural": _against(
+        _TWO_ATTRS,
+        """
+        class C:
+            def __init__(self, name: str, size) -> None:
+                self.name = name
+                self.size = size
+        """,
+    ),
+    "frozen_dataclass_base_field__mismatch": _against(
+        _TWO_ATTRS,
+        """
+        @dataclass(frozen=True)
+        class B:
+            name: str
+
+        class C(B):
+            size: int = 0
+        """,
+        member="name",
+    ),
+    "literal_classvar_for_classvar__mismatch": _against(
+        _NAMED_CV,
+        """
+        class C:
+            name: ClassVar[Literal["x"]] = "x"
+        """,
+        member="name",
+    ),
+    # Types naming Protocols and Self.
+    "returns_an_implementer__structural": _against(
+        _MAKES_PROTOCOL,
+        """
+        class Impl:
+            def ping(self) -> int:
+                return 1
+
+        class C:
+            def make(self) -> Impl:
+                return Impl()
+        """,
+    ),
+    "returns_a_near_miss__mismatch": _against(
+        _MAKES_PROTOCOL,
+        """
+        class Impl:
+            def ping(self) -> str:
+                return ""
+
+        class C:
+            def make(self) -> Impl:
+                return Impl()
+        """,
+        member="make",
+    ),
+    "takes_an_equal_protocol__structural": _against(
+        _TAKES_PROTOCOL,
+        """
+        class Q2(Protocol):
+            def ping(self) -> int: ...
+
+        class C:
+            def use(self, q: Q2) -> None: ...
+        """,
+    ),
+    "takes_a_wider_protocol__mismatch": _against(
+        _TAKES_PROTOCOL,
+        """
+        class Q2(Protocol):
+            def ping(self) -> int: ...
+            def pong(self) -> int: ...
+
+        class C:
+            def use(self, q: Q2) -> None: ...
+        """,
+        member="use",
+    ),
+    "recursive_protocol__undecided": _against(
+        _RECURSIVE,
+        """
+        class C:
+            def child(self) -> "C":
+                return self
+        """,
+        accepts=True,
+    ),
+    "base_for_self_parameter__structural": _against(
+        _MERGE,
+        """
+        class C(Base):
+            def merge(self, other: Base) -> "C":
+                return self
+        """,
+    ),
+    "other_class_for_self_parameter__mismatch": _against(
+        _MERGE,
+        """
+        class D: ...
+
+        class C:
+            def merge(self, other: D) -> "C":
+                return self
+        """,
+        member="merge",
+    ),
 }
 
 UNDECIDED: dict[str, str] = {
@@ -1040,4 +1509,12 @@ UNDECIDED: dict[str, str] = {
     "getattr_for_members__undecided": "__getattr__ standing in for members: ty rejects it, mypy accepts it",
     "union_for_overloads__undecided": "the Protocol's member is overloaded",
     "one_signature_for_overloads__undecided": "the Protocol's member is overloaded",
+    "star_args_may_fill_a_default__undecided": "the Protocol's *args may fill a positional parameter of the class",
+    "member_after_unresolved_base__undecided": "ty accepts a class with a base it cannot resolve",
+    "base_missing_from_its_module__undecided": "ty accepts a class with a base it cannot resolve",
+    "getattr_with_members__undecided": "__getattr__ standing in for a member: ty rejects it, mypy accepts it",
+    "class_and_self_values_differ__undecided": "the class body and a method assign the attribute different types",
+    "value_declared_by_base__undecided": "an attribute assigned without a declaration that a base declares",
+    "property_setter_for_attribute__undecided": "a property setter's parameter type is not read",
+    "recursive_protocol__undecided": "whether the class implements the Protocol depends on itself",
 }
