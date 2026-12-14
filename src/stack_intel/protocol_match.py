@@ -981,7 +981,7 @@ class Matcher:
             verdict = replace(verdict, match="partial")
         elif "undecided" in outcomes:
             verdict = replace(verdict, match="undecided")
-        if verdict.match in ("mismatch", "partial") and (doubt := ancestry.doubt) is not None:
+        if verdict.match in ("mismatch", "partial") and (doubt := ancestry.doubt or self._decorated(ancestry)):
             return replace(verdict, match="undecided", reason=doubt)
         if verdict.match == "structural":
             if spec.unreadable or spec.open:
@@ -991,6 +991,17 @@ class Matcher:
             proven = any(check.outcome == "ok" for check in checks) or not checks
             return replace(verdict, confidence="high" if proven else "low")
         return verdict
+
+    def _decorated(self, ancestry: Ancestry) -> str | None:
+        """A class decorator of the lineage whose result is not read: one typed ``-> Any`` makes the class,
+        and every subclass, ``Any`` to ty, which then accepts it whatever its members."""
+        for cls in ancestry.classes:
+            shape = self.shape(cls)
+            if shape is None:
+                return f"{cls.name}, whose file {_FILE_CHANGED}"
+            if (odd := _unknown_decorator(shape.decorators, _PLAIN_CLASS_DECORATORS | _DATACLASS)) is not None:
+                return f"@{odd.text} on {cls.name} may make it Any, and ty accepts such a class as anything"
+        return None
 
     def _via(self, lineage: list[ClassRec], protocol: ClassRec) -> ClassRec | None:
         """The nearest Protocol through which the class names ``protocol``; None when a class of its

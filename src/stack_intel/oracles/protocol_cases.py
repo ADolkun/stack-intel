@@ -2055,6 +2055,38 @@ PROTOCOL_CASES: dict[str, ProtocolCase] = {
         failure="incompatible",
     ),
     # A base that inherits ``Any`` makes ty accept the class whatever its members.
+    "class_decorated_to_any__undecided": _against(
+        _TWO_INT_METHODS,
+        """
+        def deco(cls: type) -> Any:
+            return cls
+
+        @deco
+        class C:
+            def run(self, x: int) -> str:
+                return ""
+            def go(self) -> int:
+                return 1
+        """,
+        accepts=True,
+    ),
+    "base_decorated_to_any__undecided": _against(
+        _TWO_INT_METHODS,
+        """
+        def deco(cls: type) -> Any:
+            return cls
+
+        @deco
+        class B: ...
+
+        class C(B):
+            def run(self, x: int) -> str:
+                return ""
+            def go(self) -> int:
+                return 1
+        """,
+        accepts=True,
+    ),
     "any_base__undecided": _against(
         _TWO_INT_METHODS,
         """
@@ -2125,6 +2157,8 @@ UNDECIDED: dict[str, str] = {
     "unpacked_kwargs__undecided": "**kwargs of an Unpack is not compared",
     "typevartuple_args__undecided": "*args of a TypeVarTuple is not compared",
     "protocol_paramspec_args__undecided": "the Protocol's *args of a ParamSpec is not compared",
+    "class_decorated_to_any__undecided": "a class decorator whose result is not read may make the class Any",
+    "base_decorated_to_any__undecided": "a class decorator whose result is not read may make the base Any",
     "any_base__undecided": "a base that inherits Any: ty accepts the class whatever its members",
     "mock_base__undecided": "a base that inherits Any: ty accepts the class whatever its members",
 }
