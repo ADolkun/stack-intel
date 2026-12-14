@@ -193,6 +193,10 @@ class RepoFiles:
     symlinks: Mapping[str, str | None] = field(default_factory=lambda: MappingProxyType({}), hash=False)
     probes: ProbeLog | None = field(default=None, compare=False, repr=False)
 
+    @property
+    def has_python(self) -> bool:
+        return any(rel.endswith(".py") for rel in self.files)
+
     def on_disk(self, path: str) -> bool:
         """Something is at ``path`` in the work tree, whether git lists it or not. Raises ``OSError`` or ``ValueError``
         as ``Path.exists`` does."""
@@ -433,6 +437,14 @@ def one_listing() -> Generator[None]:
             yield
     finally:
         _one_listing.reset(token)
+
+
+def has_python(repo_root: Path) -> bool | None:
+    """Whether the checkout has a git-visible ``.py`` file; None when it cannot be listed."""
+    try:
+        return list_repo_files(repo_root).has_python
+    except RepoFilesError:
+        return None
 
 
 def list_repo_files(repo_root: Path) -> RepoFiles:

@@ -71,7 +71,7 @@ from stack_intel.doc_regions import (
 )
 from stack_intel.doc_rules import is_markdown, matches_any
 from stack_intel.file_reads import RefusedFile, read_regular_file
-from stack_intel.repo_files import RepoFiles, RepoFilesError, list_repo_files
+from stack_intel.repo_files import RepoFiles, RepoFilesError, has_python, list_repo_files
 from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
@@ -471,15 +471,15 @@ def _normalize_docs(root: Path, docs: list[str]) -> list[str]:
     return out
 
 
-def _budget_warnings(config: Config) -> list[str]:
-    cards = agent_card.generated(config).files
+def _budget_warnings(config: Config, python: bool | None) -> list[str]:
+    cards = agent_card.generated(config, python=python).files
     out: list[str] = []
     for rel, text in cards:
         limit = agent_card.CARD_BUDGETS[rel]
         size = len(json.loads(text)["hookSpecificOutput"]["additionalContext"]) if rel.endswith(".json") else len(text)
         if size > limit:
             out.append(f"{rel} is {size} characters, over its {limit} budget; shorten [agents] launcher")
-    block = agent_card.render_routing(config)
+    block = agent_card.render_routing(config, python=python)
     if len(block) > agent_card.ROUTING_MAX_CHARS or agent_card.content_lines(block) > agent_card.ROUTING_MAX_LINES:
         out.append(
             f"the agents region is {len(block)} characters, over its {agent_card.ROUTING_MAX_CHARS} budget; shorten [agents] launcher"
@@ -499,7 +499,8 @@ def sync(
     strict: bool = False,
 ) -> int:
     """``config_path``: the config file the doc report reads, for the regions that need analysis (default: the repository's)."""
-    generated = agent_card.generated(config)
+    python = has_python(root)
+    generated = agent_card.generated(config, python=python)
     try:
         planned = _plans(root, config, generated, _normalize_docs(root, docs), err, config_path, check=check)
     except RepoFilesError as exc:
@@ -533,7 +534,7 @@ def sync(
         print(printable(f"{gap.rel}:{gap.line}: {gap.kind} region not generated: {gap.reason}"), file=err)
     if planned.ignored is not None:
         print(planned.ignored, file=err)
-    for warning in _budget_warnings(config):
+    for warning in _budget_warnings(config, python):
         print(f"{PROG}: {warning}", file=err)
     if plans and not docs and not check and not planned.has_agents_region and not refused:
         root_doc = next((rel for rel in ("AGENTS.md", "CLAUDE.md") if (root / rel).is_file()), None)

@@ -6,8 +6,11 @@ Static analysis of a repository's FastAPI backend and TypeScript frontend, and a
 
 ## Which tool answers what
 
+- Which classes implement a Python Protocol, and the near misses: stack-intel `protocol_implementers`.
 - Whether docs and agent files still match the code: `stack-intel doc-check`.
 - What a change touches in docs and agent files: `stack-intel doc-impact`.
+- Definitions, references and callers of a Python name in repository files: stack-intel `symbol_resolve`, `symbol_refs`. Rename impact, types of expressions, errors while editing, every other language and installed packages: LSP.
+- LSP needs the Claude Code code-intelligence plugins for Python; confirm a no-references answer with `rg`.
 - A known identifier or literal: `rg` with a path.
 
 <!-- stack-intel:end agents -->

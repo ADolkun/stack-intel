@@ -190,6 +190,8 @@ class DocRefsConfig:
         agent_files: frozenset[str],
         skill_roots: tuple[str, ...],
     ) -> DocRefsConfig:
+        from stack_intel.repo_files import has_python  # repo_files imports this module
+
         path = rel_posix(config.path, repo_root)
         backend, frontend = config.backend, config.frontend
         candidates: list[PathRoot] = []
@@ -220,7 +222,7 @@ class DocRefsConfig:
             agent_files=agent_files,
             skill_roots=skill_roots,
             docs_configured=docs is not None and bool(docs.scope),
-            generated=agent_card.generated(config),
+            generated=agent_card.generated(config, python=has_python(repo_root)),
             frontend_pages=None if frontend is None else frontend.pages.kind,
         )
 
