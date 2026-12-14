@@ -2,7 +2,7 @@
 
 The analyzed repository carries `.stack-intel/config.toml`, which [`init`](getting-started.md#1-run-init) writes from what it proves about the repository. `init` keeps an existing config as it is but for `[agents]`: it adds that table when there is none, and moves the `launcher` of one it wrote on an upgrade. This page is the reference for every key, to fill in what `init` left out or to write the file by hand. Every path in it is relative to the repository root, uses forward slashes and has no `..`. Unknown keys, unknown `kind`s and missing required keys are errors that name the key and the file. The file is read again on every call and is part of every cache's fingerprint, so a config edit needs no restart.
 
-`[backend]`, `[frontend]`, `[docs]` and `[agents]` are each optional, but the config must have at least one of them (`[symbols]` alone does nothing): otherwise `config-check` fails with `the config configures nothing: add at least one of [backend], [frontend], [docs] or [agents]`. The full example:
+`[backend]`, `[frontend]`, `[docs]`, `[agents]` and `[[registries]]` are each optional, but the config must have at least one of them (`[symbols]` alone does nothing): otherwise `config-check` fails with `the config configures nothing: add at least one of [backend], [frontend], [docs], [agents] or [[registries]]`. The full example:
 
 ```toml
 [backend]
@@ -70,6 +70,16 @@ reason = "Served by another service."
 skill_dirs = ["skills"]
 strict = true
 instruction_map = { file = "AGENTS.md", heading = "Scoped instruction map" }
+
+[[registries]]
+name = "plugin"                        # letters, digits, '-', '_' and '.'; unique
+constructor = "PluginSpec"             # the values of name= passed to PluginSpec(...)
+key = "name"
+
+[[registries]]
+name = "exporter"
+protocol = "Exporter"                  # the format of each class implementing the Protocol Exporter
+key = "format"
 ```
 
 ## Partial configs
@@ -268,3 +278,18 @@ Optional. The agent instruction files at their conventional locations are checke
 | `instruction_map` | `file` and `heading`: a section whose ``- `label`: `glob`, …`` lines must equal the `.claude/rules` files' stems and their `paths` exactly. |
 
 `rules_dir` and `skills_dir` were removed in 0.3; `config-check` says what replaces them.
+
+## `[[registries]]`
+
+Nothing reads these entries yet: `config-check` checks only their syntax, and resolution and the `registry_lookup` tool arrive in a later release. Until then an entry has no effect, and `config-check` does not yet check that a target names a class.
+
+A registry is a set of named entries the code builds by convention rather than through a framework: each call to a constructor that passes a key (`PluginSpec(name="search", …)`), or each class that implements a Protocol and holds a key value (`format = "csv"`). Each `[[registries]]` entry names one; Python files anywhere in the repository are its scope, with or without `[backend]`.
+
+| Key | Meaning |
+| --- | --- |
+| `name` | Required. The registry's name: letters, digits, `-`, `_` and `.`, unique among the entries regardless of letter case. |
+| `constructor` | The class whose calls are the entries; the key is an argument of the call, by keyword or by position. |
+| `protocol` | The Protocol whose implementers are the entries; the key is a member of each class. |
+| `key` | Required. The argument or member that holds an entry's key; a Python identifier that is not a keyword, in NFKC form (as Python reads identifiers). |
+
+Exactly one of `constructor` and `protocol` is set. Either is a class name, the class's qualname matched anywhere in the repository (`PluginSpec`, or `Outer.Inner` for a nested class), or `module:Qualname` (`pkg.plugins:PluginSpec`), which names the module too, for a name that two classes share. A dotted name without `:` is a qualname, never a module path: to name the module, write `module:Qualname`. No segment may be a Python keyword. `config-check` reports a missing `name` or `key`, both or neither of `constructor` and `protocol`, a `name` already used (in any letter case), a `key` that is not an identifier or not in NFKC form, a target of any other form and an unknown key, each naming the key and the entry (`[[registries]] #2`). An edit to the entries alone keeps the symbol index that `symbol_resolve` and the docs check read.

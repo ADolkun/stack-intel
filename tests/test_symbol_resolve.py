@@ -1579,7 +1579,7 @@ def test_a_module_s_imports_are_collected_in_linear_time() -> None:
     import scaling_check
 
     scaling_check.assert_scales_linearly(
-        lambda n: ast.parse("X = 1\n" * n + "import os\n"), symbol_resolve._module_imports, 40_000
+        lambda n: ast.parse("X = 1\n" * n + "import os\n"), py_index.module_imports, 40_000
     )
 
 

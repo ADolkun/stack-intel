@@ -772,7 +772,10 @@ def test_agents_skill_dirs_reject_the_repository_root(root: str) -> None:
 
 # ── Partial configs ──────────────────────────────────────────────────────
 
-NOTHING = "cfg.toml: the config configures nothing: add at least one of [backend], [frontend], [docs] or [agents]"
+NOTHING = (
+    "cfg.toml: the config configures nothing: add at least one of [backend], [frontend], [docs], [agents] "
+    "or [[registries]]"
+)
 
 
 @pytest.mark.parametrize(
@@ -981,5 +984,5 @@ def test_config_check_refuses_a_config_that_configures_nothing(
     assert cli.main(["config-check", "--repo-root", str(tmp_path), "--config", str(empty)]) == 1
     assert capsys.readouterr().err == (
         f"stack-intel: {empty}: the config configures nothing: add at least one of [backend], [frontend], "
-        "[docs] or [agents]\n"
+        "[docs], [agents] or [[registries]]\n"
     )
