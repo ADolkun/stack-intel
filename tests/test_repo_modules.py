@@ -78,11 +78,29 @@ def test_constant_resolves_across_import_roots(tmp_path: Path, routes: str, expr
         'import billing.consts\nbilling.consts.PREFIX = "/other"\n',
         'from billing import consts\nconsts.PREFIX = "/other"\n',
         'import billing.consts as c\n\ndef setup():\n    setattr(c, "PREFIX", "/other")\n',
+        'import billing.consts\nvars(billing.consts)["PREFIX"] = "/other"\n',
+        'import sys\nsys.modules["billing.consts"].PREFIX = "/other"\n',
+        'import billing.consts as c\n\ndef reset(m):\n    m.PREFIX = "/other"\n\nreset(c)\n',
+        'from billing import facade\nfacade.c.PREFIX = "/other"\n',
+        'import billing\n\ndef reset(pkg):\n    pkg.consts.PREFIX = "/other"\n\nreset(billing)\n',
     ],
-    ids=["module_attribute", "from_import", "setattr_in_function"],
+    ids=[
+        "module_attribute",
+        "from_import",
+        "setattr_in_function",
+        "vars",
+        "sys_modules",
+        "module_passed_on",
+        "module_reexported_under_another_name",
+        "package_passed_on",
+    ],
 )
 def test_constant_rebound_from_another_module_is_unknown(tmp_path: Path, patch: str) -> None:
-    root = _monorepo(tmp_path, "from billing.consts import PREFIX\n", **{"tools/patch_prefix.py": patch})
+    root = _monorepo(
+        tmp_path,
+        "from billing.consts import PREFIX\n",
+        **{"tools/patch_prefix.py": patch, f"{BILLING}/facade.py": "from billing import consts as c\n"},
+    )
     found = _string(_modules(root), "api.routes", "PREFIX")
     assert isinstance(found, Unknown)
     assert found.reason == "changed in place by another module"
@@ -94,7 +112,7 @@ def test_module_that_does_not_spell_the_name_is_never_parsed(tmp_path: Path, mon
         tmp_path,
         "from billing.consts import PREFIX\n",
         **{
-            f"{API}/unrelated.py": 'import billing.consts\nbilling.consts.VERSION = "v3"\n',
+            f"{API}/unrelated.py": "import os\nVERSION = os.sep\n",
             "services/web/src/web/__init__.py": "NAME = 'web'\n",
         },
     )
@@ -171,3 +189,62 @@ def test_python_words_include_racy_files(tmp_path: Path) -> None:
     words = found[f"{BILLING}/consts.py"].words
     assert words is not None and "PREFIX" in words.words
     assert found["loose-script.py"].module is None
+
+
+def _mapping(modules: repo_modules.RepoModules, module: str, source: str) -> object:
+    return ValueEvaluator(modules).mapping_items(Located(module, ast.parse(source, mode="eval").body, None))
+
+
+@pytest.mark.parametrize(
+    "use",
+    ['KW["name"] = "x"\n', "register(KW)\n"],
+    ids=["changed", "handed_on"],
+)
+def test_import_through_a_module_name_two_files_share_is_followed(tmp_path: Path, use: str) -> None:
+    root = _repo(
+        tmp_path,
+        {
+            "common/src/common/__init__.py": "",
+            "common/src/common/reg.py": 'KW = {"name": "csv"}\n',
+            "svc1/app/__init__.py": "",
+            "svc1/app/config.py": "from common.reg import KW\n",
+            "svc2/app/__init__.py": "",
+            "svc2/app/config.py": "from common.reg import KW\n",
+            "svc1/app/main.py": "from app.config import KW\n" + use,
+        },
+    )
+    assert isinstance(_mapping(_modules(root), "common.reg", "KW"), Unknown)
+
+
+def test_container_changed_through_a_star_reexport_is_unknown(tmp_path: Path) -> None:
+    root = _repo(
+        tmp_path,
+        {
+            "src/billing/__init__.py": "from .consts import *\n",
+            "src/billing/consts.py": 'KW = {"name": "csv"}\n',
+            "tools/patch.py": 'from billing import KW\nKW["name"] = "x"\n',
+        },
+    )
+    assert isinstance(_mapping(_modules(root), "billing.consts", "KW"), Unknown)
+
+
+def test_change_through_a_namespace_package_name_is_seen(tmp_path: Path) -> None:
+    root = _repo(
+        tmp_path,
+        {
+            "src/acme/billing/__init__.py": "",
+            "src/acme/billing/consts.py": 'PREFIX = "/billing"\n',
+            "tools/patch.py": 'import acme.billing.consts as c\nc.PREFIX = "/other"\n',
+        },
+    )
+    modules = _modules(root)
+    assert modules.source("billing.consts") is not None
+    found = _string(modules, "billing.consts", "PREFIX")
+    assert isinstance(found, Unknown) and found.reason == "changed in place by another module"
+
+
+@pytest.mark.parametrize("broken", ["def broken(:\n", "x" * 10 + "\0"], ids=["syntax", "null_byte"])
+def test_a_file_that_does_not_parse_may_rebind_anything(tmp_path: Path, broken: str) -> None:
+    root = _monorepo(tmp_path, "from billing.consts import PREFIX\n", **{"tools/broken.py": broken})
+    found = _string(_modules(root), "api.routes", "PREFIX")
+    assert isinstance(found, Unknown) and found.reason == "changed in place by another module"

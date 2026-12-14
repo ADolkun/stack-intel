@@ -8,12 +8,27 @@ whole repository resolves an import from one root into another, which a
 the analysis does not read, with that as the reason.
 
 Modules are parsed on first use and kept by file stamp, and for a stamp inside
-git's racy window by the digest of the bytes parsed. ``changed_elsewhere`` and
-``escaped_elsewhere`` read only the files whose code words (``SymbolIndex``
-keeps them per file) spell the name, since a module that changes, rebinds or
-aliases ``m.NAME`` spells ``NAME``, and one that hands on the module ``m``
-itself spells a part of its name. They see what ``PySources`` sees, and miss
-what it misses (``setattr(m, name, v)`` with a computed name).
+git's racy window by the digest of the bytes parsed.
+
+``changed_elsewhere(m, NAME)`` is True, so the value is ``Unknown``, when:
+
+- a Python file of the repository cannot be read or does not parse (it may
+  rebind anything);
+- another file changes ``NAME`` in place or rebinds it through an import of it:
+  ``m.NAME = v``, ``m.NAME.append(...)``, ``NAME[k] = v``, ``setattr(m, "NAME", v)``,
+  also through an ``__init__`` re-export, a star import, a module re-exported
+  under another name (``from .impl import consts as c``, then ``pkg.c.NAME = v``),
+  a module name two files share, or a namespace package's full dotted name
+  (``acme.billing.consts`` for the module the index names ``billing.consts``);
+- another file reaches the module object other than by reading its attributes:
+  hands it or a package above it on (``f(m)``, ``vars(m)``), or looks modules up
+  by name (``sys.modules``, ``importlib.import_module``, ``__import__``).
+
+Only files whose code words (``SymbolIndex`` keeps them per file) spell
+``NAME``, an alias of it or a part of the module's dotted name are parsed for
+this, since each of those uses spells one. A computed attribute name
+(``setattr(m, attr, v)``) and a module reached through an unspelled name are
+not seen.
 """
 
 from __future__ import annotations
@@ -32,17 +47,17 @@ from stack_intel.code_words import CodeWords, oversized
 from stack_intel.problems import Problem, diagnostic
 from stack_intel.py_sources import (
     ModuleScope,
-    changes_target,
-    import_aliases,
+    import_bases,
     module_text,
     resolve_relative,
-    uses_any,
 )
 
 if TYPE_CHECKING:
     from stack_intel.symbol_resolve import SymbolIndex
 
 STAGE = "load repository modules"
+# Words of code that reaches a module by its name as a string.
+_MODULE_LOOKUPS = frozenset({"import_module", "__import__"})
 
 
 @dataclass(frozen=True)
@@ -86,6 +101,7 @@ class RepoModules:
         self._scopes: dict[str, tuple[PyModule, ModuleScope]] = {}
         self._changed_elsewhere: dict[tuple[str, str], bool] = {}
         self._escaped_elsewhere: dict[tuple[str, str], bool] = {}
+        self._unreadable = False
         self.problems: list[Problem] = []
 
     def load(self) -> RepoModules:
@@ -102,6 +118,7 @@ class RepoModules:
             parts = name.split(".")
             known.update(".".join(parts[:k]) for k in range(1, len(parts) + 1))
         self._known = frozenset(known)
+        self._unreadable = any(file.words is None for files in by_name.values() for file in files)
         self._tops = frozenset(name.partition(".")[0] for name in by_name)
         keys = {file.key for files in by_name.values() for file in files}
         self._parsed = {key: parsed for key, parsed in self._parsed.items() if key in keys}
@@ -170,6 +187,7 @@ class RepoModules:
 
     def _fail(self, key: str, rel: str, problem: Problem | None) -> None:
         self._parsed.pop(key, None)
+        self._unreadable = True
         self._unread[key] = f"{rel} cannot be read or does not parse"
         if problem is not None:
             self.problems.append(problem)
@@ -182,15 +200,10 @@ class RepoModules:
         self._scopes[file.key] = (module, scope)
         return scope
 
-    def _spelling(self, words: AbstractSet[str], *, shared: bool) -> Iterator[tuple[_File, ModuleScope]]:
-        """The files that parse and whose code words hold one of ``words``, with their scopes; with
-        ``shared``, also those of a module name two files share."""
-        files = (
-            [*self._files.values(), *(f for group in self._shared.values() for f in group)]
-            if shared
-            else self._files.values()
-        )
-        for file in files:
+    def _spelling(self, words: AbstractSet[str]) -> Iterator[tuple[_File, ModuleScope]]:
+        """The files that parse and whose code words hold one of ``words``, with their scopes, those of a
+        module name two files share included."""
+        for file in (*self._files.values(), *(f for group in self._shared.values() for f in group)):
             if file.words is None or file.words.words.isdisjoint(words):
                 continue
             module = self._read(file)
@@ -238,25 +251,28 @@ class RepoModules:
         return self._scope(file, module)
 
     def changed_elsewhere(self, module: str, name: str) -> bool:
-        """Whether another module changes ``module.name`` in place or rebinds it, through
-        ``from module import name`` or ``import module`` (``name.append(...)``,
-        ``module.name[k] = v``, ``module.name = v``, ...)."""
+        """Whether another module may change ``module.name`` in place or rebind it (see the module docstring)."""
         key = (module, name)
         cached = self._changed_elsewhere.get(key)
-        if cached is not None:
-            return cached
+        if cached is None:
+            cached = self._unreadable or self._changed_by_other(module, name)
+            self._changed_elsewhere[key] = cached
+        return cached
+
+    def _changed_by_other(self, module: str, name: str) -> bool:
         own = self._files.get(module)
-        names = (
+        locals_ = (
             self.scope(module).mutations().aliases.get(name, (name,)) if self.module(module) is not None else (name,)
         )
-        found = any(
-            changes_target(scope, f"{module}.{alias}")
-            for alias in names
-            for file, scope in self._spelling({alias}, shared=True)
+        pairs = {pair for local in locals_ for pair in self._aliases(module, local)}
+        objects = self._object_aliases(module)
+        targets = {f"{m}.{n}" for m, n in pairs} | {f"{o}.{local}" for o in objects for local in locals_}
+        words = {n for _, n in pairs} | {part for o in objects for part in o.split(".")}
+        return any(
+            self._changes(scope, targets) or self._hands_on(file, scope, objects)
+            for file, scope in self._spelling(words)
             if file is not own
         )
-        self._changed_elsewhere[key] = found
-        return found
 
     def escaped_elsewhere(self, module: str, name: str) -> bool:
         """Whether another module uses ``module.name`` anywhere but where its
@@ -265,15 +281,89 @@ class RepoModules:
         key = (module, name)
         cached = self._escaped_elsewhere.get(key)
         if cached is None:
-            aliases = import_aliases(module, name, self.scope, self._importers)
+            aliases = self._aliases(module, name)
             targets = {f"{m}.{n}" for m, n in aliases}
             words = {n for _, n in aliases} | {part for m, _ in aliases for part in m.split(".")}
-            cached = any(uses_any(scope, targets) for _, scope in self._spelling(words, shared=True))
+            cached = any(self._uses(scope, targets) for _, scope in self._spelling(words))
             self._escaped_elsewhere[key] = cached
         return cached
 
-    def _importers(self, name: str) -> Iterator[str]:
-        return (file.name for file, _ in self._spelling({name}, shared=False))
+    def _aliases(self, module: str, name: str) -> set[tuple[str, str]]:
+        """``(module, name)`` and every ``(importing module, local name)`` bound to it by a from-import or a
+        star import, directly or through others, in any file, those of a shared module name included."""
+        found = {(module, name)}
+        todo = [(module, name)]
+        while todo:
+            source, imported = todo.pop()
+            for file, scope in self._spelling({imported, source.rpartition(".")[2]}):
+                more = [
+                    local
+                    for local, bindings in scope.bindings.items()
+                    if any(
+                        b.kind == "from_import" and b.imported_from == source and b.imported_name == imported
+                        for b in bindings
+                    )
+                ]
+                if imported not in scope.bindings and any(s.imported_from == source for s in scope.star_imports):
+                    more.append(imported)
+                for local in more:
+                    if (file.name, local) not in found:
+                        found.add((file.name, local))
+                        todo.append((file.name, local))
+        return found
+
+    def _object_aliases(self, module: str) -> set[str]:
+        """``module`` and every dotted name a from-import binds the module object to (``from .impl import
+        consts as c`` in ``pkg`` gives ``pkg.c``)."""
+        parent, _, last = module.rpartition(".")
+        if not parent:
+            return {module}
+        return {module} | {f"{m}.{n}" for m, n in self._aliases(parent, last)}
+
+    def _readings(self, dotted: str) -> Iterator[str]:
+        """``dotted``, and each tail of it that starts at a top-level module of the repository after
+        leading parts that are none: ``acme.billing.consts`` is also ``billing.consts`` when ``acme/``
+        has no ``__init__.py``, as the index names modules from the first such directory down."""
+        yield dotted
+        parts = dotted.split(".")
+        for k in range(1, len(parts)):
+            if ".".join(parts[:k]) not in self._known and parts[k] in self._tops:
+                yield ".".join(parts[k:])
+
+    def _bases(self, scope: ModuleScope, root: str, attrs: tuple[str, ...]) -> Iterator[str]:
+        for base in import_bases(scope, root):
+            yield from self._readings(".".join((base, *attrs)))
+
+    def _changes(self, scope: ModuleScope, targets: AbstractSet[str]) -> bool:
+        return any(
+            dotted == t or dotted.startswith(t + ".")
+            for root, attrs in scope.mutation_receivers()
+            for dotted in self._bases(scope, root, attrs)
+            for t in targets
+        )
+
+    def _uses(self, scope: ModuleScope, targets: AbstractSet[str]) -> bool:
+        return any(
+            dotted == t or dotted.startswith(t + ".") or t.startswith(dotted + ".")
+            for root, attrs in scope.escapes().refs
+            for dotted in self._bases(scope, root, attrs)
+            for t in targets
+        )
+
+    def _hands_on(self, file: _File, scope: ModuleScope, objects: AbstractSet[str]) -> bool:
+        """Whether the file reaches a module in ``objects`` other than by reading its attributes: hands
+        it (or a package above it) on, or looks modules up by name and spells a part of one's name."""
+        words = file.words
+        assert words is not None
+        looks_up = words.has_dotted("sys.modules") or not words.words.isdisjoint(_MODULE_LOOKUPS)
+        if looks_up and any(not words.words.isdisjoint(o.split(".")) for o in objects):
+            return True
+        return any(
+            dotted == o or o.startswith(dotted + ".")
+            for root, attrs in scope.escapes().refs
+            for dotted in self._bases(scope, root, attrs)
+            for o in objects
+        )
 
     def text(self, module: str, node: ast.AST, limit: int = 200) -> str:
         return module_text(self.module(module), node, limit)
