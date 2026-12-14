@@ -99,10 +99,12 @@ def test_client_defaults_by_kind() -> None:
     text = MINIMAL_CONFIG + (
         '\n[[frontend.clients]]\nkind = "global"\nname = "fetch"\n'
         '\n[[frontend.clients]]\nkind = "instance"\nmodule = "frontend/api.ts"\nexport = "api"\n'
+        '\n[[frontend.clients]]\nkind = "call"\nmodule = "frontend/api.ts"\nexport = "apiFetch"\nbase_path = "/api"\n'
     )
-    fetch, instance = parse(text).require_frontend().clients
+    fetch, instance, call = parse(text).require_frontend().clients
     assert (fetch.url_arg, fetch.init_arg, fetch.same_origin_only, fetch.default_method) == (0, 1, False, "GET")
     assert instance.base_path == "" and instance.default_method == "GET"
+    assert (call.url_arg, call.init_arg, call.base_path) == (0, 1, "/api")
 
 
 def test_unknown_keys_name_the_key_and_the_file() -> None:
@@ -236,6 +238,11 @@ def test_missing_required_keys_are_named() -> None:
         (
             MINIMAL_CONFIG
             + '\n[[frontend.clients]]\nkind = "instance"\nmodule = "m.ts"\nexport = "a"\nbase_path = "api"\n',
+            "'base_path' in [[frontend.clients]] #1 must start with '/'",
+        ),
+        (
+            MINIMAL_CONFIG
+            + '\n[[frontend.clients]]\nkind = "call"\nmodule = "m.ts"\nexport = "a"\nbase_path = "api"\n',
             "'base_path' in [[frontend.clients]] #1 must start with '/'",
         ),
         (
