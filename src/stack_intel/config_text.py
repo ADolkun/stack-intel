@@ -8,7 +8,7 @@ and nothing else.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 
 from stack_intel.config import (
     CAPTURE_FILE,
@@ -187,6 +187,11 @@ def _registry(registry: RegistryConfig) -> Iterator[str]:
     yield _line("name", registry.name)
     yield _line(registry.kind, registry.target)
     yield _line("key", registry.key)
+
+
+def render_clients(clients: Sequence[ClientSpec]) -> str:
+    """The ``[[frontend.clients]]`` entries alone, as they go under a ``[frontend]``."""
+    return "\n".join("\n".join(_client(client)) + "\n" for client in clients)
 
 
 def render(config: Config) -> str:

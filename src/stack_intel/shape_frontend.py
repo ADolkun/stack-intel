@@ -1,4 +1,4 @@
-"""``[frontend]`` detection, and the ``[[frontend.clients]]`` ``init`` can prove against the proven backend.
+"""``[frontend]`` detection, and the ``[[frontend.clients]]`` ``init`` can prove against the backend.
 
 The frontend is the one directory with a ``package.json`` and a ``tsconfig.json`` that owns TypeScript source
 (files under a deeper such directory are that one's; ``*.d.ts`` and ``*.config.ts`` are tooling, not source),
@@ -9,7 +9,8 @@ lockfile is the one in the nearest directory at or above it that has any (above 
 holds it), and the one ``packageManager`` names when it names one. Next.js ``app/`` pages (``next`` in
 ``dependencies``) and a ``public/`` directory a framework serves go into ``[frontend.pages]``.
 
-Clients are proposed only beside a proven ``[backend]``, with a JavaScript runtime to confirm them. From the
+Clients are proposed only beside a proven ``[backend]`` and ``[frontend]``, or the ones an existing config
+has (an existing ``[frontend]`` with clients gets none), with a JavaScript runtime to confirm them. From the
 source text: the global ``fetch``, bare ``axios`` and each top-level ``axios.create`` instance whose ``baseURL``
 is a path literal or absent. Any request a config cannot express (another library or browser API, an instance
 whose ``baseURL`` is computed or set elsewhere, a generated client, Svelte, Vue or Astro components the route
@@ -39,10 +40,11 @@ from stack_intel import code_paths, provision, queries, route_map, ts_bridge
 from stack_intel.agent_json import strip_jsonc
 from stack_intel.app_runs import NOT_RUN_DIRS
 from stack_intel.backend_model import BackendModel
-from stack_intel.config import BackendConfig, ClientSpec, Config, FrontendConfig, PagesConfig
+from stack_intel.config import CONFIG_REL, BackendConfig, ClientSpec, Config, FrontendConfig, PagesConfig
 from stack_intel.doc_rules import next_app_dir
 from stack_intel.file_reads import read_regular_file
 from stack_intel.package_manifest import Workspaces, package_manager_field, workspaces_from_bytes
+from stack_intel.repo_files import RepoFilesError
 from stack_intel.result_types import MatchRow
 
 if TYPE_CHECKING:
@@ -698,6 +700,19 @@ def _scan(
     return scan
 
 
+def _no_app(model: BackendModel, backend: BackendConfig) -> str | None:
+    """Why the model shows no FastAPI app with routes to match calls against, as ``shape_backend`` proves a
+    backend it detects; a hand-written ``[backend]`` has had no such proof."""
+    if (unresolved := next((p for p in model.diagnostics if p.kind == "unresolved_app"), None)) is not None:
+        return unresolved.message
+    app = next((node for node in model.routers if node.id == model.app_id), None)
+    if app is None or app.kind != "FastAPI":
+        return f"{backend.app} is not a FastAPI app"
+    if not model.routes:
+        return "the analysis finds no route in it"
+    return None
+
+
 def _clients_row(
     survey: Survey, frontend: FrontendConfig, backend: BackendConfig, toolchain: ts_bridge.Toolchain
 ) -> Row[tuple[ClientSpec, ...]]:
@@ -723,9 +738,19 @@ def _clients_row(
     if not toolchain.available:
         problem = ts_bridge.incomplete_toolchain_problem(toolchain)
         return left_out(f"no JavaScript runtime and TypeScript to confirm the calls: {problem.message}")
-    model = route_map.build_backend_model(survey.root, backend)
-    if not isinstance(model, BackendModel):
+    if backend.source == "capture":
         return left_out("the backend's routes come from a capture, which init does not run")
+    display = survey.existing.display if survey.existing is not None else CONFIG_REL
+    try:
+        model = route_map.build_backend_model(survey.root, backend)
+    except (RepoFilesError, OSError) as exc:
+        return left_out(
+            f'[backend] app = "{backend.app}" in {display} did not build ({type(exc).__name__}: {exc}); '
+            "run stack-intel dump routes for the full error"
+        )
+    assert isinstance(model, BackendModel)
+    if (why_not := _no_app(model, backend)) is not None:
+        return left_out(f'[backend] app = "{backend.app}" in {display}: {why_not}')
     scan = _scan(survey, frontend, specs, toolchain)
     if isinstance(scan, str):
         return left_out(scan)
@@ -802,33 +827,42 @@ def _clients_row(
 
 
 def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:
-    """``[frontend]``, and with it and ``[backend]`` proven, the ``[[frontend.clients]]`` whose calls match the
-    backend's routes."""
+    """``[frontend]``, and the ``[[frontend.clients]]`` whose calls match the backend's routes: against the
+    existing config's ``[backend]`` and ``[frontend]`` where it has them, else the ones proven here. An existing
+    ``[frontend]`` that has clients gets none."""
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 
-    row, frontend = _frontend_finding(survey)
+    row, detected = _frontend_finding(survey)
+    existing = survey.existing
+    frontend = existing.frontend if existing is not None and existing.frontend is not None else detected
     if frontend is None:
         yield row
         return
     toolchain = provision.find_toolchain(survey.root)
-    notes = row.notes
-    if not toolchain.available:
-        problem = ts_bridge.incomplete_toolchain_problem(toolchain)
-        notes = (*notes, f"no JavaScript runtime and TypeScript yet: {problem.message}")
-    yield replace(row, detail=_detail(frontend, toolchain), notes=notes)
+    if detected is None:
+        yield row
+    else:
+        notes = row.notes
+        if not toolchain.available:
+            problem = ts_bridge.incomplete_toolchain_problem(toolchain)
+            notes = (*notes, f"no JavaScript runtime and TypeScript yet: {problem.message}")
+        yield replace(row, detail=_detail(detected, toolchain), notes=notes)
+    if frontend.clients:
+        return
+    if existing is not None and existing.backend is not None:
+        yield _clients_row(survey, frontend, existing.backend, toolchain)
+        return
     backend = next((r for r in survey.rows if r.label == "backend"), None)
     if backend is None or isinstance(backend.finding, Absent):
         return
     if isinstance(backend.finding, Proven):
-        clients = _clients_row(survey, frontend, backend.finding.value, toolchain)
-    else:
-        found = _found_clients(survey, frontend)
-        if not found:
-            return
+        yield _clients_row(survey, frontend, backend.finding.value, toolchain)
+        return
+    found = _found_clients(survey, frontend)
+    if found:
         reason = "[backend] is left out, and a client is written only beside a proven one"
         notes = tuple(f"candidate: {client.text()}" for client in found)
-        clients = Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, notes=notes)
-    yield clients
+        yield Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, notes=notes)
 
 
 __all__ = ["CLIENTS_LABEL", "LABEL", "detect_frontend"]
