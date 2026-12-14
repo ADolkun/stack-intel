@@ -19,8 +19,9 @@ candidates and the reason:
   submodule;
 - every non-test route, include and mount registration is on something it serves, or on an ``APIRouter``
   an include the analysis could not resolve may serve;
-- a run reference (``app_runs``) names exactly its module and app from its import root, and every other
-  server command, ``uvicorn.run`` or unparsable run source is shown to run it too;
+- a run reference (``app_runs``) names exactly its module and app from its import root, or from the ``src``
+  of a project the environment it runs in installs, and every other server command, ``uvicorn.run`` or
+  unparsable run source is shown to run it too;
 - no route the docs in scope name fails under it (``route not found``, ``route method differs``, ``route not
   specific``, ``route not mounted``). Docs whose route mentions all pass without failing (``prefix``,
   ``framework``, ``frontend``, ``skipped``, ``not_checked``) count as docs that name no route, which no
@@ -55,10 +56,11 @@ from stack_intel.backend_model import (
 )
 from stack_intel.config import BackendConfig, Config, ConfigFile
 from stack_intel.file_reads import read_regular_file
+from stack_intel.installed_project import importable_elsewhere
 from stack_intel.problems import declared_python_version
 from stack_intel.py_sources import NAMESPACE_REASON, resolve_relative
 from stack_intel.router_graph import build_backend_model
-from stack_intel.toolchain_pins import PinError, lock_packages, locked_versions, normalized_name
+from stack_intel.toolchain_pins import PinError, locked_versions, normalized_name
 
 if TYPE_CHECKING:
     from stack_intel.repo_shape import Row, Survey
@@ -76,8 +78,6 @@ _CAPTURE_HINT = (
 )
 _NAMESPACE_INCLUDE = re.compile(r"([\w.]+): " + re.escape(NAMESPACE_REASON))
 _CALL = re.compile(rb"\bFastAPI\s*\(")
-_STDLIB_NAMES = frozenset(map(normalized_name, (*sys.stdlib_module_names, *sys.builtin_module_names)))
-_OWN_SOURCES = frozenset({"editable", "virtual"})
 _ABOVE_PACKAGE = "relative import above the package"
 # An app here is an example, a script or a tool, not the repository's backend.
 _AUXILIARY_DIRS = NOT_RUN_DIRS | {"scripts", "script", "tools", "tool"}
@@ -633,30 +633,12 @@ def _module_name(rel: str, root: str) -> str:
     return under.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
 
 
-def _installed(files: _Files, directory: str) -> frozenset[str]:
-    """The top-level names an import may get from elsewhere than the repository: the standard library and
-    the packages the nearest ``uv.lock`` installs from an index (its own projects are the repository's)."""
-    names = set(_STDLIB_NAMES)
-    for rel in _nearest(files, directory, "uv.lock"):
-        try:
-            packages = lock_packages(read_regular_file(files.root / rel, files.root), rel)
-        except OSError, PinError:
-            continue
-        names.update(
-            name
-            for name, entries in packages.items()
-            if not any(isinstance(e.get("source"), dict) and e["source"].keys() & _OWN_SOURCES for e in entries)
-        )
-        break
-    return frozenset(names)
-
-
 def _layouts(files: _Files, rel: str) -> tuple[list[tuple[str, str | None]], str | None]:
     """The ``(root, package)`` readings for an app in ``rel``, or none and why (section 5, step 2). An import
     of a name the standard library or the lock also provides says nothing about the import root."""
     directory = _parent(rel)
     top = directory.split("/")[0] if directory else ""
-    installed = _installed(files, directory)
+    installed = importable_elsewhere(files.root, files.all, directory)
     names: set[str] = set()
     for other in files.python:
         if not top or other.startswith(f"{top}/"):
@@ -859,10 +841,11 @@ def _root_dir(config: BackendConfig) -> str:
 
 
 def _runs(ref: RunRef, reading: _Reading, refs: Sequence[RunRef]) -> bool:
-    """Whether ``ref`` names exactly this reading's module and app, resolved where it runs."""
+    """Whether ``ref`` names exactly this reading's module and app, resolved where it runs: from its
+    directory, or from the ``src`` of a project its environment installs."""
     root = _root_dir(reading.config)
     module, _, attribute = reading.config.app.partition(":")
-    if not ref.evidence or ref.attribute != attribute or ref.anchor is None:
+    if not ref.evidence or ref.attribute != attribute or (ref.anchor is None and ref.installed is None):
         return False
     if ref.kind == "fastapi-default":
         return any(
@@ -875,8 +858,8 @@ def _runs(ref: RunRef, reading: _Reading, refs: Sequence[RunRef]) -> bool:
     if ref.kind == "code":
         return not root or ref.file.startswith(f"{root}/")
     if ref.kind in ("project", "script"):
-        return root in (ref.anchor, posixpath.join(ref.anchor, "src") if ref.anchor else "src")
-    return ref.kind == "command" and ref.anchor == root and _at_or_above(_parent(ref.file), root)
+        return root in (ref.anchor, ref.installed)
+    return ref.kind == "command" and root in (ref.anchor, ref.installed) and _at_or_above(_parent(ref.file), root)
 
 
 def _only_file(files: _Files, ref: RunRef) -> str | None:
@@ -1011,11 +994,21 @@ def _unproven(
         return f"{reading.file} is {where}, which init does not take for the repository's backend"
     if stray:
         return "a route, include or mount registered on something this app does not serve"
+    module = reading.config.app.partition(":")[0]
     if not any(_runs(ref, reading, refs) for ref in refs):
+        through = next(
+            (
+                f"; {ref.where} runs it, but not from {reading.config.root}: {ref.not_installed}"
+                for ref in refs
+                if ref.evidence and (ref.spec, ref.attribute) == (module, attribute) and ref.not_installed
+            ),
+            "",
+        )
         return (
             f"nothing runs {reading.config.app} from {reading.config.root} by name (a uvicorn, gunicorn or "
             "fastapi run command in a Dockerfile, Procfile, compose file, Makefile, justfile or package.json, "
-            "uvicorn.run in its code, or a pyproject.toml entry or poe, pdm or hatch task)"
+            "uvicorn.run in its code, or a pyproject.toml entry or poe, pdm or hatch task, from the root or "
+            f"through the installed project whose src/ it is){through}"
         )
     # A server command or uvicorn.run that does not demonstrably run this app may run another one, seen or
     # not (a subclass of FastAPI, a library-built app, a Starlette app wrapping this one).
@@ -1029,6 +1022,8 @@ def _unproven(
             elif ref.spec and not ref.path:
                 runs = f"{ref.spec}:{ref.attribute}"
             place = "" if ref.anchor is not None or not ref.spec else " from a directory init cannot tell"
+            if ref.not_installed and ref.spec == module:
+                place += f" (not through an installed project: {ref.not_installed})"
             return f"{ref.where} runs {runs}{place}, which is not shown to be this app"
     model = reading.model
     prefix = _applied_prefix(model) if model is not None else None
