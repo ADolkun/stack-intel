@@ -686,6 +686,33 @@ def test_a_fetch_wrapper_is_written_as_a_call_client_and_fetch_dropped(with_tool
     assert row.notes == ("fetch dropped: the route analysis finds no call of it in tracked files",)
 
 
+def test_a_chain_over_an_injected_fetch_writes_its_outermost_wrapper(with_toolchain: Path) -> None:
+    deps = (
+        "export type Deps = { fetch?: typeof fetch };\n"
+        "export function resolveDeps(deps?: Deps) {\n  return { fetch: deps?.fetch ?? fetch };\n}\n"
+    )
+    api = (
+        'import { resolveDeps, type Deps } from "./deps";\n'
+        "async function apiRequest(url: string, init?: RequestInit, deps?: Deps): Promise<Response> {\n"
+        "  const { fetch: fetchImpl } = resolveDeps(deps);\n  return fetchImpl(url, init);\n}\n"
+        "export async function apiJson(url: string, init: RequestInit = {}, deps?: Deps): Promise<unknown> {\n"
+        "  const res = await apiRequest(url, { ...init }, deps);\n  return res.json();\n}\n"
+        'export const items = () => apiJson("/items");\n'
+        'export const add = () => apiJson("/items", { method: "POST" });\n'
+    )
+    test = 'import { apiJson } from "../api";\nexport const t = () => apiJson("/t", {}, { fetch: async () => new Response() });\n'
+    files = {
+        **BACKEND_FILES,
+        **frontend_files(**{"src/deps.ts": deps, "src/api.ts": api, "src/__tests__/api.test.ts": test}),
+    }
+    row = clients(committed_repo(with_toolchain / "repo", files))
+    assert row.finding == Proven(
+        (ClientSpec(kind="call", module="web/src/api.ts", export="apiJson", url_arg=0, init_arg=1),)
+    )
+    assert row.detail == "apiJson (web/src/api.ts, via apiRequest → fetch): 2 calls, 2 match a route"
+    assert row.notes == ("fetch dropped: the route analysis finds no call of it in tracked files",)
+
+
 def test_a_chain_writes_its_outermost_wrapper(with_toolchain: Path) -> None:
     repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": CHAIN})})
     row = clients(repo)
