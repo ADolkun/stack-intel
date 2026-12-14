@@ -1,8 +1,8 @@
 """Analysis runtime for the MCP server: cache ownership, freshness and failures.
 
 Owns every analysis cache: the backend model, the DI and routes results, the
-frontend routes scan, the per-file TypeScript facts cache, the symbol index and
-the docs check's per-file Markdown and code-word caches. Each cache is keyed by a
+frontend routes scan, the per-file TypeScript facts cache, the symbol index, the
+registries answer and the docs check's per-file Markdown and code-word caches. Each cache is keyed by a
 fingerprint of exactly the files it reads, so results refresh themselves after
 any edit (racy-clean stamps are never trusted). Nothing here formats a response:
 the tools in `server` read results from an `AnalysisRuntime` and hand them to
@@ -102,6 +102,7 @@ STEP_ROUTES_HELPER = "run typescript helper (routes mode)"
 STEP_MATCH_ROUTES = "match routes"
 STEP_SEARCH_ROUTE_STRINGS = "search route strings"
 STEP_RESOLVE_SYMBOL = "resolve symbol"
+STEP_RESOLVE_REGISTRIES = "resolve registries"
 STEP_NAVIGATE = "ask the navigation engine"
 STEP_READ_DOC_CONFIG = "read docs config"
 STEP_INDEX_DOC_SYMBOLS = "index symbols"
@@ -1272,6 +1273,10 @@ class AnalysisRuntime:
         self._facts: Any = None
         self._symbols: Any = None
         self._symbols_layout: SymbolLayout | None = None
+        # The repository's modules for the registries, read through the symbol index they were made for,
+        # and the last registries answer with the config entries and file stamps it was built from.
+        self._repo_modules: Any = None
+        self._registries: tuple[tuple, Any] | None = None
 
         self._model: Any = None
         self._model_key: _Fingerprint | None = None
@@ -1879,6 +1884,30 @@ class AnalysisRuntime:
                 elif frontend_problem is None:
                     self._helper_failures.pop(FACTS_MODE, None)
             return result
+
+    def registry_lookup(self) -> Any:
+        """Every configured registry resolved (`registries.resolve`). Raises `NotConfigured` without
+        ``[[registries]]``. The answer is kept while the registries and every Python file's stamp are
+        unchanged; a stamp inside git's racy window is never trusted."""
+        from stack_intel import registries
+        from stack_intel.repo_modules import RepoModules
+
+        with self._lock:
+            config = self.config("registry_lookup")
+            if not config.registries:
+                raise NotConfigured(("registries",), config.display)
+            index = self._symbol_index(config)
+            with self._step("registry_lookup", STEP_RESOLVE_REGISTRIES), one_listing():
+                if self._repo_modules is None or self._repo_modules.index is not index:
+                    self._repo_modules = RepoModules(index, clock=self._clock)
+                    self._registries = None
+                modules = self._repo_modules.load()
+                key = (config.registries, modules.stamps)
+                if modules.stamps is not None and self._registries is not None and self._registries[0] == key:
+                    return self._registries[1]
+                answer = registries.resolve(index, modules, config.registries)
+                self._registries = (key, answer)
+                return answer
 
     def symbol_refs(
         self, name: str, *, view: nav.View, at: str | None, file_hint: str | None, side: str
@@ -2533,6 +2562,7 @@ class AnalysisRuntime:
             if self._facts is not None:
                 self._facts.clear()
             self._symbols = self._symbols_layout = None
+            self._repo_modules = self._registries = None
             if self._doc_index is not None:
                 self._doc_index.clear()
             self._doc_index = None
