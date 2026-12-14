@@ -6,9 +6,11 @@ required keys are errors that name the key and the config file.
 
 from __future__ import annotations
 
+import keyword
 import posixpath
 import re
 import tomllib
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -35,6 +37,7 @@ RouteSource = Literal["static", "capture"]
 ROUTE_SOURCES: tuple[RouteSource, ...] = ("static", "capture")
 
 _APP_RE = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_]\w*(?:\(\))?")
+_REGISTRY_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 
 
 class ConfigError(ValueError):
@@ -205,6 +208,23 @@ class AgentsConfig:
     given: frozenset[str] = field(default=frozenset(), compare=False)
 
 
+RegistryKind = Literal["constructor", "protocol"]
+REGISTRY_KINDS: tuple[RegistryKind, ...] = ("constructor", "protocol")
+
+
+@dataclass(frozen=True)
+class RegistryConfig:
+    """One ``[[registries]]`` entry: the values of ``key`` passed to the class ``target`` (``constructor``), or
+    held by the classes implementing the Protocol ``target`` (``protocol``). ``target`` is a class qualname
+    matched anywhere in the repository (``PluginSpec``, ``Outer.Inner``), or ``module:Qualname``; a dotted name
+    without ``:`` is never a module path."""
+
+    name: str
+    kind: RegistryKind
+    target: str
+    key: str
+
+
 LOCK_FIX = "set lock in [backend] to the uv.lock the capture interpreter is synced from"
 CLIENTS_FIX = "add a [[frontend.clients]] entry for each client the frontend calls the backend through"
 
@@ -214,12 +234,14 @@ _TABLE_FIXES: Mapping[str, str] = {
     "docs": "add [docs] with scope",
     "backend.capture": "add [backend.capture] with python",
     "frontend.clients": CLIENTS_FIX,
+    "registries": "add a [[registries]] entry with name, constructor or protocol, and key",
 }
+_ARRAY_TABLES = frozenset({"frontend.clients", "registries"})
 
 
 def table_names(tables: tuple[str, ...], conjunction: str = "and") -> str:
     """``[backend]``, or ``[backend] and [[frontend.clients]]``."""
-    return f" {conjunction} ".join(f"[[{t}]]" if t == "frontend.clients" else f"[{t}]" for t in tables)
+    return f" {conjunction} ".join(f"[[{t}]]" if t in _ARRAY_TABLES else f"[{t}]" for t in tables)
 
 
 class NotConfigured(Exception):
@@ -257,12 +279,15 @@ class Config:
     docs: DocsConfig | None
     agents: AgentsConfig | None
     display: str = CONFIG_REL  # how errors name the file
+    registries: tuple[RegistryConfig, ...] = ()
 
     @property
     def tables(self) -> tuple[str, ...]:
-        """The configured tables of ``[backend]``, ``[frontend]``, ``[docs]`` and ``[agents]``."""
+        """The configured tables of ``[backend]``, ``[frontend]``, ``[docs]``, ``[agents]`` and
+        ``[[registries]]``."""
         present = (("backend", self.backend), ("frontend", self.frontend), ("docs", self.docs), ("agents", self.agents))
-        return tuple(name for name, table in present if table is not None)
+        listed = tuple(name for name, table in present if table is not None)
+        return (*listed, "registries") if self.registries else listed
 
     def missing(self, *tables: str) -> tuple[str, ...]:
         """Those of ``tables`` (``backend.capture`` and ``frontend.clients`` included) the config lacks, in
@@ -652,12 +677,62 @@ def _parse_agents(table: _Table) -> AgentsConfig:
     return AgentsConfig(skill_dirs, strict, instruction_map, launcher, tools, given_keys)
 
 
+_REGISTRY_KEYS = ("name", "constructor", "protocol", "key")
+
+
+def _is_identifier(word: str) -> bool:
+    return word.isidentifier() and not keyword.iskeyword(word)
+
+
+def _is_registry_target(target: str) -> bool:
+    parts = target.split(":")
+    return len(parts) <= 2 and all(_is_identifier(word) for part in parts for word in part.split("."))
+
+
+def _parse_registry(table: _Table, seen: dict[str, tuple[str, str]]) -> RegistryConfig:
+    if extra := table.unknown_keys(_REGISTRY_KEYS):
+        raise table.fail(f"unknown key {extra[0]!r} in {table.where} (it takes {', '.join(_REGISTRY_KEYS)})")
+    name = table.text("name")
+    if not _REGISTRY_NAME_RE.fullmatch(name):
+        raise table.fail(f"'name' in {table.where} must be letters, digits, '-', '_' and '.', not {name!r}")
+    if (earlier := seen.get(name.casefold())) is not None:
+        earlier_name, where = earlier
+        same = "is already" if earlier_name == name else f"differs only in case from {earlier_name!r},"
+        raise table.fail(f"'name' in {table.where}: {name!r} {same} the name of {where}")
+    seen[name.casefold()] = (name, table.where)
+    given = [kind for kind in REGISTRY_KINDS if table.has(kind)]
+    if len(given) != 1:
+        state = "both" if given else "neither"
+        raise table.fail(f"{table.where} sets {state} of 'constructor' and 'protocol'; set exactly one")
+    kind = given[0]
+    target = table.text(kind)
+    if not _is_registry_target(target):
+        raise table.fail(
+            f"{kind!r} in {table.where} must be a class name (PluginSpec, Outer.Inner) or module:Qualname "
+            f"(pkg.plugins:PluginSpec), not {target!r}"
+        )
+    key = table.text("key")
+    if not _is_identifier(key):
+        raise table.fail(f"'key' in {table.where} must be a Python identifier, not {key!r}")
+    if (normal := unicodedata.normalize("NFKC", key)) != key:
+        raise table.fail(
+            f"'key' in {table.where} must be NFKC-normal, as Python reads identifiers: write {normal!r}, not {key!r}"
+        )
+    table.done()
+    return RegistryConfig(name, kind, target, key)
+
+
 def _parse_symbols(table: _Table | None) -> SymbolsConfig:
     if table is None:
         return SymbolsConfig()
     symbols = SymbolsConfig(table.strings("primary_prefixes", relative=True))
     table.done()
     return symbols
+
+
+def _parse_registries(top: _Table) -> tuple[RegistryConfig, ...]:
+    seen: dict[str, tuple[str, str]] = {}
+    return tuple(_parse_registry(entry, seen) for entry in top.tables("registries"))
 
 
 def parse_config(text: str, display: str = CONFIG_REL, path: Path | None = None) -> Config:
@@ -677,11 +752,14 @@ def parse_config(text: str, display: str = CONFIG_REL, path: Path | None = None)
         docs=_parse_docs(docs) if (docs := top.table("docs")) is not None else None,
         agents=_parse_agents(agents) if (agents := top.table("agents")) is not None else None,
         display=display,
+        registries=_parse_registries(top),
     )
     top.done()
     if not config.tables:
         raise ConfigError(
-            display, "the config configures nothing: add at least one of [backend], [frontend], [docs] or [agents]"
+            display,
+            "the config configures nothing: add at least one of [backend], [frontend], [docs], [agents] "
+            "or [[registries]]",
         )
     return config
 

@@ -20,6 +20,7 @@ from stack_intel.config import (
     DocsConfig,
     FrontendConfig,
     PagesConfig,
+    RegistryConfig,
     SymbolsConfig,
 )
 
@@ -181,6 +182,13 @@ def _agents(agents: AgentsConfig) -> Iterator[str]:
         yield _line("heading", instruction_map.heading)
 
 
+def _registry(registry: RegistryConfig) -> Iterator[str]:
+    yield "[[registries]]"
+    yield _line("name", registry.name)
+    yield _line(registry.kind, registry.target)
+    yield _line("key", registry.key)
+
+
 def render(config: Config) -> str:
     """The config as TOML: each table in the order the docs list them, a blank line between tables.
     A config with no table is the empty string."""
@@ -195,4 +203,5 @@ def render(config: Config) -> str:
         tables.append(_docs(config.docs))
     if config.agents is not None:
         tables.append(_agents(config.agents))
+    tables.extend(_registry(registry) for registry in config.registries)
     return "\n".join("\n".join(lines) + "\n" for lines in tables)
