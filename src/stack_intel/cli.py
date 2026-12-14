@@ -199,14 +199,13 @@ def _config_check(context: Context) -> int:
     failed = [checked for checked in registries if checked.error is not None]
     for checked in failed:
         print(printable(f"stack-intel: {_registry_line(context, checked, checked.error)}"), file=sys.stderr)
-    if missing or unset or failed:
-        return 1
-    print(f"ok: {context.config.path}")
-    print(f"tables: {', '.join(context.config.tables)}")
+    if not (missing or unset or failed):
+        print(f"ok: {context.config.path}")
+        print(f"tables: {', '.join(context.config.tables)}")
     for checked in registries:
         if checked.note is not None:
             print(printable(_registry_line(context, checked, checked.note)))
-    return 0
+    return 1 if missing or unset or failed else 0
 
 
 def _check_registries(context: Context) -> list[Checked]:

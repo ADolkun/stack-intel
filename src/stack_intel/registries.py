@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from stack_intel import router_bases
-from stack_intel.backend_model import Def, Located, Unknown, Value
+from stack_intel.backend_model import Def, External, Located, Unknown, Value
 from stack_intel.code_paths import is_test_path
 from stack_intel.config import RegistryConfig
 from stack_intel.problems import Problem
@@ -57,6 +57,7 @@ _DATACLASS = "dataclasses.dataclass"
 _TRANSFORMS = frozenset({"typing.dataclass_transform", "typing_extensions.dataclass_transform"})
 _FIELD_CALLS = frozenset({"field", "dataclasses.field"})
 _ALIAS_DEPTH = 8
+_REPLACE = frozenset({"dataclasses.replace", "copy.replace"})
 
 
 # ── Answer ───────────────────────────────────────────────────────────────
@@ -213,18 +214,25 @@ class _Use:
     node: ast.AST
     ctx: _Ctx
     stmt: ast.stmt
+    parent: ast.AST | None = None
 
 
 @dataclass
 class _Code:
+    """One module's code, indexed once: calls by the last name of their callee, loads and attribute
+    stores by their last name, and the names an assignment or ``import ... as`` binds to a name."""
+
     module: str
     rel: str
     tree: ast.Module
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef]
-    calls: list[_Use]
-    loads: list[_Use]
+    calls: dict[str, list[_Use]]
+    loads: dict[str, list[_Use]]
+    stores: dict[str, list[_Use]]
     callees: set[int]
     bases: set[int]
+    aliases: dict[str, set[str]]
+    type_checks: set[int] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -247,29 +255,43 @@ def _comprehension_names(node: ast.AST) -> set[str]:
     }
 
 
-def _walk(tree: ast.Module, qualnames: dict[int, str]) -> tuple[list[_Use], list[_Use], set[int], set[int]]:
-    calls: list[_Use] = []
-    loads: list[_Use] = []
-    callees: set[int] = set()
-    bases: set[int] = set()
-    stack: list[tuple[ast.AST, _Ctx, ast.stmt | None]] = [(stmt, _TOP, None) for stmt in reversed(tree.body)]
+def _code(module: str, rel: str, tree: ast.Module) -> _Code:
+    qualnames, functions = router_bases.module_defs(tree)
+    code = _Code(module, rel, tree, functions, {}, {}, {}, set(), set(), {})
+    stack: list[tuple[ast.AST, _Ctx, ast.stmt | None, ast.AST | None]] = [
+        (stmt, _TOP, None, None) for stmt in reversed(tree.body)
+    ]
     while stack:
-        node, ctx, stmt = stack.pop()
+        node, ctx, stmt, parent = stack.pop()
         if isinstance(node, ast.stmt):
             stmt = node
         assert stmt is not None
         if isinstance(node, ast.Call):
-            calls.append(_Use(node, ctx, stmt))
-            callees.add(id(node.func))
-        elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
-            loads.append(_Use(node, ctx, stmt))
+            if (name := _last_name(node.func)) is not None:
+                code.calls.setdefault(name, []).append(_Use(node, ctx, stmt, parent))
+            code.callees.add(id(node.func))
+            if _last_name(node.func) in ("isinstance", "issubclass") and len(node.args) == 2:
+                code.type_checks.update(id(n) for n in ast.walk(node.args[1]))
+        elif isinstance(node, (ast.Name, ast.Attribute)) and (name := _last_name(node)) is not None:
+            target = code.loads if isinstance(node.ctx, ast.Load) else code.stores
+            if target is code.loads or isinstance(node, ast.Attribute):
+                target.setdefault(name, []).append(_Use(node, ctx, stmt, parent))
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            value = _last_name(node.value) if node.value is not None else None
+            if value is not None and len(targets) == 1 and isinstance(targets[0], ast.Name):
+                code.aliases.setdefault(value, set()).add(targets[0].id)
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.asname:
+                    code.aliases.setdefault(alias.name, set()).add(alias.asname)
         children: list[tuple[ast.AST, _Ctx]]
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             inner = _Ctx(qualnames[id(node)])
             outer = [*node.decorator_list, *node.args.defaults, *(d for d in node.args.kw_defaults if d is not None)]
             children = [(child, ctx) for child in outer] + [(child, inner) for child in node.body]
         elif isinstance(node, ast.ClassDef):
-            bases.update(id(base) for base in node.bases)
+            code.bases.update(id(base) for base in node.bases)
             inner = _Ctx(ctx.owner, frozenset(router_bases.scope_names(node.body)[0]), ctx.hidden, ctx.deferred)
             outer = [*node.decorator_list, *node.bases, *(k.value for k in node.keywords)]
             children = [(child, ctx) for child in outer] + [(child, inner) for child in node.body]
@@ -289,8 +311,8 @@ def _walk(tree: ast.Module, qualnames: dict[int, str]) -> tuple[list[_Use], list
             children = []
         else:
             children = [(child, ctx) for child in ast.iter_child_nodes(node)]
-        stack.extend((child, child_ctx, stmt) for child, child_ctx in reversed(children))
-    return calls, loads, callees, bases
+        stack.extend((child, child_ctx, stmt, node) for child, child_ctx in reversed(children))
+    return code
 
 
 def _last_name(node: ast.AST) -> str | None:
@@ -376,6 +398,14 @@ class _Params:
     defaults: dict[str, tuple[str, ast.expr, ast.ClassDef | None, int | None]]
     var_keyword: bool = False
     note: str | None = None  # why the parameters are not known, when they are not
+    positional_only: frozenset[str] = frozenset()
+
+    def takes(self, name: str) -> bool:
+        return name in self.names or name in (self.order or ()) or self.var_keyword
+
+    def by_keyword(self, name: str) -> bool:
+        """Whether a keyword argument ``name`` is the parameter ``name`` (not one ``**kwargs`` collects)."""
+        return self.note is not None or name in self.names or (self.var_keyword and name not in self.positional_only)
 
 
 @dataclass(frozen=True)
@@ -470,8 +500,8 @@ class Registries:
         params = self._constructor(target)
         if params.note is not None:
             return Checked(registry, number, target, note=f"not checked: {params.note}")
-        if registry.key not in params.names and not params.var_keyword:
-            listed = ", ".join(sorted(params.names)) or "none"
+        if not params.takes(registry.key):
+            listed = ", ".join(sorted(params.names | set(params.order or ()))) or "none"
             return Checked(
                 registry,
                 number,
@@ -501,8 +531,7 @@ class Registries:
         parsed = self.modules.module(module)
         source = self.modules.source(module)
         if parsed is not None and source is not None:
-            qualnames, functions = router_bases.module_defs(parsed.tree)
-            found = _Code(module, source.rel, parsed.tree, functions, *_walk(parsed.tree, qualnames))
+            found = _code(module, source.rel, parsed.tree)
         self._code[module] = found
         return found
 
@@ -587,26 +616,15 @@ class Registries:
             for spellers in found.values():
                 for speller in spellers:
                     code = self._module_code(speller.module) if speller.module else None
-                    if code is None:
-                        continue
-                    for node in ast.walk(code.tree):
-                        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-                            target, value = node.targets[0], node.value
-                        elif isinstance(node, ast.AnnAssign) and node.value is not None:
-                            target, value = node.target, node.value
-                        elif isinstance(node, ast.ImportFrom):
-                            todo.update(a.asname for a in node.names if a.asname and a.name in words)
-                            continue
-                        else:
-                            continue
-                        if isinstance(target, ast.Name) and _last_name(value) in words:
-                            todo.add(target.id)
+                    if code is not None:
+                        for word in words & code.aliases.keys():
+                            todo.update(code.aliases[word])
             todo -= words
             words |= todo
         held = self._words[seeds] = frozenset(words)
         return held
 
-    def _uses(self, seeds: frozenset[str], kind: Literal["calls", "loads"]) -> Iterator[_Hit]:
+    def _uses(self, seeds: frozenset[str], kind: Literal["calls", "loads", "stores"]) -> Iterator[_Hit]:
         """Each call (or load) whose callee (or name) spells one of ``seeds`` or a name bound to one, in the
         files that spell it, and each such file that is not read."""
         words = self._spelled(seeds)
@@ -622,9 +640,9 @@ class Registries:
                         speller.rel, None, None, speller.unread or f"{speller.rel} cannot be read or does not parse"
                     )
                     continue
-                for use in code.calls if kind == "calls" else code.loads:
-                    name = _last_name(use.node.func) if isinstance(use.node, ast.Call) else _last_name(use.node)
-                    if name in words:
+                by_name = code.calls if kind == "calls" else code.loads if kind == "loads" else code.stores
+                for word in words & by_name.keys():
+                    for use in by_name[word]:
                         yield _Hit(speller.rel, code, use)
 
     def _targets(self, loc: Located, local: LocalLookup | None, depth: int = 0) -> list:
@@ -660,6 +678,13 @@ class Registries:
             callee = self._targets(Located(code.module, call.func, at), self._lookup(code.module, use.ctx, None))
             classes = [self._class_of(t) for t in callee]
             hits = {rec.key: rec for rec in classes if rec is not None and rec.key in keys}
+            outside = next(
+                (t for t in callee if isinstance(t, External) and t.dotted.rpartition(".")[2] in names), None
+            )
+            if not hits and outside is not None:
+                reason = f"callee is {outside.dotted}, outside the repository, which may be the same class"
+                out.unresolved.append(self._unresolved(registry, site, reason))
+                continue
             if not hits and not any(isinstance(t, Unknown) for t in callee):
                 continue
             if len(hits) != 1 or len(callee) != 1:
@@ -672,8 +697,151 @@ class Registries:
                 out.unresolved.append(self._unresolved(registry, site, reason))
                 continue
             rec = next(iter(hits.values()))
-            out.extend(self._follow(registry, rec, param, site, (), None, provider_class))
+            own = self._param_for(rec, targets[0], param)
+            if isinstance(own, Unknown):
+                out.unresolved.append(self._unresolved(registry, site, own.reason))
+                continue
+            if (reset := self._resets(rec, registry.key)) is not None:
+                out.unresolved.append(self._unresolved(registry, site, reset))
+                continue
+            out.extend(self._follow(registry, rec, own, site, (), None, provider_class))
+        out.unresolved.extend(self._handed_on(registry, targets))
+        out.unresolved.extend(self._built_inside(registry, targets))
         return out
+
+    def _handed_on(self, registry: RegistryConfig, targets: list[ClassRec]) -> Iterator[Unresolved]:
+        """A binding for each use of a target class other than a call of it or a read that cannot call it
+        (an attribute of it, ``isinstance``, a comparison, a base, a type argument, an ``except`` or
+        ``case`` pattern): handed on (``partial(PluginSpec)``, ``[PluginSpec]``, a default), it may be
+        called anywhere."""
+        keys = {rec.key for rec in targets}
+        for hit in self._uses(frozenset(rec.name for rec in targets), "loads"):
+            code, use = hit.code, hit.use
+            if code is None or use is None or _reads_only(use, code):
+                continue
+            if self._names_class(code, use.node, use, keys):
+                place = self._place(code.module, use.stmt)
+                name = self._text(code.module, use.node, 60)
+                yield _at_class(registry, place, f"{name} is handed on there, so its calls are not all known")
+
+    def _built_inside(self, registry: RegistryConfig, targets: list[ClassRec]) -> Iterator[Unresolved]:
+        """A binding for each call in a target's lineage that builds an instance without naming the class
+        (``cls(...)``, ``type(self)(...)``, ``self.__class__(...)``), and for each ``replace()`` of a
+        dataclass instance, which copies one with other field values."""
+        seen: set[tuple[str, int]] = set()
+        for rec in targets:
+            for owner in self.table.lineage(rec):
+                class_node = self._class_node(owner)
+                if class_node is None or owner.key in seen:
+                    continue
+                seen.add(owner.key)
+                for fn in class_node.body:
+                    if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        continue
+                    binds_class = fn.name in ("__new__", "__init_subclass__") or any(
+                        _last_name(d) == "classmethod" for d in fn.decorator_list
+                    )
+                    first = _self_name(fn) if binds_class else None
+                    for call in ast.walk(fn):
+                        if isinstance(call, ast.Call) and _builds_own_class(call, first):
+                            place = self._place(owner.module, call)
+                            reason = f"{place.text} builds a {owner.name} or subclass without naming it"
+                            yield _at_class(registry, place, reason)
+        if any((shape := self.matcher.shape(rec)) is not None and shape.dataclass for rec in targets):
+            for hit in self._uses(frozenset({"replace"}), "calls"):
+                if hit.code is None or hit.use is None:
+                    continue
+                call = hit.use.node
+                assert isinstance(call, ast.Call)
+                at = self._at(hit.code.module, call, hit.use.ctx)
+                callee = self._targets(
+                    Located(hit.code.module, call.func, at), self._lookup(hit.code.module, hit.use.ctx, None)
+                )
+                if any(isinstance(t, External) and t.dotted in _REPLACE for t in callee):
+                    place = self._place(hit.code.module, call)
+                    yield _at_class(registry, place, f"{place.text} may copy an instance with another {registry.key}")
+
+    def _param_for(self, rec: ClassRec, base: ClassRec, param: str) -> str | Unknown:
+        """The parameter of ``rec``'s constructor that stands for ``base``'s parameter ``param``: the same
+        name while ``rec`` inherits ``base``'s ``__init__``, else the parameter of ``rec``'s own
+        ``__init__`` that it passes on unchanged to ``super().__init__`` as ``param``."""
+        if rec.key == base.key:
+            return param
+        for node in self.table.ancestry(rec).order:
+            if isinstance(node, Outside) or node.key == base.key:
+                return param
+            class_node = self._class_node(node)
+            if class_node is None:
+                return Unknown(f"{node.name}'s file is not read", node.name)
+            init = next(
+                (
+                    s
+                    for s in class_node.body
+                    if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) and s.name == "__init__"
+                ),
+                None,
+            )
+            if init is None:
+                continue
+            parents = self.table.bases(node)
+            parent = parents[0] if len(parents) == 1 else None
+            if not isinstance(parent, ClassRec) or all(c.key != base.key for c in self.table.lineage(parent)):
+                return Unknown(f"{node.name}.__init__ does not reach {base.name}'s through one base", node.name)
+            above = self._param_for(parent, base, param)
+            if isinstance(above, Unknown):
+                return above
+            return self._forwarded(node, init, parent, above)
+        return param
+
+    def _forwarded(
+        self, owner: ClassRec, init: ast.FunctionDef | ast.AsyncFunctionDef, parent: ClassRec, name: str
+    ) -> str | Unknown:
+        """The parameter of ``init`` that its one ``super().__init__`` call passes unchanged as ``name``."""
+        calls = [node for node in ast.walk(init) if isinstance(node, ast.Call) and _is_init_call(node, parent)]
+        if len(calls) != 1:
+            return Unknown(f"{owner.name}.__init__ does not call {parent.name}.__init__ once", owner.name)
+        call = calls[0]
+        args = init.args
+        own = [a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)][1:]
+        rebound = router_bases.scope_names(init.body)[0]
+        passed: ast.expr | None = next((k.value for k in call.keywords if k.arg == name), None)
+        positional = call.args[0 if _is_super(call) else 1 :]
+        if any(isinstance(a, ast.Starred) for a in positional):
+            return Unknown(f"{owner.name}.__init__ passes *args on", owner.name)
+        order = self._constructor(parent).order
+        if passed is None and order is not None and name in order and order.index(name) < len(positional):
+            passed = positional[order.index(name)]
+        if passed is None:
+            kwarg = args.kwarg.arg if args.kwarg is not None else None
+            spread = [k.value for k in call.keywords if k.arg is None]
+            uses = sum(1 for n in ast.walk(init) if isinstance(n, ast.Name) and n.id == kwarg)
+            if (
+                kwarg
+                and name not in own
+                and uses == 1
+                and any(isinstance(v, ast.Name) and v.id == kwarg for v in spread)
+            ):
+                return name
+            return Unknown(f"{owner.name}.__init__ does not pass {name} on to {parent.name}", owner.name)
+        if isinstance(passed, ast.Name) and passed.id in own and passed.id not in rebound:
+            return passed.id
+        text = ast.unparse(passed)
+        return Unknown(f"{owner.name}.__init__ passes {text} as {name}, not a parameter of its own", text)
+
+    def _resets(self, rec: ClassRec, key: str) -> str | None:
+        """Why ``rec``'s instances may hold another ``key`` than the one the call passes: a method of its
+        lineage other than ``__init__`` sets ``self.<key>`` (``__post_init__``, a setter), or an
+        ``__init__`` sets it to anything but one of its own parameters."""
+        for owner in self.table.lineage(rec):
+            class_node = self._class_node(owner)
+            if class_node is None:
+                return f"{owner.name}'s file is not read"
+            for fn in class_node.body:
+                if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or not _sets_attribute(fn, key):
+                    continue
+                if fn.name != "__init__" or not _assigns_parameter(fn, key):
+                    return f"{key} is set by {owner.name}.{fn.name}()"
+        return None
 
     def _constructor(self, rec: ClassRec) -> _Params:
         """The parameters of ``rec``'s constructor: the nearest ``__init__`` of its lineage, or the fields of a
@@ -705,16 +873,18 @@ class Registries:
             if "__new__" in own:
                 return _note(f"{node.name}'s parameters come from its __new__")
             if any(d.resolved in _TRANSFORMS for d in shape.decorators):
-                return self._fields(rec, lineage, ordered=False)
+                return self._fields(rec, lineage, transform=True)
             if shape.dataclass:
-                if any("init=False" in d.text.replace(" ", "") for d in shape.decorators):
+                options = _dataclass_options(class_node, shape)
+                if options.get("init") is False:
                     continue
-                dataclasses = [
-                    c for c in lineage if isinstance(c, ClassRec) and (s := self.matcher.shape(c)) and s.dataclass
-                ]
-                return self._fields(rec, dataclasses, ordered=not any("kw_only" in d.text for d in shape.decorators))
+                if options.get("init", True) is not True or "**" in options:
+                    return _note(f"{node.name}'s dataclass options are not literals")
+                if ancestry.outside:
+                    return _note(f"{rec.name}'s fields may come from {ancestry.outside[0].name}")
+                return self._fields(rec, lineage)
             if shape.namedtuple and any(_last_name(base) == "NamedTuple" for base in class_node.bases):
-                return self._fields(node, (node,), ordered=True)
+                return self._fields(node, (node,))
         return _Params(frozenset(), (), {})
 
     def _init_params(self, owner: ClassRec, init: ast.FunctionDef | ast.AsyncFunctionDef) -> _Params:
@@ -729,17 +899,31 @@ class Registries:
         for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=False):
             if default is not None:
                 defaults[arg.arg] = (owner.module, default, None, at)
-        return _Params(frozenset(keyword), tuple(positional), defaults, var_keyword=args.kwarg is not None)
+        return _Params(
+            frozenset(keyword),
+            tuple(positional),
+            defaults,
+            var_keyword=args.kwarg is not None,
+            positional_only=frozenset(a.arg for a in args.posonlyargs[1:]),
+        )
 
-    def _fields(self, rec: ClassRec, lineage: Iterable[ClassRec | Outside], *, ordered: bool) -> _Params:
-        """The fields of a dataclass-like class: the annotated class attributes of its lineage, base first."""
-        order: list[str] = []
+    def _fields(self, rec: ClassRec, lineage: Iterable[ClassRec | Outside], *, transform: bool = False) -> _Params:
+        """The ``__init__`` parameters a dataclass-like class gets: the annotated class attributes of its
+        lineage, base first, each keyword-only as its own class decides (``kw_only=``, ``KW_ONLY``,
+        ``field(kw_only=)``); a ``field(init=False)`` is none. Keyword-only fields come after the others,
+        as dataclasses orders them. Under ``dataclass_transform`` the order is not known."""
+        fields: dict[str, bool | None] = {}  # name -> keyword-only (None: not known)
         defaults: dict[str, tuple[str, ast.expr, ast.ClassDef | None, int | None]] = {}
         classes = [node for node in lineage if isinstance(node, ClassRec)]
         for owner in reversed(classes):
             class_node = self._class_node(owner)
-            if class_node is None:
+            shape = self.matcher.shape(owner)
+            if class_node is None or shape is None:
                 return _note(f"{owner.name}'s file is not read")
+            if not transform and not shape.dataclass and not shape.namedtuple:
+                continue
+            option = _dataclass_options(class_node, shape).get("kw_only", False) if shape.dataclass else False
+            kw_only: bool | None = option if isinstance(option, bool) else None
             at = self.modules.scope(owner.module).index_of(class_node) if not owner.local else None
             for stmt in class_node.body:
                 if not (isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)):
@@ -747,23 +931,38 @@ class Registries:
                 marks = _annotation_names(stmt.annotation)
                 if "ClassVar" in marks:
                     continue
-                if "KW_ONLY" in marks or "InitVar" in marks:
-                    ordered = False
+                if "KW_ONLY" in marks:
+                    kw_only = True
                     continue
                 name = stmt.target.id
                 value = stmt.value
+                this = kw_only
                 if isinstance(value, ast.Call) and _dotted(value.func) in _FIELD_CALLS:
                     keywords = {k.arg: k.value for k in value.keywords}
-                    if "kw_only" in keywords or "init" in keywords or None in keywords or value.args:
-                        ordered = False
+                    if None in keywords or value.args:
+                        return _note(f"{owner.name}.{name} is a field() whose options are not read")
+                    init = _literal(keywords.get("init", ast.Constant(True)))
+                    if init not in (True, False):
+                        return _note(f"{owner.name}.{name} is a field() whose init= is not a literal")
+                    if init is False:
+                        fields.pop(name, None)
+                        defaults.pop(name, None)
+                        continue
+                    if "kw_only" in keywords:
+                        given = _literal(keywords["kw_only"])
+                        this = given if isinstance(given, bool) else None
                     value = keywords.get("default")
-                if name not in order:
-                    order.append(name)
+                if name in fields:
+                    fields[name] = this if fields[name] is not None else None
+                else:
+                    fields[name] = this
                 if value is not None:
                     defaults[name] = (owner.module, value, class_node, at)
                 else:
                     defaults.pop(name, None)
-        return _Params(frozenset(order), tuple(order) if ordered else None, defaults)
+        known = not transform and all(flag is not None for flag in fields.values())
+        order = tuple(name for name, flag in fields.items() if flag is False) if known else None
+        return _Params(frozenset(fields), order, defaults)
 
     def _argument(
         self, site: _Site, rec: ClassRec, param: str, local: LocalLookup | None
@@ -774,7 +973,7 @@ class Registries:
         at = self._at(site.module, call, site.ctx)
         params = self._constructor(rec)
         for keyword in call.keywords:
-            if keyword.arg == param:
+            if keyword.arg == param and params.by_keyword(param):
                 text = f"{param}={self._text(site.module, keyword.value)}"
                 return Located(site.module, keyword.value, at), local, text
         for k, arg in enumerate(call.args):
@@ -889,7 +1088,11 @@ class Registries:
             reason = f"{found.text} is a parameter of {label}, which nothing calls"
             out.unresolved.append(self._unresolved(registry, outermost, reason))
         info = self._fn_info(found.module, helper)
+        running = {(s.module, s.ctx.owner) for s in (inner, *chain)}
         for site in sites:
+            if (site.module, site.ctx.owner) in running:
+                out.unresolved.append(self._unresolved(registry, site, f"{label} is a recursive helper"))
+                continue
             longer = (*chain, site)
             frame = self._frames(inner, longer)
             value = None
@@ -988,16 +1191,57 @@ class Registries:
                     inner = value.value if isinstance(value, ast.FormattedValue) else value
                     holes.append(self._text(loc.module, inner))
                 parts.append(None)
+            if (member := self._enum_member(loc, local, direct=False)) is not None:
+                return Unknown(member, self._text(loc.module, loc.node))
             if not holes:
                 return "".join(p for p in parts if p is not None)
             return Pattern(tuple(_merge(parts)), tuple(holes))
         found = self.ev.string(loc, local)
+        if isinstance(found, str) and (member := self._enum_member(loc, local, direct=True)) is not None:
+            return Unknown(member, self._text(loc.module, loc.node))
         if isinstance(found, Unknown) and found.reason == "ambiguous":
             values = self._reaching(loc, local)
             if len(values) > 1:
                 listed = ", ".join(self._listed(v) for v in values)
                 return Unknown(f"{found.text} has {len(values)} values: {listed}", found.text)
         return found
+
+    def _enum_member(self, loc: Located, local: LocalLookup | None, *, direct: bool, depth: int = 0) -> str | None:
+        """Why a value the expression reads is an Enum member's, if one is: its value is the member, not
+        the string written in the class body. A ``StrEnum`` member that is the whole key is that string."""
+        if depth > _ALIAS_DEPTH:
+            return None
+        for node in _value_names(loc.node):
+            whole = direct and node is loc.node
+            found = self.ev.local_value(node, local)
+            if isinstance(found, tuple):
+                if (why := self._enum_member(found[0], found[1], direct=whole, depth=depth + 1)) is not None:
+                    return why
+                continue
+            if found is not None:
+                continue
+            for target in self.ev.resolve_expr(Located(loc.module, node, loc.at)):
+                if not isinstance(target, Value):
+                    continue
+                kind = self._enum_kind(target.loc)
+                if kind is not None and not (kind == "StrEnum" and whole):
+                    text = self._text(loc.module, node, 60)
+                    return f"{text} is a member of an Enum, which is no plain string"
+                if (why := self._enum_member(target.loc, None, direct=whole, depth=depth + 1)) is not None:
+                    return why
+        return None
+
+    def _enum_kind(self, loc: Located) -> str | None:
+        """``StrEnum`` or ``Enum`` when ``loc`` is a value in the body of an Enum class."""
+        source = self.modules.source(loc.module)
+        line = getattr(loc.node, "lineno", 0)
+        owner = self.table.owner_of(source.rel, line) if source is not None else None
+        if owner is None:
+            return None
+        names = [node.name for node in self.table.ancestry(owner).outside]
+        if not any(name.startswith("enum.") for name in names):
+            return None
+        return "StrEnum" if names and names[0] == "enum.StrEnum" else "Enum"
 
     def _listed(self, loc: Located) -> str:
         place = self._place(loc.module, loc.node, self._text(loc.module, loc.node, 60))
@@ -1194,7 +1438,11 @@ class Registries:
                 return _Unproven(f"{node.name}'s file is not read")
             if (odd := _odd_decorator(shape.decorators)) is not None:
                 return _Unproven(f"@{odd} on {node.name} may replace its attributes")
+            if shape.keywords:
+                return _Unproven(f"{node.name} is built through {', '.join(f'{k}=' for k in shape.keywords)}")
             classes.append((node, class_node))
+        if (store := self._class_store(classes, key)) is not None:
+            return _Unproven(store)
         setters = [
             (owner, fn)
             for owner, class_node in classes
@@ -1223,6 +1471,35 @@ class Registries:
         if stop is not None:
             return _Unproven(f"{key} may come from {stop.name}, outside the repository")
         return _Abstract(f"{rec.name} defines no {key}")
+
+    def _class_store(self, classes: list[tuple[ClassRec, ast.ClassDef]], key: str) -> str | None:
+        """Where code outside the classes sets ``key`` on one of them (``Cls.key = v``, ``setattr(Cls, ...)``)."""
+        keys = {owner.key for owner, _ in classes}
+        names = frozenset(owner.name for owner, _ in classes)
+        for hit in self._uses(frozenset({key}), "stores"):
+            if hit.code is None or hit.use is None:
+                continue
+            node = hit.use.node
+            assert isinstance(node, ast.Attribute)
+            if self._names_class(hit.code, node.value, hit.use, keys):
+                place = self._place(hit.code.module, hit.use.stmt)
+                return f"{key} is set at {place.file}:{place.line}"
+        for setter in ("setattr", "delattr"):
+            for hit in self._uses(frozenset({setter}), "calls"):
+                if hit.code is None or hit.use is None:
+                    continue
+                call = hit.use.node
+                assert isinstance(call, ast.Call)
+                if call.args and _last_name(call.args[0]) in self._spelled(names):
+                    if self._names_class(hit.code, call.args[0], hit.use, keys):
+                        place = self._place(hit.code.module, hit.use.stmt)
+                        return f"{setter}() changes it at {place.file}:{place.line}"
+        return None
+
+    def _names_class(self, code: _Code, node: ast.AST, use: _Use, keys: set[tuple[str, int]]) -> bool:
+        at = self._at(code.module, node, use.ctx)
+        targets = self._targets(Located(code.module, node, at), self._lookup(code.module, use.ctx, None))
+        return any((rec := self._class_of(t)) is not None and rec.key in keys for t in targets)
 
     def _from_init(self, owner: ClassRec, init: ast.FunctionDef, key: str) -> _Member:
         assigned = [
@@ -1289,6 +1566,19 @@ class Registries:
 
 def _note(reason: str) -> _Params:
     return _Params(frozenset(), None, {}, note=reason)
+
+
+def _literal(node: ast.expr) -> object:
+    """The value of a ``True``, ``False`` or ``None`` literal; ``node`` itself for anything else."""
+    return node.value if isinstance(node, ast.Constant) and node.value in (True, False, None) else node
+
+
+def _dataclass_options(class_node: ast.ClassDef, shape) -> dict[str, object]:
+    """The keywords of the class's ``@dataclass(...)``, each a literal's value or its node."""
+    for raw, decorator in zip(class_node.decorator_list, shape.decorators, strict=False):
+        if decorator.resolved == _DATACLASS and isinstance(raw, ast.Call):
+            return {k.arg or "**": _literal(k.value) for k in raw.keywords}
+    return {}
 
 
 def _odd_decorator(decorators) -> str | None:
@@ -1373,6 +1663,81 @@ def _unique[T](items: list[T]) -> list[T]:
             seen.add(item)
             out.append(item)
     return out
+
+
+def _reads_only(use: _Use, code: _Code) -> bool:
+    """A load of a class that does not hand it on: a call of it (read apart), its alias, a base, an
+    attribute of it, a type check or comparison, a type argument, an ``except`` or ``case`` pattern."""
+    node, parent = use.node, use.parent
+    if id(node) in code.callees or id(node) in code.bases or id(node) in code.type_checks or _is_alias(use):
+        return True
+    if isinstance(parent, ast.Attribute) and parent.value is node:
+        return True
+    if isinstance(parent, ast.Subscript) and parent.value is not node:
+        return True
+    return isinstance(parent, (ast.Compare, ast.ExceptHandler, ast.MatchClass))
+
+
+def _builds_own_class(call: ast.Call, first: str | None) -> bool:
+    func = call.func
+    if isinstance(func, ast.Name) and first is not None and func.id == first:
+        return True
+    if isinstance(func, ast.Call) and isinstance(func.func, ast.Name) and func.func.id == "type":
+        return True
+    return isinstance(func, ast.Attribute) and func.attr == "__class__"
+
+
+def _value_names(node: ast.AST) -> Iterator[ast.Name | ast.Attribute]:
+    """The names and attribute chains an expression reads as values, outermost chain only, callees not."""
+    todo = [node]
+    while todo:
+        current = todo.pop()
+        if isinstance(current, (ast.Name, ast.Attribute)):
+            yield current
+            continue
+        if isinstance(current, ast.Call):
+            todo.extend(current.args)
+            todo.extend(k.value for k in current.keywords)
+            continue
+        todo.extend(ast.iter_child_nodes(current))
+
+
+def _is_super(call: ast.Call) -> bool:
+    value = call.func.value if isinstance(call.func, ast.Attribute) else None
+    return isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "super"
+
+
+def _is_init_call(call: ast.Call, parent: ClassRec) -> bool:
+    """``super().__init__(...)`` or ``Parent.__init__(self, ...)``."""
+    if not (isinstance(call.func, ast.Attribute) and call.func.attr == "__init__"):
+        return False
+    return _is_super(call) or _last_name(call.func.value) == parent.name
+
+
+def _assigns_parameter(fn: ast.FunctionDef | ast.AsyncFunctionDef, key: str) -> bool:
+    """Whether every way ``fn`` sets ``self.<key>`` is ``self.<key> = <a parameter it never rebinds>``."""
+    args = fn.args
+    own = {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)} - {_self_name(fn)}
+    own -= router_bases.scope_names(fn.body)[0]
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("setattr", "delattr"):
+            return False
+        if isinstance(node, (ast.AugAssign, ast.AnnAssign, ast.Delete)) and any(
+            _is_self_attribute(t, fn, key) for t in ast.walk(node)
+        ):
+            if not (isinstance(node, ast.AnnAssign) and isinstance(node.value, ast.Name) and node.value.id in own):
+                return False
+        if isinstance(node, ast.Assign) and any(_is_self_attribute(t, fn, key) for t in node.targets):
+            if len(node.targets) != 1 or not (isinstance(node.value, ast.Name) and node.value.id in own):
+                return False
+        if isinstance(node, ast.Assign) and any(
+            _is_self_attribute(t, fn, key)
+            for target in node.targets
+            if not isinstance(target, ast.Attribute)
+            for t in ast.walk(target)
+        ):
+            return False
+    return True
 
 
 def _self_name(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:

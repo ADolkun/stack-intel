@@ -468,3 +468,381 @@ def test_resolution_scales_linearly_with_the_bindings(tmp_path: Path) -> None:
         return registries.resolve(index, modules.load(), (PLUGIN,))
 
     scaling_check.assert_scales_linearly(lambda n: _scaled(tmp_path, n), run, 150)
+
+
+# ── Review cases: each binding below was a false entry or a silent drop ──
+
+
+def _found(tmp_path: Path, files: dict[str, str], registry: RegistryConfig = PLUGIN) -> registries.Resolved:
+    index = _index(tmp_path, {"pkg/__init__.py": "", "pkg/spec.py": SPEC, **files})
+    [found] = _resolve(index, registry)
+    return found
+
+
+def _summary(found: registries.Resolved) -> tuple[list[str | None], list[tuple[int, str]]]:
+    return [e.key for e in found.entries], [(u.line, u.reason) for u in found.unresolved]
+
+
+def test_a_subclass_init_stands_for_the_key_only_when_it_passes_its_parameter_on(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/subs.py": """\
+            from pkg.spec import PluginSpec
+
+
+            class Upper(PluginSpec):
+                def __init__(self, label, name="hidden"):
+                    super().__init__(name=label.upper())
+
+
+            class Renamed(PluginSpec):
+                def __init__(self, title):
+                    super().__init__(name=title)
+
+
+            class Spread(PluginSpec):
+                def __init__(self, **options):
+                    super().__init__(**options)
+
+
+            A = Upper("x")
+            B = Upper(label="y", name="z")
+            C = Renamed("renamed")
+            D = Spread(name="spread")
+            """,
+        },
+    )
+    keys, unresolved = _summary(found)
+    assert keys == ["renamed", "spread"]
+    reason = "Upper.__init__ passes label.upper() as name, not a parameter of its own"
+    assert unresolved == [(19, reason), (20, reason)]
+
+
+def test_a_helper_parameter_its_body_reassigns_is_unresolved(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/helpers.py": """\
+            from pkg.spec import PluginSpec
+
+
+            def plugin(name):
+                name = f"ns.{name}"
+                return PluginSpec(name=name)
+
+
+            X = plugin("x")
+            """,
+        },
+    )
+    assert _summary(found) == ([], [(6, "name: parameter of plugin(), assigned in its body")])
+
+
+def test_an_enum_member_is_no_key_unless_a_str_enum_member_is_the_whole_key(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/kinds.py": """\
+            from enum import Enum, StrEnum
+
+            from pkg.spec import PluginSpec
+
+
+            class Kind(Enum):
+                CSV = "csv"
+
+
+            class Named(StrEnum):
+                JSON = "json"
+
+
+            class Mixed(str, Enum):
+                XML = "xml"
+
+
+            ALIAS = Named.JSON
+            A = PluginSpec(name=Kind.CSV)
+            B = PluginSpec(name=Named.JSON)
+            C = PluginSpec(name=ALIAS)
+            D = PluginSpec(name=Mixed.XML)
+            E = PluginSpec(name=f"{Mixed.XML}")
+            F = PluginSpec(name=f"x-{Named.JSON}")
+            """,
+        },
+    )
+    keys, unresolved = _summary(found)
+    assert keys == ["json", "json"]
+    assert [line for line, _ in unresolved] == [19, 22, 23, 24]
+    assert all("is a member of an Enum" in reason for _, reason in unresolved)
+
+
+KW_ONLY = """\
+from dataclasses import dataclass
+
+from somelib import Base
+
+
+@dataclass(kw_only=True)
+class Spec:
+    name: str
+
+
+@dataclass
+class Child(Spec):
+    extra: str
+
+
+@dataclass
+class Outer(Base):
+    name: str
+
+
+A = Child("e")
+B = Child("e", name="n")
+C = Outer("p")
+D = Outer(name="q")
+"""
+
+
+def test_dataclass_positions_follow_each_class_keyword_only_choice(tmp_path: Path) -> None:
+    found = _found(tmp_path / "a", {"pkg/kw.py": KW_ONLY}, RegistryConfig("kw", "constructor", "pkg.kw:Spec", "name"))
+    assert _summary(found) == (["n"], [(21, "passes no name")])
+    outer = _found(tmp_path / "b", {"pkg/kw.py": KW_ONLY}, RegistryConfig("o", "constructor", "Outer", "name"))
+    assert outer.checked.note == "not checked: Outer's fields may come from somelib.Base"
+    why = "name may be passed by position, and Outer's fields may come from somelib.Base"
+    assert _summary(outer) == (["q"], [(23, why)])
+
+
+def test_a_key_set_after_construction_is_unresolved(tmp_path: Path) -> None:
+    constructor = _found(
+        tmp_path / "constructor",
+        {
+            "pkg/post.py": """\
+            from dataclasses import dataclass
+
+
+            @dataclass
+            class Lowered:
+                name: str
+
+                def __post_init__(self):
+                    self.name = self.name.lower()
+
+
+            A = Lowered(name="UP")
+            """,
+        },
+        RegistryConfig("post", "constructor", "Lowered", "name"),
+    )
+    assert _summary(constructor) == ([], [(12, "name is set by Lowered.__post_init__()")])
+    protocol = _found(
+        tmp_path / "protocol",
+        {
+            "pkg/proto.py": """\
+            from typing import Protocol
+
+
+            class Exporter(Protocol):
+                format: str
+
+
+            class Meta(type):
+                pass
+
+
+            class Built(metaclass=Meta):
+                format = "built"
+
+
+            class Patched:
+                format = "patched"
+
+
+            class Set:
+                format = "set"
+
+
+            class Plain:
+                format = "plain"
+
+
+            Patched.format = "other"
+            setattr(Set, "format", "other")
+            """,
+        },
+        RegistryConfig("proto", "protocol", "Exporter", "format"),
+    )
+    assert _summary(protocol) == (
+        ["plain"],
+        [
+            (
+                12,
+                "may implement Exporter: format: settability depends on metaclass= on Built; Built is built through metaclass=",
+            ),
+            (16, "format is set at pkg/proto.py:28"),
+            (20, "setattr() changes it at pkg/proto.py:29"),
+        ],
+    )
+
+
+def test_a_recursive_helper_is_unresolved(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/rec.py": """\
+            from pkg.spec import PluginSpec
+
+
+            def plugin(n, depth=0):
+                if depth:
+                    return plugin(n + "x", depth - 1)
+                return PluginSpec(name=n)
+
+
+            X = plugin("a")
+            """,
+        },
+    )
+    assert _summary(found) == (["a"], [(6, "plugin() is a recursive helper")])
+
+
+def test_a_class_handed_on_or_built_without_its_name_is_unresolved(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/spec.py": SPEC.replace("    pass\n", "")
+            + """
+    @classmethod
+    def make(cls, n):
+        return cls(name=n)
+
+    def copy(self):
+        return type(self)(name=self.name)
+""",
+            "pkg/drops.py": """\
+            import dataclasses
+            import functools
+
+            from extlib import PluginSpec as Outside
+            from pkg.spec import PluginSpec
+
+            P = functools.partial(PluginSpec, name="p")
+            Q = [c(name="q") for c in [PluginSpec]]
+
+
+            def f(cls=PluginSpec):
+                return cls(name="r")
+
+
+            A, B = PluginSpec, int
+            R = dataclasses.replace(PluginSpec(name="s"), name="t")
+            T = Outside(name="u")
+            OK = isinstance(R, PluginSpec) and PluginSpec.__name__
+            """,
+        },
+    )
+    handed = "PluginSpec is handed on there, so its calls are not all known"
+    assert [e.key for e in found.entries] == ["s"]
+    assert [(u.file, u.line, u.reason) for u in found.unresolved] == [
+        ("pkg/drops.py", 7, handed),
+        ("pkg/drops.py", 8, handed),
+        ("pkg/drops.py", 11, handed),
+        ("pkg/drops.py", 15, handed),
+        (
+            "pkg/drops.py",
+            16,
+            'dataclasses.replace(PluginSpec(name="s"), name="t") may copy an instance with another name',
+        ),
+        ("pkg/drops.py", 17, "callee is extlib.PluginSpec, outside the repository, which may be the same class"),
+        ("pkg/spec.py", 14, "cls(name=n) builds a SubSpec or subclass without naming it"),
+        ("pkg/spec.py", 17, "type(self)(name=self.name) builds a SubSpec or subclass without naming it"),
+    ]
+
+
+def test_a_positional_only_key_is_a_parameter_and_an_init_false_field_is_none(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(
+        tmp_path / "pkg" / "kinds.py",
+        textwrap.dedent(
+            """\
+            from dataclasses import dataclass, field
+
+
+            class ByPosition:
+                def __init__(self, name, /, **options):
+                    self.options = options
+
+
+            @dataclass
+            class Hidden:
+                name: str = field(init=False, default="n")
+
+
+            A = ByPosition("p")
+            B = ByPosition(name="q")
+            """
+        ),
+    )
+    entries = _entry("position", "constructor", "ByPosition", "name") + _entry(
+        "hidden", "constructor", "Hidden", "name"
+    )
+    code, out, err = _config_check(tmp_path, entries + _entry("model", "constructor", "Model", "title"), capsys)
+    assert code == 1
+    assert err.splitlines() == [
+        f'stack-intel: {tmp_path / "cfg.toml"}: [[registries]] #2 "hidden": key "name" is not a parameter of Hidden (parameters: none)'
+    ]
+    assert out.splitlines() == [
+        f'{tmp_path / "cfg.toml"}: [[registries]] #3 "model": not checked: Model\'s parameters come from pydantic.BaseModel'
+    ]
+    index = symbol_resolve.SymbolIndex(tmp_path, ts_facts.FactsCache(tmp_path, _no_toolchain), LAYOUT, clock=Clock())
+    [found] = _resolve(index, RegistryConfig("position", "constructor", "ByPosition", "name"))
+    assert _summary(found) == (["p"], [(15, "passes no name")])
+
+
+def _no_toolchain() -> ts_facts.Toolchain:
+    raise AssertionError("no TypeScript here")
+
+
+def test_the_runtime_answers_again_when_the_layout_moves_module_names(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    registry = _entry("plugin", "constructor", "PluginSpec", "name")
+    write(root / ".stack-intel" / "config.toml", registry)
+    write(root / "backend" / "src" / "pkg" / "__init__.py", "")
+    write(root / "backend" / "src" / "pkg" / "spec.py", SPEC)
+    write(root / "backend" / "src" / "pkg" / "use.py", 'from pkg.spec import PluginSpec\n\nA = PluginSpec(name="a")\n')
+    git_init(root)
+    clock = Clock(time.time_ns() + 60 * 1_000_000_000)
+    runtime = AnalysisRuntime(
+        root, ConfigFile.locate(root), [], clock=clock, analyzers=Analyzers.real(), store=fact_store.NO_STORE
+    )
+    assert [e.key for e in runtime.registry_lookup().registries[0].entries] == ["a"]
+    backend = '[backend]\nroot = "backend"\napp = "src.pkg.use:A"\n'
+    write(root / ".stack-intel" / "config.toml", backend + registry, 2000)
+    [found] = runtime.registry_lookup().registries
+    assert found.entries == ()
+    assert [u.reason for u in found.unresolved] == [
+        "callee is pkg.spec.PluginSpec, outside the repository, which may be the same class"
+    ]
+
+
+def _one_file(root: Path, n: int) -> tuple[symbol_resolve.SymbolIndex, repo_modules.RepoModules]:
+    body = "".join(f'P{i} = PluginSpec(name="k{i}")\nUSE{i} = [P{i}]\n' for i in range(n))
+    index = _index(
+        root / f"one{n}",
+        {"pkg/__init__.py": "", "pkg/spec.py": SPEC, "pkg/all.py": "from pkg.spec import PluginSpec\n\n" + body},
+    )
+    modules = repo_modules.RepoModules(index, clock=Clock()).load()
+    [found] = registries.resolve(index, modules, (PLUGIN,)).registries
+    assert len(found.entries) == n and found.unresolved == ()
+    return index, modules
+
+
+@pytest.mark.scaling
+def test_resolution_scales_linearly_with_the_calls_in_one_file(tmp_path: Path) -> None:
+    def run(made: tuple[symbol_resolve.SymbolIndex, repo_modules.RepoModules]) -> object:
+        index, modules = made
+        return registries.resolve(index, modules.load(), (PLUGIN,))
+
+    scaling_check.assert_scales_linearly(lambda n: _one_file(tmp_path, n), run, 200)

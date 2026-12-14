@@ -1900,6 +1900,7 @@ class AnalysisRuntime:
             with self._step("registry_lookup", STEP_RESOLVE_REGISTRIES), one_listing():
                 if self._repo_modules is None or self._repo_modules.index is not index:
                     self._repo_modules = RepoModules(index, clock=self._clock)
+                    self._registries = None
                 modules = self._repo_modules.load()
                 key = (config.registries, modules.stamps)
                 if modules.stamps is not None and self._registries is not None and self._registries[0] == key:
