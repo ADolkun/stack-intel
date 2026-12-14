@@ -14,7 +14,7 @@ the same on every run:
 
 A row the repository cannot serve (its ``requires`` tables are missing) is not
 rendered, so a docs-only repository gets no route lines. ``python`` stands for
-a repository with a git-visible ``.py`` file, whatever its config says: the
+a repository that tracks a ``.py`` file of its own, whatever its config says: the
 Python tools answer with or without ``[backend]``. Moving a navigation
 question to stack-intel is a change to ``PROVIDES`` and nothing else.
 

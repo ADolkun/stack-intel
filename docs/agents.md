@@ -13,7 +13,7 @@ stack-intel answers what grep and the language server (LSP) cannot: which Python
 | [Subagent card](#the-agent-cards) | `.stack-intel/agent-card-subagent.json` | subagents that start without `AGENTS.md`, through a `SubagentStart` hook | 600 characters |
 | [MCP instructions](#mcp-server-instructions) | the server's `instructions` | an MCP client | 1,500 characters, the tool map in the first 512 |
 
-A row is rendered only when the repository can serve it: a docs-only repository gets no route lines, a repository without `[frontend]` no TypeScript, one without a git-visible `.py` file no Python lines (with one, the Python lines appear with or without `[backend]`, since the Python tools answer without it), and one whose `[frontend]` has no `[[frontend.clients]]` entry no route-matching line, because without a client every backend route would look unused.
+A row is rendered only when the repository can serve it: a docs-only repository gets no route lines, a repository without `[frontend]` no TypeScript, one that tracks no `.py` file (an untracked one, or one in a submodule, does not count, since a clean checkout lacks it) no Python lines (with one, the Python lines appear with or without `[backend]`, since the Python tools answer without it), and one whose `[frontend]` has no `[[frontend.clients]]` entry no route-matching line, because without a client every backend route would look unused.
 
 ## The routing block
 

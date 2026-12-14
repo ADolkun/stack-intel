@@ -195,7 +195,10 @@ class RepoFiles:
 
     @property
     def has_python(self) -> bool:
-        return any(rel.endswith(".py") for rel in self.files)
+        """A tracked ``.py`` file of the repository itself: an untracked one, or one of a submodule, is not in
+        a clean checkout of it, so texts generated from it would be stale there."""
+        prefixes = tuple(f"{path}/" for path in self.submodules)
+        return any(rel.endswith(".py") and not rel.startswith(prefixes) for rel in self.tracked)
 
     def on_disk(self, path: str) -> bool:
         """Something is at ``path`` in the work tree, whether git lists it or not. Raises ``OSError`` or ``ValueError``
@@ -440,7 +443,7 @@ def one_listing() -> Generator[None]:
 
 
 def has_python(repo_root: Path) -> bool | None:
-    """Whether the checkout has a git-visible ``.py`` file; None when it cannot be listed."""
+    """`RepoFiles.has_python` of the checkout; None when it cannot be listed."""
     try:
         return list_repo_files(repo_root).has_python
     except RepoFilesError:
