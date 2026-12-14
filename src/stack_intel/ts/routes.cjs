@@ -973,6 +973,9 @@ class RoutesAnalyzer {
     for (const { owner, decl, params } of owners) {
       if (!params.has(param) || path !== (owner.kind === "options" ? owner.urlProperty : "")) continue;
       if ((spec.basePath || "") + prefix !== owner.basePath) continue;
+      // Before call clients took a base_path, a prefixed call inside an instance was always a call of its own;
+      // it stays one, so no request a config could describe before is lost.
+      if (prefix !== "" && owner.kind !== "call") continue;
       if (await this.sameRequestInit(call, spec, verb, owner, decl, param)) return true;
     }
     return false;

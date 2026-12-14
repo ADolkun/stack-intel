@@ -2719,3 +2719,23 @@ def test_a_preflight_or_a_default_url_inside_a_configured_client_is_reported(sca
     assert rows == [("frontend/lib/api.ts", 5, "GET")]
     unread = sorted((p.file, p.line) for p in scan.problems if p.category is not None)
     assert unread == [("frontend/lib/api.ts", 2), ("frontend/lib/download.ts", 3), ("frontend/lib/download.ts", 8)]
+
+
+def test_prefixed_calls_inside_an_instance_written_as_an_object_stay_calls(scan_tree) -> None:
+    api = (
+        "export const api = {\n"
+        "  async get(path: string) {\n    return fetch(`/api${path}`);\n  },\n"
+        "  async post(path: string, body: unknown) {\n"
+        '    return fetch(`/api${path}`, { method: "POST", body: JSON.stringify(body) });\n  },\n'
+        "};\n"
+        'export const listItems = () => api.get("/items");\n'
+        'export const createItem = (name: string) => api.post("/items", { name });\n'
+    )
+    clients = (FETCH_SPEC, ClientSpec(kind="instance", module="frontend/lib/api.ts", export="api", base_path="/api"))
+    scan = scan_tree({"tsconfig.json": TSCONFIG, "lib/api.ts": api}, replace(FRONTEND, clients=clients))
+    assert sorted((c["line"], c["client"], c["method"], render(c["urls"][0])) for c in scan.calls) == [
+        (3, "fetch", "GET", "/api{unknown:path}"),
+        (6, "fetch", "POST", "/api{unknown:path}"),
+        (9, "api", "GET", "/api/items"),
+        (10, "api", "POST", "/api/items"),
+    ]
