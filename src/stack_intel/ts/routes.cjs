@@ -939,10 +939,11 @@ class RoutesAnalyzer {
   // own. Arguments spread on (`(...args) => apiFetch(...args)`) cannot be
   // read, so such a call of a non-global client stays skipped.
   async ownRequestOfClient(call, spec, verb) {
+    const ts = this.ts;
     const owners = [];
     for (let p = call.parent; p; p = p.parent) {
       const owner = this.clientByDecl.get(p);
-      if (owner) owners.push({ owner, params: new Set(this.urlParams(p, owner)) });
+      if (owner) owners.push({ owner, decl: p, params: new Set(this.urlParams(p, owner)) });
     }
     if (owners.length === 0) return false;
     const url = await this.requestUrl(call, spec, verb);
@@ -965,13 +966,38 @@ class RoutesAnalyzer {
       hole = parts[1];
     } else if (parts.length !== 1) return false;
     if (!hole || hole.hole === undefined || !hole.param) return false;
+    const param = hole.param;
     const path = (hole.propPath || []).join(".");
-    return owners.some(
-      ({ owner, params }) =>
-        params.has(hole.param) &&
-        path === (owner.kind === "options" ? owner.urlProperty : "") &&
-        (spec.basePath || "") + prefix === owner.basePath,
-    );
+    // A URL parameter the client reassigns may hold another URL by the time of the call.
+    if (!ts.isIdentifier(param.name) || this.assignmentTo(param.parent, new Set([param.name.text]))) return false;
+    for (const { owner, decl, params } of owners) {
+      if (!params.has(param) || path !== (owner.kind === "options" ? owner.urlProperty : "")) continue;
+      if ((spec.basePath || "") + prefix !== owner.basePath) continue;
+      if (await this.sameRequestInit(call, spec, verb, owner, decl, param)) return true;
+    }
+    return false;
+  }
+
+  // Whether an inner call makes the enclosing client's request rather than
+  // another one to the same URL (a `HEAD` preflight): it passes no init, or
+  // the client's own init on unchanged (as is, spread into an object without
+  // a `method`, or `init ?? {}`), or, for a client without an init
+  // parameter, sets the client's own method.
+  async sameRequestInit(call, spec, verb, owner, decl, param) {
+    const ts = this.ts;
+    const fn = param.parent;
+    const ownFn = this.functionOfDecl(decl);
+    const ownInit = owner.kind === "call" && ownFn === fn && owner.initArg !== null ? fn.parameters[owner.initArg] || null : null;
+    const initAt = spec.kind === "instance" ? null : spec.initArg;
+    const init = initAt === null ? undefined : call.arguments[initAt];
+    const bare = init && unwrap(ts, init);
+    const passesInit = Boolean(bare) && !(ts.isIdentifier(bare) && bare.text === "undefined");
+    const m = await this.forwardMethod(call, { spec, verb }, fn, param);
+    if (m.refuse) return false;
+    if (m.initParam) return m.initParam === ownInit;
+    if (spec.kind === "instance") return !ownInit && m.fixed === owner.defaultMethod;
+    if (!passesInit) return true;
+    return !ownInit && m.fixed === owner.defaultMethod;
   }
 
   // The parameters a client's URL arrives in: the `url_arg` or `options_arg`
@@ -2282,9 +2308,16 @@ class RoutesAnalyzer {
       const value = await this.navigate(node.initializer, env, propPath, depth);
       if (value) return await this.evalDeclValue(element, value.expr, value.env, ctx, depth, "const", id);
       // `const { url } = options` reads `options.url`, for a context that asks for it.
-      const source = ctx.destructuredParams ? unwrap(ts, node.initializer) : null;
+      // A default (`{ url = "/x" }`) is a URL of its own.
+      const defaulted = (() => {
+        for (let n = element; ts.isBindingElement(n); n = n.parent.parent) if (n.initializer) return true;
+        return false;
+      })();
+      const source = ctx.destructuredParams && !defaulted ? unwrap(ts, node.initializer) : null;
       const param = source && ts.isIdentifier(source) ? (await this.declsOf(source))[0] : null;
-      if (param && ts.isParameter(param) && ts.isIdentifier(param.name)) return await this.evalParam(param, propPath, id, env, ctx, depth);
+      if (param && ts.isParameter(param) && ts.isIdentifier(param.name) && !this.assignmentTo(param.parent, new Set([param.name.text]))) {
+        return await this.evalParam(param, propPath, id, env, ctx, depth);
+      }
     }
     return this.hole(id);
   }

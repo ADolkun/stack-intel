@@ -2685,3 +2685,37 @@ def test_calls_inside_a_configured_client_other_than_its_own_request_are_reporte
         ("frontend/lib/files.ts", 3, "fetch", "POST", "/files/{param:file.name}"),
         ("frontend/lib/files.ts", 5, "files", "GET", "/files"),
     ]
+
+
+def test_a_preflight_or_a_default_url_inside_a_configured_client_is_reported(scan_tree) -> None:
+    api = (
+        "export async function apiFetch(url: string, init?: RequestInit): Promise<Response> {\n"
+        '  await fetch(url, { method: "HEAD" });\n'
+        '  return fetch(url, { ...init, headers: { "x-a": "1" } });\n}\n'
+        'export const getMe = () => apiFetch("/me");\n'
+    )
+    download = (
+        "export async function download(options: { url?: string }): Promise<Response> {\n"
+        '  const { url = "/exports/default" } = options;\n'
+        "  return fetch(url);\n}\n"
+        "export async function moved(options: { url: string }): Promise<Response> {\n"
+        '  options = { url: "/exports/latest" };\n'
+        "  const { url } = options;\n"
+        "  return fetch(url);\n}\n"
+    )
+    clients = (
+        FETCH_SPEC,
+        ClientSpec(kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0, init_arg=1),
+        ClientSpec(
+            kind="options", module="frontend/lib/download.ts", export="download", options_arg=0, url_property="url"
+        ),
+        ClientSpec(
+            kind="options", module="frontend/lib/download.ts", export="moved", options_arg=0, url_property="url"
+        ),
+    )
+    tree = {"tsconfig.json": TSCONFIG, "lib/api.ts": api, "lib/download.ts": download}
+    scan = scan_tree(tree, replace(FRONTEND, clients=clients))
+    rows = sorted((c["file"], c["line"], c["method"]) for c in scan.calls)
+    assert rows == [("frontend/lib/api.ts", 5, "GET")]
+    unread = sorted((p.file, p.line) for p in scan.problems if p.category is not None)
+    assert unread == [("frontend/lib/api.ts", 2), ("frontend/lib/download.ts", 3), ("frontend/lib/download.ts", 8)]
