@@ -3,6 +3,7 @@ environment it runs in installs the project, and the names an import may get fro
 
 from __future__ import annotations
 
+import configparser
 import posixpath
 import sys
 import tomllib
@@ -116,6 +117,33 @@ def importable_elsewhere(root: Path, files: frozenset[str], directory: str) -> f
     return frozenset(names)
 
 
+def _src_default(path: str, key: str, value: object, package: str) -> bool:
+    """Whether a discovery setting spells out what the build ships from ``src/`` by default."""
+    if (path, key) == ("tool.setuptools", "packages"):
+        return value == {"find": {"where": ["src"]}}
+    if (path, key) == ("tool.setuptools", "package-dir"):
+        return value == {"": "src"}
+    if path.startswith("tool.hatch.build") and key == "packages":
+        return value == [f"src/{package}"]
+    if (path, key) == ("tool.poetry", "packages"):
+        return value == [{"include": package, "from": "src"}]
+    return False
+
+
+def _setup_cfg_ships(checkout: Checkout, rel: str) -> bool:
+    """Whether a ``setup.cfg`` may say what the build ships: ``[options]`` ``packages``, ``package_dir`` or
+    ``py_modules``, or ``[options.packages.find]``; one that does not parse may."""
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read_string(checkout.read(rel) or "")
+    except configparser.Error:
+        return True
+    options = parser["options"] if parser.has_section("options") else {}
+    return parser.has_section("options.packages.find") or any(
+        key in options for key in ("packages", "package_dir", "py_modules")
+    )
+
+
 def _project_package(checkout: Checkout, project: str) -> tuple[str, str] | str:
     """``(<project>/src, P)`` when building the project at ``project`` ships exactly the package ``src/P``
     and nothing else can be imported as ``P`` instead; else why not."""
@@ -125,14 +153,6 @@ def _project_package(checkout: Checkout, project: str) -> tuple[str, str] | str:
         return data
     if dotted(data, "build-system.build-backend") not in _BUILD_BACKENDS:
         return f"{rel} names no build backend known to ship src/ by default"
-    for path, keys in _DISCOVERY:
-        table = dotted(data, path)
-        if isinstance(table, dict) and (keys is None or any(key in table for key in keys)):
-            key = "" if keys is None else f"{next(key for key in keys if key in table)} in "
-            return f"{rel} sets {key}[{path}], which moves what the build ships"
-    for name in ("setup.py", "setup.cfg"):
-        if (posixpath.join(project, name) if project else name) in checkout.files:
-            return f"{rel} has a {name} beside it"
     if dotted(data, "tool.uv.package") is False or dotted(data, "tool.pdm.distribution") is False:
         return f"{rel} says its project is not installed"
     if dotted(data, "tool.uv.workspace") is not None:
@@ -152,7 +172,22 @@ def _project_package(checkout: Checkout, project: str) -> tuple[str, str] | str:
             tops.add(head)
     if len(packages) != 1 or tops - packages:
         return f"{src}/ holds {len(packages | tops)} top-level packages, not one"
-    package = packages.pop()
+    package = next(iter(packages))
+    for path, keys in _DISCOVERY:
+        table = dotted(data, path)
+        if not isinstance(table, dict):
+            continue
+        if keys is None:
+            return f"{rel} sets [{path}], which moves what the build ships"
+        for key in keys:
+            if key in table and not _src_default(path, key, table[key], package):
+                return f"{rel} sets {key} in [{path}], which moves what the build ships"
+    setup = posixpath.join(project, "setup.py") if project else "setup.py"
+    if setup in checkout.files:
+        return f"{rel} has a setup.py beside it"
+    setup_cfg = posixpath.join(project, "setup.cfg") if project else "setup.cfg"
+    if setup_cfg in checkout.files and _setup_cfg_ships(checkout, setup_cfg):
+        return f"{setup_cfg} sets what the build ships"
     beside = posixpath.join(project, package) if project else package
     if f"{beside}.py" in checkout.files or any(path.startswith(f"{beside}/") for path in checkout.files):
         return f"{beside} beside {src}/{package} is imported first from {project or '.'}"

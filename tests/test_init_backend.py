@@ -1228,7 +1228,7 @@ SRC_LEFT_OUT = {
         {
             "backend/pyproject.toml": HATCHLING
             + SRC_PROJECT
-            + '[tool.hatch.build.targets.wheel]\npackages = ["src/svc_api"]\n\n'
+            + '[tool.hatch.build.targets.wheel]\npackages = ["src/svc_api", "scripts"]\n\n'
             '[tool.poe.tasks]\ndev = "uvicorn svc_api.main:app"\n'
         },
         "sets packages in [tool.hatch.build.targets.wheel]",
@@ -1438,3 +1438,125 @@ def test_docs_that_name_only_the_start_of_its_routes_do_not_leave_it_out(
     else:
         finding, _ = left_out(repo)
         assert finding.reason.startswith(f"{reason}GET /api/orders"), finding.reason
+
+
+SRC_DEFAULTS = {
+    "setuptools-find": '[tool.setuptools.packages.find]\nwhere = ["src"]\n',
+    "setuptools-package-dir": '[tool.setuptools.package-dir]\n"" = "src"\n',
+    "hatch-packages": '[tool.hatch.build.targets.wheel]\npackages = ["src/pkg"]\n',
+    "poetry-packages": '[tool.poetry]\npackages = [{ include = "pkg", from = "src" }]\n',
+}
+
+
+@pytest.mark.parametrize("setting", SRC_DEFAULTS.values(), ids=SRC_DEFAULTS.keys())
+def test_a_discovery_setting_that_spells_out_the_src_default_keeps_it_proven(isolated: Path, setting: str) -> None:
+    files = {"src/pkg/__init__.py": "", "src/pkg/main.py": SERVED_APP, "pyproject.toml": f"{ENTRYPOINT}\n{setting}"}
+    repo = scratch_repo(isolated / "repo", files)
+    assert proven(repo) == config("src", "pkg.main:app", "pkg")
+
+
+@pytest.mark.parametrize(
+    ("setup_cfg", "proves"),
+    [("[flake8]\nmax-line-length = 120\n", True), ("[options]\npackages = find:\n", False)],
+    ids=["tool-config-only", "packages"],
+)
+def test_a_setup_cfg_leaves_it_out_only_when_it_says_what_the_build_ships(
+    isolated: Path, setup_cfg: str, proves: bool
+) -> None:
+    files = {"src/pkg/__init__.py": "", "src/pkg/main.py": SERVED_APP, "pyproject.toml": ENTRYPOINT}
+    repo = scratch_repo(isolated / "repo", {**files, "setup.cfg": setup_cfg})
+    if proves:
+        assert proven(repo) == config("src", "pkg.main:app", "pkg")
+    else:
+        finding, _ = left_out(repo)
+        assert "setup.cfg sets what the build ships" in finding.reason, finding.reason
+
+
+def test_hatch_run_in_an_environment_that_sets_env_vars_is_left_out(isolated: Path) -> None:
+    pyproject = SRC_PROJECT + '\n[tool.hatch.envs.default.env-vars]\nPYTHONPATH = "legacy"\n'
+    makefile = "api:\n\tcd backend && hatch run uvicorn svc_api.main:app\n"
+    repo = src_layout_backend(isolated / "repo", pyproject, Makefile=makefile)
+    finding, _ = left_out(repo)
+    assert "the hatch environment default or one inheriting it sets env-vars or overrides" in finding.reason
+
+
+NO_CMD = RUNTIME.replace('CMD ["uvicorn", "pkg.main:app", "--host", "0.0.0.0", "--port", "8000"]\n', "")
+COMPOSE_API = "services:\n  api:\n    build: .\n    command: uvicorn pkg.main:app\n"
+UNREAD = "a RUN, ENV or ARG of the image installs or configures in a way init cannot read"
+PIP_BUILDER = "FROM python:3.14-slim AS builder\nRUN python -m venv /app/.venv\nWORKDIR /app\nCOPY . .\n"
+PIP_PATH = 'ENV PATH="/app/.venv/bin:$PATH"\n'
+MORE_VENV_LEFT_OUT = {
+    "another-directory-in-src": (
+        BUILDER.replace("COPY . .\n", "COPY legacy/ ./src/\n") + RUNTIME,
+        {},
+        "the project installed into /app/.venv is not one init can place",
+    ),
+    "cd-in-the-command": (
+        BUILDER
+        + RUNTIME.replace(
+            'CMD ["uvicorn", "pkg.main:app", "--host", "0.0.0.0", "--port", "8000"]',
+            'CMD ["sh", "-c", "cd legacy && uvicorn pkg.main:app"]',
+        ),
+        {},
+        "it changes directory before the server starts",
+    ),
+    "compose-extends": (
+        BUILDER + NO_CMD,
+        {
+            "compose.yaml": COMPOSE_API.replace(
+                "    build: .\n", "    build: .\n    extends:\n      file: base.yaml\n      service: api\n"
+            ),
+            "base.yaml": "services:\n  api:\n    volumes: ['./legacy:/app']\n    environment:\n      PYTHONPATH: /app\n",
+        },
+        "the compose service api is merged with settings from another file",
+    ),
+    "compose-override-beside": (
+        BUILDER + NO_CMD,
+        {"compose.yaml": COMPOSE_API, "compose.override.yaml": "services:\n  api:\n    volumes: ['./legacy:/app']\n"},
+        "the compose service api is merged with settings from another file",
+    ),
+    "editable-extras-after": (
+        PIP_BUILDER + PIP_PATH + "RUN pip install . && pip install -e '.[dev]'\n\n" + RUNTIME,
+        {},
+        "/app/.venv holds the project installed editable",
+    ),
+    "editable-sync-with-an-assignment": (
+        BUILDER + "RUN UV_LINK_MODE=copy uv sync --locked\n\n" + RUNTIME,
+        {},
+        "/app/.venv holds the project installed editable",
+    ),
+    "editable-workdir-path": (
+        PIP_BUILDER + PIP_PATH + "RUN pip install . && pip install -e /app\n\n" + RUNTIME,
+        {},
+        "/app/.venv holds the project installed editable",
+    ),
+    "pip-through-a-variable": (
+        PIP_BUILDER
+        + "ENV VENV=/app/.venv\nRUN /app/.venv/bin/pip install . && $VENV/bin/pip install ./legacy\n\n"
+        + RUNTIME,
+        {},
+        UNREAD,
+    ),
+    "archive-in-the-workdir": (
+        BUILDER + RUNTIME.replace("ENV PATH", "ADD legacy.tar.gz ./\nENV PATH"),
+        {"legacy.tar.gz": "x"},
+        "an ADD unpacks an archive in its WORKDIR",
+    ),
+    "copy-into-site-packages": (
+        BUILDER
+        + RUNTIME.replace("ENV PATH", "COPY legacy/pkg/ /app/.venv/lib/python3.14/site-packages/pkg/\nENV PATH"),
+        {},
+        "a COPY or ADD places files in /app/.venv",
+    ),
+}
+
+
+@pytest.mark.parametrize(("dockerfile", "extra", "reason"), MORE_VENV_LEFT_OUT.values(), ids=MORE_VENV_LEFT_OUT.keys())
+def test_an_image_that_may_import_other_code_than_the_project_is_left_out(
+    isolated: Path, dockerfile: str, extra: dict[str, str], reason: str
+) -> None:
+    # Other code of the same name, which the analysis does not take for an app.
+    legacy = {"legacy/pkg/__init__.py": "", "legacy/pkg/main.py": "app = object()\n"}
+    repo = venv_image(isolated / "repo", dockerfile, **legacy, **extra)
+    finding, _ = left_out(repo)
+    assert reason in finding.reason, finding.reason

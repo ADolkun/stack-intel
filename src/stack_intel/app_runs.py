@@ -119,6 +119,13 @@ _PROSE = (".md", ".mdx", ".markdown", ".rst", ".txt", ".adoc", ".org", ".ipynb",
 _LOCKS = frozenset({"uv.lock", "poetry.lock", "pdm.lock", "pipfile.lock", "package-lock.json", "yarn.lock"})
 _COMMENT = ("#", "//", "--", ";", "<!--", "rem ")
 _SCAN_LIMIT = 2_000_000
+# The files compose merges into the ones beside them without being asked.
+_COMPOSE_OVERRIDES = (
+    "compose.override.yaml",
+    "compose.override.yml",
+    "docker-compose.override.yaml",
+    "docker-compose.override.yml",
+)
 _COMPOSE = re.compile(r"(?:docker-)?compose(?:[.-][\w.-]+)?\.ya?ml")
 # ``$(dirname "$0")``, ``$(dirname "${BASH_SOURCE[0]}")``, and ``$(cd "$(dirname ...)" && pwd)`` around it: the
 # directory of the script itself, written as _HERE before the line is split into words.
@@ -302,6 +309,9 @@ class _Shell:
                 self.script_dirs[assigned[1]] = assigned[2]
             return
         moves = changes_directory(words) or self.functions.get(words[0], False)
+        if moves and self.env is not None and self.env.project is None:
+            # The environment's import path was checked against the directory the line starts in.
+            self.env = refused(self.env, "it changes directory before the server starts")
         if self.function is not None:
             if moves:
                 self.functions[self.function[0]] = True
@@ -452,7 +462,7 @@ def _environment(
             return None
         root, why = installed_root(repo, cwd)
         if why is None and name == "hatch":
-            why = _hatch_skips_install(repo, cwd, "default")
+            why = _hatch_run_env(repo, cwd, "default")
         return Env(None if why else root, why, cwd)
     if env is None or any(posixpath.basename(word) in _RUNNERS for word in words) or not _keeps_directory(words):
         return None
@@ -625,14 +635,19 @@ def _compose(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
         yield from _parse_failed(text)
         return
     services = data.get("services") if isinstance(data, dict) else None
+    here = posixpath.dirname(rel)
+    merged = "include" in data if isinstance(data, dict) else False
+    merged = merged or any(repo_join(here, name) in repo.files for name in _COMPOSE_OVERRIDES)
     for name, service in services.items() if isinstance(services, dict) else ():
         if not isinstance(service, dict):
             continue
-        image = compose_image(repo, posixpath.dirname(rel), service["build"]) if "build" in service else None
+        image = compose_image(repo, here, service["build"]) if "build" in service else None
         base = None if image is None or "working_dir" in service else image.cwd()
         env = image.installed(repo) if image is not None else None
         if _moves_service(service):
             env = refused(env, f"the compose service {name} sets its working directory, volumes or import path")
+        if merged or "extends" in service:
+            env = refused(env, f"the compose service {name} is merged with settings from another file")
         given = {key: _service_words(service.get(key)) for key in ("entrypoint", "command")}
         if given["entrypoint"] is None and given["command"] is None:
             continue
@@ -919,14 +934,8 @@ def _hatch_scripts(tool: dict[str, object], repo: Checkout, rel: str) -> Iterato
     them."""
     envs = _table(_table(tool, "hatch"), "envs")
     hatch_toml = repo_join(posixpath.dirname(rel), "hatch.toml") in repo.files
-    chains = {env: _hatch_chain(envs, env) for env in {*envs, "default"}}
-    sets_env = {
-        env
-        for env, names in chains.items()
-        if any(key in _table(envs, name) for name in names for key in ("env-vars", "overrides"))
-    }
     for env, settings in envs.items():
-        anchored = not hatch_toml and not any(env in chains[other] for other in sets_env)
+        anchored = not hatch_toml and not _hatch_sets_env(envs, env)
         installs = "a hatch.toml beside it may set the environment" if hatch_toml else _hatch_skip(envs, env)
         for key in ("scripts", "extra-scripts"):
             for name, script in _table(settings, key).items():
@@ -948,6 +957,16 @@ def _hatch_chain(envs: dict[str, object], env: str) -> list[str]:
         found.append(template)
 
 
+def _hatch_sets_env(envs: dict[str, object], env: str) -> bool:
+    """Whether an environment that inherits ``env`` (or ``env`` itself), along its ``template`` chain, has
+    ``env-vars`` or ``overrides``, which may set ``PYTHONPATH`` or move the directory."""
+    for other in {*envs, "default"}:
+        chain = _hatch_chain(envs, other)
+        if env in chain and any(key in _table(envs, name) for name in chain for key in ("env-vars", "overrides")):
+            return True
+    return False
+
+
 def _hatch_skip(envs: dict[str, object], env: str) -> str | None:
     """Why the hatch environment ``env`` may not install the project: it is ``detached`` (which implies
     ``skip-install``), or it or one it inherits from sets ``skip-install`` or a ``type`` other than
@@ -959,14 +978,19 @@ def _hatch_skip(envs: dict[str, object], env: str) -> str | None:
     return None
 
 
-def _hatch_skips_install(checkout: Checkout, project: str, env: str) -> str | None:
-    """`_hatch_skip` for the project at ``project``, read from its ``pyproject.toml``."""
+def _hatch_run_env(checkout: Checkout, project: str, env: str) -> str | None:
+    """Why ``hatch run`` in the environment ``env`` of the project at ``project`` may not import the
+    installed project from its own directory: the checks of `_hatch_scripts`, read from its
+    ``pyproject.toml``."""
     if (posixpath.join(project, "hatch.toml") if project else "hatch.toml") in checkout.files:
         return "a hatch.toml beside it may set the environment"
     data = checkout.pyproject(project)
     if isinstance(data, str):
         return data
-    return _hatch_skip(_table(_table(_table(data, "tool"), "hatch"), "envs"), env)
+    envs = _table(_table(_table(data, "tool"), "hatch"), "envs")
+    if _hatch_sets_env(envs, env):
+        return f"the hatch environment {env} or one inheriting it sets env-vars or overrides"
+    return _hatch_skip(envs, env)
 
 
 def _python(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
