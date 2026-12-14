@@ -1508,3 +1508,17 @@ def test_a_file_a_runner_runs_that_git_ignores_is_local_only(tmp_path: Path) -> 
     report = build_report(repo, [], [], [], [], True, doc_config(ALL_DOCS))
     rows = [(r.text, r.status) for r in report.docs["README.md"].references if r.kind == "command"]
     assert rows == [("npm run start", "ok"), ("node server.js", "local_only"), ("node other.js", "not_checked")]
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("make build >| out", [("docs/a.md", "make build", "ok")]),
+        ("npm run gone >| log", [("docs/a.md", "npm run gone", "missing")]),
+    ],
+)
+def test_a_clobber_redirect_is_not_part_of_the_command(
+    tmp_path: Path, line: str, expected: list[tuple[str, str, str]]
+) -> None:
+    files = {"docs/a.md": f"```sh\n{line}\n```\n", "Makefile": "build:\n\ttrue\n", "package.json": _scripts("lint")}
+    assert _statuses(tmp_path, files) == expected
