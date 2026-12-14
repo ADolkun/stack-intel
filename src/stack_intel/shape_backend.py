@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from stack_intel import code_paths, config_text, router_bases
-from stack_intel.app_runs import NOT_RUN_DIRS, RunRef, importable_elsewhere, run_refs
+from stack_intel.app_runs import NOT_RUN_DIRS, RunRef, run_refs
 from stack_intel.backend_model import (
     BackendModel,
     IncludeCall,
@@ -56,6 +56,7 @@ from stack_intel.backend_model import (
 )
 from stack_intel.config import BackendConfig, Config, ConfigFile
 from stack_intel.file_reads import read_regular_file
+from stack_intel.installed_project import importable_elsewhere
 from stack_intel.problems import declared_python_version
 from stack_intel.py_sources import NAMESPACE_REASON, resolve_relative
 from stack_intel.router_graph import build_backend_model

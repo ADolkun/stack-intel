@@ -34,18 +34,31 @@ import json
 import posixpath
 import re
 import shlex
-import sys
 import tomllib
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, NamedTuple
 
 import yaml
 
 from stack_intel import code_paths
+from stack_intel.docker_stages import compose_image, dockerfile_stages, stage_command
 from stack_intel.file_reads import read_regular_file
-from stack_intel.toolchain_pins import PinError, lock_packages, normalized_name
+from stack_intel.installed_project import Checkout, Env, installed_root, refused
+from stack_intel.shell_words import (
+    ASSIGNMENT,
+    PYTHON,
+    SHELL_KEYWORDS,
+    changes_directory,
+    command_items,
+    logical_lines,
+    option_table,
+    python_m,
+    read_options,
+    repo_join,
+    shell_tokens,
+)
 
 # command: a server or fastapi command naming ``module:attribute`` (``path``: a ``.py`` file); fastapi-default:
 # ``fastapi run`` with no path, which serves the ``[tool.fastapi] entrypoint`` of the directory it runs in;
@@ -64,11 +77,7 @@ _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ash"})
 _DIR_OPTIONS = frozenset({"--app-dir", "--chdir"})
 # Options that put a directory on a server's import path (gunicorn's --pythonpath, granian's --working-dir).
 _PATH_OPTIONS = _DIR_OPTIONS | {"--pythonpath", "--working-dir"}
-_SEPARATORS = frozenset({"&&", "||", ";", "|", "&", "(", ")"})
-_PUNCTUATION = re.compile(r"[();<>|&]+")
-_OPERATOR = re.compile(r"&&|\|\||;;|&>>?|[<>]+&?|[();|&]")
 _SPEC = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_]\w*")
-_ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)=(.*)", re.DOTALL)
 _SERVER_WORD = r"(?:uvicorn|gunicorn|hypercorn|granian|daphne)"
 _NAMES_A_SERVER = re.compile(rf"\b(?:{_SERVER_WORD}|fastapi)\b")
 # A server run as a shell command, not imported, installed or written about: ``uvicorn main:app``,
@@ -120,7 +129,7 @@ _CD_HERE = re.compile(
     r'\$\(\s*cd\s+(?:--\s+)?"?(' + re.escape(_HERE) + r')"?((?:/[^"\s)&;|]*)?)"?\s*&&\s*pwd(?:\s+-P)?\s*\)'
 )
 
-type Reader = Callable[[str, "_Repo", str], Iterator["RunRef"]]
+type Reader = Callable[[str, "Checkout", str], Iterator["RunRef"]]
 
 
 @dataclass(frozen=True)
@@ -142,175 +151,6 @@ class RunRef:
     evidence: bool = True  # whether it may prove an app, not only contradict one
     installed: str | None = None
     not_installed: str | None = None
-
-
-def _join(base: str | None, rel: str) -> str | None:
-    """``rel`` under the repository directory ``base``; None for an absolute path, a variable or one above
-    the repository."""
-    if base is None or not rel or rel.startswith("/") or "$" in rel or "~" in rel or "*" in rel:
-        return None
-    joined = posixpath.normpath(posixpath.join(base, rel)) if base else posixpath.normpath(rel)
-    if joined == ".":
-        return ""
-    return None if joined.startswith("..") else joined
-
-
-# ── Installed projects ───────────────────────────────────────────────────
-
-# The build backends that, with no setting of their own, ship the package under ``src/`` or fail the build.
-_BUILD_BACKENDS = frozenset(
-    {"hatchling.build", "setuptools.build_meta", "uv_build", "pdm.backend", "poetry.core.masonry.api"}
-    | {"flit_core.buildapi"}
-)
-_HATCH_DISCOVERY = ("packages", "only-include", "include", "sources", "force-include", "dev-mode-dirs")
-# The tables that move what a build ships away from its default, and the keys in each that do (None: any).
-_DISCOVERY: tuple[tuple[str, tuple[str, ...] | None], ...] = (
-    ("tool.setuptools", ("packages", "package-dir", "py-modules")),
-    ("tool.hatch.build", _HATCH_DISCOVERY),
-    ("tool.hatch.build.targets.wheel", _HATCH_DISCOVERY),
-    ("tool.uv.build-backend", ("module-name", "module-root")),
-    ("tool.poetry", ("packages",)),
-    ("tool.pdm.build", ("includes", "package-dir")),
-    ("tool.flit.module", None),
-)
-_STDLIB_NAMES = frozenset(map(normalized_name, (*sys.stdlib_module_names, *sys.builtin_module_names)))
-_OWN_SOURCES = frozenset({"editable", "virtual"})
-
-
-@dataclass(frozen=True)
-class _Env:
-    """The Python environment a command runs in, when it installs a project: ``root``, the repository
-    directory that project gives the command, else ``why`` not. ``project``: the directory the command must
-    run from (a task's, a runner's); None when the caller placed its working directory (an image). ``bin``:
-    the venv's ``bin`` directory, from which a command named by path must start; ``on_path``: it is first on
-    ``PATH``, so a bare name runs from it."""
-
-    root: str | None
-    why: str | None = None
-    project: str | None = None
-    bin: str | None = None
-    on_path: bool = True
-
-
-def _refused(env: _Env | None, why: str) -> _Env | None:
-    return replace(env, root=None, why=why) if env is not None and env.why is None else env
-
-
-def _dotted(data: object, path: str) -> object:
-    for key in path.split("."):
-        data = data.get(key) if isinstance(data, dict) else None
-    return data
-
-
-def importable_elsewhere(root: Path, files: frozenset[str], directory: str) -> frozenset[str]:
-    """The top-level names, normalized, an import may get from elsewhere than the repository: the standard
-    library and the packages the nearest ``uv.lock`` at or above ``directory`` installs from an index (its
-    own projects are the repository's)."""
-    names = set(_STDLIB_NAMES)
-    while True:
-        rel = posixpath.join(directory, "uv.lock") if directory else "uv.lock"
-        if rel in files:
-            try:
-                packages = lock_packages(read_regular_file(root / rel, root), rel)
-            except OSError, PinError:
-                packages = None
-            if packages is not None:
-                names.update(
-                    name
-                    for name, entries in packages.items()
-                    if not any(isinstance(e.get("source"), dict) and e["source"].keys() & _OWN_SOURCES for e in entries)
-                )
-                break
-        if not directory:
-            break
-        directory = posixpath.dirname(directory)
-    return frozenset(names)
-
-
-def _project_package(repo: _Repo, project: str) -> tuple[str, str] | str:
-    """``(<project>/src, P)`` when building the project at ``project`` ships exactly the package ``src/P``
-    and nothing else can be imported as ``P`` instead; else why not."""
-    rel = posixpath.join(project, "pyproject.toml") if project else "pyproject.toml"
-    text = repo.read(rel)
-    if text is None:
-        return f"{project or '.'} has no pyproject.toml"
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
-        return f"{rel} does not parse"
-    if _dotted(data, "build-system.build-backend") not in _BUILD_BACKENDS:
-        return f"{rel} names no build backend known to ship src/ by default"
-    for path, keys in _DISCOVERY:
-        table = _dotted(data, path)
-        if isinstance(table, dict) and (keys is None or any(key in table for key in keys)):
-            key = "" if keys is None else f"{next(key for key in keys if key in table)} in "
-            return f"{rel} sets {key}[{path}], which moves what the build ships"
-    for name in ("setup.py", "setup.cfg"):
-        if (posixpath.join(project, name) if project else name) in repo.files:
-            return f"{rel} has a {name} beside it"
-    if _dotted(data, "tool.uv.package") is False or _dotted(data, "tool.pdm.distribution") is False:
-        return f"{rel} says its project is not installed"
-    if _dotted(data, "tool.uv.workspace") is not None:
-        return f"{rel} is a uv workspace root"
-    src = posixpath.join(project, "src") if project else "src"
-    packages: set[str] = set()
-    tops: set[str] = set()
-    for path in repo.files:
-        if not path.startswith(f"{src}/"):
-            continue
-        head, slash, tail = path[len(src) + 1 :].partition("/")
-        if not slash and head.endswith(".py"):
-            return f"{src}/ holds a module of its own, {head}"
-        if tail == "__init__.py":
-            packages.add(head)
-        if slash and tail.endswith(".py"):
-            tops.add(head)
-    if len(packages) != 1 or tops - packages:
-        return f"{src}/ holds {len(packages | tops)} top-level packages, not one"
-    package = packages.pop()
-    beside = posixpath.join(project, package) if project else package
-    if f"{beside}.py" in repo.files or any(path.startswith(f"{beside}/") for path in repo.files):
-        return f"{beside} beside {src}/{package} is imported first from {project or '.'}"
-    if normalized_name(package) in importable_elsewhere(repo.root, repo.files, project):
-        return f"{package} is also the name of a standard-library module or a package the lock installs"
-    return src, package
-
-
-def installed_root(
-    repo: _Repo, project: str, lands: Callable[[str], bool] | None = None
-) -> tuple[str | None, str | None]:
-    """The repository directory, ``<project>/src``, from which a command imports its app when the
-    environment it runs in installs the project at ``project`` and its working directory holds no package of
-    that name; else None and why not.
-
-    From the directory a server runs in, ``P`` imports through the working directory first (uvicorn's
-    ``--app-dir .``, ``sys.path[0]`` of gunicorn and ``python -m``), then through site-packages. When the
-    working directory holds no ``P`` and the project installs exactly ``P`` from ``<project>/src``, an
-    editable install points there and a non-editable one is a copy built from it; had the build failed, the
-    command could not have run. ``lands(P)`` says whether the working directory may hold ``P``; without it,
-    the working directory is ``project``, whose ``P`` the project's own conditions already exclude."""
-    found = repo.projects.get(project)
-    if found is None:
-        found = repo.projects[project] = _project_package(repo, project)
-    if isinstance(found, str):
-        return None, found
-    root, package = found
-    if lands is not None and lands(package):
-        return None, f"its working directory may hold {package}"
-    return root, None
-
-
-def _tokens(command: str) -> list[str]:
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    try:
-        tokens = list(lexer)
-    except ValueError:
-        return command.split()
-    # shlex joins a run of punctuation into one token (`);`, `)&&`); a separator is each operator in it.
-    return [
-        part for token in tokens for part in (_OPERATOR.findall(token) if _PUNCTUATION.fullmatch(token) else [token])
-    ]
 
 
 @dataclass
@@ -338,7 +178,7 @@ class _Shell:
     ``source`` or ``.`` of anything but a virtualenv's ``bin/activate``. Not modelled: aliases, and a ``case``
     pattern written over several lines."""
 
-    def __init__(self, anchor: str | None, file: str, repo: _Repo | None = None, env: _Env | None = None) -> None:
+    def __init__(self, anchor: str | None, file: str, repo: Checkout | None = None, env: Env | None = None) -> None:
         self.anchor = anchor
         self.file = file
         self.repo = repo
@@ -360,19 +200,12 @@ class _Shell:
             return
         command = _SCRIPT_DIR.sub(_HERE, command)
         command = _CD_HERE.sub(r"\1\2", command)
-        tokens = _tokens(command)
+        tokens = shell_tokens(command)
         heredoc = next((i for i, token in enumerate(tokens[:-1]) if token in ("<<", "<<-")), None)
         if heredoc is not None:
             self.heredoc = tokens[heredoc + 1].lstrip("-")
             tokens = tokens[:heredoc] + tokens[heredoc + 2 :]
-        items: list[list[str] | str] = []
-        for token in tokens:
-            if token in _SEPARATORS or token == ";;":
-                items.append(token)
-            elif items and isinstance(items[-1], list):
-                items[-1].append(token)
-            else:
-                items.append([token])
+        items = command_items(tokens)
         skip = 0
         for index, item in enumerate(items):
             if skip:
@@ -391,7 +224,7 @@ class _Shell:
                 self._unknown_body()
             if isinstance(item, list):
                 after = _operator(items, index + 1)
-                yield from self._command(item, where, before, after, items[index + 2 :])
+                yield from self.stage_command(item, where, before, after, items[index + 2 :])
             elif self.cases:
                 if item in (";", ";;", "&"):
                     self._end_list(background=item == "&")
@@ -434,14 +267,14 @@ class _Shell:
             self.anchor = None
         self.list = _List(self.anchor, self.anchor)
 
-    def _command(
+    def stage_command(
         self, words: list[str], where: str, before: str | None, after: str | None, rest: Sequence[list[str] | str]
     ) -> Iterator[RunRef]:
         self._begin(before)
         if self.defining is not None and words[:1] != ["{"]:
             self._unknown_body()
         keyword = False
-        while words and words[0] in _KEYWORDS:
+        while words and words[0] in SHELL_KEYWORDS:
             word, words = words[0], words[1:]
             keyword = keyword or word in ("!", "time")
             if word == "function" and words:
@@ -464,11 +297,11 @@ class _Shell:
                 return  # the words up to ``do`` or ``in`` name a variable and values, not a command
         if not words:
             return
-        if len(words) == 1 and (assigned := _ASSIGNMENT.fullmatch(words[0])):
+        if len(words) == 1 and (assigned := ASSIGNMENT.fullmatch(words[0])):
             if assigned[2] == _HERE or assigned[2].startswith(f"{_HERE}/"):
                 self.script_dirs[assigned[1]] = assigned[2]
             return
-        moves = _moves(words) or self.functions.get(words[0], False)
+        moves = changes_directory(words) or self.functions.get(words[0], False)
         if self.function is not None:
             if moves:
                 self.functions[self.function[0]] = True
@@ -492,29 +325,12 @@ class _Shell:
             if found := re.match(rf"\$(?:{name}\b|\{{{name}\}})", target):
                 target = value + target[found.end() :]
         if target == _HERE or target.startswith(f"{_HERE}/"):
-            moved = _join(posixpath.dirname(self.file), target.replace(_HERE, ".", 1))
+            moved = repo_join(posixpath.dirname(self.file), target.replace(_HERE, ".", 1))
         else:
-            moved = _join(self.anchor, target.removesuffix("/") or ".")
+            moved = repo_join(self.anchor, target.removesuffix("/") or ".")
         if before == "&&" and self.list.ran:
             self.list.unsure = True
         self.anchor = moved
-
-
-def _moves(words: Sequence[str]) -> bool:
-    """Whether a simple command may change the shell's directory: ``cd``, ``pushd``, ``popd``, ``builtin cd``,
-    ``eval``, or a ``source`` or ``.`` of anything but a virtualenv's ``bin/activate``."""
-    head = words[0] if words else ""
-    if head in ("cd", "pushd", "popd", "eval") or (head in ("builtin", "command") and words[1:2] == ["cd"]):
-        return True
-    activate = len(words) > 1 and posixpath.basename(words[1]) == "activate" and words[1].endswith("bin/activate")
-    return head in ("source", ".") and not activate
-
-
-_KEYWORDS = frozenset(
-    {"if", "then", "elif", "else", "fi", "while", "until", "for", "select", "do", "done", "case", "esac"}
-    | {"function"}
-    | {"{", "}", "!", "time"}
-)
 
 
 def _operator(items: Sequence[list[str] | str], index: int) -> str | None:
@@ -538,7 +354,7 @@ def _exits(items: Sequence[list[str] | str]) -> bool:
 
 
 def command_refs(
-    command: str, anchor: str | None, where: str, file: str, *, repo: _Repo | None = None, env: _Env | None = None
+    command: str, anchor: str | None, where: str, file: str, *, repo: Checkout | None = None, env: Env | None = None
 ) -> Iterator[RunRef]:
     """The apps one shell command line runs, resolved from ``anchor``. With ``repo``, a runner from a project's
     directory (``uv run``) gives a command that project's installed root; ``env`` is the environment the line
@@ -552,14 +368,14 @@ def segment_refs(
     where: str,
     file: str,
     *,
-    repo: _Repo | None = None,
-    env: _Env | None = None,
+    repo: Checkout | None = None,
+    env: Env | None = None,
 ) -> Iterator[RunRef]:
     """The apps one simple command (its words, after any ``cd``) runs."""
     words = list(words)
     cwd = anchor
     pythonpath = False
-    while words and (assigned := _ASSIGNMENT.fullmatch(words[0])):
+    while words and (assigned := ASSIGNMENT.fullmatch(words[0])):
         if assigned[1] == "PYTHONPATH":
             anchor = None
             pythonpath = True
@@ -573,7 +389,7 @@ def segment_refs(
         if not _keeps_directory(words[:at]):
             anchor = None
     if pythonpath:
-        env = _refused(env, "it sets PYTHONPATH")
+        env = refused(env, "it sets PYTHONPATH")
     if names and names[0] in _SHELLS and "-c" in words[1:]:
         at = words.index("-c")
         if at + 1 < len(words):
@@ -584,11 +400,11 @@ def segment_refs(
         for index, word in enumerate(words):
             option, _, value = word.partition("=")
             if option in _DIR_OPTIONS:
-                base = _join(base, value or (words[index + 1] if index + 1 < len(words) else ""))
+                base = repo_join(base, value or (words[index + 1] if index + 1 < len(words) else ""))
             if option in _PATH_OPTIONS:
-                env = _refused(env, f"{option} sets its import path")
+                env = refused(env, f"{option} sets its import path")
         if env is not None and env.project is not None and cwd != env.project:
-            env = _refused(env, f"it does not run from {env.project or '.'}")
+            env = refused(env, f"it does not run from {env.project or '.'}")
         installed = (env.root, env.why) if env is not None else (None, None)
         specs = [word for word in words if _SPEC.fullmatch(word)]
         for word in specs:
@@ -611,25 +427,13 @@ def segment_refs(
         if not paths:
             yield RunRef(where, file, anchor, "", attribute, kind="fastapi-default")
         for word in paths:
-            path = _join(anchor, word) if word.endswith(".py") else None
+            path = repo_join(anchor, word) if word.endswith(".py") else None
             yield RunRef(where, file, None if path is None else "", path or "", attribute, path=True)
 
 
-# The runners whose ``run`` gives a command the environment of the project in its directory, with the options
-# that keep that so (from ``uv run --help``); pdm and hatch are taken without options.
-_ENV_RUNNERS: dict[str, dict[str, int]] = {
-    "uv": {
-        **dict.fromkeys(("--frozen", "--locked", "--offline", "--no-dev", "--dev", "--all-extras"), 0),
-        **dict.fromkeys(("--extra", "--group"), 1),
-    },
-    "pdm": {},
-    "hatch": {},
-}
-
-
 def _environment(
-    prefix: Sequence[str], server: str, cwd: str | None, repo: _Repo | None, env: _Env | None
-) -> _Env | None:
+    prefix: Sequence[str], server: str, cwd: str | None, repo: Checkout | None, env: Env | None
+) -> Env | None:
     """The environment the server word ``server`` runs in after the words ``prefix``: a runner's, from the
     project at ``cwd``; else ``env`` when ``prefix`` only wraps the server (``exec``, ``python -m``) and the
     words that start it are the environment's own."""
@@ -638,22 +442,18 @@ def _environment(
         words = words[1:]
     name = posixpath.basename(words[0]) if words else ""
     if name in _ENV_RUNNERS and words[1:2] == ["run"]:
-        at = 2
-        while at < len(words) and words[at].startswith("-"):
-            option, equals, _ = words[at].partition("=")
-            values = _ENV_RUNNERS[name].get(option)
-            if values is None or (equals and not values):
-                return _Env(None, f"{name} run {option} may run another project or environment", cwd)
-            at += 1 + (values if not equals else 0)
+        at, unknown = read_options(words, 2, _ENV_RUNNERS[name])
+        if unknown is not None:
+            return Env(None, f"{name} run {unknown} may run another project or environment", cwd)
         rest = words[at:]
-        if (rest and not _python_m(rest)) or repo is None or cwd is None:
+        if (rest and not python_m(rest)) or repo is None or cwd is None:
             return None
         if "/" in (rest[0] if rest else server):
             return None
         root, why = installed_root(repo, cwd)
         if why is None and name == "hatch":
             why = _hatch_skips_install(repo, cwd, "default")
-        return _Env(None if why else root, why, cwd)
+        return Env(None if why else root, why, cwd)
     if env is None or any(posixpath.basename(word) in _RUNNERS for word in words) or not _keeps_directory(words):
         return None
     start = words[0] if words else server
@@ -661,15 +461,7 @@ def _environment(
         ran = env.bin is not None and posixpath.dirname(start) == env.bin
     else:
         ran = env.bin is None or env.on_path
-    return env if ran else _refused(env, f"{start} is not the one in {env.bin}")
-
-
-def _python_m(words: Sequence[str]) -> bool:
-    return len(words) == 2 and _PYTHON.fullmatch(posixpath.basename(words[0])) is not None and words[1] == "-m"
-
-
-def _options(flags: str, valued: str) -> dict[str, int]:
-    return {**dict.fromkeys(flags.split(), 0), **dict.fromkeys(valued.split(), 1)}
+    return env if ran else refused(env, f"{start} is not the one in {env.bin}")
 
 
 # The options of each runner's ``run`` that keep the caller's directory, import path and environment, with
@@ -678,8 +470,8 @@ def _options(flags: str, valued: str) -> dict[str, int]:
 # --env-file, --working-dir) may move one of them, and so does an option before ``run``. pipenv's are not
 # listed, so ``pipenv run`` keeps the directory only without options.
 _RUNNERS: dict[str, dict[str, int]] = {
-    "uv": _options(
-        "--frozen --locked --no-sync --isolated --active --exact --no-dev --only-dev --all-extras --all-groups "
+    "uv": option_table(
+        "--frozen --locked --no-sync --isolated --active --exact --dev --no-dev --only-dev --all-extras --all-groups "
         "--no-default-groups --no-editable --no-env-file -m --module --no-project --all-packages --offline "
         "-n --no-cache --refresh --reinstall --upgrade -U --compile-bytecode --no-sources --no-index --no-build "
         "--no-binary --no-build-isolation --managed-python --no-managed-python --no-python-downloads "
@@ -689,16 +481,25 @@ _RUNNERS: dict[str, dict[str, int]] = {
         "--index-strategy --keyring-provider --resolution --prerelease --exclude-newer --cache-dir --color "
         "--python-platform -P --upgrade-package --reinstall-package --refresh-package --link-mode",
     ),
-    "poetry": _options(
+    "poetry": option_table(
         "-q --quiet -v -vv -vvv --verbose --ansi --no-ansi -n --no-interaction --no-plugins --no-cache", ""
     ),
-    "pdm": _options("-q --quiet -v -vv --verbose -s --site-packages", "-k --skip --venv"),
+    "pdm": option_table("-q --quiet -v -vv --verbose -s --site-packages", "-k --skip --venv"),
     "pipenv": {},
 }
 # The runners whose docs say a ``--`` ends their options before the command (uv's ``uv run --python 3.12 --
 # python``); poetry documents it only for ``config`` and pdm not at all, so for them it is an unknown option.
 _ENDS_OPTIONS = frozenset({"uv"})
-_PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?")
+# The runners whose ``run`` gives a command the environment of the project in its directory, with the options
+# of ``_RUNNERS`` that keep that so; pdm and hatch are taken without options.
+_ENV_RUNNERS: dict[str, dict[str, int]] = {
+    "uv": {
+        option: _RUNNERS["uv"][option]
+        for option in ("--frozen", "--locked", "--offline", "--no-dev", "--dev", "--all-extras", "--extra", "--group")
+    },
+    "pdm": {},
+    "hatch": {},
+}
 
 
 def _keeps_directory(prefix: Sequence[str]) -> bool:
@@ -716,23 +517,16 @@ def _keeps_directory(prefix: Sequence[str]) -> bool:
             at += 2 if words[at + 1 : at + 2] == ["-p"] else 1
         elif name == "env":
             at += 1
-            while at < len(words) and (words[at] in ("-i", "--ignore-environment") or _ASSIGNMENT.fullmatch(words[at])):
+            while at < len(words) and (words[at] in ("-i", "--ignore-environment") or ASSIGNMENT.fullmatch(words[at])):
                 if words[at].startswith("PYTHONPATH="):
                     return False
                 at += 1
-        elif _PYTHON.fullmatch(name):
+        elif PYTHON.fullmatch(name):
             return words[at + 1 :] == ["-m"]
         elif name in _RUNNERS and words[at + 1 : at + 2] == ["run"]:
-            at += 2
-            while at < len(words) and words[at].startswith("-"):
-                if words[at] == "--" and name in _ENDS_OPTIONS:
-                    at += 1
-                    break
-                option, equals, _ = words[at].partition("=")
-                values = _RUNNERS[name].get(option)
-                if values is None or (equals and not values):
-                    return False
-                at += 1 + (values if not equals else 0)
+            at, unknown = read_options(words, at + 2, _RUNNERS[name], ends=name in _ENDS_OPTIONS)
+            if unknown is not None:
+                return False
         else:
             return False
     return True
@@ -741,383 +535,17 @@ def _keeps_directory(prefix: Sequence[str]) -> bool:
 # ── Readers, one per file kind ───────────────────────────────────────────
 
 
-def _logical_lines(text: str, comment: tuple[str, ...] = ("#",)) -> Iterator[tuple[tuple[int, ...], str]]:
-    """Lines joined over a trailing backslash, each with the lines it spans; comment and blank lines dropped."""
-    pending: list[str] = []
-    numbers: list[int] = []
-    for number, line in enumerate(text.splitlines(), 1):
-        stripped = line.strip()
-        if stripped.lower().startswith(comment) or (not stripped and not pending):
-            continue
-        numbers.append(number)
-        if stripped.endswith("\\"):
-            pending.append(stripped[:-1])
-            continue
-        pending.append(stripped)
-        yield tuple(numbers), " ".join(pending)
-        pending, numbers = [], []
-    if pending:
-        yield tuple(numbers), " ".join(pending)
-
-
 def _at(refs: Iterable[RunRef], lines: tuple[int, ...]) -> Iterator[RunRef]:
     for ref in refs:
         yield replace(ref, lines=lines)
 
 
-class _Install(NamedTuple):
-    """A ``RUN`` that installs the project WORKDIR holds (``project``, None when that cannot be told) into the
-    venv at ``venv`` (None when that cannot be told)."""
-
-    project: str | None
-    venv: str | None
-    editable: bool
-
-
-# The options of ``uv sync`` that install the project into the project's environment, from ``uv sync --help``.
-_UV_SYNC = _options(
-    "--locked --frozen --no-dev --dev --no-editable --compile-bytecode --no-cache --all-extras --offline "
-    "--inexact --exact -q --quiet -v --verbose --no-progress --no-python-downloads",
-    "--extra --group --no-group --python -p --link-mode --cache-dir",
-)
-# Options with which ``uv sync`` installs the dependencies and not the project.
-_UV_SYNC_DEPENDENCIES = frozenset({"--no-install-project", "--only-dev", "--only-group", "--no-install-workspace"})
-# The uv settings an image may set without changing which project uv sync installs, or where.
-_UV_ENV = frozenset(
-    {"UV_PROJECT_ENVIRONMENT", "UV_NO_EDITABLE", "UV_COMPILE_BYTECODE", "UV_LINK_MODE", "UV_PYTHON_DOWNLOADS"}
-    | {"UV_PYTHON", "UV_PYTHON_PREFERENCE", "UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR", "UV_NO_CACHE", "UV_FROZEN"}
-    | {"UV_LOCKED", "UV_NO_DEV", "UV_TOOL_BIN_DIR", "UV_SYSTEM_PYTHON", "UV_NO_PROGRESS", "UV_CONCURRENT_DOWNLOADS"}
-)
-_PIP_ELSEWHERE = ("-t", "--target", "--prefix", "--user", "--root")
-_TRUE = frozenset({"1", "true", "yes", "on"})
-
-
-def _under(path: str, directory: str) -> bool:
-    return path == directory or path.startswith(f"{directory.rstrip('/')}/")
-
-
-class _Image:
-    """One Dockerfile stage: its ``WORKDIR``, the directories its ``COPY`` instructions place, its ``ENV``,
-    what it copies from other stages and images, and the ``RUN`` instructions that install a project."""
-
-    def __init__(
-        self,
-        contexts: Sequence[str],
-        files: frozenset[str],
-        name: str | None = None,
-        base: str | None = None,
-        earlier: tuple[_Image, ...] = (),
-    ) -> None:
-        self.files = files
-        self.contexts = list(dict.fromkeys(contexts))
-        self.name = name
-        self.base = base  # the image or stage FROM names
-        self.earlier = earlier  # the stages before it, in order
-        self.workdir = "/"
-        self.entry: tuple[tuple[int, ...], list[str]] | None = None
-        self.cmd: tuple[tuple[int, ...], list[str]] | None = None
-        self.copies: list[tuple[list[str], str, bool]] = []
-        self.stage_copies: list[tuple[str, str, str]] = []  # COPY --from: (stage or image, source, destination)
-        self.env: dict[str, str] = {}
-        self.env_unread = False  # an ENV or ARG that may set what an install or an import reads
-        self.installs: list[_Install | None] = []  # None: a RUN that installs in a way init cannot read
-
-    def _is_dir(self, rel: str) -> bool:
-        return rel == "" or any(path.startswith(f"{rel}/") for path in self.files)
-
-    def copy(self, words: list[str]) -> None:
-        stage = next((word.partition("=")[2] for word in words if word.startswith("--from=")), None)
-        args = [word for word in words if not word.startswith("--")]
-        if len(args) < 2:
-            return
-        *sources, dest = args
-        # A destination ending in "/", ".", or naming the WORKDIR itself is a directory the sources go into.
-        into = dest.endswith(("/", "/.")) or dest in (".", "./") or len(sources) > 1
-        if not dest.startswith("/"):
-            dest = posixpath.join(self.workdir, dest)
-        if stage is not None:
-            self.stage_copies.extend(
-                (stage.lower(), posixpath.normpath(source), posixpath.normpath(dest)) for source in sources
-            )
-            return
-        if any(word.startswith("--from") for word in words):
-            return
-        into = into or posixpath.normpath(dest) == posixpath.normpath(self.workdir)
-        self.copies.append((sources, posixpath.normpath(dest), into))
-
-    def set_env(self, argument: str, *, arg: bool = False) -> None:
-        try:
-            words = shlex.split(argument)
-        except ValueError:
-            self.env_unread = True
-            return
-        if not arg and words and "=" not in words[0]:
-            words = [f"{words[0]}={' '.join(words[1:])}"]  # the legacy form, ENV KEY value
-        for word in words:
-            key = word.partition("=")[0]
-            if arg:
-                # A build argument is in the environment of every RUN after it, with a value init cannot see.
-                self.env_unread = self.env_unread or key.startswith("UV_") or key in ("PATH", "PYTHONPATH")
-            else:
-                self.env[key] = word.partition("=")[2]
-
-    def run(self, words: list[str], *, bind: bool) -> None:
-        commands = _simple_commands(words)
-        if commands is None:
-            if any(posixpath.basename(word) in _INSTALLERS for word in _flat(words)):
-                self.installs.append(None)
-            return
-        for command in commands:
-            found = self._install(command)
-            self.installs.extend(None if bind else install for install in found)
-
-    def _install(self, command: list[str]) -> list[_Install | None]:
-        """What one simple command of a ``RUN`` installs: the project, nothing (``[]``), or a package in a
-        way init cannot read (``[None]``)."""
-        names = [posixpath.basename(word) for word in command]
-        if names[:2] == ["uv", "sync"]:
-            return self._uv_sync(command[2:])
-        pip = 0 if names[:1] in (["pip"], ["pip3"]) else 2 if _python_m(command[:2]) and names[2:3] == ["pip"] else None
-        if pip is not None and command[pip + 1 : pip + 2] == ["install"]:
-            args = command[pip + 2 :]
-            if "." not in args and "./" not in args:
-                return []
-            if any(arg.partition("=")[0] in _PIP_ELSEWHERE for arg in args) or "$" in self.workdir:
-                return [None]
-            editable = any(arg in ("-e", "--editable") or arg.startswith("--editable=") for arg in args)
-            return [_Install(self.cwd(), self._venv_of(command[0]), editable)]
-        if names[:1] in (["poetry"], ["pdm"], ["pipenv"]) or names[:2] == ["uv", "pip"]:
-            return [None] if any(word in ("install", "sync") for word in command[1:3]) else []
-        return []
-
-    def _uv_sync(self, options: list[str]) -> list[_Install | None]:
-        at = 0
-        flags: set[str] = set()
-        while at < len(options):
-            option, equals, _ = options[at].partition("=")
-            if option in _UV_SYNC_DEPENDENCIES:
-                return []
-            values = _UV_SYNC.get(option)
-            if values is None or (equals and not values):
-                return [None]
-            flags.add(option)
-            at += 1 + (values if not equals else 0)
-        if any(key.startswith("UV_") and key not in _UV_ENV for key in self.env) or "$" in self.workdir:
-            return [None]
-        venv = self.env.get("UV_PROJECT_ENVIRONMENT", ".venv")
-        editable = "--no-editable" not in flags and self.env.get("UV_NO_EDITABLE", "").lower() not in _TRUE
-        path = None if "$" in venv else posixpath.normpath(posixpath.join(self.workdir, venv))
-        return [_Install(self.cwd(), path, editable)]
-
-    def _venv_of(self, launcher: str) -> str | None:
-        """The venv a ``pip`` or ``python`` runs from: the one its path names, else the one whose ``bin`` is
-        first on ``PATH``."""
-        bin_dir = posixpath.dirname(launcher) if "/" in launcher else self.env.get("PATH", "").split(":")[0]
-        if not bin_dir or "$" in bin_dir or posixpath.basename(bin_dir) != "bin":
-            return None
-        return posixpath.dirname(posixpath.normpath(posixpath.join(self.workdir, bin_dir)))
-
-    def installed(self, repo: _Repo) -> _Env | None:
-        """The environment of the venv this stage copies from an earlier stage at the same path, for the
-        command it runs from its ``WORKDIR``; None when it copies nothing from an earlier stage."""
-        stages = {str(index): stage for index, stage in enumerate(self.earlier)}
-        stages.update((stage.name.lower(), stage) for stage in self.earlier if stage.name)
-        copied = [(stages[name], source, dest) for name, source, dest in self.stage_copies if name in stages]
-        if not copied:
-            return None
-        venvs = [
-            (stage, dest)
-            for stage, source, dest in copied
-            if source == dest and any(install is None or install.venv == dest for install in stage.installs)
-        ]
-        if len(venvs) != 1:
-            return _Env(None, "it copies no one venv an earlier stage installs the project into, at the same path")
-        stage, venv = venvs[0]
-        bin_dir = f"{venv}/bin"
-        env = _Env(None, None, None, bin_dir, self.env.get("PATH", "").split(":")[0] == bin_dir)
-        why = self._not_installed(stage, venv)
-        if why is not None:
-            return replace(env, why=why)
-        project = next(install.project for install in reversed(stage.installs) if install and install.venv == venv)
-        root, why = installed_root(repo, project or "", self._lands)
-        return replace(env, root=root, why=why)
-
-    def _not_installed(self, stage: _Image, venv: str) -> str | None:
-        names = {str(index) for index in range(len(self.earlier))} | {s.name.lower() for s in self.earlier if s.name}
-        into = [install for install in stage.installs if install is not None and install.venv == venv]
-        others = [dest for name, source, dest in self.stage_copies if (source, dest) != (venv, venv)]
-        if (self.base or "").lower() in names or (stage.base or "").lower() in names:
-            return "a stage it uses builds on another stage, whose files init does not follow"
-        if None in stage.installs or stage.env_unread or self.env_unread:
-            return "a RUN, ENV or ARG of the image installs or configures in a way init cannot read"
-        if into[-1].editable:
-            return f"{venv} holds the project installed editable, from a source the runtime stage does not hold"
-        if len({install.project for install in into}) != 1 or into[-1].project is None:
-            return f"the project installed into {venv} is not one init can place"
-        if "PYTHONPATH" in self.env:
-            return "the runtime stage sets PYTHONPATH"
-        if "$" in self.workdir or self._resolved() is None:
-            return "init cannot tell what the runtime stage's WORKDIR holds"
-        if any(_under(dest, self.workdir) or _under(self.workdir, dest) for dest in others):
-            return "a COPY --from of something else than the venv places files in its WORKDIR"
-        return None
-
-    def _resolved(self) -> list[tuple[str, str, bool]] | None:
-        """Each repository ``COPY`` source as (its repository path, where it lands, whether it is a file),
-        from the first build context in which every source exists."""
-        for context in self.contexts:
-            placed: list[tuple[str, str, bool]] = []
-            valid = True
-            for sources, dest, into in self.copies:
-                for source in sources:
-                    repo = _join(context, source.removesuffix("/") or ".")
-                    if repo is None:
-                        valid = False
-                    elif repo in self.files:
-                        placed.append((repo, posixpath.join(dest, posixpath.basename(repo)) if into else dest, True))
-                    elif self._is_dir(repo):
-                        placed.append((repo, dest, False))  # COPY puts a directory's contents at dest
-                    else:
-                        valid = False
-            if valid:
-                return placed
-        return None
-
-    def _lands(self, package: str) -> bool:
-        """Whether a repository ``COPY`` places a ``package/`` or ``package.py`` in the ``WORKDIR``."""
-        workdir = self.workdir
-        for repo, at, is_file in self._resolved() or ():
-            if is_file:
-                if at == posixpath.join(workdir, f"{package}.py") or _under(at, posixpath.join(workdir, package)):
-                    return True
-            elif at != workdir and _under(at, workdir):
-                if at[len(workdir.rstrip("/")) + 1 :].split("/")[0] in (package, f"{package}.py"):
-                    return True
-            elif _under(workdir, at):
-                held = _join(repo, workdir[len(at.rstrip("/")) + 1 :] if workdir != at else ".")
-                if held is not None and (
-                    (posixpath.join(held, f"{package}.py") if held else f"{package}.py") in self.files
-                    or self._is_dir(posixpath.join(held, package) if held else package)
-                ):
-                    return True
-        return False
-
-    def cwd(self) -> str | None:
-        """The repository directory the stage's ``WORKDIR`` holds, when every ``COPY`` that places it agrees."""
-        placed = self._resolved()
-        if placed is None:
-            return None
-        pairs = [(posixpath.dirname(at), posixpath.dirname(repo)) if file else (at, repo) for repo, at, file in placed]
-        found = {held for pair in pairs if (held := _holds(pair, self.workdir, self._is_dir)) is not None}
-        return found.pop() if len(found) == 1 else None
-
-
-_INSTALLERS = frozenset({"pip", "pip3", "uv", "poetry", "pdm", "pipenv", "conda", "mamba", "micromamba", "pipx"})
-
-
-def _flat(words: Sequence[str]) -> list[str]:
-    return _tokens(words[2]) if list(words[:2]) == ["sh", "-c"] and len(words) == 3 else list(words)
-
-
-def _simple_commands(words: Sequence[str]) -> list[list[str]] | None:
-    """The simple commands of a ``RUN``; None when one may change its directory or runs under a keyword."""
-    commands: list[list[str]] = [[]]
-    for token in _flat(words):
-        if token in _SEPARATORS or token == ";;":
-            commands.append([])
-        else:
-            commands[-1].append(token)
-    commands = [command for command in commands if command]
-    if any(_moves(command) or command[0] in _KEYWORDS for command in commands):
-        return None
-    return commands
-
-
-def _holds(pair: tuple[str, str], workdir: str, is_dir: Callable[[str], bool]) -> str | None:
-    container, repo = pair
-    workdir = posixpath.normpath(workdir)
-    if container == workdir:
-        return repo
-    if container.startswith(f"{workdir.rstrip('/')}/"):
-        suffix = container[len(workdir.rstrip("/")) + 1 :]
-        if repo == suffix:
-            return ""
-        if repo.endswith(f"/{suffix}"):
-            return repo[: -len(suffix) - 1]
-        return None
-    if workdir.startswith(f"{container.rstrip('/')}/"):
-        inside = (
-            posixpath.join(repo, workdir[len(container.rstrip("/")) + 1 :])
-            if repo
-            else workdir[len(container.rstrip("/")) + 1 :]
-        )
-        return inside if is_dir(inside) else None
-    return None
-
-
-def _exec_words(argument: str) -> list[str]:
-    """An instruction's exec form as its words, or its shell form as ``sh -c``."""
-    if argument.startswith("["):
-        try:
-            words = json.loads(argument)
-        except ValueError:
-            return ["sh", "-c", argument]
-        if isinstance(words, list) and all(isinstance(word, str) for word in words):
-            return words
-    return ["sh", "-c", argument]
-
-
-def _command(entry: list[str] | None, cmd: list[str] | None) -> list[str] | None:
-    """The one command an ``ENTRYPOINT`` and a ``CMD`` make; a shell-form ``ENTRYPOINT`` ignores ``CMD``."""
-    if entry is not None and (cmd is None or entry[:2] == ["sh", "-c"]):
-        return entry
-    if entry is not None and cmd is not None:
-        return [*entry, *cmd]
-    return cmd
-
-
-def _stages(
-    text: str, contexts: Sequence[str], files: frozenset[str]
-) -> Iterator[tuple[tuple[int, ...], list[str] | None, _Image]]:
-    """Each ``RUN`` (lines, words, its stage) as it comes, and each finished stage ((), None, the stage)."""
-    image = _Image(contexts, files)
-    built: list[_Image] = []
-    started = False
-    for number, line in _logical_lines(text):
-        keyword, _, argument = line.partition(" ")
-        keyword, argument = keyword.upper(), argument.strip()
-        if keyword == "FROM":
-            yield (), None, image
-            if started:
-                built.append(image)
-            started = True
-            words = [word for word in argument.split() if not word.startswith("--")]
-            name = words[2] if len(words) == 3 and words[1].lower() == "as" else None
-            image = _Image(contexts, files, name, words[0] if words else None, tuple(built))
-        elif keyword == "WORKDIR":
-            image.workdir = posixpath.normpath(posixpath.join(image.workdir, argument)) if "$" not in argument else "$"
-        elif keyword in ("COPY", "ADD"):
-            image.copy(_tokens(argument))
-        elif keyword in ("ENV", "ARG"):
-            image.set_env(argument, arg=keyword == "ARG")
-        elif keyword == "RUN":
-            flags = re.match(r"(?:--\S+\s+)*", argument)
-            words = _exec_words(argument[flags.end() :] if flags else argument)
-            image.run(words, bind=flags is not None and "type=bind" in flags[0])
-            yield number, words, image
-        elif keyword == "ENTRYPOINT":
-            image.entry = (number, _exec_words(argument))
-        elif keyword == "CMD":
-            image.cmd = (number, _exec_words(argument))
-    yield (), None, image
-
-
-def _dockerfile(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
-    for lines, words, image in _stages(text, (posixpath.dirname(rel), ""), repo.files):
+def _dockerfile(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
+    for lines, words, image in dockerfile_stages(text, (posixpath.dirname(rel), ""), repo.files):
         if words is not None:
             yield from _at(segment_refs(words, image.cwd(), f"{rel}:{lines[0]}", rel), lines)
             continue
-        command = _command(image.entry[1] if image.entry else None, image.cmd[1] if image.cmd else None)
+        command = stage_command(image.entry[1] if image.entry else None, image.cmd[1] if image.cmd else None)
         if command is None:
             continue
         spans = (*(image.entry[0] if image.entry else ()), *(image.cmd[0] if image.cmd else ()))
@@ -1126,29 +554,7 @@ def _dockerfile(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
         yield from _at(segment_refs(command, image.cwd(), f"{rel}:{line}", rel, env=env), spans)
 
 
-def _image(repo: _Repo, compose_dir: str, build: object) -> _Image | None:
-    """The stage a compose ``build`` makes: its ``target``, else the Dockerfile's last."""
-    context, dockerfile, target = build, "Dockerfile", None
-    if isinstance(build, dict):
-        context, target = build.get("context", "."), build.get("target")
-        dockerfile = build.get("dockerfile", "Dockerfile")
-    if not isinstance(context, str) or not isinstance(dockerfile, str):
-        return None
-    base = _join(compose_dir, context)
-    path = _join(base, dockerfile) if base is not None else None
-    text = repo.read(path) if path is not None else None
-    if base is None or text is None:
-        return None
-    stages = [image for _, words, image in _stages(text, (base,), repo.files) if words is None]
-    stages = stages[1:]  # the first is what comes before any FROM
-    if not stages:
-        return None
-    if target is None:
-        return stages[-1]
-    return next((image for image in stages if image.name == target), None)
-
-
-def _procfile(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
+def _procfile(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
     anchor = posixpath.dirname(rel)
     for number, line in enumerate(text.splitlines(), 1):
         name, colon, command = line.partition(":")
@@ -1156,7 +562,7 @@ def _procfile(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
             yield from _at(command_refs(command, anchor, f"{rel}:{number}", rel, repo=repo), (number,))
 
 
-def _recipes(text: str, repo: _Repo, rel: str, *, make: bool) -> Iterator[RunRef]:
+def _recipes(text: str, repo: Checkout, rel: str, *, make: bool) -> Iterator[RunRef]:
     anchor = posixpath.dirname(rel)
     for number, line in enumerate(text.splitlines(), 1):
         if not (line.startswith("\t") if make else line[:1] in (" ", "\t")):
@@ -1166,18 +572,18 @@ def _recipes(text: str, repo: _Repo, rel: str, *, make: bool) -> Iterator[RunRef
             yield from _at(command_refs(command, anchor, f"{rel}:{number}", rel, repo=repo), (number,))
 
 
-def _makefile(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
+def _makefile(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
     return _recipes(text, repo, rel, make=True)
 
 
-def _justfile(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
+def _justfile(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
     return _recipes(text, repo, rel, make=False)
 
 
-def _shell_script(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
+def _shell_script(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
     # A script runs in its caller's directory unless it moves to its own.
     shell = _Shell(None, rel, repo)
-    for lines, line in _logical_lines(text):
+    for lines, line in logical_lines(text):
         yield from _at(shell.refs(line, f"{rel}:{lines[0]}"), lines)
 
 
@@ -1211,7 +617,7 @@ def _compose_lines(text: str) -> dict[tuple[str, str], tuple[int, ...]]:
     return lines
 
 
-def _compose(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
+def _compose(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
     try:
         data = yaml.safe_load(text)
         lines = _compose_lines(text)
@@ -1222,17 +628,17 @@ def _compose(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
     for name, service in services.items() if isinstance(services, dict) else ():
         if not isinstance(service, dict):
             continue
-        image = _image(repo, posixpath.dirname(rel), service["build"]) if "build" in service else None
+        image = compose_image(repo, posixpath.dirname(rel), service["build"]) if "build" in service else None
         base = None if image is None or "working_dir" in service else image.cwd()
         env = image.installed(repo) if image is not None else None
         if _moves_service(service):
-            env = _refused(env, f"the compose service {name} sets its working directory, volumes or import path")
+            env = refused(env, f"the compose service {name} sets its working directory, volumes or import path")
         given = {key: _service_words(service.get(key)) for key in ("entrypoint", "command")}
         if given["entrypoint"] is None and given["command"] is None:
             continue
         entry = given["entrypoint"] if "entrypoint" in service else image.entry[1] if image and image.entry else None
         cmd = given["command"] if "command" in service or "entrypoint" in service else None
-        command = _command(entry, cmd)
+        command = stage_command(entry, cmd)
         key = "command" if "command" in service else "entrypoint"
         span = (*lines.get((str(name), "entrypoint"), ()), *lines.get((str(name), "command"), ()))
         if command is not None:
@@ -1258,7 +664,7 @@ def _service_words(value: object) -> list[str] | None:
     return None
 
 
-def _package_json(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
+def _package_json(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
     anchor = posixpath.dirname(rel)
     try:
         data = json.loads(text)
@@ -1274,7 +680,7 @@ def _package_json(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
             yield from _at(command_refs(command, anchor, f"{rel} (scripts.{name})", rel, repo=repo), span)
 
 
-def _pyproject(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
+def _pyproject(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
     anchor = posixpath.dirname(rel)
     try:
         data = tomllib.loads(text)
@@ -1338,12 +744,12 @@ class _Task(NamedTuple):
     not_installed: str | None = None
 
 
-def _task_env(repo: _Repo, project: str, task: _Task) -> _Env:
+def _task_env(repo: Checkout, project: str, task: _Task) -> Env:
     """The environment a task of the project at ``project`` runs in: the project's, which its tool installs
     the project into."""
     why = task.not_installed or (None if task.anchored else "the task sets its directory or environment")
     root, project_why = installed_root(repo, project) if why is None else (None, why)
-    return _Env(root, project_why, project)
+    return Env(root, project_why, project)
 
 
 _POSIX_SHELLS = frozenset({"posix", "sh", "bash", "zsh"})
@@ -1400,7 +806,7 @@ def _inherited(tasks: dict[str, object], options: Sequence[str], *, hooks: bool 
     return moved
 
 
-def _poe_tasks(tool: dict[str, object], repo: _Repo, rel: str) -> Iterator[_Task]:
+def _poe_tasks(tool: dict[str, object], repo: Checkout, rel: str) -> Iterator[_Task]:
     """``[tool.poe.tasks]``: a string (a ``cmd`` task, unless ``default_task_type`` says otherwise), a ``cmd``
     and a ``shell`` task whose interpreter is a POSIX shell. Script, expression, reference and orchestration
     tasks run no command line."""
@@ -1439,7 +845,7 @@ def _poe_executor(executor: object) -> str | None:
     return f"its poe executor ({kind}) may not be the project's environment"
 
 
-def _poe_included(repo: _Repo, rel: str) -> bool:
+def _poe_included(repo: Checkout, rel: str) -> bool:
     """Whether another poe config includes this one without a ``cwd`` naming its directory: its tasks then
     run from the including project's directory, or one init cannot tell."""
     here = posixpath.dirname(rel)
@@ -1471,8 +877,8 @@ def _poe_path(path: object, base: str) -> str | None:
         return None
     for name, value in (("POE_ROOT", base), ("POE_CONF_DIR", base), ("POE_GIT_DIR", ""), ("POE_GIT_ROOT", "")):
         if path.startswith(f"${{{name}}}"):
-            return _join(value, path[len(name) + 3 :].lstrip("/") or ".")
-    return _join(base, path)
+            return repo_join(value, path[len(name) + 3 :].lstrip("/") or ".")
+    return repo_join(base, path)
 
 
 def _posix(interpreter: object) -> bool:
@@ -1505,14 +911,14 @@ def _pdm_scripts(tool: dict[str, object]) -> Iterator[_Task]:
             yield _Task(where, script["shell"], "shell", anchored, script["shell"])
 
 
-def _hatch_scripts(tool: dict[str, object], repo: _Repo, rel: str) -> Iterator[_Task]:
+def _hatch_scripts(tool: dict[str, object], repo: Checkout, rel: str) -> Iterator[_Task]:
     """``[tool.hatch.envs.<env>.scripts]`` and ``extra-scripts``: a string or a list of them, each run by a
     shell from the directory hatch is called in (a leading ``-`` only ignores its exit code). A script is
     anchored only when no environment that inherits it, through ``template`` (``default`` unless set or
     ``detached``), has ``env-vars`` or ``overrides`` along its chain, and no ``hatch.toml`` beside it can add
     them."""
     envs = _table(_table(tool, "hatch"), "envs")
-    hatch_toml = _join(posixpath.dirname(rel), "hatch.toml") in repo.files
+    hatch_toml = repo_join(posixpath.dirname(rel), "hatch.toml") in repo.files
     chains = {env: _hatch_chain(envs, env) for env in {*envs, "default"}}
     sets_env = {
         env
@@ -1553,19 +959,17 @@ def _hatch_skip(envs: dict[str, object], env: str) -> str | None:
     return None
 
 
-def _hatch_skips_install(repo: _Repo, project: str, env: str) -> str | None:
+def _hatch_skips_install(checkout: Checkout, project: str, env: str) -> str | None:
     """`_hatch_skip` for the project at ``project``, read from its ``pyproject.toml``."""
-    if (posixpath.join(project, "hatch.toml") if project else "hatch.toml") in repo.files:
+    if (posixpath.join(project, "hatch.toml") if project else "hatch.toml") in checkout.files:
         return "a hatch.toml beside it may set the environment"
-    text = repo.read(posixpath.join(project, "pyproject.toml") if project else "pyproject.toml") or ""
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
-        return "its pyproject.toml does not parse"
+    data = checkout.pyproject(project)
+    if isinstance(data, str):
+        return data
     return _hatch_skip(_table(_table(_table(data, "tool"), "hatch"), "envs"), env)
 
 
-def _python(text: str, repo: _Repo, rel: str) -> Iterator[RunRef]:
+def _python(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
     """``uvicorn.run(...)``, ``uvicorn.Config(...)`` and hypercorn ``serve(...)`` calls: given
     ``"module:attribute"``, a name imported from an absolute module (taken as that module's attribute), another
     name (``object``, a name of this file), or anything else (an empty spec)."""
@@ -1863,21 +1267,6 @@ def _reader(name: str) -> Reader | None:
     return next((reader for matches, reader in readers if matches), None)
 
 
-@dataclass(frozen=True)
-class _Repo:
-    root: Path
-    files: frozenset[str]
-    projects: dict[str, tuple[str, str] | str] = field(default_factory=dict, compare=False)
-
-    def read(self, rel: str) -> str | None:
-        if rel not in self.files:
-            return None
-        try:
-            return read_regular_file(self.root / rel, self.root).decode("utf-8")
-        except OSError, UnicodeDecodeError:
-            return None
-
-
 def _scanned(rel: str) -> bool:
     name = posixpath.basename(rel).lower()
     return not name.endswith(_PROSE) and name not in _LOCKS
@@ -1886,7 +1275,7 @@ def _scanned(rel: str) -> bool:
 def run_refs(root: Path, files: frozenset[str], submodules: frozenset[str]) -> list[RunRef]:
     """Every reference in the git-visible ``files`` of the repository at ``root``: what each run source runs,
     and each server command the line scan finds that no parsed reference covers."""
-    repo = _Repo(root, files)
+    repo = Checkout(root, files)
     skipped = tuple(f"{path}/" for path in submodules)
     found: list[RunRef] = []
     for rel in sorted(files):
