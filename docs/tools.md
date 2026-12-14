@@ -9,6 +9,7 @@
 | `jsx_usage` | Every JSX render site of a component. | 50 |
 | `symbol_resolve` | Ranked definitions of a same-name symbol across the repository's Python and frontend TypeScript/JavaScript. | 20 |
 | `symbol_refs` | Where a Python, TypeScript or JavaScript name is used, who calls it, and what a rename would touch: the sites `ty` or the TypeScript compiler proves, then every other place that spells the name. | 12 files |
+| `protocol_implementers` | Which classes implement a Python Protocol, as ty decides assignability: explicit and structural implementers, Protocols extending it, undecided classes and near misses with the members that fail. With no `protocol`, every Protocol and its members. | 20 per list |
 | `doc_refs` | Docs that mention a file, route or symbol, each mention with its line and docs-check status; or, for a doc, its links, code references, the docs linking to it and whether the reachability root reaches it. | 50 per list |
 | `status` | Health: completeness, cache freshness, stale analyzer code, git SHA, Python, the config, the frontend toolchain (the JavaScript runtime and TypeScript), diagnostics, limitations; `load_counts=true` adds DI and routes counts. | |
 | `refresh` | Drop every cache and rebuild DI and routes. Troubleshooting only: caches refresh themselves, and refresh does not reload analyzer code. | |
@@ -36,16 +37,17 @@ Every tool returns text by default and accepts `output_format: "json"`. Tools ar
 | `jsx_usage` | 50 | 3,000 |
 | `symbol_resolve` | 20 | 2,000 |
 | `symbol_refs` | 12 files, or 12 callers | 2,000; 1,500 for `view="callers"` |
+| `protocol_implementers` | 20 per list | 3,000, shared by the lists |
 | `doc_refs` | 50 per list | 5,000 |
 | `status` | | 3,000 |
 
-**JSON keys are stable per tool.** Every reply of a tool has the same keys whichever way it was answered; a key that is not part of the answer is `null` (or `[]` for a list such as `matches`, `hints` or `suggestions`). The exceptions are the modes a tool switches into when called without a query: `di_deps` with no `handler` or `path` lists dependency targets (`dependency_functions`, `dependency_function_count`), and `route_match` with no `path`, `handler` or `frontend_func` returns the coverage `summary`.
+**JSON keys are stable per tool.** Every reply of a tool has the same keys whichever way it was answered; a key that is not part of the answer is `null` (or `[]` for a list such as `matches`, `hints` or `suggestions`). The exceptions are the modes a tool switches into when called without a query: `di_deps` with no `handler` or `path` lists dependency targets (`dependency_functions`, `dependency_function_count`), `route_match` with no `path`, `handler` or `frontend_func` returns the coverage `summary`, and `protocol_implementers` with no `protocol` lists every Protocol (`protocols`, `protocol_count`).
 
 **Name matching is exact.** A name that matches nothing gets up to three close-name suggestions; nothing is matched fuzzily.
 
 ## Commands for the tools
 
-`route_match`, `route_unmatched`, `di_deps`, `di_reverse` and `symbol_resolve` are also [commands](commands.md), for an agent without the MCP server: `stack-intel di-reverse get_db` prints what `di_reverse` with `dep_function="get_db"` returns. A command is the tool's name with dashes, and its options come from the tool's arguments: a required argument is positional, an optional one is `--its-name` (`--file-hint`), a boolean is a switch (`--consumers`), `limit` takes a number or `all` (for `null`), and `--json` is `output_format="json"`. An option left out gets the tool's default, so a default `limit` keeps its text budget. Standard output is the reply, with control characters escaped as for [every command](commands.md); `--help` lists the options. The exit code is 0 for a reply and 2 for an error body (the reply the server sends with `isError`) or a usage error. Each run starts a new process, so a route or DI command builds its model anew every time (seconds on a backend of a few hundred routes), where the server answers from its cache. `symbol_refs` already has a command, [`refs`](commands.md).
+`route_match`, `route_unmatched`, `di_deps`, `di_reverse`, `symbol_resolve` and `protocol_implementers` are also [commands](commands.md), for an agent without the MCP server: `stack-intel di-reverse get_db` prints what `di_reverse` with `dep_function="get_db"` returns. A command is the tool's name with dashes, and its options come from the tool's arguments: a required argument is positional, an optional one is `--its-name` (`--file-hint`), a boolean is a switch (`--consumers`), `limit` takes a number or `all` (for `null`), and `--json` is `output_format="json"`. An option left out gets the tool's default, so a default `limit` keeps its text budget. Standard output is the reply, with control characters escaped as for [every command](commands.md); `--help` lists the options. The exit code is 0 for a reply and 2 for an error body (the reply the server sends with `isError`) or a usage error. Each run starts a new process, so a route or DI command builds its model anew every time (seconds on a backend of a few hundred routes), where the server answers from its cache. `symbol_refs` already has a command, [`refs`](commands.md).
 
 ## `di_deps` / `di_reverse`
 
@@ -313,6 +315,73 @@ FastAPI dependency: guards 6 routes (2 direct, 3 router, 1 transitive); di_rever
 A route on a conditional mount carries its condition inline, and the limitations that can change these lines join the `ⓘ` line by the [relevance rule](#which-limitations-a-reply-shows). When a model cannot be read the answer says `not checked: FastAPI lines: <cause>`, `not checked: frontend calls: <cause>` or `not checked: route lines: <cause>` and keeps its sites; a repository whose config has no backend or no frontend gets no such line. An answer that is not proven has no framework lines. JSON: `framework`, `null` or `{dependencies, handles, calls, not_checked}`. `stack-intel refs` does not print these lines: a command builds the DI model anew each run (seconds on a backend of a few hundred routes).
 
 **Budgets.** A default reply is at most 2,000 characters (1,500 for callers): files with the most sites come first, and the lists of unproven sites shrink to counts before the reply would pass its budget. The tool's schema is at most 1,500 characters. One engine process runs per call, and at most four of ty at a time; the TypeScript helper runs at most twice at a time, whatever the mode (`facts` and `routes` wait for a turn, navigation waits until its deadline). It gets one request for the references, two more for callers (and two per stub that declares the name), one for an `at` that names a use, and one definition lookup per identifier in a file that is checked.
+
+## `protocol_implementers`
+
+Which classes of the repository implement a Python `typing.Protocol`, and which nearly do, by the rules in [Protocol implementers](analysis.md#protocol-implementers). Python files anywhere in the repository, tests included, with or without `[backend]`; refused on an [old interpreter](analysis.md#old-interpreter).
+
+| Argument | Meaning |
+| --- | --- |
+| `protocol` | The Protocol's name (`Runner`), qualname (`Outer.Runner`) or `module:qualname` id (`pkg.run.base:Runner`). Without it, the reply lists every Protocol with its members. |
+| `file_hint` | A substring or glob of the path: picks among same-named Protocols, or filters the listing. |
+| `limit` | Rows per list; default 20, `null` for every row. |
+
+The reply names the Protocol and its members, then four lists: implementers (explicit ones first, then structural ones with high confidence, then low, and the classes of test files after all of those), Protocols extending it, undecided classes with every reason, and near misses (fewest failing members first), each near miss with the members that fail. A last line states the rule, and, for a Protocol of two or more members, which classes it does not check. Each list cut by `limit` or the budget ends with the note that says how to see the rest; past eight members, the member lines are cut too.
+
+```text
+Runner (Protocol)  pkg/run/base.py:12  pkg.run.base:Runner
+  def run(self, request: RunRequest) -> AsyncIterator[Event]
+  def stop(self) -> None
+Implementers (3: 1 explicit, 2 structural):
+  LocalRunner  pkg/run/local.py:8  explicit
+  HttpRunner  pkg/run/http.py:20  structural
+  FakeRunner  pkg/run/test_fakes.py:5  structural, low confidence  [test]
+Protocols extending it (1):
+  StreamingRunner  pkg/run/base.py:30
+Undecided (1):
+  ProxyRunner  pkg/run/proxy.py:14  run: decorated by @traced, whose result is not read
+Near misses (2):
+  TaskRunner  pkg/tasks.py:40  mismatch: run: takes 2 positional parameters (context, request), protocol passes 1 (request)
+  BatchRunner  pkg/batch.py:9  partial (missing: stop)
+Structural: every member present with a compatible kind and call shape (…) and compatible types, as ty decides assignability; … Classes defining fewer than 2 of its 2 members, including those whose other members may come from a base outside the repository, are not checked.
+```
+
+`status` is `found`; `ambiguous` when the name picks several Protocols (`candidates` lists them; `file_hint` or the id picks one); `not_found`, with up to three close Protocol names in `suggestions`; or `not_a_protocol` when the name is a class that is not a Protocol (`protocol` holds its location; `candidates` lists the classes of that name when there are several). Every list is empty unless the status is `found`. `protocol` carries `members`, each with `name`, `kind` (`method`, `property`, `attribute`, `classvar`, `final` or `class`), `file`, `line` and `signature` (rebuilt from the member's shape), `type_params`, and `open`: why its members may be more than those listed (a base outside the repository), in which case no class is structural. A class row carries `name`, `id`, `file`, `line` and `is_test`; an implementer adds `match` (`explicit` or `structural`), `via` (the id of the Protocol through which an explicit class names it, when not directly) and `confidence` (`high` or `low` for a structural one, `null` for an explicit one); an undecided class adds `reasons`, a near miss `kind` (`mismatch` or `partial`), `missing` (member names), and `mismatches` and `undecided`. Each reason is `{"member", "file", "line", "reason"}`; a reason about the whole class (a base outside the repository, a class decorator) has `member` `null` and comes first.
+
+```json
+{
+  "status": "found",
+  "query": "Runner",
+  "file_hint": null,
+  "protocol": {"name": "Runner", "id": "pkg.run.base:Runner", "file": "pkg/run/base.py", "line": 12, "is_test": false,
+               "type_params": [], "open": null,
+               "members": [{"name": "run", "kind": "method", "file": "pkg/run/base.py", "line": 13,
+                            "signature": "def run(self, request: RunRequest) -> AsyncIterator[Event]"}]},
+  "candidates": [],
+  "suggestions": [],
+  "implementers": [{"name": "HttpRunner", "id": "pkg.run.http:HttpRunner", "file": "pkg/run/http.py", "line": 20,
+                    "is_test": false, "match": "structural", "via": null, "confidence": "high"}],
+  "implementer_count": 3,
+  "extending": [{"name": "StreamingRunner", "id": "pkg.run.base:StreamingRunner", "file": "pkg/run/base.py", "line": 30, "is_test": false}],
+  "extending_count": 1,
+  "undecided": [{"name": "ProxyRunner", "id": "pkg.run.proxy:ProxyRunner", "file": "pkg/run/proxy.py", "line": 14, "is_test": false,
+                 "reasons": [{"member": "run", "file": "pkg/run/proxy.py", "line": 16, "reason": "decorated by @traced, whose result is not read"}]}],
+  "undecided_count": 1,
+  "near_misses": [{"name": "TaskRunner", "id": "pkg.tasks:TaskRunner", "file": "pkg/tasks.py", "line": 40, "is_test": false,
+                   "kind": "mismatch", "missing": [], "undecided": [],
+                   "mismatches": [{"member": "run", "file": "pkg/tasks.py", "line": 41,
+                                   "reason": "takes 2 positional parameters (context, request), protocol passes 1 (request)"}]}],
+  "near_miss_count": 2,
+  "omitted": 0,
+  "rule": "Structural: …"
+}
+```
+
+(trimmed: rows and the envelope fields of the [response contract](#response-contract) are left out.)
+
+With no `protocol`, the reply is `{"file_hint", "protocols": [{"name", "id", "file", "line", "is_test", "type_params", "members": [{"name", "kind"}]}], "protocol_count", "omitted"}`, Protocols of the repository before those of tests, then by file and line. The text has one line per Protocol: `Runner  pkg/run/base.py:12  run, stop`.
+
+A file the index could not parse makes `complete` false, as in `symbol_resolve`, and so does a file that changed while its members were read (`run the query again`).
 
 ## `doc_refs`
 

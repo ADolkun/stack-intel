@@ -39,6 +39,7 @@ TOOLS = {
     "jsx_usage",
     "symbol_resolve",
     "symbol_refs",
+    "protocol_implementers",
     "doc_refs",
     "refresh",
 }

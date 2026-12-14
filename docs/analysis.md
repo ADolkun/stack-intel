@@ -197,6 +197,32 @@ Not indexed: parameters, catch bindings, plain class fields, constructors, inter
 
 **Ranking.** Base score 0.5 for a path under one of `[symbols] primary_prefixes`, 0.4 elsewhere under the frontend or backend root (every Python file when there is no `[backend]`), 0.1 otherwise; minus 0.3 for a test path (including mocks and `tests` directories), 0.2 for `object` scope and 0.1 for `local` or `class` scope; never below 0. A `file_hint` match scores 1.0. Ties are broken by scope (module first), path depth, file and line, so neither language wins ties by default.
 
+### Protocol implementers
+
+`protocol_implementers` answers which classes implement a Protocol as the pinned ty decides it: a class is an implementer when ty accepts `p: P[Any, …] = c` for an instance `c` of it. What the static facts cannot prove either way is `undecided`, with its reason, and never left out, so a listed implementer is one ty accepts and a listed near miss one it rejects. The cases that pin each rule against ty are the [Protocol oracle](verification.md).
+
+**Protocols and members.** A Protocol is a class with a base that resolves, through the file's imports and in-repo re-exports, to `typing.Protocol` or `typing_extensions.Protocol` (a subclass of `asyncio.Protocol` is not one). Its type parameters compare as `Any`. Its members are the names its body and the bodies of its in-repo Protocol bases define: methods (with their overloads), properties, annotated and assigned class attributes, class variables and nested classes; attributes its methods assign on `self`, `__init__`, `__new__`, `__slots__` and the other names ty does not count are not members.
+
+**Verdicts**, in order:
+
+- **explicit:** the class's in-repo lineage names the Protocol, or an in-repo Protocol extending it (`via`). A nominal subclass is assignable whatever its members say.
+- **structural:** every member is found in the class's lineage (nearest class first) with a compatible kind, call shape and types. Confidence is `high` when at least one member's types were compared, `low` when every comparison rested on a missing annotation or `Any` on either side (ty accepts those).
+- **near miss, `mismatch`:** at least one member is incompatible; the reason names it (`run: takes 2 positional parameters (context, request), protocol passes 1 (request)`), and any missing or undecided members.
+- **near miss, `partial`:** no member is incompatible, and at least one is missing from a lineage the repository holds entirely.
+- **undecided:** a member could not be decided (an untyped decorator, an overload, an attribute standing in for a method, a type the comparison does not model), or a base outside the repository may supply a member or make ty accept the class.
+- A Protocol that extends it is listed apart, under "Protocols extending it".
+
+A class is listed as a near miss or undecided only when its lineage defines at least half of the Protocol's members, and at least two (one for a one-member Protocol); the answer's last line says so.
+
+**Methods.** The binding must fit (an instance method meets a protocol's instance method; a protocol's classmethod or staticmethod needs one of those), and the call result must fit: an `async def` without `yield` returns a coroutine, which meets only a protocol method that is a coroutine too or returns `Awaitable`, `Coroutine`, `Any`, `object`, a type parameter or no annotation. Parameters follow the callable rules ty applies: each parameter the protocol passes by position needs one at that position; one callable by keyword needs the same name (a renamed parameter is a near miss, as ty decides, though mypy accepts it); a protocol default needs a default; extra parameters need defaults; `*args: Any, **kwargs: Any` accepts any list. Parameter types are contravariant, results covariant.
+
+**Properties and attributes.** A read-only property is met by a property, a class attribute, a `self.x` attribute, a class variable, a `Final` or a dataclass or NamedTuple field of a compatible type. A settable attribute needs a settable member of exactly the same type: a read-only property, `ClassVar`, `Final`, frozen dataclass field or NamedTuple field is a mismatch, and on a class with a base outside the repository settability is undecided. A `ClassVar` member needs a `ClassVar`.
+
+**Types.** Annotations, string annotations included, are read as terms and resolved through each file's imports to in-repo classes, builtins and library names. An in-repo class is compared through its lineage, builtins and `collections.abc` through a fixed table of supertypes; two library names that differ, an in-repo type alias, a `ParamSpec` or a generic the table does not model are undecided unless both sides are identical.
+
+**Where checkers differ.** ty rejects a `Callable` attribute standing in for a method and does not let `__getattr__` supply members, where mypy or pyright accept them: the matcher leaves both undecided.
+
+
 ### Calls through a Protocol
 
 Python language servers resolve a call on a variable typed as a `typing.Protocol` (`gateway: JobGateway`) to the Protocol's method, not to the concrete class's method, so references and callers of `JobGatewayAdapter.active_jobs` list only the calls typed as the adapter. For a Python `method` candidate the reply therefore also says which Protocol methods to query:
@@ -327,7 +353,7 @@ The runtime serializes access to its caches with a lock, so concurrent tool call
 
 When the interpreter is older than the backend's (`backend.python_version_file`), backend source cannot be parsed reliably, so the server refuses instead of returning results that silently miss files:
 
-- `di_deps`, `di_reverse`, `route_match`, `route_unmatched`, `doc_refs`, `refresh`, and `symbol_resolve` with `side="backend"` or `"both"` return `runtime_incompatible` with the running and required versions, before any analysis;
+- `di_deps`, `di_reverse`, `route_match`, `route_unmatched`, `doc_refs`, `refresh`, `protocol_implementers`, and `symbol_resolve` with `side="backend"` or `"both"` return `runtime_incompatible` with the running and required versions, before any analysis;
 - `status` keeps working and names the interpreter; with `load_counts=true` it runs nothing and returns `counts: null` with `counts_error`;
 - `jsx_usage` and `symbol_resolve` with `side="frontend"` keep working.
 
