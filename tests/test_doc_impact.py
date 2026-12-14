@@ -563,7 +563,7 @@ def test_an_agent_file_is_marked_in_the_json(repo: Path, run: Run) -> None:
 
 
 def test_markdown_is_a_table_with_escaped_cells(repo: Path, run: Run) -> None:
-    _put(repo, "docs/api.md", DOC + "\nSee `docs/a|b.md`.\n")
+    _put(repo, "docs/api.md", DOC + "\nSee [the table](a|b.md).\n")
     code, out, _ = run("--format", "markdown")
     lines = _lines(out)
     assert code == 0

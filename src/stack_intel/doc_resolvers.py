@@ -62,7 +62,9 @@ from stack_intel.doc_commands import (
     CommandMention,
     cargo_mentions,
     command_directories,
+    command_mentions,
     name_words,
+    written_words,
 )
 from stack_intel.doc_context import other_repository, relatively_imported, removal_cue, span_doubt
 from stack_intel.doc_history import history_context, is_adr
@@ -126,6 +128,7 @@ from stack_intel.doc_rules import (
     route_path_variants,
     route_root,
     route_tail,
+    shell_words,
     slash_command,
     split_path_token,
     strict_prefix,
@@ -1033,21 +1036,32 @@ class PathResolver:
             else:
                 doubt = span_doubt(span.text, span.lead, span.trail, span.sentence)
         out: list[Draft] = []
+        # A span is read as a command only when it runs one the check knows: `a.py > b.py` may be a rename.
+        commands = (form == "fence" and command) or (
+            form == "command" and any(m.prose_span is None for m in command_mentions(text, span=True))
+        )
+        written = written_words(text) if commands else frozenset()
+        offset = 0
         for part, cwd in self._parts(text, form):
             head = self._command_word(part) if command else None
             names = name_words(part) if form != "span" else frozenset()
-            spaced, part = self._spaced(doc, part, form, line, context, cwd)
+            spaced, read = self._spaced(doc, part, form, line, context, cwd)
             out += spaced
-            for token in path_tokens(part, form):
-                if token in names:
-                    continue
-                draft = self.path(doc, token, form, line, context, cwd, command_word=token == head)
-                if draft is None:
-                    continue
-                if draft.status in BROKEN_STATUSES:
-                    imported = doubt is None and span is not None and relatively_imported(token, span.sentence)
-                    self._doubt(draft, token, _IMPORTED if imported else doubt, span)
-                out.append(draft)
+            words = [(0, read)] if form == "span" else shell_words(read)
+            for start, word in words:
+                for token in path_tokens(word, form):
+                    if token in names:
+                        continue
+                    draft = self.path(doc, token, form, line, context, cwd, command_word=token == head)
+                    if draft is None:
+                        continue
+                    if draft.status in BROKEN_STATUSES and offset + start in written:
+                        draft.set("skipped", "the command writes it", checked=False)
+                    elif draft.status in BROKEN_STATUSES:
+                        imported = doubt is None and span is not None and relatively_imported(token, span.sentence)
+                        self._doubt(draft, token, _IMPORTED if imported else doubt, span)
+                    out.append(draft)
+            offset += len(part)
         return out
 
     def _spaced(
@@ -1345,6 +1359,10 @@ class PathResolver:
             return draft.set("skipped", "its first directory is not in the repository", checked=False)
         if cwd is None and cls != "shell-rel" and (skill := self.ctx.config.skill_dir(doc)) is not None:
             bases = list(dict.fromkeys([skill, *bases]))
+        # `*.py|pyi` may mean `*.py` or `*.pyi`, or alternatives of any other extent; in a fence a `|` may
+        # also be a pipe, a `case` pattern's or a comment's, which tokens do not tell apart.
+        if "|" in path:
+            return draft.set("not_checked", "a | may join alternatives, which the check does not read", checked=False)
         expansions = expand_braces(path)
         if expansions is None:
             return draft.set("skipped", "a brace pattern with too many alternatives", checked=False)
