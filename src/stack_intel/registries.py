@@ -1821,8 +1821,9 @@ class Registries:
                 self._reach(site.module, site.ctx, passed, out, depth + 1, whole=whole)
 
     def _returns(self, target: object) -> list[tuple[str, _Ctx, ast.expr]] | None:
-        """The ``return <expr>`` values of a plain module-level function (not async, a generator or
-        decorated), each with the module and the function it runs in; None when they cannot be read."""
+        """What a call of a plain module-level function (not async or decorated) may give: its ``return`` and
+        ``yield`` values and the iterables of its ``yield from``, each with the module and the function it runs
+        in; None when they cannot be read."""
         if not isinstance(target, Def) or not isinstance(target.node, ast.FunctionDef) or "." in target.qualname:
             return None
         fn = target.node
@@ -1832,9 +1833,7 @@ class Registries:
         todo: list[ast.AST] = list(fn.body)
         while todo:
             node = todo.pop()
-            if isinstance(node, (ast.Yield, ast.YieldFrom)):
-                return None
-            if isinstance(node, ast.Return) and node.value is not None:
+            if isinstance(node, (ast.Return, ast.Yield, ast.YieldFrom)) and node.value is not None:
                 values.append((target.module, _Ctx(target.qualname), node.value))
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                 todo.extend(ast.iter_child_nodes(node))

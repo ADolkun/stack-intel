@@ -1266,3 +1266,37 @@ def test_a_write_through_a_parameter_is_relevant_where_its_function_is_handed_on
             )
         ],
     )
+
+
+def test_a_write_on_what_a_generator_yields_reaches_the_instance(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/gen.py": """\
+            from pkg.spec import PluginSpec
+
+            KEPT = PluginSpec(name="kept")
+
+
+            def gen():
+                yield PluginSpec(name="gen")
+
+
+            def more():
+                yield from [PluginSpec(name="more")]
+
+
+            for g in gen():
+                g.name = "v"
+            for m in more():
+                m.name = "v"
+            """,
+        },
+    )
+    assert _summary(found) == (
+        ["kept"],
+        [
+            (7, "name is set after construction at pkg/gen.py:15"),
+            (11, "name is set after construction at pkg/gen.py:17"),
+        ],
+    )
