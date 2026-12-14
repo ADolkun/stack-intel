@@ -295,6 +295,8 @@ def resolve_relative(module: str, is_package: bool, level: int, target: str | No
 # in another Python version.
 _STDLIB_NAMES = frozenset(sys.stdlib_module_names) | frozenset(sys.builtin_module_names)
 
+CHANGED_ELSEWHERE = "changed in place by another module"
+
 NAMESPACE_REASON = (
     "a top-level directory without __init__.py, which Python imports only when no installed package "
     "has that name; if it is your code, add an __init__.py to it"
@@ -1566,7 +1568,7 @@ class PySources:
         self.problems: tuple[Problem, ...] = ()
         self.changed: frozenset[str] = frozenset()
         self._known: frozenset[str] = frozenset()
-        self._changed_elsewhere: dict[tuple[str, str], bool] = {}
+        self._changed_elsewhere: dict[tuple[str, str], str | None] = {}
         self._escaped_elsewhere: dict[tuple[str, str], bool] = {}
         self._shared: SharedModules | None = None
         self._tops: FlatTops | None = None
@@ -1747,14 +1749,13 @@ class PySources:
         self._scopes[name] = (mod, scope)
         return scope
 
-    def changed_elsewhere(self, module: str, name: str) -> bool:
-        """Whether another module changes ``module.name`` in place, through
+    def changed_elsewhere(self, module: str, name: str) -> str | None:
+        """Why another module may have changed ``module.name`` in place, through
         ``from module import name`` or ``import module`` (``name.append(...)``,
-        ``module.name[k] = v``, ``module.name = v``, ...)."""
+        ``module.name[k] = v``, ``module.name = v``, ...); None when none does."""
         key = (module, name)
-        cached = self._changed_elsewhere.get(key)
-        if cached is not None:
-            return cached
+        if key in self._changed_elsewhere:
+            return self._changed_elsewhere[key]
         names = self.scope(module).mutations().aliases.get(name, (name,)) if module in self.modules else (name,)
         found = any(
             changes_target(self.scope(other), f"{module}.{alias}")
@@ -1762,8 +1763,9 @@ class PySources:
             for other in self._spelling(alias)
             if other != module
         )
-        self._changed_elsewhere[key] = found
-        return found
+        reason = CHANGED_ELSEWHERE if found else None
+        self._changed_elsewhere[key] = reason
+        return reason
 
     def escaped_elsewhere(self, module: str, name: str) -> bool:
         """Whether another module uses ``module.name`` anywhere but where its

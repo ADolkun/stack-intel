@@ -79,8 +79,8 @@ class ValueSources(Protocol):
         """The scope of a module ``module(name)`` gives."""
         ...
 
-    def changed_elsewhere(self, module: str, name: str) -> bool:
-        """Whether another module changes ``module.name`` in place or rebinds it."""
+    def changed_elsewhere(self, module: str, name: str) -> str | None:
+        """Why another module may change ``module.name`` in place or rebind it; None when none does."""
         ...
 
     def escaped_elsewhere(self, module: str, name: str) -> bool:
@@ -194,8 +194,8 @@ class ValueEvaluator:
         time ``at`` runs, if it may."""
         if any(b.kind not in _IMPORT_KINDS for b in reaching) and self.sources.scope(module).mutated(name, at, node):
             return Unknown("changed in place", name)
-        if self.sources.changed_elsewhere(module, name):
-            return Unknown("changed in place by another module", f"{module}.{name}")
+        if (reason := self.sources.changed_elsewhere(module, name)) is not None:
+            return Unknown(reason, f"{module}.{name}")
         if self._containers and self._containers[-1] and self._container_escaped(module, name, reaching, at, node):
             return Unknown(ESCAPED_REASON, name)
         return None
@@ -250,7 +250,11 @@ class ValueEvaluator:
                 )
                 return [Unknown(f"star import from {where}", f"{source}.*")]
             exports = self.sources.scope(source).exports()
-            if exports is not None and name not in exports and not self.sources.changed_elsewhere(source, "__all__"):
+            if (
+                exports is not None
+                and name not in exports
+                and self.sources.changed_elsewhere(source, "__all__") is None
+            ):
                 return []
             return self._import_member(source, name, star=True)
         return [Unknown(f"binding kind {kind}", name)]
