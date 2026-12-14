@@ -57,6 +57,7 @@ _DATACLASS = "dataclasses.dataclass"
 _TRANSFORMS = frozenset({"typing.dataclass_transform", "typing_extensions.dataclass_transform"})
 _FIELD_CALLS = frozenset({"field", "dataclasses.field"})
 _ALIAS_DEPTH = 8
+_HANDING_ATTRIBUTES = frozenset({"__subclasses__", "__dict__", "__init__", "__new__"})
 _REPLACE = frozenset({"dataclasses.replace", "copy.replace"})
 
 
@@ -233,6 +234,8 @@ class _Code:
     bases: set[int]
     aliases: dict[str, set[str]]
     type_checks: set[int] = field(default_factory=set)
+    types: set[int] = field(default_factory=set)
+    top: set[int] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -258,6 +261,7 @@ def _comprehension_names(node: ast.AST) -> set[str]:
 def _code(module: str, rel: str, tree: ast.Module) -> _Code:
     qualnames, functions = router_bases.module_defs(tree)
     code = _Code(module, rel, tree, functions, {}, {}, {}, set(), set(), {})
+    code.top.update(id(stmt) for stmt in tree.body)
     stack: list[tuple[ast.AST, _Ctx, ast.stmt | None, ast.AST | None]] = [
         (stmt, _TOP, None, None) for stmt in reversed(tree.body)
     ]
@@ -272,6 +276,13 @@ def _code(module: str, rel: str, tree: ast.Module) -> _Code:
             code.callees.add(id(node.func))
             if _last_name(node.func) in ("isinstance", "issubclass") and len(node.args) == 2:
                 code.type_checks.update(id(n) for n in ast.walk(node.args[1]))
+            _mark_types(code.types, *_type_arguments(node))
+        elif isinstance(node, ast.Subscript):
+            _mark_types(code.types, node.slice)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            _mark_types(code.types, node.left, node.right)
+        elif isinstance(node, ast.AnnAssign) and node.value is not None and _last_name(node.annotation) == "TypeAlias":
+            _mark_types(code.types, node.value)
         elif isinstance(node, (ast.Name, ast.Attribute)) and (name := _last_name(node)) is not None:
             target = code.loads if isinstance(node.ctx, ast.Load) else code.stores
             if target is code.loads or isinstance(node, ast.Attribute):
@@ -303,7 +314,7 @@ def _code(module: str, rel: str, tree: ast.Module) -> _Code:
         elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
             inner = _Ctx(ctx.owner, frozenset(), ctx.hidden | _comprehension_names(node), ctx.deferred)
             children = [(child, inner) for child in ast.iter_child_nodes(node)]
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+        elif isinstance(node, (ast.Import, ast.ImportFrom, ast.TypeAlias)):
             children = []
         elif isinstance(node, ast.AnnAssign):
             children = [(child, ctx) for child in (node.target, node.value) if child is not None]
@@ -313,6 +324,32 @@ def _code(module: str, rel: str, tree: ast.Module) -> _Code:
             children = [(child, ctx) for child in ast.iter_child_nodes(node)]
         stack.extend((child, child_ctx, stmt, node) for child, child_ctx in reversed(children))
     return code
+
+
+def _type_arguments(call: ast.Call) -> list[ast.expr]:
+    """The arguments a call reads as types: ``cast``'s first, ``TypeVar``'s constraints and ``bound=``,
+    ``NewType``'s second."""
+    name = _last_name(call.func)
+    if name == "cast":
+        return call.args[:1]
+    if name == "TypeVar":
+        return [*call.args[1:], *(k.value for k in call.keywords if k.arg == "bound")]
+    if name == "NewType":
+        return call.args[1:2]
+    return []
+
+
+def _mark_types(types: set[int], *nodes: ast.expr) -> None:
+    """Mark the class names of type expressions, through tuples, lists (``Callable[[str], X]``) and ``|``."""
+    todo = list(nodes)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            types.add(id(node))
+        elif isinstance(node, (ast.Tuple, ast.List)):
+            todo.extend(node.elts)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            todo.extend((node.left, node.right))
 
 
 def _last_name(node: ast.AST) -> str | None:
@@ -465,6 +502,7 @@ class Registries:
         self._class_nodes: dict[tuple[str, int], ast.ClassDef | None] = {}
         self._params: dict[tuple[str, int], _Params] = {}
         self._words: dict[frozenset[str], frozenset[str]] = {}
+        self._recursive: dict[tuple[str, str], list[tuple[str, _Site]] | None] = {}
 
     # ── Targets ──────────────────────────────────────────────────────────
 
@@ -1087,12 +1125,15 @@ class Registries:
         if not sites and not escapes:
             reason = f"{found.text} is a parameter of {label}, which nothing calls"
             out.unresolved.append(self._unresolved(registry, outermost, reason))
+        if (calls := self._recursion(registry, found.module, helper)) is not None:
+            for callee, site in calls:
+                reason = f"{label} is a recursive helper"
+                if callee != helper:
+                    reason = f"{short_qualname(callee)}() reaches the recursive helper {label}"
+                out.unresolved.append(self._unresolved(registry, site, reason))
+            return out
         info = self._fn_info(found.module, helper)
-        running = {(s.module, s.ctx.owner) for s in (inner, *chain)}
         for site in sites:
-            if (site.module, site.ctx.owner) in running:
-                out.unresolved.append(self._unresolved(registry, site, f"{label} is a recursive helper"))
-                continue
             longer = (*chain, site)
             frame = self._frames(inner, longer)
             value = None
@@ -1105,6 +1146,27 @@ class Registries:
                     value = self._place(passed[0].module, passed[0].node)
             out.extend(self._follow(registry, rec, param, inner, longer, value, provider_class))
         return out
+
+    def _recursion(self, registry: RegistryConfig, module: str, helper: str) -> list[tuple[str, _Site]] | None:
+        """When ``helper`` calls itself, directly or through other module-level functions, each call of it
+        and of the functions that reach it (with the function called): what one call builds then depends
+        on how deep it goes, so no call's argument is the key. None when it does not."""
+        if (module, helper) not in self._recursive:
+            seen = {(module, helper)}
+            todo = [(module, helper)]
+            calls: list[tuple[str, _Site]] = []
+            recursive = False
+            while todo:
+                callee = todo.pop()
+                for site in self._helper_calls(registry, *callee)[0]:
+                    calls.append((callee[1], site))
+                    caller = (site.module, site.ctx.owner)
+                    recursive = recursive or caller == (module, helper)
+                    if site.ctx.owner is not None and "." not in site.ctx.owner and caller not in seen:
+                        seen.add((site.module, site.ctx.owner))
+                        todo.append((site.module, site.ctx.owner))
+            self._recursive[module, helper] = calls if recursive else None
+        return self._recursive[module, helper]
 
     def _frames(self, inner: _Site, chain: tuple[_Site, ...]) -> _Frame | None:
         """The frame that runs ``inner``'s function as ``chain`` calls it (None without a chain)."""
@@ -1299,7 +1361,7 @@ class Registries:
             and code is not None
             and isinstance(stmt, (ast.Assign, ast.AnnAssign))
             and stmt.value is site.node
-            and any(top is stmt for top in code.tree.body)
+            and id(stmt) in code.top
         ):
             targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
             if len(targets) == 1 and isinstance(targets[0], ast.Name):
@@ -1667,14 +1729,15 @@ def _unique[T](items: list[T]) -> list[T]:
 
 def _reads_only(use: _Use, code: _Code) -> bool:
     """A load of a class that does not hand it on: a call of it (read apart), its alias, a base, an
-    attribute of it, a type check or comparison, a type argument, an ``except`` or ``case`` pattern."""
+    attribute of it other than one that reaches its subclasses or methods' raw functions, a type check or
+    comparison, a type expression, an ``except`` or ``case`` pattern."""
     node, parent = use.node, use.parent
     if id(node) in code.callees or id(node) in code.bases or id(node) in code.type_checks or _is_alias(use):
         return True
+    if id(node) in code.types:
+        return True
     if isinstance(parent, ast.Attribute) and parent.value is node:
-        return True
-    if isinstance(parent, ast.Subscript) and parent.value is not node:
-        return True
+        return parent.attr not in _HANDING_ATTRIBUTES
     return isinstance(parent, (ast.Compare, ast.ExceptHandler, ast.MatchClass))
 
 

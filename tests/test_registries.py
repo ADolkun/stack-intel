@@ -686,7 +686,7 @@ def test_a_key_set_after_construction_is_unresolved(tmp_path: Path) -> None:
     )
 
 
-def test_a_recursive_helper_is_unresolved(tmp_path: Path) -> None:
+def test_every_call_of_a_recursive_helper_is_unresolved(tmp_path: Path) -> None:
     found = _found(
         tmp_path,
         {
@@ -694,17 +694,37 @@ def test_a_recursive_helper_is_unresolved(tmp_path: Path) -> None:
             from pkg.spec import PluginSpec
 
 
-            def plugin(n, depth=0):
+            def rec(n, depth=0):
                 if depth:
-                    return plugin(n + "x", depth - 1)
+                    return rec(n + "x", depth - 1)
                 return PluginSpec(name=n)
 
 
-            X = plugin("a")
+            def ping(n):
+                return pong(n)
+
+
+            def pong(n):
+                return ping(n) if n else PluginSpec(name=n)
+
+
+            def outer(n):
+                return rec(n)
+
+
+            X = rec("r", 1)
+            Y = ping("p")
+            Z = outer("o")
             """,
         },
     )
-    assert _summary(found) == (["a"], [(6, "plugin() is a recursive helper")])
+    rec, pong = "rec() is a recursive helper", "pong() is a recursive helper"
+    via_outer = "outer() reaches the recursive helper rec()"
+    via_ping = "ping() reaches the recursive helper pong()"
+    assert _summary(found) == (
+        [],
+        [(6, rec), (11, pong), (15, via_ping), (19, rec), (22, rec), (23, via_ping), (24, via_outer)],
+    )
 
 
 def test_a_class_handed_on_or_built_without_its_name_is_unresolved(tmp_path: Path) -> None:
@@ -846,3 +866,61 @@ def test_resolution_scales_linearly_with_the_calls_in_one_file(tmp_path: Path) -
         return registries.resolve(index, modules.load(), (PLUGIN,))
 
     scaling_check.assert_scales_linearly(lambda n: _one_file(tmp_path, n), run, 200)
+
+
+def test_a_target_in_a_type_expression_is_not_handed_on(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/types.py": """\
+            from typing import Callable, TypeAlias, TypeVar, Union, cast
+
+            from pkg.spec import PluginSpec
+
+            T = TypeVar("T", bound=PluginSpec)
+            Specs: TypeAlias = dict[str, PluginSpec]
+            Make = Callable[[str], PluginSpec]
+            Maybe = Union[PluginSpec, None]
+            NEW = PluginSpec | None
+            type Many = list[PluginSpec | int]
+
+
+            class Pair(dict[str, PluginSpec]):
+                pass
+
+
+            def get(x: object) -> PluginSpec:
+                spec: PluginSpec = cast(PluginSpec, x)
+                return spec
+
+
+            A = PluginSpec(name="a")
+            """,
+        },
+    )
+    assert _summary(found) == (["a"], [])
+
+
+def test_a_target_whose_subclasses_or_raw_methods_are_read_is_handed_on(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/reflect.py": """\
+            from pkg.spec import PluginSpec
+
+            KINDS = PluginSpec.__subclasses__()
+            RAW = vars(PluginSpec)
+            DICT = PluginSpec.__dict__
+            NAME = PluginSpec.__name__
+            LISTED = [c(name="c") for c in [PluginSpec]]
+
+
+            def f(cls=PluginSpec):
+                return cls(name="d")
+            """,
+        },
+    )
+    assert _summary(found)[1] == [(3, HANDED), (4, HANDED), (5, HANDED), (7, HANDED), (10, HANDED)]
+
+
+HANDED = "PluginSpec is handed on there, so its calls are not all known"
