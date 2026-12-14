@@ -59,11 +59,13 @@ class Row[T]:
 
 @dataclass(frozen=True)
 class Survey:
-    """What a detector reads: the repository, its git-visible files, and the rows the detectors before it found."""
+    """What a detector reads: the repository, its git-visible files, the rows the detectors before it found,
+    and the config the repository already has, if any."""
 
     root: Path
     files: RepoFiles
     rows: Sequence[Row[Any]] = field(default_factory=tuple)
+    existing: Config | None = None
 
 
 type Detector = Callable[[Survey], Iterable[Row[Any]]]
@@ -151,12 +153,13 @@ def detect_docs(survey: Survey) -> Iterable[Row[DocsConfig]]:
 DETECTORS: tuple[Detector, ...] = (detect_docs, detect_backend, detect_frontend)
 
 
-def detect(root: Path, files: RepoFiles) -> tuple[Row[Any], ...]:
-    """Every detector's rows, in order, over ``files``, the git-visible files of ``root``."""
+def detect(root: Path, files: RepoFiles, existing: Config | None = None) -> tuple[Row[Any], ...]:
+    """Every detector's rows, in order, over ``files``, the git-visible files of ``root``, beside the
+    ``existing`` config."""
     rows: list[Row[Any]] = []
     with one_listing():
         for detector in DETECTORS:
-            rows.extend(detector(Survey(root, files, tuple(rows))))
+            rows.extend(detector(Survey(root, files, tuple(rows), existing)))
     return tuple(rows)
 
 

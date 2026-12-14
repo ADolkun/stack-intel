@@ -1136,13 +1136,286 @@ def test_a_poe_task_proves_the_backend_it_runs_end_to_end(isolated: Path, capsys
     assert snapshot(repo) == before
 
 
-def test_a_task_run_above_a_src_layout_does_not_prove_it(isolated: Path) -> None:
-    # The command imports svc_api from backend/ only through the project's installed copy, which init does not
-    # take as evidence for a command, unlike [tool.fastapi] or [project.scripts].
+HATCHLING = '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n\n'
+
+
+def test_a_task_above_a_src_layout_it_does_not_install_does_not_prove_it(isolated: Path) -> None:
+    # Without a build backend the project is not installed, so the command cannot import svc_api from backend/.
     repo = task_runner_repo(isolated / "repo", "backend/src")
     finding, _ = left_out(repo)
     assert finding.reason.startswith("nothing runs svc_api.main:app from backend/src by name"), finding.reason
+    assert finding.reason.endswith(
+        "; backend/pyproject.toml [tool.poe.tasks] dev runs it, but not from backend/src: "
+        "backend/pyproject.toml names no build backend known to ship src/ by default"
+    ), finding.reason
     assert finding.candidates == (config("backend/src", "svc_api.main:app", "svc_api"),)
+
+
+SRC_PROJECT = '[project]\nname = "svc-api"\nversion = "0.1.0"\n'
+SRC_TASKS = {
+    "poe": f'{SRC_PROJECT}\n[tool.poe.tasks]\ndev = "uvicorn svc_api.main:app --reload"\n',
+    "pdm": f'{SRC_PROJECT}\n[tool.pdm.scripts]\ndev = "uvicorn svc_api.main:app --reload"\n',
+    "hatch": f'{SRC_PROJECT}\n[tool.hatch.envs.default.scripts]\ndev = "cd {{root}} && uvicorn svc_api.main:app"\n',
+}
+SRC_TASK_WHERE = {
+    "poe": "backend/pyproject.toml [tool.poe.tasks] dev",
+    "pdm": "backend/pyproject.toml [tool.pdm.scripts] dev",
+    "hatch": "backend/pyproject.toml [tool.hatch.envs.default.scripts] dev",
+    "makefile": "Makefile:2",
+}
+
+
+def src_layout_backend(root: Path, pyproject: str, **extra: str) -> Path:
+    """``backend/src/svc_api``, a project its tools install, beside a frontend that starts it from the root."""
+    return scratch_repo(
+        root,
+        {
+            "backend/src/svc_api/__init__.py": "",
+            "backend/src/svc_api/main.py": SERVED_APP,
+            "backend/pyproject.toml": HATCHLING + pyproject,
+            "package.json": '{"scripts": {"api": "cd backend && uv run poe dev"}}\n',
+            **extra,
+        },
+    )
+
+
+@pytest.mark.parametrize("runner", [*SRC_TASKS, "makefile"])
+def test_a_task_or_runner_from_the_project_directory_proves_a_src_layout(isolated: Path, runner: str) -> None:
+    if runner == "makefile":
+        repo = src_layout_backend(
+            isolated / "repo", SRC_PROJECT, Makefile="api:\n\tcd backend && uv run uvicorn svc_api.main:app\n"
+        )
+    else:
+        repo = src_layout_backend(isolated / "repo", SRC_TASKS[runner])
+    assert proven(repo) == config("backend/src", "svc_api.main:app", "svc_api")
+    assert backend(repo).detail.endswith(f"run by {SRC_TASK_WHERE[runner]}")
+
+
+SRC_LEFT_OUT = {
+    "task-cwd": (
+        {
+            "backend/pyproject.toml": HATCHLING
+            + SRC_PROJECT
+            + '[tool.poe.tasks.dev]\ncmd = "uvicorn svc_api.main:app"\ncwd = "."\n'
+        },
+        "the task sets its directory or environment",
+    ),
+    "poe-simple-executor": (
+        {
+            "backend/pyproject.toml": HATCHLING
+            + SRC_PROJECT
+            + '[tool.poe]\nexecutor = "simple"\n\n[tool.poe.tasks]\ndev = "uvicorn svc_api.main:app"\n'
+        },
+        "its poe executor (simple) may not be the project's environment",
+    ),
+    "hatch-skip-install": (
+        {
+            "backend/pyproject.toml": HATCHLING + SRC_PROJECT + "[tool.hatch.envs.default]\nskip-install = true\n\n"
+            '[tool.hatch.envs.default.scripts]\ndev = "cd {root} && uvicorn svc_api.main:app"\n'
+        },
+        "the hatch environment default may not install the project",
+    ),
+    "uv-run-package": (
+        {"Makefile": "api:\n\tcd backend && uv run --package other uvicorn svc_api.main:app\n"},
+        "uv run --package may run another project or environment",
+    ),
+    "two-packages": (
+        {"backend/src/tools/__init__.py": "", "backend/src/tools/cli.py": "X = 1\n"},
+        "backend/src/ holds 2 top-level packages, not one",
+    ),
+    "module-in-src": ({"backend/src/conftest_helpers.py": "X = 1\n"}, "backend/src/ holds a module of its own"),
+    "wheel-packages": (
+        {
+            "backend/pyproject.toml": HATCHLING
+            + SRC_PROJECT
+            + '[tool.hatch.build.targets.wheel]\npackages = ["src/svc_api", "scripts"]\n\n'
+            '[tool.poe.tasks]\ndev = "uvicorn svc_api.main:app"\n'
+        },
+        "sets packages in [tool.hatch.build.targets.wheel]",
+    ),
+    "setup-py": ({"backend/setup.py": "from setuptools import setup\n\nsetup()\n"}, "has a setup.py beside it"),
+    "uv-package-false": (
+        {
+            "backend/pyproject.toml": HATCHLING
+            + SRC_PROJECT
+            + '[tool.uv]\npackage = false\n\n[tool.poe.tasks]\ndev = "uvicorn svc_api.main:app"\n'
+        },
+        "says its project is not installed",
+    ),
+    "workspace-root": (
+        {
+            "backend/pyproject.toml": HATCHLING
+            + SRC_PROJECT
+            + '[tool.uv.workspace]\nmembers = []\n\n[tool.poe.tasks]\ndev = "uvicorn svc_api.main:app"\n'
+        },
+        "is a uv workspace root",
+    ),
+    "locked-from-an-index": (
+        {
+            "backend/uv.lock": FASTAPI_LOCK
+            + '\n[[package]]\nname = "svc-api"\nversion = "1.0.0"\nsource = { registry = "https://pypi.org/simple" }\n'
+        },
+        "svc_api is also the name of a standard-library module or a package the lock installs",
+    ),
+    "shadowed-at-the-project-root": (
+        {"backend/svc_api/__init__.py": ""},
+        "backend/svc_api beside backend/src/svc_api is imported first from backend",
+    ),
+}
+
+
+@pytest.mark.parametrize(("files", "reason"), SRC_LEFT_OUT.values(), ids=SRC_LEFT_OUT.keys())
+def test_a_src_layout_the_environment_may_not_give_the_command_is_left_out(
+    isolated: Path, files: dict[str, str], reason: str
+) -> None:
+    repo = src_layout_backend(isolated / "repo", SRC_TASKS["poe"])
+    scratch_repo(repo, files)
+    finding, _ = left_out(repo)
+    assert reason in finding.reason, finding.reason
+    assert [candidate.app for candidate in finding.candidates] == ["svc_api.main:app"]
+
+
+ENTRYPOINT = HATCHLING + '[project]\nname = "pkg"\nversion = "0.1.0"\n\n[tool.fastapi]\nentrypoint = "pkg.main:app"\n'
+
+
+def test_a_fastapi_entrypoint_proves_a_clean_src_layout(isolated: Path) -> None:
+    files = {"src/pkg/__init__.py": "", "src/pkg/main.py": SERVED_APP, "pyproject.toml": ENTRYPOINT}
+    repo = scratch_repo(isolated / "repo", files)
+    assert proven(repo) == config("src", "pkg.main:app", "pkg")
+
+
+def test_a_fastapi_entrypoint_with_two_packages_under_src_is_left_out(isolated: Path) -> None:
+    files = {"src/pkg/__init__.py": "", "src/pkg/main.py": SERVED_APP, "pyproject.toml": ENTRYPOINT}
+    repo = scratch_repo(isolated / "repo", {**files, "src/other/__init__.py": ""})
+    finding, _ = left_out(repo)
+    assert finding.reason.endswith(
+        "; pyproject.toml [tool.fastapi] entrypoint runs it, but not from src: src/ holds 2 top-level packages, not one"
+    ), finding.reason
+    assert finding.candidates == (config("src", "pkg.main:app", "pkg"),)
+
+
+BUILDER = (
+    "FROM python:3.14-slim AS builder\n"
+    "COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/\n"
+    "WORKDIR /app\n"
+    "COPY pyproject.toml uv.lock ./\n"
+    "RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-install-project --no-editable\n"
+    "COPY . .\n"
+    "RUN uv sync --locked --no-editable\n\n"
+)
+RUNTIME = (
+    "FROM python:3.14-slim\n"
+    "WORKDIR /app\n"
+    "COPY --from=builder /app/.venv /app/.venv\n"
+    'ENV PATH="/app/.venv/bin:$PATH"\n'
+    'CMD ["uvicorn", "pkg.main:app", "--host", "0.0.0.0", "--port", "8000"]\n'
+)
+
+
+def venv_image(root: Path, dockerfile: str, **extra: str) -> Path:
+    """A ``src/pkg`` project whose image installs it into a venv in one stage and copies only that venv into
+    the stage that runs it, from a ``WORKDIR`` that holds no source."""
+    return scratch_repo(
+        root,
+        {
+            "src/pkg/__init__.py": "",
+            "src/pkg/main.py": SERVED_APP,
+            "pyproject.toml": HATCHLING + '[project]\nname = "pkg"\nversion = "0.1.0"\n',
+            "uv.lock": FASTAPI_LOCK,
+            "Dockerfile": dockerfile,
+            **extra,
+        },
+    )
+
+
+VENV_IMAGES = {
+    "uv-sync": (BUILDER + RUNTIME, {}),
+    "project-environment": (
+        BUILDER.replace("WORKDIR /app\n", "WORKDIR /app\nENV UV_PROJECT_ENVIRONMENT=/opt/venv\n")
+        + RUNTIME.replace("/app/.venv", "/opt/venv"),
+        {},
+    ),
+    "pip-into-a-venv": (
+        "FROM python:3.14-slim AS build\nRUN python -m venv /opt/venv\nWORKDIR /src\nCOPY . .\n"
+        "RUN /opt/venv/bin/pip install --no-cache-dir .\n\n"
+        + RUNTIME.replace("/app/.venv", "/opt/venv").replace("--from=builder", "--from=build"),
+        {},
+    ),
+    "migrations-beside-the-venv": (
+        BUILDER + RUNTIME.replace("ENV PATH", "COPY alembic.ini migrations/ ./\nENV PATH"),
+        {"alembic.ini": "[alembic]\n", "migrations/env.py": "X = 1\n"},
+    ),
+    "compose": (
+        BUILDER + RUNTIME.replace('CMD ["uvicorn", "pkg.main:app", "--host", "0.0.0.0", "--port", "8000"]\n', ""),
+        {"compose.yaml": "services:\n  api:\n    build: .\n    command: uvicorn pkg.main:app --port 9000\n"},
+    ),
+}
+
+
+@pytest.mark.parametrize(("dockerfile", "extra"), VENV_IMAGES.values(), ids=VENV_IMAGES.keys())
+def test_an_image_running_the_venv_it_built_proves_the_src_layout(
+    isolated: Path, dockerfile: str, extra: dict[str, str]
+) -> None:
+    repo = venv_image(isolated / "repo", dockerfile, **extra)
+    assert proven(repo) == config("src", "pkg.main:app", "pkg", "uv.lock")
+    where = "compose.yaml (services.api.command)" if "compose.yaml" in extra else "Dockerfile:"
+    assert f"run by {where}" in backend(repo).detail
+
+
+VENV_LEFT_OUT = {
+    "dependencies-only": (
+        BUILDER.replace("RUN uv sync --locked --no-editable\n", "") + RUNTIME,
+        "it copies no one venv an earlier stage installs the project into, at the same path",
+    ),
+    "editable": (
+        BUILDER.replace("RUN uv sync --locked --no-editable\n", "RUN uv sync --locked\n") + RUNTIME,
+        "/app/.venv holds the project installed editable",
+    ),
+    "a-package-copied-into-the-workdir": (
+        BUILDER + RUNTIME.replace("ENV PATH", "COPY stub/ ./pkg/\nENV PATH"),
+        "its working directory may hold pkg",
+    ),
+    "pythonpath": (
+        BUILDER + RUNTIME.replace("ENV PATH", "ENV PYTHONPATH=/app/lib\nENV PATH"),
+        "the runtime stage sets PYTHONPATH",
+    ),
+    "the-whole-workdir": (
+        BUILDER + RUNTIME.replace("COPY --from=builder /app/.venv /app/.venv", "COPY --from=builder /app /app"),
+        "it copies no one venv an earlier stage installs the project into, at the same path",
+    ),
+    "venv-moved": (
+        BUILDER + RUNTIME.replace("/app/.venv /app/.venv", "/app/.venv /opt/venv"),
+        "it copies no one venv an earlier stage installs the project into, at the same path",
+    ),
+    "venv-not-on-path": (
+        BUILDER + RUNTIME.replace('ENV PATH="/app/.venv/bin:$PATH"\n', ""),
+        "uvicorn is not the one in /app/.venv/bin",
+    ),
+    "bind-mounted-source": (
+        BUILDER.replace("RUN uv sync --locked --no-editable", "RUN --mount=type=bind,target=/app uv sync --no-editable")
+        + RUNTIME,
+        "a RUN, ENV or ARG of the image installs or configures in a way init cannot read",
+    ),
+    "compose-volume": (
+        BUILDER + RUNTIME.replace('CMD ["uvicorn", "pkg.main:app", "--host", "0.0.0.0", "--port", "8000"]\n', ""),
+        "the compose service api sets its working directory, volumes or import path",
+    ),
+}
+
+
+@pytest.mark.parametrize(("dockerfile", "reason"), VENV_LEFT_OUT.values(), ids=VENV_LEFT_OUT.keys())
+def test_an_image_whose_venv_may_not_give_the_command_its_package_is_left_out(
+    isolated: Path, dockerfile: str, reason: str
+) -> None:
+    extra = {"stub/__init__.py": ""}
+    if "compose" in reason:
+        extra["compose.yaml"] = (
+            "services:\n  api:\n    build: .\n    volumes: ['./:/app']\n    command: uvicorn pkg.main:app\n"
+        )
+    repo = venv_image(isolated / "repo", dockerfile, **extra)
+    finding, _ = left_out(repo)
+    assert reason in finding.reason, finding.reason
+    assert finding.candidates == (config("src", "pkg.main:app", "pkg", "uv.lock"),)
 
 
 @pytest.mark.parametrize(
@@ -1165,3 +1438,135 @@ def test_docs_that_name_only_the_start_of_its_routes_do_not_leave_it_out(
     else:
         finding, _ = left_out(repo)
         assert finding.reason.startswith(f"{reason}GET /api/orders"), finding.reason
+
+
+SRC_DEFAULTS = {
+    "setuptools-find": '[tool.setuptools.packages.find]\nwhere = ["src"]\n',
+    "setuptools-package-dir": '[tool.setuptools.package-dir]\n"" = "src"\n',
+    "hatch-packages": '[tool.hatch.build.targets.wheel]\npackages = ["src/pkg"]\n',
+    "poetry-packages": '[tool.poetry]\npackages = [{ include = "pkg", from = "src" }]\n',
+}
+
+
+@pytest.mark.parametrize("setting", SRC_DEFAULTS.values(), ids=SRC_DEFAULTS.keys())
+def test_a_discovery_setting_that_spells_out_the_src_default_keeps_it_proven(isolated: Path, setting: str) -> None:
+    files = {"src/pkg/__init__.py": "", "src/pkg/main.py": SERVED_APP, "pyproject.toml": f"{ENTRYPOINT}\n{setting}"}
+    repo = scratch_repo(isolated / "repo", files)
+    assert proven(repo) == config("src", "pkg.main:app", "pkg")
+
+
+@pytest.mark.parametrize(
+    ("setup_cfg", "proves"),
+    [("[flake8]\nmax-line-length = 120\n", True), ("[options]\npackages = find:\n", False)],
+    ids=["tool-config-only", "packages"],
+)
+def test_a_setup_cfg_leaves_it_out_only_when_it_says_what_the_build_ships(
+    isolated: Path, setup_cfg: str, proves: bool
+) -> None:
+    files = {"src/pkg/__init__.py": "", "src/pkg/main.py": SERVED_APP, "pyproject.toml": ENTRYPOINT}
+    repo = scratch_repo(isolated / "repo", {**files, "setup.cfg": setup_cfg})
+    if proves:
+        assert proven(repo) == config("src", "pkg.main:app", "pkg")
+    else:
+        finding, _ = left_out(repo)
+        assert "setup.cfg sets what the build ships" in finding.reason, finding.reason
+
+
+def test_hatch_run_in_an_environment_that_sets_env_vars_is_left_out(isolated: Path) -> None:
+    pyproject = SRC_PROJECT + '\n[tool.hatch.envs.default.env-vars]\nPYTHONPATH = "legacy"\n'
+    makefile = "api:\n\tcd backend && hatch run uvicorn svc_api.main:app\n"
+    repo = src_layout_backend(isolated / "repo", pyproject, Makefile=makefile)
+    finding, _ = left_out(repo)
+    assert "the hatch environment default or one inheriting it sets env-vars or overrides" in finding.reason
+
+
+NO_CMD = RUNTIME.replace('CMD ["uvicorn", "pkg.main:app", "--host", "0.0.0.0", "--port", "8000"]\n', "")
+COMPOSE_API = "services:\n  api:\n    build: .\n    command: uvicorn pkg.main:app\n"
+UNREAD = "a RUN, ENV or ARG of the image installs or configures in a way init cannot read"
+PIP_BUILDER = "FROM python:3.14-slim AS builder\nRUN python -m venv /app/.venv\nWORKDIR /app\nCOPY . .\n"
+PIP_PATH = 'ENV PATH="/app/.venv/bin:$PATH"\n'
+MORE_VENV_LEFT_OUT = {
+    "another-directory-in-src": (
+        BUILDER.replace("COPY . .\n", "COPY legacy/ ./src/\n") + RUNTIME,
+        {},
+        "the project installed into /app/.venv is not one init can place",
+    ),
+    "cd-in-the-command": (
+        BUILDER
+        + RUNTIME.replace(
+            'CMD ["uvicorn", "pkg.main:app", "--host", "0.0.0.0", "--port", "8000"]',
+            'CMD ["sh", "-c", "cd legacy && uvicorn pkg.main:app"]',
+        ),
+        {},
+        "it changes directory before the server starts",
+    ),
+    "compose-extends": (
+        BUILDER + NO_CMD,
+        {
+            "compose.yaml": COMPOSE_API.replace(
+                "    build: .\n", "    build: .\n    extends:\n      file: base.yaml\n      service: api\n"
+            ),
+            "base.yaml": "services:\n  api:\n    volumes: ['./legacy:/app']\n    environment:\n      PYTHONPATH: /app\n",
+        },
+        "the compose service api may be merged with settings from another file",
+    ),
+    "compose-override-beside": (
+        BUILDER + NO_CMD,
+        {"compose.yaml": COMPOSE_API, "compose.override.yaml": "services:\n  api:\n    volumes: ['./legacy:/app']\n"},
+        "the compose service api may be merged with settings from another file",
+    ),
+    "compose-file-beside": (
+        BUILDER + NO_CMD,
+        {"compose.yaml": COMPOSE_API, "compose.prod.yaml": "services:\n  api:\n    volumes: ['./legacy:/app']\n"},
+        "the compose service api may be merged with settings from another file",
+    ),
+    "compose-file-in-dotenv": (
+        BUILDER + NO_CMD,
+        {"compose.yaml": COMPOSE_API, ".env": "COMPOSE_FILE=compose.yaml:deploy/extra.yaml\n"},
+        "the compose service api may be merged with settings from another file",
+    ),
+    "editable-extras-after": (
+        PIP_BUILDER + PIP_PATH + "RUN pip install . && pip install -e '.[dev]'\n\n" + RUNTIME,
+        {},
+        "/app/.venv holds the project installed editable",
+    ),
+    "editable-sync-with-an-assignment": (
+        BUILDER + "RUN UV_LINK_MODE=copy uv sync --locked\n\n" + RUNTIME,
+        {},
+        "/app/.venv holds the project installed editable",
+    ),
+    "editable-workdir-path": (
+        PIP_BUILDER + PIP_PATH + "RUN pip install . && pip install -e /app\n\n" + RUNTIME,
+        {},
+        "/app/.venv holds the project installed editable",
+    ),
+    "pip-through-a-variable": (
+        PIP_BUILDER
+        + "ENV VENV=/app/.venv\nRUN /app/.venv/bin/pip install . && $VENV/bin/pip install ./legacy\n\n"
+        + RUNTIME,
+        {},
+        UNREAD,
+    ),
+    "archive-in-the-workdir": (
+        BUILDER + RUNTIME.replace("ENV PATH", "ADD legacy.tar.gz ./\nENV PATH"),
+        {"legacy.tar.gz": "x"},
+        "an ADD unpacks an archive in its WORKDIR",
+    ),
+    "copy-into-site-packages": (
+        BUILDER
+        + RUNTIME.replace("ENV PATH", "COPY legacy/pkg/ /app/.venv/lib/python3.14/site-packages/pkg/\nENV PATH"),
+        {},
+        "a COPY or ADD places files in /app/.venv",
+    ),
+}
+
+
+@pytest.mark.parametrize(("dockerfile", "extra", "reason"), MORE_VENV_LEFT_OUT.values(), ids=MORE_VENV_LEFT_OUT.keys())
+def test_an_image_that_may_import_other_code_than_the_project_is_left_out(
+    isolated: Path, dockerfile: str, extra: dict[str, str], reason: str
+) -> None:
+    # Other code of the same name, which the analysis does not take for an app.
+    legacy = {"legacy/pkg/__init__.py": "", "legacy/pkg/main.py": "app = object()\n"}
+    repo = venv_image(isolated / "repo", dockerfile, **legacy, **extra)
+    finding, _ = left_out(repo)
+    assert reason in finding.reason, finding.reason
