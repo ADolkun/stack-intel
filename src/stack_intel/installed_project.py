@@ -208,7 +208,10 @@ def installed_root(
     working directory holds no ``P`` and the project installs exactly ``P`` from ``<project>/src``, an
     editable install points there and a non-editable one is a copy built from it; had the build failed, the
     command could not have run. ``lands(P)`` says whether the working directory may hold ``P``; without it,
-    the working directory is ``project``, whose ``P`` the project's own conditions already exclude."""
+    the working directory is ``project``, whose ``P`` the project's own conditions already exclude.
+
+    Not seen: an installed dependency that ships a top-level module or package named ``P`` under another
+    distribution name, which may shadow the project's, since the lock names distributions, not modules."""
     found = checkout.packages.get(project)
     if found is None:
         found = checkout.packages[project] = _project_package(checkout, project)

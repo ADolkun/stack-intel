@@ -119,13 +119,6 @@ _PROSE = (".md", ".mdx", ".markdown", ".rst", ".txt", ".adoc", ".org", ".ipynb",
 _LOCKS = frozenset({"uv.lock", "poetry.lock", "pdm.lock", "pipfile.lock", "package-lock.json", "yarn.lock"})
 _COMMENT = ("#", "//", "--", ";", "<!--", "rem ")
 _SCAN_LIMIT = 2_000_000
-# The files compose merges into the ones beside them without being asked.
-_COMPOSE_OVERRIDES = (
-    "compose.override.yaml",
-    "compose.override.yml",
-    "docker-compose.override.yaml",
-    "docker-compose.override.yml",
-)
 _COMPOSE = re.compile(r"(?:docker-)?compose(?:[.-][\w.-]+)?\.ya?ml")
 # ``$(dirname "$0")``, ``$(dirname "${BASH_SOURCE[0]}")``, and ``$(cd "$(dirname ...)" && pwd)`` around it: the
 # directory of the script itself, written as _HERE before the line is split into words.
@@ -231,7 +224,7 @@ class _Shell:
                 self._unknown_body()
             if isinstance(item, list):
                 after = _operator(items, index + 1)
-                yield from self.stage_command(item, where, before, after, items[index + 2 :])
+                yield from self._simple(item, where, before, after, items[index + 2 :])
             elif self.cases:
                 if item in (";", ";;", "&"):
                     self._end_list(background=item == "&")
@@ -274,7 +267,7 @@ class _Shell:
             self.anchor = None
         self.list = _List(self.anchor, self.anchor)
 
-    def stage_command(
+    def _simple(
         self, words: list[str], where: str, before: str | None, after: str | None, rest: Sequence[list[str] | str]
     ) -> Iterator[RunRef]:
         self._begin(before)
@@ -636,8 +629,7 @@ def _compose(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
         return
     services = data.get("services") if isinstance(data, dict) else None
     here = posixpath.dirname(rel)
-    merged = "include" in data if isinstance(data, dict) else False
-    merged = merged or any(repo_join(here, name) in repo.files for name in _COMPOSE_OVERRIDES)
+    merged = ("include" in data if isinstance(data, dict) else False) or _merged_compose(repo, rel)
     for name, service in services.items() if isinstance(services, dict) else ():
         if not isinstance(service, dict):
             continue
@@ -647,7 +639,7 @@ def _compose(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
         if _moves_service(service):
             env = refused(env, f"the compose service {name} sets its working directory, volumes or import path")
         if merged or "extends" in service:
-            env = refused(env, f"the compose service {name} is merged with settings from another file")
+            env = refused(env, f"the compose service {name} may be merged with settings from another file")
         given = {key: _service_words(service.get(key)) for key in ("entrypoint", "command")}
         if given["entrypoint"] is None and given["command"] is None:
             continue
@@ -658,6 +650,19 @@ def _compose(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
         span = (*lines.get((str(name), "entrypoint"), ()), *lines.get((str(name), "command"), ()))
         if command is not None:
             yield from _at(segment_refs(command, base, f"{rel} (services.{name}.{key})", rel, env=env), span)
+
+
+def _merged_compose(repo: Checkout, rel: str) -> bool:
+    """Whether compose may merge ``rel`` with another file: another compose file beside it (an override,
+    which compose reads unasked, or one a ``-f`` names), or a ``COMPOSE_FILE`` in the ``.env`` beside it."""
+    here = posixpath.dirname(rel)
+    if any(
+        other != rel and posixpath.dirname(other) == here and _COMPOSE.fullmatch(posixpath.basename(other).lower())
+        for other in repo.files
+    ):
+        return True
+    dotenv = repo.read(posixpath.join(here, ".env") if here else ".env") or ""
+    return any(re.match(r"\s*(?:export\s+)?COMPOSE_FILE\s*=", line) for line in dotenv.splitlines())
 
 
 def _moves_service(service: dict[str, object]) -> bool:

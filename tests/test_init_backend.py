@@ -1508,12 +1508,22 @@ MORE_VENV_LEFT_OUT = {
             ),
             "base.yaml": "services:\n  api:\n    volumes: ['./legacy:/app']\n    environment:\n      PYTHONPATH: /app\n",
         },
-        "the compose service api is merged with settings from another file",
+        "the compose service api may be merged with settings from another file",
     ),
     "compose-override-beside": (
         BUILDER + NO_CMD,
         {"compose.yaml": COMPOSE_API, "compose.override.yaml": "services:\n  api:\n    volumes: ['./legacy:/app']\n"},
-        "the compose service api is merged with settings from another file",
+        "the compose service api may be merged with settings from another file",
+    ),
+    "compose-file-beside": (
+        BUILDER + NO_CMD,
+        {"compose.yaml": COMPOSE_API, "compose.prod.yaml": "services:\n  api:\n    volumes: ['./legacy:/app']\n"},
+        "the compose service api may be merged with settings from another file",
+    ),
+    "compose-file-in-dotenv": (
+        BUILDER + NO_CMD,
+        {"compose.yaml": COMPOSE_API, ".env": "COMPOSE_FILE=compose.yaml:deploy/extra.yaml\n"},
+        "the compose service api may be merged with settings from another file",
     ),
     "editable-extras-after": (
         PIP_BUILDER + PIP_PATH + "RUN pip install . && pip install -e '.[dev]'\n\n" + RUNTIME,
