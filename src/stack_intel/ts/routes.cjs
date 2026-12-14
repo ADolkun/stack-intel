@@ -931,35 +931,52 @@ class RoutesAnalyzer {
     return { spec, verb, nameNode: this.calleeName(node.expression) };
   }
 
-  // A client call inside a configured client's declaration whose URL depends
-  // on that client's URL parameter is the enclosing client's own request: its
-  // URLs are read at the enclosing client's calls. Any other call inside a
-  // client (a token refresh with a literal URL) is a request of its own.
+  // A client call inside a configured client's declaration is that client's
+  // own request, read where the enclosing client is called, when its URL is
+  // the enclosing client's URL parameter alone or after the enclosing
+  // client's base path (less the inner client's own). Any other call inside a
+  // client (a token refresh, a fallback to another path) is a request of its
+  // own. Arguments spread on (`(...args) => apiFetch(...args)`) cannot be
+  // read, so such a call of a non-global client stays skipped.
   async ownRequestOfClient(call, spec, verb) {
-    let params = null;
+    const owners = [];
     for (let p = call.parent; p; p = p.parent) {
       const owner = this.clientByDecl.get(p);
-      if (!owner) continue;
-      params = params || new Set();
-      for (const param of this.urlParams(p, owner)) params.add(param);
+      if (owner) owners.push({ owner, params: new Set(this.urlParams(p, owner)) });
     }
-    if (params === null || params.size === 0) return false;
+    if (owners.length === 0) return false;
     const url = await this.requestUrl(call, spec, verb);
-    // Arguments spread from the client's own (`(...args) => apiFetch(...args)`).
     if (url === null) {
+      if (spec.kind === "global") return false;
+      const params = new Set(owners.flatMap((o) => [...o.params]));
       const found = new Set();
       for (const arg of call.arguments) await this.mentionedParams(arg, params, found);
       return found.size > 0;
     }
     const ctx = this.newContext({ propFlow: false, record: false });
-    const variants = await this.evalExpr(url.expr, url.env, ctx, 0);
-    if (variants.some((v) => v.parts.some((part) => part.hole !== undefined && params.has(part.param)))) return true;
-    return (await this.mentionedParams(url.expr, params)).size > 0;
+    ctx.destructuredParams = true;
+    const variants = (await this.evalExpr(url.expr, url.env, ctx, 0)).map((v) => compress(v.parts));
+    if (variants.length !== 1) return false;
+    const parts = variants[0];
+    let prefix = "";
+    let hole = parts[0];
+    if (parts.length === 2 && parts[0].text !== undefined) {
+      prefix = parts[0].text;
+      hole = parts[1];
+    } else if (parts.length !== 1) return false;
+    if (!hole || hole.hole === undefined || !hole.param) return false;
+    const path = (hole.propPath || []).join(".");
+    return owners.some(
+      ({ owner, params }) =>
+        params.has(hole.param) &&
+        path === (owner.kind === "options" ? owner.urlProperty : "") &&
+        (spec.basePath || "") + prefix === owner.basePath,
+    );
   }
 
   // The parameters a client's URL arrives in: the `url_arg` or `options_arg`
-  // parameter of a function client, else every parameter of a function inside
-  // the declaration (the members of an instance written as an object).
+  // parameter of a function client, or the first parameter of each request
+  // member (`get`, `post`, ...) of an instance written as an object.
   urlParams(decl, spec) {
     const ts = this.ts;
     const fn = this.functionOfDecl(decl);
@@ -967,9 +984,18 @@ class RoutesAnalyzer {
     if (fn && index !== null && (spec.kind === "call" || spec.kind === "options")) {
       return fn.parameters[index] ? [fn.parameters[index]] : [];
     }
+    if (spec.kind !== "instance") return [];
     const params = [];
     walkNodes(ts, decl, (n) => {
-      if (ts.isFunctionLike(n)) params.push(...n.parameters);
+      let member = null;
+      if (ts.isMethodDeclaration(n)) member = n;
+      else if (ts.isPropertyAssignment(n)) {
+        const init = unwrap(ts, n.initializer);
+        if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) member = { name: n.name, parameters: init.parameters };
+      }
+      if (member && member.name && ts.isIdentifier(member.name) && INSTANCE_VERBS.has(member.name.text) && member.parameters[0]) {
+        params.push(member.parameters[0]);
+      }
       return true;
     });
     return params;
@@ -1449,12 +1475,16 @@ class RoutesAnalyzer {
     let known = new Map();
     let round = null;
     let settled = false;
+    // A refusal holds for the rounds after it, so a cycle that makes and
+    // unmakes a wrapper settles.
+    let refusedSoFar = new Map();
     try {
       for (let depth = 0; depth <= this.req.limits.max_eval_depth && !settled; depth += 1) {
         this.clientByDecl = new Map(baseDecls);
         for (const w of known.values()) for (const d of w.decls) this.clientByDecl.set(d, w.spec);
         this.clientNames = await this.aliasNames(new Set([...baseNames, ...[...known.values()].map((w) => w.name)]));
-        round = await this.wrapperRound();
+        round = await this.wrapperRound(refusedSoFar);
+        refusedSoFar = round.refused;
         settled = round.wrappers.size === known.size && [...round.wrappers].every(([fn, w]) => known.has(fn) && known.get(fn).key === w.key);
         known = round.wrappers;
       }
@@ -1472,6 +1502,14 @@ class RoutesAnalyzer {
         why: `is part of a chain of wrappers deeper than ${this.req.limits.max_eval_depth}`,
       });
       return { wrappers: [], refused };
+    }
+    for (const w of round.wrappers.values()) {
+      if (!w.initCheck) continue;
+      const escape = await this.initEscape(w.fn, w.initCheck.k, w.initCheck.inits);
+      if (escape) {
+        const { src, call } = w.initCheck.fwd;
+        refused.push({ file: src.path, line: this.location(call, src).line, name: w.name, why: `${escape}, so the method of its calls is not known` });
+      }
     }
     const wrappers = [...round.wrappers.values()].map((w) => {
       const calls = round.callsTo.get(w.fn) || [];
@@ -1502,8 +1540,8 @@ class RoutesAnalyzer {
     return { wrappers: refused.length ? [] : wrappers, refused };
   }
 
-  async wrapperRound() {
-    const round = { forwards: new Map(), refused: new Map(), callsTo: new Map(), forwardOf: new Map(), wrappers: new Map() };
+  async wrapperRound(refused) {
+    const round = { forwards: new Map(), refused: new Map(refused), callsTo: new Map(), forwardOf: new Map(), wrappers: new Map() };
     for (const src of this.sources) {
       if (src.isTest) continue;
       await this.guarded(src, async () => {
@@ -1550,6 +1588,10 @@ class RoutesAnalyzer {
         this.refuseWrapper(round, fn, src, call, `passes its URL parameter to ${spec.label}, but is ${this.unnamedKind(fn)}, which a client config cannot name`);
       } else if (url.options) {
         this.refuseWrapper(round, fn, src, call, `passes its URL parameter to ${spec.label} inside an options object, which a call client does not express`);
+      } else if (spec.wrapper && spec.wrapper.fn === fn) {
+        this.refuseWrapper(round, fn, src, call, "calls itself with its URL parameter, so the calls that reach a client cannot be told");
+      } else if (spec.wrapper && spec.wrapper.fns.includes(fn)) {
+        this.refuseWrapper(round, fn, src, call, `passes its URL parameter on in a cycle through ${spec.label}`);
       } else {
         const list = round.forwards.get(fn) || [];
         list.push({ call, src, inner: known, prefix: shape.prefix, param: shape.param, top });
@@ -1667,6 +1709,17 @@ class RoutesAnalyzer {
     if (first.d.initParam) names.add(first.d.initParam.name.text);
     const assigned = this.assignmentTo(fn, names);
     if (assigned) return refuse(first.fwd, `assigns to its parameter \`${assigned}\` before passing it on`);
+    if (first.d.initParam) {
+      const k = first.d.initParam;
+      if (k.initializer && !(await this.methodlessLiteral(k.initializer))) {
+        return refuse(first.fwd, `its init parameter's default ${codeSpan(truncate(k.initializer.getText(), 60))} may set the method`);
+      }
+      const inits = new Set(described.map(({ fwd }) => fwd.call.arguments[fwd.inner.spec.initArg]));
+      // A call that also passes the URL parameter may be a forward to a wrapper of a later round (or the
+      // function itself); proposeWrappers checks every wrapper again once the rounds settle.
+      const escape = await this.initEscape(fn, k, inits, first.fwd.param.name.text);
+      if (escape) return refuse(first.fwd, `${escape}, so the method of its calls is not known`);
+    }
     const { top } = first.fwd;
     const sym = await this.checker.getSymbolAtLocation(top.nameNode);
     const decls = sym ? await sym.declarationNodes() : [top.decl];
@@ -1693,7 +1746,12 @@ class RoutesAnalyzer {
         urlProperty: null,
         basePath,
         sameOriginOnly: false,
-        wrapper: { fn, fixed, via },
+        wrapper: { fn, fixed, via, fns: first.d.fns },
+      },
+      initCheck: first.d.initParam && {
+        k: first.d.initParam,
+        inits: new Set(described.map(({ fwd }) => fwd.call.arguments[fwd.inner.spec.initArg])),
+        fwd: first.fwd,
       },
     };
   }
@@ -1706,6 +1764,7 @@ class RoutesAnalyzer {
     const { inner, prefix, param } = fwd;
     const urlArg = fn.parameters.indexOf(param);
     const via = [inner.spec.label, ...(inner.spec.wrapper ? inner.spec.wrapper.via : [])];
+    const fns = [fn, ...(inner.spec.wrapper ? inner.spec.wrapper.fns : [])];
     const basePath = (inner.spec.basePath || "") + prefix;
     const m = await this.forwardMethod(fwd.call, inner, fn, param);
     if (m.refuse) return m;
@@ -1732,6 +1791,7 @@ class RoutesAnalyzer {
       basePath,
       via,
       initParam: m.initParam || null,
+      fns,
       key: JSON.stringify([urlArg, initArg, defaultMethod, fixed, basePath, via]),
     };
   }
@@ -1753,6 +1813,12 @@ class RoutesAnalyzer {
     if (!bare || (ts.isIdentifier(bare) && bare.text === "undefined")) return { fixed: spec.defaultMethod };
     const k = await this.initParam(bare, fn, p);
     if (k) return { initParam: k, method: spec.defaultMethod };
+    // `init ?? {}`: the init when the caller passes one, else an object that sets no method.
+    const op = ts.isBinaryExpression(bare) ? bare.operatorToken.kind : null;
+    if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken) {
+      const left = await this.initParam(bare.left, fn, p);
+      if (left && (await this.methodlessLiteral(bare.right))) return { initParam: left, method: spec.defaultMethod };
+    }
     const found = await this.objectLiteralOf(bare, new Map(), 0);
     if (found) return this.methodOfForwardInit(found, spec, fn, p);
     return { refuse: `passes ${codeSpan(truncate(init.getText(), 60))} as the init of ${spec.label}, so the method of its calls is not known` };
@@ -1802,6 +1868,104 @@ class RoutesAnalyzer {
     const d = (await this.declsOf(e))[0];
     const ok = d && ts.isParameter(d) && d.parent === fn && d !== p && ts.isIdentifier(d.name) && !d.dotDotDotToken;
     return ok ? d : null;
+  }
+
+  // An object literal that sets no method, not even through a spread.
+  async methodlessLiteral(expr) {
+    const e = unwrap(this.ts, expr);
+    if (!this.ts.isObjectLiteralExpression(e)) return false;
+    const prop = await this.propertyValue(e, "method");
+    return prop.value === null && !prop.ambiguous;
+  }
+
+  // Why the init parameter `k` may reach the inner client with another
+  // method than its caller gave, or null. `k`, and every const copied or
+  // spread from it, may only be the init of a forward (`inits`), be spread
+  // into one or into such a const, or have a member read; any other use (an
+  // argument of another call, a member assigned) may change the method.
+  async initEscape(fn, k, inits, urlName = null) {
+    const ts = this.ts;
+    const refs = [];
+    walkNodes(ts, ts.bodyOf(fn), (n) => {
+      if (ts.isIdentifier(n)) refs.push(n);
+      return true;
+    });
+    const decls = new Map();
+    for (const id of refs) {
+      const parent = id.parent;
+      if (parent && parent.name === id && (ts.isVariableDeclaration(parent) || ts.isParameter(parent) || ts.isBindingElement(parent))) continue;
+      if (parent && ts.isPropertyAccessExpression(parent) && parent.name === id) continue;
+      decls.set(id, (await this.declsOf(id))[0]);
+    }
+    const tainted = new Set([k]);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const [id, d] of decls) {
+        if (!tainted.has(d)) continue;
+        const use = this.initUse(id, inits, urlName);
+        if (use.taints && !tainted.has(use.taints)) {
+          tainted.add(use.taints);
+          grew = true;
+        }
+      }
+    }
+    for (const [id, d] of decls) {
+      if (!tainted.has(d)) continue;
+      const use = this.initUse(id, inits, urlName);
+      if (use.why) return use.why;
+    }
+    return null;
+  }
+
+  // How one reference to the init parameter, or a copy of it, is used: {}
+  // when it stays what the caller passed, { taints } for a const that copies
+  // it, { why } for a use that may change the method.
+  initUse(id, inits, urlName = null) {
+    const ts = this.ts;
+    const name = id.text;
+    const c = parentThroughTransparent(ts, id);
+    if (!c) return { why: `uses \`${name}\`` };
+    const { node, parent } = c;
+    if (inits.has(node)) return {};
+    const constOf = (n) => {
+      const up = parentThroughTransparent(ts, n);
+      return up && this.isConstDeclaration(up.parent) && up.parent.initializer === up.node && ts.isIdentifier(up.parent.name) ? up.parent : null;
+    };
+    if (ts.isBinaryExpression(parent) && parent.left === node) {
+      const op = parent.operatorToken.kind;
+      const up = parentThroughTransparent(ts, parent);
+      if ((op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken) && up && inits.has(up.node)) return {};
+    }
+    if (ts.isSpreadAssignment(parent)) {
+      const object = parent.parent;
+      const up = parentThroughTransparent(ts, object);
+      if (up && inits.has(up.node)) return {};
+      const copy = constOf(object);
+      return copy ? { taints: copy } : { why: `spreads \`${name}\` into an object it does not pass on as is` };
+    }
+    const copy = constOf(id);
+    if (copy) return { taints: copy };
+    if ((ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) && parent.expression === node) {
+      let top = parent;
+      for (let up = parentThroughTransparent(ts, top); up && (ts.isPropertyAccessExpression(up.parent) || ts.isElementAccessExpression(up.parent)) && up.parent.expression === up.node; up = parentThroughTransparent(ts, top)) {
+        top = up.parent;
+      }
+      const up = parentThroughTransparent(ts, top);
+      const holder = up && up.parent;
+      const kinds = ts.SyntaxKind;
+      const assigned =
+        holder &&
+        ((ts.isBinaryExpression(holder) && holder.left === up.node && holder.operatorToken.kind >= kinds.FirstAssignment && holder.operatorToken.kind <= kinds.LastAssignment) ||
+          ((ts.isPrefixUnaryExpression(holder) || ts.isPostfixUnaryExpression(holder)) && (holder.operator === kinds.PlusPlusToken || holder.operator === kinds.MinusMinusToken)) ||
+          ts.isDeleteExpression(holder));
+      return assigned ? { why: `assigns to a member of \`${name}\`` } : {};
+    }
+    if (ts.isCallExpression(parent) && parent.arguments.includes(node)) {
+      const passesUrl = urlName !== null && parent.arguments.some((a) => ts.isIdentifier(unwrap(ts, a)) && unwrap(ts, a).text === urlName);
+      if (passesUrl) return {};
+      return { why: `passes \`${name}\` to ${codeSpan(truncate(parent.expression.getText(), 40))}` };
+    }
+    return { why: `uses \`${name}\` in ${codeSpan(truncate(parent.getText(), 60))}` };
   }
 
   // The first of `names` that `fn`'s body assigns to, or a member of which
@@ -2117,6 +2281,10 @@ class RoutesAnalyzer {
     if (this.isConstDeclaration(node) && node.initializer) {
       const value = await this.navigate(node.initializer, env, propPath, depth);
       if (value) return await this.evalDeclValue(element, value.expr, value.env, ctx, depth, "const", id);
+      // `const { url } = options` reads `options.url`, for a context that asks for it.
+      const source = ctx.destructuredParams ? unwrap(ts, node.initializer) : null;
+      const param = source && ts.isIdentifier(source) ? (await this.declsOf(source))[0] : null;
+      if (param && ts.isParameter(param) && ts.isIdentifier(param.name)) return await this.evalParam(param, propPath, id, env, ctx, depth);
     }
     return this.hole(id);
   }
