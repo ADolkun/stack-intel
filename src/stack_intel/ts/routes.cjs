@@ -1501,12 +1501,13 @@ class RoutesAnalyzer {
     const baseDecls = new Map(this.clientByDecl);
     const baseNames = new Set(this.clientNames);
     this.baseClientFns = new Set([...baseDecls.keys()].map((d) => this.functionOfDecl(d)).filter(Boolean));
-    // A global client written as the fallback of `??` or `||`, or a property of its name defaulted by one, may
-    // be injected (`deps?.fetch ?? fetch`); without either, no call needs the callee evaluator.
+    // A global client written as the fallback of `??` or `||`, a property of its name defaulted by one, or a
+    // value assigned or defaulted to a name (`let impl = fetch`, `{ fetch: f = fetch }`) may be called under
+    // another name; without any of these, no call needs the callee evaluator.
     this.fallbackGlobals = new Set();
     for (const name of this.globalClients.keys()) {
       const escaped = name.replace(/[$]/g, "\\$&");
-      const fallback = new RegExp(`(?:\\?\\?|\\|\\|)\\s*${escaped}(?![\\w$])|\\.${escaped}\\s*(?:\\?\\?|\\|\\|)`);
+      const fallback = new RegExp(`(?:\\?\\?|\\|\\||(?<![=!<>])=)\\s*${escaped}(?![\\w$])|\\.${escaped}\\s*(?:\\?\\?|\\|\\|)`);
       if (this.sources.some((src) => !src.isTest && fallback.test(src.sf.getText()))) this.fallbackGlobals.add(name);
     }
     let known = new Map();
@@ -1550,6 +1551,16 @@ class RoutesAnalyzer {
           refused.push({ file: src.path, line: this.location(call, src).line, name: w.name, why: given.refuse });
           break;
         }
+      }
+    }
+    for (const w of round.wrappers.values()) {
+      if (!w.provisionCheck) continue;
+      for (const d of w.provisionCheck.params) {
+        const escape = await this.initEscape(w.fn, d, w.provisionCheck.args);
+        if (!escape) continue;
+        const { src, call } = w.provisionCheck.fwd;
+        refused.push({ file: src.path, line: this.location(call, src).line, name: w.name, why: `${escape}, which may hand it another client` });
+        break;
       }
     }
     for (const w of round.wrappers.values()) {
@@ -1770,6 +1781,12 @@ class RoutesAnalyzer {
     for (const { index } of first.d.provisions) names.add(fn.parameters[index].name.text);
     const assigned = this.assignmentTo(fn, names);
     if (assigned) return refuse(first.fwd, `assigns to its parameter \`${assigned}\` before passing it on`);
+    const provisionParams = [...new Set(first.d.provisions.map(({ index }) => fn.parameters[index]))];
+    const provisionArgs = new Set(described.flatMap(({ d }) => d.provisionArgs));
+    for (const d of provisionParams) {
+      const escape = await this.initEscape(fn, d, provisionArgs, first.fwd.param.name.text);
+      if (escape) return refuse(first.fwd, `${escape}, which may hand it another client`);
+    }
     if (first.d.initParam) {
       const k = first.d.initParam;
       if (k.initializer && !(await this.methodlessLiteral(k.initializer))) {
@@ -1809,6 +1826,11 @@ class RoutesAnalyzer {
         sameOriginOnly: false,
         wrapper: { fn, fixed, via, fns: first.d.fns, provisions: first.d.provisions },
       },
+      provisionCheck: provisionParams.length > 0 && {
+        params: provisionParams,
+        args: provisionArgs,
+        fwd: first.fwd,
+      },
       initCheck: first.d.initParam && {
         k: first.d.initParam,
         inits: new Set(described.map(({ fwd }) => fwd.call.arguments[fwd.inner.spec.initArg])),
@@ -1831,10 +1853,15 @@ class RoutesAnalyzer {
     if (m.refuse) return m;
     // Where the inner client may be replaced: a parameter path of this function that must be nullish.
     const provisions = (inner.provisions || []).map((given) => ({ index: fn.parameters.indexOf(given.param), path: given.path }));
+    // The arguments through which a provision parameter of `fn` is passed on, its only allowed uses but reads.
+    const provisionArgs = (inner.provisions || []).flatMap((given) => given.args);
     for (const { index, path } of inner.spec.wrapper ? inner.spec.wrapper.provisions : []) {
       const given = await this.providedArg(fwd.call, index, path, fn, param, inner.spec.label);
       if (given.refuse) return given;
-      if (given.provision) provisions.push(given.provision);
+      if (given.provision) {
+        provisions.push(given.provision);
+        provisionArgs.push(given.arg);
+      }
     }
     let initArg;
     let defaultMethod;
@@ -1861,6 +1888,7 @@ class RoutesAnalyzer {
       initParam: m.initParam || null,
       fns,
       provisions,
+      provisionArgs,
       key: JSON.stringify([urlArg, initArg, defaultMethod, fixed, basePath, via, provisions]),
     };
   }
@@ -1951,8 +1979,11 @@ class RoutesAnalyzer {
   async injectedClientCall(call, src, round) {
     const ts = this.ts;
     const callee = unwrap(ts, call.expression);
-    if (!ts.isIdentifier(callee) || this.globalClients.has(callee.text) || this.clientNames.has(callee.text)) return null;
-    if (!this.injectableNames(src).has(callee.text)) return null;
+    const op = ts.isBinaryExpression(callee) ? callee.operatorToken.kind : null;
+    if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken) {
+      // `(deps?.fetch ?? fetch)(url)`
+    } else if (!ts.isIdentifier(callee) || this.globalClients.has(callee.text) || this.clientNames.has(callee.text)) return null;
+    else if (!this.injectableNames(src).has(callee.text)) return null;
     const ctx = { touched: [] };
     const found = await this.calleeClient(callee, new Map(), ctx, 0);
     if (found && found.spec.kind === "global") {
@@ -2012,15 +2043,28 @@ class RoutesAnalyzer {
       if (this.isConstDeclaration(decl) && decl.initializer && ts.isIdentifier(decl.name)) {
         return this.calleeClient(decl.initializer, env, ctx, depth + 1);
       }
+      // A `let` may be reassigned: its value is not proven, but what it starts as is a candidate.
+      if (ts.isVariableDeclaration(decl) && decl.initializer) ctx.touched.push(decl.initializer);
       return null;
     }
     const op = ts.isBinaryExpression(e) ? e.operatorToken.kind : null;
     if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken) {
       const right = await this.calleeClient(e.right, env, ctx, depth + 1);
       if (!right) return null;
-      const left = await this.paramPath(e.left, env, depth + 1);
+      const flow = { args: [], resolvers: [], defaults: [] };
+      const left = await this.paramPath(e.left, env, depth + 1, flow);
       if (left === "nullish") return right;
-      return left && left !== "object" ? { spec: right.spec, provisions: [...right.provisions, left] } : null;
+      if (!left || !left.param) return null;
+      // A default where the path is not given (`deps = { fetch: proxyFetch }`) is another client.
+      for (const init of flow.defaults) {
+        ctx.touched.push(init);
+        if (!(await this.lacksPath(init, left.path))) return null;
+      }
+      // A resolver that changes the object it is given may set the path itself.
+      for (const { fn, param } of flow.resolvers) {
+        if (await this.initEscape(fn, param, new Set())) return null;
+      }
+      return { spec: right.spec, provisions: [...right.provisions, { ...left, args: flow.args }] };
     }
     return null;
   }
@@ -2032,12 +2076,14 @@ class RoutesAnalyzer {
     const path = [];
     let node = element;
     while (ts.isBindingElement(node)) {
+      if (node.initializer) ctx.touched.push(node.initializer);
       if (!ts.isObjectBindingPattern(node.parent) || node.dotDotDotToken || node.initializer) return null;
       const key = node.propertyName || node.name;
       if (!(ts.isIdentifier(key) || ts.isStringLiteral(key))) return null;
       path.unshift(key.text);
       node = node.parent.parent;
     }
+    if (node.initializer) ctx.touched.push(node.initializer);
     if (!this.isConstDeclaration(node) || !node.initializer) return null;
     const init = unwrap(ts, node.initializer);
     ctx.touched.push(init);
@@ -2078,7 +2124,11 @@ class RoutesAnalyzer {
   // path } for a parameter path not bound here (`deps.fetch`), "nullish"
   // when it is undefined (an argument left out, a property an object literal
   // lacks), "object" for an object literal, else null.
-  async paramPath(expr, env, depth) {
+  //
+  // `flow` collects the arguments a parameter path was passed through, the
+  // resolver parameters it was bound to and the defaults that apply when it
+  // is not given.
+  async paramPath(expr, env, depth, flow = { args: [], resolvers: [], defaults: [] }) {
     const ts = this.ts;
     const e = unwrap(ts, expr);
     if (depth > this.req.limits.max_eval_depth) return null;
@@ -2087,18 +2137,29 @@ class RoutesAnalyzer {
       const decl = (await this.declsOf(e))[0];
       if (!decl || !ts.isParameter(decl)) return null;
       const bound = env.get(decl);
-      if (bound === undefined) return ts.isIdentifier(decl.name) && !decl.dotDotDotToken ? { param: decl, path: [] } : null;
+      if (bound === undefined) {
+        if (!ts.isIdentifier(decl.name) || decl.dotDotDotToken) return null;
+        if (decl.initializer) flow.defaults.push(decl.initializer);
+        return { param: decl, path: [] };
+      }
       if (!bound.expr) return decl.dotDotDotToken ? null : "nullish";
-      return this.paramPath(bound.expr, bound.env, depth + 1);
+      if (bound.expr === decl.initializer) return this.paramPath(bound.expr, bound.env, depth + 1, flow);
+      const found = await this.paramPath(bound.expr, bound.env, depth + 1, flow);
+      if (found && found.param) {
+        flow.args.push(bound.expr);
+        flow.resolvers.push({ fn: decl.parent, param: decl });
+        if (decl.initializer) flow.defaults.push(decl.initializer);
+      }
+      return found;
     }
     if (ts.isObjectLiteralExpression(e)) return { object: e, env };
     if (ts.isPropertyAccessExpression(e)) {
-      const base = await this.paramPath(e.expression, env, depth + 1);
+      const base = await this.paramPath(e.expression, env, depth + 1, flow);
       if (base === "nullish") return "nullish";
       if (base && base.object) {
         const prop = await this.propertyValue(base.object, e.name.text, base.env);
         if (prop.ambiguous) return null;
-        return prop.value === null ? "nullish" : this.paramPath(prop.value, base.env, depth + 1);
+        return prop.value === null ? "nullish" : this.paramPath(prop.value, base.env, depth + 1, flow);
       }
       return base && base.param ? { param: base.param, path: [...base.path, e.name.text] } : null;
     }
@@ -2123,7 +2184,10 @@ class RoutesAnalyzer {
     if (fn && ts.isIdentifier(e)) {
       const d = (await this.declsOf(e))[0];
       if (d && ts.isParameter(d) && d.parent === fn && d !== urlParam && ts.isIdentifier(d.name) && !d.dotDotDotToken) {
-        return { provision: { index: fn.parameters.indexOf(d), path } };
+        if (d.initializer && !(await this.lacksPath(d.initializer, path))) {
+          return { refuse: `gives \`${d.name.text}\` the default ${shown(d.initializer)}, which may hand ${label} another client than ${this.injectedLabel(path)}` };
+        }
+        return { provision: { index: fn.parameters.indexOf(d), path }, arg };
       }
     }
     if (ts.isObjectLiteralExpression(e) && path.length > 0) {
@@ -2131,6 +2195,15 @@ class RoutesAnalyzer {
       if (prop.value === null && !prop.ambiguous) return {};
     }
     return { refuse: `passes ${shown(arg)} to ${label}, which may hand it another client than ${this.injectedLabel(path)}` };
+  }
+
+  // An object literal (the default of a parameter path) without the path's
+  // first property, so the path stays unset when the default applies.
+  async lacksPath(init, path) {
+    const e = unwrap(this.ts, init);
+    if (!this.ts.isObjectLiteralExpression(e) || path.length === 0) return false;
+    const prop = await this.propertyValue(e, path[0]);
+    return prop.value === null && !prop.ambiguous;
   }
 
   injectedLabel(path) {

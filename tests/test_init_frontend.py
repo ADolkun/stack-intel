@@ -713,6 +713,18 @@ def test_a_chain_over_an_injected_fetch_writes_its_outermost_wrapper(with_toolch
     assert row.notes == ("fetch dropped: the route analysis finds no call of it in tracked files",)
 
 
+def test_a_fetch_held_in_a_let_leaves_every_client_out(with_toolchain: Path) -> None:
+    source = (
+        "export function apiFetch(url: string, init?: RequestInit) {\n  let impl = fetch;\n  return impl(url, init);\n}\n"
+        'export const items = () => apiFetch("/items");\n'
+    )
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
+    _reason, notes = left_out_clients(repo)
+    assert (
+        "candidate: apiFetch (web/src/api.ts:3, calls `impl`, which may be fetch, in a way init cannot prove)" in notes
+    )
+
+
 def test_a_chain_writes_its_outermost_wrapper(with_toolchain: Path) -> None:
     repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": CHAIN})})
     row = clients(repo)
