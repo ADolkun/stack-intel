@@ -7,6 +7,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+import scaling_check
 from fixture_repo import Clock, git_init, write
 
 from stack_intel import code_paths, repo_modules, symbol_resolve, ts_facts
@@ -265,9 +266,107 @@ def test_change_through_a_namespace_package_name_is_seen(tmp_path: Path, patch: 
     assert isinstance(found, Unknown) and found.reason == reason
 
 
-@pytest.mark.parametrize("broken", ["def broken(:\n", "x" * 10 + "\0"], ids=["syntax", "null_byte"])
-def test_a_file_that_does_not_parse_may_rebind_anything(tmp_path: Path, broken: str) -> None:
+@pytest.mark.parametrize("broken", ["def broken(:\n", "PREFIX = 1\0"], ids=["syntax", "null_byte"])
+def test_a_file_python_cannot_import_changes_nothing(tmp_path: Path, broken: str) -> None:
     root = _monorepo(tmp_path, "from billing.consts import PREFIX\n", **{"tools/broken.py": broken})
+    assert _string(_modules(root), "api.routes", "PREFIX") == "/billing"
+
+
+@pytest.mark.parametrize("broken", [b"PREFIX = '\xff'\n", b"# -*- coding: nope -*-\nPREFIX = 1\n"])
+def test_a_file_that_does_not_decode_changes_nothing(tmp_path: Path, broken: bytes) -> None:
+    root = _monorepo(tmp_path, "from billing.consts import PREFIX\n")
+    (root / "tools").mkdir()
+    (root / "tools" / "latin.py").write_bytes(broken)
+    assert _string(_modules(root), "api.routes", "PREFIX") == "/billing"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("import billing.consts\nbilling.consts.PREFIX = '/x'\n" + "#" * 80 + "\n", "unknown"),
+        ("OTHER = 1\n" + "#" * 80 + "\n", "/billing"),
+    ],
+    ids=["spells_the_name", "spells_other_names"],
+)
+def test_an_oversized_file_may_change_a_name_its_text_spells(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, expected: str
+) -> None:
+    monkeypatch.setattr(code_paths, "MAX_PARSE_SIZE", 80)
+    root = _monorepo(tmp_path, "from billing.consts import PREFIX\n", **{"tools/generated.py": text})
     found = _string(_modules(root), "api.routes", "PREFIX")
-    assert isinstance(found, Unknown)
-    assert found.reason == "an unreadable or unparsable Python file (tools/broken.py) may change it"
+    if expected == "unknown":
+        assert isinstance(found, Unknown)
+        assert found.reason == "an unreadable or unparsable Python file (tools/generated.py) may change it"
+    else:
+        assert found == expected
+
+
+@pytest.mark.parametrize(
+    ("patch", "reason"),
+    [
+        (
+            'import importlib\n\nfor n in NAMES:\n    importlib.import_module(n).PREFIX = "/b"\n',
+            "looked up by name by another module (tools/patch.py:4)",
+        ),
+        (
+            'import sys\n\nfor n in NAMES:\n    m = sys.modules[n]\n    m.PREFIX = "/b"\n',
+            "looked up by name by another module (tools/patch.py:4)",
+        ),
+        ("import importlib\n\nvalue = importlib.import_module(NAME).PREFIX\n", None),
+        ('import importlib\n\nimportlib.import_module("web.consts").PREFIX = "/b"\n', None),
+        (
+            'import importlib\n\nimportlib.import_module("billing.consts").PREFIX = "/b"\n',
+            "looked up by name by another module (tools/patch.py:3)",
+        ),
+        ('import importlib\n\nfor n in NAMES:\n    importlib.import_module(n).OTHER = "/b"\n', None),
+    ],
+    ids=[
+        "attribute_set",
+        "handed_on",
+        "attribute_read",
+        "other_module_by_literal_name",
+        "module_by_literal_name",
+        "other_attribute_set",
+    ],
+)
+def test_module_looked_up_by_a_computed_name(tmp_path: Path, patch: str, reason: str | None) -> None:
+    root = _monorepo(tmp_path, "from billing.consts import PREFIX\n", **{"tools/patch.py": patch})
+    found = _string(_modules(root), "api.routes", "PREFIX")
+    if reason is None:
+        assert found == "/billing"
+    else:
+        assert isinstance(found, Unknown) and found.reason == reason
+
+
+def test_answers_do_not_depend_on_query_order(tmp_path: Path) -> None:
+    root = _monorepo(
+        tmp_path,
+        "from billing.consts import PREFIX, VERSION\n",
+        **{
+            "tools/broken.py": "def broken(:\n",
+            "tools/patch.py": 'import billing.consts\nbilling.consts.VERSION = "v3"\n',
+        },
+    )
+    exprs = ["PREFIX", "VERSION", "PREFIX + VERSION"]
+    forward = [_string(_modules(root), "api.routes", e) for e in exprs]
+    modules = _modules(root)
+    backward = [_string(modules, "api.routes", e) for e in reversed(exprs)]
+    assert forward == list(reversed(backward))
+    assert forward[0] == "/billing" and isinstance(forward[1], Unknown)
+
+
+@pytest.mark.scaling
+def test_many_constants_cost_one_scan_of_the_files_that_spell_their_module(tmp_path: Path) -> None:
+    constants = 50
+    files = {"app/__init__.py": "", "app/consts.py": "".join(f'C{k} = "/c{k}"\n' for k in range(constants))}
+    files.update({f"app/m{n}.py": f"import app.consts\nVALUE{n} = app.consts.C{n % constants}\n" for n in range(3000)})
+    root = _repo(tmp_path, files)
+    modules = _modules(root)
+    _string(modules, "app.consts", "C0")
+
+    def query(count: int) -> None:
+        modules.load()
+        for k in range(count):
+            assert _string(modules, "app.consts", f"C{k}") == f"/c{k}"
+
+    scaling_check.assert_costs_like(constants, 1, query, max_ratio=3.0)
