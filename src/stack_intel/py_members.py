@@ -60,6 +60,8 @@ _TYPE_VAR_FACTORIES = frozenset(
         for name in ("TypeVar", "ParamSpec", "TypeVarTuple")
     }
 )
+_PLAIN_TYPE_VAR = frozenset({"typing.TypeVar", "typing_extensions.TypeVar"})
+_VARIANCE_KEYWORDS = frozenset({"covariant", "contravariant", "infer_variance"})
 # The library names this module reads, for a name bound only by a star import.
 _KNOWN = (
     _PROTOCOL
@@ -178,7 +180,10 @@ class Member:
 @dataclass(frozen=True)
 class ClassShape:
     """``type_params`` are the names of PEP 695 ``class C[T]``, ``Generic[T]`` or ``Protocol[T]``, else the
-    type variables its bases are subscripted with, in order.
+    type variables its bases are subscripted with, in order. ``keywords`` are the names of the class
+    statement's keywords (``metaclass``, or one ``__init_subclass__`` takes), as written. ``plain_params``
+    are the type parameters that are plain type variables of this module: no bound, constraints or default
+    (``TypeVar("T")``, ``class C[T]``); only those read as ``Any`` when the class is taken as ``C[Any, ...]``.
 
     The flags come from this file alone: a base or decorator its imports resolve to the library's
     (``enum.Enum`` and its kin, ``typing.TypedDict``, ``typing.NamedTuple``, ``dataclasses.dataclass``),
@@ -198,17 +203,26 @@ class ClassShape:
     enum: bool
     type_params: tuple[str, ...]
     members: dict[str, Member]
+    keywords: tuple[str, ...] = ()
+    plain_params: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class FileShapes:
+    """``functions`` are the module-level ``def``s by name, each as a method would bind it (a class body's
+    ``name = function`` makes one), the last ``def`` of a name deciding."""
+
     classes: tuple[ClassShape, ...]
+    functions: dict[str, Function]
 
 
 def file_shapes(tree: ast.Module, text: str) -> FileShapes:
     """Every class of the module ``tree`` (parsed from ``text``), function-local ones included, in source order."""
     module = _Module(tree, text)
-    return FileShapes(tuple(module.shape(node, qualname) for node, qualname in _classes(tree.body, None)))
+    return FileShapes(
+        tuple(module.shape(node, qualname) for node, qualname in _classes(tree.body, None)),
+        module.functions(tree.body),
+    )
 
 
 def _classes(body: list[ast.stmt], container: str | None) -> Iterator[tuple[ast.ClassDef, str]]:
@@ -290,6 +304,16 @@ class _Module:
         self.typeddicts: set[str] = set()
         self.namedtuples: set[str] = set()
         self.loops = loop_receivers(text)
+        self.plain_type_vars = {
+            name.id
+            for node in _scope_statements(tree.body)
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+            if self.resolve(node.value.func) in _PLAIN_TYPE_VAR
+            and len(node.value.args) == 1
+            and all(kw.arg in _VARIANCE_KEYWORDS for kw in node.value.keywords)
+            for target in node.targets
+            for name in target_names(target)
+        }
         self.type_vars = {
             name.id
             for node in _scope_statements(tree.body)
@@ -331,6 +355,18 @@ class _Module:
     def decorators(self, nodes: list[ast.expr]) -> tuple[Decorator, ...]:
         return tuple(Decorator(ast.unparse(node), self.resolve(node)) for node in nodes)
 
+    def functions(self, body: list[ast.stmt]) -> dict[str, Function]:
+        defs: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]] = {}
+        for node in _scope_statements(body):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                defs.setdefault(node.name, []).append(node)
+        out: dict[str, Function] = {}
+        for name, found in defs.items():
+            overloads = [d for d in found if any(self.resolve(raw) in _OVERLOAD for raw in d.decorator_list)]
+            implementation = next((d for d in reversed(found) if d not in overloads), found[-1])
+            out[name] = _function(self, implementation, "instance", len(overloads))
+        return out
+
     def shape(self, node: ast.ClassDef, qualname: str) -> ClassShape:
         decorators = self.decorators(node.decorator_list)
         dataclass_decorators = [
@@ -345,6 +381,7 @@ class _Module:
             for raw in dataclass_decorators
         )
         resolved_bases = [self.resolve(base) for base in node.bases]
+        type_params = self.type_params(node, resolved_bases)
         return ClassShape(
             qualname=qualname,
             line=node.lineno,
@@ -356,9 +393,20 @@ class _Module:
             namedtuple=self.inherits(node, resolved_bases, _NAMED_TUPLE_FACTORIES, self.namedtuples),
             typeddict=self.inherits(node, resolved_bases, _TYPED_DICT, self.typeddicts),
             enum=self.inherits(node, resolved_bases, _ENUM, self.enums),
-            type_params=self.type_params(node, resolved_bases),
+            type_params=type_params,
             members=_ClassMembers(self, node).members(),
+            keywords=tuple(keyword.arg or "**" for keyword in node.keywords),
+            plain_params=self.plain_params(node, type_params),
         )
+
+    def plain_params(self, node: ast.ClassDef, type_params: tuple[str, ...]) -> tuple[str, ...]:
+        if node.type_params:
+            return tuple(
+                param.name
+                for param in node.type_params
+                if isinstance(param, ast.TypeVar) and param.bound is None and param.default_value is None
+            )
+        return tuple(name for name in type_params if name in self.plain_type_vars)
 
     def type_params(self, node: ast.ClassDef, resolved_bases: list[str | None]) -> tuple[str, ...]:
         if node.type_params:
@@ -425,6 +473,20 @@ def _params(args: ast.arguments, binding: Binding) -> tuple[Param, ...]:
     if args.kwarg is not None:
         out.append(Param(args.kwarg.arg, "var_keyword", False, _text(args.kwarg.annotation)))
     return tuple(out)
+
+
+def _function(
+    module: _Module, node: ast.FunctionDef | ast.AsyncFunctionDef, binding: Binding, overloads: int
+) -> Function:
+    return Function(
+        binding=binding,
+        is_async=isinstance(node, ast.AsyncFunctionDef),
+        has_yield=_has_yield(node),
+        params=_params(node.args, binding),
+        returns=_text(node.returns),
+        decorators=module.decorators(node.decorator_list),
+        overloads=overloads,
+    )
 
 
 def _literal(value: ast.expr) -> str | None:
@@ -553,17 +615,7 @@ class _ClassMembers:
         else:
             binding = "instance"
         return Member(
-            "method",
-            implementation.lineno,
-            function=Function(
-                binding=binding,
-                is_async=isinstance(implementation, ast.AsyncFunctionDef),
-                has_yield=_has_yield(implementation),
-                params=_params(implementation.args, binding),
-                returns=_text(implementation.returns),
-                decorators=self.module.decorators(implementation.decorator_list),
-                overloads=len(overloads),
-            ),
+            "method", implementation.lineno, function=_function(self.module, implementation, binding, len(overloads))
         )
 
     def attribute(self, name: str, statements: list[ast.stmt], *, instance: bool) -> Attribute:

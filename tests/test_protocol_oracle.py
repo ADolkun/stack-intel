@@ -1,5 +1,6 @@
 """The Protocol oracle: every case of ``oracles/protocol_cases.py`` gets from the locked ty the
-verdict its id declares, in one ty run, and the runner reads ty's output exactly.
+verdict its id declares, in one ty run, and the runner reads ty's output exactly; and the matcher
+(``protocol_match``) gives every case the verdict its id declares, never claiming what ty does not decide.
 
 ``STACK_INTEL_TY_CANARY=1`` (the weekly job on the newest ty) skips only the check that the
 installed ty is the locked one.
@@ -11,10 +12,12 @@ import os
 from pathlib import Path
 
 import pytest
+from fixture_repo import git_init
 
-from stack_intel import nav_python
-from stack_intel.oracles import protocol_oracle
+from stack_intel import nav_python, ts_bridge, ts_facts
+from stack_intel.oracles import case_package, protocol_oracle
 from stack_intel.oracles.protocol_cases import (
+    ACCEPTED,
     PROTOCOL_CASES,
     REJECTED,
     UNDECIDED,
@@ -24,6 +27,9 @@ from stack_intel.oracles.protocol_cases import (
     verdict,
 )
 from stack_intel.oracles.protocol_oracle import OracleRun
+from stack_intel.problems import Problem
+from stack_intel.protocol_match import Matcher, ProtocolVerdict
+from stack_intel.symbol_resolve import SymbolIndex, SymbolLayout
 
 CANARY_ENV = "STACK_INTEL_TY_CANARY"
 
@@ -31,6 +37,33 @@ CANARY_ENV = "STACK_INTEL_TY_CANARY"
 @pytest.fixture(scope="module")
 def oracle(tmp_path_factory: pytest.TempPathFactory) -> OracleRun:
     return protocol_oracle.run(tmp_path_factory.mktemp("protocol-oracle"))
+
+
+def _no_toolchain() -> ts_bridge.Toolchain:
+    raise AssertionError("the layout has no frontend")
+
+
+@pytest.fixture(scope="module")
+def matched(tmp_path_factory: pytest.TempPathFactory, module_git: None) -> dict[str, ProtocolVerdict]:
+    """The matcher's verdict on every case, all cases in one repository as the oracle writes them."""
+    root = tmp_path_factory.mktemp("protocol-matcher")
+    for case_id, case in PROTOCOL_CASES.items():
+        for rel, text in case.files.items():
+            path = root / case_package(case_id) / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+    index = SymbolIndex(git_init(root), ts_facts.FactsCache(root, _no_toolchain), SymbolLayout(None, None, ()))
+    problems: list[Problem] = []
+    table = index.class_table(problems)
+    matcher = Matcher(table, index, problems)
+    out = {}
+    for case_id, case in PROTOCOL_CASES.items():
+        package = case_package(case_id)
+        cls, protocol = (table.by_id(f"{package}.{target}") for target in (case.implementer, case.protocol))
+        assert cls is not None and protocol is not None, case_id
+        out[case_id] = matcher.verdict(cls, protocol)
+    assert problems == []
+    return out
 
 
 def test_the_installed_ty_is_the_locked_one() -> None:
@@ -177,3 +210,35 @@ def test_any_other_probe_diagnostic_is_a_fixture_error(tmp_path: Path) -> None:
         "error[missing-attribute]: Module `case_misspelt_class__mismatch.m` has no member `Missing`"
     ]
     assert found.verdicts["renamed_param__mismatch"].member == "run"
+
+
+@pytest.mark.parametrize("case_id", sorted(PROTOCOL_CASES))
+def test_the_matcher_claims_nothing_ty_does_not_decide(
+    oracle: OracleRun, matched: dict[str, ProtocolVerdict], case_id: str
+) -> None:
+    """The comparison rules: an implementer is one ty accepts, a near miss one ty rejects for a member the
+    near miss names; a class ty accepts is never a near miss, and one below the listing threshold is one
+    ty rejects unless the case says ty accepts it through a base outside the repository; an undecided
+    pair is in ``UNDECIDED``, and an unlisted one is never accepted silently."""
+    case = PROTOCOL_CASES[case_id]
+    ty = oracle.verdicts[case_id]
+    found = matched[case_id]
+    reasons = [(c.member, c.outcome, c.reason) for c in found.checks if c.outcome not in ("ok", "ok-gradual")]
+    assert found.match == verdict(case_id), (reasons, found.reason)
+    if found.match in ACCEPTED:
+        assert ty.accepts, ty.explanation
+    if found.match in REJECTED:
+        assert not ty.accepts
+        assert ty.member in {c.member for c in (*found.missing, *found.mismatches)}, reasons
+    if ty.accepts:
+        assert found.match in (*ACCEPTED, "undecided") or (found.match == "unlisted" and case.accepts is True)
+    if found.match == "undecided":
+        assert UNDECIDED.get(case_id)
+        assert found.reason or found.undecided, "an undecided verdict carries its reasons"
+        assert all(c.reason for c in found.undecided)
+    if found.match == "unlisted":
+        assert not ty.accepts or case.accepts is True
+    if found.match == "structural":
+        assert found.confidence in ("high", "low")
+    else:
+        assert found.confidence is None
