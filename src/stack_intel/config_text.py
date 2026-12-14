@@ -28,7 +28,7 @@ _SHORT_ESCAPES = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\t": "\\t", "\n": "\\n
 
 # The keys of each client kind in the order they are written, and the parser's value for each absent one.
 _CLIENT_KEYS: dict[str, tuple[str, ...]] = {
-    "call": ("module", "export", "url_arg", "init_arg", "default_method"),
+    "call": ("module", "export", "url_arg", "init_arg", "default_method", "base_path"),
     "options": ("module", "export", "options_arg", "url_property", "default_method"),
     "instance": ("module", "package", "export", "base_path"),
     "global": ("name", "url_arg", "init_arg", "same_origin_only", "default_method"),
