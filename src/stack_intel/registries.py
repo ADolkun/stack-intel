@@ -59,6 +59,10 @@ _FIELD_CALLS = frozenset({"field", "dataclasses.field"})
 _ALIAS_DEPTH = 8
 _HANDING_ATTRIBUTES = frozenset({"__subclasses__", "__dict__", "__init__", "__new__"})
 _REPLACE = frozenset({"dataclasses.replace", "copy.replace"})
+_SETTERS = frozenset({"setattr", "delattr"})
+_RAW_SETTERS = frozenset({"__setattr__", "__delattr__"})
+# The methods of a dict that change it, as called on ``vars(x)`` or ``x.__dict__``.
+_DICT_WRITES = frozenset({"update", "setdefault", "pop", "popitem", "clear", "__setitem__", "__delitem__"})
 
 
 # ── Answer ───────────────────────────────────────────────────────────────
@@ -114,8 +118,8 @@ class Pattern:
         return "".join(part if part is not None else f"{{{next(holes)}}}" for part in self.parts)
 
     def matches(self, key: str) -> bool:
-        """Whether ``key`` fits, each unknown part standing for one or more characters."""
-        regex = "".join(re.escape(part) if part is not None else "(?:.+)" for part in self.parts)
+        """Whether ``key`` fits, each unknown part standing for any text, the empty one included."""
+        regex = "".join(re.escape(part) if part is not None else "(?:.*)" for part in self.parts)
         return re.fullmatch(regex, key, re.DOTALL) is not None
 
 
@@ -508,6 +512,21 @@ class _Unproven:
 _Member = _Static | _PerInstance | _Abstract | _Unproven
 
 
+@dataclass(frozen=True)
+class _Store:
+    """A write of the key attribute on an object other than a class: ``reaches`` holds the ids of the calls
+    whose instance the object may be, ``callees`` the last names of their callees, and ``names`` the
+    ``(module, function, name)`` of the name the write goes through. ``raw`` marks a write that bypasses
+    the class's ``__setattr__`` (``object.__setattr__``, ``vars(x)``, ``x.__dict__``), which a frozen
+    dataclass does not refuse."""
+
+    place: Place
+    raw: bool
+    reaches: frozenset[int]
+    callees: frozenset[str]
+    names: frozenset[tuple[str, str | None, str]]
+
+
 @dataclass
 class _Found:
     entries: list[Entry] = field(default_factory=list)
@@ -535,6 +554,7 @@ class Registries:
         self._params: dict[tuple[str, int], _Params] = {}
         self._words: dict[frozenset[str], frozenset[str]] = {}
         self._recursive: dict[tuple[str, str], list[tuple[str, _Site]] | None] = {}
+        self._stores: dict[str, list[_Store]] = {}
 
     # ── Targets ──────────────────────────────────────────────────────────
 
@@ -1125,6 +1145,9 @@ class Registries:
         if isinstance(found, Unknown):
             out.unresolved.append(self._unresolved(registry, outermost, _reason(found)))
             return out
+        if (changed := self._changed_after(outermost, rec, registry.key)) is not None:
+            out.unresolved.append(self._unresolved(registry, outermost, changed))
+            return out
         place = value if value is not None else self._place(loc.module, loc.node, text)
         key, pattern = (found, None) if isinstance(found, str) else (None, found)
         provider = self._call_provider(outermost)
@@ -1471,6 +1494,138 @@ class Registries:
         place = self._place(site.module, site.node)
         return Unresolved(registry.name, place.file, place.line, place.text, reason, is_test_path(place.file), key)
 
+    # ── Writes after construction ────────────────────────────────────────
+
+    def _changed_after(self, site: _Site, rec: ClassRec, key: str) -> str | None:
+        """Where code may set ``key`` on the instance the call ``site`` builds: a write through the name the
+        call is assigned to, or on an object that resolves to the call or to a value holding it."""
+        stmt = site.stmt
+        bound = None
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is site.node:
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            if len(targets) == 1 and isinstance(targets[0], ast.Name):
+                bound = (site.module, site.ctx.owner, targets[0].id)
+        frozen = self._frozen(rec)
+        for store in self._instance_stores(key):
+            if frozen and not store.raw:
+                continue
+            if id(site.node) in store.reaches or (bound is not None and bound in store.names):
+                return f"{key} is set after construction at {store.place.file}:{store.place.line}"
+        return None
+
+    def _instance_changed(self, rec: ClassRec, key: str) -> str | None:
+        """Where code may set ``key`` on an instance of ``rec``, built by a call that spells its name."""
+        names = self._spelled(frozenset({rec.name}))
+        frozen = self._frozen(rec)
+        for store in self._instance_stores(key):
+            if (not frozen or store.raw) and store.callees & names:
+                return f"{key} is set on an instance after construction at {store.place.file}:{store.place.line}"
+        return None
+
+    def _frozen(self, rec: ClassRec) -> bool:
+        """Whether ``rec`` is a ``@dataclass(frozen=True)`` and no class of its lineage defines ``__setattr__``
+        or ``__delattr__``, so a plain write of an attribute raises."""
+        shape = self.matcher.shape(rec)
+        class_node = self._class_node(rec)
+        if shape is None or class_node is None or not shape.dataclass:
+            return False
+        if _dataclass_options(class_node, shape).get("frozen") is not True:
+            return False
+        ancestry = self.table.ancestry(rec)
+        if ancestry.outside:
+            return False
+        for owner in self.table.lineage(rec):
+            node = self._class_node(owner)
+            if node is None or any(_binds(s, name) for s in node.body for name in _RAW_SETTERS):
+                return False
+        return True
+
+    def _instance_stores(self, key: str) -> list[_Store]:
+        """Every write of attribute ``key`` that is not a class's own: ``x.key = v``, ``del x.key``,
+        ``setattr(x, "key", v)``, ``x.__setattr__("key", v)``, ``object.__setattr__(x, "key", v)`` and
+        writes through ``vars(x)`` or ``x.__dict__``. A computed attribute name counts as ``key``."""
+        held = self._stores.get(key)
+        if held is not None:
+            return held
+        found: list[_Store] = []
+        for hit in self._uses(frozenset({key}), "stores"):
+            if hit.code is not None and hit.use is not None:
+                node = hit.use.node
+                if isinstance(node, ast.Attribute) and node.attr == key:
+                    found.append(self._store(hit.code, hit.use, node.value, raw=False))
+        for hit in self._uses(_SETTERS | _RAW_SETTERS, "calls"):
+            if hit.code is None or hit.use is None:
+                continue
+            call = hit.use.node
+            assert isinstance(call, ast.Call)
+            args, raw = list(call.args), False
+            if _last_name(call.func) in _RAW_SETTERS:
+                if not isinstance(call.func, ast.Attribute) or isinstance(call.func.value, ast.Call):
+                    continue
+                if _last_name(call.func.value) == "object":
+                    raw = True
+                else:
+                    args = [call.func.value, *args]
+            if len(args) < 2 or _names_other(args[1], key):
+                continue
+            found.append(self._store(hit.code, hit.use, args[0], raw=raw))
+        for hit in (*self._uses(frozenset({"vars"}), "calls"), *self._uses(frozenset({"__dict__"}), "loads")):
+            if hit.code is None or hit.use is None:
+                continue
+            node, parent = hit.use.node, hit.use.parent
+            if isinstance(node, ast.Call):
+                if _last_name(node.func) != "vars" or len(node.args) != 1:
+                    continue
+                owner = node.args[0]
+            elif isinstance(node, ast.Attribute) and node.attr == "__dict__":
+                owner = node.value
+            else:
+                continue
+            written = (
+                isinstance(parent, ast.Subscript)
+                and parent.value is node
+                and isinstance(parent.ctx, (ast.Store, ast.Del))
+                and not _names_other(parent.slice, key)
+            ) or (isinstance(parent, ast.Attribute) and parent.value is node and parent.attr in _DICT_WRITES)
+            if written:
+                found.append(self._store(hit.code, hit.use, owner, raw=True))
+        self._stores[key] = found
+        return found
+
+    def _store(self, code: _Code, use: _Use, obj: ast.expr, *, raw: bool) -> _Store:
+        """The write ``use`` on ``obj``, with what ``obj`` and each object it is read from may hold."""
+        reaches: set[int] = set()
+        callees: set[str] = set()
+        names: set[tuple[str, str | None, str]] = set()
+        node: ast.expr = obj
+        while True:
+            if isinstance(node, (ast.Name, ast.Attribute)):
+                at = self._at(code.module, node, use.ctx)
+                for target in self._targets(Located(code.module, node, at), self._lookup(code.module, use.ctx, None)):
+                    if isinstance(target, Value):
+                        self._calls_in(target.loc, reaches, callees, hop=True)
+            if isinstance(node, ast.Name):
+                names.add((code.module, use.ctx.owner, node.id))
+                break
+            if isinstance(node, (ast.Attribute, ast.Subscript, ast.Starred)):
+                node = node.value
+                continue
+            if isinstance(node, ast.Call):
+                self._calls_in(Located(code.module, node), reaches, callees, hop=False)
+            break
+        return _Store(self._place(code.module, use.stmt), raw, frozenset(reaches), frozenset(callees), frozenset(names))
+
+    def _calls_in(self, loc: Located, reaches: set[int], callees: set[str], *, hop: bool) -> None:
+        """The calls in the expression ``loc``, and with ``hop`` those of the values its names hold."""
+        for node in ast.walk(loc.node):
+            if isinstance(node, ast.Call):
+                reaches.add(id(node))
+                callees.add(_last_name(node.func) or "")
+            elif hop and isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
+                for target in self.ev.resolve_expr(Located(loc.module, node, loc.at)):
+                    if isinstance(target, Value) and target.loc.node is not loc.node:
+                        self._calls_in(target.loc, reaches, callees, hop=False)
+
     # ── Protocol registries ──────────────────────────────────────────────
 
     def _protocol(self, registry: RegistryConfig, protocol: ClassRec) -> _Found:
@@ -1519,6 +1674,9 @@ class Registries:
         if undecided is not None:
             key = value if isinstance(value, str) else None
             out.unresolved.append(_at_class(registry, class_place, undecided, key))
+            return out
+        if (changed := self._instance_changed(rec, registry.key)) is not None:
+            out.unresolved.append(_at_class(registry, class_place, changed))
             return out
         wiring = self._class_wiring(rec)
         out.entries.append(
@@ -1838,7 +1996,7 @@ def _assigns_parameter(fn: ast.FunctionDef | ast.AsyncFunctionDef, key: str) -> 
     own = {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)} - {_self_name(fn)}
     own -= router_bases.scope_names(fn.body)[0]
     for node in ast.walk(fn):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("setattr", "delattr"):
+        if _writes_any_attribute(node):
             return False
         if isinstance(node, (ast.AugAssign, ast.AnnAssign, ast.Delete)) and any(
             _is_self_attribute(t, fn, key) for t in ast.walk(node)
@@ -1872,8 +2030,30 @@ def _is_self_attribute(node: ast.AST, fn: ast.FunctionDef | ast.AsyncFunctionDef
     )
 
 
+def _names_other(node: ast.expr, key: str) -> bool:
+    """Whether ``node`` is a string literal other than ``key``."""
+    return isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value != key
+
+
+def _is_namespace(node: ast.AST) -> bool:
+    return (isinstance(node, ast.Call) and _last_name(node.func) == "vars") or (
+        isinstance(node, ast.Attribute) and node.attr == "__dict__"
+    )
+
+
+def _writes_any_attribute(node: ast.AST) -> bool:
+    """Whether ``node`` may set an attribute by a name it computes: ``setattr``, ``delattr``,
+    ``__setattr__``, ``__delattr__``, or a write through ``vars()`` or ``__dict__``."""
+    if isinstance(node, ast.Call):
+        if _last_name(node.func) in _SETTERS | _RAW_SETTERS:
+            return True
+        func = node.func
+        return isinstance(func, ast.Attribute) and func.attr in _DICT_WRITES and _is_namespace(func.value)
+    return isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)) and _is_namespace(node.value)
+
+
 def _sets_attribute(fn: ast.FunctionDef | ast.AsyncFunctionDef, key: str) -> bool:
-    """Whether ``fn`` assigns ``self.<key>``, or calls ``setattr`` (whose name may be ``key``)."""
+    """Whether ``fn`` assigns ``self.<key>``, or sets an attribute by a computed name (which may be ``key``)."""
     for node in ast.walk(fn):
         if (
             isinstance(node, ast.Attribute)
@@ -1881,7 +2061,7 @@ def _sets_attribute(fn: ast.FunctionDef | ast.AsyncFunctionDef, key: str) -> boo
             and _is_self_attribute(node, fn, key)
         ):
             return True
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("setattr", "delattr"):
+        if _writes_any_attribute(node):
             return True
     return False
 

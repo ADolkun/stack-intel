@@ -314,7 +314,8 @@ def test_protocol_implementers_provide_their_key_member(answer: dict[str, regist
 def test_a_pattern_matches_a_key_its_holes_can_spell() -> None:
     pattern = registries.Pattern(("x-", None, "-y"), ("pid",))
     assert pattern.text == "x-{pid}-y"
-    assert pattern.matches("x-12-y") and not pattern.matches("x--y") and not pattern.matches("x-1")
+    assert pattern.matches("x-12-y") and pattern.matches("x--y") and not pattern.matches("x-1")
+    assert registries.Pattern(("plugin_", None), ("X",)).matches("plugin_"), "a hole may be empty"
     place = registries.Place("a.py", 1, "")
     entry = registries.Entry(
         "r", None, pattern, False, registries.Provider("call", "C", "a.py", 1), (), place, None, (), 0
@@ -970,3 +971,138 @@ def test_annotated_metadata_hands_the_target_on(tmp_path: Path) -> None:
         },
     )
     assert _summary(found) == ([], [(6, HANDED)])
+
+
+def test_a_key_set_on_an_instance_after_construction_is_unresolved(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/frozen.py": """\
+            from dataclasses import dataclass
+
+
+            @dataclass(frozen=True)
+            class Fixed:
+                name: str
+            """,
+            "pkg/made.py": """\
+            from pkg.frozen import Fixed
+            from pkg.spec import PluginSpec
+
+            F = PluginSpec(name="mutated")
+            F.name = "after"
+            G = PluginSpec(name="set")
+            setattr(G, "name", "after")
+            H = PluginSpec(name="other")
+            setattr(H, "version", 2)
+            I = PluginSpec(name="listed")
+            ALL = [I]
+            J = PluginSpec(name="raw")
+            K = PluginSpec(name="namespace")
+            vars(K)["name"] = "after"
+            L = PluginSpec(name="kept")
+            HOLDER = {"j": J}
+
+
+            def local():
+                s = PluginSpec(name="local")
+                s.name = "after"
+                return s
+            """,
+            "pkg/far.py": """\
+            from pkg import made
+
+            made.ALL[0].name = "after"
+            object.__setattr__(made.HOLDER["j"], "name", "after")
+            made.L.__dict__.get("name")
+            """,
+        },
+    )
+    keys, unresolved = _summary(found)
+    assert keys == ["other", "kept"]
+    assert unresolved == [
+        (4, "name is set after construction at pkg/made.py:5"),
+        (6, "name is set after construction at pkg/made.py:7"),
+        (10, "name is set after construction at pkg/far.py:3"),
+        (12, "name is set after construction at pkg/far.py:4"),
+        (13, "name is set after construction at pkg/made.py:14"),
+        (20, "name is set after construction at pkg/made.py:21"),
+    ]
+
+    frozen = _found(
+        tmp_path / "frozen",
+        {
+            "pkg/frozen.py": """\
+            from dataclasses import dataclass
+
+
+            @dataclass(frozen=True)
+            class Fixed:
+                name: str
+
+
+            A = Fixed(name="kept")
+            A.name = "raises"
+            B = Fixed(name="bypassed")
+            object.__setattr__(B, "name", "after")
+            """,
+        },
+        RegistryConfig("fixed", "constructor", "Fixed", "name"),
+    )
+    assert _summary(frozen) == (["kept"], [(11, "name is set after construction at pkg/frozen.py:12")])
+
+
+def test_an_init_or_post_init_that_writes_through_object_setattr_sets_the_key(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/post.py": """\
+            from dataclasses import dataclass
+
+
+            @dataclass(frozen=True)
+            class Lowered:
+                name: str
+
+                def __post_init__(self):
+                    object.__setattr__(self, "name", self.name.lower())
+
+
+            A = Lowered(name="UP")
+            """,
+        },
+        RegistryConfig("post", "constructor", "Lowered", "name"),
+    )
+    assert _summary(found) == ([], [(12, "name is set by Lowered.__post_init__()")])
+
+
+def test_an_instance_of_a_protocol_provider_set_after_construction_is_unresolved(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/proto.py": """\
+            from typing import Protocol
+
+
+            class Exporter(Protocol):
+                format: str
+
+
+            class Csv:
+                format = "csv"
+
+
+            class Json:
+                format = "json"
+
+
+            ONE = Csv()
+            ONE.format = "tsv"
+            """,
+        },
+        RegistryConfig("proto", "protocol", "Exporter", "format"),
+    )
+    assert _summary(found) == (
+        ["json"],
+        [(8, "format is set on an instance after construction at pkg/proto.py:17")],
+    )
