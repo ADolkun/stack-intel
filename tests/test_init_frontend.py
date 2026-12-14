@@ -686,6 +686,51 @@ def test_a_fetch_wrapper_is_written_as_a_call_client_and_fetch_dropped(with_tool
     assert row.notes == ("fetch dropped: the route analysis finds no call of it in tracked files",)
 
 
+def test_a_chain_over_an_injected_fetch_writes_its_outermost_wrapper(with_toolchain: Path) -> None:
+    deps = (
+        "export type Deps = { fetch?: typeof fetch };\n"
+        "export function resolveDeps(deps?: Deps) {\n  return { fetch: deps?.fetch ?? fetch };\n}\n"
+    )
+    api = (
+        'import { resolveDeps, type Deps } from "./deps";\n'
+        "async function apiRequest(url: string, init?: RequestInit, deps?: Deps): Promise<Response> {\n"
+        "  const { fetch: fetchImpl } = resolveDeps(deps);\n  return fetchImpl(url, init);\n}\n"
+        "export async function apiJson(url: string, init: RequestInit = {}, deps?: Deps): Promise<unknown> {\n"
+        "  const res = await apiRequest(url, { ...init }, deps);\n  return res.json();\n}\n"
+        'export const items = () => apiJson("/items");\n'
+        'export const add = () => apiJson("/items", { method: "POST" });\n'
+    )
+    test = 'import { apiJson } from "../api";\nexport const t = () => apiJson("/t", {}, { fetch: async () => new Response() });\n'
+    files = {
+        **BACKEND_FILES,
+        **frontend_files(**{"src/deps.ts": deps, "src/api.ts": api, "src/__tests__/api.test.ts": test}),
+    }
+    row = clients(committed_repo(with_toolchain / "repo", files))
+    assert row.finding == Proven(
+        (ClientSpec(kind="call", module="web/src/api.ts", export="apiJson", url_arg=0, init_arg=1),)
+    )
+    assert row.detail == "apiJson (web/src/api.ts, via apiRequest → fetch): 2 calls, 2 match a route"
+    assert row.notes == ("fetch dropped: the route analysis finds no call of it in tracked files",)
+
+
+def test_a_fetch_held_in_a_let_leaves_every_client_out(with_toolchain: Path) -> None:
+    source = (
+        "export function apiFetch(url: string, init?: RequestInit) {\n  let impl = fetch;\n  return impl(url, init);\n}\n"
+        'export const items = () => apiFetch("/items");\n'
+    )
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
+    _reason, notes = left_out_clients(repo)
+    assert (
+        "candidate: apiFetch (web/src/api.ts:3, calls `impl`, which may be fetch, in a way init cannot prove)" in notes
+    )
+
+
+def test_an_unrelated_object_with_a_fetch_property_changes_nothing(with_toolchain: Path) -> None:
+    source = FETCH + "const myFetch = (u: string) => u;\nexport const options = { fetch: myFetch, prefetch: true };\n"
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
+    assert clients(repo).finding == Proven((FETCH_CLIENT,))
+
+
 def test_a_chain_writes_its_outermost_wrapper(with_toolchain: Path) -> None:
     repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": CHAIN})})
     row = clients(repo)

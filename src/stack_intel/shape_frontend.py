@@ -89,6 +89,9 @@ _ASSET = re.compile(
 _TOOL_FILE = re.compile(r"\.config\.[mc]?[jt]sx?$|\.d\.[mc]?ts$")
 
 _FETCH = re.compile(r"(?<![\w$.])fetch\s*\(")
+# The global fetch as the fallback of an injected one (`deps?.fetch ?? fetch`) or a value given to a name
+# (`let impl = fetch`) or a property (`{ fetch }`): a fetch the frontend may call under another name.
+_FETCH_FALLBACK = re.compile(r"(?:\?\?|\|\||(?<![=!<>])=)\s*fetch(?![\w$])|[{,:]\s*fetch\s*[,}]")
 _MEMBER_FETCH = re.compile(r"\b(?:window|globalThis|self)\s*\.\s*fetch\s*\(")
 _AXIOS_DEFAULT = re.compile(
     r"""\bimport\s+([A-Za-z_$][\w$]*)\s*(?:,\s*\{[^}]*\}\s*)?from\s*['"]axios['"]"""
@@ -582,7 +585,7 @@ def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
             text = read_regular_file(survey.root / rel, survey.root).decode("utf-8", errors="replace")
         except OSError:
             continue
-        if match := _FETCH.search(text):
+        if match := _FETCH.search(text) or _FETCH_FALLBACK.search(text):
             add(
                 _Client(
                     "fetch",
