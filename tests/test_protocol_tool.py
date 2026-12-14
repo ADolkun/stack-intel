@@ -225,10 +225,9 @@ def test_the_answer_lists_implementers_extending_protocols_undecided_classes_and
     assert "  Decorated  pkg/impls.py:55  name: decorated by @some_decorator, whose result is not read" in text
     assert "  OneWrong  pkg/impls.py:36  mismatch: run: returns str, protocol returns int" in text
     assert "  Partial  pkg/impls.py:47  partial (missing: name)" in text
-    assert text.splitlines()[-1].startswith("Structural: every member present")
-    assert text.splitlines()[-1].endswith(
-        "Classes defining fewer than 2 of its 3 members, including those whose other members may come "
-        "from a base outside the repository, are not checked."
+    assert text.splitlines()[-1] == (
+        "Verdicts as ty decides assignability; low confidence: no member's types were compared; "
+        "classes defining fewer than 2 of its 3 members are not checked."
     )
 
     payload = j(tool_answers.protocol_implementers("Runner", output_format="json"))
@@ -390,8 +389,8 @@ def test_the_default_limit_and_the_text_budget_end_each_cut_list_with_a_note(
         f"  … {30 - near} more near misses; pass limit=30 (or null) to see all",
     ]
     assert shown > near >= 1, "the implementers come first, so the budget favours them"
-    assert text.splitlines()[-1].startswith("Structural: ")
-    assert "Classes defining fewer" not in text, "a one-member Protocol checks every class defining it"
+    assert text.splitlines()[-1].startswith("Verdicts as ty decides assignability")
+    assert "classes defining fewer" not in text, "a one-member Protocol checks every class defining it"
 
     payload = j(tool_answers.protocol_implementers("Single", output_format="json"))
     assert (len(payload["implementers"]), payload["implementer_count"]) == (20, 60)
@@ -401,6 +400,85 @@ def test_the_default_limit_and_the_text_budget_end_each_cut_list_with_a_note(
     assert sum(1 for line in everything.splitlines() if line.startswith("  Impl")) == 60
     two = tool_answers.protocol_implementers("Single", limit=2)
     assert "  … 58 more implementers; pass limit=60 (or null) to see all" in two
+
+
+LONG = "Quite" * 14
+
+
+def crowded() -> dict[str, str]:
+    """Thirty classes in each of the four lists, with long names and long reasons."""
+    protocol = (
+        "from typing import Protocol\n\n\n"
+        "class Wide(Protocol):\n    def first(self, request: int) -> int: ...\n\n    def second(self) -> None: ...\n"
+    )
+    ok_second = "    def second(self) -> None:\n        return None\n"
+    implementers = "\n\n".join(f"class Impl{LONG}{i:02}(Wide):\n    pass\n" for i in range(30))
+    extending = "\n\n".join(
+        f"class Ext{LONG}{i:02}(Wide, Protocol):\n    def more(self) -> None: ...\n" for i in range(30)
+    )
+    undecided = "\n\n".join(
+        f"class Odd{LONG}{i:02}:\n    @decorated_by_a_helper_whose_result_nobody_reads_{LONG}\n"
+        f"    def first(self, request: int) -> int:\n        return 1\n\n{ok_second}"
+        for i in range(30)
+    )
+    near = "\n\n".join(
+        f"class Near{LONG}{i:02}:\n    def first(self, request: int) -> {LONG}Result:\n        return None\n\n{ok_second}"
+        for i in range(30)
+    )
+    header = "from typing import Protocol\n\nfrom .wide import Wide\n\n\n"
+    return {
+        ".stack-intel/config.toml": CONFIG,
+        "pkg/__init__.py": "",
+        "pkg/wide.py": protocol,
+        "pkg/impls.py": header + implementers,
+        "pkg/extending.py": header + extending,
+        "pkg/odd.py": undecided,
+        "pkg/near.py": f"class {LONG}Result:\n    pass\n\n\n" + near,
+    }
+
+
+def test_four_full_lists_with_long_rows_stay_within_the_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    serve(write_repo(tmp_path / "repo", crowded()), monkeypatch)
+    payload = j(tool_answers.protocol_implementers("Wide", output_format="json"))
+    counts = [payload[key] for key in ("implementer_count", "extending_count", "undecided_count", "near_miss_count")]
+    assert counts == [30, 30, 30, 30]
+    text = tool_answers.protocol_implementers("Wide")
+    assert len(text) <= tool_answers.TEXT_BUDGETS["protocol_implementers"], len(text)
+    lines = text.splitlines()
+    headings = [i for i, line in enumerate(lines) if not line.startswith("  ")][1:-1]
+    assert [lines[i].partition(" (")[0] for i in headings] == [
+        "Implementers",
+        "Protocols extending it",
+        "Undecided",
+        "Near misses",
+    ]
+    for start, end in zip(headings, [*headings[1:], len(lines) - 1], strict=True):
+        assert lines[end - 1].startswith("  … "), lines[start]
+    assert all(len(line) <= 300 for line in lines[:-1])
+    assert lines[-1].startswith("Verdicts as ty decides assignability")
+    assert (
+        sum(
+            1
+            for line in tool_answers.protocol_implementers("Wide", limit=None).splitlines()
+            if line.startswith("  Near")
+        )
+        == 30
+    )
+
+
+def test_an_extra_parameter_without_a_default_reads_naturally(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    files = {
+        ".stack-intel/config.toml": CONFIG,
+        "pkg/__init__.py": "",
+        "pkg/m.py": (
+            "from typing import Protocol\n\n\nclass Go(Protocol):\n    def go(self) -> None: ...\n\n\n"
+            "class Verbose:\n    def go(self, verbose) -> None:\n        return None\n"
+        ),
+    }
+    serve(write_repo(tmp_path / "repo", files), monkeypatch)
+    assert "  Verbose  pkg/m.py:8  mismatch: go: takes 1 positional parameter (verbose), protocol passes none" in (
+        tool_answers.protocol_implementers("Go")
+    )
 
 
 def test_a_protocol_with_many_members_shows_the_first_eight_under_the_budget(

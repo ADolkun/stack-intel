@@ -2195,25 +2195,17 @@ def _refresh_not_configured(result: Any) -> Body:
 
 # ── Protocol implementers ────────────────────────────────────────────────
 
-# While the reply has a budget: the Protocol's member lines shown above the lists.
+# While the reply has a budget: the Protocol's member lines shown above the lists, and the longest row.
 _PROTOCOL_MEMBER_LINES = 8
 _SIGNATURE_CHARS = 160
-_PROTOCOL_RULE = (
-    "Structural: every member present with a compatible kind and call shape (sync or async, parameters by "
-    "position, name and default) and compatible types, as ty decides assignability; low confidence: no "
-    "member's types were compared because one side leaves them unannotated. Undecided: what the static facts "
-    "cannot decide either way, with the reason."
-)
+_PROTOCOL_ROW_CHARS = 300
 
 
 def protocol_rule(need: int, members: int) -> str:
-    """The rule line under a Protocol's answer; the threshold sentence only when it leaves classes out."""
-    if need <= 1:
-        return _PROTOCOL_RULE
-    return (
-        f"{_PROTOCOL_RULE} Classes defining fewer than {need} of its {members} members, including those whose "
-        "other members may come from a base outside the repository, are not checked."
-    )
+    """The rule line under a Protocol's answer, the threshold only when it leaves classes out; the whole rule is
+    in docs/tools.md."""
+    threshold = f"; classes defining fewer than {need} of its {members} members are not checked" if need > 1 else ""
+    return f"Verdicts as ty decides assignability; low confidence: no member's types were compared{threshold}."
 
 
 def protocol_implementers(
@@ -2343,7 +2335,14 @@ def _check_reason(check: Any) -> str:
 
 
 def _check_payload(check: Any) -> dict[str, Any]:
-    return {"member": check.member, "file": check.file or None, "line": check.line, "reason": _check_reason(check)}
+    """A member's line in the class's lineage; null with the file for a member the lineage does not define."""
+    defined = bool(check.file)
+    return {
+        "member": check.member,
+        "file": check.file if defined else None,
+        "line": check.line if defined else None,
+        "reason": _check_reason(check),
+    }
 
 
 def _undecided_reasons(verdict: Any) -> list[dict[str, Any]]:
@@ -2380,17 +2379,50 @@ def _near_miss_label(verdict: Any) -> str:
     return f"{text}; {undecided}" if undecided else text
 
 
-def _section(
-    head: str, rows: list[str], page: queries.Page[Any], noun: str, budget: int | None, used: int
-) -> list[str]:
-    """One list of the answer: its heading, the rows that fit after ``used`` characters, and the note for the rest."""
+def _capped(row: str, budget: int | None) -> str:
+    if budget is None or len(row) <= _PROTOCOL_ROW_CHARS:
+        return row
+    return f"{row[: _PROTOCOL_ROW_CHARS - 1]}…"
+
+
+_Section = tuple[str, list[str], queries.Page[Any], str]
+
+
+def _section_reserve(section: _Section) -> int:
+    """What a list needs at least: its heading, its first row and the note for the rest."""
+    head, rows, page, noun = section
     if not page.total:
-        return [f"{head}: none."]
-    shown = fit_rows(rows, budget, used + len(head) + 2)
-    out = [f"{head}:", *shown]
-    if len(shown) < page.total:
-        out.append(omitted_note(len(shown), page.total, noun, "  "))
-    return out
+        return len(head.partition(" (")[0]) + len(": none.") + 1
+    first = len(rows[0]) + 1 if rows else 0
+    return len(head) + 2 + first + len(omitted_note(0, page.total, noun, "  ")) + 1
+
+
+def _protocol_sections(sections: Sequence[_Section], budget: int | None, used: int) -> list[str]:
+    """The four lists in order. Under a budget, each list takes rows only while the room left still holds what
+    every later list needs at least, and a list with no room shows only its heading and note."""
+    lines: list[str] = []
+    for index, (head, rows, page, noun) in enumerate(sections):
+        if not page.total:
+            section = [f"{head.partition(' (')[0]}: none."]
+        else:
+            shown = rows
+            if budget is not None:
+                note = len(omitted_note(0, page.total, noun, "  ")) + 1
+                later = sum(_section_reserve(other) for other in sections[index + 1 :])
+                room = budget - _REPLY_RESERVE - used - later - len(head) - 2 - note
+                taken = 0
+                shown = []
+                for row in rows:
+                    taken += len(row) + 1
+                    if taken > room:
+                        break
+                    shown.append(row)
+            section = [f"{head}:", *shown]
+            if len(shown) < page.total:
+                section.append(omitted_note(len(shown), page.total, noun, "  "))
+        lines.extend(section)
+        used += sum(len(line) + 1 for line in section)
+    return lines
 
 
 def _empty_lists() -> dict[str, Any]:
@@ -2431,23 +2463,23 @@ def _protocol_found(result: queries.ProtocolAnswer, budget: int | None) -> Body:
 
     undecided_reasons = [_undecided_reasons(v) for v in undecided.items]
     explicit = result.explicit
-    sections = (
+    sections: tuple[_Section, ...] = (
         (
             f"Implementers ({implementers.total}: {explicit} explicit, {implementers.total - explicit} structural)",
-            [_class_row(v.cls, _implementer_label(v)) for v in implementers.items],
+            [_capped(_class_row(v.cls, _implementer_label(v)), budget) for v in implementers.items],
             implementers,
             "implementers",
         ),
         (
             f"Protocols extending it ({extending.total})",
-            [_class_row(v.cls) for v in extending.items],
+            [_capped(_class_row(v.cls), budget) for v in extending.items],
             extending,
             "Protocols",
         ),
         (
             f"Undecided ({undecided.total})",
             [
-                _class_row(v.cls, _reason_text(reasons))
+                _capped(_class_row(v.cls, _reason_text(reasons)), budget)
                 for v, reasons in zip(undecided.items, undecided_reasons, strict=True)
             ],
             undecided,
@@ -2455,18 +2487,13 @@ def _protocol_found(result: queries.ProtocolAnswer, budget: int | None) -> Body:
         ),
         (
             f"Near misses ({near.total})",
-            [_class_row(v.cls, _near_miss_label(v)) for v in near.items],
+            [_capped(_class_row(v.cls, _near_miss_label(v)), budget) for v in near.items],
             near,
             "near misses",
         ),
     )
-    lines = list(header)
     used = sum(len(line) + 1 for line in [*header, rule])
-    for head, rows, page, noun in sections:
-        section = _section(head.partition(" (")[0] if not page.total else head, rows, page, noun, budget, used)
-        lines.extend(section)
-        used += sum(len(line) + 1 for line in section)
-    lines.append(rule)
+    lines = [*header, *_protocol_sections(sections, budget, used), rule]
 
     payload = {
         "status": result.status,
