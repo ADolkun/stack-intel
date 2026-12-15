@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 from fixture_repo import git_init, hermetic_git
+from hook_runs import BUDGET_S, UNHURRIED
 
 from stack_intel import cli, hooks, ts_bridge
 
@@ -535,13 +536,7 @@ def test_the_hooks_start_no_fsmonitor_daemon(repo: Path, how: str) -> None:
         env["GIT_CONFIG_PARAMETERS"] = "'core.fsmonitor'='true'"
     else:
         _git(repo, "config", "core.fsmonitor", "true")
-    # A run past its budget replies nothing, by design, so a loaded machine would fail the block below; the
-    # budgets are lifted, as this test is about the git the hooks start, not about their time.
-    unhurried = (
-        "import sys; from stack_intel import cli, hooks; "
-        "hooks.GIVE_UP_S.update(dict.fromkeys(hooks.GIVE_UP_S, 60.0)); "
-        "sys.exit(cli.main(['hook', sys.argv[1]]))"
-    )
+    script = UNHURRIED + "import sys\nfrom stack_intel import cli\nsys.exit(cli.main(['hook', sys.argv[1]]))\n"
     try:
         runs = []
         for event, payload in [
@@ -552,10 +547,10 @@ def test_the_hooks_start_no_fsmonitor_daemon(repo: Path, how: str) -> None:
             if event == "post-edit":
                 _remove_render_page(repo)
             done = subprocess.run(
-                [sys.executable, "-c", unhurried, event],
+                [sys.executable, "-c", script, event],
                 input=json.dumps(payload).encode(),
                 capture_output=True,
-                timeout=90,
+                timeout=BUDGET_S + 30,
                 check=False,
                 env=env,
             )
