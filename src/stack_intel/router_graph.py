@@ -43,7 +43,6 @@ from stack_intel import (
     fact_store,
     library_capture,
     library_view,
-    py_escapes,
     router_bases,
     router_facts,
     toolchain_pins,
@@ -88,6 +87,8 @@ from stack_intel.dependency_resolver import DependencyResolver
 from stack_intel.file_reads import read_regular_file
 from stack_intel.library_view import LibraryRoute, LibraryView
 from stack_intel.problems import Problem, declared_python_version, diagnostic, limitation, partition
+from stack_intel.py_locals import FnInfo, FunctionLocals, enclosing_function
+from stack_intel.py_locals import short_qualname as _short
 from stack_intel.py_sources import (
     NAMESPACE_REASON,
     TEST_REASON,
@@ -97,7 +98,7 @@ from stack_intel.py_sources import (
     may_import_lazily,
     resolve_relative,
 )
-from stack_intel.py_values import LocalFound, LocalLookup, ValueEvaluator, lambda_qualname, opaque_decorator
+from stack_intel.py_values import LocalLookup, ValueEvaluator, lambda_qualname, opaque_decorator
 from stack_intel.router_bases import ModuleAnalysis
 from stack_intel.router_facts import ModuleSummary
 
@@ -157,52 +158,6 @@ def _worst(a: MountState, b: MountState) -> MountState:
 
 def _end_pos(node: ast.AST) -> tuple[int, int]:
     return (getattr(node, "end_lineno", None) or getattr(node, "lineno", 0), getattr(node, "end_col_offset", 0) or 0)
-
-
-def _short(qualname: str) -> str:
-    return qualname.replace(".<locals>.", ".")
-
-
-def _enclosing_function(qualname: str) -> str | None:
-    """The function whose scope encloses ``qualname``'s (class bodies are skipped)."""
-    parts = qualname.split(".")
-    for k in range(len(parts) - 1, 0, -1):
-        if parts[k] == "<locals>":
-            return ".".join(parts[:k])
-    return None
-
-
-def _single_assignments(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, ast.expr]:
-    """Names of ``fn``'s own scope bound exactly once, by a ``name = value``
-    statement directly in its body (not under a branch or loop)."""
-    counts: dict[str, int] = {}
-    todo: list[ast.AST] = list(fn.body)
-    while todo:
-        node = todo.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            counts[node.name] = counts.get(node.name, 0) + 2
-            todo.extend(node.decorator_list)
-            continue
-        if isinstance(node, ast.Lambda):
-            continue
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            counts[node.id] = counts.get(node.id, 0) + 1
-        elif isinstance(node, (ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal)):
-            for alias in getattr(node, "names", ()):
-                name = alias if isinstance(alias, str) else (alias.asname or alias.name).split(".")[0]
-                counts[name] = counts.get(name, 0) + 2
-        todo.extend(ast.iter_child_nodes(node))
-    out: dict[str, ast.expr] = {}
-    for stmt in fn.body:
-        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
-            name, value = stmt.targets[0].id, stmt.value
-        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
-            name, value = stmt.target.id, stmt.value
-        else:
-            continue
-        if counts.get(name) == 1:
-            out[name] = value
-    return out
 
 
 def _callers_by_callee(analyses: list[tuple[str, ModuleAnalysis]]) -> dict[str, set[str]]:
@@ -278,13 +233,6 @@ def _module_chain(dotted: str) -> list[str]:
     return [".".join(parts[: k + 1]) for k in range(len(parts))]
 
 
-def _flag_escaped(info: _FnInfo, name: str, found: LocalFound | Unknown) -> LocalFound | Unknown:
-    """Mark a local container value the function may change in place."""
-    if isinstance(found, tuple) and name in info.escaped_locals and py_escapes.mutable_value(found[0].node):
-        return (found[0], found[1], True)
-    return found
-
-
 # ── Resolution results ───────────────────────────────────────────────────
 
 # ("node", key) | ("module", name) | ("param", qualname, name) | ("other",)
@@ -318,48 +266,6 @@ class _Frame:
     @property
     def depth(self) -> int:
         return len(self.key)
-
-
-@dataclass
-class _FnInfo:
-    node: ast.FunctionDef | ast.AsyncFunctionDef
-    positional: list[str]
-    kwonly: list[str]
-    vararg: str | None
-    kwarg: str | None
-    defaults: dict[str, ast.expr]
-    local: set[str]
-    declared_global: set[str]
-    parent: str | None  # enclosing function qualname
-    def_at: int | None  # top-level index of a module-level def
-    _once: dict[str, ast.expr] | None = None
-    _escaped: frozenset[str] | None = None
-
-    @property
-    def escaped_locals(self) -> frozenset[str]:
-        """Names used in the body where a container they hold may be changed in
-        place or handed on (``py_escapes``)."""
-        if self._escaped is None:
-            parents = {id(c): p for p in ast.walk(self.node) for c in ast.iter_child_nodes(p)}
-            self._escaped = frozenset(
-                n.id
-                for n in ast.walk(self.node)
-                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and not py_escapes.reads_only(n, parents)
-            )
-        return self._escaped
-
-    @property
-    def assigned_once(self) -> dict[str, ast.expr]:
-        """Local names bound only by one ``name = value`` at the top of the body."""
-        if self._once is None:
-            self._once = {k: v for k, v in _single_assignments(self.node).items() if k in self.local}
-        return self._once
-
-    @property
-    def params(self) -> set[str]:
-        out = {*self.positional, *self.kwonly}
-        out.update(p for p in (self.vararg, self.kwarg) if p)
-        return out
 
 
 @dataclass
@@ -636,8 +542,8 @@ class _Builder:
         # Calls past the depth limit or the budget: group -> [count, first call, first callee].
         self._skipped_calls: dict[tuple, list] = {}
         self._frame_keys: dict[tuple, tuple] = {}
-        self._fn_infos: dict[tuple[str, str], _FnInfo | None] = {}
-        self._lookups: dict[tuple, LocalLookup] = {}
+        self._fn_infos: dict[tuple[str, str], FnInfo | None] = {}
+        self.locals: FunctionLocals[_Frame] = FunctionLocals(self.ev, self._fn_info, self._site_lookup)
         self._call_ctx: dict[int, ExecContext] = {}
         self._events_by_owner: dict[tuple[str, str | None], list[Event]] = {}
         self._calls_by_owner: dict[tuple[str, str | None], list[CallSite]] = {}
@@ -798,97 +704,24 @@ class _Builder:
             return None
         return self.sources.scope(module).index_of(node)
 
-    def _fn_info(self, module: str, qualname: str) -> _FnInfo | None:
+    def _fn_info(self, module: str, qualname: str) -> FnInfo | None:
         key = (module, qualname)
         if key in self._fn_infos:
             return self._fn_infos[key]
         analysis = self.analysis(module)
         fn = analysis.functions.get(qualname) if analysis is not None else None
-        info: _FnInfo | None = None
+        info: FnInfo | None = None
         if fn is not None:
-            args = fn.args
-            positional = [a.arg for a in (*args.posonlyargs, *args.args)]
-            kwonly = [a.arg for a in args.kwonlyargs]
-            defaults = dict(zip(positional[len(positional) - len(args.defaults) :], args.defaults, strict=False))
-            defaults.update(
-                {a.arg: d for a, d in zip(args.kwonlyargs, args.kw_defaults, strict=False) if d is not None}
-            )
             scope = analysis.scopes.get(qualname) if analysis is not None else None
-            if scope is not None:
-                bound, declared_global, declared_nonlocal = scope.local, scope.declared_global, scope.declared_nonlocal
-            else:
-                found = router_bases.scope_names(fn.body)
-                bound, declared_global, declared_nonlocal = (
-                    frozenset(found[0]),
-                    frozenset(found[1]),
-                    frozenset(found[2]),
-                )
-            params = {*positional, *kwonly, *(a.arg for a in (args.vararg, args.kwarg) if a is not None)}
-            parent = _enclosing_function(qualname)
-            info = _FnInfo(
-                node=fn,
-                positional=positional,
-                kwonly=kwonly,
-                vararg=args.vararg.arg if args.vararg else None,
-                kwarg=args.kwarg.arg if args.kwarg else None,
-                defaults=defaults,
-                local=set(bound - declared_nonlocal - params),
-                declared_global=set(declared_global),
-                parent=parent,
-                def_at=self._at(module, fn) if parent is None else None,
-            )
+            names = (scope.local, scope.declared_global, scope.declared_nonlocal) if scope is not None else None
+            def_at = self._at(module, fn) if enclosing_function(qualname) is None else None
+            info = FnInfo.of(fn, qualname, def_at=def_at, names=names)
         self._fn_infos[key] = info
         return info
 
     def lookup(self, module: str, qualname: str | None, frame: _Frame | None) -> LocalLookup | None:
         """The local-name lookup of function ``qualname``; None for module-level code."""
-        return None if qualname is None else self._function_lookup(module, qualname, frame)
-
-    def _function_lookup(self, module: str, qualname: str, frame: _Frame | None) -> LocalLookup:
-        """Names local to function ``qualname`` of ``module``, as run by ``frame``
-        (when it runs that function): a parameter is the call's argument (or its
-        default), any other local name is unknown."""
-        if frame is not None and (frame.module, frame.qualname) != (module, qualname):
-            frame = None
-        key = (module, qualname, frame.key if frame else None)
-        found = self._lookups.get(key)
-        if found is not None:
-            return found
-
-        def local(name: str) -> LocalFound | Unknown | None:
-            info = self._fn_info(module, qualname)
-            if info is None or name in info.declared_global:
-                return None
-            label = f"{_short(qualname)}()"
-            if name in info.params:
-                return _flag_escaped(info, name, self._parameter_value(module, info, name, frame, label))
-            if name in info.assigned_once:
-                # A statement at the top of the body runs once, before any use that runs.
-                found = Located(module, info.assigned_once[name], None), self.lookup(module, qualname, frame)
-                return _flag_escaped(info, name, found)
-            if name in info.local:
-                return Unknown(
-                    f"local variable of {label}, assigned more than once or not at the top of its body", name
-                )
-            if info.parent is not None:
-                return self._function_lookup(module, info.parent, None)(name)
-            return None
-
-        self._lookups[key] = local
-        return local
-
-    def _parameter_value(
-        self, module: str, info: _FnInfo, name: str, frame: _Frame | None, label: str
-    ) -> tuple[Located, LocalLookup | None] | Unknown:
-        """A parameter: the argument ``frame``'s call passes, else its default."""
-        if frame is not None:
-            passed = self._argument(frame, info, name)
-            if passed is not None:
-                return passed
-            if name in info.defaults:
-                outer = self.lookup(module, info.parent, None) if info.parent else None
-                return Located(module, info.defaults[name], info.def_at), outer
-        return Unknown(f"parameter of {label}, whose argument is not known here", name)
+        return self.locals.lookup(module, qualname, frame)
 
     def _site_lookup(self, frame: _Frame) -> LocalLookup | None:
         """The lookup for code at ``frame``'s call site."""
@@ -898,49 +731,6 @@ class _Builder:
             return None
         parent = frame.parent if frame.parent is not None and frame.parent.qualname == owner else None
         return self.lookup(site.module, owner, parent)
-
-    def _argument(self, frame: _Frame, info: _FnInfo, name: str) -> tuple[Located, LocalLookup | None] | Unknown | None:
-        """What ``frame``'s call passes for parameter ``name``; None when it passes
-        nothing (the default applies)."""
-        call = frame.site.node
-        assert isinstance(call, ast.Call)
-        site_module, site_at = frame.site.module, frame.site.at
-        site_lookup = self._site_lookup(frame)
-        if name in (info.vararg, info.kwarg):
-            return Unknown(f"*args or **kwargs parameter of {_short(frame.qualname)}()", name)
-        for k, arg in enumerate(call.args):
-            if isinstance(arg, ast.Starred):
-                return Unknown("argument passed through *args", name)
-            if k < len(info.positional) and info.positional[k] == name:
-                return Located(site_module, arg, site_at), site_lookup
-        for kw in call.keywords:
-            if kw.arg == name:
-                return Located(site_module, kw.value, site_at), site_lookup
-        for kw in call.keywords:
-            if kw.arg is None:
-                mapping = self.ev.mapping_items(Located(site_module, kw.value, site_at), site_lookup)
-                if isinstance(mapping, Unknown):
-                    return mapping
-                if name in mapping:
-                    return mapping[name]
-        return None
-
-    def _extra_keywords(self, frame: _Frame, info: _FnInfo) -> dict[str, tuple[Located, LocalLookup | None]] | Unknown:
-        """The keywords ``frame``'s call passes into the ``**kwargs`` parameter."""
-        call = frame.site.node
-        assert isinstance(call, ast.Call)
-        site_lookup = self._site_lookup(frame)
-        named = {*info.positional, *info.kwonly}
-        out: dict[str, tuple[Located, LocalLookup | None]] = {}
-        for kw in call.keywords:
-            if kw.arg is None:
-                mapping = self.ev.mapping_items(Located(frame.site.module, kw.value, frame.site.at), site_lookup)
-                if isinstance(mapping, Unknown):
-                    return mapping
-                out.update({k: v for k, v in mapping.items() if k not in named})
-            elif kw.arg not in named:
-                out[kw.arg] = (Located(frame.site.module, kw.value, frame.site.at), site_lookup)
-        return out
 
     # ── Import order ─────────────────────────────────────────────────────
 
@@ -1518,7 +1308,7 @@ class _Builder:
         info = self._fn_info(module, qualname)
         if info is None:
             return [("param", qualname, name)]
-        passed = self._argument(frame, info, name)
+        passed = self.locals.argument(frame, info, name)
         if not isinstance(passed, tuple):
             return [("param", qualname, name)]
         arg = passed[0].node
@@ -2086,7 +1876,7 @@ class _Builder:
         info = self._fn_info(module, frame.qualname)
         if info is None or info.kwarg != value.id:
             return None
-        return self._extra_keywords(frame, info)
+        return self.locals.extra_keywords(frame, info)
 
     def _dependencies(
         self, value: tuple[Located, LocalLookup | None] | Unknown | None, file: str, line: int, owner: str

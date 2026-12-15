@@ -67,6 +67,7 @@ class DocCheck:
     docs_configured: bool = True
     rule_docs: list[dict[str, Any]] = field(default_factory=list)
     agent_files: AgentFiles = AgentFiles()
+    notes: list[str] = field(default_factory=list)
 
     @property
     def default_rule_docs(self) -> int:
@@ -120,7 +121,7 @@ def doc_check(
     """``report`` is a `doc_refs.DocReport`, or None without ``[docs]`` and
     without agent files to read (then ``config_path`` names the config the
     limitation points at); ``extra_findings`` (the agent files') are merged into
-    its findings in the same order. ``agent_files``: the agent files the
+    its findings in the same order, but for a file a rule turns every check off for. ``agent_files``: the agent files the
     structure check read."""
     if report is None:
         findings = sorted(extra_findings, key=lambda f: (f.file, f.line, f.kind, f.text))
@@ -142,7 +143,8 @@ def doc_check(
     if not docs_configured:
         limitations = [*limitations, _docs_not_configured(report.config.path)]
     references = list(report.references())
-    findings = sorted([*report.findings(), *extra_findings], key=lambda f: (f.file, f.line, f.kind, f.text))
+    extra = [f for f in extra_findings if not report.config.checks_off(f.file)]
+    findings = sorted([*report.findings(), *extra], key=lambda f: (f.file, f.line, f.kind, f.text))
     agent_docs = {entry.doc for entry in report.docs.values() if entry.agent}
     agent_paths = agent_docs | set(agent_files)
     return DocCheck(
@@ -165,6 +167,7 @@ def doc_check(
             for entry in report.docs.values()
             if entry.rule_reason is not None
         ],
+        notes=list(report.notes),
     )
 
 

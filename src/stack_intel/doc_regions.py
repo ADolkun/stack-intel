@@ -141,11 +141,13 @@ class RegionProblem:
 class Generated:
     """What stack-intel generates for a repository: the body of each region
     kind (lines joined with ``\\n``, no final newline), each whole generated
-    file by repository-relative path, and ``fix``, what to run when one is stale."""
+    file by repository-relative path, ``fix``, what to run when one is stale, and ``inputs``, what of the
+    config the texts depend on (``generated_record``), which ``doc-sync`` records with them."""
 
     regions: tuple[tuple[str, str], ...] = ()
     files: tuple[tuple[str, str], ...] = ()
     fix: str = DEFAULT_STALE_FIX
+    inputs: str = ""
 
     def body(self, kind: str) -> str | None:
         return next((body for name, body in self.regions if name == kind), None)
@@ -176,20 +178,26 @@ def compare(region: Region, body: str) -> RegionState:
 
 def same_lines(first: str, second: str) -> bool:
     """Whether two bodies hold the same lines, blank lines aside."""
-    return _lines_of(first) == _lines_of(second)
+    return region_text(first) == region_text(second)
 
 
-def _lines_of(text: str) -> list[str]:
-    return [line.rstrip() for line in text.split("\n") if line.strip()]
+def region_text(body: str) -> str:
+    """A body as ``same_lines`` compares it: its lines without blank lines or trailing spaces."""
+    return "\n".join(line.rstrip() for line in body.split("\n") if line.strip())
+
+
+def file_text(data: bytes) -> str | None:
+    """A generated file as ``same_file`` compares it: its text with LF line ends; None when it is not UTF-8."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def same_file(data: bytes, expected: str) -> bool:
     """Whether a generated file holds ``expected``, line ends aside; one rule for ``doc-check`` and ``doc-sync``."""
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        return False
-    return text.replace("\r\n", "\n").replace("\r", "\n") == expected
+    return file_text(data) == expected
 
 
 def marker_from_html(content: str, line: int, *, level: int) -> Marker | None:

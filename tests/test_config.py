@@ -99,10 +99,12 @@ def test_client_defaults_by_kind() -> None:
     text = MINIMAL_CONFIG + (
         '\n[[frontend.clients]]\nkind = "global"\nname = "fetch"\n'
         '\n[[frontend.clients]]\nkind = "instance"\nmodule = "frontend/api.ts"\nexport = "api"\n'
+        '\n[[frontend.clients]]\nkind = "call"\nmodule = "frontend/api.ts"\nexport = "apiFetch"\nbase_path = "/api"\n'
     )
-    fetch, instance = parse(text).require_frontend().clients
+    fetch, instance, call = parse(text).require_frontend().clients
     assert (fetch.url_arg, fetch.init_arg, fetch.same_origin_only, fetch.default_method) == (0, 1, False, "GET")
     assert instance.base_path == "" and instance.default_method == "GET"
+    assert (call.url_arg, call.init_arg, call.base_path) == (0, 1, "/api")
 
 
 def test_unknown_keys_name_the_key_and_the_file() -> None:
@@ -240,6 +242,11 @@ def test_missing_required_keys_are_named() -> None:
         ),
         (
             MINIMAL_CONFIG
+            + '\n[[frontend.clients]]\nkind = "call"\nmodule = "m.ts"\nexport = "a"\nbase_path = "api"\n',
+            "'base_path' in [[frontend.clients]] #1 must start with '/'",
+        ),
+        (
+            MINIMAL_CONFIG
             + '\n[[frontend.clients]]\nkind = "call"\nmodule = "m.ts"\nexport = "a"\ndefault_method = "get"\n',
             "invalid value for 'default_method'",
         ),
@@ -261,6 +268,19 @@ def test_missing_required_keys_are_named() -> None:
             MINIMAL_CONFIG
             + '\n[docs]\nscope = ["a.md"]\n[[docs.rules]]\npaths = ["a.md"]\nchecks = ["spelling"]\nreason = "r"\n',
             "invalid value for 'checks' in [[docs.rules]] #1: 'spelling' is not one of links, paths, routes, symbols, commands",
+        ),
+        (
+            MINIMAL_CONFIG + '\n[docs]\nscope = ["a.md"]\n[[docs.rules]]\npaths = ["a.md"]\nreason = "r"\n',
+            "missing required key 'checks' in [[docs.rules]] #1",
+        ),
+        (
+            MINIMAL_CONFIG + '\n[docs]\nscope = ["a.md"]\n[[docs.rules]]\npaths = ["a.md"]\nchecks = []\n',
+            "missing required key 'reason' in [[docs.rules]] #1",
+        ),
+        (
+            MINIMAL_CONFIG
+            + '\n[docs]\nscope = ["a.md"]\n[[docs.rules]]\npaths = ["a.md"]\nchecks = []\nreason = " "\n',
+            "'reason' in [[docs.rules]] #1 must be a non-empty string",
         ),
         (
             MINIMAL_CONFIG
@@ -645,6 +665,13 @@ def test_the_commands_check_and_kind_are_accepted() -> None:
     assert (docs.rules[0].checks, docs.ignore[0].kind) == (("commands",), "command")
 
 
+def test_a_rule_may_turn_every_check_off() -> None:
+    text = MINIMAL_CONFIG + '\n[docs]\nscope = ["a.md"]\n[[docs.rules]]\npaths = ["a.md"]\nchecks = []\nreason = "r"\n'
+    docs = config.parse_config(text, "cfg.toml", Path("/repo/cfg.toml")).docs
+    assert docs is not None
+    assert docs.rules[0].checks == ()
+
+
 # ── [agents] ─────────────────────────────────────────────────────────────
 
 
@@ -752,7 +779,10 @@ def test_agents_skill_dirs_reject_the_repository_root(root: str) -> None:
 
 # ── Partial configs ──────────────────────────────────────────────────────
 
-NOTHING = "cfg.toml: the config configures nothing: add at least one of [backend], [frontend], [docs] or [agents]"
+NOTHING = (
+    "cfg.toml: the config configures nothing: add at least one of [backend], [frontend], [docs], [agents] "
+    "or [[registries]]"
+)
 
 
 @pytest.mark.parametrize(
@@ -961,5 +991,5 @@ def test_config_check_refuses_a_config_that_configures_nothing(
     assert cli.main(["config-check", "--repo-root", str(tmp_path), "--config", str(empty)]) == 1
     assert capsys.readouterr().err == (
         f"stack-intel: {empty}: the config configures nothing: add at least one of [backend], [frontend], "
-        "[docs] or [agents]\n"
+        "[docs], [agents] or [[registries]]\n"
     )

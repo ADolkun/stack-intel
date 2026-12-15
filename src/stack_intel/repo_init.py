@@ -212,18 +212,33 @@ def _print_rows(state: _Run) -> None:
                         _say(f"  {'':<{width}}  {line}")
 
 
+def _parts(config: Config) -> set[str]:
+    clients = config.frontend is not None and bool(config.frontend.clients)
+    return {*config.tables, *(("frontend.clients",) if clients else ())}
+
+
 def _new_tables(state: _Run, existing: Config) -> None:
-    """Notes for the tables detection proves that the existing config lacks; the config is not changed."""
+    """Notes for what detection proves that the existing config lacks, each row placed after the ones before
+    it, so a client goes under the existing or detected ``[frontend]``; the config is not changed."""
     _say()
     _say(f"Kept {existing.display}")
+    config = existing
     for row in state.rows:
         if not isinstance(row.finding, Proven):
             continue
-        added = sorted(set(row.place(existing, row.finding.value).tables) - set(existing.tables))
-        if added:
+        placed = row.place(config, row.finding.value)
+        added = sorted(_parts(placed) - _parts(config))
+        if not added:
+            continue
+        config = placed
+        if added == ["frontend.clients"] and placed.frontend is not None:
+            _say("  it has no [[frontend.clients]]; init does not change an existing config, so paste this:")
+            text = config_text.render_clients(placed.frontend.clients)
+        else:
             _say(f"  it has no {', '.join(f'[{t}]' for t in added)}; this was detected:")
-            for line in state.table(row, row.finding.value).splitlines():
-                _say(f"    {line}")
+            text = state.table(row, row.finding.value)
+        for line in text.splitlines():
+            _say(f"    {line}")
 
 
 def _input(prompt: str) -> str:
@@ -462,7 +477,7 @@ def _init(args: argparse.Namespace) -> int:
     version, recorded = _running_version(), repo_wiring.recorded_version(root)
     _only_upward(recorded, version)
     files = list_repo_files(root)
-    state = _Run(root, files, repo_shape.detect(root, files), existing, version, recorded)
+    state = _Run(root, files, repo_shape.detect(root, files, existing), existing, version, recorded)
     _say(f"{version_text()} · {root}{' · dry run: nothing is written' if args.dry_run else ''}")
     _print_rows(state)
     if existing is not None:

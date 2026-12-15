@@ -53,7 +53,7 @@ from stack_intel.doc_rules import (
 from stack_intel.problems import limitation
 from stack_intel.repo_files import list_repo_files
 
-PAGES = NextAppPages("frontend/app", "frontend/public")
+PAGES = NextAppPages("frontend", "frontend/public")
 
 
 # ── Fixture repository ───────────────────────────────────────────────────
@@ -2942,7 +2942,7 @@ def test_next_app_pages_are_found_under_the_configured_directory() -> None:
             "frontend/app/other/page.tsx",
         }
     )
-    found = NextAppPages("web/app", "web/public").pages(tracked)
+    found = NextAppPages("web", "web/public").pages(tracked)
     assert found.available
     assert [(p.display, p.segments, p.file) for p in found.pages] == [
         ("/settings", ("settings",), "web/app/(group)/settings/page.tsx"),
@@ -2951,21 +2951,48 @@ def test_next_app_pages_are_found_under_the_configured_directory() -> None:
     ]
 
 
+def test_next_app_pages_come_from_src_app_when_there_is_no_app_directory() -> None:
+    tracked = frozenset({"web/src/app/(app)/dashboard/page.tsx", "web/src/app/page.tsx", "web/src/lib/api.ts"})
+    found = NextAppPages("web").pages(tracked)
+    assert [(p.display, p.file) for p in found.pages] == [
+        ("/dashboard", "web/src/app/(app)/dashboard/page.tsx"),
+        ("/", "web/src/app/page.tsx"),
+    ]
+
+
+def test_an_app_directory_hides_src_app_as_it_does_in_next() -> None:
+    tracked = frozenset({"web/app/layout.tsx", "web/src/app/dashboard/page.tsx"})
+    assert NextAppPages("web").pages(tracked).pages == ()
+    tracked = frozenset({"web/app/items/page.tsx", "web/src/app/dashboard/page.tsx"})
+    assert [p.file for p in NextAppPages("web").pages(tracked).pages] == ["web/app/items/page.tsx"]
+
+
+def test_an_app_entry_that_is_a_symlink_or_submodule_leaves_the_pages_unread() -> None:
+    tracked = frozenset({"web/app", "web/src/app/dashboard/page.tsx", "web/public/logo.svg"})
+    found = NextAppPages("web", "web/public").pages(tracked)
+    assert not found.available
+    assert [p.file for p in found.pages] == ["web/public/logo.svg"]
+    assert [(p.kind, p.file) for p in found.problems] == [("next_app_unread", "web/app")]
+    tracked = frozenset({"web/src/app/dashboard/page.tsx"})
+    found = NextAppPages("web").pages(tracked, frozenset({"web/app"}))
+    assert not found.available and [p.kind for p in found.problems] == ["next_app_unread"]
+
+
 def test_a_provider_without_a_public_dir_serves_no_public_files() -> None:
     tracked = frozenset({"public/logo.svg", "app/page.tsx"})
-    assert [p.file for p in NextAppPages("app").pages(tracked).pages] == ["app/page.tsx"]
+    assert [p.file for p in NextAppPages(".").pages(tracked).pages] == ["app/page.tsx"]
     assert NoPages().pages(tracked).pages == ()
     assert [p.display for p in NoPages("public").pages(tracked).pages] == ["/logo.svg"]
 
 
 def test_a_directory_is_matched_whole_and_however_it_is_spelled() -> None:
     tracked = frozenset({"app/x/page.tsx", "application/y/page.tsx", "public/a.txt", "public-old/b.txt"})
-    found = NextAppPages("./app", "public/").pages(tracked)
+    found = NextAppPages("./", "public/").pages(tracked)
     assert [p.file for p in found.pages] == ["app/x/page.tsx", "public/a.txt"]
 
 
 class UnavailablePages:
-    def pages(self, tracked: frozenset[str]) -> PageSet:
+    def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()) -> PageSet:
         problem = limitation(
             "frontend_pages_unavailable", stage=STAGE, file="frontend", line=None, message="the pages cannot be read"
         )
@@ -3091,6 +3118,61 @@ def test_orphans_and_reachability(tmp_path: Path) -> None:
             "link docs/orphan.md from docs/README.md or from a page reachable from it",
         )
     ]
+
+
+ARCHIVE_DOCS = {
+    "docs/README.md": "[a](a.md)\n",
+    "docs/a.md": "[kept](archive/old.md#kept) [gone](archive/old.md#gone) [lost](archive/lost.md)\n",
+    "docs/archive/old.md": "# Kept\n\n[x](missing.md) `backend/gone.py` `GET /gone` [next](../next.md)\n",
+    "docs/archive/lone.md": "# Lone\n",
+    "docs/archive/region.md": "<!-- stack-intel:begin agents -->\n",
+    "docs/next.md": "# Next\n",
+}
+ARCHIVE_IGNORE = {"file": "docs/archive/old.md", "kind": "path", "text": "backend/gone.py", "reason": "r"}
+
+
+def test_a_rule_without_checks_turns_every_check_off_for_its_docs(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    cfg = disk_config(
+        root,
+        rules=[{"paths": ["docs/archive/**"], "checks": [], "reason": "verbatim archive"}],
+        ignore=[ARCHIVE_IGNORE],
+    )
+    report = build(tmp_path, ARCHIVE_DOCS, cfg=cfg)
+    old = report.docs["docs/archive/old.md"]
+    assert (old.checks, old.rule_reason, old.references) == ((), "verbatim archive", ())
+    # Links into an unchecked doc still resolve its file and its anchors.
+    assert sorted((r.text, r.status) for r in refs(report, kind="link")) == [
+        ("archive/lost.md", "missing"),
+        ("archive/old.md#gone", "anchor_missing"),
+        ("archive/old.md#kept", "ok"),
+    ]
+    # Generated-region markers are an opt-in of their own and stay checked.
+    assert [r.kind for r in report.docs["docs/archive/region.md"].references] == ["region"]
+    assert "docs/archive/lone.md" not in report.orphans
+    # Its links still lead a reader on.
+    assert "docs/next.md" in report.reachable
+    assert sorted((f.file, f.kind, f.status, f.text) for f in ref_findings(report)) == [
+        (CONFIG_REL, "ignore", "unused", "backend/gone.py"),
+        ("docs/a.md", "link", "anchor_missing", "archive/old.md#gone"),
+        ("docs/a.md", "link", "missing", "archive/lost.md"),
+        ("docs/archive/region.md", "region", "invalid_region", "marker"),
+    ]
+
+
+def test_a_doc_no_rule_turns_off_keeps_its_checks_and_orphan_check(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    cfg = disk_config(
+        root,
+        rules=[{"paths": ["docs/archive/**"], "checks": ["links"], "reason": "links only"}],
+        ignore=[ARCHIVE_IGNORE],
+    )
+    report = build(tmp_path, ARCHIVE_DOCS, cfg=cfg)
+    assert sorted((r.text, r.status) for r in report.docs["docs/archive/old.md"].references) == [
+        ("../next.md", "ok"),
+        ("missing.md", "missing"),
+    ]
+    assert "docs/archive/lone.md" in report.orphans
 
 
 def test_missing_reachability_root_orphans_every_doc(tmp_path: Path) -> None:

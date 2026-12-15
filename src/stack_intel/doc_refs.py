@@ -36,7 +36,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, NamedTuple
 
-from stack_intel import agent_json, doc_generate, doc_regions, doc_universe, git_history
+from stack_intel import agent_json, doc_generate, doc_regions, doc_universe, generated_record, git_history
 from stack_intel.agent_names import NO_NAMES, AgentNames, read_names
 from stack_intel.cargo_manifest import CargoFile, cargo_file_from_bytes
 from stack_intel.code_paths import (
@@ -677,9 +677,9 @@ class DocIndex:
         with self._lock:
             self.last_read = {}
             provider = pages or NoPages()
-            page_set = provider.pages(repo.tracked)
+            page_set = provider.pages(repo.tracked, repo.submodules)
             # The pages git-visible untracked files add, read only when there are such files.
-            untracked_pages = provider.pages(repo.files).pages if repo.files != repo.tracked else ()
+            untracked_pages = provider.pages(repo.files, repo.submodules).pages if repo.files != repo.tracked else ()
             run = _Run(
                 self,
                 repo,
@@ -1151,6 +1151,9 @@ class _Run:
         self._sites: tuple[Site, ...] | None = None
         self._site_of: dict[str, Site | None] = {}
         self.region_bodies: dict[tuple[str, str, tuple[str, ...], int], str | doc_regions.Unavailable] = {}
+        self._record: dict[str, str] | None = None
+        self.notes: list[str] = []
+        self.unrecorded: list[str] = []
         self.links = LinkResolver(self.ctx, self.facts, self.site_of)
         self.paths = PathResolver(self.ctx, self.remotes, self.removed_paths)
         self._agent_names: AgentNames = NO_NAMES
@@ -1576,6 +1579,10 @@ class _Run:
                     ),
                 )
             )
+        file_references = self._generated_files()
+        notes = sorted(self.notes)
+        if self.unrecorded:
+            notes.append(generated_record.unrecorded_note(sorted(self.unrecorded), self.config.generated.fix))
         return DocReport(
             docs=docs,
             inbound=inbound,
@@ -1589,8 +1596,9 @@ class _Run:
             config=self.config,
             package_bindings=self.ctx.package_bindings,
             only=None if self.only is None else frozenset(docs),
-            file_references=self._generated_files(),
+            file_references=file_references,
             region_bodies=self.region_bodies,
+            notes=tuple(notes),
             lines=None if self.lines is None else {doc: tuple(self.lines.get(doc, ())) for doc in docs},
             agent_symbols=self.agent_names().symbol_rows(),
         )
@@ -1675,8 +1683,9 @@ class _Run:
                 continue
             status = doc_regions.state(region, self.config.generated)
             if status is not None:
-                detail = "differs from what stack-intel generates for this repository" if status == "stale" else None
-                fix = self.config.generated.fix if status == "stale" else None
+                entry = generated_record.region_entry(self.config.generated.inputs, region.body)
+                key = generated_record.region_key(doc, region.kind)
+                status, detail, fix = self._recorded(doc, region.begin, key, entry, status)
                 out.append(
                     Draft(
                         doc,
@@ -1745,9 +1754,11 @@ class _Run:
             if self.only is not None and rel not in self.only:
                 continue
             try:
-                same = doc_regions.same_file(read_regular_file(root / rel, root), expected)
+                text = doc_regions.file_text(read_regular_file(root / rel, root))
             except OSError:
                 continue
+            entry = None if text is None else generated_record.digest(self.config.generated.inputs, text)
+            status, detail, fix = self._recorded(rel, 1, rel, entry, "ok" if text == expected else "stale")
             found.append(
                 Reference(
                     doc=rel,
@@ -1756,13 +1767,31 @@ class _Run:
                     text=rel,
                     context="html",
                     target=None,
-                    status="ok" if same else "stale",
-                    detail=None if same else "differs from what stack-intel generates for this repository",
+                    status=status,
+                    detail=detail,
                     checked=True,
-                    fix=None if same else self.config.generated.fix,
+                    fix=fix,
                 )
             )
         return tuple(found)
+
+    def _recorded(
+        self, doc: str, line: int, key: str, entry: str | None, status: doc_regions.RegionState
+    ) -> tuple[str, str | None, str | None]:
+        """``(status, detail, fix)`` of a generated text whose digest as it stands is ``entry``: a ``stale`` one
+        whose record entry is that digest is ``other_release``, and an ``ok`` one without it gets a note."""
+        if self._record is None:
+            self._record = generated_record.read(self.repo.repo_root, self.repo.files)
+        recorded = entry is not None and self._record.get(key) == entry
+        fix = self.config.generated.fix
+        if status == "ok":
+            if not recorded:
+                self.unrecorded.append(f"{doc}:{line}")
+            return "ok", None, None
+        if recorded:
+            self.notes.append(generated_record.other_release_note(doc, line, fix))
+            return "other_release", generated_record.OTHER_RELEASE, fix
+        return "stale", "differs from what stack-intel generates for this repository", fix
 
     @staticmethod
     def _untracked(files: Iterable[str]) -> list[Problem]:

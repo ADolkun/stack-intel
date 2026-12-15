@@ -33,7 +33,7 @@ from stack_intel.config import (
 )
 from stack_intel.doc_regions import Generated
 from stack_intel.file_reads import read_regular_text
-from stack_intel.problems import Problem
+from stack_intel.problems import Problem, limitation
 from stack_intel.route_paths import PARAM_RE
 
 # The stage every docs-check problem carries, whichever module finds it.
@@ -253,12 +253,18 @@ class DocRefsConfig:
         rule = self.rule_for(rel)
         return rule.checks if rule is not None else DOC_CHECKS
 
+    def checks_off(self, rel: str) -> bool:
+        """Whether a rule turns every check off for ``rel``: its references, the agent-file checks
+        and the orphan check."""
+        return not self.checks_for(rel)
+
     def in_orphan_scope(self, rel: str) -> bool:
         reachability = self.reachability
         return (
             reachability is not None
             and matches_any(rel, reachability.include)
             and not matches_any(rel, reachability.exclude)
+            and not self.checks_off(rel)
         )
 
     def is_config_file(self, rel: str) -> bool:
@@ -567,10 +573,11 @@ class PageProvider(Protocol):
     """How a frontend's pages are found; ``[frontend.pages] kind`` picks one.
 
     ``tracked`` is the set of git-tracked files, so a provider that needs no
-    parser (``NextAppPages``, ``NoPages``) works from paths alone.
+    parser (``NextAppPages``, ``NoPages``) works from paths alone; ``submodules``
+    are the repository's gitlink paths (``RepoFiles.submodules``).
     """
 
-    def pages(self, tracked: frozenset[str]) -> PageSet: ...
+    def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()) -> PageSet: ...
 
 
 _PAGE_FILE_NAMES = frozenset(f"{stem}.{ext}" for stem in ("page", "route") for ext in ("tsx", "ts", "jsx", "js"))
@@ -595,20 +602,48 @@ class NoPages:
 
     public_dir: str | None = None
 
-    def pages(self, tracked: frozenset[str]) -> PageSet:
+    def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()) -> PageSet:
         return PageSet(tuple(public_pages(tracked, self.public_dir)))
+
+
+# The limitation of Next.js pages behind an app directory git keeps as one entry; it lasts as long as that layout.
+NEXT_APP_UNREAD = "next_app_unread"
+
+
+def next_app_dir(root: str, files: Iterable[str]) -> str | None:
+    """The directory Next.js reads app-router pages from: ``<root>/app``, or ``<root>/src/app``
+    when there is no ``app`` (``findDir`` in Next.js's ``find-pages-dir.ts``). A directory
+    exists here when a file is under it, as git keeps no empty one, or when ``app`` is itself
+    an entry (a symlink or a submodule, which Next.js follows). None when neither exists."""
+    app, src_app = (posixpath.normpath(posixpath.join(root, *parts)) for parts in (("app",), ("src", "app")))
+    app_prefix, src_prefix = _directory_prefix(app), _directory_prefix(src_app)
+    found_src = False
+    for rel in files:
+        if rel == app or rel.startswith(app_prefix):
+            return app
+        found_src = found_src or rel.startswith(src_prefix)
+    return src_app if found_src else None
 
 
 @dataclass(frozen=True)
 class NextAppPages:
-    """Next.js app-router pages from repository paths alone: ``<app_dir>/**/(page|route).*``
-    and the public files."""
+    """Next.js app-router pages from repository paths alone: ``<app>/**/(page|route).*`` under
+    the directory ``next_app_dir`` picks below the frontend ``root``, and the public files."""
 
-    app_dir: str
+    root: str
     public_dir: str | None = None
 
-    def pages(self, tracked: frozenset[str]) -> PageSet:
-        prefix = _directory_prefix(self.app_dir)
+    def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()) -> PageSet:
+        app_dir = next_app_dir(self.root, (*tracked, *submodules))
+        public = tuple(public_pages(tracked, self.public_dir))
+        if app_dir is None:
+            return PageSet(public)
+        # A submodule counts whether or not it is checked out, as CI's checkout may not have it.
+        if app_dir in tracked or app_dir in submodules:
+            message = f"{app_dir} is a symlink or a submodule, so the Next.js pages behind it were not read"
+            problem = limitation(NEXT_APP_UNREAD, stage=STAGE, file=app_dir, line=None, message=message)
+            return PageSet(public, available=False, problems=(problem,))
+        prefix = _directory_prefix(app_dir)
         found: list[FrontendPage] = []
         for rel in sorted(tracked):
             if rel.startswith(prefix) and posixpath.basename(rel) in _PAGE_FILE_NAMES:
@@ -617,7 +652,7 @@ class NextAppPages:
                 if segments is not None:
                     display = "/" + "/".join(seg for seg in dirs if not (seg.startswith("(") or seg.startswith("@")))
                     found.append(FrontendPage(segments, display, rel))
-        return PageSet((*found, *public_pages(tracked, self.public_dir)))
+        return PageSet((*found, *public))
 
 
 def route_root(segments: Sequence[str], prefixes: Iterable[str] = ()) -> str | None:
@@ -953,6 +988,20 @@ def path_tokens(text: str, form: PathForm) -> list[str]:
             if trimmed:
                 out.append(trimmed)
     return out
+
+
+def shell_words(text: str) -> list[tuple[int, str]]:
+    """The words of ``text`` split at unescaped whitespace, as ``path_tokens`` splits a command or a fence line, each with
+    where it starts."""
+    words: list[tuple[int, str]] = []
+    start = 0
+    for gap in _UNESCAPED_SPACE_RE.finditer(text):
+        if gap.start() > start:
+            words.append((start, text[start : gap.start()]))
+        start = gap.end()
+    if start < len(text):
+        words.append((start, text[start:]))
+    return words
 
 
 @dataclass(frozen=True)

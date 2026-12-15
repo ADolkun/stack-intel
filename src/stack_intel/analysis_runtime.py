@@ -1,8 +1,8 @@
 """Analysis runtime for the MCP server: cache ownership, freshness and failures.
 
 Owns every analysis cache: the backend model, the DI and routes results, the
-frontend routes scan, the per-file TypeScript facts cache, the symbol index and
-the docs check's per-file Markdown and code-word caches. Each cache is keyed by a
+frontend routes scan, the per-file TypeScript facts cache, the symbol index, the
+registries answer and the docs check's per-file Markdown and code-word caches. Each cache is keyed by a
 fingerprint of exactly the files it reads, so results refresh themselves after
 any edit (racy-clean stamps are never trusted). Nothing here formats a response:
 the tools in `server` read results from an `AnalysisRuntime` and hand them to
@@ -38,7 +38,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from stack_intel import (
     code_paths,
@@ -73,6 +73,9 @@ from stack_intel.go_modules import GoProject
 from stack_intel.repo_files import ProbeLog, RepoFiles, RepoFilesError, one_listing
 from stack_intel.ts_bridge import Toolchain, ToolchainProblem, ToolchainUnavailable
 
+if TYPE_CHECKING:
+    from stack_intel.symbol_resolve import SymbolLayout
+
 PACKAGE_DIR = loaded_code.PACKAGE_DIR
 
 # The requirements file a repository pins this package in. It holds nothing
@@ -99,6 +102,7 @@ STEP_ROUTES_HELPER = "run typescript helper (routes mode)"
 STEP_MATCH_ROUTES = "match routes"
 STEP_SEARCH_ROUTE_STRINGS = "search route strings"
 STEP_RESOLVE_SYMBOL = "resolve symbol"
+STEP_RESOLVE_REGISTRIES = "resolve registries"
 STEP_NAVIGATE = "ask the navigation engine"
 STEP_READ_DOC_CONFIG = "read docs config"
 STEP_INDEX_DOC_SYMBOLS = "index symbols"
@@ -314,10 +318,9 @@ def _real_find_jsx_usage(component: str, root: Path, **kwargs: Any) -> list:
         raise InvalidRoot(str(root), str(exc)) from exc
 
 
-def _real_symbol_index(repo_root: Path, facts: Any, config: Config, clock: Callable[[], int]) -> Any:
+def _real_symbol_index(repo_root: Path, facts: Any, layout: SymbolLayout, clock: Callable[[], int]) -> Any:
     from stack_intel import symbol_resolve
 
-    layout = symbol_resolve.SymbolLayout.from_config(config)
     return symbol_resolve.SymbolIndex(repo_root, facts, layout, clock=clock, store=fact_store.shared(repo_root))
 
 
@@ -354,7 +357,7 @@ class Analyzers:
     - ``make_facts_cache(repo_root, toolchain_fn, clock) -> FactsCache``
     - ``find_jsx_usage(component, root, *, facts, repo_root, frontend_root,
       include_self_close, include_tests, problems, visible) -> list[JsxUsage]``
-    - ``make_symbol_index(repo_root, facts, config, clock) -> SymbolIndex``
+    - ``make_symbol_index(repo_root, facts, layout, clock) -> SymbolIndex``
     - ``list_repo_files(repo_root) -> RepoFiles``; raises ``RepoFilesError``
     - ``make_doc_index(repo_root, clock) -> DocIndex``
     - ``make_pages(repo_root, config, toolchain_fn, clock) -> PageProvider``: the frontend's pages for the docs
@@ -368,7 +371,7 @@ class Analyzers:
     build_routes: Callable[[Any, Any], dict] = _real_build_routes
     make_facts_cache: Callable[[Path, Callable[[], Toolchain], Callable[[], int]], Any] = _real_facts_cache
     find_jsx_usage: Callable[..., list] = _real_find_jsx_usage
-    make_symbol_index: Callable[[Path, Any, Config, Callable[[], int]], Any] = _real_symbol_index
+    make_symbol_index: Callable[[Path, Any, SymbolLayout, Callable[[], int]], Any] = _real_symbol_index
     list_repo_files: Callable[[Path], RepoFiles] = _real_list_repo_files
     make_doc_index: Callable[[Path, Callable[[], int]], Any] = _real_doc_index
     make_pages: Callable[[Path, Config, Callable[[], Toolchain], Callable[[], int]], doc_rules.PageProvider] = (
@@ -1269,8 +1272,11 @@ class AnalysisRuntime:
         self._toolchain_identity: tuple[tuple[str | None, str | None], FileStamp | None, str | None] | None = None
         self._facts: Any = None
         self._symbols: Any = None
-        # The config the symbol index was made for: its layout comes from it.
-        self._symbols_config: Config | None = None
+        self._symbols_layout: SymbolLayout | None = None
+        # The repository's modules for the registries, read through the symbol index they were made for,
+        # and the last registries answer with the config entries and file stamps it was built from.
+        self._repo_modules: Any = None
+        self._registries: tuple[tuple, Any] | None = None
 
         self._model: Any = None
         self._model_key: _Fingerprint | None = None
@@ -1447,11 +1453,14 @@ class AnalysisRuntime:
         return self._facts
 
     def _symbol_index(self, config: Config) -> Any:
-        """The symbol index for ``config``'s layout; a config edit replaces it
-        (the facts cache, which does not depend on the config, is kept)."""
-        if self._symbols is None or self._symbols_config != config:
-            self._symbols = self.analyzers.make_symbol_index(self.repo_root, self._facts_cache(), config, self._clock)
-            self._symbols_config = config
+        """The symbol index for ``config``'s layout; an edit that moves the layout replaces it, and any other
+        config edit keeps it (the facts cache, which does not depend on the config, is kept either way)."""
+        from stack_intel.symbol_resolve import SymbolLayout
+
+        layout = SymbolLayout.from_config(config)
+        if self._symbols is None or self._symbols_layout != layout:
+            self._symbols = self.analyzers.make_symbol_index(self.repo_root, self._facts_cache(), layout, self._clock)
+            self._symbols_layout = layout
         return self._symbols
 
     def facts_cache(self) -> Any:
@@ -1875,6 +1884,30 @@ class AnalysisRuntime:
                 elif frontend_problem is None:
                     self._helper_failures.pop(FACTS_MODE, None)
             return result
+
+    def registry_lookup(self) -> Any:
+        """Every configured registry resolved (`registries.resolve`). Raises `NotConfigured` without
+        ``[[registries]]``. The answer is kept while the registries and every Python file's stamp are
+        unchanged; a stamp inside git's racy window is never trusted."""
+        from stack_intel import registries
+        from stack_intel.repo_modules import RepoModules
+
+        with self._lock:
+            config = self.config("registry_lookup")
+            if not config.registries:
+                raise NotConfigured(("registries",), config.display)
+            index = self._symbol_index(config)
+            with self._step("registry_lookup", STEP_RESOLVE_REGISTRIES), one_listing():
+                if self._repo_modules is None or self._repo_modules.index is not index:
+                    self._repo_modules = RepoModules(index, clock=self._clock)
+                    self._registries = None
+                modules = self._repo_modules.load()
+                key = (config.registries, modules.stamps)
+                if modules.stamps is not None and self._registries is not None and self._registries[0] == key:
+                    return self._registries[1]
+                answer = registries.resolve(index, modules, config.registries)
+                self._registries = (key, answer)
+                return answer
 
     def symbol_refs(
         self, name: str, *, view: nav.View, at: str | None, file_hint: str | None, side: str
@@ -2528,7 +2561,8 @@ class AnalysisRuntime:
                 self.analyzers.build_backend_model.clear()
             if self._facts is not None:
                 self._facts.clear()
-            self._symbols = self._symbols_config = None
+            self._symbols = self._symbols_layout = None
+            self._repo_modules = self._registries = None
             if self._doc_index is not None:
                 self._doc_index.clear()
             self._doc_index = None
