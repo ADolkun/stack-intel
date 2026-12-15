@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import collections
 import contextvars
 import copy
 import fnmatch
@@ -69,9 +68,24 @@ from stack_intel.code_words import PARALLEL_WORKERS, PYTHON_WORDS, CodeWords, ov
 from stack_intel.config import Config, NotConfigured
 from stack_intel.fact_store import NO_STORE, Fact, FactStore
 from stack_intel.problems import Problem, diagnostic, limitation, partition
-from stack_intel.protocol_match import BaseRef, ClassRec, ClassTable, MemberRec, ProtocolMatch
+from stack_intel.protocol_match import (
+    BaseRef,
+    ClassRec,
+    ClassTable,
+    Matcher,
+    MemberRec,
+    ModuleNames,
+    ProtocolMatch,
+)
 from stack_intel.provision import find_toolchain
-from stack_intel.py_index import CONTROL_FLOW, PySymbol, control_flow_bodies, index_python_module, target_names
+from stack_intel.py_index import (
+    Import,
+    PySymbol,
+    index_python_module,
+    module_imports,
+    target_names,
+)
+from stack_intel.py_members import ClassShape, FileShapes, Function, file_shapes
 from stack_intel.py_sources import module_name_for, resolve_relative
 from stack_intel.repo_files import RepoFilesError, list_repo_files, one_listing
 from stack_intel.result_types import SCHEMA_VERSION
@@ -193,27 +207,19 @@ class SymbolResult:
     frontend_problem: ToolchainProblem | None = None
 
 
-@dataclass(frozen=True)
-class _Import:
-    """``level`` leading dots, ``module`` and, for ``from module import attr``, ``attr``."""
-
-    level: int
-    module: str | None
-    attr: str | None
-
-
 @dataclass
 class _PyEntry:
-    stamp: object  # code_paths.FileStamp
+    stamp: FileStamp
     racy: bool
     content_hash: str | None
     by_name: dict[str, list[PySymbol]]
     problem: Problem | None
     # Local name -> where it was imported from, for resolving class bases.
-    imports: dict[str, _Import] = field(default_factory=dict)
+    imports: dict[str, Import] = field(default_factory=dict)
     # Built on the first Protocol lookup; lives and dies with the file's entry,
     # and is rebuilt when the module name changes (an ``__init__.py`` appeared or went).
     classes: list[ClassRec] | None = None
+    names: ModuleNames | None = None
     module: str = ""
     # The docs check's code words of the file, from the tree the index parsed; built only when asked for.
     # ``words_attempted`` is set when they were asked for, so a file that does not parse is not parsed again.
@@ -221,6 +227,11 @@ class _PyEntry:
     words_attempted: bool = False
     # Headers built for answers so far, by ``PySymbol.node``; they go with the entry.
     signatures: dict[tuple[int, int], str] = field(default_factory=dict)
+    # Member shapes by class line, and module-level functions by name, built on the first shape read of the file.
+    shapes: dict[int, ClassShape] | None = None
+    functions: dict[str, Function] | None = None
+    # The SHA-256 of the bytes indexed, when the index read took one; unlike ``content_hash`` it is kept.
+    digest: str | None = None
 
 
 @dataclass
@@ -329,31 +340,6 @@ def python_signatures(text: str, symbols: Iterable[PySymbol]) -> dict[tuple[int,
     return found
 
 
-def _module_imports(tree: ast.Module) -> dict[str, _Import]:
-    """Every name a module-level import binds, also under ``if``/``try`` (the last binding wins).
-
-    Function bodies are not walked: it would cost a pass over every node of the
-    backend, and a base class is named at module or class level.
-    """
-    out: dict[str, _Import] = {}
-    pending: collections.deque[ast.stmt] = collections.deque(tree.body)
-    while pending:
-        node = pending.popleft()
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                # `import a.b` binds `a`; `import a.b as m` binds `m` to a.b.
-                module = alias.name if alias.asname else alias.name.split(".")[0]
-                out[alias.asname or module] = _Import(0, module, None)
-        elif isinstance(node, ast.ImportFrom):
-            for alias in node.names:
-                if alias.name != "*":
-                    out[alias.asname or alias.name] = _Import(node.level, node.module, alias.name)
-        elif isinstance(node, CONTROL_FLOW):
-            for inner in control_flow_bodies(node):
-                pending.extend(inner)
-    return out
-
-
 def _resolve_base(path: str, module: str, is_package: bool, entry: _PyEntry) -> BaseRef:
     """What a base written as ``path`` in ``module`` names, from the file's own definitions and imports."""
     head, *rest = path.split(".")
@@ -385,17 +371,28 @@ class _PyFacts:
     its symbols by name and its imports, both in the order they were found."""
 
     symbols: tuple[tuple[str, tuple[PySymbol, ...]], ...]
-    imports: tuple[tuple[str, _Import], ...]
+    imports: tuple[tuple[str, Import], ...]
 
 
 PY_FACTS = Fact("symbol_resolve.index_python_file", _PyFacts)
+CLASS_SHAPES = Fact("py_members.class_shapes", FileShapes)
+
+
+class ModuleWords(NamedTuple):
+    """A Python file, the module name Python imports it by (None when its path is no module name), its
+    code words (None when it cannot be read or parsed) and why it could not be."""
+
+    source: SourceFile
+    module: str | None
+    words: CodeWords | None
+    problem: Problem | None
 
 
 class _Indexed(NamedTuple):
     by_name: dict[str, list[PySymbol]]
     problem: Problem | None
     content_hash: str | None
-    imports: dict[str, _Import]
+    imports: dict[str, Import]
     words: CodeWords | None
 
 
@@ -433,7 +430,7 @@ def _index_python_file(
     by_name: dict[str, list[PySymbol]] = {}
     for symbol in index_python_module(tree, text):
         by_name.setdefault(symbol.name, []).append(symbol)
-    imports = _module_imports(tree)
+    imports = module_imports(tree)
     found_words = python_tree_facts(tree) if words else None
     if content_hash is not None:
         facts = _PyFacts(tuple((name, tuple(symbols)) for name, symbols in by_name.items()), tuple(imports.items()))
@@ -441,6 +438,23 @@ def _index_python_file(
         if found_words is not None:
             PYTHON_WORDS.save(store, content_hash, found_words)
     return _Indexed(by_name, None, content_hash, imports, found_words)
+
+
+def _stamp_of(path: Path) -> FileStamp | None:
+    try:
+        return FileStamp.from_stat(path.stat())
+    except OSError:
+        return None
+
+
+def _changed_while_read(rel: str) -> Problem:
+    return diagnostic(
+        "analysis_failed",
+        stage=STAGE,
+        step="read member shapes",
+        file=rel,
+        message=f"{rel} changed while it was read: its classes were not compared; run the query again",
+    )
 
 
 # ── Ranking ──────────────────────────────────────────────────────────────
@@ -545,6 +559,10 @@ class SymbolIndex:
         self._plain: dict[str, _PlainEntry] = {}
         # ``module_name_for`` by normalized path, with the path and import root it was computed from.
         self._modules: dict[str, tuple[str, str, str | None]] = {}
+        # Moves whenever a Python entry is built, forgotten or renamed, so the class table built at one
+        # value holds exactly the entries the index holds while it is unchanged.
+        self._generation = 0
+        self._table: tuple[int, ClassTable] | None = None
 
     @property
     def backend_root(self) -> Path | None:
@@ -560,6 +578,7 @@ class SymbolIndex:
             self._py.clear()
             self._plain.clear()
             self._modules.clear()
+            self._generation += 1
 
     # Python ----------------------------------------------------------------
 
@@ -570,6 +589,7 @@ class SymbolIndex:
             return entry
         racy = is_racy(source.stamp, self._clock())
         indexed = _index_python_file(source, digest=racy, words=words, store=self._store)
+        self._generation += 1
         content_hash = indexed.content_hash if racy else None
         entry = _PyEntry(
             source.stamp,
@@ -580,6 +600,7 @@ class SymbolIndex:
             indexed.imports,
             words=indexed.words,
             words_attempted=words,
+            digest=indexed.content_hash,
         )
         # A read failure can clear without a stamp change (permissions), and a
         # racy entry without a hash cannot be validated later.
@@ -651,6 +672,7 @@ class SymbolIndex:
         for held in (self._py, self._plain, self._modules):
             for key in [k for k in held if k not in seen]:
                 del held[key]
+                self._generation += 1
 
     def _python_files(self, problems: list[Problem], *, words: bool = False) -> list[tuple[SourceFile, _PyEntry]]:
         files = self._python_sources(problems)
@@ -665,7 +687,8 @@ class SymbolIndex:
                 problems.append(entry.problem)
             module = self._module_name(source, package_dirs)
             if entry.module != module:
-                entry.module, entry.classes = module, None
+                entry.module, entry.classes, entry.names = module, None, None
+                self._generation += 1
             entries.append((source, entry))
         self._forget_others(files)
         return entries
@@ -705,7 +728,9 @@ class SymbolIndex:
                 )
                 qualnames[id(symbol)] = qualname
                 own = dict(members.get(id(symbol), {}))
-                own.update((attr, MemberRec(symbol.line, "variable")) for attr in symbol.instance_attrs)
+                for attr in symbol.instance_attrs:
+                    own.setdefault(attr, MemberRec(symbol.line, "variable", instance=True))
+                bases = tuple(_resolve_base(path, module, is_package, entry) for path in symbol.bases)
                 records.append(
                     ClassRec(
                         symbol.name,
@@ -714,29 +739,154 @@ class SymbolIndex:
                         module,
                         symbol.line,
                         symbol.end_line or symbol.line,
-                        tuple(_resolve_base(path, module, is_package, entry) for path in symbol.bases),
-                        symbol.kind == "interface",
-                        symbol.scope == "local",
-                        own,
+                        bases,
+                        local=symbol.scope == "local",
+                        members=own,
                     )
                 )
             entry.classes = records
         return entry.classes
 
+    def _module_names(self, source: SourceFile, entry: _PyEntry) -> ModuleNames:
+        if entry.names is None:
+            is_package = source.path.name == "__init__.py"
+            imported: dict[str, str] = {}
+            modules: dict[str, str] = {}
+            stars: list[str] = []
+            defined: dict[str, str] = {}
+            for name, symbols in entry.by_name.items():
+                kinds = [
+                    "class" if s.kind in ("class", "interface", "enum") else s.kind
+                    for s in symbols
+                    if s.scope == "module"
+                ]
+                if kinds:
+                    once = len(kinds) == 1 or not {"class", "function"} & set(kinds)
+                    defined[name] = kinds[-1] if once else "ambiguous"
+            for local, imported_from in entry.imports.items():
+                module = (
+                    resolve_relative(entry.module, is_package, imported_from.level, imported_from.module)
+                    if imported_from.level
+                    else imported_from.module
+                )
+                if module is None:
+                    if imported_from.attr != "*":
+                        defined[local] = "import"
+                elif imported_from.attr is None:
+                    modules[local] = module
+                elif imported_from.attr == "*":
+                    stars.append(module)
+                else:
+                    imported[local] = f"{module}:{imported_from.attr}"
+            entry.names = ModuleNames(imported, tuple(reversed(stars)), modules, defined, source.rel)
+        return entry.names
+
+    def _class_table(self, entries: list[tuple[SourceFile, _PyEntry]]) -> ClassTable:
+        """The class table of ``entries``, the result of this index's last walk; built again only when an
+        entry was built, forgotten or renamed since the last one."""
+        if self._table is not None and self._table[0] == self._generation:
+            return self._table[1]
+        table = ClassTable(
+            (rec for source, entry in entries for rec in self._class_records(source, entry)),
+            {entry.module: self._module_names(source, entry) for source, entry in entries},
+        )
+        self._table = (self._generation, table)
+        return table
+
+    def class_table(self, problems: list[Problem]) -> ClassTable:
+        """Every Python class of the repository, after a walk that sees new, changed and deleted files."""
+        with self._lock, one_listing():
+            return self._class_table(self._python_files(problems))
+
     def _annotate_protocols(
-        self, candidates: list[SymbolCandidate], entries: list[tuple[SourceFile, _PyEntry]]
+        self, candidates: list[SymbolCandidate], entries: list[tuple[SourceFile, _PyEntry]], problems: list[Problem]
     ) -> None:
-        """Set ``protocol_method`` and ``protocols`` on the Python method candidates."""
+        """Set ``protocol_method`` and ``protocols`` on the Python method candidates: the Protocols declaring
+        the method that the owning class implements, explicitly or structurally."""
         methods = [c for c in candidates if c.kind == "method" and c.scope == "class"]
         if not methods:
             return
-        table = ClassTable(rec for source, entry in entries for rec in self._class_records(source, entry))
+        table = self._class_table(entries)
+        matcher = Matcher(table, self, problems)
         for candidate in methods:
             owner = table.owner_of(candidate.file, candidate.start_line)
             if owner is None:
                 continue
             candidate.protocol_method = owner.protocol
-            candidate.protocols = table.matching_protocols(owner, candidate.name)
+            candidate.protocols = [
+                ProtocolMatch(v.protocol.name, v.protocol.id, v.protocol.file, v.protocol.members[candidate.name].line)
+                for v in matcher.protocols_for_method(owner, candidate.name)
+                if v.match in ("explicit", "structural")
+            ]
+
+    def class_shape(self, rec: ClassRec, problems: list[Problem]) -> ClassShape | None:
+        """The member shapes of ``rec``, a class of this index's last walk. Its file's shapes are read once
+        per cached entry, from the fact store when its bytes are there.
+
+        None, with a problem, when the file cannot be read or parsed, or changed since it was indexed: its
+        stamp moved, its bytes are not the ones indexed (when the index took their digest), or its classes
+        no longer start, end or hold the member names its ``ClassRec`` rows say.
+        """
+        with self._lock:
+            entry = self._shaped_entry(rec.file, problems)
+            return None if entry is None or entry.shapes is None else entry.shapes.get(rec.line)
+
+    def module_function(self, file: str, name: str, problems: list[Problem]) -> Function | None:
+        """The module-level function ``name`` of ``file``, a file of this index's last walk, read as
+        ``class_shape`` reads classes; None when there is none, or with a problem when it cannot be read."""
+        with self._lock:
+            entry = self._shaped_entry(file, problems)
+            return None if entry is None or entry.functions is None else entry.functions.get(name)
+
+    def _shaped_entry(self, rel: str, problems: list[Problem]) -> _PyEntry | None:
+        path = self.repo_root / rel
+        entry = self._py.get(cache_key(path))
+        if entry is None:
+            problems.append(_changed_while_read(rel))
+            return None
+        source = SourceFile(path, rel, entry.stamp)
+        if entry.shapes is None:
+            shapes = self._read_shapes(path, rel, entry.digest, problems)
+            if shapes is None:
+                return None
+            # Taken after the read: an edit before or during it moves the stamp, which the
+            # index trusts as it does, also where no digest was taken.
+            if _stamp_of(path) != entry.stamp:
+                problems.append(_changed_while_read(rel))
+                return None
+            classes = self._class_records(source, entry)
+            held = sorted((s.qualname, s.line, s.end_line, sorted(s.members)) for s in shapes.classes)
+            if held != sorted((c.qualname, c.line, c.end_line, sorted(c.members)) for c in classes):
+                problems.append(_changed_while_read(rel))
+                return None
+            entry.shapes = {shape.line: shape for shape in shapes.classes}
+            entry.functions = shapes.functions
+        return entry
+
+    def _read_shapes(self, path: Path, rel: str, indexed: str | None, problems: list[Problem]) -> FileShapes | None:
+        """The file's shapes, None (with a problem) when it cannot be read or parsed or its digest is not ``indexed``."""
+        text, digest, problem = read_python_source_with_digest(path, rel, stage=STAGE)
+        if text is None or digest is None:
+            if problem is not None:
+                problems.append(problem)
+            return None
+        if indexed is not None and digest != indexed:
+            problems.append(_changed_while_read(rel))
+            return None
+        stored = CLASS_SHAPES.load(self._store, digest)
+        if stored is not None:
+            return stored
+        try:
+            tree = parse_python(text, rel)
+        except SourceTooLarge:
+            problems.append(oversized(rel, STAGE))
+            return None
+        except PARSE_ERRORS as exc:
+            problems.append(diagnostic("parse_failed", stage=STAGE, step="parse file", file=rel, exc=exc))
+            return None
+        shapes = file_shapes(tree, text)
+        CLASS_SHAPES.save(self._store, digest, shapes)
+        return shapes
 
     def _signatures(
         self, source: SourceFile, entry: _PyEntry, symbols: list[PySymbol], problems: list[Problem]
@@ -800,7 +950,7 @@ class SymbolIndex:
                         is_test=is_test_path(source.rel),
                     )
                 )
-        self._annotate_protocols(out, entries)
+        self._annotate_protocols(out, entries, problems)
         return out
 
     def python_universe(
@@ -879,6 +1029,15 @@ class SymbolIndex:
         """Every indexed Python symbol as ``(rel, symbol)``."""
         with self._lock:
             return self._symbols(self._python_files(problems))
+
+    def python_words(self, problems: list[Problem]) -> list[ModuleWords]:
+        """Every indexed Python file with its module name and code words, files inside git's racy window
+        included (``python_universe`` leaves those out)."""
+        with self._lock:
+            return [
+                ModuleWords(source, None if entry.module == source.rel else entry.module, entry.words, entry.problem)
+                for source, entry in self._python_files(problems, words=True)
+            ]
 
     @staticmethod
     def _symbols(entries: list[tuple[SourceFile, _PyEntry]]) -> list[tuple[str, PySymbol]]:

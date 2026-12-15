@@ -1,0 +1,435 @@
+"""Run references: where a shell command line runs its app, and the task runners a ``pyproject.toml``
+declares."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from stack_intel.app_runs import RunRef, command_refs, run_refs
+
+APP = "svc.main:app"
+
+
+def anchors(command: str, anchor: str | None = "") -> list[str | None]:
+    return [ref.anchor for ref in command_refs(command, anchor, "Makefile:2", "Makefile")]
+
+
+@pytest.mark.parametrize(
+    ("command", "anchor"),
+    [
+        (f"cd api && uvicorn {APP}", "api"),
+        (f"cd api; uvicorn {APP}", "api"),
+        (f"(cd web && make) ; uvicorn {APP}", ""),
+        (f"(cd web && make) && cd api && uvicorn {APP}", "api"),
+        (f"(cd api && uvicorn {APP})", "api"),
+        (f"(cd web; (cd docs && make); uvicorn {APP})", "web"),
+        (f"echo $(cd web && pwd); uvicorn {APP}", ""),
+        (f"cd api || exit 1; uvicorn {APP}", "api"),
+        (f"cd api || {{ echo no api; exit 1; }}; uvicorn {APP}", "api"),
+        (f"cd api || return; uvicorn {APP}", "api"),
+        (f"false || cd api ; uvicorn {APP}", None),
+        (f"false || cd api && uvicorn {APP}", None),
+        (f"make && cd api || echo no api; uvicorn {APP}", None),
+        (f"cd api || cd web; uvicorn {APP}", None),
+        (f"cd api && uvicorn {APP} || echo failed", "api"),
+        (f'test -n "$CI" && cd backend; uvicorn {APP}', None),
+        (f'test -n "$CI" && cd backend && uvicorn {APP}', "backend"),
+        (f"cd web && cd api; uvicorn {APP}", "web/api"),
+        (f"cd frontend && npm run dev & uvicorn {APP}", ""),
+        (f"cd frontend && npm run dev & cd api && uvicorn {APP}", "api"),
+        (f"cd api | cat; uvicorn {APP}", ""),
+        (f"cat log | cd api; uvicorn {APP}", ""),
+        (f"if true; then cd api; fi; uvicorn {APP}", None),
+        (f"{{ cd api; }}; uvicorn {APP}", None),
+        (f"! cd api; uvicorn {APP}", None),
+        (f"pushd api; uvicorn {APP}", None),
+        (f"builtin cd api; uvicorn {APP}", None),
+        (f"cd; uvicorn {APP}", None),
+        (f"cd -P api; uvicorn {APP}", None),
+        (f"if true; then uvicorn {APP}; fi", ""),
+        (f'eval "cd backend"; uvicorn {APP}', None),
+        (f"source env.sh; uvicorn {APP}", None),
+        (f". ./env.sh; uvicorn {APP}", None),
+        (f"source .venv/bin/activate; uvicorn {APP}", ""),
+        (f"cd api && . .venv/bin/activate && uvicorn {APP}", "api"),
+    ],
+    ids=[
+        "cd-and",
+        "cd-semicolon",
+        "subshell-cd-ends-with-it",
+        "subshell-then-cd",
+        "inside-the-subshell",
+        "nested-subshells",
+        "command-substitution",
+        "or-exit",
+        "or-braced-exit",
+        "or-return",
+        "after-or",
+        "after-or-and",
+        "before-or",
+        "either-of-two",
+        "or-after-the-server",
+        "after-a-test-then-semicolon",
+        "after-a-test-chained",
+        "cd-after-cd",
+        "background-list",
+        "after-a-background-list",
+        "pipeline-stage",
+        "last-pipeline-stage",
+        "if-body",
+        "brace-group",
+        "behind-a-keyword",
+        "pushd",
+        "builtin-cd",
+        "bare-cd",
+        "cd-option",
+        "server-in-if-body",
+        "eval",
+        "source",
+        "dot",
+        "source-activate",
+        "dot-activate",
+    ],
+)
+def test_a_cd_anchors_what_runs_after_it_only_where_it_surely_ran(command: str, anchor: str | None) -> None:
+    assert anchors(command) == [anchor]
+
+
+def test_a_subshell_opened_on_one_script_line_closes_on_a_later_one(tmp_path: Path) -> None:
+    script = f'cd "$(dirname "$0")"\n(\ncd web\nmake\n)\nuvicorn {APP}\n'
+    assert [ref.anchor for ref in refs_of(tmp_path, {"run.sh": script})] == [""]
+
+
+@pytest.mark.parametrize(
+    ("command", "anchor"),
+    [
+        (f"uv run uvicorn {APP}", "api"),
+        (f"uv run --frozen --with httpx uvicorn {APP}", "api"),
+        (f"uv run --frozen python -m uvicorn {APP}", "api"),
+        (f"poetry run gunicorn -k uvicorn.workers.UvicornWorker {APP}", "api"),
+        (f"pdm run uvicorn {APP}", "api"),
+        (f"pipenv run uvicorn {APP}", "api"),
+        (f"env PORT=8000 uvicorn {APP}", "api"),
+        (f"nohup uvicorn {APP}", "api"),
+        (f"exec uvicorn {APP}", "api"),
+        (f"time uvicorn {APP}", "api"),
+        (f"python3 -m uvicorn {APP}", "api"),
+        (f".venv/bin/python -m uvicorn {APP}", "api"),
+        ("exec uv run python -m fastapi run --app app src/main.py", "api/src/main.py"),
+        (f"gunicorn --chdir src {APP}", "api/src"),
+        (f"env -C backend uvicorn {APP}", None),
+        (f"env --chdir=backend uvicorn {APP}", None),
+        (f"env PYTHONPATH=src uvicorn {APP}", None),
+        (f"uv run --directory backend uvicorn {APP}", None),
+        (f"uv run --project=backend uvicorn {APP}", None),
+        (f"uv run --env-file .env uvicorn {APP}", None),
+        (f"uv --directory backend run uvicorn {APP}", None),
+        (f"docker run shop uvicorn {APP}", None),
+        (f"docker compose run api uvicorn {APP}", None),
+        (f"docker compose exec api uvicorn {APP}", None),
+        (f"poetry -C backend run uvicorn {APP}", None),
+        (f"poetry run -P backend uvicorn {APP}", None),
+        (f"pdm run -p backend uvicorn {APP}", None),
+        (f"hatch --project backend run uvicorn {APP}", None),
+        (f"sudo uvicorn {APP}", None),
+        (f"uv run --frozen env -C backend uvicorn {APP}", None),
+        (f"python -u -m uvicorn {APP}", None),
+        (f"uv run --frozen uvicorn {APP}", "api"),
+        (f"uv run --with=httpx -p 3.14 --no-sync uvicorn {APP}", "api"),
+        (f"uv run -m uvicorn {APP}", "api"),
+        (f"pdm run --venv in-project uvicorn {APP}", "api"),
+        (f"poetry run -q uvicorn {APP}", "api"),
+        (f"uv run --frozen ./bin/in-backend uvicorn {APP}", None),
+        (f"uv run --no-sync chroot-wrap uvicorn {APP}", None),
+        (f"poetry run -q systemd-run --working-directory=/srv uvicorn {APP}", None),
+        (f"uv run --frozen=yes uvicorn {APP}", None),
+        (f"uv run --config-file uv.toml uvicorn {APP}", None),
+        (f"pdm run --env PYTHONPATH=src uvicorn {APP}", None),
+        (f"pipenv run -v uvicorn {APP}", None),
+        (f"uv run -- uvicorn {APP}", "api"),
+        (f"uv run --frozen -- python -m uvicorn {APP}", "api"),
+        (f"uv run -- ./bin/wrap uvicorn {APP}", None),
+        (f"poetry run -- uvicorn {APP}", None),
+    ],
+)
+def test_a_wrapper_keeps_the_directory_only_when_it_is_known_to(command: str, anchor: str | None) -> None:
+    (ref,) = command_refs(command, "api", "Makefile:2", "Makefile")
+    assert (ref.spec if ref.path else ref.anchor) == anchor
+
+
+FUNCTIONS = {
+    "defined-then-called-after-cd": f"serve() {{ uvicorn {APP}; }}\ncd backend\nserve\n",
+    "function-keyword-body-on-lines": f"function serve {{\ncd backend\nuvicorn {APP}\n}}\n",
+    "body-on-lines": f"serve() {{\n  uvicorn {APP}\n}}\n",
+}
+
+
+@pytest.mark.parametrize("script", FUNCTIONS.values(), ids=FUNCTIONS.keys())
+def test_a_command_in_a_function_body_has_no_directory(tmp_path: Path, script: str) -> None:
+    script = f'cd "$(dirname "$0")"\n{script}'
+    assert [ref.anchor for ref in refs_of(tmp_path, {"run.sh": script})] == [None]
+
+
+def test_a_cd_in_a_function_body_is_not_a_top_level_cd_but_its_call_is_unknown(tmp_path: Path) -> None:
+    script = f'cd "$(dirname "$0")"\nfunction go {{\ncd backend\n}}\nuvicorn {APP}\ngo\nuvicorn {APP}\n'
+    assert [ref.anchor for ref in refs_of(tmp_path, {"run.sh": script})] == ["", None]
+
+
+def test_an_empty_array_assignment_is_not_a_function_definition(tmp_path: Path) -> None:
+    script = f'cd "$(dirname "$0")"\nARGS=()\ncd backend\nuvicorn {APP}\n'
+    assert [ref.anchor for ref in refs_of(tmp_path, {"run.sh": script})] == ["backend"]
+
+
+def test_a_script_directory_variable_keeps_the_path_after_it(tmp_path: Path) -> None:
+    script = f'ROOT="$(cd "$(dirname "$0")/.." && pwd)"\ncd "$ROOT/backend"\nuvicorn {APP}\n'
+    assert [ref.anchor for ref in refs_of(tmp_path, {"scripts/run.sh": script})] == ["backend"]
+
+
+def test_a_script_directory_quoted_before_the_path_after_it(tmp_path: Path) -> None:
+    script = f'ROOT="$(cd "$(dirname "$0")"/.. && pwd)"\ncd "$ROOT"\nuvicorn {APP}\n'
+    assert [ref.anchor for ref in refs_of(tmp_path, {"scripts/run.sh": script})] == [""]
+
+
+def test_a_case_arm_does_not_close_a_subshell(tmp_path: Path) -> None:
+    script = f'cd "$(dirname "$0")"\n(\ncase "$1" in\n  dev) make ;;\nesac\ncd web\n)\nuvicorn {APP}\n'
+    assert [ref.anchor for ref in refs_of(tmp_path, {"run.sh": script})] == [""]
+
+
+def test_a_heredoc_body_is_not_run(tmp_path: Path) -> None:
+    script = f'cd "$(dirname "$0")"\ncat > run2.sh <<EOF && uvicorn {APP}\ncd web\nuvicorn other.main:app\nEOF\n'
+    assert [(ref.anchor, ref.spec) for ref in refs_of(tmp_path, {"run.sh": script})] == [("", "svc.main")]
+
+
+def refs_of(root: Path, files: dict[str, str]) -> list[RunRef]:
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    return [ref for ref in run_refs(root, frozenset(files), frozenset()) if ref.evidence]
+
+
+UVICORN = f"uvicorn {APP} --reload --port 8000"
+TASKS = {
+    "poe-string": f'[tool.poe.tasks]\ndev = "{UVICORN}"\n',
+    "poe-cmd": f'[tool.poe.tasks.dev]\ncmd = "{UVICORN}"\nhelp = "Serve"\n',
+    "poe-inline-cmd": f'[tool.poe.tasks]\ndev = {{ cmd = "{UVICORN}" }}\n',
+    "poe-shell": f'[tool.poe.tasks]\ndev.shell = "make assets && {UVICORN}"\n',
+    "poe-shell-bash": f'[tool.poe.tasks.dev]\nshell = "{UVICORN}"\ninterpreter = "bash"\n',
+    "poe-default-shell": f'[tool.poe]\ndefault_task_type = "shell"\n\n[tool.poe.tasks]\ndev = "{UVICORN}"\n',
+    "poe-executor": f'[tool.poe]\nexecutor = "uv"\n\n[tool.poe.tasks]\ndev = "{UVICORN}"\n',
+    "pdm-string": f'[tool.pdm.scripts]\ndev = "{UVICORN}"\n',
+    "pdm-cmd": f'[tool.pdm.scripts]\ndev = {{ cmd = "{UVICORN}" }}\n',
+    "pdm-cmd-argv": f'[tool.pdm.scripts.dev]\ncmd = [\n  "uvicorn",\n  "{APP}",\n  "--reload",\n]\n',
+    "pdm-shell": f'[tool.pdm.scripts]\ndev = {{ shell = "{UVICORN} 2>&1 | tee log" }}\n',
+}
+
+
+@pytest.mark.parametrize("pyproject", TASKS.values(), ids=TASKS.keys())
+def test_a_task_runs_its_command_from_the_pyproject_directory(tmp_path: Path, pyproject: str) -> None:
+    (ref,) = refs_of(tmp_path, {"backend/pyproject.toml": pyproject})
+    assert (ref.anchor, ref.spec, ref.attribute, ref.kind) == ("backend", "svc.main", "app", "command")
+    assert ref.where.startswith("backend/pyproject.toml [tool.")
+    line = next(n for n, text in enumerate(pyproject.splitlines(), 1) if "uvicorn" in text)
+    assert line in ref.lines
+
+
+MOVED = {
+    "poe-cwd": f'[tool.poe.tasks.dev]\ncmd = "{UVICORN}"\ncwd = "src"\n',
+    "poe-env": f'[tool.poe.tasks.dev]\ncmd = "{UVICORN}"\nenv = {{ PYTHONPATH = "src" }}\n',
+    "poe-envfile": f'[tool.poe.tasks.dev]\nshell = "{UVICORN}"\nenvfile = ".env"\n',
+    "poe-global-env": f'[tool.poe.env]\nPYTHONPATH = "src"\n\n[tool.poe.tasks]\ndev = "{UVICORN}"\n',
+    "poe-global-envfile": f'[tool.poe]\nenvfile = ".env"\n\n[tool.poe.tasks]\ndev = "{UVICORN}"\n',
+    "pdm-working-dir": f'[tool.pdm.scripts.dev]\ncmd = "{UVICORN}"\nworking_dir = "src"\n',
+    "pdm-env": f'[tool.pdm.scripts.dev]\ncmd = "{UVICORN}"\nenv = {{ PYTHONPATH = "src" }}\n',
+    "pdm-env-file": f'[tool.pdm.scripts.dev]\nshell = "{UVICORN}"\nenv_file = ".env"\n',
+    "pdm-shared": f'[tool.pdm.scripts]\n_.env_file = ".env"\ndev = "{UVICORN}"\n',
+    "poe-ref-with-cwd": f'[tool.poe.tasks]\ndev = "{UVICORN}"\napi = {{ ref = "dev", cwd = "backend" }}\n',
+    "poe-sequence-with-env": (
+        f'[tool.poe.tasks]\ndev = "{UVICORN}"\nall = {{ sequence = ["dev"], env = {{ PYTHONPATH = "src" }} }}\n'
+    ),
+    "poe-through-a-ref": (
+        f'[tool.poe.tasks]\ndev = "{UVICORN}"\n_serve = {{ ref = "dev --reload" }}\n'
+        'api = { ref = "_serve", cwd = "backend" }\n'
+    ),
+    "pdm-pre-hook-of-a-script-with-env": (
+        f'[tool.pdm.scripts]\npre_start = "{UVICORN}"\nstart = {{ cmd = "echo up", env = {{ PYTHONPATH = "src" }} }}\n'
+    ),
+    "pdm-composite-with-working-dir": (
+        f'[tool.pdm.scripts]\ndev = "{UVICORN}"\nall = {{ composite = ["dev --reload"], working_dir = "src" }}\n'
+    ),
+}
+
+
+@pytest.mark.parametrize("pyproject", MOVED.values(), ids=MOVED.keys())
+def test_a_task_that_sets_its_directory_or_environment_runs_from_where_init_cannot_tell(
+    tmp_path: Path, pyproject: str
+) -> None:
+    (ref,) = refs_of(tmp_path, {"backend/pyproject.toml": pyproject})
+    assert (ref.anchor, ref.spec) == (None, "svc.main")
+
+
+def test_a_task_another_poe_config_includes_runs_from_where_init_cannot_tell(tmp_path: Path) -> None:
+    files = {
+        "pyproject.toml": '[tool.poe]\ninclude = "backend/pyproject.toml"\n',
+        "backend/pyproject.toml": f'[tool.poe.tasks]\ndev = "{UVICORN}"\n',
+    }
+    assert [ref.anchor for ref in refs_of(tmp_path, files)] == [None]
+
+
+def test_a_poe_include_whose_cwd_is_the_tasks_own_directory_keeps_it(tmp_path: Path) -> None:
+    files = {
+        "pyproject.toml": '[tool.poe]\ninclude = [{ path = "backend/pyproject.toml", cwd = "backend" }]\n',
+        "backend/pyproject.toml": f'[tool.poe.tasks]\ndev = "{UVICORN}"\n',
+    }
+    assert [ref.anchor for ref in refs_of(tmp_path, files)] == ["backend"]
+
+
+HATCH = {
+    "string": (f'[tool.hatch.envs.default.scripts]\ndev = "{UVICORN}"\n', None),
+    "list": (f'[tool.hatch.envs.dev.scripts]\nserve = [\n  "make assets",\n  "{UVICORN}",\n]\n', None),
+    "cd-root": (f'[tool.hatch.envs.default.scripts]\ndev = "cd {{root}} && {UVICORN}"\n', "backend"),
+    "cd-under-root": (f"[tool.hatch.envs.dev.scripts]\nserve = [\"cd '{{root}}/api' && {UVICORN}\"]\n", "backend/api"),
+    "ignored-exit": (f'[tool.hatch.envs.dev.extra-scripts]\nserve = ["- cd {{root}} && {UVICORN}"]\n', "backend"),
+    "cd-absolute": (f'[tool.hatch.envs.default.scripts]\ndev = "cd /srv && {UVICORN}"\n', None),
+    "env-vars": (
+        f'[tool.hatch.envs.dev.env-vars]\nPYTHONPATH = "src"\n\n[tool.hatch.envs.dev.scripts]\n'
+        f'serve = "cd {{root}} && {UVICORN}"\n',
+        None,
+    ),
+    "env-vars-of-the-template": (
+        f'[tool.hatch.envs.default.env-vars]\nPYTHONPATH = "src"\n\n[tool.hatch.envs.dev.scripts]\n'
+        f'serve = "cd {{root}} && {UVICORN}"\n',
+        None,
+    ),
+    "env-vars-of-an-env-inheriting-it": (
+        f'[tool.hatch.envs.default.scripts]\nserve = "cd {{root}} && {UVICORN}"\n\n'
+        '[tool.hatch.envs.prod]\nenv-vars = { PYTHONPATH = "src" }\n',
+        None,
+    ),
+    "overrides": (
+        f'[tool.hatch.envs.dev]\noverrides = {{ env.CI.env-vars = "PYTHONPATH=src" }}\n\n'
+        f'[tool.hatch.envs.dev.scripts]\nserve = "cd {{root}} && {UVICORN}"\n',
+        None,
+    ),
+    "detached-from-the-default-env-vars": (
+        f'[tool.hatch.envs.default.env-vars]\nPYTHONPATH = "src"\n\n[tool.hatch.envs.dev]\ndetached = true\n\n'
+        f'[tool.hatch.envs.dev.scripts]\nserve = "cd {{root}} && {UVICORN}"\n',
+        "backend",
+    ),
+}
+
+
+@pytest.mark.parametrize(("pyproject", "anchor"), HATCH.values(), ids=HATCH.keys())
+def test_a_hatch_script_runs_from_where_hatch_is_called_unless_it_moves_to_the_root(
+    tmp_path: Path, pyproject: str, anchor: str | None
+) -> None:
+    (ref,) = refs_of(tmp_path, {"backend/pyproject.toml": pyproject})
+    assert (ref.anchor, ref.spec) == (anchor, "svc.main")
+
+
+def test_a_hatch_toml_beside_the_pyproject_may_set_the_environment(tmp_path: Path) -> None:
+    files = {
+        "backend/pyproject.toml": f'[tool.hatch.envs.default.scripts]\ndev = "cd {{root}} && {UVICORN}"\n',
+        "backend/hatch.toml": "[envs.default]\n",
+    }
+    assert [ref.anchor for ref in refs_of(tmp_path, files)] == [None]
+
+
+SKIPPED = {
+    "poe-script": '[tool.poe.tasks]\ndev.script = "svc.main:serve"\n',
+    "poe-sequence": f'[tool.poe.tasks]\ndev = ["build", "serve"]\nserve.sequence = [{{ cmd = "{UVICORN}" }}]\n',
+    "poe-ref": f'[tool.poe.tasks]\ndev.ref = "serve --port 9000"\n_x = {{ expr = "\'{UVICORN}\'" }}\n',
+    "poe-python-shell": f'[tool.poe.tasks.dev]\nshell = "import os; os.system(\'{UVICORN}\')"\ninterpreter = "python"\n',
+    "poe-default-script": f'[tool.poe]\ndefault_task_type = "script"\n\n[tool.poe.tasks]\ndev = "{APP}"\n',
+    "pdm-call": '[tool.pdm.scripts]\ndev = { call = "svc.main:serve" }\n',
+    "pdm-composite": f'[tool.pdm.scripts]\ndev = {{ composite = ["{UVICORN}"] }}\n',
+    "poe-cmd-with-and": f'[tool.poe.tasks]\ndev = "make assets && {UVICORN}"\n',
+    "poe-cmd-with-semicolon": f'[tool.poe.tasks.dev]\ncmd = "cd src; {UVICORN}"\n',
+    "pdm-string-with-cd": f'[tool.pdm.scripts]\ndev = "cd src && {UVICORN}"\n',
+    "pdm-cmd-with-pipe": f'[tool.pdm.scripts]\ndev = {{ cmd = "{UVICORN} | tee log" }}\n',
+}
+
+
+@pytest.mark.parametrize("pyproject", SKIPPED.values(), ids=SKIPPED.keys())
+def test_a_task_that_runs_no_command_line_is_no_evidence(tmp_path: Path, pyproject: str) -> None:
+    assert refs_of(tmp_path, {"backend/pyproject.toml": pyproject}) == []
+
+
+PROJECT = '[build-system]\nrequires = ["uv_build"]\nbuild-backend = "uv_build"\n\n[project]\nname = "svc"\nversion = "0.1.0"\n'
+SRC_PROJECT = {"backend/pyproject.toml": PROJECT, "backend/src/svc/__init__.py": "", "backend/src/svc/main.py": ""}
+
+
+@pytest.mark.parametrize(
+    ("command", "installed", "anchor", "why"),
+    [
+        (f"cd backend && uv run uvicorn {APP}", "backend/src", "backend", None),
+        (f"cd backend && uv run --frozen --extra api python -m uvicorn {APP}", "backend/src", "backend", None),
+        (f"cd backend && pdm run uvicorn {APP}", "backend/src", "backend", None),
+        (f"cd backend && hatch run uvicorn {APP}", "backend/src", None, None),
+        (f"cd backend && uv run uvicorn --app-dir src {APP}", None, "backend/src", "--app-dir sets its import path"),
+        (f"cd backend && uv run gunicorn --pythonpath lib {APP}", None, "backend", "--pythonpath sets its import"),
+        (f"cd backend && PYTHONPATH=lib uv run uvicorn {APP}", None, None, "it sets PYTHONPATH"),
+        (f"cd backend && uv run --no-project uvicorn {APP}", None, "backend", "uv run --no-project may run another"),
+        (f"cd backend && uv run /usr/bin/uvicorn {APP}", None, "backend", None),
+        (f"cd backend && poetry run uvicorn {APP}", None, "backend", None),
+        (f"cd backend && uvicorn {APP}", None, "backend", None),
+        (f"uv run uvicorn {APP}", None, "", "has no pyproject.toml"),
+    ],
+    ids=[
+        "uv-run",
+        "uv-run-allowed-options",
+        "pdm-run",
+        "hatch-run",
+        "app-dir",
+        "gunicorn-pythonpath",
+        "pythonpath",
+        "uv-run-no-project",
+        "server-by-path",
+        "poetry-run",
+        "no-runner",
+        "not-a-project",
+    ],
+)
+def test_a_runner_from_a_project_directory_gives_its_installed_root(
+    tmp_path: Path, command: str, installed: str | None, anchor: str | None, why: str | None
+) -> None:
+    (ref,) = refs_of(tmp_path, {**SRC_PROJECT, "Makefile": f"api:\n\t{command}\n"})
+    assert (ref.installed, ref.anchor) == (installed, anchor)
+    assert (ref.not_installed is None) == (why is None) and (why is None or why in (ref.not_installed or ""))
+
+
+@pytest.mark.parametrize(
+    ("run", "installed"),
+    [
+        ("RUN uv sync --locked --no-editable", "backend/src"),
+        ("ENV UV_NO_EDITABLE=1\nRUN uv sync --locked", "backend/src"),
+        ("RUN uv sync --locked --no-editable && rm -rf /root/.cache", "backend/src"),
+        ("RUN cd /app && uv sync --locked --no-editable", None),
+        ("RUN uv sync --locked --no-editable --no-install-package svc", None),
+        ("ENV UV_NO_INSTALL_PROJECT=1\nRUN uv sync --locked --no-editable", None),
+        ("ARG UV_PROJECT_ENVIRONMENT\nRUN uv sync --locked --no-editable", None),
+        ("RUN uv sync --locked --no-editable\nRUN uv sync --locked", None),
+        ("RUN uv sync --locked --no-editable\nRUN poetry install", None),
+    ],
+    ids=[
+        "uv-sync",
+        "no-editable-by-env",
+        "and-cleanup",
+        "cd",
+        "unknown-option",
+        "unknown-uv-setting",
+        "build-argument",
+        "editable-last",
+        "poetry-install",
+    ],
+)
+def test_a_venv_image_reads_what_its_builder_installs(tmp_path: Path, run: str, installed: str | None) -> None:
+    dockerfile = (
+        f"FROM python AS builder\nWORKDIR /app\nCOPY backend/ .\n{run}\n\n"
+        "FROM python\nWORKDIR /app\nCOPY --from=0 /app/.venv /app/.venv\nENV PATH=/app/.venv/bin:$PATH\n"
+        f'CMD ["uvicorn", "{APP}"]\n'
+    )
+    (ref,) = refs_of(tmp_path, {**SRC_PROJECT, "Dockerfile": dockerfile})
+    assert (ref.anchor, ref.installed) == (None, installed)
+    assert (ref.not_installed is None) == (installed is not None)

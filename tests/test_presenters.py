@@ -1015,6 +1015,48 @@ def test_dependency_targets_show_the_binding_a_capture_filled_and_the_dist_of_a_
     assert "  Bound to: fastapi_users.current_user(active=True)" in bound
 
 
+def test_a_fastapi_security_leaf_shows_its_module_direct_or_its_binding_bound() -> None:
+    """No capture: a direct instance is a ``library`` target located by its module, a bound one by its binding."""
+    bearer = "fastapi.security.http:HTTPBearer()"
+    scheme = "service_backend.auth:scheme"
+    bound = dep(scheme, kind="external", file="backend/service_backend/auth.py", line=4, bound_to="HTTPBearer()")
+    bound["runtime_id"] = bearer
+    data = di_result(
+        [dep(bearer, kind="library", file=None, line=None), bound],
+        [
+            di_route(
+                "me",
+                "/me",
+                deps=[use(bearer, "HTTPBearer()", "direct", param="a"), use(scheme, "scheme", "direct", param="b")],
+                all_deps=[bearer, scheme],
+            )
+        ],
+    )
+    listing = presenters.di_deps(queries.di_deps(data, handler=None, path=None, method=None, match="exact", limit=None))
+    assert "  HTTPBearer (library)  [installed fastapi.security.http]" in listing.text
+    assert "  scheme (external)  [backend/service_backend/auth.py:4]" in listing.text
+    assert "unresolved" not in listing.text
+
+    direct = presenters.di_reverse(queries.di_reverse(data, "HTTPBearer", limit=None))
+    assert direct.text.startswith(f"HTTPBearer  [installed fastapi.security.http]  {bearer}\n  Kind: library\n")
+    (group,) = direct.payload["groups"]
+    assert {k: group["dependency"][k] for k in ("id", "kind", "module", "file", "line", "sub_deps")} == {
+        "id": bearer,
+        "kind": "library",
+        "module": "fastapi.security.http",
+        "file": None,
+        "line": None,
+        "sub_deps": [],
+    }
+    assert "library" not in group["dependency"]
+
+    via_binding = presenters.di_reverse(queries.di_reverse(data, "scheme", limit=None))
+    assert via_binding.text.startswith(f"scheme  [backend/service_backend/auth.py:4]  {scheme}\n  Kind: external\n")
+    assert "  Bound to: HTTPBearer()" in via_binding.text
+    (group,) = via_binding.payload["groups"]
+    assert (group["dependency"]["runtime_id"], group["dependency"]["bound_to"]) == (bearer, "HTTPBearer()")
+
+
 def test_status_text_names_the_library_capture_its_applied_counts_and_why_it_is_stale() -> None:
     block = {
         "file": ".stack-intel/library-capture.json",

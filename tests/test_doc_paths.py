@@ -895,3 +895,119 @@ def test_a_block_titled_with_a_file_reads_the_deleted_paths_history(
     report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
     commands = [(ref.text, ref.status) for ref in report.docs["docs/a.md"].references if ref.kind == "command"]
     assert commands == [("npm run setp", status)]
+
+
+# ── Alternatives joined with | ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("markdown", "text"),
+    [
+        ("Ruff checks `backend/**/*.py|pyi` files.\n", "backend/**/*.py|pyi"),
+        ("Edit `backend/app.py|pyi`.\n", "backend/app.py|pyi"),
+        ("| Files | Tool |\n|---|---|\n| `backend/**/*.py\\|pyi` | ruff |\n", "backend/**/*.py|pyi"),
+        # Outside a table the backslash stays in the span, which still reads as the table's escape.
+        ("Ruff checks `backend/**/*.py\\|pyi` files.\n", "backend/**/*.py\\|pyi"),
+    ],
+)
+def test_a_path_with_alternatives_joined_by_a_bar_is_not_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str, text: str
+) -> None:
+    assert path_status(tmp_path, monkeypatch, markdown, {"backend/app.py": ""}) == {text: "not_checked"}
+
+
+@pytest.mark.parametrize(
+    ("markdown", "status"),
+    [
+        ("Ruff checks `backend/**/*.pyi` files.\n", {"backend/**/*.pyi": "missing"}),
+        ("Edit `backend/{app,gone}.py`.\n", {"backend/{app,gone}.py": "missing"}),
+        ("Ruff checks `backend/**/*.{py,pyi}` files.\n", {"backend/**/*.{py,pyi}": "ok"}),
+    ],
+)
+def test_a_path_without_a_bar_keeps_its_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str, status: dict[str, str]
+) -> None:
+    assert path_status(tmp_path, monkeypatch, markdown, {"backend/app.py": ""}) == status
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "Ruff `checks backend/**/*.py|pyi files`.\n",
+        "Run `cat backend/app/*.py|pyi` on them.\n",
+        "```yaml\nfiles: backend/**/*.py|pyi\n```\n",
+        "```sh\ncat backend/app/gone.py|grep x\n```\n",
+        "Run `cat backend/app/gone.py|grep x`.\n",
+        "```sh\n./scripts/gone.sh|tee out.log\n```\n",
+        "```sh\nbackend/gone.sh||true\n```\n",
+        "```sh\ncat backend/app/a.py|grep x\n```\n",
+        "```sh\n# filter: keep|backend/app/gone.py\n```\n",
+        '```sh\ncase "$f" in backend/app/a.py|backend/app/gone.py) echo hit ;; esac\n```\n',
+    ],
+)
+def test_a_bar_in_a_path_token_is_not_checked_in_any_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str
+) -> None:
+    found = path_status(tmp_path, monkeypatch, markdown, {"backend/app/a.py": "", "scripts/build.sh": ""})
+    assert set(found.values()) <= {"not_checked"}
+
+
+def test_a_pipe_with_spaces_keeps_the_path_before_it_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    markdown = "```sh\ncat backend/app/gone.py | grep x\n```\n"
+    assert path_status(tmp_path, monkeypatch, markdown, {"backend/app/a.py": ""}) == {"backend/app/gone.py": "missing"}
+
+
+# ── Files a command writes ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("line", "status"),
+    [
+        ("npm run lint | tee backend/app/out.log", {"backend/app/out.log": "skipped"}),
+        ("npm run lint | tee -a backend/app/out.log", {"backend/app/out.log": "skipped"}),
+        ("npm run lint > backend/app/out.log", {"backend/app/out.log": "skipped"}),
+        ("cat backend/app/gone.py | tee x", {"backend/app/gone.py": "missing"}),
+        (
+            "cat backend/app/gone.py > backend/app/out.log",
+            {"backend/app/gone.py": "missing", "backend/app/out.log": "skipped"},
+        ),
+        ("npm run lint >| backend/app/out.log", {"backend/app/out.log": "skipped"}),
+        ("npm run lint >backend/app/out.log | tee backend/app/b.log", {"backend/app/b.log": "skipped"}),
+        (
+            "cat backend/app/a.py | tee backend/app/out.log",
+            {"backend/app/a.py": "ok", "backend/app/out.log": "skipped"},
+        ),
+    ],
+)
+def test_a_file_the_command_writes_is_not_claimed_to_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str, status: dict[str, str]
+) -> None:
+    files = {"backend/app/a.py": "", "package.json": '{"scripts": {"lint": "true"}}\n'}
+    assert path_status(tmp_path, monkeypatch, f"```sh\n{line}\n```\n", files) == status
+
+
+@pytest.mark.parametrize(
+    ("markdown", "status"),
+    [
+        (
+            "Rename `backend/app/old.py > backend/app/new.py`.\n",
+            {"backend/app/old.py": "missing", "backend/app/new.py": "missing"},
+        ),
+        ("Run `npm run lint | tee backend/app/out.log`.\n", {"backend/app/out.log": "skipped"}),
+    ],
+)
+def test_a_span_writes_a_file_only_when_it_runs_a_known_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str, status: dict[str, str]
+) -> None:
+    files = {"backend/app/a.py": "", "package.json": '{"scripts": {"lint": "true"}}\n'}
+    assert path_status(tmp_path, monkeypatch, markdown, files) == status
+
+
+def test_a_path_read_and_written_on_one_line_is_checked_where_it_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = "```sh\ncat backend/app/gone.py | tee backend/app/gone.py\n```\n"
+    root = checkout(tmp_path, monkeypatch, {"backend/app/a.py": "", "docs/a.md": markdown})
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    found = [(ref.text, ref.status) for ref in report.docs["docs/a.md"].references if ref.kind == "path"]
+    assert sorted(found) == [("backend/app/gone.py", "missing"), ("backend/app/gone.py", "skipped")]

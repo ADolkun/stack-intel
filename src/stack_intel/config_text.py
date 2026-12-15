@@ -8,7 +8,7 @@ and nothing else.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 
 from stack_intel.config import (
     CAPTURE_FILE,
@@ -20,6 +20,7 @@ from stack_intel.config import (
     DocsConfig,
     FrontendConfig,
     PagesConfig,
+    RegistryConfig,
     SymbolsConfig,
 )
 
@@ -27,7 +28,7 @@ _SHORT_ESCAPES = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\t": "\\t", "\n": "\\n
 
 # The keys of each client kind in the order they are written, and the parser's value for each absent one.
 _CLIENT_KEYS: dict[str, tuple[str, ...]] = {
-    "call": ("module", "export", "url_arg", "init_arg", "default_method"),
+    "call": ("module", "export", "url_arg", "init_arg", "default_method", "base_path"),
     "options": ("module", "export", "options_arg", "url_property", "default_method"),
     "instance": ("module", "package", "export", "base_path"),
     "global": ("name", "url_arg", "init_arg", "same_origin_only", "default_method"),
@@ -181,6 +182,18 @@ def _agents(agents: AgentsConfig) -> Iterator[str]:
         yield _line("heading", instruction_map.heading)
 
 
+def _registry(registry: RegistryConfig) -> Iterator[str]:
+    yield "[[registries]]"
+    yield _line("name", registry.name)
+    yield _line(registry.kind, registry.target)
+    yield _line("key", registry.key)
+
+
+def render_clients(clients: Sequence[ClientSpec]) -> str:
+    """The ``[[frontend.clients]]`` entries alone, as they go under a ``[frontend]``."""
+    return "\n".join("\n".join(_client(client)) + "\n" for client in clients)
+
+
 def render(config: Config) -> str:
     """The config as TOML: each table in the order the docs list them, a blank line between tables.
     A config with no table is the empty string."""
@@ -195,4 +208,5 @@ def render(config: Config) -> str:
         tables.append(_docs(config.docs))
     if config.agents is not None:
         tables.append(_agents(config.agents))
+    tables.extend(_registry(registry) for registry in config.registries)
     return "\n".join("\n".join(lines) + "\n" for lines in tables)

@@ -2,7 +2,7 @@
 
 The analyzed repository carries `.stack-intel/config.toml`, which [`init`](getting-started.md#1-run-init) writes from what it proves about the repository. `init` keeps an existing config as it is but for `[agents]`: it adds that table when there is none, and moves the `launcher` of one it wrote on an upgrade. This page is the reference for every key, to fill in what `init` left out or to write the file by hand. Every path in it is relative to the repository root, uses forward slashes and has no `..`. Unknown keys, unknown `kind`s and missing required keys are errors that name the key and the file. The file is read again on every call and is part of every cache's fingerprint, so a config edit needs no restart.
 
-`[backend]`, `[frontend]`, `[docs]` and `[agents]` are each optional, but the config must have at least one of them (`[symbols]` alone does nothing): otherwise `config-check` fails with `the config configures nothing: add at least one of [backend], [frontend], [docs] or [agents]`. The full example:
+`[backend]`, `[frontend]`, `[docs]`, `[agents]` and `[[registries]]` are each optional, but the config must have at least one of them (`[symbols]` alone does nothing): otherwise `config-check` fails with `the config configures nothing: add at least one of [backend], [frontend], [docs], [agents] or [[registries]]`. The full example:
 
 ```toml
 [backend]
@@ -70,6 +70,16 @@ reason = "Served by another service."
 skill_dirs = ["skills"]
 strict = true
 instruction_map = { file = "AGENTS.md", heading = "Scoped instruction map" }
+
+[[registries]]
+name = "plugin"                        # letters, digits, '-', '_' and '.'; unique
+constructor = "PluginSpec"             # the values of name= passed to PluginSpec(...)
+key = "name"
+
+[[registries]]
+name = "exporter"
+protocol = "Exporter"                  # the format of each class implementing the Protocol Exporter
+key = "format"
 ```
 
 ## Partial configs
@@ -218,16 +228,18 @@ Optional ([Partial configs](#partial-configs)); without it there is no route mat
 
 ## `[[frontend.clients]]`
 
-A call is a frontend API call when its callee resolves, through the TypeScript checker, to a configured client. `kind` is required and decides the other keys; a key that does not belong to the kind is an error.
+A call is a frontend API call when its callee resolves, through the TypeScript checker, to a configured client. `kind` is required and decides the other keys; a key that does not belong to the kind is an error. `module` is a path from the repository root, not from `frontend.root`: `frontend/src/lib/api.ts`, not `src/lib/api.ts`.
 
 | `kind` | Keys | Recognizes |
 | --- | --- | --- |
-| `call` | `module`, `export`, `url_arg` (0), `init_arg` (1), `default_method` (`GET`) | A function exported from `module`: `export(url, init)`. The method is the init object's `method` property, else `default_method`. |
+| `call` | `module`, `export`, `url_arg` (0), `init_arg` (1), `default_method` (`GET`), `base_path` | A function exported from `module`: `export(url, init)`. The method is the init object's `method` property, else `default_method`. `base_path` (starting with `/`) is prepended to every URL, for a wrapper that puts a path in front of the URL it is given (``fetch(`/api${path}`)``). |
 | `options` | `module`, `export`, `options_arg` (0), `url_property` (`url`), `default_method` | A function taking one options object that carries the URL: `export({ url: … })`. |
 | `instance` | `module` + `export`, **or** `package` (+ optional `export`, default `"default"`); `base_path` | A client instance: `<export>.get/post/put/patch/delete/head/options(url, …)` with the method taken from the member name, and `<export>.request({ url, method })` and `<export>({ url, method })`. `base_path` (starting with `/`) is prepended to every URL. `module` and `package` are exclusive: `module` names a file in the repository that exports the instance, `package` an npm package whose export is the instance (a bare `import axios from "axios"`). |
 | `global` | `name`, `url_arg` (0), `init_arg` (1), `same_origin_only` (false), `default_method` | A global function such as `fetch(url, init)`. With `same_origin_only`, an absolute URL is another service: it yields no call and no diagnostic. A local function or import that shadows the name is not the global. |
 
-`default_method` is one of `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`. Aliases are followed: renamed, default and namespace imports and re-exports for every kind, and for function clients also `await import()`, `require()`, destructuring and `const f = client`. A missing client module, or a module that no longer declares the export, is a `frontend_client_module_missing` diagnostic; the other clients are still analyzed. A reference to a client that is not a readable call is an `unparsed_frontend_callsite` diagnostic.
+`default_method` is one of `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`. Aliases are followed: renamed, default and namespace imports and re-exports for every kind, and for function clients also `await import()`, `require()`, destructuring and `const f = client`. A missing client module, or a module that no longer declares the export, is a `frontend_client_module_missing` diagnostic (naming the repository-relative path when `module` names a file under `frontend.root`); the other clients are still analyzed. A reference to a client that is not a readable call is an `unparsed_frontend_callsite` diagnostic.
+
+A client call inside a configured client's own declaration whose URL is that client's URL parameter alone, or, for a `call` client, that parameter after its `base_path` (the `fetch(url, init)` inside a configured `apiFetch(url, init)`), and that passes no init or the client's own init unchanged, is the enclosing client's own request: it is not a call, since its URLs are read where the enclosing client is called. The URL parameter is `url_arg` of a `call` client, the `url_property` of an `options` client's object, and the first parameter of each request member (`get`, `post`, …) of an `instance` written as an object. A URL parameter the client reassigns, or a destructured URL with a default, is not the client's URL. Every other client call inside it, such as a token refresh, a fallback to another path or a `HEAD` preflight to the same URL, is a call like any other.
 
 URL builders are found in the modules of the configured clients: exported functions whose every return is a path. A builder call outside a client call is a consumer of its path; inside a client URL it contributes to the URL.
 
@@ -239,7 +251,7 @@ URL builders are found in the modules of the configured clients: exported functi
 | `modules` | Required for `react-router`, rejected otherwise: the files whose `<Route path="…">` elements define the pages. |
 | `public_dir` | Every file under it is served at its path below it, and counts as a page. |
 
-`next-app` reads pages and route handlers from the `app/` tree under `frontend.root` (`page.*` and `route.*` files with a `.ts`, `.tsx`, `.js` or `.jsx` suffix; `(group)` and `@slot` directories do not appear in the URL, a `_private` directory is not routable; `[id]` is a parameter, `[...rest]` and `[[...rest]]` catch the rest). `react-router` reads the string-literal `path` of every `<Route>` in `modules` through the TypeScript helper (so it needs Node.js or Bun, and TypeScript), joins nested paths onto the nearest enclosing route's, and understands `:id`, optional `:id?` (the page with and without it) and a trailing `*`. See [React Router limits](analysis.md#react-router-limits).
+`next-app` reads pages and route handlers from the `app/` tree under `frontend.root`, or from `src/app/` when there is no `app/`, as Next.js does (with both, Next.js reads `app/` alone). The docs check counts a directory when git tracks a file in it; an `app` that is a symlink or a submodule, checked out or not, leaves the pages unread (`next_app_unread`), so a path only a page could match is `not_checked`. `init` decides from the files git sees, tracked or not, and notes when an `app/` hides pages under `src/app/` (`page.*` and `route.*` files with a `.ts`, `.tsx`, `.js` or `.jsx` suffix; `(group)` and `@slot` directories do not appear in the URL, a `_private` directory is not routable; `[id]` is a parameter, `[...rest]` and `[[...rest]]` catch the rest). `react-router` reads the string-literal `path` of every `<Route>` in `modules` through the TypeScript helper (so it needs Node.js or Bun, and TypeScript), joins nested paths onto the nearest enclosing route's, and understands `:id`, optional `:id?` (the page with and without it) and a trailing `*`. See [React Router limits](analysis.md#react-router-limits).
 
 ## `[symbols]`
 
@@ -252,7 +264,7 @@ URL builders are found in the modules of the configured clients: exported functi
 | `scope` | Required and non-empty, unless the table holds only `rules` and `ignore` entries (no `route_prefixes`, no `reachability`): then it is omitted and only the agent files are checked. Globs of the Markdown files to check, if git sees them. The [agent instruction files](docs-check.md#references-in-agent-files) are checked as well, whatever `scope` says. |
 | `route_prefixes` | Prefixes a mention may add or omit: with `["/api"]`, a doc may write `GET /items` for the route `/api/items`, or `GET /api/items` for an unprefixed one. Each starts with `/` and does not end with one. |
 | `reachability` | Optional table `root`, `include`, `exclude`. Docs matching `include` (and not `exclude`) must be reachable from `root` through links, else they are `orphaned doc` findings. Without the table there is no orphan check. |
-| `rules` | `[[docs.rules]]`: `paths` (globs), `checks` (a non-empty subset of `links`, `paths`, `routes`, `symbols`, `commands`; `scripts` was renamed `commands` in 0.3) and a required `reason`. A doc gets every check unless the first rule whose `paths` match it names fewer. A doc none matches that is a changelog (a file named exactly `CHANGELOG`, `CHANGES`, `RELEASES` or `RELEASE-NOTES` in any letter case, `HISTORY` or `NEWS` in capitals, with an optional version suffix, or under `release-notes/`; never an agent or instruction file) gets `links` only; a rule of your own that matches it replaces that default. A rule of your own applies to an agent instruction file too: `paths = ["vendor/**"]`, `checks = ["links"]` opts a vendored or nested `AGENTS.md` out of the other checks. [Generated regions](docs-check.md#generated-regions) are not a check: a region's markers opt its doc in, whatever `checks` says. |
+| `rules` | `[[docs.rules]]`: `paths` (globs), `checks` (a subset of `links`, `paths`, `routes`, `symbols`, `commands`; `scripts` was renamed `commands` in 0.3) and a required, non-empty `reason`. A doc gets every check unless the first rule whose `paths` match it names fewer. `checks = []` turns every check off for verbatim archives, generated docs and vendored material: such a doc is not an orphan either, while links into it still resolve and its own links still make other docs reachable ([per-directory rules](docs-check.md)). A doc none matches that is a changelog (a file named exactly `CHANGELOG`, `CHANGES`, `RELEASES` or `RELEASE-NOTES` in any letter case, `HISTORY` or `NEWS` in capitals, with an optional version suffix, or under `release-notes/`; never an agent or instruction file) gets `links` only; a rule of your own that matches it replaces that default. A rule of your own applies to an agent instruction file too: `paths = ["vendor/**"]`, `checks = ["links"]` opts a vendored or nested `AGENTS.md` out of the other checks. [Generated regions](docs-check.md#generated-regions) are not a check: a region's markers opt its doc in, whatever `checks` says. |
 | `ignore` | `[[docs.ignore]]`: `file`, `kind` (`link`, `path`, `route`, `symbol`, `command` or `file_claim`; `script` was renamed `command` in 0.3), `text` and a required `reason`. Suppresses the failing references of that kind in that file whose text, as written, equals `text`. A `file_claim`'s text is the doc's own slice from the first span's opening backtick to the last span's closing one, so copy it from the doc line (`` `Settings` is defined in `./app/config.py` ``); whitespace runs count as one space, in the doc and in the entry. An entry that suppresses nothing is itself a finding. |
 
 ## `[agents]`
@@ -268,3 +280,18 @@ Optional. The agent instruction files at their conventional locations are checke
 | `instruction_map` | `file` and `heading`: a section whose ``- `label`: `glob`, …`` lines must equal the `.claude/rules` files' stems and their `paths` exactly. |
 
 `rules_dir` and `skills_dir` were removed in 0.3; `config-check` says what replaces them.
+
+## `[[registries]]`
+
+A registry is a set of named entries the code builds by convention rather than through a framework: each call to a constructor that passes a key (`PluginSpec(name="search", …)`), or each class that implements a Protocol and holds a key value (`format = "csv"`). Each `[[registries]]` entry names one; Python files anywhere in the repository are its scope, with or without `[backend]`.
+
+| Key | Meaning |
+| --- | --- |
+| `name` | Required. The registry's name: letters, digits, `-`, `_` and `.`, unique among the entries regardless of letter case. |
+| `constructor` | The class whose calls are the entries; the key is an argument of the call, by keyword or by position. |
+| `protocol` | The Protocol whose implementers are the entries; the key is a member of each class. |
+| `key` | Required. The argument or member that holds an entry's key; a Python identifier that is not a keyword, in NFKC form (as Python reads identifiers). |
+
+Exactly one of `constructor` and `protocol` is set. Either is a class name, the class's qualname matched anywhere in the repository (`PluginSpec`, or `Outer.Inner` for a nested class), or `module:Qualname` (`pkg.plugins:PluginSpec`), which names the module too, for a name that two classes share. A dotted name without `:` is a qualname, never a module path: to name the module, write `module:Qualname`. No segment may be a Python keyword. `config-check` reports a missing `name` or `key`, both or neither of `constructor` and `protocol`, a `name` already used (in any letter case), a `key` that is not an identifier or not in NFKC form, a target of any other form and an unknown key, each naming the key and the entry (`[[registries]] #2`). An edit to the entries alone keeps the symbol index that `symbol_resolve` and the docs check read.
+
+`config-check` also checks what each entry means against the repository's Python classes, and exits 1 with one line per entry that fails, `<config>: [[registries]] #1 "plugin": constructor "PluginSpec" names 2 classes (a.py:3, b.py:9); write module:Qualname`: a target that names no class or several, a `protocol` that is not a Protocol, a `key` that is not a member of the Protocol (the line lists the members), and a `key` the constructor does not take. A constructor takes the parameters of the nearest `__init__` in its lineage (any key, with `**kwargs`, and a positional-only one), or the fields of a dataclass or NamedTuple, the annotated class attributes of its lineage, less each `field(init=False)`. When those come from somewhere it cannot read, such as a base outside the repository with no `__init__` in the repository or in a dataclass's lineage, a class keyword or a class decorator other than `dataclass`, the key is accepted and `config-check` prints a line, `<config>: [[registries]] #1 "plugin": not checked: PluginSpec's parameters come from pydantic.BaseModel`. The `registry_lookup` tool, which lists the keys each registry's entries hold, arrives with a later release; until then the entries have no effect beyond `config-check`.

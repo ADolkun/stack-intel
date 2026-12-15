@@ -2116,7 +2116,7 @@ def test_a_config_edit_reaches_the_frontend_and_the_symbol_layout(repo: Path, fa
     rt.get_routes()
     rt.resolve_symbol("X", side="backend", kind=None, file_hint=None)
     assert fakes.scan_files == ["web/lib/api.ts"]
-    assert [c.require_frontend().root for c in fakes.symbol_configs] == ["frontend", "web"], "a new layout, a new index"
+    assert [layout.frontend_root for layout in fakes.symbol_layouts] == ["frontend", "web"], "a new layout, a new index"
     assert fakes.calls["make_facts_cache"] == 1, "the facts cache does not depend on the config"
 
 
