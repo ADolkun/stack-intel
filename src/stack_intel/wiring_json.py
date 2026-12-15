@@ -10,7 +10,7 @@ The files are edited as text (``json_splice``), so nothing around the addition c
 JSON is left as it is and the entry to add is printed. An entry is ``init``'s own when it holds ``init``'s
 launcher (the subagent hook: when it prints the card); any other entry that runs stack-intel is the
 repository's, kept as it is and reported. On a later run ``init``'s own entries are brought up to date: every
-launcher moves to the running release, whatever shape the entry has, and an entry equal to a template an
+launcher moves to the current spelling, whatever shape the entry has, and an entry equal to a template an
 earlier release wrote (compared as parsed data, launchers aside, so reformatting does not count as an edit) is
 replaced by the current one. An entry that matches none was edited by someone and keeps its shape. Nothing is
 added to a piece that is already there (a hook someone deleted stays deleted) unless the run sets it up.
@@ -35,9 +35,9 @@ APPROVE = (
     "Claude Code: approve the stack-intel MCP server when it asks (until then `claude mcp list` shows it pending)."
 )
 CARD_COMMAND = f'cat "$CLAUDE_PROJECT_DIR/{CARD_SUBAGENT}" 2>/dev/null; exit 0'
-# Every launcher in an entry is moved to this one before entries are compared, so the release an entry was
-# written with, and its ``-p``, do not make it differ from a template.
-_REFERENCE = Launcher("0")
+# Every launcher in an entry is moved to this one before entries are compared, so its ``-p``, and the release
+# an earlier one named, do not make it differ from a template.
+_REFERENCE = Launcher()
 _ADDED = "stack-intel server"
 # The command named in a server's command line; not a path such as ``.stack-intel/requirements.txt``.
 _HOOK_RUN = re.compile(r"(?<![\w-])hook[ \t]+(?:session-start|post-edit|stop|route-context)(?![\w-])")

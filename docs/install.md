@@ -88,7 +88,7 @@ For a yanked pin, the fix is a patch release with a fresh set: run `uvx stack-in
       "command": "sh",
       "args": [
         "-c",
-        "uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || uvx -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 && exec uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' mcp; echo 'stack-intel: the locked release cannot start; serving the unlocked one. Run uvx stack-intel@latest init.' >&2; exec uvx -p 3.14 stack-intel@0.3.0 mcp"
+        "uvx --offline -p 3.14 'stack-intel[locked]' --version >/dev/null 2>&1 || uvx -p 3.14 'stack-intel[locked]@latest' --version >/dev/null 2>&1 && { (uvx -p 3.14 'stack-intel[locked]@latest' --version </dev/null >/dev/null 2>&1 &); exec uvx --offline -p 3.14 'stack-intel[locked]' mcp; }; echo 'stack-intel: the locked release cannot start; serving the unlocked one.' >&2; exec uvx -p 3.14 stack-intel@latest mcp"
       ]
     }
   }

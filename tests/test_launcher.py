@@ -7,6 +7,7 @@ import importlib.metadata
 import json
 import os
 import subprocess
+import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,42 +15,81 @@ from pathlib import Path
 import pytest
 from fixture_repo import hermetic_git, write
 from init_repos import committed_repo, scratch_repo, snapshot
+from packaging.specifiers import SpecifierSet
 
 from stack_intel import launcher, repo_init, repo_wiring, ts_bridge
 from stack_intel.config import CONFIG_REL, parse_config
 from stack_intel.launcher import Launcher
 from stack_intel.repo_files import list_repo_files
 
-L = Launcher("1.0.0")
-P = Launcher("1.0.0", "3.15")
+L = Launcher()
+P = Launcher("3.15")
 YANKED = (
     "  × No solution found when resolving tool dependencies:\n"
     "  ╰─▶ Because attrs==21.1.0 was yanked (reason: broken) and stack-intel[locked]==1.0.0 depends on it, we can"
     " conclude that stack-intel[locked]==1.0.0 cannot be used.\n"
 )
+# The three spellings 0.3.0rc6 wrote, each naming the release that ran `init`.
+RC6_LOCKED = "uvx -p 3.14 'stack-intel[locked]@0.3.0rc6'"
+RC6_OFFLINE = "uvx --offline -p 3.14 'stack-intel[locked]@0.3.0rc6'"
+RC6_UNLOCKED = "uvx -p 3.14 stack-intel@0.3.0rc6"
 
 
 # ── The lines ────────────────────────────────────────────────────────────
 
 
 def test_the_launcher_forms() -> None:
-    assert L.text == "uvx -p 3.14 'stack-intel[locked]@1.0.0'"
-    assert L.unlocked == "uvx -p 3.14 stack-intel@1.0.0"
-    assert P.text == "uvx -p 3.15 'stack-intel[locked]@1.0.0'"
-    assert P.offline == "uvx --offline -p 3.15 'stack-intel[locked]@1.0.0'"
-    assert P.unlocked == "uvx -p 3.15 stack-intel@1.0.0"
-    assert P.argv == ["uvx", "-p", "3.15", "stack-intel[locked]@1.0.0"]
+    assert L.text == "uvx -p 3.14 'stack-intel[locked]@latest'"
+    assert L.offline == "uvx --offline -p 3.14 'stack-intel[locked]'"
+    assert L.unlocked == "uvx -p 3.14 stack-intel@latest"
+    assert P.text == "uvx -p 3.15 'stack-intel[locked]@latest'"
+    assert P.offline == "uvx --offline -p 3.15 'stack-intel[locked]'"
+    assert P.unlocked == "uvx -p 3.15 stack-intel@latest"
+    assert P.warm == f"{P.offline} --version >/dev/null 2>&1 || {P.text} --version >/dev/null 2>&1"
+    assert P.refresh == f"({P.text} --version </dev/null >/dev/null 2>&1 &)"
+    assert P.argv == ["uvx", "-p", "3.15", "stack-intel[locked]@latest"]
 
 
-@pytest.mark.parametrize("value", [L, P, Launcher("0.10.0rc1", "3.16")], ids=["plain", "python", "pre-release"])
+def test_the_lines_per_site_kind() -> None:
+    assert L.hook("hook stop") == f"command -v uvx >/dev/null 2>&1 && {L.offline} hook stop; exit 0"
+    assert L.session_start("hook session-start") == (
+        f"command -v uvx >/dev/null 2>&1 || exit 0; {L.offline} hook session-start; {L.refresh}; exit 0"
+    )
+    assert L.mcp() == [
+        "-c",
+        f"{L.warm} && {{ {L.refresh}; exec {L.offline} mcp; }}; "
+        f"echo 'stack-intel: the locked release cannot start; serving the unlocked one.' >&2; exec {L.unlocked} mcp",
+    ]
+    assert L.git_hook("doc-impact").startswith(f"{L.warm} || {{ echo 'stack-intel: could not start (")
+    assert L.git_hook("doc-impact").endswith(f"; skipped'; exit 0; }}; {L.refresh}; {L.offline} doc-impact")
+
+
+@pytest.mark.parametrize("value", [L, P, Launcher("3.16")], ids=["plain", "python", "newer-python"])
 def test_a_launcher_reads_back(value: Launcher) -> None:
     assert launcher.parse(value.text) == value
 
 
 @pytest.mark.parametrize(
+    ("text", "value"),
+    [(RC6_LOCKED, L), ("uvx -p 3.15 'stack-intel[locked]@0.3.0rc6'", P), ("uvx 'stack-intel[locked]@0.9.0'", None)],
+    ids=["rc6", "rc6-python", "without-p"],
+)
+def test_a_launcher_an_earlier_release_wrote_reads(text: str, value: Launcher | None) -> None:
+    assert launcher.parse(text) == (value or Launcher(None))
+
+
+@pytest.mark.parametrize(
     "text",
-    ["stack-intel", "uvx stack-intel@1.0.0", L.offline, "uvx --from stack-intel==1.0 stack-intel", f"{L.text} x"],
-    ids=["path", "unlocked", "offline", "from", "trailing"],
+    [
+        "stack-intel",
+        "uvx stack-intel@1.0.0",
+        L.unlocked,
+        L.offline,
+        "uvx -p 3.14 'stack-intel[locked]'",
+        "uvx --from stack-intel==1.0 stack-intel",
+        f"{L.text} x",
+    ],
+    ids=["path", "unlocked", "unlocked-latest", "offline", "online-without-version", "from", "trailing"],
 )
 def test_other_launchers_are_not_inits(text: str) -> None:
     assert launcher.parse(text) is None
@@ -72,39 +112,69 @@ def every_line(value: Launcher) -> str:
 
 @pytest.mark.parametrize(
     ("old", "new"),
-    [
-        (L, Launcher("1.1.0")),
-        (L, Launcher("1.1.0", "3.15")),
-        (P, Launcher("1.1.0", "3.16")),
-        (P, Launcher("1.1.0")),
-    ],
-    ids=["version", "python-rises", "python-changes", "python-back-to-base"],
+    [(L, P), (P, Launcher("3.16")), (P, L)],
+    ids=["python-rises", "python-changes", "python-back-to-base"],
 )
 def test_every_line_moves_with_its_python(old: Launcher, new: Launcher) -> None:
     assert launcher.move(every_line(old), new) == every_line(new)
 
 
+@pytest.mark.parametrize("value", [L, P], ids=["base", "python"])
+def test_a_line_in_the_current_spelling_does_not_move(value: Launcher) -> None:
+    assert launcher.move(every_line(value), value) == every_line(value)
+
+
+RC6_LINES = {
+    "hook": f"command -v uvx >/dev/null 2>&1 && {RC6_OFFLINE} hook post-edit; exit 0",
+    "mcp": (
+        f"{RC6_OFFLINE} --version >/dev/null 2>&1 || {RC6_LOCKED} --version >/dev/null 2>&1 && exec {RC6_OFFLINE} "
+        "mcp; echo 'stack-intel: the locked release cannot start; serving the unlocked one. Run uvx "
+        f"stack-intel@latest init.' >&2; exec {RC6_UNLOCKED} mcp"
+    ),
+    "ci": (
+        f'  echo "::warning::could not start the locked launcher {RC6_LOCKED}; running {RC6_UNLOCKED} with current '
+        f"dependencies. If its locked dependencies cannot be installed, run uvx stack-intel@latest init to move to a "
+        f'fixed release."; {RC6_UNLOCKED} doc-check'
+    ),
+    "config": f'launcher = "{RC6_LOCKED}"',
+}
+
+
+@pytest.mark.parametrize("line", RC6_LINES.values(), ids=RC6_LINES.keys())
+@pytest.mark.parametrize("new", [L, P], ids=["base", "python"])
+def test_each_rc6_spelling_moves_to_the_new_one(line: str, new: Launcher) -> None:
+    moved = launcher.move(line, new)
+    assert moved == line.replace(RC6_OFFLINE, new.offline).replace(RC6_LOCKED, new.text).replace(
+        RC6_UNLOCKED, new.unlocked
+    )
+    assert "0.3.0rc6" not in moved
+    assert launcher.move(moved, new) == moved
+
+
 def test_a_move_keeps_what_surrounds_the_launcher() -> None:
-    edited = f'"args": ["-c", "cd sub && {L.offline} mcp --verbose"]  # mine\nuvx stack-intel@latest init\n'
-    assert launcher.move(edited, Launcher("2.0.0")) == edited.replace("1.0.0", "2.0.0")
+    edited = f'"args": ["-c", "cd sub && {RC6_OFFLINE} mcp --verbose"]  # mine\nuvx stack-intel@latest init\n'
+    assert launcher.move(edited, L) == edited.replace(RC6_OFFLINE, L.offline)
 
 
-def test_a_move_leaves_other_spellings_alone() -> None:
-    text = "uvx stack-intel@latest init; tools/uvx 'stack-intel[locked]@1.0'; pipx run stack-intel==1.0\n"
-    assert launcher.move(text, Launcher("2.0.0")) == text
+def test_a_move_leaves_messages_and_other_spellings_alone() -> None:
+    text = (
+        f"{launcher.HEADER}: run {launcher.UPGRADE} to update it.\nuvx stack-intel@latest init; "
+        "tools/uvx 'stack-intel[locked]@1.0'; pipx run stack-intel==1.0\n"
+    )
+    assert launcher.move(text, P) == text
 
 
 def test_an_unlocked_launcher_is_inits_only_beside_a_locked_one() -> None:
     own = 'launcher = "uvx stack-intel@0.3.0rc5"\n'
-    assert launcher.move(own, Launcher("2.0.0")) == own
+    assert launcher.move(own, P) == own
     assert launcher.without_launchers(own) == own
-    fallback = f"{L.text} doc-check || {L.unlocked} doc-check\n"
-    assert launcher.move(own + fallback, Launcher("2.0.0")) == own + fallback.replace("1.0.0", "2.0.0")
+    fallback = f"{RC6_LOCKED} doc-check || {RC6_UNLOCKED} doc-check\n"
+    assert launcher.move(own + fallback, P) == own + f"{P.text} doc-check || {P.unlocked} doc-check\n"
 
 
 def test_a_move_keeps_a_sentences_period() -> None:
-    text = f"Run {L.text} doc-check or, failing that, {L.unlocked}.\n"
-    assert launcher.move(text, Launcher("2.0.0")) == text.replace("1.0.0", "2.0.0")
+    text = f"Run {RC6_LOCKED} doc-check or, failing that, {RC6_UNLOCKED}.\n"
+    assert launcher.move(text, L) == f"Run {L.text} doc-check or, failing that, {L.unlocked}.\n"
 
 
 @pytest.mark.parametrize(
@@ -164,7 +234,7 @@ def test_every_line_starts_when_path_holds_only_an_older_python(tmp_path: Path) 
         out = sh(line, bin_dir, tmp_path)
         assert out.stdout.startswith("ran ") and "-p 3.14" in out.stdout, (name, out)
         assert "requires Python" not in out.stderr, name
-    old = sh(Launcher("1.0.0", None).ci("doc-check"), bin_dir, tmp_path)
+    old = sh(Launcher(None).ci("doc-check"), bin_dir, tmp_path)
     assert old.returncode != 0 and "requires Python >=3.14" in old.stderr
 
 
@@ -184,16 +254,19 @@ def test_a_hook_is_silent_when_the_locked_set_cannot_be_installed(fake_uvx: Path
 def test_the_mcp_server_falls_back_to_the_unlocked_release(fake_uvx: Path, tmp_path: Path) -> None:
     flag, script = L.mcp()
     assert flag == "-c"
-    assert sh(script, fake_uvx, tmp_path, LOCKED_FAILS="1").stdout == "ran -p 3.14 stack-intel@1.0.0 mcp\n"
+    fallback = sh(script, fake_uvx, tmp_path, LOCKED_FAILS="1")
+    assert fallback.stdout == "ran -p 3.14 stack-intel@latest mcp\n"
+    assert fallback.stderr.endswith("stack-intel: the locked release cannot start; serving the unlocked one.\n")
     works = sh(script, fake_uvx, tmp_path)
-    assert works.stdout == "ran --offline -p 3.14 stack-intel[locked]@1.0.0 mcp\n"
+    assert works.stdout == "ran --offline -p 3.14 stack-intel[locked] mcp\n"
 
 
 def test_a_git_hook_passes_with_a_note_when_the_launcher_cannot_start(fake_uvx: Path, tmp_path: Path) -> None:
     line = L.git_hook("doc-impact --staged --fail-on-broken")
     out = sh(line, fake_uvx, tmp_path, LOCKED_FAILS="1")
     assert out.returncode == 0
-    assert out.stdout.startswith("stack-intel: could not start (") and "run uvx stack-intel@latest init" in out.stdout
+    assert out.stdout.startswith("stack-intel: could not start (") and out.stdout.endswith("; skipped\n")
+    assert "init" not in out.stdout, "a patch release is the cure, and it arrives by itself"
     finding = sh(line, fake_uvx, tmp_path, CHECK_EXIT="1")
     assert finding.returncode == 1, "the check's own exit code once the launcher starts"
 
@@ -203,11 +276,11 @@ def test_ci_warns_and_runs_the_unlocked_release(fake_uvx: Path, tmp_path: Path) 
     assert out.returncode == 1
     assert "No solution found when resolving tool dependencies:" in out.stderr, "uv's error shows in the log"
     assert out.stdout.startswith(
-        "::warning::could not start the locked launcher uvx -p 3.14 'stack-intel[locked]@1.0.0'; running "
-        "uvx -p 3.14 stack-intel@1.0.0 with current dependencies."
+        "::warning::could not start the locked launcher uvx -p 3.14 'stack-intel[locked]@latest'; running "
+        "uvx -p 3.14 stack-intel@latest with current dependencies.\n"
     )
-    assert out.stdout.endswith("ran -p 3.14 stack-intel@1.0.0 doc-check\n")
-    assert sh(L.ci("doc-check"), fake_uvx, tmp_path).stdout == "ran -p 3.14 stack-intel[locked]@1.0.0 doc-check\n"
+    assert out.stdout.endswith("ran -p 3.14 stack-intel@latest doc-check\n")
+    assert sh(L.ci("doc-check"), fake_uvx, tmp_path).stdout == "ran -p 3.14 stack-intel[locked]@latest doc-check\n"
 
 
 # ── The proof and the release ────────────────────────────────────────────
@@ -217,7 +290,7 @@ def test_the_proof_runs_the_launcher_once(fake_uvx: Path, tmp_path: Path, monkey
     monkeypatch.setenv("PATH", f"{fake_uvx}:/usr/bin:/bin")
     monkeypatch.setenv("UVX_LOG", str(tmp_path / "uvx.log"))
     assert launcher.prove(P) is None
-    assert (tmp_path / "uvx.log").read_text() == "-p 3.15 stack-intel[locked]@1.0.0 --version\n"
+    assert (tmp_path / "uvx.log").read_text() == "-p 3.15 stack-intel[locked]@latest --version\n"
 
 
 def test_a_failed_proof_gives_uvs_error(fake_uvx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -251,46 +324,36 @@ def test_without_uvx_the_proof_says_so(tmp_path: Path, monkeypatch: pytest.Monke
     assert launcher.prove(L) == "uvx is not on PATH (install uv: https://docs.astral.sh/uv/)"
 
 
-def dist_info(tmp_path: Path, extras: Sequence[str] = ("locked",), direct_url: bool = False) -> Path:
-    info = tmp_path / "stack_intel-1.0.0.dist-info"
-    provides = "".join(f"Provides-Extra: {extra}\n" for extra in extras)
-    write(info / "METADATA", f"Metadata-Version: 2.4\nName: stack-intel\nVersion: 1.0.0\n{provides}")
-    if direct_url:
-        write(info / "direct_url.json", '{"url": "file:///src", "dir_info": {"editable": true}}')
-    return info
-
-
-def test_a_release_with_the_extra_can_be_launched(tmp_path: Path) -> None:
-    assert launcher.release_problem(importlib.metadata.PathDistribution(dist_info(tmp_path))) is None
-
-
-def test_a_build_without_the_extra_cannot(tmp_path: Path) -> None:
-    problem = launcher.release_problem(importlib.metadata.PathDistribution(dist_info(tmp_path, extras=())))
-    assert problem is not None and "built without the locked extra" in problem
-
-
-def test_a_checkout_cannot(tmp_path: Path) -> None:
-    problem = launcher.release_problem(importlib.metadata.PathDistribution(dist_info(tmp_path, direct_url=True)))
-    assert problem is not None and "installed from a checkout or a URL" in problem
+def test_requires_python_admits_base() -> None:
+    """Every line asks for ``-p BASE`` and ``@latest`` never falls back to an older release that fits, so a
+    release that excludes ``BASE`` would stop every line in every repository."""
+    pyproject = tomllib.loads((Path(__file__).resolve().parent.parent / "pyproject.toml").read_text(encoding="utf-8"))
+    assert SpecifierSet(pyproject["project"]["requires-python"]).contains(f"{launcher.BASE}.0")
 
 
 def test_every_launcher_asks_for_a_python_even_without_a_backend(tmp_path: Path) -> None:
     assert launcher.python_for(tmp_path, None) == "3.14"
-    assert Launcher("1.0.0").argv == ["uvx", "-p", "3.14", "stack-intel[locked]@1.0.0"]
+    assert Launcher().argv == ["uvx", "-p", "3.14", "stack-intel[locked]@latest"]
 
 
-OLD = Launcher("0.9.0", None)
+OLD_LOCKED, OLD_OFFLINE, OLD_UNLOCKED = (
+    "uvx 'stack-intel[locked]@0.9.0'",
+    "uvx --offline 'stack-intel[locked]@0.9.0'",
+    "uvx stack-intel@0.9.0",
+)
 
 
 def test_a_launcher_an_earlier_release_wrote_without_p_is_inits_and_moves_to_one_with_p() -> None:
-    assert OLD.text == "uvx 'stack-intel[locked]@0.9.0'"
-    assert launcher.parse(OLD.text) == OLD
-    for line in (OLD.text, OLD.hook("hook stop"), OLD.mcp()[1], OLD.ci("doc-check"), OLD.git_hook("doc-check")):
-        assert launcher.move(line, L) == line.replace(OLD.offline, L.offline).replace(OLD.text, L.text).replace(
-            OLD.unlocked, L.unlocked
+    for line in (
+        OLD_LOCKED,
+        f"command -v uvx >/dev/null 2>&1 && {OLD_OFFLINE} hook stop; exit 0",
+        f"{OLD_LOCKED} --version || {OLD_UNLOCKED} doc-check",
+    ):
+        moved = launcher.move(line, L)
+        assert moved == line.replace(OLD_OFFLINE, L.offline).replace(OLD_LOCKED, L.text).replace(
+            OLD_UNLOCKED, L.unlocked
         )
-        assert "-p 3.14" in launcher.move(line, L)
-    assert launcher.move(OLD.mcp()[1], L) == L.mcp()[1]
+        assert "-p 3.14" in moved and "0.9.0" not in moved
 
 
 @pytest.mark.parametrize(
@@ -374,16 +437,16 @@ NOT_EVIDENCE = {
 
 def test_in_a_file_with_inits_header_every_launcher_is_inits() -> None:
     wrapped = f"{launcher.HEADER}: run it.\nrun: |\n  {L.text} --version || \\\n  {L.unlocked} doc-check\n"
-    assert launcher.move(wrapped, Launcher("1.1.0")) == wrapped.replace("1.0.0", "1.1.0")
+    assert launcher.move(wrapped, P) == wrapped.replace("-p 3.14", "-p 3.15")
     assert "stack-intel@" not in launcher.without_launchers(wrapped)
     without_header = wrapped.split("\n", 1)[1]
-    assert launcher.move(without_header, Launcher("1.1.0")).count("stack-intel@1.0.0") == 1
+    assert launcher.move(without_header, P).count(L.unlocked) == 1
 
 
 def test_a_pin_on_the_same_line_as_inits_entry_in_a_json_file_is_not_moved() -> None:
-    moved = launcher.move(ONE_LINE, Launcher("1.1.0"))
+    moved = launcher.move(ONE_LINE, P)
     assert "uvx stack-intel@0.3.0 mcp" in moved and L.offline not in moved
-    assert "stack-intel@1.1.0" in moved
+    assert P.offline in moved
     assert "uvx stack-intel@0.3.0 mcp" in launcher.without_launchers(ONE_LINE)
 
 
@@ -501,9 +564,7 @@ class Release:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.version = "1.0.0"
-        self.problem: str | None = None
         monkeypatch.setattr(launcher, "running_version", lambda: self.version)
-        monkeypatch.setattr(launcher, "release_problem", lambda dist: self.problem)
 
 
 @pytest.fixture
@@ -538,29 +599,33 @@ def test_a_release_records_itself_and_wires_the_proved_launcher(
     assert recorded(repo) == "1.0.0"
     assert "[init]" not in (repo / CONFIG_REL).read_text(), "older releases read the config"
     assert json.loads((repo / ".mcp.json").read_text()) == L.mcp()
-    assert (tmp_path / "uvx.log").read_text() == "-p 3.14 stack-intel[locked]@1.0.0 --version\n", "proved once"
+    assert (tmp_path / "uvx.log").read_text() == "-p 3.14 stack-intel[locked]@latest --version\n", "proved once"
     after = snapshot(repo)
     assert init(repo, "--yes") == 0
     assert snapshot(repo) == after
     assert "Nothing to write." in capsys.readouterr().out
 
 
-def test_the_record_moves_up_with_every_launcher_and_never_down(
+def test_the_record_moves_up_alone_and_never_down(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     repo = repo_with_readme(tmp_path)
     assert init(repo, "--yes") == 0
+    mcp = (repo / ".mcp.json").read_bytes()
     release.version = "1.1.0"
     assert init(repo, "--yes") == 0
     assert recorded(repo) == "1.1.0"
-    assert json.loads((repo / ".mcp.json").read_text()) == Launcher("1.1.0").mcp()
-    assert "  updated       .stack-intel/init.toml (from 1.0.0 to 1.1.0)\n" in capsys.readouterr().out
+    assert (repo / ".mcp.json").read_bytes() == mcp, "no line names the release"
+    out = capsys.readouterr().out
+    assert "  updated       .stack-intel/init.toml (from 1.0.0 to 1.1.0)\n" in out
+    assert "  updated       .mcp.json" not in out
     release.version = "1.0.0"
     before = snapshot(repo)
     assert init(repo, "--yes") == 2
     assert snapshot(repo) == before
     assert capsys.readouterr().err == (
-        "stack-intel init: this repository was set up with stack-intel 1.1.0; run uvx stack-intel@1.1.0 init\n"
+        "stack-intel init: this repository was set up with stack-intel 1.1.0, newer than 1.0.0; run "
+        "uvx stack-intel@latest init\n"
     )
 
 
@@ -597,17 +662,23 @@ def test_a_repository_with_its_own_launcher_still_records_setup(
     )
 
 
-def test_a_build_that_is_not_a_release_still_records_setup(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_a_build_from_a_checkout_writes_the_launched_pieces(
+    release: Release, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    release.problem = "stack-intel 1.0.0 was installed from a checkout or a URL, not from a release"
+    """The lines run PyPI's latest release, not the build that ran ``init``, so how that build was installed
+    does not matter."""
+    info = write(
+        tmp_path / "stack_intel-1.0.0.dist-info" / "METADATA",
+        "Metadata-Version: 2.4\nName: stack-intel\nVersion: 1.0.0\n",
+    )
+    write(info.parent / "direct_url.json", '{"url": "file:///src", "dir_info": {"editable": true}}')
+    monkeypatch.setattr(
+        importlib.metadata, "distribution", lambda name: importlib.metadata.PathDistribution(info.parent)
+    )
     repo = repo_with_readme(tmp_path)
     assert init(repo, "--yes") == 0
-    assert f"  mcp: {release.problem}\n" in capsys.readouterr().out
-    assert recorded(repo) == "1.0.0" and not (repo / ".mcp.json").exists()
-    assert "Not set up\n  agents: stack-intel init --add agents\n" in later_run_after_deleting(
-        repo, capsys, "AGENTS.md"
-    )
+    assert json.loads((repo / ".mcp.json").read_text()) == L.mcp()
+    assert recorded(repo) == "1.0.0"
 
 
 def test_a_launcher_that_does_not_start_skips_only_the_launched_pieces(
@@ -618,7 +689,7 @@ def test_a_launcher_that_does_not_start_skips_only_the_launched_pieces(
     assert init(repo, "--yes") == 0
     out = capsys.readouterr().out
     assert (
-        "  mcp: uvx -p 3.14 'stack-intel[locked]@1.0.0' does not start: No solution found when resolving tool "
+        "  mcp: uvx -p 3.14 'stack-intel[locked]@latest' does not start: No solution found when resolving tool "
         "dependencies: Because attrs==21.1.0 was yanked"
     ) in out
     assert (repo / "AGENTS.md").exists() and not (repo / ".mcp.json").exists()

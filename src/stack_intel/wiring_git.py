@@ -439,9 +439,9 @@ class CiPiece:
         if moved == text:
             return []
         setup.notes.append(
-            f"{WORKFLOW_REL} was edited, so init keeps it as it is and moves only the stack-intel version in it."
+            f"{WORKFLOW_REL} was edited, so init keeps it as it is and moves only the stack-intel launchers in it."
         )
-        return [Change(WORKFLOW_REL, moved, "stack-intel version")]
+        return [Change(WORKFLOW_REL, moved, "launcher moved")]
 
     def finish(self, setup: Setup) -> Sequence[str]:
         return []

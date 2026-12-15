@@ -1,19 +1,19 @@
-"""How the lines ``init`` writes run stack-intel: ``uvx [-p N.M] 'stack-intel[locked]@X'``.
+"""How the lines ``init`` writes run stack-intel: the latest release, ``uvx -p N.M 'stack-intel[locked]@latest'``.
 
-``X`` is the release that ran ``init``; its ``locked`` extra pins the dependency
-set that release was built and tested with. ``init`` records ``X`` as
-``[init] version`` and writes a launcher only when it can stand behind it:
+The ``locked`` extra pins the dependency set a release was built and tested with. No line names a version, so
+a new release reaches a repository without ``init``. What starts by itself on a person's machine (the hooks,
+the MCP server, the git hooks) runs the newest release in uv's cache and never waits on the network once one
+is there; a detached ``REFRESH`` fetches the latest one for the next run. CI and the agent's shell run the
+latest release online. ``init`` writes a launcher only when it can stand behind it:
 
-- the running distribution is a release (it has the ``locked`` extra and was
-  not installed from a checkout or a git URL, which a ``direct_url.json`` says);
 - the repository does not already say how stack-intel runs (``evidence``);
-- the launcher starts (``prove``: one ``L --version``, which also fills uv's
-  cache, so the hooks work from the first edit).
+- the launcher starts (``prove``: one ``L --version``, which also fills uv's cache, so the hooks work from the
+  first edit).
 
-The line builders give each caller's behaviour when uv is missing, offline
-before the first download, or the locked set cannot be installed (a yanked pin,
-or the user's own ``UV_CONSTRAINT``): hooks stay silent, git hooks pass with a
-note, CI and the MCP server run the same release unlocked.
+The line builders give each caller's behaviour when uv is missing, offline before the first download, or the
+locked set cannot be installed (a yanked pin, or the user's own ``UV_CONSTRAINT``): hooks stay silent, git
+hooks pass with a note, CI and the MCP server run the latest release unlocked. ``.stack-intel/init.toml``
+records the release that last ran ``init``; no line runs it.
 """
 
 from __future__ import annotations
@@ -47,22 +47,29 @@ EXTRA = "locked"
 BASE_PYTHON = (3, 14)
 BASE = f"{BASE_PYTHON[0]}.{BASE_PYTHON[1]}"
 UPGRADE = INIT_COMMAND
-_FALLBACK = f"'stack-intel: the locked release cannot start; serving the unlocked one. Run {UPGRADE}.'"
-# The record of the release that set the repository up. A file of its own, not a table of the config: a
+LATEST = "latest"
+_FALLBACK = "'stack-intel: the locked release cannot start; serving the unlocked one.'"
+# The record of the release that last ran ``init``. A file of its own, not a table of the config: a
 # repository that pins an older release would otherwise give that release's parser a key it refuses.
 RECORD_REL = ".stack-intel/init.toml"
 # The first line of every file ``init`` wholly generates: every launcher in such a file is ``init``'s, on
 # whatever line someone's editor or formatter left it.
 HEADER = "# Written by stack-intel init"
 
-# Every launcher `init` writes: `uvx`, an optional `--offline`, an optional `-p N.M`, then the locked or the
-# unlocked spelling of a release. A version starts with a digit, so `stack-intel@latest` in a message is not
-# one, and ends with a letter or digit, so a sentence's period is not part of it. The unlocked spelling is
-# `init`'s only on a line that also holds a locked one (a fallback); anywhere else it is someone's own pin.
+# Every launcher `init` writes, and the forms earlier releases wrote: `uvx`, an optional `--offline`, an
+# optional `-p N.M`, then
+# - the locked spelling, at `latest` or a version (rc6 named the release that ran `init`), or with no version
+#   after `--offline` (the newest release in uv's cache: an offline `@latest` fails while the cached index
+#   lists a release whose locked set is not downloaded);
+# - the unlocked spelling at a version, or at `latest` after a `-p`, so a message such as
+#   `uvx stack-intel@latest init` is not one. The unlocked spelling is `init`'s only on a line that also holds
+#   a locked one (a fallback); anywhere else it is someone's own pin.
+# A version starts with a digit and ends with a letter or digit, so a sentence's period is not part of it.
 _VERSION = r"\d(?:[\w.!+-]*\w)?"
 _PATTERN = re.compile(
     r"(?<![\w./-])uvx(?P<offline>[ \t]+--offline)?(?:[ \t]+-p[ \t]+(?P<python>\d+\.\d+))?[ \t]+"
-    rf"(?:'{PACKAGE}\[{EXTRA}\]@(?P<locked>{_VERSION})'|{PACKAGE}@(?P<unlocked>{_VERSION}))"
+    rf"(?:(?P<locked>'{PACKAGE}\[{EXTRA}\](?:@(?:{LATEST}|{_VERSION})|(?(offline)|(?!)))')"
+    rf"|{PACKAGE}@(?P<unlocked>{_VERSION}|(?(python){LATEST}(?![\w.-])|(?!))))"
 )
 # A stack-intel release named in a command or a pin: the name (with any extras) followed by a version
 # specifier or an `@` version or URL, or the name as the value of uv's `--from`.
@@ -78,74 +85,85 @@ _REQUIREMENTS_FILE = re.compile(r"(?:^|/)requirements[^/]*\.txt$")
 
 @dataclass(frozen=True)
 class Launcher:
-    """``uvx -p python 'stack-intel[locked]@version'`` and the lines built from it. ``python`` is None only
-    for a launcher an earlier release wrote without ``-p``, which ``parse`` reads and ``move`` gives one."""
+    """``uvx -p python 'stack-intel[locked]@latest'`` and the lines built from it. ``python`` is None only for a
+    launcher an earlier release wrote without ``-p``, which ``parse`` reads and ``move`` gives one."""
 
-    version: str
     python: str | None = BASE
 
     def spelled(self, *, offline: bool = False, locked: bool = True) -> str:
         options = [*(["--offline"] if offline else []), *(["-p", self.python] if self.python else [])]
-        package = f"'{PACKAGE}[{EXTRA}]@{self.version}'" if locked else f"{PACKAGE}@{self.version}"
+        if not locked:
+            package = f"{PACKAGE}@{LATEST}"
+        elif offline:
+            package = f"'{PACKAGE}[{EXTRA}]'"
+        else:
+            package = f"'{PACKAGE}[{EXTRA}]@{LATEST}'"
         return " ".join(["uvx", *options, package])
 
     @property
     def text(self) -> str:
-        """``L``: what ``[agents] launcher`` holds."""
+        """``L``: the latest release with its locked set; what ``[agents] launcher`` holds."""
         return self.spelled()
 
     @property
     def offline(self) -> str:
-        """``L --offline``: runs only from uv's cache, never downloads."""
+        """``L_off``: the newest release whose locked set is in uv's cache; it never downloads."""
         return self.spelled(offline=True)
 
     @property
     def unlocked(self) -> str:
-        """``U``: the same release with current dependencies, for when the locked set cannot be installed."""
+        """``U``: the latest release with current dependencies, for when its locked set cannot be installed."""
         return self.spelled(locked=False)
 
     @property
     def warm(self) -> str:
-        """``WARM``: succeeds when the locked release starts, from the cache or after one download."""
+        """``WARM``: succeeds when a locked release starts, from the cache or after one download."""
         return f"{self.offline} --version >/dev/null 2>&1 || {self.text} --version >/dev/null 2>&1"
 
     @property
+    def refresh(self) -> str:
+        """``REFRESH``: a detached download of the latest release into uv's cache, which nothing waits for."""
+        return f"({self.text} --version </dev/null >/dev/null 2>&1 &)"
+
+    @property
     def argv(self) -> list[str]:
-        return ["uvx", *(["-p", self.python] if self.python else []), f"{PACKAGE}[{EXTRA}]@{self.version}"]
+        return ["uvx", *(["-p", self.python] if self.python else []), f"{PACKAGE}[{EXTRA}]@{LATEST}"]
 
     def hook(self, args: str) -> str:
-        """A Claude Code hook (PostToolUse, Stop): silent and exit 0 without uv or before the first download;
-        nothing downloads inside a hook."""
+        """An edit-time hook (PostToolUse, Stop): silent and exit 0 without uv or before the first download;
+        it never goes online."""
         return f"command -v uvx >/dev/null 2>&1 && {self.offline} {args}; exit 0"
 
     def session_start(self, args: str) -> str:
-        """The SessionStart hook: as ``hook``, and on a miss a detached download, so the next hooks run."""
-        return (
-            f"command -v uvx >/dev/null 2>&1 || exit 0; {self.offline} {args} || "
-            f"({self.text} --version </dev/null >/dev/null 2>&1 &); exit 0"
-        )
+        """The SessionStart hook: as ``hook``, then ``REFRESH`` on every start, so the session's later hooks
+        and the next session run the latest release."""
+        return f"command -v uvx >/dev/null 2>&1 || exit 0; {self.offline} {args}; {self.refresh}; exit 0"
 
     def mcp(self, args: str = "mcp") -> list[str]:
-        """The MCP server's ``sh`` arguments: the locked release from the cache after one download, else the
-        unlocked one with a warning on standard error, since a server that does not start takes the tools
-        from everyone. ``exec`` makes the
-        server the process the client holds."""
-        return ["-c", f"{self.warm} && exec {self.offline} {args}; echo {_FALLBACK} >&2; exec {self.unlocked} {args}"]
+        """The MCP server's ``sh`` arguments: the newest cached release, downloading in the foreground only when
+        none is cached, with ``REFRESH`` at each start; else the unlocked one with a warning on standard error,
+        since a server that does not start takes the tools from everyone. ``exec`` makes the server the
+        process the client holds."""
+        return [
+            "-c",
+            f"{self.warm} && {{ {self.refresh}; exec {self.offline} {args}; }}; "
+            f"echo {_FALLBACK} >&2; exec {self.unlocked} {args}",
+        ]
 
     def git_hook(self, args: str, *, quiet: bool = False) -> str:
         """A lefthook command: passes with a note when the launcher cannot start, so a uv failure is never
-        read as a finding; CI is the gate. ``quiet``: the check's output is printed only when it fails, for
-        a command that prints a summary even when clean (``doc-check``)."""
+        read as a finding; CI is the gate. It runs offline, after ``REFRESH``. ``quiet``: the check's output is
+        printed only when it fails, for a command that prints a summary even when clean (``doc-check``)."""
         check = f"{self.offline} {args}"
         if quiet:
             check = f"out=$({check} 2>&1) || {{ printf '%s\\n' \"$out\"; exit 1; }}"
         return (
             f"{self.warm} || {{ echo 'stack-intel: could not start (no uv, offline before the first download, "
-            f"or its locked dependencies cannot be installed: run {UPGRADE}); skipped'; exit 0; }}; {check}"
+            f"or its locked dependencies cannot be installed); skipped'; exit 0; }}; {self.refresh}; {check}"
         )
 
     def ci(self, args: str) -> str:
-        """The CI step, as lines of a script: the locked release, else the unlocked one with a warning
+        """The CI step, as lines of a script: the latest release locked, else unlocked with a warning
         annotation. Only a check that cannot start either, or its findings, fail the job. The unlocked launcher
         shares its line with the warning, which names the locked one, so the line reads as ``init``'s."""
         return (
@@ -153,8 +171,7 @@ class Launcher:
             f"  {self.text} {args}\n"
             "else\n"
             f'  echo "::warning::could not start the locked launcher {self.text}; running {self.unlocked} with '
-            f"current dependencies. If its locked dependencies cannot be installed, run {UPGRADE} to move to a "
-            f'fixed release."; {self.unlocked} {args}\n'
+            f'current dependencies."; {self.unlocked} {args}\n'
             "fi"
         )
 
@@ -164,12 +181,12 @@ def parse(text: str) -> Launcher | None:
     match = _PATTERN.fullmatch(text)
     if match is None or match["offline"] or match["locked"] is None:
         return None
-    return Launcher(match["locked"], match["python"])
+    return Launcher(match["python"])
 
 
 def move(text: str, new: Launcher) -> str:
-    """``text`` with every launcher in it moved to ``new``: each keeps its ``--offline`` and its locked or
-    unlocked form, and takes ``new``'s version and ``-p``."""
+    """``text`` with every launcher in it moved to ``new``'s spelling: each keeps its ``--offline`` and its
+    locked or unlocked form, and takes ``new``'s ``-p``. A version an earlier release wrote goes."""
 
     return _on_inits_lines(text, lambda m: new.spelled(offline=bool(m["offline"]), locked=m["locked"] is not None))
 
@@ -262,21 +279,6 @@ def read_record(root: Path) -> str | None:
 def running_version() -> str:
     """The version of the running stack-intel. Raises ``importlib.metadata.PackageNotFoundError``."""
     return importlib.metadata.version(PACKAGE)
-
-
-def release_problem(dist: importlib.metadata.Distribution) -> str | None:
-    """Why no line can run the release ``dist`` is, or None when it is a release with the locked extra."""
-    version = dist.version
-    if dist.read_text("direct_url.json") is not None:
-        return (
-            f"{PACKAGE} {version} was installed from a checkout or a URL, not from a release, so no line can "
-            f"run it; run {UPGRADE}"
-        )
-    if EXTRA not in (dist.metadata.get_all("Provides-Extra") or []):
-        return (
-            f"{PACKAGE} {version} was built without the {EXTRA} extra, so its dependencies are not fixed; run {UPGRADE}"
-        )
-    return None
 
 
 def python_for(root: Path, config: Config | None) -> str:
@@ -436,7 +438,8 @@ class Choice:
 
 def choose(root: Path, files: RepoFiles, config: Config | None) -> Choice:
     """The launcher for this repository, proved to start; or None with the reason, when the repository
-    runs stack-intel its own way, the running build is not a release, or the launcher does not start."""
+    runs stack-intel its own way or the launcher does not start. Any build of stack-intel may ask: the lines
+    run PyPI's latest release, not the build that ran ``init``."""
     if found := evidence(root, files, config):
         notes = [
             "This repository already says how stack-intel runs, so init wires nothing that starts it:",
@@ -444,9 +447,7 @@ def choose(root: Path, files: RepoFiles, config: Config | None) -> Choice:
             "Remove that and run init again to switch to init's launcher.",
         ]
         return Choice(None, "the repository runs stack-intel its own way (see Notes)", tuple(notes))
-    if (problem := release_problem(importlib.metadata.distribution(PACKAGE))) is not None:
-        return Choice(None, problem)
-    launcher = Launcher(running_version(), python_for(root, config))
+    launcher = Launcher(python_for(root, config))
     if (error := prove(launcher)) is not None:
         return Choice(None, f"{launcher.text} does not start: {error}")
     return Choice(launcher)

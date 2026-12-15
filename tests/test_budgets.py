@@ -234,12 +234,8 @@ def test_a_walk_enters_only_directories_that_hold_a_visible_source(
 
 # ── The routing block, the cards and the MCP instructions with init's launcher ──
 
-# Real release spellings, each with `-p 3.15`, the longest form init writes.
-INIT_LAUNCHERS = {
-    version: Launcher(version, python).text
-    for version in ("0.3.0", "0.3.0rc6", "0.10.0rc10", "0.3.0.post1", "10.10.10rc10")
-    for python in ("3.14", "3.15")
-}
+# The launchers init writes; with `-p 3.15`, 40 characters, the longest.
+INIT_LAUNCHERS = {python: Launcher(python).text for python in ("3.14", "3.15")}
 
 
 @pytest.mark.parametrize("tools", ["mcp", "cli"])

@@ -16,8 +16,8 @@ from stack_intel import launcher, repo_init, ts_bridge, wiring_json
 from stack_intel.config import CONFIG_REL, parse_config
 from stack_intel.launcher import Launcher
 
-L = Launcher("1.0.0")
-NEW = Launcher("1.1.0")
+L = Launcher()
+NEW = Launcher("3.15")
 README = {"README.md": "# Shop\n"}
 SETTINGS = ".claude/settings.json"
 LOCAL = ".claude/settings.local.json"
@@ -40,8 +40,9 @@ VENV = (
 class Release:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.version = "1.0.0"
+        self.python = launcher.BASE
         monkeypatch.setattr(launcher, "running_version", lambda: self.version)
-        monkeypatch.setattr(launcher, "release_problem", lambda dist: None)
+        monkeypatch.setattr(launcher, "python_for", lambda root, config: self.python)
         monkeypatch.setattr(launcher, "prove", lambda value: None)
 
 
@@ -348,7 +349,7 @@ def test_a_later_run_moves_inits_entries_and_adds_nothing_deleted(
     assert isinstance(settings, dict)
     del settings["hooks"]["Stop"]
     write(repo / SETTINGS, json.dumps(settings, indent=2) + "\n")
-    release.version = "1.1.0"
+    release.python = "3.15"
     out = set_up_twice(repo, capsys)
     assert data(repo, ".mcp.json") == servers(NEW)
     expected = wiring_json.settings(NEW)
@@ -358,6 +359,18 @@ def test_a_later_run_moves_inits_entries_and_adds_nothing_deleted(
     assert "  updated       .mcp.json (launcher moved)\n" in out
     assert "  updated       .claude/settings.json (launcher moved)\n" in out
     assert wiring_json.APPROVE not in out
+
+
+def test_a_new_release_moves_nothing_but_the_record(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    set_up_twice(repo, capsys)
+    before = snapshot(repo)
+    release.version = "1.1.0"
+    set_up_twice(repo, capsys)
+    after = snapshot(repo)
+    assert {rel for rel in after if after[rel] != before.get(rel)} == {launcher.RECORD_REL}
 
 
 def test_a_later_run_without_the_pieces_lists_them_and_adds_them_only_when_asked(
@@ -383,7 +396,7 @@ def test_a_hand_edited_entry_has_its_launcher_moved_and_keeps_its_shape(
     edited = {"command": "sh", "args": ["-c", f"cd sub && exec {L.offline} mcp --verbose"], "env": {"A": "1"}}
     text = json.dumps({"mcpServers": {"stack-intel": edited}}, indent=4) + "\n"
     write(repo / ".mcp.json", text)
-    release.version = "1.1.0"
+    release.python = "3.15"
     out = set_up_twice(repo, capsys)
     assert read(repo, ".mcp.json") == text.replace(L.offline, NEW.offline)
     assert "  .mcp.json: server 'stack-intel' was edited, so init moved its launcher and kept the rest as it is." in out
@@ -412,7 +425,7 @@ def test_an_entry_equal_to_an_earlier_template_but_reformatted_is_replaced(
         return {"hooks": [{"type": "command", "command": at.hook("hook stop"), "timeout": 30}]}
 
     assert callable(layout)
-    old = Launcher("0.9.0", "3.15")
+    old = Launcher("3.15")
     earlier_release(monkeypatch, tmp_path / "templates", "0.9.0", {"mcp": old_mcp(old), "Stop": old_stop(old)})
     settings = wiring_json.settings(old)
     assert isinstance(settings["hooks"], dict)
@@ -445,7 +458,7 @@ def test_the_documented_mcp_entry_is_what_init_writes() -> None:
     install = (Path(__file__).resolve().parent.parent / "docs" / "install.md").read_text(encoding="utf-8")
     tokens = MarkdownIt("commonmark").parse(install)
     entries = [json.loads(t.content) for t in tokens if t.type == "fence" and '"command": "sh"' in t.content]
-    assert entries == [servers(Launcher("0.3.0"))]
+    assert entries == [servers(L)]
 
 
 # ── Each written line through sh with a fake uvx ─────────────────────────
@@ -456,13 +469,18 @@ YANKED = "  × No solution found when resolving tool dependencies:\n  ╰─▶ 
 @pytest.fixture
 def fake_uvx(tmp_path: Path) -> Path:
     """A ``uvx`` that logs its arguments; ``FAILS`` makes every call fail, ``LOCKED_FAILS`` the locked ones, as
-    uv does for a yanked pin. A hook run prints ``ran``."""
+    uv does for a yanked pin, and ``EMPTY_CACHE`` the offline ones until an online locked call has run, as uv
+    does before its first download. A hook or server run prints ``ran``."""
     bin_dir = tmp_path / "bin"
     script = write(
         bin_dir / "uvx",
         '#!/bin/sh\necho "$*" >> "$UVX_LOG"\n'
         'if [ -n "$FAILS" ]; then echo "error: offline" >&2; exit 2; fi\n'
         'case "$*" in *"[locked]"*) if [ -n "$LOCKED_FAILS" ]; then printf %s "$YANKED" >&2; exit 1; fi;; esac\n'
+        'if [ -n "$EMPTY_CACHE" ]; then case "$*" in\n'
+        '  *--offline*) [ -e "$UVX_LOG.cached" ] || { echo "error: network disabled" >&2; exit 2; };;\n'
+        '  *"[locked]"*) touch "$UVX_LOG.cached";;\n'
+        "esac; fi\n"
         'case "$*" in *--version*) echo "stack-intel 1.0.0";; *) echo "ran $*";; esac\n',
     )
     script.chmod(0o755)
@@ -503,6 +521,19 @@ def calls(tmp_path: Path) -> list[str]:
     return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
 
+def calls_after_refresh(tmp_path: Path, count: int) -> list[str]:
+    """The calls once there are ``count``: ``REFRESH`` runs detached, so it may log after ``sh`` returns."""
+    for _ in range(200):
+        if len(calls(tmp_path)) >= count:
+            break
+        subprocess.run(["sleep", "0.05"], check=True)
+    return calls(tmp_path)
+
+
+ONLINE = "-p 3.14 stack-intel[locked]@latest --version"
+OFFLINE = "--offline -p 3.14 stack-intel[locked]"
+
+
 HOOK_EVENTS = ("SessionStart", "SubagentStart", "PostToolUse", "Stop")
 
 
@@ -521,31 +552,25 @@ def test_a_failing_uvx_leaves_every_hook_quiet_on_stdout(
 
 
 @pytest.mark.parametrize(("event", "args"), [("PostToolUse", "hook post-edit"), ("Stop", "hook stop")])
-def test_a_working_uvx_runs_the_hook_from_the_cache(
-    lines: dict[str, str], fake_uvx: Path, tmp_path: Path, event: str, args: str
+@pytest.mark.parametrize("cache", ["warm", "empty"])
+def test_an_edit_hook_runs_from_the_cache_and_never_goes_online(
+    lines: dict[str, str], fake_uvx: Path, tmp_path: Path, event: str, args: str, cache: str
 ) -> None:
-    out = sh(lines[event], tmp_path, fake_uvx)
-    assert (out.returncode, out.stdout) == (0, f"ran --offline -p 3.14 stack-intel[locked]@1.0.0 {args}\n")
-    assert calls(tmp_path) == [f"--offline -p 3.14 stack-intel[locked]@1.0.0 {args}"]
+    out = sh(lines[event], tmp_path, fake_uvx, **({"EMPTY_CACHE": "1"} if cache == "empty" else {}))
+    ran = f"ran {OFFLINE} {args}\n" if cache == "warm" else ""
+    assert (out.returncode, out.stdout) == (0, ran)
+    subprocess.run(["sleep", "0.2"], check=True)
+    assert calls(tmp_path) == [f"{OFFLINE} {args}"]
 
 
-def test_session_start_runs_the_hook_or_fetches_the_release_in_the_background(
-    lines: dict[str, str], fake_uvx: Path, tmp_path: Path
+@pytest.mark.parametrize("cache", ["warm", "empty"])
+def test_session_start_runs_the_hook_from_the_cache_and_refreshes_on_every_start(
+    lines: dict[str, str], fake_uvx: Path, tmp_path: Path, cache: str
 ) -> None:
-    out = sh(lines["SessionStart"], tmp_path, fake_uvx)
-    assert (out.returncode, out.stdout) == (0, "ran --offline -p 3.14 stack-intel[locked]@1.0.0 hook session-start\n")
-    (tmp_path / "uvx.log").unlink()
-    fetch = write(
-        tmp_path / "fetch" / "uvx", f'#!/bin/sh\ncase "$*" in *--offline*) exit 2;; esac\n{'echo "$*" >> "$UVX_LOG"'}\n'
-    )
-    fetch.chmod(0o755)
-    out = sh(lines["SessionStart"], tmp_path, fetch.parent)
-    assert (out.returncode, out.stdout) == (0, "")
-    for _ in range(100):
-        if calls(tmp_path):
-            break
-        subprocess.run(["sleep", "0.05"], check=True)
-    assert calls(tmp_path) == ["-p 3.14 stack-intel[locked]@1.0.0 --version"]
+    out = sh(lines["SessionStart"], tmp_path, fake_uvx, **({"EMPTY_CACHE": "1"} if cache == "empty" else {}))
+    ran = f"ran {OFFLINE} hook session-start\n" if cache == "warm" else ""
+    assert (out.returncode, out.stdout) == (0, ran)
+    assert calls_after_refresh(tmp_path, 2) == [f"{OFFLINE} hook session-start", ONLINE]
 
 
 def test_the_subagent_hook_prints_the_card(lines: dict[str, str], tmp_path: Path) -> None:
@@ -561,21 +586,28 @@ def test_when_the_locked_set_cannot_be_installed_hooks_are_silent_and_the_server
         out = sh(lines[event], tmp_path, fake_uvx, LOCKED_FAILS="1")
         assert (out.returncode, out.stdout) == (0, ""), event
     out = sh(lines["mcp"], tmp_path, fake_uvx, LOCKED_FAILS="1")
-    assert out.stdout == "ran -p 3.14 stack-intel@1.0.0 mcp\n"
-    assert out.stderr.endswith(
-        "stack-intel: the locked release cannot start; serving the unlocked one. Run uvx stack-intel@latest init.\n"
-    )
+    assert out.stdout == "ran -p 3.14 stack-intel@latest mcp\n"
+    assert out.stderr.endswith("stack-intel: the locked release cannot start; serving the unlocked one.\n")
 
 
 def test_the_server_runs_the_locked_release_from_the_cache(
     lines: dict[str, str], fake_uvx: Path, tmp_path: Path
 ) -> None:
     out = sh(lines["mcp"], tmp_path, fake_uvx)
-    assert (out.stdout, out.stderr) == ("ran --offline -p 3.14 stack-intel[locked]@1.0.0 mcp\n", "")
-    assert calls(tmp_path) == [
-        "--offline -p 3.14 stack-intel[locked]@1.0.0 --version",
-        "--offline -p 3.14 stack-intel[locked]@1.0.0 mcp",
-    ]
+    assert (out.stdout, out.stderr) == (f"ran {OFFLINE} mcp\n", "")
+    found = calls_after_refresh(tmp_path, 3)
+    assert found[0] == f"{OFFLINE} --version"
+    assert sorted(found[1:]) == sorted([ONLINE, f"{OFFLINE} mcp"]), "REFRESH beside the server"
+
+
+def test_with_nothing_cached_the_server_downloads_once_in_the_foreground(
+    lines: dict[str, str], fake_uvx: Path, tmp_path: Path
+) -> None:
+    out = sh(lines["mcp"], tmp_path, fake_uvx, EMPTY_CACHE="1")
+    assert (out.stdout, out.stderr) == (f"ran {OFFLINE} mcp\n", "")
+    found = calls_after_refresh(tmp_path, 4)
+    assert found[:2] == [f"{OFFLINE} --version", ONLINE]
+    assert sorted(found[2:]) == sorted([ONLINE, f"{OFFLINE} mcp"])
 
 
 def test_without_uv_the_server_does_not_start(lines: dict[str, str], tmp_path: Path) -> None:

@@ -1,0 +1,55 @@
+{
+  "mcp": {
+    "command": "sh",
+    "args": [
+      "-c",
+      "uvx --offline -p 3.14 'stack-intel[locked]' --version >/dev/null 2>&1 || uvx -p 3.14 'stack-intel[locked]@latest' --version >/dev/null 2>&1 && { (uvx -p 3.14 'stack-intel[locked]@latest' --version </dev/null >/dev/null 2>&1 &); exec uvx --offline -p 3.14 'stack-intel[locked]' mcp; }; echo 'stack-intel: the locked release cannot start; serving the unlocked one.' >&2; exec uvx -p 3.14 stack-intel@latest mcp"
+    ]
+  },
+  "mcp-vscode": {
+    "type": "stdio",
+    "command": "sh",
+    "args": [
+      "-c",
+      "uvx --offline -p 3.14 'stack-intel[locked]' --version >/dev/null 2>&1 || uvx -p 3.14 'stack-intel[locked]@latest' --version >/dev/null 2>&1 && { (uvx -p 3.14 'stack-intel[locked]@latest' --version </dev/null >/dev/null 2>&1 &); exec uvx --offline -p 3.14 'stack-intel[locked]' mcp; }; echo 'stack-intel: the locked release cannot start; serving the unlocked one.' >&2; exec uvx -p 3.14 stack-intel@latest mcp"
+    ]
+  },
+  "SessionStart": {
+    "hooks": [
+      {
+        "type": "command",
+        "command": "command -v uvx >/dev/null 2>&1 || exit 0; uvx --offline -p 3.14 'stack-intel[locked]' hook session-start; (uvx -p 3.14 'stack-intel[locked]@latest' --version </dev/null >/dev/null 2>&1 &); exit 0",
+        "timeout": 5
+      }
+    ]
+  },
+  "SubagentStart": {
+    "matcher": "Explore|Plan",
+    "hooks": [
+      {
+        "type": "command",
+        "command": "cat \"$CLAUDE_PROJECT_DIR/.stack-intel/agent-card-subagent.json\" 2>/dev/null; exit 0",
+        "timeout": 5
+      }
+    ]
+  },
+  "PostToolUse": {
+    "matcher": "Write|Edit",
+    "hooks": [
+      {
+        "type": "command",
+        "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]' hook post-edit; exit 0",
+        "timeout": 10
+      }
+    ]
+  },
+  "Stop": {
+    "hooks": [
+      {
+        "type": "command",
+        "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]' hook stop; exit 0",
+        "timeout": 10
+      }
+    ]
+  }
+}

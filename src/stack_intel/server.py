@@ -17,12 +17,12 @@ Architecture notes:
     helper (`ts/helper.cjs`) with Node.js or Bun.
   • Each cache is keyed by a fingerprint of the files it reads and of the
     config file, so results refresh themselves on file and config changes.
-    Package code is imported once, so an edit to it, or a bump of the
-    version the consumer pins, needs a server restart; every response warns
+    Package code is imported once, so an edit to it, or a change of what
+    starts the server, needs a server restart; every response warns
     when that happens (`analysis_runtime.CodeWatch`, fed by `loaded_code`, which
     records the bytes each module was compiled from). The pin is watched in
     `.stack-intel/requirements.txt`, in the config's `[agents] launcher` (where
-    `init` moves the version) and, when the server runs from a uv project's
+    `init` moves the launcher) and, when the server runs from a uv project's
     virtual environment, in the `stack-intel` entry of that project's `uv.lock`
     (`analysis_runtime.watched_pins`).
 """

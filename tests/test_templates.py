@@ -20,7 +20,7 @@ from stack_intel import launcher, template_snapshots, wiring_git, wiring_json
 from stack_intel.launcher import Launcher
 
 RC6 = "0.3.0rc6"
-NOW = Launcher("1.0.0", "3.15")
+NOW = Launcher("3.15")
 
 
 def versions() -> list[str]:
@@ -94,22 +94,27 @@ def test_earlier_workflows_stay_known_when_the_push_block_is_written_another_way
 
 
 @pytest.mark.parametrize("branch", ["main", "trunk", None])
-def test_rc6s_workflow_is_the_current_form(branch: str | None) -> None:
+def test_rc6s_workflow_is_an_earlier_form(branch: str | None) -> None:
     text = workflow_variants(RC6)["no push" if branch is None else branch]
-    assert launcher.move(text, NOW) == wiring_git.workflow_text(NOW, branch)
+    assert launcher.move(text, NOW) != wiring_git.workflow_text(NOW, branch)
+    assert wiring_git._earlier(launcher.move(text, NOW), NOW)
+
+
+# rc6's MCP and SessionStart lines had no REFRESH; its edit hooks and the subagent hook are today's.
+RC6_STATES = {"mcp": "earlier", "mcp-vscode": "earlier", "SessionStart": "earlier"}
 
 
 @pytest.mark.parametrize("kind", wiring_json.TEMPLATES)
-def test_rc6s_entries_read_as_the_current_form(kind: str) -> None:
-    assert wiring_json.template_state(kind, snapshot_entries(RC6)[kind]) == "current"
+def test_rc6s_entries_read_as_earlier_where_their_shape_changed(kind: str) -> None:
+    assert wiring_json.template_state(kind, snapshot_entries(RC6)[kind]) == RC6_STATES.get(kind, "current")
 
 
 def test_an_entry_a_release_wrote_before_reads_as_earlier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def old_stop(at: Launcher) -> dict[str, object]:
         return {"hooks": [{"type": "command", "command": at.hook("hook stop"), "timeout": 30}]}
 
-    earlier_release(monkeypatch, tmp_path, "0.2.0", {"Stop": old_stop(Launcher("0.2.0"))})
-    assert wiring_json.template_state("Stop", old_stop(Launcher("0.2.5", "3.15"))) == "earlier"
+    earlier_release(monkeypatch, tmp_path, "0.2.0", {"Stop": old_stop(Launcher())})
+    assert wiring_json.template_state("Stop", old_stop(Launcher("3.15"))) == "earlier"
     assert wiring_json.template_state("Stop", wiring_json.TEMPLATES["Stop"](NOW)) == "current"
 
 

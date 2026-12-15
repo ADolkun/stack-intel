@@ -288,7 +288,9 @@ def _running_version() -> str:
 
 def _only_upward(recorded: str | None, version: str) -> None:
     if recorded is not None and launcher.newer(recorded, version):
-        raise Stop(f"this repository was set up with stack-intel {recorded}; run uvx stack-intel@{recorded} init")
+        raise Stop(
+            f"this repository was set up with stack-intel {recorded}, newer than {version}; run {launcher.UPGRADE}"
+        )
 
 
 def _record(state: _Run, setup: repo_wiring.Setup) -> None:

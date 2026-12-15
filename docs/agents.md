@@ -132,7 +132,7 @@ Each hook is silent when nothing broke, and capped when something did. `stack-in
         "hooks": [
           {
             "type": "command",
-            "command": "command -v uvx >/dev/null 2>&1 || exit 0; uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook session-start || (uvx -p 3.14 'stack-intel[locked]@0.3.0' --version </dev/null >/dev/null 2>&1 &); exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 || exit 0; uvx --offline -p 3.14 'stack-intel[locked]' hook session-start; (uvx -p 3.14 'stack-intel[locked]@latest' --version </dev/null >/dev/null 2>&1 &); exit 0",
             "timeout": 5
           }
         ]
@@ -156,7 +156,7 @@ Each hook is silent when nothing broke, and capped when something did. `stack-in
         "hooks": [
           {
             "type": "command",
-            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook post-edit; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]' hook post-edit; exit 0",
             "timeout": 10
           }
         ]
@@ -167,7 +167,7 @@ Each hook is silent when nothing broke, and capped when something did. `stack-in
         "hooks": [
           {
             "type": "command",
-            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook stop; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]' hook stop; exit 0",
             "timeout": 10
           }
         ]
@@ -251,7 +251,7 @@ A PostToolUse checks the change to the file just edited, and a Stop the session'
         "hooks": [
           {
             "type": "command",
-            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook route-context --experimental; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]' hook route-context --experimental; exit 0",
             "timeout": 5
           }
         ]
@@ -262,7 +262,7 @@ A PostToolUse checks the change to the file just edited, and a Stop the session'
           {
             "type": "command",
             "if": "Bash(rg *)",
-            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook route-context --experimental; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]' hook route-context --experimental; exit 0",
             "timeout": 5
           }
         ]
@@ -284,12 +284,12 @@ pre-commit:
   commands:
     stack-intel-doc-impact:
       run: |
-        uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || uvx -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || { echo 'stack-intel: could not start (no uv, offline before the first download, or its locked dependencies cannot be installed: run uvx stack-intel@latest init); skipped'; exit 0; }; uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' doc-impact --staged --fail-on-broken
+        uvx --offline -p 3.14 'stack-intel[locked]' --version >/dev/null 2>&1 || uvx -p 3.14 'stack-intel[locked]@latest' --version >/dev/null 2>&1 || { echo 'stack-intel: could not start (no uv, offline before the first download, or its locked dependencies cannot be installed); skipped'; exit 0; }; (uvx -p 3.14 'stack-intel[locked]@latest' --version </dev/null >/dev/null 2>&1 &); uvx --offline -p 3.14 'stack-intel[locked]' doc-impact --staged --fail-on-broken
 pre-push:
   commands:
     stack-intel-doc-check:
       run: |
-        uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || uvx -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || { echo 'stack-intel: could not start (no uv, offline before the first download, or its locked dependencies cannot be installed: run uvx stack-intel@latest init); skipped'; exit 0; }; out=$(uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' doc-check 2>&1) || { printf '%s\n' "$out"; exit 1; }
+        uvx --offline -p 3.14 'stack-intel[locked]' --version >/dev/null 2>&1 || uvx -p 3.14 'stack-intel[locked]@latest' --version >/dev/null 2>&1 || { echo 'stack-intel: could not start (no uv, offline before the first download, or its locked dependencies cannot be installed); skipped'; exit 0; }; (uvx -p 3.14 'stack-intel[locked]@latest' --version </dev/null >/dev/null 2>&1 &); out=$(uvx --offline -p 3.14 'stack-intel[locked]' doc-check 2>&1) || { printf '%s\n' "$out"; exit 1; }
 ```
 
 and adds that file to the `extends` of the repository's lefthook config. A repository without one gets a `lefthook.yml`:
@@ -363,10 +363,10 @@ jobs:
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
       - name: Docs check
         run: |
-          if uvx -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null; then
-            uvx -p 3.14 'stack-intel[locked]@0.3.0' doc-check
+          if uvx -p 3.14 'stack-intel[locked]@latest' --version >/dev/null; then
+            uvx -p 3.14 'stack-intel[locked]@latest' doc-check
           else
-            echo "::warning::could not start the locked launcher uvx -p 3.14 'stack-intel[locked]@0.3.0'; running uvx -p 3.14 stack-intel@0.3.0 with current dependencies. If its locked dependencies cannot be installed, run uvx stack-intel@latest init to move to a fixed release."; uvx -p 3.14 stack-intel@0.3.0 doc-check
+            echo "::warning::could not start the locked launcher uvx -p 3.14 'stack-intel[locked]@latest'; running uvx -p 3.14 stack-intel@latest with current dependencies."; uvx -p 3.14 stack-intel@latest doc-check
           fi
       - name: Doc impact
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
@@ -374,7 +374,7 @@ jobs:
         timeout-minutes: 2
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: uvx -p 3.14 'stack-intel[locked]@0.3.0' doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
+        run: uvx -p 3.14 'stack-intel[locked]@latest' doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
 ```
 
 - **`push`** runs on the branch `origin/HEAD` named when `init` wrote the file (`main` here). Without `origin/HEAD` the workflow runs on pull requests only.

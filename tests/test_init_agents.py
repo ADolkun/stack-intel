@@ -18,7 +18,7 @@ from stack_intel.config import CONFIG_REL, parse_config
 from stack_intel.launcher import Launcher
 
 BEGIN, END = "<!-- stack-intel:begin agents -->", "<!-- stack-intel:end agents -->"
-L = Launcher("1.0.0")
+L = Launcher()
 README = {"README.md": "# Shop\n"}
 
 
@@ -45,9 +45,10 @@ class McpPiece:
 class Release:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.version = "1.0.0"
+        self.python = launcher.BASE
         self.proved: list[str] = []
         monkeypatch.setattr(launcher, "running_version", lambda: self.version)
-        monkeypatch.setattr(launcher, "release_problem", lambda dist: None)
+        monkeypatch.setattr(launcher, "python_for", lambda root, config: self.python)
         monkeypatch.setattr(launcher, "prove", lambda value: self.proved.append(value.text))
 
 
@@ -324,8 +325,8 @@ def test_an_upgrade_moves_the_launcher_and_syncs_the_block_and_cards(
 ) -> None:
     repo = repo_with(tmp_path)
     set_up_twice(repo, capsys)
-    release.version = "1.1.0"
-    new = Launcher("1.1.0").text
+    release.python = "3.15"
+    new = Launcher("3.15").text
     out = set_up_twice(repo, capsys)
     assert agents_table(repo) == (new, "cli")
     assert "  updated       .stack-intel/config.toml ([agents] launcher)\n" in out
@@ -348,7 +349,7 @@ def test_a_repository_without_docs_gets_an_agents_only_config(
 def test_without_a_launcher_the_table_has_none_and_says_so(
     release: Release, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(launcher, "release_problem", lambda dist: "not a release")
+    monkeypatch.setattr(launcher, "prove", lambda value: "uvx is not on PATH")
     repo = repo_with(tmp_path)
     out = set_up_twice(repo, capsys)
     assert agents_table(repo) == ("stack-intel", "cli")
@@ -381,7 +382,7 @@ def test_a_file_whose_regions_would_be_invalid_stops_the_run(
 def test_an_existing_tools_value_is_never_turned_to_cli(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    old = Launcher("0.9.0").text
+    old = "uvx -p 3.14 'stack-intel[locked]@0.9.0'"
     config = f'[docs]\nscope = ["README.md"]\n\n[agents]\nlauncher = "{old}"\ntools = "mcp"\n'
     repo = repo_with(tmp_path, {CONFIG_REL: config, ".mcp.json": "{}\n"})
     out = set_up_twice(repo, capsys)

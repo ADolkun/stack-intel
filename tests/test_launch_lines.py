@@ -1,19 +1,27 @@
 """The lines ``init`` writes for Claude Code and the MCP server, run through ``sh`` with real uv against a built
-wheel: cold, warm, after uv has seen newer dependencies, and when the locked set cannot be installed.
+wheel: cold, warm, after uv has seen newer dependencies, and when the locked set cannot be installed; and the
+offline spelling against stand-in releases on a local index, while that index lists a release uv has not
+downloaded.
 
 Runs when ``STACK_INTEL_TEST_WHEEL_DIR`` names the directory holding one wheel that ``scripts/build_locked.py``
 built (CI's wheel job sets it). uv finds the wheel there through ``UV_FIND_LINKS`` and its dependencies on PyPI,
-so the tests need the network; each uv cache is new, so nothing on the machine decides the outcome.
+so the tests need the network; the lines run ``@latest``, so the wheel must be the newest release those two
+offer. Each uv cache is new, so nothing on the machine decides the outcome.
 """
 
 from __future__ import annotations
 
+import base64
+import functools
+import hashlib
+import http.server
 import json
 import os
 import re
 import select
 import shutil
 import subprocess
+import threading
 import time
 import zipfile
 from collections.abc import Iterator
@@ -104,8 +112,7 @@ def _uv(root: Path) -> Uv:
         "CLAUDE_PROJECT_DIR": str(repo),
         "PATH": f"{Path(uvx).parent}:/usr/bin:/bin",
     }
-    version = _wheel().name.split("-")[1]
-    return Uv(repo, env, Launcher(version))
+    return Uv(repo, env, Launcher())
 
 
 @dataclass
@@ -237,3 +244,98 @@ def test_when_the_locked_set_cannot_be_installed_hooks_are_silent_and_the_mcp_li
     answer = _initialize(uv, **refuse)
     result = answer["result"]
     assert isinstance(result, dict) and result["serverInfo"]["name"] == "stack-intel"
+
+
+# ── The offline spelling against stand-in releases on a local index ─────
+
+
+def _standin_wheel(directory: Path, name: str, version: str, files: dict[str, str], metadata: str = "") -> Path:
+    """A pure-Python wheel of ``name`` at ``version`` holding ``files``."""
+    dist = f"{name.replace('-', '_')}-{version}"
+    info = f"{dist}.dist-info"
+    contents = {
+        **files,
+        f"{info}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n{metadata}",
+        f"{info}/WHEEL": "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+    }
+    record = []
+    for path, text in contents.items():
+        digest = base64.urlsafe_b64encode(hashlib.sha256(text.encode()).digest()).rstrip(b"=").decode()
+        record.append(f"{path},sha256={digest},{len(text.encode())}")
+    record.append(f"{info}/RECORD,,")
+    wheel = directory / f"{dist}-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for path, text in {**contents, f"{info}/RECORD": "\n".join(record) + "\n"}.items():
+            archive.writestr(path, text)
+    return wheel
+
+
+def _standin_release(directory: Path, version: str) -> Path:
+    """A ``stack-intel`` whose command prints its version, with a ``locked`` extra that pins ``depa``."""
+    return _standin_wheel(
+        directory,
+        "stack-intel",
+        version,
+        {
+            "standin/__init__.py": f"def main():\n    print('stack-intel {version}')\n",
+            f"stack_intel-{version}.dist-info/entry_points.txt": "[console_scripts]\nstack-intel = standin:main\n",
+        },
+        "Provides-Extra: locked\nRequires-Dist: depa==1.0 ; extra == 'locked'\n",
+    )
+
+
+class _Index(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+def _serve(root: Path) -> tuple[http.server.ThreadingHTTPServer, str]:
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_Index, directory=str(root)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}/simple/"
+
+
+def _list(root: Path, project: str, wheels: list[str]) -> None:
+    links = "".join(f'<a href="../../files/{name}">{name}</a>\n' for name in wheels)
+    write(root / "simple" / project / "index.html", f"<!DOCTYPE html>\n<html><body>\n{links}</body></html>\n")
+
+
+def test_the_offline_line_runs_the_cached_release_while_the_index_lists_an_uncached_one(tmp_path: Path) -> None:
+    """A ``REFRESH`` that read the index and died before the download leaves uv's cached index naming a release
+    whose locked set is not in the cache. The offline line names no version, so it still runs the cached one."""
+    uvx = shutil.which("uvx")
+    assert uvx is not None, "uvx is not on PATH"
+    root = tmp_path / "index"
+    files = root / "files"
+    files.mkdir(parents=True)
+    first = _standin_release(files, "1.0.0").name
+    depa = _standin_wheel(files, "depa", "1.0", {"depa/__init__.py": ""}).name
+    _list(root, "depa", [depa])
+    _list(root, "stack-intel", [first])
+    server, url = _serve(root)
+    try:
+        env = {key: value for key, value in os.environ.items() if not key.startswith("UV_")}
+        env |= {
+            "UV_CACHE_DIR": str(tmp_path / "uv-cache"),
+            "UV_DEFAULT_INDEX": url,
+            "UV_NO_CONFIG": "1",
+            "UV_PYTHON_DOWNLOADS": "never",
+            "PATH": f"{Path(uvx).parent}:/usr/bin:/bin",
+        }
+
+        def run(line: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["/bin/sh", "-c", line], capture_output=True, text=True, env=env, timeout=WARM_S, check=False
+            )
+
+        at = Launcher()
+        fetched = run(f"{at.text} --version")
+        assert (fetched.returncode, fetched.stdout) == (0, "stack-intel 1.0.0\n"), fetched.stderr
+        _list(root, "stack-intel", [first, "stack_intel-1.0.1-py3-none-any.whl"])
+        died = run(f"{at.text} --version")
+        assert died.returncode != 0, "the listed 1.0.1 has no wheel to download"
+        offline = run(f"{at.offline} --version")
+        assert (offline.returncode, offline.stdout) == (0, "stack-intel 1.0.0\n"), offline.stderr
+    finally:
+        server.shutdown()
+        server.server_close()
