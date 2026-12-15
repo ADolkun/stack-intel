@@ -1654,3 +1654,40 @@ def test_the_answered_renames_are_abbreviated_in_one_call(
     calls.clear()
     assert {path: reader.renamed_path(path) for path in paths} == expected
     assert calls == []
+
+
+def test_a_hint_from_the_map_is_abbreviated_after_the_lookups_spent_their_share(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(repo, "a.md", GUIDE)
+    _put(repo, "y.md", "y\n" * 5)
+    _commit(repo, "start")
+    _git(repo, "checkout", "-q", "-b", "side")
+    _git(repo, "rm", "-q", "y.md")
+    _commit(repo, "side drops y")
+    _git(repo, "checkout", "-q", "-")
+    _git(repo, "rm", "-q", "y.md")
+    _git(repo, "mv", "a.md", "b.md")
+    _commit(repo, "main drops y, a to b")
+    _git(repo, "merge", "-q", "--no-edit", "side")
+    expected = git_history.renamed_path(repo, "a.md")
+
+    def slow(root: Path, path: str, budget: git_history.Budget | None):
+        time.sleep((budget.remaining() or 0.0) if budget is not None else 0.0)
+        return False, None, ""
+
+    monkeypatch.setattr(git_history, "_renamed_alone", slow)
+    reader = git_history.HistoryReader(repo, cache_dir=tmp_path / "cache", budget=git_history.Budget(2.0))
+    reader.renamed_paths(["y.md", "a.md"])
+    assert not reader.budget.expired
+    assert reader.renamed_path("a.md") == expected is not None
+
+
+def test_a_commit_git_does_not_have_leaves_the_others_abbreviated(repo: Path) -> None:
+    paths = _rename_history(repo)
+    reader = git_history.HistoryReader(repo)
+    reader.renamed_paths(paths)
+    sha = _git(repo, "rev-parse", "HEAD")
+    reader._short.clear()
+    reader._abbreviate({"1" * 40, sha})
+    assert reader._short == {sha: _git(repo, "log", "-1", "--format=%h", "HEAD")}

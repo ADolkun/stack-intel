@@ -1320,26 +1320,43 @@ class HistoryReader:
 
     def _abbreviate(self, shas: Collection[str]) -> None:
         """Each of ``shas`` as ``%h`` writes it now (an abbreviation kept from an earlier run could be shorter
-        than a fresh lookup's once the repository has grown), in one call; a commit git cannot abbreviate
-        keeps its full name."""
+        than a fresh lookup's once the repository has grown), in one call under the whole budget, which the
+        lookups on their own may have spent; a commit git cannot abbreviate keeps its full name."""
         missing = sorted(sha for sha in shas if sha not in self._short)
         if not missing:
             return
-        code, out = git_bytes(
-            self.repo_root,
-            "log",
-            "--no-walk=unsorted",
-            "--stdin",
-            "--format=%H %h",
-            budget=self._lookups,
-            stdin="".join(f"{sha}\n" for sha in missing).encode(),
-        )
+        code, out = self._short_names(missing)
+        if code not in (0, None):
+            # ``--ignore-missing`` skips a name git cannot resolve, not a well-formed one it does not have.
+            code, listed = git_bytes(
+                self.repo_root,
+                "cat-file",
+                "--batch-check=%(objectname)",
+                budget=self.budget,
+                stdin="".join(f"{sha}\n" for sha in missing).encode(),
+            )
+            held = [line for line in listed.decode("utf-8", "replace").splitlines() if " " not in line]
+            if code != 0 or not held:
+                return
+            code, out = self._short_names(held)
         if code != 0:
             return
         for line in out.decode("utf-8", "replace").splitlines():
             full, _, short = line.partition(" ")
             if short:
                 self._short[full] = short
+
+    def _short_names(self, shas: Sequence[str]) -> tuple[int | None, bytes]:
+        return git_bytes(
+            self.repo_root,
+            "log",
+            "--no-walk=unsorted",
+            "--stdin",
+            "--ignore-missing",
+            "--format=%H %h",
+            budget=self.budget,
+            stdin="".join(f"{sha}\n" for sha in shas).encode(),
+        )
 
     def find_removed(
         self, names: Iterable[str], groups: Sequence[Collection[str]], *, seconds: float | None = None
